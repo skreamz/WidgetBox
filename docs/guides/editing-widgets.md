@@ -13,7 +13,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
   - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
   - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
-  - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), and the `Calendar` month grid (`<widgetbox/calendar.hpp>`).
+  - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -275,6 +275,35 @@ due.onDateChanged([&](wb::Date d) { task.due = d; });
 due.onDateActivated([&](wb::Date) { popup.close(); });
 ```
 
+### DateField and TimeField
+
+`DateField` (`<widgetbox/date_field.hpp>`) is a text field for a date with a button that opens a `Calendar` in a popup. Its value is `std::optional<wb::Date>`: nullopt while the field is empty.
+
+- `setDate`, `setFormat` (a `Date::format` pattern, default `"YYYY-MM-DD"`) and `setRange(min, max)` emit nothing. A date outside a new range is clamped into it.
+- Typing goes through the text field's edit gate, with a filter that keeps the digits, the pattern's other characters and, for a pattern with `MMM` or `MMMM`, the month names' letters.
+- Enter or focus leaving the field commits the text: an empty text commits nullopt, text that parses and lies in the range commits that date (rewritten as the format writes it), and `dateChanged` fires when the date changed.
+- Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected YYYY-MM-DD)", "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
+- F4, Alt+Down or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape or a press outside closes it and commits nothing. Focus goes back to the text field.
+- `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
+
+`TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; `setAmPmNames` localises the names).
+
+- Left and Right move between the segments, and a click picks one. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
+- Digits type into the current segment: two digits fill it and move to the next one, and a digit no two-digit value can start (a minute's 7) moves on at once. After a pause of `TimeField::kTypePause` seconds, or Left or Right, the next digit starts the segment afresh.
+- Each user change fires `timeChanged` once. `setTime` and the other setters emit nothing.
+- The current segment is drawn with the `segment` part's `:focus` rule while the field has focus. Screen readers get one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment` and `Decrement` step it.
+
+```cpp
+auto& due = form.add<wb::DateField>(task.due);
+due.setFormat("D MMM YYYY");
+due.setRange(wb::Date::today(), std::nullopt);
+due.onDateChanged([&](std::optional<wb::Date> d) { task.due = d; });
+
+auto& at = form.add<wb::TimeField>(task.time);
+at.setTwelveHour(true);
+at.onTimeChanged([&](wb::TimeOfDay t) { task.time = t; });
+```
+
 ### Text input rules
 
 A `TextField` or `TextEdit` can refuse an edit before it lands: a refused edit changes nothing (not the text, the caret, the selection or the undo history) and fires `rejected`. Apps no longer need to rewrite the text in `changed`, which moved the caret and filled the undo history.
@@ -312,6 +341,8 @@ What the checks never see:
 On a `TextEdit` the rules cover every input edit: typing, IME commits, paste, Enter and Tab, the find bar's Replace and Replace All, the input plug-ins and autocomplete. The max length counts the whole document (a line break is one character), and the validator gets the whole document's text, so both cost more on big documents: they are meant for chat boxes and notes. The filter also sees the line breaks and tabs that Enter and Tab insert: with `InputFilter::digits()`, Enter and Tab are refused. An edit at several selections is atomic: if one selection's part fails, or the total would pass the max length, the whole edit is refused, never trimmed. Structured edits, which come through `applyEdits` inside an input event (the plug-ins' line moves, duplicates, comment toggles, auto-indent and auto-close, a formatter, completion inserts and snippets), are atomic too: they bypass the character filter (they re-insert or rearrange text) and are never trimmed. They are refused whole, with `rejected` and no change (their selections are not applied), when the result passes the max length and has more characters than before (one that does not grow the text always passes), or when the validator refuses the result.
 
 A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Drag and drop into a text field does not exist yet, so it has no rules of its own.
+
+Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected YYYY-MM-DD)")` gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit.
 
 ### Read-only TextField
 

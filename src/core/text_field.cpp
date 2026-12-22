@@ -184,6 +184,14 @@ TextField& TextField::setReadOnly(bool on) {
     return *this;
 }
 
+TextField& TextField::setInvalidReason(std::string reason) {
+    if (reason == invalidReason_) return *this;
+    invalidReason_ = std::move(reason);
+    setInvalidState(!invalidReason_.empty());
+    notifyAccessibilityChanged();
+    return *this;
+}
+
 TextField& TextField::setMaxLength(std::size_t clusters) {
     maxLength_ = clusters;
     return *this;
@@ -1224,6 +1232,7 @@ void TextField::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
     if (out.name.empty()) out.name = placeholder_;
+    if (!invalidReason_.empty()) out.description = invalidReason_;  // over the tooltip
     if (password_) {
         out.states.password = true;
     } else {

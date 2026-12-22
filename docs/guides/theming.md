@@ -41,13 +41,19 @@ A selector has up to four pieces:
 - **Type**: `Button`, `Checkbox`, ... the widget's `typeName()`. `*` or an omitted type matches any widget. Only the exact name matches, never a base class's: a subclass that overrides `typeName()` (a `Panel` subclass returning `"PauseScreen"`, say) gets the `PauseScreen` rules and no `Panel` or `Panel.<tag>` rules. Keep the base's `typeName()` when the subclass should be styled as one (the game UI example's menu screens stay `Panel` for this).
 - **Tag**: `.danger`, set with `Widget::setTag`. `Button.danger` needs both.
 - **Part**: `::indicator`, a named piece of the widget (the table below). A part rule styles only that part, and a widget rule never styles a part.
-- **States**: `:hover`, `:pressed`, `:focus`, `:disabled`, `:checked`, `:readonly` (a read-only `TextField` or `TextEdit`). All listed states must be set on the widget.
+- **States**: `:hover`, `:pressed`, `:focus`, `:disabled`, `:checked`, `:readonly` (a read-only `TextField` or `TextEdit`), `:invalid` (a `TextField` holding text it cannot accept, and a `DateField` around one). All listed states must be set on the widget.
 
 `:readonly` is set while a `TextField` or a `TextEdit` is read-only (`setReadOnly(true)`), and so also on a `NumberField` or `ComboBox` made read-only through TextField's setter. The built-in themes fill a read-only TextField, NumberField or ComboBox with `$surface` and give TextEdit no read-only look, so existing read-only logs look the same. A theme file can mark it more strongly:
 
 ```
 TextField:readonly { background: $surface; border-color: $surface }
 TextEdit:readonly { background: $surface }
+```
+
+`:invalid` (`WidgetState::Invalid`) is set while a `TextField` (or a `NumberField` or `ComboBox`) has an invalid reason (`TextField::setInvalidReason`, which also makes the reason its accessibility description), and on a `DateField` and its text field while the typed date does not parse or lies outside the range. The built-in themes draw an invalid field's border in `$danger`, after the hover and focus rules, so it shows through both:
+
+```
+TextField:invalid { border-color: $danger }
 ```
 
 `WidgetState::ReadOnly` is set only by the widgets themselves (a protected `Widget::setReadOnlyState`, for a custom widget that can be read-only).
@@ -69,9 +75,12 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `Switch` | `track`, `thumb` (the thumb slides over the `thumb` part's `transition` when the switch flips) | disabled; on `track`: hover, checked, pressed, disabled; on `thumb`: disabled |
 | `Calendar` (a month grid; the built-in rules give it no ring of its own, the selected day draws its part's `focus-ring` while the calendar has focus, or the first selectable day when the page shows another month) | `header` (the month and year, between the buttons), `weekday` (each weekday name), `day` (a day of the visible month), `today` (today's date, wherever it falls), `outside` (a day of the month before or after) | `day`, `today` and `outside`: hover, pressed, checked (the selected day), disabled (outside the range, or the calendar disabled); `header`: disabled |
 | `CalendarButton` (a Calendar's previous and next month buttons, flat in the built-in rules) | none | hover, pressed, disabled (no month to turn to) |
+| `DateField` (a row of a `TextField` and a `DateFieldButton`, transparent in the built-in rules; its text field takes the `TextField` rules) | none | invalid (the typed date does not parse or is out of range) |
+| `DateFieldButton` (a DateField's calendar button, flat in the built-in rules) | none | hover, pressed, disabled |
+| `TimeField` (a TextField's box in the built-in rules) | `segment` (each of the hours, minutes, seconds and AM/PM) | hover, focus, disabled; on `segment`: focus (the current segment while the field has focus: the selection colour), disabled |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
-| `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour) |
+| `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour), invalid (the built-in themes draw the border in the danger colour) |
 | `NumberField` (its own type, so it repeats TextField's seven rules: a `TextField` rule does not reach it) | `selection`, `placeholder` (the dash of a mixed field), `prefix` (the label drawn inside the field on the left, such as "X": its foreground, and its right padding as the gap to the value), `fill` (the value's fraction under the text when the range is finite: its background) | hover, focus, disabled, readonly |
 | `ComboBox` (its own type, repeating TextField's seven rules) | `selection`, `placeholder`, `arrow` (the chevron in the reserved right inset: its foreground) | hover, focus, disabled, readonly |
 | `ComboList` (a ComboBox's open list, a ListView on the popup's card; transparent in the built-in rules, its rows are `ListRow`s, never tagged `inactive`) | as `ListView` | |

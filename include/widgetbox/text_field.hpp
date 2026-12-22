@@ -253,6 +253,16 @@ public:
     /// `rejected`. Deletions (Backspace, Delete, cut) are never refused. setText, undo and redo
     /// are never checked. Example: InputFilter::decimalValidator().
     TextField& setValidator(std::function<bool(std::string_view)> validator);
+    /// Marks the text as not acceptable, with `reason` saying why in a sentence for the user
+    /// ("Not a date (expected YYYY-MM-DD)"); an empty reason clears the mark. While marked the
+    /// field has WidgetState::Invalid (`:invalid` in theme files: the built-in themes draw the
+    /// border in the danger colour) and its accessibility description is the reason (in place
+    /// of the tooltip; an accessible description the app set still wins). Nothing clears it but this call: the
+    /// owner of the check (DateField, a dialog) clears it when the text is fixed. Edits are not
+    /// refused (that is setValidator's job). Emits nothing.
+    TextField& setInvalidReason(std::string reason);
+    /// The reason set by setInvalidReason (empty: valid).
+    const std::string& invalidReason() const { return invalidReason_; }
 
     /// Widget::setTooltip, returning this type for fluent chains.
     TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
@@ -417,6 +427,7 @@ private:
     std::function<bool(char32_t)> baseFilter_;
     std::function<bool(char32_t)> gateFilter_;  // baseFilter_ and filter_ together, for the gate
     std::function<bool(std::string_view)> validator_;
+    std::string invalidReason_;
     std::size_t caret_ = 0, anchor_ = 0;
     float scrollX_ = 0;
 

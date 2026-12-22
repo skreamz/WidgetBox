@@ -132,6 +132,8 @@ const Triples kBuiltinTriples = {
     {"Calendar", "", ""}, {"Calendar", "", "header"}, {"Calendar", "", "weekday"},
     {"Calendar", "", "day"}, {"Calendar", "", "today"}, {"Calendar", "", "outside"},
     {"CalendarButton", "", ""},
+    {"DateField", "", ""}, {"DateFieldButton", "", ""},
+    {"TimeField", "", ""}, {"TimeField", "", "segment"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},
     {"ValueBar", "", ""}, {"ValueBar", "", "fill"}, {"ValueBar", "", "lag"}, {"ValueBar", "", "gain"},

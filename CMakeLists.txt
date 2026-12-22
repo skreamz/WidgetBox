@@ -103,6 +103,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/button_group.cpp
   src/core/date_time.cpp
   src/core/calendar.cpp
+  src/core/date_field.cpp
   src/core/label.cpp
   src/core/widget_text.cpp
   src/core/render.cpp

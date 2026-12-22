@@ -1,0 +1,744 @@
+// DateField (a text field with a Calendar popup) and TimeField (a segmented time editor).
+#include "widgetbox/date_field.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+#include "skin_paint.hpp"
+#include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
+#include "widgetbox/calendar.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/painter.hpp"
+#include "widgetbox/popup.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace wb {
+
+namespace {
+
+constexpr float kStroke = 1.5f;
+
+float positiveOr0(float v) { return v > 0 ? v : 0.f; }  // NaN gives 0
+
+char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
+char upperAscii(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
+
+std::string twoDigits(int v) {
+    std::string s = std::to_string(v);
+    return s.size() < 2 ? "0" + s : s;
+}
+
+// The calendar button: a flat button with a calendar glyph (typeName "DateFieldButton"), out of
+// the Tab order, that leaves focus where it is when clicked.
+class DateButton final : public Button {
+public:
+    DateButton() : Button(std::string()) { setAccessibleName("Choose date"); }
+    std::string_view typeName() const override { return "DateFieldButton"; }
+    bool focusable() const override { return false; }
+    Size measure(Size) override { return {DateField::kButtonWidth, DateField::kButtonWidth}; }
+
+protected:
+    bool focusOnPress() const override { return false; }
+    // Out of the Tab order, but a screen reader can still press it.
+    void describeAccessibility(AccessInfo& out) const override {
+        Button::describeAccessibility(out);
+        if (enabled()) out.actions.add(AccessAction::Activate);
+    }
+    void paintContent(Painter& p) override {
+        // A 12 x 11 page with a bar under its top edge and two rings above it.
+        const Vec2 c = bounds().center();
+        const Color fg = style().foreground;
+        const Rect page{c.x - 6, c.y - 4.5f, 12, 11};
+        p.strokeRoundedRect(page, 1.5f, kStroke, fg);
+        const Vec2 bar[] = {{page.x, page.y + 3.5f}, {page.x + page.w, page.y + 3.5f}};
+        p.strokePolyline(bar, kStroke, fg);
+        for (const float x : {page.x + 3.5f, page.x + page.w - 3.5f}) {
+            const Vec2 ring[] = {{x, page.y - 2}, {x, page.y + 1.5f}};
+            p.strokePolyline(ring, kStroke, fg);
+        }
+    }
+};
+
+}  // namespace
+
+namespace detail {
+
+// A DateField's text field: a TextField (typeName "TextField") that opens the popup on F4 and
+// Alt+Down, commits on blur (from afterLayout) and is named for its DateField.
+class DateText final : public TextField {
+public:
+    explicit DateText(std::string text) : TextField(std::move(text)) {}
+
+    void setDateFilter(std::function<bool(char32_t)> f) { setBaseInputFilter(std::move(f)); }
+
+    bool handleEvent(const Event& e) override {
+        if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !k->repeat && hasFocus() && !composing()) {
+            const bool plain = !k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
+            const bool alt = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
+            if ((k->key == Key::F4 && plain) || (k->key == Key::Down && alt)) {
+                if (dismissTouchSelection(*k)) return true;
+                if (DateField* f = owner()) {
+                    f->open();  // user code (a commit)
+                    return true;
+                }
+            }
+        }
+        return TextField::handleEvent(e);
+    }
+
+protected:
+    void focusChanged(bool gained) override {
+        TextField::focusChanged(gained);
+        blurOwed_ = !gained;  // no user code here: the commit runs in afterLayout()
+        if (!gained) requestAfterLayout();
+    }
+    void afterLayout() override {
+        TextField::afterLayout();
+        if (!std::exchange(blurOwed_, false) || hasFocus()) return;
+        std::optional<Context::DispatchGuard> guard;
+        if (Context* c = context()) guard.emplace(*c);
+        if (DateField* f = owner()) f->commitText();  // user code
+    }
+    void describeAccessibility(AccessInfo& out) const override {
+        TextField::describeAccessibility(out);
+        if (!label().empty()) return;
+        const DateField* f = owner();
+        if (f && !f->label().empty()) out.name = f->label();
+        else if (out.name.empty()) out.name = "Date";  // focusable: a screen reader needs a name
+    }
+
+private:
+    DateField* owner() const { return dynamic_cast<DateField*>(parent()); }
+    bool blurOwed_ = false;
+};
+
+// The popup's Calendar. It tells a click (a pointer release on a day, or the accessibility
+// Activate on a cell) from a key, since a click on another day commits but an arrow does not.
+// It holds no pointer to its DateField: it finds it through the popup's anchor, so either may
+// be destroyed first.
+class DateCalendar final : public Calendar {
+public:
+    bool inClick() const { return inClick_; }
+    DateField* field() const {
+        for (const Widget* w = parent(); w; w = w->parent())
+            if (auto* p = dynamic_cast<const Popup*>(w)) {
+                Widget* anchor = p->anchor();
+                return anchor ? dynamic_cast<DateField*>(anchor->parent()) : nullptr;
+            }
+        return nullptr;
+    }
+
+    bool handleEvent(const Event& e) override {
+        const auto* pe = std::get_if<PointerEvent>(&e);
+        pointerUp_ = pe && pe->action == PointerAction::Up && pe->button == 0;
+        return Calendar::handleEvent(e);
+    }
+
+protected:
+    void activate() override {
+        inClick_ = std::exchange(pointerUp_, false);
+        Calendar::activate();  // user code: a pick closes the popup, which outlives the call
+        inClick_ = false;
+    }
+    bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override {
+        inClick_ = true;
+        const bool done = Calendar::performAccessibilityPartAction(index, action, args);
+        inClick_ = false;
+        return done;
+    }
+
+private:
+    bool pointerUp_ = false;  ///< the last event was a primary release (activate() follows it)
+    bool inClick_ = false;    ///< a click is being handled
+};
+
+}  // namespace detail
+
+// --- DateField -----------------------------------------------------------------------------------
+
+DateField::DateField(std::optional<Date> date) {
+    if (date && !date->valid()) date.reset();
+    date_ = date;
+    text_ = &add<detail::DateText>(date ? date->format(format_) : std::string());
+    button_ = &add<DateButton>();
+    // Both are children: they die with the DateField, so `this` outlives their signals.
+    button_->onClick([this] { open(); });
+    text_->submitted.connect([this](const std::string&) { commitText(); });
+    rebuildFilter();
+}
+
+// Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
+DateField::~DateField() { dropPopup(); }
+
+void DateField::dropPopup() {
+    if (!popup_) return;
+    popupGone_.disconnect();
+    std::exchange(popup_, nullptr)->remove(Transition::Immediate);
+}
+
+TextField& DateField::textField() const { return *text_; }
+
+Calendar* DateField::calendar() const {
+    if (!popup_ || popup_->children().empty()) return nullptr;
+    return dynamic_cast<Calendar*>(popup_->children().front().get());
+}
+
+bool DateField::isOpen() const { return popup_ && popup_->isOpen(); }
+
+bool DateField::invalid() const { return !text_->invalidReason().empty(); }
+
+Date DateField::clampToRange(Date d) const {
+    if (min_ && d < *min_) return *min_;
+    if (max_ && d > *max_) return *max_;
+    return d;
+}
+
+void DateField::setInvalid(std::string reason) {
+    setInvalidState(!reason.empty());
+    text_->setInvalidReason(std::move(reason));
+}
+
+void DateField::show(std::optional<Date> d) {
+    date_ = d;
+    std::string want = d ? d->format(format_) : std::string();
+    if (text_->text() != want) text_->setText(std::move(want));
+    setInvalid({});
+}
+
+DateField& DateField::setDate(std::optional<Date> d) {
+    if (d && !d->valid()) return *this;
+    if (d) d = clampToRange(*d);
+    show(d);
+    return *this;
+}
+
+DateField& DateField::setFormat(std::string pattern) {
+    format_ = std::move(pattern);
+    rebuildFilter();
+    show(date_);
+    return *this;
+}
+
+DateField& DateField::setRange(std::optional<Date> min, std::optional<Date> max) {
+    if (min && !min->valid()) min.reset();
+    if (max && !max->valid()) max.reset();
+    if (min && max && *min > *max) std::swap(min, max);
+    min_ = min;
+    max_ = max;
+    show(date_ ? std::optional<Date>(clampToRange(*date_)) : std::nullopt);
+    if (Calendar* cal = calendar()) cal->setRange(min_, max_);
+    return *this;
+}
+
+void DateField::rebuildFilter() {
+    // The digits, the pattern's literal characters and, with a month name token, the names'
+    // characters in either ASCII case. Any non-ASCII character passes when the literals or the
+    // names have one (the gate filters code points, the pattern is UTF-8).
+    std::array<bool, 128> ok{};
+    for (char c = '0'; c <= '9'; ++c) ok[static_cast<std::size_t>(c)] = true;
+    bool names = false, other = false;
+    const std::string_view p = format_;
+    std::size_t i = 0;
+    while (i < p.size()) {
+        const std::string_view rest = p.substr(i);
+        std::size_t token = 0;
+        for (const std::string_view t : {"YYYY", "MMMM", "MMM", "MM", "M", "DD", "D"})
+            if (rest.starts_with(t)) {
+                token = t.size();
+                if (t.starts_with("MMM")) names = true;
+                break;
+            }
+        if (token > 0) {
+            i += token;
+            continue;
+        }
+        const auto u = static_cast<unsigned char>(p[i++]);
+        if (u < 128) ok[u] = true;
+        else other = true;
+    }
+    if (names) {
+        const DateNames& n = dateNames();
+        for (const auto* list : {&n.months, &n.monthsShort})
+            for (const std::string& name : *list)
+                for (const char c : name) {
+                    const auto u = static_cast<unsigned char>(c);
+                    if (u >= 128) {
+                        other = true;
+                        continue;
+                    }
+                    ok[static_cast<unsigned char>(lowerAscii(c))] = true;
+                    ok[static_cast<unsigned char>(upperAscii(c))] = true;
+                }
+    }
+    text_->setDateFilter([ok, other](char32_t c) { return c < 128 ? ok[c] : other; });
+}
+
+void DateField::commitText() {
+    const std::string& t = text_->text();
+    std::optional<Date> next;
+    if (!t.empty()) {
+        const std::optional<Date> d = Date::parse(t, format_);
+        if (!d) {
+            setInvalid("Not a date (expected " + format_ + ")");
+            return;
+        }
+        if (min_ && *d < *min_) {
+            setInvalid("Before the earliest date " + min_->format(format_));
+            return;
+        }
+        if (max_ && *d > *max_) {
+            setInvalid("After the latest date " + max_->format(format_));
+            return;
+        }
+        next = d;
+    }
+    const bool changed = next != date_;
+    show(next);
+    if (!changed) return;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const std::optional<Date> now = date_;
+    dateChanged.emit(now);  // last: user code
+}
+
+void DateField::pick(Date d) {
+    if (!d.valid()) return;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    close();  // focus goes back to the text field
+    const std::optional<Date> next = clampToRange(d);
+    const bool changed = next != date_;
+    show(next);
+    if (changed) dateChanged.emit(next);  // last: user code
+}
+
+void DateField::open() {
+    Window* win = window();
+    if (!win || !enabled() || isOpen()) return;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    commitText();  // user code: a handler may remove this DateField or move it
+    if (removalPendingFor(*this) || window() != win) return;
+    // A popup whose Calendar was removed from outside, or left in another window, is rebuilt.
+    if (popup_ && (popup_->window() != win || !calendar())) dropPopup();
+    if (!popup_) {
+        auto& p = win->overlay().add<Popup>();
+        auto& cal = p.add<detail::DateCalendar>();
+        // The slots live in the Calendar's signals, so `cal` outlives them; the DateField is found
+        // at each call (it may be gone).
+        cal.dateChanged.connect([&cal](Date d) {
+            if (!cal.inClick()) return;  // an arrow or Page key only moves the selection
+            if (DateField* f = cal.field()) f->pick(d);
+        });
+        cal.dateActivated.connect([&cal](Date d) {
+            if (DateField* f = cal.field()) f->pick(d);
+        });
+        popup_ = &p;
+        popupGone_ = p.destroyed.connect([this] { popup_ = nullptr; });
+    }
+    Calendar* cal = calendar();
+    cal->setRange(min_, max_);
+    cal->setDate(date_.value_or(Date::today()));  // clamped into the range
+    popup_->open(*text_, Placement::Below);
+    if (popup_->isOpen()) cal->focus();
+}
+
+void DateField::close() {
+    if (isOpen()) popup_->close();
+}
+
+Size DateField::measure(Size available) {
+    const Size t = text_->measure(available);
+    return {t.w + kGap + kButtonWidth, std::max(t.h, kButtonWidth)};
+}
+
+void DateField::arrange(Rect r) {
+    Widget::arrange(r);
+    const float fieldW = positiveOr0(r.w - kGap - kButtonWidth);
+    text_->arrange({r.x, r.y, fieldW, r.h});
+    button_->arrange({r.x + fieldW + kGap, r.y, kButtonWidth, r.h});
+}
+
+void DateField::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::Group;
+}
+
+void DateField::windowChanged(Window* old) {
+    Widget::windowChanged(old);
+    if (popup_ && popup_->window() != window()) dropPopup();
+}
+
+// --- TimeField -----------------------------------------------------------------------------------
+
+namespace {
+constexpr std::array<std::string_view, 1> kTimeParts{"segment"};
+}  // namespace
+
+TimeField::TimeField(TimeOfDay time) {
+    if (time.valid()) time_ = time;
+}
+
+std::span<const std::string_view> TimeField::styleParts() const { return kTimeParts; }
+
+TimeField& TimeField::setTime(TimeOfDay t) {
+    if (!t.valid() || t == time_) return *this;
+    time_ = t;
+    invalidatePaint();
+    notifyAccessibilityChanged();
+    return *this;
+}
+
+TimeField& TimeField::setShowSeconds(bool on) {
+    if (on == seconds_) return *this;
+    seconds_ = on;
+    current_ = std::min(current_, segmentCount() - 1);
+    pending_ = -1;
+    invalidateLayout();
+    invalidatePaint();
+    notifyAccessibilityChanged();
+    return *this;
+}
+
+TimeField& TimeField::setTwelveHour(bool on) {
+    if (on == twelve_) return *this;
+    twelve_ = on;
+    current_ = std::min(current_, segmentCount() - 1);
+    pending_ = -1;
+    invalidateLayout();
+    invalidatePaint();
+    notifyAccessibilityChanged();
+    return *this;
+}
+
+TimeField& TimeField::setAmPmNames(std::string am, std::string pm) {
+    if (!am.empty()) am_ = std::move(am);
+    if (!pm.empty()) pm_ = std::move(pm);
+    invalidateLayout();
+    invalidatePaint();
+    notifyAccessibilityChanged();
+    return *this;
+}
+
+int TimeField::segmentCount() const { return 2 + (seconds_ ? 1 : 0) + (twelve_ ? 1 : 0); }
+
+TimeField& TimeField::setCurrentSegment(int index) {
+    if (index < 0 || index >= segmentCount() || index == current_) return *this;
+    current_ = index;
+    pending_ = -1;
+    invalidatePaint();
+    notifyAccessibilityChanged();
+    return *this;
+}
+
+TimeField::Seg TimeField::segAt(int index) const {
+    switch (index) {
+    case 0: return Seg::Hour;
+    case 1: return Seg::Minute;
+    case 2: return seconds_ ? Seg::Second : Seg::AmPm;
+    default: return Seg::AmPm;
+    }
+}
+
+std::string TimeField::segmentText(int index) const {
+    switch (segAt(index)) {
+    case Seg::Hour: {
+        if (!twelve_) return twoDigits(time_.hour);
+        const int h = time_.hour % 12;
+        return std::to_string(h == 0 ? 12 : h);
+    }
+    case Seg::Minute: return twoDigits(time_.minute);
+    case Seg::Second: return twoDigits(time_.second);
+    case Seg::AmPm: return time_.hour < 12 ? am_ : pm_;
+    }
+    return {};
+}
+
+std::string TimeField::text() const {
+    std::string s = segmentText(0) + ":" + segmentText(1);
+    if (seconds_) s += ":" + segmentText(2);
+    if (twelve_) s += " " + segmentText(segmentCount() - 1);
+    return s;
+}
+
+// --- Geometry ------------------------------------------------------------------------------------
+
+std::array<TimeField::Piece, 4> TimeField::layoutSegments() const {
+    const Style& ss = segmentStyle({});
+    const float padW = positiveOr0(ss.padding.left) + positiveOr0(ss.padding.right);
+    const auto width = [&](std::string_view s) { return positiveOr0(detail::measureText(*this, ss, s, {}).w); };
+    const float colon = positiveOr0(detail::measureText(*this, style(), ":", {}).w);
+    const float space = positiveOr0(detail::measureText(*this, style(), " ", {}).w);
+    std::array<Piece, 4> out{};
+    float x = 0;
+    for (int i = 0; i < segmentCount(); ++i) {
+        const Seg s = segAt(i);
+        if (i > 0) x += s == Seg::AmPm ? space : colon;
+        float w = s == Seg::AmPm ? std::max(width(am_), width(pm_)) : std::max(width("00"), width(segmentText(i)));
+        w += padW;
+        out[static_cast<std::size_t>(i)] = {x, w};
+        x += w;
+    }
+    return out;
+}
+
+Rect TimeField::segmentRect(int index) const {
+    if (index < 0 || index >= segmentCount()) return {};
+    const Rect c = bounds().inset(style().padding);
+    const Piece pc = layoutSegments()[static_cast<std::size_t>(index)];
+    return {c.x + pc.x, c.y, pc.w, positiveOr0(c.h)};
+}
+
+Size TimeField::measure(Size) {
+    const std::array<Piece, 4> pieces = layoutSegments();
+    const Piece last = pieces[static_cast<std::size_t>(segmentCount() - 1)];
+    const Style& ss = segmentStyle({});
+    const float textH = std::max(positiveOr0(detail::measureText(*this, ss, "00", {}).h) +
+                                     positiveOr0(ss.padding.top) + positiveOr0(ss.padding.bottom),
+                                 positiveOr0(detail::measureText(*this, style(), "00", {}).h));
+    const Insets pad = style().padding;
+    return {last.x + last.w + positiveOr0(pad.left) + positiveOr0(pad.right),
+            textH + positiveOr0(pad.top) + positiveOr0(pad.bottom)};
+}
+
+// --- Editing -------------------------------------------------------------------------------------
+
+void TimeField::userSet(TimeOfDay t) {
+    if (t == time_ || !t.valid()) return;
+    time_ = t;
+    invalidatePaint();
+    notifyAccessibilityChanged();
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    timeChanged.emit(t);  // last: user code
+}
+
+void TimeField::step(int delta) {
+    pending_ = -1;
+    TimeOfDay t = time_;
+    const auto wrap = [](int v, int n) { return ((v % n) + n) % n; };
+    switch (segAt(current_)) {
+    case Seg::Hour:
+        if (twelve_) t.hour = wrap(t.hour % 12 + delta, 12) + (t.hour >= 12 ? 12 : 0);
+        else t.hour = wrap(t.hour + delta, 24);
+        break;
+    case Seg::Minute: t.minute = wrap(t.minute + delta, 60); break;
+    case Seg::Second: t.second = wrap(t.second + delta, 60); break;
+    case Seg::AmPm:
+        if (delta % 2 != 0) t.hour = (t.hour + 12) % 24;
+        break;
+    }
+    userSet(t);  // user code
+}
+
+bool TimeField::setTyped(int v, TimeOfDay& t) const {
+    switch (segAt(current_)) {
+    case Seg::Hour:
+        if (twelve_) {
+            if (v < 1 || v > 12) return false;
+            t.hour = v % 12 + (t.hour >= 12 ? 12 : 0);
+        } else {
+            if (v > 23) return false;
+            t.hour = v;
+        }
+        return true;
+    case Seg::Minute:
+        if (v > 59) return false;
+        t.minute = v;
+        return true;
+    case Seg::Second:
+        if (v > 59) return false;
+        t.second = v;
+        return true;
+    case Seg::AmPm: return false;
+    }
+    return false;
+}
+
+void TimeField::typeChar(char32_t c) {
+    const Seg seg = segAt(current_);
+    const double now = context() ? context()->time() : 0.0;
+    if (pending_ >= 0 && now - pendingAt_ > kTypePause) pending_ = -1;
+    if (seg == Seg::AmPm) {
+        pending_ = -1;
+        if (c >= 128) return;
+        const char lc = lowerAscii(static_cast<char>(c));
+        TimeOfDay t = time_;
+        if (!am_.empty() && lowerAscii(am_[0]) == lc) t.hour %= 12;
+        else if (!pm_.empty() && lowerAscii(pm_[0]) == lc) t.hour = t.hour % 12 + 12;
+        else return;
+        userSet(t);  // user code
+        return;
+    }
+    if (c < '0' || c > '9') return;
+    const int d = static_cast<int>(c - '0');
+    const int hi = seg == Seg::Hour ? (twelve_ ? 12 : 23) : 59;
+    const int last = segmentCount() - 1;
+    TimeOfDay t = time_;
+    if (pending_ >= 0) {
+        const int v = pending_ * 10 + d;
+        pending_ = -1;
+        if (setTyped(v, t)) {
+            current_ = std::min(current_ + 1, last);
+            invalidatePaint();
+            userSet(t);  // user code
+            return;
+        }
+        // Past the range: the digit starts the segment again, below.
+    }
+    if (d * 10 > hi) {  // no two-digit value starts with it: set, and on
+        if (!setTyped(d, t)) return;
+        current_ = std::min(current_ + 1, last);
+        invalidatePaint();
+        userSet(t);  // user code
+        return;
+    }
+    pending_ = d;
+    pendingAt_ = now;
+    if (setTyped(d, t)) userSet(t);  // user code (a 12-hour 0 waits for its second digit)
+}
+
+TextInputOptions TimeField::textInputOptions() const {
+    TextInputOptions o;
+    o.kind = TextInputKind::Number;
+    o.autocorrect = false;
+    return o;
+}
+
+void TimeField::focusChanged(bool gained) {
+    if (!gained) pending_ = -1;
+    wheel_ = 0;
+}
+
+bool TimeField::handleEvent(const Event& e) {
+    if (const auto* pe = std::get_if<PointerEvent>(&e)) {
+        if (pe->action != PointerAction::Down || pe->button != 0 || !enabled()) return false;
+        for (int i = 0; i < segmentCount(); ++i)
+            if (segmentRect(i).contains(pe->pos)) setCurrentSegment(i);
+        return true;
+    }
+    if (const auto* se = std::get_if<ScrollEvent>(&e)) {
+        if (!hasFocus() || !enabled()) return false;  // the wheel scrolls the page otherwise
+        wheel_ += se->delta.y;
+        const float whole = std::trunc(wheel_);
+        if (whole == 0) return true;
+        wheel_ -= whole;
+        step(static_cast<int>(whole));  // user code
+        return true;
+    }
+    if (const auto* ti = std::get_if<TextInputEvent>(&e)) {
+        if (!hasFocus() || !enabled()) return false;
+        // A timeChanged slot may remove this field: the rest of the text is dropped then.
+        for (const char ch : ti->utf8) {
+            const auto u = static_cast<unsigned char>(ch);
+            if (u >= 128) continue;  // no segment takes a non-ASCII character
+            if (removalPendingFor(*this)) break;
+            typeChar(u);  // user code
+        }
+        return true;
+    }
+    const auto* k = std::get_if<KeyEvent>(&e);
+    if (!k || !k->down || !enabled()) return false;
+    if (k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
+    switch (k->key) {
+    case Key::Left:
+        pending_ = -1;
+        setCurrentSegment(std::max(current_ - 1, 0));
+        return true;
+    case Key::Right:
+        pending_ = -1;
+        setCurrentSegment(std::min(current_ + 1, segmentCount() - 1));
+        return true;
+    case Key::Up: step(1); return true;    // user code
+    case Key::Down: step(-1); return true;  // user code
+    default: return false;
+    }
+}
+
+// --- Paint ---------------------------------------------------------------------------------------
+
+const Style& TimeField::segmentStyle(WidgetStates state) const {
+    const Theme& th = theme();
+    if (cache_.theme != &th || cache_.generation != th.generation() || cache_.skins != codeSkinVersion() ||
+        cache_.tag != tag()) {
+        cache_.theme = &th;
+        cache_.generation = th.generation();
+        cache_.skins = codeSkinVersion();
+        cache_.tag = tag();
+        for (auto& s : cache_.styles) s.reset();
+    }
+    state &= WidgetState::Focused | WidgetState::Disabled;
+    const std::size_t index = (state.has(WidgetState::Focused) ? 1u : 0u) | (state.has(WidgetState::Disabled) ? 2u : 0u);
+    std::optional<Style>& slot = cache_.styles[index];
+    if (!slot) slot = resolvePartIn(th, state, 0);  // the theme, then the code skins
+    return *slot;
+}
+
+void TimeField::paintContent(Painter& p) {
+    TextOptions opts;
+    const Rect c = bounds().inset(style().padding);
+    const std::array<Piece, 4> pieces = layoutSegments();
+    const WidgetStates base = state() & WidgetState::Disabled;
+    const bool hasRing = hasAnyFocus();
+    for (int i = 0; i < segmentCount(); ++i) {
+        const Piece pc = pieces[static_cast<std::size_t>(i)];
+        if (i > 0) {  // the separator before the segment
+            const Piece prev = pieces[static_cast<std::size_t>(i - 1)];
+            const Rect sep{c.x + prev.x + prev.w, c.y, pc.x - prev.x - prev.w, positiveOr0(c.h)};
+            if (segAt(i) != Seg::AmPm)
+                detail::paintText(p, *this, style(), ":", sep, style().foreground, opts, Align::Center);
+        }
+        WidgetStates st = base;
+        if (hasRing && i == current_) st |= WidgetState::Focused;
+        const Style& s = segmentStyle(st);
+        const Rect box{c.x + pc.x, c.y, pc.w, positiveOr0(c.h)};
+        {
+            detail::PartEffects fx(p, *this, 1, box, s);
+            detail::paintSkinOrFill(p, *this, 1, box, s, s.radius);
+        }
+        detail::paintText(p, *this, s, segmentText(i), box.inset(s.padding), s.foreground, opts, Align::Center);
+    }
+}
+
+// --- Accessibility -------------------------------------------------------------------------------
+
+void TimeField::describeAccessibility(AccessInfo& out) const {
+    Widget::describeAccessibility(out);
+    out.role = AccessRole::SpinButton;
+    if (out.name.empty()) out.name = "Time";  // focusable: a screen reader needs a name
+    out.value = text();
+    if (out.description.empty()) {
+        switch (segAt(current_)) {
+        case Seg::Hour: out.description = "Hours"; break;
+        case Seg::Minute: out.description = "Minutes"; break;
+        case Seg::Second: out.description = "Seconds"; break;
+        case Seg::AmPm: out.description = "AM/PM"; break;
+        }
+    }
+    if (enabled()) {
+        out.actions.add(AccessAction::Increment);
+        out.actions.add(AccessAction::Decrement);
+    }
+}
+
+bool TimeField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    switch (action) {
+    case AccessAction::Increment:
+    case AccessAction::Decrement:
+        if (!enabled()) return false;
+        step(action == AccessAction::Increment ? 1 : -1);  // user code
+        return true;
+    default: return Widget::performAccessibilityAction(action, args);
+    }
+}
+
+}  // namespace wb

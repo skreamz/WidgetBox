@@ -181,6 +181,9 @@ void addRules(Theme& t) {
         t.rule({type, "", WidgetState::Focused}, {.border = p.primary});
         t.rule({type, "", WidgetState::Disabled}, {.foreground = p.textMuted});
         t.rule({type, "", WidgetState::ReadOnly}, {.background = p.surface});  // nothing to type into
+        // Text it cannot accept (TextField::setInvalidReason): after focus and hover, so it shows
+        // through both.
+        t.rule({type, "", WidgetState::Invalid}, {.border = p.danger});
         t.rule({type, "", {}, "selection"}, {.background = selection});
         t.rule({type, "", {}, "placeholder"}, {.foreground = p.textMuted});
     }
@@ -502,6 +505,34 @@ void addRules(Theme& t) {
     t.rule({"CalendarButton", "", WidgetState::Hovered}, {.background = highlight});
     t.rule({"CalendarButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"CalendarButton", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    // DateField (batch 7): a transparent row of its TextField (styled by the TextField rules, with
+    // :invalid for an unparsable date) and a flat calendar button.
+    t.rule({"DateField"}, {.background = Color{0, 0, 0, 0}});
+    t.rule({"DateFieldButton"}, {.background = Color{0, 0, 0, 0},
+                                 .foreground = p.text,
+                                 .radius = k.radiusSm,
+                                 .transitionSeconds = k.transitionSeconds});
+    t.rule({"DateFieldButton", "", WidgetState::Hovered}, {.background = highlight});
+    t.rule({"DateFieldButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
+    t.rule({"DateFieldButton", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    // TimeField (batch 7): a TextField's box; the current segment filled with the selection
+    // colour while the field has focus.
+    t.rule({"TimeField"}, {.background = p.background,
+                           .foreground = p.text,
+                           .border = p.border,
+                           .borderWidth = 1.f,
+                           .radius = k.radiusSm,
+                           .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
+                           .transitionSeconds = k.transitionSeconds});
+    t.rule({"TimeField", "", WidgetState::Hovered}, {.border = p.textMuted});
+    t.rule({"TimeField", "", WidgetState::Focused}, {.border = p.primary});
+    t.rule({"TimeField", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"TimeField", "", {}, "segment"}, {.background = Color{0, 0, 0, 0},
+                                            .foreground = p.text,
+                                            .radius = k.radiusSm,
+                                            .padding = Insets{1, 0, 1, 0}});
+    t.rule({"TimeField", "", WidgetState::Focused, "segment"}, {.background = selection});
+    t.rule({"TimeField", "", WidgetState::Disabled, "segment"}, {.foreground = p.textMuted});
     // Docking (2c-1): the areas on the background (DockSpace, the main one, has its own type);
     // each stack a bordered surface; an empty main area's "Drop panels here" muted; panels
     // transparent over their stack.

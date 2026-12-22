@@ -147,6 +147,7 @@ TextField:hover { border-color: $text-muted }
 TextField:focus { border-color: $primary }
 TextField:disabled { color: $text-muted }
 TextField:readonly { background: $surface }  // read-only: nothing to type into
+TextField:invalid { border-color: $danger }  // text it cannot accept, through focus and hover
 TextField::selection { background: alpha($primary, 40%) }
 TextField::placeholder { color: $text-muted }
 // A subclass with its own type name repeats TextField's rules.
@@ -158,6 +159,7 @@ NumberField:hover { border-color: $text-muted }
 NumberField:focus { border-color: $primary }
 NumberField:disabled { color: $text-muted }
 NumberField:readonly { background: $surface }
+NumberField:invalid { border-color: $danger }
 NumberField::selection { background: alpha($primary, 40%) }
 NumberField::placeholder { color: $text-muted }
 ComboBox {
@@ -168,6 +170,7 @@ ComboBox:hover { border-color: $text-muted }
 ComboBox:focus { border-color: $primary }
 ComboBox:disabled { color: $text-muted }
 ComboBox:readonly { background: $surface }
+ComboBox:invalid { border-color: $danger }
 ComboBox::selection { background: alpha($primary, 40%) }
 ComboBox::placeholder { color: $text-muted }
 // The text editor (2e): TextField's look, its own scrollbar thumbs, and the current line, find
@@ -432,6 +435,25 @@ CalendarButton { background: transparent; color: $text; radius: $radius-sm; tran
 CalendarButton:hover { background: alpha($primary, 20%) }
 CalendarButton:pressed { background: mix($press-tint, $press-amount) }
 CalendarButton:disabled { color: $text-muted }
+// DateField: a transparent row of its TextField (TextField:invalid marks an unparsable date)
+// and a flat calendar button.
+DateField { background: transparent }
+DateFieldButton { background: transparent; color: $text; radius: $radius-sm; transition: $transition }
+DateFieldButton:hover { background: alpha($primary, 20%) }
+DateFieldButton:pressed { background: mix($press-tint, $press-amount) }
+DateFieldButton:disabled { color: $text-muted }
+// TimeField: a TextField's box; the current segment filled with the selection colour while
+// the field has focus.
+TimeField {
+  background: $background; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $control-pad-y $item-pad-x; transition: $transition;
+}
+TimeField:hover { border-color: $text-muted }
+TimeField:focus { border-color: $primary }
+TimeField:disabled { color: $text-muted }
+TimeField::segment { background: transparent; color: $text; radius: $radius-sm; padding: 0 1 }
+TimeField::segment:focus { background: alpha($primary, 40%) }
+TimeField::segment:disabled { color: $text-muted }
 // Docking: the areas on the background (DockSpace, the main one, has its own type); each
 // stack a bordered surface; an empty main area's "Drop panels here" muted; panels
 // transparent over their stack.

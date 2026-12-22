@@ -15,6 +15,7 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/crosshair.hpp"
+#include "widgetbox/date_field.hpp"
 #include "widgetbox/date_time.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/dock.hpp"
