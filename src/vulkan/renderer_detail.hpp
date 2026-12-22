@@ -551,6 +551,10 @@ struct PresenterAccess {
   static void injectSubmitFailure(Presenter& presenter, std::uint32_t n);
   // The next n acquires report VK_ERROR_SURFACE_LOST_KHR (instead of acquiring).
   static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n);
+  // The next n acquires report VK_TIMEOUT (instead of acquiring).
+  static void injectAcquireTimeout(Presenter& presenter, std::uint32_t n);
+  // The timeout (ns) the last real acquire passed to the driver; 0 before the first.
+  static std::uint64_t lastAcquireTimeout(const Presenter& presenter);
   // The next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
   static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n);
   // The next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.

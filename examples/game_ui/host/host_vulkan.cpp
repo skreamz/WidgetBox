@@ -281,8 +281,8 @@ public:
 
     // Starts a frame: waits on the slot's fence, (re)creates the swapchain and the scene's images
     // when needed, acquires an image and begins the slot's command buffer. False when there is
-    // nothing to draw into (no surface, a zero-size window, an out-of-date swapchain): the next
-    // frame retries.
+    // nothing to draw into (no surface, a zero-size window, an out-of-date swapchain, no image in
+    // time): the next frame retries.
     bool begin(wb::vulkan::Renderer& renderer, VkExtent2D windowPixels) {
         Slot& cur = slots_[slotIndex_];
         // The renderer's slot promise: the work recorded with this slot before has completed.
@@ -303,6 +303,8 @@ public:
     }
 
 private:
+    static constexpr std::uint64_t kAcquireTimeoutNs = 250'000'000;  // a quarter of a second
+
     bool acquire(wb::vulkan::Renderer& renderer, VkExtent2D windowPixels) {
         Slot& cur = slots_[slotIndex_];
         if (windowPixels.width != lastWindowPixels_.width || windowPixels.height != lastWindowPixels_.height) {
@@ -314,8 +316,11 @@ private:
 
         const VkResult r = std::exchange(injectLost_, false)
                                ? VK_ERROR_SURFACE_LOST_KHR
-                               : vk_.vkAcquireNextImageKHR(d_, swapchain_, UINT64_MAX, cur.acquired, VK_NULL_HANDLE,
-                                                           &image_);
+                               : vk_.vkAcquireNextImageKHR(d_, swapchain_, kAcquireTimeoutNs, cur.acquired,
+                                                           VK_NULL_HANDLE, &image_);
+        // Some Android drivers never return from an unbounded acquire when the surface goes at the
+        // wrong moment, which would stop the event pump too: no image in time skips the frame.
+        if (r == VK_TIMEOUT || r == VK_NOT_READY) return false;
         if (r == VK_ERROR_OUT_OF_DATE_KHR) {
             outOfDate_ = true;
             return false;

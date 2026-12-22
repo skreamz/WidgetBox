@@ -164,7 +164,7 @@ For apps without an engine, `Presenter::create(device, renderer, info)` presents
 | Status | Meaning |
 |---|---|
 | `Presented` | Drawn and queued for presentation. |
-| `Skipped` | Nothing recorded: paused, no surface or swapchain, a zero extent or an empty frame. |
+| `Skipped` | Nothing recorded: paused, no surface or swapchain, a zero extent or an empty frame. Also when no swapchain image came within a quarter of a second (the frame's texture work was still submitted): present the next frame as usual. |
 | `OutOfDate` | The swapchain was out of date and has been recreated (the frame's texture work was still submitted). Present the next frame. |
 | `DeviceLost` | Recover as in section 10. |
 | `SurfaceLost` | The surface reported `VK_ERROR_SURFACE_LOST_KHR` (acquire, present or swapchain creation, the surface-format query included). The swapchain is gone and the surface forgotten, as after `surfaceLost()`, and `present` skips until `setSurface`. Nothing else is lost. |
@@ -173,6 +173,7 @@ For apps without an engine, `Presenter::create(device, renderer, info)` presents
 - **Formats.** SDR picks `B8G8R8A8_UNORM` or `R8G8B8A8_UNORM` in `SRGB_NONLINEAR`. With `hdr`, it picks `R16G16B16A16_SFLOAT` in `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT` when the surface offers it (`hdrActive()`), and SDR otherwise.
 - **Present modes.** `vsync` uses FIFO. Without it, the Presenter takes MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
 - **Transform.** Swapchains use the IDENTITY pre-transform, so a rotated Android surface reports `SUBOPTIMAL`. That recreates the swapchain only when the extent changed, never on every frame.
+- **Bounded acquire.** `present` waits at most a quarter of a second for a swapchain image. Some Android drivers never return from an unbounded acquire when the surface goes at the wrong moment, which would stop the app's event pump with it. In embedded mode, don't acquire with `UINT64_MAX` either: treat `VK_TIMEOUT` and `VK_NOT_READY` as "skip this frame". Android 9 and earlier ignore a finite acquire timeout, so the bound only helps on Android 10 and later.
 - **One Presenter per Renderer.** A second `Presenter::create` on the same renderer fails, because each Presenter waits only for its own fences and the slot promise would break. Several windows, each with its own Presenter, sharing one renderer, are not supported.
 
 ## 10. Device loss
