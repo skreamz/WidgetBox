@@ -1331,7 +1331,16 @@ wait_for 'WB_SMOKE frame-after-resume' "$MARKER_TIMEOUT"
 #     system may already have sent some (HOME in step 5 sends TRIM_MEMORY_UI_HIDDEN).
 trims=$(count 'WB_SMOKE low-memory freed=')
 drawn=$(count 'WB_SMOKE frame-after-low-memory')
-adbx shell am send-trim-memory "$PACKAGE" RUNNING_LOW
+# The system lowers the process's recorded trim level only once it has seen the return to the
+# front, which can lag the first frame: until then it refuses a level below the one HOME sent
+# ("Unable to set a higher trim level than current level"). Retried for a while; any other
+# failure stops the run.
+for attempt in $(seq 1 20); do
+  out=$(adbx shell am send-trim-memory "$PACKAGE" RUNNING_LOW 2>&1) && ! grep -q Exception <<<"$out" && break
+  grep -q 'Unable to set a higher trim level' <<<"$out" || die "send-trim-memory failed: $out"
+  ((attempt < 20)) || die "the system still refused RUNNING_LOW after 20 s: $out"
+  sleep 1
+done
 wait_count 'WB_SMOKE low-memory freed=' $((trims + 1)) "$MARKER_TIMEOUT"
 line=$(logs | tr -d '\r' | grep -E 'WB_SMOKE low-memory freed=' | tail -n 1)
 grep -qE 'WB_SMOKE low-memory freed=[1-9]' <<<"$line" || die "the trim after resume freed nothing: $line"
