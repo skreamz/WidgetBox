@@ -56,6 +56,7 @@ struct Fixture {
 
     explicit Fixture(std::string_view text = {}) : win(ctx.createWindow({.size{600, 400}})) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         te.layout().stretch = 1;
         te.onEdited([this] { ++edits; });

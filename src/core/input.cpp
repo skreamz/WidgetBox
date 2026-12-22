@@ -185,6 +185,12 @@ bool redirectable(const Event& e) {
            std::holds_alternative<GamepadAxisEvent>(e);
 }
 
+// Modifiers::primary by the Context's Apple setting at delivery, whatever was queued.
+void fillPrimary(Event& e, bool apple) {
+    if (auto* k = std::get_if<KeyEvent>(&e)) k->mods.primary = primaryModifier(k->mods, apple);
+    else if (auto* p = std::get_if<PointerEvent>(&e)) p->mods.primary = primaryModifier(p->mods, apple);
+}
+
 constexpr float kStickSwitch = 0.5f;
 constexpr float kMouseSwitchTravel = 8.0f;  // layout units
 
@@ -248,6 +254,7 @@ void Context::routeEvents() {
                     routeGamepadDevice(*d);
                     continue;
                 }
+                fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (it == windowPtrs_.end()) {

@@ -61,6 +61,7 @@ struct Fixture {
 
     explicit Fixture(std::string_view text = {}, bool fill = true) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         if (fill) te.layout().stretch = 1;
         te.onEdited([this] { ++edits; });
@@ -83,8 +84,12 @@ struct Fixture {
         te.focus();
         ctx.update(0);
     }
-    // Whether the TextEdit itself consumes the key (it must have focus).
-    bool consumes(Key k, wb::Modifiers m = {}) { return te.handleEvent(wb::KeyEvent{k, true, false, m}); }
+    // Whether the TextEdit itself consumes the key (it must have focus). Called directly, so
+    // primary is filled here as the Context would.
+    bool consumes(Key k, wb::Modifiers m = {}) {
+        m.primary = wb::primaryModifier(m, ctx.appleModifiers());
+        return te.handleEvent(wb::KeyEvent{k, true, false, m});
+    }
 };
 
 // Solid axis-aligned rects of colour c in the draw list (Painter::fillRect's two triangles).
@@ -399,9 +404,13 @@ TEST_CASE("Primary+Y and Primary+Shift+Z redo") {
     f.key(Key::Y, ctrl());  // nothing left to redo
     CHECK(f.te.text() == "ab\n");
     CHECK(f.edits == 6);
-    // Cmd stands in for Ctrl; Alt alone is left to routing.
+    // Cmd is Primary only with Apple modifiers; Alt alone is left to routing.
+    f.key(Key::Z, {.super = true});
+    CHECK(f.te.text() == "ab\n");
+    f.ctx.setAppleModifiers(true);
     f.key(Key::Z, {.super = true});
     CHECK(f.te.text() == "ab");
+    f.ctx.setAppleModifiers(false);
     CHECK_FALSE(f.consumes(Key::Z, {.alt = true}));
     CHECK_FALSE(f.consumes(Key::Y, {.alt = true}));
     // The public calls.

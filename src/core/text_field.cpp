@@ -796,7 +796,7 @@ bool TextField::handleKey(const KeyEvent& k) {
         }
     }
     // Ctrl+Alt is AltGr on Windows layouts: those keys type text, never a shortcut.
-    const bool shortcut = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
+    const bool shortcut = k.mods.primary && !k.mods.alt;
     const bool shift = k.mods.shift;
     const auto& s = stops();
     const std::size_t i = stopIndex(caret_);

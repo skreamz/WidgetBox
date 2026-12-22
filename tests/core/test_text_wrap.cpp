@@ -65,6 +65,7 @@ struct Fixture {
     explicit Fixture(std::string_view text = {}, float w = 100, wb::WrapMode mode = wb::WrapMode::Viewport)
         : win(ctx.createWindow({.size{w, 400}})), col(win.root().add<wb::Column>()), te(col.add<wb::TextEdit>()) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         te.setWrapMode(mode);
         te.setHeightInLines(1, 0);  // measure() then counts every row

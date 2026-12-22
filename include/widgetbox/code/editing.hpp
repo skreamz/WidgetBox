@@ -102,7 +102,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/// The line commands' keys (Primary is Ctrl or Cmd, without Alt): Alt+Up/Alt+Down moveLines,
+/// The line commands' keys (Primary is Modifiers::primary, without Alt): Alt+Up/Alt+Down moveLines,
 /// Primary+Shift+D duplicateLines, Primary+/ toggleLineComment and Primary+Shift+/
 /// toggleBlockComment with the lexer's config(). Alt+Up/Down are consumed even at the document's
 /// edge (where they do nothing); Shift+Alt+Up/Down stay TextEdit's add-caret keys. In read-only

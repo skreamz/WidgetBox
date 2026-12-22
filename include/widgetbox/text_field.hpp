@@ -47,8 +47,8 @@ enum class ReturnAction : std::uint8_t {
 /// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
 /// typed text (TextInputEvent) is cleaned the same way.
 ///
-/// Keys (while focused; the shortcut modifier is ctrl or super/Cmd, without alt: ctrl+alt is
-/// AltGr, which types text):
+/// Keys (while focused; the shortcut modifier is Modifiers::primary, ctrl or Cmd by
+/// Context::appleModifiers(), without alt: ctrl+alt is AltGr, which types text):
 /// - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
 ///   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
 /// - Backspace/Delete remove the selection, else one stop (the shortcut: one word).

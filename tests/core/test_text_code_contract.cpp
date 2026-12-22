@@ -93,6 +93,7 @@ struct Fixture {
     explicit Fixture(std::string_view text = {}, wb::Size size = {600, 400})
         : win(ctx.createWindow({.size = size})), col(win.root().add<wb::Column>()), te(col.add<wb::TextEdit>()) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         ctx.setTheme(contractTheme());
         te.setText(text);
         te.layout().stretch = 1;

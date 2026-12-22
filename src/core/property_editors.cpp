@@ -214,7 +214,7 @@ private:
     class CommitKey final : public TextEditPlugin {
     public:
         bool keyDown(TextEdit& te, const KeyEvent& k) override {
-            const bool primary = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
+            const bool primary = k.mods.primary && !k.mods.alt;
             if (!k.down || k.key != Key::Enter || !primary || te.composing()) return false;
             static_cast<PropertyTextEditor&>(te).commit();
             return true;

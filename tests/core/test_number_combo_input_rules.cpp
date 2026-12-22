@@ -78,6 +78,7 @@ struct NumberFixture : Base {
 
     NumberFixture() {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         nf.layout().crossAlign = wb::Align::Start;
         label.layout().crossAlign = wb::Align::Start;
         nf.setValue(5);
@@ -102,6 +103,7 @@ struct ComboFixture : Base {
 
     ComboFixture() {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         cb.layout().crossAlign = wb::Align::Start;
         cb.setText("Medium");
         cb.onItemChosen([this](std::size_t i) { log.push_back("chosen:" + std::to_string(i)); })

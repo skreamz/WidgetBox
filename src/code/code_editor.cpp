@@ -46,7 +46,7 @@ bool CodeEditor::Impl::Plugin::keyDown(TextEdit&, const KeyEvent& k) {
 // offers definitions (read now: P10); otherwise the press is the TextEdit's.
 bool CodeEditor::Impl::Plugin::pointerDown(TextEdit&, const PointerEvent& e, TextPosition at) {
     if (!ed || !ed->te) return false;
-    if (e.button != 0 || !(e.mods.ctrl || e.mods.super) || e.mods.alt || e.mods.shift) return false;
+    if (e.button != 0 || !e.mods.primary || e.mods.alt || e.mods.shift) return false;
     Impl* d = ed;
     Guard g(d->te);
     const auto a = d->alive;

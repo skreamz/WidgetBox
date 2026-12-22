@@ -210,7 +210,7 @@ bool CodeEditor::Impl::completionKey(const KeyEvent& k) {
         }
         return false;
     }
-    const bool primaryMod = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
+    const bool primaryMod = k.mods.primary && !k.mods.alt;
     if (k.key == Key::Space && primaryMod && !k.mods.shift) return self.triggerCompletion();
     if (!comp.active) return false;
     if (k.key == Key::Escape) {

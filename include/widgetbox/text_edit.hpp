@@ -202,7 +202,8 @@ private:
 /// or by another view stays before the inserted text). The document's reset (setText) collapses
 /// the selections to {0, 0} and ends a drag.
 ///
-/// Keys (while focused; Primary is Ctrl or Super/Cmd, without Alt, as in TextField):
+/// Keys (while focused; Primary is Modifiers::primary, Ctrl or Cmd by Context::appleModifiers(),
+/// without Alt, as in TextField):
 /// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line
 /// ends; Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's
 /// first non-blank, then to column 0, and on a continuation row to the row's start; End goes to

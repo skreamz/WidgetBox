@@ -1868,7 +1868,7 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         }
     }
     // Ctrl+Alt is AltGr on Windows layouts: never a shortcut.
-    const bool primaryMod = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
+    const bool primaryMod = k.mods.primary && !k.mods.alt;
     const bool altOnly = k.mods.alt && !k.mods.ctrl && !k.mods.super;
     const bool anyMod = k.mods.ctrl || k.mods.super || k.mods.alt;
     const bool shift = k.mods.shift;

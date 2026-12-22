@@ -130,7 +130,7 @@ An edit with `recordUndo = false` is not recorded. Whether the history survives 
 
 ## 3. Keys and gestures
 
-Primary is Ctrl, or Cmd in Apple modifier mode (`Context::appleModifiers()`), without Alt, as in TextField. Keys act while the TextEdit is focused.
+Primary is Ctrl, or Cmd in Apple modifier mode (`Context::appleModifiers()`), without Alt, as in TextField. It is `Modifiers::primary`, which the Context fills on every key and pointer event it delivers, so a widget of your own can check `e.mods.primary` for the same rule. Keys act while the TextEdit is focused.
 
 ### Moving and selecting
 

@@ -61,6 +61,7 @@ struct Fixture {
     explicit Fixture(std::string_view text = {}, float width = 600)
         : win(ctx.createWindow({.size{width, 400}})) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         te.layout().stretch = 1;
         te.onEdited([this] { ++edits; });
@@ -90,8 +91,12 @@ struct Fixture {
         ptr(PointerAction::Move, to, m, button);
         ptr(PointerAction::Up, to, m, button);
     }
-    // Whether the TextEdit itself consumes the key.
-    bool consumes(Key k, wb::Modifiers m = {}) { return te.handleEvent(wb::KeyEvent{k, true, false, m}); }
+    // Whether the TextEdit itself consumes the key. Called directly, so primary is filled here as
+    // the Context would.
+    bool consumes(Key k, wb::Modifiers m = {}) {
+        m.primary = wb::primaryModifier(m, ctx.appleModifiers());
+        return te.handleEvent(wb::KeyEvent{k, true, false, m});
+    }
     // The window point of a column's stop on an unscrolled row, vertically in the row's middle.
     static wb::Vec2 at(std::size_t line, float column) {
         return {kX + column * kCell, kY + (static_cast<float>(line) + 0.5f) * kLine};

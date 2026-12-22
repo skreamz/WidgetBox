@@ -44,6 +44,7 @@ struct Fixture {
 
     explicit Fixture(std::string text = {}) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         tf.setText(std::move(text));
         tf.layout().crossAlign = wb::Align::Start;
         other.layout().crossAlign = wb::Align::Start;
@@ -133,6 +134,7 @@ struct ScrollFixture {
 
     ScrollFixture() {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         sa.layout().preferred = wb::Size{200, 100};
         sa.layout().crossAlign = wb::Align::Start;
         tf.layout().crossAlign = wb::Align::Start;
@@ -263,9 +265,12 @@ TEST_CASE("Left and Right move by stop, Shift extends, Home and End jump") {
 }
 
 TEST_CASE("shortcut Left, Right and Backspace work on words") {
-    for (wb::Modifiers m : {wb::Modifiers{.ctrl = true}, wb::Modifiers{.super = true}}) {
-        CAPTURE(m.ctrl);
+    // Primary: Ctrl, or Cmd with Apple modifiers.
+    for (const bool apple : {false, true}) {
+        CAPTURE(apple);
+        const wb::Modifiers m = apple ? wb::Modifiers{.super = true} : wb::Modifiers{.ctrl = true};
         Fixture f("hello big, world");
+        f.ctx.setAppleModifiers(apple);
         f.focusByClick();
         CHECK(f.tf.caret() == 16);
         f.key(Key::Left, m);
@@ -302,7 +307,9 @@ TEST_CASE("select all, copy, cut and paste use the platform clipboard") {
     CHECK(f.tf.text() == "hellohello");
     CHECK(f.tf.caret() == 10);
     f.tf.setSelection(0, 5);
+    f.ctx.setAppleModifiers(true);  // Cmd is Primary
     f.key(Key::X, {.super = true});
+    f.ctx.setAppleModifiers(false);
     CHECK(f.platform.clipboard == "hello");
     CHECK(f.tf.text() == "hello");
     CHECK(f.tf.caret() == 0);
@@ -347,7 +354,9 @@ TEST_CASE("undo reverts a run of typing in one step and redo restores it") {
     CHECK(f.tf.text() == "x");
     f.key(Key::Z, {.shift = true, .ctrl = true});
     CHECK(f.tf.text() == "xabc");
+    f.ctx.setAppleModifiers(true);  // Cmd is Primary
     f.key(Key::Z, {.shift = true, .super = true});
+    f.ctx.setAppleModifiers(false);
     CHECK(f.tf.text() == "xabdc");
     CHECK(f.changes == std::vector<std::string>{"xa", "xab", "xabc", "xabdc", "xabc", "x", "xabc", "xabdc"});
     // A new edit clears redo; setText clears the whole history.
@@ -635,6 +644,7 @@ TEST_CASE("Escape, Tab, Up and Down are not consumed") {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     auto& win = ctx.createWindow({.size{400, 200}});
     auto& sink = win.root().add<KeySink>();
     auto& tf = sink.add<wb::TextField>("abc");
@@ -1006,6 +1016,7 @@ TEST_CASE("reservedInsets narrows the text box") {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     wb::Window& win = ctx.createWindow({.size{400, 200}});
     wb::Column& col = win.root().add<wb::Column>();
     wb::TextField& plain = col.add<wb::TextField>("abcdef");
@@ -1070,6 +1081,7 @@ TEST_CASE("a password field consumes Shortcut+C and Shortcut+X") {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     wb::Window& win = ctx.createWindow({.size{400, 200}});
     KeySink& sink = win.root().add<KeySink>();
     wb::TextField& tf = sink.add<wb::TextField>("abc");

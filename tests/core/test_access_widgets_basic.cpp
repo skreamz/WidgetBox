@@ -42,7 +42,10 @@ struct Fixture {
     wb::Column& col = win.root().add<wb::Column>();
     wb::test::RecordingAccessBridge bridge;
 
-    Fixture() { ctx.setPlatform(&platform); }
+    Fixture() {
+        ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
+    }
     void frame() {
         ctx.update(0);
         ctx.render();

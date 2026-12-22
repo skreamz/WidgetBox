@@ -55,6 +55,7 @@ struct Fixture {
 
     explicit Fixture(std::vector<Thing> t) : things(std::move(t)) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         grid.setSearchVisible(false);
         grid.onEditBegun([this](const PropertyEdit& e) { begun.push_back(e); });
         grid.onEditEnded([this](const PropertyEdit&, bool c) { ended.push_back(c); });

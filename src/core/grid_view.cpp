@@ -29,8 +29,6 @@ Rect spanning(Vec2 a, Vec2 b) {
     return {std::min(a.x, b.x), std::min(a.y, b.y), std::abs(a.x - b.x), std::abs(a.y - b.y)};
 }
 
-bool primaryOf(const Context* c, const Modifiers& m) { return c && c->appleModifiers() ? m.super : m.ctrl; }
-
 }  // namespace
 
 GridView::GridView() : ItemView("GridCell") { ItemView::setDropOnItems(true); }
@@ -258,7 +256,7 @@ bool GridView::handleItemKey(const KeyEvent& k) {
     case Key::PageDown: to = cur ? byRows(true, page) : 0; break;
     default: return false;
     }
-    moveCurrent(*to, m.shift, primaryOf(ctx, m));
+    moveCurrent(*to, m.shift, m.primary);
     return true;
 }
 
@@ -309,7 +307,7 @@ bool GridView::handleMarquee(const PointerEvent& p) {
         }
         if (!capturePointer(p)) return false;
         marquee_ = Marquee{p.type, p.pointerId, p.pos - contentOrigin(), p.pos,
-                           primaryOf(context(), p.mods) ? selection() : ItemSelection{}, selection()};
+                           p.mods.primary ? selection() : ItemSelection{}, selection()};
         invalidatePaint();
         applyMarquee();
         return true;

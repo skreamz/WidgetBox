@@ -36,6 +36,7 @@ struct Fixture {
 
     explicit Fixture(std::string text = {}) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         tf.setText(std::move(text));
         tf.layout().crossAlign = wb::Align::Start;
         other.layout().crossAlign = wb::Align::Start;
@@ -257,6 +258,7 @@ TEST_CASE("only the focused widget's textInputArea is asked for") {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     wb::Window& win = ctx.createWindow({.size{400, 200}});
     auto& row = win.root().add<wb::Row>();
     auto& a = row.add<CountingField>();
@@ -391,6 +393,7 @@ TEST_CASE("a deferred error wins over a throwing setTextInputArea") {
     } p;
     wb::Context ctx;
     ctx.setPlatform(&p);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     wb::Window& main = ctx.createWindow({.size{400, 200}});
     wb::Window& extra = ctx.createWindow({.detached = true});
     auto& tf = main.root().add<wb::TextField>("ab");
@@ -433,6 +436,7 @@ TEST_CASE("setPlatform tells every window's text input, then rethrows the first 
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     auto& first = ctx.createWindow({.size{200, 100}});
     auto& second = ctx.createWindow({.size{200, 100}});
     auto& a = first.root().add<Input>();
@@ -465,6 +469,7 @@ TEST_CASE("Escape, PageUp and PageDown bubble during a composition") {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     auto& win = ctx.createWindow({.size{400, 200}});
     auto& sink = win.root().add<Sink>();
     auto& tf = sink.add<wb::TextField>("ab");

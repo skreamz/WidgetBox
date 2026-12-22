@@ -692,7 +692,6 @@ private:
     void contextSelect(std::size_t index);
     bool handleKeyDown(const KeyEvent& k);
     bool typeAhead(char c);
-    bool primaryHeld(const Modifiers& m) const;
     void activateCurrent();
 
     SelectionMode mode_ = SelectionMode::Single;

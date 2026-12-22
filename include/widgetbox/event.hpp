@@ -24,7 +24,17 @@ enum class PointerAction { Down, Up, Move, Cancel, Leave };
 ///   scrolls to the right, regardless of the platform's "natural scrolling" flag.
 
 /// The keyboard modifiers held. On Apple keyboards super is Cmd.
-struct Modifiers { bool shift = false, ctrl = false, alt = false, super = false; };
+struct Modifiers {
+    bool shift = false, ctrl = false, alt = false, super = false;
+    /// The platform's command modifier is held: ctrl, or super (Cmd) with
+    /// Context::appleModifiers() (primaryModifier). The Context sets it on every KeyEvent and
+    /// PointerEvent it delivers, whatever was queued, so hosts and tests may leave it unset.
+    bool primary = false;
+};
+
+/// The primary command modifier in m: super (Cmd) when apple is true (Context::appleModifiers()),
+/// else ctrl. Modifiers::primary and Shortcut's Primary both follow this rule.
+constexpr bool primaryModifier(const Modifiers& m, bool apple) noexcept { return apple ? m.super : m.ctrl; }
 
 /// A mouse, touch or pen event. pos is window-relative: platform logical units when queued,
 /// layout units (divided by userScale) when a widget's handleEvent sees it, in that widget's own

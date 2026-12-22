@@ -233,7 +233,7 @@ bool CodeEditor::Impl::askEach(const std::vector<std::shared_ptr<Service>>& aske
 
 bool CodeEditor::Impl::cardsKey(const KeyEvent& k) {
     sig.typed = 0;  // a key starts a new event; its text input (if any) comes after
-    const bool primary = (k.mods.ctrl || k.mods.super) && !k.mods.alt;
+    const bool primary = k.mods.primary && !k.mods.alt;
     if (k.key == Key::Escape && noMods(k.mods)) {
         // After the completion list (a dismissible popup takes Escape first): the hover card,
         // then the signature hint; the snippet session (priority 90) comes after them.
