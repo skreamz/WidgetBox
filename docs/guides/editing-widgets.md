@@ -397,6 +397,12 @@ helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); 
 win.setTooltipOnFocus(true);  // the keyboard and the pad see the same cards as the mouse
 ```
 
+**Refreshing the shown tooltip.** `Window::refreshTooltip()` rebuilds the tooltip that shows now, in place, when what it shows went out of date (the item in an inventory slot changed while its card shows). It keeps the anchor, the cause (hover, keyboard or gamepad focus, or `showTooltip` with its text, spot and side), the placement and every hide rule; a content factory runs again, and a factory that now returns null hides it. `Window::tooltipAnchor()` is the anchor of the tooltip shown now, or null.
+
+```cpp
+inventory.changed.connect([&] { win.refreshTooltip(); });  // the open card shows the new item
+```
+
 **A tooltip at a spot.** `Window::showTooltip(anchor, spot, side)` shows the anchor's own tooltip at a rect inside it, such as a chart's data point, instead of below the whole widget. The rect is in the anchor's own frame, like a `TooltipSpot`'s rect. `side` is `TooltipSide::Below` (the default) or `TooltipSide::Above`, and the tooltip flips to the other side when that side has more room. The programmatic rules above all apply. Calling it again for the same anchor moves the tooltip to the new spot and side without rebuilding it, so it doesn't flicker and a content factory runs only once. To change what the card says, update the widgets the factory made:
 
 ```cpp

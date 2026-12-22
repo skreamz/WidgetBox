@@ -596,6 +596,11 @@ void Window::showTooltip(Widget& anchor, Rect spot, TooltipSide side) {
     // The anchor's own tooltip shows from showTooltip already: moved, not rebuilt (no user code).
     // The same spot and side change nothing (no relayout), so a per-frame call stays idle.
     if (tooltipProgAnchor_ == &anchor && !tooltipProgText_ && tooltip_ && tooltip_->isOpen()) {
+        if (tooltip_->placement() == p && tooltip_->nearRect_ && *tooltip_->nearRect_ == at) return;
+        // A move is a new show: a pending hover or focus tooltip is cancelled (neither hides
+        // this programmatic one).
+        hideHoverTooltip();
+        hideFocusTooltip();
         if (tooltip_->placement() == p && tooltip_->nearRect_) tooltip_->moveNear(at);
         else tooltip_->openNear(anchor, at, p);
         return;
@@ -603,6 +608,54 @@ void Window::showTooltip(Widget& anchor, Rect spot, TooltipSide side) {
     Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
     hideTooltip();
     if (presentTooltip(anchor, &anchor, nullptr, at, TipCause::Programmatic, side)) tooltipProgAnchor_ = &anchor;
+}
+
+Widget* Window::tooltipAnchor() const {
+    return tooltip_ && tooltip_->isOpen() ? tooltip_->anchor() : nullptr;
+}
+
+void Window::refreshTooltip() {
+    if (!tooltip_ || !tooltip_->isOpen() || tearingDown_) return;
+    Context::DispatchGuard guard(*ctx_);  // a content factory may remove widgets or the window
+    if (Widget* a = tooltipProgAnchor_) {
+        std::optional<std::string> text = tooltipProgText_;
+        const std::optional<Rect> spot = tooltip_->nearRect_;
+        const TooltipSide side = tooltip_->placement() == Placement::Above ? TooltipSide::Above : TooltipSide::Below;
+        if (!text && !a->hasOwnTooltip()) {
+            hideTooltipPopup();
+            return;
+        }
+        if (presentTooltip(*a, text ? nullptr : a, text ? &*text : nullptr, spot, TipCause::Programmatic, side)) {
+            tooltipProgAnchor_ = a;
+            tooltipProgText_ = std::move(text);
+        }
+        return;
+    }
+    if (Widget* a = tooltipFocusAnchor_) {
+        const Widget* owner = tooltipOwnerFor(a);
+        if (!owner) {
+            hideTooltipPopup();
+            return;
+        }
+        if (presentTooltip(*a, owner, nullptr, std::nullopt, TipCause::Focus) && focusTipSource_ == a)
+            tooltipFocusAnchor_ = a;
+        return;
+    }
+    // A hover tooltip: its source stays the hovered widget while it shows.
+    Widget* src = tooltipSource_;
+    if (!src || tooltip_->anchor() != src) return;
+    if (tooltipSpot_) {
+        if (tooltipSpot_->text.empty()) return;
+        const TooltipSpot spot = *tooltipSpot_;
+        presentTooltip(*src, nullptr, &spot.text, spot.anchor, TipCause::Hover);
+        return;
+    }
+    const Widget* owner = tooltipOwnerFor(src);
+    if (!owner) {
+        hideTooltipPopup();
+        return;
+    }
+    presentTooltip(*src, owner, nullptr, std::nullopt, TipCause::Hover);
 }
 
 void Window::showTooltip(Widget& anchor, std::string text) {

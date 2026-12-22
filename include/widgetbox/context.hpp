@@ -439,9 +439,24 @@ public:
     /// anchor while that anchor's own tooltip shows from showTooltip moves the tooltip to the new
     /// spot and side without rebuilding it: no flicker, and a content factory does not run again
     /// (update the content widget it made to change what it shows); the same spot and side
-    /// change nothing, so calling it every frame costs no layout. Anything else showing (a
-    /// hover tooltip, another anchor's, a given text) is replaced, as by showTooltip(anchor).
+    /// change nothing at all, so calling it every frame costs no layout and leaves a pending
+    /// hover or focus tooltip waiting; a move cancels a pending one, as every showTooltip does.
+    /// Anything else showing (a hover tooltip, another anchor's, a given text) is replaced, as by
+    /// showTooltip(anchor).
     void showTooltip(Widget& anchor, Rect spot, TooltipSide side = TooltipSide::Below);
+    /// The anchor of the tooltip shown now (hover, focus or programmatic), or null when none
+    /// shows (a pending one does not count). A content tooltip's widget is a child of the shown
+    /// popup, so its parent() gives the popup's bounds while it shows.
+    Widget* tooltipAnchor() const;
+    /// Rebuilds the shown tooltip in place, for content that went out of date (an inventory slot
+    /// whose item changed): the same anchor and cause (hover, focus, or programmatic with its
+    /// given text, spot and side), its content made again by the anchor's factory (or its rich or
+    /// plain text read again; a hover tooltipAt spot keeps its text, which tooltipSpotsChanged
+    /// asks again), with the same placement and hide rules, and no timer touched. The old content
+    /// widget is retired as by a hide. Nothing happens when no tooltip shows. When the anchor no
+    /// longer has a tooltip, or the factory returns null, throws or removes the anchor, the
+    /// tooltip hides. A content factory runs inside the call.
+    void refreshTooltip();
     /// Tooltips on keyboard and gamepad focus. When on, a focus move that leaves focusVisible()
     /// true (Tab, the arrows, the D-pad; a key that turns the ring on, such as Enter or Space,
     /// counts for the widget already focused) starts a kTooltipDelay timer for the window's

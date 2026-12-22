@@ -1831,3 +1831,205 @@ TEST_CASE("showTooltip at the same spot and side again changes nothing") {
     CHECK(fac.made == 1);
     CHECK(shown(f.win));
 }
+
+// Window::tooltipAnchor and Window::refreshTooltip.
+
+TEST_CASE("tooltipAnchor is the shown tooltip's anchor, else null") {
+    Fixture f;
+    CHECK(f.win.tooltipAnchor() == nullptr);
+    f.hoverA();
+    CHECK(f.win.tooltipAnchor() == nullptr);  // pending is not shown
+    f.ctx.update(0.6);
+    CHECK(f.win.tooltipAnchor() == &f.a);
+    f.win.hideTooltip();
+    CHECK(f.win.tooltipAnchor() == nullptr);
+    f.win.showTooltip(f.b, "Given");
+    CHECK(f.win.tooltipAnchor() == &f.b);
+    f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10}, wb::TooltipSide::Above);
+    CHECK(f.win.tooltipAnchor() == &f.a);
+    f.a.remove();
+    CHECK(f.win.tooltipAnchor() == nullptr);
+}
+
+TEST_CASE("refreshTooltip with nothing shown does nothing") {
+    Fixture f;
+    Factory fac;
+    f.a.setTooltipContent(fac.fn());
+    f.win.refreshTooltip();
+    CHECK_FALSE(shown(f.win));
+    f.hoverA();
+    f.win.refreshTooltip();  // pending: still nothing, and the timer still runs
+    CHECK_FALSE(shown(f.win));
+    CHECK(fac.made == 0);
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(fac.made == 1);
+}
+
+TEST_CASE("refreshTooltip rebuilds a spot tooltip in place, keeping its spot, side and rules") {
+    Fixture f;
+    Factory fac;
+    f.a.setTooltipContent(fac.fn());
+    auto& low = place(f.canvas.add<wb::Button>("low"), 20, 200, 120, 240);
+    low.setTooltipContent(fac.fn());
+    f.ctx.update(0);
+    f.win.showTooltip(low, wb::Rect{60, 210, 10, 10}, wb::TooltipSide::Above);
+    f.ctx.update(0);
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    const wb::Rect before = t->bounds();
+    wb::Widget* first = fac.last;
+    f.win.refreshTooltip();
+    f.ctx.update(0);
+    CHECK(shown(f.win) == t);
+    CHECK(fac.made == 2);
+    CHECK(fac.gone == 1);
+    CHECK(fac.last != first);
+    CHECK(fac.last->parent() == t);
+    CHECK(t->bounds().center().x == doctest::Approx(before.center().x));
+    CHECK(bottom(t->bounds()) == doctest::Approx(210 - 4));
+    // Still programmatic: pointer moves, presses and keys leave it; a repeat call moves it.
+    ptr(f.ctx, f.win, PointerAction::Down, {390, 290});
+    ptr(f.ctx, f.win, PointerAction::Up, {390, 290});
+    f.ctx.update(1);
+    CHECK(shown(f.win) == t);
+    f.win.showTooltip(low, wb::Rect{80, 210, 10, 10}, wb::TooltipSide::Above);
+    CHECK(fac.made == 2);
+    f.win.hideTooltip();
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("refreshTooltip keeps a given text and rereads the anchor's own text") {
+    Fixture f;
+    f.win.showTooltip(f.b, "Given");
+    f.win.refreshTooltip();
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Given");
+    f.win.showTooltip(f.a);
+    f.win.refreshTooltip();
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Save");
+    CHECK(shown(f.win)->anchor() == &f.a);
+}
+
+TEST_CASE("refreshTooltip rebuilds a hover tooltip, which keeps the hover rules") {
+    Fixture f;
+    Factory fac;
+    f.a.setTooltipContent(fac.fn());
+    f.showA();
+    REQUIRE(fac.made == 1);
+    f.win.refreshTooltip();
+    f.ctx.update(0);
+    REQUIRE(shown(f.win));
+    CHECK(fac.made == 2);
+    CHECK(fac.gone == 1);
+    CHECK(f.win.tooltipAnchor() == &f.a);
+    // A hover change still hides it.
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0);
+    CHECK(fac.gone == 2);
+}
+
+TEST_CASE("refreshTooltip rebuilds a focus tooltip, which keeps the focus rules") {
+    Fixture f;
+    Factory fac;
+    f.win.setTooltipOnFocus(true);
+    f.a.setTooltipContent(fac.fn());
+    key(f.ctx, f.win, wb::Key::Tab);
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    f.win.refreshTooltip();
+    f.ctx.update(0);
+    REQUIRE(shown(f.win));
+    CHECK(fac.made == 2);
+    // A key that moves no focus leaves it (a focus tooltip); a focus change hides it.
+    key(f.ctx, f.win, wb::Key::A);
+    CHECK(shown(f.win));
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("refreshTooltip hides when the content is gone, and survives a factory that removes the anchor") {
+    Fixture f;
+    bool give = true;
+    int made = 0;
+    SUBCASE("a factory that now returns null hides it") {
+        f.a.setTooltipContent([&]() -> std::unique_ptr<wb::Widget> {
+            ++made;
+            return give ? std::make_unique<wb::Label>("x") : nullptr;
+        });
+        f.win.showTooltip(f.a);
+        REQUIRE(shown(f.win));
+        give = false;
+        f.win.refreshTooltip();
+        CHECK_FALSE(shown(f.win));
+        CHECK(f.win.tooltipAnchor() == nullptr);
+        CHECK(made == 2);
+    }
+    SUBCASE("a factory that removes the anchor during the refresh") {
+        f.a.setTooltipContent([&]() -> std::unique_ptr<wb::Widget> {
+            if (++made == 2) f.a.remove();
+            return std::make_unique<wb::Label>("x");
+        });
+        f.win.showTooltip(f.a);
+        REQUIRE(shown(f.win));
+        f.win.refreshTooltip();
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(1);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.paintWindow(f.win);
+        f.win.refreshTooltip();
+        f.win.hideTooltip();
+    }
+    SUBCASE("the anchor destroyed before the refresh") {
+        f.a.setTooltipContent([&] { return std::make_unique<wb::Label>("x"); });
+        f.win.showTooltip(f.a);
+        f.a.remove();
+        f.win.refreshTooltip();
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(1);
+    }
+    // A later hover tooltip still works.
+    f.b.setTooltip("B");
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "B");
+}
+
+TEST_CASE("showTooltip at a spot, moved, cancels pending hover and focus tooltips; the same spot does not") {
+    Fixture f;
+    f.b.setTooltip("B");
+    f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
+    SUBCASE("a pending hover tooltip, then a move") {
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        f.ctx.update(0.3);
+        f.win.showTooltip(f.a, wb::Rect{105, 25, 10, 10});
+        f.ctx.update(0.5);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->anchor() == &f.a);
+    }
+    SUBCASE("a pending focus tooltip, then a move") {
+        Factory fac;
+        f.a.setTooltipContent(fac.fn());  // hides the shown "Save" (the anchor's tooltip changed)
+        f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});  // built with the content: made 1
+        REQUIRE(fac.made == 1);
+        f.win.setTooltipOnFocus(true);
+        key(f.ctx, f.win, wb::Key::Tab);
+        REQUIRE(f.a.hasFocus());
+        f.ctx.update(0.3);
+        f.win.showTooltip(f.a, wb::Rect{105, 25, 10, 10});
+        f.ctx.update(0.5);
+        REQUIRE(shown(f.win));
+        CHECK(fac.made == 1);  // the focus timer was cancelled: nothing rebuilt the card
+    }
+    SUBCASE("the same spot again leaves a pending hover tooltip") {
+        ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+        f.ctx.update(0.3);
+        f.win.showTooltip(f.a, wb::Rect{95, 25, 10, 10});
+        f.ctx.update(0.3);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "B");
+    }
+}
