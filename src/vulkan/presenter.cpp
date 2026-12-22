@@ -24,6 +24,10 @@ namespace wb::vulkan {
 
 namespace {
 
+// The longest present waits for a swapchain image: a healthy swapchain hands one over within about
+// a frame, so this only ends a wait that would otherwise never return (see present's acquire).
+constexpr std::uint64_t kAcquireTimeoutNs = 250'000'000;
+
 std::uint64_t pack(VkExtent2D e) { return (std::uint64_t{e.width} << 32) | e.height; }
 VkExtent2D unpack(std::uint64_t v) {
   return {static_cast<std::uint32_t>(v >> 32), static_cast<std::uint32_t>(v & 0xFFFFFFFFu)};
@@ -105,6 +109,8 @@ struct Presenter::Impl {
   std::uint32_t injectedPresentOutOfDate = 0;  // PresenterAccess
   std::uint32_t injectedSubmitFailures = 0;    // PresenterAccess
   std::uint32_t injectedAcquireSurfaceLost = 0;  // PresenterAccess
+  std::uint32_t injectedAcquireTimeouts = 0;     // PresenterAccess
+  std::uint64_t lastAcquireTimeout = 0;          // PresenterAccess: the last real acquire's
   std::uint32_t injectedPresentSurfaceLost = 0;  // PresenterAccess
   std::uint32_t injectedFormatsSurfaceLost = 0;  // PresenterAccess
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;  // PresenterAccess
@@ -643,8 +649,21 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
   else if (injectedAcquireSurfaceLost > 0) {
     --injectedAcquireSurfaceLost;
     acquired = VK_ERROR_SURFACE_LOST_KHR;
-  } else acquired = dfn.vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
+  } else if (injectedAcquireTimeouts > 0) {
+    --injectedAcquireTimeouts;
+    acquired = VK_TIMEOUT;
+  } else {
+    lastAcquireTimeout = kAcquireTimeoutNs;
+    acquired = dfn.vkAcquireNextImageKHR(device, swapchain, kAcquireTimeoutNs, slot.acquired, VK_NULL_HANDLE, &image);
+  }
   if (acquired == VK_ERROR_DEVICE_LOST) return deviceLost();
+  if (acquired == VK_TIMEOUT || acquired == VK_NOT_READY) {
+    // No image in time: some Android drivers block in dequeueBuffer for good when the surface goes
+    // at the wrong moment, and an unbounded wait would stop the app's event pump with it. Nothing
+    // was signalled; the prepared texture work is submitted and the frame skipped.
+    const Status bare = submitBare(slot, slotIndex);
+    return bare == Status::OutOfDate ? Status::Skipped : bare;
+  }
   if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
     // The texture work prepare recorded is submitted anyway: the renderer counts it as applied
     // (or, when the submit fails, applies it again with a later frame).
@@ -928,6 +947,14 @@ void PresenterAccess::injectSubmitFailure(Presenter& presenter, std::uint32_t n)
 
 void PresenterAccess::injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n) {
   presenter.impl_->injectedAcquireSurfaceLost += n;
+}
+
+void PresenterAccess::injectAcquireTimeout(Presenter& presenter, std::uint32_t n) {
+  presenter.impl_->injectedAcquireTimeouts += n;
+}
+
+std::uint64_t PresenterAccess::lastAcquireTimeout(const Presenter& presenter) {
+  return presenter.impl_->lastAcquireTimeout;
 }
 
 void PresenterAccess::injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n) {

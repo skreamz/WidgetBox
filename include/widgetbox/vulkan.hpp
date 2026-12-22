@@ -525,7 +525,10 @@ struct PresenterCreateInfo {
 /// So a present that races the callback may return SurfaceLost. That is expected: the Presenter
 /// has then already let go of the swapchain and the surface (as after surfaceLost()) and skips
 /// until setSurface; the host keeps following the steps above on the background event
-/// (surfaceLost() again is harmless) and calls setSurface on returning.
+/// (surfaceLost() again is harmless) and calls setSurface on returning. Some Android drivers never
+/// return from an unbounded acquire when the surface goes at the wrong moment, so present waits at
+/// most a quarter of a second for a swapchain image and otherwise returns Skipped, keeping the
+/// host's event pump running (Android 10 and later: earlier versions ignore the bound).
 ///
 /// Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
 /// inject hooks on the render thread (the one that prepares and draws the renderer's frames);
@@ -536,7 +539,10 @@ class Presenter {
    public:
     enum class Status : std::uint8_t {
         Presented,  ///< drawn and queued for presentation
-        Skipped,    ///< paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded
+        /// Paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded. Also
+        /// when no swapchain image came within a quarter of a second (the prepared texture work is
+        /// still submitted): present the next frame as usual.
+        Skipped,
         OutOfDate,  ///< the swapchain was out of date and has been recreated; present the next frame
         DeviceLost,  ///< the device is lost (the renderer is set lost too): recover as Device::recreateDevice says
         /// The surface reported VK_ERROR_SURFACE_LOST_KHR (acquire, present or swapchain creation):
