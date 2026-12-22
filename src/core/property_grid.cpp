@@ -38,12 +38,12 @@ constexpr float kSearchGap = 4;  // between the search field and the rows
 
 using Scope = detail::PropertyScope;
 
-// Turns off the text drops of the text widgets in w (a row's editor): a row with
+// Turns the text drops of the text widgets in w (a row's editor) off or back on: a row with
 // meta.acceptDrop takes every drag over its editor itself.
-void disableTextDrops(Widget& w) {
-    if (auto* f = dynamic_cast<TextField*>(&w)) f->setDropEnabled(false);
-    else if (auto* t = dynamic_cast<TextEdit*>(&w)) t->setDropEnabled(false);
-    for (const auto& c : w.children()) disableTextDrops(*c);
+void setTextDrops(Widget& w, bool on) {
+    if (auto* f = dynamic_cast<TextField*>(&w)) f->setDropEnabled(on);
+    else if (auto* t = dynamic_cast<TextEdit*>(&w)) t->setDropEnabled(on);
+    for (const auto& c : w.children()) setTextDrops(*c, on);
 }
 constexpr auto valueIndex = detail::propertyValueIndex;
 constexpr auto branchType = detail::propertyBranchType;
@@ -1025,6 +1025,10 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         if (keep.contains(n.path)) {
             row = rows_.at(n.path);
             place(*row);
+            // A kept editor follows a change of meta.acceptDrop, as a new one would be built.
+            const bool dropsBefore = static_cast<bool>(row->ctx_.desc_->meta.acceptDrop);
+            if (row->editor_ && dropsBefore != static_cast<bool>(n.desc->meta.acceptDrop))
+                setTextDrops(*row->editor_, dropsBefore);
             row->ctx_.desc_ = n.desc;
             row->name_->setText(labelOf(*n.desc));
             row->Widget::setTooltip(n.desc->meta.tooltip);
@@ -1137,7 +1141,7 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
     }
     // Every editor built (a key's, a descriptor's own, a built-in built again) goes through here.
     row.editor_ = e;
-    if (d.meta.acceptDrop) disableTextDrops(*e);
+    if (d.meta.acceptDrop) setTextDrops(*e, false);
     if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
     nameEditor(*e, row.name_->text(), d.meta.componentLabels);

@@ -355,8 +355,8 @@ wb::PropertyEditorFactory curveEditor() {
     return f;
 }
 
-// The "switch" editor: a Switch for a Bool (Active), one edit per flip. Several objects that
-// differ show it off.
+// The "switch" editor: a Switch for a Bool (Active), one edit per flip, disabled while the
+// property is read-only. Several objects that differ show it off.
 wb::PropertyEditorFactory switchEditor() {
     wb::PropertyEditorFactory f;
     f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
@@ -373,6 +373,7 @@ wb::PropertyEditorFactory switchEditor() {
         const wb::PropertyValue v = ctx.value();
         const bool* on = std::get_if<bool>(&v);
         sw->setChecked(!ctx.mixed() && on && *on);
+        sw->setEnabled(!ctx.readOnly());
     };
     return f;
 }
@@ -386,7 +387,8 @@ std::optional<wb::Date> dateOf(const wb::PropertyValue& v) {
 }
 
 // The "date" editor: a DateField (typed, or picked from its Calendar); an empty field is no
-// date. Several objects that differ show an empty field with a dash.
+// date. Disabled, popup button too, while the property is read-only. Several objects that differ
+// show an empty field with a dash.
 wb::PropertyEditorFactory dateEditor() {
     wb::PropertyEditorFactory f;
     f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
@@ -403,7 +405,7 @@ wb::PropertyEditorFactory dateEditor() {
         if (!field) return;
         field->setDate(ctx.mixed() ? std::nullopt : dateOf(ctx.value()));
         field->textField().setPlaceholder(ctx.mixed() ? "\xE2\x80\x94" : "Always");
-        field->textField().setReadOnly(ctx.readOnly());
+        field->setEnabled(!ctx.readOnly());  // the text field and the popup button both
     };
     return f;
 }
@@ -1796,7 +1798,7 @@ int main(int, char*[]) try {
         }
 
         // Rename... (F2) asks for Hero's new name: an empty name and Main Camera's are refused
-        // (Rename disabled, the reason under the dateField); "Hero 2" and Enter rename the object,
+        // (Rename disabled, the reason under the field); "Hero 2" and Enter rename the object,
         // its Hierarchy item and its Name field as one undo entry, and Undo brings Hero back.
         {
             sendKey(wb::Key::F2, {});

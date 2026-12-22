@@ -97,19 +97,19 @@ struct PropertyElementDrag;
 ///   editor's session is then ignored as after a setter error.
 /// Read-only rows (readOnly()) never write: every call above does nothing for them.
 ///
-/// Validation (PropertyMeta::validate): every value is asked about before it is set, on every
-/// path above (preview, previewEach, apply, and the grid's drop, Paste and Reset to Default),
-/// once per value: preview(v) and apply(v) ask about v once whatever the number of objects;
-/// previewEach asks once about each value no other object gets (propertyValuesEqual). A refused
-/// value is set on no object, and refusal() holds the message until it ends: a later value is
-/// accepted, cancel() runs, a validator or setter throws, Escape reaches the row, an undo or redo
-/// writes the property, or setProperties or rebuild() refresh the row. apply(v) asks before the edit begins, so a refused apply begins no edit (no hook runs).
-/// A refused preview leaves the edit open with the values set so far; commit() then commits
-/// them, or, while a refusal shows and nothing was set, ends the edit as cancel() does (endEdit
-/// and editEnded with false). Values written by undo and redo, and the restores of a cancel, are
-/// not validated. A validator that throws is
-/// treated as a throwing setter: the edit ends with cancel() (every object restored), and the
-/// rest of the editor's session is ignored; the exception propagates.
+/// Validation (PropertyMeta::validate): every value is asked about before it is set, on every path
+/// above (preview, previewEach, apply, and the grid's drop, Paste and Reset to Default), once per
+/// value: preview(v) and apply(v) ask about v once whatever the number of objects; previewEach asks
+/// once about each value no other object gets (propertyValuesEqual). A refused value is set on no
+/// object, and refusal() holds the message until it ends: a later value is accepted, cancel() runs,
+/// a validator or setter throws, Escape reaches the row, an undo or redo writes the property, or
+/// setProperties or rebuild() refresh the row. apply(v) asks before the edit begins, so a refused
+/// apply begins no edit (no hook runs). A refused preview leaves the edit open with the values set
+/// so far; commit() then commits them, or, while a refusal shows and nothing was set, ends the edit
+/// as cancel() does (endEdit and editEnded with false). Values written by undo and redo, and the
+/// restores of a cancel, are not validated. A validator that throws is treated as a throwing
+/// setter: the edit ends with cancel() (every object restored), and the rest of the editor's
+/// session is ignored; the exception propagates.
 class PropertyEditorContext {
 public:
     PropertyEditorContext(const PropertyEditorContext&) = delete;
@@ -233,7 +233,8 @@ struct PropertyEditorFactory {
 /// every object as one edit labelled "Drop on <label>". With meta.acceptDrop set, the text
 /// fields and editors inside the row's editor take no text drops of their own
 /// (TextField::setDropEnabled(false)), so every drag over the editor is the row's; without it they
-/// take text drops as usual.
+/// take text drops as usual. A setProperties that keeps the row and its editor but sets or clears
+/// meta.acceptDrop turns them off or back on.
 ///
 /// Array elements: the element rows of an array with PropertyArray::move (in a grid that may edit
 /// its structure) show a grip (part "grip") left of their name: dragging it past kDragThreshold

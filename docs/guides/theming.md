@@ -50,7 +50,7 @@ TextField:readonly { background: $surface; border-color: $surface }
 TextEdit:readonly { background: $surface }
 ```
 
-`:invalid` (`WidgetState::Invalid`) is set while a `TextField` (or a `NumberField` or `ComboBox`) has an invalid reason (`TextField::setInvalidReason`, which also makes the reason its accessibility description), and on a `DateField` and its text field while the typed date does not parse or lies outside the range. The built-in themes draw an invalid field's border in `$danger`, after the hover and focus rules, so it shows through both:
+`:invalid` (`WidgetState::Invalid`) is set on any widget while it has an invalid reason (`Widget::setInvalidReason`, which also makes the reason its accessibility description): a `DateField` and its text field while the typed date does not parse or lies outside the range, a `PropertyGrid` editor showing a refused edit, or any widget the app marks. The built-in themes have `:invalid` rules (a `$danger` border) for `TextField`, `NumberField`, `ComboBox`, `Button`, the `Checkbox` and `Radio` indicators, `Dropdown`, `ColorButton` and `TextEdit`; other widgets take the state without a built-in look. The text fields' rule comes after the hover and focus rules, so it shows through both:
 
 ```
 TextField:invalid { border-color: $danger }

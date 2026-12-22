@@ -188,7 +188,7 @@ void addRules(Theme& t) {
         t.rule({type, "", WidgetState::Focused}, {.border = p.primary});
         t.rule({type, "", WidgetState::Disabled}, {.foreground = p.textMuted});
         t.rule({type, "", WidgetState::ReadOnly}, {.background = p.surface});  // nothing to type into
-        // Text it cannot accept (TextField::setInvalidReason): after focus and hover, so it shows
+        // Text it cannot accept (Widget::setInvalidReason): after focus and hover, so it shows
         // through both.
         t.rule({type, "", WidgetState::Invalid}, {.border = p.danger});
         t.rule({type, "", {}, "selection"}, {.background = selection});

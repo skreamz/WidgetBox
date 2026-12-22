@@ -87,6 +87,10 @@ Button.icon {
 }
 Button.icon:hover { background: $hover-wash }
 Button.icon:pressed { background: $press-wash }
+// A checked icon button (Like, Mute) says so with its glyph: no Button:checked disc behind it.
+Button.icon:checked { background: transparent }
+Button.icon:checked:hover { background: $hover-wash }
+Button.icon:checked:pressed { background: $press-wash }
 
 // Play and pause: an accent disc.
 Button.play {

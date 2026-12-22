@@ -933,20 +933,20 @@ Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*&
         const std::optional<Vec2> local = w->mapFromWindow(point);
         if (!local) continue;
         if (handlers && w->acceptsTouchHold(*local)) return w;
-        const std::optional<Menu*> pick = w->contextMenuFor(target, local);
-        if (!pick) {
-            // A long press as a secondary click (Widget::secondaryClicked), while one is wanted.
-            if (handlers && secondary && w->takesActivation() && w->secondaryClicked.size() > 0) {
-                *secondary = true;
+        if (const std::optional<Menu*> pick = w->contextMenuFor(target, local)) {
+            Menu* m = *pick;
+            if (!m) return nullptr;  // this widget opens nothing here
+            if (showsContextMenu(target, *m)) {
+                menu = m;
                 return w;
             }
-            continue;
+            // A menu that would not open (as openContextMenu) counts as none.
         }
-        Menu* m = *pick;
-        if (!m) return nullptr;  // this widget opens nothing here
-        if (!showsContextMenu(target, *m)) continue;  // as openContextMenu
-        menu = m;
-        return w;
+        // A long press as a secondary click (Widget::secondaryClicked), while one is wanted.
+        if (handlers && secondary && w->takesActivation() && w->secondaryClicked.size() > 0) {
+            *secondary = true;
+            return w;
+        }
     }
     return nullptr;
 }

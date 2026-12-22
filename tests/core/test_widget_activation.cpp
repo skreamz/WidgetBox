@@ -256,6 +256,22 @@ TEST_CASE("activation: a touch long press on an interactive widget with a contex
     f.touchUp({120, 60});
 }
 
+TEST_CASE("activation: a context menu that would not open leaves the touch long press to secondaryClicked") {
+    Rig f;
+    f.w.setInteractive(true);
+    wb::Menu loose;  // in no window's overlay: showsContextMenu rejects it
+    loose.addAction("Cut", [] {});
+    f.w.setContextMenu(&loose);
+    f.ctx.update(0);
+    f.touchDown({120, 60});
+    f.ctx.update(0.6);
+    CHECK_FALSE(loose.isOpen());
+    REQUIRE(f.secondaries.size() == 1);
+    f.touchUp({120, 60});
+    CHECK(f.activated == 0);
+    f.w.setContextMenu(nullptr);
+}
+
 TEST_CASE("activation: a Button emits clicked then activated, by click and by key") {
     Rig f;
     auto& b = f.canvas.add<wb::Button>("Go");

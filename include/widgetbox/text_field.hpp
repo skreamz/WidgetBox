@@ -276,12 +276,6 @@ public:
     /// `rejected`. Deletions (Backspace, Delete, cut) are never refused. setText, undo and redo
     /// are never checked. Example: InputFilter::decimalValidator().
     TextField& setValidator(std::function<bool(std::string_view)> validator);
-    /// Widget::setInvalidReason (the text is not acceptable), returning this type for fluent
-    /// chains. Edits are not refused (that is setValidator's job). Emits nothing.
-    TextField& setInvalidReason(std::string reason) {
-        Widget::setInvalidReason(std::move(reason));
-        return *this;
-    }
 
     /// Whether the field takes text drops (default true; see "Drag and drop" above). Off, it is
     /// no drop target of its own (a DropHandler set on it still answers). Dragging text out is not
@@ -300,6 +294,12 @@ public:
     /// Widget::setTooltipContent, returning this type for fluent chains.
     TextField& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
         Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
+    /// Widget::setInvalidReason (the text is not acceptable), returning this type for fluent
+    /// chains. Edits are not refused (that is setValidator's job). Emits nothing.
+    TextField& setInvalidReason(std::string reason) {
+        Widget::setInvalidReason(std::move(reason));
         return *this;
     }
     std::string_view typeName() const override { return "TextField"; }

@@ -1830,6 +1830,31 @@ TEST_CASE("an editorFactory's editor on an acceptDrop row takes no text drops, a
     CHECK_FALSE(dropsOff());
 }
 
+TEST_CASE("a kept editor follows acceptDrop turned on or off by setProperties") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[3].id == "name");
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    CHECK(tf.dropEnabled());
+    props[3].meta.acceptDrop = [](const wb::DragEvent&) -> std::optional<PropertyValue> { return std::nullopt; };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    REQUIRE(&f.editor<wb::TextField>("name") == &tf);  // the row and its editor are kept
+    CHECK_FALSE(tf.dropEnabled());
+    // Another acceptDrop: still off.
+    props[3].meta.acceptDrop = [](const wb::DragEvent&) -> std::optional<PropertyValue> { return PropertyValue(std::string("x")); };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK_FALSE(tf.dropEnabled());
+    props[3].meta.acceptDrop = nullptr;
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    REQUIRE(&f.editor<wb::TextField>("name") == &tf);
+    CHECK(tf.dropEnabled());
+}
+
 TEST_CASE("a refused edit marks each built-in editor kind :invalid, which every built-in theme styles") {
     using S = wb::WidgetState;
     for (const auto& theme : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(),
@@ -2067,7 +2092,11 @@ TEST_CASE("a validator that calls setProperties leaves the grid consistent") {
     CHECK(calls == 1);
     CHECK_FALSE(f.grid.editing());
     CHECK(f.log.begins.size() == f.log.ends.size());
-    CHECK(f.things[0].name == (f.log.setsOf("name") == 1 ? "Zed" : "Ann"));
+    // The validator's setProperties keeps the row (the same descriptors), so its context lives
+    // on and the accepted value commits as one edit.
+    CHECK(f.log.setsOf("name") == 1);
+    CHECK(f.things[0].name == "Zed");
+    CHECK(f.log.ends == std::vector<bool>{true});
     // The grid works after.
     tf.selectAll();
     f.type("Kim");
