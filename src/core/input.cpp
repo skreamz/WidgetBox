@@ -1388,7 +1388,8 @@ void Window::routePointer(const PointerEvent& in) {
         captures_.erase(cap);
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();  // dropped by a handler: re-hovers below
         if (now) refreshPressed(*now);
-        if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
+        if (stillCaptured && e.action == PointerAction::Up && click && c->activateOnClick_ &&
+            !ctx_->removalPending(*c))
             c->runActivate();
         if (secondary && c->window_ == this) c->emitPointerActivation(c->secondaryClicked, e.pos);
         if (touch) {

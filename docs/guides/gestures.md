@@ -240,6 +240,8 @@ The positions are relative to the top-left of the widget's `bounds()` (its own f
 
 `ItemView` (and so `ListView`, `TreeView`, `TableView`'s body and `GridView`) has its own `Signal<ItemKey> activated`, the row signal, which hides `Widget::activated`: `list.activated` is the row signal, and the base one is reached through `static_cast<wb::Widget&>(list).activated`. A subclass member of the same name hides the base the same way.
 
+**A click that only focuses.** `setActivateOnClick(false)` keeps a primary click (mouse, pen or touch) from activating the widget: the press still focuses it, but the click neither calls `activate()` nor emits `activated`, so a `Button`'s `clicked` doesn't fire either. Enter, Space, gamepad A (the window's focus and a player's) and the accessibility `Activate` action still activate it, and `doubleClicked` and `secondaryClicked` are unchanged. Use it for a slot or a cell that a click selects and that the keyboard or a pad uses: `activated` then means "Enter, Space, A or a screen reader", and `doubleClicked` is the mouse's way to use it. `ItemView` rows already behave this way (a click selects the row; a double click, Enter or A emits the view's row `activated`), and the setting doesn't change them.
+
 ```cpp
 auto& card = column.add<wb::Panel>();
 card.setInteractive(true);

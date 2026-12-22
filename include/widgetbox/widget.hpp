@@ -749,6 +749,22 @@ public:
     Widget& setInteractive(bool on);
     /// Whether setInteractive(true) is set.
     bool interactive() const { return interactive_; }
+    /// Whether a completed primary click (mouse, pen or touch) activates the widget. Default
+    /// true. When false, the press still focuses the widget (when it is focusable, as before),
+    /// but the click neither calls activate() nor emits `activated`: a Button's `clicked` does
+    /// not fire either. Enter, Space and gamepad A (the window's focus and a player's) and the
+    /// accessibility Activate action still activate it, and `doubleClicked` and
+    /// `secondaryClicked` are unchanged. A slot or a grid cell that a click only selects and
+    /// that the keyboard or a pad uses: connect `activated` for the keys and the pad, and
+    /// `doubleClicked` for the mouse. ItemView rows already behave this way (a click selects
+    /// the row, a double click or Enter emits the view's `activated`); this setting does not
+    /// change them. Returns *this.
+    Widget& setActivateOnClick(bool on) {
+        activateOnClick_ = on;
+        return *this;
+    }
+    /// Whether a primary click activates the widget (setActivateOnClick; default true).
+    bool activateOnClick() const { return activateOnClick_; }
     /// Overrides cursor() without a subclass: the pointer cursor shown over this widget (also
     /// while it holds a mouse or pen capture); nullopt goes back to cursor(). When the widget owns
     /// the cursor now (it is hovered, or the capturer), the cursor changes at once. Runs no user
@@ -1500,6 +1516,7 @@ private:
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
     bool interactive_ = false;     ///< setInteractive
+    bool activateOnClick_ = true;  ///< setActivateOnClick
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored

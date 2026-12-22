@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "recording_access_bridge.hpp"
@@ -399,5 +400,120 @@ TEST_CASE("activation: gamepad A on a player's focus emits activated") {
     f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, true, 1});
     f.ctx.update(0);
     CHECK(activated == 1);
+    CHECK(f.activated == 0);
+}
+
+// setActivateOnClick(false): a click only focuses; keys, the pad and accessibility activate.
+
+TEST_CASE("activation: activateOnClick is true by default and chains") {
+    Rig f;
+    CHECK(f.w.activateOnClick());
+    CHECK(&f.w.setActivateOnClick(false) == &f.w);
+    CHECK_FALSE(f.w.activateOnClick());
+    auto& b = f.canvas.add<wb::Button>("b");
+    static_assert(std::is_same_v<decltype(b.setActivateOnClick(false)), wb::Widget&>);
+    f.w.setActivateOnClick(true);
+    CHECK(f.w.activateOnClick());
+}
+
+TEST_CASE("activation: with activateOnClick off a click focuses but does not activate") {
+    Rig f;
+    f.w.setInteractive(true).setActivateOnClick(false);
+    f.click({140, 70});
+    CHECK(f.w.hasFocus());
+    CHECK(f.activated == 0);
+    // Turned back on, the next click activates again.
+    f.w.setActivateOnClick(true);
+    f.click({140, 70});
+    CHECK(f.activated == 1);
+}
+
+TEST_CASE("activation: with activateOnClick off a touch tap does not activate either") {
+    Rig f;
+    f.w.setInteractive(true).setActivateOnClick(false);
+    f.touchDown({140, 70});
+    f.touchUp({140, 70});
+    CHECK(f.activated == 0);
+}
+
+TEST_CASE("activation: with activateOnClick off a Button's click emits neither clicked nor activated") {
+    Rig f;
+    auto& b = f.canvas.add<wb::Button>("b");
+    place(b, {20, 200, 100, 30});
+    int clicked = 0, activated = 0;
+    b.onClick([&] { ++clicked; });
+    b.activated.connect([&] { ++activated; });
+    b.setActivateOnClick(false);
+    f.ctx.update(0);
+    f.click({60, 215});
+    CHECK(b.hasFocus());
+    CHECK(clicked == 0);
+    CHECK(activated == 0);
+    // Enter still activates: activate() (clicked) then activated.
+    f.key(wb::Key::Enter);
+    CHECK(clicked == 1);
+    CHECK(activated == 1);
+}
+
+TEST_CASE("activation: with activateOnClick off Enter, Space, gamepad A and accessibility still activate") {
+    Rig f;
+    f.w.setInteractive(true).setActivateOnClick(false);
+    f.click({140, 70});
+    REQUIRE(f.w.hasFocus());
+    REQUIRE(f.activated == 0);
+    f.key(wb::Key::Enter);
+    CHECK(f.activated == 1);
+    f.key(wb::Key::Space);
+    CHECK(f.activated == 2);
+    SUBCASE("gamepad A on the window focus") {
+        f.ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+        f.ctx.update(0);
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, true, 1});
+        f.ctx.update(0);
+        CHECK(f.activated == 3);
+    }
+    SUBCASE("the accessibility Activate action") {
+        wb::test::RecordingAccessBridge bridge;
+        f.ctx.setAccessibilityBridge(&bridge);
+        f.ctx.setScreenReaderActive(true);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        REQUIRE(f.ctx.requestAccessibilityAction({f.w.serial(), 0}, wb::AccessAction::Activate));
+        f.ctx.update(0);
+        CHECK(f.activated == 3);
+        f.ctx.setAccessibilityBridge(nullptr);
+    }
+}
+
+TEST_CASE("activation: with activateOnClick off gamepad A on a player's focus still activates") {
+    Rig f;
+    auto& scope = f.canvas.add<wb::Panel>();
+    place(scope, {200, 150, 150, 100});
+    scope.setPlayerScope(0);
+    auto& x = scope.add<wb::Widget>();
+    x.setInteractive(true).setActivateOnClick(false);
+    int activated = 0;
+    x.activated.connect([&] { ++activated; });
+    f.ctx.queueGamepadDevice({1, true, wb::GamepadType::Xbox, "Pad"});
+    f.ctx.update(0);
+    f.ctx.setGamepadPlayer(1, 0);
+    f.win.setPlayerFocus(0, &x);
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, true, 1});
+    f.ctx.update(0);
+    CHECK(activated == 1);
+}
+
+TEST_CASE("activation: with activateOnClick off double and secondary clicks are unchanged") {
+    Rig f;
+    f.w.setInteractive(true).setActivateOnClick(false);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, PointerType::Mouse, {110, 60}, 0, 0, 1});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, PointerType::Mouse, {110, 60}, 0, 0, 1});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, PointerType::Mouse, {110, 60}, 0, 0, 2});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, PointerType::Mouse, {110, 60}, 0, 0, 2});
+    f.ctx.update(0);
+    CHECK(f.doubles.size() == 1);
+    CHECK(f.activated == 0);
+    f.click({120, 60}, 2);
+    CHECK(f.secondaries.size() == 1);
     CHECK(f.activated == 0);
 }
