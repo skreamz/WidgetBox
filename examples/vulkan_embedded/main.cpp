@@ -40,6 +40,7 @@ namespace {
 constexpr std::uint32_t kFramesInFlight = 2;
 constexpr VkFormat kImageFormat = VK_FORMAT_R8G8B8A8_UNORM;  // scene, terminal, smoke targets
 constexpr VkExtent2D kSceneExtent{256, 256};
+constexpr std::uint64_t kAcquireTimeoutNs = 250'000'000;  // a quarter of a second
 constexpr VkExtent2D kTerminalExtent{360, 200};
 constexpr VkClearColorValue kHostBackground{{0.08f, 0.09f, 0.11f, 1}};
 constexpr wb::vulkan::TargetId kMainTarget{0};      // the host's render pass
@@ -332,7 +333,8 @@ public:
 
   // One frame: the renderer's prepare outside the pass, the host's scene clear, the terminal
   // window rendered into its image, the host's pass with the main window drawn in it. False when
-  // nothing was submitted (a zero-size window, an out-of-date swapchain: the next frame retries).
+  // nothing was submitted (a zero-size window, an out-of-date swapchain, no image in time: the next
+  // frame retries).
   bool drawFrame(wb::vulkan::Renderer& renderer, wb::vulkan::Frame& frame, wb::WindowId mainWindow,
              wb::WindowId terminalWindow, float seconds, VkExtent2D windowPixels) {
     Slot& slot = slots_[slotIndex_];
@@ -345,7 +347,10 @@ public:
     std::uint32_t image = frameIndex_ % static_cast<std::uint32_t>(output_.framebuffers.size());
     if (!smoke_) {
       const VkResult r =
-          vk_.vkAcquireNextImageKHR(d_, output_.swapchain, UINT64_MAX, slot.acquired, VK_NULL_HANDLE, &image);
+          vk_.vkAcquireNextImageKHR(d_, output_.swapchain, kAcquireTimeoutNs, slot.acquired, VK_NULL_HANDLE, &image);
+      // Some Android drivers never return from an unbounded acquire when the surface goes at the
+      // wrong moment, which would stop the event loop too: no image in time skips the frame.
+      if (r == VK_TIMEOUT || r == VK_NOT_READY) return false;
       if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         output_.outOfDate = true;
         return false;

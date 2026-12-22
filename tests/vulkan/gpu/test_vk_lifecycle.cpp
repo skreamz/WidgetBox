@@ -902,6 +902,35 @@ TEST_CASE("a lost surface returns SurfaceLost, skips until setSurface and recove
     lf.presenter.reset();  // before `next` destroys its surface
 }
 
+TEST_CASE("an acquire that times out skips the frame, keeps the prepared texture work and recovers") {
+    LifecycleFixture lf;
+    if (!lf.run()) return;
+    lf.window = buildScene(lf.ctx, lf.image, wb::TextureId::Invalid).id();
+    lf.present(lf.surface.surface);
+    // Some Android drivers never return from an unbounded acquire once the surface goes at the
+    // wrong moment: the first frames, with the scene's texture uploads, time out instead.
+    PresenterAccess::injectAcquireTimeout(*lf.presenter, 2);
+    const std::uint64_t presented = lf.presenter->stats().framesPresented;
+    CHECK(lf.frame() == Status::Skipped);
+    CHECK(lf.frame() == Status::Skipped);
+    CHECK(lf.presenter->stats().framesPresented == presented);
+    CHECK_FALSE(lf.renderer->deviceLost());
+    CHECK_FALSE(lf.dev.lost());
+    const std::uint64_t images = lf.renderer->stats().imagesCreated;
+    const std::uint64_t swapchains = lf.presenter->stats().swapchainsCreated;
+    CHECK(lf.frame() == Status::Presented);
+    CHECK(lf.frame() == Status::Presented);
+    CHECK(lf.renderer->stats().imagesCreated == images);  // the uploads were not made again
+    CHECK(lf.presenter->stats().swapchainsCreated == swapchains);  // a timeout keeps the swapchain
+    CHECK(lf.presenter->stats().framesPresented == presented + 2);
+    // The real acquires are bounded: at most a second, never an endless wait.
+    CHECK(PresenterAccess::lastAcquireTimeout(*lf.presenter) > 0);
+    CHECK(PresenterAccess::lastAcquireTimeout(*lf.presenter) <= 1'000'000'000);
+    lf.presenter->waitIdle();
+    vt::VkFixture f(lf.dev);
+    CHECK(countNear(renderWindow(*lf.renderer, f, lf.ctx, lf.window, lf.target), kRedPx) >= 32 * 32);
+}
+
 TEST_CASE("a surface lost while querying its formats returns SurfaceLost, not Failed") {
     bool inPresent = true;
     SUBCASE("recreation inside present") { inPresent = true; }
