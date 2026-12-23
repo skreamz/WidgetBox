@@ -1094,6 +1094,10 @@ Vec2 TextEdit::Impl::revealOffset(const Reveal& rv, Vec2 off, float vw, float vh
     col = snapColumn(L, col);
     const float x = xOf(L, col, trail);
     const auto y = static_cast<float>(static_cast<double>(rows.firstRow(line) + rowIn(L, col, trail)) * lh);
+    // Measured from an offset inside the content: a pending request to follow the tail (FLT_MAX)
+    // would swallow the target's position in float rounding.
+    const float contentH = static_cast<float>(static_cast<double>(rows.totalRows()) * lh) + pad.top + pad.bottom;
+    off.y = std::clamp(std::isfinite(off.y) ? off.y : 0.f, 0.f, std::max(0.f, contentH - vh));
     // The caret's box grown by the padding, as the viewport shows it at `off`, against the viewport.
     if (self.scrollsHorizontally())
         off.x = detail::revealAxis(off.x, 0, vw, x - off.x, kCaretWidth + pad.left + pad.right, rv.align);

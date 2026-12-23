@@ -508,6 +508,9 @@ void ItemView::arrange(Rect r) {
             rh_ = rowHeight();
             const Size ext = contentExtent({v.w, kInf});
             Vec2 off = pendingScrollOffset();
+            // Measured from an offset inside the content (a pending FLT_MAX would swallow the
+            // row's position in float rounding).
+            off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
             const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
             const Rect box = itemBox(rv.index, cb);
             if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);

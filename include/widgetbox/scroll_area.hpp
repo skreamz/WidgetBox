@@ -234,10 +234,12 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
-    /// revealRect(windowRect, RevealAlign::Nearest).
+    /// Scrolls the least that shows windowRect, as a user scroll (userScroll). Does nothing
+    /// before the first arrange.
     bool reveal(Rect windowRect) override;
-    /// Scrolls so that windowRect shows, placed by `align`, as a user scroll (userScroll). Does
-    /// nothing before the first arrange.
+    /// Scrolls so that windowRect shows, placed by `align`, as a user scroll. Nearest goes through
+    /// reveal(), so a subclass that overrides only reveal() still gets every Nearest reveal
+    /// (scrollIntoView, focus moves); the other aligns are placed here.
     bool revealRect(Rect windowRect, RevealAlign align) override;
     void afterLayout() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
@@ -274,6 +276,15 @@ protected:
     /// drops state the explicit offset replaces (TextEdit's scroll anchor). It must run no user
     /// code.
     virtual void offsetRequested() {}
+    /// Called by setScrollOffset (through any reference), after offsetRequested(): a subclass
+    /// drops its pending reveals, which the app's explicit offset replaces (an item view's
+    /// scrollToIndex, TextEdit::revealPosition). requestOffset() does not call it. It must run no
+    /// user code.
+    virtual void dropPendingReveals() {}
+    /// setScrollOffset for the library's own scrolls (following a log's tail, putting back an
+    /// offset after the on-screen keyboard closes): the same request, except that pending reveals
+    /// are kept (dropPendingReveals is not called).
+    void requestOffset(Vec2 offset);
     /// A scroll by input or a reveal: stops a fling, drops pending setScrollOffset and
     /// scrollToChild requests (userScrolled), then moves to v (clamped). Returns whether the
     /// offset changed. Runs no user code (scrolled follows after the layout pass).
@@ -321,6 +332,9 @@ private:
     Vec2 revealOffset(Rect r, RevealAlign align) const;
     /// Whether the viewport has a length along every axis that scrolls (a reveal can be placed).
     bool viewportUsable() const;
+    /// Scrolls so that windowRect shows, placed by `align`, as a user scroll (reveal and
+    /// revealRect).
+    bool revealAt(Rect windowRect, RevealAlign align);
     bool contains(const Widget& w) const;
     bool handlePointer(const PointerEvent& p);
     bool handleKey(const KeyEvent& k);

@@ -830,13 +830,13 @@ public:
     Widget& setPlayerScope(std::optional<int> player);
     std::optional<int> playerScope() const;
     ///@}
-    /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
+    /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: revealRect()
     /// gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
     /// mapped through the render transforms of the widget and of the widgets between it and that
     /// ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
     /// ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
-    /// focus navigation call it (and move focus by where widgets are drawn). Each ancestor gets
-    /// `align` through revealRect(); one that overrides only reveal() ignores it.
+    /// focus navigation call it (and move focus by where widgets are drawn). `align` places the
+    /// widget in each ancestor (RevealAlign).
     void scrollIntoView(RevealAlign align = RevealAlign::Nearest);
 
     /// Includes Disabled when the widget is effectively disabled.
@@ -1098,9 +1098,10 @@ protected:
     /// ancestor's reveal() sees them where they now are.
     virtual bool reveal(Rect /*windowRect*/) { return false; }
     /// As reveal(), placing windowRect in the viewport by `align` (scrollIntoView passes its align
-    /// here). Override this one in a widget that can place what it reveals; the default calls
-    /// reveal(windowRect), so a widget that overrides only reveal() keeps working for every align
-    /// (with its own placement).
+    /// here). Override this one in a widget that can place what it reveals. The default calls
+    /// reveal(windowRect) for every align, and ScrollArea's sends Nearest through reveal(): an
+    /// override of reveal() alone runs for every Nearest reveal, while the other aligns reach it
+    /// only on a widget that does not derive from ScrollArea.
     virtual bool revealRect(Rect windowRect, RevealAlign /*align*/) { return reveal(windowRect); }
     /// Asks for afterLayout() once, right after the next layout pass of this widget's window
     /// (Context::update), outside every arrange and inside a dispatch scope, so it may run user

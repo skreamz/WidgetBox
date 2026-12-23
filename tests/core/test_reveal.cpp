@@ -6,10 +6,12 @@
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/grid_view.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/table_view.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -98,6 +100,19 @@ struct RecordingColumn : wb::Column {
         return false;
     }
 };
+
+// A ScrollArea subclass that overrides only reveal(Rect), as an app's custom scroller written
+// before revealRect would: it counts the calls and scrolls as ScrollArea does.
+struct CountingScrollArea : wb::ScrollArea {
+    int reveals = 0;
+    WB_TEST_NOINLINE bool reveal(wb::Rect windowRect) override {
+        ++reveals;
+        return ScrollArea::reveal(windowRect);
+    }
+};
+
+// The centre of a rect along y.
+float midY(wb::Rect r) { return r.y + r.h * 0.5f; }
 
 }  // namespace
 
@@ -260,4 +275,124 @@ TEST_CASE("an override of reveal(Rect) still runs for scrollIntoView with an ali
     CHECK(col.revealed[0].h == doctest::Approx(child.bounds().h));
     child.scrollIntoView();
     CHECK(col.revealed.size() == 2);
+}
+
+TEST_CASE("a ScrollArea subclass that overrides only reveal(Rect) runs for every Nearest reveal") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    CountingScrollArea& sa = win.root().add<wb::Column>().add<CountingScrollArea>();
+    sa.layout().preferred = wb::Size{200, 100};
+    sa.layout().crossAlign = wb::Align::Start;
+    std::vector<wb::Button*> buttons;
+    for (int i = 0; i < 10; ++i) {
+        wb::Button& b = sa.add<wb::Button>("b" + std::to_string(i));
+        b.layout().preferred.h = 40;
+        buttons.push_back(&b);
+    }
+    ctx.update(0);
+    buttons[5]->scrollIntoView();
+    CHECK(sa.reveals == 1);
+    CHECK(sa.scrollOffset().y == doctest::Approx(140));
+    // A focus move by Tab reveals through scrollIntoView with Nearest: the override runs.
+    buttons[8]->focus();
+    const int beforeTab = sa.reveals;
+    ctx.queueEvent(win.id(), wb::KeyEvent{wb::Key::Tab, true, false, {}});
+    ctx.update(0);
+    REQUIRE(buttons[9]->hasFocus());
+    CHECK(sa.reveals > beforeTab);
+    const int before = sa.reveals;
+    // Another align is placed by ScrollArea::revealRect without the override.
+    buttons[5]->scrollIntoView(RevealAlign::Center);
+    CHECK(sa.reveals == before);
+    CHECK(sa.scrollOffset().y == doctest::Approx(170));
+}
+
+TEST_CASE("setScrollOffset drops a pending revealPosition") {
+    EditFixture f({600, kTwentyLines});
+    f.ctx.update(0);
+    f.te.revealPosition({100, 0}, RevealAlign::Center);
+    f.te.setScrollOffset({0, 50});
+    f.ctx.update(0);
+    CHECK(f.te.scrollOffset().y == doctest::Approx(50));
+}
+
+TEST_CASE("appendText following the tail keeps a revealPosition asked for in the same frame") {
+    EditFixture f({600, kTwentyLines});
+    f.te.setScrollOffset({0, 1e9f});
+    f.ctx.update(0);  // at the bottom: an append follows the tail
+    f.te.revealPosition({100, 0}, RevealAlign::Center);
+    f.te.appendText("\nmore");
+    f.ctx.update(0);
+    CHECK(f.firstLine() > 100 - 9.5f - 1);
+    CHECK(f.firstLine() < 100 - 9.5f + 1);
+}
+
+TEST_CASE("scrollToIndex after a setScrollOffset past the end still places the row") {
+    ListFixture f;
+    f.ctx.update(0);
+    f.list.setScrollOffset({0, 1e30f});
+    f.list.scrollToIndex(50, RevealAlign::Center);
+    f.ctx.update(0);
+    CHECK(f.offset() == doctest::Approx(50 * kRow - 4.5f * kRow));
+}
+
+TEST_CASE("setModel drops a pending scrollToIndex") {
+    ListFixture f;
+    f.ctx.update(0);
+    f.list.scrollToIndex(50, RevealAlign::Start);
+    f.list.setModel(std::make_shared<Rows>(100));
+    f.ctx.update(0);
+    CHECK(f.offset() == doctest::Approx(0));
+}
+
+TEST_CASE("scrollIntoView Center centres along a horizontal ScrollArea") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 300}});
+    wb::ScrollArea& sa = win.root().add<wb::Column>().add<wb::ScrollArea>();
+    sa.setDirections(true, false);
+    sa.layout().preferred = wb::Size{200, 100};
+    sa.layout().crossAlign = wb::Align::Start;
+    wb::Row& row = sa.add<wb::Row>();
+    std::vector<wb::Widget*> blocks;
+    for (int i = 0; i < 10; ++i) {
+        wb::Widget& b = row.add<wb::Widget>();
+        b.layout().preferred = wb::Size{40, 20};
+        blocks.push_back(&b);
+    }
+    ctx.update(0);
+    blocks[5]->scrollIntoView(RevealAlign::Center);  // content 200..240 around the view's 100
+    CHECK(sa.scrollOffset().x == doctest::Approx(120));
+    CHECK(sa.scrollOffset().y == doctest::Approx(0));
+    blocks[5]->scrollIntoView(RevealAlign::End);
+    CHECK(sa.scrollOffset().x == doctest::Approx(40));
+}
+
+TEST_CASE("GridView and TableView forward the align") {
+    SUBCASE("GridView") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{400, 300}});
+        wb::GridView& grid = win.root().add<wb::GridView>();
+        grid.setModel(std::make_shared<Rows>(1000));
+        ctx.update(0);
+        CHECK(&grid.scrollToIndex(500, RevealAlign::Center) == &grid);
+        ctx.update(0);
+        CHECK(midY(grid.itemRect(500)) == doctest::Approx(midY(grid.bounds())));
+    }
+    SUBCASE("TableView") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{400, 300}});
+        wb::TableView& table = win.root().add<wb::TableView>();
+        wb::TableColumn name;
+        name.title = "Name";
+        name.width = 100;
+        table.setColumns({name});
+        table.setModel(std::make_shared<Rows>(1000));
+        ctx.update(0);
+        CHECK(&table.scrollToIndex(500, RevealAlign::Start) == &table);
+        ctx.update(0);
+        CHECK(table.body().itemRect(500).y == doctest::Approx(table.body().bounds().y));
+        table.body().scrollToIndex(500, RevealAlign::Center);
+        ctx.update(0);
+        CHECK(midY(table.body().itemRect(500)) == doctest::Approx(midY(table.body().bounds())));
+    }
 }

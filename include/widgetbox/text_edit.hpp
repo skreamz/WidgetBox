@@ -1074,6 +1074,8 @@ protected:
     bool translatesOnScroll() const override { return false; }
     void userScrolled() override;
     void offsetRequested() override;
+    /// setScrollOffset drops a pending revealPosition (or caret reveal).
+    void dropPendingReveals() override;
     /// Accessibility: role TextArea, states multiline and readOnly, the name label() (Widget's
     /// default), the value the whole document, and the primary selection's anchor
     /// (selectionStart) and caret (selectionEnd) as UTF-8 byte offsets into it. Actions while

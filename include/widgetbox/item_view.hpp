@@ -538,7 +538,7 @@ protected:
     /// A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
     void userScrolled() override { reveal_.reset(); }
     /// setScrollOffset drops a pending scrollToIndex.
-    void offsetRequested() override { reveal_.reset(); }
+    void dropPendingReveals() override { reveal_.reset(); }
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;

@@ -62,7 +62,8 @@ A waiting request is dropped by:
 
 - a user scroll (the wheel, keys, a pan or a fling, a scrollbar drag, an auto-scroll near an edge
   during a drag), because the user's scroll wins;
-- `setScrollOffset`, because the explicit offset wins;
+- the app's own `setScrollOffset`, because the explicit offset wins (the library's own scrolls,
+  such as a log following its tail on `appendText`, keep it);
 - another reveal on the same view, which replaces it (a TextEdit's caret move reveals the caret);
 - for an item view, a model reset or `setModel`, because each row may hold other data then;
 - for `scrollToChild`, the descendant's destruction.
@@ -72,6 +73,10 @@ A waiting request is dropped by:
 `scrollIntoView` asks each ancestor through the protected virtual
 `Widget::revealRect(Rect windowRect, RevealAlign align)`. A widget that scrolls its children
 overrides it and returns whether anything moved; it must place its children at once, so that an
-outer ancestor sees them where they now are. The default calls the older
-`Widget::reveal(Rect windowRect)`, so a widget that overrides only `reveal` keeps working for
-every align, with its own placement.
+outer ancestor sees them where they now are.
+
+Code written before `revealRect` overrides the older `Widget::reveal(Rect windowRect)`, which
+keeps working for every `Nearest` reveal (focus moves included). `Widget`'s default `revealRect`
+calls `reveal` for every align. `ScrollArea`'s sends `Nearest` through `reveal` and places the
+other aligns itself, so a `ScrollArea` subclass (a `ListView`, a `TextEdit`) that overrides only
+`reveal` is skipped for `Start`, `Center` and `End`: override `revealRect` too to see those.

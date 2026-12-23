@@ -534,8 +534,9 @@ TextEdit& TextEdit::appendText(std::string_view text) {
     options.recordUndo = false;
     doc->applyEdits(edits, options);  // by code: a caret at the end stays before the text
     if (atBottom) {
-        // The tail wins over keeping the first visible row (offsetRequested drops the anchor).
-        ScrollArea::setScrollOffset({scrollOffset().x, std::numeric_limits<float>::max()});
+        // The tail wins over keeping the first visible row (offsetRequested drops the anchor); a
+        // pending reveal is kept, and applies after it.
+        requestOffset({scrollOffset().x, std::numeric_limits<float>::max()});
     }
     return *this;
 }
@@ -571,11 +572,10 @@ TextEdit& TextEdit::setScrollOffset(Vec2 offset) {
 }
 
 // An explicit offset (also through a ScrollArea reference) wins over keeping the first visible
-// row and over a pending reveal.
-void TextEdit::offsetRequested() {
-    impl_->anchor.reset();
-    impl_->reveal.reset();
-}
+// row, and the app's own setScrollOffset over a pending reveal.
+void TextEdit::offsetRequested() { impl_->anchor.reset(); }
+
+void TextEdit::dropPendingReveals() { impl_->reveal.reset(); }
 
 WrapMode TextEdit::wrapMode() const { return impl_->wrap; }
 

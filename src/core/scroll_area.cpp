@@ -235,13 +235,18 @@ void ScrollArea::flingStep() {
 }
 
 ScrollArea& ScrollArea::setScrollOffset(Vec2 offset) {
+    requestOffset(offset);
+    dropPendingReveals();  // the app's explicit offset wins over them
+    return *this;
+}
+
+void ScrollArea::requestOffset(Vec2 offset) {
     offsetRequested();
     stopFling();
     clearRequest();
     pendingOffset_ = cleanOffset(offset);
     applyOffset(*pendingOffset_);  // clamped against the last layout until the next one
     invalidateLayout();            // which applies the request against the content it finds
-    return *this;
 }
 
 void ScrollArea::setArrangeOffset(Vec2 offset) {
@@ -430,9 +435,14 @@ bool ScrollArea::viewportUsable() const {
     return (!horizontal_ || v.w > 0) && (!vertical_ || v.h > 0);
 }
 
-bool ScrollArea::reveal(Rect windowRect) { return revealRect(windowRect, RevealAlign::Nearest); }
+bool ScrollArea::reveal(Rect windowRect) { return revealAt(windowRect, RevealAlign::Nearest); }
 
+// Nearest through the virtual reveal(), so an override of reveal() alone keeps working.
 bool ScrollArea::revealRect(Rect windowRect, RevealAlign align) {
+    return align == RevealAlign::Nearest ? reveal(windowRect) : revealAt(windowRect, align);
+}
+
+bool ScrollArea::revealAt(Rect windowRect, RevealAlign align) {
     if (!arranged_) return false;
     return userScroll(revealOffset(windowRect, align));
 }
