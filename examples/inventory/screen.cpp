@@ -231,7 +231,8 @@ void Screen::buildSheet() {
     sheetPanel_->layout().minSize.w = 340;
     sheetScroll_ = &sheetPanel_->add<wb::ScrollArea>();
     sheetScroll_->setDirections(false, true);
-    sheetScroll_->setScrollbarGutter(wb::ScrollbarGutter::Stable);  // the meters stay clear of the bar
+    // The meters stay clear of the bar, with even margins.
+    sheetScroll_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);
     sheetScroll_->setAccessibleName("Character");
     sheetScroll_->layout().stretch = 1;
     sheetScroll_->layout().preferred.h = 0;
@@ -289,7 +290,8 @@ void Screen::buildDoll() {
     dollPanel_->layout().minSize.w = 380;
     dollScroll_ = &dollPanel_->add<wb::ScrollArea>();
     dollScroll_->setDirections(false, true);
-    dollScroll_->setScrollbarGutter(wb::ScrollbarGutter::Stable);  // the slots stay clear of the bar
+    // The slots stay clear of the bar, with even margins.
+    dollScroll_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);
     dollScroll_->setAccessibleName("Equipment");
     dollScroll_->layout().stretch = 1;
     dollScroll_->layout().preferred.h = 0;
@@ -402,18 +404,18 @@ void Screen::buildBag(wb::Widget& parent) {
 
     bagScroll_ = &bagPanel_->add<wb::ScrollArea>();
     bagScroll_->setDirections(false, true);
+    bagScroll_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);  // even margins clear of the bar
     bagScroll_->setAccessibleName("Bag");
     bagScroll_->layout().stretch = 1;
     bagScroll_->layout().preferred.h = 0;
-    // As many whole columns of slots as fit (4 to 8), centred with equal margins of at least
-    // kGridMargin left and right.
+    // As many whole columns of slots as fit (4 to 8), centred, with room for the glows.
     grid_ = &bagScroll_->add<wb::FlowGrid>();
     grid_->setMinColumnWidth(kSlot)
         .setColumnLimits(4, 8)
         .setStretchColumns(false)
         .setContentAlign(wb::Align::Center)
         .setSpacing(kGap);
-    grid_->layout().margin = wb::Insets::all(kGridMargin);
+    grid_->layout().margin = {kGlowRoom, kGridMargin, kGlowRoom, kGridMargin};
     grid_->setFocusGroup(wb::FocusGroup{});
     for (std::size_t i = 0; i < kBagSlots; ++i) bag_[i] = &makeSlot(*grid_, SlotView::Place::Bag, i);
 

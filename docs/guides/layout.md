@@ -105,6 +105,20 @@ it, and the count is never below 1. The width comes from the count, not the coun
 width, so float rounding never loses a column, and the app needs no `- 0.01` of its own.
 `setMinCellWidth(0)`, the default, keeps the fixed `cellSize().w`.
 
+A minimum that depends on other state, such as the widest caption in the theme's fonts, is a
+function instead:
+
+```cpp
+grid.setMinCellWidthFor([&] { return widestCaption(grid) + 16; });
+```
+
+The library asks it on the same schedule as the height function below: afresh in each measure
+and arrange of the view. A theme, font, scale preset or system text scale change lays the grid
+out again, so the minimum follows with no code of the app's. Its result is cleaned as
+`setMinCellWidth`'s. The two setters replace each other; an empty function goes back to the
+number set with `setMinCellWidth`. `minCellWidth()` is the minimum in use: the number, or the
+function's result as of the last layout. The function must only compute a width.
+
 `setCellHeightForWidth` sizes the cells' height from their width, for a cover with a caption:
 
 ```cpp
@@ -243,11 +257,17 @@ table.body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
 - `Auto`: room on a scrolling axis only while its content overflows.
 - `Stable`: room on every scrolling axis, always, so nothing shifts when the content starts to
   overflow.
+- `StableBothEdges`: as `Stable`, and the same room on the opposite edge too (the left for the
+  vertical bar, the top for the horizontal one), so centred content keeps even margins, as CSS's
+  `scrollbar-gutter: stable both-edges`. The bar sits in the trailing room.
 
-The room is `ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset`, 10 layout units: off the
-content's width for the vertical bar, and off its height for the horizontal one. The bar's track
+The room is `ScrollArea::kGutterSize` (`kBarThickness + 2 * kBarInset`), 10 layout units: off the
+content's width for the vertical bar, and off its height for the horizontal one (twice that under
+`StableBothEdges`). The bar's track
 stays where it is drawn without a gutter, so it sits in the room.
-`ScrollArea::contentViewportSize()` is the viewport less that room, as of the last layout. The
+`ScrollArea::contentViewportSize()` is the viewport less that room, as of the last layout, and
+`ScrollArea::contentViewport()` the same as a rect: the bounds' origin, moved past the leading
+room under `StableBothEdges`. The content is placed from that origin. The
 content is laid out in it: list and tree rows, a grid's columns and a table's columns (its header
 and its rows alike, so they line up) use its width. The scroll range is the content's size less
 it, and reveals place their target inside it, so a row revealed at the bottom isn't hidden under
@@ -292,6 +312,13 @@ The box is placed inside the room:
 
 `Align::Fill`, the default, counts as `Center`: a stretched square in a tall column sits in the
 middle of its slot.
+
+In a `Row` or `Column`, a stretched widget with a ratio takes stretch space only until its box
+fills the cross room: in a `Column` 300 wide, a square takes at most 300 of height, and the
+spare height goes to the other stretch children, so a cover over a spectrum leaves no empty band
+around itself. Only when no other stretch child can take the space (there is none, or each is at
+its `maxSize`) does the ratio widget's slot keep it, its box centred as above. Stretch space a
+child cannot take is always shared again among the others until none can take more.
 
 Measuring reports a size with the ratio. A preferred width gives the height (`preferred.w = 120`
 at a ratio of 1.5 measures 120 x 80), and a preferred height gives the width. With neither, the

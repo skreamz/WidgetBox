@@ -91,10 +91,21 @@ public:
     /// (width - spacing * (columns - 1)) / columns wide (the whole width when the minimum is wider
     /// than it, and at least 1). 0 keeps cellSize().w. Non-finite or negative values count as 0,
     /// values between 0 and 1 as 1. Keeps the current cell shown and the first visible row at the
-    /// top, as setCellSize.
+    /// top, as setCellSize. Replaces a function setMinCellWidthFor set.
     GridView& setMinCellWidth(float w);
-    /// The minimum cell width (setMinCellWidth); 0 when the cells keep cellSize().w.
-    float minCellWidth() const { return minW_; }
+    /// The minimum cell width as a function, for a minimum that depends on other state (the
+    /// widest caption in the theme's fonts): asked during layout, afresh in each measure and
+    /// arrange of the view, as the height function is (setCellHeightForWidth); a theme, font,
+    /// scale preset or text scale change relays the view out, so it gives its new minimum with no
+    /// app code. Its result is cleaned as setMinCellWidth's. Replaces the number
+    /// setMinCellWidth set; an empty function goes back to that number (0 when there is none).
+    /// The function must only compute a width, not change this view or the widget tree. Keeps
+    /// the current cell shown, as setCellSize.
+    GridView& setMinCellWidthFor(std::function<float()> f);
+    /// The minimum cell width in use: setMinCellWidth's, or with a function
+    /// (setMinCellWidthFor) its result as of the last layout (0 before it). 0 when the cells keep
+    /// cellSize().w.
+    float minCellWidth() const { return minWFor_ ? minWAsked_ : minW_; }
     /// The cell height for a cell width (a cover and a caption: `w + captionHeight`), in place of
     /// cellSize().h; an empty function restores cellSize().h. A result that is not finite or under
     /// 1 counts as 1. It applies to the fixed cellSize().w as well as to a minimum cell width.
@@ -252,6 +263,8 @@ private:
     bool cancelPointerGesture() override;
     /// Selects base plus the cells the marquee touches (user code: selectionChanged).
     void applyMarquee();
+    /// Asks the minimum width function, if any, into minWAsked_ (user code).
+    void askMinWidth();
     void endMarquee();
     void armAutoScroll();
     void stopAutoScroll();
@@ -262,6 +275,9 @@ private:
     Size cell_{96, 112};
     float gap_ = 8;
     float minW_ = 0;
+    std::function<float()> minWFor_;
+    /// The minimum width function's last result (cleaned), asked in each measure and arrange.
+    mutable float minWAsked_ = 0;
     std::function<float(float)> heightFor_;
     /// The height function's last call in this layout: its cell width and the height it gave
     /// (cleaned). Dropped at the start of each arrange and on themeChanged.

@@ -73,7 +73,9 @@ Rect TableHeader::sectionRect(std::size_t displayIndex) const {
     if (v >= t.xs_.size()) return {};
     const Rect b = bounds();
     // The body's placement (its overscroll bounce included), so the header follows the rows.
-    return {b.x + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
+    // The body's columns start past a both-edges gutter's leading room; the header follows.
+    const float lead = t.body_->contentViewport().x - t.body_->bounds().x;
+    return {b.x + lead + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
 }
 
 int TableHeader::accessibilityPartCount() const {

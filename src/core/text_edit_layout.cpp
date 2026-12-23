@@ -361,8 +361,7 @@ Insets TextEdit::Impl::padding() const {
 
 Rect TextEdit::Impl::textBox() const {
     // The content viewport: a scrollbar gutter's room is not text.
-    const Size cv = self.contentViewportSize();
-    const Rect b = Rect{self.bounds().x, self.bounds().y, cv.w, cv.h}.inset(padding());
+    const Rect b = self.contentViewport().inset(padding());
     return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
 }
 

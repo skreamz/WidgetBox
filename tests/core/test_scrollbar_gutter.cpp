@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "test_support.hpp"
@@ -24,7 +25,7 @@ namespace {
 
 using wb::ScrollbarGutter;
 
-constexpr float kRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;  // 10
+constexpr float kRoom = wb::ScrollArea::kGutterSize;  // 10
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr float kRow = 20;  // a 200-high view shows 10 rows
 
@@ -375,5 +376,105 @@ TEST_CASE("a TextEdit honours the gutter") {
         te.setScrollOffset({0, 1e7f});
         ctx.update(0);
         CHECK(te.scrollOffset().y == doctest::Approx(te.contentSize().h - 190));
+    }
+}
+
+TEST_CASE("kGutterSize is the bar and its two insets") {
+    CHECK(wb::ScrollArea::kGutterSize == wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset);
+    CHECK(wb::ScrollArea::kGutterSize == 10);
+}
+
+TEST_CASE("StableBothEdges keeps the room on both sides, so the content stays centred") {
+    SUBCASE("ListView rows") {
+        ListFixture f(3, ScrollbarGutter::StableBothEdges);
+        CHECK(f.rowWidth() == doctest::Approx(300 - 2 * kRoom));
+        CHECK(f.list.contentViewportSize().w == doctest::Approx(280));
+        CHECK(f.list.contentViewport().x == doctest::Approx(f.list.bounds().x + kRoom));
+        CHECK(f.list.itemAt(0)->bounds().x == doctest::Approx(f.list.bounds().x + kRoom));
+        CHECK(f.list.itemRect(0).x == doctest::Approx(f.list.bounds().x + kRoom));
+        // A press in a row's middle finds it.
+        CHECK(f.list.indexAt({f.list.bounds().x + 150, f.list.bounds().y + 5}) == std::optional<std::size_t>{0});
+    }
+    SUBCASE("a ScrollArea's content and its bar") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        wb::ScrollArea& sa = win.root().add<wb::ScrollArea>();
+        sa.setDirections(false, true).setScrollbarGutter(ScrollbarGutter::StableBothEdges);
+        wb::Widget& content = sa.add<wb::Widget>();
+        content.layout().minSize.h = 400;
+        ctx.update(0);
+        CHECK(content.bounds().x == doctest::Approx(10));
+        CHECK(content.bounds().w == doctest::Approx(280));
+        // The bar sits in the trailing room: a drag at x 295 scrolls, one at x 5 (the leading
+        // room, content-free) does not.
+        auto ptr = [&](wb::PointerAction a, wb::Vec2 p) {
+            ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0});
+            ctx.update(0);
+        };
+        ptr(wb::PointerAction::Down, {295, 10});
+        ptr(wb::PointerAction::Move, {295, 60});
+        ptr(wb::PointerAction::Up, {295, 60});
+        CHECK(sa.scrollOffset().y > 0);
+        // Measured with room on both sides.
+        CHECK(sa.measure({kInf, kInf}).w == doctest::Approx(2 * kRoom));
+    }
+    SUBCASE("GridView columns") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        wb::GridView& grid = win.root().add<wb::GridView>();
+        grid.setStylePatch(wb::StylePatch{.padding = wb::Insets{}});
+        grid.setCellSize({50, 50}).setCellSpacing(0).setMinCellWidth(70);
+        grid.setModel(std::make_shared<Rows>(100));
+        grid.setScrollbarGutter(ScrollbarGutter::StableBothEdges);
+        ctx.update(0);
+        // 280 wide: 4 columns of 70, from x 10 to 290.
+        CHECK(grid.columns() == 4);
+        CHECK(grid.itemRect(0).x == doctest::Approx(grid.bounds().x + 10));
+        const wb::Rect last = grid.itemRect(3);
+        CHECK(last.x + last.w == doctest::Approx(grid.bounds().x + 290));
+        CHECK(grid.indexAt({grid.bounds().x + 15, grid.bounds().y + 5}) == std::optional<std::size_t>{0});
+    }
+    SUBCASE("TableView header and rows line up") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        wb::TableView& table = win.root().add<wb::TableView>();
+        wb::TableColumn name;
+        name.title = "Name";
+        name.width = 100;
+        table.setColumns({name});
+        table.setModel(std::make_shared<Rows>(100));
+        table.body().setScrollbarGutter(ScrollbarGutter::StableBothEdges);
+        ctx.update(0);
+        const wb::Rect section = table.header().sectionRect(0);
+        const wb::ViewItem* row = table.body().itemAt(0);
+        REQUIRE(row != nullptr);
+        CHECK(section.x == doctest::Approx(table.bounds().x + 10));
+        CHECK(section.x + section.w == doctest::Approx(table.bounds().x + 290));
+        CHECK(row->bounds().x == doctest::Approx(section.x));
+        CHECK(row->bounds().w == doctest::Approx(section.w));
+    }
+    SUBCASE("reveals place their target inside the centred viewport") {
+        ListFixture f(100, ScrollbarGutter::StableBothEdges);
+        f.ctx.update(0);
+        f.list.scrollToIndex(50, wb::RevealAlign::Start);
+        f.ctx.update(0);
+        CHECK(f.list.itemRect(50).y == doctest::Approx(f.list.bounds().y));
+    }
+    SUBCASE("a TextEdit's text starts past the leading room") {
+        wb::test::FakePlatform platform;
+        wb::Context ctx;
+        ctx.setPlatform(&platform);
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        wb::TextEdit& te = win.root().add<wb::TextEdit>();
+        te.setText("hello");
+        ctx.update(0);
+        const auto before = te.rectAt({0, 0});
+        REQUIRE(before.has_value());
+        te.setScrollbarGutter(ScrollbarGutter::StableBothEdges);
+        ctx.update(0);
+        const auto after = te.rectAt({0, 0});
+        REQUIRE(after.has_value());
+        CHECK(after->x == doctest::Approx(before->x + kRoom));
+        CHECK(te.contentViewport().x == doctest::Approx(te.bounds().x + kRoom));
     }
 }

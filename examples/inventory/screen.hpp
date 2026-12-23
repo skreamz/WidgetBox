@@ -38,7 +38,7 @@ inline constexpr std::string_view kUsage =
     "usage: widgetbox_inventory [--tooltip] [--pad] [--sweep] [--frames <n>] [--exit]";
 // Below this window width the character sheet moves under the paper-doll (one left column).
 inline constexpr float kCompactBelow = 1300;
-// A slot's side, the bag grid's gap and its margin (the overlaid scrollbar and the glows fit in it).
+// A slot's side, the bag grid's gap and its top and bottom margin.
 inline constexpr float kSlot = 64, kGap = 8, kGridMargin = 14;
 // Texture texels per layout unit of the generated art: each texel is two layout units.
 inline constexpr float kArtDensity = 0.5f;
@@ -51,7 +51,8 @@ inline constexpr float kAttributeCap = 100;
 // The --sweep run's window sizes, in order.
 inline constexpr std::array<wb::Size, 6> kSweep{{{1440, 860}, {1299, 860}, {1100, 780}, {960, 680}, {1300, 860},
                                                   {1440, 860}}};
-// Room beside the paper-doll's slots for their glows (the widest, a legendary item's, reaches 8).
+// Room beside the paper-doll's and the bag's slots for their glows (the widest, a legendary
+// item's, reaches 8).
 inline constexpr float kGlowRoom = 8;
 
 struct Options {

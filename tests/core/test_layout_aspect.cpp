@@ -265,3 +265,56 @@ TEST_CASE("a point-anchored Canvas child with a ratio keeps its natural size wit
     CHECK(c.bounds().w == doctest::Approx(40));
     CHECK(c.bounds().h == doctest::Approx(20));
 }
+
+TEST_CASE("a stretched square in a Column leaves the spare height to the other stretch child") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& col = w.root().add<wb::Column>();
+    col.setSpacing(0);
+    auto& square = col.add<Fixed>(wb::Size{10, 10});
+    square.layout().stretch = 3;
+    square.layout().aspectRatio = 1.f;
+    auto& other = col.add<Fixed>(wb::Size{10, 20});
+    other.layout().stretch = 1;
+    ctx.update(0);
+    // A 3:1 share would give the square's slot 10 + 570 * 3 / 4 = 437.5; its box stops at the
+    // column's width, 300, and the other child takes the rest.
+    CHECK(square.bounds().y == doctest::Approx(0));
+    CHECK(square.bounds().w == doctest::Approx(300));
+    CHECK(square.bounds().h == doctest::Approx(300));
+    CHECK(other.bounds().y == doctest::Approx(300));
+    CHECK(other.bounds().h == doctest::Approx(300));
+}
+
+TEST_CASE("a stretched 2:1 box in a Row leaves the spare width to the other stretch child") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{600, 100}});
+    auto& row = w.root().add<wb::Row>();
+    row.setSpacing(0);
+    auto& box = row.add<Fixed>(wb::Size{10, 10});
+    box.layout().stretch = 1;
+    box.layout().aspectRatio = 2.f;
+    auto& other = row.add<Fixed>(wb::Size{10, 10});
+    other.layout().stretch = 1;
+    ctx.update(0);
+    CHECK(box.bounds().x == doctest::Approx(0));
+    CHECK(box.bounds().w == doctest::Approx(200));
+    CHECK(box.bounds().h == doctest::Approx(100));
+    CHECK(other.bounds().x == doctest::Approx(200));
+    CHECK(other.bounds().w == doctest::Approx(400));
+}
+
+TEST_CASE("with no other child to take it, the spare room stays in the aspect child's slot") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& col = w.root().add<wb::Column>();
+    col.setSpacing(0);
+    auto& square = col.add<Fixed>(wb::Size{10, 10});
+    square.layout().stretch = 1;
+    square.layout().aspectRatio = 1.f;
+    auto& capped = col.add<Fixed>(wb::Size{10, 20});
+    capped.layout().stretch = 1;
+    capped.layout().maxSize.h = 50;
+    ctx.update(0);
+    // The capped child stops at 50; the square's slot takes the other 550 and centres the box.
+    CHECK(capped.bounds().h == doctest::Approx(50));
+    CHECK(square.bounds().h == doctest::Approx(300));
+    CHECK(square.bounds().y == doctest::Approx(125));
+}

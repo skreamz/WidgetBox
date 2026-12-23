@@ -65,16 +65,10 @@ Player::Player(wb::App& app, const Options& o)
     mode_ = mp::layoutFor(win_.size().w / ctx_.userScale());
     placePages();
     refresh();
-    // The breakpoints follow the shell's and the middle column's widths. The grid's cells and the
-    // table's columns fit themselves; the grid's minimum cell width is the widest album title in
-    // the theme's fonts at the font scale of the scale preset and the system, so it is measured
-    // again when those change.
+    // The breakpoints follow the shell's and the middle column's widths; the grid's cells and the
+    // table's columns fit themselves.
     conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onShellResized(); }));
     conns_.emplace_back(center_->resized.connect([this](wb::Size) { fitAlbum(); }));
-    const auto remeasure = [this] { grid_->setMinCellWidth(minCell()); };
-    conns_.emplace_back(ctx_.themeChanged.connect(remeasure));
-    conns_.emplace_back(ctx_.scalePresetChanged.connect(remeasure));
-    conns_.emplace_back(ctx_.systemSettingsChanged.connect(remeasure));
     // Fullscreen: F11 toggles it and Escape leaves it (after the widgets' own Escape). The screen
     // stays on only while fullscreen, from whatever made the change.
     const wb::ShortcutScope scope = wb::ShortcutScope::of(win_);
@@ -236,9 +230,9 @@ void Player::buildLibraryPage() {
     grid_->setDirections(false, true);
     grid_->setModel(albums_);
     grid_->layout().stretch = 1;
-    // As many cells as fit, each wide enough for the widest album title, filling the row; each a
-    // square cover with the title's line under it.
-    grid_->setMinCellWidth(minCell());
+    // As many cells as fit, each wide enough for the widest album title (measured in the theme's
+    // fonts at each layout), filling the row; each a square cover with the title's line under it.
+    grid_->setMinCellWidthFor([this] { return minCell(); });
     grid_->setCellHeightForWidth([this](float w) {
         const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
         const float line = grid_->measureText("Ag", {.style = &cell}).h;
@@ -325,7 +319,7 @@ void Player::buildAlbumPage() {
 
 void Player::buildNowPlayingPage() {
     nowPage_ = &shell_->add<wb::Column>();
-    nowPage_->setSpacing(10);
+    nowPage_->setSpacing(kNowSpacing);
     npCover_ = &nowPage_->add<wb::Image>(covers_[kOpeningAlbum], wb::Size{160, 160});
     npCover_->setFit(wb::ImageFit::Contain);
     // The cover and the spectrum share the view's spare height, the cover first: a square as large

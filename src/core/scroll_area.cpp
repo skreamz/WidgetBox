@@ -22,8 +22,7 @@ constexpr float kInf = std::numeric_limits<float>::infinity();
 // "track" was appended in 3d: the indices of the earlier parts never change.
 constexpr std::array<std::string_view, 2> kParts{"thumb", "track"};
 constexpr std::size_t kMaxTouches = 16;
-// The room a gutter keeps for one bar: the bar and its inset on both sides.
-constexpr float kGutterRoom = ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset;
+constexpr float kGutterRoom = ScrollArea::kGutterSize;
 
 float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
 float axisOf(Vec2 v, int axis) { return axis ? v.y : v.x; }
@@ -62,14 +61,28 @@ Size ScrollArea::contentViewportSize() const {
     return {std::max(b.w - room_.x, 0.f), std::max(b.h - room_.y, 0.f)};
 }
 
+Rect ScrollArea::contentViewport() const {
+    const Rect b = bounds();
+    const Size cv = contentViewportSize();
+    // Under StableBothEdges half the room is on the leading edge.
+    const Vec2 lead = gutter_ == ScrollbarGutter::StableBothEdges ? Vec2{room_.x * 0.5f, room_.y * 0.5f} : Vec2{};
+    return {b.x + lead.x, b.y + lead.y, cv.w, cv.h};
+}
+
+Rect ScrollArea::contentViewportIn(Rect r) {
+    const Size cv = contentViewportFor({r.w, r.h});
+    const float w = std::max(finiteOr0(r.w), 0.f), h = std::max(finiteOr0(r.h), 0.f);
+    const bool both = gutter_ == ScrollbarGutter::StableBothEdges;
+    return {finiteOr0(r.x) + (both ? (w - cv.w) * 0.5f : 0.f), finiteOr0(r.y) + (both ? (h - cv.h) * 0.5f : 0.f), cv.w, cv.h};
+}
+
 // The viewport less the room (NaN and infinity kept: the measure's available size).
 ScrollArea::Fit ScrollArea::fit(Size view) {
     auto measureWith = [&](Vec2 room) {
         auto less = [](float len, float r) { return r > 0 ? std::max(len - r, 0.f) : len; };
         return measureContent({horizontal_ ? kInf : less(view.w, room.x), vertical_ ? kInf : less(view.h, room.y)});
     };
-    Vec2 room{};
-    if (gutter_ == ScrollbarGutter::Stable) room = {vertical_ ? kGutterRoom : 0.f, horizontal_ ? kGutterRoom : 0.f};
+    const Vec2 room = stableRoom();
     const Size m = measureWith(room);
     if (gutter_ != ScrollbarGutter::Auto) return {room, m};
     // Auto: room on each axis that overflows the full viewport, or that overflows once the other
@@ -78,15 +91,18 @@ ScrollArea::Fit ScrollArea::fit(Size view) {
     if (h && !v) v = vertical_ && m.h > view.h - kGutterRoom;
     else if (v && !h) h = horizontal_ && m.w > view.w - kGutterRoom;
     if (!v && !h) return {room, m};
-    room = {v ? kGutterRoom : 0.f, h ? kGutterRoom : 0.f};
-    return {room, measureWith(room)};
+    const Vec2 grown{v ? kGutterRoom : 0.f, h ? kGutterRoom : 0.f};
+    return {grown, measureWith(grown)};
+}
+
+Vec2 ScrollArea::stableRoom() const {
+    const float k = gutter_ == ScrollbarGutter::Stable ? kGutterRoom : gutter_ == ScrollbarGutter::StableBothEdges ? 2 * kGutterRoom : 0.f;
+    return {vertical_ ? k : 0.f, horizontal_ ? k : 0.f};
 }
 
 Size ScrollArea::contentViewportFor(Size viewport) {
     const Size v{std::max(finiteOr0(viewport.w), 0.f), std::max(finiteOr0(viewport.h), 0.f)};
-    Vec2 room{};
-    if (gutter_ == ScrollbarGutter::Stable) room = {vertical_ ? kGutterRoom : 0.f, horizontal_ ? kGutterRoom : 0.f};
-    else if (gutter_ == ScrollbarGutter::Auto) room = fit(v).room;
+    const Vec2 room = gutter_ == ScrollbarGutter::Auto ? fit(v).room : stableRoom();
     return {std::max(v.w - room.x, 0.f), std::max(v.h - room.y, 0.f)};
 }
 
@@ -414,9 +430,9 @@ Size ScrollArea::measure(Size available) {
 }
 
 void ScrollArea::placeChildren() {
-    const Rect v = bounds();
+    const Rect v = bounds(), cv = contentViewport();
     const Vec2 at = placementOffset();
-    placeContent({v.x - at.x, v.y - at.y, content_.w, content_.h});
+    placeContent({cv.x - at.x, cv.y - at.y, content_.w, content_.h});
     Widget::arrange(v);  // BoxLayout::arrange (the default placeContent) set the bounds to the content box
 }
 
@@ -468,8 +484,7 @@ void ScrollArea::afterLayout() {
 Vec2 ScrollArea::revealOffset(Rect r, RevealAlign align) const {
     if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h))
         return offset_;
-    const Size cv = contentViewportSize();
-    const Rect v{bounds().x, bounds().y, cv.w, cv.h};
+    const Rect v = contentViewport();
     Vec2 o = offset_;
     if (horizontal_) o.x = detail::revealAxis(o.x, v.x, v.w, r.x, r.w, align);
     if (vertical_) o.y = detail::revealAxis(o.y, v.y, v.h, r.y, r.h, align);

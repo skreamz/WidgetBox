@@ -92,6 +92,9 @@ Size preferredOf(Widget& c, Size avail, const Limits& l) {
 struct BoxItem {
     Widget* w;
     float pref, lo, hi, size, cross, crossLo, crossHi, stretch, lead, trail, crossLead, crossTrail;
+    // An aspect child's main size at which its ratio box fills the cross room: stretch space
+    // beyond it goes to the other stretch children first (infinite without a ratio).
+    float fill = kInf;
 };
 
 std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
@@ -118,6 +121,11 @@ std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
             it.cross = p.h; it.crossLo = l.min.h; it.crossHi = l.max.h;
             it.lead = m.left; it.trail = m.right; it.crossLead = m.top; it.crossTrail = m.bottom;
         }
+        if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+            const float crossRoom = std::min(vertical ? ca.w : ca.h, it.crossHi);
+            if (std::isfinite(crossRoom))
+                it.fill = std::max({it.lo, it.pref, vertical ? crossRoom / ratio : crossRoom * ratio});
+        }
         it.size = it.pref;
         items.push_back(it);
     }
@@ -126,27 +134,31 @@ std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
 
 void distribute(std::vector<BoxItem>& items, float free) {
     if (free > 0) {
-        float total = 0;
-        for (auto& it : items) total += it.stretch;
-        if (total <= 0) return;
-        float leftover = 0;
-        std::vector<bool> capped(items.size(), false);
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            auto& it = items[i];
-            if (it.stretch <= 0) continue;
-            float target = it.pref + free * it.stretch / total;
-            if (target > it.hi) { leftover += target - it.hi; target = it.hi; capped[i] = true; }
-            it.size = target;
-        }
-        if (leftover <= 0) return;
-        float rest = 0;
-        for (std::size_t i = 0; i < items.size(); ++i)
-            if (items[i].stretch > 0 && !capped[i]) rest += items[i].stretch;
-        if (rest <= 0) return;
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            auto& it = items[i];
-            if (it.stretch > 0 && !capped[i]) it.size = std::min(it.hi, it.size + leftover * it.stretch / rest);
-        }
+        // Shares `amount` among the stretch items below `limit`, by weight, again and again as
+        // items reach it; returns what no item could take.
+        const auto share = [&](float amount, auto limit) {
+            for (std::size_t round = 0; round <= items.size() && amount > 0; ++round) {
+                float total = 0;
+                for (const auto& it : items)
+                    if (it.stretch > 0 && it.size < limit(it)) total += it.stretch;
+                if (total <= 0) break;
+                float used = 0;
+                for (auto& it : items) {
+                    if (!(it.stretch > 0 && it.size < limit(it))) continue;
+                    const float grown = std::min(limit(it), it.size + amount * it.stretch / total);
+                    used += grown - it.size;
+                    it.size = grown;
+                }
+                amount -= used;
+                if (used <= 0) break;
+            }
+            return amount;
+        };
+        // An item stops at its max size and, with an aspect ratio, where its box fills the cross
+        // room (`fill`), so the other stretch items take the rest. What none of them can take
+        // goes to the aspect items after all, up to their max (the box is centred in its slot).
+        const float left = share(free, [](const BoxItem& it) { return std::min(it.hi, it.fill); });
+        share(left, [](const BoxItem& it) { return it.hi; });
     } else if (free < 0) {
         float deficit = -free, room = 0;
         for (auto& it : items) room += std::max(0.f, it.pref - it.lo);

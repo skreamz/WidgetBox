@@ -34,14 +34,17 @@ struct VelocityTracker;
 enum class KeyboardScroll { Auto, Always, Never };
 
 /// Whether a ScrollArea keeps room beside its content for the scrollbars (ScrollArea::
-/// setScrollbarGutter). The room is ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset (10
-/// layout units) off the content's width for the vertical bar, and off its height for the
-/// horizontal one.
+/// setScrollbarGutter). The room is ScrollArea::kGutterSize (10 layout units) off the content's
+/// width for the vertical bar, and off its height for the horizontal one.
 enum class ScrollbarGutter : std::uint8_t {
     Overlay,  ///< no room: the bars are drawn over the content (the default)
     Auto,     ///< room on a scrolling axis only while its content overflows
     /// room on every scrolling axis, always, so nothing shifts when content starts to overflow
     Stable,
+    /// as Stable, and the same room on the opposite edge too (the left for the vertical bar, the
+    /// top for the horizontal one), so the content stays centred: CSS's `scrollbar-gutter: stable
+    /// both-edges`. The bar sits in the trailing room.
+    StableBothEdges,
 };
 
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
@@ -129,6 +132,9 @@ public:
     static constexpr float kTouchSlop = 8;
     static constexpr float kBarThickness = 6;
     static constexpr float kBarInset = 2;
+    /// The room a scrollbar gutter keeps for one bar (ScrollbarGutter): the bar and its inset on
+    /// both sides, 10 layout units.
+    static constexpr float kGutterSize = kBarThickness + 2 * kBarInset;
     static constexpr float kMinThumb = 24;
     static constexpr float kPageMargin = 16;
     static constexpr float kLineStep = 40;
@@ -205,6 +211,10 @@ public:
     /// (height) is the content box's on an axis that does not scroll, and its minimum on one that
     /// does; the scroll range is contentSize() minus it, and reveals place their target inside it.
     Size contentViewportSize() const;
+    /// The content viewport as a rect in window layout units, as of the last layout: the bounds'
+    /// origin moved past a StableBothEdges gutter's leading room (none under the other
+    /// gutters), and contentViewportSize(). The content is placed from its origin.
+    Rect contentViewport() const;
 
     /// Room for the scrollbars beside the content (default Overlay: none, the bars are drawn over
     /// it). Auto decides once per layout: when the content overflows at the full viewport, it is
@@ -295,6 +305,9 @@ protected:
     /// subclass's arrange that needs it before calling ScrollArea::arrange. Only under Auto does
     /// it measure the content (measureContent, once or twice); it runs no user code.
     Size contentViewportFor(Size viewport);
+    /// The content viewport rect (contentViewport) an arrange at `r` would decide, as
+    /// contentViewportFor does for its size.
+    Rect contentViewportIn(Rect r);
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
     /// would, but placing nothing now. A scrollToChild request still wins inside the arrange.
@@ -346,6 +359,9 @@ private:
         Size content;  ///< measureContent in the viewport minus the room
     };
     Fit fit(Size viewport);
+    /// The room Stable or StableBothEdges keeps on each scrolling axis (both edges' together);
+    /// none under Overlay or Auto.
+    Vec2 stableRoom() const;
     /// The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
     bool bar(int axis, Bar& out) const;
     Vec2 clampOffset(Vec2 v) const;
@@ -408,7 +424,7 @@ private:
     Vec2 emitted_{};      ///< the offset scrolled last reported
     Size content_{};
     ScrollbarGutter gutter_ = ScrollbarGutter::Overlay;
-    Vec2 room_{};  ///< the last arrange's Fit::room
+    Vec2 room_{};  ///< the last arrange's Fit::room (both edges' under StableBothEdges)
     bool arranged_ = false;
     KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
     bool overflows_ = false;  ///< computed in arrange

@@ -57,6 +57,8 @@ inline constexpr float kTouchTarget = 44;
 inline constexpr float kRoomyAlbum = 700;
 // From this window width the transport bar shows its volume slider.
 inline constexpr float kBarVolumeFrom = 900;
+// The gap between the Now Playing view's parts (the cover, the titles, the spectrum).
+inline constexpr float kNowSpacing = 10;
 // The transport bar's two sides (what plays, the volume) while the volume slider shows.
 inline constexpr float kBarSide = 280;
 // The --sweep run's widths, in order.

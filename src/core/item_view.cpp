@@ -400,7 +400,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
 }
 
 Rect ItemView::contentBoxNow() const {
-    const Rect b = bounds();
+    const Rect b = contentViewport();  // past a both-edges gutter's leading room
     const Vec2 off = placementOffset();  // a bounce's overscroll included
     const Size c = contentSize();
     return {b.x - off.x, b.y - off.y, c.w, c.h};
@@ -500,8 +500,7 @@ Size ItemView::measureContent(Size available) {
 void ItemView::arrange(Rect r) {
     if (reveal_) {
         // Placed in the content viewport (the viewport less a scrollbar gutter's room).
-        const Size cv = contentViewportFor({r.w, r.h});
-        const Rect v{finiteOr0(r.x), finiteOr0(r.y), cv.w, cv.h};
+        const Rect v = contentViewportIn(r);
         const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
         // Kept until an arrange can carry it out: a viewport with a size, and the row there.
         if (sized && reveal_->index < count_) {

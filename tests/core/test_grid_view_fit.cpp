@@ -287,3 +287,80 @@ TEST_CASE("one layout pass asks the height function once per cell width") {
     GridView& g = f.grid.setCellHeightForWidth({}).setCellHeightForWidth({});
     CHECK(&g == &f.grid);
 }
+
+TEST_CASE("a min cell width function is asked in each layout and after a theme, scale or text scale change") {
+    Fit f;
+    float minimum = 140;  // stands for the widest caption measured with the theme's fonts
+    f.grid.setMinCellWidthFor([&] { return minimum; });
+    CHECK(f.grid.minCellWidth() == 0);  // not asked before a layout
+    f.ctx.update(0);
+    CHECK(f.grid.minCellWidth() == 140);
+    CHECK(f.grid.columns() == 4);
+    CHECK(f.grid.cellBox().w == doctest::Approx(142.5f));
+    SUBCASE("theme") {
+        minimum = 190;
+        f.ctx.setTheme(wb::themes::light());
+        f.ctx.update(0);
+        // (600 + 10) / (190 + 10) gives 3 columns; (600 - 20) / 3.
+        CHECK(f.grid.minCellWidth() == 190);
+        CHECK(f.grid.columns() == 3);
+        CHECK(f.grid.cellBox().w == doctest::Approx(580.f / 3.f));
+    }
+    SUBCASE("scale preset") {
+        minimum = 190;
+        wb::ScalePreset big = wb::presets::desktop();
+        big.name = "big text";
+        big.fontScale = 1.5f;
+        f.ctx.setScalePreset(big);
+        f.ctx.update(0);
+        CHECK(f.grid.columns() == 3);
+    }
+    SUBCASE("system text scale") {
+        f.ctx.setTextScaleSettings({.followSystem = true, .maxScale = 2});
+        f.ctx.update(0);
+        minimum = 190;
+        f.ctx.setSystemTextScale(1.5f);
+        f.ctx.update(0);
+        CHECK(f.grid.columns() == 3);
+    }
+    SUBCASE("a resize") {
+        minimum = 290;
+        f.win.resize({900, 400});
+        f.ctx.update(0);
+        // (900 + 10) / (290 + 10) gives 3 columns.
+        CHECK(f.grid.columns() == 3);
+    }
+}
+
+TEST_CASE("setMinCellWidth and setMinCellWidthFor replace each other") {
+    Fit f;
+    f.grid.setMinCellWidth(140);
+    f.grid.setMinCellWidthFor([] { return 290.f; });
+    f.ctx.update(0);
+    CHECK(f.grid.minCellWidth() == 290);
+    CHECK(f.grid.columns() == 2);
+    SUBCASE("an empty function goes back to the number") {
+        f.grid.setMinCellWidthFor({});
+        f.ctx.update(0);
+        CHECK(f.grid.minCellWidth() == 140);
+        CHECK(f.grid.columns() == 4);
+    }
+    SUBCASE("a number replaces the function") {
+        f.grid.setMinCellWidth(190);
+        f.ctx.update(0);
+        CHECK(f.grid.minCellWidth() == 190);
+        CHECK(f.grid.columns() == 3);
+        f.grid.setMinCellWidthFor({});  // no function left: nothing changes
+        f.ctx.update(0);
+        CHECK(f.grid.minCellWidth() == 190);
+    }
+    SUBCASE("a function's result is cleaned as the number is") {
+        f.grid.setMinCellWidthFor([] { return std::numeric_limits<float>::quiet_NaN(); });
+        f.ctx.update(0);
+        CHECK(f.grid.minCellWidth() == 0);
+        CHECK(f.grid.cellBox().w == doctest::Approx(96));  // cellSize().w
+        f.grid.setMinCellWidthFor([] { return 0.5f; });
+        f.ctx.update(0);
+        CHECK(f.grid.minCellWidth() == 1);
+    }
+}

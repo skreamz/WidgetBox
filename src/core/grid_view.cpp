@@ -93,14 +93,35 @@ GridView& GridView::setCellSpacing(float s) {
     return *this;
 }
 
-GridView& GridView::setMinCellWidth(float w) {
+namespace {
+// A minimum cell width, cleaned: non-finite or negative is 0, and (0, 1) is 1.
+float cleanMinWidth(float w) {
     w = finitePositiveOr0(w);
-    if (w > 0) w = std::max(w, 1.f);
-    if (w == minW_) return *this;
+    return w > 0 ? std::max(w, 1.f) : w;
+}
+}  // namespace
+
+GridView& GridView::setMinCellWidth(float w) {
+    w = cleanMinWidth(w);
+    if (w == minW_ && !minWFor_) return *this;
     minW_ = w;
+    minWFor_ = nullptr;
     if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
     invalidateLayout();
     return *this;
+}
+
+GridView& GridView::setMinCellWidthFor(std::function<float()> f) {
+    if (!f && !minWFor_) return *this;  // still none
+    minWFor_ = std::move(f);
+    minWAsked_ = 0;  // until the next layout asks the new function
+    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    invalidateLayout();
+    return *this;
+}
+
+void GridView::askMinWidth() {
+    if (minWFor_) minWAsked_ = cleanMinWidth(minWFor_());  // user code: computes a width only
 }
 
 GridView& GridView::setCellHeightForWidth(std::function<float(float)> f) {
@@ -161,7 +182,8 @@ void GridView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
 
 std::size_t GridView::columnsFor(float width) const {
     // A minimum width counts the cells of at least that width; the cells then widen (cellFor).
-    const double minW = minW_ > 0 ? minW_ : cell_.w;
+    const float inUse = minCellWidth();
+    const double minW = inUse > 0 ? inUse : cell_.w;
     const double avail = static_cast<double>(finitePositiveOr0(width)) - pad_.left - pad_.right + gap_;
     const double n = std::floor(avail / (minW + gap_));
     if (!(n >= 1)) return 1;
@@ -170,7 +192,7 @@ std::size_t GridView::columnsFor(float width) const {
 
 Size GridView::cellFor(float width) const {
     Size s = cell_;
-    if (minW_ > 0) {
+    if (minCellWidth() > 0) {
         // The cells fill the row exactly: the width comes from the column count, never the
         // count from the width, so rounding cannot lose a column.
         const std::size_t cols = columnsFor(width);
@@ -229,6 +251,7 @@ std::pair<std::size_t, std::size_t> GridView::visibleRange(Rect contentBox, Rect
 
 Size GridView::measureContent(Size available) {
     pad_ = cleanInsets(style().padding);
+    askMinWidth();  // user code: the minimum width function, if any
     // Columns come from the viewport's width: with horizontal scrolling the measure is asked
     // along an infinite width, so the last arrange's viewport width (else the bounds') is used.
     if (!std::isfinite(available.w)) available.w = width_ > 0 ? width_ : finitePositiveOr0(bounds().w);
@@ -238,6 +261,7 @@ Size GridView::measureContent(Size available) {
 void GridView::arrange(Rect r) {
     pad_ = cleanInsets(style().padding);
     heightForW_ = -1;  // the height function is asked afresh in each layout
+    askMinWidth();     // and so is the minimum width function (user code)
     // The columns fill the content viewport: the width less a scrollbar gutter's room.
     width_ = finitePositiveOr0(contentViewportFor({r.w, r.h}).w);
     const std::size_t cols = columnsFor(width_);
@@ -271,12 +295,13 @@ void GridView::arrange(Rect r) {
 
 void GridView::themeChanged() {
     ItemView::themeChanged();
-    heightForW_ = -1;  // a function reading the theme or the fonts gives a new height
+    heightForW_ = -1;  // a function reading the theme or the fonts gives a new height (and the
+                       // minimum width function is asked again by the layout this asks for)
     invalidateLayout();
 }
 
 Vec2 GridView::contentOrigin() const {
-    const Rect b = bounds();
+    const Rect b = contentViewport();  // past a both-edges gutter's leading room
     const Vec2 off = placementOffset();  // a bounce's overscroll included
     return {b.x - off.x, b.y - off.y};
 }

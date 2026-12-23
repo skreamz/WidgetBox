@@ -25,11 +25,9 @@ namespace media_player::gui {
 
 namespace {
 
-// What the vertical scrollbar covers at a view's right edge when it overlays the content.
-constexpr float kOverlayBarRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;
-
-// The width a table column's text needs (its title and every row of the album, the title column
-// with room for the playing mark) inside the header section's padding, as FitContent measures.
+// The width a table column's text needs: its title and every row of the album inside the header
+// section's padding, as FitContent measures; for the title column, room for the playing mark on
+// every row (stricter than FitContent: no title may be cut wherever the mark shows).
 float textNeed(const wb::TableView& table, const wb::ListModel& model, std::size_t column) {
     const wb::Style section = table.resolveStyle("TableHeader", table.header().tag(), {}, "section");
     const wb::Style row = table.resolveStyle("TableRow", "", {});
@@ -225,7 +223,7 @@ std::string Player::checkFit() const {
         if (std::abs(sum - content) > 0.5f)
             return "the table's columns are " + std::to_string(static_cast<int>(sum)) + " wide, not its " +
                    std::to_string(static_cast<int>(content));
-        if (body.scrollbarGutter() != wb::ScrollbarGutter::Stable || content > body.bounds().w - kOverlayBarRoom + 0.5f)
+        if (body.scrollbarGutter() != wb::ScrollbarGutter::Stable || content > body.bounds().w - wb::ScrollArea::kGutterSize + 0.5f)
             return "the times run under the table's scrollbar";
     }
     // The now-playing view: the cover is a square within the view's width, and the spectrum takes
@@ -236,6 +234,12 @@ std::string Player::checkFit() const {
             return "the now-playing cover is " + std::to_string(static_cast<int>(cover.w)) + " x " +
                    std::to_string(static_cast<int>(cover.h)) + ", not a square within the view";
         if (spec.y - (artist.y + artist.h) > 16.5f) return "an empty band sits above the spectrum";
+        // No empty band around the cover: under it only its margin and the view's spacing.
+        const float under = npTitle_->bounds().y - (cover.y + cover.h);
+        const float expected = std::as_const(*npCover_).layout().margin.bottom + kNowSpacing;
+        if (under > expected + 0.5f)
+            return "an empty band of " + std::to_string(static_cast<int>(under - expected)) +
+                   " sits under the now-playing cover";
         if (nowPage_->parent() == right_ && spec.h < 120)
             return "the panel's spectrum is " + std::to_string(static_cast<int>(spec.h)) + " tall";
     }
@@ -263,7 +267,7 @@ std::string Player::checkFit() const {
             if (std::abs(left - right) > 2)
                 return "the grid's margins are " + std::to_string(static_cast<int>(left)) + " and " +
                        std::to_string(static_cast<int>(right));
-            if (right < kOverlayBarRoom + 2) return "the grid's cells run under its scrollbar";
+            if (right < wb::ScrollArea::kGutterSize + 2) return "the grid's cells run under its scrollbar";
         }
     }
     // Any track's title fits where the current one shows: the mini-player's slot and the
