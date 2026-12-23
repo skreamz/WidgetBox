@@ -152,9 +152,9 @@ ProgressBar { background: #FFFFFF1C; radius: 1.5 }
 ProgressBar::fill { background: $primary; radius: 1.5 }
 
 // ---- The album grid and the track list ----
-// The grid's side padding keeps the cells (and the selected cell's wash) clear of the vertical
-// scrollbar, which is drawn over the right edge (2 + 6 + 2 units), and even on both sides.
-GridView { background: transparent; padding: 4 12 }
+// The grid keeps room for its scrollbar on both sides (ScrollbarGutter::StableBothEdges), so the
+// side padding is only the cells' own margin.
+GridView { background: transparent; padding: 4 2 }
 GridCell { background: transparent; radius: 14; padding: 10 10 0 10; color: $text; font-size: 13 }
 GridCell:hover { background: $hover-wash }
 GridCell:checked, GridCell.inactive:checked { background: $accent-wash; color: $text }

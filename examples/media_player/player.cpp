@@ -228,6 +228,9 @@ void Player::buildLibraryPage() {
     grid_ = &libraryPage_->add<wb::GridView>();
     grid_->setAccessibleName("Albums");
     grid_->setDirections(false, true);
+    // Room for the scrollbar on both sides: the cells (and a selected cell's wash) stay clear of
+    // it, with even margins.
+    grid_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);
     grid_->setModel(albums_);
     grid_->layout().stretch = 1;
     // As many cells as fit, each wide enough for the widest album title (measured in the theme's

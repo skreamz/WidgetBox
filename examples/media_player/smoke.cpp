@@ -267,7 +267,8 @@ std::string Player::checkFit() const {
             if (std::abs(left - right) > 2)
                 return "the grid's margins are " + std::to_string(static_cast<int>(left)) + " and " +
                        std::to_string(static_cast<int>(right));
-            if (right < wb::ScrollArea::kGutterSize + 2) return "the grid's cells run under its scrollbar";
+            if (grid_->scrollbarGutter() != wb::ScrollbarGutter::StableBothEdges || right < wb::ScrollArea::kGutterSize)
+                return "the grid's cells run under its scrollbar";
         }
     }
     // Any track's title fits where the current one shows: the mini-player's slot and the
