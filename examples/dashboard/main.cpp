@@ -435,8 +435,8 @@ Dashboard::Dashboard(wb::App& app, const Options& o)
     scroll.layout().stretch = 1;
     scroll.layout().preferred.h = 0;  // what the header leaves, never the cards' height
     grid_ = &scroll.add<wb::FlowGrid>();
-    // 4 columns at the default width, 2 from about 900 wide, 1 at the narrowest (never 3, so the
-    // wide cards pair up).
+    // 4 columns at the default width (from a window about 1330 wide), 2 from about 800 wide, 1 at
+    // the narrowest (never 3, so the wide cards pair up).
     grid_->setMinColumnWidth(250).setColumnLimits(1, 4).setColumnStep(2).setSpacing(16);
     // Room for the cards' shadows and the highlighted card's glow inside the scroll clip.
     grid_->layout().margin = {12, 10, 12, 16};
