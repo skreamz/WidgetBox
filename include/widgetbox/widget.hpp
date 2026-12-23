@@ -96,6 +96,21 @@ enum class Role {
 
 enum class Align { Start, Center, End, Fill };
 
+/// Where a reveal puts its target along each axis that scrolls (Widget::scrollIntoView,
+/// ScrollArea::scrollToChild, ItemView::scrollToIndex, TextEdit::revealPosition). The offset is
+/// then clamped to the content as before, so a target near an end may stop short of the place.
+enum class RevealAlign : std::uint8_t {
+    /// The least scroll: none when the target already shows, else the nearer edge is brought in
+    /// (the leading edge for a target larger than the view). The default everywhere.
+    Nearest,
+    /// The target's leading edge at the view's leading edge.
+    Start,
+    /// The target's centre at the view's centre.
+    Center,
+    /// The target's trailing edge at the view's trailing edge.
+    End
+};
+
 /// How Widget::measureText, drawText and drawTextAt lay text out and colour it. The same spec
 /// measures and draws, so the two agree. The default is the widget's own style, starting at the
 /// left and centred down, on one line.
@@ -820,8 +835,9 @@ public:
     /// mapped through the render transforms of the widget and of the widgets between it and that
     /// ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
     /// ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
-    /// focus navigation call it (and move focus by where widgets are drawn).
-    void scrollIntoView();
+    /// focus navigation call it (and move focus by where widgets are drawn). Each ancestor gets
+    /// `align` through revealRect(); one that overrides only reveal() ignores it.
+    void scrollIntoView(RevealAlign align = RevealAlign::Nearest);
 
     /// Includes Disabled when the widget is effectively disabled.
     WidgetStates state() const;
@@ -1081,6 +1097,11 @@ protected:
     /// Returns whether anything moved. The children must be placed at once, so that an outer
     /// ancestor's reveal() sees them where they now are.
     virtual bool reveal(Rect /*windowRect*/) { return false; }
+    /// As reveal(), placing windowRect in the viewport by `align` (scrollIntoView passes its align
+    /// here). Override this one in a widget that can place what it reveals; the default calls
+    /// reveal(windowRect), so a widget that overrides only reveal() keeps working for every align
+    /// (with its own placement).
+    virtual bool revealRect(Rect windowRect, RevealAlign /*align*/) { return reveal(windowRect); }
     /// Asks for afterLayout() once, right after the next layout pass of this widget's window
     /// (Context::update), outside every arrange and inside a dispatch scope, so it may run user
     /// code. A no-op outside a window. Whatever afterLayout() invalidates is laid out again in

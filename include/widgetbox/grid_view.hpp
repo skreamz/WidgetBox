@@ -117,7 +117,10 @@ public:
     GridView& clearSelection() { ItemView::clearSelection(); return *this; }
     GridView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     GridView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
-    GridView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    GridView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
+        ItemView::scrollToIndex(index, align);
+        return *this;
+    }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{

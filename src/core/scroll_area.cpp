@@ -388,12 +388,13 @@ void ScrollArea::arrange(Rect r) {
     placeChildren();
     overflows_ = (horizontal_ && content_.w > r.w) || (vertical_ && content_.h > r.h);
     // A scrollToChild request: revealed with the children already placed, then placed again,
-    // all inside this arrange.
-    if (request_) {
+    // all inside this arrange. An empty viewport cannot place it: the request waits for an
+    // arrange that can.
+    if (request_ && viewportUsable()) {
         Widget* target = request_;
         clearRequest();
         if (contains(*target)) {
-            const Vec2 next = revealOffset(target->bounds());
+            const Vec2 next = revealOffset(target->bounds(), requestAlign_);
             if (next != offset_ || overscroll_ != Vec2{}) {
                 offset_ = next;
                 overscroll_ = {};  // a reveal snaps a live overscroll
@@ -414,30 +415,38 @@ void ScrollArea::afterLayout() {
     scrolled.emit(offset_);
 }
 
-Vec2 ScrollArea::revealOffset(Rect r) const {
+Vec2 ScrollArea::revealOffset(Rect r, RevealAlign align) const {
     if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h))
         return offset_;
     const Rect v = bounds();
     Vec2 o = offset_;
-    if (horizontal_) o.x = detail::revealAxis(r.x, r.w, v.x, v.w, o.x);
-    if (vertical_) o.y = detail::revealAxis(r.y, r.h, v.y, v.h, o.y);
+    if (horizontal_) o.x = detail::revealAxis(o.x, v.x, v.w, r.x, r.w, align);
+    if (vertical_) o.y = detail::revealAxis(o.y, v.y, v.h, r.y, r.h, align);
     return clampOffset(o);
 }
 
-bool ScrollArea::reveal(Rect windowRect) {
-    if (!arranged_) return false;
-    return userScroll(revealOffset(windowRect));
+bool ScrollArea::viewportUsable() const {
+    const Rect v = bounds();
+    return (!horizontal_ || v.w > 0) && (!vertical_ || v.h > 0);
 }
 
-ScrollArea& ScrollArea::scrollToChild(Widget& descendant) {
+bool ScrollArea::reveal(Rect windowRect) { return revealRect(windowRect, RevealAlign::Nearest); }
+
+bool ScrollArea::revealRect(Rect windowRect, RevealAlign align) {
+    if (!arranged_) return false;
+    return userScroll(revealOffset(windowRect, align));
+}
+
+ScrollArea& ScrollArea::scrollToChild(Widget& descendant, RevealAlign align) {
     if (&descendant == this || !contains(descendant)) return *this;
     stopFling();
     pendingOffset_.reset();
     request_ = &descendant;
+    requestAlign_ = align;
     requestGone_ = descendant.destroyed.connect([this] { request_ = nullptr; });
     const Rect b = descendant.bounds();
-    if (arranged_ && (b.w > 0 || b.h > 0)) applyOffset(revealOffset(b));
-    invalidateLayout();  // the request is consumed by the next arrange
+    if (arranged_ && viewportUsable() && (b.w > 0 || b.h > 0)) applyOffset(revealOffset(b, align));
+    invalidateLayout();  // the request is consumed by the next arrange that can place it
     return *this;
 }
 

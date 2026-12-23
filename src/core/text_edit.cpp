@@ -571,8 +571,11 @@ TextEdit& TextEdit::setScrollOffset(Vec2 offset) {
 }
 
 // An explicit offset (also through a ScrollArea reference) wins over keeping the first visible
-// row.
-void TextEdit::offsetRequested() { impl_->anchor.reset(); }
+// row and over a pending reveal.
+void TextEdit::offsetRequested() {
+    impl_->anchor.reset();
+    impl_->reveal.reset();
+}
 
 WrapMode TextEdit::wrapMode() const { return impl_->wrap; }
 
@@ -589,8 +592,8 @@ const TextEditStats& TextEdit::stats() const { return impl_->stats; }
 
 void TextEdit::resetStats() { impl_->stats = {}; }
 
-TextEdit& TextEdit::revealPosition(TextPosition p) {
-    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p)};
+TextEdit& TextEdit::revealPosition(TextPosition p, RevealAlign align) {
+    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p), false, false, align};
     invalidateLayout();
     return *this;
 }

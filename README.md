@@ -212,6 +212,7 @@ The data views' virtualization core has a list and a tree that stay smooth at 10
 - **Scrolling** (`<widgetbox/scroll_area.hpp>`):
   - **Keyboard scrolling.** `setKeyboardScroll(wb::KeyboardScroll::Auto)` is the default. A ScrollArea that overflows and has no focusable descendant becomes a Tab stop. A mouse or pen press on it, its scrollbars included, focuses it. While it has focus, the unmodified arrow keys and the D-pad scroll it; modified ones are left to shortcuts. `Always` and `Never` override this.
   - **Kinetic scrolling.** A touch pan released fast keeps scrolling with exponential decay. A tap stops the fling and clicks nothing.
+  - **Revealing.** `scrollIntoView`, `scrollToChild`, `scrollToIndex` and `TextEdit::revealPosition` take a `wb::RevealAlign` (`Nearest`, the default least scroll, or `Start`, `Center`, `End`), and a reveal asked for before a view has a size, or before a model has the row, waits for a layout that can carry it out. See the [layout guide](docs/guides/layout.md#revealing).
 - **Input:** `PointerEvent` carries `clicks` (the platform's click count on a Down; SDL3 fills it from the OS double-click settings) and `mods`. When the platform does not count, as with touch, the window counts within `Context::doubleClickInterval()` (default 0.5 s), touch by pointer type rather than by finger.
 - **Layout:** `Context` runs a second layout round in the same update for windows that an `afterLayout()` hook invalidated, so rows bound there show without a blank frame.
 
@@ -723,7 +724,7 @@ Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), 
 
 ## Examples and guides
 
-The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
+The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [layout](docs/guides/layout.md), [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
 
 ## SDL3 backend
 

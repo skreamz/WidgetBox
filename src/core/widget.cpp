@@ -720,7 +720,7 @@ bool Widget::translateChildren(Vec2 delta) {
     return true;
 }
 
-void Widget::scrollIntoView() {
+void Widget::scrollIntoView(RevealAlign align) {
     // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
     const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
     // Where it is drawn: its rect goes through its own render transform and those of the
@@ -736,7 +736,7 @@ void Widget::scrollIntoView() {
             if (q->clipsChildren()) r = r.intersect(q->childClipRect());
             r = through(*q, r);
         }
-        p->reveal(r);
+        p->revealRect(r, align);
     }
 }
 

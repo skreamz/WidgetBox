@@ -247,7 +247,10 @@ public:
     TableBody& clearSelection() { ItemView::clearSelection(); return *this; }
     TableBody& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TableBody& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
-    TableBody& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    TableBody& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
+        ItemView::scrollToIndex(index, align);
+        return *this;
+    }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
@@ -462,7 +465,10 @@ public:
     TableView& clearSelection() { body_->clearSelection(); return *this; }
     ///@}
     /// A view index (a sorted table's row order).
-    TableView& scrollToIndex(std::size_t index) { body_->scrollToIndex(index); return *this; }
+    TableView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
+        body_->scrollToIndex(index, align);
+        return *this;
+    }
     const ItemSelection& selection() const { return body_->selection(); }
     std::optional<ItemKey> current() const { return body_->current(); }
     TableView& onSelectionChanged(std::function<void()> fn) {

@@ -406,10 +406,14 @@ public:
     Rect itemRect(std::size_t index) const;
     /// The row under a window point inside the viewport, as of the last layout.
     std::optional<std::size_t> indexAt(Vec2 point) const;
-    /// Reveals the row (the least scroll) at the next layout. A reorder before then (a sort)
-    /// reveals the same row's data at its new index; a user scroll before then (wheel, keys, a
-    /// pan, ScrollArea::autoScroll) drops the request.
-    ItemView& scrollToIndex(std::size_t index);
+    /// Reveals the row, placed by `align` (RevealAlign; Nearest is the least scroll), at the next
+    /// layout that can: the request waits through layouts where the viewport is empty along an
+    /// axis that scrolls or the row does not exist yet (index >= count()), so a reveal asked for
+    /// before the window has a size, or before the model has the row, is carried out once it
+    /// can be. A reorder before then (a sort) reveals the same row's data at its new index. A
+    /// user scroll (wheel, keys, a pan, ScrollArea::autoScroll), setScrollOffset, a model reset
+    /// and another scrollToIndex drop the request.
+    ItemView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest);
     /// The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
 
@@ -533,6 +537,8 @@ protected:
     bool translatesOnScroll() const override { return false; }
     /// A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
     void userScrolled() override { reveal_.reset(); }
+    /// setScrollOffset drops a pending scrollToIndex.
+    void offsetRequested() override { reveal_.reset(); }
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;
@@ -777,10 +783,12 @@ private:
     ItemDelegate delegate_;
     std::pair<std::size_t, std::size_t> range_{0, 0};  ///< the last placeContent's wantedRange
     /// scrollToIndex's request: the row's index and, when it had a row then, its key, which a
-    /// reorder follows (itemsReordered) and shiftKeys shifts.
+    /// reorder follows (itemsReordered) and shiftKeys shifts; and where the row goes. Kept until
+    /// an arrange can carry it out (a viewport with a size, the row in the model).
     struct Reveal {
         std::size_t index;
         std::optional<ItemKey> key;
+        RevealAlign align = RevealAlign::Nearest;
     };
     std::optional<Reveal> reveal_;
     /// Records the reveal's key from its index (inserts and removes keep the index).

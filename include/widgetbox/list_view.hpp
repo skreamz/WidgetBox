@@ -54,7 +54,10 @@ public:
     ListView& clearSelection() { ItemView::clearSelection(); return *this; }
     ListView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     ListView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
-    ListView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    ListView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
+        ItemView::scrollToIndex(index, align);
+        return *this;
+    }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{

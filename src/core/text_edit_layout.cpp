@@ -1096,8 +1096,9 @@ Vec2 TextEdit::Impl::revealOffset(const Reveal& rv, Vec2 off, float vw, float vh
     const auto y = static_cast<float>(static_cast<double>(rows.firstRow(line) + rowIn(L, col, trail)) * lh);
     // The caret's box grown by the padding, as the viewport shows it at `off`, against the viewport.
     if (self.scrollsHorizontally())
-        off.x = detail::revealAxis(x - off.x, kCaretWidth + pad.left + pad.right, 0, vw, off.x);
-    if (self.scrollsVertically()) off.y = detail::revealAxis(y - off.y, lh + pad.top + pad.bottom, 0, vh, off.y);
+        off.x = detail::revealAxis(off.x, 0, vw, x - off.x, kCaretWidth + pad.left + pad.right, rv.align);
+    if (self.scrollsVertically())
+        off.y = detail::revealAxis(off.y, 0, vh, y - off.y, lh + pad.top + pad.bottom, rv.align);
     return off;
 }
 
@@ -1396,7 +1397,8 @@ void TextEdit::Impl::prepareArrange(Rect r) {
     }
     // The visible lines measured exactly (at most three passes: measuring can change which lines
     // are visible), the anchor put back, then any reveal.
-    const std::optional<Reveal> rv = std::exchange(reveal, std::nullopt);
+    // A view without a height cannot place a reveal: it waits for an arrange that can.
+    const std::optional<Reveal> rv = vh > 0 ? std::exchange(reveal, std::nullopt) : std::nullopt;
     Vec2 off = self.pendingScrollOffset();
     for (int pass = 0; pass < 3; ++pass) {
         rowsChanged = false;

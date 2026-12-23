@@ -192,7 +192,10 @@ public:
     /// placed, so that a child never laid out yet (a list in a popup about to open) shows in the
     /// same layout pass. Any other scroll before that arrange cancels the request, and so does
     /// the descendant's destruction. Ignored when `descendant` is not inside this ScrollArea.
-    ScrollArea& scrollToChild(Widget& descendant);
+    /// `align` places it (RevealAlign). An arrange that leaves the viewport empty along an axis
+    /// that scrolls keeps the request for the next arrange, so a reveal asked for before the
+    /// window has a size is carried out once it has one.
+    ScrollArea& scrollToChild(Widget& descendant, RevealAlign align = RevealAlign::Nearest);
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -231,7 +234,11 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
+    /// revealRect(windowRect, RevealAlign::Nearest).
     bool reveal(Rect windowRect) override;
+    /// Scrolls so that windowRect shows, placed by `align`, as a user scroll (userScroll). Does
+    /// nothing before the first arrange.
+    bool revealRect(Rect windowRect, RevealAlign align) override;
     void afterLayout() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     /// Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
@@ -310,8 +317,10 @@ private:
     void releaseOverscroll();
     /// Lays the children out in the content box at the current offset; bounds stay the viewport.
     void placeChildren();
-    /// The offset that reveals r (window layout units) in the viewport.
-    Vec2 revealOffset(Rect r) const;
+    /// The offset that reveals r (window layout units) in the viewport, placed by `align`.
+    Vec2 revealOffset(Rect r, RevealAlign align) const;
+    /// Whether the viewport has a length along every axis that scrolls (a reveal can be placed).
+    bool viewportUsable() const;
     bool contains(const Widget& w) const;
     bool handlePointer(const PointerEvent& p);
     bool handleKey(const KeyEvent& k);
@@ -350,6 +359,7 @@ private:
     bool overflows_ = false;  ///< computed in arrange
     std::optional<Vec2> pendingOffset_;  ///< setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  ///< scrollToChild's pending descendant
+    RevealAlign requestAlign_ = RevealAlign::Nearest;  ///< and where it goes
     ScopedConnection requestGone_;
     std::vector<Touch> touches_;
     /// The touch pointer panning, if any.

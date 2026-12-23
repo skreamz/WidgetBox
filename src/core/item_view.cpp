@@ -418,9 +418,9 @@ std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
     return std::nullopt;
 }
 
-ItemView& ItemView::scrollToIndex(std::size_t index) {
+ItemView& ItemView::scrollToIndex(std::size_t index, RevealAlign align) {
     stopFling();
-    reveal_ = Reveal{index, std::nullopt};
+    reveal_ = Reveal{index, std::nullopt, align};
     recordRevealKey();
     invalidateLayout();
     return *this;
@@ -499,17 +499,19 @@ Size ItemView::measureContent(Size available) {
 
 void ItemView::arrange(Rect r) {
     if (reveal_) {
-        const std::size_t index = reveal_->index;
-        reveal_.reset();
-        if (index < count_) {
-            const Rect v{finiteOr0(r.x), finiteOr0(r.y), positiveOr0(r.w), positiveOr0(r.h)};
+        const Rect v{finiteOr0(r.x), finiteOr0(r.y), positiveOr0(r.w), positiveOr0(r.h)};
+        const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
+        // Kept until an arrange can carry it out: a viewport with a size, and the row there.
+        if (sized && reveal_->index < count_) {
+            const Reveal rv = *reveal_;
+            reveal_.reset();
             rh_ = rowHeight();
             const Size ext = contentExtent({v.w, kInf});
             Vec2 off = pendingScrollOffset();
             const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
-            const Rect box = itemBox(index, cb);
-            if (scrollsHorizontally()) off.x = detail::revealAxis(box.x, box.w, v.x, v.w, off.x);
-            if (scrollsVertically()) off.y = detail::revealAxis(box.y, box.h, v.y, v.h, off.y);
+            const Rect box = itemBox(rv.index, cb);
+            if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
+            if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
             setArrangeOffset(off);  // clamped by ScrollArea::arrange
         }
     }
@@ -878,7 +880,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     lastPress_.reset();
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
-    recordRevealKey();
+    reveal_.reset();  // its row may hold other data now
     ++gen_;
     invalidateLayout();
     // Every key may name other data now: a drag of these rows is cancelled (user code).

@@ -22,10 +22,18 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing);
 // A Column's or Row's arrange of self's visible children inside `inner`, through arrangeCached.
 void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing);
 
-// The scroll along one axis that brings [pos, pos + len) inside [view, view + viewLen) from
-// `offset`: none when it already is; the leading edges aligned when it starts before the view or
-// is larger (ScrollArea's reveal, ItemView::scrollToIndex).
-inline float revealAxis(float pos, float len, float view, float viewLen, float offset) {
+// The scroll along one axis, from `offset`, that brings [pos, pos + len) inside the view
+// [view, view + viewLen) by `align`, unclamped (the caller clamps it to the content). Nearest:
+// none when it already is inside; else the leading edges aligned when it starts before the view
+// or is larger, the trailing edges when it ends after. Start and End align that edge, Center the
+// centres (ScrollArea's reveal, ItemView::scrollToIndex, TextEdit::revealPosition).
+inline float revealAxis(float offset, float view, float viewLen, float pos, float len, RevealAlign align) {
+    switch (align) {
+    case RevealAlign::Start: return offset + (pos - view);
+    case RevealAlign::Center: return offset + ((pos + len * 0.5f) - (view + viewLen * 0.5f));
+    case RevealAlign::End: return offset + (pos + len - (view + viewLen));
+    case RevealAlign::Nearest: break;
+    }
     if (len > viewLen || pos < view) return offset + (pos - view);
     if (pos + len > view + viewLen) return offset + (pos + len - (view + viewLen));
     return offset;
