@@ -141,3 +141,43 @@ All additions; defaults keep today's behaviour. The release notes cover:
 
 Internal structure, how FitContent caches row measurements, test layout, and the exact layout
 passes for the Auto gutter, within the rules above.
+
+## Addendum (gaps 50 and 51, found by the dashboard's font-scale check)
+
+**Status:** for approval.
+
+### Why
+
+The dashboard's new fit check at a font scale of 1.5 found two more things an app can't do:
+- **Text that won't shrink.** When a Row or Column is too small, every child shrinks in
+  proportion, text widgets included, so their text is cut. CSS avoids this by default
+  (`min-width: auto`).
+- **A list that shows N rows.** An item view has no natural height for "show 6 rows". Apps fix a
+  height in layout units, so at a larger font scale fewer rows fit.
+
+### Decisions
+
+1. **Keeping content size (gap 50).**
+   - `LayoutParams::minContent` (bool, appended, default false). When true, the child never
+     shrinks below its min-content size on the layout's main axis.
+   - The min-content size is what the child measures at zero room on that axis. For a wrapping
+     Label that is its widest word; for other widgets it is their natural size.
+   - When every child is at its floor, the overflow is clipped, as today.
+   - It applies in Row, Column, Grid and FlowGrid.
+   - Default off, so no existing layout moves. The layout guide recommends it for text in tight
+     rows.
+2. **FlowGrid columns from content (gap 50).** `setMinColumnWidth(0)` means "the widest child's
+   natural width", so the dashboard's header needn't guess 340.
+3. **Visible rows (gap 51).**
+   - `ItemView::setVisibleRows(float rows)`, where 0 (the default) means today's behaviour. The
+     view's natural height is then that many rows, plus its padding, the gutter's room and, for
+     TableView, its header.
+   - For GridView, it counts rows of cells, with the spacing.
+   - It is measured with the current fonts, so it grows with the font scale.
+   - A layout can still give the view more or less room.
+4. **Dashboard.** Its labels use `minContent`, its header uses the content-sized FlowGrid, and its
+   events table uses `setVisibleRows(6)`. The check at 1.5 stays.
+
+### Non-goals
+
+A CSS-style flex-shrink weight per child; a default-on content minimum.
