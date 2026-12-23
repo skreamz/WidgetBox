@@ -482,7 +482,8 @@ void Dashboard::buildHeader(wb::Widget& content) {
     // The titles at the left and the controls at the right, or the controls below the titles
     // when the two do not fit side by side (a narrow window, larger text).
     auto& header = content.add<wb::FlowGrid>();
-    header.setMinColumnWidth(340).setColumnLimits(1, 2).setSpacing(12);
+    // Columns as wide as the wider of the two needs (a min column width of 0).
+    header.setMinColumnWidth(0).setColumnLimits(1, 2).setSpacing(12);
     header.layout().margin = {12, 0, 12, 4};
     auto& titles = header.add<wb::Column>();
     titles.setSpacing(4);
@@ -552,12 +553,12 @@ void Dashboard::buildKpi(std::size_t i) {
     row.setSpacing(6);
     c.delta = &row.add<wb::Counter>();
     c.delta->setDecimals(1).setSuffix("%");
+    c.delta->layout().minContent = true;
     // What the change leaves, on a second line when larger text needs it.
     auto& since = row.add<wb::Label>("vs previous period");
     since.setTag("muted");
     since.setWrap(true);
-    since.layout().preferred.w = 0;
-    since.layout().stretch = 1;
+    since.layout().minContent = true;
     c.spark = &c.card->add<dashboard::Sparkline>(static_cast<int>(i % 5));
     c.spark->setAccessibleName(std::string(k.name) + " trend");
     c.spark->layout().stretch = 1;
@@ -568,13 +569,13 @@ void Dashboard::buildCards() {
 
     wb::Panel& traffic = addCard({}, {}, 2);
     {
-        // The title with the legend at the right; the titles take what the legend leaves and wrap
-        // when they need more.
+        // The title with the legend at the right; the titles take what the legend leaves (the
+        // stretch pushes the legend right) and wrap when they need more.
         auto& head = traffic.add<wb::Row>();
         head.setSpacing(14);
         auto& titles = head.add<wb::Column>();
         titles.setSpacing(3);
-        titles.layout().preferred.w = 0;
+        titles.layout().minContent = true;
         titles.layout().stretch = 1;
         titles.add<wb::Label>("Traffic").setTag("card-title");
         trafficSubtitle_ = &titles.add<wb::Label>("Visitors per bucket \xC2\xB7 " + std::string(dashboard::kRanges[0]));
@@ -584,6 +585,7 @@ void Dashboard::buildCards() {
             auto& item = head.add<wb::Row>();
             item.setSpacing(6);
             item.layout().crossAlign = wb::Align::Start;
+            item.layout().minContent = true;
             item.add<dashboard::Dot>(series, 8).layout().crossAlign = wb::Align::Center;
             item.add<wb::Label>(text).setTag("muted");
         }
@@ -606,13 +608,15 @@ void Dashboard::buildCards() {
         auto& top = goals.add<wb::Row>();
         top.setSpacing(8);
         if (i > 0) top.layout().margin = {0, 8, 0, 0};
-        // The name takes what the percentage leaves, on two lines when larger text needs it.
+        // The name takes what the percentage leaves (the stretch pushes the percentage right),
+        // on two lines when larger text needs it.
         auto& name = top.add<wb::Label>(std::string(metrics_.goals()[i].name));
         name.setTag("strong");
         name.setWrap(true);
-        name.layout().preferred.w = 0;
+        name.layout().minContent = true;
         name.layout().stretch = 1;
         g.percent = &top.add<wb::Counter>();
+        g.percent->layout().minContent = true;
         g.percent->setTag("strong");
         g.percent->setSuffix("%");
         g.bar = &goals.add<wb::ValueBar>();
@@ -648,9 +652,9 @@ void Dashboard::buildCards() {
     table_->setModel(events_);
     table_->setSort(0, wb::SortOrder::Descending);
     table_->body().setAccessibleName("Recent events");  // the body is the table's accessibility node
-    // A table has no height of its own (it scrolls): it asks for room for a few rows, and fills
-    // the card when its row of cards is taller.
-    table_->layout().preferred.h = 200;
+    // A table has no height of its own (it scrolls): it asks for room for six rows at the
+    // current font scale, and fills the card when its row of cards is taller.
+    table_->setVisibleRows(6);
     table_->layout().stretch = 1;
 }
 
@@ -809,6 +813,9 @@ std::string Dashboard::checkCard() const {
 }
 
 void Dashboard::hoverProbe() {
+    // Larger text makes the cards taller, so the chart may be below the fold: shown first.
+    bars_->scrollIntoView();
+    ctx_.update(0);
     const wb::Vec2 at = bars_->barCentre(kProbedBar);
     ctx_.queueEvent(win_.id(), wb::PointerEvent{.action = wb::PointerAction::Move, .type = wb::PointerType::Mouse,
                                                 .pos = at});

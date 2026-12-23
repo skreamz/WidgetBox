@@ -159,7 +159,10 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
 - `setMinColumnWidth` (default 160) decides the count: as many columns of at least that width
   as fit, never fewer than 1. `setColumnLimits(min, max)` clamps it (defaults 1 and 0, where 0
   means no maximum). `columns()` is the count as of the last layout, and a resize that changes it
-  lays the children out again.
+  lays the children out again. `setMinColumnWidth(0)` (or any value up to 0) takes the minimum
+  from the content: the widest visible child's natural width, margins included (a span-n child's
+  divided across its n columns and their gaps), so the count follows the children's text and the
+  font scale.
 - `setColumnStep(step)` (default 1) then rounds the count down to a multiple of the step. 1 column
   is always allowed, and the minimum limit still wins if it is higher. A dashboard whose wide
   cards span 2 uses `setColumnLimits(1, 4).setColumnStep(2)`: as the window narrows the count goes
@@ -339,27 +342,42 @@ from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.
 - **Cards in a `FlowGrid`, with no fixed heights.** A row of cards is as tall as its tallest card
   measured at its width, so cards grow with their text. Its cards stay 4, 2 or 1 to a row as the
   window narrows: `setMinColumnWidth(250).setColumnLimits(1, 4).setColumnStep(2)`.
-- **Text that takes what its neighbours leave.** In a `Row`, a widget with `preferred.w = 0` and
-  `stretch = 1` asks for no width of its own and gets what the others leave; a wrapping `Label`
-  there takes a second line when it needs one, and the `Row` grows taller (height for width).
-  Without that, a `Row` too narrow for its children shrinks them all in proportion, and labels
-  are cut off:
+- **Text that keeps its content size (`minContent`).** A `Row` or `Column` too small for its
+  children shrinks them all in proportion, and labels are cut off. A child with
+  `layout().minContent = true` never shrinks below its min-content size on the layout's main
+  axis: what it measures with no room on that axis. For a wrapping `Label` that is its widest
+  word, so it wraps to more lines instead and the `Row` grows taller (height for width); other
+  widgets (a `Counter`, a non-wrapping `Label`) keep their natural size. The others take the
+  shrink. `maxSize` still caps it, a larger `minSize` wins, and when every child is at its floor
+  the rest overflows and is clipped. In a `Grid` it keeps a stretch column (or row) at least as
+  wide as its minContent cells need:
 
   ```cpp
   auto& row = card.add<wb::Row>();
-  row.add<wb::Counter>();                      // keeps its width
+  auto& delta = row.add<wb::Counter>();
+  delta.layout().minContent = true;            // keeps its width
   auto& note = row.add<wb::Label>("vs previous period");
   note.setWrap(true);
-  note.layout().preferred.w = 0;               // what the counter leaves
-  note.layout().stretch = 1;
+  note.layout().minContent = true;             // down to "previous", then a second line
   ```
 
+  Add `stretch = 1` only where the widget should also take spare room (a title that pushes a
+  legend to the right edge).
 - **A scroll area that takes what is left.** A `ScrollArea` with `stretch = 1` under a header in
   a `Column` also gets `preferred.h = 0`: otherwise it asks for its whole content's height, and
   the `Column` shrinks the header to make room for it.
+- **Lists that show N rows (`setVisibleRows`).** An item view scrolls, so its own measure is all
+  its rows. `ItemView::setVisibleRows(6)` makes its natural height six rows at the current row
+  height instead (fractions allowed), plus a horizontal scrollbar gutter's room when one is kept.
+  It is measured with the current fonts, so it grows with the font scale: write rows, not layout
+  units. A GridView counts rows of cells with the spacing between them and its padding;
+  `TableView::setVisibleRows` adds the header. A layout can still give the view more room
+  (`stretch`) or less.
 - **A header that moves its controls below its titles.** A two-column `FlowGrid`
   (`setColumnLimits(1, 2)`) holding the titles and a `Row` of controls puts the controls on a
-  line of their own when both don't fit side by side.
+  line of their own when both don't fit side by side. `setMinColumnWidth(0)` makes its columns
+  as wide as the wider child's natural width, so the switch follows the controls' and titles'
+  text at any font scale, with no width written down.
 - **Table columns from their content.** `FitContent` columns refit when the font changes, and
   `Stretch` columns share the rest, so no column width is written down.
 - **Margins measured from text.** A custom widget that draws text (a chart's axis labels) sizes
