@@ -283,8 +283,9 @@ private:
     mutable float minWAsked_ = 0;
     std::function<float(float)> heightFor_;
     /// The height function's last call in this layout: its cell width and the height it gave
-    /// (cleaned). Dropped at the start of each arrange and on themeChanged.
+    /// (cleaned). Dropped at the start of each measure and arrange and on themeChanged.
     mutable float heightForW_ = -1, heightForH_ = 1;
+    bool arranging_ = false;  ///< inside arrange: its own measures keep the height it asked for
     Size box_{96, 112};  ///< the cell size of the last arrange
     Insets pad_{};  ///< the style's padding, as of the last measure or arrange
     std::size_t cols_ = 1;

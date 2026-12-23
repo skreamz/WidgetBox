@@ -10,6 +10,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/tree_view.hpp"
 #include "widgetbox/scale_preset.hpp"
 
 namespace {
@@ -155,4 +156,64 @@ TEST_CASE("visible rows with minContent keep their rows in a crowded Column") {
         ctx.update(0);
         CHECK(list.bounds().h < 4 * rh);
     }
+}
+
+TEST_CASE("a GridView's visible-rows measure asks the height function afresh after a font scale change") {
+    // Default spacing 8, padding 8. No themeChanged: only the scale preset changes.
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 600}});
+    auto& column = w.root().add<wb::Column>();
+    auto& grid = column.add<wb::GridView>();
+    grid.setModel(std::make_shared<Rows>(100));
+    grid.setVisibleRows(2);
+    grid.setCellHeightForWidth([&ctx](float) { return 50.f * ctx.scalePreset().fontScale; });
+    ctx.update(0);
+    CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * 50 + 8 + 8));
+    wb::ScalePreset big = wb::presets::desktop();
+    big.name = "big text";
+    big.fontScale = 2.f;
+    ctx.setScalePreset(big);
+    CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * 100 + 8 + 8));
+    ctx.update(0);
+    CHECK(grid.bounds().h == doctest::Approx(8 + 2 * 100 + 8 + 8));
+}
+
+TEST_CASE("an Auto GridView's visible-rows measure is the two rows it lays out") {
+    // Default spacing 8, padding 8. More rows than shown: the view scrolls, so Auto keeps the
+    // vertical bar's room and the cells are laid out 10 narrower than the view.
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 600}});
+    auto& column = w.root().add<wb::Column>();
+    auto& grid = column.add<wb::GridView>();
+    grid.setModel(std::make_shared<Rows>(100));
+    grid.setScrollbarGutter(wb::ScrollbarGutter::Auto);
+    grid.setMinCellWidth(100);
+    grid.setCellHeightForWidth([](float cw) { return cw; });
+    grid.setVisibleRows(2);
+    ctx.update(0);
+    REQUIRE(grid.contentViewportSize().w == doctest::Approx(400 - wb::ScrollArea::kGutterSize));
+    const float cellH = grid.cellBox().h;
+    // Three columns of (390 - 16 - 2 * 8) / 3.
+    REQUIRE(cellH == doctest::Approx((390.f - 16.f - 16.f) / 3.f));
+    CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * cellH + 8 + 8));
+    CHECK(grid.bounds().h == doctest::Approx(8 + 2 * cellH + 8 + 8));
+    SUBCASE("with no more rows than shown it keeps no room") {
+        grid.setModel(std::make_shared<Rows>(6));
+        ctx.update(0);
+        CHECK(grid.contentViewportSize().w == doctest::Approx(400));
+        CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * grid.cellBox().h + 8 + 8));
+    }
+}
+
+TEST_CASE("a TreeView with 5 visible rows measures 5 rows") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& column = w.root().add<wb::Column>();
+    auto& tree = column.add<wb::TreeView>();
+    auto model = std::make_shared<wb::TreeStore>();
+    for (int i = 0; i < 50; ++i) model->add(wb::kRootItem, "Node " + std::to_string(i));
+    tree.setModel(model);
+    CHECK(&tree.setVisibleRows(5) == &tree);
+    ctx.update(0);
+    const float rh = tree.rowHeight();
+    REQUIRE(rh > 0.f);
+    CHECK(tree.measure({300, kInf}).h == doctest::Approx(5 * rh));
+    CHECK(tree.bounds().h == doctest::Approx(5 * rh));
 }

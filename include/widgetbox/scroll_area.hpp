@@ -308,6 +308,10 @@ protected:
     /// The content viewport rect (contentViewport) an arrange at `r` would decide, as
     /// contentViewportFor does for its size.
     Rect contentViewportIn(Rect r);
+    /// The room Stable or StableBothEdges keeps on each scrolling axis (x: beside the content for
+    /// the vertical bar; y: below it for the horizontal one; both edges' together); none under
+    /// Overlay or Auto, whose room depends on the content.
+    Vec2 stableRoom() const;
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
     /// would, but placing nothing now. A scrollToChild request still wins inside the arrange.
@@ -359,9 +363,6 @@ private:
         Size content;  ///< measureContent in the viewport minus the room
     };
     Fit fit(Size viewport);
-    /// The room Stable or StableBothEdges keeps on each scrolling axis (both edges' together);
-    /// none under Overlay or Auto.
-    Vec2 stableRoom() const;
     /// The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
     bool bar(int axis, Bar& out) const;
     Vec2 clampOffset(Vec2 v) const;

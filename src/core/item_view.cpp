@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 #include "layout_detail.hpp"
@@ -505,20 +506,38 @@ float ItemView::visibleRowsExtent(float rows, float /*width*/) const { return ro
 Size ItemView::measureContent(Size available) {
     rh_ = rowHeight();
     measuredWidth_ = std::isfinite(available.w) ? available.w : 0.f;
-    measuredContent_ = contentExtent({measuredWidth_, available.h});
-    return measuredContent_;
+    return contentExtent({measuredWidth_, available.h});
 }
 
 Size ItemView::measure(Size available) {
     if (!(visibleRows_ > 0)) return ScrollArea::measure(available);
-    // Measured at an unbounded height, the measure is the content's plus the gutter's room below
-    // it; the visible rows replace the content's height.
-    Size s = ScrollArea::measure({available.w, kInf});
-    const float roomBelow = std::max(0.f, s.h - measuredContent_.h);
+    // The view is as tall as its visible rows plus a gutter's room below them, the content
+    // measured at the width it will be laid out at (the width less the room beside it).
+    const auto measureWith = [&](Vec2 room) {
+        const float w = scrollsHorizontally() ? kInf : (std::isfinite(available.w) ? std::max(available.w - room.x, 0.f) : available.w);
+        const Size m = measureContent({w, kInf});
+        // Along an unbounded width the rows are those of the width measureContent sized them for.
+        return std::pair{m, visibleRowsExtent(visibleRows_, std::isfinite(w) ? w : measuredWidth_)};
+    };
+    Vec2 room = stableRoom();
+    auto [m, rows] = measureWith(room);
+    if (scrollbarGutter() == ScrollbarGutter::Auto) {
+        // Auto keeps the vertical bar's room when the content has more than the visible rows (the
+        // view will scroll), and the horizontal bar's when it is wider than the view, or wider than
+        // what the vertical room leaves. The horizontal room goes below the rows, so it never
+        // makes the view scroll vertically.
+        const bool v = scrollsVertically() && m.h > rows;
+        bool h = scrollsHorizontally() && m.w > available.w;
+        if (v && !h) h = scrollsHorizontally() && m.w > available.w - kGutterSize;
+        if (v || h) {
+            room = {v ? kGutterSize : 0.f, h ? kGutterSize : 0.f};
+            std::tie(m, rows) = measureWith(room);
+        }
+    }
     // Not capped at the available height: the rows are the view's natural (and, with
     // LayoutParams::minContent, its minimum) height; the layout decides what it gets.
-    s.h = visibleRowsExtent(visibleRows_, measuredWidth_) + roomBelow;
-    return s;
+    // std::min keeps the content's width when available.w is NaN.
+    return {std::min(m.w + room.x, available.w), rows + room.y};
 }
 
 void ItemView::arrange(Rect r) {

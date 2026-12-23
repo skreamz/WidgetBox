@@ -402,12 +402,14 @@ public:
     /// row). With rows > 0 its measure is that many rows at the current row height (so it grows
     /// with the font scale), fractions included, whatever the row count, plus the room a
     /// scrollbar gutter keeps below them (a horizontally scrolling view's Stable or
-    /// StableBothEdges gutter; Auto's when the content is wider); a GridView's are rows of cells
-    /// with the spacing between them and its padding (GridView), and a TableView's its header
-    /// too (TableView::setVisibleRows). The measure is not capped at the available height. A
-    /// layout can still give the view more or less room; with LayoutParams::minContent the rows
-    /// are its minimum.
-    /// Non-finite or negative values count as 0.
+    /// StableBothEdges gutter; Auto's when the content is wider). The rows are measured at the
+    /// width less the room kept beside them, under Auto when the content has more rows than
+    /// shown (the view will scroll), so a GridView's columns match its layout. A GridView's rows
+    /// are rows of cells with the spacing between them and its padding (GridView), and a
+    /// TableView's include its header (TableView::setVisibleRows). The measure is not capped at
+    /// the available height. A layout can still give the view more or less room; with
+    /// LayoutParams::minContent the rows are its minimum. Non-finite or negative values count
+    /// as 0.
     ///@{
     ItemView& setVisibleRows(float rows);
     float visibleRows() const { return visibleRows_; }
@@ -799,7 +801,6 @@ private:
     float fixedRowHeight_ = 0;
     float rh_ = 0;  ///< the row height of the last measure or arrange
     float visibleRows_ = 0;     ///< setVisibleRows (0: the content's measure)
-    Size measuredContent_{};    ///< measureContent's last result
     float measuredWidth_ = 0;   ///< the content width measureContent last sized the rows for
     ItemDelegate delegate_;
     std::pair<std::size_t, std::size_t> range_{0, 0};  ///< the last placeContent's wantedRange

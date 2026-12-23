@@ -258,6 +258,9 @@ std::pair<std::size_t, std::size_t> GridView::visibleRange(Rect contentBox, Rect
 
 Size GridView::measureContent(Size available) {
     pad_ = cleanInsets(style().padding);
+    // The height function is asked afresh in each measure, as in each arrange (whose own
+    // measures, through ScrollArea::arrange, keep what it asked).
+    if (!arranging_) heightForW_ = -1;
     askMinWidth();  // user code: the minimum width function, if any
     // Columns come from the viewport's width: with horizontal scrolling the measure is asked
     // along an infinite width, so the last arrange's viewport width (else the bounds') is used.
@@ -297,7 +300,9 @@ void GridView::arrange(Rect r) {
     lastPadTop_ = pad_.top;
     cols_ = cols;
     box_ = box;
+    arranging_ = true;
     ItemView::arrange(r);
+    arranging_ = false;
 }
 
 void GridView::themeChanged() {
