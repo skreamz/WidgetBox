@@ -29,9 +29,18 @@ TEST_CASE("breakLines splits an over-long word at cluster boundaries") {
     REQUIRE(l.size() == 3); CHECK(l[2].last - l[2].first == 2);
     CHECK(wb::detail::breakLines(cl("abc"), 0.5f, true).size() == 3);  // progress guaranteed
 }
-TEST_CASE("breakLines with non-positive width gives one cluster per line") {
-    CHECK(wb::detail::breakLines(cl("a b"), 0, true).size() == 3);
-    CHECK(wb::detail::breakLines(cl("abc"), -1, true).size() == 3);
+TEST_CASE("breakLines with non-positive width gives one word per line, never breaking a word") {
+    auto l = wb::detail::breakLines(cl("aa bbbb  c"), 0, true);
+    REQUIRE(l.size() == 3);
+    CHECK(l[0].first == 0); CHECK(l[0].last == 3); CHECK(l[0].width == 2);
+    CHECK(l[1].first == 3); CHECK(l[1].last == 9); CHECK(l[1].width == 4);  // the widest word
+    CHECK(l[2].first == 9); CHECK(l[2].last == 10); CHECK(l[2].width == 1);
+    CHECK(wb::detail::breakLines(cl("abc"), -1, true).size() == 1);
+    // Leading spaces stay with the first word; spaces alone are one line.
+    auto lead = wb::detail::breakLines(cl("  ab cd"), 0, true);
+    REQUIRE(lead.size() == 2);
+    CHECK(lead[0].last == 5); CHECK(lead[0].width == 4);
+    CHECK(wb::detail::breakLines(cl("   "), 0, true).size() == 1);
 }
 TEST_CASE("breakLines without wrap, NaN or infinite width, or no clusters gives one line") {
     CHECK(wb::detail::breakLines(cl("aaa bbb"), 2, false).size() == 1);
@@ -70,8 +79,9 @@ TEST_CASE("elideKeep treats NaN and infinite width as unbounded, and handles ove
     CHECK(wb::detail::elideKeep(c, 3, 5) == 0);
     CHECK(wb::detail::elideKeep(cl("  abc"), 4, 1) == 3);
 }
-TEST_CASE("breakLines with -inf width gives one cluster per line") {
-    CHECK(wb::detail::breakLines(cl("abc"), -HUGE_VALF, true).size() == 3);
+TEST_CASE("breakLines with -inf width gives one word per line") {
+    CHECK(wb::detail::breakLines(cl("abc"), -HUGE_VALF, true).size() == 1);
+    CHECK(wb::detail::breakLines(cl("ab c"), -HUGE_VALF, true).size() == 2);
 }
 TEST_CASE("decodeUtf8 at or past the end yields U+FFFD and advances by 1") {
     std::size_t i = 0;

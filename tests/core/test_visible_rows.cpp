@@ -133,3 +133,26 @@ TEST_CASE("a GridView's visible rows count rows of cells with the spacing and pa
         CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * 50 + 8 + 8));
     }
 }
+
+TEST_CASE("visible rows with minContent keep their rows in a crowded Column") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& column = w.root().add<wb::Column>();
+    auto& list = column.add<wb::ListView>();
+    list.setModel(std::make_shared<Rows>(100));
+    list.setVisibleRows(4);
+    list.layout().minContent = true;
+    auto& big = column.add<wb::Column>();
+    big.layout().preferred = wb::Size{10, 500};
+    ctx.update(0);
+    const float rh = list.rowHeight();
+    REQUIRE(rh > 0.f);
+    // Measured at less height than the rows need, the view still reports the rows.
+    CHECK(list.measure({300, 50}).h == doctest::Approx(4 * rh));
+    CHECK(list.bounds().h == doctest::Approx(4 * rh));
+    CHECK(big.bounds().y == doctest::Approx(4 * rh));
+    SUBCASE("without minContent the view takes its share of the shrink") {
+        list.layout().minContent = false;
+        ctx.update(0);
+        CHECK(list.bounds().h < 4 * rh);
+    }
+}

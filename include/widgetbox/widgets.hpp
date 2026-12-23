@@ -79,9 +79,9 @@ public:
     /// The rich text set by setRichText, or null when the label shows plain text.
     const RichText* richText() const;
     /// Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.
-    /// Wrap wins when both are set. Both default to off. Measured with no room across (an
-    /// available width no larger than its padding: LayoutParams::minContent asks so), wrapped plain
-    /// text is as wide as its widest word; rich text then breaks per character.
+    /// Wrap wins when both are set. Both default to off. With no room across (an available
+    /// width no larger than its padding: LayoutParams::minContent measures so), wrapped text, plain
+    /// or rich, puts one word per line and is as wide as its widest word (TextOptions::maxWidth).
     ///@{
     Label& setWrap(bool on);
     bool wrap() const { return wrap_; }
@@ -138,8 +138,6 @@ protected:
 private:
     struct Rich;
     TextOptions textOptions(float width, bool bounded) const;
-    // The widest whitespace-separated word of the plain text, unwrapped, in style s.
-    float widestWord(const Style& s) const;
     std::string text_;
     bool wrap_ = false;
     bool elide_ = false;

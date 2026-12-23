@@ -515,8 +515,9 @@ Size ItemView::measure(Size available) {
     // it; the visible rows replace the content's height.
     Size s = ScrollArea::measure({available.w, kInf});
     const float roomBelow = std::max(0.f, s.h - measuredContent_.h);
+    // Not capped at the available height: the rows are the view's natural (and, with
+    // LayoutParams::minContent, its minimum) height; the layout decides what it gets.
     s.h = visibleRowsExtent(visibleRows_, measuredWidth_) + roomBelow;
-    if (s.h > available.h) s.h = available.h;  // a NaN available height bounds nothing
     return s;
 }
 

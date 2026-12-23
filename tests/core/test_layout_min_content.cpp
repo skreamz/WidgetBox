@@ -4,6 +4,7 @@
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -155,4 +156,40 @@ TEST_CASE("aspectRatio and minContent together keep the natural width and the ra
     CHECK(a.bounds().h == doctest::Approx(40));
     CHECK(b.bounds().x == doctest::Approx(80));
     CHECK(b.bounds().w == doctest::Approx(20));
+}
+
+TEST_CASE("a wrapping rich-text Label with minContent keeps its widest word across runs") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{40, 200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& l = row.add<wb::Label>("");
+    // "bbbbbb" spans a bold run and a plain one: 6 x 8.4 = 50.4 wide.
+    l.setRichText(wb::RichText::parse("aaa [b]bbb[/b]bbb cc"));
+    l.setWrap(true);
+    l.layout().minContent = true;
+    auto& other = row.add<Fixed>(wb::Size{100, 10});
+    // The widest word alone, unwrapped, in the same runs (rich text rounds to whole pixels).
+    auto& word = w.root().add<wb::Label>("");
+    word.setRichText(wb::RichText::parse("[b]bbb[/b]bbb"));
+    word.setVisible(false);
+    ctx.update(0);
+    const wb::Size one = word.measure({kInf, kInf});
+    REQUIRE(one.w > 6 * 8.4f - 1.f);
+    CHECK(l.measure({0.f, kInf}).w == doctest::Approx(one.w));
+    CHECK(l.bounds().w == doctest::Approx(one.w));
+    CHECK(other.bounds().w == doctest::Approx(0));
+    // One word per line: what it measures with no room is what it lays out at that width.
+    CHECK(l.measure({0.f, kInf}).h == doctest::Approx(3 * one.h));
+    CHECK(l.measure({one.w, kInf}).h == doctest::Approx(3 * one.h));
+}
+
+TEST_CASE("a wrapping Label measured with no room puts one word per line") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 200}});
+    auto& l = w.root().add<wb::Label>("aa bbbb  c");
+    l.setWrap(true);
+    ctx.update(0);
+    const wb::Size zero = l.measure({0.f, kInf});
+    CHECK(zero.w == doctest::Approx(4 * 8.4));
+    CHECK(zero.h == doctest::Approx(3 * 16.8));
+    // The same lines as at the widest word's width.
+    CHECK(l.measure({4 * 8.4f, kInf}).h == doctest::Approx(zero.h));
 }

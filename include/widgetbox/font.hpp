@@ -24,7 +24,8 @@ enum class Align;  // widget.hpp: Start, Center, End, Fill
 inline constexpr float kMaxLetterSpacing = 1000;
 
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
-/// with `wrap`, maxWidth <= 0 gives one cluster per line. `elide` is ignored when
+/// with `wrap`, maxWidth <= 0 breaks at every space and never inside a word: one word per line,
+/// so the text is as wide as its widest word (its min-content width). `elide` is ignored when
 /// `wrap` is set.
 struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();

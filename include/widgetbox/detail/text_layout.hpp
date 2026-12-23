@@ -43,7 +43,8 @@ struct Line { std::size_t first, last; float width; };
 bool fitsWidth(float w, float maxWidth);
 
 /// Greedy line breaking (fits are tested with fitsWidth). Always returns at least one line ({0,0,0} for empty input).
-/// NaN/+inf maxWidth or !wrap gives one line; maxWidth <= 0 gives one cluster per line.
+/// NaN/+inf maxWidth or !wrap gives one line; maxWidth <= 0 gives one line per word (a line ends
+/// after each run of spaces, never inside a word), so the widest line is the widest word.
 /// With a positive `tabStep`, a tab cluster's advance is not read: it is tabAdvance(pen, tabStep)
 /// with the pen measured from the start of the line being built. Call setTabAdvances on each
 /// returned line before using its clusters' advances.

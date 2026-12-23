@@ -404,7 +404,9 @@ public:
     /// scrollbar gutter keeps below them (a horizontally scrolling view's Stable or
     /// StableBothEdges gutter; Auto's when the content is wider); a GridView's are rows of cells
     /// with the spacing between them and its padding (GridView), and a TableView's its header
-    /// too (TableView::setVisibleRows). A layout can still give the view more or less room.
+    /// too (TableView::setVisibleRows). The measure is not capped at the available height. A
+    /// layout can still give the view more or less room; with LayoutParams::minContent the rows
+    /// are its minimum.
     /// Non-finite or negative values count as 0.
     ///@{
     ItemView& setVisibleRows(float rows);
