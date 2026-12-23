@@ -6,9 +6,10 @@
 //   the page title, a pulsing "live" marker and the time of the last update, a date-range
 //   Dropdown and a light/dark theme toggle (Context::setTheme with a 0.3 s blend between the
 //   example's two themes).
-// - A grid of cards over a soft gradient with blurred colour blobs (Backdrop). The grid
-//   (CardGrid) reflows from 4 columns to 2 to 1 as the window narrows, live on resize, and
-//   scrolls when it does not fit.
+// - A grid of cards over a soft gradient with blurred colour blobs (Backdrop). The grid (a
+//   wb::FlowGrid) reflows from 4 columns to 2 to 1 as the window narrows, live on resize, and
+//   scrolls when it does not fit. A row of cards is as tall as its tallest card's content at its
+//   width, so the cards grow with larger text.
 //   - Four KPI cards: glass (a BackdropBlur layer effect over the blobs, translucent fill), each
 //     with an animated wb::Counter, the change against the previous period and a sparkline. The
 //     Revenue card is the highlighted one: a glow spread in the accent colour.
@@ -19,7 +20,9 @@
 //     moves, the gain bar showing each step) and Revenue by channel (a bar chart), each with
 //     hover highlights and tooltips.
 //   - Recent events: a sortable TableView (sorted newest first; click a header to sort by
-//     another column, Amount numerically), new rows arriving as the data ticks.
+//     another column, Amount numerically), new rows arriving as the data ticks. Time, Event and
+//     Amount fit their content and Account and Region share the rest; a stable scrollbar gutter
+//     keeps Amount clear of the vertical scrollbar.
 // - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a Context
 //   timer wakes the loop at each tick boundary and the ticks follow the real time elapsed (so a
 //   144 Hz display ticks no faster than a 60 Hz one), and frames are drawn only while something
@@ -29,7 +32,8 @@
 //
 // The charts are drawn with Painter's shapes: the areas under the lines are fillArea in a vertical
 // LinearGradient, the bars gradient-filled rounded rects, and the donut's segments strokeArc. Their
-// text is Widget::drawTextAt, so it follows the theme's font and the font scale.
+// text is Widget::drawTextAt, so it follows the theme's font and the font scale, and their margins
+// are measured from that text (Widget::measureText), so they grow with it.
 //
 // The chart tooltip pinned by --tooltip is the traffic chart's tooltip content (a card with the
 // bucket and both periods' values), shown above its data point with Window::showTooltip at a
@@ -42,6 +46,7 @@
 //   --tooltip       after the first frame, pin a tooltip on a point of the traffic chart (the
 //                   9th bucket before the newest), kept on it as the data moves;
 //   --seed <n>      the data generator's seed (default 7);
+//   --font-scale <n> the scale preset's font scale (ScalePreset::fontScale; default 1);
 //   --frames <n>    with --exit, quit after n frames (default 240);
 //   --exit          quit after the frames, then check the run. While it runs it resizes the
 //                   window twice (to 2 columns, then 1) and back, checking the grid's column
@@ -51,8 +56,10 @@
 //                   generator with the seed, the KPI counters' values, the event table's rows and
 //                   its newest-first sort, the column count at the window's width, the hovered
 //                   bar highlighted with its tooltip text, the pinned tooltip open (only) with
-//                   --tooltip, and the theme (light only with --light). A failed check prints
-//                   "dashboard-check-failed: <why>" and exits with 1.
+//                   --tooltip, the theme (light only with --light), and that every label shows
+//                   its whole text and every card holds its content (checked at each width, so
+//                   a --font-scale 1.5 run checks that the larger text fits). A failed check
+//                   prints "dashboard-check-failed: <why>" and exits with 1.
 // An unknown flag prints the usage and exits with 2.
 #include <algorithm>
 #include <array>
@@ -61,8 +68,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -79,10 +88,12 @@
 #include <widgetbox/button_group.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/effects.hpp>
+#include <widgetbox/flow_grid.hpp>
 #include <widgetbox/hud.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/popup.hpp>
+#include <widgetbox/scale_preset.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/signal.hpp>
@@ -101,7 +112,10 @@ constexpr wb::Size kWindowSize{1440, 900};
 // The narrowest layout: one column of cards beside the sidebar.
 constexpr wb::Size kMinSize{720, 560};
 constexpr std::string_view kUsage =
-    "usage: widgetbox_dashboard [--light] [--tooltip] [--seed <n>] [--frames <n>] [--exit]";
+    "usage: widgetbox_dashboard [--light] [--tooltip] [--seed <n>] [--font-scale <n>] [--frames <n>] [--exit]";
+// How far a widget may pass the room it needs or has before the --exit fit check fails (layout
+// rounding).
+constexpr float kFitSlack = 0.5f;
 // --tooltip's bucket, counted back from the newest.
 constexpr std::size_t kPinnedFromEnd = 9;
 constexpr std::size_t kPinned = dashboard::kHistory - 1 - kPinnedFromEnd;
@@ -128,6 +142,7 @@ struct UsageError : std::runtime_error {
 struct Options {
     bool light = false, tooltip = false, exitAfter = false;
     std::uint64_t seed = 7, frames = 240;
+    float fontScale = 1;
 };
 
 std::uint64_t parseNumber(std::string_view flag, std::string_view n, bool positive) {
@@ -136,6 +151,16 @@ std::uint64_t parseNumber(std::string_view flag, std::string_view n, bool positi
     if (ec != std::errc{} || end != n.data() + n.size() || (positive && v == 0))
         throw UsageError(std::string(flag) + (positive ? " takes a positive whole number" : " takes a whole number"));
     return v;
+}
+
+// A positive number (a decimal fraction allowed), within ScalePreset's font scale range [0.5, 4].
+float parseFontScale(std::string_view n) {
+    const std::string text(n);
+    char* end = nullptr;
+    const double v = std::strtod(text.c_str(), &end);
+    if (text.empty() || end != text.c_str() + text.size() || !(v >= 0.5 && v <= 4))
+        throw UsageError("--font-scale takes a number from 0.5 to 4");
+    return static_cast<float>(v);
 }
 
 Options parseOptions(int argc, char* argv[]) {
@@ -150,6 +175,8 @@ Options parseOptions(int argc, char* argv[]) {
             o.exitAfter = true;
         else if (arg == "--seed" && i + 1 < argc)
             o.seed = parseNumber(arg, argv[++i], false);
+        else if (arg == "--font-scale" && i + 1 < argc)
+            o.fontScale = parseFontScale(argv[++i]);
         else if (arg == "--frames" && i + 1 < argc)
             o.frames = parseNumber(arg, argv[++i], true);
         else
@@ -307,12 +334,15 @@ public:
     // Each pass: keeps the pinned tooltip on its point and its text current.
     void keepTooltip();
     int columns() const { return grid_->columns(); }
+    // Every label shows its whole text and every card holds its content (empty when right).
+    // Lays out first what changed since the last frame (a data tick's new texts).
+    std::string checkFit();
     // The --exit run's hover: a mouse move queued over the bar chart's kProbedBar.
     void hoverProbe();
     // The --exit run's theme switches: a click of the header's theme button.
     void clickThemeButton() { themeButton_->clicked.emit(); }
     // The --exit checks: empty when the run is right, else why not.
-    std::string check(std::uint64_t frames) const;
+    std::string check(std::uint64_t frames);
     // The --tooltip card: shown, its text current, above its point (empty when right).
     std::string checkCard() const;
 
@@ -320,8 +350,8 @@ private:
     void buildSidebar(wb::Widget& page);
     void buildHeader(wb::Widget& content);
     void buildCards();
-    wb::Panel& addCard(std::string_view title, std::string_view subtitle, int span, float height,
-                       std::string_view tag = "card");
+    // A card spanning `span` of the grid's (up to 4) columns.
+    wb::Panel& addCard(std::string_view title, std::string_view subtitle, int span, std::string_view tag = "card");
     void buildKpi(std::size_t i);
     // The pinned card: the traffic chart's tooltip content (--tooltip), and its three lines'
     // texts for the pinned bucket.
@@ -355,7 +385,8 @@ private:
     wb::Label *title_ = nullptr, *updated_ = nullptr;
     wb::Button* themeButton_ = nullptr;
     wb::Dropdown* range_ = nullptr;
-    dashboard::CardGrid* grid_ = nullptr;
+    wb::FlowGrid* grid_ = nullptr;
+    std::vector<wb::Panel*> cards_;
     struct KpiCard {
         wb::Panel* card = nullptr;
         wb::Counter* counter = nullptr;
@@ -388,6 +419,11 @@ Dashboard::Dashboard(wb::App& app, const Options& o)
     : ctx_(app.context()), win_(app.window()), opts_(o), metrics_(o.seed) {
     light_on_ = o.light;
     ctx_.setTheme(light_on_ ? light_ : dark_);
+    if (o.fontScale != 1) {
+        wb::ScalePreset preset = ctx_.scalePreset();
+        preset.fontScale = o.fontScale;
+        ctx_.setScalePreset(preset);
+    }
     auto& page = win_.root().add<dashboard::Backdrop>();
     buildSidebar(page);
     auto& content = page.add<wb::Column>();
@@ -397,7 +433,11 @@ Dashboard::Dashboard(wb::App& app, const Options& o)
     auto& scroll = content.add<wb::ScrollArea>();
     scroll.setAccessibleName("Dashboard cards");
     scroll.layout().stretch = 1;
-    grid_ = &scroll.add<dashboard::CardGrid>();
+    scroll.layout().preferred.h = 0;  // what the header leaves, never the cards' height
+    grid_ = &scroll.add<wb::FlowGrid>();
+    // 4 columns at the default width, 2 from about 900 wide, 1 at the narrowest (never 3, so the
+    // wide cards pair up).
+    grid_->setMinColumnWidth(250).setColumnLimits(1, 4).setColumnStep(2).setSpacing(16);
     // Room for the cards' shadows and the highlighted card's glow inside the scroll clip.
     grid_->layout().margin = {12, 10, 12, 16};
     buildCards();
@@ -439,10 +479,14 @@ void Dashboard::buildSidebar(wb::Widget& page) {
 }
 
 void Dashboard::buildHeader(wb::Widget& content) {
-    auto& header = content.add<wb::Row>();
-    header.setSpacing(12).setPadding({12, 0, 12, 4});
+    // The titles at the left and the controls at the right, or the controls below the titles
+    // when the two do not fit side by side (a narrow window, larger text).
+    auto& header = content.add<wb::FlowGrid>();
+    header.setMinColumnWidth(340).setColumnLimits(1, 2).setSpacing(12);
+    header.layout().margin = {12, 0, 12, 4};
     auto& titles = header.add<wb::Column>();
     titles.setSpacing(4);
+    titles.layout().crossAlign = wb::Align::Start;
     title_ = &titles.add<wb::Label>("Overview");
     title_->setTag("h1");
     auto& status = titles.add<wb::Row>();
@@ -452,10 +496,12 @@ void Dashboard::buildHeader(wb::Widget& content) {
     live_ = &live;  // blinks once a second, as the data ticks (advanceTo)
     updated_ = &status.add<wb::Label>("");
     updated_->setTag("muted");
-    header.add<wb::Spacer>().layout().stretch = 1;
+    auto& controls = header.add<wb::Row>();
+    controls.setSpacing(12);
+    controls.layout().crossAlign = wb::Align::End;
     std::vector<std::string> ranges;
     for (const std::string_view r : dashboard::kRanges) ranges.emplace_back(r);
-    range_ = &header.add<wb::Dropdown>(std::move(ranges));
+    range_ = &controls.add<wb::Dropdown>(std::move(ranges));
     range_->setSelected(0);
     range_->setAccessibleName("Date range");
     range_->setTooltip("Date range of the traffic chart");
@@ -466,7 +512,7 @@ void Dashboard::buildHeader(wb::Widget& content) {
         trafficSubtitle_->setText("Visitors per bucket \xC2\xB7 " + std::string(dashboard::kRanges[i]));
         refresh(false);
     }));
-    themeButton_ = &header.add<wb::Button>("");
+    themeButton_ = &controls.add<wb::Button>("");
     themeButton_->setTag("pill");
     themeButton_->setAccessibleName("Switch between the light and dark theme");
     themeButton_->layout().crossAlign = wb::Align::Center;
@@ -474,12 +520,12 @@ void Dashboard::buildHeader(wb::Widget& content) {
     themeButton_->setText(light_on_ ? "Dark theme" : "Light theme");
 }
 
-wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle, int span, float height,
-                              std::string_view tag) {
+wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle, int span, std::string_view tag) {
     auto& card = grid_->add<wb::Panel>();
     card.setTag(std::string(tag));
     card.setSpacing(10);
-    grid_->addCard(card, span, height);
+    card.layout().gridColumnSpan = span;
+    cards_.push_back(&card);
     if (!title.empty()) {
         auto& head = card.add<wb::Column>();
         head.setSpacing(3);
@@ -492,7 +538,7 @@ wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle,
 void Dashboard::buildKpi(std::size_t i) {
     const dashboard::Kpi& k = metrics_.kpis()[i];
     KpiCard& c = kpis_[i];
-    c.card = &addCard({}, {}, 1, 142, "glass");
+    c.card = &addCard({}, {}, 1, "glass");
     c.card->setSpacing(4);
     auto& name = c.card->add<wb::Label>(std::string(k.name));
     name.setTag("kpi-name");
@@ -506,7 +552,12 @@ void Dashboard::buildKpi(std::size_t i) {
     row.setSpacing(6);
     c.delta = &row.add<wb::Counter>();
     c.delta->setDecimals(1).setSuffix("%");
-    row.add<wb::Label>("vs previous period").setTag("muted");
+    // What the change leaves, on a second line when larger text needs it.
+    auto& since = row.add<wb::Label>("vs previous period");
+    since.setTag("muted");
+    since.setWrap(true);
+    since.layout().preferred.w = 0;
+    since.layout().stretch = 1;
     c.spark = &c.card->add<dashboard::Sparkline>(static_cast<int>(i % 5));
     c.spark->setAccessibleName(std::string(k.name) + " trend");
     c.spark->layout().stretch = 1;
@@ -515,17 +566,20 @@ void Dashboard::buildKpi(std::size_t i) {
 void Dashboard::buildCards() {
     for (std::size_t i = 0; i < dashboard::kKpis; ++i) buildKpi(i);
 
-    wb::Panel& traffic = addCard({}, {}, 2, 310);
+    wb::Panel& traffic = addCard({}, {}, 2);
     {
-        // The title with the legend at the right.
+        // The title with the legend at the right; the titles take what the legend leaves and wrap
+        // when they need more.
         auto& head = traffic.add<wb::Row>();
         head.setSpacing(14);
         auto& titles = head.add<wb::Column>();
         titles.setSpacing(3);
+        titles.layout().preferred.w = 0;
+        titles.layout().stretch = 1;
         titles.add<wb::Label>("Traffic").setTag("card-title");
         trafficSubtitle_ = &titles.add<wb::Label>("Visitors per bucket \xC2\xB7 " + std::string(dashboard::kRanges[0]));
         trafficSubtitle_->setTag("muted");
-        head.add<wb::Spacer>().layout().stretch = 1;
+        trafficSubtitle_->setWrap(true);
         for (const auto& [series, text] : {std::pair{0, "This period"}, std::pair{1, "Previous period"}}) {
             auto& item = head.add<wb::Row>();
             item.setSpacing(6);
@@ -540,20 +594,24 @@ void Dashboard::buildCards() {
     traffic_->setLabels([this](std::size_t i) { return metrics_.axisLabel(i); },
                         [this](std::size_t i) { return metrics_.pointLabel(i); });
 
-    wb::Panel& sources = addCard("Traffic sources", "Share of visits", 1, 310);
+    wb::Panel& sources = addCard("Traffic sources", "Share of visits", 1);
     donut_ = &sources.add<dashboard::DonutChart>();
     donut_->setAccessibleName("Traffic sources chart");
     donut_->layout().stretch = 1;
 
-    wb::Panel& goals = addCard("Goals", "Quarter to date", 1, 310);
+    wb::Panel& goals = addCard("Goals", "Quarter to date", 1);
     goals.setSpacing(8);
     for (std::size_t i = 0; i < dashboard::kGoals; ++i) {
         GoalRow& g = goals_[i];
         auto& top = goals.add<wb::Row>();
         top.setSpacing(8);
         if (i > 0) top.layout().margin = {0, 8, 0, 0};
-        top.add<wb::Label>(std::string(metrics_.goals()[i].name)).setTag("strong");
-        top.add<wb::Spacer>().layout().stretch = 1;
+        // The name takes what the percentage leaves, on two lines when larger text needs it.
+        auto& name = top.add<wb::Label>(std::string(metrics_.goals()[i].name));
+        name.setTag("strong");
+        name.setWrap(true);
+        name.layout().preferred.w = 0;
+        name.layout().stretch = 1;
         g.percent = &top.add<wb::Counter>();
         g.percent->setTag("strong");
         g.percent->setSuffix("%");
@@ -567,33 +625,32 @@ void Dashboard::buildCards() {
         g.detail->setTag("muted");
     }
 
-    wb::Panel& channels = addCard("Revenue by channel", "This period, in dollars", 2, 290);
+    wb::Panel& channels = addCard("Revenue by channel", "This period, in dollars", 2);
     bars_ = &channels.add<dashboard::BarChart>();
     bars_->setAccessibleName("Revenue by channel chart");
     bars_->layout().stretch = 1;
 
-    wb::Panel& recent = addCard("Recent events", "Live \xC2\xB7 click a column to sort", 2, 290);
+    wb::Panel& recent = addCard("Recent events", "Live \xC2\xB7 click a column to sort", 2);
     table_ = &recent.add<wb::TableView>();
     const auto byId = [m = events_](std::size_t a, std::size_t b) { return m->rows()[a].id < m->rows()[b].id; };
     const auto byAmount = [m = events_](std::size_t a, std::size_t b) {
         return m->rows()[a].cents < m->rows()[b].cents;
     };
-    // Widths that fit the card at the default window size with room for the vertical scrollbar
-    // (it overlays the rows' right edge), so the right-aligned Amount is never under it and no
-    // horizontal scrollbar appears; the last column does not stretch into the scrollbar's room.
-    // Hand-sized until TableColumn has FitContent and Stretch (gap 36, batch 8).
     table_->setColumns({
-        {.title = "Time", .width = 82, .less = byId},
-        {.title = "Event", .width = 88},
-        {.title = "Account", .width = 138},
-        {.title = "Region", .width = 126},
-        {.title = "Amount", .width = 90, .align = wb::Align::End, .less = byAmount},
+        {.title = "Time", .less = byId, .sizing = wb::ColumnSizing::FitContent},
+        {.title = "Event", .sizing = wb::ColumnSizing::FitContent},
+        {.title = "Account", .sizing = wb::ColumnSizing::Stretch},
+        {.title = "Region", .sizing = wb::ColumnSizing::Stretch},
+        {.title = "Amount", .align = wb::Align::End, .less = byAmount, .sizing = wb::ColumnSizing::FitContent},
     });
-    table_->setStretchLastColumn(false);
+    table_->body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
     events_->sync(metrics_.events());
     table_->setModel(events_);
     table_->setSort(0, wb::SortOrder::Descending);
     table_->body().setAccessibleName("Recent events");  // the body is the table's accessibility node
+    // A table has no height of its own (it scrolls): it asks for room for a few rows, and fills
+    // the card when its row of cards is taller.
+    table_->layout().preferred.h = 200;
     table_->layout().stretch = 1;
 }
 
@@ -757,9 +814,57 @@ void Dashboard::hoverProbe() {
                                                 .pos = at});
 }
 
-std::string Dashboard::check(std::uint64_t frames) const {
-    if (grid_->cardCount() != kCards)
-        return std::to_string(grid_->cardCount()) + " cards, not " + std::to_string(kCards);
+std::string Dashboard::checkFit() {
+    ctx_.update(0);
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    const auto inside = [](wb::Rect inner, wb::Rect outer) {
+        return inner.x >= outer.x - kFitSlack && inner.y >= outer.y - kFitSlack &&
+               inner.x + inner.w <= outer.x + outer.w + kFitSlack && inner.y + inner.h <= outer.y + outer.h + kFitSlack;
+    };
+    const auto size = [](wb::Size s) {
+        return std::to_string(static_cast<int>(std::ceil(s.w))) + "x" + std::to_string(static_cast<int>(std::ceil(s.h)));
+    };
+    // Every visible label (and counter) shows its whole text: measured at the width it was
+    // given, it needs no more than its bounds.
+    std::string why;
+    const auto labels = [&](const auto& self, wb::Widget& w) -> void {
+        if (!why.empty() || !w.visible()) return;
+        const auto* label = dynamic_cast<const wb::Label*>(&w);
+        if (label || dynamic_cast<const wb::Counter*>(&w)) {
+            const wb::Rect b = w.bounds();
+            const wb::Size need = w.measureCached({b.w, kInf});
+            if (need.w > b.w + kFitSlack || need.h > b.h + kFitSlack)
+                why = (label ? "the label '" + label->text() + "'" : std::string("a counter")) + " needs " + size(need) +
+                      " but has " + size({b.w, b.h});
+        }
+        for (const auto& c : w.children()) self(self, *c);
+    };
+    labels(labels, win_.root());
+    if (!why.empty()) return why;
+    // Every card holds its content: measured at its width it is no taller than it is, and its
+    // widgets are inside it (a scroll area's content scrolls, so only the area itself counts).
+    for (std::size_t i = 0; i < cards_.size(); ++i) {
+        wb::Panel& card = *cards_[i];
+        const wb::Rect b = card.bounds();
+        const wb::Size need = card.measureCached({b.w, kInf});
+        if (need.h > b.h + kFitSlack)
+            return "card " + std::to_string(i) + " needs " + size(need) + " but has " + size({b.w, b.h});
+        const auto within = [&](const auto& self, const wb::Widget& w) -> void {
+            if (!why.empty() || !w.visible()) return;
+            if (!inside(w.bounds(), b))
+                why = "a " + std::string(w.typeName()) + " leaves card " + std::to_string(i);
+            if (dynamic_cast<const wb::ScrollArea*>(&w)) return;
+            for (const auto& c : w.children()) self(self, *c);
+        };
+        for (const auto& c : card.children()) within(within, *c);
+        if (!why.empty()) return why;
+    }
+    return {};
+}
+
+std::string Dashboard::check(std::uint64_t frames) {
+    if (cards_.size() != kCards || grid_->children().size() != kCards)
+        return std::to_string(grid_->children().size()) + " cards, not " + std::to_string(kCards);
     for (const KpiCard& k : kpis_)
         if (k.spark->pointCount() != dashboard::kSparkPoints) return "a sparkline does not have its points";
     if (traffic_->pointCount() != dashboard::kHistory || traffic_->previousCount() != dashboard::kHistory)
@@ -799,20 +904,15 @@ std::string Dashboard::check(std::uint64_t frames) const {
         if (events_->rows()[*a].id <= events_->rows()[*b].id) return "the event table's rows are not newest first";
     }
 
-    // The grid's columns at the window's width.
-    const int expected = dashboard::columnsFor(grid_->bounds().w);
-    if (grid_->columns() != expected)
-        return "the grid has " + std::to_string(grid_->columns()) + " columns at width " +
-               std::to_string(grid_->bounds().w) + ", not " + std::to_string(expected);
-    if (win_.size().w == kWindowSize.w && expected != 4) return "the grid does not have 4 columns at the default width";
     if (win_.size().w == kWindowSize.w) {
-        // At the default size the table's columns and the vertical scrollbar fit its width (no
-        // horizontal scrollbar, Amount clear of the vertical one).
+        if (grid_->columns() != 4)
+            return "the grid has " + std::to_string(grid_->columns()) + " columns at the default width, not 4";
+        // At the default size the table's columns fit its content viewport (no horizontal
+        // scrollbar, Amount clear of the vertical one in its gutter).
         float columns = 0;
-        for (std::size_t i = 0; i < table_->columnCount(); ++i)
-            if (table_->column(i).visible) columns += table_->column(i).width;
-        const float room = table_->body().bounds().w - wb::ScrollArea::kBarThickness - 2 * wb::ScrollArea::kBarInset;
-        if (columns > room)
+        for (std::size_t i = 0; i < table_->columnCount(); ++i) columns += table_->displayedColumnWidth(i);
+        const float room = table_->body().contentViewportSize().w;
+        if (columns > room + kFitSlack)
             return "the event table's columns are " + std::to_string(static_cast<int>(columns)) + " wide, more than its " +
                    std::to_string(static_cast<int>(room)) + " of room";
         // Every x-axis label of the traffic chart is inside the chart.
@@ -838,7 +938,9 @@ std::string Dashboard::check(std::uint64_t frames) const {
     const wb::Theme* want = (opts_.light ? light_ : dark_).get();
     if (&ctx_.theme() != want || ctx_.theme().tokens().isLight != opts_.light)
         return opts_.light ? "--light: the theme is not the light one" : "the theme is not the dark one";
-    return {};
+    if (ctx_.scalePreset().fontScale != opts_.fontScale)
+        return "the font scale is not " + std::to_string(opts_.fontScale);
+    return checkFit();
 }
 
 // The --exit run's resizes: at a fraction of the frames, the window's width and the columns the
@@ -880,10 +982,16 @@ int run(const Options& o) {
             d.keepTooltip();
             if (o.exitAfter && nextResize < kResizes.size() &&
                 static_cast<double>(f) >= kResizes[nextResize].at * static_cast<double>(o.frames)) {
-                // The previous step's width has been laid out for a while: check its columns.
-                if (nextResize > 0 && why.empty() && d.columns() != kResizes[nextResize - 1].columns)
-                    why = "at width " + std::to_string(static_cast<int>(kResizes[nextResize - 1].width)) + " the grid has " +
-                          std::to_string(d.columns()) + " columns, not " + std::to_string(kResizes[nextResize - 1].columns);
+                // The previous step's width has been laid out for a while: check its columns and
+                // that everything fits.
+                if (nextResize > 0 && why.empty()) {
+                    const std::string at = "at width " + std::to_string(static_cast<int>(kResizes[nextResize - 1].width));
+                    if (d.columns() != kResizes[nextResize - 1].columns)
+                        why = at + " the grid has " + std::to_string(d.columns()) + " columns, not " +
+                              std::to_string(kResizes[nextResize - 1].columns);
+                    else if (std::string fit = d.checkFit(); !fit.empty())
+                        why = at + " " + fit;
+                }
                 resizeWindow(app, kResizes[nextResize].width);
                 ++nextResize;
             }

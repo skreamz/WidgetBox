@@ -1,6 +1,7 @@
-// The dashboard's own widgets, painted with wb::Painter: the gradient background, the card grid
-// that reflows 4 -> 2 -> 1 columns, a sparkline, a line/area chart, a bar chart, a donut, and
-// two small dots (a legend swatch and the pulsing "live" marker).
+// The dashboard's own widgets, painted with wb::Painter: the gradient background, a sparkline, a
+// line/area chart, a bar chart, a donut, and two small dots (a legend swatch and the pulsing
+// "live" marker). The charts measure their text (axis labels, values, the legend) in the chart
+// text style, so their margins grow with the font scale.
 #pragma once
 
 #include <array>
@@ -24,44 +25,6 @@ struct ChartColors {
     wb::Color grid, text, strongText, track;
 };
 ChartColors chartColors(const wb::Theme& theme);
-
-// --- The card grid -------------------------------------------------------------------------
-
-// The grid's column count for a width (layout units): 4 from kFourColumns, 2 from kTwoColumns,
-// else 1.
-inline constexpr float kFourColumns = 1000, kTwoColumns = 560;
-int columnsFor(float width);
-// Places cards left to right, top to bottom: each spans min(span, columns) columns, starts a new
-// row when it does not fit, and a row is as tall as its tallest card. Returns a rect per card,
-// relative to (0, 0), and the total height in `height`.
-std::vector<wb::Rect> flowCards(std::span<const int> spans, std::span<const float> heights, float width,
-                                float gap, float* height = nullptr);
-
-// Lays its cards out with flowCards at its own width, every layout (so a resize reflows it).
-// Hand-built until GridView picks its own columns and cell sizes (gap 35, batch 8).
-class CardGrid : public wb::Widget {
-public:
-    CardGrid() { setHitTestVisible(false); }
-    // Registers a child (added with add<T>()) with its span (in a 4-column row) and height.
-    void addCard(wb::Widget& card, int span, float height);
-    std::size_t cardCount() const { return cards_.size(); }
-    // The column count of the last arrange.
-    int columns() const { return columns_; }
-    wb::Size measure(wb::Size available) override;
-    void arrange(wb::Rect r) override;
-    std::string_view typeName() const override { return "CardGrid"; }
-
-private:
-    struct Card {
-        wb::Widget* widget;
-        int span;
-        float height;
-    };
-    std::vector<Card> cards_;
-    std::vector<int> spans_;
-    std::vector<float> heights_;
-    int columns_ = 0;
-};
 
 // --- Decoration ----------------------------------------------------------------------------
 
@@ -146,7 +109,9 @@ public:
     wb::Rect labelExtent() const { return labelExtent_; }
     // The tooltip text of bucket i: its label and both values.
     std::string pointText(std::size_t i) const;
-    wb::Size measure(wb::Size) override { return {320, 200}; }
+    // The axis margins (axisRoom) around a plot of at least kMinPlot.
+    wb::Size measure(wb::Size) override;
+    void arrange(wb::Rect r) override;
     std::string_view typeName() const override { return "LineChart"; }
     std::optional<wb::TooltipSpot> tooltipAt(wb::Vec2 point) const override;
     bool handleEvent(const wb::Event& e) override;
@@ -156,6 +121,18 @@ protected:
     bool step(float dt) override;
 
 private:
+    static constexpr wb::Size kMinPlot{268, 164};
+    // Between a y-axis label and the plot, and between the plot and the x-axis labels.
+    static constexpr float kYLabelGap = 10, kXLabelGap = 9;
+    // The least room above the plot (for the top line's markers) and the room right of it.
+    static constexpr float kTop = 10, kRight = 8;
+    // The room left of the plot (the widest y-axis label plus its gap), above it (kTop, or half a
+    // label line for the top grid line's label) and below it (one x-axis label line plus its
+    // gap), measured in the chart text style.
+    struct AxisRoom {
+        float left = 0, top = 0, bottom = 0;
+    };
+    AxisRoom axisRoom() const;
     wb::Rect plot() const;
     float scaleMax() const;
     float xOf(std::size_t i) const;
@@ -168,6 +145,7 @@ private:
     wb::Tween slide_{};  // 1 -> 0 buckets after a shift
     wb::Rect labelExtent_{};
     std::vector<wb::Vec2> pts_;
+    AxisRoom room_{};  // axisRoom() at the last arrange
 };
 
 // Vertical bars with their names below and values above; the largest in the accent colour.
@@ -178,7 +156,9 @@ public:
     // The hovered bar (a mouse over its column), and the middle of bar i (window layout units).
     std::optional<std::size_t> hovered() const { return hover_; }
     wb::Vec2 barCentre(std::size_t i) const { return barRect(i, maxValue(), maxValue()).center(); }
-    wb::Size measure(wb::Size) override { return {280, 180}; }
+    // The value and name lines (barRoom) around bars at least kMinBars tall.
+    wb::Size measure(wb::Size) override;
+    void arrange(wb::Rect r) override;
     std::string_view typeName() const override { return "BarChart"; }
     std::optional<wb::TooltipSpot> tooltipAt(wb::Vec2 point) const override;
     bool handleEvent(const wb::Event& e) override;
@@ -188,12 +168,20 @@ protected:
     bool step(float dt) override { return ease(shown_, values_, dt); }
 
 private:
+    static constexpr wb::Size kMinBars{280, 132};
+    // The room above the bars (a value line and its gap) and below them (a name line and its
+    // gap), measured in the chart text style.
+    struct BarRoom {
+        float top = 0, bottom = 0;
+    };
+    BarRoom barRoom() const;
     wb::Rect barRect(std::size_t i, float value, float maxValue) const;
     float maxValue() const;
 
     std::vector<std::string> names_;
     std::vector<float> values_, shown_;
     std::optional<std::size_t> hover_;
+    BarRoom room_{};  // barRoom() at the last arrange
 };
 
 // A ring of segments with the total in the middle and a legend beside (or below) it.
@@ -201,7 +189,10 @@ class DonutChart : public Chart {
 public:
     void setSegments(std::vector<std::string> names, std::span<const float> values);
     std::size_t segmentCount() const { return values_.size(); }
-    wb::Size measure(wb::Size) override { return {240, 180}; }
+    // A ring at least kMinRing across with the legend below it (the taller of its two
+    // placements).
+    wb::Size measure(wb::Size) override;
+    void arrange(wb::Rect r) override;
     std::string_view typeName() const override { return "DonutChart"; }
     std::optional<wb::TooltipSpot> tooltipAt(wb::Vec2 point) const override;
     bool handleEvent(const wb::Event& e) override;
@@ -217,12 +208,18 @@ private:
         wb::Rect legend;
         bool legendBelow;
     };
+    static constexpr float kMinRing = 100, kLegendGap = 14;
+    // A legend row: one line of the legend text plus room around it, at least 22 tall.
+    float legendRow() const;
+    // The legend's height below the ring (two columns of rows of `row`).
+    float legendBelowHeight(float row) const;
     Geometry geometry() const;
     std::optional<std::size_t> segmentAt(wb::Vec2 p) const;
 
     std::vector<std::string> names_;
     std::vector<float> values_, shown_;
     std::optional<std::size_t> hover_;
+    float row_ = 22;  // legendRow() at the last arrange
 };
 
 }  // namespace dashboard

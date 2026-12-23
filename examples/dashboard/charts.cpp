@@ -25,6 +25,9 @@ wb::TextSpec chartText(float size, wb::Color c, wb::Align across, wb::Align down
     return {.fontSize = size, .color = c, .align = across, .verticalAlign = down};
 }
 
+// The axis labels' and bar values' size, and the legend's, before the font scale.
+constexpr float kSmallPrint = 11, kLegendPrint = 12;
+
 // A round number at or above v that splits into 4 grid steps (1, 2, 2.5 or 5 times a power of 10).
 float niceMax(float v) {
     if (!(v > 0)) return 1;
@@ -59,67 +62,6 @@ ChartColors chartColors(const wb::Theme& theme) {
     c.text = k.palette.textMuted;
     c.strongText = k.palette.text;
     return c;
-}
-
-// --- The card grid -------------------------------------------------------------------------
-
-int columnsFor(float width) {
-    if (width >= kFourColumns) return 4;
-    if (width >= kTwoColumns) return 2;
-    return 1;
-}
-
-std::vector<wb::Rect> flowCards(std::span<const int> spans, std::span<const float> heights, float width, float gap,
-                                float* height) {
-    const int cols = columnsFor(width);
-    const float cellW = std::max(0.f, (width - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols));
-    std::vector<wb::Rect> out(spans.size());
-    std::vector<std::size_t> rowStart;  // the first card of each row
-    int col = 0;
-    float y = 0, rowH = 0;
-    auto endRow = [&](std::size_t end) {
-        // Every card of the row takes the row's height, so the cards line up.
-        for (std::size_t i = rowStart.empty() ? 0 : rowStart.back(); i < end; ++i) out[i].h = rowH;
-    };
-    for (std::size_t i = 0; i < spans.size(); ++i) {
-        const int s = std::clamp(spans[i], 1, cols);
-        if (col + s > cols) {
-            endRow(i);
-            y += rowH + gap;
-            col = 0;
-            rowH = 0;
-        }
-        if (col == 0) rowStart.push_back(i);
-        const float h = i < heights.size() ? heights[i] : 0.f;
-        out[i] = {static_cast<float>(col) * (cellW + gap), y, static_cast<float>(s) * cellW + static_cast<float>(s - 1) * gap, h};
-        col += s;
-        rowH = std::max(rowH, h);
-    }
-    endRow(spans.size());
-    if (height) *height = spans.empty() ? 0 : y + rowH;
-    return out;
-}
-
-void CardGrid::addCard(wb::Widget& card, int span, float height) {
-    cards_.push_back({&card, span, height});
-    spans_.push_back(span);
-    heights_.push_back(height);
-    invalidateLayout();
-}
-
-wb::Size CardGrid::measure(wb::Size available) {
-    const float w = std::isfinite(available.w) ? available.w : kFourColumns;
-    float h = 0;
-    flowCards(spans_, heights_, w, 16, &h);
-    return {w, h};
-}
-
-void CardGrid::arrange(wb::Rect r) {
-    Widget::arrange(r);
-    columns_ = columnsFor(r.w);
-    const std::vector<wb::Rect> rects = flowCards(spans_, heights_, r.w, 16);
-    for (std::size_t i = 0; i < cards_.size(); ++i)
-        cards_[i].widget->arrangeCached({r.x + rects[i].x, r.y + rects[i].y, rects[i].w, rects[i].h});
 }
 
 // --- Decoration ----------------------------------------------------------------------------
@@ -213,6 +155,7 @@ LineChart::LineChart() {
 }
 
 void LineChart::setData(std::span<const float> current, std::span<const float> previous, bool shifted) {
+    const float scaleBefore = scaleMax();
     current_.assign(current.begin(), current.end());
     previous_.assign(previous.begin(), previous.end());
     if (shifted && shownCurrent_.size() == current_.size() && !shownCurrent_.empty()) {
@@ -226,6 +169,8 @@ void LineChart::setData(std::span<const float> current, std::span<const float> p
     }
     if (shownCurrent_.size() != current_.size()) shownCurrent_ = current_;
     if (shownPrevious_.size() != previous_.size()) shownPrevious_ = previous_;
+    // New y-axis labels can be wider or narrower: the left margin (and the measure) follows them.
+    if (scaleMax() != scaleBefore) invalidateLayout();
     tooltipSpotsChanged();
     dataChanged();
 }
@@ -249,9 +194,31 @@ bool LineChart::step(float dt) {
     return a || b || c;
 }
 
+LineChart::AxisRoom LineChart::axisRoom() const {
+    const wb::TextSpec axis = chartText(kSmallPrint, {}, wb::Align::Start, wb::Align::Start);
+    const float maxV = scaleMax();
+    float widest = 0;
+    for (int k = 0; k <= 4; ++k)
+        widest = std::max(widest, measureText(compact(static_cast<double>(maxV) * k / 4), axis).w);
+    const float line = std::ceil(measureText("0", axis).h);
+    return {.left = std::ceil(widest) + kYLabelGap, .top = std::max(kTop, std::ceil(line * 0.5f)),
+            .bottom = kXLabelGap + line};
+}
+
+wb::Size LineChart::measure(wb::Size) {
+    const AxisRoom a = axisRoom();
+    return {a.left + kMinPlot.w + kRight, a.top + kMinPlot.h + a.bottom};
+}
+
+void LineChart::arrange(wb::Rect r) {
+    Widget::arrange(r);
+    room_ = axisRoom();
+}
+
 wb::Rect LineChart::plot() const {
     const wb::Rect b = bounds();
-    return {b.x + 44, b.y + 10, std::max(0.f, b.w - 52), std::max(0.f, b.h - 36)};
+    return {b.x + room_.left, b.y + room_.top, std::max(0.f, b.w - room_.left - kRight),
+            std::max(0.f, b.h - room_.top - room_.bottom)};
 }
 
 float LineChart::scaleMax() const {
@@ -327,26 +294,26 @@ void LineChart::paintContent(wb::Painter& p) {
     for (int k = 0; k <= 4; ++k) {
         const float y = std::round(r.y + r.h * (1 - static_cast<float>(k) / 4));
         p.fillRect({r.x, y, r.w, 1}, c.grid);
-        drawTextAt(p, compact(static_cast<double>(maxV) * k / 4), {r.x - 10, y},
-                   chartText(11, c.text, wb::Align::End, wb::Align::Center));
+        drawTextAt(p, compact(static_cast<double>(maxV) * k / 4), {r.x - kYLabelGap, y},
+                   chartText(kSmallPrint, c.text, wb::Align::End, wb::Align::Center));
     }
     const float dx = r.w / static_cast<float>(n - 1);
     const float slide = slide_.value() * dx;
     // The x labels: every 8th bucket, counted from the newest, sliding with the data, each kept
     // inside the chart (the newest, at the right edge, ends at it rather than past it).
     const wb::Rect b = bounds();
-    const wb::TextSpec axis = chartText(11, c.text, wb::Align::Start, wb::Align::Start);
+    const wb::TextSpec axis = chartText(kSmallPrint, c.text, wb::Align::Start, wb::Align::Start);
     float left = b.x + b.w, right = b.x;
     for (std::size_t i = (n - 1) % 8; i < n; i += 8) {
         const std::string label = axisLabel_(i);
         const float w = measureText(label, axis).w;
         const float x = std::max(b.x, std::min(xOf(i) + slide - w * 0.5f, b.x + b.w - w));
-        const wb::Rect box = drawTextAt(p, label, {x, r.y + r.h + 9}, axis);
+        const wb::Rect box = drawTextAt(p, label, {x, r.y + r.h + kXLabelGap}, axis);
         if (box.empty()) continue;
         left = std::min(left, box.x);
         right = std::max(right, box.x + box.w);
     }
-    labelExtent_ = right > left ? wb::Rect{left, r.y + r.h + 9, right - left, 1} : wb::Rect{};
+    labelExtent_ = right > left ? wb::Rect{left, r.y + r.h + kXLabelGap, right - left, 1} : wb::Rect{};
 
     p.pushClip({r.x, r.y - 8, r.w, r.h + 16});
     auto build = [&](const std::vector<float>& v) {
@@ -393,9 +360,25 @@ float BarChart::maxValue() const {
     return niceMax(m * 1.08f);
 }
 
+BarChart::BarRoom BarChart::barRoom() const {
+    // A value ends 5 above its bar and a name starts 8 below it.
+    const float line = std::ceil(measureText("$0", chartText(kSmallPrint, {}, wb::Align::Start, wb::Align::Start)).h);
+    return {.top = line + 8, .bottom = line + 10};
+}
+
+wb::Size BarChart::measure(wb::Size) {
+    const BarRoom a = barRoom();
+    return {kMinBars.w, a.top + kMinBars.h + a.bottom};
+}
+
+void BarChart::arrange(wb::Rect r) {
+    Widget::arrange(r);
+    room_ = barRoom();
+}
+
 wb::Rect BarChart::barRect(std::size_t i, float value, float maxV) const {
     const wb::Rect b = bounds();
-    const wb::Rect r{b.x, b.y + 22, b.w, std::max(0.f, b.h - 48)};
+    const wb::Rect r{b.x, b.y + room_.top, b.w, std::max(0.f, b.h - room_.top - room_.bottom)};
     const float slot = r.w / static_cast<float>(std::max<std::size_t>(1, values_.size()));
     const float w = std::min(slot * 0.56f, 46.f);
     const float h = r.h * std::clamp(value / maxV, 0.f, 1.f);
@@ -454,21 +437,40 @@ void BarChart::paintContent(wb::Painter& p) {
                                                      .start = fill, .end = wb::lerp(fill, surface, 0.18f)});
         const float centre = bar.x + bar.w * 0.5f;
         drawTextAt(p, "$" + compact(static_cast<double>(values_[i]) * 1000), {centre, bar.y - 5},
-                   chartText(11, strong ? c.strongText : c.text, wb::Align::Center, wb::Align::End));
+                   chartText(kSmallPrint, strong ? c.strongText : c.text, wb::Align::Center, wb::Align::End));
         if (i < names_.size())
             drawTextAt(p, names_[i], {centre, full.y + full.h + 8},
-                       chartText(11, c.text, wb::Align::Center, wb::Align::Start));
+                       chartText(kSmallPrint, c.text, wb::Align::Center, wb::Align::Start));
     }
 }
 
 // --- DonutChart ----------------------------------------------------------------------------
 
 void DonutChart::setSegments(std::vector<std::string> names, std::span<const float> values) {
+    if (names.size() != names_.size()) invalidateLayout();  // the legend's rows (the measure)
     names_ = std::move(names);
     values_.assign(values.begin(), values.end());
     if (shown_.size() != values_.size()) shown_ = values_;
     tooltipSpotsChanged();
     dataChanged();
+}
+
+float DonutChart::legendRow() const {
+    const wb::TextSpec legend = chartText(kLegendPrint, {}, wb::Align::Start, wb::Align::Center);
+    return std::max(22.f, std::ceil(measureText("0%", legend).h) + 6);
+}
+
+float DonutChart::legendBelowHeight(float row) const {
+    return row * static_cast<float>((std::max<std::size_t>(1, names_.size()) + 1) / 2);
+}
+
+wb::Size DonutChart::measure(wb::Size) {
+    return {240, kMinRing + kLegendGap + legendBelowHeight(legendRow())};
+}
+
+void DonutChart::arrange(wb::Rect r) {
+    Widget::arrange(r);
+    row_ = legendRow();
 }
 
 DonutChart::Geometry DonutChart::geometry() const {
@@ -481,9 +483,9 @@ DonutChart::Geometry DonutChart::geometry() const {
         g.legend = {b.x + d + 28, b.y, std::max(0.f, b.w - d - 28), b.h};
         g.legendBelow = false;
     } else {
-        d = std::max(0.f, std::min(b.w, b.h - 64));
+        d = std::max(0.f, std::min(b.w, b.h - kLegendGap - legendBelowHeight(row_)));
         g.centre = {b.x + b.w * 0.5f, b.y + d * 0.5f + 2};
-        g.legend = {b.x, b.y + d + 14, b.w, std::max(0.f, b.h - d - 14)};
+        g.legend = {b.x, b.y + d + kLegendGap, b.w, std::max(0.f, b.h - d - kLegendGap)};
         g.legendBelow = true;
     }
     g.thickness = std::clamp(d * 0.15f, 10.f, 26.f);
@@ -562,7 +564,7 @@ void DonutChart::paintContent(wb::Painter& p) {
     // The legend: a dot, the name and the share, in one column beside the ring or two below it.
     const std::size_t n = std::min(names_.size(), shown_.size());
     const std::size_t perColumn = g.legendBelow ? (n + 1) / 2 : n;
-    const float rowH = 22;
+    const float rowH = row_;
     const float colW = g.legendBelow ? g.legend.w / 2 : g.legend.w;
     const float top = g.legendBelow ? g.legend.y
                                     : g.legend.y + (g.legend.h - rowH * static_cast<float>(perColumn)) * 0.5f;
@@ -573,9 +575,9 @@ void DonutChart::paintContent(wb::Painter& p) {
         char pct[16];
         std::snprintf(pct, sizeof pct, "%.0f%%", total > 0 ? static_cast<double>(shown_[i] / total * 100) : 0.0);
         const wb::Rect share = drawTextAt(p, pct, {x + colW - (g.legendBelow ? 20.f : 4.f), y},
-                                          chartText(12, c.strongText, wb::Align::End, wb::Align::Center));
+                                          chartText(kLegendPrint, c.strongText, wb::Align::End, wb::Align::Center));
         // The name in the room left before the share, cut with an ellipsis when it is too long.
-        wb::TextSpec name = chartText(12, hover_ == i ? c.strongText : c.text, wb::Align::Start, wb::Align::Center);
+        wb::TextSpec name = chartText(kLegendPrint, hover_ == i ? c.strongText : c.text, wb::Align::Start, wb::Align::Center);
         name.options.elide = true;
         drawText(p, names_[i], {x + 16, y - rowH * 0.5f, std::max(0.f, share.x - x - 20), rowH}, name);
     }
