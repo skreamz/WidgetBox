@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>
@@ -376,7 +377,9 @@ TEST_CASE("GridView and TableView forward the align") {
         ctx.update(0);
         CHECK(&grid.scrollToIndex(500, RevealAlign::Center) == &grid);
         ctx.update(0);
-        CHECK(midY(grid.itemRect(500)) == doctest::Approx(midY(grid.bounds())));
+        // Row 500 sits thousands of units down, where one float step is about 0.001, and how
+        // the last bits round differs between compilers: compare to within 0.01.
+        CHECK(std::abs(midY(grid.itemRect(500)) - midY(grid.bounds())) < 0.01f);
     }
     SUBCASE("TableView") {
         wb::Context ctx;
@@ -390,10 +393,10 @@ TEST_CASE("GridView and TableView forward the align") {
         ctx.update(0);
         CHECK(&table.scrollToIndex(500, RevealAlign::Start) == &table);
         ctx.update(0);
-        CHECK(table.body().itemRect(500).y == doctest::Approx(table.body().bounds().y));
+        CHECK(std::abs(table.body().itemRect(500).y - table.body().bounds().y) < 0.01f);
         table.body().scrollToIndex(500, RevealAlign::Center);
         ctx.update(0);
-        CHECK(midY(table.body().itemRect(500)) == doctest::Approx(midY(table.body().bounds())));
+        CHECK(std::abs(midY(table.body().itemRect(500)) - midY(table.body().bounds())) < 0.01f);
     }
 }
 
