@@ -29,7 +29,8 @@ class Context;
 /// into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
 /// columns. With a minimum cell width (setMinCellWidth) the cells widen instead to fill the row
 /// exactly, and a height function (setCellHeightForWidth) can size them from their width;
-/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert and remove, as a ListView's).
+/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert and
+/// remove, as a ListView's).
 /// typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
 /// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
 /// "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view keeps its model
@@ -97,9 +98,13 @@ public:
     /// The cell height for a cell width (a cover and a caption: `w + captionHeight`), in place of
     /// cellSize().h; an empty function restores cellSize().h. A result that is not finite or under
     /// 1 counts as 1. It applies to the fixed cellSize().w as well as to a minimum cell width.
-    /// Called during layout and geometry queries, whenever the cell width changes: it must only
-    /// compute a height, not change this view or the widget tree. Keeps the current cell shown and
-    /// the first visible row at the top, as setCellSize.
+    /// Called during layout: afresh in each layout pass of the view (once per cell width in use),
+    /// so a function that reads other state (the theme's fonts, a scale) gives its new height at
+    /// the next layout; a theme or font change (themeChanged), a scale preset or a system text
+    /// scale change relays the view out. A change of state that relays nothing out shows at the
+    /// next layout (invalidateLayout() asks for one). The function must only compute a height,
+    /// not change this view or the widget tree. Keeps the current cell shown and the first
+    /// visible row at the top, as setCellSize.
     GridView& setCellHeightForWidth(std::function<float(float)> f);
     /// The cell size in use as of the last layout (cellSize() before it): cellSize(), or the width
     /// filling the row (setMinCellWidth) and the height function's height (setCellHeightForWidth).
@@ -220,6 +225,9 @@ protected:
     std::optional<DropPlace> dropPlaceAt(Vec2 point) const override;
     /// Ends a marquee of the dragging pointer.
     void itemDragStarted(const PointerEvent& p) override;
+    /// ItemView's, then drops the height function's cached height and relayouts, so a function
+    /// that reads the theme or the fonts gives its new height.
+    void themeChanged() override;
 
 private:
     struct Marquee {
@@ -232,7 +240,8 @@ private:
     };
     /// The column count for a content width.
     std::size_t columnsFor(float width) const;
-    /// The cell size for a content width (calls the height function; its result is cached).
+    /// The cell size for a content width (calls the height function; its result is cached for the
+    /// current layout).
     Size cellFor(float width) const;
     /// The grid-row stride of the cell size in use as of the last layout.
     float stride() const { return cellBox().h + gap_; }
@@ -254,7 +263,8 @@ private:
     float gap_ = 8;
     float minW_ = 0;
     std::function<float(float)> heightFor_;
-    /// The height function's last call: its cell width and the height it gave (cleaned).
+    /// The height function's last call in this layout: its cell width and the height it gave
+    /// (cleaned). Dropped at the start of each arrange and on themeChanged.
     mutable float heightForW_ = -1, heightForH_ = 1;
     Size box_{96, 112};  ///< the cell size of the last arrange
     Insets pad_{};  ///< the style's padding, as of the last measure or arrange

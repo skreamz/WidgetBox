@@ -104,6 +104,7 @@ GridView& GridView::setMinCellWidth(float w) {
 }
 
 GridView& GridView::setCellHeightForWidth(std::function<float(float)> f) {
+    if (!f && !heightFor_) return *this;  // still none
     heightFor_ = std::move(f);
     heightForW_ = -1;  // forget the old function's height
     if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
@@ -236,6 +237,7 @@ Size GridView::measureContent(Size available) {
 
 void GridView::arrange(Rect r) {
     pad_ = cleanInsets(style().padding);
+    heightForW_ = -1;  // the height function is asked afresh in each layout
     // The columns fill the content viewport: the width less a scrollbar gutter's room.
     width_ = finitePositiveOr0(contentViewportFor({r.w, r.h}).w);
     const std::size_t cols = columnsFor(width_);
@@ -265,6 +267,12 @@ void GridView::arrange(Rect r) {
     cols_ = cols;
     box_ = box;
     ItemView::arrange(r);
+}
+
+void GridView::themeChanged() {
+    ItemView::themeChanged();
+    heightForW_ = -1;  // a function reading the theme or the fonts gives a new height
+    invalidateLayout();
 }
 
 Vec2 GridView::contentOrigin() const {

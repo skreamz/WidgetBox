@@ -10,7 +10,9 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/grid_view.hpp"
 #include "widgetbox/item_model.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_scale.hpp"
 #include "widgetbox/theme.hpp"
 
 namespace {
@@ -218,4 +220,70 @@ TEST_CASE("a marquee selects by the widened cells") {
     CHECK(s.contains(4));
     CHECK_FALSE(s.contains(1));
     CHECK_FALSE(s.contains(5));
+}
+
+TEST_CASE("the height function is asked again after a theme, scale preset or text scale change") {
+    Fit f;
+    f.grid.setMinCellWidth(140);
+    float caption = 20;  // stands for a caption line measured with the theme's fonts
+    int calls = 0;
+    f.grid.setCellHeightForWidth([&](float w) {
+        ++calls;
+        return w + caption;
+    });
+    f.ctx.update(0);
+    REQUIRE(f.grid.cellBox().h == doctest::Approx(162.5f));
+    // The width is unchanged in each case: only the captured state moves.
+    SUBCASE("theme") {
+        caption = 30;
+        f.ctx.setTheme(wb::themes::light());
+        f.ctx.update(0);
+        CHECK(f.grid.cellBox().h == doctest::Approx(172.5f));
+        CHECK(f.grid.itemRect(4).y == doctest::Approx(f.grid.bounds().y + 182.5));
+    }
+    SUBCASE("theme, the state changing in the Context's signal") {
+        f.ctx.themeChanged.connect([&] { caption = 40; });
+        f.ctx.setTheme(wb::themes::light());
+        f.ctx.update(0);
+        CHECK(f.grid.cellBox().h == doctest::Approx(182.5f));
+    }
+    SUBCASE("scale preset") {
+        caption = 30;
+        wb::ScalePreset big = wb::presets::desktop();
+        big.name = "big text";
+        big.fontScale = 1.5f;
+        f.ctx.setScalePreset(big);
+        f.ctx.update(0);
+        CHECK(f.grid.cellBox().w == doctest::Approx(142.5f));
+        CHECK(f.grid.cellBox().h == doctest::Approx(172.5f));
+    }
+    SUBCASE("system text scale") {
+        f.ctx.setTextScaleSettings({.followSystem = true, .maxScale = 2});
+        f.ctx.update(0);
+        caption = 30;
+        f.ctx.setSystemTextScale(1.5f);
+        f.ctx.update(0);
+        CHECK(f.grid.cellBox().h == doctest::Approx(172.5f));
+    }
+    SUBCASE("an update that lays nothing out calls nothing") {
+        const int before = calls;
+        f.ctx.update(0);
+        CHECK(calls == before);
+    }
+}
+
+TEST_CASE("one layout pass asks the height function once per cell width") {
+    Fit f;
+    f.grid.setMinCellWidth(140);
+    int calls = 0;
+    f.grid.setCellHeightForWidth([&](float w) {
+        ++calls;
+        return w;
+    });
+    f.ctx.update(0);
+    CHECK(calls >= 1);
+    CHECK(calls <= 2);  // at most the measure's width and the arrange's
+    // Clearing an already empty function does nothing.
+    GridView& g = f.grid.setCellHeightForWidth({}).setCellHeightForWidth({});
+    CHECK(&g == &f.grid);
 }

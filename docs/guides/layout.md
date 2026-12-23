@@ -111,8 +111,12 @@ grid.setCellHeightForWidth([](float w) { return w + 24; });  // a square cover, 
 ```
 
 Without it the height is `cellSize().h`. It works with the fixed width too. A result that is not
-finite, or is under 1, counts as 1. The library calls it during layout whenever the cell width
-changes, so it should only compute a height: it must not change the view or the widget tree.
+finite, or is under 1, counts as 1. The library asks it afresh in each layout of the view, so a
+function that reads other state, such as a caption height measured with the theme's fonts, needs
+no resetting: a theme change, a scale preset or a system text scale change lays the grid out
+again and the function gives its new height. State of the app's own that changes without a
+layout shows at the next one; `invalidateLayout()` asks for it. The function should only compute
+a height: it must not change the view or the widget tree.
 
 `cellBox()` is the cell size in use as of the last layout, for code that sizes what it draws in
 a cell (a delegate, a thumbnail request at the right resolution). `columns()` is the column
