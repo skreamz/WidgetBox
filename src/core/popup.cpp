@@ -23,6 +23,21 @@ namespace wb {
 
 namespace detail {
 
+namespace {
+// gcc 15 at -O3 reports a bogus -Wmaybe-uninitialized in RichText's copy (the variant's
+// InlineImage string, on the copy's unwind path) wherever the tooltip code copies one.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
+RichText copyRichText(const RichText& r) {
+    return r;
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+}  // namespace
+
 class Overlay final : public Widget {
 public:
     Overlay() { setHitTestVisible(false); }
@@ -71,7 +86,7 @@ public:
             rich_->setAccessibilityHidden(true);
         }
         showRich(true);
-        rich_->setRichText(r);
+        rich_->setRichText(copyRichText(r));
         enterChildMode(r.plainText());
     }
     // A content widget the window just attached (it retired the one before): `name` is the
