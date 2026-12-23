@@ -173,6 +173,13 @@ struct LayoutParams {
     /// a Grid or FlowGrid cell or a Canvas child's anchored rect crossAlign places it on both
     /// axes. Align::Fill counts as Center.
     float aspectRatio = 0.f;
+    /// On: in a Row, Column or Grid the widget never shrinks below its min-content size on the
+    /// layout's main axis (a Grid: across its stretch columns and down its stretch rows), what it
+    /// measures with zero room on that axis: a wrapping Label's widest word, other widgets their
+    /// natural size. maxSize still caps it and a larger minSize wins. When every child is at its
+    /// floor the rest overflows and is clipped, as without it. Default off: children shrink in
+    /// proportion to their natural size, text included.
+    bool minContent = false;
 };
 
 /// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,

@@ -1,0 +1,158 @@
+#include <doctest/doctest.h>
+
+#include <limits>
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
+
+namespace {
+constexpr float kInf = std::numeric_limits<float>::infinity();
+
+struct Fixed : wb::Widget {
+    wb::Size s;
+    explicit Fixed(wb::Size size) : s(size) {}
+    wb::Size measure(wb::Size) override { return s; }
+};
+}  // namespace
+
+TEST_CASE("minContent keeps a Label's natural width while a stretch Label takes the shrink") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<wb::Label>("aaaaaaaaaa");
+    auto& b = row.add<wb::Label>("bbbbbbbbbbbbbbbbbbbb");
+    b.layout().stretch = 1;
+    ctx.update(0);
+    const float aw = a.measure({kInf, kInf}).w, bw = b.measure({kInf, kInf}).w;
+    REQUIRE(aw + bw > 200.f);
+    SUBCASE("on") {
+        a.layout().minContent = true;
+        ctx.update(0);
+        CHECK(a.bounds().w == doctest::Approx(aw));
+        CHECK(b.bounds().x == doctest::Approx(aw));
+        CHECK(b.bounds().w == doctest::Approx(200.f - aw));
+    }
+    SUBCASE("off is unchanged: both shrink in proportion") {
+        CHECK(a.bounds().w < aw);
+        CHECK(b.bounds().w < bw);
+        CHECK(a.bounds().w + b.bounds().w == doctest::Approx(200));
+    }
+}
+
+TEST_CASE("a wrapping Label with minContent keeps its widest word and wraps") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{40, 200}});
+    auto& row = w.root().add<wb::Row>();
+    auto& l = row.add<wb::Label>("aaa bbbbbb cc");
+    l.setWrap(true);
+    l.layout().minContent = true;
+    auto& other = row.add<Fixed>(wb::Size{100, 10});
+    ctx.update(0);
+    // The widest word, "bbbbbb", is 6 x 8.4 = 50.4 wide; three lines of 16.8.
+    const float word = l.measure({0.f, kInf}).w;
+    CHECK(word == doctest::Approx(50.4));
+    CHECK(l.bounds().w == doctest::Approx(word));
+    CHECK(l.measure({word, kInf}).h == doctest::Approx(3 * 16.8));
+    CHECK(other.bounds().w == doctest::Approx(0));
+}
+
+TEST_CASE("a minSize larger than the min-content wins") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<Fixed>(wb::Size{40, 10});
+    a.layout().minContent = true;
+    a.layout().minSize.w = 70;
+    row.add<Fixed>(wb::Size{100, 10});
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(70));
+}
+
+TEST_CASE("maxSize caps the min-content") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 100}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<Fixed>(wb::Size{80, 10});
+    a.layout().minContent = true;
+    a.layout().maxSize.w = 30;
+    auto& b = row.add<Fixed>(wb::Size{100, 10});
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(30));
+    CHECK(b.bounds().w == doctest::Approx(70));
+}
+
+TEST_CASE("children all at their min-content overflow without negative sizes") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{50, 100}});
+    auto& row = w.root().add<wb::Row>();
+    row.setSpacing(4);
+    auto& a = row.add<Fixed>(wb::Size{40, 10});
+    auto& b = row.add<Fixed>(wb::Size{40, 10});
+    auto& c = row.add<Fixed>(wb::Size{40, 10});
+    a.layout().minContent = true;
+    b.layout().minContent = true;
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(40));
+    CHECK(b.bounds().x == doctest::Approx(44));
+    CHECK(b.bounds().w == doctest::Approx(40));
+    CHECK(c.bounds().w == doctest::Approx(0));
+    CHECK(c.bounds().x == doctest::Approx(88));
+}
+
+TEST_CASE("minContent in a Column keeps the height") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 50}});
+    auto& col = w.root().add<wb::Column>();
+    auto& a = col.add<Fixed>(wb::Size{10, 40});
+    auto& b = col.add<Fixed>(wb::Size{10, 40});
+    a.layout().minContent = true;
+    ctx.update(0);
+    CHECK(a.bounds().h == doctest::Approx(40));
+    CHECK(b.bounds().y == doctest::Approx(40));
+    CHECK(b.bounds().h == doctest::Approx(10));
+}
+
+TEST_CASE("minContent in a Grid keeps a stretch column at its content") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 300}});
+    auto& g = w.root().add<wb::Grid>();
+    g.setColumns({1, 1, 1});
+    auto& a = g.add<Fixed>(wb::Size{160, 10});
+    auto& b = g.add<Fixed>(wb::Size{10, 10});
+    b.layout().gridColumn = 1;
+    auto& c = g.add<Fixed>(wb::Size{10, 10});
+    c.layout().gridColumn = 2;
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(100));
+    a.layout().minContent = true;
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(160));
+    CHECK(b.bounds().x == doctest::Approx(160));
+    CHECK(b.bounds().w == doctest::Approx(70));
+    CHECK(c.bounds().x == doctest::Approx(230));
+    CHECK(c.bounds().w == doctest::Approx(70));
+}
+
+TEST_CASE("minContent in a Grid keeps a stretch row at its content") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 100}});
+    auto& g = w.root().add<wb::Grid>();
+    g.setRows({1, 1});
+    auto& a = g.add<Fixed>(wb::Size{10, 70});
+    auto& b = g.add<Fixed>(wb::Size{10, 10});
+    b.layout().gridRow = 1;
+    a.layout().minContent = true;
+    ctx.update(0);
+    REQUIRE(g.bounds().h == doctest::Approx(100));
+    CHECK(a.bounds().h == doctest::Approx(70));
+    CHECK(b.bounds().y == doctest::Approx(70));
+    CHECK(b.bounds().h == doctest::Approx(30));
+}
+
+TEST_CASE("aspectRatio and minContent together keep the natural width and the ratio") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 400}});
+    auto& row = w.root().add<wb::Row>();
+    auto& a = row.add<Fixed>(wb::Size{80, 40});
+    a.layout().aspectRatio = 2.f;
+    a.layout().minContent = true;
+    auto& b = row.add<Fixed>(wb::Size{100, 10});
+    ctx.update(0);
+    CHECK(a.bounds().w == doctest::Approx(80));
+    CHECK(a.bounds().h == doctest::Approx(40));
+    CHECK(b.bounds().x == doctest::Approx(80));
+    CHECK(b.bounds().w == doctest::Approx(20));
+}

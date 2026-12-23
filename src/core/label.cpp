@@ -189,8 +189,10 @@ Size Label::measure(Size available) {
     Context* ctx = context();
     if (!ctx) return {0, 0};
     const Style& s = style();
-    const TextOptions opts =
-        textOptions(available.w - s.padding.left - s.padding.right, std::isfinite(available.w));
+    TextOptions opts = textOptions(available.w - s.padding.left - s.padding.right, std::isfinite(available.w));
+    // No room to wrap in (a layout asking for the min-content size): plain wrapped text takes
+    // the width of its widest word rather than one character per line.
+    if (opts.wrap && opts.maxWidth <= 0.f && !rich_) opts.maxWidth = widestWord(s);
     Size t;
     if (rich_) {
         rich_->follow(*this);
@@ -203,6 +205,19 @@ Size Label::measure(Size available) {
     }
     if (!reserve_.empty()) t.w = std::max(t.w, detail::measureText(*this, reserve_, detail::multiLineOptions(s, opts)).w);
     return {t.w + s.padding.left + s.padding.right, t.h + s.padding.top + s.padding.bottom};
+}
+
+float Label::widestWord(const Style& s) const {
+    const TextOptions one = detail::multiLineOptions(s, TextOptions{});
+    float widest = 0.f;
+    std::size_t start = 0;
+    while (start < text_.size()) {
+        const std::size_t end = std::min(text_.find_first_of(" \t\n", start), text_.size());
+        if (end > start)
+            widest = std::max(widest, detail::measureText(*this, std::string_view(text_).substr(start, end - start), one).w);
+        start = end + 1;
+    }
+    return widest;
 }
 
 void Label::paintContent(Painter& p) {
