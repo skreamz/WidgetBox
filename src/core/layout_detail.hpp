@@ -1,10 +1,45 @@
 #pragma once
 // Internal layout helpers shared with the overlay (not installed).
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <optional>
 
 #include "widgetbox/widget.hpp"
 
 namespace wb::detail {
+
+// Sanitising helpers shared by the layout containers (layout.cpp, flow_grid.cpp).
+// NaN, infinite and negative values all become 0.
+inline float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+// A maximum: NaN means none (+inf); negatives become 0.
+inline float cleanMax(float v) { return std::isnan(v) ? std::numeric_limits<float>::infinity() : std::max(v, 0.f); }
+inline float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
+inline Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
+
+// Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
+inline const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
+
+// A widget's size limits, sanitised: min clean, max at least min (NaN max: none).
+struct Limits { Size min, max; };
+inline Limits limitsOf(const LayoutParams& lp) {
+    Limits l{{clean(lp.minSize.w), clean(lp.minSize.h)}, {cleanMax(lp.maxSize.w), cleanMax(lp.maxSize.h)}};
+    l.max.w = std::max(l.max.w, l.min.w);
+    l.max.h = std::max(l.max.h, l.min.h);
+    return l;
+}
+
+// Position and size of a child inside `avail` (margins already removed) on one axis: Fill takes
+// the room, otherwise its preferred size capped at the room; then clamped to [lo, hi] and placed
+// by `a` (Start and Fill at the start).
+struct Placed { float offset, size; };
+inline Placed alignIn(float avail, float pref, float lo, float hi, Align a) {
+    const float size = a == Align::Fill ? clampTo(avail, lo, hi) : clampTo(std::min(pref, avail), lo, hi);
+    float off = 0;
+    if (a == Align::Center) off = (avail - size) * 0.5f;
+    else if (a == Align::End) off = avail - size;
+    return {off, size};
+}
 
 // Places c inside r as Canvas::arrange places each visible child (anchors, offsets, limits).
 void arrangeCanvasChild(Widget& c, Rect r);

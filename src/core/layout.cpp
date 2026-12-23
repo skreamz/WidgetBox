@@ -14,29 +14,22 @@ namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
-// NaN, infinite and negative values all become 0.
-float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+using detail::alignIn;
+using detail::clampTo;
+using detail::clean;
+using detail::cleanInsets;
+using detail::cleanMax;
+using detail::Limits;
+using detail::limitsOf;
+using detail::paramsOf;
+using detail::Placed;
+
 // An available size: NaN and any infinity mean unbounded (+inf); negatives become 0.
 float availOf(float v) { return std::isfinite(v) ? std::max(v, 0.f) : kInf; }
 // Available size minus padding, clamped at 0; unbounded stays unbounded.
 float availInner(float v, float pad) { return std::isfinite(v) ? std::max(0.f, v - pad) : kInf; }
-float cleanMax(float v) { return std::isnan(v) ? kInf : std::max(v, 0.f); }
-float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
-Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
 Rect cleanRect(Rect r) {
     return {std::isfinite(r.x) ? r.x : 0.f, std::isfinite(r.y) ? r.y : 0.f, clean(r.w), clean(r.h)};
-}
-
-// Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
-const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
-
-struct Limits { Size min, max; };
-
-Limits limitsOf(const LayoutParams& lp) {
-    Limits l{{clean(lp.minSize.w), clean(lp.minSize.h)}, {cleanMax(lp.maxSize.w), cleanMax(lp.maxSize.h)}};
-    l.max.w = std::max(l.max.w, l.min.w);
-    l.max.h = std::max(l.max.h, l.min.h);
-    return l;
 }
 
 Size clampSize(Size p, const Limits& l) {
@@ -95,16 +88,6 @@ Size preferredOf(Widget& c, Size avail, const Limits& l) {
     return preferredOf(c, avail, l, paramsOf(c).preferred);
 }
 
-struct Placed { float offset, size; };
-
-// Position and size of a child inside `avail` (margins already removed).
-Placed alignIn(float avail, float pref, float lo, float hi, Align a) {
-    float size = a == Align::Fill ? clampTo(avail, lo, hi) : clampTo(std::min(pref, avail), lo, hi);
-    float off = 0;
-    if (a == Align::Center) off = (avail - size) * 0.5f;
-    else if (a == Align::End) off = avail - size;
-    return {off, size};
-}
 
 struct BoxItem {
     Widget* w;

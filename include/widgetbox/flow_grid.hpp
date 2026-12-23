@@ -22,8 +22,10 @@ namespace wb {
 /// largest box with its ratio in the cell. Hidden children take no cell. gridColumn and gridRow
 /// are ignored.
 ///
-/// Measured at an infinite (or NaN) width, the children take one row of min-width columns (the
-/// column limits still apply). Like Row, it is not hit-test visible and has no accessibility role
+/// Its measured width is all of a finite available width when stretching (the columns fill it,
+/// so beside other widgets in a Row it takes all the room it is offered), and the group's width
+/// (the columns and the gaps between them) otherwise. Measured at an infinite (or NaN) width, the
+/// children take one row of min-width columns (the column limits and step still apply). Like Row, it is not hit-test visible and has no accessibility role
 /// of its own.
 class FlowGrid : public Widget {
 public:
@@ -46,6 +48,15 @@ public:
     int maxColumns() const { return maxColumns_; }
     ///@}
 
+    /// Rounds the column count down to a multiple of `step`, after the minimum width and the
+    /// column limits have given it; 1 column is always allowed, and minColumns still wins when it
+    /// is higher. Default 1 (any count); values below 1 mean 1. With setColumnLimits(1, 4) and a
+    /// step of 2 the counts are 4, 2 and 1, never 3, so span-2 children always pair up.
+    ///@{
+    FlowGrid& setColumnStep(int step);
+    int columnStep() const { return columnStep_; }
+    ///@}
+
     /// On (the default), the columns share the whole width; off, each column is minColumnWidth
     /// wide and the group is placed across by contentAlign.
     ///@{
@@ -54,7 +65,8 @@ public:
     ///@}
 
     /// Where the group of columns sits across the width when not stretching: Start (the default),
-    /// Center or End; Fill counts as Start. A group wider than the grid starts at its left edge.
+    /// Center or End; Fill counts as Start. A centred or end-aligned group starts on a whole layout
+    /// unit; a group wider than the grid starts at its left edge.
     ///@{
     FlowGrid& setContentAlign(Align a);
     Align contentAlign() const { return contentAlign_; }
@@ -77,6 +89,7 @@ private:
     float minColumnWidth_ = 160.f;
     int minColumns_ = 1;
     int maxColumns_ = 0;
+    int columnStep_ = 1;
     bool stretchColumns_ = true;
     Align contentAlign_ = Align::Start;
     float spacing_ = 8.f;

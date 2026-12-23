@@ -14,31 +14,12 @@ namespace {
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr int kMaxColumns = 1 << 16;
 
-// NaN, infinite and negative values all become 0.
-float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
-float cleanMax(float v) { return std::isnan(v) ? kInf : std::max(v, 0.f); }
-float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
-Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
-
-// Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
-const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
-
-struct Range { float lo, hi; };
-Range widthLimits(const LayoutParams& lp) {
-    const float lo = clean(lp.minSize.w);
-    return {lo, std::max(cleanMax(lp.maxSize.w), lo)};
-}
-Range heightLimits(const LayoutParams& lp) {
-    const float lo = clean(lp.minSize.h);
-    return {lo, std::max(cleanMax(lp.maxSize.h), lo)};
-}
-
-// Where a size sits in `avail` under `a` (Fill and Start: at the start).
-float offsetIn(float avail, float size, Align a) {
-    if (a == Align::Center) return (avail - size) * 0.5f;
-    if (a == Align::End) return avail - size;
-    return 0.f;
-}
+using detail::alignIn;
+using detail::clean;
+using detail::cleanInsets;
+using detail::Limits;
+using detail::limitsOf;
+using detail::paramsOf;
 
 struct Item {
     Widget* w;
@@ -76,12 +57,14 @@ Plan planFlow(const FlowGrid& g, float width) {
                     : spans;
     n = std::max({n, 1, g.minColumns()});
     if (g.maxColumns() > 0) n = std::min(n, g.maxColumns());
+    // Rounded down to a multiple of the step; 1 column is always allowed, and the minimum wins.
+    if (g.columnStep() > 1) n = std::max({n / g.columnStep() * g.columnStep(), 1, g.minColumns()});
     p.columns = n;
     const float gaps = gap * static_cast<float>(n - 1);
     p.colW = bounded && g.stretchColumns() ? std::max(0.f, (width - gaps) / static_cast<float>(n)) : minW;
     p.groupW = p.colW * static_cast<float>(n) + gaps;
     // A group wider than the grid starts at its left edge.
-    if (bounded && !g.stretchColumns()) p.x0 = offsetIn(std::max(0.f, width - p.groupW), 0.f, g.contentAlign());
+    if (bounded && !g.stretchColumns()) p.x0 = alignIn(std::max(0.f, width - p.groupW), 0.f, 0.f, 0.f, g.contentAlign()).offset;
 
     int col = 0, row = 0;
     for (auto& it : p.items) {
@@ -93,11 +76,11 @@ Plan planFlow(const FlowGrid& g, float width) {
         const float cellW = p.colW * static_cast<float>(it.span) + gap * static_cast<float>(it.span - 1);
         const float aw = std::max(0.f, cellW - it.m.left - it.m.right);
         const auto& lp = paramsOf(*it.w);
-        const Range lw = widthLimits(lp);
+        const Limits l = limitsOf(lp);
         // Fill and aspect children take the cell's width; others their natural width within it.
-        it.width = lp.crossAlign == Align::Fill || detail::aspectOf(lp) > 0.f
-                       ? clampTo(aw, lw.lo, lw.hi)
-                       : clampTo(std::min(detail::preferredSize(*it.w, {aw, kInf}).w, aw), lw.lo, lw.hi);
+        const Align ax = detail::aspectOf(lp) > 0.f ? Align::Fill : lp.crossAlign;
+        const float natural = ax == Align::Fill ? aw : detail::preferredSize(*it.w, {aw, kInf}).w;
+        it.width = alignIn(aw, natural, l.min.w, l.max.w, ax).size;
         it.height = detail::preferredSize(*it.w, {aw, kInf}, it.width).h;
         if (p.rowH.size() <= static_cast<std::size_t>(row)) p.rowH.resize(static_cast<std::size_t>(row) + 1, 0.f);
         auto& rh = p.rowH[static_cast<std::size_t>(row)];
@@ -147,6 +130,16 @@ FlowGrid& FlowGrid::setSpacing(float s) {
     return *this;
 }
 
+FlowGrid& FlowGrid::setColumnStep(int step) {
+    const int st = std::max(step, 1);
+    if (st == columnStep_) return *this;
+    columnStep_ = st;
+    invalidateLayout();
+    return *this;
+}
+
+// measure() and the arrange() that follows each plan the rows. The second plan is cheap: every
+// child's measure it asks for was cached by the first (measureCached), so no plan cache is kept.
 Size FlowGrid::measure(Size available) {
     const float width = std::isfinite(available.w) ? std::max(available.w, 0.f) : kInf;
     const Plan p = planFlow(*this, width);
@@ -162,12 +155,14 @@ void FlowGrid::arrange(Rect rect) {
     const Plan p = planFlow(*this, r.w);
     columns_ = p.columns;
     const float gap = clean(spacing_);
+    // A centred or end-aligned group starts on a whole layout unit (never left of the grid).
+    const float left = p.x0 > 0.f ? std::max(r.x, std::floor(r.x + p.x0)) : r.x;
     std::vector<float> rowY(p.rowH.size(), r.y);
     for (std::size_t i = 1; i < rowY.size(); ++i) rowY[i] = rowY[i - 1] + p.rowH[i - 1] + gap;
     for (const auto& it : p.items) {
         const auto& lp = paramsOf(*it.w);
         const float cellW = p.colW * static_cast<float>(it.span) + gap * static_cast<float>(it.span - 1);
-        const float x = r.x + p.x0 + (p.colW + gap) * static_cast<float>(it.col);
+        const float x = left + (p.colW + gap) * static_cast<float>(it.col);
         const auto row = static_cast<std::size_t>(it.row);
         const Rect slot{x + it.m.left, rowY[row] + it.m.top, std::max(0.f, cellW - it.m.left - it.m.right),
                         std::max(0.f, p.rowH[row] - it.m.top - it.m.bottom)};
@@ -176,9 +171,10 @@ void FlowGrid::arrange(Rect rect) {
             it.w->arrangeCached(detail::fitAspect(slot, lp, a, a));
             continue;
         }
-        const Range lh = heightLimits(lp);
-        const float h = a == Align::Fill ? clampTo(slot.h, lh.lo, lh.hi) : clampTo(std::min(it.height, slot.h), lh.lo, lh.hi);
-        it.w->arrangeCached({slot.x + offsetIn(slot.w, it.width, a), slot.y + offsetIn(slot.h, h, a), it.width, h});
+        const Limits l = limitsOf(lp);
+        const detail::Placed px = alignIn(slot.w, it.width, it.width, it.width, a);
+        const detail::Placed py = alignIn(slot.h, it.height, l.min.h, l.max.h, a);
+        it.w->arrangeCached({slot.x + px.offset, slot.y + py.offset, px.size, py.size});
     }
 }
 

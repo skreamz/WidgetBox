@@ -146,9 +146,14 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
   as fit, never fewer than 1. `setColumnLimits(min, max)` clamps it (defaults 1 and 0, where 0
   means no maximum). `columns()` is the count as of the last layout, and a resize that changes it
   lays the children out again.
+- `setColumnStep(step)` (default 1) then rounds the count down to a multiple of the step. 1 column
+  is always allowed, and the minimum limit still wins if it is higher. A dashboard whose wide
+  cards span 2 uses `setColumnLimits(1, 4).setColumnStep(2)`: as the window narrows the count goes
+  4, 2, 1 and never 3, which would leave a lone column beside each wide card.
 - `setStretchColumns(true)`, the default, widens the columns to fill the width. With `false` each
   column stays at the minimum width and `setContentAlign` places the group: `Start` (the
-  default), `Center` or `End`. An inventory bag of fixed slots centres itself that way:
+  default), `Center` or `End`; a centred or end-aligned group starts on a whole layout unit. An
+  inventory bag of fixed slots centres itself that way:
 
   ```cpp
   bag.setMinColumnWidth(56).setStretchColumns(false).setContentAlign(wb::Align::Center)
@@ -164,8 +169,10 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
   card with a wrapping `Label` grows when its column narrows or the text scale grows. In its cell
   a child is placed by its margin and `crossAlign`, as in a `Grid`: `Fill`, the default, fills the
   cell, so the cards of a row are equally tall.
-- Measured at an infinite width (in a horizontally scrolling area), the children take one row of
-  minimum-width columns, still within the column limits.
+- When stretching, a `FlowGrid` measures as wide as the width it is offered (the columns fill
+  it), so in a `Row` beside other widgets it takes all the room; without stretching it measures
+  the group's width. Measured at an infinite width (in a horizontally scrolling area), the
+  children take one row of minimum-width columns, still within the column limits and step.
 
 ## Scrollbar gutter
 

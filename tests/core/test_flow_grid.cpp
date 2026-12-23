@@ -101,10 +101,10 @@ TEST_CASE("row height is the tallest child at its width") {
     CHECK(box.bounds().h == doctest::Approx(16.8));
     CHECK(next.bounds().y == doctest::Approx(16.8));
 
-    // At 180 wide with at least two columns, columns of 90: the Label wraps to two lines and the
+    // At 180 wide with a min width of 90, two columns of 90: the Label wraps to two lines and the
     // row grows.
     w.resize({180, 600});
-    g.setColumnLimits(2, 0);
+    g.setMinColumnWidth(90);
     ctx.update(0);
     REQUIRE(g.columns() == 2);
     CHECK(l.bounds().w == doctest::Approx(90));
@@ -257,11 +257,126 @@ TEST_CASE("FlowGrid setters report their values and sanitise limits") {
     CHECK(g.contentAlign() == wb::Align::Start);
     CHECK(g.spacing() == doctest::Approx(8));
     CHECK(g.columns() == 0);
+    CHECK(g.columnStep() == 1);
     CHECK_FALSE(g.hitTestVisible());
+    g.setColumnStep(0);
+    CHECK(g.columnStep() == 1);
+    g.setColumnStep(-5);
+    CHECK(g.columnStep() == 1);
+    g.setColumnStep(3);
+    CHECK(g.columnStep() == 3);
     g.setColumnLimits(-3, -1);
     CHECK(g.minColumns() == 1);
     CHECK(g.maxColumns() == 0);
     g.setColumnLimits(4, 2);
     CHECK(g.minColumns() == 4);
     CHECK(g.maxColumns() == 4);
+}
+
+TEST_CASE("a column step of 2 with at most 4 columns gives 4, 2 and 1") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(230).setSpacing(16).setColumnLimits(1, 4).setColumnStep(2);
+    auto& a = g.add<Box>(wb::Size{50, 40});
+    for (int i = 0; i < 5; ++i) g.add<Box>(wb::Size{50, 40});
+    ctx.update(0);
+    CHECK(g.columns() == 4);  // floor(1016 / 246) = 4
+    CHECK(a.bounds().w == doctest::Approx((1000.f - 48.f) / 4.f));
+    w.resize({800, 600});  // floor(816 / 246) = 3, stepped down to 2
+    ctx.update(0);
+    CHECK(g.columns() == 2);
+    CHECK(a.bounds().w == doctest::Approx((800.f - 16.f) / 2.f));
+    w.resize({500, 600});  // 2
+    ctx.update(0);
+    CHECK(g.columns() == 2);
+    w.resize({400, 600});  // 1 stays 1
+    ctx.update(0);
+    CHECK(g.columns() == 1);
+    CHECK(a.bounds().w == doctest::Approx(400));
+    w.resize({3000, 600});  // 12, clamped to 4
+    ctx.update(0);
+    CHECK(g.columns() == 4);
+    const float inf = std::numeric_limits<float>::infinity();
+    // Unbounded: six children want 6 columns, clamped to 4.
+    CHECK(g.measure({inf, inf}).w == doctest::Approx(4 * 230 + 3 * 16));
+    g.setColumnLimits(1, 0);
+    // Six children, step 2: 6 columns.
+    CHECK(g.measure({inf, inf}).w == doctest::Approx(6 * 230 + 5 * 16));
+    g.add<Box>(wb::Size{50, 40});
+    // Seven: rounded down to 6, the seventh child on a second row.
+    CHECK(g.measure({inf, inf}).h == doctest::Approx(40 + 16 + 40));
+}
+
+TEST_CASE("a column step larger than the maximum leaves one column") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(100).setSpacing(0).setColumnLimits(1, 3).setColumnStep(4);
+    auto& a = g.add<Box>(wb::Size{50, 40});
+    g.add<Box>(wb::Size{50, 40});
+    ctx.update(0);
+    CHECK(g.columns() == 1);
+    CHECK(a.bounds().w == doctest::Approx(1000));
+}
+
+TEST_CASE("a column step does not go below the minimum column count") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(100).setSpacing(0).setColumnLimits(3, 0).setColumnStep(2);
+    g.add<Box>(wb::Size{50, 40});
+    ctx.update(0);
+    CHECK(g.columns() == 10);
+    w.resize({700, 600});  // 7, stepped to 6
+    ctx.update(0);
+    CHECK(g.columns() == 6);
+    w.resize({300, 600});  // 3, stepped to 2, raised to the minimum 3
+    ctx.update(0);
+    CHECK(g.columns() == 3);
+    w.resize({100, 600});  // 1, raised to 3
+    ctx.update(0);
+    CHECK(g.columns() == 3);
+}
+
+TEST_CASE("without stretching FlowGrid measures the group's width and snaps a centred group") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1001, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(240).setSpacing(16).setStretchColumns(false).setContentAlign(wb::Align::Center);
+    auto& a = g.add<Box>(wb::Size{50, 40});
+    CHECK(g.measure({1001, 600}).w == doctest::Approx(752));
+    g.setStretchColumns(true);
+    CHECK(g.measure({1001, 600}).w == doctest::Approx(1001));
+    g.setStretchColumns(false);
+    ctx.update(0);
+    // (1001 - 752) / 2 = 124.5, snapped down to 124.
+    CHECK(a.bounds().x == doctest::Approx(124));
+    g.setContentAlign(wb::Align::End);
+    ctx.update(0);
+    CHECK(a.bounds().x == doctest::Approx(249));
+}
+
+TEST_CASE("a non-stretching group wider than the grid starts at its left edge") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{500, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(240).setSpacing(16).setStretchColumns(false).setContentAlign(wb::Align::Center);
+    g.setColumnLimits(3, 0);
+    auto& a = g.add<Box>(wb::Size{50, 40});
+    auto& c = g.add<Box>(wb::Size{50, 40});
+    ctx.update(0);
+    REQUIRE(g.columns() == 3);
+    CHECK(a.bounds().x == doctest::Approx(0));
+    CHECK(c.bounds().x == doctest::Approx(256));
+    CHECK(g.measure({500, 600}).w == doctest::Approx(752));
+}
+
+TEST_CASE("spacing wider than the grid gives zero-width columns") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(10).setSpacing(200).setColumnLimits(2, 0);
+    auto& a = g.add<Box>(wb::Size{50, 40});
+    auto& b = g.add<Box>(wb::Size{50, 40});
+    ctx.update(0);
+    REQUIRE(g.columns() == 2);
+    CHECK(a.bounds().w == doctest::Approx(0));
+    CHECK(b.bounds().w == doctest::Approx(0));
+    CHECK(b.bounds().x == doctest::Approx(200));
+    CHECK(a.bounds().h == doctest::Approx(40));
 }
