@@ -155,6 +155,7 @@ public:
     GridView& clearSelection() { ItemView::clearSelection(); return *this; }
     GridView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     GridView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
+    GridView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
     GridView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -168,6 +169,10 @@ public:
     }
     GridView& setDirections(bool horizontal, bool vertical) {
         ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
+    GridView& setScrollbarGutter(ScrollbarGutter gutter) {
+        ScrollArea::setScrollbarGutter(gutter);
         return *this;
     }
     ///@}

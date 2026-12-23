@@ -278,6 +278,7 @@ public:
     TableBody& clearSelection() { ItemView::clearSelection(); return *this; }
     TableBody& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TableBody& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
+    TableBody& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
     TableBody& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -291,6 +292,10 @@ public:
     }
     TableBody& setDirections(bool horizontal, bool vertical) {
         ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
+    TableBody& setScrollbarGutter(ScrollbarGutter gutter) {
+        ScrollArea::setScrollbarGutter(gutter);
         return *this;
     }
     ///@}
@@ -415,7 +420,7 @@ private:
 /// content's left edge, each at the width its ColumnSizing gives (never below its min width):
 /// FitContent columns first, then Fixed ones, then the room left in the body's content viewport
 /// (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room,
-/// body().setScrollbarGutter) is shared among the Stretch columns by weight, each at least its
+/// setScrollbarGutter) is shared among the Stretch columns by weight, each at least its
 /// min width, in the header and the rows alike. With no visible Stretch column and
 /// setStretchLastColumn(true) (the default) the last visible column widens to fill that
 /// viewport when the columns are narrower (a Stretch column whose floor is its own width). The
@@ -501,6 +506,12 @@ public:
     ///@{
     TableView& setVisibleRows(float rows);
     float visibleRows() const;
+    ///@}
+    /// The body's ScrollArea::setScrollbarGutter: the room kept for the body's scrollbars. The
+    /// columns are laid out in the body's content viewport, so the header lines up with the rows.
+    ///@{
+    TableView& setScrollbarGutter(ScrollbarGutter gutter);
+    ScrollbarGutter scrollbarGutter() const;
     ///@}
 
     /// Sorts by column `column` (a display index) in `order`; Unsorted restores model order.

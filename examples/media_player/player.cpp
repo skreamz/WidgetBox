@@ -304,7 +304,7 @@ void Player::buildAlbumPage() {
         {.title = "Time", .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::End,
          .modelColumn = TracksModel::kTime, .sizing = wb::ColumnSizing::FitContent, .fitRows = mp::kMaxTracks},
     });
-    table_->body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
+    table_->setScrollbarGutter(wb::ScrollbarGutter::Stable);
     table_->setSortingEnabled(false);
     table_->setModel(tracks_);
     table_->body().setDirections(false, true);

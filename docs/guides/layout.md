@@ -256,12 +256,12 @@ own width. With a Stretch column the last column keeps its own width.
 
 A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,
 covers the right edge of the rows. `ScrollArea::setScrollbarGutter` keeps room for it instead,
-and every item view inherits it (`ListView`, `TreeView`, `GridView`, and a table's
-`TableView::body()`):
+and every item view inherits it (`ListView`, `TreeView`, `GridView`, and a table's body, which
+`TableView::setScrollbarGutter` forwards to):
 
 ```cpp
 list.setScrollbarGutter(wb::ScrollbarGutter::Auto);
-table.body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
+table.setScrollbarGutter(wb::ScrollbarGutter::Stable);
 ```
 
 - `Overlay`, the default: no room, the bars are drawn over the content.

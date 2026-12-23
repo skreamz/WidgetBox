@@ -893,6 +893,13 @@ TableView& TableView::setVisibleRows(float rows) {
 
 float TableView::visibleRows() const { return body_->visibleRows(); }
 
+TableView& TableView::setScrollbarGutter(ScrollbarGutter gutter) {
+    body_->setScrollbarGutter(gutter);
+    return *this;
+}
+
+ScrollbarGutter TableView::scrollbarGutter() const { return body_->scrollbarGutter(); }
+
 Size TableView::measure(Size available) {
     const Size h = header_->visible() ? header_->measureCached({available.w, kInf}) : Size{0, 0};
     const float rest = std::isfinite(available.h) ? std::max(0.f, available.h - h.h) : available.h;

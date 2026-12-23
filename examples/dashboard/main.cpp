@@ -647,7 +647,7 @@ void Dashboard::buildCards() {
         {.title = "Region", .sizing = wb::ColumnSizing::Stretch},
         {.title = "Amount", .align = wb::Align::End, .less = byAmount, .sizing = wb::ColumnSizing::FitContent},
     });
-    table_->body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
+    table_->setScrollbarGutter(wb::ScrollbarGutter::Stable);
     events_->sync(metrics_.events());
     table_->setModel(events_);
     table_->setSort(0, wb::SortOrder::Descending);

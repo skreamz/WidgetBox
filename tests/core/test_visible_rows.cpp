@@ -217,3 +217,22 @@ TEST_CASE("a TreeView with 5 visible rows measures 5 rows") {
     CHECK(tree.measure({300, kInf}).h == doctest::Approx(5 * rh));
     CHECK(tree.bounds().h == doctest::Approx(5 * rh));
 }
+
+TEST_CASE("the item views chain setVisibleRows and setScrollbarGutter with their own setters") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& column = w.root().add<wb::Column>();
+    auto& list = column.add<wb::ListView>();
+    CHECK(&list.setScrollbarGutter(wb::ScrollbarGutter::Auto).setVisibleRows(3).setSelectionMode(wb::SelectionMode::Multi) == &list);
+    auto& tree = column.add<wb::TreeView>();
+    CHECK(&tree.setScrollbarGutter(wb::ScrollbarGutter::Stable).setVisibleRows(3).setSelectionMode(wb::SelectionMode::Single) == &tree);
+    auto& grid = column.add<wb::GridView>();
+    CHECK(&grid.setScrollbarGutter(wb::ScrollbarGutter::Stable).setVisibleRows(2).setMinCellWidth(80) == &grid);
+    auto& table = column.add<wb::TableView>();
+    CHECK(&table.body().setScrollbarGutter(wb::ScrollbarGutter::Auto).setVisibleRows(4).setSelectionMode(wb::SelectionMode::Single) == &table.body());
+    CHECK(&table.setScrollbarGutter(wb::ScrollbarGutter::Stable).setVisibleRows(4) == &table);
+    CHECK(table.scrollbarGutter() == wb::ScrollbarGutter::Stable);
+    CHECK(table.body().scrollbarGutter() == wb::ScrollbarGutter::Stable);
+    CHECK(list.scrollbarGutter() == wb::ScrollbarGutter::Auto);
+    CHECK(list.visibleRows() == 3.f);
+    CHECK(grid.visibleRows() == 2.f);
+}
