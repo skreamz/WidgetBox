@@ -32,7 +32,9 @@ public:
     FlowGrid() { setHitTestVisible(false); }
 
     /// The narrowest a column may be, in layout units; it decides how many columns fit. Default
-    /// 160. Values below 1 count as 1.
+    /// 160. 0 or less means the widest visible child's natural width (unbounded measure, margins
+    /// included; a span-n child's divided across its n columns and the gaps between them), so the
+    /// columns follow the content and the font scale. Other values below 1 count as 1.
     ///@{
     FlowGrid& setMinColumnWidth(float w);
     float minColumnWidth() const { return minColumnWidth_; }

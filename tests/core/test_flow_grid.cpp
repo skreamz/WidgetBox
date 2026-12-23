@@ -4,6 +4,7 @@
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/flow_grid.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -379,4 +380,73 @@ TEST_CASE("spacing wider than the grid gives zero-width columns") {
     CHECK(b.bounds().w == doctest::Approx(0));
     CHECK(b.bounds().x == doctest::Approx(200));
     CHECK(a.bounds().h == doctest::Approx(40));
+}
+
+TEST_CASE("a min column width of 0 takes the widest child's natural width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(0).setSpacing(16).setStretchColumns(false);
+    g.add<Box>(wb::Size{300, 40});
+    g.add<Box>(wb::Size{200, 40});
+    ctx.update(0);
+    // floor((1000 + 16) / (300 + 16)) = 3 columns of 300.
+    CHECK(g.columns() == 3);
+    CHECK(g.measure({1000, 600}).w == doctest::Approx(3 * 300 + 2 * 16));
+    SUBCASE("a negative width counts as 0") {
+        g.setMinColumnWidth(-5);
+        ctx.update(0);
+        CHECK(g.columns() == 3);
+    }
+    SUBCASE("a span-2 child's width is divided across its columns and gap") {
+        auto& wide = g.add<Box>(wb::Size{816, 40});
+        wide.layout().gridColumnSpan = 2;
+        ctx.update(0);
+        // (816 - 16) / 2 = 400: floor(1016 / 416) = 2.
+        CHECK(g.columns() == 2);
+    }
+    SUBCASE("margins count") {
+        g.children()[0]->layout().margin = {10, 0, 10, 0};
+        ctx.update(0);
+        // 320 + 16: floor(1016 / 336) = 3; at 340 + 16 it would be 2.
+        CHECK(g.columns() == 3);
+        g.children()[0]->layout().margin = {20, 0, 20, 0};
+        ctx.update(0);
+        CHECK(g.columns() == 2);
+    }
+    SUBCASE("hidden children do not count") {
+        g.children()[0]->setVisible(false);
+        ctx.update(0);
+        // floor(1016 / 216) = 4.
+        CHECK(g.columns() == 4);
+    }
+}
+
+TEST_CASE("a content-sized FlowGrid has fewer columns at a larger font scale") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(0).setSpacing(16);
+    auto& a = g.add<wb::Label>("aaaaaaaaaaaaaaaaaaaa");
+    g.add<wb::Label>("bbbbb");
+    ctx.update(0);
+    const float small = a.measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()}).w;
+    const int before = g.columns();
+    CHECK(before == static_cast<int>((1000.f + 16.f) / (small + 16.f)));
+    wb::ScalePreset big = wb::presets::desktop();
+    big.name = "big text";
+    big.fontScale = 2.f;
+    ctx.setScalePreset(big);
+    ctx.update(0);
+    const float large = a.measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()}).w;
+    REQUIRE(large > small);
+    CHECK(g.columns() == static_cast<int>((1000.f + 16.f) / (large + 16.f)));
+    CHECK(g.columns() < before);
+}
+
+TEST_CASE("a content-sized FlowGrid with no children measures zero") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(0);
+    ctx.update(0);
+    CHECK(g.measure({1000, 600}).w == doctest::Approx(0));
+    CHECK(g.measure({1000, 600}).h == doctest::Approx(0));
 }

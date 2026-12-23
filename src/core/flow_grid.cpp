@@ -40,7 +40,9 @@ struct Plan {
 Plan planFlow(const FlowGrid& g, float width) {
     Plan p;
     const float gap = clean(g.spacing());
-    const float minW = std::max(std::isfinite(g.minColumnWidth()) ? g.minColumnWidth() : 0.f, 1.f);
+    // 0 or less: the columns are as wide as the widest child needs (fromContent).
+    const bool fromContent = g.minColumnWidth() <= 0.f;
+    float minW = std::max(std::isfinite(g.minColumnWidth()) ? g.minColumnWidth() : 0.f, 1.f);
     int spans = 0;
     for (auto& c : g.children()) {
         if (!c->visible()) continue;
@@ -49,6 +51,12 @@ Plan planFlow(const FlowGrid& g, float width) {
         it.span = std::clamp(paramsOf(*c).gridColumnSpan, 1, kMaxColumns);
         it.m = cleanInsets(paramsOf(*c).margin);
         spans = std::min(spans + it.span, kMaxColumns);
+        if (fromContent) {
+            // Its natural width with its margins, divided across its columns and their gaps.
+            const float natural = detail::preferredSize(*it.w, {kInf, kInf}).w + it.m.left + it.m.right;
+            const auto n = static_cast<float>(it.span);
+            minW = std::max(minW, (natural - gap * (n - 1.f)) / n);
+        }
         p.items.push_back(it);
     }
     const bool bounded = std::isfinite(width);
