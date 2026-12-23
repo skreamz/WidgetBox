@@ -231,7 +231,9 @@ stays the stored Fixed width.
   keep N to what is needed on a large model.
 
 A column delegate's widgets exist only on the rows on screen, so a delegated FitContent column
-measures those whatever `fitRows` says.
+measures those whatever `fitRows` says. With `fitRows` 0 it widens as rows come on screen, as
+above. With `fitRows` above 0 it measures the rows on screen at each refit only, and does not
+widen while the user scrolls.
 
 FitContent widths are measured after the rows are bound, and measured again in full, so a column
 can narrow, when the model resets (or `setModel`), when its data changes (`rowsChanged`), when the
@@ -241,7 +243,10 @@ The app needs no cache of its own and nothing to clear.
 
 The user can still resize: dragging a column's edge makes it Fixed at the dragged width (Escape
 puts the width and the sizing back). A double click on the edge, like `fitColumn`, fits the
-column to its title and the rows on screen once and leaves it Fixed at that width.
+column to its title and the rows on screen once and leaves it Fixed at that width. Code does the
+same: `setColumnWidth` makes the column Fixed at that width, and `setColumnSizing(i, sizing)`
+changes one column's sizing, so a "reset column widths" command puts a dragged column back to
+FitContent or Stretch without `setColumns`, keeping the column order and the other widths.
 
 `setStretchLastColumn(true)`, the default, is shorthand for a Stretch last column: while no
 visible column is Stretch, the last visible one widens to fill the view, never narrower than its

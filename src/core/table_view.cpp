@@ -16,6 +16,8 @@ namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr float kIconGap = 6;  // ViewItem's, between a cell's icon and its text
+// The most row keys a fitRows-0 FitContent column remembers as measured (refitColumns).
+constexpr std::size_t kMaxMeasuredRows = 4096;
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
@@ -475,7 +477,25 @@ bool TableView::storeWidth(std::size_t index, float width) {
 }
 
 TableView& TableView::setColumnWidth(std::size_t index, float width) {
-    if (index >= columns_.size() || !storeWidth(index, width)) return *this;
+    if (index >= columns_.size()) return *this;
+    bool changed = storeWidth(index, width);
+    // A width set by code is shown: the column becomes Fixed, as after a drag or fitColumn.
+    if (columns_[index].sizing != ColumnSizing::Fixed) {
+        columns_[index].sizing = ColumnSizing::Fixed;
+        changed = true;
+    }
+    if (!changed) return *this;
+    widthsChanged();
+    emitResized(index);
+    return *this;
+}
+
+TableView& TableView::setColumnSizing(std::size_t index, ColumnSizing sizing) {
+    if (index >= columns_.size() || columns_[index].sizing == sizing) return *this;
+    columns_[index].sizing = sizing;
+    // A FitContent column is measured afresh (the body's after-layout step).
+    fits_[index].dirty = true;
+    fits_[index].measured.clear();
     widthsChanged();
     emitResized(index);
     return *this;
@@ -610,6 +630,10 @@ void TableView::refitColumns() {
     // What to measure, taken before any user code: a full fit (the title, then the first fitRows
     // model rows or the rows on screen) or, with fitRows 0, the rows on screen not measured yet.
     using RowKey = std::pair<const ViewItem*, ItemKey>;
+    // Most tables have no FitContent column: no rows are gathered for them.
+    bool anyFit = false;
+    for (const TableColumn& c : columns_) anyFit = anyFit || (c.visible && c.sizing == ColumnSizing::FitContent);
+    if (!anyFit) return;
     struct Job {
         CellSource src;
         std::size_t fitRows = 0;
@@ -676,16 +700,28 @@ void TableView::refitColumns() {
             fit.measured.clear();
         }
         if (job.fitRows == 0) {
-            for (const RowKey& r : job.rows) fit.measured.push_back(r.second);
-            std::sort(fit.measured.begin(), fit.measured.end());
-            fit.measured.erase(std::unique(fit.measured.begin(), fit.measured.end()), fit.measured.end());
+            // Sorted, with the new keys merged in. Past kMaxMeasuredRows the list starts again
+            // from the rows on screen: they are measured again later, which only ever widens.
+            auto& ms = fit.measured;
+            if (ms.size() + job.rows.size() > kMaxMeasuredRows) ms.clear();
+            const auto mid = static_cast<std::ptrdiff_t>(ms.size());
+            for (const RowKey& r : job.rows) ms.push_back(r.second);
+            std::sort(ms.begin() + mid, ms.end());
+            std::inplace_merge(ms.begin(), ms.begin() + mid, ms.end());
+            ms.erase(std::unique(ms.begin(), ms.end()), ms.end());
         }
         if (next != fit.width) {
             fit.width = next;
             changed = true;
         }
     }
-    if (changed) widthsChanged();
+    // Laid out by the next TableView::arrange, header and cells together: laying the columns out
+    // now would paint the header at the new widths over cells placed at the old ones.
+    if (changed) {
+        body_->invalidateLayout();
+        header_->invalidateLayout();
+        header_->invalidatePaint();
+    }
 }
 
 TableView& TableView::setSort(std::size_t column, SortOrder order) {

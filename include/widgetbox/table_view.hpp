@@ -54,12 +54,14 @@ enum class ColumnSizing : std::uint8_t {
 /// Stretch column's weight (not finite or below 0: 0, a column held at its minWidth). `fitRows`
 /// is the rows a FitContent column measures: 0, the rows on screen (it then only widens while
 /// scrolling, until the next refit); N, the model's first N rows, for a width that doesn't
-/// depend on scrolling (a column delegate's widgets are measured on the rows on screen either
-/// way). modelColumn is
-/// the ListModel column the cells read (npos: the column's index when it is first added). `less`
-/// orders two model rows for sorting (empty: the cells' texts). A `delegate` makes each row's
-/// cell a widget: its `create` adds the widget to the row (item.add<T>(...)) and returns it, its
-/// `bind` reads item.index() and item.key() and fills it (user code, run as ItemDelegate's).
+/// depend on scrolling. A column delegate's widgets exist only on the rows on screen, so a
+/// delegated column measures those: with fitRows 0 rows that come on screen later widen it as
+/// usual; with fitRows > 0 it measures the rows on screen at each refit only and does not widen
+/// while scrolling. modelColumn is the ListModel column the cells read (npos: the column's
+/// index when it is first added). `less` orders two model rows for sorting (empty: the cells'
+/// texts). A `delegate` makes each row's cell a widget: its `create` adds the widget to the row
+/// (item.add<T>(...)) and returns it, its `bind` reads item.index() and item.key() and fills it
+/// (user code, run as ItemDelegate's).
 /// Every field has a default, so designated initializers may name only some
 /// (`{.title = "Name", .width = 200}`).
 struct TableColumn {
@@ -426,7 +428,8 @@ private:
 /// (themeChanged), a scale preset, user scale, dpi, font or system text scale change (the
 /// window's layoutEpoch()), when the column is shown again, and after rows are inserted or
 /// removed for a column with fitRows; a refit may shrink the column. With fitRows 0 the rows
-/// that come on screen later widen it and never narrow it. A cell shows the model's text and icon of its
+/// that come on screen later widen it and never narrow it. A changed fit is laid out by the
+/// next layout pass, header and cells together. A cell shows the model's text and icon of its
 /// column's modelColumn for the row, or the column delegate's widget.
 ///
 /// Sorting: a click on a sortable column's section (while setSortingEnabled(true), the default)
@@ -443,12 +446,11 @@ private:
 /// Sorting runs in handlers and setSort, never in layout.
 ///
 /// Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
-/// column's width changed by setColumnWidth, fitColumn, or a header resize (once, at its
-/// release); columnMoved(from, to) by moveColumn or a header section drag (at its release);
-/// sortChanged(column, order) by setSort, setColumns or a header click, after the rows were
-/// sorted, with the sorted column's display index as it is then (Unsorted: the column that was
-/// sorted). The
-/// selection API is the body's (body() gives the rest of ItemView).
+/// column's width or sizing changed by setColumnWidth, setColumnSizing, fitColumn, or a header
+/// resize (once, at its release); columnMoved(from, to) by moveColumn or a header section drag
+/// (at its release); sortChanged(column, order) by setSort, setColumns or a header click, after
+/// the rows were sorted, with the sorted column's display index as it is then (Unsorted: the
+/// column that was sorted). The selection API is the body's (body() gives the rest of ItemView).
 class TableView : public Widget {
 public:
     TableView();
@@ -466,8 +468,15 @@ public:
     std::size_t columnCount() const { return columns_.size(); }
     /// Throws std::out_of_range past columnCount().
     const TableColumn& column(std::size_t index) const { return columns_.at(index); }
-    /// Clamped to the column's min width. Out of range: ignored.
+    /// Sets the column's width (clamped to its min width) and makes it Fixed, so the width is
+    /// shown, as a header drag or fitColumn does. Emits columnResized when the width or the
+    /// sizing changed. Out of range: ignored.
     TableView& setColumnWidth(std::size_t index, float width);
+    /// Sets one column's sizing (TableColumn::sizing), keeping its id, place, width and the
+    /// other columns, so an app can put a column a user dragged (now Fixed) back to FitContent
+    /// or Stretch without setColumns. A FitContent column is measured afresh. Emits
+    /// columnResized when the sizing changed. Out of range: ignored.
+    TableView& setColumnSizing(std::size_t index, ColumnSizing sizing);
     /// Shows or hides a column (TableColumn::visible); out of range: ignored.
     TableView& setColumnVisible(std::size_t index, bool visible);
     /// Moves column `from` to display index `to` (clamped to the last); out of range: ignored.

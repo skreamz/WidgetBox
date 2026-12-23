@@ -15,6 +15,8 @@
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_scale.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace {
 
@@ -447,4 +449,185 @@ TEST_CASE("Stretch columns share the body's content width, less a scrollbar gutt
     CHECK(near(f.table.header().sectionRect(2).x - f.table.header().sectionRect(0).x, row.cells()[2].x));
     CHECK(near(f.table.header().sectionRect(2).w, row.cells()[2].w));
     CHECK(near(f.table.body().contentSize().w, 600 - (wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset)));
+}
+
+TEST_CASE("setColumnWidth makes a FitContent or Stretch column Fixed at that width") {
+    Sizing f;
+    f.table.setColumns({fit("A", 5), stretch("B", 1), fixed("C", 100)});
+    f.table.setModel(std::make_shared<TextModel>(100, std::vector<std::string>{longText(8)}));
+    f.ctx.update(0);
+    std::vector<std::size_t> resized;
+    f.table.onColumnResized([&](std::size_t c) { resized.push_back(c); });
+    SUBCASE("FitContent") {
+        CHECK(&f.table.setColumnWidth(0, 210) == &f.table);
+        CHECK(f.table.column(0).sizing == ColumnSizing::Fixed);
+        f.ctx.update(0);
+        CHECK(near(f.table.displayedColumnWidth(0), 210));
+        CHECK(resized == std::vector<std::size_t>{0});
+    }
+    SUBCASE("Stretch") {
+        f.table.setColumnWidth(1, 90);
+        CHECK(f.table.column(1).sizing == ColumnSizing::Fixed);
+        f.ctx.update(0);
+        CHECK(near(f.table.displayedColumnWidth(1), 90));
+        CHECK(resized == std::vector<std::size_t>{1});
+    }
+    SUBCASE("the stored width unchanged still emits when the sizing changed") {
+        const float stored = f.table.column(1).width;
+        f.table.setColumnWidth(1, stored);
+        CHECK(f.table.column(1).sizing == ColumnSizing::Fixed);
+        CHECK(resized == std::vector<std::size_t>{1});
+        f.table.setColumnWidth(1, stored);
+        CHECK(resized == std::vector<std::size_t>{1});
+    }
+}
+
+TEST_CASE("setColumnSizing changes one column's sizing and refits it") {
+    Sizing f;
+    auto model = std::make_shared<TextModel>(100, std::vector<std::string>{longText(8)});
+    TableColumn a = fixed("A", 300);
+    a.modelColumn = 0;
+    f.table.setColumns({a, fixed("B", 100), fixed("C", 100)});
+    f.table.setModel(model);
+    f.table.setStretchLastColumn(false);
+    f.ctx.update(0);
+    std::vector<std::size_t> resized;
+    f.table.onColumnResized([&](std::size_t c) { resized.push_back(c); });
+    CHECK(near(f.table.displayedColumnWidth(0), 300));
+    // Back to FitContent, as an app's "reset column widths" after a user drag.
+    CHECK(&f.table.setColumnSizing(0, ColumnSizing::FitContent) == &f.table);
+    CHECK(f.table.column(0).sizing == ColumnSizing::FitContent);
+    CHECK(resized == std::vector<std::size_t>{0});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(near(f.table.displayedColumnWidth(0), f.fitted(0, {longText(8)})));
+    // The same sizing again: nothing.
+    f.table.setColumnSizing(0, ColumnSizing::FitContent);
+    CHECK(resized == std::vector<std::size_t>{0});
+    // Stretch takes the rest.
+    f.table.setColumnSizing(1, ColumnSizing::Stretch);
+    f.ctx.update(0);
+    CHECK(near(f.table.displayedColumnWidth(1), 600 - f.table.displayedColumnWidth(0) - 100));
+    CHECK(resized == std::vector<std::size_t>{0, 1});
+    // Out of range: ignored.
+    f.table.setColumnSizing(7, ColumnSizing::Stretch);
+    CHECK(resized == std::vector<std::size_t>{0, 1});
+}
+
+TEST_CASE("a refit after the first layout round keeps the header in step with the cells") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{600, 300}});
+    auto& column = win.root().add<wb::Column>();
+    // A scroll area whose scrolled signal (round 1's after-layout step) changes the model, so
+    // the table lays out and refits in round 2.
+    auto& trigger = column.add<wb::ScrollArea>();
+    trigger.layout().preferred = wb::Size{600, 20};
+    trigger.add<wb::Widget>().layout().minSize = {10, 200};
+    auto& table = column.add<TableView>();
+    table.layout().stretch = 1;
+    auto model = std::make_shared<TextModel>(100, std::vector<std::string>{longText(5)});
+    table.setColumns({fit("Name"), fixed("B", 100)});
+    table.setModel(model);
+    ctx.update(0);
+    auto inStep = [&] {
+        REQUIRE(table.body().itemAt(0));
+        const wb::ViewItem& row = *table.body().itemAt(0);
+        REQUIRE(row.cells().size() == 2);
+        CHECK(near(table.header().sectionRect(0).w, row.cells()[0].w));
+        CHECK(near(table.header().sectionRect(1).x - table.header().sectionRect(0).x, row.cells()[1].x));
+    };
+    inStep();
+    const float before = table.displayedColumnWidth(0);
+    trigger.scrolled.connect([&](wb::Vec2) {
+        model->texts = {longText(30)};
+        model->rowsChanged.emit(0, 1);
+    });
+    trigger.setScrollOffset({0, 50});
+    ctx.update(0);
+    inStep();
+    ctx.update(0);
+    inStep();
+    CHECK(table.displayedColumnWidth(0) > before);
+}
+
+TEST_CASE("inserted and removed rows refit a fitRows column and measure the rows on screen") {
+    Sizing f;
+    auto model = std::make_shared<TextModel>(100, std::vector<std::string>{"a", longText(10)});
+    TableColumn m = fit("M");
+    m.modelColumn = 0;
+    f.table.setColumns({fit("N", 2), m, fixed("B", 100)});
+    f.table.setModel(model);
+    f.ctx.update(0);
+    REQUIRE(near(f.table.displayedColumnWidth(0), f.fitted(0, {longText(10)})));
+    SUBCASE("inserted") {
+        model->texts.insert(model->texts.begin(), longText(20));
+        ++model->rows;
+        model->rowsInserted.emit(0, 1);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(near(f.table.displayedColumnWidth(0), f.fitted(0, {longText(20)})));
+        // fitRows 0: the rows on screen are measured again and it grows.
+        CHECK(near(f.table.displayedColumnWidth(1), f.fitted(1, {longText(20)})));
+    }
+    SUBCASE("removed: a fitRows column refits in full and may shrink") {
+        model->texts.erase(model->texts.begin() + 1);
+        --model->rows;
+        model->rowsRemoved.emit(1, 1);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        // Narrower than the min width: the min width.
+        CHECK(near(f.table.displayedColumnWidth(0), std::max(32.f, f.fitted(0, {"a", "x"}))));
+        // fitRows 0 only grows.
+        CHECK(near(f.table.displayedColumnWidth(1), f.fitted(1, {longText(10)})));
+    }
+}
+
+TEST_CASE("a FitContent column shown again refits") {
+    Sizing f;
+    auto model = std::make_shared<TextModel>(100, std::vector<std::string>{longText(20)});
+    f.table.setColumns({fit("Name", 5), fixed("B", 100)});
+    f.table.setModel(model);
+    f.ctx.update(0);
+    REQUIRE(near(f.table.displayedColumnWidth(0), f.fitted(0, {longText(20)})));
+    f.table.setColumnVisible(0, false);
+    f.ctx.update(0);
+    model->texts = {longText(6)};  // silent: only a refit sees it
+    f.table.setColumnVisible(0, true);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(near(f.table.displayedColumnWidth(0), f.fitted(0, {longText(6)})));
+}
+
+TEST_CASE("moveColumn keeps each column's fit") {
+    Sizing f;
+    auto model = std::make_shared<TextModel>(100, std::vector<std::string>{longText(20)});
+    f.table.setColumns({fit("Name", 5), fixed("B", 100)});
+    f.table.setModel(model);
+    f.table.setStretchLastColumn(false);
+    f.ctx.update(0);
+    const float w = f.table.displayedColumnWidth(0);
+    REQUIRE(near(w, f.fitted(0, {longText(20)})));
+    model->texts = {longText(6)};  // silent: a column that lost its fit would refit and shrink
+    f.table.moveColumn(0, 1);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.table.column(1).title == "Name");
+    CHECK(near(f.table.displayedColumnWidth(1), w));
+    CHECK(near(f.table.displayedColumnWidth(0), 100));
+}
+
+TEST_CASE("a delegated FitContent column measures its widgets") {
+    struct Wide : wb::Widget {
+        wb::Size measure(wb::Size) override { return {150, 10}; }
+    };
+    Sizing f;
+    TableColumn c = fit("D");
+    c.delegate.create = [](wb::ViewItem& item) -> wb::Widget& { return item.add<Wide>(); };
+    SUBCASE("fitRows 0") {}
+    SUBCASE("fitRows 3") { c.fitRows = 3; }
+    f.table.setColumns({c, fixed("B", 100)});
+    f.table.setModel(std::make_shared<TextModel>(100, std::vector<std::string>{}));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(near(f.table.displayedColumnWidth(0), 150 + f.pad()));
 }
