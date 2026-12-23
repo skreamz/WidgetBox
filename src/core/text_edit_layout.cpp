@@ -360,7 +360,9 @@ Insets TextEdit::Impl::padding() const {
 }
 
 Rect TextEdit::Impl::textBox() const {
-    const Rect b = self.bounds().inset(padding());
+    // The content viewport: a scrollbar gutter's room is not text.
+    const Size cv = self.contentViewportSize();
+    const Rect b = Rect{self.bounds().x, self.bounds().y, cv.w, cv.h}.inset(padding());
     return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
 }
 
@@ -1042,7 +1044,7 @@ void TextEdit::Impl::captureAnchor() {
     const float lh = lineHeight();
     if (!(lh > 0)) return;
     const float pending = self.pendingScrollOffset().y;
-    const float most = std::max(0.f, self.contentSize().h - self.viewportSize().h);
+    const float most = std::max(0.f, self.contentSize().h - self.contentViewportSize().h);
     const float y = std::clamp(std::isfinite(pending) ? pending : 0.f, 0.f, most);
     Anchor a;
     a.baseY = std::isfinite(pending) ? pending : 0.f;
@@ -1385,7 +1387,9 @@ void TextEdit::Impl::prepareArrange(Rect r) {
     ++stamp;
     const Insets pad = padding();
     const float lh = lineHeight();
-    const float vw = std::max(0.f, std::isfinite(r.w) ? r.w : 0.f), vh = std::max(0.f, std::isfinite(r.h) ? r.h : 0.f);
+    // The content viewport: the wrap width and the reveals leave a scrollbar gutter's room alone.
+    const Size cv = self.contentViewportFor({r.w, r.h});
+    const float vw = cv.w, vh = cv.h;
     const float boxW = std::max(0.f, vw - pad.left - pad.right), boxH = std::max(0.f, vh - pad.top - pad.bottom);
     bool changed = false;
     // Wrapping turned on or off, or a new width: every count becomes an estimate (or 1).
@@ -1760,7 +1764,7 @@ void TextEdit::placeContent(Rect contentBox) {
     ++d.stamp;
     const Rect v = bounds();
     const Insets pad = d.padding();
-    const float boxH = std::max(0.f, v.h - pad.top - pad.bottom);
+    const float boxH = std::max(0.f, contentViewportSize().h - pad.top - pad.bottom);
     // Lays out the visible lines; a line whose rows differ from the map's (an estimate met by a
     // scroll) is measured by a second layout round.
     d.layoutRows(d.visibleRows(v.y - contentBox.y, boxH));

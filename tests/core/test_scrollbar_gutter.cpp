@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <string>
@@ -12,6 +13,7 @@
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
 
 // ScrollbarGutter: room kept beside the content for the scrollbar, always (Stable) or while the
@@ -265,5 +267,113 @@ TEST_CASE("reveals place their target inside the narrowed viewport") {
         ctx.update(0);
         const wb::Rect r = blocks[6]->bounds();
         CHECK(r.y + r.h == doctest::Approx(sa.bounds().y + 190));
+    }
+}
+
+TEST_CASE("Auto with both axes: an axis that fits only beside the other bar's room gets room too") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::ScrollArea& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(true, true).setScrollbarGutter(ScrollbarGutter::Auto);
+    wb::Widget& block = sa.add<wb::Widget>();
+    SUBCASE("195 high: fits 200, not 190") {
+        block.layout().minSize = {500, 195};
+        ctx.update(0);
+        CHECK(sa.contentViewportSize().w == doctest::Approx(290));
+        CHECK(sa.contentViewportSize().h == doctest::Approx(190));
+    }
+    SUBCASE("185 high: fits beside the horizontal room") {
+        block.layout().minSize = {500, 185};
+        ctx.update(0);
+        CHECK(sa.contentViewportSize().w == doctest::Approx(300));
+        CHECK(sa.contentViewportSize().h == doctest::Approx(190));
+    }
+}
+
+TEST_CASE("the bar sits in the gutter and its thumb maps the narrowed range") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::ScrollArea& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(true, true).setScrollbarGutter(ScrollbarGutter::Stable);
+    sa.add<wb::Widget>().layout().minSize = {500, 400};
+    ctx.update(0);
+    auto ptr = [&](wb::PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0});
+        ctx.update(0);
+    };
+    // The vertical track: x 292..298, y 2..190 (200 - 2 insets - the horizontal bar and its
+    // inset). The thumb: max(24, 190 * 190 / 400) long, mapping 0..(400 - 190).
+    const float travel = 188.f - 190.f * 190.f / 400.f;
+    ptr(wb::PointerAction::Down, {295, 10});
+    ptr(wb::PointerAction::Move, {295, 10 + travel / 2});
+    CHECK(sa.scrollOffset().y == doctest::Approx(105));
+    ptr(wb::PointerAction::Up, {295, 10 + travel / 2});
+    // Left of the room is content: a mouse press there does not drag.
+    ptr(wb::PointerAction::Down, {285, 100});
+    ptr(wb::PointerAction::Move, {285, 150});
+    ptr(wb::PointerAction::Up, {285, 150});
+    CHECK(sa.scrollOffset().y == doctest::Approx(105));
+}
+
+TEST_CASE("a table body arranged on its own lays the columns out for its gutter") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::TableView& table = win.root().add<wb::TableView>();
+    wb::TableColumn name;
+    name.title = "Name";
+    name.width = 100;
+    table.setColumns({name});
+    table.setModel(std::make_shared<Rows>(100));
+    ctx.update(0);
+    const wb::Rect before = table.header().sectionRect(0);
+    CHECK(before.x + before.w == doctest::Approx(table.bounds().x + 300));
+    // Only the body is arranged (no TableView pass): its placeContent catches the new width.
+    table.body().setScrollbarGutter(ScrollbarGutter::Stable);
+    table.body().arrange(table.body().bounds());
+    const wb::Rect after = table.header().sectionRect(0);
+    CHECK(after.x + after.w == doctest::Approx(table.bounds().x + 290));
+}
+
+TEST_CASE("a TextEdit honours the gutter") {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    ctx.setPlatform(&platform);
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::TextEdit& te = win.root().add<wb::TextEdit>();
+    te.setScrollbarGutter(ScrollbarGutter::Stable);
+    SUBCASE("wrapped text stays out of the vertical bar's room") {
+        te.setWrapMode(wb::WrapMode::Viewport);
+        const std::string word(400, 'x');  // one word: it breaks at any cluster, filling each row
+        te.setText(word);
+        ctx.update(0);
+        ctx.update(0);
+        CHECK(te.contentViewportSize().w == doctest::Approx(290));
+        const float limit = te.bounds().x + 290 - te.style().padding.right;
+        float right = 0;
+        int seen = 0;
+        for (std::size_t c = 0; c < word.size(); ++c)
+            if (const auto r = te.rectAt({0, c})) {
+                right = std::max(right, r->x + r->w);
+                ++seen;
+            }
+        CHECK(seen > 0);
+        CHECK(right <= limit + 0.01f);
+        CHECK(right > limit - 12);  // the rows fill the narrowed width, to within one cluster
+    }
+    SUBCASE("a caret revealed at the bottom stays above the horizontal bar's room") {
+        std::string lines;
+        for (int i = 0; i < 200; ++i) lines += "line " + std::to_string(i) + "\n";
+        te.setText(lines);
+        ctx.update(0);
+        CHECK(te.contentViewportSize().h == doctest::Approx(190));
+        te.revealPosition({150, 0}, wb::RevealAlign::End);
+        ctx.update(0);
+        const auto r = te.rectAt({150, 0});
+        REQUIRE(r.has_value());
+        CHECK(r->y + r->h + te.style().padding.bottom == doctest::Approx(te.bounds().y + 190).epsilon(0.001));
+        // The last line is reachable above the room too.
+        te.setScrollOffset({0, 1e7f});
+        ctx.update(0);
+        CHECK(te.scrollOffset().y == doctest::Approx(te.contentSize().h - 190));
     }
 }

@@ -84,7 +84,9 @@ ScrollArea::Fit ScrollArea::fit(Size view) {
 
 Size ScrollArea::contentViewportFor(Size viewport) {
     const Size v{std::max(finiteOr0(viewport.w), 0.f), std::max(finiteOr0(viewport.h), 0.f)};
-    const Vec2 room = gutter_ == ScrollbarGutter::Overlay ? Vec2{} : fit(v).room;
+    Vec2 room{};
+    if (gutter_ == ScrollbarGutter::Stable) room = {vertical_ ? kGutterRoom : 0.f, horizontal_ ? kGutterRoom : 0.f};
+    else if (gutter_ == ScrollbarGutter::Auto) room = fit(v).room;
     return {std::max(v.w - room.x, 0.f), std::max(v.h - room.y, 0.f)};
 }
 

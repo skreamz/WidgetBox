@@ -261,8 +261,12 @@ void TableBody::headerPan(float x) {
 
 void TableBody::placeContent(Rect contentBox) {
     // The columns follow the content viewport (narrowed by a scrollbar gutter), which the header
-    // shares: decided by the arrange that runs this.
-    if (const float w = contentViewportSize().w; w != table_->viewportW_) table_->layoutColumns(w);
+    // shares. TableView::arrange lays them out for it first; this catches a body arranged on its
+    // own, and the header, which reads the columns as it paints, repaints with them.
+    if (const float w = contentViewportSize().w; w != table_->viewportW_) {
+        table_->layoutColumns(w);
+        table_->header_->invalidatePaint();
+    }
     // Column widths changed (a resize, the stretch following the viewport): the rows' cells
     // move with them, keeping their content. A row whose cells are for other columns is stale
     // and binds again in afterLayout().

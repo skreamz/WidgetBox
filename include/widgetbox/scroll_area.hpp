@@ -40,13 +40,15 @@ enum class KeyboardScroll { Auto, Always, Never };
 enum class ScrollbarGutter : std::uint8_t {
     Overlay,  ///< no room: the bars are drawn over the content (the default)
     Auto,     ///< room on a scrolling axis only while its content overflows
-    Stable,   ///< room on every scrolling axis, always, so nothing shifts when content starts to overflow
+    /// room on every scrolling axis, always, so nothing shifts when content starts to overflow
+    Stable,
 };
 
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
 /// wide and tall as their measure on each scrollable axis (at least the viewport), and as the
-/// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter. They are offset by -scrollOffset() and clipped to the bounds. Its
-/// measure is the content's, clamped to the available size, so it shrinks or stretches like any
+/// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter.
+/// They are offset by -scrollOffset() and clipped to the bounds. Its measure is the content's
+/// (plus a gutter's room), clamped to the available size, so it shrinks or stretches like any
 /// child. It is hit-test visible. typeName "ScrollArea", parts "thumb" and
 /// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default).
 ///
@@ -290,8 +292,8 @@ protected:
     /// scrollOffset().
     Vec2 pendingScrollOffset() const { return pendingOffset_ ? *pendingOffset_ : offset_; }
     /// The content viewport (contentViewportSize) an arrange at `viewport` would decide, for a
-    /// subclass's arrange that needs it before calling ScrollArea::arrange. Measures the content
-    /// (measureContent) when the gutter is Auto; it runs no user code.
+    /// subclass's arrange that needs it before calling ScrollArea::arrange. Only under Auto does
+    /// it measure the content (measureContent, once or twice); it runs no user code.
     Size contentViewportFor(Size viewport);
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
@@ -339,7 +341,8 @@ private:
     };
     /// The room kept for the bars at a viewport size, and the content measured with it.
     struct Fit {
-        Vec2 room;     ///< x: the width kept for the vertical bar; y: the height for the horizontal one
+        /// x: the width kept for the vertical bar; y: the height kept for the horizontal one
+        Vec2 room;
         Size content;  ///< measureContent in the viewport minus the room
     };
     Fit fit(Size viewport);

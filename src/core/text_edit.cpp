@@ -511,7 +511,7 @@ TextEdit& TextEdit::appendText(std::string_view text) {
     if (Context* c = context()) guard.emplace(*c);
     if (text.empty()) return *this;
     // As of the last layout (true before the first: a new log follows its tail).
-    const bool atBottom = scrollOffset().y >= contentSize().h - viewportSize().h - 0.5f;
+    const bool atBottom = scrollOffset().y >= contentSize().h - contentViewportSize().h - 0.5f;
     const std::shared_ptr<TextDocument> doc = impl_->doc;  // a handler may replace it
     const TextPosition end = doc->endPosition();
     const std::size_t lines = doc->lineCount();

@@ -3,9 +3,9 @@
 This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
 virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
 widget, a row or a text position into view; how they keep room for their scrollbars; and how
-the layouts keep a widget at an aspect ratio. The widgets themselves (models, selection, keys) are in the README's sections on
-virtualized views and tables; the text editor's own scrolling is in the
-[TextEdit guide](text-edit.md), section 5.
+the layouts keep a widget at an aspect ratio. The widgets themselves (models, selection, keys)
+are in the README's sections on virtualized views and tables; the text editor's own scrolling
+is in the [TextEdit guide](text-edit.md), section 5.
 
 Sizes are layout units, the units of `Widget::bounds()`.
 
@@ -101,19 +101,25 @@ table.body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
 
 The room is `ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset`, 10 layout units: off the
 content's width for the vertical bar, and off its height for the horizontal one. The bar's track
-stays where it is drawn without a gutter, so it sits in the room. `ScrollArea::contentViewportSize()`
-is the viewport less that room, as of the last layout. The content is laid out in it: list and tree
-rows, a grid's columns and a table's columns (its header and its rows alike, so they line up) use
-its width. The scroll range is the content's size less it, and reveals place their target inside
-it, so a row revealed at the bottom isn't hidden under a horizontal bar. Use it where code used to
-subtract its own bar width.
+stays where it is drawn without a gutter, so it sits in the room.
+`ScrollArea::contentViewportSize()` is the viewport less that room, as of the last layout. The
+content is laid out in it: list and tree rows, a grid's columns and a table's columns (its header
+and its rows alike, so they line up) use its width. The scroll range is the content's size less
+it, and reveals place their target inside it, so a row revealed at the bottom isn't hidden under
+a horizontal bar. Use it where code used to subtract its own bar width.
+
+A `TextEdit` honours the gutter too: wrapped lines break at the content viewport's width, so text
+stays out of the vertical bar's room, and a caret revealed at the bottom stays above the
+horizontal bar's room.
 
 `Auto` decides once per layout. The content is measured at the full viewport; if it overflows,
 it is measured and laid out again with the room, and that second pass stands, so the gutter can't
 flip back and forth. Content exactly as tall as the view has no gutter, and one more row adds it.
-A wrapping `Label` in an `Auto` scroll area is therefore measured at both widths but laid out once,
-at the narrower one. With both axes scrolling, an axis that fits only once the other bar's room is
-taken gets room too.
+A wrapping `Label` in an `Auto` scroll area is therefore measured at both widths but laid out
+once, at the narrower one. With both axes scrolling, an axis that fits only once the other bar's
+room is taken gets room too. An axis that starts to overflow only in the second pass (content
+whose width depends on the height it is given) gets no room in that layout: its bar is drawn
+over the content, as under `Overlay`.
 
 A scroll area's measure includes the room it keeps, so a `Stable` area in a `Row` asks for its
 content's width plus 10.
