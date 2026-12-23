@@ -487,6 +487,12 @@ public:
     TableView& setStretchLastColumn(bool on);
     bool stretchLastColumn() const { return stretch_; }
     ///@}
+    /// The body's ItemView::setVisibleRows: the table's natural height is then the header's plus
+    /// that many rows (0, the default: every row).
+    ///@{
+    TableView& setVisibleRows(float rows);
+    float visibleRows() const;
+    ///@}
 
     /// Sorts by column `column` (a display index) in `order`; Unsorted restores model order.
     /// Out of range, or no change: ignored. Emits sortChanged(column, order) after sorting (the

@@ -223,6 +223,9 @@ protected:
     void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;
 
     Size contentExtent(Size viewport) const override;
+    /// `rows` rows of cells at `width`, the spacing between them (a fraction of a row after a
+    /// whole gap), and the vertical padding.
+    float visibleRowsExtent(float rows, float width) const override;
     Rect itemBox(std::size_t index, Rect contentBox) const override;
     /// Whole grid rows: the cells of every grid row meeting the viewport.
     std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const override;

@@ -357,6 +357,14 @@ ItemView& ItemView::setRowHeight(float h) {
     return *this;
 }
 
+ItemView& ItemView::setVisibleRows(float rows) {
+    rows = positiveOr0(rows);
+    if (rows == visibleRows_) return *this;
+    visibleRows_ = rows;
+    invalidateLayout();
+    return *this;
+}
+
 float ItemView::rowHeight() const {
     if (fixedRowHeight_ > 0) return fixedRowHeight_;
     const Style s = resolveStyle(itemType_, "", {});
@@ -492,9 +500,24 @@ Rect ItemView::outsideRect() const {
     return {b.x, b.y - h - 1, b.w, h};
 }
 
+float ItemView::visibleRowsExtent(float rows, float /*width*/) const { return rows * rh_; }
+
 Size ItemView::measureContent(Size available) {
     rh_ = rowHeight();
-    return contentExtent({std::isfinite(available.w) ? available.w : 0.f, available.h});
+    measuredWidth_ = std::isfinite(available.w) ? available.w : 0.f;
+    measuredContent_ = contentExtent({measuredWidth_, available.h});
+    return measuredContent_;
+}
+
+Size ItemView::measure(Size available) {
+    if (!(visibleRows_ > 0)) return ScrollArea::measure(available);
+    // Measured at an unbounded height, the measure is the content's plus the gutter's room below
+    // it; the visible rows replace the content's height.
+    Size s = ScrollArea::measure({available.w, kInf});
+    const float roomBelow = std::max(0.f, s.h - measuredContent_.h);
+    s.h = visibleRowsExtent(visibleRows_, measuredWidth_) + roomBelow;
+    if (s.h > available.h) s.h = available.h;  // a NaN available height bounds nothing
+    return s;
 }
 
 void ItemView::arrange(Rect r) {

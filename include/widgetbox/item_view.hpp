@@ -398,6 +398,18 @@ public:
     /// The effective row height: the fixed one, else the row style's font line height (at least
     /// kIconSize) plus its vertical padding.
     float rowHeight() const;
+    /// The rows the view's natural height shows (0, the default: the content's measure, every
+    /// row). With rows > 0 its measure is that many rows at the current row height (so it grows
+    /// with the font scale), fractions included, whatever the row count, plus the room a
+    /// scrollbar gutter keeps below them (a horizontally scrolling view's Stable or
+    /// StableBothEdges gutter; Auto's when the content is wider); a GridView's are rows of cells
+    /// with the spacing between them and its padding (GridView), and a TableView's its header
+    /// too (TableView::setVisibleRows). A layout can still give the view more or less room.
+    /// Non-finite or negative values count as 0.
+    ///@{
+    ItemView& setVisibleRows(float rows);
+    float visibleRows() const { return visibleRows_; }
+    ///@}
     /// Replaces the delegate: the pooled items are removed and created again. When a row's
     /// content holds focus, the view takes it first (its focused and blurred handlers run).
     ItemView& setDelegate(ItemDelegate d);
@@ -418,6 +430,7 @@ public:
     ViewItem* itemAt(std::size_t index) const;
 
     bool focusable() const override { return true; }
+    Size measure(Size available) override;
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
     /// The full text of the materialised row under the point (a table row: of the text cell under
@@ -524,6 +537,9 @@ protected:
     /// height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
     /// first one), so it resolves no style per call.
     virtual Size contentExtent(Size viewport) const;
+    /// The content height that shows `rows` rows (setVisibleRows, rows > 0) for a content width,
+    /// after a measure (it reads the cached row height). Default rows * rowHeight().
+    virtual float visibleRowsExtent(float rows, float width) const;
     /// A row's rect in the content box (default: a full-width row).
     virtual Rect itemBox(std::size_t index, Rect contentBox) const;
     /// The rows that meet the viewport, half-open, before the overscan.
@@ -780,6 +796,9 @@ private:
     std::size_t count_ = 0;
     float fixedRowHeight_ = 0;
     float rh_ = 0;  ///< the row height of the last measure or arrange
+    float visibleRows_ = 0;     ///< setVisibleRows (0: the content's measure)
+    Size measuredContent_{};    ///< measureContent's last result
+    float measuredWidth_ = 0;   ///< the content width measureContent last sized the rows for
     ItemDelegate delegate_;
     std::pair<std::size_t, std::size_t> range_{0, 0};  ///< the last placeContent's wantedRange
     /// scrollToIndex's request: the row's index and, when it had a row then, its key, which a

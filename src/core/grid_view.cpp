@@ -221,6 +221,13 @@ Size GridView::contentExtent(Size viewport) const {
     return {w, static_cast<float>(h)};
 }
 
+float GridView::visibleRowsExtent(float rows, float width) const {
+    const double gaps = std::max(0.0, std::ceil(static_cast<double>(rows)) - 1.0);
+    const double h = static_cast<double>(pad_.top) + pad_.bottom + static_cast<double>(rows) * cellFor(width).h +
+                     gaps * gap_;
+    return static_cast<float>(h);
+}
+
 Rect GridView::itemBox(std::size_t index, Rect contentBox) const {
     const std::size_t cols = columnsFor(contentBox.w);
     const Size cell = cellFor(contentBox.w);

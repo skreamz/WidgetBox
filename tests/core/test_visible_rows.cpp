@@ -1,0 +1,135 @@
+#include <doctest/doctest.h>
+
+#include <limits>
+#include <memory>
+#include <string>
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/grid_view.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
+#include "widgetbox/table_view.hpp"
+#include "widgetbox/scale_preset.hpp"
+
+namespace {
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+
+struct Rows : wb::ListModel {
+    std::size_t rows = 0;
+    explicit Rows(std::size_t n) : rows(n) {}
+    std::size_t rowCount() const override { return rows; }
+    std::string text(std::size_t row, std::size_t) const override { return "Row " + std::to_string(row); }
+};
+
+wb::TableColumn col(std::string title, float width) {
+    wb::TableColumn c;
+    c.title = std::move(title);
+    c.width = width;
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("a ListView with 6 visible rows measures 6 rows") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& column = w.root().add<wb::Column>();
+    auto& list = column.add<wb::ListView>();
+    list.setModel(std::make_shared<Rows>(100));
+    CHECK(list.visibleRows() == 0.f);
+    CHECK(&list.setVisibleRows(6) == &list);
+    CHECK(list.visibleRows() == 6.f);
+    ctx.update(0);
+    const float rh = list.rowHeight();
+    REQUIRE(rh > 0.f);
+    CHECK(list.measure({300, kInf}).h == doctest::Approx(6 * rh));
+    CHECK(list.bounds().h == doctest::Approx(6 * rh));
+
+    SUBCASE("a larger font scale raises it") {
+        wb::ScalePreset big = wb::presets::desktop();
+        big.name = "big text";
+        big.fontScale = 1.5f;
+        ctx.setScalePreset(big);
+        ctx.update(0);
+        const float bigRh = list.rowHeight();
+        CHECK(bigRh > rh);
+        CHECK(list.bounds().h == doctest::Approx(6 * bigRh));
+    }
+    SUBCASE("fractional rows") {
+        list.setVisibleRows(2.5f);
+        ctx.update(0);
+        CHECK(list.bounds().h == doctest::Approx(2.5f * rh));
+    }
+    SUBCASE("a view with fewer rows still measures the visible rows") {
+        list.setModel(std::make_shared<Rows>(2));
+        ctx.update(0);
+        CHECK(list.bounds().h == doctest::Approx(6 * rh));
+    }
+    SUBCASE("a layout can still give it more room") {
+        list.layout().stretch = 1;
+        ctx.update(0);
+        CHECK(list.bounds().h == doctest::Approx(600));
+    }
+    SUBCASE("0 and non-finite or negative values restore the content's measure") {
+        list.setVisibleRows(-3);
+        CHECK(list.visibleRows() == 0.f);
+        list.setVisibleRows(std::numeric_limits<float>::quiet_NaN());
+        CHECK(list.visibleRows() == 0.f);
+        list.setVisibleRows(0);
+        ctx.update(0);
+        CHECK(list.measure({300, kInf}).h == doctest::Approx(100 * rh));
+    }
+}
+
+TEST_CASE("visible rows 0 keeps the content's measure") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& list = w.root().add<wb::ListView>();
+    list.setModel(std::make_shared<Rows>(3));
+    ctx.update(0);
+    CHECK(list.measure({300, kInf}).h == doctest::Approx(3 * list.rowHeight()));
+}
+
+TEST_CASE("a Stable gutter adds its room below the visible rows of a horizontally scrolling view") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 600}});
+    auto& list = w.root().add<wb::ListView>();
+    list.setModel(std::make_shared<Rows>(100));
+    list.setDirections(true, true);
+    list.setScrollbarGutter(wb::ScrollbarGutter::Stable);
+    list.setVisibleRows(4);
+    ctx.update(0);
+    CHECK(list.measure({300, kInf}).h == doctest::Approx(4 * list.rowHeight() + wb::ScrollArea::kGutterSize));
+}
+
+TEST_CASE("a TableView's visible rows include its header") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 600}});
+    auto& table = w.root().add<wb::TableView>();
+    table.setColumns({col("Name", 100), col("Size", 120)});
+    table.setModel(std::make_shared<Rows>(100));
+    CHECK(&table.setVisibleRows(6) == &table);
+    CHECK(table.visibleRows() == 6.f);
+    CHECK(table.body().visibleRows() == 6.f);
+    ctx.update(0);
+    const float header = table.header().measure({400, kInf}).h;
+    REQUIRE(header > 0.f);
+    CHECK(table.measure({400, kInf}).h == doctest::Approx(header + 6 * table.body().rowHeight()));
+}
+
+TEST_CASE("a GridView's visible rows count rows of cells with the spacing and padding") {
+    // Default cells 96 x 112, spacing 8, padding 8.
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 600}});
+    auto& grid = w.root().add<wb::GridView>();
+    grid.setModel(std::make_shared<Rows>(100));
+    CHECK(&grid.setVisibleRows(2) == &grid);
+    ctx.update(0);
+    CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * 112 + 8 + 8));
+    SUBCASE("fractional rows show part of the next row after its gap") {
+        grid.setVisibleRows(2.5f);
+        CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2.5 * 112 + 2 * 8 + 8));
+    }
+    SUBCASE("a height function sizes the rows") {
+        grid.setCellHeightForWidth([](float) { return 50.f; });
+        ctx.update(0);
+        CHECK(grid.measure({400, kInf}).h == doctest::Approx(8 + 2 * 50 + 8 + 8));
+    }
+}

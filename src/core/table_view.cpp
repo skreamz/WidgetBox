@@ -850,6 +850,13 @@ void TableView::emitResized(std::size_t index) {
     columnResized.emit(index);
 }
 
+TableView& TableView::setVisibleRows(float rows) {
+    body_->setVisibleRows(rows);
+    return *this;
+}
+
+float TableView::visibleRows() const { return body_->visibleRows(); }
+
 Size TableView::measure(Size available) {
     const Size h = header_->visible() ? header_->measureCached({available.w, kInf}) : Size{0, 0};
     const float rest = std::isfinite(available.h) ? std::max(0.f, available.h - h.h) : available.h;
