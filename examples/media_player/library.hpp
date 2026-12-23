@@ -73,13 +73,9 @@ enum class LayoutMode : std::uint8_t { Narrow, Wide };
 LayoutMode layoutFor(float width);
 bool showsNowPlayingPanel(float width);
 const char* layoutName(LayoutMode m);
-// The album grid's columns for a width (inside its padding): as many cells of at least minCell
-// as fit with `gap` between them, at least one; and the cell width that then fills the width
-// (to within 0.01 of a unit per cell).
-// The player's minimum is the larger of kMinCell and its widest album title in a cell.
+// The album grid's smallest cell (the player widens it to its widest album title) and the
+// gap between cells in each layout.
 inline constexpr float kMinCell = 140, kNarrowCellGap = 12, kWideCellGap = 14;
-int gridColumns(float width, float minCell, float gap);
-float gridCellWidth(float width, float minCell, float gap);
 
 // --- Playback ------------------------------------------------------------------------------
 

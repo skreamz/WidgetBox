@@ -1,5 +1,4 @@
-// The inventory's own widgets: an item slot (a bag cell, an equipment slot or the salvage bin)
-// and the grid that lays the bag's slots out in as many whole columns as fit.
+// The inventory's own widget: an item slot (a bag cell, an equipment slot or the salvage bin).
 #pragma once
 
 #include <cstddef>
@@ -47,28 +46,6 @@ private:
     float size_;
     wb::Image* icon_ = nullptr;
     wb::Label* count_ = nullptr;
-};
-
-// The bag's cells: as many whole columns of `cell` squares as fit (between minColumns and
-// maxColumns), `gap` apart, centred with equal margins left and right of at least `margin` (the
-// vertical scrollbar fits in it).
-class SlotGrid : public wb::Widget {
-public:
-    SlotGrid(float cell, float gap, float margin, int minColumns, int maxColumns)
-        : cell_(cell), gap_(gap), margin_(margin), min_(minColumns), max_(maxColumns) {
-        setHitTestVisible(false);
-    }
-    int columnsFor(float width) const;
-    int columns() const { return columns_; }
-    float cell() const { return cell_; }
-    wb::Size measure(wb::Size available) override;
-    void arrange(wb::Rect r) override;
-    std::string_view typeName() const override { return "SlotGrid"; }
-
-private:
-    float cell_, gap_, margin_;
-    int min_, max_;
-    int columns_ = 0;
 };
 
 }  // namespace inventory

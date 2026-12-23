@@ -21,6 +21,7 @@
 //   assets the tree's current folder holds (directly).
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -232,15 +233,14 @@ int main() try {
 
     auto& table = browser.add<wb::TableView>();
     table.setModel(assetModel).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
-    table.addColumn({.title = "Name", .width = 220, .modelColumn = 0});
-    table.addColumn({.title = "Type", .width = 100, .modelColumn = 1});
+    // The name takes the room the type and the size, each as wide as its widest text, leave.
+    table.addColumn({.title = "Name", .modelColumn = 0, .sizing = wb::ColumnSizing::Stretch});
+    table.addColumn({.title = "Type", .modelColumn = 1, .sizing = wb::ColumnSizing::FitContent});
     table.addColumn({.title = "Size",
-                     .width = 100,
                      .align = wb::Align::End,
                      .modelColumn = 2,
-                     .less = [assets](std::size_t a, std::size_t b) {
-                         return (*assets)[a].bytes < (*assets)[b].bytes;
-                     }});
+                     .less = [assets](std::size_t a, std::size_t b) { return (*assets)[a].bytes < (*assets)[b].bytes; },
+                     .sizing = wb::ColumnSizing::FitContent});
     table.layout().stretch = 1;
     table.body().setAccessibleName("Assets");  // the body is the table's accessibility node
     table.setVisible(false);
@@ -589,12 +589,20 @@ int main() try {
         check(table.sortColumn() == 2u && table.sortOrder() == wb::SortOrder::Ascending && firstRowBytes() == smallest,
               "a click on the Size header did not sort the smallest asset first");
 
-        // A drag of the Name section's right edge widens the column by the pointer's travel.
-        const float nameWidth = table.column(0).width;
+        // The columns fill the body: Type and Size fit their text and Name stretches over the rest.
+        float columnsWide = 0;
+        for (std::size_t i = 0; i < table.columnCount(); ++i) columnsWide += table.displayedColumnWidth(i);
+        check(std::abs(columnsWide - table.body().contentViewportSize().w) < 0.5f &&
+                  table.displayedColumnWidth(1) < table.displayedColumnWidth(0),
+              "the table's columns do not fill its width with Name stretched");
+        // A drag of the Name section's right edge widens the column by the pointer's travel and
+        // holds it at that width.
+        const float nameWidth = table.displayedColumnWidth(0);
         const wb::Rect nameSection = table.header().sectionRect(0);
         const wb::Vec2 edge{nameSection.x + nameSection.w - 1, nameSection.y + nameSection.h / 2};
         drag(edge, {edge.x + 60, edge.y});
-        check(nameWidth == 220 && table.column(0).width > nameWidth + 59 && table.column(0).width < nameWidth + 61,
+        check(table.column(0).sizing == wb::ColumnSizing::Fixed && table.column(0).width > nameWidth + 59 &&
+                  table.column(0).width < nameWidth + 61,
               "a drag of the Name edge did not widen the column by 60");
 
         // Grid: the grid replaces the table.

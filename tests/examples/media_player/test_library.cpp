@@ -86,25 +86,6 @@ TEST_CASE("media player: the layout rule") {
     CHECK_FALSE(showsNowPlayingPanel(kNowPlayingPanelFrom - 1));
     CHECK(showsNowPlayingPanel(kNowPlayingPanelFrom));
     CHECK(std::string(layoutName(LayoutMode::Narrow)) == "narrow");
-    // The grid: whole columns of at least the minimum cell, filling the width.
-    CHECK(gridColumns(354, 150, 12) == 2);
-    CHECK(gridColumns(100, 150, 12) == 1);
-    CHECK(gridColumns(0, 150, 12) == 1);
-    CHECK(gridColumns(800, 150, 14) == 4);
-    CHECK(gridColumns(800, 140, 14) == 5);
-    CHECK(gridColumns(808, 0, 14) == 1);
-    for (const float w : {120.f, 354.f, 500.f, 808.f, 1000.f}) {
-        for (const float gap : {kNarrowCellGap, kWideCellGap}) {
-            const int n = gridColumns(w, kMinCell, gap);
-            const float cell = gridCellWidth(w, kMinCell, gap);
-            CHECK(static_cast<float>(n) * cell + static_cast<float>(n - 1) * gap <= w + 0.001f);
-            // The cells fill the width: the right margin equals the left.
-            if (w >= kMinCell) CHECK(static_cast<float>(n) * cell + static_cast<float>(n - 1) * gap >= w - 0.02f * static_cast<float>(n));
-            if (w >= kMinCell) CHECK(cell >= kMinCell);
-            // One more column would not fit.
-            CHECK(static_cast<float>(n + 1) * kMinCell + static_cast<float>(n) * gap > w);
-        }
-    }
 }
 
 TEST_CASE("media player: playback advances, crosses track ends and follows the queue") {

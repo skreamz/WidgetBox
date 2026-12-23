@@ -65,22 +65,16 @@ Player::Player(wb::App& app, const Options& o)
     mode_ = mp::layoutFor(win_.size().w / ctx_.userScale());
     placePages();
     refresh();
-    // The breakpoints follow the shell's and the middle column's widths; the grid's cells, the
-    // table's columns and the now-playing cover follow their own widths, the album shown and the
-    // theme's fonts (a theme set, a reload of the file, a new font) at the font scale of the
-    // scale preset and the system.
+    // The breakpoints follow the shell's and the middle column's widths. The grid's cells and the
+    // table's columns fit themselves; the grid's minimum cell width is the widest album title in
+    // the theme's fonts at the font scale of the scale preset and the system, so it is measured
+    // again when those change.
     conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onShellResized(); }));
     conns_.emplace_back(center_->resized.connect([this](wb::Size) { fitAlbum(); }));
-    conns_.emplace_back(grid_->resized.connect([this](wb::Size) { fitGrid(); }));
-    conns_.emplace_back(table_->body().resized.connect([this](wb::Size) { fitTable(); }));
-    conns_.emplace_back(nowPage_->resized.connect([this](wb::Size) { fitNowPlaying(); }));
-    const auto refit = [this] {
-        fitGrid();
-        fitTable();
-    };
-    conns_.emplace_back(ctx_.themeChanged.connect(refit));
-    conns_.emplace_back(ctx_.scalePresetChanged.connect(refit));
-    conns_.emplace_back(ctx_.systemSettingsChanged.connect(refit));
+    const auto remeasure = [this] { grid_->setMinCellWidth(minCell()); };
+    conns_.emplace_back(ctx_.themeChanged.connect(remeasure));
+    conns_.emplace_back(ctx_.scalePresetChanged.connect(remeasure));
+    conns_.emplace_back(ctx_.systemSettingsChanged.connect(remeasure));
     // Fullscreen: F11 toggles it and Escape leaves it (after the widgets' own Escape). The screen
     // stays on only while fullscreen, from whatever made the change.
     const wb::ShortcutScope scope = wb::ShortcutScope::of(win_);
@@ -242,6 +236,14 @@ void Player::buildLibraryPage() {
     grid_->setDirections(false, true);
     grid_->setModel(albums_);
     grid_->layout().stretch = 1;
+    // As many cells as fit, each wide enough for the widest album title, filling the row; each a
+    // square cover with the title's line under it.
+    grid_->setMinCellWidth(minCell());
+    grid_->setCellHeightForWidth([this](float w) {
+        const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
+        const float line = grid_->measureText("Ag", {.style = &cell}).h;
+        return std::floor(w - cell.padding.left - cell.padding.right + cell.padding.top + line + 18);
+    });
     grid_->onSelectionChanged([this] {
         if (syncing_ || grid_->selection().empty()) return;
         selectAlbum(static_cast<std::size_t>(grid_->selection().ranges().front().first), true);
@@ -298,15 +300,17 @@ void Player::buildAlbumPage() {
     });
 
     table_ = &body.add<wb::TableView>();
+    // The number and the time as wide as the widest of every row of the album (no album has more
+    // than kMaxTracks), the title taking the rest. The vertical scrollbar keeps its own room.
     table_->setColumns({
-        {.title = "#", .width = 32, .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::End,
-         .modelColumn = TracksModel::kNumber},
-        {.title = "Title", .width = 240, .minWidth = 16, .resizable = false, .sortable = false,
-         .modelColumn = TracksModel::kTitle},
-        {.title = "Time", .width = 56, .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::Center,
-         .modelColumn = TracksModel::kTime},
+        {.title = "#", .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::End,
+         .modelColumn = TracksModel::kNumber, .sizing = wb::ColumnSizing::FitContent, .fitRows = mp::kMaxTracks},
+        {.title = "Title", .minWidth = 16, .resizable = false, .sortable = false, .modelColumn = TracksModel::kTitle,
+         .sizing = wb::ColumnSizing::Stretch},
+        {.title = "Time", .minWidth = 16, .resizable = false, .sortable = false, .align = wb::Align::End,
+         .modelColumn = TracksModel::kTime, .sizing = wb::ColumnSizing::FitContent, .fitRows = mp::kMaxTracks},
     });
-    table_->setStretchLastColumn(true);
+    table_->body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
     table_->setSortingEnabled(false);
     table_->setModel(tracks_);
     table_->body().setDirections(false, true);
@@ -324,8 +328,9 @@ void Player::buildNowPlayingPage() {
     nowPage_->setSpacing(10);
     npCover_ = &nowPage_->add<wb::Image>(covers_[kOpeningAlbum], wb::Size{160, 160});
     npCover_->setFit(wb::ImageFit::Contain);
-    // The cover and the spectrum share the view's spare height, the cover first: it grows to a
-    // square as wide as the view (fitNowPlaying caps it there) and the spectrum takes the rest.
+    // The cover and the spectrum share the view's spare height, the cover first: a square as large
+    // as its share and the view's width allow; the spectrum takes the rest.
+    npCover_->layout().aspectRatio = 1;
     npCover_->layout().stretch = 3;
     npCover_->layout().minSize = {120, 120};
     npCover_->layout().margin = {0, 0, 0, 6};
@@ -621,9 +626,6 @@ void Player::showAlbum(std::size_t album) {
     albumSummary_->setText(mp::albumSummary(a));
     tracks_->setAlbum(album);
     table_->clearSelection();
-    // Fitted now, shown or not: a hidden page keeps the width it shows at, and a new width
-    // refits it through the body's resized.
-    fitTable();
 }
 
 void Player::togglePlay() {
@@ -668,7 +670,6 @@ void Player::onShellResized() {
         if (mode_ == LayoutMode::Wide && page_ == Page::Album) page_ = Page::Library;
         placePages();
         fitAlbum();  // the middle column may show again at the width it had
-        fitGrid();   // the cell gap follows the layout
     }
     if (mode_ == LayoutMode::Wide)
         right_->setVisible(mp::showsNowPlayingPanel(width) && page_ != Page::NowPlaying, wb::Transition::Immediate);
@@ -688,12 +689,6 @@ void Player::fitAlbum() {
     }
 }
 
-void Player::fitNowPlaying() {
-    // The cover's box no taller than it is wide: no empty band around the art.
-    const float side = std::floor(nowPage_->bounds().w);
-    if (side > 0 && std::as_const(*npCover_).layout().maxSize.h != side) npCover_->layout().maxSize.h = side;
-}
-
 void Player::placePages() {
     const auto moveTo = [](wb::Widget& w, wb::Widget& parent, std::size_t index) {
         if (w.parent() != &parent || parent.indexOf(w) != index) w.moveTo(parent, index);
@@ -702,6 +697,7 @@ void Player::placePages() {
         if (w.visible() != on) w.setVisible(on, wb::Transition::Immediate);
     };
     const bool wide = mode_ == LayoutMode::Wide;
+    grid_->setCellSpacing(wide ? mp::kWideCellGap : mp::kNarrowCellGap);
     show(*wide_, wide);
     show(*narrow_, !wide);
     if (wide) {
@@ -785,49 +781,6 @@ float Player::minCell() const {
     float widest = 0;
     for (const mp::Album& a : library_) widest = std::max(widest, grid_->measureText(a.title, {.style = &cell}).w);
     return std::max(mp::kMinCell, std::ceil(widest + cell.padding.left + cell.padding.right + 8));
-}
-
-void Player::fitGrid() {
-    const wb::Insets pad = grid_->style().padding;
-    const float width = grid_->bounds().w - pad.left - pad.right;
-    if (!(width > 0)) return;
-    const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
-    const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
-    const float cellW = mp::gridCellWidth(width, minCell(), gap);
-    const float line = grid_->measureText("Ag", {.style = &cell}).h;
-    const float cellH = std::floor(cellW - cell.padding.left - cell.padding.right + cell.padding.top + line + 18);
-    if (std::abs(grid_->cellSize().w - cellW) > 0.005f || std::abs(grid_->cellSize().h - cellH) > 0.5f)
-        grid_->setCellSize({cellW, cellH});
-    if (grid_->cellSpacing() != gap) grid_->setCellSpacing(gap);
-}
-
-float Player::columnNeed(std::size_t column) const {
-    // As TableView::fitColumn measures, over every row of the album (not only those shown).
-    const wb::Style section = table_->resolveStyle("TableHeader", table_->header().tag(), {}, "section");
-    const wb::Style row = table_->resolveStyle("TableRow", "", {});
-    float w = table_->measureText(table_->column(column).title, {.style = &section}).w;
-    const std::size_t model = table_->column(column).modelColumn;
-    for (std::size_t r = 0; r < tracks_->rowCount(); ++r) {
-        float cw = table_->measureText(tracks_->text(r, model), {.style = &row}).w;
-        // The title column also fits the playing mark on any row.
-        if (tracks_->icon(r, model) || model == TracksModel::kTitle) cw += wb::ItemView::kIconSize + 6;
-        w = std::max(w, cw);
-    }
-    return std::ceil(w + section.padding.left + section.padding.right + 2);
-}
-
-void Player::fitTable() {
-    const float body = table_->body().bounds().w;
-    if (!(body > 0)) return;
-    // The columns fill the body exactly (the last one stretches over any fraction left), so the
-    // header has no empty section after Time. The vertical scrollbar overlays the rows' right
-    // edge: the Time column is wider than its text by the bar's room and centres the times, which
-    // keeps them clear of it.
-    const float number = columnNeed(0), time = columnNeed(2) + kBarRoom;
-    const float title = std::max(columnNeed(1), std::floor(body - number - time));
-    const std::array<float, 3> widths{number, title, time};
-    for (std::size_t i = 0; i < widths.size(); ++i)
-        if (std::abs(table_->column(i).width - widths[i]) > 0.5f) table_->setColumnWidth(i, widths[i]);
 }
 
 float Player::volumeFactor() const { return playback_.muted() ? 0.12f : 0.35f + 0.65f * playback_.volume(); }

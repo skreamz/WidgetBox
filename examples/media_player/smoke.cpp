@@ -23,6 +23,28 @@
 
 namespace media_player::gui {
 
+namespace {
+
+// What the vertical scrollbar covers at a view's right edge when it overlays the content.
+constexpr float kOverlayBarRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;
+
+// The width a table column's text needs (its title and every row of the album, the title column
+// with room for the playing mark) inside the header section's padding, as FitContent measures.
+float textNeed(const wb::TableView& table, const wb::ListModel& model, std::size_t column) {
+    const wb::Style section = table.resolveStyle("TableHeader", table.header().tag(), {}, "section");
+    const wb::Style row = table.resolveStyle("TableRow", "", {});
+    float w = table.measureText(table.column(column).title, {.style = &section}).w;
+    const std::size_t modelColumn = table.column(column).modelColumn;
+    for (std::size_t r = 0; r < model.rowCount(); ++r) {
+        float cw = table.measureText(model.text(r, modelColumn), {.style = &row}).w;
+        if (modelColumn == TracksModel::kTitle) cw += wb::ItemView::kIconSize + 6;
+        w = std::max(w, cw);
+    }
+    return w + section.padding.left + section.padding.right;
+}
+
+}  // namespace
+
 // --- The --exit run ------------------------------------------------------------------------
 
 void Player::pointer(wb::PointerAction a, wb::Vec2 p, wb::PointerType type, double dt) {
@@ -188,32 +210,31 @@ std::string Player::checkFit() const {
     }
     if (!why.empty()) return why;
 
-    // The table's columns fit their widest cell and fill the body exactly (no empty section after
-    // the last), and the centred times stay clear of the vertical scrollbar.
+    // The table's columns fit their widest cell and fill the body's content viewport exactly (no
+    // empty section after the last), and the vertical scrollbar has its own room beside them.
     if (table_->visible() && albumPage_->visible()) {
+        const wb::TableBody& body = table_->body();
         float sum = 0;
         for (std::size_t i = 0; i < table_->columnCount(); ++i) {
-            sum += table_->column(i).width;
-            if (table_->column(i).width + 0.5f < columnNeed(i))
+            const float w = table_->displayedColumnWidth(i);
+            sum += w;
+            if (w + 0.5f < textNeed(*table_, *tracks_, i))
                 return "the table's " + table_->column(i).title + " column is narrower than its text";
         }
-        const float body = table_->body().bounds().w;
-        if (sum > body + 0.5f || sum < body - 1.f)
+        const float content = body.contentViewportSize().w;
+        if (std::abs(sum - content) > 0.5f)
             return "the table's columns are " + std::to_string(static_cast<int>(sum)) + " wide, not its " +
-                   std::to_string(static_cast<int>(body));
-        const wb::Style row = table_->resolveStyle("TableRow", "", {});
-        float widestTime = 0;
-        for (std::size_t r = 0; r < tracks_->rowCount(); ++r)
-            widestTime = std::max(widestTime, table_->measureText(tracks_->text(r, TracksModel::kTime), {.style = &row}).w);
-        const float lastW = body - (sum - table_->column(2).width);  // the stretched last column
-        if ((lastW - widestTime) * 0.5f < kBarRoom + 1)
+                   std::to_string(static_cast<int>(content));
+        if (body.scrollbarGutter() != wb::ScrollbarGutter::Stable || content > body.bounds().w - kOverlayBarRoom + 0.5f)
             return "the times run under the table's scrollbar";
     }
-    // The now-playing view: the cover's box is no taller than it is wide, and the spectrum takes
+    // The now-playing view: the cover is a square within the view's width, and the spectrum takes
     // the room below the titles (no empty band); in the wide panel its bars have height to show.
     if (nowPage_->visible()) {
         const wb::Rect cover = npCover_->bounds(), spec = spectrum_->bounds(), artist = npArtist_->bounds();
-        if (cover.h > nowPage_->bounds().w + 0.5f) return "the now-playing cover's box is taller than wide";
+        if (std::abs(cover.w - cover.h) > 0.5f || cover.w > nowPage_->bounds().w + 0.5f)
+            return "the now-playing cover is " + std::to_string(static_cast<int>(cover.w)) + " x " +
+                   std::to_string(static_cast<int>(cover.h)) + ", not a square within the view";
         if (spec.y - (artist.y + artist.h) > 16.5f) return "an empty band sits above the spectrum";
         if (nowPage_->parent() == right_ && spec.h < 120)
             return "the panel's spectrum is " + std::to_string(static_cast<int>(spec.h)) + " tall";
@@ -242,7 +263,7 @@ std::string Player::checkFit() const {
             if (std::abs(left - right) > 2)
                 return "the grid's margins are " + std::to_string(static_cast<int>(left)) + " and " +
                        std::to_string(static_cast<int>(right));
-            if (right < kBarRoom + 2) return "the grid's cells run under its scrollbar";
+            if (right < kOverlayBarRoom + 2) return "the grid's cells run under its scrollbar";
         }
     }
     // Any track's title fits where the current one shows: the mini-player's slot and the
@@ -257,19 +278,23 @@ std::string Player::checkFit() const {
         return "the longest track title does not fit the mini-player";
     if (nowPage_->visible() && widestNp > nowPage_->bounds().w + 0.5f)
         return "the longest track title does not fit the now-playing view";
-    // The grid's titles fit their cells.
+    // The grid's titles fit their cells, which fill the row: as many columns of at least the
+    // minimum cell as fit.
     if (grid_->visible() && libraryPage_->visible()) {
         const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
-        const float room = grid_->cellSize().w - cell.padding.left - cell.padding.right;
+        const float room = grid_->cellBox().w - cell.padding.left - cell.padding.right;
         for (const mp::Album& a : library_)
             if (grid_->measureText(a.title, {.style = &cell}).w > room + 0.5f)
                 return "the album title '" + a.title + "' is cut in its cell";
         const wb::Insets pad = grid_->style().padding;
-        const float inner = grid_->bounds().w - pad.left - pad.right;
+        const float inner = grid_->contentViewportSize().w - pad.left - pad.right;
         const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
-        const auto columns = static_cast<std::size_t>(mp::gridColumns(inner, minCell(), gap));
-        if (grid_->columns() != columns)
-            return "the grid has " + std::to_string(grid_->columns()) + " columns, not " + std::to_string(columns);
+        const auto columns = static_cast<float>(grid_->columns());
+        if (grid_->cellSpacing() != gap) return "the grid's cell gap does not follow the layout";
+        if (std::abs(columns * grid_->cellBox().w + (columns - 1) * gap - inner) > 0.5f)
+            return "the grid's " + std::to_string(grid_->columns()) + " columns do not fill its width";
+        if ((columns + 1) * minCell() + columns * gap <= inner)
+            return "the grid has " + std::to_string(grid_->columns()) + " columns, and one more would fit";
     }
     return {};
 }
@@ -279,17 +304,15 @@ std::string Player::checkFontScale() {
     const auto fits = [this]() -> std::string {
         if (table_->body().bounds().w > 0)
             for (std::size_t i = 0; i < table_->columnCount(); ++i)
-                if (table_->column(i).width + 0.5f < columnNeed(i)) return "the " + table_->column(i).title + " column is too narrow";
-        const wb::Insets pad = grid_->style().padding;
-        const float inner = grid_->bounds().w - pad.left - pad.right;
-        if (inner > 0) {
+                if (table_->displayedColumnWidth(i) + 0.5f < textNeed(*table_, *tracks_, i))
+                    return "the " + table_->column(i).title + " column is too narrow";
+        if (grid_->contentViewportSize().w > 0) {
             const wb::Style cell = grid_->resolveStyle("GridCell", "", {});
             const float text = grid_->measureText("Ag", {.style = &cell}).h;
-            const float gap = mode_ == LayoutMode::Narrow ? mp::kNarrowCellGap : mp::kWideCellGap;
-            if (std::abs(grid_->cellSize().w - mp::gridCellWidth(inner, minCell(), gap)) > 0.01f)
+            if (grid_->minCellWidth() != minCell() || grid_->cellBox().w + 0.01f < minCell())
                 return "the grid's cells kept their width";
-            const float art = grid_->cellSize().w - cell.padding.left - cell.padding.right;
-            if (std::abs(grid_->cellSize().h - std::floor(art + cell.padding.top + text + 18)) > 0.5f)
+            const float art = grid_->cellBox().w - cell.padding.left - cell.padding.right;
+            if (std::abs(grid_->cellBox().h - std::floor(art + cell.padding.top + text + 18)) > 0.5f)
                 return "the grid's cells kept their height";
         }
         return {};

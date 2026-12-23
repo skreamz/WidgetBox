@@ -31,34 +31,4 @@ void SlotView::arrange(wb::Rect r) {
     }
 }
 
-int SlotGrid::columnsFor(float width) const {
-    if (!std::isfinite(width)) return max_;
-    const int fit = static_cast<int>(std::floor((width - 2 * margin_ + gap_) / (cell_ + gap_)));
-    return std::clamp(fit, min_, max_);
-}
-
-wb::Size SlotGrid::measure(wb::Size available) {
-    const int cols = columnsFor(available.w);
-    const auto n = static_cast<int>(children().size());
-    const int rows = (n + cols - 1) / cols;
-    const float w = static_cast<float>(cols) * cell_ + static_cast<float>(cols - 1) * gap_ + 2 * margin_;
-    const float h = static_cast<float>(rows) * cell_ + static_cast<float>(std::max(rows - 1, 0)) * gap_ + 2 * margin_;
-    return {w, h};
-}
-
-void SlotGrid::arrange(wb::Rect r) {
-    wb::Widget::arrange(r);
-    columns_ = columnsFor(r.w);
-    const float gridW = static_cast<float>(columns_) * cell_ + static_cast<float>(columns_ - 1) * gap_;
-    const float left = std::floor(r.x + (r.w - gridW) * 0.5f);
-    std::size_t i = 0;
-    for (const auto& c : children()) {
-        const auto col = static_cast<int>(i % static_cast<std::size_t>(columns_));
-        const auto row = static_cast<int>(i / static_cast<std::size_t>(columns_));
-        c->arrange({left + static_cast<float>(col) * (cell_ + gap_), r.y + margin_ + static_cast<float>(row) * (cell_ + gap_),
-                    cell_, cell_});
-        ++i;
-    }
-}
-
 }  // namespace inventory

@@ -44,7 +44,7 @@
 //                   "world_." and open the completion list there;
 //   --find          after the first frame, bring game.cpp to the front and open its find bar
 //                   searching for "world_" (not with --completion: each takes the focus);
-//   (Every run centres game.cpp's error line in its view after the first frame, caret on it.)
+//   (Every run opens game.cpp with its error line centred in the view, caret on it.)
 //   --frames <n>    with --exit, quit after n frames (default 120);
 //   --exit          quit after the frames, then check the run: the open tabs, the active file's
 //                   language, game.cpp's error diagnostic listed in Problems and in view (the
@@ -254,8 +254,7 @@ public:
     CodeIde(const CodeIde&) = delete;
     CodeIde& operator=(const CodeIde&) = delete;
 
-    // After the first frame (the viewport's size is known): game.cpp's error line centred in
-    // its view, then --completion and --find.
+    // After the first frame (the editors laid out): --completion and --find.
     void afterFirstFrame();
     // The --exit checks: empty when the run is right, else why not.
     std::string check() const;
@@ -345,6 +344,13 @@ CodeIde::CodeIde(wb::App& app, const Options& o)
     // the whole left edge.
     const Sample* mainSample = code_ide::findSample(kMainFile);
     OpenFile* mainFile = openFile(*mainSample);
+    // The opening view: the caret at the start of the first diagnostic's line, in the middle of
+    // the editor once it has a size.
+    if (const std::vector<wb::code::Diagnostic> diagnostics = mainFile->code->diagnostics(); !diagnostics.empty()) {
+        const wb::TextPosition at = diagnostics.front().range.start;
+        mainFile->edit->setSelection({at, at});
+        mainFile->edit->revealPosition(at, wb::RevealAlign::Center);
+    }
     buildBottomPanels(*mainFile->panel);
     buildExplorer();  // after game.cpp: expands the tree to it
     openFile(*code_ide::findSample(kSecondFile));
@@ -526,10 +532,10 @@ void CodeIde::buildBottomPanels(wb::DockPanel& anchor) {
     problems_ = &space_->addPanel("problems", "Problems", {"console", wb::DockSide::Center});
     problemsTable_ = &problems_->add<wb::TableView>();
     problemsTable_->setColumns({
-        {.title = "Severity", .width = 90, .sortable = false},
-        {.title = "Description", .width = 560, .sortable = false},
-        {.title = "File", .width = 170, .sortable = false},
-        {.title = "Position", .width = 80, .sortable = false},
+        {.title = "Severity", .sortable = false, .sizing = wb::ColumnSizing::FitContent},
+        {.title = "Description", .sortable = false, .sizing = wb::ColumnSizing::Stretch},
+        {.title = "File", .sortable = false, .sizing = wb::ColumnSizing::FitContent},
+        {.title = "Position", .sortable = false, .sizing = wb::ColumnSizing::FitContent},
     });
     problemsTable_->setModel(problemsModel_);
     problemsTable_->setAccessibleName("Problems");
@@ -797,16 +803,6 @@ void CodeIde::afterFirstFrame() {
     for (const auto& file : files_)
         if (file->sample->path == kMainFile) f = file.get();
     if (!f) return;
-    // The opening view: the first diagnostic's line in the middle of the editor (no wrapping and
-    // nothing folded above it, so a line is lineHeight() tall), the caret at its start.
-    if (const std::vector<wb::code::Diagnostic> diagnostics = f->code->diagnostics(); !diagnostics.empty()) {
-        const wb::TextPosition at = diagnostics.front().range.start;
-        const float lh = f->edit->lineHeight();
-        const float rows = lh > 0 ? f->edit->bounds().h / lh : 0;
-        const float top = static_cast<float>(at.line) - rows / 2;
-        f->edit->setSelection({at, at});
-        f->edit->setScrollOffset({0, top > 0 ? top * lh : 0});
-    }
     if (opts_.completion) {
         f->panel->activate();
         f->edit->focus();
@@ -857,12 +853,21 @@ std::string CodeIde::check() const {
     for (const wb::code::Diagnostic& d : diagnostics)
         if (d.severity == wb::code::Severity::Error && d.message.find("findEntity") != std::string::npos) error = true;
     if (!error) return "game.cpp has no 'findEntity' error";
-    // The error is in view (afterFirstFrame centred it), and so is the breakpoint near it.
+    // The error is in the middle of the view (opening the file centred it), and the breakpoint
+    // near it is in view.
     const auto [firstShown, endShown] = game->edit->visibleLines();
     const std::size_t errorLine = diagnostics.front().range.start.line;
     if (current_ == game && (errorLine < firstShown || errorLine >= endShown))
         return "game.cpp's error line " + std::to_string(errorLine + 1) + " is not in view (lines " +
                std::to_string(firstShown + 1) + "-" + std::to_string(endShown) + ")";
+    if (current_ == game && !opts_.completion && !opts_.find) {
+        // Centred: as many lines shown above it as below, give or take the partly shown ones.
+        const auto above = static_cast<long long>(errorLine - firstShown);
+        const auto below = static_cast<long long>(endShown - errorLine - 1);
+        if (above - below > 2 || below - above > 2)
+            return "game.cpp's error line " + std::to_string(errorLine + 1) + " is not centred (lines " +
+                   std::to_string(firstShown + 1) + "-" + std::to_string(endShown) + ")";
+    }
     if (current_ == game && !opts_.completion && !opts_.find &&
         !cursorLabel_->text().starts_with("Ln " + std::to_string(errorLine + 1) + ","))
         return "the status bar shows '" + cursorLabel_->text() + "', not the caret on the error line";
