@@ -193,3 +193,40 @@ TEST_CASE("a wrapping Label measured with no room puts one word per line") {
     // The same lines as at the widest word's width.
     CHECK(l.measure({4 * 8.4f, kInf}).h == doctest::Approx(zero.h));
 }
+
+TEST_CASE("a wrapping Label in a Grid stretch column gets the height of its wrapped lines") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200, 300}});
+    auto& col = w.root().add<wb::Column>();
+    auto& g = col.add<wb::Grid>();
+    g.setColumns({1, 1});
+    g.add<Fixed>(wb::Size{10, 10});
+    // 19 characters: 159.6 on one line, two lines at the column's 100.
+    auto& l = g.add<wb::Label>("aaaa bbbb cccc dddd");
+    l.setWrap(true);
+    l.layout().gridColumn = 1;
+    auto& below = col.add<Fixed>(wb::Size{10, 10});
+    ctx.update(0);
+    REQUIRE(l.bounds().w == doctest::Approx(100));
+    const float wrapped = l.measure({100.f, kInf}).h;
+    REQUIRE(wrapped == doctest::Approx(2 * 16.8));
+    CHECK(l.bounds().h == doctest::Approx(wrapped));
+    CHECK(g.measure({200.f, kInf}).h == doctest::Approx(wrapped));
+    CHECK(g.bounds().h == doctest::Approx(wrapped));
+    CHECK(below.bounds().y == doctest::Approx(wrapped));
+}
+
+TEST_CASE("a minContent row floor in a Grid holds the wrapped height at the column width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{200, 10}});
+    auto& g = w.root().add<wb::Grid>();
+    g.setColumns({1, 1});
+    g.setRows({1});
+    g.add<Fixed>(wb::Size{10, 10});
+    auto& l = g.add<wb::Label>("aaaa bbbb cccc dddd");
+    l.setWrap(true);
+    l.layout().gridColumn = 1;
+    l.layout().minContent = true;
+    ctx.update(0);
+    REQUIRE(l.bounds().w == doctest::Approx(100));
+    CHECK(l.bounds().h == doctest::Approx(l.measure({100.f, kInf}).h));
+    CHECK(l.bounds().h == doctest::Approx(2 * 16.8));
+}

@@ -366,21 +366,71 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, const st
             g.colContent[i] = std::max(g.colContent[i], c.pref.w + c.m.left + c.m.right);
             if (c.floor.w > 0) g.colFloor[i] = std::max(g.colFloor[i], c.floor.w + c.m.left + c.m.right);
         }
+    }
+    // The rows are sized by measureGridRows, once the column widths are known.
+    return g;
+}
+
+// The column widths at `width` (NaN or infinite: unbounded): content columns (weight 0) at
+// their content, stretch columns sharing what is left by weight (shareTracks). Unbounded, every
+// column is at its content.
+std::vector<float> columnWidths(const GridMetrics& g, float width, float gx) {
+    std::vector<float> colW = g.colContent;
+    if (!std::isfinite(width)) return colW;
+    float fixed = 0, totalWeight = 0;
+    for (std::size_t i = 0; i < g.colContent.size(); ++i) {
+        if (g.weight[i] > 0) totalWeight += g.weight[i];
+        else fixed += g.colContent[i];
+    }
+    if (totalWeight <= 0) return colW;
+    const float share = std::max(0.f, width - fixed - gx * static_cast<float>(std::max(0, g.ncols - 1)));
+    const std::vector<float> stretchW = shareTracks(share, g.weight, g.colFloor);
+    for (std::size_t i = 0; i < colW.size(); ++i)
+        if (g.weight[i] > 0) colW[i] = stretchW[i];
+    return colW;
+}
+
+// Height for width: re-measures each cell's height (and a minContent cell's height floor) at the
+// width it gets in its spanned columns `colW`, then sizes the content rows and row floors from
+// those heights. An aspect cell's height is the ratio's at its width, capped at the columns.
+void measureGridRows(GridMetrics& g, const std::vector<float>& colW, float gx, float availH) {
+    std::fill(g.rowContent.begin(), g.rowContent.end(), 0.f);
+    std::fill(g.rowFloor.begin(), g.rowFloor.end(), 0.f);
+    for (auto& c : g.cells) {
+        float cw = gx * static_cast<float>(c.colSpan - 1);
+        for (int i = c.col; i < c.col + c.colSpan; ++i) cw += colW[static_cast<std::size_t>(i)];
+        const float aw = std::max(0.f, cw - c.m.left - c.m.right);
+        const auto& lp = paramsOf(*c.w);
+        if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+            if (!lp.preferred.h) {
+                const float w = clampTo(std::min(c.pref.w, aw), c.lim.min.w, c.lim.max.w);
+                c.pref.h = std::max(clampTo(w / ratio, c.lim.min.h, c.lim.max.h), c.floor.h);
+            }
+        } else {
+            // The width arrange gives the cell, as a preference: the height is measured at it.
+            const float w = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, lp.crossAlign).size;
+            PreferredSize pr = lp.preferred;
+            pr.w = w;
+            c.floor.h = minContentOf(*c.w, true, {w, availH}, c.lim);
+            c.pref.h = std::max(preferredOf(*c.w, {w, availH}, c.lim, pr).h, c.floor.h);
+        }
         if (c.rowSpan == 1) {
             const auto i = static_cast<std::size_t>(c.row);
             g.rowContent[i] = std::max(g.rowContent[i], c.pref.h + c.m.top + c.m.bottom);
             if (c.floor.h > 0) g.rowFloor[i] = std::max(g.rowFloor[i], c.floor.h + c.m.top + c.m.bottom);
         }
     }
-    return g;
 }
 
 }  // namespace
 
 Size Grid::measure(Size available) {
-    auto g = gatherGrid(*this, columns_, rows_, {availOf(available.w), availOf(available.h)});
+    const Size avail{availOf(available.w), availOf(available.h)};
+    auto g = gatherGrid(*this, columns_, rows_, avail);
     float w = 0, h = 0;
     for (float v : g.colContent) w += v;
+    // The heights are those the cells take at the column widths arrange gives at this width.
+    measureGridRows(g, columnWidths(g, avail.w, clean(spacing_.x)), clean(spacing_.x), avail.h);
     for (float v : g.rowContent) h += v;
     if (g.ncols > 1) w += clean(spacing_.x) * static_cast<float>(g.ncols - 1);
     if (g.nrows > 1) h += clean(spacing_.y) * static_cast<float>(g.nrows - 1);
@@ -393,19 +443,11 @@ void Grid::arrange(Rect rect) {
     auto g = gatherGrid(*this, columns_, rows_, {r.w, r.h});
     if (g.cells.empty()) return;
     float gx = clean(spacing_.x), gy = clean(spacing_.y);
-    float fixed = 0, totalWeight = 0;
-    for (std::size_t i = 0; i < g.colContent.size(); ++i) {
-        if (g.weight[i] > 0) totalWeight += g.weight[i];
-        else fixed += g.colContent[i];
-    }
-    float share = std::max(0.f, r.w - fixed - gx * static_cast<float>(std::max(0, g.ncols - 1)));
-    std::vector<float> colX(g.colContent.size() + 1), rowY(g.rowContent.size() + 1), colW(g.colContent.size());
-    const std::vector<float> stretchW = totalWeight > 0 ? shareTracks(share, g.weight, g.colFloor) : std::vector<float>{};
+    const std::vector<float> colW = columnWidths(g, r.w, gx);
+    measureGridRows(g, colW, gx, r.h);
+    std::vector<float> colX(colW.size() + 1), rowY(g.rowContent.size() + 1);
     colX[0] = r.x;
-    for (std::size_t i = 0; i < colW.size(); ++i) {
-        colW[i] = g.weight[i] > 0 ? stretchW[i] : g.colContent[i];
-        colX[i + 1] = colX[i] + colW[i] + gx;
-    }
+    for (std::size_t i = 0; i < colW.size(); ++i) colX[i + 1] = colX[i] + colW[i] + gx;
     // Rows with weight > 0 share the height left after the content rows and spacing.
     float fixedH = 0, totalRowWeight = 0;
     for (std::size_t i = 0; i < g.rowContent.size(); ++i) {
