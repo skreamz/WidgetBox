@@ -396,3 +396,19 @@ TEST_CASE("GridView and TableView forward the align") {
         CHECK(midY(table.body().itemRect(500)) == doctest::Approx(midY(table.body().bounds())));
     }
 }
+
+TEST_CASE("revealPosition after a setScrollOffset far past the right edge still places the caret") {
+    EditFixture f({300, kTwentyLines});
+    f.te.setText(std::string(200, 'w'));
+    f.ctx.update(0);
+    f.te.revealPosition({0, 100}, RevealAlign::Start);
+    f.ctx.update(0);
+    const float placed = f.te.scrollOffset().x;
+    REQUIRE(placed > 100.f);
+    f.te.setScrollOffset({0, 0});
+    f.ctx.update(0);
+    f.te.setScrollOffset({1e30f, 0});
+    f.te.revealPosition({0, 100}, RevealAlign::Start);
+    f.ctx.update(0);
+    CHECK(f.te.scrollOffset().x == doctest::Approx(placed));
+}
