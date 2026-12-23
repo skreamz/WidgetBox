@@ -174,6 +174,59 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
   the group's width. Measured at an infinite width (in a horizontally scrolling area), the
   children take one row of minimum-width columns, still within the column limits and step.
 
+## Tables
+
+A `TableView` column's `TableColumn::sizing` says how wide it is:
+
+- `ColumnSizing::Fixed`, the default: its `width`, as before.
+- `ColumnSizing::FitContent`: the widest of its title and its cells, plus the header section's
+  padding.
+- `ColumnSizing::Stretch`: a share of the room the other columns leave, by its `stretch` weight
+  (default 1), never narrower than its `minWidth`.
+
+```cpp
+table.setColumns({
+    {.title = "#", .align = wb::Align::End, .sizing = wb::ColumnSizing::FitContent,
+     .fitRows = album.tracks.size()},
+    {.title = "Title", .sizing = wb::ColumnSizing::Stretch},
+    {.title = "Time", .align = wb::Align::End, .sizing = wb::ColumnSizing::FitContent},
+});
+```
+
+The columns are laid out in the body's content viewport, so the header and the rows line up
+with a scrollbar gutter (below). FitContent and Fixed columns take their widths first, then the
+Stretch columns share what is left by weight: at 600 wide, a Fixed 300 column and Stretch
+columns of weight 1 and 2 get 100 and 200. A share below a column's `minWidth` holds that column
+at its minimum and the rest is shared among the others. When the minimums don't fit, the table
+scrolls sideways, as it does for any columns wider than the view. A weight of 0 holds a column
+at its minimum. `TableView::displayedColumnWidth(i)` is a column's width as laid out; `width`
+stays the stored Fixed width.
+
+`TableColumn::fitRows` picks the rows a FitContent column measures:
+
+- 0, the default: the rows on screen. As the user scrolls, rows that come into view can widen
+  the column but never narrow it, so it doesn't jitter.
+- N: the model's first N rows, on screen or not, for a width that doesn't depend on scrolling.
+  A table of an album's tracks passes the track count. Each of those rows' text is read, so
+  keep N to what is needed on a large model.
+
+A column delegate's widgets exist only on the rows on screen, so a delegated FitContent column
+measures those whatever `fitRows` says.
+
+FitContent widths are measured after the rows are bound, and measured again in full, so a column
+can narrow, when the model resets (or `setModel`), when its data changes (`rowsChanged`), when the
+theme, the scale preset, the user scale, the fonts or the system text scale change, and when a
+hidden column is shown again. A `fitRows` column also refits after rows are inserted or removed.
+The app needs no cache of its own and nothing to clear.
+
+The user can still resize: dragging a column's edge makes it Fixed at the dragged width (Escape
+puts the width and the sizing back). A double click on the edge, like `fitColumn`, fits the
+column to its title and the rows on screen once and leaves it Fixed at that width.
+
+`setStretchLastColumn(true)`, the default, is shorthand for a Stretch last column: while no
+visible column is Stretch, the last visible one widens to fill the view, never narrower than its
+own width. With a Stretch column the last column keeps its own width.
+
 ## Scrollbar gutter
 
 A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,

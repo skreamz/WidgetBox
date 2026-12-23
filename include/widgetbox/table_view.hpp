@@ -35,8 +35,27 @@ enum class SortOrder { Unsorted, Ascending, Descending };
 /// strings are equivalent. "file2" < "file10", "File3" < "file4", "a01" < "a1".
 bool naturalLess(std::string_view a, std::string_view b);
 
+/// How a TableView column takes its width (TableColumn::sizing).
+enum class ColumnSizing : std::uint8_t {
+    /// Its `width` (the default).
+    Fixed,
+    /// The widest of its title and its cells (TableColumn::fitRows says which rows), plus the
+    /// section padding: worked out again after a model reset or data change and after a theme,
+    /// scale or font change.
+    FitContent,
+    /// A share of the room the other columns leave in the view, by TableColumn::stretch, never
+    /// narrower than `minWidth`.
+    Stretch,
+};
+
 /// One column of a TableView, in display order. Widths are layout units; a width below minWidth
-/// (or not finite) counts as minWidth, and minWidth below 0 (or not finite) as 0. modelColumn is
+/// (or not finite) counts as minWidth, and minWidth below 0 (or not finite) as 0. `sizing` says
+/// which width the column shows (ColumnSizing; the default Fixed shows `width`). `stretch` is a
+/// Stretch column's weight (not finite or below 0: 0, a column held at its minWidth). `fitRows`
+/// is the rows a FitContent column measures: 0, the rows on screen (it then only widens while
+/// scrolling, until the next refit); N, the model's first N rows, for a width that doesn't
+/// depend on scrolling (a column delegate's widgets are measured on the rows on screen either
+/// way). modelColumn is
 /// the ListModel column the cells read (npos: the column's index when it is first added). `less`
 /// orders two model rows for sorting (empty: the cells' texts). A `delegate` makes each row's
 /// cell a widget: its `create` adds the widget to the row (item.add<T>(...)) and returns it, its
@@ -51,6 +70,12 @@ struct TableColumn {
     std::size_t modelColumn = static_cast<std::size_t>(-1);
     std::function<bool(std::size_t, std::size_t)> less{};
     ItemDelegate delegate{};
+    /// Which width the column shows (Fixed: `width`).
+    ColumnSizing sizing = ColumnSizing::Fixed;
+    /// A Stretch column's weight in the room left over.
+    float stretch = 1.f;
+    /// The rows a FitContent column measures: 0, the rows on screen; N, the model's first N.
+    std::size_t fitRows = 0;
 };
 
 /// The sticky header of a TableView: one section per visible column, drawn by the header itself
@@ -69,8 +94,9 @@ struct TableColumn {
 /// of a resizable section's right edge captures the pointer and resizes that column by the
 /// pointer's travel from its displayed width, clamped at its min width, while it moves (a
 /// stretched last column: widening sets its width and the edge follows; narrowing stores the
-/// smaller width while the edge stays at the viewport); columnResized follows the release (or
-/// the Cancel) when the stored width changed, or afterLayout() when the capture was dropped.
+/// smaller width while the edge stays at the viewport); the first move makes a FitContent or
+/// Stretch column Fixed at the dragged width. columnResized follows the release (or the Cancel)
+/// when the stored width or the sizing changed, or afterLayout() when the capture was dropped.
 /// Each side of an edge's zone reaches at most a third into its section. A
 /// double click on an edge fits the column (TableView::fitColumn). A press elsewhere on a section
 /// presses it until the release. The cursor is ResizeH over an edge and while resizing, Arrow
@@ -175,8 +201,11 @@ private:
         float start = 0;    ///< the pointer's x at the press
         float width0 = 0;   ///< the column's displayed width then (the drag starts from it)
         float stored0 = 0;  ///< its stored width then (columnResized when it changed)
+        ColumnSizing sizing0 = ColumnSizing::Fixed;  ///< its sizing then (a move makes it Fixed)
     };
     std::optional<Resize> resize_;
+    /// Whether the column's stored width or sizing differs from the resize's start.
+    bool resizedSince(std::size_t index, const Resize& r) const;
     struct Press {
         std::uint64_t column = 0;  ///< the column's id
         PointerType type = PointerType::Mouse;
@@ -319,6 +348,8 @@ protected:
     Rect accessibilityCellRect(std::size_t index, std::size_t cell) const override;
     Size contentExtent(Size viewport) const override;
     void placeContent(Rect contentBox) override;
+    /// ItemView's (binding the rows), then the FitContent columns are measured (user code).
+    void afterLayout() override;
     /// True with a row delegate or a column delegate: Tab walks the cell widgets row by row.
     bool itemsHoldWidgets() const override;
     /// While sorted and with no drop filter set, the default filter's own-row reorders (Between
@@ -379,12 +410,23 @@ private:
 /// "TableView", Role::Generic. The view keeps its model alive.
 ///
 /// Columns (TableColumn) are in display order. The visible ones are laid side by side from the
-/// content's left edge, each at its width (never below its min width). With
-/// setStretchLastColumn(true) (the default) the last visible column widens to fill the body's
-/// content viewport (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room,
-/// body().setScrollbarGutter) when the columns are narrower, in the header and the rows alike;
-/// the content is then at least that wide, and wider columns
-/// scroll horizontally with the header in step. A cell shows the model's text and icon of its
+/// content's left edge, each at the width its ColumnSizing gives (never below its min width):
+/// FitContent columns first, then Fixed ones, then the room left in the body's content viewport
+/// (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room,
+/// body().setScrollbarGutter) is shared among the Stretch columns by weight, each at least its
+/// min width, in the header and the rows alike. With no visible Stretch column and
+/// setStretchLastColumn(true) (the default) the last visible column widens to fill that
+/// viewport when the columns are narrower (a Stretch column whose floor is its own width). The
+/// content is at least the viewport's width, and wider columns scroll horizontally with the
+/// header in step.
+///
+/// FitContent columns are measured after the rows are bound (the layout's after-layout step,
+/// reading the model: user code), with the last measured width shown until then (`width` before
+/// the first): again in full after a model reset, a data change (rowsChanged), a theme change
+/// (themeChanged), a scale preset, user scale, dpi, font or system text scale change (the
+/// window's layoutEpoch()), when the column is shown again, and after rows are inserted or
+/// removed for a column with fitRows; a refit may shrink the column. With fitRows 0 the rows
+/// that come on screen later widen it and never narrow it. A cell shows the model's text and icon of its
 /// column's modelColumn for the row, or the column delegate's widget.
 ///
 /// Sorting: a click on a sortable column's section (while setSortingEnabled(true), the default)
@@ -432,10 +474,15 @@ public:
     TableView& moveColumn(std::size_t from, std::size_t to);
     /// Sets the column's width to fit its title and the column's cells in the rows materialised
     /// now (the model's text and icon for the row, or the row's widget's measure), plus the
-    /// section padding. Reads the model (user code) for those rows.
+    /// section padding, and makes it Fixed at that width (it fits once). Reads the model (user
+    /// code) for those rows. Emits columnResized when the width or the sizing changed.
     TableView& fitColumn(std::size_t index);
+    /// Column `column`'s width as laid out (display index): its sizing's width, a Stretch
+    /// column's share, the stretched last column's width. 0 for a hidden or missing column.
+    float displayedColumnWidth(std::size_t column) const;
     /// Whether the last visible column widens to fill the viewport (never narrower than its own
-    /// width; default true).
+    /// width; default true): shorthand for a Stretch last column, used while no visible column
+    /// is Stretch.
     ///@{
     TableView& setStretchLastColumn(bool on);
     bool stretchLastColumn() const { return stretch_; }
@@ -538,6 +585,10 @@ public:
     Size measure(Size available) override;
     void arrange(Rect r) override;
 
+protected:
+    /// The FitContent columns are measured again.
+    void themeChanged() override;
+
 private:
     friend class TableHeader;
     friend class TableBody;
@@ -549,8 +600,38 @@ private:
     void widthsChanged();
     /// After a change of the visible set or order.
     void structureChanged();
-    /// The sum of the visible columns' widths (no stretch).
+    /// The sum of the visible columns' widths before any stretch (a Stretch column at its min
+    /// width, a FitContent column at its measured width).
     float naturalWidth() const;
+    /// Column `index`'s width before any stretch, as naturalWidth counts it.
+    float baseWidth(std::size_t index) const;
+    /// The materialised rows (visible, in range) and their keys, in child order.
+    std::vector<std::pair<const ViewItem*, ItemKey>> materialisedRows() const;
+    /// A column's snapshot for measuring its cells (user code may change the columns meanwhile).
+    struct CellSource {
+        std::uint64_t id = 0;
+        std::size_t modelColumn = 0;
+        bool delegated = false;
+    };
+    CellSource cellSource(std::size_t index) const;
+    /// A column's title width in the section font (no padding; no user code).
+    float titleWidth(std::size_t index) const;
+    /// The section padding a fitted column adds (left plus right).
+    float fitPadding() const;
+    /// One cell's content width: the row's widget for a delegated column (none without a row),
+    /// else the model's text (measured in `font`'s style) and icon for model row `key`. User
+    /// code (the model, a widget's measure).
+    float cellWidth(const CellSource& src, const ViewItem* row, const ViewItem& font, ItemKey key) const;
+    /// Marks every FitContent column for a full refit and asks the body for an after-layout step.
+    void dropFits();
+    /// The model's rows moved (inserted, removed): fitRows columns refit, the others measure the
+    /// rows on screen again (growing only).
+    void rowsShifted();
+    /// Whether a visible FitContent column waits for a full refit.
+    bool fitsPending() const;
+    /// Measures the visible FitContent columns that need it (after the body bound its rows; user
+    /// code) and lays out again when a width changed.
+    void refitColumns();
     /// Emits columnResized under a dispatch scope.
     void emitResized(std::size_t index);
     /// The index of the column with that id (npos when it went).
@@ -570,6 +651,14 @@ private:
     std::uint64_t sortId_ = 0;  ///< the sorted column's id (0: none)
     SortOrder sortOrder_ = SortOrder::Unsorted;
     float viewportW_ = 0;
+    /// A FitContent column's measured width, parallel to columns_ (kept for every column).
+    struct Fit {
+        float width = -1;    ///< with the padding; below 0: never measured (`width` is shown)
+        bool dirty = true;   ///< waits for a full refit
+        std::vector<ItemKey> measured;  ///< fitRows 0: the rows measured since, sorted
+    };
+    std::vector<Fit> fits_;
+    std::uint64_t fitEpoch_ = 0;  ///< the window's layoutEpoch() the fits were taken in
     /// The visible columns (indices into columns_) and their laid-out x and widths.
     std::vector<std::size_t> visible_;
     std::vector<float> xs_, ws_;
