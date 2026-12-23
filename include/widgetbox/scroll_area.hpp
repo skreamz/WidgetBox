@@ -33,9 +33,19 @@ struct VelocityTracker;
 /// When a ScrollArea is a keyboard-focusable viewport.
 enum class KeyboardScroll { Auto, Always, Never };
 
+/// Whether a ScrollArea keeps room beside its content for the scrollbars (ScrollArea::
+/// setScrollbarGutter). The room is ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset (10
+/// layout units) off the content's width for the vertical bar, and off its height for the
+/// horizontal one.
+enum class ScrollbarGutter : std::uint8_t {
+    Overlay,  ///< no room: the bars are drawn over the content (the default)
+    Auto,     ///< room on a scrolling axis only while its content overflows
+    Stable,   ///< room on every scrolling axis, always, so nothing shifts when content starts to overflow
+};
+
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
 /// wide and tall as their measure on each scrollable axis (at least the viewport), and as the
-/// viewport on the others. They are offset by -scrollOffset() and clipped to the bounds. Its
+/// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter. They are offset by -scrollOffset() and clipped to the bounds. Its
 /// measure is the content's, clamped to the available size, so it shrinks or stretches like any
 /// child. It is hit-test visible. typeName "ScrollArea", parts "thumb" and
 /// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default).
@@ -51,11 +61,13 @@ enum class KeyboardScroll { Auto, Always, Never };
 ///   ScrollAreas forget that finger too.
 /// - Mouse and pen never drag the content. The scrollbars are drawn over the content on each
 ///   overflowing axis (6 thick, inset 2, the thumb at least 24 long and
-///   max(24, viewport * viewport / content)). For the mouse and pen they are controls: a press
-///   there belongs to the ScrollArea, even over a child. Pressing the thumb drags it, moving the
-///   content proportionally; pressing the track beside it pages toward the press. For touch they
-///   are indicators only: a finger there reaches the child underneath, and pans as anywhere else.
-/// - A page is the viewport minus 16, or half the viewport when that is more.
+///   max(24, viewport * viewport / content)), or in the room a gutter keeps beside it
+///   (setScrollbarGutter; "viewport" there is contentViewportSize()). For the mouse and pen they
+///   are controls: a press there belongs to the ScrollArea, even over a child. Pressing the thumb
+///   drags it, moving the content proportionally; pressing the track beside it pages toward the
+///   press. For touch they are indicators only: a finger there reaches the child underneath, and
+///   pans as anywhere else.
+/// - A page is the (content) viewport minus 16, or half of it when that is more.
 /// - Keys that bubble here unhandled: PageUp/PageDown move by a page, Home/End
 ///   jump to the ends (the vertical axis when it scrolls, else the horizontal one). Consumed
 ///   only when the offset changed.
@@ -186,6 +198,20 @@ public:
     /// As of the last layout.
     Size contentSize() const { return content_; }
     Size viewportSize() const { return Size{bounds().w, bounds().h}; }
+    /// The viewport minus the room the gutter keeps for the scrollbars, as of the last layout
+    /// (viewportSize() under ScrollbarGutter::Overlay). The content is laid out in it: its width
+    /// (height) is the content box's on an axis that does not scroll, and its minimum on one that
+    /// does; the scroll range is contentSize() minus it, and reveals place their target inside it.
+    Size contentViewportSize() const;
+
+    /// Room for the scrollbars beside the content (default Overlay: none, the bars are drawn over
+    /// it). Auto decides once per layout: when the content overflows at the full viewport, it is
+    /// measured and laid out again with room on each overflowing axis (an axis that fits only
+    /// once the other bar's room is taken counts too), and that second pass stands, so the room
+    /// never flips back within a layout. Lays out again.
+    ScrollArea& setScrollbarGutter(ScrollbarGutter gutter);
+    /// The gutter setScrollbarGutter set (default Overlay).
+    ScrollbarGutter scrollbarGutter() const { return gutter_; }
 
     /// Reveals `descendant` (as scrollIntoView, in this ScrollArea only): at once when it has been
     /// laid out, and again inside the next arrange of this ScrollArea, after the children are
@@ -263,6 +289,10 @@ protected:
     /// The offset the next arrange starts from: a pending setScrollOffset request, else
     /// scrollOffset().
     Vec2 pendingScrollOffset() const { return pendingOffset_ ? *pendingOffset_ : offset_; }
+    /// The content viewport (contentViewportSize) an arrange at `viewport` would decide, for a
+    /// subclass's arrange that needs it before calling ScrollArea::arrange. Measures the content
+    /// (measureContent) when the gutter is Auto; it runs no user code.
+    Size contentViewportFor(Size viewport);
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
     /// would, but placing nothing now. A scrollToChild request still wins inside the arrange.
@@ -307,6 +337,12 @@ private:
         Vec2 start;        ///< the Down position
         Vec2 startOffset;  ///< the offset at the Down, plus the finger excess of a caught overscroll
     };
+    /// The room kept for the bars at a viewport size, and the content measured with it.
+    struct Fit {
+        Vec2 room;     ///< x: the width kept for the vertical bar; y: the height for the horizontal one
+        Size content;  ///< measureContent in the viewport minus the room
+    };
+    Fit fit(Size viewport);
     /// The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
     bool bar(int axis, Bar& out) const;
     Vec2 clampOffset(Vec2 v) const;
@@ -368,6 +404,8 @@ private:
     Vec2 offset_{};
     Vec2 emitted_{};      ///< the offset scrolled last reported
     Size content_{};
+    ScrollbarGutter gutter_ = ScrollbarGutter::Overlay;
+    Vec2 room_{};  ///< the last arrange's Fit::room
     bool arranged_ = false;
     KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
     bool overflows_ = false;  ///< computed in arrange

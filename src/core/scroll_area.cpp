@@ -1,4 +1,4 @@
-// ScrollArea: clipping viewport, wheel chaining, touch pan, overlay scrollbars, reveal.
+// ScrollArea: clipping viewport, wheel chaining, touch pan, scrollbars and their gutter, reveal.
 #include "widgetbox/scroll_area.hpp"
 
 #include <algorithm>
@@ -22,6 +22,8 @@ constexpr float kInf = std::numeric_limits<float>::infinity();
 // "track" was appended in 3d: the indices of the earlier parts never change.
 constexpr std::array<std::string_view, 2> kParts{"thumb", "track"};
 constexpr std::size_t kMaxTouches = 16;
+// The room a gutter keeps for one bar: the bar and its inset on both sides.
+constexpr float kGutterRoom = ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset;
 
 float finiteOr0(float v) { return std::isfinite(v) ? v : 0.f; }
 float axisOf(Vec2 v, int axis) { return axis ? v.y : v.x; }
@@ -46,6 +48,44 @@ ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
     offset_ = clampOffset(offset_);
     invalidateLayout();
     return *this;
+}
+
+ScrollArea& ScrollArea::setScrollbarGutter(ScrollbarGutter gutter) {
+    if (gutter_ == gutter) return *this;
+    gutter_ = gutter;
+    invalidateLayout();
+    return *this;
+}
+
+Size ScrollArea::contentViewportSize() const {
+    const Rect b = bounds();
+    return {std::max(b.w - room_.x, 0.f), std::max(b.h - room_.y, 0.f)};
+}
+
+// The viewport less the room (NaN and infinity kept: the measure's available size).
+ScrollArea::Fit ScrollArea::fit(Size view) {
+    auto measureWith = [&](Vec2 room) {
+        auto less = [](float len, float r) { return r > 0 ? std::max(len - r, 0.f) : len; };
+        return measureContent({horizontal_ ? kInf : less(view.w, room.x), vertical_ ? kInf : less(view.h, room.y)});
+    };
+    Vec2 room{};
+    if (gutter_ == ScrollbarGutter::Stable) room = {vertical_ ? kGutterRoom : 0.f, horizontal_ ? kGutterRoom : 0.f};
+    const Size m = measureWith(room);
+    if (gutter_ != ScrollbarGutter::Auto) return {room, m};
+    // Auto: room on each axis that overflows the full viewport, or that overflows once the other
+    // axis's room is taken. The second pass, with that room, stands.
+    bool v = vertical_ && m.h > view.h, h = horizontal_ && m.w > view.w;
+    if (h && !v) v = vertical_ && m.h > view.h - kGutterRoom;
+    else if (v && !h) h = horizontal_ && m.w > view.w - kGutterRoom;
+    if (!v && !h) return {room, m};
+    room = {v ? kGutterRoom : 0.f, h ? kGutterRoom : 0.f};
+    return {room, measureWith(room)};
+}
+
+Size ScrollArea::contentViewportFor(Size viewport) {
+    const Size v{std::max(finiteOr0(viewport.w), 0.f), std::max(finiteOr0(viewport.h), 0.f)};
+    const Vec2 room = gutter_ == ScrollbarGutter::Overlay ? Vec2{} : fit(v).room;
+    return {std::max(v.w - room.x, 0.f), std::max(v.h - room.y, 0.f)};
 }
 
 ScrollArea::ScrollArea() : BoxLayout(true), samples_(std::make_unique<detail::VelocityTracker>()) {}
@@ -105,8 +145,8 @@ Overscroll ScrollArea::overscrollStyle() const {
 }
 
 bool ScrollArea::overscrolls(int axis) const {
-    const Rect b = bounds();
-    const float view = axis ? b.h : b.w;
+    const Size cv = contentViewportSize();
+    const float view = axis ? cv.h : cv.w;
     const float content = axis ? content_.h : content_.w;
     return arranged_ && (axis ? vertical_ : horizontal_) && view > 0 && content > view;
 }
@@ -278,7 +318,7 @@ bool ScrollArea::hasFocusableDescendant(const Widget& w) {
 std::span<const std::string_view> ScrollArea::styleParts() const { return kParts; }
 
 Vec2 ScrollArea::clampOffset(Vec2 v) const {
-    const Rect b = bounds();
+    const Size b = contentViewportSize();
     auto one = [&](bool scrolls, float x, float content, float view) {
         if (!scrolls || !(x > 0)) return 0.f;  // NaN too
         if (!arranged_) return std::isfinite(x) ? x : 0.f;  // clamped by the first arrange
@@ -366,9 +406,9 @@ bool ScrollArea::contains(const Widget& w) const {
 }
 
 Size ScrollArea::measure(Size available) {
-    const Size m = measureContent({horizontal_ ? kInf : available.w, vertical_ ? kInf : available.h});
+    const auto [room, m] = fit(available);
     // std::min keeps m when available is NaN.
-    return {std::min(m.w, available.w), std::min(m.h, available.h)};
+    return {std::min(m.w + room.x, available.w), std::min(m.h + room.y, available.h)};
 }
 
 void ScrollArea::placeChildren() {
@@ -380,8 +420,11 @@ void ScrollArea::placeChildren() {
 
 void ScrollArea::arrange(Rect r) {
     r = {finiteOr0(r.x), finiteOr0(r.y), std::max(finiteOr0(r.w), 0.f), std::max(finiteOr0(r.h), 0.f)};
-    const Size m = measureContent({horizontal_ ? kInf : r.w, vertical_ ? kInf : r.h});
-    content_ = {horizontal_ ? std::max(m.w, r.w) : r.w, vertical_ ? std::max(m.h, r.h) : r.h};
+    const auto [room, m] = fit({r.w, r.h});
+    room_ = room;
+    // The content box: the content viewport, grown to the content along the scrolling axes.
+    const Size cv{std::max(r.w - room.x, 0.f), std::max(r.h - room.y, 0.f)};
+    content_ = {horizontal_ ? std::max(m.w, cv.w) : cv.w, vertical_ ? std::max(m.h, cv.h) : cv.h};
     Widget::arrange(r);
     arranged_ = true;
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
@@ -391,7 +434,7 @@ void ScrollArea::arrange(Rect r) {
     if (overscroll_.x == 0) springVelocity_.x = 0;
     if (overscroll_.y == 0) springVelocity_.y = 0;
     placeChildren();
-    overflows_ = (horizontal_ && content_.w > r.w) || (vertical_ && content_.h > r.h);
+    overflows_ = (horizontal_ && content_.w > cv.w) || (vertical_ && content_.h > cv.h);
     // A scrollToChild request: revealed with the children already placed, then placed again,
     // all inside this arrange. An empty viewport cannot place it: the request waits for an
     // arrange that can.
@@ -423,7 +466,8 @@ void ScrollArea::afterLayout() {
 Vec2 ScrollArea::revealOffset(Rect r, RevealAlign align) const {
     if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h))
         return offset_;
-    const Rect v = bounds();
+    const Size cv = contentViewportSize();
+    const Rect v{bounds().x, bounds().y, cv.w, cv.h};
     Vec2 o = offset_;
     if (horizontal_) o.x = detail::revealAxis(o.x, v.x, v.w, r.x, r.w, align);
     if (vertical_) o.y = detail::revealAxis(o.y, v.y, v.h, r.y, r.h, align);
@@ -431,7 +475,7 @@ Vec2 ScrollArea::revealOffset(Rect r, RevealAlign align) const {
 }
 
 bool ScrollArea::viewportUsable() const {
-    const Rect v = bounds();
+    const Size v = contentViewportSize();
     return (!horizontal_ || v.w > 0) && (!vertical_ || v.h > 0);
 }
 
@@ -461,13 +505,16 @@ ScrollArea& ScrollArea::scrollToChild(Widget& descendant, RevealAlign align) {
 }
 
 bool ScrollArea::bar(int axis, Bar& out) const {
+    // The track along the whole viewport (over the gutter's room, if any); the range and the
+    // thumb from the content viewport.
     const Rect v = bounds();
+    const Size cv = contentViewportSize();
     const bool scrolls = axis ? vertical_ : horizontal_;
     const float content = axis ? content_.h : content_.w;
-    const float view = axis ? v.h : v.w;
+    const float view = axis ? cv.h : cv.w;
     if (!scrolls || !(content > view) || !(view > 0)) return false;
-    const bool other = axis ? horizontal_ && content_.w > v.w : vertical_ && content_.h > v.h;
-    const float trackLen = view - 2 * kBarInset - (other ? kBarThickness + kBarInset : 0.f);
+    const bool other = axis ? horizontal_ && content_.w > cv.w : vertical_ && content_.h > cv.h;
+    const float trackLen = (axis ? v.h : v.w) - 2 * kBarInset - (other ? kBarThickness + kBarInset : 0.f);
     if (!(trackLen > 0)) return false;
     const float thumbLen = std::min(trackLen, std::max(kMinThumb, view * view / content));
     out.range = content - view;
@@ -581,7 +628,7 @@ bool ScrollArea::handleKey(const KeyEvent& k) {
 }
 
 float ScrollArea::pageAmount(int axis) const {
-    const float view = axis ? bounds().h : bounds().w;
+    const float view = axis ? contentViewportSize().h : contentViewportSize().w;
     return std::max(view - kPageMargin, view * 0.5f);
 }
 
@@ -614,8 +661,9 @@ bool ScrollArea::panWouldStart(const PointerEvent& p) const {
     if (track == touches_.end()) return false;
     const Vec2 d = p.pos - track->start;
     const float slop = context() ? context()->gestureSettings().touchSlop : kTouchSlop;
-    const bool alongX = horizontal_ && content_.w > bounds().w && std::abs(d.x) > slop;
-    const bool alongY = vertical_ && content_.h > bounds().h && std::abs(d.y) > slop;
+    const Size cv = contentViewportSize();
+    const bool alongX = horizontal_ && content_.w > cv.w && std::abs(d.x) > slop;
+    const bool alongY = vertical_ && content_.h > cv.h && std::abs(d.y) > slop;
     return alongX || alongY;
 }
 

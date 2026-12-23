@@ -192,8 +192,9 @@ Size GridView::measureContent(Size available) {
 
 void GridView::arrange(Rect r) {
     pad_ = cleanInsets(style().padding);
-    width_ = finitePositiveOr0(r.w);
-    const std::size_t cols = columnsFor(r.w);
+    // The columns fill the content viewport: the width less a scrollbar gutter's room.
+    width_ = finitePositiveOr0(contentViewportFor({r.w, r.h}).w);
+    const std::size_t cols = columnsFor(width_);
     const float st = stride();
     // A reflow keeps the first visible cell's grid row at the top, at the same fraction of a
     // row (no user code: the offset is a request the arrange below applies, clamped).
@@ -237,7 +238,7 @@ bool GridView::handleItemKey(const KeyEvent& k) {
     if (n == 0) return false;
     const std::size_t cols = std::max<std::size_t>(cols_, 1);
     const std::size_t last = n - 1, lastRow = last / cols;
-    const float rowsFit = std::floor((bounds().h - pad_.top - pad_.bottom + gap_) / stride());
+    const float rowsFit = std::floor((contentViewportSize().h - pad_.top - pad_.bottom + gap_) / stride());
     const std::size_t page = rowsFit >= 1 ? static_cast<std::size_t>(rowsFit) : 1;
     const std::optional<std::size_t> cur = currentIndex();
     const std::size_t c = cur.value_or(0), row = c / cols, col = c % cols;

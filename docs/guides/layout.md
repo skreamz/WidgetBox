@@ -2,8 +2,8 @@
 
 This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
 virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
-widget, a row or a text position into view; and how the layouts keep a widget at an aspect
-ratio. The widgets themselves (models, selection, keys) are in the README's sections on
+widget, a row or a text position into view; how they keep room for their scrollbars; and how
+the layouts keep a widget at an aspect ratio. The widgets themselves (models, selection, keys) are in the README's sections on
 virtualized views and tables; the text editor's own scrolling is in the
 [TextEdit guide](text-edit.md), section 5.
 
@@ -81,6 +81,42 @@ keeps working for every `Nearest` reveal (focus moves included). `Widget`'s defa
 calls `reveal` for every align. `ScrollArea`'s sends `Nearest` through `reveal` and places the
 other aligns itself, so a `ScrollArea` subclass (a `ListView`, a `TextEdit`) that overrides only
 `reveal` is skipped for `Start`, `Center` and `End`: override `revealRect` too to see those.
+
+## Scrollbar gutter
+
+A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,
+covers the right edge of the rows. `ScrollArea::setScrollbarGutter` keeps room for it instead,
+and every item view inherits it (`ListView`, `TreeView`, `GridView`, and a table's
+`TableView::body()`):
+
+```cpp
+list.setScrollbarGutter(wb::ScrollbarGutter::Auto);
+table.body().setScrollbarGutter(wb::ScrollbarGutter::Stable);
+```
+
+- `Overlay`, the default: no room, the bars are drawn over the content.
+- `Auto`: room on a scrolling axis only while its content overflows.
+- `Stable`: room on every scrolling axis, always, so nothing shifts when the content starts to
+  overflow.
+
+The room is `ScrollArea::kBarThickness + 2 * ScrollArea::kBarInset`, 10 layout units: off the
+content's width for the vertical bar, and off its height for the horizontal one. The bar's track
+stays where it is drawn without a gutter, so it sits in the room. `ScrollArea::contentViewportSize()`
+is the viewport less that room, as of the last layout. The content is laid out in it: list and tree
+rows, a grid's columns and a table's columns (its header and its rows alike, so they line up) use
+its width. The scroll range is the content's size less it, and reveals place their target inside
+it, so a row revealed at the bottom isn't hidden under a horizontal bar. Use it where code used to
+subtract its own bar width.
+
+`Auto` decides once per layout. The content is measured at the full viewport; if it overflows,
+it is measured and laid out again with the room, and that second pass stands, so the gutter can't
+flip back and forth. Content exactly as tall as the view has no gutter, and one more row adds it.
+A wrapping `Label` in an `Auto` scroll area is therefore measured at both widths but laid out once,
+at the narrower one. With both axes scrolling, an axis that fits only once the other bar's room is
+taken gets room too.
+
+A scroll area's measure includes the room it keeps, so a `Stable` area in a `Row` asks for its
+content's width plus 10.
 
 ## Aspect ratio
 

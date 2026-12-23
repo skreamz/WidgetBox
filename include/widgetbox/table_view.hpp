@@ -380,8 +380,10 @@ private:
 ///
 /// Columns (TableColumn) are in display order. The visible ones are laid side by side from the
 /// content's left edge, each at its width (never below its min width). With
-/// setStretchLastColumn(true) (the default) the last visible column widens to fill the viewport
-/// when the columns are narrower; the content is then at least the viewport, and wider columns
+/// setStretchLastColumn(true) (the default) the last visible column widens to fill the body's
+/// content viewport (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room,
+/// body().setScrollbarGutter) when the columns are narrower, in the header and the rows alike;
+/// the content is then at least that wide, and wider columns
 /// scroll horizontally with the header in step. A cell shows the model's text and icon of its
 /// column's modelColumn for the row, or the column delegate's widget.
 ///

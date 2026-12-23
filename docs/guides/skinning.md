@@ -52,7 +52,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `Slider` | `fill` | box with span | box: the track; span: the value |
 | `ProgressBar` | `""` | box | the track |
 | `ProgressBar` | `fill` | box with span | box: the content; span: the value, or the moving indeterminate segment |
-| `ScrollArea` | `thumb`, `track` | box | each bar's thumb and track (`track` only while its bar shows) |
+| `ScrollArea` | `thumb`, `track` | box | each bar's thumb and track (`track` only while its bar shows), over the content or in a scrollbar gutter's room (`setScrollbarGutter`) |
 | `Dropdown`, `ComboBox` | `arrow` | mark | the chevron's square |
 | `TextField`, `NumberField`, `ComboBox` | `selection` | box | each selection rectangle |
 | `NumberField` | `fill` | box with span | box: the field; span: the value's fraction |

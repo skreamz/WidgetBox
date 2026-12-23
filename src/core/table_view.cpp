@@ -260,6 +260,9 @@ void TableBody::headerPan(float x) {
 }
 
 void TableBody::placeContent(Rect contentBox) {
+    // The columns follow the content viewport (narrowed by a scrollbar gutter), which the header
+    // shares: decided by the arrange that runs this.
+    if (const float w = contentViewportSize().w; w != table_->viewportW_) table_->layoutColumns(w);
     // Column widths changed (a resize, the stretch following the viewport): the rows' cells
     // move with them, keeping their content. A row whose cells are for other columns is stale
     // and binds again in afterLayout().
@@ -643,11 +646,13 @@ Size TableView::measure(Size available) {
 
 void TableView::arrange(Rect r) {
     Widget::arrange(r);
-    // No user code: the columns are laid out for the body's width, then both are placed.
-    layoutColumns(r.w);
+    // No user code: the columns are laid out for the body's content viewport (its width less a
+    // scrollbar gutter's room), then both are placed.
     const float hh = header_->visible() ? std::min(positiveOr0(r.h), header_->measureCached({r.w, kInf}).h) : 0.f;
+    const Rect bodyBox{r.x, r.y + hh, r.w, std::max(0.f, r.h - hh)};
+    layoutColumns(body_->visible() ? body_->contentViewportFor({bodyBox.w, bodyBox.h}).w : r.w);
     header_->arrangeCached({r.x, r.y, r.w, hh});
-    body_->arrangeCached({r.x, r.y + hh, r.w, std::max(0.f, r.h - hh)});
+    body_->arrangeCached(bodyBox);
 }
 
 }  // namespace wb

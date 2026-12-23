@@ -82,9 +82,9 @@ public:
     /// has no effect on a grid.)
     GridView& setCellSpacing(float s);
     float cellSpacing() const { return gap_; }
-    /// The column count as of the last layout (1 before it): from the viewport's width, the same
-    /// width the cells are placed in (the scrollbars are drawn over the content, never beside it,
-    /// and with horizontal scrolling the content stays as wide as the viewport).
+    /// The column count as of the last layout (1 before it): from the content viewport's width
+    /// (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room, if any), the
+    /// same width the cells are placed in (with horizontal scrolling the content stays that wide).
     std::size_t columns() const { return cols_; }
     /// The marquee being dragged, in window layout units at the current offset (normalised: a
     /// non-negative size), or none.

@@ -499,7 +499,9 @@ Size ItemView::measureContent(Size available) {
 
 void ItemView::arrange(Rect r) {
     if (reveal_) {
-        const Rect v{finiteOr0(r.x), finiteOr0(r.y), positiveOr0(r.w), positiveOr0(r.h)};
+        // Placed in the content viewport (the viewport less a scrollbar gutter's room).
+        const Size cv = contentViewportFor({r.w, r.h});
+        const Rect v{finiteOr0(r.x), finiteOr0(r.y), cv.w, cv.h};
         const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
         // Kept until an arrange can carry it out: a viewport with a size, and the row there.
         if (sized && reveal_->index < count_) {
@@ -1451,7 +1453,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     }
     if (count_ == 0 || other) return false;
     const std::size_t last = count_ - 1;
-    const float rows = rh_ > 0 ? std::floor(bounds().h / rh_) : 0.f;
+    const float rows = rh_ > 0 ? std::floor(contentViewportSize().h / rh_) : 0.f;
     const std::size_t page = rows > 1 ? static_cast<std::size_t>(rows) - 1 : 1;
     std::optional<std::size_t> to;
     switch (k.key) {
