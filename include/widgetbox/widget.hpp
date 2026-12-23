@@ -164,6 +164,14 @@ struct LayoutParams {
     Anchors anchors{};
     Insets offsets{};
     int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
+    /// Width over height; 0 (the default), a negative or a non-finite value means none. Measure
+    /// reports a size with this ratio: the preferred axis set gives the other, else the largest
+    /// box inside the available size (unbounded both ways: the measured width). In a Row, Column,
+    /// Grid or Canvas the widget gets the largest box with this ratio inside the room the layout
+    /// gives it, then clamped to minSize and maxSize (a minimum wins over the ratio). Across a Row
+    /// or Column it is placed by crossAlign and along it centred; in a Grid cell or a Canvas
+    /// child's anchored rect crossAlign places it on both axes. Align::Fill counts as Center.
+    float aspectRatio = 0.f;
 };
 
 /// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,

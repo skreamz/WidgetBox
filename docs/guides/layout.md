@@ -1,10 +1,11 @@
 # Layout: lists, grids, tables and scrolling
 
 This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
-virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`), and how code brings a
-widget, a row or a text position into view. The widgets themselves (models, selection, keys) are
-in the README's sections on virtualized views and tables; the text editor's own scrolling is in
-the [TextEdit guide](text-edit.md), section 5.
+virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
+widget, a row or a text position into view; and how the layouts keep a widget at an aspect
+ratio. The widgets themselves (models, selection, keys) are in the README's sections on
+virtualized views and tables; the text editor's own scrolling is in the
+[TextEdit guide](text-edit.md), section 5.
 
 Sizes are layout units, the units of `Widget::bounds()`.
 
@@ -80,3 +81,34 @@ keeps working for every `Nearest` reveal (focus moves included). `Widget`'s defa
 calls `reveal` for every align. `ScrollArea`'s sends `Nearest` through `reveal` and places the
 other aligns itself, so a `ScrollArea` subclass (a `ListView`, a `TextEdit`) that overrides only
 `reveal` is skipped for `Start`, `Center` and `End`: override `revealRect` too to see those.
+
+## Aspect ratio
+
+`LayoutParams::aspectRatio` keeps a widget at a width-over-height ratio: a cover, a video, a
+square thumbnail. 0, the default, means none, and so does a negative or non-finite value.
+
+```cpp
+cover.layout().aspectRatio = 1.f;  // a square
+cover.layout().stretch = 1;        // as large as the column leaves room for
+```
+
+In a `Row`, `Column`, `Grid` or `Canvas`, the layout first works out the room it gives the widget
+as usual (the slot, after stretch and margins; a Grid cell; a Canvas child's anchored rect). The
+widget then gets the largest box with its ratio inside that room and inside its `maxSize`, and
+that box is clamped to its `minSize` and `maxSize`. A minimum wins over the ratio, as it wins over
+the room everywhere else, so a box held at its minimum may overhang the slot.
+
+The box is placed inside the room:
+
+- across a `Row` or `Column`, by `crossAlign`; along it, centred;
+- in a `Grid` cell or a `Canvas` child's rect, by `crossAlign` on both axes.
+
+`Align::Fill`, the default, counts as `Center`: a stretched square in a tall column sits in the
+middle of its slot.
+
+Measuring reports a size with the ratio. A preferred width gives the height (`preferred.w = 120`
+at a ratio of 1.5 measures 120 x 80), and a preferred height gives the width. With neither, the
+widget asks for the largest box with the ratio inside the space available, so in a `Column` it
+takes the column's width and the height that goes with it. When both axes are unbounded it keeps
+its measured width and takes the matching height. With both preferred axes set, the preference
+is used as it is.

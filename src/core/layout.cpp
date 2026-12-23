@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 #include "layout_detail.hpp"
 #include "widgetbox/context.hpp"
@@ -42,16 +43,41 @@ Size clampSize(Size p, const Limits& l) {
     return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
 }
 
+// The largest box with `ratio` (width over height, > 0) inside `room`, where an infinite axis
+// does not bound it; nullopt when neither axis does.
+std::optional<Size> fitRatio(Size room, float ratio) {
+    const bool boundedW = std::isfinite(room.w), boundedH = std::isfinite(room.h);
+    if (!boundedW && !boundedH) return std::nullopt;
+    if (boundedH && (!boundedW || room.h * ratio <= room.w)) return Size{room.h * ratio, room.h};
+    return Size{room.w, room.w / ratio};
+}
+
 // The measured size, clamped. A child never gets more room than its own maximum (so wrapping
-// honours maxSize).
+// honours maxSize). With an aspect ratio: the largest box with it inside that room, or, when the
+// room is unbounded both ways, the measured width (the height if the width is 0) and the ratio.
 Size measuredOf(Widget& c, Size avail, const Limits& l) {
-    return clampSize(c.measureCached({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)}), l);
+    const Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
+    const float ratio = detail::aspectOf(paramsOf(c));
+    if (ratio <= 0.f) return clampSize(c.measureCached(room), l);
+    if (auto fit = fitRatio(room, ratio)) return clampSize(*fit, l);
+    const Size m = c.measureCached(room);
+    const float mw = clean(m.w), mh = clean(m.h);
+    return clampSize(mw > 0.f ? Size{mw, mw / ratio} : Size{mh * ratio, mh}, l);
 }
 
 // Both preferred axes set: no measure. One set: measured with that axis's available size equal
 // to the preference, which then overrides the measured value on that axis.
 Size preferredOf(Widget& c, Size avail, const Limits& l, const PreferredSize& pr) {
     if (pr.w && pr.h) return clampSize({*pr.w, *pr.h}, l);
+    // With an aspect ratio, one preferred axis (within its limits) gives the other.
+    if (const float ratio = detail::aspectOf(paramsOf(c)); ratio > 0.f && (pr.w || pr.h)) {
+        if (pr.w) {
+            const float w = clampTo(clean(*pr.w), l.min.w, l.max.w);
+            return clampSize({w, w / ratio}, l);
+        }
+        const float h = clampTo(clean(*pr.h), l.min.h, l.max.h);
+        return clampSize({h * ratio, h}, l);
+    }
     if (!pr.w && !pr.h) return measuredOf(c, avail, l);
     Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
     if (pr.w) room.w = clean(*pr.w);
@@ -196,11 +222,20 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing) 
 
     float pos = vertical ? inner.y : inner.x;
     for (auto& it : items) {
+        const auto& lp = paramsOf(*it.w);
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
-        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, paramsOf(*it.w).crossAlign);
-        float crossPos = (vertical ? inner.x : inner.y) + it.crossLead + c.offset;
+        float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
-        Rect out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+        Rect out;
+        if (aspectOf(lp) > 0.f) {
+            // The whole slot, then the ratio's box in it: crossAlign across, centred along.
+            const Rect slot = vertical ? Rect{crossStart, pos, crossAvail, it.size} : Rect{pos, crossStart, it.size, crossAvail};
+            out = vertical ? fitAspect(slot, lp, lp.crossAlign, Align::Center) : fitAspect(slot, lp, Align::Center, lp.crossAlign);
+        } else {
+            Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, lp.crossAlign);
+            float crossPos = crossStart + c.offset;
+            out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+        }
         it.w->arrangeCached(out);
         pos += it.size + it.trail + gap;
     }
@@ -326,6 +361,11 @@ void Grid::arrange(Rect rect) {
         float cw = colX[c1] - gx - colX[c0], ch = rowY[r1] - gy - rowY[r0];
         float aw = std::max(0.f, cw - c.m.left - c.m.right), ah = std::max(0.f, ch - c.m.top - c.m.bottom);
         Align a = paramsOf(*c.w).crossAlign;
+        if (detail::aspectOf(paramsOf(*c.w)) > 0.f) {
+            const Rect slot{colX[c0] + c.m.left, rowY[r0] + c.m.top, aw, ah};
+            c.w->arrangeCached(detail::fitAspect(slot, paramsOf(*c.w), a, a));
+            continue;
+        }
         Placed px = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, a);
         Placed py = alignIn(ah, c.pref.h, c.lim.min.h, c.lim.max.h, a);
         c.w->arrangeCached({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
@@ -388,7 +428,28 @@ void arrangeCanvasChild(Widget& c, Rect rect) {
     if (y1 <= y0) y1 = y0 + p.h;
     float w = clampTo(x1 - x0, l.min.w, l.max.w), h = clampTo(y1 - y0, l.min.h, l.max.h);
     // Huge finite anchors or offsets can still overflow to inf (or inf - inf = NaN).
-    c.arrangeCached(cleanRect({r.x + x0, r.y + y0, w, h}));
+    Rect box = cleanRect({r.x + x0, r.y + y0, w, h});
+    if (aspectOf(lp) > 0.f) box = cleanRect(fitAspect(box, lp, lp.crossAlign, lp.crossAlign));
+    c.arrangeCached(box);
+}
+
+float aspectOf(const LayoutParams& lp) {
+    return std::isfinite(lp.aspectRatio) && lp.aspectRatio > 0.f ? lp.aspectRatio : 0.f;
+}
+
+Rect fitAspect(Rect slot, const LayoutParams& lp, Align alignX, Align alignY) {
+    const float ratio = aspectOf(lp);
+    if (ratio <= 0.f) return slot;
+    const Limits l = limitsOf(lp);
+    const float sw = clean(slot.w), sh = clean(slot.h);
+    // Both axes of the room are finite, so fitRatio always has a box.
+    const Size box = clampSize(fitRatio({std::min(sw, l.max.w), std::min(sh, l.max.h)}, ratio).value_or(Size{}), l);
+    auto place = [](float avail, float size, Align a) {
+        if (a == Align::Start) return 0.f;
+        if (a == Align::End) return avail - size;
+        return (avail - size) * 0.5f;
+    };
+    return {slot.x + place(sw, box.w, alignX), slot.y + place(sh, box.h, alignY), box.w, box.h};
 }
 
 Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth) {

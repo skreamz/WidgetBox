@@ -1,0 +1,192 @@
+#include <doctest/doctest.h>
+
+#include <limits>
+
+#include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace {
+struct Fixed : wb::Widget {
+    wb::Size s;
+    explicit Fixed(wb::Size size) : s(size) {}
+    wb::Size measure(wb::Size) override { return s; }
+};
+}  // namespace
+
+TEST_CASE("a stretched child with aspect 1 in a Column is a centred square") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 500}});
+    auto& col = w.root().add<wb::Column>();
+    auto& c = col.add<Fixed>(wb::Size{10, 10});
+    c.layout().stretch = 1;
+    c.layout().aspectRatio = 1.f;
+    ctx.update(0);
+    CHECK(c.bounds().x == doctest::Approx(0));
+    CHECK(c.bounds().y == doctest::Approx(100));
+    CHECK(c.bounds().w == doctest::Approx(300));
+    CHECK(c.bounds().h == doctest::Approx(300));
+}
+
+TEST_CASE("aspect 2 in a Row slot narrower than wide fits by width") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 400}});
+    auto& row = w.root().add<wb::Row>();
+    auto& c = row.add<Fixed>(wb::Size{10, 10});
+    c.layout().stretch = 1;
+    c.layout().aspectRatio = 2.f;
+    ctx.update(0);
+    // The largest 2:1 box in 300 x 400 is 300 x 150, centred down the 400.
+    CHECK(c.bounds().x == doctest::Approx(0));
+    CHECK(c.bounds().y == doctest::Approx(125));
+    CHECK(c.bounds().w == doctest::Approx(300));
+    CHECK(c.bounds().h == doctest::Approx(150));
+}
+
+TEST_CASE("crossAlign Start puts the fitted box at the cross start") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 500}});
+    auto& row = w.root().add<wb::Row>();
+    auto& c = row.add<Fixed>(wb::Size{10, 10});
+    c.layout().stretch = 1;
+    c.layout().aspectRatio = 1.f;
+    SUBCASE("Start") {
+        c.layout().crossAlign = wb::Align::Start;
+        ctx.update(0);
+        CHECK(c.bounds().y == doctest::Approx(0));
+    }
+    SUBCASE("End") {
+        c.layout().crossAlign = wb::Align::End;
+        ctx.update(0);
+        CHECK(c.bounds().y == doctest::Approx(200));
+    }
+    SUBCASE("Fill centres") {
+        ctx.update(0);
+        CHECK(c.bounds().y == doctest::Approx(100));
+    }
+    CHECK(c.bounds().x == doctest::Approx(0));
+    CHECK(c.bounds().w == doctest::Approx(300));
+    CHECK(c.bounds().h == doctest::Approx(300));
+}
+
+TEST_CASE("crossAlign Start in a Column with the main axis tighter than the cross") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{500, 300}});
+    auto& col = w.root().add<wb::Column>();
+    auto& c = col.add<Fixed>(wb::Size{10, 10});
+    c.layout().stretch = 1;
+    c.layout().aspectRatio = 1.f;
+    c.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    CHECK(c.bounds().x == doctest::Approx(0));
+    CHECK(c.bounds().y == doctest::Approx(0));
+    CHECK(c.bounds().w == doctest::Approx(300));
+    CHECK(c.bounds().h == doctest::Approx(300));
+}
+
+TEST_CASE("min size wins over the fitted box") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{150, 400}});
+    auto& col = w.root().add<wb::Column>();
+    auto& c = col.add<Fixed>(wb::Size{10, 10});
+    c.layout().stretch = 1;
+    c.layout().aspectRatio = 1.f;
+    c.layout().minSize = {200, 200};
+    ctx.update(0);
+    CHECK(c.bounds().w >= 200);
+    CHECK(c.bounds().h >= 200);
+}
+
+TEST_CASE("max size bounds the fitted box and keeps the ratio") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{300, 500}});
+    auto& col = w.root().add<wb::Column>();
+    auto& c = col.add<Fixed>(wb::Size{10, 10});
+    c.layout().stretch = 1;
+    c.layout().aspectRatio = 2.f;
+    c.layout().maxSize = {100, 1000};
+    ctx.update(0);
+    CHECK(c.bounds().w == doctest::Approx(100));
+    CHECK(c.bounds().h == doctest::Approx(50));
+    CHECK(c.bounds().x == doctest::Approx(100));  // Fill centres across the 300
+}
+
+TEST_CASE("measure reports the ratio") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 400}});
+    auto& col = w.root().add<wb::Column>();
+    auto& c = col.add<Fixed>(wb::Size{10, 10});
+    c.layout().aspectRatio = 1.5f;
+    SUBCASE("a preferred width") {
+        c.layout().preferred.w = 120.f;
+        const wb::Size m = col.measure({400, std::numeric_limits<float>::infinity()});
+        CHECK(m.w == doctest::Approx(120));
+        CHECK(m.h == doctest::Approx(80));
+    }
+    SUBCASE("a preferred height") {
+        c.layout().preferred.h = 80.f;
+        const wb::Size m = col.measure({400, std::numeric_limits<float>::infinity()});
+        CHECK(m.w == doctest::Approx(120));
+        CHECK(m.h == doctest::Approx(80));
+    }
+    SUBCASE("no preferred size and a finite available width") {
+        const wb::Size m = col.measure({300, std::numeric_limits<float>::infinity()});
+        CHECK(m.w == doctest::Approx(300));
+        CHECK(m.h == doctest::Approx(200));
+    }
+    SUBCASE("unbounded both ways keeps the measured width") {
+        const float inf = std::numeric_limits<float>::infinity();
+        const wb::Size m = col.measure({inf, inf});
+        CHECK(m.w == doctest::Approx(10));
+        CHECK(m.h == doctest::Approx(10.f / 1.5f));
+    }
+}
+
+TEST_CASE("aspect in a Grid cell") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 200}});
+    auto& g = w.root().add<wb::Grid>();
+    g.setColumns({1, 1}).setRows({1});
+    g.add<Fixed>(wb::Size{10, 10}).layout().gridColumn = 0;
+    auto& c = g.add<Fixed>(wb::Size{10, 10});
+    c.layout().gridColumn = 1;
+    c.layout().aspectRatio = 2.f;
+    ctx.update(0);
+    // The cell is 200 x 200 at x 200: the 2:1 box is 200 x 100, centred down it.
+    CHECK(c.bounds().x == doctest::Approx(200));
+    CHECK(c.bounds().y == doctest::Approx(50));
+    CHECK(c.bounds().w == doctest::Approx(200));
+    CHECK(c.bounds().h == doctest::Approx(100));
+}
+
+TEST_CASE("aspect on a Canvas child") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 300}});
+    auto& cv = w.root().add<wb::Canvas>();
+    auto& c = cv.add<Fixed>(wb::Size{10, 10});
+    c.layout().anchors = {0, 0, 1, 1};
+    c.layout().aspectRatio = 1.f;
+    ctx.update(0);
+    // Anchored to the whole 400 x 300: a 300 x 300 square, centred across.
+    CHECK(c.bounds().x == doctest::Approx(50));
+    CHECK(c.bounds().y == doctest::Approx(0));
+    CHECK(c.bounds().w == doctest::Approx(300));
+    CHECK(c.bounds().h == doctest::Approx(300));
+}
+
+TEST_CASE("aspect 0, negative or NaN changes nothing") {
+    for (const float ratio : {0.f, -1.f, std::numeric_limits<float>::quiet_NaN(),
+                              std::numeric_limits<float>::infinity()}) {
+        CAPTURE(ratio);
+        wb::Context ctx; auto& w = ctx.createWindow({.size{300, 500}});
+        auto& col = w.root().add<wb::Column>();
+        auto& c = col.add<Fixed>(wb::Size{40, 30});
+        c.layout().stretch = 1;
+        c.layout().aspectRatio = ratio;
+        auto& d = col.add<Fixed>(wb::Size{40, 30});
+        d.layout().aspectRatio = ratio;
+        d.layout().crossAlign = wb::Align::Center;
+        ctx.update(0);
+        CHECK(c.bounds().x == doctest::Approx(0));
+        CHECK(c.bounds().y == doctest::Approx(0));
+        CHECK(c.bounds().w == doctest::Approx(300));
+        CHECK(c.bounds().h == doctest::Approx(470));
+        CHECK(d.bounds().x == doctest::Approx(130));
+        CHECK(d.bounds().w == doctest::Approx(40));
+        CHECK(d.bounds().h == doctest::Approx(30));
+        const wb::Size m = col.measure({300, std::numeric_limits<float>::infinity()});
+        CHECK(m.w == doctest::Approx(40));
+        CHECK(m.h == doctest::Approx(60));
+    }
+}

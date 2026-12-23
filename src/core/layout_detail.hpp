@@ -9,6 +9,15 @@ namespace wb::detail {
 // Places c inside r as Canvas::arrange places each visible child (anchors, offsets, limits).
 void arrangeCanvasChild(Widget& c, Rect r);
 
+// lp.aspectRatio when it is a positive finite number, else 0 (none).
+float aspectOf(const LayoutParams& lp);
+
+// The box an aspect-ratio widget (aspectOf(lp) > 0) takes inside `slot`: the largest box with the
+// ratio that fits the slot and lp.maxSize, clamped per axis to lp.minSize and lp.maxSize, placed
+// across by alignX and down by alignY (Start, Center or End; Fill counts as Center). A box larger
+// than the slot overhangs it the same way. Without a ratio, the slot unchanged.
+Rect fitAspect(Rect slot, const LayoutParams& lp, Align alignX, Align alignY);
+
 // c's size as a layout would give it within `available` (NaN or infinite: unbounded): its
 // preferred size, else its measure, clamped to its min and max sizes. A fixedWidth replaces
 // layout().preferred.w (the height is then measured at that width).
