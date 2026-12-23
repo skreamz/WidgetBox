@@ -53,16 +53,19 @@ std::optional<Size> fitRatio(Size room, float ratio) {
 }
 
 // The measured size, clamped. A child never gets more room than its own maximum (so wrapping
-// honours maxSize). With an aspect ratio: the largest box with it inside that room, or, when the
-// room is unbounded both ways, the measured width (the height if the width is 0) and the ratio.
+// honours maxSize). With an aspect ratio: the measured width (the height if the width is 0) and
+// the height the ratio gives it, shrunk with the ratio kept to the largest box inside that room
+// when it overflows the room on either axis.
 Size measuredOf(Widget& c, Size avail, const Limits& l) {
     const Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
     const float ratio = detail::aspectOf(paramsOf(c));
     if (ratio <= 0.f) return clampSize(c.measureCached(room), l);
-    if (auto fit = fitRatio(room, ratio)) return clampSize(*fit, l);
     const Size m = c.measureCached(room);
     const float mw = clean(m.w), mh = clean(m.h);
-    return clampSize(mw > 0.f ? Size{mw, mw / ratio} : Size{mh * ratio, mh}, l);
+    Size natural = mw > 0.f ? Size{mw, mw / ratio} : Size{mh * ratio, mh};
+    // Only a bounded axis can overflow, so fitRatio has a box here.
+    if (natural.w > room.w || natural.h > room.h) natural = fitRatio(room, ratio).value_or(natural);
+    return clampSize(natural, l);
 }
 
 // Both preferred axes set: no measure. One set: measured with that axis's available size equal
@@ -192,6 +195,11 @@ std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float g
             const auto& lp = paramsOf(*it.w);
             if (lp.preferred.h) continue;
             float crossAvail = std::isfinite(innerCross) ? std::max(0.f, innerCross - it.crossLead - it.crossTrail) : kInf;
+            if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+                // The resolved width gives the height, within the cross room and the limits.
+                it.cross = clampTo(std::min(it.size / ratio, crossAvail), it.crossLo, it.crossHi);
+                continue;
+            }
             it.cross = measuredOf(*it.w, {it.size, crossAvail}, limitsOf(lp)).h;
         }
     }
@@ -229,6 +237,7 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing) 
         Rect out;
         if (aspectOf(lp) > 0.f) {
             // The whole slot, then the ratio's box in it: crossAlign across, centred along.
+            // fitAspect applies the limits itself, so it.cross, crossLo and crossHi go unused.
             const Rect slot = vertical ? Rect{crossStart, pos, crossAvail, it.size} : Rect{pos, crossStart, it.size, crossAvail};
             out = vertical ? fitAspect(slot, lp, lp.crossAlign, Align::Center) : fitAspect(slot, lp, Align::Center, lp.crossAlign);
         } else {

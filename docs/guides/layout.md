@@ -108,7 +108,8 @@ middle of its slot.
 
 Measuring reports a size with the ratio. A preferred width gives the height (`preferred.w = 120`
 at a ratio of 1.5 measures 120 x 80), and a preferred height gives the width. With neither, the
-widget asks for the largest box with the ratio inside the space available, so in a `Column` it
-takes the column's width and the height that goes with it. When both axes are unbounded it keeps
-its measured width and takes the matching height. With both preferred axes set, the preference
-is used as it is.
+widget is measured as usual and its measured width gives the height, so it asks for its natural
+size, not for all the room there is: a 100 x 100 thumbnail next to a label in a `Row` stays
+100 x 100 and leaves the label its width. Only when that size overflows the space available on
+either axis is it shrunk, keeping the ratio, to the largest box that fits. The growing happens
+when the layout places it: a stretched widget gets the largest box in its slot, as above. With both preferred axes set, the preference is used as it is.
