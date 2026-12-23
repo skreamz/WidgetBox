@@ -501,11 +501,23 @@ TEST_CASE("alignment does not change the measured size") {
     }
 }
 
+// gcc -O3 speculatively devirtualizes the plain Labels' measure in this file into the override
+// below and reports a bogus -Warray-bounds on its field; noinline keeps it out (GCC only: MSVC
+// rejects the attribute under /WX).
+#if defined(__GNUC__) && !defined(__clang__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
 TEST_CASE("Label::setText with the same text neither relayouts nor repaints") {
     struct CountingLabel : wb::Label {
         int measures = 0;
         using wb::Label::Label;
-        wb::Size measure(wb::Size available) override { ++measures; return wb::Label::measure(available); }
+        WB_TEST_NOINLINE wb::Size measure(wb::Size available) override {
+            ++measures;
+            return wb::Label::measure(available);
+        }
     };
     wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
     auto& l = w.root().add<wb::Row>().add<CountingLabel>("Hi");
