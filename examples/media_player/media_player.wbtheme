@@ -51,8 +51,8 @@ Counter.time { color: $text-muted; font-size: 12 }
 Label.up-next { color: $text; font-size: 13 }
 
 // ---- Buttons ----
-// Sidebar entries: flat until hovered; the current one washed with the accent.
-Button.nav, Button.nav-on {
+// Sidebar entries: flat until hovered; the current page's (checked) washed with the accent.
+Button.nav {
     background: transparent;
     border-width: 0;
     radius: 10;
@@ -62,10 +62,10 @@ Button.nav, Button.nav-on {
 }
 Button.nav:hover { background: $hover-wash; color: $text }
 Button.nav:pressed { background: $press-wash }
-Button.nav-on, Button.nav-on:hover, Button.nav-on:pressed { background: $accent-wash; color: $text }
+Button.nav:checked, Button.nav:checked:hover, Button.nav:checked:pressed { background: $accent-wash; color: $text }
 
-// The narrow layout's tab bar: tall, touch-sized entries.
-Button.tab, Button.tab-on {
+// The narrow layout's tab bar: tall, touch-sized entries (the current page's checked).
+Button.tab {
     background: transparent;
     border-width: 0;
     radius: 14;
@@ -75,7 +75,7 @@ Button.tab, Button.tab-on {
     font-size: 13;
 }
 Button.tab:pressed { background: $press-wash }
-Button.tab-on, Button.tab-on:hover, Button.tab-on:pressed { background: $accent-wash; color: $text }
+Button.tab:checked, Button.tab:checked:hover, Button.tab:checked:pressed { background: $accent-wash; color: $text }
 
 // Icon buttons: a 24-unit glyph in 10 units of padding, 44 square (a touch-sized target).
 Button.icon {
@@ -87,6 +87,10 @@ Button.icon {
 }
 Button.icon:hover { background: $hover-wash }
 Button.icon:pressed { background: $press-wash }
+// A checked icon button (Like, Mute) says so with its glyph: no Button:checked disc behind it.
+Button.icon:checked { background: transparent }
+Button.icon:checked:hover { background: $hover-wash }
+Button.icon:checked:pressed { background: $press-wash }
 
 // Play and pause: an accent disc.
 Button.play {
@@ -126,16 +130,18 @@ Icon.pause { skin: image("icons/pause.svg"); skin-tint: $on-primary }
 Icon.pill-play { skin: image("icons/play.svg"); skin-tint: $on-primary }
 Icon.previous { skin: image("icons/previous.svg"); skin-tint: $text }
 Icon.next { skin: image("icons/next.svg"); skin-tint: $text }
+// Icons inside checkable Buttons take their Button's checked state (setInheritedStates): Like,
+// Mute, and the sidebar's and tab bar's current page.
 Icon.heart { skin: image("icons/heart.svg") }
-Icon.heart-on { skin: image("icons/heart-on.svg"); skin-tint: $primary }
+Icon.heart:checked { skin: image("icons/heart-on.svg"); skin-tint: $primary }
 Icon.volume { skin: image("icons/volume.svg") }
-Icon.muted { skin: image("icons/muted.svg"); skin-tint: $primary }
+Icon.volume:checked { skin: image("icons/muted.svg"); skin-tint: $primary }
 Icon.library { skin: image("icons/library.svg") }
-Icon.library-on { skin: image("icons/library.svg"); skin-tint: $primary }
+Icon.library:checked { skin-tint: $primary }
 Icon.album { skin: image("icons/album.svg") }
-Icon.album-on { skin: image("icons/album.svg"); skin-tint: $primary }
+Icon.album:checked { skin-tint: $primary }
 Icon.now-playing { skin: image("icons/now-playing.svg") }
-Icon.now-playing-on { skin: image("icons/now-playing.svg"); skin-tint: $primary }
+Icon.now-playing:checked { skin-tint: $primary }
 Icon.logo { skin: image("icons/logo.svg"); skin-tint: $primary }
 
 // ---- Ranges ----

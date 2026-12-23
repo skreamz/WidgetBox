@@ -47,8 +47,12 @@ inline constexpr int kAndroidHostViewId = -1;
 //   SpinButton, TextField, TextArea EditText; ProgressBar ProgressBar; ComboBox Spinner;
 //   List, Tree ListView; Grid, Table GridView; Image ImageView; ScrollArea ScrollView;
 //   Text, Status, Alert, Tooltip TextView; TabList TabWidget; Group, Dialog, Window, Toolbar,
-//   Menu, MenuBar, TabPanel android.view.ViewGroup; every other role android.view.View.
+//   Menu, MenuBar, TabPanel android.view.ViewGroup; Switch android.widget.Switch (what
+//   Switch.getAccessibilityClassName gives); every other role android.view.View.
 std::string_view androidClassName(AccessRole r);
+// The class name of a node: a Button with states.checkable is android.widget.ToggleButton; every
+// other node is its role's.
+std::string_view androidClassName(const AccessInfo& info);
 
 // The ACTION_* bits of a node's actions:
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;
@@ -71,7 +75,9 @@ std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& h
 // ---- iOS ----
 
 // The UIAccessibilityTraits of a node, one flag per trait.
-//   - button: Button, Checkbox, Radio, Tab, MenuItem, ComboBox (iOS 15 has no toggle trait).
+//   - button: Button, Checkbox, Radio, Tab, MenuItem, ComboBox, Switch.
+//   - toggleButton: Switch (UIAccessibilityTraitToggleButton, iOS 17 and later: access_ios.mm
+//     adds it only there, and drops selected for the "1" / "0" value it reads instead).
 //   - adjustable: the node has Increment or Decrement.
 //   - selected: states.selected, or a checkable node's states.checked.
 //   - notEnabled: states.disabled.
@@ -80,7 +86,8 @@ std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& h
 //   - keyboardKey: no AccessRole maps to it in 4e (always false).
 struct IosTraits {
     bool button = false, adjustable = false, selected = false, notEnabled = false, staticText = false,
-         image = false, updatesFrequently = false, tabBar = false, header = false, keyboardKey = false;
+         image = false, updatesFrequently = false, tabBar = false, header = false, keyboardKey = false,
+         toggleButton = false;
     bool operator==(const IosTraits&) const = default;
 };
 IosTraits iosTraits(const AccessInfo& info);
@@ -114,6 +121,10 @@ std::optional<AccessAction> iosActivateAction(const AccessActions& a);
 // progress bar described by its range only), the range's place as a whole percentage "NN%" of
 // floatSafeRange(range) (0% when max == min), else empty (no value).
 std::string iosValueText(const AccessInfo& info);
+// accessibilityHint's text: info.description, with ", invalid" after it for a node with
+// states.invalid (iOS has no invalid trait): "Not a date, invalid", or "invalid" alone when there
+// is no description. Empty: no hint.
+std::string iosHintText(const AccessInfo& info);
 
 // UIAccessibilityScrollDirection's values.
 namespace ios_scroll {

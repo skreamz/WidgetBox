@@ -174,11 +174,17 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
 }
 
 void Widget::releaseIfUnavailable() {
-    for (const Widget* x = parent_; x; x = x->parent_)
-        if (!x->visible_ || !x->enabled_) {
-            notifyUnavailable();  // as setVisible(false) / setEnabled(false) would
+    bool disabled = false;
+    for (const Widget* x = parent_; x; x = x->parent_) {
+        if (!x->visible_) {
+            notifyUnavailable();  // as setVisible(false) would
             return;
         }
+        disabled = disabled || !x->enabled_;
+    }
+    if (!disabled) return;
+    if (window_) window_->unavailableByDisable_ = true;  // as setEnabled(false) would
+    notifyUnavailable();
 }
 
 void Widget::runWindowChanged(Widget& top, Window* old) {
@@ -333,7 +339,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
-        within(oldWin->tooltipSource_, *this))
+        within(oldWin->tooltipSource_, *this) || within(oldWin->tooltipProgAnchor_, *this))
         return abort();
     for (const auto& c : oldWin->captures_)
         if (within(c.widget, *this)) return abort();
@@ -496,7 +502,11 @@ void Widget::setEnabled(bool e) {
         if (e) window_->scopesMayGain(*this);
         else window_->scopesDirty_ = true;
     }
-    if (!e) notifyUnavailable();
+    if (!e) {
+        // Only disabled: a programmatic tooltip anchored inside stays (onSubtreeUnavailable).
+        if (window_) window_->unavailableByDisable_ = true;
+        notifyUnavailable();
+    }
     if (window_) window_->hoverDirty_ = true;
     invalidatePaint();
 }
@@ -542,24 +552,90 @@ Widget& Widget::setContextMenu(Menu* m) {
 }
 
 Widget& Widget::setTooltip(std::string text) {
-    if (text == tooltip_) return *this;
+    if (text == tooltip_ && !richTooltip()) return *this;
     tooltip_ = std::move(text);
-    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip hides.
-    if (window_ && !window_->tooltipSpot_) {
-        for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
-            if (x == this) {
-                window_->hideTooltip();
-                break;
-            }
-    }
+    if (tooltipExtras_) tooltipExtras_->rich.reset();
+    ownTooltipChanged();
     return *this;
+}
+
+Widget& Widget::setTooltip(RichText text) {
+    if (text.items.empty()) return setTooltip(std::string{});
+    if (const RichText* r = richTooltip(); r && *r == text) return *this;
+    if (!tooltipExtras_) tooltipExtras_ = std::make_unique<TooltipExtras>();
+    tooltip_ = text.plainText();
+    tooltipExtras_->rich = std::move(text);
+    ownTooltipChanged();
+    return *this;
+}
+
+const RichText* Widget::richTooltip() const {
+    return tooltipExtras_ && tooltipExtras_->rich ? &*tooltipExtras_->rich : nullptr;
+}
+
+Widget& Widget::setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+    if (!make && !hasTooltipContent()) return *this;
+    if (!tooltipExtras_) tooltipExtras_ = std::make_unique<TooltipExtras>();
+    tooltipExtras_->content = std::move(make);
+    ownTooltipChanged();
+    return *this;
+}
+
+bool Widget::hasTooltipContent() const { return tooltipExtras_ && tooltipExtras_->content; }
+
+bool Widget::hasOwnTooltip() const { return !tooltip_.empty() || richTooltip() || hasTooltipContent(); }
+
+void Widget::ownTooltipChanged() {
+    if (!window_) return;
+    Window& w = *window_;
+    const bool has = hasOwnTooltip();
+    // Whether this widget is `from` or one of its ancestors; and whether its tooltip is the one
+    // `from` shows (the nearest with any kind of tooltip, as the hover chain finds it).
+    const auto inChain = [this](const Widget* from) {
+        for (const Widget* x = from; x; x = x->parent_)
+            if (x == this) return true;
+        return false;
+    };
+    const auto owns = [this](const Widget* from) {
+        for (const Widget* x = from; x; x = x->parent_)
+            if (!x->tooltip_.empty() || x->richTooltip() || x->hasTooltipContent()) return x == this;
+        return false;
+    };
+    // A tooltip shown for this widget's own tooltip follows the change: rebuilt in place when it
+    // still has one (Window::refreshTooltip: same cause, placement and timers), hidden when it
+    // is now empty. One waiting to show keeps waiting, or is cancelled when there is none.
+    if (w.tooltipProgAnchor_ == this && !w.tooltipProgText_) {
+        if (has) {
+            w.refreshTooltip();  // user code (a factory)
+            return;
+        }
+        w.dropProgrammaticTooltip();
+    }
+    if (inChain(w.focusTipSource_)) {
+        if (!has) {
+            w.hideFocusTooltip();
+        } else if (w.tooltipFocusAnchor_ && owns(w.tooltipFocusAnchor_)) {
+            w.refreshTooltip();  // user code (a factory)
+            return;
+        }
+    }
+    // A tooltipAt spot's text is not this one: only a tooltip() chain's tooltip follows.
+    if (w.tooltipSpot_) return;
+    if (inChain(w.tooltipSource_)) {
+        if (!has) {
+            w.hideHoverTooltip();
+        } else if (w.tooltipAnchor() == w.tooltipSource_ && !w.tooltipProgAnchor_ && !w.tooltipFocusAnchor_ &&
+                   owns(w.tooltipSource_)) {
+            w.refreshTooltip();  // user code (a factory)
+        }
+    }
 }
 
 void Widget::tooltipSpotsChanged() {
     if (!window_ || !window_->tooltipSpot_ || window_->tooltipSpot_->text.empty()) return;
     for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
         if (x == this) {
-            window_->hideTooltip();
+            window_->hideHoverTooltip();
             window_->tooltipSpotStale_ = true;
             return;
         }
@@ -798,6 +874,38 @@ Widget& Widget::setFocusable(std::optional<bool> f) {
     return *this;
 }
 
+Widget& Widget::setInteractive(bool on) {
+    if (interactive_ == on) return *this;
+    const bool was = isFocusable();
+    interactive_ = on;
+    if (was == isFocusable()) return *this;
+    // As setFocusable: the tree, the preset's minTargetSize, and a focus it can no longer hold.
+    notifyAccessibilityChanged();
+    invalidateLayout();
+    if (window_ && !dying_ && hasFocus() && !isFocusable()) window_->clearFocus();
+    if (window_ && !isFocusable()) window_->dropPlayerFocusOf(*this);
+    return *this;
+}
+
+void Widget::runActivate() {
+    Context* const ctx = context();
+    std::optional<Context::DispatchGuard> guard;  // a slot's removal waits: this stays alive
+    if (ctx) guard.emplace(*ctx);
+    const bool takes = takesActivation();
+    activate();
+    if (takes && !dying_ && !removalPendingFor(*this)) activated.emit();
+}
+
+void Widget::emitPointerActivation(Signal<Vec2>& sig, Vec2 windowPoint) {
+    if (!takesActivation() || dying_ || removalPendingFor(*this)) return;
+    const std::optional<Vec2> local = mapFromWindow(windowPoint);
+    if (!local) return;
+    Context* const ctx = context();
+    std::optional<Context::DispatchGuard> guard;
+    if (ctx) guard.emplace(*ctx);
+    sig.emit(Vec2{local->x - bounds_.x, local->y - bounds_.y});
+}
+
 void Widget::refreshCursor() {
     if (!window_ || dying_) return;
     Window& w = *window_;
@@ -829,6 +937,18 @@ bool Widget::enabled() const {
 
 WidgetStates Widget::state() const {
     return enabled() ? state_ & ~WidgetState::Disabled : state_ | WidgetState::Disabled;
+}
+
+WidgetStates Widget::styleState() const {
+    if (!inheritedStates_.any() || !parent_) return state();
+    return state() | (parent_->state() & inheritedStates_);
+}
+
+Widget& Widget::setInheritedStates(WidgetStates bits) {
+    if (bits == inheritedStates_) return *this;
+    inheritedStates_ = bits;
+    invalidatePaint();  // the next update restyles it
+    return *this;
 }
 
 void Widget::setTheme(std::shared_ptr<const Theme> t) {
@@ -982,7 +1102,7 @@ void Widget::snapStyle(const Theme& th) const {
     StyleState& s = style_;
     const bool first = !s.resolved;
     s.resolvedInWindow = window_ != nullptr;
-    s.resolvedState = s.fromState = state();
+    s.resolvedState = s.fromState = styleState();
     Style next = resolveSlot(th, s.resolvedState, 0);
     restartSkinClocks(s.self, next, first);
     s.self.current = s.self.from = s.self.to = std::move(next);
@@ -1122,7 +1242,7 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         invalidateLayout();  // also requests a redraw
         return false;
     }
-    if (WidgetStates now = state(); now != s.resolvedState) {
+    if (WidgetStates now = styleState(); now != s.resolvedState) {
         s.fromState = s.resolvedState;
         s.resolvedState = now;
         s.self.from = s.self.current;

@@ -9,7 +9,8 @@
 //   window's nodes in reading order, flattened; collapsed containers contribute none). An element
 //   holds its AccessNodeId and a weak back-pointer to the bridge object; its getters read the live
 //   tree (Context::accessibilityTree()->node) each time they are asked: label = name, value =
-//   value, hint = description, traits from iosTraits, frame from the node rect (iosPointRect, then
+//   value (a Switch without one, on iOS 17 and later: "1" or "0"), hint = description, traits
+//   from iosTraits (toggleButton only on iOS 17 and later), frame from the node rect (iosPointRect, then
 //   UIAccessibilityConvertFrameToScreenCoordinates). With no tree (the reader went off, or the
 //   Platform went) they read nothing.
 // - Rebuilt on a TreeChanged or ScreenChanged (iosFlushPlan); an element whose node is still there
@@ -84,6 +85,13 @@ std::string utf8String(NSString* s) {
   return wb::native::detail::utf8Of(u);
 }
 
+// Whether the system has UIAccessibilityTraitToggleButton (iOS 17 and later), which a Switch's
+// toggleButton trait maps to.
+bool hasToggleTrait() {
+  if (@available(iOS 17.0, *)) return true;
+  return false;
+}
+
 UIAccessibilityTraits traitsOf(const wb::native::detail::IosTraits& t) {
   UIAccessibilityTraits out = UIAccessibilityTraitNone;
   if (t.button) out |= UIAccessibilityTraitButton;
@@ -96,6 +104,14 @@ UIAccessibilityTraits traitsOf(const wb::native::detail::IosTraits& t) {
   if (t.tabBar) out |= UIAccessibilityTraitTabBar;
   if (t.header) out |= UIAccessibilityTraitHeader;
   if (t.keyboardKey) out |= UIAccessibilityTraitKeyboardKey;
+  // A switch: VoiceOver reads its state from the value ("1" or "0", as UISwitch gives), not
+  // from selected. Before iOS 17 it stays a button that is selected while on.
+  if (t.toggleButton) {
+    if (@available(iOS 17.0, *)) {
+      out |= UIAccessibilityTraitToggleButton;
+      out &= ~UIAccessibilityTraitSelected;
+    }
+  }
   return out;
 }
 
@@ -172,6 +188,9 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 - (NSString*)accessibilityValue {
   const wb::AccessNode* n = [self wbNode];
   if (!n) return nil;
+  // A switch with the toggle trait and no value text: "1" while on, "0" while off.
+  if (n->info.value.empty() && hasToggleTrait() && wb::native::detail::iosTraits(n->info).toggleButton)
+    return n->info.states.checked ? @"1" : @"0";
   // The value text, else a range-only node's percentage.
   const std::string text = wb::native::detail::iosValueText(n->info);
   return text.empty() ? nil : nsString(text);
@@ -179,7 +198,10 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 
 - (NSString*)accessibilityHint {
   const wb::AccessNode* n = [self wbNode];
-  return n && !n->info.description.empty() ? nsString(n->info.description) : nil;
+  if (!n) return nil;
+  // The description, and ", invalid" for a node that holds a value it cannot accept.
+  const std::string text = wb::native::detail::iosHintText(n->info);
+  return text.empty() ? nil : nsString(text);
 }
 
 - (UIAccessibilityTraits)accessibilityTraits {

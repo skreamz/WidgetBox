@@ -121,7 +121,8 @@ inline constexpr std::uint32_t kDisabled = 1u << 0, kFocusable = 1u << 1, kFocus
                                kCheckable = 1u << 3, kChecked = 1u << 4, kMixed = 1u << 5,
                                kSelectable = 1u << 6, kSelected = 1u << 7, kExpandable = 1u << 8,
                                kExpanded = 1u << 9, kReadOnly = 1u << 10, kModal = 1u << 11,
-                               kPassword = 1u << 12, kMultiline = 1u << 13, kEditableText = 1u << 16,
+                               kPassword = 1u << 12, kMultiline = 1u << 13, kInvalid = 1u << 14,
+                               kEditableText = 1u << 16,
                                kImage = 1u << 17, kHeader = 1u << 18, kRange = 1u << 19;
 }  // namespace android_flag
 

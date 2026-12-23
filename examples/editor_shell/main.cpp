@@ -3,9 +3,11 @@
 //
 // - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open...,
 //   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an
-//   UndoStack), View (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout and a radio
-//   group of four themes) and Window (a checkable item per panel: checked shows it, unchecked
-//   closes it; and Dock To... for the active panel: move into any window and click a dock target).
+//   UndoStack; Rename... on F2: the selected object's new name, asked with wb::askText, which
+//   refuses an empty name and another object's), View (a checkable Show Toolbar, Save Layout,
+//   Load Layout, Reset Layout and a radio group of four themes) and Window (a checkable item per
+//   panel: checked shows it, unchecked closes it; and Dock To... for the active panel: move into
+//   any window and click a dock target).
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
 //   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
 //   at its end, also reached with the arrow keys).
@@ -58,9 +60,12 @@
 //   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
 // - Below it, the Layer 2d-2 property grid inspects the objects selected in the Hierarchy (a
 //   TreeView in Multi selection: Primary+click adds an object). Each item is a SceneObject
-//   described once with PropertyClass<SceneObject>: Name, Description (a multi-line "text"
-//   editor: Enter adds a line, Primary+Enter or leaving it sets the value), Active, Layer (an
-//   Enum), Tags (an array of strings: "+" adds one, drag an element's grip to reorder it,
+//   described once with PropertyClass<SceneObject>: Name (refusing what Rename... refuses,
+//   through PropertyMeta::validate: the field says why and keeps the text), Description (a
+//   multi-line "text" editor: Enter adds a line, Primary+Enter or leaving it sets the value),
+//   Active (a Switch: the host's "switch" editor), Shown from (the first day seasonal content is
+//   in the game, or empty for always: a DateField, typed or picked from its Calendar, the host's
+//   "date" editor), Layer (an Enum), Tags (an array of strings: "+" adds one, drag an element's grip to reorder it,
 //   right-click a row for its menu), then the Transform category (Position and Scale, the host's own Vec3 through
 //   property(); Rotation, scrubbed by dragging its label), Rendering (Tint, Flags, Mesh (a Path:
 //   type it, browse with "...", or drop an asset from the Project panel on it) and a "curve"
@@ -74,7 +79,8 @@
 // - Open... and Save As... show WidgetBox's file dialog over the desktop file system
 //   (App::fileSystem; Scenes *.scene and All files filters; the dialog moves by its title and
 //   resizes by its edges); a toast names the chosen path. Nothing is read or written.
-// - Save posts a success toast; Quit asks for confirmation in a modal dialog (showMessage).
+// - Save posts a success toast; Quit asks for confirmation in a modal dialog (confirm, with
+//   Cancel as the default button).
 // - Save Layout writes DockSpace::saveLayout()'s text to layout.wbdock in
 //   SDL_GetPrefPath("WidgetBox", "editor_shell") (OS windows with their desktop positions); Load
 //   Layout restores it from there (an OS window saved on a display that is gone comes back on the
@@ -112,6 +118,8 @@
 #include <widgetbox/combo_box.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/date_field.hpp>
+#include <widgetbox/date_time.hpp>
 #include <widgetbox/dialog.hpp>
 #include <widgetbox/dock.hpp>
 #include <widgetbox/drag_drop.hpp>
@@ -255,6 +263,9 @@ struct SceneObject {
     std::string mesh;
     Curve curve;
     std::string description;  // a multi-line note (the "text" editor)
+    // Seasonal content: the first day the object is in the game (nullopt: always). A Custom
+    // property edited by the host's "date" editor, a DateField.
+    std::optional<wb::Date> showFrom;
 };
 
 wb::PropertyValue vec3Value(const Vec3& v) {
@@ -345,9 +356,67 @@ wb::PropertyEditorFactory curveEditor() {
     return f;
 }
 
+// The "switch" editor: a Switch for a Bool (Active), one edit per flip, disabled while the
+// property is read-only. Several objects that differ show it off.
+wb::PropertyEditorFactory switchEditor() {
+    wb::PropertyEditorFactory f;
+    f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+        auto& sw = parent.add<wb::Switch>("");
+        sw.layout().crossAlign = wb::Align::Start;
+        const std::string& label = ctx.desc().label;
+        sw.setAccessibleName(label.empty() ? wb::nicifyPropertyName(ctx.desc().id) : label);
+        sw.onToggle([&ctx](bool on) { ctx.apply(wb::PropertyValue(on)); });
+        return sw;
+    };
+    f.refresh = [](wb::Widget& editor, wb::PropertyEditorContext& ctx) {
+        auto* sw = dynamic_cast<wb::Switch*>(&editor);
+        if (!sw) return;
+        const wb::PropertyValue v = ctx.value();
+        const bool* on = std::get_if<bool>(&v);
+        sw->setChecked(!ctx.mixed() && on && *on);
+        sw->setEnabled(!ctx.readOnly());
+    };
+    return f;
+}
+
+// The date of a "date" value (a PropertyCustom holding std::optional<wb::Date>); nullopt for
+// anything else.
+std::optional<wb::Date> dateOf(const wb::PropertyValue& v) {
+    const auto* c = std::get_if<wb::PropertyCustom>(&v);
+    const auto* d = c ? std::any_cast<std::optional<wb::Date>>(&c->value) : nullptr;
+    return d ? *d : std::nullopt;
+}
+
+// The "date" editor: a DateField (typed, or picked from its Calendar); an empty field is no
+// date. Disabled, popup button too, while the property is read-only. Several objects that differ
+// show an empty field with a dash.
+wb::PropertyEditorFactory dateEditor() {
+    wb::PropertyEditorFactory f;
+    f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
+        auto& field = parent.add<wb::DateField>();
+        const std::string& label = ctx.desc().label;
+        field.setAccessibleName(label.empty() ? wb::nicifyPropertyName(ctx.desc().id) : label);
+        field.onDateChanged([&ctx](std::optional<wb::Date> d) {
+            ctx.apply(wb::PropertyValue(wb::PropertyCustom{std::any(d)}));
+        });
+        return field;
+    };
+    f.refresh = [](wb::Widget& editor, wb::PropertyEditorContext& ctx) {
+        auto* field = dynamic_cast<wb::DateField*>(&editor);
+        if (!field) return;
+        field->setDate(ctx.mixed() ? std::nullopt : dateOf(ctx.value()));
+        field->textField().setPlaceholder(ctx.mixed() ? "\xE2\x80\x94" : "Always");
+        field->setEnabled(!ctx.readOnly());  // the text field and the popup button both
+    };
+    return f;
+}
+
 // SceneObject for the inspector, member by member (PropertyClass is a helper, not reflection).
-// `rename` is the name setter's hook (it renames the Hierarchy item).
-wb::PropertyClass<SceneObject> sceneObjectClass(std::function<void(SceneObject&)> rename) {
+// `rename` is the name setter's hook (it renames the Hierarchy item); `checkName` says why a
+// name may not be set (the Hierarchy's rule: not empty, not another object's), else nullopt.
+wb::PropertyClass<SceneObject> sceneObjectClass(
+    std::function<void(SceneObject&)> rename,
+    std::function<std::optional<std::string>(const std::string&)> checkName) {
     wb::PropertyClass<Light> light;
     light.field("intensity", &Light::intensity, {.minimum = 0, .maximum = 10, .decimals = 2})
         .field("color", &Light::color, {.hdr = true})
@@ -364,11 +433,28 @@ wb::PropertyClass<SceneObject> sceneObjectClass(std::function<void(SceneObject&)
            [onRename = std::move(rename)](SceneObject& o, const wb::PropertyValue& v) {
                o.name = std::get<std::string>(v);
                if (onRename) onRename(o);
-           })
+           },
+           {.validate = [check = std::move(checkName)](const wb::PropertyValue& v) -> std::optional<std::string> {
+               const auto* name = std::get_if<std::string>(&v);
+               return name && check ? check(*name) : std::nullopt;
+           }})
         .field("description", &SceneObject::description,
                {.tooltip = "Notes on the object: Enter adds a line, Primary+Enter sets it"})
         .editor("text")
         .field("active", &SceneObject::active)
+        .editor("switch")
+        .property(
+            "showFrom", wb::PropertyType::Custom,
+            [](const SceneObject& o) { return wb::PropertyValue(wb::PropertyCustom{std::any(o.showFrom)}); },
+            [](SceneObject& o, const wb::PropertyValue& v) { o.showFrom = dateOf(v); },
+            {.tooltip = "Seasonal content: the first day the object is in the game (empty: always)",
+             .equals = [](const std::any& a, const std::any& b) {
+                 const auto* x = std::any_cast<std::optional<wb::Date>>(&a);
+                 const auto* y = std::any_cast<std::optional<wb::Date>>(&b);
+                 return x && y && *x == *y;
+             }},
+            "Shown from")
+        .editor("date")
         .field("layer", &SceneObject::layer, {.enumItems = layers})
         .array("tags", &SceneObject::tags, wb::PropertyMeta{.tooltip = "Labels to find the object by"})
         .property(
@@ -462,6 +548,7 @@ int main(int, char*[]) try {
     wb::Command& quitCmd = reg.add("file.quit", "&Quit", key("Primary+Q"));
     wb::Command& undoCmd = reg.add("edit.undo", "&Undo", key("Primary+Z"));
     wb::Command& redoCmd = reg.add("edit.redo", "&Redo", key("Primary+Shift+Z"));
+    wb::Command& renameCmd = reg.add("edit.rename", "Re&name...", key("F2"));
     wb::Command& toolbarCmd = reg.add("view.toolbar", "Show &Toolbar");
     toolbarCmd.setCheckable(true).setChecked(true);
     wb::Command& saveLayoutCmd = reg.add("view.layout.save", "Sa&ve Layout");
@@ -505,6 +592,8 @@ int main(int, char*[]) try {
     wb::Menu& editMenu = bar.addMenu("&Edit");
     editMenu.addCommand(undoCmd);
     editMenu.addCommand(redoCmd);
+    editMenu.addSeparator();
+    editMenu.addCommand(renameCmd);
     wb::Menu& viewMenu = bar.addMenu("&View");
     viewMenu.addCommand(toolbarCmd);
     viewMenu.addSeparator();
@@ -684,6 +773,8 @@ int main(int, char*[]) try {
     auto& grid = inspectorBody.add<wb::PropertyGrid>();
     grid.layout().stretch = 1;
     grid.setEditor("curve", curveEditor());
+    grid.setEditor("switch", switchEditor());
+    grid.setEditor("date", dateEditor());
 
     wb::DockPanel& project =
         space.addPanel("project", "Project", {"scene", wb::DockSide::Bottom, 0.3f});
@@ -961,15 +1052,56 @@ int main(int, char*[]) try {
     // The inspector edits the objects selected in the Hierarchy (in view order), through the
     // shell's undo stack; its Mesh field browses the same file system as Open.... Renaming an
     // object renames its Hierarchy item. Each committed edit is named on the status line.
-    const wb::PropertyClass<SceneObject> sceneClass =
-        sceneObjectClass([store](SceneObject& o) { store->setText(o.key, o.name); });
+    // The naming rule the Name field and Rename... share: why `name` cannot be given to the
+    // objects `renamed` (empty, one name for several objects, or another object's), else nullopt.
+    auto nameProblem = [&objectOf](std::string_view name,
+                                   const std::vector<SceneObject*>& renamed) -> std::optional<std::string> {
+        if (name.find_first_not_of(' ') == std::string_view::npos) return std::string("A name cannot be empty");
+        if (renamed.size() > 1) return std::string("Several objects cannot share one name");
+        for (const auto& [item, o] : objectOf)
+            if (o->name == name && std::ranges::find(renamed, o) == renamed.end())
+                return "Another object is named " + std::string(name);
+        return std::nullopt;
+    };
+    std::vector<SceneObject*> inspected;  // what the inspector shows (inspect keeps it)
+    const wb::PropertyClass<SceneObject> sceneClass = sceneObjectClass(
+        [store](SceneObject& o) { store->setText(o.key, o.name); },
+        [&nameProblem, &inspected](const std::string& name) { return nameProblem(name, inspected); });
     auto inspect = [&] {
         std::vector<SceneObject*> selected;
         for (std::size_t i = 0; i < tree.count(); ++i)
             if (const std::optional<wb::ItemKey> k = tree.keyOfIndex(i); k && tree.isSelected(*k))
                 if (const auto it = objectOf.find(*k); it != objectOf.end()) selected.push_back(it->second);
+        inspected = selected;
+        renameCmd.setEnabled(selected.size() == 1);
         grid.setProperties(sceneClass.bind(std::move(selected)));
     };
+    // Rename... (F2): the one inspected object's new name, asked in a dialog that refuses what
+    // the naming rule refuses (OK stays disabled and the reason shows). One undo entry.
+    wb::Dialog* renameDialog = nullptr;  // the last one opened (read by the smoke run)
+    renameCmd.onTriggered([&] {
+        if (inspected.size() != 1) return;
+        SceneObject* obj = inspected.front();
+        renameDialog = &wb::askText(
+            win, "Rename", "New name for " + obj->name, obj->name,
+            [&history, &say, &grid, &renameDialog, store, obj](std::optional<std::string> name) {
+                renameDialog = nullptr;  // it removes itself
+                if (!name || *name == obj->name) return;
+                auto setName = [&grid, store, obj](std::string n) {
+                    return [&grid, store, obj, n] {
+                        obj->name = n;
+                        store->setText(obj->key, n);
+                        grid.refresh();
+                    };
+                };
+                const std::string old = obj->name;
+                history.push("Rename " + old, setName(*name), setName(old));
+                say("Renamed " + old + " to " + *name);
+            },
+            {.maxLength = 64,
+             .validate = [&nameProblem, obj](std::string_view text) { return nameProblem(text, {obj}); },
+             .okText = "Rename"});
+    });
     grid.setUndoStack(&history);
     grid.setFileSystem(files);
     grid.onEditEnded([&say](const wb::PropertyEdit& e, bool committed) {
@@ -990,11 +1122,10 @@ int main(int, char*[]) try {
         wb::notify(win, "Saved.", {.kind = wb::ToastKind::Success});
     });
     quitCmd.onTriggered([&app, &win] {
-        wb::showMessage(win, "Quit", "Quit the editor shell?",
-                        {{"Quit", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}},
-                        [&app](int result) {
-                            if (result == wb::Dialog::Accepted) app.quit();
-                        });
+        // Cancel is the default: Enter keeps the editor open.
+        wb::confirm(win, "Quit", "Quit the editor shell?", [&app](bool quit) {
+            if (quit) app.quit();
+        }, "Quit", "Cancel", wb::ConfirmDefault::No);
     });
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
@@ -1009,12 +1140,15 @@ int main(int, char*[]) try {
     // its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the layout stays
     // in memory); the toolbar's overflow menu from the keyboard. Then, with the layout reset, the
     // inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
-    // undo entry) and Primary+Z, a name typed into Name, Main Camera added by Primary+click (the
-    // mixed Position X) and 5 typed into X, Tags' + clicked and element 2's grip dragged above
-    // element 0, the Tint popup's colour area pressed and the edit cancelled with Escape, Mesh's
-    // ... button and a double click on a .mesh file, an asset dragged from the Project list onto
-    // Mesh, "light" typed into the search field and cleared, and the Transform category
-    // collapsed and kept so for Directional Light. Then the file dialogs: Open... into a folder
+    // undo entry) and Primary+Z, a name typed into Name, Main Camera's name refused there and
+    // Escape, the Active Switch pressed and Undo, a date typed into Shown from and Undo, Rename...
+    // by F2 (an empty name and Main Camera's refused, then a new name, and Undo), Main Camera
+    // added by Primary+click (the mixed Position X) and 5 typed into X, Tags' + clicked and
+    // element 2's grip dragged above element 0, the Tint popup's colour area pressed and the edit
+    // cancelled with Escape, Mesh's ... button and a double click on a .mesh file, an asset
+    // dragged from the Project list onto Mesh, "light" typed into the search field and cleared,
+    // and the Transform category collapsed and kept so for Directional Light. Then the file
+    // dialogs: Open... into a folder
     // and onto a file, Save As... with a typed name, Open... cancelled with Escape, and the
     // dialog resized by its corner (the dialogs and Mesh's browse over the in-memory file
     // system). Then the TextEdits by real input: Notes' tab clicked, text typed, Enter, Primary+Z,
@@ -1530,8 +1664,10 @@ int main(int, char*[]) try {
             pointer(wb::PointerAction::Up, p, 0);
             ctx.update(0);
         };
-        const wb::Modifiers primaryMods =
-            ctx.appleModifiers() ? wb::Modifiers{.super = true} : wb::Modifiers{.ctrl = true};
+        // The key that makes Primary (wb::primaryIsCmd: Cmd with Apple modifiers, else Ctrl); the
+        // Context sets Modifiers::primary from it.
+        const bool cmd = wb::primaryIsCmd(ctx.appleModifiers());
+        const wb::Modifiers primaryMods{.ctrl = !cmd, .super = cmd};
         // The centre of the Hierarchy row of `item` (none when it has no row).
         auto treeRow = [&](wb::ItemKey item) -> std::optional<wb::Vec2> {
             for (std::size_t i = 0; i < tree.count(); ++i)
@@ -1607,6 +1743,96 @@ int main(int, char*[]) try {
             check(editor && playerObject.name == "Hero" && store->text(player, 0) == "Hero" &&
                       history.undoLabel() == "Edit Name",
                   "typing Hero and Enter into Name did not rename Player");
+        }
+
+        // The naming rule in the Name field: another object's name is refused (nothing is set,
+        // the field says why); Escape ends the refused edit and the field shows Hero again.
+        {
+            wb::PropertyRow* r = shownRow({"name"});
+            auto* editor = r ? dynamic_cast<wb::TextField*>(r->editor()) : nullptr;
+            if (editor) {
+                press(centreOf(*editor), 0);
+                editor->selectAll();
+                type("Main Camera");
+                sendKey(wb::Key::Enter, {});
+            }
+            check(editor && playerObject.name == "Hero" &&
+                      editor->invalidReason() == "Another object is named Main Camera",
+                  "Main Camera typed into Hero's Name was not refused with its reason");
+            sendKey(wb::Key::Escape, {});
+            check(editor && editor->invalidReason().empty() && editor->text() == "Hero" && playerObject.name == "Hero",
+                  "Escape did not end the refused Name edit");
+        }
+
+        // Active is a Switch (the "switch" editor): a press turns Player off as one undo entry,
+        // "Edit Active"; Undo turns it on again, in the object and the Switch.
+        {
+            wb::PropertyRow* r = shownRow({"active"});
+            auto* sw = r ? dynamic_cast<wb::Switch*>(r->editor()) : nullptr;
+            check(sw && sw->checked(), "Active does not show a Switch that is on");
+            if (sw) press(centreOf(*sw), 0);
+            check(sw && !playerObject.active && !sw->checked() && history.undoLabel() == "Edit Active",
+                  "a press on the Active Switch did not turn Player off as one undo entry");
+            undoCmd.trigger();
+            check(sw && playerObject.active && sw->checked(),
+                  "Undo did not turn Active back on in the object and its Switch");
+        }
+
+        // Shown from is a DateField (the "date" editor): empty ("Always"), then a typed date and
+        // Enter set it as one undo entry; Undo empties it again.
+        {
+            wb::PropertyRow* r = shownRow({"showFrom"});
+            auto* dateField = r ? dynamic_cast<wb::DateField*>(r->editor()) : nullptr;
+            check(dateField && !dateField->date() && dateField->textField().placeholder() == "Always",
+                  "Shown from does not show an empty DateField");
+            if (dateField) {
+                press(centreOf(dateField->textField()), 0);
+                type("2027-12-01");
+                sendKey(wb::Key::Enter, {});
+            }
+            check(dateField && playerObject.showFrom == wb::Date{2027, 12, 1} &&
+                      dateField->date() == playerObject.showFrom && history.undoLabel() == "Edit Shown from",
+                  "a date typed into Shown from and Enter did not set it as one undo entry");
+            undoCmd.trigger();
+            check(dateField && !playerObject.showFrom && !dateField->date(), "Undo did not empty Shown from");
+        }
+
+        // Rename... (F2) asks for Hero's new name: an empty name and Main Camera's are refused
+        // (Rename disabled, the reason under the field); "Hero 2" and Enter rename the object,
+        // its Hierarchy item and its Name field as one undo entry, and Undo brings Hero back.
+        {
+            sendKey(wb::Key::F2, {});
+            wb::Dialog* d = renameDialog && renameDialog->isOpen() ? renameDialog : nullptr;
+            const std::vector<wb::TextField*> fields =
+                d ? d->findChildren<wb::TextField>() : std::vector<wb::TextField*>{};
+            wb::Button* renameOk = d ? buttonIn(*d, "Rename") : nullptr;
+            wb::Label* reason = nullptr;
+            if (d)
+                for (wb::Label* l : d->findChildren<wb::Label>())
+                    if (l->tag() == "dialog-error") reason = l;
+            check(fields.size() == 1 && renameOk && reason && fields[0]->text() == "Hero" && renameOk->enabled() &&
+                      fields[0]->hasFocus(),
+                  "F2 did not open Rename with Hero's name in a focused field");
+            if (fields.size() == 1 && renameOk && reason) {
+                fields[0]->selectAll();
+                sendKey(wb::Key::Backspace, {});
+                check(!renameOk->enabled() && reason->text() == "A name cannot be empty",
+                      "Rename accepted an empty name");
+                type("Main Camera");
+                check(!renameOk->enabled() && reason->text() == "Another object is named Main Camera",
+                      "Rename accepted another object's name");
+                fields[0]->selectAll();
+                type("Hero 2");
+                check(renameOk->enabled() && reason->text().empty(), "Rename refused a free name");
+                sendKey(wb::Key::Enter, {});
+            }
+            check(playerObject.name == "Hero 2" && store->text(player, 0) == "Hero 2" &&
+                      textOf(grid.rowFor(Path{"name"})) == "Hero 2" && history.undoLabel() == "Rename Hero",
+                  "Rename did not rename Hero as one undo entry");
+            undoCmd.trigger();
+            check(playerObject.name == "Hero" && store->text(player, 0) == "Hero" &&
+                      textOf(grid.rowFor(Path{"name"})) == "Hero",
+                  "Undo did not bring the name Hero back");
         }
 
         // Primary+click on Main Camera inspects both; Position X differs (the dash), Z agrees.

@@ -10,7 +10,11 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
-  - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`).
+  - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
+  - message and input dialogs: `showMessage`, `askText`, `askNumber`, `askChoice` and `confirm` (`<widgetbox/dialog.hpp>`);
+  - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
+  - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
+  - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -204,6 +208,212 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
   - `setCardSize` and `resetPlacement` set the size and the placement from code.
   - Escape during a move or resize restores the card.
 
+### Message and input dialogs
+
+`<widgetbox/dialog.hpp>` has five functions that build a `Dialog` in a window's overlay, open it and return it. None of them blocks: the answer arrives through `done`.
+
+```cpp
+wb::showMessage(win, "Save?", "Save the changes?", {{"No", 0}, {"Yes", 1}},
+                [](int r) { if (r == 1) save(); });
+wb::confirm(win, "Delete", "Delete the file?", [](bool yes) { if (yes) remove(); },
+            "Delete", "Keep");
+wb::askText(win, "Rename", "Name:", current, [](std::optional<std::string> name) {
+    if (name) rename(*name);
+}, {.maxLength = 64, .validate = [](std::string_view s) -> std::optional<std::string> {
+        if (s.empty()) return "A name is needed";
+        return std::nullopt;
+    }});
+wb::askNumber(win, "Grid", "Cell size:", 16, 1, 256, [](std::optional<double> v) { if (v) setCell(*v); });
+wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
+              [](std::optional<std::size_t> i) { if (i) moveTo(*i); });
+```
+
+- **showMessage** shows a wrapping text and one button per `{text, result}` pair. The last button is the default: it takes focus and Enter clicks it. `done` gets the clicked button's result, or `Dialog::Rejected` for Escape, Back or gamepad B.
+- **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default, unless the last argument is `ConfirmDefault::No`: then the no button takes focus and Enter presses it, for a destructive question such as "Discard unsaved changes?". `done` gets true for yes, false for anything else.
+
+```cpp
+wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes) discard(); },
+            "Discard", "Cancel", wb::ConfirmDefault::No);
+```
+- **askText** shows a `TextField`, **askNumber** a `NumberField` with a range, and **askChoice** a single-selection `ListView` (min(items, 8) rows tall, at least 2). `done` gets the value, or `std::nullopt` on cancel.
+- **Validity.** OK is disabled while the value is invalid, and Enter then does nothing:
+  - askText: `InputOptions::validate` returns a message. It runs on the initial text and after every edit.
+  - askNumber: the text does not evaluate (the field takes expressions: "4*5" is 20) or is outside the range; then `validate`, if set.
+  - askChoice: no row is selected (always, for an empty list).
+
+  For askText and askNumber the message shows in red under the field, on a line that is kept one line tall while empty so the field doesn't move (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
+- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
+- **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
+- **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
+
+The `widgetbox_editor_shell` example's Edit > Rename... (F2) is an askText whose validator refuses an empty name and another object's; its inspector's Name field refuses the same names through the property grid's validator ([inspector guide](inspector.md), section 5, "Refusing an edit").
+
+### Buttons: alignment, trailing icons, checkable buttons and groups
+
+- **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right. The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button starts at the left and the text elides.
+- **Trailing icon.** `setTrailing(&child)` marks one child, already added to the button, to go after the text: a drop-down chevron, a shortcut badge, an external-link mark. The other children stay before the text. `setTrailing(nullptr)` clears the mark, and so does removing or moving the child. The accessible name is still the text.
+- **Checkable buttons.** `setCheckable(true)` turns a Button into a toggle button, such as a Like or Mute button:
+  - a click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled(bool)`, then `clicked`, then `activated`;
+  - `setChecked(bool)` sets it from code and emits no `toggled`;
+  - the Checked state drives the theme's `Button:checked` rules (in the built-in themes a primary-tinted background and a primary border; a `primary` or `danger` button darkens its own colour 30% toward black and keeps its border; hover and press still tint it);
+  - screen readers hear a toggle button with its on or off state.
+
+  Every Button also emits the `activated`, `doubleClicked` and `secondaryClicked` signals that any widget can have ([gestures guide](gestures.md), "Activation signals").
+
+  ```cpp
+  auto& like = row.add<wb::Button>("Like");
+  like.add<wb::Image>(heartIcon);
+  like.setCheckable(true);
+  like.toggled.connect([&](bool on) { track.setLiked(on); });
+  ```
+- **ButtonGroup** (`<widgetbox/button_group.hpp>`) ties checkable buttons together, for a segmented control or a toolbar's mode buttons. It is not a widget, so the buttons stay where they are in the tree.
+  - `add(button)` makes the button checkable; `remove(button)` takes it out.
+  - Exclusive by default: checking one unchecks the others, and clicking the checked one leaves it checked. `setExclusive(false)` lets each button toggle on its own.
+  - A user click in an exclusive group goes as with Radio: `toggled(false)` on the button the group unchecked, `toggled(true)` on the clicked one, then the group's `checkedChanged`, then `clicked`. `setChecked` from code emits no `toggled`.
+  - `checked()` is the checked button, or null.
+  - `checkedChanged(Button*)` fires with `checked()` whenever a button of the group is checked or unchecked, by the user or by `setChecked`, so one slot on the group follows both.
+  - A button that is destroyed leaves the group, and a group destroyed first leaves its buttons working on their own. A button joins one group at a time.
+
+  ```cpp
+  wb::ButtonGroup modes;  // lives as long as the screen, beside the widgets
+  for (const char* name : {"Move", "Rotate", "Scale"}) modes.add(bar.add<wb::Button>(name));
+  modes.buttons()[0]->setChecked(true);
+  modes.checkedChanged.connect([&](wb::Button* b) { if (b) setTool(b->text()); });
+  ```
+
+  The `widgetbox_media_player` example's Like and Mute are checkable buttons, and its sidebar and phone tab bar are ButtonGroups with the current page's button checked; the `widgetbox_dashboard` sidebar is one too.
+
+### Switch
+
+`Switch` is an on/off switch for a setting that applies at once, such as Wi-Fi or Music. It has Checkbox's API: `checked()`, `setChecked` (no signal), `text()`, `setText` and `toggled(bool)`.
+
+- A click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled`.
+- It draws a 36 x 20 track (part `track`), a 16 x 16 thumb (part `thumb`) inset 2 in it, an 8 gap, then the text. It measures {36 + 8 + text width, max(20, text height)} plus the padding.
+- The thumb slides each time it flips, over the `thumb` part's `transition` time and ease, from wherever it is: a flip mid-slide reverses from there, and hover, press or a theme change does not disturb it. It moves at once under Reduce Motion (`Context::reducedMotion()`) or with no transition. `thumbRect()` is where it is now.
+- In the built-in themes the track is the border colour, and the primary colour while on; the thumb is white with a shadow.
+- Screen readers hear a switch with its on or off state (`AccessRole::Switch`): AT-SPI's toggle button, AppKit's `AXSwitch` subrole, Android's `Switch` class, the Windows "toggle switch" (a Button with the Toggle pattern) and, from iOS 17, the toggle button trait.
+
+```cpp
+auto& music = settings.add<wb::Switch>("Music");
+music.setChecked(prefs.music);
+music.onToggle([&](bool on) { prefs.music = on; audio.setMusic(on); });
+```
+
+In the `widgetbox_editor_shell` example's inspector, Active is a Switch: a custom property-grid editor ([inspector guide](inspector.md), section 5).
+
+### Dates and the Calendar
+
+`Date` (`{year, month, day}`) and `TimeOfDay` (`{hour, minute, second}`) are plain values in `<widgetbox/date_time.hpp>`, with no time zone. `valid()` checks them; a Date does weekday (0 = Monday), `addDays`, `addMonths` and `addYears` (clamped to the month's length: January 31 + 1 month is February 28 or 29), `daysUntil`, ISO text (`toIso`, `fromIso`) and patterns such as `"D MMMM YYYY"` (`format`, `parse`). `Date::today()` and `TimeOfDay::now()` read the local clock. Month, weekday and AM/PM names are English until `setDateNames` replaces them for the whole process.
+
+A `TimeOfDay` has patterns too. `format` and `parse` take the tokens `HH` (00 to 23), `H` (0 to 23), `hh` (01 to 12), `h` (1 to 12), `mm`, `ss` and `A` (the AM or PM name from `DateNames::amPm`). Midnight is 12 AM and noon 12 PM. `parse` follows `Date::parse`'s rules: the longest token matches first, other characters must appear as they are, text left over or a field given twice is refused, and `A` ignores ASCII case. A 12-hour `hh` or `h` needs an `A`, and the pattern needs an hour (the minute and second default to 0):
+
+```cpp
+wb::TimeOfDay{14, 5}.format("HH:mm");           // "14:05"
+wb::TimeOfDay{0, 30}.format("h:mm A");          // "12:30 AM"
+wb::TimeOfDay::parse("2:05 pm", "h:mm A");      // 14:05:00
+```
+
+`Calendar` (`<widgetbox/calendar.hpp>`) is a month grid that picks one date:
+
+- `setDate` and `date()` hold the selection, which is always a valid date inside the range. `setRange(min, max)` limits it (nullopt for no limit; a min later than the max is swapped, and a selection outside is clamped). `setFirstWeekday` (0 = Monday, the default) and `setVisibleMonth` change the page. None of these emits.
+- The header shows the month and year between previous and next month buttons, which turn the page only. Below are the weekday names and always 6 rows of 7 days, so the size never jumps between months.
+- The user changes the date with a click on a day (a day of the month before or after turns the page), the arrows (a day, a week), Page Up and Page Down (a month; with Shift, a year) and Home and End (the ends of the week). Each change emits `dateChanged` once. Days outside the range are disabled: a move stops at the end of the range.
+- Enter, Space, gamepad A and a click on the selected day emit `dateActivated` (a date picker's "done"); `Widget::activated` follows. Inside a `Dialog` with a default button, Enter clicks that button instead, while Space still emits `dateActivated`. The gamepad D-pad moves focus between widgets, as elsewhere, not the selection.
+- While focused, the selected day draws the focus ring; when the page shows another month, the first selectable day of that month draws it.
+- Parts `header`, `weekday`, `day`, `today` and `outside`, each day drawn in its own states: `:checked` for the selection, `:hover`, `:pressed` and `:disabled` (outside the range). The buttons are `CalendarButton`s.
+- Screen readers get a `Grid` of `Cell`s, each named with its full date ("Tuesday 22 December 2026") and marked selected or disabled.
+
+```cpp
+auto& due = form.add<wb::Calendar>(task.due);
+due.setRange(wb::Date::today(), std::nullopt);  // no dates in the past
+due.onDateChanged([&](wb::Date d) { task.due = d; });
+due.onDateActivated([&](wb::Date) { popup.close(); });
+```
+
+### DateField and TimeField
+
+`DateField` (`<widgetbox/date_field.hpp>`) is a text field for a date with a button that opens a `Calendar` in a popup. Its value is `std::optional<wb::Date>`: nullopt while the field is empty.
+
+- `setDate`, `setFormat` (a `Date::format` pattern, default `"YYYY-MM-DD"`) and `setRange(min, max)` emit nothing. A date outside a new range is clamped into it.
+- Typing goes through the text field's edit gate, with a filter that keeps the digits, the pattern's other characters and, for a pattern with `MMM` or `MMMM`, the month names' letters.
+- Enter or focus leaving the field commits the text: an empty text commits nullopt, text that parses and lies in the range commits that date (rewritten as the format writes it), and `dateChanged` fires when the date changed.
+- Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected 2026-12-31)" (an example in the field's format), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
+- Down, Alt+Down, F4 (ComboBox's keys) or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus; a read-only text field never opens it. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape, F4, Alt+Up, Alt+Down or a press outside closes it and commits nothing. Focus goes back to the text field. Screen readers see the text field as expandable, with `Expand` and `Collapse`.
+- The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
+- `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
+
+`TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
+
+- Left and Right move between the segments, and a click picks one. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
+- Digits type into the current segment: two digits fill it and move to the next one, and a digit no two-digit value can start (a minute's 7) moves on at once. After a pause of `TimeField::kTypePause` seconds, or Left or Right, the next digit starts the segment afresh.
+- Each user change fires `timeChanged` once. `setTime` and the other setters emit nothing.
+- The current segment is drawn with the `segment` part's `:focus` rule while the field has focus. Screen readers get one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment` and `Decrement` step it.
+
+```cpp
+auto& due = form.add<wb::DateField>(task.due);
+due.setFormat("D MMM YYYY");
+due.setRange(wb::Date::today(), std::nullopt);
+due.onDateChanged([&](std::optional<wb::Date> d) { task.due = d; });
+
+auto& at = form.add<wb::TimeField>(task.time);
+at.setTwelveHour(true);
+at.onTimeChanged([&](wb::TimeOfDay t) { task.time = t; });
+```
+
+The `widgetbox_editor_shell` example's inspector edits an optional date (Shown from) with a DateField in a custom property-grid editor: an empty field is no date.
+
+### Tooltips
+
+`setTooltip("text")` gives any widget a plain tooltip: it shows after a mouse or pen rests on the widget (or a descendant without a tooltip of its own) for `Window::kTooltipDelay` (0.5 s), below the widget, centred, wrapped at `Window::kTooltipMaxWidth` (320). Two more kinds go in the same popup:
+
+- **Rich text.** `setTooltip(wb::RichText::parse("[b]Ctrl+S[/b] saves"))` shows the markup in a wrapped Label tagged `tooltip-text` (the built-in themes give it the tooltip's 12-unit text and colour). A plain text and a rich text replace each other, and an empty `RichText` clears the tooltip. `tooltip()` then returns the rich text's `plainText()`, which screen readers read as the widget's description and as the tooltip's name. `richTooltip()` returns the rich text, or null.
+- **Any widget.** `setTooltipContent(factory)` calls the factory each time the tooltip opens and shows the widget it returns, at most 320 wide inside the tooltip's padding. The widget is hidden when the tooltip hides and destroyed at the next update, so build it fresh from current data. It takes no input: clicks pass through it, as through every tooltip, and nothing in it takes focus. A factory that returns null shows no tooltip; one that throws shows none and the error comes out of the next `Context::update()`. An empty function clears it, and setting a new one hides a tooltip showing the old one. Content and a text may both be set: the content shows, and the text stays what screen readers read. A content-only tooltip gives screen readers nothing of its own to read for the widget, so set a short text as well. `setTooltipContent` returns the widget's own type in chains, as `setTooltip` does.
+
+On one widget a `tooltipAt` spot wins, then the content, then the rich text, then the plain text. The nearest widget with any kind of tooltip wins over its ancestors.
+
+**Programmatic tooltips.** `Window::showTooltip(anchor)` shows the anchor's own tooltip at once, with no hover and no delay. `showTooltip(anchor, "text")` shows a given text whatever the anchor has. Both use the hover placement and maximum width, and replace any tooltip that is showing or waiting. The tooltip stays until one of these happens:
+
+- the app calls `Window::hideTooltip()`, which runs no user code and is safe anywhere;
+- a hover opens another tooltip, which replaces it after the usual delay (moving the pointer, pressing, scrolling and typing leave it);
+- a modal (`pushModal`, such as a Dialog) opens and the anchor is outside it, which hides it;
+- the anchor is destroyed, hidden or moved to another window, which hides it.
+
+Disabling the anchor leaves it, and `showTooltip` works on a disabled anchor, so a disabled Submit button can say "Sending…". While a modal is up, `showTooltip` refuses anchors outside it. Changing the anchor's own tooltip (its text, rich text or content factory) rebuilds a tooltip that shows it in place, whatever opened it (a hover, focus or `showTooltip`), so a "Volume 40%" readout updated live during a drag stays up; clearing it hides the tooltip. A tooltip showing a given text keeps it. Touch never opens a hover tooltip, but `showTooltip` works on touch-only devices too, since the app calls it, for example from a long press or a help button.
+
+```cpp
+save.setTooltip(wb::RichText::parse("Save the file [prompt=Ctrl+S]"));
+chart.setTooltipContent([&] {
+    auto card = std::make_unique<wb::Column>();
+    card->add<wb::Label>(series.name());
+    card->add<wb::Label>(std::to_string(series.total()) + " total");
+    return card;
+});
+helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
+```
+
+**Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(true)` shows the focused widget's tooltip when focus moves by the keyboard or a gamepad (Tab, the arrows, the D-pad, so that `Window::focusVisible()` is true). It shows after the usual delay, below the widget, with the hover tooltip's precedence (content, then rich, then plain, of the widget or its nearest ancestor that has one). It hides on a focus change, a pointer press, the focus ring turning off, or a pointer move that starts a hover tooltip; other keys leave it. It never shows for pointer focus. One tooltip shows per window and the latest cause wins: keyboard focus cancels a waiting hover tooltip and replaces a shown one, and the pointer moving onto another tooltip replaces the focus tooltip. It's off by default.
+
+```cpp
+win.setTooltipOnFocus(true);  // the keyboard and the pad see the same cards as the mouse
+```
+
+**Refreshing the shown tooltip.** A new text or factory on the anchor rebuilds the shown tooltip by itself. When the factory stays the same but what it would build went out of date (the item in an inventory slot changed while its card shows), `Window::refreshTooltip()` rebuilds the tooltip that shows now, in place. It keeps the anchor, the cause (hover, keyboard or gamepad focus, or `showTooltip` with its text, spot and side), the placement and every hide rule; the content factory runs again, and a factory that now returns null hides it. `Window::tooltipAnchor()` is the anchor of the tooltip shown now, or null.
+
+```cpp
+inventory.changed.connect([&] { win.refreshTooltip(); });  // the open card shows the new item
+```
+
+**A tooltip at a spot.** `Window::showTooltip(anchor, spot, side)` shows the anchor's own tooltip at a rect inside it, such as a chart's data point, instead of below the whole widget. The rect is in the anchor's own frame, like a `TooltipSpot`'s rect. `side` is `TooltipSide::Below` (the default) or `TooltipSide::Above`, and the tooltip flips to the other side when that side has more room. The programmatic rules above all apply. Calling it again for the same anchor moves the tooltip to the new spot and side without rebuilding it, so it doesn't flicker and a content factory runs only once. To change what the card says, update the widgets the factory made:
+
+```cpp
+chart.setTooltipContent([&] { return makePointCard(); });  // runs once per show
+win.showTooltip(chart, chart.pointRect(i), wb::TooltipSide::Above);
+// Later, when the data moves: the same card, moved.
+win.showTooltip(chart, chart.pointRect(i), wb::TooltipSide::Above);
+```
+
+The `widgetbox_inventory` example's item card is each slot's tooltip content. The window shows it on a hover, and on keyboard and gamepad focus through `setTooltipOnFocus(true)`, so the example keeps no tooltip bookkeeping of its own; an inventory change calls `refreshTooltip()`, so an open card shows the new item. The `widgetbox_dashboard` example's `--tooltip` card is the traffic chart's tooltip content, pinned above a data point with `showTooltip(chart, spot, TooltipSide::Above)` and moved there again every frame.
+
 ### Text input rules
 
 A `TextField` or `TextEdit` can refuse an edit before it lands: a refused edit changes nothing (not the text, the caret, the selection or the undo history) and fires `rejected`. Apps no longer need to rewrite the text in `changed`, which moved the caret and filled the undo history.
@@ -240,7 +450,19 @@ What the checks never see:
 
 On a `TextEdit` the rules cover every input edit: typing, IME commits, paste, Enter and Tab, the find bar's Replace and Replace All, the input plug-ins and autocomplete. The max length counts the whole document (a line break is one character), and the validator gets the whole document's text, so both cost more on big documents: they are meant for chat boxes and notes. The filter also sees the line breaks and tabs that Enter and Tab insert: with `InputFilter::digits()`, Enter and Tab are refused. An edit at several selections is atomic: if one selection's part fails, or the total would pass the max length, the whole edit is refused, never trimmed. Structured edits, which come through `applyEdits` inside an input event (the plug-ins' line moves, duplicates, comment toggles, auto-indent and auto-close, a formatter, completion inserts and snippets), are atomic too: they bypass the character filter (they re-insert or rearrange text) and are never trimmed. They are refused whole, with `rejected` and no change (their selections are not applied), when the result passes the max length and has more characters than before (one that does not grow the text always passes), or when the validator refuses the result.
 
-A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Drag and drop into a text field does not exist yet, so it has no rules of its own.
+A trimmed edit (part of a paste or commit kept) applies, emits `changed` (TextEdit: `edited`), then `rejected`. Text dropped into a field goes through the same checks (next section).
+
+Text that passes the checks but still cannot be used (a date that does not exist, a name already taken) is marked rather than refused: `setInvalidReason("Not a date (expected 2026-12-31)")` (a `Widget` member, so any widget can be marked) gives the field `WidgetState::Invalid` (`:invalid` in theme files; the built-in themes draw the border in the danger colour) and makes the reason its accessibility description. An empty reason clears it. Nothing clears it by itself: the code that checks the text clears it when the text is fixed, as `DateField` does on its next commit. The input dialogs and the property grid's validators mark their fields this way.
+
+### Text drag and drop
+
+`TextField` and `TextEdit` drag and drop text through the session in `<widgetbox/drag_drop.hpp>`, with no code in the app:
+
+- **Dragging out.** A mouse or pen press inside the selection that moves past `kDragThreshold` drags the selected text (`kTextFormat`). A press that does not move places the caret where it went down, as a click always did. Touch never starts a text drag: a finger keeps its taps, holds and selection handles. A password field never drags. A read-only field drags a copy only. In a `TextEdit` with several selections, only the primary one is dragged.
+- **Dropping in.** A field takes plain-text drags: text from another application (the OS drop events run the same session), and in-app drags whose data holds `kTextFormat` and nothing else, as text fields' and editors' own drags and an app's plain-text drags do. A drag with formats of its own, such as an item view's rows (`kItemsFormat`) or an app's assets, is left to the widgets around the field, as before. While the drag is over it, a caret shows where the text would land (`dropCaret()`); the selection stays until the drop. The drop goes through the edit gate above as one undo step: a filter or max length trims it, and a refused drop changes nothing and fires `rejected`, as typing does. Then the field takes focus with one caret after the dropped text. Read-only and disabled fields refuse drops.
+- **Move or copy.** Within one widget the drop moves the text, or copies it with Ctrl (Option with Apple keys). A drop on the dragged selection, or at its edges, does nothing, and a move must pass the gate untrimmed, so it never loses text. Between widgets the drop copies, unless the source allows only a move. When a field's drag ends in a move to another widget (an app target that answers Move), the field deletes the dragged text as one undo step of its own.
+
+`setDropEnabled(false)` turns a field's drops off (it still drags out). A `DropHandler` set on the field with `setDropHandler` is authoritative: it alone answers, and the built-in text drop never runs. In a `PropertyGrid`, a row with `meta.acceptDrop` turns off its editor's text drops, so drags over the editor stay the row's.
 
 ### Read-only TextField
 

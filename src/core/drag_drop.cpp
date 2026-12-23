@@ -155,6 +155,10 @@ Widget& Widget::setDropHandler(DropHandler handler) {
 
 bool Widget::isDragSource() const { return dragHooks_ && dragHooks_->prepare; }
 
+bool Widget::hasDropHandler() const {
+    return dragHooks_ && (dragHooks_->handler.over || dragHooks_->handler.leave || dragHooks_->handler.drop);
+}
+
 // The callbacks are copied before they run, so one may replace the handler.
 DropAction Widget::dragOver(const DragEvent& e) {
     if (!dragHooks_ || !dragHooks_->handler.over) return DropAction::Ignore;
@@ -440,7 +444,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
             s->captured = false;
         }
     }
-    w.hideTooltip();
+    w.hideHoverTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
     dragShowPreview(*s);
     // The drag claims the pointer: its recognisers fail (a begun one is Cancelled).
@@ -494,7 +498,7 @@ bool Context::startStickyDrag(Widget& source, DragData data, DragOptions options
     drag_ = s;
     // Hover and tooltips are suppressed while it runs (a held press keeps its own hover).
     for (Window* x : windowPtrs_) {
-        x->hideTooltip();
+        x->hideHoverTooltip();
         if (x->hoverOwner_ && x->hoverOwner_->type != PointerType::Touch && x->mayHover(*x->hoverOwner_))
             x->setHover(nullptr, *x->hoverOwner_);
     }
@@ -584,7 +588,7 @@ void Context::dragMoveTo(DragSession& s, DragSpot spot) {
             pv->remove(Transition::Immediate);
         }
         s.current = spot.window;
-        s.current->hideTooltip();
+        s.current->hideHoverTooltip();
     }
     s.pos = spot.pos;
     s.placed = true;

@@ -60,6 +60,7 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
     static final int F_READ_ONLY = 1 << 10;
     static final int F_PASSWORD = 1 << 12;
     static final int F_MULTILINE = 1 << 13;
+    static final int F_INVALID = 1 << 14;
     static final int F_EDITABLE_TEXT = 1 << 16;
     static final int F_IMAGE = 1 << 17;
     static final int F_HEADER = 1 << 18;
@@ -140,6 +141,7 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
             if (!value.isEmpty() && Build.VERSION.SDK_INT >= 30) Api30.setStateDescription(info, value);
         }
         info.setPassword((flags & F_PASSWORD) != 0);
+        info.setContentInvalid((flags & F_INVALID) != 0);
         info.setCheckable((flags & F_CHECKABLE) != 0);
         info.setChecked((flags & F_CHECKED) != 0);
         info.setEnabled((flags & F_DISABLED) == 0);

@@ -185,6 +185,12 @@ bool redirectable(const Event& e) {
            std::holds_alternative<GamepadAxisEvent>(e);
 }
 
+// Modifiers::primary by the Context's Apple setting at delivery, whatever was queued.
+void fillPrimary(Event& e, bool apple) {
+    if (auto* k = std::get_if<KeyEvent>(&e)) k->mods.primary = primaryModifier(k->mods, apple);
+    else if (auto* p = std::get_if<PointerEvent>(&e)) p->mods.primary = primaryModifier(p->mods, apple);
+}
+
 constexpr float kStickSwitch = 0.5f;
 constexpr float kMouseSwitchTravel = 8.0f;  // layout units
 
@@ -248,6 +254,7 @@ void Context::routeEvents() {
                     routeGamepadDevice(*d);
                     continue;
                 }
+                fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (it == windowPtrs_.end()) {
@@ -327,7 +334,7 @@ bool Window::escapeInputBlock() {
 void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner, std::function<void()> onEscape) {
     if (!owner) return;
     w.inputBlocks_.push_back({std::move(owner), std::move(onEscape)});
-    w.hideTooltip();
+    w.hideHoverTooltip();
     w.disarmTouchHolds();
     if (w.gestureArena_) {
         w.gestureArena_->dropIn(*w.rootPtr_, false);
@@ -365,7 +372,7 @@ void Window::routeEvent(const Event& e, WindowId padWindow) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             ScrollEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
-            hideTooltip();
+            hideHoverTooltip();
             if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
         } else if constexpr (std::is_same_v<T, OsDropEvent>) {
             // Files or text dragged in from the OS: the drag session's, never a widget's.
@@ -706,15 +713,32 @@ void Window::dropCapturesIn(Widget& w, bool silent) {
 }
 
 void Window::onSubtreeUnavailable(Widget& w, bool silent) {
+    // Taken before anything that may run user code, so a nested call never sees it.
+    const bool byDisable = std::exchange(unavailableByDisable_, false) && !silent;
     scopesDirty_ = true;  // a player scope inside may be going (never left dangling in the cache)
     // Its recognisers stop silently (no user code), and so do the touch holds inside it.
     if (gestureArena_) gestureArena_->dropIn(w, silent);
     disarmTouchHoldsIn(w);
     forgetAvoidanceIn(w);  // keyboard avoidance's saved ScrollAreas and target
-    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused).
-    // A tooltip source going away hides the tooltip and cancels its timer.
-    if (silent && within(tooltip_, w)) tooltip_ = nullptr;
-    if (within(tooltipSource_, w)) hideTooltip();
+    // The tooltip pointer is forgotten when the tooltip is destroyed (a hidden one is reused),
+    // and so is its content widget's; a tooltip hidden from outside (the overlay) forgets its
+    // programmatic anchor and retires its content. A tooltip source going away hides the hover
+    // tooltip and cancels its timer; a programmatic anchor going away hides that tooltip.
+    if (silent && within(tooltip_, w)) {
+        tooltip_ = nullptr;
+        tooltipContent_ = nullptr;
+        tooltipProgAnchor_ = nullptr;
+        tooltipProgText_.reset();
+        tooltipFocusAnchor_ = nullptr;
+    }
+    if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
+    if (within(tooltipSource_, w)) hideHoverTooltip();
+    // A focus tooltip's widget going (removed, hidden, disabled, moved) hides it.
+    if (within(focusTipSource_, w) || within(tooltipFocusAnchor_, w)) hideFocusTooltip();
+    // Only removal, hiding or a window change take a programmatic tooltip away, not disabling.
+    if (within(tooltipProgAnchor_, w) && !byDisable) dropProgrammaticTooltip();
+    if (tooltip_ && within(tooltip_, w) && (tooltipProgAnchor_ || tooltipFocusAnchor_ || tooltipContent_))
+        hideTooltipPopup();
     if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
@@ -898,8 +922,9 @@ void Window::disarmTouchHoldsOutsideModal() {
     });
 }
 
-Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu) {
+Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*& menu, bool* secondary) {
     menu = nullptr;
+    if (secondary) *secondary = false;
     if (target.window_ != this || ctx_->removalPending(target)) return nullptr;
     struct WalkScope {  // contextMenuFor runs no user code: nothing re-enters this walk
         bool& flag;
@@ -912,13 +937,20 @@ Widget* Window::touchHoldOwner(Widget& target, Vec2 point, bool handlers, Menu*&
         const std::optional<Vec2> local = w->mapFromWindow(point);
         if (!local) continue;
         if (handlers && w->acceptsTouchHold(*local)) return w;
-        const std::optional<Menu*> pick = w->contextMenuFor(target, local);
-        if (!pick) continue;
-        Menu* m = *pick;
-        if (!m) return nullptr;  // this widget opens nothing here
-        if (!showsContextMenu(target, *m)) continue;  // as openContextMenu
-        menu = m;
-        return w;
+        if (const std::optional<Menu*> pick = w->contextMenuFor(target, local)) {
+            Menu* m = *pick;
+            if (!m) return nullptr;  // this widget opens nothing here
+            if (showsContextMenu(target, *m)) {
+                menu = m;
+                return w;
+            }
+            // A menu that would not open (as openContextMenu) counts as none.
+        }
+        // A long press as a secondary click (Widget::secondaryClicked), while one is wanted.
+        if (handlers && secondary && w->takesActivation() && w->secondaryClicked.size() > 0) {
+            *secondary = true;
+            return w;
+        }
     }
     return nullptr;
 }
@@ -937,10 +969,12 @@ void Window::armTouchHold(const PointerEvent& e, Widget& target) {
     for (const Widget* w = &target; w && continuousDown_; w = w->parent_)
         if (w == continuousDown_) return;
     Menu* menu = nullptr;
-    Widget* const owner = touchHoldOwner(target, e.pos, true, menu);
+    bool secondary = false;
+    Widget* const owner = touchHoldOwner(target, e.pos, true, menu, &secondary);
     if (!owner) return;  // nothing on the path wants a hold: no timer
     const std::uint64_t id = e.pointerId;
     touchHolds_.push_back({id, &target, menu ? nullptr : owner, e.pos, e});
+    touchHolds_.back().secondary = secondary;
     touchHolds_.back().timer =
         ctx_->addTimer(ctx_->gestureSettings().longPressSeconds, [this, id] { touchHoldDeadline(id); });
 }
@@ -966,6 +1000,25 @@ void Window::touchHoldDeadline(std::uint64_t id) {
         return;
     }
     Context::DispatchGuard guard(*ctx_);
+    if (h.secondary) {
+        disarmTouchHold(id);
+        Menu* none = nullptr;
+        bool still = false;
+        if (ctx_->removalPending(*h.handler) || touchHoldOwner(*h.target, h.last.pos, true, none, &still) != h.handler ||
+            !still)
+            return;
+        // A drag press of the finger wins (a hold then a move drags): no secondary click.
+        if (detail::GestureArena::dragPressPending(*this, PointerType::Touch, id)) return;
+        claimHeldTouch(*h.target, id);
+        // The finger clicks nothing more: its capturer gets one Cancel, and the rest of it is
+        // ignored until its Up (as for a menu hold).
+        cancelForGesture(key, h.last.pos);
+        if (findCapture(key) == captures_.end()) captures_.push_back({key, nullptr, buttonBit(0), false});
+        if (h.handler->window_ != this || ctx_->removalPending(*h.handler)) return;
+        ctx_->haptic(HapticFeedback::Medium);
+        h.handler->emitPointerActivation(h.handler->secondaryClicked, h.last.pos);
+        return;
+    }
     if (h.handler) {
         disarmTouchHold(id);
         Menu* none = nullptr;
@@ -1160,7 +1213,7 @@ void Window::routePointer(const PointerEvent& in) {
         detail::chainTransformed(*cap->widget) && !cap->widget->mapFromWindow(e.pos)) {
         Widget* lost = std::exchange(cap->widget, nullptr);
         refreshPressed(*lost);
-        if (within(tooltipSource_, *lost)) hideTooltip();  // as for a hidden capturer
+        if (within(tooltipSource_, *lost)) hideHoverTooltip();  // as for a hidden capturer
         if (!touch) {
             if (hoverOwner_ == key && hover_ && within(hover_, *lost)) setHover(nullptr, key);
             rehoverOnRelease_ = key;
@@ -1172,7 +1225,7 @@ void Window::routePointer(const PointerEvent& in) {
     switch (e.action) {
     case PointerAction::Down: {
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();
-        hideTooltip();
+        hideHoverTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
         if (!ctx_->pressObservers_.empty()) {
             // An observer may not change the list (press_hook.hpp); the bound is only a guard.
@@ -1258,6 +1311,13 @@ void Window::routePointer(const PointerEvent& in) {
         if (touch && e.button == 0 && target->window_ == this && !ctx_->removalPending(*target))
             armTouchHold(e, *target);
         continuousDown_ = nullptr;
+        // A double click's second Down (Widget::doubleClicked): after the Down's handlers, on the
+        // widget it hit while that widget still holds the press.
+        if (e.button == 0 && e.clicks == 2) {
+            cap = findCapture(key);
+            if (cap != captures_.end() && cap->widget == target && target->window_ == this)
+                target->emitPointerActivation(target->doubleClicked, e.pos);
+        }
         return;
     }
     case PointerAction::Move: {
@@ -1274,6 +1334,14 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* target = enabledOrNull(hitTest(e.pos, e.type));
         if (!touch && mayHover(key)) {
             const bool sameHover = target && hover_ == target;
+            // A hover tooltip this move starts ends a focus tooltip (setTooltipOnFocus).
+            struct ByMove {
+                bool& flag;
+                explicit ByMove(bool& f) : flag(f) { flag = true; }
+                ~ByMove() { flag = false; }
+                ByMove(const ByMove&) = delete;
+                ByMove& operator=(const ByMove&) = delete;
+            } byMove(hoverByMove_);
             setHover(target, key);
             // Over the same widget, a per-position tooltip (Widget::tooltipAt) may change.
             if (sameHover) hoverMovedForTooltip(target, key, e.pos);
@@ -1319,14 +1387,23 @@ void Window::routePointer(const PointerEvent& in) {
         bool stillCaptured = now == c;
         if (stillCaptured && e.action == PointerAction::Up && e.button == 0)
             cap->primaryInside = c->visibleAt(e.pos);
+        // A secondary click (Widget::secondaryClicked): the right button released inside the
+        // widget that still holds its press.
+        const bool secondary =
+            stillCaptured && e.action == PointerAction::Up && e.button == 2 && c->visibleAt(e.pos);
         cap->buttons = e.action == PointerAction::Cancel ? 0 : cap->buttons & ~bit;
-        if (cap->buttons) return;  // other buttons are still held: the capture continues
+        if (cap->buttons) {  // other buttons are still held: the capture continues
+            if (secondary) c->emitPointerActivation(c->secondaryClicked, e.pos);
+            return;
+        }
         const bool click = cap->primary && cap->primaryInside;
         captures_.erase(cap);
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();  // dropped by a handler: re-hovers below
         if (now) refreshPressed(*now);
-        if (stillCaptured && e.action == PointerAction::Up && click && !ctx_->removalPending(*c))
-            c->activate();
+        if (stillCaptured && e.action == PointerAction::Up && click && c->activateOnClick_ &&
+            !ctx_->removalPending(*c))
+            c->runActivate();
+        if (secondary && c->window_ == this) c->emitPointerActivation(c->secondaryClicked, e.pos);
         if (touch) {
             if (hoverOwner_ == key) setHover(nullptr, key);
         } else {

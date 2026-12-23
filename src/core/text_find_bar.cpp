@@ -20,19 +20,14 @@ namespace wb {
 
 namespace detail {
 
-// A find bar toggle ("Aa", "W", ".*"): a Button that flips its Checked state when activated.
+// A find bar toggle ("Aa", "W", ".*"): a checkable Button of its own type (theme rules for
+// Button do not reach it).
 class FindToggle : public Button {
 public:
-    explicit FindToggle(std::string text) : Button(std::move(text)) {}
-    bool on() const { return state().has(WidgetState::Checked); }
-    void setOn(bool v) { setCheckedState(v); }
+    explicit FindToggle(std::string text) : Button(std::move(text)) { setCheckable(true); }
+    bool on() const { return checked(); }
+    void setOn(bool v) { setChecked(v); }
     std::string_view typeName() const override { return "FindToggle"; }
-
-protected:
-    void activate() override {
-        setOn(!on());
-        Button::activate();
-    }
 };
 
 // The bar's find and replace fields: a TextField (same typeName and theming) that first offers
@@ -168,7 +163,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
         [this, act](const std::string&) { act([this](TextEdit::Impl& e) { e.replaceCurrent(replace_->text()); })(); });
     // P16: what TextField would take for itself (Enter with modifiers submits there).
     find.keys = [this, act](const KeyEvent& k) {
-        const bool primaryAlt = (k.mods.ctrl || k.mods.super) && k.mods.alt;
+        const bool primaryAlt = k.mods.primary && k.mods.alt;
         if (k.key == Key::Enter && primaryAlt) {
             act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); })();
             return true;
@@ -182,7 +177,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
         return false;
     };
     replace.keys = [this, act](const KeyEvent& k) {
-        if (k.key == Key::Enter && (k.mods.ctrl || k.mods.super) && k.mods.alt) {
+        if (k.key == Key::Enter && k.mods.primary && k.mods.alt) {
             act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); })();
             return true;
         }
@@ -272,7 +267,7 @@ bool TextFindBar::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down) return false;
     TextEdit::Impl& d = *owner_.impl_;
-    const bool primary = (k->mods.ctrl || k->mods.super) && !k->mods.alt;
+    const bool primary = k->mods.primary && !k->mods.alt;
     const bool altOnly = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
     switch (k->key) {
     case Key::Escape:
@@ -309,7 +304,7 @@ bool TextFindBar::handleEvent(const Event& e) {
         d.barAction([&d, fwd = !k->mods.shift] { d.findStep(fwd); });
         return true;
     case Key::Enter:
-        if (!((k->mods.ctrl || k->mods.super) && k->mods.alt)) return false;
+        if (!(k->mods.primary && k->mods.alt)) return false;
         d.barAction([this, &d] { d.replaceAll(replace_->text()); });
         return true;
     default: return false;

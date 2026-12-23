@@ -304,7 +304,7 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
 // Pure: every node atspiInterfaces can give Text is one the bridge tracks (isTextRole), and an
 // editable one has it even empty and unnamed.
 TEST_CASE("AT-SPI text: the tracked roles cover every Text interface") {
-    for (int i = 0; i <= static_cast<int>(AccessRole::Tooltip); ++i) {
+    for (int i = 0; i <= static_cast<int>(AccessRole::Switch); ++i) {
         AccessInfo info;
         info.role = static_cast<AccessRole>(i);
         info.name = "n";
@@ -360,7 +360,8 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     auto& ok = rig.canvas.add<Button>("OK");
     int clicks = 0;
     ok.onClick([&] { ++clicks; });
-    at(rig.canvas.add<Checkbox>("Loud"), 0, 40);
+    at(rig.canvas.add<Checkbox>("Loud"), 0, 40).setInvalidReason("Too loud");
+    at(rig.canvas.add<Switch>("Wi-Fi"), 0, 120);
     auto& slider = at(rig.canvas.add<Slider>(0.0f, 10.0f, 5.0f), 0, 80);
     slider.setStep(1.0f);
     nd::forceScreenReaderForTesting(*rig.platform, true);
@@ -399,6 +400,13 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     button.role = AccessRole::Button;
     CHECK(c.u32(okPath, kAccessible, "GetRole") == nd::atspiRole(button));
     CHECK(c.str(okPath, kAccessible, "GetRoleName") == "push button");
+    // The Switch reports a toggle button and its name.
+    {
+        const std::string switchPath = rig.pathOf("Wi-Fi");
+        REQUIRE_FALSE(switchPath.empty());
+        CHECK(c.u32(switchPath, kAccessible, "GetRole") == 62u);  // ATSPI_ROLE_TOGGLE_BUTTON
+        CHECK(c.str(switchPath, kAccessible, "GetRoleName") == "toggle button");
+    }
     {
         dbus::Message reply = c.call(okPath, kAccessible, "GetState");
         REQUIRE(reply);
@@ -408,6 +416,23 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
         REQUIRE(r.readU32(low));
         CHECK((low & (1u << nd::atspi_state::kEnabled)) != 0u);
         CHECK((low & (1u << nd::atspi_state::kShowing)) != 0u);
+        std::uint32_t high = 0;
+        REQUIRE(r.readU32(high));
+        CHECK((high & (1u << (nd::atspi_state::kInvalidEntry - 32))) == 0u);
+    }
+    // The checkbox with an invalid reason: INVALID_ENTRY, and the reason as its description.
+    {
+        const std::string loudPath = rig.pathOf("Loud");
+        REQUIRE_FALSE(loudPath.empty());
+        dbus::Message reply = c.call(loudPath, kAccessible, "GetState");
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        REQUIRE(r.enterArray());
+        std::uint32_t low = 0, high = 0;
+        REQUIRE(r.readU32(low));
+        REQUIRE(r.readU32(high));
+        CHECK((high & (1u << (nd::atspi_state::kInvalidEntry - 32))) != 0u);
+        CHECK(c.strProperty(loudPath, kAccessible, "Description") == "Too loud");
     }
     {
         dbus::Message reply = c.call(okPath, "org.a11y.atspi.Action", "GetName", [](dbus::Writer& w) { w.i32(0); });
@@ -761,6 +786,19 @@ TEST_CASE("AT-SPI: state, name, value and modal signals") {
     CHECK(selected->detail1 == 1);
     CHECK(selected->path == rig.pathOf("Row"));
     CHECK(names == 0);
+
+    // An invalid reason: invalid-entry on, then off.
+    box.setInvalidReason("Must agree");
+    const std::optional<AtspiEvent> invalid =
+        waitFor([](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "invalid-entry"; });
+    REQUIRE(invalid);
+    CHECK(invalid->detail1 == 1);
+    CHECK(invalid->path == rig.pathOf("Agree"));
+    box.setInvalidReason({});
+    const std::optional<AtspiEvent> valid =
+        waitFor([](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "invalid-entry"; });
+    REQUIRE(valid);
+    CHECK(valid->detail1 == 0);
 
     // A real rename: accessible-name with the new name.
     section.rename("Chapter");

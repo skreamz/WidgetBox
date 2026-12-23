@@ -26,12 +26,29 @@ Button {
 }
 // Relative tints, applied over whatever the type and tag rules produced. Hovered and pressed
 // together apply both, hover first.
+// A checked checkable Button: a quarter of the way to the primary colour, with a primary border.
+// Before :hover and :pressed, which tint it like any other background.
+Button:checked { background: mix($primary, 25%); border-color: $primary }
 Button:hover { background: mix($hover-tint, $hover-amount) }
 Button:pressed { background: mix($press-tint, $press-amount) }
 Button:disabled { color: $text-muted; shadow: none }
+// A value it cannot accept (a PropertyGrid editor's refused edit): after the checked, hover and
+// focus rules, so it shows through them.
+Button:invalid { border-color: $danger }
 // Tagged buttons keep their colour in every state: the state mixes tint it.
 Button.primary { background: $primary; color: $on-primary; border-color: $primary }
 Button.danger { background: $danger; color: $on-primary; border-color: $danger }
+// A checked tagged button: its own colour again (the primary tint of Button:checked would hide
+// on primary and muddy danger), 30% toward black, in its own colour's border. These outrank
+// :hover and :pressed, so the compound rules tint it again.
+Button.primary:checked { background: $primary; border-color: $primary }
+Button.primary:checked { background: mix(black, 30%) }
+Button.primary:checked:hover { background: mix($hover-tint, $hover-amount) }
+Button.primary:checked:pressed { background: mix($press-tint, $press-amount) }
+Button.danger:checked { background: $danger; border-color: $danger }
+Button.danger:checked { background: mix(black, 30%) }
+Button.danger:checked:hover { background: mix($hover-tint, $hover-amount) }
+Button.danger:checked:pressed { background: mix($press-tint, $press-amount) }
 // A touch control's button looks like a Button.
 TouchButton {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
@@ -61,6 +78,7 @@ Checkbox::indicator:checked { background: $primary; border-color: $primary }
 Checkbox::indicator:pressed { background: mix($press-tint, $press-amount) }
 // Disabled: no hover border, and a checked box drops the primary fill.
 Checkbox::indicator:disabled { border-color: $border }
+Checkbox::indicator:invalid { border-color: $danger }  // a refused value (a PropertyGrid editor)
 Checkbox::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
 // An indeterminate Checkbox's box: the primary fill with an on-primary dash.
 Checkbox::mixed {
@@ -79,7 +97,21 @@ Radio::indicator:hover { border-color: $text-muted }
 Radio::indicator:checked { background: $primary; border-color: $primary }
 Radio::indicator:pressed { background: mix($press-tint, $press-amount) }
 Radio::indicator:disabled { border-color: $border }
+Radio::indicator:invalid { border-color: $danger }
 Radio::indicator:checked:disabled { background: $border; color: $text-muted; border-color: $border }
+
+// Switch: transparent like Checkbox; a border-coloured pill track that takes the primary colour
+// when on, and a white thumb that slides on its own transition (the checked one). Disabled, an
+// on track drops the primary fill as a checked box does.
+Switch { background: transparent; color: $text; radius: $radius-sm; padding: 2 0 }
+Switch:disabled { color: $text-muted }
+Switch::track { background: $border; radius: 10; transition: $transition }
+Switch::track:checked { background: $primary }
+Switch::track:hover { background: mix($hover-tint, $hover-amount) }
+Switch::track:pressed { background: mix($press-tint, $press-amount) }
+Switch::track:checked:disabled { background: $border }
+Switch::thumb { background: white; radius: 8; shadow: $elevation-1; transition: $transition }
+Switch::thumb:disabled { background: $text-muted; shadow: none }
 
 // Tracks use the border colour: surface-raised is white in the light theme, so a track on a
 // Panel (surface, also white) would not show.
@@ -110,6 +142,8 @@ DragLabel { background: transparent; color: $text }
 DragLabel:pressed { color: $primary }
 // A file dialog's status line (a listing error, a folder that cannot be made).
 Label.file-error { color: $danger }
+// An input dialog's error line (askText, askNumber: why OK is disabled).
+Label.dialog-error { color: $danger }
 
 // Hover comes before focus, so a hovered focused field shows the focus border.
 TextField {
@@ -120,6 +154,7 @@ TextField:hover { border-color: $text-muted }
 TextField:focus { border-color: $primary }
 TextField:disabled { color: $text-muted }
 TextField:readonly { background: $surface }  // read-only: nothing to type into
+TextField:invalid { border-color: $danger }  // text it cannot accept, through focus and hover
 TextField::selection { background: alpha($primary, 40%) }
 TextField::placeholder { color: $text-muted }
 // A subclass with its own type name repeats TextField's rules.
@@ -131,6 +166,7 @@ NumberField:hover { border-color: $text-muted }
 NumberField:focus { border-color: $primary }
 NumberField:disabled { color: $text-muted }
 NumberField:readonly { background: $surface }
+NumberField:invalid { border-color: $danger }
 NumberField::selection { background: alpha($primary, 40%) }
 NumberField::placeholder { color: $text-muted }
 ComboBox {
@@ -141,6 +177,7 @@ ComboBox:hover { border-color: $text-muted }
 ComboBox:focus { border-color: $primary }
 ComboBox:disabled { color: $text-muted }
 ComboBox:readonly { background: $surface }
+ComboBox:invalid { border-color: $danger }
 ComboBox::selection { background: alpha($primary, 40%) }
 ComboBox::placeholder { color: $text-muted }
 // The text editor (2e): TextField's look, its own scrollbar thumbs, and the current line, find
@@ -152,6 +189,7 @@ TextEdit {
 TextEdit:hover { border-color: $text-muted }
 TextEdit:focus { border-color: $primary }
 TextEdit:disabled { color: $text-muted }
+TextEdit:invalid { border-color: $danger }  // a refused value
 TextEdit::thumb { background: alpha($text-muted, 50%); radius: 3 }
 TextEdit::thumb:hover { background: alpha($text-muted, 70%) }
 TextEdit::selection { background: alpha($primary, 40%) }
@@ -205,6 +243,7 @@ Dropdown {
 Dropdown:hover { background: mix($hover-tint, $hover-amount) }
 Dropdown:pressed { background: mix($press-tint, $press-amount) }
 Dropdown:disabled { color: $text-muted }
+Dropdown:invalid { border-color: $danger }  // a refused value
 Dropdown::arrow { color: $text-muted }
 Dropdown::placeholder { color: $text-muted }
 DropdownItem { background: transparent; radius: $radius-sm; padding: $item-pad-y $item-pad-x; transition: $transition }
@@ -215,6 +254,8 @@ Tooltip {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
   radius: $radius-sm; padding: 4 $item-pad-x; shadow: $elevation-2; font-size: 12;
 }
+// A rich tooltip's text (Widget::setTooltip(RichText)): the tooltip's text look.
+Label.tooltip-text { color: $text; font-size: 12 }
 // The Dropdown list and other popups.
 Popup {
   background: $surface-raised; border-color: $border; border-width: 1; radius: $radius-md;
@@ -365,6 +406,65 @@ TabBar::close:hover { background: alpha($primary, 20%); color: $text }
 TabBar::overflow { color: $text-muted }
 TabBar::insert { background: $primary }
 TabView { background: $surface }
+// Calendar (batch 7): a card with no ring of its own (the selected day draws it), a muted
+// weekday row, and days that snap between looks as grid cells do: a highlight under the
+// pointer, the selection filled with the primary colour, today outlined in it, the days of the
+// months around muted, and days outside the range dimmer than the rest. The month buttons are
+// flat, as ToolButtons.
+Calendar { background: $surface; color: $text; radius: $radius-md; padding: 8; focus-ring: none }
+Calendar::header { color: $text; padding: $item-pad-y $item-pad-x }
+Calendar::header:disabled { color: $text-muted }
+Calendar::weekday { color: $text-muted; padding: $item-pad-y 0 }
+Calendar::day { background: transparent; color: $text; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
+Calendar::day:hover { background: alpha($primary, 20%) }
+Calendar::day:pressed { background: mix($press-tint, $press-amount) }
+Calendar::day:checked { background: $primary; color: $on-primary }
+Calendar::day:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::day:checked:pressed { background: mix($press-tint, $press-amount) }
+Calendar::day:disabled { color: $text-muted }
+Calendar::day:checked:disabled { background: $border; color: $text-muted }
+Calendar::today { background: transparent; color: $text; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
+Calendar::today:hover { background: alpha($primary, 20%) }
+Calendar::today:pressed { background: mix($press-tint, $press-amount) }
+Calendar::today:checked { background: $primary; color: $on-primary }
+Calendar::today:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::today:checked:pressed { background: mix($press-tint, $press-amount) }
+Calendar::today:disabled { color: $text-muted }
+Calendar::today:checked:disabled { background: $border; color: $text-muted }
+Calendar::outside { background: transparent; color: $text-muted; radius: $radius-sm; focus-ring: 2 0 $focus-ring }
+Calendar::outside:hover { background: alpha($primary, 20%) }
+Calendar::outside:pressed { background: mix($press-tint, $press-amount) }
+Calendar::outside:checked { background: $primary; color: $on-primary }
+Calendar::outside:checked:hover { background: mix($hover-tint, $hover-amount) }
+Calendar::outside:checked:pressed { background: mix($press-tint, $press-amount) }
+Calendar::outside:disabled { color: $border }
+Calendar::outside:checked:disabled { background: $border; color: $text-muted }
+Calendar::today { color: $primary; border-color: $primary; border-width: 1 }
+Calendar::today:checked { color: $on-primary }
+Calendar::today:disabled { color: $text-muted; border-color: $border }
+CalendarButton { background: transparent; color: $text; radius: $radius-sm; transition: $transition }
+CalendarButton:hover { background: alpha($primary, 20%) }
+CalendarButton:pressed { background: mix($press-tint, $press-amount) }
+CalendarButton:disabled { color: $text-muted }
+// DateField: a transparent row of its TextField (TextField:invalid marks an unparsable date)
+// and a flat calendar button.
+DateField { background: transparent }
+DateFieldButton { background: transparent; color: $text; radius: $radius-sm; transition: $transition }
+DateFieldButton:hover { background: alpha($primary, 20%) }
+DateFieldButton:pressed { background: mix($press-tint, $press-amount) }
+DateFieldButton:disabled { color: $text-muted }
+// TimeField: a TextField's box; the current segment filled with the selection colour while
+// the field has focus.
+TimeField {
+  background: $background; color: $text; border-color: $border; border-width: 1;
+  radius: $radius-sm; padding: $control-pad-y $item-pad-x; transition: $transition;
+}
+TimeField:hover { border-color: $text-muted }
+TimeField:focus { border-color: $primary }
+TimeField:disabled { color: $text-muted }
+TimeField::segment { background: transparent; color: $text; radius: $radius-sm; padding: 0 1 }
+TimeField::segment:focus { background: alpha($primary, 40%) }
+TimeField::segment:disabled { color: $text-muted }
 // Docking: the areas on the background (DockSpace, the main one, has its own type); each
 // stack a bordered surface; an empty main area's "Drop panels here" muted; panels
 // transparent over their stack.
@@ -405,6 +505,7 @@ ColorButton {
 ColorButton:hover { background: mix($hover-tint, $hover-amount) }
 ColorButton:pressed { background: mix($press-tint, $press-amount) }
 ColorButton:disabled { color: $text-muted; shadow: none }
+ColorButton:invalid { border-color: $danger }  // a refused value
 ColorButton::swatch { border-color: $border; border-width: 1; radius: $radius-sm }
 ColorButton::checker { background: $surface-raised; color: $border }
 // The property grid: category headers on a raised strip, rows on the grid's background; the

@@ -2,10 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <variant>
 
 #include <widgetbox/accessibility.hpp>
-#include <widgetbox/event.hpp>
 #include <widgetbox/texture_id.hpp>
 
 namespace inventory {
@@ -19,6 +17,7 @@ SlotView::SlotView(Place place, std::size_t index, float size) : place_(place), 
     count_->setHitTestVisible(false);
     count_->setVisible(false, wb::Transition::Immediate);
     setAccessibleRole(wb::AccessRole::Button);
+    setInteractive(true);
 }
 
 void SlotView::arrange(wb::Rect r) {
@@ -30,28 +29,6 @@ void SlotView::arrange(wb::Rect r) {
         const wb::Size c = count_->measure({r.w, r.h});
         count_->arrange({r.x + r.w - c.w - 4, r.y + r.h - c.h - 3, c.w, c.h});
     }
-}
-
-bool SlotView::handleEvent(const wb::Event& e) {
-    const auto* p = std::get_if<wb::PointerEvent>(&e);
-    if (!p || p->action != wb::PointerAction::Down) return false;
-    if (p->button == 0) {
-        pointerPress_ = true;
-        doublePress_ = p->clicks >= 2;
-        return true;
-    }
-    if (p->button == 2 && p->type == wb::PointerType::Mouse) {
-        if (onAction) onAction(*this);
-        return true;
-    }
-    return false;
-}
-
-void SlotView::activate() {
-    // A click completes, or Enter, Space or A on the focused slot.
-    const bool fromPointer = pointerPress_, twice = doublePress_;
-    pointerPress_ = doublePress_ = false;
-    if ((!fromPointer || twice) && onAction) onAction(*this);
 }
 
 int SlotGrid::columnsFor(float width) const {

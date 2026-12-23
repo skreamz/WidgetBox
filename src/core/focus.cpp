@@ -79,6 +79,7 @@ void Window::setFocus(Widget* w) {
     focusWithinMoved(old, w);
     // Focus groups' memory: no user code, no allocation.
     if (w) rememberFocus(*w);
+    focusMovedForTooltip();  // setTooltipOnFocus (no user code)
     ctx_->requestRedraw();
     // Losing focus to a removal runs inside Widget::teardown, which is noexcept: that is the
     // destruction path too, so a throwing platform is swallowed there.
@@ -267,12 +268,14 @@ void Window::pushModal(Widget& w) {
     Context::DispatchGuard guard(*ctx_);  // closed and blurred handlers: removals wait
     std::erase(modals_, &w);
     modals_.push_back(&w);
-    hideTooltip();
+    hideHoverTooltip();
     closePopupsFor(w, false);
     // A closed handler may have popped, moved or pushed another modal: the region now is
     // whatever modal() is.
     Widget* m = modal();
     if (!m) return;
+    // A programmatic tooltip whose anchor is now blocked goes (no user code).
+    if (tooltipProgAnchor_ && !inModalRegion(*tooltipProgAnchor_, true)) dropProgrammaticTooltip();
     if (hover_ && !inModalRegion(*hover_, true)) setHover(nullptr, {});
     hoverDirty_ = true;
     std::vector<std::pair<Widget*, PointerKey>> dropped;
@@ -370,6 +373,9 @@ void Window::setFocusVisible(bool v) {
     if (focusVisible_ == v) return;
     focusVisible_ = v;
     ctx_->requestRedraw();
+    // setTooltipOnFocus: the ring turning on counts as a focus move for the widget focused now.
+    if (!v) hideFocusTooltip();
+    else if (focused_ && focusTipSource_ != focused_) focusMovedForTooltip();
 }
 
 namespace {
@@ -471,7 +477,7 @@ void Window::routeKeyboard(const Event& e) {
             if (holds && h->window_ == this && !ctx_->removalPending(*h) && h->cancelPointerGesture()) return;
         }
     }
-    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideTooltip();
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->down) hideHoverTooltip();
     // In a text-input widget, Space, Enter and the arrows edit or move the caret: they show the
     // focus ring only when they navigate (nothing consumed them).
     const bool navigation = isNavigationInput(e);
@@ -548,7 +554,7 @@ void Window::routeKeyboard(const Event& e) {
         bool used = false;
         if (dir) used = navigateSpatial(*dir);
         else if (!g->repeat && focused_ && focused_->enabled() && !ctx_->removalPending(*focused_)) {
-            focused_->activate();
+            focused_->runActivate();
             used = true;
         }
         if (!used) routeButton(*g);
@@ -570,7 +576,7 @@ bool Window::builtInKey(const KeyEvent& k) {
         // A focused widget that can be activated uses the key; a held key's repeats are used
         // without activating again.
         if (!focused_ || !focused_->enabled() || ctx_->removalPending(*focused_)) return false;
-        if (!k.repeat) focused_->activate();
+        if (!k.repeat) focused_->runActivate();
         return true;
     case Key::Back:
         if (k.repeat) return false;
@@ -854,7 +860,7 @@ void Window::routePlayerButton(const GamepadEvent& g, int player, Widget& scope)
         } else if (dir) {
             used = navigatePlayer(player, scope, *pf, *dir);
         } else if (!g.repeat && pf->enabled() && !ctx_->removalPending(*pf)) {
-            pf->activate();
+            pf->runActivate();
             used = true;
         }
     }

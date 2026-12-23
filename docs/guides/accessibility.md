@@ -15,7 +15,7 @@ Each widget describes itself into an `AccessInfo`:
 | `role` | An `AccessRole`: `Button`, `Checkbox`, `Slider`, `TextField`, `List`, `ListItem`, `Table`, `Cell`, `Tab`, `Dialog`, `Status` and so on. It is separate from `wb::Role`, which the widgets' own logic reads. |
 | `name`, `description`, `value` | What is spoken: the label, the hint (by default the tooltip), and the current value as text. |
 | `range` | An optional `AccessRange {min, max, now, step}` for sliders, progress bars and spin buttons. |
-| `states` | `AccessStates`, a struct of flags: `disabled`, `focusable`, `focused`, `checkable`, `checked`, `mixed`, `selectable`, `selected`, `expandable`, `expanded`, `readOnly`, `modal`, `password`, `multiline`. |
+| `states` | `AccessStates`, a struct of flags: `disabled`, `focusable`, `focused`, `checkable`, `checked`, `mixed`, `selectable`, `selected`, `expandable`, `expanded`, `readOnly`, `modal`, `password`, `multiline`, `invalid` (an invalid reason or `WidgetState::Invalid`). |
 | `actions` | `AccessActions`, a set of `AccessAction`: `Activate`, `Increment`, `Decrement`, `ScrollForward`, `ScrollBackward`, `Expand`, `Collapse`, `SetText`, `SetSelection`, `Focus`, `ShowMenu`, `Dismiss`. |
 | `live` | `AccessLive::Off`, `Polite` or `Assertive` (section 6). |
 | `selectionStart`, `selectionEnd` | UTF-8 byte offsets into `value` (a text field's anchor and caret; the anchor may come after the caret). -1 when there is none. |
@@ -43,7 +43,7 @@ canvas.setAccessibleRole(wb::AccessRole::Group);   // std::nullopt restores the 
 
 An empty string, or `std::nullopt` for the role, clears the override. A `TableView`'s node is its body: name it with `table.body().setAccessibleName("Servers")`.
 
-A few built-ins give themselves a fallback name when they have none, because they are focusable or dismissible: a `TabBar` is "Tabs", a `ScreenStack` takes its top screen's name (else "Screens"), a `PropertyGrid` is "Properties", a `Menu` takes the text of what opened it (else "Menu"), and an unnamed `Popup` takes its anchor's name (a `Dropdown`'s list is named as the `Dropdown`). A derived name is the other widget's `setAccessibleName`, else its `label()`, else its described name. A `ColorPicker`'s fields and a `FileDialog`'s fields and lists name themselves too, and the code editor's popups are "Completions", "Signature" and "Hover".
+A few built-ins give themselves a fallback name when they have none, because they are focusable or dismissible: a `TabBar` is "Tabs", a `Calendar` is "Calendar", a `DateField`'s text field takes the DateField's `label()` (else "Date") and its button is "Choose date", a `TimeField` is "Time", a `ScreenStack` takes its top screen's name (else "Screens"), a `PropertyGrid` is "Properties", a `Menu` takes the text of what opened it (else "Menu"), and an unnamed `Popup` takes its anchor's name (a `Dropdown`'s list is named as the `Dropdown`). A derived name is the other widget's `setAccessibleName`, else its `label()`, else its described name. A `ColorPicker`'s fields and a `FileDialog`'s fields and lists name themselves too, and the code editor's popups are "Completions", "Signature" and "Hover".
 
 `WIDGETBOX_APP_A11Y_CHECK=1` (section 11) lists every focusable or actionable node of a `wb::App` that has no name.
 
@@ -56,9 +56,9 @@ virtual void describeAccessibility(AccessInfo& out) const;
 virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
 ```
 
-`describeAccessibility` fills `out`, which arrives reset (its strings keep their capacity, so assigning into them does not allocate once they have grown). The default gives the role `defaultAccessRole(role())`, the name `label()`, the description `tooltip()`, the states `disabled`, `focusable`, `focused` and `checked`, and the actions `Activate` and `Focus` when `isFocusable()` (`focusable()`, or the `setFocusable` value when one is set), and `ShowMenu` with a context menu. An override usually calls the base first. It must change nothing.
+`describeAccessibility` fills `out`, which arrives reset (its strings keep their capacity, so assigning into them does not allocate once they have grown). The default gives the role `defaultAccessRole(role())`, the name `label()`, the description `tooltip()`, the states `disabled`, `focusable`, `focused` and `checked`, and the actions `Activate` and `Focus` when `isFocusable()` (`interactive()` or `focusable()`, or the `setFocusable` value when one is set), and `ShowMenu` with a context menu. An override usually calls the base first. It must change nothing.
 
-`performAccessibilityAction` runs inside a dispatch scope and may run user code. The default: `Activate` calls `activate()` when `enabled()`, `Focus` calls `focus()`, `ShowMenu` opens the context menu, anything else returns false. Return whether the action did anything.
+`performAccessibilityAction` runs inside a dispatch scope and may run user code. The default: `Activate` calls `activate()` when `enabled()`, then emits `activated` (as a click does, see the [gestures guide](gestures.md#activation-signals)), `Focus` calls `focus()`, `ShowMenu` opens the context menu, anything else returns false. Return whether the action did anything.
 
 A worked example, a five-star rating a screen reader adjusts like a slider:
 
@@ -154,10 +154,10 @@ A row's actions are `Activate` and `Focus` (and a tree row's `Expand` or `Collap
 
 Each widget's header documents its description under "Accessibility". In short:
 
-- Text and buttons: `Label` is `Text`; `Button`, `ToolButton`, `TouchButton` are `Button` with `Activate`; `Checkbox` and `Radio` are checkable (`mixed` while indeterminate).
-- Ranges: `Slider` (`Increment`/`Decrement`, the arrow keys' step), `ProgressBar` ("NN%", or "busy" while indeterminate), `NumberField` (`SpinButton`), `ValueBar` ("NN%"), a `Splitter`'s handles (`Slider` parts, "NN%"), the colour picker's area and strips.
-- Text: `TextField` exposes its text and selection, with `SetText` (one undo step, as a paste) and `SetSelection`; a password field exposes no text. `NumberField` and `ComboBox` commit a `SetText` as Enter does, but do not submit (`submitted` is not emitted). `TextEdit` is a `TextArea` with the whole document as its value.
-- Choices: `Dropdown` and `ComboBox` (`Expand` while closed, `Collapse` while open), `TabBar` (a `Tab` part per tab), menus (`MenuItem`, `Expand` on a submenu item).
+- Text and buttons: `Label` is `Text`; `Button`, `ToolButton`, `TouchButton` are `Button` with `Activate`; `Checkbox` and `Radio` are checkable (`mixed` while indeterminate); `Switch` is a checkable `Switch`.
+- Ranges: `Slider` (`Increment`/`Decrement`, the arrow keys' step), `TimeField` (one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment`/`Decrement` step that segment, as Up and Down), `ProgressBar` ("NN%", or "busy" while indeterminate), `NumberField` (`SpinButton`), `ValueBar` ("NN%"), a `Splitter`'s handles (`Slider` parts, "NN%"), the colour picker's area and strips.
+- Text: `TextField` exposes its text and selection, with `SetText` (one undo step, as a paste) and `SetSelection`; a password field exposes no text. `NumberField` and `ComboBox` commit a `SetText` as Enter does, but do not submit (`submitted` is not emitted). `TextEdit` is a `TextArea` with the whole document as its value. A widget with an invalid reason (`Widget::setInvalidReason`: a TextField's text, a `DateField`'s unparsable date, a PropertyGrid editor's refused edit) gives the reason as its description, unless the app set its own with `setAccessibleDescription`, and has `states.invalid`: AT-SPI's INVALID_ENTRY state, macOS's AXInvalid ("true"), UIA's IsDataValidForForm false, Android's `setContentInvalid(true)`, and on iOS, which has no such trait, ", invalid" after the hint. When it changes, AT-SPI emits a StateChanged "invalid-entry" and Android sends its usual content-changed event for the node; macOS, UIA and iOS raise no event for it, so a reader sees the new state and description the next time it reads the node (on focus, or when it asks again).
+- Choices: `Dropdown`, `ComboBox` and a `DateField`'s text field (`Expand` while closed, `Collapse` while open), `TabBar` (a `Tab` part per tab), `Calendar` (a `Grid` whose value is the selected date, with a `Cell` part per day named with its full date, selected and disabled where they apply; `Activate` on a cell is a click on it), menus (`MenuItem`, `Expand` on a submenu item).
 - Containers: `Dialog` (`modal`, `Dismiss` as Escape), `Popup` and `Menu` (`Dismiss`), `ScreenStack` (`Dismiss` pops, as back), `DockPanel`, `PropertyGrid` rows (`Expand`/`Collapse`), `ScrollArea` (`ScrollForward`/`ScrollBackward` while it can page).
 - Views: section 3. A tree's rows are `TreeItem`s with `level`, `Expand` and `Collapse`; a table's rows hold `Cell` parts, and its header has a `ColumnHeader` part per column.
 - Game widgets: `Minimap` ("Map") and `Compass` speak the heading; `Counter` its displayed text; `ButtonPrompt` its prompt; `VirtualStick` is a named group with no actions.
@@ -243,6 +243,7 @@ The bridge publishes an immutable snapshot of each window's tree at every flush 
 | `Text`, `Status`, `Alert`, `Tooltip` | `android.widget.TextView` |
 | `TabList` | `android.widget.TabWidget` |
 | `Group`, `Dialog`, `Window`, `Toolbar`, `Menu`, `MenuBar`, `TabPanel` | `android.view.ViewGroup` |
+| `Switch` | `android.widget.Switch` |
 | **Unmapped:** `Generic`, `ListItem`, `TreeItem`, `Row`, `Cell`, `ColumnHeader`, `Tab`, `MenuItem`, `Separator`, `Splitter` | `android.view.View` |
 
 The actions map to the legacy `ACTION_*` constants: `Activate` to CLICK, `ShowMenu` to LONG_CLICK, `Focus` to FOCUS, `Increment` and `ScrollForward` to SCROLL_FORWARD, `Decrement` and `ScrollBackward` to SCROLL_BACKWARD, and `Expand`, `Collapse`, `Dismiss`, `SetText` and `SetSelection` one to one. A SCROLL_FORWARD on a node that has `Increment` but no `ScrollForward` increments. A CLICK (TalkBack's double tap) on a node that has `Focus` but no `Activate` (a text field) focuses it, as iOS's double tap does. A live node's own `Announcement` is not passed on: the node carries its live region, which TalkBack speaks itself, so it is not spoken twice (`Context::announce` is spoken as before). The text roles get `setEditable(!readOnly)` and their text and selection (converted to UTF-16); a `ColumnHeader` is a heading (API 28+); ranges become `RangeInfo` (an unbounded `NumberField` reaches Java as plus or minus `FLT_MAX`); collection fields become `CollectionInfo` and `CollectionItemInfo`. Window-root events name the host view, so TalkBack's cache follows a tree that changes.
@@ -253,7 +254,8 @@ The bridge sets the SDL view's `accessibilityElements` to one `UIAccessibilityEl
 
 | Trait | From |
 |---|---|
-| `button` | `Button`, `Checkbox`, `Radio`, `Tab`, `MenuItem`, `ComboBox` |
+| `button` | `Button`, `Checkbox`, `Radio`, `Tab`, `MenuItem`, `ComboBox`, `Switch` |
+| `toggleButton` | `Switch`: `UIAccessibilityTraitToggleButton` from iOS 17, which drops `selected` and reads the value "1" or "0"; before iOS 17 a Switch is a button, selected while on |
 | `staticText` | `Text`, `Status`, `Alert`, `Tooltip` |
 | `image` | `Image` |
 | `updatesFrequently` | `ProgressBar` |
@@ -331,6 +333,7 @@ UI Automation (`uiaControlType`, `uiaLocalizedType`):
 | `Splitter` | Pane (50033) | splitter |
 | `Window` | Window (50032) |  |
 | `Tooltip` | ToolTip (50022) |  |
+| `Switch` | Button (50000) | toggle switch |
 
 AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 
@@ -373,6 +376,7 @@ AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 | `Splitter` | 53 | split pane |
 | `Window` | 23 | frame |
 | `Tooltip` | 64 | tool tip |
+| `Switch` | 62 | toggle button (not `ATSPI_ROLE_SWITCH`, 130, which only at-spi2-core 2.56 and later know) |
 
 A `TextField` with `password` set is role 40, "password text", on AT-SPI.
 
@@ -417,6 +421,7 @@ NSAccessibility (`macRole`):
 | `Splitter` | AXSplitter |  |
 | `Window` | AXGroup |  |
 | `Tooltip` | AXHelpTag | |
+| `Switch` | AXCheckBox | AXSwitch |
 
 
 **What is not mapped.**

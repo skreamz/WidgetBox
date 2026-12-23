@@ -226,6 +226,13 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     TableBody& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TableBody& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    TableBody& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     /// Connects fn to scrolled.
     TableBody& onScrolled(std::function<void(Vec2)> fn) {
         scrolled.connect(std::move(fn));
@@ -511,6 +518,13 @@ public:
     }
     /// Widget::setTooltip, returning this type for fluent chains.
     TableView& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TableView& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    TableView& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     std::string_view typeName() const override { return "TableView"; }
     Size measure(Size available) override;

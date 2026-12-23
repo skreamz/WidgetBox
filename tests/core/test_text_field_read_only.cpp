@@ -37,11 +37,16 @@ struct Fixture {
 
     explicit Fixture(std::string text = "hello") {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         tf.setText(std::move(text));
         tf.onChange([this](const std::string&) { ++changes; });
         ctx.update(0);
     }
-    bool key(Key k, wb::Modifiers m = {}) { return tf.handleEvent(wb::KeyEvent{k, true, false, m}); }
+    // Called directly, so primary is filled here as the Context would.
+    bool key(Key k, wb::Modifiers m = {}) {
+        m.primary = wb::primaryModifier(m, ctx.appleModifiers());
+        return tf.handleEvent(wb::KeyEvent{k, true, false, m});
+    }
     void type(std::string s) {
         ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(s)});
         ctx.update(0);

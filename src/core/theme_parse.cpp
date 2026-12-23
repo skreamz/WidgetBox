@@ -487,6 +487,7 @@ std::optional<WidgetState> stateBit(std::string_view n) {
     if (n == "disabled") return WidgetState::Disabled;
     if (n == "checked") return WidgetState::Checked;
     if (n == "readonly") return WidgetState::ReadOnly;
+    if (n == "invalid") return WidgetState::Invalid;
     return std::nullopt;
 }
 
@@ -1074,7 +1075,11 @@ private:
             if (!state) return false;
             auto bit = stateBit(*state);
             if (!bit) {
-                error(name, "unknown state ':" + clip(*state) + "' (hover, pressed, focus, disabled, checked, readonly)");
+                // The known states are listed after a name short enough to be a typo; a clipped
+                // name keeps the message short.
+                std::string msg = "unknown state ':" + clip(*state) + "'";
+                if (state->size() <= kMaxQuoted) msg += " (hover, pressed, focus, disabled, checked, readonly, invalid)";
+                error(name, msg);
                 return false;
             }
             sel.states |= *bit;

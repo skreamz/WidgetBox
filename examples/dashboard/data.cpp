@@ -6,6 +6,8 @@
 #include <numbers>
 #include <utility>
 
+#include <widgetbox/date_time.hpp>
+
 namespace dashboard {
 
 namespace {
@@ -21,12 +23,13 @@ constexpr std::array<std::string_view, 16> kAccounts{
     "Cobalt Dental",     "Larkspur Media",   "Ember Outfitters", "Fjordline Data",
     "Pebble & Pine",     "Halcyon Robotics", "Marigold Tea Co.", "Northgate Tools"};
 constexpr std::array<std::string_view, 4> kRegions{"North America", "Europe", "Asia Pacific", "Latin America"};
-constexpr std::array<std::string_view, 7> kWeekdays{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
 constexpr double kTau = 2 * std::numbers::pi;
 
 // The traffic chart's buckets per range: minutes per bucket (24 h: 30 min; 7 d: 3.5 h; 30 d:
 // 15 h; the quarter: 2 days) and the base level of visits per bucket.
 constexpr std::array<std::uint32_t, 4> kBucketMinutes{30, 210, 900, 2880};
+// The first day of the longer ranges' axis labels.
+constexpr wb::Date kFirstDay{2026, 10, 1};
 constexpr std::array<double, 4> kRangeLevel{3600, 21000, 82000, 240000};
 
 }  // namespace
@@ -177,41 +180,30 @@ void Metrics::tick() {
 
 std::string Metrics::axisLabel(std::size_t i) const {
     const std::uint64_t minutes = (shifts_ + i) * kBucketMinutes[range_];
-    char buf[32];
     switch (range_) {
     case 0: {
         // The window starts at 14:00 yesterday.
         const std::uint64_t m = (14 * 60 + minutes) % 1440;
-        std::snprintf(buf, sizeof buf, "%02u:%02u", static_cast<unsigned>(m / 60), static_cast<unsigned>(m % 60));
-        break;
+        return wb::TimeOfDay{static_cast<int>(m / 60), static_cast<int>(m % 60), 0}.format("HH:mm");
     }
     case 1: {
         const std::uint64_t day = minutes / 1440;
-        std::snprintf(buf, sizeof buf, "%s", kWeekdays[day % 7].data());
-        break;
+        return wb::dateNames().weekdaysShort[day % 7];
     }
     default: {
-        // Days counted from Oct 1 (Oct 31 days, Nov 30, Dec 31).
-        std::uint64_t day = minutes / 1440 + (range_ == 2 ? 49 : 0);
-        static constexpr std::array<std::pair<std::string_view, unsigned>, 3> kMonths{
-            {{"Oct", 31}, {"Nov", 30}, {"Dec", 31}}};
-        std::size_t m = 0;
-        while (m + 1 < kMonths.size() && day >= kMonths[m].second) day -= kMonths[m++].second;
-        std::snprintf(buf, sizeof buf, "%s %u", kMonths[m].first.data(), static_cast<unsigned>(day + 1));
-        break;
+        // Days counted from kFirstDay, October 1 (range 2 starts 49 days in).
+        const std::uint64_t day = minutes / 1440 + (range_ == 2 ? 49 : 0);
+        return kFirstDay.addDays(static_cast<int>(day)).format("MMM D");
     }
     }
-    return buf;
 }
 
 std::string Metrics::pointLabel(std::size_t i) const {
     if (range_ == 1) {
         const std::uint64_t minutes = (shifts_ + i) * kBucketMinutes[1];
         const std::uint64_t m = minutes % 1440;
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%s %02u:%02u", kWeekdays[(minutes / 1440) % 7].data(),
-                      static_cast<unsigned>(m / 60), static_cast<unsigned>(m % 60));
-        return buf;
+        return wb::dateNames().weekdaysShort[(minutes / 1440) % 7] + " " +
+               wb::TimeOfDay{static_cast<int>(m / 60), static_cast<int>(m % 60), 0}.format("HH:mm");
     }
     return axisLabel(i);
 }
@@ -258,10 +250,7 @@ std::string money(std::int64_t cents) {
 }
 
 std::string clockText(std::uint32_t seconds) {
-    char buf[16];
-    std::snprintf(buf, sizeof buf, "%02u:%02u:%02u", static_cast<unsigned>(seconds / 3600 % 24),
-                  static_cast<unsigned>(seconds / 60 % 60), static_cast<unsigned>(seconds % 60));
-    return buf;
+    return wb::TimeOfDay{}.addSeconds(static_cast<int>(seconds % 86400)).toIso();
 }
 
 }  // namespace dashboard

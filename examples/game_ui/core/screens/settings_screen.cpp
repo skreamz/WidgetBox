@@ -44,13 +44,15 @@ wb::Slider& sliderRow(wb::Widget& parent, const char* label, float lo, float hi,
     return s;
 }
 
-wb::Checkbox& checkRow(wb::Widget& parent, const char* label, bool value, wb::Panel** rowOut = nullptr) {
+// An on/off setting: a Switch (it applies at once).
+wb::Switch& switchRow(wb::Widget& parent, const char* label, bool value, wb::Panel** rowOut = nullptr) {
     wb::Row* line = nullptr;
     wb::Panel& row = settingRow(parent, label, line);
     if (rowOut) *rowOut = &row;
-    auto& box = line->add<wb::Checkbox>("", value);
-    box.setAccessibleName(label);
-    return box;
+    auto& sw = line->add<wb::Switch>("");
+    sw.setChecked(value);
+    sw.setAccessibleName(label);
+    return sw;
 }
 
 // A capture waits this long, then cancels: Back is bindable, so it cannot cancel.
@@ -91,7 +93,7 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
     // What the window is, not what was asked: the system may refuse, or the user may leave
     // fullscreen with the window's own controls.
     settings.fullscreen = window.isFullscreen();
-    fullscreen_ = &checkRow(video, "Fullscreen", settings.fullscreen, &fullscreenRow_);
+    fullscreen_ = &switchRow(video, "Fullscreen", settings.fullscreen, &fullscreenRow_);
     fullscreen_->onToggle([this, &window, &settings](bool on) {
         if (window.setFullscreen(on)) return;
         // Refused: the box shows the window again (a request taken but ignored can't be seen).
@@ -113,7 +115,7 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
         .onChange([&settings](float v) { settings.effects = v; });
 
     auto& controls = page(*tabs_, "Controls");
-    invertY_ = &checkRow(controls, "Invert Y", settings.invertY);
+    invertY_ = &switchRow(controls, "Invert Y", settings.invertY);
     invertY_->onToggle([&settings](bool on) { settings.invertY = on; });
     // A row per command: the BindingButton rebinds its pad button; the key is shown, not edited.
     for (wb::Command* command : bindings_) {

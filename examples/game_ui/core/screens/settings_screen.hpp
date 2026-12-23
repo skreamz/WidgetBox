@@ -43,8 +43,8 @@ public:
     wb::Dropdown& preset() { return *preset_; }
     wb::Slider& uiScale() { return *uiScale_; }
     wb::Slider& master() { return *master_; }
-    wb::Checkbox& fullscreen() { return *fullscreen_; }
-    wb::Checkbox& invertY() { return *invertY_; }
+    wb::Switch& fullscreen() { return *fullscreen_; }
+    wb::Switch& invertY() { return *invertY_; }
     // The Controls page's BindingButtons, in the order of the commands given.
     std::span<wb::BindingButton* const> bindingButtons() const { return bindingButtons_; }
     // Gives the command `b` (a captured button). The command that had `b` takes the command's
@@ -60,8 +60,8 @@ private:
     wb::Dropdown* preset_ = nullptr;
     wb::Slider* uiScale_ = nullptr;
     wb::Slider* master_ = nullptr;
-    wb::Checkbox* fullscreen_ = nullptr;
-    wb::Checkbox* invertY_ = nullptr;
+    wb::Switch* fullscreen_ = nullptr;
+    wb::Switch* invertY_ = nullptr;
     wb::Panel* fullscreenRow_ = nullptr;
     std::vector<wb::Command*> bindings_;
     std::vector<wb::BindingButton*> bindingButtons_;

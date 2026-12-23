@@ -96,6 +96,20 @@ struct PropertyElementDrag;
 ///   an entry: endEdit(edit, false) (its errors swallowed), editEnded(edit, false); the rest of the
 ///   editor's session is then ignored as after a setter error.
 /// Read-only rows (readOnly()) never write: every call above does nothing for them.
+///
+/// Validation (PropertyMeta::validate): every value is asked about before it is set, on every path
+/// above (preview, previewEach, apply, and the grid's drop, Paste and Reset to Default), once per
+/// value: preview(v) and apply(v) ask about v once whatever the number of objects; previewEach asks
+/// once about each value no other object gets (propertyValuesEqual). A refused value is set on no
+/// object, and refusal() holds the message until it ends: a later value is accepted, cancel() runs,
+/// a validator or setter throws, Escape reaches the row, an undo or redo writes the property, or
+/// setProperties or rebuild() refresh the row. apply(v) asks before the edit begins, so a refused
+/// apply begins no edit (no hook runs). A refused preview leaves the edit open with the values set
+/// so far; commit() then commits them, or, while a refusal shows and nothing was set, ends the edit
+/// as cancel() does (endEdit and editEnded with false). Values written by undo and redo, and the
+/// restores of a cancel, are not validated. A validator that throws is treated as a throwing
+/// setter: the edit ends with cancel() (every object restored), and the rest of the editor's
+/// session is ignored; the exception propagates.
 class PropertyEditorContext {
 public:
     PropertyEditorContext(const PropertyEditorContext&) = delete;
@@ -121,6 +135,8 @@ public:
     void apply(const PropertyValue& v);
     /// Whether this row's edit is open.
     bool editing() const { return open_; }
+    /// The message of the refused value the row shows (see Validation above), else nullopt.
+    const std::optional<std::string>& refusal() const { return refusal_; }
 
     PropertyGrid& grid() const { return *grid_; }
 
@@ -139,11 +155,22 @@ private:
     void applyWith(const PropertyValue& v, std::string label);
     /// begin, previewEach(fn) and commit in one (a flag toggled on every object).
     void applyEach(const std::function<PropertyValue(const PropertyValue& before, std::size_t object)>& fn);
-    /// Sets value(o) on every object o; a throwing setter cancels the edit and rethrows.
-    void write(const std::function<PropertyValue(std::size_t)>& value);
+    /// Sets value(o) on every object o; a throwing setter cancels the edit and rethrows. The
+    /// values are validated first unless `checked` (the caller asked already).
+    void write(const std::function<PropertyValue(std::size_t)>& value, bool checked = false);
+    /// Asks meta.validate about each distinct value (of the type's alternative) and sets or
+    /// clears the refusal. Whether every one was accepted; false when user code removed the row
+    /// or the grid meanwhile. A throwing validator propagates.
+    bool accepts(const std::vector<PropertyValue>& values);
+    /// Sets the refusal and shows it in the row (no user code).
+    void setRefusal(std::optional<std::string> message);
+    /// Ends the open edit after a validator or setter threw, then rethrows `error`.
+    [[noreturn]] void fail(std::exception_ptr error, const std::shared_ptr<bool>& self);
     /// How an edit ends: committed (an undo entry), cancelled (restored), or by a history move
     /// (nothing restored, no entry, no refresh: the history's writer refreshes).
     enum class End : std::uint8_t { Commit, Cancel, History };
+    /// How commit() ends the open edit: cancelled when a value was refused and none was set.
+    End commitEnd() const { return refusal_ && !setRan_ ? End::Cancel : End::Commit; }
     /// Closes the open edit: restores (when cancelled), endEdit, the undo entry (committed),
     /// editEnded, then refreshes.
     void finish(End how);
@@ -162,6 +189,8 @@ private:
     std::vector<PropertyValue> values_;
     std::optional<std::string> error_;
     bool mixed_ = false;
+    /// The refused value's message, while shown.
+    std::optional<std::string> refusal_;
     /// The open edit.
     bool open_ = false;
     bool setRan_ = false;
@@ -201,7 +230,11 @@ struct PropertyEditorFactory {
 /// the row accepts the drag with Link when the source allows it, else Copy, else Move, and is
 /// tagged "drop" until the drag leaves it, ends or is refused (a tag the host gave the row returns
 /// afterwards; a widget has one tag). The drop applies that value to
-/// every object as one edit labelled "Drop on <label>".
+/// every object as one edit labelled "Drop on <label>". With meta.acceptDrop set, the text
+/// fields and editors inside the row's editor take no text drops of their own
+/// (TextField::setDropEnabled(false)), so every drag over the editor is the row's; without it they
+/// take text drops as usual. A setProperties that keeps the row and its editor but sets or clears
+/// meta.acceptDrop turns them off or back on.
 ///
 /// Array elements: the element rows of an array with PropertyArray::move (in a grid that may edit
 /// its structure) show a grip (part "grip") left of their name: dragging it past kDragThreshold
@@ -210,6 +243,11 @@ struct PropertyEditorFactory {
 /// 2 units) above the row (the pointer in its upper half) or below it and its shown children
 /// (none where the drop would leave the element in place), and the drop moves the element there (PropertyGrid::moveElement, one Move edit). One handler serves both drops: an
 /// element drag goes to the element logic, every other drag to meta.acceptDrop.
+///
+/// A refused edit (PropertyGrid, "Refusing an edit") shows its message in a Label tagged
+/// property-error under the value column, the row growing to hold it (wrapped at the column's
+/// width). Escape reaching the row while the refusal shows (a key its editor did not consume)
+/// ends the refusal and shows the property's value in the editor again; it is consumed.
 class PropertyRow : public Widget {
 public:
     /// Only PropertyGrid can make one, so only PropertyGrid can build rows.
@@ -242,6 +280,13 @@ public:
 
     /// Widget::setTooltip, returning this type for fluent chains.
     PropertyRow& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    PropertyRow& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    PropertyRow& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -301,6 +346,8 @@ private:
     Widget* editor_ = nullptr;
     Label* note_ = nullptr;   ///< "No editor for '<key>'", or the depth limit's ellipsis
     Label* error_ = nullptr;  ///< "Error: <what>"
+    Label* refusal_ = nullptr;  ///< a refused edit's message, under the value column
+    std::string markedReason_;  ///< the refusal message last given the editor as invalid reason
     /// Array rows: the count ("N elements") and the "+" button, in a Row.
     Widget* bar_ = nullptr;
     Label* count_ = nullptr;
@@ -511,6 +558,38 @@ private:
 /// differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>"). On a
 /// "text" editor's text these items follow its editing items (see the built-in editors above).
 ///
+/// Per-property editors: PropertyDesc::editorFactory, when set (with a create), builds that row's
+/// editor in place of its key's (PropertyDesc::editor) and of its type's, also for array elements
+/// and children, and for Object, Array and Custom rows (in the value column, as a key does). A
+/// row keeps its editor across setProperties while its factory is the same object; another
+/// factory (or none) builds the editor again. A factory's create that throws is handled as a
+/// key's (below), and is not run again for the row until the descriptor's factory changes.
+///
+/// Refusing an edit: PropertyMeta::validate is asked about every value before it is set, on every
+/// path (Enter, blur, a scrub or stepper, a pick, a toggle, a drop, Paste, Reset to Default; see
+/// PropertyEditorContext, Validation). A refused value is set on no object, and the edit stays
+/// open: the editor keeps what the user entered and its focus, and shows the refusal until a
+/// value is accepted, the edit is cancelled (cancel(), as Escape during a scrub or in the colour
+/// popup does), Escape reaches the row (the property's value shows again; the built-in editors
+/// let Escape through to the row while it shows, even over text typed since), an undo or redo
+/// writes the property, or setProperties or rebuild() refresh the row. While it shows:
+/// - the editor's text fields (the editor itself when it is a TextField, NumberField or
+///   ComboBox; a "path" editor's field; every field of a "vector" editor; every TextField inside
+///   a custom editor) get the message as Widget::setInvalidReason: WidgetState::Invalid
+///   (`:invalid`) and their accessible description;
+/// - an editor with no text field (a Checkbox, Dropdown, ColorButton, the flags Button, the
+///   "text" editor, a custom widget) gets it as its own Widget::setInvalidReason; the built-in
+///   themes give every built-in editor a danger border (a Checkbox's on its indicator), and a
+///   custom editor's type needs its own `:invalid` theme rule to show the state;
+/// - a widget that already holds another writer's invalid reason (a DateField's "Not a date")
+///   keeps it: the grid neither overwrites it nor, when the refusal ends, clears it;
+/// - the message shows under the row (see PropertyRow);
+/// - the grid does not refresh the editor (factory.refresh), so what was refused stays shown.
+/// The grid moves focus into an editor only when it builds a built-in editor again because its
+/// shape changed and focus was inside the old one: to the new editor's first focusable widget.
+/// It never focuses a custom editor; one that is a composite focuses its own part (a DateField,
+/// whose focus() does nothing, through textField().focus()).
+///
 /// Custom editors: setEditor(key, factory) adds an editor key or replaces a built-in one; an empty
 /// factory.create removes a custom key and restores a built-in one. Rows built afterwards use it:
 /// the next time the rows are laid out again (rebuild(), setProperties, an expansion, the filter
@@ -650,6 +729,13 @@ public:
     }
     /// Widget::setTooltip, returning this type for fluent chains.
     PropertyGrid& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    PropertyGrid& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    PropertyGrid& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -693,6 +779,15 @@ private:
     void dragNameFraction(float f);
     /// The factory for an editor key (null: none).
     std::shared_ptr<const PropertyEditorFactory> factoryFor(const std::string& key) const;
+    /// The factory a row of d uses: d.editorFactory (with a create), else its key's.
+    std::shared_ptr<const PropertyEditorFactory> factoryOf(const PropertyDesc& d) const;
+    /// Shows the context's refusal in its row (when the row is shown), or ends showing it (no
+    /// user code).
+    void showRefusal(PropertyEditorContext& c);
+    void showRefusal(PropertyRow& row);
+    /// Escape on a row with a refusal: ends it and shows the values again. False when the grid
+    /// went away.
+    bool revertRefusal(PropertyRow& row);
     static std::string editorKeyOf(const PropertyDesc& d);
     std::string labelOf(const PropertyDesc& d) const;
     bool matches(const PropertyDesc& d) const;

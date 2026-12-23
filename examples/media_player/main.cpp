@@ -7,21 +7,22 @@
 //
 // - Two layouts, switched live as the window's width crosses kNarrowBelow (720 layout units; the
 //   shell column's resized signal, so a resize switches within the same frame):
-//   - Wide: a sidebar (Library, Now Playing, recently played albums), the album grid (a GridView
-//     of generated covers, the opening album selected) above the selected album's card (cover,
-//     details, a Play pill and its tracks in a TableView), the now-playing panel on the right
-//     (from kNowPlayingPanelFrom, 1080: a large cover, the spectrum, the next three tracks) and a
-//     transport bar at the bottom (like, previous, play/pause, next, a seek Slider with the
-//     times, mute and, from a window 900 wide, a volume Slider). Now Playing in the sidebar shows
-//     the panel's view large in the middle. When the middle column is at least 700 wide the
-//     album's cover and details sit beside its tracks, otherwise above them.
+//   - Wide: a sidebar (Library and Now Playing, checkable Buttons in a ButtonGroup with the
+//     current page's checked; recently played albums), the album grid (a GridView of generated
+//     covers, the opening album selected) above the selected album's card (cover, details, a
+//     Play pill and its tracks in a TableView), the now-playing panel on the right (from
+//     kNowPlayingPanelFrom, 1080: a large cover, the spectrum, the next three tracks) and a
+//     transport bar at the bottom (like, a checkable Button; previous, play/pause, next, a seek
+//     Slider with the times, mute and, from a window 900 wide, a volume Slider). Now Playing in
+//     the sidebar shows the panel's view large in the middle. When the middle column is at least
+//     700 wide the album's cover and details sit beside its tracks, otherwise above them.
 //   - Narrow (a phone, --narrow opens at 390 x 844): one view at a time (Library, Album, Now
-//     Playing) under a header, a bottom tab bar, and a mini-player (cover, title, play, next and
-//     a thin progress bar; a tap opens Now Playing) above it on the first two views. Now Playing
-//     carries its own seek, transport and volume controls. A horizontal swipe on the view moves
-//     to the neighbouring one (a PanRecognizer: the grid and the list scroll only vertically, so
-//     a sideways pan is the page's). Every button, slider and track row is at least 44 units
-//     tall here (touch-sized targets).
+//     Playing) under a header, a bottom tab bar (a ButtonGroup, as the sidebar's), and a
+//     mini-player (cover, title, play, next and a thin progress bar; a tap opens Now Playing)
+//     above it on the first two views. Now Playing carries its own seek, transport and volume
+//     controls. A horizontal swipe on the view moves to the neighbouring one (a PanRecognizer:
+//     the grid and the list scroll only vertically, so a sideways pan is the page's). Every
+//     button, slider and track row is at least 44 units tall here (touch-sized targets).
 //   The grid's cell size and the track table's column widths follow the width: the grid fits
 //   whole columns of cells at least as wide as the widest album title (and 140), widened to fill
 //   the row; the number and time columns fit their widest text (measured with the theme's fonts,

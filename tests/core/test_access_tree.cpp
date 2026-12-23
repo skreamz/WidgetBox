@@ -877,6 +877,42 @@ TEST_CASE("dumpAccessibilityTree works with no bridge") {
           "  Slider \"Volume\" value=\"7\"\n");
 }
 
+namespace {
+// A widget that sets WidgetState::Invalid itself, with no reason.
+struct InvalidProbe : wb::Widget {
+    void mark(bool on) { setInvalidState(on); }
+};
+wb::AccessInfo describe(const wb::Widget& w) {
+    wb::AccessInfo info;
+    w.describeAccessibilityInto(info);
+    return info;
+}
+}  // namespace
+
+TEST_CASE("an invalid reason or the Invalid state reports AccessStates::invalid") {
+    Fixture f;
+    auto& ok = f.canvas.add<wb::Button>("OK");
+    auto& probe = f.canvas.add<InvalidProbe>();
+    f.frame();
+    CHECK_FALSE(describe(ok).states.invalid);
+    ok.setInvalidReason("Not now");
+    CHECK(describe(ok).states.invalid);
+    CHECK(describe(ok).description == "Not now");
+    CHECK_FALSE(describe(probe).states.invalid);
+    probe.mark(true);
+    CHECK(describe(probe).states.invalid);
+    // The snapshot carries it, and the dump names it.
+    f.activate();
+    f.frame();
+    CHECK(f.ctx.dumpAccessibilityTree(f.win.id()).find("Button \"OK\" [focusable invalid]") != std::string::npos);
+    ok.setInvalidReason({});
+    probe.mark(false);
+    f.frame();
+    CHECK_FALSE(describe(ok).states.invalid);
+    CHECK_FALSE(describe(probe).states.invalid);
+    CHECK(f.ctx.dumpAccessibilityTree(f.win.id()).find("invalid") == std::string::npos);
+}
+
 TEST_CASE("node rejects a part index at or past the limit") {
     Fixture f;
     auto& tabs = place(f.canvas, {0, 0, 60, 10}, f.canvas.add<TabsProbe>());

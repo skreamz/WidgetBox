@@ -399,6 +399,7 @@ TEST_CASE("the preview follows the pointer with the label and is tagged refused 
 TEST_CASE("the cursor shows NotAllowed over no target and is restored after the drop") {
     Fixture f;
     auto& field = place(f.canvas.add<wb::TextField>(), 10, 200, 200, 230);
+    field.setDropEnabled(false);  // a widget with a cursor of its own that is no target
     f.ctx.update(0);
     f.ptr(A::Move, {50, 215});
     CHECK(f.plat.cursor == Cursor::IBeam);
@@ -1154,6 +1155,7 @@ TEST_CASE("an OsDropEvent never reaches the focused widget") {
     };
     OsFixture f;
     auto& field = place(f.canvas.add<Field>(), 10, 200, 210, 230);
+    field.setDropEnabled(false);  // its own text drop is test_text_drag_drop.cpp's
     f.ctx.update(0);
     field.focus();
     REQUIRE(field.hasFocus());

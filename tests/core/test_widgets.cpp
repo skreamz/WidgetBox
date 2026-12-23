@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -581,4 +582,32 @@ TEST_CASE("Image::setTint with the same colour does not repaint") {
     CHECK_FALSE(ctx.needsRedraw());
     img.setTint({0, 255, 0, 255});
     CHECK(ctx.needsRedraw());
+}
+
+TEST_CASE("Label::setReserveText measures as wide as the wider of the text and the sample") {
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{400, 100}});
+    auto& col = w.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("1:05");
+    auto& sample = col.add<wb::Label>("00:00:00");
+    l.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    const wb::Size inf{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
+    const wb::Size plain = l.measure(inf);
+    const wb::Size wide = sample.measure(inf);
+    REQUIRE(wide.w > plain.w);
+    CHECK(l.reserveText().empty());
+    CHECK(&l.setReserveText("00:00:00") == &l);
+    CHECK(l.reserveText() == "00:00:00");
+    CHECK(l.measure(inf).w == doctest::Approx(wide.w));
+    CHECK(l.measure(inf).h == doctest::Approx(plain.h));  // the height is the text's
+    ctx.update(0);
+    CHECK(l.bounds().w == doctest::Approx(wide.w));  // relaid out
+    l.setText("100:00:00:00");  // a longer text wins
+    sample.setText("100:00:00:00");
+    CHECK(l.measure(inf).w == doctest::Approx(sample.measure(inf).w));
+    CHECK(l.measure(inf).w > wide.w);
+    l.setText("1:05");
+    l.setReserveText("");  // clears it
+    CHECK(l.measure(inf).w == doctest::Approx(plain.w));
 }

@@ -60,6 +60,7 @@ struct Fixture {
 
     explicit Fixture(std::string_view text = {}) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         te.layout().stretch = 1;
         te.onSelectionChanged([this] { ++selectionChanges; });
@@ -867,6 +868,7 @@ TEST_CASE("Space with Ctrl, Cmd or Alt is not consumed") {
     wb::test::FakePlatform platform;
     wb::Context ctx;
     ctx.setPlatform(&platform);
+    ctx.setAppleModifiers(false);  // Ctrl is Primary
     auto& win = ctx.createWindow({.size{600, 400}});
     auto& sink = win.root().add<KeySink>();
     auto& te = sink.add<wb::TextEdit>("abc");

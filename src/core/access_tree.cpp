@@ -60,7 +60,7 @@ void appendStates(std::string& out, const AccessStates& s) {
         {s.checkable, "checkable"},   {s.checked, "checked"},       {s.mixed, "mixed"},
         {s.selectable, "selectable"}, {s.selected, "selected"},     {s.expandable, "expandable"},
         {s.expanded, "expanded"},     {s.readOnly, "readOnly"},     {s.modal, "modal"},
-        {s.password, "password"},     {s.multiline, "multiline"}};
+        {s.password, "password"},     {s.multiline, "multiline"},   {s.invalid, "invalid"}};
     bool first = true;
     for (const auto& [on, name] : flags) {
         if (!on) continue;

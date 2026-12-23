@@ -79,6 +79,7 @@ struct Fixture {
 
     explicit Fixture(std::string_view text = {}) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         theme->rule({"TextEdit"}, {.foreground = kBlue});
         theme->rule({"TextEdit", "", {}, "fold"}, {.background = kGreen, .foreground = kRed});
         theme->rule({"TextEdit", "", {}, "fold-marker"}, {.foreground = kOrange});
@@ -363,7 +364,9 @@ TEST_CASE("the fold arrow toggles and Primary+Shift+brackets fold and unfold at 
     CHECK(f.foldsChanged == 4);
     // With the caret on line 1 the innermost region is line 0's.
     f.te.setSelection({{1, 0}, {1, 0}});
+    f.ctx.setAppleModifiers(true);  // Cmd is Primary
     f.key(Key::LeftBracket, {.shift = true, .super = true});
+    f.ctx.setAppleModifiers(false);
     CHECK(f.te.isFolded(0));
     CHECK(f.te.caret() == TextPosition{0, 8});
     CHECK(f.foldsChanged == 5);

@@ -283,7 +283,7 @@ jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
     if (!n || !androidNode(snap, id)) return nullptr;
     jclass stringClass = env->FindClass("java/lang/String");
     if (failed(env) || !stringClass) return nullptr;
-    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info.role)};
+    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info)};
     jobjectArray a = env->NewObjectArray(static_cast<jsize>(std::size(texts)), stringClass, nullptr);
     env->DeleteLocalRef(stringClass);
     if (failed(env) || !a) return nullptr;

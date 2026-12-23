@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -661,6 +662,7 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     n.info.states.password = true;
     n.info.states.readOnly = true;
     n.info.states.multiline = true;
+    n.info.states.invalid = true;
     n.info.actions.add(AccessAction::Activate);
     n.info.actions.add(AccessAction::SetText);
     n.info.actions.add(AccessAction::SetSelection);
@@ -676,6 +678,9 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     const std::vector<int> packed = nd::packAndroidNode(n);
     REQUIRE(packed.size() == static_cast<std::size_t>(nd::android_node::kSize));
     CHECK(packed[nd::android_node::kParent] == 3);
+    // WidgetBoxAccessibility.F_INVALID's bit.
+    CHECK((static_cast<std::uint32_t>(packed[nd::android_node::kFlags]) & nd::android_flag::kInvalid) != 0u);
+    CHECK(nd::android_flag::kInvalid == 1u << 14);
     CHECK(packed[nd::android_node::kActions] == static_cast<int>(aa::kClick | aa::kSetText | aa::kSetSelection));
     const nd::AndroidNodeFields f = nd::unpackAndroidNode(packed);
     CHECK(f.parent == 3);
@@ -700,7 +705,8 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
                                          &AccessStates::checkable, &AccessStates::checked, &AccessStates::mixed,
                                          &AccessStates::selectable, &AccessStates::selected, &AccessStates::expandable,
                                          &AccessStates::expanded, &AccessStates::readOnly, &AccessStates::modal,
-                                         &AccessStates::password, &AccessStates::multiline};
+                                         &AccessStates::password, &AccessStates::multiline,
+                                         &AccessStates::invalid};
     for (bool AccessStates::*flag : flags) {
         nd::AccessSnapshotNode one;
         one.info.states.*flag = true;

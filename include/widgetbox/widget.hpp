@@ -22,6 +22,7 @@
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/transform.hpp"
@@ -88,7 +89,9 @@ enum class Role {
     // The property grid (Layer 2d-2).
     PropertyGrid, PropertyRow, PropertyCategory,
     // The text editor (Layer 2e).
-    TextEdit
+    TextEdit,
+    // An on/off switch (batch 7).
+    Switch
 };
 
 enum class Align { Start, Center, End, Fill };
@@ -156,6 +159,10 @@ struct TooltipSpot {
     Rect anchor;
     friend bool operator==(const TooltipSpot&, const TooltipSpot&) = default;
 };
+
+/// The side of its spot a tooltip shown with Window::showTooltip(anchor, spot, side) opens on:
+/// below it or above it, centred. It flips to the other side when that one has more room.
+enum class TooltipSide : std::uint8_t { Below, Above };
 
 /// How a show, hide or removal treats the widget's appear and disappear animations
 /// (Style::triggers.appear and .disappear; not the theme's state transitions): Animated plays
@@ -437,16 +444,52 @@ public:
     ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
-    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A different
-    /// text hides the tooltip (and cancels a pending one) when the hovered widget it is for is
-    /// this widget or a descendant; it shows again from the next hover change. The same text is
-    /// a no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
+    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A tooltip
+    /// shown for this widget's own tooltip (hover, keyboard or gamepad focus, or
+    /// Window::showTooltip(anchor) with no given text) follows a change in place: a new non-empty
+    /// text, rich text or content factory rebuilds it (Window::refreshTooltip: the same cause,
+    /// spot, side and timers, so a "Volume 40%" readout updated live stays up), and one waiting
+    /// to show shows the new tooltip when its delay ends. When the widget is left with no tooltip
+    /// at all, a tooltip shown or pending for it, or for a descendant that used it, hides (a hover
+    /// one shows again from the next hover change). A widget whose tooltip is not the one showing
+    /// (another widget, an ancestor a nearer tooltip hides) changes nothing. The same text is a
+    /// no-op. Returns Widget&; the built-in widgets re-declare it returning their own type, so
     /// `add<Button>("Save").setTooltip("...").onClick(...)` chains. A custom widget can do the same
-    /// with a one-line forwarding overload.
+    /// with a one-line forwarding overload (one for each overload, the RichText one too).
+    ///
+    /// The RichText overload shows styled text (RichText::parse markup: bold, colours, inline
+    /// prompts and images) in a wrapped Label tagged "tooltip-text" inside the tooltip, at most
+    /// Window::kTooltipMaxWidth wide. A plain text and a rich text replace each other; an empty
+    /// RichText (no items) clears the tooltip, and the same rich text again is a no-op. With a
+    /// rich text set, tooltip() is its RichText::plainText(), which is also what screen readers
+    /// read: the accessible description and the tooltip's name.
     ///@{
     Widget& setTooltip(std::string text);
+    Widget& setTooltip(RichText text);
     const std::string& tooltip() const { return tooltip_; }
     ///@}
+    /// The rich text set by setTooltip(RichText), or null when the tooltip is plain (or none).
+    const RichText* richTooltip() const;
+    /// A tooltip of any widget: `make` is called each time the tooltip opens (after the hover
+    /// delay, or by Window::showTooltip), and the widget it returns is shown inside the tooltip,
+    /// at most Window::kTooltipMaxWidth wide, in the tooltip's padding. It is hidden when the
+    /// tooltip hides and destroyed at the next update (never inside the hide, which runs no user
+    /// code). The widget takes no input: pointer input passes through it, as through the tooltip,
+    /// and nothing in it can be focused. A null result shows no tooltip; a throw shows none and
+    /// comes out of the next Context::update(). `make` runs in a dispatch scope: it may remove
+    /// widgets (the anchor too, which then shows nothing) or destroy the window. An empty
+    /// function clears it. Precedence, on one widget: a tooltipAt spot, then the content, then
+    /// the rich text, then the plain text. Content and a text may both be set: the content shows
+    /// and tooltip() stays the text, which screen readers read as the description and as the
+    /// tooltip's name. With no text, screen readers get no description of the widget and the
+    /// tooltip is named only by its anchor, so set a short text too. Setting a factory (even a
+    /// new non-empty one in place of another) rebuilds a shown tooltip that shows this widget's
+    /// tooltip with it, as setTooltip does; clearing it hides one when no text is left.
+    /// Returns Widget&; the built-in widgets re-declare it returning their own type, as for
+    /// setTooltip.
+    Widget& setTooltipContent(std::function<std::unique_ptr<Widget>()> make);
+    /// Whether setTooltipContent set a factory.
+    bool hasTooltipContent() const;
     /// A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
     /// On every mouse or pen hover change, and on every Move over the same hovered widget, the
     /// window asks the hovered widget and then its ancestors, innermost first, with the pointer's
@@ -492,6 +535,19 @@ public:
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
     ///@}
+    /// Marks the widget's value as not acceptable, with `reason` saying why in a sentence for the
+    /// user ("Not a date (expected 2026-12-31)"); an empty reason clears the mark. While marked
+    /// the widget has WidgetState::Invalid (`:invalid` in theme files: the built-in themes draw
+    /// the border of the text fields, Button, Dropdown, ColorButton and TextEdit, and a Checkbox's
+    /// or Radio's indicator, in the danger colour) and its accessibility description is the
+    /// reason (in place of the tooltip or the description describeAccessibility gives; an
+    /// accessible description the app set with setAccessibleDescription still wins). Nothing
+    /// clears it but this call: the owner of the check (DateField, a dialog, a PropertyGrid)
+    /// clears it when the value is fixed. Input is not refused. Runs no user code; the same
+    /// reason again is a no-op.
+    Widget& setInvalidReason(std::string reason);
+    /// The reason set by setInvalidReason (empty: valid).
+    const std::string& invalidReason() const;
     /// Hides this widget and its whole subtree from screen readers (decoration, a duplicate of
     /// something already described). Default false.
     ///@{
@@ -518,6 +574,9 @@ public:
     Widget& setDragSource(std::function<bool(DragData&, DragOptions&)> prepare);
     Widget& setDropHandler(DropHandler handler);
     bool isDragSource() const;
+    /// Whether a DropHandler with at least one callback is set (TextField and TextEdit then
+    /// leave their drops to it alone).
+    bool hasDropHandler() const;
     ///@}
 
     /// Render transform and opacity: how the widget and its subtree are drawn, applied at paint
@@ -682,8 +741,36 @@ public:
     /// `blurred` fires). Updates the accessibility tree. Returns *this.
     Widget& setFocusable(std::optional<bool> f);
     /// Whether the library treats the widget as focusable: the setFocusable value when set,
-    /// otherwise focusable(). Everything that asks whether a widget can take focus asks this.
-    bool isFocusable() const { return focusableOverride_ ? *focusableOverride_ : focusable(); }
+    /// otherwise interactive() or focusable(). Everything that asks whether a widget can take
+    /// focus asks this.
+    bool isFocusable() const { return focusableOverride_ ? *focusableOverride_ : interactive_ || focusable(); }
+    /// Makes a plain widget take input without a subclass, for the activation signals
+    /// (`activated`, `doubleClicked`, `secondaryClicked`): true makes it focusable (as
+    /// setFocusable(true) does, unless setFocusable(false) is set), so it takes focus on a press
+    /// and from Tab, Enter and Space activate it, and it gets the activation Action in the
+    /// accessibility tree. Turning it off blurs the focused widget, as setFocusable(false) does.
+    /// Widgets that already take input (every widget whose isFocusable() is true: Button and its
+    /// kinds, Checkbox, Radio, Dropdown, Slider, TextField, TextEdit, the item views, MenuItem,
+    /// TabBar, ToolButton...) emit the signals without it. Default false. Returns *this.
+    Widget& setInteractive(bool on);
+    /// Whether setInteractive(true) is set.
+    bool interactive() const { return interactive_; }
+    /// Whether a completed primary click (mouse, pen or touch) activates the widget. Default
+    /// true. When false, the press still focuses the widget (when it is focusable, as before),
+    /// but the click neither calls activate() nor emits `activated`: a Button's `clicked` does
+    /// not fire either. Enter, Space and gamepad A (the window's focus and a player's) and the
+    /// accessibility Activate action still activate it, and `doubleClicked` and
+    /// `secondaryClicked` are unchanged. A slot or a grid cell that a click only selects and
+    /// that the keyboard or a pad uses: connect `activated` for the keys and the pad, and
+    /// `doubleClicked` for the mouse. ItemView rows already behave this way (a click selects
+    /// the row, a double click or Enter emits the view's `activated`); this setting does not
+    /// change them. Returns *this.
+    Widget& setActivateOnClick(bool on) {
+        activateOnClick_ = on;
+        return *this;
+    }
+    /// Whether a primary click activates the widget (setActivateOnClick; default true).
+    bool activateOnClick() const { return activateOnClick_; }
     /// Overrides cursor() without a subclass: the pointer cursor shown over this widget (also
     /// while it holds a mouse or pen capture); nullopt goes back to cursor(). When the widget owns
     /// the cursor now (it is hovered, or the capturer), the cursor changes at once. Runs no user
@@ -738,6 +825,18 @@ public:
 
     /// Includes Disabled when the widget is effectively disabled.
     WidgetStates state() const;
+    /// A child styled by its parent's state: when this widget's style resolves (theme rules,
+    /// skins, setSkin and setStyle patches, and their transitions), its state counts as
+    /// state() | (parent()->state() & bits), so an icon inside a checkable Button gets
+    /// `Icon.heart:checked` rules while the Button is checked (bits Checked), or follows the
+    /// Button's hover and press (Hovered, Pressed). Only the parent's own state() is read (not
+    /// what it inherits in turn). A change of the parent's state restyles the child in the next
+    /// update, with the child's transition. state() itself, accessibility and the focus ring are
+    /// unchanged: the bits only style. Default none (the empty mask), which costs nothing.
+    /// Returns *this.
+    Widget& setInheritedStates(WidgetStates bits);
+    /// The bits setInheritedStates set (empty: none).
+    WidgetStates inheritedStates() const { return inheritedStates_; }
 
     /// Marks this widget and every ancestor for measuring and arranging again, and its window
     /// for a layout pass on the next update.
@@ -831,7 +930,8 @@ public:
     /// consumes it; false passes it on to the parent.
     virtual bool handleEvent(const Event&) { return false; }
     /// Whether the widget can take focus (focus(), Tab and spatial navigation). Default false.
-    /// setFocusable overrides it; the library asks isFocusable().
+    /// setFocusable overrides it; the library asks isFocusable(), which also counts
+    /// interactive().
     virtual bool focusable() const { return false; }
     /// Whether the widget takes text input while focused. Focusing such a widget starts the
     /// platform's text input (PlatformBackend::setTextInput); focusing one that does not stops it.
@@ -867,6 +967,32 @@ public:
     /// removed, hidden (or an ancestor is) or disabled. On removal it fires before any destroyed.
     /// It is only emitted for a widget whose `focused` signal fired.
     Signal<> blurred;
+    /// The activation signals (gap 40), emitted on a widget that takes input: one made
+    /// setInteractive(true), or any isFocusable() widget (Button, Checkbox, TextField...). The
+    /// pointer ones go to the widget the press hit: a hit-test visible child takes the press
+    /// itself (make decorations setHitTestVisible(false)). Each runs inside a dispatch scope, so a
+    /// slot may remove the widget (the removal waits for the scope's end); a widget awaiting
+    /// removal is not signalled. Positions are relative to the top-left of bounds().
+    ///@{
+    /// Fires after activate() (the override's work first: a Button's `clicked`, then this): when
+    /// a primary click completes on the widget, on Enter or Space (not their repeats) or gamepad
+    /// A while it is focused, and on the accessibility Activate action. Not emitted when
+    /// activate() removed the widget.
+    Signal<> activated;
+    /// A primary Down that is the second of a double click (PointerEvent::clicks 2, mouse, pen or
+    /// touch), after the Down's dispatch, with the press position. The two clicks still each
+    /// emit `activated`; a third click emits nothing here.
+    Signal<Vec2> doubleClicked;
+    /// A secondary click: the right button (2) released inside the widget, where it was pressed;
+    /// or a touch held still for the long-press time (GestureSettings::longPressSeconds, the
+    /// drag long press's kLongPressSeconds by default) within the touch slop, at that deadline
+    /// while the finger is still down. The held finger then clicks nothing on release, and its
+    /// press gets a Cancel. A long press arms only while this signal has a connection; it yields
+    /// to a context menu of the widget or a nearer ancestor, to a widget whose acceptsTouchHold is
+    /// true, to a recogniser's long press and to a drag press (setDragSource: the drag wins). The
+    /// position is the press's, or the finger's last within the slop.
+    Signal<Vec2> secondaryClicked;
+    ///@}
     /// The new bounds size (layout units), when a layout pass changes it: on the first layout
     /// (from 0 to its first size) and on every later size change, never on a move alone. A
     /// size that changes and changes back within one update emits nothing. Emitted after the
@@ -988,7 +1114,9 @@ protected:
     /// is not the focused widget or nothing changed. Runs no user code besides those two queries.
     void refreshTextInput();
     /// Called by the input router when a click completes (pointer Down, then Up inside this
-    /// widget, with the same pointer captured throughout).
+    /// widget, with the same pointer captured throughout), on Enter or Space (gamepad A) while
+    /// focused, and by the accessibility Activate action. Overrides need not emit `activated`:
+    /// the library emits it after this returns, for a widget that takes input. Default: nothing.
     virtual void activate() {}
     /// Children are clipped to childClipRect() while painting, hit-testing and in visibleBounds().
     virtual bool clipsChildren() const { return false; }
@@ -1125,6 +1253,8 @@ protected:
     void setCheckedState(bool on) { setStateFlag(WidgetState::Checked, on); }
     /// Sets or clears the ReadOnly state bit (as setCheckedState; TextField and TextEdit use it).
     void setReadOnlyState(bool on) { setStateFlag(WidgetState::ReadOnly, on); }
+    /// Sets or clears the Invalid state bit (as setCheckedState; setInvalidReason uses it).
+    void setInvalidState(bool on) { setStateFlag(WidgetState::Invalid, on); }
     /// Opens the context menu of this widget or its nearest ancestor (setContextMenu), as the
     /// Menu key does: only a menu of this window that is in the modal region's reach, after every
     /// other open menu chain closes, opened from the keyboard (the first enabled item focused,
@@ -1242,6 +1372,15 @@ protected:
     virtual int accessibilityPartOfChild(const Widget& /*descendant*/) const { return -1; }
 
 private:
+    /// The router's activation (non-virtual): activate(), then `activated` when the widget takes
+    /// input (takesActivation()) and activate() did not remove it. Runs in a dispatch scope.
+    void runActivate();
+    /// Whether the activation signals apply: interactive() or isFocusable().
+    bool takesActivation() const { return interactive_ || isFocusable(); }
+    /// Emits sig (doubleClicked or secondaryClicked) with the window point mapped to the top-left
+    /// of bounds(), when takesActivation() and the widget is not awaiting removal. Runs in a
+    /// dispatch scope.
+    void emitPointerActivation(Signal<Vec2>& sig, Vec2 windowPoint);
     friend class Window;
     friend class Context;
     friend class CommandRegistry;  // rejects scope widgets that are being destroyed
@@ -1298,7 +1437,8 @@ private:
     const char* moveRefusal(const Widget& newParent, bool& refused) const;
     /// Detaches this widget from its parent and inserts it under newParent at index.
     void reparent(Widget& newParent, std::size_t index);
-    /// After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled.
+    /// After a same-window move: notifyUnavailable() when a new ancestor is hidden or disabled
+    /// (as setEnabled(false) marks it when the ancestors are only disabled).
     void releaseIfUnavailable();
     static void runWindowChanged(Widget& top, Window* old);
     /// invalidateLayout() for this widget and every descendant (their caches are all stale).
@@ -1393,12 +1533,29 @@ private:
     bool hitTestVisible_ = true;
     bool inputExcluded_ = false;   ///< setInputExcluded
     bool accessHidden_ = false;    ///< setAccessibilityHidden
+    bool interactive_ = false;     ///< setInteractive
+    bool activateOnClick_ = true;  ///< setActivateOnClick
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored
+    WidgetStates inheritedStates_{};  ///< setInheritedStates
+    /// The state the style resolves in: state(), plus the parent's inheritedStates_ bits.
+    WidgetStates styleState() const;
     std::string tag_;
     std::string label_;
     std::string tooltip_;
+    /// setTooltip(RichText) and setTooltipContent (allocated on first use; widget.cpp).
+    struct TooltipExtras {
+        std::optional<RichText> rich;
+        std::function<std::unique_ptr<Widget>()> content;
+    };
+    std::unique_ptr<TooltipExtras> tooltipExtras_;
+    /// Whether this widget has a tooltip of any kind (text, rich or content).
+    bool hasOwnTooltip() const;
+    /// The window's tooltip follows a change of this widget's own tooltip (setTooltip's rule):
+    /// rebuilt in place when it shows this widget's tooltip and one is left, hidden when none is.
+    /// May run a content factory (user code).
+    void ownTooltipChanged();
     Menu* contextMenu_ = nullptr;
     ScopedConnection contextMenuGone_;  ///< contextMenu_->destroyed: forget it
     LayoutParams layout_;

@@ -121,6 +121,13 @@ public:
     bool handleEvent(const Event& e) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     TextFindBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TextFindBar& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    TextFindBar& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "TextFindBar"; }
 
 protected:
@@ -202,7 +209,8 @@ private:
 /// or by another view stays before the inserted text). The document's reset (setText) collapses
 /// the selections to {0, 0} and ends a drag.
 ///
-/// Keys (while focused; Primary is Ctrl or Super/Cmd, without Alt, as in TextField):
+/// Keys (while focused; Primary is Modifiers::primary, Ctrl or Cmd by Context::appleModifiers(),
+/// without Alt, as in TextField):
 /// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line
 /// ends; Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's
 /// first non-blank, then to column 0, and on a continuation row to the row's start; End goes to
@@ -293,6 +301,24 @@ private:
 /// kAutoScrollFrame Context timer) while the pointer is near or past the viewport's edge; a
 /// double click selects the word, a triple click the line with its line break. The cursor is
 /// IBeam except over the scrollbars.
+/// - Drag and drop (drag_drop.hpp), as TextField's: a mouse or pen press inside the primary
+///   selection (primary button, a single click, no Shift or Alt) that travels past
+///   kDragThreshold drags its text (kTextFormat; the other selections are not dragged); released
+///   without travelling, it puts one caret at the press. Touch never starts a text drag. A
+///   read-only editor allows Copy only, else Copy and Move. The editor takes plain-text drops
+///   (an OS drag with text, or an in-app drag whose data holds kTextFormat and no other format;
+///   other drags are left to the ancestors) while enabled, editable and dropEnabled(), unless a
+///   DropHandler is set on it, which then alone answers: over
+///   it a caret shows at the stop under the pointer (dropCaret(); the selections stay until the
+///   drop, and ScrollArea's drag auto-scroll applies), and the drop inserts the text through the
+///   edit gate as one undo step (an input edit: edited follows), leaving one caret after it
+///   (several selections collapse to it) and focusing the editor. A drop the gate refuses
+///   changes nothing and fires `rejected`, as typing does (a trimmed one fires it too). Its own
+///   drag drops as a Move (Copy with Ctrl, or Option with Apple keys); a drop on the dragged
+///   selection or at its edges does nothing, and a move is one undo step that the gate must pass
+///   untrimmed. Another widget's drag drops as a Copy, or a Move when its source allows only
+///   that. When this editor's drag ends in a Move to another widget, it deletes the dragged range
+///   as one undo step (unless the document changed during the drag).
 /// - Touch: a Down is not consumed, a pan scrolls, and a tap that did not pan puts the caret where
 ///   it lifts. In a focused, enabled, editable editor that tap shows a caret handle below the
 ///   caret (Teardrop handles only, GestureSettings::selectionHandles): dragging it moves the
@@ -609,6 +635,15 @@ public:
     /// TextField::setValidator. It sees the whole document's text the edit would make (built for
     /// each edit: costly on big documents). Deletions are never refused.
     TextEdit& setValidator(std::function<bool(std::string_view)> validator);
+    /// Whether the editor takes text drops (default true; see "Drag and drop" under "Pointer").
+    /// Off, it is no drop target of its own (a DropHandler set on it still answers). Dragging text out
+    /// is not affected. Emits nothing.
+    TextEdit& setDropEnabled(bool on);
+    /// Whether the editor takes text drops.
+    bool dropEnabled() const;
+    /// The stop a text drag over the editor would drop at, drawn as a caret while the drag is over
+    /// it; nullopt otherwise.
+    std::optional<TextPosition> dropCaret() const;
     /// The unit Tab inserts and indents by: `'\t'` (default), or `width` spaces (clamped to
     /// [1, 16], default 4; Shift+Tab removes up to that many leading spaces in both modes).
     TextEdit& setIndentUsingSpaces(bool on, int width = 4);
@@ -896,6 +931,13 @@ public:
     TextEdit& setScrollOffset(Vec2 offset);
     /// Widget::setTooltip, returning this type for fluent chains.
     TextEdit& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TextEdit& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    TextEdit& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     /// Connects fn to edited.
     TextEdit& onEdited(std::function<void()> fn) {
         edited.connect(std::move(fn));
@@ -1049,6 +1091,13 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     std::uint64_t accessibilityValueStamp() const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// Text drops (see "Drag and drop" under "Pointer"). With a DropHandler set on the editor,
+    /// they are Widget's: the handler alone answers.
+    ///@{
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
+    ///@}
 
 private:
     friend class TextFindBar;

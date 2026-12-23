@@ -35,6 +35,7 @@ struct CodeFixture {
     explicit CodeFixture(std::string_view text, wb::Size size = {600, 400})
         : win(ctx.createWindow({.size = size})), te(win.root().add<wb::Column>().add<wb::TextEdit>()) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         te.layout().stretch = 1;
         ctx.update(0);

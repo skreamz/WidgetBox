@@ -1,6 +1,7 @@
 #include "widgetbox/theme.hpp"
 
 #include <cstdint>
+#include <string_view>
 #include <utility>
 
 #include "widgetbox/widget.hpp"
@@ -40,12 +41,27 @@ void addRules(Theme& t) {
                         .padding = Insets{k.controlPadX, k.controlPadY, k.controlPadX, k.controlPadY},
                         .shadow = k.elevation1,
                         .transitionSeconds = k.transitionSeconds});
+    // A checked checkable Button: a quarter of the way to the primary colour, with a primary
+    // border. Before the hover and press rules, which tint it like any other background.
+    t.rule({"Button", "", WidgetState::Checked}, {.border = p.primary, .backgroundMix = ColorMix{p.primary, 0.25f}});
     t.rule({"Button", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"Button", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"Button", "", WidgetState::Disabled}, {.foreground = p.textMuted, .clearShadow = true});
+    // A value it cannot accept (a PropertyGrid editor's refused edit): after the checked, hover
+    // and focus rules, so it shows through them.
+    t.rule({"Button", "", WidgetState::Invalid}, {.border = p.danger});
     // Tagged buttons keep their colour in every state: the state mixes tint it.
     for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}})
         t.rule({"Button", tag}, {.background = c, .foreground = p.onPrimary, .border = c});
+    // A checked tagged button: its own colour again (the primary tint of Button:checked would
+    // hide on primary and muddy danger), 30% toward black, in its own colour's border. These
+    // outrank the hover and press rules, so the two below tint it again.
+    for (auto [tag, c] : {std::pair{"primary", p.primary}, std::pair{"danger", p.danger}}) {
+        t.rule({"Button", tag, WidgetState::Checked}, {.background = c, .border = c});
+        t.rule({"Button", tag, WidgetState::Checked}, {.backgroundMix = ColorMix{kBlack, 0.3f}});
+        t.rule({"Button", tag, WidgetState::Checked | WidgetState::Hovered}, {.backgroundMix = hoverMix});
+        t.rule({"Button", tag, WidgetState::Checked | WidgetState::Pressed}, {.backgroundMix = pressMix});
+    }
     // A touch control's button (touch_controls.hpp) and a BindingButton look like a Button.
     for (const char* type : {"TouchButton", "BindingButton"}) {
         t.rule({type}, {.background = p.surfaceRaised,
@@ -78,6 +94,8 @@ void addRules(Theme& t) {
         t.rule({type, "", WidgetState::Pressed, "indicator"}, {.backgroundMix = pressMix});
         // Disabled: no hover border, and a checked box drops the primary fill.
         t.rule({type, "", WidgetState::Disabled, "indicator"}, {.border = p.border});
+        // A refused value (a PropertyGrid editor): after hover and checked.
+        t.rule({type, "", WidgetState::Invalid, "indicator"}, {.border = p.danger});
         t.rule({type, "", WidgetState::Checked | WidgetState::Disabled, "indicator"}, {.background = p.border,
                                                             .foreground = p.textMuted,
                                                             .border = p.border});
@@ -94,6 +112,24 @@ void addRules(Theme& t) {
                                                   .border = p.border});
         }
     }
+    // Switch: transparent like Checkbox; a border-coloured pill track that takes the primary
+    // colour when on, and a white thumb that slides on its own transition (the Checked one).
+    // Disabled, an on track drops the primary fill as a checked box does.
+    t.rule({"Switch"}, {.background = Color{0, 0, 0, 0},
+                        .foreground = p.text,
+                        .radius = k.radiusSm,
+                        .padding = Insets{0, 2, 0, 2}});
+    t.rule({"Switch", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"Switch", "", {}, "track"}, {.background = p.border, .radius = 10.f, .transitionSeconds = k.transitionSeconds});
+    t.rule({"Switch", "", WidgetState::Checked, "track"}, {.background = p.primary});
+    t.rule({"Switch", "", WidgetState::Hovered, "track"}, {.backgroundMix = hoverMix});
+    t.rule({"Switch", "", WidgetState::Pressed, "track"}, {.backgroundMix = pressMix});
+    t.rule({"Switch", "", WidgetState::Checked | WidgetState::Disabled, "track"}, {.background = p.border});
+    t.rule({"Switch", "", {}, "thumb"}, {.background = kWhite,
+                                       .radius = 8.f,
+                                       .shadow = k.elevation1,
+                                       .transitionSeconds = k.transitionSeconds});
+    t.rule({"Switch", "", WidgetState::Disabled, "thumb"}, {.background = p.textMuted, .clearShadow = true});
     // Tracks use the border colour: surfaceRaised is white in the light theme, so a track on a
     // Panel (surface, also white) would not show.
     t.rule({"Slider", "", {}, "track"}, {.background = p.border, .radius = 2.f});
@@ -132,6 +168,8 @@ void addRules(Theme& t) {
     t.rule({"DragLabel", "", WidgetState::Pressed}, {.foreground = p.primary});
     // A file dialog's status line (a listing error, a folder that cannot be made).
     t.rule({"Label", "file-error"}, {.foreground = p.danger});
+    // An input dialog's error line (askText, askNumber: why OK is disabled).
+    t.rule({"Label", "dialog-error"}, {.foreground = p.danger});
     Color highlight = p.primary;
     highlight.a = 0x33;
     Color selection = p.primary;
@@ -150,6 +188,9 @@ void addRules(Theme& t) {
         t.rule({type, "", WidgetState::Focused}, {.border = p.primary});
         t.rule({type, "", WidgetState::Disabled}, {.foreground = p.textMuted});
         t.rule({type, "", WidgetState::ReadOnly}, {.background = p.surface});  // nothing to type into
+        // Text it cannot accept (Widget::setInvalidReason): after focus and hover, so it shows
+        // through both.
+        t.rule({type, "", WidgetState::Invalid}, {.border = p.danger});
         t.rule({type, "", {}, "selection"}, {.background = selection});
         t.rule({type, "", {}, "placeholder"}, {.foreground = p.textMuted});
     }
@@ -165,6 +206,7 @@ void addRules(Theme& t) {
     t.rule({"TextEdit", "", WidgetState::Hovered}, {.border = p.textMuted});
     t.rule({"TextEdit", "", WidgetState::Focused}, {.border = p.primary});
     t.rule({"TextEdit", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"TextEdit", "", WidgetState::Invalid}, {.border = p.danger});  // a refused value
     Color editThumb = p.textMuted;
     editThumb.a = 0x80;
     t.rule({"TextEdit", "", {}, "thumb"}, {.background = editThumb, .radius = 3.f});
@@ -236,6 +278,7 @@ void addRules(Theme& t) {
     t.rule({"Dropdown", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"Dropdown", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"Dropdown", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"Dropdown", "", WidgetState::Invalid}, {.border = p.danger});  // a refused value
     t.rule({"Dropdown", "", {}, "arrow"}, {.foreground = p.textMuted});
     t.rule({"Dropdown", "", {}, "placeholder"}, {.foreground = p.textMuted});
     t.rule({"DropdownItem"}, {.background = Color{0, 0, 0, 0},
@@ -253,6 +296,8 @@ void addRules(Theme& t) {
                          .padding = Insets{k.itemPadX, 4, k.itemPadX, 4},
                          .shadow = k.elevation2,
                          .fontSize = 12.f});
+    // A rich tooltip's Label (Widget::setTooltip(RichText)): the tooltip's text look.
+    t.rule({"Label", "tooltip-text"}, {.foreground = p.text, .fontSize = 12.f});
     // The Dropdown list and other popups (Task 4).
     t.rule({"Popup"}, {.background = p.surfaceRaised,
                        .border = p.border,
@@ -432,6 +477,73 @@ void addRules(Theme& t) {
     t.rule({"TabBar", "", {}, "overflow"}, {.foreground = p.textMuted});
     t.rule({"TabBar", "", {}, "insert"}, {.background = p.primary});
     t.rule({"TabView"}, {.background = p.surface});
+    // Calendar (batch 7): a card with no ring of its own (the selected day draws it), a muted
+    // weekday row, and days that snap between looks as grid cells do: a highlight under the
+    // pointer, the selection filled with the primary colour, today outlined in it, the days of
+    // the months around muted, and days outside the range dimmer than the rest. The month
+    // buttons are flat, as ToolButtons.
+    t.rule({"Calendar"}, {.background = p.surface,
+                          .foreground = p.text,
+                          .radius = k.radiusMd,
+                          .padding = Insets::all(8),
+                          .focusRing = FocusRing{}});
+    t.rule({"Calendar", "", {}, "header"}, {.foreground = p.text,
+                                          .padding = Insets{k.itemPadX, k.itemPadY, k.itemPadX, k.itemPadY}});
+    t.rule({"Calendar", "", WidgetState::Disabled, "header"}, {.foreground = p.textMuted});
+    t.rule({"Calendar", "", {}, "weekday"}, {.foreground = p.textMuted, .padding = Insets{0, k.itemPadY, 0, k.itemPadY}});
+    for (const char* part : {"day", "today", "outside"}) {
+        const bool outside = std::string_view(part) == "outside";
+        t.rule({"Calendar", "", {}, part}, {.background = Color{0, 0, 0, 0},
+                                          .foreground = outside ? p.textMuted : p.text,
+                                          .radius = k.radiusSm,
+                                          .focusRing = FocusRing{p.focusRing, 2.f, 0.f}});
+        t.rule({"Calendar", "", WidgetState::Hovered, part}, {.background = highlight});
+        t.rule({"Calendar", "", WidgetState::Pressed, part}, {.backgroundMix = pressMix});
+        t.rule({"Calendar", "", WidgetState::Checked, part}, {.background = p.primary, .foreground = p.onPrimary});
+        t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Hovered, part}, {.backgroundMix = hoverMix});
+        t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Pressed, part}, {.backgroundMix = pressMix});
+        t.rule({"Calendar", "", WidgetState::Disabled, part}, {.foreground = outside ? p.border : p.textMuted});
+        t.rule({"Calendar", "", WidgetState::Checked | WidgetState::Disabled, part}, {.background = p.border,
+                                                                                    .foreground = p.textMuted});
+    }
+    t.rule({"Calendar", "", {}, "today"}, {.foreground = p.primary, .border = p.primary, .borderWidth = 1.f});
+    t.rule({"Calendar", "", WidgetState::Checked, "today"}, {.foreground = p.onPrimary});
+    t.rule({"Calendar", "", WidgetState::Disabled, "today"}, {.foreground = p.textMuted, .border = p.border});
+    t.rule({"CalendarButton"}, {.background = Color{0, 0, 0, 0},
+                                .foreground = p.text,
+                                .radius = k.radiusSm,
+                                .transitionSeconds = k.transitionSeconds});
+    t.rule({"CalendarButton", "", WidgetState::Hovered}, {.background = highlight});
+    t.rule({"CalendarButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
+    t.rule({"CalendarButton", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    // DateField (batch 7): a transparent row of its TextField (styled by the TextField rules, with
+    // :invalid for an unparsable date) and a flat calendar button.
+    t.rule({"DateField"}, {.background = Color{0, 0, 0, 0}});
+    t.rule({"DateFieldButton"}, {.background = Color{0, 0, 0, 0},
+                                 .foreground = p.text,
+                                 .radius = k.radiusSm,
+                                 .transitionSeconds = k.transitionSeconds});
+    t.rule({"DateFieldButton", "", WidgetState::Hovered}, {.background = highlight});
+    t.rule({"DateFieldButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
+    t.rule({"DateFieldButton", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    // TimeField (batch 7): a TextField's box; the current segment filled with the selection
+    // colour while the field has focus.
+    t.rule({"TimeField"}, {.background = p.background,
+                           .foreground = p.text,
+                           .border = p.border,
+                           .borderWidth = 1.f,
+                           .radius = k.radiusSm,
+                           .padding = Insets{k.itemPadX, k.controlPadY, k.itemPadX, k.controlPadY},
+                           .transitionSeconds = k.transitionSeconds});
+    t.rule({"TimeField", "", WidgetState::Hovered}, {.border = p.textMuted});
+    t.rule({"TimeField", "", WidgetState::Focused}, {.border = p.primary});
+    t.rule({"TimeField", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"TimeField", "", {}, "segment"}, {.background = Color{0, 0, 0, 0},
+                                            .foreground = p.text,
+                                            .radius = k.radiusSm,
+                                            .padding = Insets{1, 0, 1, 0}});
+    t.rule({"TimeField", "", WidgetState::Focused, "segment"}, {.background = selection});
+    t.rule({"TimeField", "", WidgetState::Disabled, "segment"}, {.foreground = p.textMuted});
     // Docking (2c-1): the areas on the background (DockSpace, the main one, has its own type);
     // each stack a bordered surface; an empty main area's "Drop panels here" muted; panels
     // transparent over their stack.
@@ -487,6 +599,7 @@ void addRules(Theme& t) {
     t.rule({"ColorButton", "", WidgetState::Hovered}, {.backgroundMix = hoverMix});
     t.rule({"ColorButton", "", WidgetState::Pressed}, {.backgroundMix = pressMix});
     t.rule({"ColorButton", "", WidgetState::Disabled}, {.foreground = p.textMuted, .clearShadow = true});
+    t.rule({"ColorButton", "", WidgetState::Invalid}, {.border = p.danger});  // a refused value
     t.rule({"ColorButton", "", {}, "swatch"}, {.border = p.border, .borderWidth = 1.f, .radius = k.radiusSm});
     t.rule({"ColorButton", "", {}, "checker"}, {.background = p.surfaceRaised, .foreground = p.border});
     // The property grid: category headers on a raised strip, rows on the grid's background; the

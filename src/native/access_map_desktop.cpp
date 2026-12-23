@@ -42,6 +42,8 @@ int uiaControlType(AccessRole r) {
         case AccessRole::Splitter: return uia::kPane;
         case AccessRole::Window: return uia::kWindow;
         case AccessRole::Tooltip: return uia::kToolTip;
+        // The Windows ToggleSwitch: a Button with the Toggle pattern, "toggle switch".
+        case AccessRole::Switch: return uia::kButton;
     }
     return uia::kCustom;
 }
@@ -52,6 +54,7 @@ std::string_view uiaLocalizedType(AccessRole r) {
         case AccessRole::Splitter: return "splitter";
         case AccessRole::Status: return "status";
         case AccessRole::Alert: return "alert";
+        case AccessRole::Switch: return "toggle switch";
         default: return {};
     }
 }
@@ -136,6 +139,10 @@ std::uint32_t atspiRole(AccessRole r) {
         case AccessRole::Splitter: return 53;
         case AccessRole::Window: return 23;
         case AccessRole::Tooltip: return 64;
+        // TOGGLE_BUTTON, not ATSPI_ROLE_SWITCH (130): that arrived in at-spi2-core 2.56, and
+        // the older desktops still in wide use (Ubuntu 24.04, Debian 12, RHEL 9) would not
+        // speak a role they do not know, nor its on/off state.
+        case AccessRole::Switch: return 62;
     }
     return 39;
 }
@@ -179,17 +186,20 @@ std::string_view atspiRoleName(AccessRole r) {
         case AccessRole::Splitter: return "split pane";
         case AccessRole::Window: return "frame";
         case AccessRole::Tooltip: return "tool tip";
+        case AccessRole::Switch: return "toggle button";  // see atspiRole
     }
     return "panel";
 }
 
 std::uint32_t atspiRole(const AccessInfo& info) {
     if (info.role == AccessRole::TextField && info.states.password) return 40;
+    if (info.role == AccessRole::Button && info.states.checkable) return 62;  // TOGGLE_BUTTON
     return atspiRole(info.role);
 }
 
 std::string_view atspiRoleName(const AccessInfo& info) {
     if (info.role == AccessRole::TextField && info.states.password) return "password text";
+    if (info.role == AccessRole::Button && info.states.checkable) return "toggle button";
     return atspiRoleName(info.role);
 }
 
@@ -219,6 +229,7 @@ std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     set(st::kEditable, info.actions.has(AccessAction::SetText) && !s.readOnly);
     set(st::kMultiLine, s.multiline);
     set(st::kSingleLine, !s.multiline && info.role == AccessRole::TextField);
+    set(st::kInvalidEntry, s.invalid);
     set(st::kActive, info.role == AccessRole::Window);
     return w;
 }
@@ -264,7 +275,9 @@ MacRole macRole(const AccessNode& n) {
         case AccessRole::Generic: return {"AXGroup", {}};
         case AccessRole::Group: return {"AXGroup", {}};
         case AccessRole::Text: return {"AXStaticText", {}};
-        case AccessRole::Button: return {"AXButton", {}};
+        // A checkable Button is AppKit's toggle button: a check box with the toggle subrole.
+        case AccessRole::Button:
+            return n.info.states.checkable ? MacRole{"AXCheckBox", "AXToggle"} : MacRole{"AXButton", {}};
         case AccessRole::Checkbox: return {"AXCheckBox", {}};
         case AccessRole::Radio: return {"AXRadioButton", {}};
         case AccessRole::Slider: return {"AXSlider", {}};
@@ -300,6 +313,7 @@ MacRole macRole(const AccessNode& n) {
         case AccessRole::Splitter: return {"AXSplitter", {}};
         case AccessRole::Window: return {"AXGroup", {}};
         case AccessRole::Tooltip: return {"AXHelpTag", {}};
+        case AccessRole::Switch: return {"AXCheckBox", "AXSwitch"};  // NSSwitch
     }
     return {"AXGroup", {}};
 }

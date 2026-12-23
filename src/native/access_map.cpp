@@ -40,6 +40,7 @@ std::string_view androidClassName(AccessRole r) {
         case R::Menu:
         case R::MenuBar:
         case R::TabPanel: return "android.view.ViewGroup";
+        case R::Switch: return "android.widget.Switch";
         default: return "android.view.View";
     }
 }
@@ -107,6 +108,11 @@ std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& h
     return a;
 }
 
+std::string_view androidClassName(const AccessInfo& info) {
+    if (info.role == AccessRole::Button && info.states.checkable) return "android.widget.ToggleButton";
+    return androidClassName(info.role);
+}
+
 IosTraits iosTraits(const AccessInfo& info) {
     using R = AccessRole;
     IosTraits t;
@@ -117,6 +123,7 @@ IosTraits iosTraits(const AccessInfo& info) {
         case R::Tab:
         case R::MenuItem:
         case R::ComboBox: t.button = true; break;
+        case R::Switch: t.button = t.toggleButton = true; break;
         case R::Text:
         case R::Status:
         case R::Alert:
@@ -189,6 +196,11 @@ std::string iosValueText(const AccessInfo& info) {
     const double f = span > 0 ? (r.now - r.min) / span : 0;
     const long pct = std::lround(std::clamp(f, 0.0, 1.0) * 100);
     return std::to_string(pct) + "%";
+}
+
+std::string iosHintText(const AccessInfo& info) {
+    if (!info.states.invalid) return info.description;
+    return info.description.empty() ? std::string("invalid") : info.description + ", invalid";
 }
 
 std::optional<AccessAction> iosScrollAction(int direction) {

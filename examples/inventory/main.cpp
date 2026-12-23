@@ -25,12 +25,15 @@
 // - Tabs and search filter by dimming: what does not match fades, loses its glow and turns grey,
 //   but keeps its cell, so a drag always means the cell under the pointer. Sorting is an action
 //   that reorders the bag (free cells last).
-// - The tooltip is the example's own card (a wb::Popup that takes no input and never dismisses
-//   anything): the item's name in its rarity's colour, its kind and slot, its level and power,
+// - The tooltip is the slots' item card (Widget::setTooltipContent, shown by the window below
+//   the slot): the item's name in its rarity's colour, its kind and slot, its level and power,
 //   each stat with the change against what is worn where it would go (green gains, red losses,
 //   a stat it would lose listed at 0), what it is compared with, its flavour line, its salvage
-//   value and the prompts for what A and X do to it. It follows the slot the pointer is over or
-//   the focused slot, whichever moved last, and hides during a drag.
+//   value and the prompts for what A and X do to it. The window shows it on the pointer's hover
+//   and on keyboard or pad focus (Window::setTooltipOnFocus), whichever came last, after the
+//   tooltip delay; it hides during a drag, and an inventory change rebuilds it in place
+//   (Window::refreshTooltip; a slot left empty has none). A single
+//   click only focuses a slot (Widget::setActivateOnClick(false)); Enter, Space and A act.
 // - Skin: inventory.wbtheme, read in place with hot reload (WIDGETBOX_THEME_DIR overrides the
 //   folder): nine-slice panels, slot frames per rarity with hover and selected states, tabs,
 //   fields, bars tinted per meter, the tooltip card and a focus ring, all generated textures
@@ -44,14 +47,14 @@
 //
 // Substitutions: the pad has no free "pick up and place" cursor (A wears, uses or takes off, X
 // salvages: the moves a pad player needs most); free placement is the pointer's drag and drop.
-// The rich tooltip is example code (the library's tooltips are plain text). The bin's effect is
+// The bin's effect is
 // the library's Dissolve, the shine its Shine with the band's position driven by the example.
 //
 // Flags (the smoke tests run them under the offscreen video driver):
-//   --tooltip       after the first frame, focus the legendary sword in the bag (Widget::focus),
-//                   which shows its tooltip compared with the worn sword;
+//   --tooltip       after the first frame, focus the legendary sword in the bag (Widget::focus)
+//                   and show its tooltip (Window::showTooltip), compared with the worn sword;
 //   --pad           after the first frame, switch the input family to Xbox (the prompts show the
-//                   pad's buttons) and rest the pad's cursor on an epic axe (its tooltip shows);
+//                   pad's buttons) and rest the pad's cursor on an epic axe (its tooltip shown);
 //   --sweep         with --exit: resize through a list of sizes (1440 down to 960 wide and back),
 //                   checking the layout at each;
 //   --frames <n>    with --exit, quit after n frames (default 600);
@@ -65,12 +68,12 @@
 //                   Enter wears a ring), the pad (the D-pad, A twice, X salvages; the prompts switch
 //                   to the pad), the tabs (a click, RB, LB), the search (typed text, Backspace),
 //                   sorting (Y, then the sort list by the keyboard), a potion used by a right
-//                   click, the tooltip by hovering (its comparison) and a resize to a compact
+//                   click and one by a double click, the tooltip by hovering (its comparison) and a resize to a compact
 //                   window and back. --pad: the D-pad, A, RB and Y. --tooltip and --pad also check
 //                   a compact window. The fit, at every check: every label, button prompt, sort
 //                   list and counter as wide as its text, every tab whole, nothing outside the
 //                   window, no horizontal scrolling, the bag's margins even and clear of its
-//                   scrollbar, no empty band under a panel's content, the tooltip beside its slot
+//                   scrollbar, no empty band under a panel's content, the tooltip clear of its slot
 //                   and inside the window. Afterwards: the theme parsed with no diagnostic, no item
 //                   lost or copied, the effects ended on the frames' clock, the sheet and the slots
 //                   showing the inventory. A failed check prints "inventory-check-failed: <why>" and

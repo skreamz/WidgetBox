@@ -61,6 +61,7 @@ AccessRole defaultAccessRole(Role r) {
     case Role::TabView: return AccessRole::TabPanel;
     case Role::PropertyRow: return AccessRole::Row;
     case Role::PropertyCategory: return AccessRole::TreeItem;
+    case Role::Switch: return AccessRole::Switch;
     }
     return AccessRole::Generic;
 }
@@ -104,6 +105,7 @@ std::string_view accessRoleName(AccessRole r) {
     case AccessRole::Splitter: return "Splitter";
     case AccessRole::Window: return "Window";
     case AccessRole::Tooltip: return "Tooltip";
+    case AccessRole::Switch: return "Switch";
     }
     return "Unknown";
 }
@@ -136,6 +138,20 @@ void Widget::setAccessibleDescription(std::string description) {
     if (accessOverrides_->description == description) return;
     accessOverrides_->description = std::move(description);
     notifyAccessibilityChanged();
+}
+
+Widget& Widget::setInvalidReason(std::string reason) {
+    if (reason == invalidReason()) return *this;
+    if (!accessOverrides_) accessOverrides_.reset(new detail::AccessOverrides);
+    accessOverrides_->invalidReason = std::move(reason);
+    setInvalidState(!accessOverrides_->invalidReason.empty());
+    notifyAccessibilityChanged();
+    return *this;
+}
+
+const std::string& Widget::invalidReason() const {
+    static const std::string kNone;
+    return accessOverrides_ ? accessOverrides_->invalidReason : kNone;
 }
 
 void Widget::setAccessibleRole(std::optional<AccessRole> r) {
@@ -176,9 +192,13 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
     describeAccessibility(out);
+    // Set here, so no describeAccessibility override can drop it.
+    if (state().has(WidgetState::Invalid) || !invalidReason().empty()) out.states.invalid = true;
     if (const auto* o = accessOverrides_.get()) {
         if (!o->name.empty()) out.name = o->name;
+        // The invalid reason replaces the widget's own description; the app's still wins.
         if (!o->description.empty()) out.description = o->description;
+        else if (!o->invalidReason.empty()) out.description = o->invalidReason;
         if (o->role) out.role = *o->role;
     }
 }
@@ -203,7 +223,7 @@ bool Widget::performAccessibilityAction(AccessAction action, const AccessArgs& /
     switch (action) {
     case AccessAction::Activate:
         if (!enabled()) return false;
-        activate();
+        runActivate();
         return true;
     case AccessAction::Focus:
         focus();

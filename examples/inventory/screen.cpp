@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <SDL3/SDL_stdinc.h>
 
@@ -112,6 +115,8 @@ Screen::Screen(wb::App& app, const Options& o)
     vitals_ = openingVitals(derive(hero(), inv_.equippedStats()));
 
     buildCommands();
+    // The item cards show for the keyboard and the pad too, as for the pointer's hover.
+    win_.setTooltipOnFocus(true);
     shell_ = &win_.root().add<wb::Column>();
     shell_->setPadding({20, 16, 20, 16}).setSpacing(14);
     buildHeader(*shell_);
@@ -123,7 +128,6 @@ Screen::Screen(wb::App& app, const Options& o)
     buildDoll();
     buildBag(*body_);
     buildPrompts(*shell_);
-    buildTooltip();
 
     compact_ = win_.size().w / ctx_.userScale() < kCompactBelow;
     placeLayout();
@@ -133,6 +137,10 @@ Screen::Screen(wb::App& app, const Options& o)
 
 Screen::~Screen() {
     conns_.clear();
+    // The slots outlive this screen, and their tooltip factories reach it.
+    win_.hideTooltip();
+    for (SlotView* s : bag_) s->setTooltipContent({});
+    for (SlotView* s : equip_) s->setTooltipContent({});
     for (const char* id : {"inventory.primary", "inventory.salvage", "inventory.sort", "inventory.prev",
                            "inventory.next"})
         ctx_.commands().remove(id);
@@ -255,11 +263,18 @@ void Screen::buildSheet() {
 
 SlotView& Screen::makeSlot(wb::Widget& parent, SlotView::Place place, std::size_t index) {
     auto& s = parent.add<SlotView>(place, index, kSlot);
-    conns_.emplace_back(s.hoverChanged.connect([this, &s](bool inside) { onHover(s, inside); }));
-    s.onAction = [this](SlotView& v) { primaryAction(v); };
-    conns_.emplace_back(s.focused.connect([this, &s] { onFocus(&s); }));
+    // The primary action: a double click, a right click (or a touch long press), and Enter, Space
+    // or the pad's A (`activated`). A single click only focuses the slot (setActivateOnClick).
+    s.setActivateOnClick(false);
+    conns_.emplace_back(s.doubleClicked.connect([this, &s](wb::Vec2) { primaryAction(s); }));
+    conns_.emplace_back(s.secondaryClicked.connect([this, &s](wb::Vec2) { primaryAction(s); }));
+    conns_.emplace_back(s.activated.connect([this, &s] { primaryAction(s); }));
+    // The item card: the slot's tooltip content, shown by the window on a hover and on keyboard or
+    // pad focus (Window::setTooltipOnFocus).
+    if (place != SlotView::Place::Bin) s.setTooltipContent([this, &s] { return makeTip(s); });
+    conns_.emplace_back(s.focused.connect([this, &s] { setFocusSlot(&s); }));
     conns_.emplace_back(s.blurred.connect([this, &s] {
-        if (focus_ == &s) onFocus(nullptr);
+        if (focus_ == &s) setFocusSlot(nullptr);
     }));
     wireDrag(s);
     return s;
@@ -372,7 +387,7 @@ void Screen::buildBag(wb::Widget& parent) {
         query_ = t;
         refreshSlots();
         refreshCounts();
-        updateTip();
+        refreshSelection();
     }));
     std::vector<std::string> keys;
     for (std::size_t k = 0; k < kSortKeys; ++k) keys.emplace_back(sortKeyName(static_cast<SortKey>(k)));
@@ -431,49 +446,6 @@ void Screen::buildPrompts(wb::Widget& parent) {
     dragHint_->layout().crossAlign = wb::Align::Center;
 }
 
-void Screen::buildTooltip() {
-    tip_ = &win_.overlay().add<wb::Popup>();
-    tip_->setTag("item-tip");
-    tip_->setDismissible(false);
-    tip_->setHitTestVisible(false);
-    tip_->setGap(10);
-    tip_->setSpacing(4);
-    tip_->layout().preferred.w = 300;
-    tipName_ = &tip_->add<wb::Label>("");
-    tipType_ = &tip_->add<wb::Label>("");
-    tipType_->setTag("tip-type");
-    auto& levelRow = tip_->add<wb::Row>();
-    levelRow.setSpacing(8);
-    tipLevel_ = &levelRow.add<wb::Label>("");
-    tipLevel_->setTag("tip-small");
-    levelRow.add<wb::Spacer>();
-    tipPower_ = &levelRow.add<wb::Label>("");
-    tipPower_->setTag("tip-small");
-    tipRule_ = &tip_->add<wb::Separator>();
-    tipRule_->layout().margin = {0, 4, 0, 4};
-    for (TipLine& l : tipLines_) {
-        l.row = &tip_->add<wb::Row>();
-        l.row->setSpacing(8);
-        l.text = &l.row->add<wb::Label>("");
-        l.text->setTag("tip-stat");
-        l.row->add<wb::Spacer>();
-        l.delta = &l.row->add<wb::Label>("");
-    }
-    tipVersus_ = &tip_->add<wb::Label>("");
-    tipVersus_->setTag("tip-small");
-    tipVersus_->layout().margin = {0, 4, 0, 0};
-    tipFlavour_ = &tip_->add<wb::Label>("");
-    tipFlavour_->setTag("tip-flavour");
-    tipFlavour_->setWrap(true);
-    tipValue_ = &tip_->add<wb::Label>("");
-    tipValue_->setTag("tip-value");
-    tipPrompts_ = &tip_->add<wb::Row>();
-    tipPrompts_->setSpacing(18);
-    tipPrompts_->layout().margin = {0, 6, 0, 0};
-    tipPrompts_->add<wb::ButtonPrompt>(*primary_);
-    tipPrompts_->add<wb::ButtonPrompt>(*salvageCmd_);
-}
-
 // --- State ---------------------------------------------------------------------------------
 
 SlotView& Screen::viewOf(Loc l) const { return l.isBag() ? *bag_.at(l.index) : *equip_.at(l.index); }
@@ -517,7 +489,7 @@ void Screen::setCategory(Category c) {
         tabs_->setCurrent(static_cast<std::size_t>(c));
     refreshSlots();
     refreshCounts();
-    updateTip();
+    refreshSelection();
 }
 
 void Screen::sortBag(SortKey k) {
@@ -532,7 +504,10 @@ void Screen::changed(std::optional<Loc> landed, bool animateBars) {
     refreshSheet(animateBars);
     refreshCounts();
     if (landed) startShine(viewOf(*landed));
-    updateTip();
+    // An open card is rebuilt from the new inventory, keeping why it shows (a hover, the focus or
+    // a flag); a slot left empty has no card, so its card hides.
+    win_.refreshTooltip();
+    refreshSelection();
 }
 
 void Screen::refreshSlot(SlotView& s) {
@@ -562,6 +537,9 @@ void Screen::refreshSlot(SlotView& s) {
         if (stack) name += ", " + std::to_string(e->count);
         if (!l.isBag()) name = std::string(slotName(l.slot())) + ": " + name;
         s.setAccessibleName(std::move(name));
+        // The card's short text: what screen readers read as the slot's description. (Not the
+        // slot's tooltip text: changing that would hide the card, which refreshTooltip rebuilds.)
+        s.setAccessibleDescription(item.flavour);
     } else {
         if (l.isBag()) {
             s.icon().setVisible(false, wb::Transition::Immediate);
@@ -572,6 +550,7 @@ void Screen::refreshSlot(SlotView& s) {
             s.setAccessibleName(std::string(slotName(l.slot())) + ": empty");
         }
         setTag(s, "empty");
+        s.setAccessibleDescription({});
         if (s.count().visible()) s.count().setVisible(false, wb::Transition::Immediate);
     }
     // The bag's filter dims what does not match: faded, without its glow, the icon grey.
@@ -638,8 +617,8 @@ void Screen::refreshCounts() {
 }
 
 void Screen::refreshPrimaryLabel() {
-    // The A / Enter prompt names what it does to the item in question.
-    SlotView* s = tipFor_ ? tipFor_ : focus_;
+    // The A / Enter prompt names what it does to the focused item.
+    SlotView* s = focus_;
     const Item* item = s && s->place() != SlotView::Place::Bin ? inv_.itemAt(s->loc()) : nullptr;
     std::string label = "Equip";
     bool enabled = item != nullptr;
@@ -655,20 +634,9 @@ void Screen::refreshPrimaryLabel() {
 
 // --- The tooltip ---------------------------------------------------------------------------
 
-void Screen::onHover(SlotView& s, bool inside) {
-    if (inside) {
-        hover_ = &s;
-        pointerLast_ = true;
-    } else if (hover_ == &s) {
-        hover_ = nullptr;
-    }
-    updateTip();
-}
-
-void Screen::onFocus(SlotView* s) {
+void Screen::setFocusSlot(SlotView* s) {
     focus_ = s;
-    if (s) pointerLast_ = false;
-    updateTip();
+    refreshSelection();
 }
 
 const Item* Screen::comparedWith(const SlotView& s) const {
@@ -677,65 +645,83 @@ const Item* Screen::comparedWith(const SlotView& s) const {
     return target ? inv_.equipped(*target) : nullptr;
 }
 
-void Screen::updateTip() {
-    SlotView* subject = pointerLast_ ? hover_ : focus_;
-    if (subject && (subject->place() == SlotView::Place::Bin || !inv_.itemAt(subject->loc()) || ctx_.dragActive()))
-        subject = nullptr;
-    tipFor_ = subject;
-    if (subject) {
-        fillTip(*subject);
-        tip_->open(*subject, wb::Placement::Right);
-    } else if (tip_->isOpen()) {
-        tip_->close();
-    }
-    for (SlotView* s : bag_) s->setSelected(s == tipFor_ || s == dropTarget_);
-    for (SlotView* s : equip_) s->setSelected(s == tipFor_ || s == dropTarget_);
+void Screen::refreshSelection() {
+    for (SlotView* s : bag_) s->setSelected(s == focus_ || s == dropTarget_);
+    for (SlotView* s : equip_) s->setSelected(s == focus_ || s == dropTarget_);
     bin_->setSelected(bin_ == dropTarget_);
     refreshPrimaryLabel();
 }
 
-void Screen::fillTip(const SlotView& s) {
+std::unique_ptr<wb::Widget> Screen::makeTip(const SlotView& s) {
+    // An empty slot has no card (null shows nothing), and nor does a slot during a drag: a pointer
+    // drag stops hover tooltips, but a sticky drag and a focus tooltip are not stopped by one.
+    if (!inv_.itemAt(s.loc()) || ctx_.dragActive()) return nullptr;
     const Loc l = s.loc();
     const Item& item = *inv_.itemAt(l);
     const int count = inv_.at(l)->count;
     const bool gear = homeSlot(item.kind).has_value();
-    const auto show = [](wb::Widget& w, bool on) {
-        if (w.visible() != on) w.setVisible(on, wb::Transition::Immediate);
+    auto card = std::make_unique<wb::Column>();
+    card->setTag("item-tip");
+    card->setSpacing(4);
+    card->layout().preferred.w = 300;
+    const auto label = [](wb::Widget& parent, std::string text, std::string tag) -> wb::Label& {
+        auto& line = parent.add<wb::Label>(std::move(text));
+        line.setTag(std::move(tag));
+        return line;
     };
-    tipName_->setText(item.name);
-    tipName_->setTag("tip-" + lowerName(rarityName(item.rarity)));
+    tipName_ = &label(*card, item.name, "tip-" + lowerName(rarityName(item.rarity)));
     std::string type = std::string(rarityName(item.rarity)) + " " + kindName(item.kind);
     if (gear) type += std::string("  \xC2\xB7  ") + (twoHanded(item.kind) ? "Both hands" : slotName(*homeSlot(item.kind)));
     else type += std::string("  \xC2\xB7  ") + categoryName(categoryOf(item.kind));
-    tipType_->setText(std::move(type));
-    tipLevel_->setText(gear ? "Item level " + std::to_string(item.level)
-                            : "Stack of " + std::to_string(count) + " (holds " + std::to_string(item.maxStack) + ")");
-    show(*tipPower_, gear);
-    tipPower_->setText("Power " + std::to_string(itemPower(item)));
+    label(*card, std::move(type), "tip-type");
+    auto& levelRow = card->add<wb::Row>();
+    levelRow.setSpacing(8);
+    label(levelRow,
+          gear ? "Item level " + std::to_string(item.level)
+               : "Stack of " + std::to_string(count) + " (holds " + std::to_string(item.maxStack) + ")",
+          "tip-small");
+    if (gear) {
+        levelRow.add<wb::Spacer>();
+        label(levelRow, "Power " + std::to_string(itemPower(item)), "tip-small");
+        card->add<wb::Separator>().layout().margin = {0, 4, 0, 4};
+    }
     const Item* worn = comparedWith(s);
     const bool comparing = l.isBag() && gear;
-    const std::vector<StatLine> lines = compare(item, worn);
-    show(*tipRule_, gear);
-    for (std::size_t i = 0; i < tipLines_.size(); ++i) {
-        TipLine& t = tipLines_[i];
-        const bool on = gear && i < lines.size();
-        show(*t.row, on);
-        if (!on) continue;
+    const std::vector<StatLine> lines = gear ? compare(item, worn) : std::vector<StatLine>{};
+    tipLines_ = {};
+    for (std::size_t i = 0; i < lines.size() && i < tipLines_.size(); ++i) {
         const StatLine& line = lines[i];
         const char* unit = line.stat == Stat::Crit ? "%" : "";
-        t.text->setText(signedText(line.value) + unit + " " + statName(line.stat));
-        t.text->setTag(line.value == 0 ? "tip-stat-lost" : "tip-stat");
-        show(*t.delta, comparing);
-        t.delta->setText(line.delta == 0 ? "=" : signedText(line.delta) + unit);
-        t.delta->setTag(line.delta > 0 ? "tip-up" : line.delta < 0 ? "tip-down" : "tip-same");
+        TipLine& t = tipLines_[i];
+        t.row = &card->add<wb::Row>();
+        t.row->setSpacing(8);
+        t.text = &label(*t.row, signedText(line.value) + unit + " " + statName(line.stat),
+                        line.value == 0 ? "tip-stat-lost" : "tip-stat");
+        t.row->add<wb::Spacer>();
+        if (comparing)
+            t.delta = &label(*t.row, line.delta == 0 ? "=" : signedText(line.delta) + unit,
+                             line.delta > 0 ? "tip-up" : line.delta < 0 ? "tip-down" : "tip-same");
     }
-    show(*tipVersus_, gear);
-    if (!gear) tipVersus_->setText("");
-    else if (!l.isBag()) tipVersus_->setText("Worn");
-    else if (worn) tipVersus_->setText("Compared with " + worn->name);
-    else tipVersus_->setText(std::string("Fills the empty ") + slotName(*inv_.equipTarget(l)) + " slot");
-    tipFlavour_->setText(item.flavour);
-    tipValue_->setText("Salvage value: " + grouped(static_cast<long long>(item.value) * count) + " gold");
+    if (gear) {
+        std::string versus = !l.isBag() ? std::string("Worn")
+                             : worn     ? "Compared with " + worn->name
+                                        : std::string("Fills the empty ") + slotName(*inv_.equipTarget(l)) + " slot";
+        label(*card, std::move(versus), "tip-small").layout().margin = {0, 4, 0, 0};
+    }
+    label(*card, item.flavour, "tip-flavour").setWrap(true);
+    label(*card, "Salvage value: " + grouped(static_cast<long long>(item.value) * count) + " gold", "tip-value");
+    auto& prompts = card->add<wb::Row>();
+    prompts.setSpacing(18);
+    prompts.layout().margin = {0, 6, 0, 0};
+    prompts.add<wb::ButtonPrompt>(*primary_);
+    prompts.add<wb::ButtonPrompt>(*salvageCmd_);
+    card_ = card.get();
+    cardGone_ = card->destroyed.connect([this] {
+        card_ = nullptr;
+        tipName_ = nullptr;
+        tipLines_ = {};
+    });
+    return card;
 }
 
 // --- Drag and drop -------------------------------------------------------------------------
@@ -751,7 +737,7 @@ void Screen::wireDrag(SlotView& s) {
             o.icon = wb::Icon{.texture = art_.icon(e->item), .size = {32, 32}, .monochrome = false};
             o.finished = [this](const wb::DragResult&) {
                 dropTarget_ = nullptr;
-                updateTip();
+                refreshSelection();
             };
             return true;
         });
@@ -767,14 +753,14 @@ void Screen::wireDrag(SlotView& s) {
             const bool ok = accepts(e).has_value();
             if ((dropTarget_ == &s) != ok) {
                 dropTarget_ = ok ? &s : (dropTarget_ == &s ? nullptr : dropTarget_);
-                updateTip();
+                refreshSelection();
             }
             return ok ? wb::DropAction::Move : wb::DropAction::Ignore;
         },
         .leave = [this, &s] {
             if (dropTarget_ == &s) {
                 dropTarget_ = nullptr;
-                updateTip();
+                refreshSelection();
             }
         },
         .drop = [this, &s, accepts](const wb::DragEvent& e, wb::DropAction) {
@@ -907,6 +893,8 @@ void Screen::applyFlags() {
         bag_[cellOf("Wyrmtooth Cleaver")]->focus();
     }
     if (opts_.tooltip) bag_[cellOf(kTooltipItem)]->focus();
+    // The flag's card shows at once (focus from code shows no focus tooltip).
+    if ((opts_.pad || opts_.tooltip) && focus_) win_.showTooltip(*focus_);
 }
 
 std::size_t Screen::cellOf(std::string_view name) const {

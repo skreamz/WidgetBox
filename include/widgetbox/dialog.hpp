@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -266,6 +267,83 @@ private:
 Dialog& showMessage(Window& w, std::string title, std::string text,
                     std::vector<std::pair<std::string, int>> buttons = {{"OK", Dialog::Accepted}},
                     std::function<void(int)> done = {});
+
+/// Options for askText and askNumber. Every member has a default, so designated initialisers may
+/// name any subset (`{.maxLength = 64, .okText = "Rename"}`).
+struct InputOptions {
+    /// The most user-perceived characters typing or a paste may leave in the field (0, the
+    /// default: no limit), as TextField::setMaxLength. The initial text is never cut.
+    std::size_t maxLength = 0;
+    /// A per-character filter for typed and pasted text (null: none), as
+    /// TextField::setInputFilter. askNumber ignores it (NumberField has its own).
+    std::function<bool(char32_t)> filter{};
+    /// Checks the whole text (null: none): a message says why it is not acceptable, std::nullopt
+    /// accepts it. It runs on the initial text and after every change; while it refuses, OK is
+    /// disabled and the message shows under the field. askNumber calls it only for text that is
+    /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
+    /// or the shown value as displayed, e.g. "0.123"), not the parsed value. It must not throw.
+    std::function<std::optional<std::string>(std::string_view)> validate{};
+    /// The accept button's text.
+    std::string okText = "OK";
+    /// The cancel button's text.
+    std::string cancelText = "Cancel";
+};
+
+/// Input dialogs, in showMessage's style: each builds a Dialog in w's overlay, opens it and
+/// returns it, with no blocking exec. Below the title: a wrapping Label holding `label` (none when
+/// it is empty; it also names the field for accessibility), the field, for askText and askNumber
+/// an error Label tagged "dialog-error" (empty while the value is valid, but always one line tall
+/// so the field does not move; `$danger` in the built-in themes), then the cancel and OK buttons
+/// (OK is the default button).
+///
+/// - The field takes focus on open. While the value is invalid, OK is disabled; for askText and
+///   askNumber the reason shows in the error Label and the field is marked with
+///   TextField::setInvalidReason (an empty reason disables OK and shows nothing).
+/// - Enter accepts while OK is enabled (and does nothing while it is not); Escape, Back, gamepad
+///   B and the cancel button cancel.
+/// - `done` (may be empty) runs at most once: with the value on accept, std::nullopt on cancel.
+///   An accept from code (Dialog::accept) while the value is invalid answers std::nullopt.
+/// - Lifetime as showMessage: after answering, the dialog removes itself (deferred), so `done`
+///   may open another dialog or destroy the window. Hiding or removing the open dialog answers
+///   std::nullopt (it runs inside the teardown on removal, so `done` must not throw). Destroying
+///   its window or the Context answers nothing. When open() is a no-op (a hidden overlay, a
+///   window being torn down), the dialog is removed on the next update() and `done` never runs;
+///   the returned reference stays valid until then.
+///@{
+/// A TextField starting with `initial` (all selected). options.maxLength, options.filter and
+/// options.validate apply to it.
+Dialog& askText(Window& w, std::string title, std::string label, std::string initial,
+                std::function<void(std::optional<std::string>)> done, InputOptions options = {});
+/// A NumberField starting at `initial`, with the range [min, max] (a reversed range is swapped;
+/// NaN leaves that side unbounded, as NumberField::setRange). The text is invalid when it does not
+/// evaluate (NumberField's expressions: "4*5" is 20) or evaluates outside the range; Enter on such
+/// text does nothing, with any modifiers (the field keeps it, unclamped). Escape cancels at once,
+/// even with a typed entry. The answer is the evaluated text, or `initial` (clamped) exactly when the text is still
+/// the shown value. options.maxLength and options.validate apply; options.filter does not.
+Dialog& askNumber(Window& w, std::string title, std::string label, double initial, double min, double max,
+                  std::function<void(std::optional<double>)> done, InputOptions options = {});
+/// A single-selection ListView of `items` with the row `initial` selected and current (none when
+/// it is past the end). The answer is the selected row's index; OK is disabled while no row is
+/// selected (always, for an empty list). Enter, a double click or a double tap on a row accepts
+/// that row. The list is min(items, 8) rows tall (at least 2), from its row height. Of `options`
+/// only okText and cancelText apply (maxLength, filter and validate do not).
+Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<std::string> items,
+                  std::size_t initial, std::function<void(std::optional<std::size_t>)> done,
+                  InputOptions options = {});
+///@}
+
+/// Which of confirm's two buttons is the default (tagged "primary": it takes focus on open, and
+/// Enter clicks it while focus is on the dialog or a non-button control).
+enum class ConfirmDefault : std::uint8_t { Yes, No };
+
+/// A question with two answers: showMessage's look with the buttons {noText, yesText} in that
+/// order, the yes button the default (it takes focus, Enter clicks it), or the no button with
+/// ConfirmDefault::No (for a destructive question: "Discard unsaved changes?" with Cancel as the
+/// default). `done` (may be empty) runs at most once, with true for the yes button and false for
+/// the no button, Escape, Back, gamepad B, or the dialog hidden or removed while open. Lifetime
+/// as showMessage (and askText).
+Dialog& confirm(Window& w, std::string title, std::string text, std::function<void(bool)> done,
+                std::string yesText = "OK", std::string noText = "Cancel", ConfirmDefault def = ConfirmDefault::Yes);
 
 /// @}
 

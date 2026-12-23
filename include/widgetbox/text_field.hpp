@@ -28,6 +28,8 @@ namespace wb {
 namespace detail {
 class TouchSelection;
 enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
+struct GateEdit;        // one replacement the gate checks (src/core/input_gate.hpp)
+struct TextDragState;   // text drag and drop (src/core/text_drag.hpp)
 }  // namespace detail
 
 /// What Enter does on a TextField (TextField::setReturnAction), after `submitted` fires.
@@ -47,8 +49,8 @@ enum class ReturnAction : std::uint8_t {
 /// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
 /// typed text (TextInputEvent) is cleaned the same way.
 ///
-/// Keys (while focused; the shortcut modifier is ctrl or super/Cmd, without alt: ctrl+alt is
-/// AltGr, which types text):
+/// Keys (while focused; the shortcut modifier is Modifiers::primary, ctrl or Cmd by
+/// Context::appleModifiers(), without alt: ctrl+alt is AltGr, which types text):
 /// - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
 ///   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
 /// - Backspace/Delete remove the selection, else one stop (the shortcut: one word).
@@ -122,6 +124,27 @@ enum class ReturnAction : std::uint8_t {
 /// ends, so nothing reveals where the words are. Undo is kept. text() and selectedText() still
 /// return the real text. textInputOptions() asks the platform for a password keyboard
 /// (TextInputKind::Password: no input method, autocorrect or suggestions).
+///
+/// Drag and drop (drag_drop.hpp). A mouse or pen press inside the selection (primary button, a
+/// single click, no Shift or Alt) that travels past kDragThreshold drags the selected text
+/// (kTextFormat; labelled with its first line); released without travelling, it places the caret
+/// at the press. Touch never starts a text drag: a finger keeps its taps, holds and selection
+/// handles. A password field never drags; a read-only one allows Copy only, else Copy and Move.
+/// The field takes plain-text drops while enabled, editable and dropEnabled(): an OS drag with
+/// text (another application's, through the OS drag session), or an in-app drag whose data holds
+/// kTextFormat and no other format (a text field's or editor's drag, an app's plain-text drag); a
+/// drag with formats of its own (an item view's rows, an app's assets) is left to the ancestors.
+/// A DropHandler set on the field (setDropHandler) is authoritative: it alone answers, and the
+/// text drop never runs. Over it a caret shows at the stop under the
+/// pointer (dropCaret(); the selection stays until the drop), and the drop inserts the text, cleaned
+/// as a paste is, through the edit gate as one undo step, then focuses the field with the caret
+/// after it. A drop the gate refuses changes nothing and fires `rejected` (a trimmed one fires it
+/// after `changed`), as typing does. Its own drag drops as a Move (Copy with Ctrl, or Option with
+/// Apple keys: the session's proposal); a drop on the dragged selection or at its edges does
+/// nothing, and a move is one undo step that the gate must pass untrimmed (a trim refuses it, so
+/// a move never loses text). Another widget's drag drops as a Copy, or a Move when its source
+/// allows only that. When this field's drag ends in a Move to another widget, the field deletes
+/// the dragged range as one undo step of its own (unless its text changed during the drag).
 ///
 /// Subclasses: reservedInsets() keeps room inside the padding (a prefix, an arrow) that the
 /// field leaves alone: the text box (caret, selection, scrolling, the text-input area and
@@ -254,8 +277,31 @@ public:
     /// are never checked. Example: InputFilter::decimalValidator().
     TextField& setValidator(std::function<bool(std::string_view)> validator);
 
+    /// Whether the field takes text drops (default true; see "Drag and drop" above). Off, it is
+    /// no drop target of its own (a DropHandler set on it still answers). Dragging text out is not
+    /// affected. Emits nothing.
+    TextField& setDropEnabled(bool on);
+    /// Whether the field takes text drops.
+    bool dropEnabled() const { return dropEnabled_; }
+    /// The stop (a byte offset) a text drag over the field would drop at, drawn as a caret while
+    /// the drag is over it; nullopt otherwise.
+    std::optional<std::size_t> dropCaret() const { return dropAt_; }
+
     /// Widget::setTooltip, returning this type for fluent chains.
     TextField& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    TextField& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    TextField& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
+    /// Widget::setInvalidReason (the text is not acceptable), returning this type for fluent
+    /// chains. Edits are not refused (that is setValidator's job). Emits nothing.
+    TextField& setInvalidReason(std::string reason) {
+        Widget::setInvalidReason(std::move(reason));
+        return *this;
+    }
     std::string_view typeName() const override { return "TextField"; }
     Role role() const override { return Role::TextField; }
 
@@ -310,6 +356,14 @@ protected:
     /// calls setSelection(start, end), clamped to the text. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// Text drops (see "Drag and drop" above). With a DropHandler set on the field, they are
+    /// Widget's: the handler alone answers. A subclass that overrides these calls
+    /// the TextField versions, or loses text drops.
+    ///@{
+    DropAction dragOver(const DragEvent& e) override;
+    void dragLeave() override;
+    bool drop(const DragEvent& e, DropAction action) override;
+    ///@}
 
 private:
     struct TouchHost;  ///< the touch selection's host (detail::TouchSelectionHost), text_field.cpp
@@ -366,6 +420,8 @@ private:
     /// The edit gate (filter, max length, validator) for replacing [a, b) with `insert`, which a
     /// trim cuts down.
     detail::GateResult gate(std::size_t a, std::size_t b, std::string& insert) const;
+    /// The same for several replacements of text_ (sorted, not overlapping).
+    detail::GateResult gateEdits(std::vector<detail::GateEdit>& edits) const;
     /// Rebuilds gateFilter_ from baseFilter_ and filter_.
     void combineFilters();
     void pushUndo(EditKind kind);
@@ -400,6 +456,18 @@ private:
     void stopBlink();
     bool handleKey(const KeyEvent& k);
     bool handlePointer(const PointerEvent& p);
+    /// The drag and drop state, created at its first use.
+    detail::TextDragState& dragState();
+    /// Whether window x is over the selection (a press there may drag it).
+    bool overSelection(float x) const;
+    /// A Move of this field's drag to another widget: deletes the dragged range as one undo step
+    /// (nothing when the text changed meanwhile).
+    void dragMovedOut();
+    /// Drops: `in` (clean) inserted at stop `at`, or this field's own dragged range moved there.
+    bool dropInsert(std::size_t at, std::string in);
+    bool dropMove(std::size_t at);
+    /// Clears the drop caret.
+    void clearDropCaret();
 
     std::string text_;
     std::string placeholder_;
@@ -492,6 +560,12 @@ private:
     /// declared last, so it is destroyed first, while the host and the state it reads are alive.
     std::unique_ptr<TouchHost> touchHost_;
     std::unique_ptr<detail::TouchSelection> touchSel_;
+    /// Text drag and drop: the state (created at the first press or drag over the field), the
+    /// dragged range [dragLo_, dragHi_) while this field's drag runs, the drop caret, the switch.
+    std::unique_ptr<detail::TextDragState> drag_;
+    std::size_t dragLo_ = 0, dragHi_ = 0;
+    std::optional<std::size_t> dropAt_;
+    bool dropEnabled_ = true;
 };
 
 /// @}

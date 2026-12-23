@@ -40,6 +40,13 @@ public:
     void arrange(Rect r) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Panel& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Panel& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Panel& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Panel"; }
     Role role() const override { return Role::Panel; }
 
@@ -93,10 +100,27 @@ public:
     Label& setTextAlign(Align a);
     /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
     Align textAlign() const { return textAlign_; }
-    /// Returns the border-box size: text size plus padding.
+    /// Reserves width for a sample text (gap 41), as Counter::setReserveDigits does for digits:
+    /// measure() is as wide as the wider of the text and `sample`, measured with the same style,
+    /// font and options; the height stays the text's. A changing value ("1:05" then "12:40")
+    /// keeps its width when the sample is its widest form ("00:00"). On a wrapped, elided or
+    /// line-limited Label the sample is measured under the same width bound as the text (so it
+    /// never asks for more than the available width). An empty sample clears it. Relayouts when
+    /// it changes. Returns *this.
+    Label& setReserveText(std::string sample);
+    /// The sample set by setReserveText (empty: none).
+    const std::string& reserveText() const { return reserve_; }
+    /// Returns the border-box size: text size (widened to reserveText()) plus padding.
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Label& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Label& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Label& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Label"; }
     Role role() const override { return Role::Label; }
 
@@ -118,43 +142,107 @@ private:
     Align textAlign_ = Align::Start;
     int maxLines_ = 0;
     std::unique_ptr<Rich> rich_;  ///< null while the label shows plain text
+    std::string reserve_;         ///< setReserveText
 };
+
+class ButtonGroup;
 
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds
 /// (icons) are laid out left to right before the text, 6 apart and vertically centred, each at its
-/// preferred size. Laying a child out makes it not hit-test visible, so a click on an icon lands
-/// on the Button. Only the direct children: an icon's own hit-test visible descendants still take
-/// the click (make them not hit-test visible, or use a leaf widget as the icon).
+/// preferred size; one child marked by setTrailing goes after the text. Laying a child out makes
+/// it not hit-test visible, so a click on an icon lands on the Button. Only the direct children:
+/// an icon's own hit-test visible descendants still take the click (make them not hit-test
+/// visible, or use a leaf widget as the icon). Clicking, Enter, Space or gamepad A emits clicked.
+///
+/// Checkable (setCheckable(true)): the button holds a checked state (WidgetState::Checked, which
+/// the `:checked` theme rules style) that a user activation flips, emitting toggled and then
+/// clicked. In an exclusive ButtonGroup (button_group.hpp) activating the checked button leaves it
+/// checked and emits only clicked.
 class Button : public Widget {
 public:
     explicit Button(std::string text) : text_(std::move(text)) {}
+    /// Leaves its ButtonGroup, if any (the group forgets it; no signal).
+    ~Button() override;
     /// Connects fn to clicked.
     Button& onClick(std::function<void()> fn);
+    /// Connects fn to toggled.
+    Button& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Relayouts and repaints when the text changes; does nothing when it equals text().
     Button& setText(std::string t);
     const std::string& text() const { return text_; }
     /// The children's widths, 6 between items, the text width and the padding; the height is the
     /// tallest of the children and the text, plus the padding.
     Size measure(Size available) override;
-    /// Lays the children out from the content box's left edge; the text follows them.
+    /// Lays the children out in child order (trailing() last, after the text), 6 apart and
+    /// centred vertically, as one group placed in the content box by contentAlign(). A group
+    /// wider than the content box starts at its left edge and the text elides.
     void arrange(Rect r) override;
+    /// Where the icon-and-text group sits in the content box: Start (the default, flush left),
+    /// Center or End (flush right); Fill counts as Start. A shifted group starts on a whole layout
+    /// unit, rounded down. The measured size does not change.
+    /// Relayouts when it changes.
+    Button& setContentAlign(Align a);
+    /// The alignment set by setContentAlign; Align::Start by default.
+    Align contentAlign() const { return contentAlign_; }
+    /// Marks one child to be laid out after the text (a chevron, a shortcut badge); the other
+    /// children stay before it. Null clears the mark; a widget that is not a child of this
+    /// button is ignored. The mark clears itself when the child leaves the button (removed or
+    /// moved). The accessible name is unchanged. Relayouts when it changes.
+    Button& setTrailing(Widget* child);
+    /// The child marked by setTrailing, or null.
+    Widget* trailing() const { return trailing_; }
+    /// Makes the button hold a checked state that activations flip. setCheckable(false) unchecks
+    /// it and takes it out of its ButtonGroup, both silently. False by default.
+    Button& setCheckable(bool on);
+    /// Whether setCheckable(true) is in effect (ButtonGroup::add sets it too).
+    bool checkable() const { return checkable_; }
+    /// Sets the checked state of a checkable button (ignored on one that is not); emits no
+    /// toggled. In a ButtonGroup a change goes through the group: checking a button of an
+    /// exclusive group unchecks the others, and the group emits checkedChanged.
+    Button& setChecked(bool on);
+    /// Whether the Checked state is set (only a checkable button sets it).
+    bool checked() const { return state().has(WidgetState::Checked); }
     /// Widget::setTooltip, returning this type for fluent chains.
     Button& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Button& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Button& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Button"; }
     Role role() const override { return Role::Button; }
     bool focusable() const override { return true; }
 
     Signal<> clicked;
+    /// Fires with the new value when the user flips a checkable button (a click, Enter, Space,
+    /// gamepad A or the accessibility Activate), before clicked, and with false on the buttons
+    /// an exclusive group unchecks for that activation (before the activated button's); never
+    /// from setChecked.
+    Signal<bool> toggled;
 
 protected:
-    void activate() override { clicked.emit(); }
+    /// A checkable button flips its state first, unless it is the checked button of an exclusive
+    /// group: toggled(false) on the buttons its group unchecked, its own toggled, then the
+    /// group's checkedChanged; then clicked. Once this button awaits removal it emits nothing
+    /// more; a destroyed group ends the group's part.
+    void activate() override;
     void paintContent(Painter& p) override;
-    /// Named by label(), else text(); Activate emits clicked (Widget's default).
+    /// Named by label(), else text(); a checkable button is checkable (and checked when it is);
+    /// Activate runs activate(), as a click does (Widget's default).
     void describeAccessibility(AccessInfo& out) const override;
+    /// Clears trailing() when that child leaves.
+    void childDetached(Widget& child) override;
 
 private:
+    friend class ButtonGroup;
     std::string text_;
     Rect textBox_{};  ///< where the text is drawn, relative to bounds()' origin; set by arrange
+    Widget* trailing_ = nullptr;
+    ButtonGroup* group_ = nullptr;  ///< set and cleared by ButtonGroup
+    Align contentAlign_ = Align::Start;
+    bool checkable_ = false;
 };
 
 namespace detail {
@@ -212,6 +300,13 @@ public:
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Checkbox& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Checkbox& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Checkbox& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Checkbox"; }
     Role role() const override { return Role::Checkbox; }
 
@@ -248,6 +343,13 @@ public:
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Radio& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Radio& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     bool handleEvent(const Event& e) override;
     std::string_view typeName() const override { return "Radio"; }
     Role role() const override { return Role::Radio; }
@@ -266,6 +368,75 @@ private:
     /// The enabled, visible Radio sibling `step` (+1 or -1) places from this one among the
     /// Radio siblings, wrapping, or null when there is no other.
     Radio* stepSibling(int step) const;
+};
+
+/// An on/off switch: a 36 x 20 track (the part "track") with a 16 x 16 thumb (the part "thumb")
+/// inset 2 from its left end while off and from its right end while on, then an 8 gap and the
+/// text, drawn in style().foreground. Clicking, Space, Enter, gamepad A or the accessibility
+/// Activate action flips it and emits toggled; setChecked emits nothing. It measures
+/// {36 + 8 + text width, max(20, text height)} plus the padding, the track centred down.
+///
+/// The thumb slides on its own clock each time Checked flips (setChecked or a user toggle), over
+/// the thumb part's transitionSeconds and transitionEase in Context::time(), from wherever it
+/// was: a flip mid-slide reverses from the current place, and other state changes (hover,
+/// press, a theme change) do not disturb it. It moves at once under Context::reducedMotion(),
+/// with no transition, and for a flip outside a Context. typeName "Switch", Role::Switch,
+/// AccessRole::Switch (checkable, checked while on).
+class Switch : public detail::Toggle {
+public:
+    /// An off switch labelled `text`.
+    explicit Switch(std::string text);
+    /// Sets the Checked state, sliding the thumb when it changes; emits nothing.
+    Switch& setChecked(bool on) { flip(on); return *this; }
+    /// Replaces the text (relayouts and repaints).
+    Switch& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// Connects fn to toggled.
+    Switch& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
+    /// Widget::setTooltip, returning this type for fluent chains.
+    Switch& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Switch& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Switch& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
+    /// {36 + 8 + text width, max(20, text height)} plus the padding.
+    Size measure(Size available) override;
+    /// Where the thumb is drawn now, in the coordinates of bounds(): 16 x 16, 2 below the
+    /// track's top, and 2 + 16 * p from its left, p running from 0 (off) to 1 (on) as the
+    /// thumb slides.
+    Rect thumbRect() const;
+    /// Widget::inkBounds grown by the thumb's shadow at either end of its travel.
+    Rect inkBounds() const override;
+    std::string_view typeName() const override { return "Switch"; }
+    Role role() const override { return Role::Switch; }
+
+protected:
+    /// Flips checked() and emits toggled with the new value.
+    void activate() override;
+    /// The track, the thumb, then the text.
+    void paintContent(Painter& p) override;
+    /// Draws the thumb (the part "thumb") in `box`.
+    void paintIndicator(Painter& p, Rect box, const Style& part) override;
+    /// {"track", "thumb"}.
+    std::span<const std::string_view> styleParts() const override;
+    /// Keeps redrawing while the thumb slides (and runs Widget::tick's onTick handler).
+    bool tick(float dt) override;
+
+private:
+    /// The track's rect in the coordinates of bounds().
+    Rect trackRect() const;
+    /// Sets Checked to `on`; when that changes it, starts a slide from the thumb's current place.
+    void flip(bool on);
+    /// The slide's eased progress, 0 to 1 (1 when none runs).
+    float slideProgress() const;
+    /// The thumb's place, 0 (off end) to 1 (on end).
+    float thumbAt() const;
+
+    float slideFrom_ = 0;     ///< the thumb's place when the slide began
+    double slideStart_ = 0;   ///< Context::time() when the slide began
+    bool sliding_ = false;    ///< a slide began in a Context and has not been seen to finish
 };
 
 /// Empty space. Spacer() takes the free space in a Row or Column (layout().stretch = 1) and
@@ -327,6 +498,13 @@ public:
     Size measure(Size available) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Image& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Image& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Image& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Image"; }
     Role role() const override { return Role::Image; }
 
@@ -381,6 +559,13 @@ public:
     Rect inkBounds() const override;
     /// Widget::setTooltip, returning this type for fluent chains.
     Slider& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Slider& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Slider& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Slider"; }
     Role role() const override { return Role::Slider; }
 
@@ -446,6 +631,13 @@ public:
     void arrange(Rect r) override;
     /// Widget::setTooltip, returning this type for fluent chains.
     ProgressBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    ProgressBar& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ProgressBar& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "ProgressBar"; }
     Role role() const override { return Role::ProgressBar; }
 
@@ -526,6 +718,13 @@ public:
     bool focusable() const override { return true; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Dropdown& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Dropdown& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Dropdown& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     std::string_view typeName() const override { return "Dropdown"; }
     Role role() const override { return Role::Dropdown; }
 

@@ -480,8 +480,10 @@ int main() try {
             ctx.update(0);
         };
         auto centreOf = [](wb::Rect b) { return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2}; };
-        const wb::Modifiers primary =
-            ctx.appleModifiers() ? wb::Modifiers{.super = true} : wb::Modifiers{.ctrl = true};
+        // The key that makes Primary (wb::primaryIsCmd: Cmd with Apple modifiers, else Ctrl); the
+        // Context sets Modifiers::primary from it.
+        const bool cmd = wb::primaryIsCmd(ctx.appleModifiers());
+        const wb::Modifiers primary{.ctrl = !cmd, .super = cmd};
         ctx.update(0);
 
         // The tree: a click on the first row ("Project") makes it current, Right expands it,

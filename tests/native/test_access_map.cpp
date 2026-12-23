@@ -26,7 +26,7 @@ namespace nd = wb::native::detail;
 
 namespace {
 
-constexpr int kRoleCount = static_cast<int>(AccessRole::Tooltip) + 1;
+constexpr int kRoleCount = static_cast<int>(AccessRole::Switch) + 1;
 constexpr int kActionCount = static_cast<int>(AccessAction::Dismiss) + 1;
 
 AccessActions only(AccessAction a) {
@@ -67,13 +67,45 @@ TEST_CASE("every AccessRole has an Android class") {
         {R::Row, "android.view.View"},             {R::Cell, "android.view.View"},
         {R::ColumnHeader, "android.view.View"},    {R::Tab, "android.view.View"},
         {R::MenuItem, "android.view.View"},        {R::Separator, "android.view.View"},
-        {R::Splitter, "android.view.View"},
+        {R::Splitter, "android.view.View"},       {R::Switch, "android.widget.Switch"},
     };
     CHECK(std::size(table) == static_cast<std::size_t>(kRoleCount));
     for (const auto& e : table) {
         CAPTURE(accessRoleName(e.role));
         CHECK(nd::androidClassName(e.role) == e.cls);
     }
+}
+
+TEST_CASE("a checkable Button's Android class is ToggleButton") {
+    wb::AccessInfo info;
+    info.role = AccessRole::Button;
+    CHECK(nd::androidClassName(info) == "android.widget.Button");
+    info.states.checkable = true;
+    CHECK(nd::androidClassName(info) == "android.widget.ToggleButton");
+    info.role = AccessRole::Checkbox;
+    CHECK(nd::androidClassName(info) == "android.widget.CheckBox");
+    // A Switch is Android's Switch, not a ToggleButton (Switch.getAccessibilityClassName).
+    info.role = AccessRole::Switch;
+    CHECK(nd::androidClassName(info) == "android.widget.Switch");
+}
+
+TEST_CASE("iOS traits for a Switch: a button with the toggle trait, selected while on") {
+    AccessInfo sw;
+    sw.role = AccessRole::Switch;
+    sw.actions.add(AccessAction::Activate);
+    sw.states.checkable = true;
+    nd::IosTraits want;
+    want.button = true;
+    want.toggleButton = true;
+    CHECK(nd::iosTraits(sw) == want);
+    sw.states.checked = true;
+    want.selected = true;
+    CHECK(nd::iosTraits(sw) == want);
+    // Only a Switch has the toggle trait.
+    sw.role = AccessRole::Checkbox;
+    CHECK_FALSE(nd::iosTraits(sw).toggleButton);
+    sw.role = AccessRole::Button;
+    CHECK_FALSE(nd::iosTraits(sw).toggleButton);
 }
 
 TEST_CASE("android actions round-trip") {
@@ -337,6 +369,17 @@ TEST_CASE("a non-finite range becomes float-safe") {
     // An ordinary range is unchanged.
     CHECK(nd::floatSafeRange({0, 100, 25, 5}) == AccessRange{0, 100, 25, 5});
     for (double v : {r.min, r.max, r.now, r.step}) CHECK(std::isfinite(static_cast<float>(v)));
+}
+
+TEST_CASE("iOS hint text is the description, with \", invalid\" for an invalid node") {
+    AccessInfo info;
+    CHECK(nd::iosHintText(info).empty());
+    info.description = "Not a date";
+    CHECK(nd::iosHintText(info) == "Not a date");
+    info.states.invalid = true;
+    CHECK(nd::iosHintText(info) == "Not a date, invalid");
+    info.description.clear();
+    CHECK(nd::iosHintText(info) == "invalid");
 }
 
 TEST_CASE("iOS value text falls back to a range's percentage") {

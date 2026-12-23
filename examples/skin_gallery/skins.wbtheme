@@ -38,7 +38,7 @@ Button.badge, Button.badge:hover, Button.badge:pressed {
 Button.badge:hover { skin-tint: #E0F0FF }
 Button.badge:pressed { skin-tint: #A0B8E0 }
 
-// ---- Toggles: the box or disc is the skin, the tick, dash or dot the mark ----
+// ---- Toggles: the box or disc is the skin, the tick, dash or dot the mark; a switch slides a knob ----
 Checkbox::indicator, Checkbox::mixed {
     skin: nine-slice(texture("ui/box"), 3);
     image-rendering: pixelated;
@@ -50,6 +50,10 @@ Checkbox::mixed { mark: texture("ui/dash") }
 Radio::indicator { skin: texture("ui/round"); image-rendering: pixelated; border-width: 0 }
 Radio::indicator:checked { mark: texture("ui/dot"); border-width: 0 }
 Radio::indicator:hover { skin-tint: #FFF0C0 }
+// A Switch: the bar art as its track, gold while on, and the knob as its thumb.
+Switch::track { skin: nine-slice(texture("ui/bar"), 1); image-rendering: pixelated }
+Switch::track:checked { skin-tint: #FFD060 }
+Switch::thumb { skin: texture("ui/knob"); image-rendering: pixelated; shadow: none }
 
 // ---- Ranges: tracks, fills revealed over the whole track, a knob ----
 Slider::track { skin: nine-slice(texture("ui/bar"), 1); image-rendering: pixelated }

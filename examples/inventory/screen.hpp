@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,7 +17,6 @@
 #include <widgetbox/button_prompt.hpp>
 #include <widgetbox/command.hpp>
 #include <widgetbox/hud.hpp>
-#include <widgetbox/popup.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/skin.hpp>
 #include <widgetbox/tab_bar.hpp>
@@ -113,7 +113,6 @@ private:
     void buildDoll();
     void buildBag(wb::Widget& parent);
     void buildPrompts(wb::Widget& parent);
-    void buildTooltip();
     void buildCommands();
     SlotView& makeSlot(wb::Widget& parent, SlotView::Place place, std::size_t index);
     wb::Label& section(wb::Widget& parent, std::string text);
@@ -136,12 +135,14 @@ private:
     void refreshCounts();
     void refreshPrimaryLabel();
     bool matches(const Item& item) const;
-    // The tooltip: shown for the slot the pointer is over or the focused slot, whichever moved
-    // last; hidden while a drag runs or over an empty slot.
-    void onHover(SlotView& s, bool inside);
-    void onFocus(SlotView* s);
-    void updateTip();
-    void fillTip(const SlotView& s);
+    // The focused slot (the commands act on it), from the slots' focused and blurred signals.
+    void setFocusSlot(SlotView* s);
+    // The selected look (the focused slot and the drop target) and the primary prompt's label.
+    void refreshSelection();
+    // The slots' tooltip content: the item card for `s`, built each time the window's tooltip
+    // opens on it, on a hover or on keyboard or pad focus (null for an empty slot or during a
+    // drag).
+    std::unique_ptr<wb::Widget> makeTip(const SlotView& s);
     const Item* comparedWith(const SlotView& s) const;
     // The drag and drop hooks of a slot.
     void wireDrag(SlotView& s);
@@ -166,6 +167,7 @@ private:
     void pad(wb::GamepadButton b);
     void type(std::string text);
     void settle();
+    void waitForTooltip();
     void resizeWindow(wb::Size s);
     std::size_t cellOf(std::string_view name) const;
     std::string checkOpening() const;
@@ -205,11 +207,8 @@ private:
     std::optional<double> dissolve_;
     std::size_t dissolving_ = 0;  // the catalogue index of the item in the bin
 
-    // The tooltip's subject.
-    SlotView* hover_ = nullptr;
+    // The focused slot, and the slot a drag would drop on.
     SlotView* focus_ = nullptr;
-    bool pointerLast_ = false;
-    SlotView* tipFor_ = nullptr;
     SlotView* dropTarget_ = nullptr;
 
     wb::Column* shell_ = nullptr;  // the window's root column; its onTick runs the effects
@@ -246,17 +245,18 @@ private:
     wb::Panel* promptBar_ = nullptr;
     std::vector<wb::ButtonPrompt*> prompts_;
     wb::Label* dragHint_ = nullptr;
-    // The tooltip card.
-    wb::Popup* tip_ = nullptr;
-    wb::Label *tipName_ = nullptr, *tipType_ = nullptr, *tipLevel_ = nullptr, *tipPower_ = nullptr;
-    wb::Separator* tipRule_ = nullptr;
+    // The tooltip card on show (made by makeTip; null once destroyed), and the parts the checks
+    // read.
+    wb::Column* card_ = nullptr;
+    wb::ScopedConnection cardGone_;
+    wb::Label* tipName_ = nullptr;
     struct TipLine {
         wb::Row* row = nullptr;
-        wb::Label *text = nullptr, *delta = nullptr;
+        wb::Label *text = nullptr, *delta = nullptr;  // delta: only when compared with worn gear
     };
     std::array<TipLine, kStats> tipLines_{};
-    wb::Label *tipVersus_ = nullptr, *tipFlavour_ = nullptr, *tipValue_ = nullptr;
-    wb::Row* tipPrompts_ = nullptr;
+    // Whether the card shows (the window's tooltip popup holding it is visible).
+    bool tipOpen() const { return card_ && card_->parent() && card_->parent()->visible(); }
     // Commands (prompts, keys and pad buttons).
     wb::Command *primary_ = nullptr, *salvageCmd_ = nullptr, *sortCmd_ = nullptr, *prevCmd_ = nullptr,
                 *nextCmd_ = nullptr;

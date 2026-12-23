@@ -2,12 +2,14 @@
 // mixed values, errors, search, the name column and the row menu.
 #include <doctest/doctest.h>
 
+#include <any>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,7 +17,10 @@
 #include <vector>
 
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/date_field.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
@@ -23,7 +28,9 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/animation.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/undo.hpp"
 #include "widgetbox/widgets.hpp"
 
 // MonoTestFont at the theme's size 14 (every code point advances 8.4, a line is 16.8 high), in a
@@ -1362,4 +1369,884 @@ TEST_CASE("an editor shown again after an error does not replay on-appear") {
     f.ctx.update(0);  // the editor is shown again
     CHECK(f.ctx.animator().stats().instancesStarted == started);
     CHECK(r.editor()->opacity() == 1);
+}
+
+// ---- Per-property editors (PropertyDesc::editorFactory) and validation (PropertyMeta::validate) ----
+
+namespace {
+
+using wb::PropertyEditorContext;
+using wb::PropertyEditorFactory;
+using Factory = std::shared_ptr<const PropertyEditorFactory>;
+
+// A factory whose editor is a Button reading `text`; its refresh counts its calls.
+Factory buttonFactory(std::string text, int* refreshes = nullptr) {
+    auto f = std::make_shared<PropertyEditorFactory>();
+    f->create = [text](wb::Widget& parent, PropertyEditorContext&) -> wb::Widget& {
+        return parent.add<wb::Button>(text);
+    };
+    f->refresh = [refreshes](wb::Widget&, PropertyEditorContext&) {
+        if (refreshes) ++*refreshes;
+    };
+    return f;
+}
+
+// A factory whose editor is a plain TextField tagged "own": Enter applies its text, a refresh
+// shows the value unless it has focus.
+Factory ownTextFactory() {
+    auto f = std::make_shared<PropertyEditorFactory>();
+    f->create = [](wb::Widget& parent, PropertyEditorContext& ctx) -> wb::Widget& {
+        auto& tf = parent.add<wb::TextField>();
+        tf.setTag("own");
+        tf.onSubmit([&ctx](const std::string& t) { ctx.apply(PropertyValue(t)); });
+        return tf;
+    };
+    f->refresh = [](wb::Widget& editor, PropertyEditorContext& ctx) {
+        auto* tf = dynamic_cast<wb::TextField*>(&editor);
+        const PropertyValue v = ctx.value();
+        const auto* s = std::get_if<std::string>(&v);
+        if (tf && s && !tf->hasFocus()) tf->setText(*s);
+    };
+    return f;
+}
+
+// A property kept in `store`, of type `type`.
+PropertyDesc stored(std::string id, PropertyType type, PropertyValue& store) {
+    PropertyDesc d;
+    d.id = std::move(id);
+    d.type = type;
+    d.get = [&store](std::size_t) { return store; };
+    d.set = [&store](std::size_t, const PropertyValue& v) { store = v; };
+    return d;
+}
+
+std::string description(const wb::Widget& w) {
+    wb::AccessInfo info;
+    w.describeAccessibilityInto(info);
+    return info.description;
+}
+
+// Every widget under `w` (w included) that is a T.
+template <class T>
+std::vector<T*> allOf(wb::Widget& w) {
+    std::vector<T*> out;
+    std::function<void(wb::Widget&)> walk = [&](wb::Widget& x) {
+        if (auto* t = dynamic_cast<T*>(&x)) out.push_back(t);
+        for (const auto& c : x.children()) walk(*c);
+    };
+    walk(w);
+    return out;
+}
+
+std::optional<std::string> refuseEmpty(const PropertyValue& v) {
+    if (std::get<std::string>(v).empty()) return std::string("A name is required");
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("a per-property editorFactory overrides the editor key and the type's editor") {
+    Fixture f;
+    f.grid.setEditor("custom", {.create = [](wb::Widget& parent, PropertyEditorContext&) -> wb::Widget& {
+                                    return parent.add<wb::Button>("From key");
+                                }});
+    int refreshes = 0;
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[2].id == "count");
+    props[2].editor = "custom";  // both: the factory wins
+    props[2].editorFactory = buttonFactory("Own", &refreshes);
+    props[0].editorFactory = buttonFactory("Bool");  // over the type's Checkbox
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK(f.editor<wb::Button>("count").text() == "Own");
+    CHECK(f.editor<wb::Button>("active").text() == "Bool");
+    CHECK(dynamic_cast<wb::NumberField*>(f.row("speed").editor()) != nullptr);
+    CHECK(refreshes >= 1);
+    // The same factory across setProperties keeps the editor; another one builds it again.
+    wb::Widget* before = f.row("count").editor();
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK(f.row("count").editor() == before);
+    props[2].editorFactory = buttonFactory("Other");
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK(f.editor<wb::Button>("count").text() == "Other");
+    // Without it the key's editor returns, and so does the type's.
+    props[2].editorFactory = nullptr;
+    props[0].editorFactory = nullptr;
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK(f.editor<wb::Button>("count").text() == "From key");
+    CHECK(dynamic_cast<wb::Checkbox*>(f.row("active").editor()) != nullptr);
+    // An Object row takes one too (its value column, as an editor key does).
+    PropertyDesc obj;
+    obj.id = "light";
+    obj.type = PropertyType::Object;
+    obj.children = [] { return std::vector<PropertyDesc>{}; };
+    obj.editorFactory = buttonFactory("Object");
+    f.grid.setProperties(f.set({obj}));
+    f.ctx.update(0);
+    CHECK(f.editor<wb::Button>("light").text() == "Object");
+}
+
+TEST_CASE("a validator refuses a value: set is not called, the message shows and a corrected value commits") {
+    Fixture f({Thing{.name = "Ann"}, Thing{.name = "Ann"}});
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[3].id == "name");
+    int calls = 0;
+    props[3].meta.validate = [&calls](const PropertyValue& v) {
+        ++calls;
+        return refuseEmpty(v);
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    CHECK(calls == 1);  // once for the value, not once per object
+    CHECK(f.log.setsOf("name") == 0);
+    CHECK(f.log.begins.empty());  // no edit begins for a refused value
+    CHECK(f.things[0].name == "Ann");
+    CHECK(f.things[1].name == "Ann");
+    // The edit stays open: the text and focus stay, the field is :invalid and says why.
+    CHECK(tf.text().empty());
+    CHECK(tf.hasFocus());
+    CHECK(tf.invalidReason() == "A name is required");
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(description(tf) == "A name is required");
+    CHECK(f.row("name").context().refusal() == std::optional<std::string>("A name is required"));
+    // The message shows under the row's editor, the row grown to hold it.
+    wb::Label* note = taggedLabel(f.row("name"), "property-error");
+    REQUIRE(note != nullptr);
+    CHECK(note->text() == "A name is required");
+    CHECK(note->bounds().y >= tf.bounds().y + tf.bounds().h);
+    CHECK(note->bounds().y + note->bounds().h <= f.row("name").bounds().y + f.row("name").bounds().h + 0.01f);
+    // A refresh (or a blur) keeps the refused text.
+    f.grid.refresh();
+    f.ctx.update(0);
+    CHECK(tf.text().empty());
+    CHECK(tf.invalidReason() == "A name is required");
+    // A corrected value commits and clears it all.
+    f.type("Zed");
+    f.key(Key::Enter);
+    CHECK(calls == 2);
+    CHECK(f.log.setsOf("name") == 2);
+    CHECK(f.things[0].name == "Zed");
+    CHECK(f.things[1].name == "Zed");
+    CHECK(f.log.ends == std::vector<bool>{true});
+    CHECK(tf.invalidReason().empty());
+    CHECK_FALSE(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(description(tf).empty());
+    CHECK(taggedLabel(f.row("name"), "property-error") == nullptr);
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+    // A refusal ends with setProperties (another selection): the value shows again.
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    f.editor<wb::Checkbox>("active").focus();
+    f.ctx.update(0);
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+    CHECK(tf.text() == "Zed");
+    CHECK(tf.invalidReason().empty());
+    CHECK(taggedLabel(f.row("name"), "property-error") == nullptr);
+}
+
+TEST_CASE("Escape reverts a refused edit to the property's value") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[0].id == "active");
+    REQUIRE(props[2].id == "count");
+    props[2].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (std::get<std::int64_t>(v) < 0) return std::string("Must be 0 or more");
+        return std::nullopt;
+    };
+    props[0].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (!std::get<bool>(v)) return std::string("Must stay active");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    // A typed number: its gesture ends uncommitted, the typed value stays shown.
+    auto& nf = f.editor<wb::NumberField>("count");
+    nf.focus();
+    nf.selectAll();
+    f.type("-4");
+    f.key(Key::Enter);
+    CHECK(f.log.setsOf("count") == 0);
+    CHECK(f.things[0].count == 3);
+    CHECK(f.log.ends == std::vector<bool>{false});
+    CHECK(nf.text() == "-4");
+    CHECK(nf.hasFocus());
+    CHECK(nf.invalidReason() == "Must be 0 or more");
+    f.key(Key::Escape);
+    CHECK(nf.text() == "3");
+    CHECK(nf.invalidReason().empty());
+    CHECK(nf.hasFocus());
+    CHECK(taggedLabel(f.row("count"), "property-error") == nullptr);
+    CHECK_FALSE(f.row("count").context().refusal().has_value());
+    // A checkbox: the toggle is refused, the box stays as clicked and :invalid until Escape.
+    auto& cb = f.editor<wb::Checkbox>("active");
+    f.click(cb.bounds().center());
+    cb.focus();
+    CHECK(f.log.setsOf("active") == 0);
+    CHECK(f.things[0].active);
+    CHECK_FALSE(cb.checked());
+    CHECK(cb.state().has(wb::WidgetState::Invalid));
+    CHECK(description(cb) == "Must stay active");
+    REQUIRE(taggedLabel(f.row("active"), "property-error") != nullptr);
+    f.key(Key::Escape);
+    CHECK(cb.checked());
+    CHECK_FALSE(cb.state().has(wb::WidgetState::Invalid));
+    CHECK(description(cb).empty());
+    CHECK(taggedLabel(f.row("active"), "property-error") == nullptr);
+    CHECK(f.log.setsOf("active") == 0);
+}
+
+TEST_CASE("a scrub's refused values are not set and an accepted value clears the refusal") {
+    Fixture f;  // speed 2.5
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[1].id == "speed");
+    props[1].meta.dragSpeed = 0.1;  // 1 per 10 units
+    props[1].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (std::get<double>(v) > 4) return std::string("At most 4");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& nf = f.editor<wb::NumberField>("speed");
+    f.scrub("speed", 3, false);  // 3.5 (set), 4.5 and 5.5 (refused)
+    CHECK(f.log.setsOf("speed") == 1);
+    CHECK(f.things[0].speed == doctest::Approx(3.5));
+    CHECK(f.grid.editing());
+    CHECK(nf.invalidReason() == "At most 4");
+    CHECK(taggedLabel(f.row("speed"), "property-error") != nullptr);
+    // The release commits the accepted value; the refused one stays shown.
+    f.ptr(PointerAction::Up, f.labelAt("speed", 30));
+    CHECK(f.log.ends == std::vector<bool>{true});
+    CHECK(f.things[0].speed == doctest::Approx(3.5));
+    CHECK(nf.value() == doctest::Approx(5.5));
+    CHECK(nf.invalidReason() == "At most 4");
+    // A scrub back to an accepted value sets it and clears the refusal.
+    f.ctx.update(1);
+    f.ptr(PointerAction::Down, f.labelAt("speed"));
+    f.ptr(PointerAction::Move, f.labelAt("speed", -10));  // 4.5: refused
+    CHECK(f.log.setsOf("speed") == 1);
+    f.ptr(PointerAction::Move, f.labelAt("speed", -20));  // 3.5
+    CHECK(f.log.setsOf("speed") == 2);
+    CHECK(nf.invalidReason().empty());
+    CHECK(taggedLabel(f.row("speed"), "property-error") == nullptr);
+    // Escape during a scrub restores and clears a refusal shown meanwhile.
+    f.ptr(PointerAction::Move, f.labelAt("speed", 10));  // 6.5: refused
+    CHECK(nf.invalidReason() == "At most 4");
+    f.key(Key::Escape);
+    CHECK(nf.invalidReason().empty());
+    CHECK(f.things[0].speed == doctest::Approx(3.5));
+    f.ptr(PointerAction::Up, f.labelAt("speed", 10));
+    CHECK(nf.value() == doctest::Approx(3.5));
+}
+
+TEST_CASE("a throwing setter still cancels with a validator, and a throwing validator cancels the same way") {
+    Fixture f({Thing{.speed = 1}, Thing{.speed = 2}});
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[1].id == "speed");
+    int validations = 0;
+    int throwAt = 0;
+    props[1].meta.validate = [&](const PropertyValue&) -> std::optional<std::string> {
+        if (++validations == throwAt) throw std::runtime_error("validator failed");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    // The setter throws on the second Move's second object: restored, ended uncommitted.
+    int calls = 0;
+    f.onSet = [&](const std::string&) {
+        if (++calls == 4) throw std::runtime_error("refused");
+    };
+    f.ptr(PointerAction::Down, f.labelAt("speed"));
+    f.ptr(PointerAction::Move, f.labelAt("speed", 10));
+    CHECK_THROWS(f.ptr(PointerAction::Move, f.labelAt("speed", 20)));
+    CHECK(validations == 2);  // once per value
+    CHECK(f.things[0].speed == 1);
+    CHECK(f.things[1].speed == 2);
+    CHECK(f.log.ends == std::vector<bool>{false});
+    CHECK_FALSE(f.grid.editing());
+    f.ptr(PointerAction::Up, f.labelAt("speed", 20));
+    f.onSet = nullptr;
+    f.ctx.update(1);
+    // The validator throws on the second Move: no set for that value, the edit cancelled
+    // (every object restored) and the rest of the gesture ignored.
+    validations = 0;
+    throwAt = 2;
+    const std::size_t sets = f.log.sets.size();
+    f.ptr(PointerAction::Down, f.labelAt("speed"));
+    f.ptr(PointerAction::Move, f.labelAt("speed", 10));
+    CHECK(f.log.sets.size() == sets + 2);
+    CHECK_THROWS(f.ptr(PointerAction::Move, f.labelAt("speed", 20)));
+    CHECK(f.log.sets.size() == sets + 4);  // the two restores only
+    CHECK(f.things[0].speed == 1);
+    CHECK(f.things[1].speed == 2);
+    CHECK(f.log.ends == std::vector<bool>{false, false});
+    CHECK_FALSE(f.grid.editing());
+    f.ptr(PointerAction::Move, f.labelAt("speed", 30));
+    f.ptr(PointerAction::Up, f.labelAt("speed", 30));
+    CHECK(f.log.sets.size() == sets + 4);
+    CHECK(f.log.begins.size() == 2);
+    CHECK_FALSE(f.row("speed").context().refusal().has_value());
+}
+
+TEST_CASE("array elements and object children honour editorFactory and validate") {
+    Fixture f;
+    std::vector<std::string> tags{"a", "b"};
+    double intensity = 1;
+    PropertyValue caption = std::string("Lamp");
+    const Factory own = ownTextFactory();
+    PropertyDesc arr;
+    arr.id = "tags";
+    arr.type = PropertyType::Array;
+    arr.array = std::make_shared<wb::PropertyArray>(wb::PropertyArray{
+        .size = [&tags](std::size_t) { return tags.size(); },
+        .element =
+            [&tags, own](std::size_t i) {
+                PropertyDesc e;
+                e.type = PropertyType::String;
+                e.get = [&tags, i](std::size_t) { return PropertyValue(tags.at(i)); };
+                e.set = [&tags, i](std::size_t, const PropertyValue& v) { tags.at(i) = std::get<std::string>(v); };
+                e.editorFactory = own;
+                e.meta.validate = refuseEmpty;
+                return e;
+            },
+    });
+    PropertyDesc light;
+    light.id = "light";
+    light.type = PropertyType::Object;
+    light.children = [&intensity, &caption, own] {
+        PropertyDesc k;
+        k.id = "intensity";
+        k.type = PropertyType::Float;
+        k.get = [&intensity](std::size_t) { return PropertyValue(intensity); };
+        k.set = [&intensity](std::size_t, const PropertyValue& v) { intensity = std::get<double>(v); };
+        k.meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+            if (std::get<double>(v) > 10) return std::string("At most 10");
+            return std::nullopt;
+        };
+        PropertyDesc c = stored("caption", PropertyType::String, caption);
+        c.editorFactory = own;
+        return std::vector<PropertyDesc>{k, c};
+    };
+    f.grid.setProperties(f.set({arr, light}));
+    f.ctx.update(0);
+    f.row("tags").setExpanded(true);
+    f.row("light").setExpanded(true);
+    f.ctx.update(0);
+
+    // An element: its factory's editor, refusing an empty tag, then taking a corrected one.
+    wb::PropertyRow* el = f.grid.rowFor({"tags", "0"});
+    REQUIRE(el != nullptr);
+    auto* tf = dynamic_cast<wb::TextField*>(el->editor());
+    REQUIRE(tf != nullptr);
+    CHECK(tf->tag() == "own");
+    CHECK(tf->text() == "a");
+    tf->focus();
+    tf->selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    CHECK(tags[0] == "a");
+    CHECK(tf->invalidReason() == "A name is required");
+    CHECK(taggedLabel(*el, "property-error") != nullptr);
+    f.type("z");
+    f.key(Key::Enter);
+    CHECK(tags[0] == "z");
+    CHECK(tf->invalidReason().empty());
+    CHECK(taggedLabel(*el, "property-error") == nullptr);
+
+    // Children: a validated built-in editor and a factory's editor.
+    wb::PropertyRow* in = f.grid.rowFor({"light", "intensity"});
+    REQUIRE(in != nullptr);
+    auto* nf = dynamic_cast<wb::NumberField*>(in->editor());
+    REQUIRE(nf != nullptr);
+    nf->focus();
+    nf->selectAll();
+    f.type("20");
+    f.key(Key::Enter);
+    CHECK(intensity == 1);
+    CHECK(nf->invalidReason() == "At most 10");
+    f.key(Key::Escape);
+    CHECK(nf->text() == "1");
+    CHECK(nf->invalidReason().empty());
+    nf->selectAll();
+    f.type("7");
+    f.key(Key::Enter);
+    CHECK(intensity == 7);
+    wb::PropertyRow* cap = f.grid.rowFor({"light", "caption"});
+    REQUIRE(cap != nullptr);
+    REQUIRE(cap->editor() != nullptr);
+    CHECK(cap->editor()->tag() == "own");
+}
+
+TEST_CASE("an editorFactory's editor on an acceptDrop row takes no text drops, also when built again") {
+    Fixture f;
+    const auto rowFactory = [] {
+        auto fac = std::make_shared<PropertyEditorFactory>();
+        fac->create = [](wb::Widget& parent, PropertyEditorContext&) -> wb::Widget& {
+            auto& r = parent.add<wb::Row>();
+            r.add<wb::TextField>();
+            r.add<wb::TextEdit>();
+            return r;
+        };
+        return Factory(fac);
+    };
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[3].id == "name");
+    props[3].editorFactory = rowFactory();
+    props[3].meta.acceptDrop = [](const wb::DragEvent&) -> std::optional<PropertyValue> { return std::nullopt; };
+    const auto dropsOff = [&f] {
+        wb::Widget* e = f.row("name").editor();
+        REQUIRE(e != nullptr);
+        const std::vector<wb::TextField*> fields = allOf<wb::TextField>(*e);
+        const std::vector<wb::TextEdit*> edits = allOf<wb::TextEdit>(*e);
+        REQUIRE(fields.size() == 1);
+        REQUIRE(edits.size() == 1);
+        return !fields[0]->dropEnabled() && !edits[0]->dropEnabled();
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK(dropsOff());
+    wb::Widget* first = f.row("name").editor();
+    props[3].editorFactory = rowFactory();  // another factory: the editor is built again
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK(f.row("name").editor() != first);
+    CHECK(dropsOff());
+    // Without acceptDrop the fields take text drops as usual.
+    props[3].meta.acceptDrop = nullptr;
+    props[3].editorFactory = rowFactory();
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK_FALSE(dropsOff());
+}
+
+TEST_CASE("a kept editor follows acceptDrop turned on or off by setProperties") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[3].id == "name");
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    CHECK(tf.dropEnabled());
+    props[3].meta.acceptDrop = [](const wb::DragEvent&) -> std::optional<PropertyValue> { return std::nullopt; };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    REQUIRE(&f.editor<wb::TextField>("name") == &tf);  // the row and its editor are kept
+    CHECK_FALSE(tf.dropEnabled());
+    // Another acceptDrop: still off.
+    props[3].meta.acceptDrop = [](const wb::DragEvent&) -> std::optional<PropertyValue> { return PropertyValue(std::string("x")); };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    CHECK_FALSE(tf.dropEnabled());
+    props[3].meta.acceptDrop = nullptr;
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    REQUIRE(&f.editor<wb::TextField>("name") == &tf);
+    CHECK(tf.dropEnabled());
+}
+
+TEST_CASE("a refused edit marks each built-in editor kind :invalid, which every built-in theme styles") {
+    using S = wb::WidgetState;
+    for (const auto& theme : {wb::themes::dark(), wb::themes::light(), wb::themes::editorDark(),
+                              wb::themes::editorLight()}) {
+        const wb::Color danger = theme->tokens().palette.danger;
+        for (const char* type : {"Button", "Dropdown", "ColorButton", "TextEdit", "TextField", "NumberField", "ComboBox"}) {
+            CAPTURE(type);
+            CHECK(theme->resolve(type, "", S::Invalid).border == danger);
+            CHECK(theme->resolve(type, "", S::Invalid | S::Focused | S::Hovered).border == danger);
+            CHECK(theme->resolve(type, "", {}).border != danger);
+        }
+        CHECK(theme->resolve("Button", "", S::Invalid | S::Checked).border == danger);
+        CHECK(theme->resolve("Checkbox", "", S::Invalid, "indicator").border == danger);
+        CHECK(theme->resolve("Checkbox", "", S::Invalid | S::Hovered | S::Checked, "indicator").border == danger);
+        CHECK(theme->resolve("Checkbox", "", {}, "indicator").border != danger);
+    }
+
+    Fixture f;
+    PropertyValue on = true, kind = std::int64_t{1}, bits = std::int64_t{1}, tint = wb::ColorF{1, 0, 0, 1};
+    PropertyValue pos = wb::PropertyVector{{1, 2, 3, 0}, 3}, file = std::string("/a.txt"), notes = std::string("hi");
+    PropertyValue word = std::string("x");
+    std::vector<PropertyDesc> props;
+    props.push_back(stored("on", PropertyType::Bool, on));
+    props.push_back(stored("kind", PropertyType::Enum, kind));
+    props.back().meta.enumItems = {{"One", 1}, {"Two", 2}};
+    props.push_back(stored("bits", PropertyType::Flags, bits));
+    props.back().meta.enumItems = {{"A", 1}, {"B", 2}};
+    props.push_back(stored("tint", PropertyType::Color, tint));
+    props.push_back(stored("pos", PropertyType::Vector, pos));
+    props.push_back(stored("file", PropertyType::Path, file));
+    props.push_back(stored("notes", PropertyType::String, notes));
+    props.back().editor = "text";
+    props.push_back(stored("word", PropertyType::String, word));
+    props.back().meta.suggestions = {"x", "y"};
+    for (PropertyDesc& d : props)
+        d.meta.validate = [](const PropertyValue&) { return std::optional<std::string>("No"); };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    // Each refused through its context (as its editor's gesture would).
+    f.row("on").context().apply(PropertyValue(false));
+    f.row("kind").context().apply(PropertyValue(std::int64_t{2}));
+    f.row("bits").context().apply(PropertyValue(std::int64_t{3}));
+    f.row("tint").context().apply(PropertyValue(wb::ColorF{0, 1, 0, 1}));
+    f.row("pos").context().apply(PropertyValue(wb::PropertyVector{{4, 5, 6, 0}, 3}));
+    f.row("file").context().apply(PropertyValue(std::string("/b.txt")));
+    f.row("notes").context().apply(PropertyValue(std::string("ho")));
+    f.row("word").context().apply(PropertyValue(std::string("y")));
+    f.ctx.update(0);
+    CHECK(f.log.sets.empty());
+    CHECK(std::get<bool>(on));
+    // The widgets that show a state of their own: the editor itself, described by the message.
+    for (const char* id : {"on", "kind", "bits", "tint", "notes"}) {
+        CAPTURE(id);
+        wb::Widget* e = f.row(id).editor();
+        REQUIRE(e != nullptr);
+        CHECK(e->state().has(S::Invalid));
+        CHECK(description(*e) == "No");
+        REQUIRE(taggedLabel(f.row(id), "property-error") != nullptr);
+    }
+    CHECK(f.row("kind").editor()->typeName() == "Dropdown");
+    CHECK(f.row("bits").editor()->typeName() == "Button");
+    CHECK(f.row("tint").editor()->typeName() == "ColorButton");
+    CHECK(f.row("notes").editor()->typeName() == "TextEdit");
+    // The text fields inside the others (every vector component, the path's field, the combo).
+    for (const char* id : {"pos", "file", "word"}) {
+        CAPTURE(id);
+        const std::vector<wb::TextField*> fields = allOf<wb::TextField>(*f.row(id).editor());
+        REQUIRE_FALSE(fields.empty());
+        for (wb::TextField* tf : fields) {
+            CHECK(tf->invalidReason() == "No");
+            CHECK(tf->state().has(S::Invalid));
+        }
+        REQUIRE(taggedLabel(f.row(id), "property-error") != nullptr);
+    }
+    CHECK(allOf<wb::TextField>(*f.row("pos").editor()).size() == 3);
+    CHECK(f.row("kind").editor()->invalidReason() == "No");
+    // cancel() ends a refusal; a description the host set wins over the reason.
+    f.row("kind").context().cancel();
+    CHECK(description(*f.row("kind").editor()).empty());
+    CHECK(f.row("kind").editor()->invalidReason().empty());
+    f.row("kind").editor()->setAccessibleDescription("Pick one");
+    f.row("kind").context().apply(PropertyValue(std::int64_t{2}));
+    CHECK(f.row("kind").editor()->state().has(S::Invalid));
+    CHECK(f.row("kind").editor()->invalidReason() == "No");
+    CHECK(description(*f.row("kind").editor()) == "Pick one");
+    f.row("kind").context().cancel();
+    CHECK(description(*f.row("kind").editor()) == "Pick one");
+    CHECK_FALSE(f.row("kind").editor()->state().has(S::Invalid));
+}
+
+TEST_CASE("an undo or redo that writes a refused row ends its refusal and shows the value") {
+    Fixture f;  // name "Ann"
+    wb::UndoStack stack;
+    f.grid.setUndoStack(&stack);
+    std::vector<PropertyDesc> props = f.descs();
+    props[3].meta.validate = refuseEmpty;
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Zed");
+    f.key(Key::Enter);
+    REQUIRE(f.things[0].name == "Zed");
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    stack.undo();  // from outside the grid
+    f.ctx.update(0);
+    CHECK(f.things[0].name == "Ann");
+    CHECK(tf.text() == "Ann");
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+    CHECK(tf.invalidReason().empty());
+    CHECK(taggedLabel(f.row("name"), "property-error") == nullptr);
+    // Redo too.
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    stack.redo();
+    f.ctx.update(0);
+    CHECK(tf.text() == "Zed");
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+}
+
+TEST_CASE("Escape reverts a refusal at once even over text typed since") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    props[3].meta.validate = refuseEmpty;
+    props[2].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (std::get<std::int64_t>(v) < 0) return std::string("Must be 0 or more");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.key(Key::Enter);
+    REQUIRE(f.row("name").context().refusal().has_value());
+    f.type("abc");
+    f.key(Key::Escape);
+    CHECK(tf.text() == "Ann");
+    CHECK(tf.invalidReason().empty());
+    CHECK(tf.hasFocus());
+    CHECK(f.log.setsOf("name") == 0);
+    auto& nf = f.editor<wb::NumberField>("count");
+    nf.focus();
+    nf.selectAll();
+    f.type("-4");
+    f.key(Key::Enter);
+    REQUIRE(f.row("count").context().refusal().has_value());
+    f.type("7");
+    f.key(Key::Escape);
+    CHECK(nf.text() == "3");
+    CHECK(nf.invalidReason().empty());
+    CHECK(f.log.setsOf("count") == 0);
+}
+
+TEST_CASE("previewEach asks about each distinct value, and one refusal sets nothing") {
+    Fixture f({Thing{.count = 1}, Thing{.count = 2}, Thing{.count = 1}});
+    std::vector<PropertyDesc> props = f.descs();
+    std::vector<std::int64_t> asked;
+    props[2].meta.validate = [&asked](const PropertyValue& v) -> std::optional<std::string> {
+        asked.push_back(std::get<std::int64_t>(v));
+        if (std::get<std::int64_t>(v) > 15) return std::string("At most 15");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    PropertyEditorContext& c = f.row("count").context();
+    const auto times = [](std::int64_t k) {
+        return [k](const PropertyValue& before, std::size_t) { return PropertyValue(std::get<std::int64_t>(before) * k); };
+    };
+    c.begin();
+    c.previewEach(times(5));  // 5, 10, 5: two values
+    CHECK(asked == std::vector<std::int64_t>{5, 10});
+    CHECK(f.log.setsOf("count") == 3);
+    asked.clear();
+    c.previewEach(times(10));  // 10, 20, 10: 20 is refused, so no object is set
+    CHECK(asked == std::vector<std::int64_t>{10, 20});
+    CHECK(f.log.setsOf("count") == 3);
+    CHECK(c.refusal() == std::optional<std::string>("At most 15"));
+    c.commit();  // the accepted values commit
+    CHECK(f.log.ends == std::vector<bool>{true});
+    CHECK(f.things[0].count == 5);
+    CHECK(f.things[1].count == 10);
+    CHECK(f.things[2].count == 5);
+}
+
+TEST_CASE("a throwing validator in apply begins no edit, propagates, and ends a refusal shown") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    bool boom = false;
+    props[3].meta.validate = [&boom](const PropertyValue& v) -> std::optional<std::string> {
+        if (boom) throw std::runtime_error("validator failed");
+        return refuseEmpty(v);
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    PropertyEditorContext& c = f.row("name").context();
+    c.apply(PropertyValue(std::string()));
+    REQUIRE(c.refusal().has_value());
+    boom = true;
+    CHECK_THROWS_AS(c.apply(PropertyValue(std::string("Bob"))), std::runtime_error);
+    CHECK(f.log.begins.empty());
+    CHECK(f.log.setsOf("name") == 0);
+    CHECK_FALSE(c.refusal().has_value());
+    CHECK(f.editor<wb::TextField>("name").invalidReason().empty());
+    CHECK_FALSE(f.grid.editing());
+    // The next apply works.
+    boom = false;
+    c.apply(PropertyValue(std::string("Bob")));
+    CHECK(f.things[0].name == "Bob");
+    CHECK(f.log.ends == std::vector<bool>{true});
+}
+
+TEST_CASE("a validator that calls setProperties leaves the grid consistent") {
+    Fixture f;
+    std::vector<PropertyDesc> props = f.descs();
+    int calls = 0;
+    props[3].meta.validate = [&](const PropertyValue& v) -> std::optional<std::string> {
+        if (++calls == 1) f.grid.setProperties(f.set(props));
+        return refuseEmpty(v);
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.focus();
+    tf.selectAll();
+    f.type("Zed");
+    f.key(Key::Enter);
+    CHECK(calls == 1);
+    CHECK_FALSE(f.grid.editing());
+    CHECK(f.log.begins.size() == f.log.ends.size());
+    // The validator's setProperties keeps the row (the same descriptors), so its context lives
+    // on and the accepted value commits as one edit.
+    CHECK(f.log.setsOf("name") == 1);
+    CHECK(f.things[0].name == "Zed");
+    CHECK(f.log.ends == std::vector<bool>{true});
+    // The grid works after.
+    tf.selectAll();
+    f.type("Kim");
+    f.key(Key::Enter);
+    CHECK(f.things[0].name == "Kim");
+    CHECK_FALSE(f.row("name").context().refusal().has_value());
+}
+
+namespace {
+
+// A factory whose editor is a DateField applying each committed date (a PropertyCustom holding
+// std::optional<wb::Date>); a refresh shows the value unless the text field has focus.
+Factory dateFactory() {
+    auto f = std::make_shared<PropertyEditorFactory>();
+    f->create = [](wb::Widget& parent, PropertyEditorContext& ctx) -> wb::Widget& {
+        auto& df = parent.add<wb::DateField>();
+        df.onDateChanged([&ctx](std::optional<wb::Date> d) { ctx.apply(PropertyValue(wb::PropertyCustom{std::any(d)})); });
+        return df;
+    };
+    f->refresh = [](wb::Widget& editor, PropertyEditorContext& ctx) {
+        auto* df = dynamic_cast<wb::DateField*>(&editor);
+        if (!df || df->textField().hasFocus()) return;
+        const PropertyValue v = ctx.value();
+        const auto* c = std::get_if<wb::PropertyCustom>(&v);
+        const auto* d = c ? std::any_cast<std::optional<wb::Date>>(&c->value) : nullptr;
+        df->setDate(d ? *d : std::nullopt);
+    };
+    return f;
+}
+
+// Refuses the weekend of 2026-12-26 and 27 with one message.
+std::optional<std::string> refuseWeekend(const PropertyValue& v) {
+    const auto* d = std::any_cast<std::optional<wb::Date>>(&std::get<wb::PropertyCustom>(v).value);
+    if (d && *d && (**d == wb::Date{2026, 12, 26} || **d == wb::Date{2026, 12, 27}))
+        return std::string("Not on a weekend");
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("a refusal and a DateField's own invalid reason on one text field leave each other alone") {
+    Fixture f;
+    PropertyValue store(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 22}))});
+    PropertyDesc when = stored("when", PropertyType::Custom, store);
+    when.editorFactory = dateFactory();
+    when.meta.validate = refuseWeekend;
+    std::vector<PropertyDesc> props{when};
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& df = f.editor<wb::DateField>("when");
+    wb::TextField& tf = df.textField();
+    const auto retype = [&](const std::string& t) {
+        tf.selectAll();
+        f.key(Key::Backspace);
+        if (!t.empty()) f.type(t);
+        f.key(Key::Enter);
+    };
+    tf.focus();
+    f.ctx.update(0);
+
+    // Saturday is refused, then Sunday with the same message: the DateField's successful commit
+    // of Sunday does not take the refusal off the field.
+    retype("2026-12-26");
+    REQUIRE(f.row("when").context().refusal() == std::optional<std::string>("Not on a weekend"));
+    CHECK(tf.invalidReason() == "Not on a weekend");
+    retype("2026-12-27");
+    REQUIRE(f.row("when").context().refusal() == std::optional<std::string>("Not on a weekend"));
+    CHECK(tf.invalidReason() == "Not on a weekend");
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(description(tf) == "Not on a weekend");
+
+    // Text that is not a date takes the field over; the refusal ending leaves that reason.
+    retype("2026-02-30");
+    const std::string notADate = tf.invalidReason();
+    CHECK(notADate.rfind("Not a date", 0) == 0);
+    f.grid.setProperties(f.set(props));  // another selection: the refusal ends
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.row("when").context().refusal().has_value());
+    CHECK(tf.invalidReason() == notADate);
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(df.invalidReason() == notADate);
+
+    // A Monday commits and clears it all.
+    retype("2026-12-28");
+    CHECK(tf.invalidReason().empty());
+    CHECK_FALSE(tf.state().has(wb::WidgetState::Invalid));
+    const auto* got = std::any_cast<std::optional<wb::Date>>(&std::get<wb::PropertyCustom>(store).value);
+    REQUIRE(got != nullptr);
+    CHECK(*got == wb::Date{2026, 12, 28});
+}
+
+TEST_CASE("a refused apply over a DateField showing text that is not a date keeps its own reason") {
+    // Paste, Reset to Default and a drop all apply through the editor's context, as here.
+    Fixture f;
+    PropertyValue store(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 22}))});
+    PropertyDesc when = stored("when", PropertyType::Custom, store);
+    when.editorFactory = dateFactory();
+    when.meta.validate = refuseWeekend;
+    std::vector<PropertyDesc> props{when};
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& df = f.editor<wb::DateField>("when");
+    wb::TextField& tf = df.textField();
+    tf.focus();
+    f.ctx.update(0);
+    tf.selectAll();
+    f.key(Key::Backspace);
+    f.type("2026-02-30");
+    f.key(Key::Enter);
+    const std::string notADate = tf.invalidReason();
+    REQUIRE(notADate.rfind("Not a date", 0) == 0);
+    // A refused value: the refusal shows on the row, and the field keeps the DateField's reason.
+    f.row("when").context().apply(
+        PropertyValue(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 26}))}));
+    f.ctx.update(0);
+    REQUIRE(f.row("when").context().refusal() == std::optional<std::string>("Not on a weekend"));
+    CHECK(tf.invalidReason() == notADate);
+    CHECK(df.invalidReason() == notADate);
+    // The refusal ends while the field still holds the bad text (it has focus: no refresh).
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.row("when").context().refusal().has_value());
+    CHECK(tf.text() == "2026-02-30");
+    CHECK(tf.invalidReason() == notADate);
+    CHECK(tf.state().has(wb::WidgetState::Invalid));
+    CHECK(df.invalidReason() == notADate);
+}
+
+TEST_CASE("Paste and Reset to Default go through validation") {
+    Fixture f;  // speed 2.5, default 1
+    std::vector<PropertyDesc> props = f.descs();
+    REQUIRE(props[1].id == "speed");
+    props[1].meta.validate = [](const PropertyValue& v) -> std::optional<std::string> {
+        if (std::get<double>(v) < 2) return std::string("At least 2");
+        return std::nullopt;
+    };
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    f.platform.clipboard = "1.5";
+    f.menu("speed", "Paste");
+    CHECK(f.log.setsOf("speed") == 0);
+    CHECK(f.log.begins.empty());
+    CHECK(f.row("speed").context().refusal() == std::optional<std::string>("At least 2"));
+    CHECK(f.editor<wb::NumberField>("speed").invalidReason() == "At least 2");
+    f.platform.clipboard = "3";
+    f.menu("speed", "Paste");
+    CHECK(f.things[0].speed == 3);
+    CHECK_FALSE(f.row("speed").context().refusal().has_value());
+    f.menu("speed", "Reset to Default");  // 1: refused
+    CHECK(f.things[0].speed == 3);
+    CHECK(f.log.setsOf("speed") == 1);
+    CHECK(f.row("speed").context().refusal() == std::optional<std::string>("At least 2"));
 }

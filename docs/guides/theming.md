@@ -41,13 +41,19 @@ A selector has up to four pieces:
 - **Type**: `Button`, `Checkbox`, ... the widget's `typeName()`. `*` or an omitted type matches any widget. Only the exact name matches, never a base class's: a subclass that overrides `typeName()` (a `Panel` subclass returning `"PauseScreen"`, say) gets the `PauseScreen` rules and no `Panel` or `Panel.<tag>` rules. Keep the base's `typeName()` when the subclass should be styled as one (the game UI example's menu screens stay `Panel` for this).
 - **Tag**: `.danger`, set with `Widget::setTag`. `Button.danger` needs both.
 - **Part**: `::indicator`, a named piece of the widget (the table below). A part rule styles only that part, and a widget rule never styles a part.
-- **States**: `:hover`, `:pressed`, `:focus`, `:disabled`, `:checked`, `:readonly` (a read-only `TextField` or `TextEdit`). All listed states must be set on the widget.
+- **States**: `:hover`, `:pressed`, `:focus`, `:disabled`, `:checked` (a checked `Checkbox`, `Radio`, `Switch` or checkable `Button`, a selected row or cell, the current tab, a Calendar's selected day), `:readonly` (a read-only `TextField` or `TextEdit`), `:invalid` (any widget with an invalid reason: a `TextField` holding text it cannot accept, a `DateField` and its text field, a `PropertyGrid` editor showing a refused edit, or a widget the app marks; see below). All listed states must be set on the widget, or lent to it by its parent (`setInheritedStates`, below).
 
 `:readonly` is set while a `TextField` or a `TextEdit` is read-only (`setReadOnly(true)`), and so also on a `NumberField` or `ComboBox` made read-only through TextField's setter. The built-in themes fill a read-only TextField, NumberField or ComboBox with `$surface` and give TextEdit no read-only look, so existing read-only logs look the same. A theme file can mark it more strongly:
 
 ```
 TextField:readonly { background: $surface; border-color: $surface }
 TextEdit:readonly { background: $surface }
+```
+
+`:invalid` (`WidgetState::Invalid`) is set on any widget while it has an invalid reason (`Widget::setInvalidReason`, which also makes the reason its accessibility description): a `DateField` and its text field while the typed date does not parse or lies outside the range, a `PropertyGrid` editor showing a refused edit, or any widget the app marks. The built-in themes have `:invalid` rules (a `$danger` border) for `TextField`, `NumberField`, `ComboBox`, `Button`, the `Checkbox` and `Radio` indicators, `Dropdown`, `ColorButton` and `TextEdit`; other widgets take the state without a built-in look. The text fields' rule comes after the hover and focus rules, so it shows through both:
+
+```
+TextField:invalid { border-color: $danger }
 ```
 
 `WidgetState::ReadOnly` is set only by the widgets themselves (a protected `Widget::setReadOnlyState`, for a custom widget that can be read-only).
@@ -61,14 +67,20 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | Widget (`typeName`) | Parts | States used by the built-in rules |
 |---|---|---|
 | `Panel` (tag `frame`: a border, no fill) | none | |
-| `Label` (tag `file-error`: a file dialog's status line, a listing error or a folder that could not be made; `$danger` in the built-in rules. Tag `property-error`: a property grid row's "Error: ..." (a getter, `children()` or an array that threw, or an editor factory that failed); `$danger`. Tag `property-note`: a property grid's notes, an array's "N elements", "Arrays differ in size", "No editor for '<key>'" and the depth limit's ellipsis; `$text-muted`. Tag `find-error`: a TextEdit find bar's status while the pattern is invalid (its error message); `$danger`) | none | |
+| `Label` (tag `file-error`: a file dialog's status line, a listing error or a folder that could not be made; `$danger` in the built-in rules. Tag `property-error`: a property grid row's "Error: ..." (a getter, `children()` or an array that threw, or an editor factory that failed); `$danger`. Tag `property-note`: a property grid's notes, an array's "N elements", "Arrays differ in size", "No editor for '<key>'" and the depth limit's ellipsis; `$text-muted`. Tag `find-error`: a TextEdit find bar's status while the pattern is invalid (its error message); `$danger`. Tag `dialog-error`: an input dialog's error line under its field (`askText`, `askNumber`: why OK is disabled); `$danger`. Tag `tooltip-text`: a rich tooltip's text (`Widget::setTooltip(RichText)`); `$text`, `font-size: 12`) | none | |
 | `DragLabel` (a Label that scrubs a `NumberField`; transparent like Label) | none | pressed (the primary colour while it is dragged) |
-| `Button` | none | hover, pressed, disabled |
+| `Button` | none | hover, pressed, disabled, checked (a checkable button that is on: `setCheckable`) |
 | `Checkbox` | `indicator`, `mixed` (drawn instead of the indicator while the box is indeterminate: its background fills the box, its foreground draws the 8 x 2 dash) | disabled; on `indicator`: hover, checked, pressed, disabled; on `mixed`: disabled |
 | `Radio` | `indicator` | disabled; on the part: hover, checked, pressed, disabled |
+| `Switch` | `track`, `thumb` (the thumb slides over the `thumb` part's `transition` when the switch flips) | disabled; on `track`: hover, checked, pressed, disabled; on `thumb`: disabled |
+| `Calendar` (a month grid; the built-in rules give it no ring of its own, the selected day draws its part's `focus-ring` while the calendar has focus, or the first selectable day when the page shows another month) | `header` (the month and year, between the buttons), `weekday` (each weekday name), `day` (a day of the visible month), `today` (today's date, wherever it falls), `outside` (a day of the month before or after) | `day`, `today` and `outside`: hover, pressed, checked (the selected day), disabled (outside the range, or the calendar disabled); `header`: disabled |
+| `CalendarButton` (a Calendar's previous and next month buttons, flat in the built-in rules) | none | hover, pressed, disabled (no month to turn to) |
+| `DateField` (a row of a `TextField` and a `DateFieldButton`, transparent in the built-in rules; its text field takes the `TextField` rules) | none | invalid (the typed date does not parse or is out of range) |
+| `DateFieldButton` (a DateField's calendar button, flat in the built-in rules) | none | hover, pressed, disabled |
+| `TimeField` (a TextField's box in the built-in rules) | `segment` (each of the hours, minutes, seconds and AM/PM) | hover, focus, disabled; on `segment`: focus (the current segment while the field has focus: the selection colour), disabled |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
-| `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour) |
+| `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour), invalid (the built-in themes draw the border in the danger colour) |
 | `NumberField` (its own type, so it repeats TextField's seven rules: a `TextField` rule does not reach it) | `selection`, `placeholder` (the dash of a mixed field), `prefix` (the label drawn inside the field on the left, such as "X": its foreground, and its right padding as the gap to the value), `fill` (the value's fraction under the text when the range is finite: its background) | hover, focus, disabled, readonly |
 | `ComboBox` (its own type, repeating TextField's seven rules) | `selection`, `placeholder`, `arrow` (the chevron in the reserved right inset: its foreground) | hover, focus, disabled, readonly |
 | `ComboList` (a ComboBox's open list, a ListView on the popup's card; transparent in the built-in rules, its rows are `ListRow`s, never tagged `inactive`) | as `ListView` | |
@@ -87,7 +99,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `GridCell` (a grid's cells: the icon fitted in the top square, the text centred below, inside its padding; tag `inactive` while focus is outside the grid) | none | hover, checked (a selected cell); `.inactive:checked`. The current cell draws the cell's `focus-ring` while the grid has focus |
 | `DragPreview` (the card that follows the pointer during a drag, in the overlay; tag `refused` while nothing accepts the drag, muted in the built-in rules; tag `window` when it fills a preview OS window outside every window (a dock tear-off's window-sized ghost), where `refused` never replaces it: give `DragPreview.window` an opaque background, since the window clears to the theme background around it, and the built-in rules use `surface` with a 2-unit `primary` border) | none | |
 | `Separator` | none | |
-| `Tooltip`, `Popup` | none | |
+| `Tooltip`, `Popup` (a rich tooltip's text is a Label child styled by `Label.tooltip-text`) | none | |
 | `Menu` (a popup: the raised box around the items) | none | |
 | `MenuItem` (a command, action or submenu row of a Menu) | `check` (the tick or radio dot), `shortcut` (the right-aligned shortcut text), `arrow` (the submenu arrow) | hover, focus, disabled. The mnemonic underline uses the item's foreground |
 | `MenuBar` | none | |
@@ -126,6 +138,23 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `GutterMarker.<class>` (`TextEdit::setGutterMarker`) | `error` (`$danger`), `warning` (`$warning`), `info` (`$primary`), `breakpoint` (`$danger`) | `foreground` (a monochrome icon's tint, the marker's text, or the filled circle) |
 
 Selectors with states or parts never match these: they are resolved with no state and no part.
+
+**A child styled by its parent's state.** A rule matches the widget's own states, so an icon inside a checkable `Button` doesn't see the Button's `:checked`. `Widget::setInheritedStates(bits)` lends it some of its parent's states for styling: theme rules, skins and transitions match the child as if it also had `parent()->state() & bits`. Its `state()`, accessibility and focus ring stay its own. Only the direct parent's state counts, and a change of it restyles the child in the next update, with the child's own transition. A widget that doesn't use it costs nothing.
+
+```cpp
+auto& like = row.add<wb::Button>();
+like.setCheckable(true);
+auto& heart = like.add<Icon>("heart");  // an app widget, typeName() "Icon"
+heart.setInheritedStates(wb::WidgetState::Checked | wb::WidgetState::Hovered);
+```
+
+```
+Icon.heart { skin: image("icons/heart.svg"); skin-tint: $text-muted }
+Icon.heart:checked { skin: image("icons/heart-on.svg"); skin-tint: $primary }
+Icon.heart:hover { skin-tint: $text }
+```
+
+The `widgetbox_media_player` example's Like, Mute and page buttons style their icons this way.
 
 **The code module's look** ([code module guide](code.md), section 9). The syntax colours are the `TextSpan` rules above; the example theme files define them as the custom tokens `syntax-keyword` ... `syntax-decorator` (every file that sets `hover-tint` sets them too) and `widgets.wbtheme` reads them, so a theme recolours code with one token each. `TextEdit.code` (the tag `CodeEditor` gives its TextEdit) and `Label.code-hover-code` (a code-only hover answer) get the family `"JetBrains Mono"`, which `widgetbox::code` embeds and registers; a rule of yours (after `@font` for another face) overrides it. `Label.active-parameter` (the signature hint's current argument: `$primary`, `font-weight: 600`) and `Label.code-signature-doc` (`$text-muted`) style the signature hint. The module's popups and labels carry tags a theme can target, with no built-in rules of their own: `Popup.code-completion` (the completion list) with `Label.code-completion-detail`, `Popup.code-hover` (the hover card) with `Label.code-hover-diagnostic`, and `Popup.code-signature`. A host adds its own classes as ordinary rules, in code (`theme->rule({"GutterMarker", "bookmark"}, {.foreground = ...})`, as the editor shell does) or in a file (`GutterMarker.bookmark { color: $primary }`).
 

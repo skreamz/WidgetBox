@@ -27,11 +27,13 @@ namespace wb {
 /// @{
 
 /// What a node is, for a screen reader. Separate from wb::Role, which the widgets' own logic reads.
+/// Switch (batch 7, appended) is an on/off switch (wb::Switch), checkable: the platforms that have
+/// a switch role report it as one, the others as a toggle button.
 enum class AccessRole : std::uint8_t {
     Generic, Group, Text, Button, Checkbox, Radio, Slider, SpinButton, ProgressBar, TextField,
     TextArea, ComboBox, List, ListItem, Tree, TreeItem, Table, Row, Cell, ColumnHeader, Grid,
     TabList, Tab, TabPanel, Menu, MenuBar, MenuItem, Toolbar, Separator, Image, Dialog, Alert,
-    Status, ScrollArea, Splitter, Window, Tooltip
+    Status, ScrollArea, Splitter, Window, Tooltip, Switch
 };
 
 /// What a screen reader can ask a node to do.
@@ -48,6 +50,10 @@ struct AccessStates {
     bool disabled = false, focusable = false, focused = false, checkable = false, checked = false,
          mixed = false, selectable = false, selected = false, expandable = false, expanded = false,
          readOnly = false, modal = false, password = false, multiline = false;
+    /// Holds a value it cannot accept: a non-empty Widget::invalidReason, or WidgetState::Invalid
+    /// (AT-SPI INVALID_ENTRY, macOS AXInvalid, UIA IsDataValidForForm false, Android
+    /// setContentInvalid, iOS ", invalid" after the hint).
+    bool invalid = false;
     bool operator==(const AccessStates&) const = default;
 };
 
@@ -107,11 +113,13 @@ AccessRole defaultAccessRole(Role r);
 std::string_view accessRoleName(AccessRole r);
 
 namespace detail {
-// A widget's app-set overrides (Widget::setAccessibleName, ...), allocated on the first set.
-// An empty name or description is not an override.
+// A widget's app-set overrides (Widget::setAccessibleName, ...) and its invalid reason
+// (Widget::setInvalidReason), allocated on the first set. An empty name or description is not
+// an override.
 struct AccessOverrides {
     std::string name, description;
     std::optional<AccessRole> role;
+    std::string invalidReason;
 };
 }  // namespace detail
 

@@ -121,6 +121,7 @@ struct Sync {
           te(column.add<wb::TextEdit>()),
           server(t->link()) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(text);
         te.layout().stretch = 1;
         ctx.update(0);

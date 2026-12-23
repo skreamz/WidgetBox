@@ -27,7 +27,8 @@ inline constexpr int kButton = 50000, kCheckBox = 50002, kComboBox = 50003, kEdi
 
 int uiaControlType(AccessRole r);
 // The LocalizedControlType text for the roles UIA has no type for, else empty:
-// Cell "cell", Splitter "splitter", Status "status", Alert "alert".
+// Cell "cell", Splitter "splitter", Status "status", Alert "alert", Switch "toggle switch" (a
+// Button with the Toggle pattern, as the Windows ToggleSwitch reports).
 std::string_view uiaLocalizedType(AccessRole r);
 
 struct UiaPatterns {
@@ -44,13 +45,16 @@ int uiaLiveSetting(AccessLive l);
 
 // ---- AT-SPI ----
 
-// AtspiRole values, verbatim from at-spi2-core's atspi-constants.h (enum order).
+// AtspiRole values, verbatim from at-spi2-core's atspi-constants.h (enum order). Switch is
+// TOGGLE_BUTTON (62, "toggle button"), not ATSPI_ROLE_SWITCH (130), which only at-spi2-core 2.56
+// and later know.
 std::uint32_t atspiRole(AccessRole r);
 // GetRoleName: "push button", "check box", ...
 std::string_view atspiRoleName(AccessRole r);
 // The role of a node as the bridges report it (they call these, not the AccessRole overloads): a
-// TextField with states.password is PASSWORD_TEXT (40) and "password text"; every other node is
-// the AccessRole's.
+// TextField with states.password is PASSWORD_TEXT (40) and "password text", a Button with
+// states.checkable is TOGGLE_BUTTON (62) and "toggle button"; every other node is the
+// AccessRole's.
 std::uint32_t atspiRole(const AccessInfo& info);
 std::string_view atspiRoleName(const AccessInfo& info);
 
@@ -59,7 +63,7 @@ namespace atspi_state {
 inline constexpr unsigned kActive = 1, kChecked = 4, kCollapsed = 5, kEditable = 7, kEnabled = 8,
     kExpandable = 9, kExpanded = 10, kFocusable = 11, kFocused = 12, kModal = 16, kMultiLine = 17,
     kSelectable = 22, kSelected = 23, kSensitive = 24, kShowing = 25, kSingleLine = 26, kVisible = 30,
-    kIndeterminate = 32, kCheckable = 41, kReadOnly = 43;
+    kIndeterminate = 32, kInvalidEntry = 36, kCheckable = 41, kReadOnly = 43;
 }  // namespace atspi_state
 
 // GetState: two uint32 words, a bit per AtspiStateType.
@@ -87,6 +91,8 @@ struct MacRole {
     std::string_view role, subrole;
     bool operator==(const MacRole&) const = default;
 };
-MacRole macRole(const AccessNode& n);  // n.children decides ListItem; states.password a TextField's subrole
+MacRole macRole(const AccessNode& n);  // n.children decides ListItem; states.password a TextField's subrole;
+                                       // states.checkable makes a Button AXCheckBox/AXToggle; a Switch is
+                                       // AXCheckBox/AXSwitch
 
 }  // namespace wb::native::detail

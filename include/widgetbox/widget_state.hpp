@@ -9,9 +9,13 @@ namespace wb {
 
 /// One of a widget's interaction state flags (Widget::state()). Flags combine into a WidgetStates
 /// mask: WidgetState::Hovered | WidgetState::Pressed. Normal is no flag (the empty mask).
-/// ReadOnly is set by a read-only TextField or TextEdit (theme files: `:readonly`).
+/// ReadOnly is set by a read-only TextField or TextEdit (theme files: `:readonly`). Invalid is
+/// set by a widget holding a value it cannot accept (Widget::setInvalidReason: a TextField's
+/// text, a DateField's unparsable date, a PropertyGrid editor's refused edit), and by a DateField
+/// around its text field (theme files: `:invalid`).
 enum class WidgetState : std::uint8_t {
-    Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16, ReadOnly = 32
+    Normal = 0, Hovered = 1, Pressed = 2, Focused = 4, Disabled = 8, Checked = 16, ReadOnly = 32,
+    Invalid = 64
 };
 
 /// A set of WidgetState flags: what Widget::state() returns and what Selector::states,
@@ -22,7 +26,7 @@ enum class WidgetState : std::uint8_t {
 class WidgetStates {
 public:
     /// Every defined flag.
-    static constexpr std::uint8_t kAllBits = 0x3F;
+    static constexpr std::uint8_t kAllBits = 0x7F;
 
     /// The empty mask (Normal).
     constexpr WidgetStates() = default;

@@ -43,7 +43,8 @@ Panel.prompts {
     radius: 0;
     padding: 12 24;
 }
-Popup.item-tip {
+// The window's tooltip (the item card is a slot's tooltip content, Widget::setTooltipContent).
+Tooltip {
     skin: nine-slice(texture("inv/tooltip"), 6);
     image-rendering: pixelated;
     background: transparent;

@@ -318,11 +318,6 @@ wb::PlatformBackend::Cursor SceneView::cursor() const {
     return cursorFor(dragging_ ? dragHandle_ : hoverHandle_);
 }
 
-bool SceneView::primaryHeld(const wb::Modifiers& m) const {
-    const wb::Context* ctx = context();
-    return ctx && ctx->appleModifiers() ? m.super : m.ctrl;
-}
-
 std::optional<wb::Rect> SceneView::handleRect() const {
     const auto& sel = doc_.selection();
     if (sel.size() != 1) return std::nullopt;
@@ -385,7 +380,7 @@ bool SceneView::handleEvent(const wb::Event& e) {
 }
 
 void SceneView::press(const wb::PointerEvent& e) {
-    const bool primary = primaryHeld(e.mods);
+    const bool primary = e.mods.primary;
     Handle handle = Handle::Move;
     std::vector<NodeId> ids;
     const auto hr = handleRect();

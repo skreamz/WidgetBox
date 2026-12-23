@@ -664,9 +664,7 @@ bool TabBar::handleKey(const KeyEvent& k) {
     const bool plain = !m.shift && !m.ctrl && !m.alt && !m.super;
     const std::size_t n = tabs_.size();
     const std::size_t cur = current_.value_or(0);
-    const Context* ctx = context();
-    const bool apple = ctx && ctx->appleModifiers();
-    const bool primaryOnly = !m.shift && !m.alt && (apple ? (m.super && !m.ctrl) : (m.ctrl && !m.super));
+    const bool primaryOnly = m.primary && !m.shift && !m.alt && !(m.ctrl && m.super);
     auto requestClose = [&] {
         if (!current_ || !tabs_[*current_].info.closable) return false;
         if (!k.repeat) closeRequested.emit(*current_);  // user code

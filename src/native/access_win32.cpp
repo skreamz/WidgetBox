@@ -637,6 +637,7 @@ public:
         case UIA_HasKeyboardFocusPropertyId: setBool(ret, f.snap->focus == n.id); break;
         case UIA_IsKeyboardFocusablePropertyId: setBool(ret, info.states.focusable); break;
         case UIA_IsPasswordPropertyId: setBool(ret, info.states.password); break;
+        case UIA_IsDataValidForFormPropertyId: setBool(ret, !info.states.invalid); break;
         case UIA_IsOffscreenPropertyId: setBool(ret, emptyRect(n.rectPx)); break;
         case UIA_IsDialogPropertyId: setBool(ret, info.role == AccessRole::Dialog); break;
         case UIA_LiveSettingPropertyId: setInt(ret, uiaLiveSetting(info.live)); break;

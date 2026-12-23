@@ -60,6 +60,7 @@ struct FieldFixture {
 
     explicit FieldFixture(std::string text = {}) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         ctx.setFontProvider(std::make_unique<ClusterFont>());
         tf.setText(std::move(text));
         tf.onChange([this](const std::string& s) { changes.push_back(s); });
@@ -98,6 +99,7 @@ struct EditFixture {
 
     explicit EditFixture(std::string_view text = {}) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         ctx.setFontProvider(std::make_unique<ClusterFont>());
         te.setText(text);
         te.layout().stretch = 1;

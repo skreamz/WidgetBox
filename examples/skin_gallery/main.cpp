@@ -396,12 +396,13 @@ Gallery buildGallery(wb::Context& ctx, wb::Window& window, const ArtSet& art) {
     // (a focus-ring-skin; rings show while focus moves by keyboard).
     ctx.queueEvent(window.id(), wb::KeyEvent{wb::Key::Tab, true, false, {}});
 
-    // Toggles: indicator boxes with image marks.
+    // Toggles: indicator boxes with image marks, and a switch whose knob slides along a bar.
     auto& toggles = section(page, "Toggles");
     toggles.add<wb::Checkbox>("Sound", true);
     toggles.add<wb::Checkbox>("Mixed").setIndeterminate(true);
     toggles.add<wb::Radio>("Easy", true);
     toggles.add<wb::Radio>("Hard");
+    toggles.add<wb::Switch>("Music").setChecked(true);
 
     // Ranges: a revealed fill, a knob, and a HUD bar with its lag and gain.
     auto& ranges = section(page, "Ranges");

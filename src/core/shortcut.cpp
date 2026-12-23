@@ -78,7 +78,8 @@ const char* displayName(Key key) {
 struct Resolved { bool ctrl, alt, shift, super; };
 
 Resolved resolve(const Shortcut& s, bool apple) {
-    return {s.ctrl || (s.primary && !apple), s.alt, s.shift, s.super || (s.primary && apple)};
+    const bool cmd = primaryIsCmd(apple);
+    return {s.ctrl || (s.primary && !cmd), s.alt, s.shift, s.super || (s.primary && cmd)};
 }
 
 std::string_view trim(std::string_view s) {

@@ -123,6 +123,7 @@ struct Perf {
           col(win.root().add<wb::Column>()),
           te(col.add<TextEdit>()) {
         ctx.setPlatform(&platform);
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setWrapMode(mode);
         te.setText(text);
         te.layout().stretch = 1;

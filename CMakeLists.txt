@@ -83,6 +83,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/text_field.cpp
   src/core/input_gate.cpp
   src/core/touch_selection.cpp
+  src/core/text_drag.cpp
   src/core/text_document.cpp
   src/core/text_history.cpp
   src/core/text_search.cpp
@@ -100,6 +101,10 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/combo_box.cpp
   src/core/color_picker.cpp
   src/core/widgets.cpp
+  src/core/button_group.cpp
+  src/core/date_time.cpp
+  src/core/calendar.cpp
+  src/core/date_field.cpp
   src/core/label.cpp
   src/core/widget_text.cpp
   src/core/render.cpp

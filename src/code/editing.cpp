@@ -23,7 +23,7 @@ using detail::identEnd;
 using detail::isBlank;
 using detail::isIdentStart;
 
-constexpr bool isPrimary(const Modifiers& m) { return (m.ctrl || m.super) && !m.alt; }
+constexpr bool isPrimary(const Modifiers& m) { return m.primary && !m.alt; }
 
 // ---- positions through one applyEdits ----------------------------------------------------------
 

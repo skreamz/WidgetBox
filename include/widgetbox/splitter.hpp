@@ -112,6 +112,16 @@ public:
         Widget::setTooltip(std::move(text));
         return *this;
     }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Splitter& setTooltip(RichText text) {
+        Widget::setTooltip(std::move(text));
+        return *this;
+    }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Splitter& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     float handleThickness() const { return thickness_; }
 
     /// Whether Tab stops here (default false). Without it the splitter is neither a Tab stop nor a

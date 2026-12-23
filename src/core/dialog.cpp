@@ -1,4 +1,5 @@
-// Dialog: a modal scrim with a centred card, and showMessage.
+// Dialog: a modal scrim with a centred card, showMessage, and the input dialogs (askText,
+// askNumber, askChoice, confirm).
 #include "widgetbox/dialog.hpp"
 
 #include <algorithm>
@@ -6,11 +7,14 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "number_detail.hpp"
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
@@ -18,9 +22,14 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/drag_drop.hpp"
+#include "widgetbox/item_model.hpp"
+#include "widgetbox/item_selection.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
+#include "widgetbox/text_field.hpp"
 
 namespace wb {
 
@@ -46,7 +55,7 @@ bool drawsShadow(const Style& s) {
 // Controls that use Enter themselves (builtInKey activates them): the dialog leaves it to them.
 bool usesEnter(Role r) {
     return r == Role::Button || r == Role::Checkbox || r == Role::Radio || r == Role::Dropdown ||
-           r == Role::ToolButton;
+           r == Role::ToolButton || r == Role::Switch;
 }
 
 bool showsWithin(const Widget& w, const Widget& top) {
@@ -577,12 +586,25 @@ void Dialog::paint(Painter& p) {
     if (overflow) p.popClip();
 }
 
+namespace {
+// The message dialogs' shared look (showMessage, confirm): `title`, a wrapping Label holding
+// `text`, then one button per entry, the one at `defaultIndex` the default. Returns the buttons.
+std::vector<Button*> buildMessage(Dialog& d, std::string text, std::vector<std::pair<std::string, int>> buttons,
+                                  std::size_t defaultIndex) {
+    d.add<Label>(std::move(text)).setWrap(true);
+    std::vector<Button*> made;
+    made.reserve(buttons.size());
+    for (std::size_t i = 0; i < buttons.size(); ++i)
+        made.push_back(&d.addButton(std::move(buttons[i].first), buttons[i].second, i == defaultIndex));
+    return made;
+}
+}  // namespace
+
 Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<std::pair<std::string, int>> buttons,
                     std::function<void(int)> done) {
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
-    d.add<Label>(std::move(text)).setWrap(true);
-    for (std::size_t i = 0; i < buttons.size(); ++i)
-        d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
+    const std::size_t last = buttons.empty() ? 0 : buttons.size() - 1;
+    buildMessage(d, std::move(text), std::move(buttons), last);
     d.onFinished([&d, onDone = std::move(done)](int r) {
         d.remove(Transition::Immediate);  // deferred (close() runs in a dispatch scope); a no-op while being removed
         if (onDone) onDone(r);
@@ -593,6 +615,273 @@ Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<
         w.context().post([alive = std::weak_ptr<Dialog*>(d.alive_)] {
             if (const auto p = alive.lock()) (*p)->remove(Transition::Immediate);
         });
+    return d;
+}
+
+// --- Input dialogs ----------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::string_view kErrorTag = "dialog-error";
+// askChoice's list shows min(count, kChoiceMaxRows) rows, at least kChoiceMinRows.
+constexpr std::size_t kChoiceMinRows = 2, kChoiceMaxRows = 8;
+
+// What an input dialog's handlers share: whether the value is acceptable (OK is enabled).
+struct AskState {
+    bool valid = true;
+};
+
+// The prompt above the field (none when empty).
+void addPrompt(Dialog& d, const std::string& label) {
+    if (!label.empty()) d.add<Label>(label).setWrap(true);
+}
+
+// The error line under the field: always at least one line tall (empty while the value is
+// valid), so the field does not move when validity flips. A long wrapped message may grow it.
+class ErrorLabel final : public Label {
+public:
+    ErrorLabel() : Label(std::string{}) {}
+    Size measure(Size available) override {
+        Size m = Label::measure(available);
+        if (!context()) return m;
+        const Style& s = style();
+        m.h = std::max(m.h, detail::measureText(*this, "Ag", {}).h + s.padding.top + s.padding.bottom);
+        return m;
+    }
+};
+
+Label& addError(Dialog& d) {
+    Label& error = d.add<ErrorLabel>();
+    error.setTag(std::string(kErrorTag));
+    error.setWrap(true);
+    return error;
+}
+
+// Shows `message` (nullopt: valid) on the field, the error line and the OK button.
+void showError(AskState& state, TextField& field, Label& error, Button& ok, std::optional<std::string> message) {
+    state.valid = !message;
+    ok.setEnabled(state.valid);
+    field.setInvalidReason(message.value_or(std::string{}));
+    error.setText(std::move(message).value_or(std::string{}));
+}
+
+// showMessage's lifetime: the first `finished` answers (at most once) and removes the dialog
+// (deferred: close() and the modal loss run in a dispatch scope; a no-op while it is being
+// removed, when the answer is a Rejected that reads nothing).
+void answerOnce(Dialog& d, std::function<void(int)> answer) {
+    d.onFinished([&d, answered = std::make_shared<bool>(false), fn = std::move(answer)](int r) {
+        if (*answered) return;
+        *answered = true;
+        d.remove(Transition::Immediate);
+        fn(r);
+    });
+}
+
+// Opens d and focuses `field`; when open() is a no-op, removes d on the next update instead
+// (nothing would ever remove it), as showMessage does.
+void openOrDrop(Window& w, Dialog& d, Widget& field) {
+    d.open();
+    if (d.isOpen()) {
+        field.focus();
+        return;
+    }
+    auto alive = std::make_shared<Dialog*>(&d);
+    d.destroyed.connect([alive] { *alive = nullptr; });
+    w.context().post([alive] {
+        if (*alive) (*alive)->remove(Transition::Immediate);
+    });
+}
+
+// askNumber's field: Escape always reaches the dialog (one Escape cancels, a typed entry
+// included), Enter does nothing while the text is invalid (no commit clamps it), and a text
+// change the field makes itself (a blur's commit or revert, with no `changed`) is checked again.
+class AskNumberField final : public NumberField {
+public:
+    using NumberField::NumberField;
+
+    std::function<void()> check;  ///< checks text() and records it in checked
+    std::string checked;          ///< the text check() last saw
+    bool blocked = false;         ///< the text is invalid: Enter does nothing
+
+    bool handleEvent(const Event& e) override {
+        if (const auto* k = std::get_if<KeyEvent>(&e); k && k->down && !composing()) {
+            // Any Enter (Shift, Ctrl...): NumberField would commit, clamping the entry.
+            if (k->key == Key::Enter && blocked) return true;
+            // An open session (one a throwing handler stranded) is NumberField's to end first.
+            const bool plain = !k->mods.shift && !k->mods.ctrl && !k->mods.alt && !k->mods.super;
+            if (k->key == Key::Escape && plain && !editing()) return false;
+        }
+        return NumberField::handleEvent(e);
+    }
+
+protected:
+    void afterLayout() override {
+        NumberField::afterLayout();
+        if (check && text() != checked) check();
+    }
+};
+
+// askChoice's list: as tall as min(count, kChoiceMaxRows) rows, at least kChoiceMinRows, from
+// the current row height (so scaled text still shows several rows).
+class ChoiceList final : public ListView {
+public:
+    explicit ChoiceList(std::size_t count) : count_(count) {}
+    Size measure(Size available) override {
+        Size m = ListView::measure(available);
+        const auto rows = static_cast<float>(std::clamp(count_, kChoiceMinRows, kChoiceMaxRows));
+        m.h = std::min(rows * rowHeight(), available.h);  // std::min keeps the rows for a NaN bound
+        return m;
+    }
+
+private:
+    std::size_t count_;
+};
+
+std::string rangeMessage(double lo, double hi) {
+    const bool hasLo = std::isfinite(lo), hasHi = std::isfinite(hi);
+    if (hasLo && hasHi)
+        return "Enter a number from " + detail::formatDecimal(lo, 9) + " to " + detail::formatDecimal(hi, 9);
+    if (hasLo) return "Enter a number of at least " + detail::formatDecimal(lo, 9);
+    return "Enter a number of at most " + detail::formatDecimal(hi, 9);
+}
+
+}  // namespace
+
+Dialog& askText(Window& w, std::string title, std::string label, std::string initial,
+                std::function<void(std::optional<std::string>)> done, InputOptions options) {
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    addPrompt(d, label);
+    TextField& field = d.add<TextField>(std::move(initial));
+    field.setLabel(std::move(label));
+    field.setMaxLength(options.maxLength);
+    if (options.filter) field.setInputFilter(std::move(options.filter));
+    field.selectAll();
+    Label& error = addError(d);
+    d.addButton(std::move(options.cancelText), Dialog::Rejected);
+    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
+    auto state = std::make_shared<AskState>();
+    auto check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
+        showError(*state, field, error, ok, validate ? validate(field.text()) : std::nullopt);
+    };
+    check();
+    field.onChange([check](const std::string&) { check(); });
+    // The field consumes Enter (Dialog leaves it to the field): it accepts here, while valid.
+    field.onSubmit([state, &d](const std::string&) {
+        if (state->valid) d.accept();
+    });
+    answerOnce(d, [state, &field, onDone = std::move(done)](int r) {
+        std::optional<std::string> v;
+        if (r == Dialog::Accepted && state->valid) v = field.text();
+        if (onDone) onDone(std::move(v));
+    });
+    openOrDrop(w, d, field);
+    return d;
+}
+
+Dialog& askNumber(Window& w, std::string title, std::string label, double initial, double min, double max,
+                  std::function<void(std::optional<double>)> done, InputOptions options) {
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    addPrompt(d, label);
+    AskNumberField& field = d.add<AskNumberField>();
+    field.setRange(min, max);
+    field.setValue(initial);
+    field.setLabel(std::move(label));
+    field.setMaxLength(options.maxLength);  // options.filter is not used: NumberField has its own
+    field.selectAll();
+    Label& error = addError(d);
+    d.addButton(std::move(options.cancelText), Dialog::Rejected);
+    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
+    auto state = std::make_shared<AskState>();
+    // The shown value is always acceptable (its text may round past a bound: max 99.9999 shows
+    // "100"); a typed entry must evaluate inside the range, then pass validate.
+    field.check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
+        const std::string& t = field.text();
+        field.checked = t;
+        std::optional<std::string> message;
+        if (t != detail::formatDecimal(field.value(), field.decimals())) {
+            const std::optional<double> v = detail::evaluateExpression(t);
+            if (!v)
+                message = "Enter a number";
+            else if (*v < field.minimum() || *v > field.maximum())
+                message = rangeMessage(field.minimum(), field.maximum());
+        }
+        if (!message && validate) message = validate(t);
+        field.blocked = message.has_value();
+        showError(*state, field, error, ok, std::move(message));
+    };
+    field.check();
+    field.onChange([&field](const std::string&) { field.check(); });
+    // Enter commits the entry first (NumberField), then submits.
+    field.onSubmit([state, &d](const std::string&) {
+        if (state->valid) d.accept();
+    });
+    answerOnce(d, [state, &field, onDone = std::move(done)](int r) {
+        std::optional<double> v;
+        if (r == Dialog::Accepted && state->valid) {
+            // A typed entry is applied as the field would commit it (rounded and clamped).
+            if (field.text() != detail::formatDecimal(field.value(), field.decimals())) field.setText(field.text());
+            v = field.value();
+        }
+        if (onDone) onDone(v);
+    });
+    openOrDrop(w, d, field);
+    return d;
+}
+
+Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<std::string> items,
+                  std::size_t initial, std::function<void(std::optional<std::size_t>)> done, InputOptions options) {
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    addPrompt(d, label);
+    const std::size_t count = items.size();
+    ListView& list = d.add<ChoiceList>(count);
+    list.setModel(std::make_shared<StringListModel>(std::move(items)));
+    list.setSelectionMode(SelectionMode::Single);
+    list.setLabel(std::move(label));
+    if (initial < count) {
+        ItemSelection s;
+        s.add(initial, initial);
+        list.setSelection(std::move(s));
+        list.setCurrent(initial);
+        list.scrollToIndex(initial);
+    }
+    d.addButton(std::move(options.cancelText), Dialog::Rejected);
+    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
+    auto check = [&list, &ok] { ok.setEnabled(!list.selection().empty()); };
+    check();
+    list.onSelectionChanged(check);
+    // Enter, a double click or a double tap on a row: that row.
+    list.onActivated([&d, &list, count](ItemKey key) {
+        if (key >= count) return;
+        ItemSelection s;
+        s.add(key, key);
+        list.setSelection(std::move(s));
+        d.accept();
+    });
+    answerOnce(d, [&list, count, onDone = std::move(done)](int r) {
+        std::optional<std::size_t> v;
+        if (r == Dialog::Accepted && !list.selection().empty()) {
+            const ItemKey key = list.selection().ranges().front().first;
+            if (key < count) v = static_cast<std::size_t>(key);
+        }
+        if (onDone) onDone(v);
+    });
+    openOrDrop(w, d, list);
+    return d;
+}
+
+Dialog& confirm(Window& w, std::string title, std::string text, std::function<void(bool)> done, std::string yesText,
+                std::string noText, ConfirmDefault def) {
+    // showMessage's look, with the default on either button (the no button stays first).
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    const std::vector<Button*> b =
+        buildMessage(d, std::move(text), {{std::move(noText), Dialog::Rejected}, {std::move(yesText), Dialog::Accepted}},
+                     def == ConfirmDefault::No ? 0 : 1);
+    Button& no = *b[0];
+    Button& yes = *b[1];
+    answerOnce(d, [onDone = std::move(done)](int r) {
+        if (onDone) onDone(r == Dialog::Accepted);
+    });
+    openOrDrop(w, d, def == ConfirmDefault::No ? no : yes);
     return d;
 }
 

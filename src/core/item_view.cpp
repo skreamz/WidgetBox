@@ -1143,12 +1143,6 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     return true;
 }
 
-bool ItemView::primaryHeld(const Modifiers& m) const {
-    const Context* c = context();
-    // Shortcut's Primary: Cmd (super) with Apple modifiers, else Ctrl.
-    return c && c->appleModifiers() ? m.super : m.ctrl;
-}
-
 void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
     if (count_ == 0) return;
     index = std::min(index, count_ - 1);
@@ -1170,7 +1164,7 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
 
 void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
     bool changed = false;
-    const bool primary = primaryHeld(e.mods);
+    const bool primary = e.mods.primary;
     switch (mode_) {
     case SelectionMode::NoSelection: anchor_ = index; break;
     case SelectionMode::Single:
@@ -1318,7 +1312,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         }
         const int clicks = countPress(index, p.clicks);
         if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
-        const bool plain = !p.mods.shift && !primaryHeld(p.mods);
+        const bool plain = !p.mods.shift && !p.mods.primary;
         const auto r = selection_.ranges();
         const bool several = r.size() > 1 || (r.size() == 1 && r[0].first != r[0].last);
         if (plain && mode_ == SelectionMode::Multi && several && isSelected(keyAt(index))) {
@@ -1435,7 +1429,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     const Modifiers& m = k.mods;
     const Context* ctx = context();
     const bool apple = ctx && ctx->appleModifiers();
-    const bool primary = primaryHeld(m);
+    const bool primary = m.primary;
     // A command modifier that is not Primary (Alt, and Ctrl on Apple or Super elsewhere).
     const bool other = m.alt || (apple ? m.ctrl : m.super);
     const bool anyCommand = m.ctrl || m.alt || m.super;

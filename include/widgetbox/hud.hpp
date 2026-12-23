@@ -71,6 +71,13 @@ public:
     Edge fillFrom() const { return edge_; }
     /// Widget::setTooltip, returning this type for fluent chains.
     ValueBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    ValueBar& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    ValueBar& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     /// {160, 8} plus the padding.
     Size measure(Size available) override;
     std::string_view typeName() const override { return "ValueBar"; }
@@ -191,6 +198,13 @@ public:
     Counter& setReserveDigits(int n);
     /// Widget::setTooltip, returning this type for fluent chains.
     Counter& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltip(RichText), returning this type for fluent chains.
+    Counter& setTooltip(RichText text) { Widget::setTooltip(std::move(text)); return *this; }
+    /// Widget::setTooltipContent, returning this type for fluent chains.
+    Counter& setTooltipContent(std::function<std::unique_ptr<Widget>()> make) {
+        Widget::setTooltipContent(std::move(make));
+        return *this;
+    }
     Size measure(Size available) override;
     std::string_view typeName() const override { return "Counter"; }
     Role role() const override { return Role::Label; }

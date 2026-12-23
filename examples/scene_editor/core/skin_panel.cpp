@@ -46,14 +46,14 @@ SkinPanel::SkinPanel(wb::Context& ctx, wb::DockPanel& panel, std::string path,
         }
         if (asking_) return;
         asking_ = true;
-        // Cancel, the last button, is the default.
-        wb::showMessage(*window, "Reload Skin", "The skin has unsaved changes. Discard them?",
-                        {{"Discard", wb::Dialog::Accepted}, {"Cancel", wb::Dialog::Rejected}},
-                        [this, alive = std::weak_ptr<bool>(alive_)](int result) {
-                            if (!alive.lock()) return;
-                            asking_ = false;
-                            if (result == wb::Dialog::Accepted) reload();
-                        });
+        // Cancel is the default: Enter keeps the changes.
+        wb::confirm(*window, "Reload Skin", "The skin has unsaved changes. Discard them?",
+                    [this, alive = std::weak_ptr<bool>(alive_)](bool discard) {
+                        if (!alive.lock()) return;
+                        asking_ = false;
+                        if (discard) reload();
+                    },
+                    "Discard", "Cancel", wb::ConfirmDefault::No);
     });
 
     auto& bar = body.add<wb::Row>();

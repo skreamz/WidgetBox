@@ -130,7 +130,6 @@ private:
     void dragTo(wb::Vec2 viewPoint);
     void release();
     void nudge(wb::Vec2 by);
-    bool primaryHeld(const wb::Modifiers& m) const;
     /// The single selected node's rectangle in the view, when exactly one visible node is selected.
     std::optional<wb::Rect> handleRect() const;
     float snap() const { return snap_ ? kGrid : 0; }

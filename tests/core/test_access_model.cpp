@@ -104,11 +104,13 @@ TEST_CASE("defaultAccessRole maps every Role in the table") {
     CHECK(wb::defaultAccessRole(Role::TabView) == AccessRole::TabPanel);
     CHECK(wb::defaultAccessRole(Role::PropertyRow) == AccessRole::Row);
     CHECK(wb::defaultAccessRole(Role::PropertyCategory) == AccessRole::TreeItem);
+    CHECK(wb::defaultAccessRole(Role::Switch) == AccessRole::Switch);
 
     CHECK(wb::accessRoleName(AccessRole::Generic) == "Generic");
     CHECK(wb::accessRoleName(AccessRole::Button) == "Button");
     CHECK(wb::accessRoleName(AccessRole::TextField) == "TextField");
     CHECK(wb::accessRoleName(AccessRole::Tooltip) == "Tooltip");
+    CHECK(wb::accessRoleName(AccessRole::Switch) == "Switch");
 }
 
 TEST_CASE("the default description of a plain widget uses label tooltip and state") {
