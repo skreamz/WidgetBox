@@ -426,6 +426,7 @@ private:
     Size content_{};
     ScrollbarGutter gutter_ = ScrollbarGutter::Overlay;
     Vec2 room_{};  ///< the last arrange's Fit::room (both edges' under StableBothEdges)
+    Vec2 lead_{};  ///< the last arrange's room on the leading edges (StableBothEdges: half of room_)
     bool arranged_ = false;
     KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
     bool overflows_ = false;  ///< computed in arrange

@@ -486,3 +486,21 @@ TEST_CASE("StableBothEdges keeps the room on both sides, so the content stays ce
         CHECK(te.contentViewport().x == doctest::Approx(te.bounds().x + kRoom));
     }
 }
+
+TEST_CASE("the content viewport keeps the last layout's lead and room until the next layout") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::ScrollArea& sa = win.root().add<wb::ScrollArea>();
+    sa.setDirections(false, true).setScrollbarGutter(ScrollbarGutter::StableBothEdges);
+    sa.add<wb::Widget>().layout().minSize.h = 400;
+    ctx.update(0);
+    const wb::Rect b = sa.bounds();
+    CHECK(sa.contentViewport().x == doctest::Approx(b.x + kRoom));
+    // Switched but not laid out yet: the lead and the room are both still the last layout's.
+    sa.setScrollbarGutter(ScrollbarGutter::Stable);
+    CHECK(sa.contentViewport().x == doctest::Approx(b.x + kRoom));
+    CHECK(sa.contentViewport().w == doctest::Approx(300 - 2 * kRoom));
+    ctx.update(0);
+    CHECK(sa.contentViewport().x == doctest::Approx(b.x));
+    CHECK(sa.contentViewport().w == doctest::Approx(300 - kRoom));
+}

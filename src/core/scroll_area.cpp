@@ -64,9 +64,8 @@ Size ScrollArea::contentViewportSize() const {
 Rect ScrollArea::contentViewport() const {
     const Rect b = bounds();
     const Size cv = contentViewportSize();
-    // Under StableBothEdges half the room is on the leading edge.
-    const Vec2 lead = gutter_ == ScrollbarGutter::StableBothEdges ? Vec2{room_.x * 0.5f, room_.y * 0.5f} : Vec2{};
-    return {b.x + lead.x, b.y + lead.y, cv.w, cv.h};
+    // The last arrange's leading room (half the room under StableBothEdges), with its room.
+    return {b.x + lead_.x, b.y + lead_.y, cv.w, cv.h};
 }
 
 Rect ScrollArea::contentViewportIn(Rect r) {
@@ -440,6 +439,8 @@ void ScrollArea::arrange(Rect r) {
     r = {finiteOr0(r.x), finiteOr0(r.y), std::max(finiteOr0(r.w), 0.f), std::max(finiteOr0(r.h), 0.f)};
     const auto [room, m] = fit({r.w, r.h});
     room_ = room;
+    // Under StableBothEdges half the room is on the leading edge.
+    lead_ = gutter_ == ScrollbarGutter::StableBothEdges ? Vec2{room.x * 0.5f, room.y * 0.5f} : Vec2{};
     // The content box: the content viewport, grown to the content along the scrolling axes.
     const Size cv{std::max(r.w - room.x, 0.f), std::max(r.h - room.y, 0.f)};
     content_ = {horizontal_ ? std::max(m.w, cv.w) : cv.w, vertical_ ? std::max(m.h, cv.h) : cv.h};
