@@ -26,6 +26,7 @@ struct Item {
     int col, row, span;
     Insets m;
     float width, height;  // the child's own size, margins excluded
+    float floor;          // a minContent child's min-content width (else 0)
 };
 
 struct Plan {
@@ -51,12 +52,16 @@ Plan planFlow(const FlowGrid& g, float width) {
         it.span = std::clamp(paramsOf(*c).gridColumnSpan, 1, kMaxColumns);
         it.m = cleanInsets(paramsOf(*c).margin);
         spans = std::min(spans + it.span, kMaxColumns);
+        const auto n = static_cast<float>(it.span);
         if (fromContent) {
             // Its natural width with its margins, divided across its columns and their gaps.
             const float natural = detail::preferredSize(*it.w, {kInf, kInf}).w + it.m.left + it.m.right;
-            const auto n = static_cast<float>(it.span);
             minW = std::max(minW, (natural - gap * (n - 1.f)) / n);
         }
+        // A minContent child's columns are at least as wide as its min-content size needs, so
+        // fewer columns fit instead of it being squeezed.
+        it.floor = detail::minContentOf(*it.w, false, {kInf, kInf}, limitsOf(paramsOf(*c)));
+        if (it.floor > 0.f) minW = std::max(minW, (it.floor + it.m.left + it.m.right - gap * (n - 1.f)) / n);
         p.items.push_back(it);
     }
     const bool bounded = std::isfinite(width);
@@ -88,7 +93,8 @@ Plan planFlow(const FlowGrid& g, float width) {
         // Fill and aspect children take the cell's width; others their natural width within it.
         const Align ax = detail::aspectOf(lp) > 0.f ? Align::Fill : lp.crossAlign;
         const float natural = ax == Align::Fill ? aw : detail::preferredSize(*it.w, {aw, kInf}).w;
-        it.width = alignIn(aw, natural, l.min.w, l.max.w, ax).size;
+        // A minContent child keeps its floor even when one column is too narrow, and overflows.
+        it.width = std::max(alignIn(aw, natural, l.min.w, l.max.w, ax).size, it.floor);
         it.height = detail::preferredSize(*it.w, {aw, kInf}, it.width).h;
         if (p.rowH.size() <= static_cast<std::size_t>(row)) p.rowH.resize(static_cast<std::size_t>(row) + 1, 0.f);
         auto& rh = p.rowH[static_cast<std::size_t>(row)];

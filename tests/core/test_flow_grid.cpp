@@ -450,3 +450,44 @@ TEST_CASE("a content-sized FlowGrid with no children measures zero") {
     CHECK(g.measure({1000, 600}).w == doctest::Approx(0));
     CHECK(g.measure({1000, 600}).h == doctest::Approx(0));
 }
+
+TEST_CASE("a minContent child wider than the min column width drops the column count") {
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    wb::Context ctx; auto& w = ctx.createWindow({.size{1000, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(100).setSpacing(10);
+    auto& a = g.add<wb::Label>("aaaaaaaaaaaaaaaaaaaa");
+    for (int i = 0; i < 3; ++i) g.add<Box>(wb::Size{10, 10});
+    ctx.update(0);
+    // Without minContent the label is squeezed into a 100-wide minimum.
+    CHECK(g.columns() == 9);
+    a.layout().minContent = true;
+    ctx.update(0);
+    const float small = a.measure({kInf, kInf}).w;
+    REQUIRE(small > 100.f);
+    CHECK(g.columns() == static_cast<int>((1000.f + 10.f) / (small + 10.f)));
+    CHECK(a.bounds().w >= small - 0.01f);
+    wb::ScalePreset big = wb::presets::desktop();
+    big.name = "big text";
+    big.fontScale = 2.f;
+    ctx.setScalePreset(big);
+    ctx.update(0);
+    const float large = a.measure({kInf, kInf}).w;
+    REQUIRE(large > small);
+    CHECK(g.columns() == static_cast<int>((1000.f + 10.f) / (large + 10.f)));
+    CHECK(a.bounds().w >= large - 0.01f);
+}
+
+TEST_CASE("a minContent child keeps its floor and overflows when even one column is too narrow") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{100, 600}});
+    auto& g = w.root().add<wb::FlowGrid>();
+    g.setMinColumnWidth(50);
+    auto& a = g.add<wb::Label>("aaaaaaaaaaaaaaaaaaaa");
+    a.layout().minContent = true;
+    ctx.update(0);
+    const float natural = a.measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()}).w;
+    REQUIRE(natural > 100.f);
+    CHECK(g.columns() == 1);
+    CHECK(a.bounds().x == doctest::Approx(0));
+    CHECK(a.bounds().w == doctest::Approx(natural));
+}

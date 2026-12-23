@@ -25,8 +25,8 @@ namespace wb {
 /// Its measured width is all of a finite available width when stretching (the columns fill it,
 /// so beside other widgets in a Row it takes all the room it is offered), and the group's width
 /// (the columns and the gaps between them) otherwise. Measured at an infinite (or NaN) width, the
-/// children take one row of min-width columns (the column limits and step still apply). Like Row, it is not hit-test visible and has no accessibility role
-/// of its own.
+/// children take one row of min-width columns (the column limits and step still apply). Like Row,
+/// it is not hit-test visible and has no accessibility role of its own.
 class FlowGrid : public Widget {
 public:
     FlowGrid() { setHitTestVisible(false); }
@@ -34,7 +34,10 @@ public:
     /// The narrowest a column may be, in layout units; it decides how many columns fit. Default
     /// 160. 0 or less means the widest visible child's natural width (unbounded measure, margins
     /// included; a span-n child's divided across its n columns and the gaps between them), so the
-    /// columns follow the content and the font scale. Other values below 1 count as 1.
+    /// columns follow the content and the font scale. Other values below 1 count as 1. A child
+    /// with layout().minContent raises the minimum to its min-content width (a span-n child's
+    /// divided across its columns and gaps); when even one column is narrower, it keeps that
+    /// width and overflows the column.
     ///@{
     FlowGrid& setMinColumnWidth(float w);
     float minColumnWidth() const { return minColumnWidth_; }

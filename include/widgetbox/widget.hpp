@@ -176,9 +176,12 @@ struct LayoutParams {
     /// On: in a Row, Column or Grid the widget never shrinks below its min-content size on the
     /// layout's main axis (a Grid: across its stretch columns and down its stretch rows), what it
     /// measures with zero room on that axis: a wrapping Label's widest word, other widgets their
-    /// natural size. maxSize still caps it and a larger minSize wins. When every child is at its
-    /// floor the rest overflows and is clipped, as without it. Default off: children shrink in
-    /// proportion to their natural size, text included.
+    /// natural size. In a FlowGrid its columns are at least as wide as its min-content width
+    /// needs (a span-n child's divided across its n columns and their gaps), so fewer columns
+    /// fit. maxSize still caps it and a larger minSize wins. When every child is at its floor (in
+    /// a FlowGrid: when even one column is too narrow) the rest overflows and is clipped, as
+    /// without it. Default off: children shrink in proportion to their natural size, text
+    /// included.
     bool minContent = false;
 };
 

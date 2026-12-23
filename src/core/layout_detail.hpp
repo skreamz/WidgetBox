@@ -58,6 +58,12 @@ Rect fitAspect(Rect slot, const LayoutParams& lp, Align alignX, Align alignY);
 // layout().preferred.w (the height is then measured at that width).
 Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth = std::nullopt);
 
+// A minContent child's floor on one axis (vertical: the height): what it measures with zero
+// room on that axis and `avail` across, within its limits `l`. With an aspect ratio, the natural
+// size the ratio gives the measure (unshrunk). 0 without minContent. Shared by Row, Column, Grid
+// and FlowGrid.
+float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l);
+
 // A Column's (vertical) or Row's measure of self's visible children within `inner` (padding
 // already removed; NaN or infinite: unbounded), with `spacing` between them: the content size,
 // without padding. Children are measured through measureCached.

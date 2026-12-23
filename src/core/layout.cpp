@@ -22,6 +22,7 @@ using detail::cleanInsets;
 using detail::cleanMax;
 using detail::Limits;
 using detail::limitsOf;
+using detail::minContentOf;
 using detail::paramsOf;
 using detail::Placed;
 
@@ -88,21 +89,6 @@ Size preferredOf(Widget& c, Size avail, const Limits& l, const PreferredSize& pr
 Size preferredOf(Widget& c, Size avail, const Limits& l) {
     return preferredOf(c, avail, l, paramsOf(c).preferred);
 }
-
-// A minContent child's floor on one axis (vertical: the height): what it measures with zero
-// room on that axis and `avail` across, within its limits. With an aspect ratio, the natural
-// size the ratio gives the measure (as measuredOf, unshrunk). 0 without minContent.
-float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l) {
-    const auto& lp = paramsOf(c);
-    if (!lp.minContent) return 0.f;
-    const Size room = vertical ? Size{std::min(avail.w, l.max.w), 0.f} : Size{0.f, std::min(avail.h, l.max.h)};
-    const Size m = c.measureCached(room);
-    Size natural{clean(m.w), clean(m.h)};
-    if (const float ratio = detail::aspectOf(lp); ratio > 0.f)
-        natural = natural.w > 0.f ? Size{natural.w, natural.w / ratio} : Size{natural.h * ratio, natural.h};
-    return vertical ? clampTo(natural.h, l.min.h, l.max.h) : clampTo(natural.w, l.min.w, l.max.w);
-}
-
 
 struct BoxItem {
     Widget* w;
@@ -556,6 +542,17 @@ Rect fitAspect(Rect slot, const LayoutParams& lp, Align alignX, Align alignY) {
         return (avail - size) * 0.5f;
     };
     return {slot.x + place(sw, box.w, alignX), slot.y + place(sh, box.h, alignY), box.w, box.h};
+}
+
+float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l) {
+    const auto& lp = paramsOf(c);
+    if (!lp.minContent) return 0.f;
+    const Size room = vertical ? Size{std::min(avail.w, l.max.w), 0.f} : Size{0.f, std::min(avail.h, l.max.h)};
+    const Size m = c.measureCached(room);
+    Size natural{clean(m.w), clean(m.h)};
+    if (const float ratio = detail::aspectOf(lp); ratio > 0.f)
+        natural = natural.w > 0.f ? Size{natural.w, natural.w / ratio} : Size{natural.h * ratio, natural.h};
+    return vertical ? clampTo(natural.h, l.min.h, l.max.h) : clampTo(natural.w, l.min.w, l.max.w);
 }
 
 Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth) {

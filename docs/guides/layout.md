@@ -162,7 +162,10 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
   lays the children out again. `setMinColumnWidth(0)` (or any value up to 0) takes the minimum
   from the content: the widest visible child's natural width, margins included (a span-n child's
   divided across its n columns and their gaps), so the count follows the children's text and the
-  font scale.
+  font scale. A child with `layout().minContent = true` raises the minimum the same way to its
+  min-content width (a wrapping `Label`'s widest word, a `Counter`'s natural width), so with a
+  fixed minimum too fewer columns fit instead of the child being squeezed; when even one column
+  is narrower, the child keeps its width and overflows, as in a `Row`.
 - `setColumnStep(step)` (default 1) then rounds the count down to a multiple of the step. 1 column
   is always allowed, and the minimum limit still wins if it is higher. A dashboard whose wide
   cards span 2 uses `setColumnLimits(1, 4).setColumnStep(2)`: as the window narrows the count goes
@@ -349,8 +352,9 @@ from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.
   word, so it wraps to more lines instead and the `Row` grows taller (height for width); other
   widgets (a `Counter`, a non-wrapping `Label`) keep their natural size. The others take the
   shrink. `maxSize` still caps it, a larger `minSize` wins, and when every child is at its floor
-  the rest overflows and is clipped. In a `Grid` it keeps a stretch column (or row) at least as
-  wide as its minContent cells need, and a Grid measures each cell's height at the width its
+  the rest overflows and is clipped. In a `FlowGrid` it raises the minimum column width, so the
+  cards drop to fewer columns before a counter is cut. In a `Grid` it keeps a stretch column (or
+  row) at least as wide as its minContent cells need, and a Grid measures each cell's height at the width its
   columns give it, so a wrapping `Label` in a narrow column gets the lines it needs:
 
   ```cpp
