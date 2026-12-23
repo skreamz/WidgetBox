@@ -256,20 +256,6 @@ bool showsNowPlayingPanel(float width) { return width >= kNowPlayingPanelFrom; }
 
 const char* layoutName(LayoutMode m) { return m == LayoutMode::Narrow ? "narrow" : "wide"; }
 
-int gridColumns(float width, float minCell, float gap) {
-    if (!(width > 0) || !(minCell > 0)) return 1;
-    if (!(gap >= 0)) gap = 0;
-    return std::max(1, static_cast<int>(std::floor((width + gap) / (minCell + gap))));
-}
-
-float gridCellWidth(float width, float minCell, float gap) {
-    if (!(gap >= 0)) gap = 0;
-    const int columns = gridColumns(width, minCell, gap);
-    // The whole width (less a hair, so the grid's own floor of the column count still finds
-    // them all): the right margin then equals the left.
-    return std::max(1.f, (width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns) - 0.01f);
-}
-
 // --- Playback ------------------------------------------------------------------------------
 
 Playback::Playback(const std::vector<Album>& library, TrackRef start, double position)

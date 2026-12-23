@@ -22,8 +22,6 @@ namespace {
 constexpr float kSqrt2 = 1.41421356f;
 constexpr float kSeparatorWidth = 1;
 
-float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
-
 Rect unite(Rect a, Rect b) {
     const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
     const float x1 = std::max(a.x + a.w, b.x + b.w), y1 = std::max(a.y + a.h, b.y + b.h);

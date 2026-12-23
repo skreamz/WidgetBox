@@ -11,8 +11,9 @@
 //   salvage bin), and a bar of button prompts at the bottom (ButtonPrompts built from the
 //   commands, so they show keycaps for the keyboard and the pad's buttons once a pad is used).
 //   Below kCompactBelow (1300 units) of window width the sheet moves under the doll, in one
-//   scrolled column; the bag's grid fits as many whole columns as its width takes (4 to 8),
-//   centred with equal margins clear of its scrollbar, and scrolls when the window is short.
+//   scrolled column; the bag's grid (a FlowGrid) fits as many whole columns as its width takes
+//   (4 to 8), centred with equal margins clear of its scrollbar, and scrolls when the window is
+//   short. The sheet and the doll keep a gutter for their scrollbars.
 // - Moving items: drag and drop between bag cells (a swap; equal stacks merge), onto an
 //   equipment slot (only what fits it is accepted: the preview reads "refused" elsewhere), from a
 //   slot back to the bag, and onto the bin (salvaged for its gold, the Counter counts up, and the

@@ -1,0 +1,399 @@
+# Layout: lists, grids, tables and scrolling
+
+This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
+virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
+widget, a row or a text position into view; how they keep room for their scrollbars; how a
+`FlowGrid` flows widgets into responsive columns; how the layouts keep a widget at an aspect
+ratio; and how a layout keeps fitting when the text grows. The widgets themselves (models,
+selection, keys) are in the README's sections on virtualized views and tables; the text
+editor's own scrolling is in the [TextEdit guide](text-edit.md), section 5.
+
+Sizes are layout units, the units of `Widget::bounds()`.
+
+## Revealing
+
+Four calls scroll something into view. Each takes a `wb::RevealAlign` as its last argument:
+
+| Call | Reveals | Applied |
+|------|---------|---------|
+| `widget.scrollIntoView(align)` | a widget, in every scrolling ancestor | at once, in each ancestor from the innermost out |
+| `scrollArea.scrollToChild(descendant, align)` | a descendant, in this ScrollArea only | at once when laid out, and again in the next arrange |
+| `itemView.scrollToIndex(index, align)` | a row (a cell of a GridView) | at the next layout that can |
+| `textEdit.revealPosition(position, align)` | a text position's line and x | at the next layout that can |
+
+`ListView`, `GridView`, `TreeView`, `TableView` and `TableBody` forward `scrollToIndex` with the
+same arguments and return themselves, so the call chains.
+
+```cpp
+list.scrollToIndex(row, wb::RevealAlign::Center);          // the row in the middle of the view
+editor.revealPosition({line, 0}, wb::RevealAlign::Center);  // open a file at a line
+field.scrollIntoView();                                     // Nearest: the least scroll
+```
+
+### Where the target goes
+
+Along each axis that scrolls:
+
+- **`Nearest`** (the default everywhere) scrolls the least: nothing when the target already
+  shows, else the nearer edge comes in. A target larger than the view shows its leading edge.
+  Keyboard and gamepad focus moves use it.
+- **`Start`** puts the target's leading edge (top, or left) at the view's leading edge.
+- **`Center`** puts the target's centre at the view's centre.
+- **`End`** puts the target's trailing edge (bottom, or right) at the view's trailing edge.
+
+The offset is then clamped to the content, so a target near either end stops short of the place
+asked for: `Center` on a list's last row shows the last page, with that row at the bottom.
+A reveal jumps; it does not animate. It snaps a live overscroll (a bounce or stretch) back.
+
+### Reveals that wait for layout
+
+`scrollToIndex` and `revealPosition` record a request that the next layout carries out, so they
+can be called right after building a view, in the same frame. A request is kept until a layout
+can carry it out:
+
+- the view has a size along the axes it scrolls (a window not shown yet, or a view inside a
+  collapsed panel, is laid out at 0 and keeps the request);
+- for an item view, the row exists: `scrollToIndex(50)` on an empty list waits until the model has
+  51 rows. A reorder (a sort) before then reveals the same data at its new index.
+
+`scrollToChild` reveals at once when the descendant has been laid out, and again inside the next
+arrange of the ScrollArea that leaves it a viewport, so a child built in the same frame (a list
+in a popup about to open) shows in that first pass.
+
+A waiting request is dropped by:
+
+- a user scroll (the wheel, keys, a pan or a fling, a scrollbar drag, an auto-scroll near an edge
+  during a drag), because the user's scroll wins;
+- the app's own `setScrollOffset`, because the explicit offset wins (the library's own scrolls,
+  such as a log following its tail on `appendText`, keep it);
+- another reveal on the same view, which replaces it (a TextEdit's caret move reveals the caret);
+- for an item view, a model reset or `setModel`, because each row may hold other data then;
+- for `scrollToChild`, the descendant's destruction.
+
+### A widget that scrolls its own way
+
+`scrollIntoView` asks each ancestor through the protected virtual
+`Widget::revealRect(Rect windowRect, RevealAlign align)`. A widget that scrolls its children
+overrides it and returns whether anything moved; it must place its children at once, so that an
+outer ancestor sees them where they now are.
+
+Code written before `revealRect` overrides the older `Widget::reveal(Rect windowRect)`, which
+keeps working for every `Nearest` reveal (focus moves included). `Widget`'s default `revealRect`
+calls `reveal` for every align. `ScrollArea`'s sends `Nearest` through `reveal` and places the
+other aligns itself, so a `ScrollArea` subclass (a `ListView`, a `TextEdit`) that overrides only
+`reveal` is skipped for `Start`, `Center` and `End`: override `revealRect` too to see those.
+
+## Grids
+
+A `GridView` flows its cells row by row into as many columns as fit. By default every cell is
+`cellSize()` (96 x 112), `cellSpacing()` apart (8), and the width left over at the right stays
+empty: at 600 wide with no padding, 96-wide cells and a spacing of 10, five columns take 570 and
+leave 30.
+
+`setMinCellWidth` makes the cells fill the row instead. The column count is how many cells of at
+least that width fit, and the cells widen to share the leftover:
+
+```cpp
+grid.setCellSpacing(10).setMinCellWidth(140);
+// 600 wide: floor((600 + 10) / (140 + 10)) = 4 columns,
+// each (600 - 3 * 10) / 4 = 142.5 wide; the fourth ends at 600.
+```
+
+The width is the content viewport's width less the view's padding, so a scrollbar gutter
+(below) and the padding both narrow it. A minimum wider than that gives one column as wide as
+it, and the count is never below 1. The width comes from the count, not the count from the
+width, so float rounding never loses a column, and the app needs no `- 0.01` of its own.
+`setMinCellWidth(0)`, the default, keeps the fixed `cellSize().w`.
+
+A minimum that depends on other state, such as the widest caption in the theme's fonts, is a
+function instead:
+
+```cpp
+grid.setMinCellWidthFor([&] { return widestCaption(grid) + 16; });
+```
+
+The library asks it on the same schedule as the height function below: afresh in each measure
+and arrange of the view. A theme, font, scale preset or system text scale change lays the grid
+out again, so the minimum follows with no code of the app's. Its result is cleaned as
+`setMinCellWidth`'s. The two setters replace each other; an empty function goes back to the
+number set with `setMinCellWidth`. `minCellWidth()` is the minimum in use: the number, or the
+function's result as of the last layout. The function must only compute a width.
+
+`setCellHeightForWidth` sizes the cells' height from their width, for a cover with a caption:
+
+```cpp
+grid.setCellHeightForWidth([](float w) { return w + 24; });  // a square cover, a 24 caption
+```
+
+Without it the height is `cellSize().h`. It works with the fixed width too. A result that is not
+finite, or is under 1, counts as 1. The library asks it afresh in each layout of the view, so a
+function that reads other state, such as a caption height measured with the theme's fonts, needs
+no resetting: a theme change, a scale preset or a system text scale change lays the grid out
+again and the function gives its new height. State of the app's own that changes without a
+layout shows at the next one; `invalidateLayout()` asks for it. The function should only compute
+a height: it must not change the view or the widget tree.
+
+`cellBox()` is the cell size in use as of the last layout, for code that sizes what it draws in
+a cell (a delegate, a thumbnail request at the right resolution). `columns()` is the column
+count.
+
+When the column count or the cell height changes (a resize, a new minimum, a new gutter), the
+grid row of the first visible cell stays at the top, so the user keeps their place. The current
+cell is kept in view when one of the setters changes the geometry.
+
+## FlowGrid
+
+A `GridView` shows model items; a `FlowGrid` is a layout container for widgets that should flow
+into as many columns as fit, such as dashboard cards or inventory slots. Its visible children go
+left to right in rows:
+
+```cpp
+auto& cards = column.add<wb::FlowGrid>();
+cards.setMinColumnWidth(240).setSpacing(16);
+// 1000 wide: floor((1000 + 16) / (240 + 16)) = 3 columns,
+// each (1000 - 2 * 16) / 3 = 322.7 wide.
+auto& wide = cards.add<Card>();
+wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
+```
+
+- `setMinColumnWidth` (default 160) decides the count: as many columns of at least that width
+  as fit, never fewer than 1. `setColumnLimits(min, max)` clamps it (defaults 1 and 0, where 0
+  means no maximum). `columns()` is the count as of the last layout, and a resize that changes it
+  lays the children out again. `setMinColumnWidth(0)` (or any value up to 0) takes the minimum
+  from the content: the widest visible child's natural width, margins included (a span-n child's
+  divided across its n columns and their gaps), so the count follows the children's text and the
+  font scale. A child with `layout().minContent = true` raises the minimum the same way to its
+  min-content width (a wrapping `Label`'s widest word, a `Counter`'s natural width), so with a
+  fixed minimum too fewer columns fit instead of the child being squeezed; when even one column
+  is narrower, the child keeps its width and overflows, as in a `Row`.
+- `setColumnStep(step)` (default 1) then rounds the count down to a multiple of the step. 1 column
+  is always allowed, and the minimum limit still wins if it is higher. A dashboard whose wide
+  cards span 2 uses `setColumnLimits(1, 4).setColumnStep(2)`: as the window narrows the count goes
+  4, 2, 1 and never 3, which would leave a lone column beside each wide card.
+- `setStretchColumns(true)`, the default, widens the columns to fill the width. With `false` each
+  column stays at the minimum width and `setContentAlign` places the group: `Start` (the
+  default), `Center` or `End`; a centred or end-aligned group starts on a whole layout unit. An
+  inventory bag of fixed slots centres itself that way:
+
+  ```cpp
+  bag.setMinColumnWidth(56).setStretchColumns(false).setContentAlign(wb::Align::Center)
+     .setColumnLimits(4, 8);
+  ```
+
+- `setSpacing` (default 8) is the gap between columns and between rows.
+- A child's `layout().gridColumnSpan` is honoured and clamped to the column count, so a wide card
+  is full width once only one column fits. A child that does not fit the rest of its row starts
+  the next one, leaving the rest of that row empty. `gridColumn` and `gridRow` are ignored.
+  Hidden children take no cell.
+- A row is as tall as its tallest child, measured at the width it gets (height for width), so a
+  card with a wrapping `Label` grows when its column narrows or the text scale grows. In its cell
+  a child is placed by its margin and `crossAlign`, as in a `Grid`: `Fill`, the default, fills the
+  cell, so the cards of a row are equally tall.
+- When stretching, a `FlowGrid` measures as wide as the width it is offered (the columns fill
+  it), so in a `Row` beside other widgets it takes all the room; without stretching it measures
+  the group's width. Measured at an infinite width (in a horizontally scrolling area), the
+  children take one row of minimum-width columns, still within the column limits and step.
+
+## Tables
+
+A `TableView` column's `TableColumn::sizing` says how wide it is:
+
+- `ColumnSizing::Fixed`, the default: its `width`, as before.
+- `ColumnSizing::FitContent`: the widest of its title and its cells, plus the header section's
+  padding.
+- `ColumnSizing::Stretch`: a share of the room the other columns leave, by its `stretch` weight
+  (default 1), never narrower than its `minWidth`.
+
+```cpp
+table.setColumns({
+    {.title = "#", .align = wb::Align::End, .sizing = wb::ColumnSizing::FitContent,
+     .fitRows = album.tracks.size()},
+    {.title = "Title", .sizing = wb::ColumnSizing::Stretch},
+    {.title = "Time", .align = wb::Align::End, .sizing = wb::ColumnSizing::FitContent},
+});
+```
+
+The columns are laid out in the body's content viewport, so the header and the rows line up
+with a scrollbar gutter (below). FitContent and Fixed columns take their widths first, then the
+Stretch columns share what is left by weight: at 600 wide, a Fixed 300 column and Stretch
+columns of weight 1 and 2 get 100 and 200. A share below a column's `minWidth` holds that column
+at its minimum and the rest is shared among the others. When the minimums don't fit, the table
+scrolls sideways, as it does for any columns wider than the view. A weight of 0 holds a column
+at its minimum. `TableView::displayedColumnWidth(i)` is a column's width as laid out; `width`
+stays the stored Fixed width.
+
+`TableColumn::fitRows` picks the rows a FitContent column measures:
+
+- 0, the default: the rows on screen. As the user scrolls, rows that come into view can widen
+  the column but never narrow it, so it doesn't jitter.
+- N: the model's first N rows, on screen or not, for a width that doesn't depend on scrolling.
+  A table of an album's tracks passes the track count. Each of those rows' text is read, so
+  keep N to what is needed on a large model.
+
+A column delegate's widgets exist only on the rows on screen, so a delegated FitContent column
+measures those whatever `fitRows` says. With `fitRows` 0 it widens as rows come on screen, as
+above. With `fitRows` above 0 it measures the rows on screen at each refit only, and does not
+widen while the user scrolls.
+
+FitContent widths are measured after the rows are bound, and measured again in full, so a column
+can narrow, when the model resets (or `setModel`), when its data changes (`rowsChanged`), when the
+theme, the scale preset, the user scale, the fonts or the system text scale change, and when a
+hidden column is shown again. A `fitRows` column also refits after rows are inserted or removed.
+The app needs no cache of its own and nothing to clear.
+
+The user can still resize: dragging a column's edge makes it Fixed at the dragged width (Escape
+puts the width and the sizing back). A double click on the edge, like `fitColumn`, fits the
+column to its title and the rows on screen once and leaves it Fixed at that width. Code does the
+same: `setColumnWidth` makes the column Fixed at that width, and `setColumnSizing(i, sizing)`
+changes one column's sizing, so a "reset column widths" command puts a dragged column back to
+FitContent or Stretch without `setColumns`, keeping the column order and the other widths.
+
+`setStretchLastColumn(true)`, the default, is shorthand for a Stretch last column: while no
+visible column is Stretch, the last visible one widens to fill the view, never narrower than its
+own width. With a Stretch column the last column keeps its own width.
+
+## Scrollbar gutter
+
+A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,
+covers the right edge of the rows. `ScrollArea::setScrollbarGutter` keeps room for it instead,
+and every item view inherits it (`ListView`, `TreeView`, `GridView`, and a table's body, which
+`TableView::setScrollbarGutter` forwards to):
+
+```cpp
+list.setScrollbarGutter(wb::ScrollbarGutter::Auto);
+table.setScrollbarGutter(wb::ScrollbarGutter::Stable);
+```
+
+- `Overlay`, the default: no room, the bars are drawn over the content.
+- `Auto`: room on a scrolling axis only while its content overflows.
+- `Stable`: room on every scrolling axis, always, so nothing shifts when the content starts to
+  overflow.
+- `StableBothEdges`: as `Stable`, and the same room on the opposite edge too (the left for the
+  vertical bar, the top for the horizontal one), so centred content keeps even margins, as CSS's
+  `scrollbar-gutter: stable both-edges`. The bar sits in the trailing room.
+
+The room is `ScrollArea::kGutterSize` (`kBarThickness + 2 * kBarInset`), 10 layout units: off the
+content's width for the vertical bar, and off its height for the horizontal one (twice that under
+`StableBothEdges`). The bar's track stays where it is drawn without a gutter, so it sits in the
+room. `ScrollArea::contentViewportSize()` is the viewport less that room, as of the last layout,
+and `ScrollArea::contentViewport()` the same as a rect: the bounds' origin, moved past the
+leading room under `StableBothEdges`. The content is placed from that origin and laid out in
+it: list and tree rows, a grid's columns and a table's columns (its header and its rows alike,
+so they line up) use its width. The scroll range is the content's size less it, and reveals
+place their target inside it, so a row revealed at the bottom isn't hidden under a horizontal
+bar. Use it where code used to subtract its own bar width.
+
+A `TextEdit` honours the gutter too: wrapped lines break at the content viewport's width, so text
+stays out of the vertical bar's room, and a caret revealed at the bottom stays above the
+horizontal bar's room.
+
+`Auto` decides once per layout. The content is measured at the full viewport; if it overflows,
+it is measured and laid out again with the room, and that second pass stands, so the gutter can't
+flip back and forth. Content exactly as tall as the view has no gutter, and one more row adds it.
+A wrapping `Label` in an `Auto` scroll area is therefore measured at both widths but laid out
+once, at the narrower one. With both axes scrolling, an axis that fits only once the other bar's
+room is taken gets room too. An axis that starts to overflow only in the second pass (content
+whose width depends on the height it is given) gets no room in that layout: its bar is drawn
+over the content, as under `Overlay`.
+
+A scroll area's measure includes the room it keeps, so a `Stable` area in a `Row` asks for its
+content's width plus 10.
+
+## Aspect ratio
+
+`LayoutParams::aspectRatio` keeps a widget at a width-over-height ratio: a cover, a video, a
+square thumbnail. 0, the default, means none, and so does a negative or non-finite value.
+
+```cpp
+cover.layout().aspectRatio = 1.f;  // a square
+cover.layout().stretch = 1;        // as large as the column leaves room for
+```
+
+In a `Row`, `Column`, `Grid` or `Canvas`, the layout first works out the room it gives the widget
+as usual (the slot, after stretch and margins; a Grid cell; a Canvas child's anchored rect). The
+widget then gets the largest box with its ratio inside that room and inside its `maxSize`, and
+that box is clamped to its `minSize` and `maxSize`. A minimum wins over the ratio, as it wins over
+the room everywhere else, so a box held at its minimum may overhang the slot.
+
+The box is placed inside the room:
+
+- across a `Row` or `Column`, by `crossAlign`; along it, centred;
+- in a `Grid` or `FlowGrid` cell or a `Canvas` child's rect, by `crossAlign` on both axes.
+
+`Align::Fill`, the default, counts as `Center`: a stretched square in a tall column sits in the
+middle of its slot.
+
+In a `Row` or `Column`, a stretched widget with a ratio takes stretch space only until its box
+fills the cross room: in a `Column` 300 wide, a square takes at most 300 of height, and the
+spare height goes to the other stretch children, so a cover over a spectrum leaves no empty band
+around itself. Only when no other stretch child can take the space (there is none, or each is at
+its `maxSize`) does the ratio widget's slot keep it, its box centred as above. Stretch space a
+child cannot take is always shared again among the others until none can take more.
+
+Measuring reports a size with the ratio. A preferred width gives the height (`preferred.w = 120`
+at a ratio of 1.5 measures 120 x 80), and a preferred height gives the width. With neither, the
+widget is measured as usual and its measured width gives the height, so it asks for its natural
+size, not for all the room there is: a 100 x 100 thumbnail next to a label in a `Row` stays
+100 x 100 and leaves the label its width. Only when that size overflows the space available on
+either axis is it shrunk, keeping the ratio, to the largest box that fits. The growing happens
+when the layout places it: a stretched widget gets the largest box in its slot, as above. With
+both preferred axes set, the preference is used as it is.
+
+## Text that grows
+
+A user's larger text (`ScalePreset::fontScale`, the system text size) makes every label ask for
+more room. A layout built from measured sizes follows it with no code of the app's; one built
+from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.5
+(`widgetbox_dashboard --font-scale 1.5`) with these pieces:
+
+- **Cards in a `FlowGrid`, with no fixed heights.** A row of cards is as tall as its tallest card
+  measured at its width, so cards grow with their text. Its cards stay 4, 2 or 1 to a row as the
+  window narrows: `setMinColumnWidth(250).setColumnLimits(1, 4).setColumnStep(2)`.
+- **Text that keeps its content size (`minContent`).** A `Row` or `Column` too small for its
+  children shrinks them all in proportion, and labels are cut off. A child with
+  `layout().minContent = true` never shrinks below its min-content size on the layout's main
+  axis: what it measures with no room on that axis. For a wrapping `Label` that is its widest
+  word, so it wraps to more lines instead and the `Row` grows taller (height for width); other
+  widgets (a `Counter`, a non-wrapping `Label`) keep their natural size. The others take the
+  shrink. `maxSize` still caps it, a larger `minSize` wins, and when every child is at its floor
+  the rest overflows and is clipped. In a `FlowGrid` it raises the minimum column width, so the
+  cards drop to fewer columns before a counter is cut. In a `Grid` it keeps a stretch column (or
+  row) at least as wide as its minContent cells need, and a Grid measures each cell's height at
+  the width its columns give it, so a wrapping `Label` in a narrow column gets the lines it
+  needs:
+
+  ```cpp
+  auto& row = card.add<wb::Row>();
+  auto& delta = row.add<wb::Counter>();
+  delta.layout().minContent = true;            // keeps its width
+  auto& note = row.add<wb::Label>("vs previous period");
+  note.setWrap(true);
+  note.layout().minContent = true;             // down to "previous", then a second line
+  ```
+
+  Add `stretch = 1` only where the widget should also take spare room (a title that pushes a
+  legend to the right edge).
+- **A scroll area that takes what is left.** A `ScrollArea` with `stretch = 1` under a header in
+  a `Column` also gets `preferred.h = 0`: otherwise it asks for its whole content's height, and
+  the `Column` shrinks the header to make room for it.
+- **Lists that show N rows (`setVisibleRows`).** An item view scrolls, so its own measure is all
+  its rows. `ItemView::setVisibleRows(6)` makes its natural height six rows at the current row
+  height instead (fractions allowed), plus a horizontal scrollbar gutter's room when one is kept.
+  It is measured with the current fonts, so it grows with the font scale: write rows, not layout
+  units. A GridView counts rows of cells with the spacing between them and its padding;
+  `TableView::setVisibleRows` adds the header. A layout can still give the view more room
+  (`stretch`) or less.
+- **A header that moves its controls below its titles.** A two-column `FlowGrid`
+  (`setColumnLimits(1, 2)`) holding the titles and a `Row` of controls puts the controls on a
+  line of their own when both don't fit side by side. `setMinColumnWidth(0)` makes its columns
+  as wide as the wider child's natural width, so the switch follows the controls' and titles'
+  text at any font scale, with no width written down.
+- **Table columns from their content.** `FitContent` columns refit when the font changes, and
+  `Stretch` columns share the rest, so no column width is written down.
+- **Margins measured from text.** A custom widget that draws text (a chart's axis labels) sizes
+  its margins with `Widget::measureText` in its own text style, in `measure()` and when it is laid
+  out, so they grow with the font scale too.
+
+The dashboard's `--exit` check measures every visible `Label` and `Counter` at the width it was
+given and fails if one needs more room than it has, or if a card's content overflows the card; its
+smoke tests run it at 1 and at 1.5.

@@ -511,7 +511,7 @@ TextEdit& TextEdit::appendText(std::string_view text) {
     if (Context* c = context()) guard.emplace(*c);
     if (text.empty()) return *this;
     // As of the last layout (true before the first: a new log follows its tail).
-    const bool atBottom = scrollOffset().y >= contentSize().h - viewportSize().h - 0.5f;
+    const bool atBottom = scrollOffset().y >= contentSize().h - contentViewportSize().h - 0.5f;
     const std::shared_ptr<TextDocument> doc = impl_->doc;  // a handler may replace it
     const TextPosition end = doc->endPosition();
     const std::size_t lines = doc->lineCount();
@@ -534,8 +534,9 @@ TextEdit& TextEdit::appendText(std::string_view text) {
     options.recordUndo = false;
     doc->applyEdits(edits, options);  // by code: a caret at the end stays before the text
     if (atBottom) {
-        // The tail wins over keeping the first visible row (offsetRequested drops the anchor).
-        ScrollArea::setScrollOffset({scrollOffset().x, std::numeric_limits<float>::max()});
+        // The tail wins over keeping the first visible row (offsetRequested drops the anchor); a
+        // pending reveal is kept, and applies after it.
+        requestOffset({scrollOffset().x, std::numeric_limits<float>::max()});
     }
     return *this;
 }
@@ -571,8 +572,10 @@ TextEdit& TextEdit::setScrollOffset(Vec2 offset) {
 }
 
 // An explicit offset (also through a ScrollArea reference) wins over keeping the first visible
-// row.
+// row, and the app's own setScrollOffset over a pending reveal.
 void TextEdit::offsetRequested() { impl_->anchor.reset(); }
+
+void TextEdit::dropPendingReveals() { impl_->reveal.reset(); }
 
 WrapMode TextEdit::wrapMode() const { return impl_->wrap; }
 
@@ -589,8 +592,8 @@ const TextEditStats& TextEdit::stats() const { return impl_->stats; }
 
 void TextEdit::resetStats() { impl_->stats = {}; }
 
-TextEdit& TextEdit::revealPosition(TextPosition p) {
-    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p)};
+TextEdit& TextEdit::revealPosition(TextPosition p, RevealAlign align) {
+    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p), false, false, align};
     invalidateLayout();
     return *this;
 }

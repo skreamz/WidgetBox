@@ -49,9 +49,12 @@ TEST_CASE("measure wraps at maxWidth and honours newlines") {
     CHECK(fs.measure("aaaaaaaaaa", "Inter", 16, 1, {.maxWidth = 40, .wrap = true}).h == 60);  // 4 + 4 + 2
     CHECK(fs.measure("a\nb", "Inter", 16, 1, {}).h == 40);
     CHECK(fs.measure("a\n", "Inter", 16, 1, {}).h == 40);
-    // NaN is unbounded, and maxWidth <= 0 with wrap gives one cluster per line.
+    // NaN is unbounded, and maxWidth <= 0 with wrap gives one word per line (never breaking one).
     CHECK(fs.measure("ab cd", "Inter", 16, 1, {.maxWidth = std::nanf(""), .wrap = true}).h == 20);
-    CHECK(fs.measure("abc", "Inter", 16, 1, {.maxWidth = 0, .wrap = true}).h == 60);
+    CHECK(fs.measure("abc", "Inter", 16, 1, {.maxWidth = 0, .wrap = true}).h == 20);
+    CHECK(fs.measure("ab cd", "Inter", 16, 1, {.maxWidth = 0, .wrap = true}).h == 40);
+    CHECK(fs.measure("ab cd", "Inter", 16, 1, {.maxWidth = 0, .wrap = true}).w ==
+          std::max(fs.measure("ab", "Inter", 16, 1, {}).w, fs.measure("cd", "Inter", 16, 1, {}).w));
 }
 TEST_CASE("measure elides a single line to fit") {
     wb::Context ctx;

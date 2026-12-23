@@ -16,6 +16,7 @@
 #include <widgetbox/app.hpp>
 #include <widgetbox/button_prompt.hpp>
 #include <widgetbox/command.hpp>
+#include <widgetbox/flow_grid.hpp>
 #include <widgetbox/hud.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/skin.hpp>
@@ -37,7 +38,7 @@ inline constexpr std::string_view kUsage =
     "usage: widgetbox_inventory [--tooltip] [--pad] [--sweep] [--frames <n>] [--exit]";
 // Below this window width the character sheet moves under the paper-doll (one left column).
 inline constexpr float kCompactBelow = 1300;
-// A slot's side, the bag grid's gap and its margin (the scrollbar and the glows fit in it).
+// A slot's side, the bag grid's gap and its top and bottom margin.
 inline constexpr float kSlot = 64, kGap = 8, kGridMargin = 14;
 // Texture texels per layout unit of the generated art: each texel is two layout units.
 inline constexpr float kArtDensity = 0.5f;
@@ -50,8 +51,9 @@ inline constexpr float kAttributeCap = 100;
 // The --sweep run's window sizes, in order.
 inline constexpr std::array<wb::Size, 6> kSweep{{{1440, 860}, {1299, 860}, {1100, 780}, {960, 680}, {1300, 860},
                                                   {1440, 860}}};
-// What the vertical scrollbar of a view covers at its right edge (its inset, width and inset).
-inline constexpr float kBarRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;
+// Room beside the paper-doll's and the bag's slots for their glows (the widest, a legendary
+// item's, reaches 8).
+inline constexpr float kGlowRoom = 8;
 
 struct Options {
     bool tooltip = false, pad = false, sweep = false, exitAfter = false;
@@ -153,9 +155,10 @@ private:
     void applyIconFx(SlotView& s);
     bool fxRunning() const { return !shines_.empty() || dissolve_.has_value(); }
     void startDriver();
-    // When the root column's size changes (its resized signal): the wide or compact layout for
-    // the width.
-    void onResized();
+    // The wide or compact layout for a width in layout units: from the window's resized signal,
+    // before the layout (so no layout at the old arrangement squeezes the bag to a sliver), and
+    // from the root column's (a UI zoom change).
+    void onResized(float width);
     void placeLayout();
 
     // The --exit runs (smoke.cpp).
@@ -238,7 +241,7 @@ private:
     wb::TextField* search_ = nullptr;
     wb::Dropdown* sort_ = nullptr;
     wb::ScrollArea* bagScroll_ = nullptr;
-    SlotGrid* grid_ = nullptr;
+    wb::FlowGrid* grid_ = nullptr;
     std::array<SlotView*, kBagSlots> bag_{};
     SlotView* bin_ = nullptr;
     // The prompt bar.

@@ -360,7 +360,8 @@ Insets TextEdit::Impl::padding() const {
 }
 
 Rect TextEdit::Impl::textBox() const {
-    const Rect b = self.bounds().inset(padding());
+    // The content viewport: a scrollbar gutter's room is not text.
+    const Rect b = self.contentViewport().inset(padding());
     return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
 }
 
@@ -1042,7 +1043,7 @@ void TextEdit::Impl::captureAnchor() {
     const float lh = lineHeight();
     if (!(lh > 0)) return;
     const float pending = self.pendingScrollOffset().y;
-    const float most = std::max(0.f, self.contentSize().h - self.viewportSize().h);
+    const float most = std::max(0.f, self.contentSize().h - self.contentViewportSize().h);
     const float y = std::clamp(std::isfinite(pending) ? pending : 0.f, 0.f, most);
     Anchor a;
     a.baseY = std::isfinite(pending) ? pending : 0.f;
@@ -1094,10 +1095,18 @@ Vec2 TextEdit::Impl::revealOffset(const Reveal& rv, Vec2 off, float vw, float vh
     col = snapColumn(L, col);
     const float x = xOf(L, col, trail);
     const auto y = static_cast<float>(static_cast<double>(rows.firstRow(line) + rowIn(L, col, trail)) * lh);
+    // Measured from an offset inside the content: a pending request to follow the tail (FLT_MAX)
+    // would swallow the target's position in float rounding.
+    const float contentH = static_cast<float>(static_cast<double>(rows.totalRows()) * lh) + pad.top + pad.bottom;
+    off.y = std::clamp(std::isfinite(off.y) ? off.y : 0.f, 0.f, std::max(0.f, contentH - vh));
+    // And across: an app's setScrollOffset far past the right edge in the same frame.
+    const float contentW = maxWidth + kCaretWidth + pad.left + pad.right;
+    off.x = std::clamp(std::isfinite(off.x) ? off.x : 0.f, 0.f, std::max(0.f, contentW - vw));
     // The caret's box grown by the padding, as the viewport shows it at `off`, against the viewport.
     if (self.scrollsHorizontally())
-        off.x = detail::revealAxis(x - off.x, kCaretWidth + pad.left + pad.right, 0, vw, off.x);
-    if (self.scrollsVertically()) off.y = detail::revealAxis(y - off.y, lh + pad.top + pad.bottom, 0, vh, off.y);
+        off.x = detail::revealAxis(off.x, 0, vw, x - off.x, kCaretWidth + pad.left + pad.right, rv.align);
+    if (self.scrollsVertically())
+        off.y = detail::revealAxis(off.y, 0, vh, y - off.y, lh + pad.top + pad.bottom, rv.align);
     return off;
 }
 
@@ -1380,7 +1389,9 @@ void TextEdit::Impl::prepareArrange(Rect r) {
     ++stamp;
     const Insets pad = padding();
     const float lh = lineHeight();
-    const float vw = std::max(0.f, std::isfinite(r.w) ? r.w : 0.f), vh = std::max(0.f, std::isfinite(r.h) ? r.h : 0.f);
+    // The content viewport: the wrap width and the reveals leave a scrollbar gutter's room alone.
+    const Size cv = self.contentViewportFor({r.w, r.h});
+    const float vw = cv.w, vh = cv.h;
     const float boxW = std::max(0.f, vw - pad.left - pad.right), boxH = std::max(0.f, vh - pad.top - pad.bottom);
     bool changed = false;
     // Wrapping turned on or off, or a new width: every count becomes an estimate (or 1).
@@ -1396,7 +1407,8 @@ void TextEdit::Impl::prepareArrange(Rect r) {
     }
     // The visible lines measured exactly (at most three passes: measuring can change which lines
     // are visible), the anchor put back, then any reveal.
-    const std::optional<Reveal> rv = std::exchange(reveal, std::nullopt);
+    // A view without a height cannot place a reveal: it waits for an arrange that can.
+    const std::optional<Reveal> rv = vh > 0 ? std::exchange(reveal, std::nullopt) : std::nullopt;
     Vec2 off = self.pendingScrollOffset();
     for (int pass = 0; pass < 3; ++pass) {
         rowsChanged = false;
@@ -1754,7 +1766,7 @@ void TextEdit::placeContent(Rect contentBox) {
     ++d.stamp;
     const Rect v = bounds();
     const Insets pad = d.padding();
-    const float boxH = std::max(0.f, v.h - pad.top - pad.bottom);
+    const float boxH = std::max(0.f, contentViewportSize().h - pad.top - pad.bottom);
     // Lays out the visible lines; a line whose rows differ from the map's (an estimate met by a
     // scroll) is measured by a second layout round.
     d.layoutRows(d.visibleRows(v.y - contentBox.y, boxH));

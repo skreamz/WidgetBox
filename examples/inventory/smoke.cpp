@@ -259,7 +259,20 @@ std::string Screen::checkFit() const {
     if (std::abs(left - right) > 1.5f)
         return "the bag's margins are " + std::to_string(static_cast<int>(left)) + " and " +
                std::to_string(static_cast<int>(right));
-    if (right < kBarRoom + 2) return "the bag's cells run under its scrollbar";
+    // The bag, the sheet and the paper-doll keep the bar's room on both sides: their content sits
+    // between the two, clear of the bar.
+    for (const wb::ScrollArea* sa : {bagScroll_, sheetScroll_, dollScroll_}) {
+        if (!sa->parent()->visible() || sa->children().empty()) continue;
+        const wb::Rect b = sa->bounds(), cv = sa->contentViewport();
+        const wb::Rect content = sa->children().front()->bounds();
+        const char* name = sa == bagScroll_ ? "the bag" : sa == sheetScroll_ ? "the sheet" : "the paper-doll";
+        if (sa->scrollbarGutter() != wb::ScrollbarGutter::StableBothEdges ||
+            std::abs(cv.x - b.x - wb::ScrollArea::kGutterSize) > 0.5f ||
+            std::abs(b.x + b.w - (cv.x + cv.w) - wb::ScrollArea::kGutterSize) > 0.5f)
+            return std::string(name) + " does not keep the bar's room on both sides";
+        if (content.x < cv.x - 0.5f || content.x + content.w > cv.x + cv.w + 0.5f)
+            return std::string(name) + " runs under its scrollbar";
+    }
     // The paper-doll: every slot inside its panel; no empty band under a panel's content.
     for (const wb::ScrollArea* sa : {sheetScroll_, dollScroll_}) {
         if (!sa->parent()->visible() || sa->children().empty() ||

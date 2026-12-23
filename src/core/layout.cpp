@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <vector>
 
 #include "layout_detail.hpp"
 #include "widgetbox/context.hpp"
@@ -13,45 +15,67 @@ namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
-// NaN, infinite and negative values all become 0.
-float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+using detail::alignIn;
+using detail::clampTo;
+using detail::clean;
+using detail::cleanInsets;
+using detail::cleanMax;
+using detail::Limits;
+using detail::limitsOf;
+using detail::minContentOf;
+using detail::paramsOf;
+using detail::Placed;
+
 // An available size: NaN and any infinity mean unbounded (+inf); negatives become 0.
 float availOf(float v) { return std::isfinite(v) ? std::max(v, 0.f) : kInf; }
 // Available size minus padding, clamped at 0; unbounded stays unbounded.
 float availInner(float v, float pad) { return std::isfinite(v) ? std::max(0.f, v - pad) : kInf; }
-float cleanMax(float v) { return std::isnan(v) ? kInf : std::max(v, 0.f); }
-float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
-Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
 Rect cleanRect(Rect r) {
     return {std::isfinite(r.x) ? r.x : 0.f, std::isfinite(r.y) ? r.y : 0.f, clean(r.w), clean(r.h)};
-}
-
-// Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
-const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
-
-struct Limits { Size min, max; };
-
-Limits limitsOf(const LayoutParams& lp) {
-    Limits l{{clean(lp.minSize.w), clean(lp.minSize.h)}, {cleanMax(lp.maxSize.w), cleanMax(lp.maxSize.h)}};
-    l.max.w = std::max(l.max.w, l.min.w);
-    l.max.h = std::max(l.max.h, l.min.h);
-    return l;
 }
 
 Size clampSize(Size p, const Limits& l) {
     return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
 }
 
+// The largest box with `ratio` (width over height, > 0) inside `room`, where an infinite axis
+// does not bound it; nullopt when neither axis does.
+std::optional<Size> fitRatio(Size room, float ratio) {
+    const bool boundedW = std::isfinite(room.w), boundedH = std::isfinite(room.h);
+    if (!boundedW && !boundedH) return std::nullopt;
+    if (boundedH && (!boundedW || room.h * ratio <= room.w)) return Size{room.h * ratio, room.h};
+    return Size{room.w, room.w / ratio};
+}
+
 // The measured size, clamped. A child never gets more room than its own maximum (so wrapping
-// honours maxSize).
+// honours maxSize). With an aspect ratio: the measured width (the height if the width is 0) and
+// the height the ratio gives it, shrunk with the ratio kept to the largest box inside that room
+// when it overflows the room on either axis.
 Size measuredOf(Widget& c, Size avail, const Limits& l) {
-    return clampSize(c.measureCached({std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)}), l);
+    const Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
+    const float ratio = detail::aspectOf(paramsOf(c));
+    if (ratio <= 0.f) return clampSize(c.measureCached(room), l);
+    const Size m = c.measureCached(room);
+    const float mw = clean(m.w), mh = clean(m.h);
+    Size natural = mw > 0.f ? Size{mw, mw / ratio} : Size{mh * ratio, mh};
+    // Only a bounded axis can overflow, so fitRatio has a box here.
+    if (natural.w > room.w || natural.h > room.h) natural = fitRatio(room, ratio).value_or(natural);
+    return clampSize(natural, l);
 }
 
 // Both preferred axes set: no measure. One set: measured with that axis's available size equal
 // to the preference, which then overrides the measured value on that axis.
 Size preferredOf(Widget& c, Size avail, const Limits& l, const PreferredSize& pr) {
     if (pr.w && pr.h) return clampSize({*pr.w, *pr.h}, l);
+    // With an aspect ratio, one preferred axis (within its limits) gives the other.
+    if (const float ratio = detail::aspectOf(paramsOf(c)); ratio > 0.f && (pr.w || pr.h)) {
+        if (pr.w) {
+            const float w = clampTo(clean(*pr.w), l.min.w, l.max.w);
+            return clampSize({w, w / ratio}, l);
+        }
+        const float h = clampTo(clean(*pr.h), l.min.h, l.max.h);
+        return clampSize({h * ratio, h}, l);
+    }
     if (!pr.w && !pr.h) return measuredOf(c, avail, l);
     Size room{std::min(avail.w, l.max.w), std::min(avail.h, l.max.h)};
     if (pr.w) room.w = clean(*pr.w);
@@ -66,20 +90,12 @@ Size preferredOf(Widget& c, Size avail, const Limits& l) {
     return preferredOf(c, avail, l, paramsOf(c).preferred);
 }
 
-struct Placed { float offset, size; };
-
-// Position and size of a child inside `avail` (margins already removed).
-Placed alignIn(float avail, float pref, float lo, float hi, Align a) {
-    float size = a == Align::Fill ? clampTo(avail, lo, hi) : clampTo(std::min(pref, avail), lo, hi);
-    float off = 0;
-    if (a == Align::Center) off = (avail - size) * 0.5f;
-    else if (a == Align::End) off = avail - size;
-    return {off, size};
-}
-
 struct BoxItem {
     Widget* w;
     float pref, lo, hi, size, cross, crossLo, crossHi, stretch, lead, trail, crossLead, crossTrail;
+    // An aspect child's main size at which its ratio box fills the cross room: stretch space
+    // beyond it goes to the other stretch children first (infinite without a ratio).
+    float fill = kInf;
 };
 
 std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
@@ -106,6 +122,14 @@ std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
             it.cross = p.h; it.crossLo = l.min.h; it.crossHi = l.max.h;
             it.lead = m.left; it.trail = m.right; it.crossLead = m.top; it.crossTrail = m.bottom;
         }
+        // A minContent child shrinks no further than its min-content size.
+        it.lo = std::max(it.lo, minContentOf(*c, vertical, ca, l));
+        it.pref = std::max(it.pref, it.lo);
+        if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+            const float crossRoom = std::min(vertical ? ca.w : ca.h, it.crossHi);
+            if (std::isfinite(crossRoom))
+                it.fill = std::max({it.lo, it.pref, vertical ? crossRoom / ratio : crossRoom * ratio});
+        }
         it.size = it.pref;
         items.push_back(it);
     }
@@ -114,27 +138,31 @@ std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
 
 void distribute(std::vector<BoxItem>& items, float free) {
     if (free > 0) {
-        float total = 0;
-        for (auto& it : items) total += it.stretch;
-        if (total <= 0) return;
-        float leftover = 0;
-        std::vector<bool> capped(items.size(), false);
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            auto& it = items[i];
-            if (it.stretch <= 0) continue;
-            float target = it.pref + free * it.stretch / total;
-            if (target > it.hi) { leftover += target - it.hi; target = it.hi; capped[i] = true; }
-            it.size = target;
-        }
-        if (leftover <= 0) return;
-        float rest = 0;
-        for (std::size_t i = 0; i < items.size(); ++i)
-            if (items[i].stretch > 0 && !capped[i]) rest += items[i].stretch;
-        if (rest <= 0) return;
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            auto& it = items[i];
-            if (it.stretch > 0 && !capped[i]) it.size = std::min(it.hi, it.size + leftover * it.stretch / rest);
-        }
+        // Shares `amount` among the stretch items below `limit`, by weight, again and again as
+        // items reach it; returns what no item could take.
+        const auto share = [&](float amount, auto limit) {
+            for (std::size_t round = 0; round <= items.size() && amount > 0; ++round) {
+                float total = 0;
+                for (const auto& it : items)
+                    if (it.stretch > 0 && it.size < limit(it)) total += it.stretch;
+                if (total <= 0) break;
+                float used = 0;
+                for (auto& it : items) {
+                    if (!(it.stretch > 0 && it.size < limit(it))) continue;
+                    const float grown = std::min(limit(it), it.size + amount * it.stretch / total);
+                    used += grown - it.size;
+                    it.size = grown;
+                }
+                amount -= used;
+                if (used <= 0) break;
+            }
+            return amount;
+        };
+        // An item stops at its max size and, with an aspect ratio, where its box fills the cross
+        // room (`fill`), so the other stretch items take the rest. What none of them can take
+        // goes to the aspect items after all, up to their max (the box is centred in its slot).
+        const float left = share(free, [](const BoxItem& it) { return std::min(it.hi, it.fill); });
+        share(left, [](const BoxItem& it) { return it.hi; });
     } else if (free < 0) {
         float deficit = -free, room = 0;
         for (auto& it : items) room += std::max(0.f, it.pref - it.lo);
@@ -166,6 +194,11 @@ std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float g
             const auto& lp = paramsOf(*it.w);
             if (lp.preferred.h) continue;
             float crossAvail = std::isfinite(innerCross) ? std::max(0.f, innerCross - it.crossLead - it.crossTrail) : kInf;
+            if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+                // The resolved width gives the height, within the cross room and the limits.
+                it.cross = clampTo(std::min(it.size / ratio, crossAvail), it.crossLo, it.crossHi);
+                continue;
+            }
             it.cross = measuredOf(*it.w, {it.size, crossAvail}, limitsOf(lp)).h;
         }
     }
@@ -196,11 +229,21 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing) 
 
     float pos = vertical ? inner.y : inner.x;
     for (auto& it : items) {
+        const auto& lp = paramsOf(*it.w);
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
-        Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, paramsOf(*it.w).crossAlign);
-        float crossPos = (vertical ? inner.x : inner.y) + it.crossLead + c.offset;
+        float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
-        Rect out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+        Rect out;
+        if (aspectOf(lp) > 0.f) {
+            // The whole slot, then the ratio's box in it: crossAlign across, centred along.
+            // fitAspect applies the limits itself, so it.cross, crossLo and crossHi go unused.
+            const Rect slot = vertical ? Rect{crossStart, pos, crossAvail, it.size} : Rect{pos, crossStart, it.size, crossAvail};
+            out = vertical ? fitAspect(slot, lp, lp.crossAlign, Align::Center) : fitAspect(slot, lp, Align::Center, lp.crossAlign);
+        } else {
+            Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, lp.crossAlign);
+            float crossPos = crossStart + c.offset;
+            out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+        }
         it.w->arrangeCached(out);
         pos += it.size + it.trail + gap;
     }
@@ -227,7 +270,7 @@ namespace {
 struct Cell {
     Widget* w;
     int col, row, colSpan, rowSpan;
-    Size pref;
+    Size pref, floor;  // floor: a minContent cell's min-content size (else 0)
     Limits lim;
     Insets m;
 };
@@ -235,8 +278,41 @@ struct Cell {
 struct GridMetrics {
     std::vector<Cell> cells;
     std::vector<float> colContent, rowContent, weight, rowWeight;
+    // The largest floor (margins included) among each track's minContent cells spanning only it.
+    std::vector<float> colFloor, rowFloor;
     int ncols = 0, nrows = 0;
 };
+
+// The sizes of the stretch tracks (weight > 0) sharing `share` by weight, each at least its
+// floor: a track whose share falls below its floor takes the floor, and the others share the
+// rest, again until none does. Content tracks (weight 0) keep 0 here.
+std::vector<float> shareTracks(float share, const std::vector<float>& weight, const std::vector<float>& floor) {
+    std::vector<float> size(weight.size(), 0.f);
+    std::vector<bool> fixed(weight.size(), false);
+    for (std::size_t round = 0; round <= weight.size(); ++round) {
+        float total = 0, rest = share;
+        for (std::size_t i = 0; i < weight.size(); ++i) {
+            if (!(weight[i] > 0)) continue;
+            if (fixed[i]) rest -= floor[i];
+            else total += weight[i];
+        }
+        rest = std::max(0.f, rest);
+        bool again = false;
+        for (std::size_t i = 0; i < weight.size(); ++i) {
+            if (!(weight[i] > 0) || fixed[i]) continue;
+            size[i] = rest * weight[i] / total;
+            if (size[i] < floor[i]) {
+                size[i] = floor[i];
+                fixed[i] = true;
+                again = true;
+            }
+        }
+        if (!again || total <= 0) break;
+    }
+    for (std::size_t i = 0; i < weight.size(); ++i)
+        if (weight[i] > 0 && fixed[i]) size[i] = floor[i];
+    return size;
+}
 
 GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, const std::vector<float>& rows,
                        Size avail) {
@@ -253,6 +329,9 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, const st
         cell.lim = limitsOf(lp);
         cell.pref = preferredOf(*c, avail, cell.lim);
         cell.m = cleanInsets(lp.margin);
+        // A minContent cell's track shrinks no further than its min-content size.
+        cell.floor = {minContentOf(*c, false, avail, cell.lim), minContentOf(*c, true, avail, cell.lim)};
+        cell.pref = {std::max(cell.pref.w, cell.floor.w), std::max(cell.pref.h, cell.floor.h)};
         g.ncols = std::max(g.ncols, cell.col + cell.colSpan);
         g.nrows = std::max(g.nrows, cell.row + cell.rowSpan);
         g.cells.push_back(cell);
@@ -265,27 +344,87 @@ GridMetrics gatherGrid(Widget& self, const std::vector<float>& columns, const st
     for (std::size_t i = 0; i < g.weight.size() && i < columns.size(); ++i) g.weight[i] = clean(columns[i]);
     g.rowWeight.assign(static_cast<std::size_t>(g.nrows), 0.f);  // rows default to content-sized
     for (std::size_t i = 0; i < g.rowWeight.size() && i < rows.size(); ++i) g.rowWeight[i] = clean(rows[i]);
+    g.colFloor.assign(static_cast<std::size_t>(g.ncols), 0.f);
+    g.rowFloor.assign(static_cast<std::size_t>(g.nrows), 0.f);
     for (auto& c : g.cells) {
         if (c.colSpan == 1) {
-            auto& v = g.colContent[static_cast<std::size_t>(c.col)];
-            v = std::max(v, c.pref.w + c.m.left + c.m.right);
-        }
-        if (c.rowSpan == 1) {
-            auto& v = g.rowContent[static_cast<std::size_t>(c.row)];
-            v = std::max(v, c.pref.h + c.m.top + c.m.bottom);
+            const auto i = static_cast<std::size_t>(c.col);
+            g.colContent[i] = std::max(g.colContent[i], c.pref.w + c.m.left + c.m.right);
+            if (c.floor.w > 0) g.colFloor[i] = std::max(g.colFloor[i], c.floor.w + c.m.left + c.m.right);
         }
     }
+    // The rows are sized by measureGridRows, once the column widths are known.
     return g;
+}
+
+// The column widths at `width` (NaN or infinite: unbounded): content columns (weight 0) at
+// their content, stretch columns sharing what is left by weight (shareTracks). Unbounded, every
+// column is at its content.
+std::vector<float> columnWidths(const GridMetrics& g, float width, float gx) {
+    std::vector<float> colW = g.colContent;
+    if (!std::isfinite(width)) return colW;
+    float fixed = 0, totalWeight = 0;
+    for (std::size_t i = 0; i < g.colContent.size(); ++i) {
+        if (g.weight[i] > 0) totalWeight += g.weight[i];
+        else fixed += g.colContent[i];
+    }
+    if (totalWeight <= 0) return colW;
+    const float share = std::max(0.f, width - fixed - gx * static_cast<float>(std::max(0, g.ncols - 1)));
+    const std::vector<float> stretchW = shareTracks(share, g.weight, g.colFloor);
+    for (std::size_t i = 0; i < colW.size(); ++i)
+        if (g.weight[i] > 0) colW[i] = stretchW[i];
+    return colW;
+}
+
+// Height for width: re-measures each cell's height (and a minContent cell's height floor) at the
+// width it gets in its spanned columns `colW`, then sizes the content rows and row floors from
+// those heights. An aspect cell's height is the ratio's at its width, capped at the columns.
+void measureGridRows(GridMetrics& g, const std::vector<float>& colW, float gx, float availH) {
+    std::fill(g.rowContent.begin(), g.rowContent.end(), 0.f);
+    std::fill(g.rowFloor.begin(), g.rowFloor.end(), 0.f);
+    for (auto& c : g.cells) {
+        float cw = gx * static_cast<float>(c.colSpan - 1);
+        for (int i = c.col; i < c.col + c.colSpan; ++i) cw += colW[static_cast<std::size_t>(i)];
+        const float aw = std::max(0.f, cw - c.m.left - c.m.right);
+        const auto& lp = paramsOf(*c.w);
+        // A Fill cell spanning rows sizes no row and is stretched to its rows: its height is
+        // never read, so it is not measured again.
+        if (c.rowSpan > 1 && lp.crossAlign == Align::Fill && detail::aspectOf(lp) <= 0.f) continue;
+        if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+            if (!lp.preferred.h) {
+                const float w = clampTo(std::min(c.pref.w, aw), c.lim.min.w, c.lim.max.w);
+                c.pref.h = std::max(clampTo(w / ratio, c.lim.min.h, c.lim.max.h), c.floor.h);
+            }
+        } else {
+            // The width arrange gives the cell, as a preference: the height is measured at it.
+            const float w = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, lp.crossAlign).size;
+            PreferredSize pr = lp.preferred;
+            pr.w = w;
+            c.floor.h = minContentOf(*c.w, true, {w, availH}, c.lim);
+            c.pref.h = std::max(preferredOf(*c.w, {w, availH}, c.lim, pr).h, c.floor.h);
+        }
+        if (c.rowSpan == 1) {
+            const auto i = static_cast<std::size_t>(c.row);
+            g.rowContent[i] = std::max(g.rowContent[i], c.pref.h + c.m.top + c.m.bottom);
+            if (c.floor.h > 0) g.rowFloor[i] = std::max(g.rowFloor[i], c.floor.h + c.m.top + c.m.bottom);
+        }
+    }
 }
 
 }  // namespace
 
 Size Grid::measure(Size available) {
-    auto g = gatherGrid(*this, columns_, rows_, {availOf(available.w), availOf(available.h)});
+    const Size avail{availOf(available.w), availOf(available.h)};
+    auto g = gatherGrid(*this, columns_, rows_, avail);
     float w = 0, h = 0;
     for (float v : g.colContent) w += v;
-    for (float v : g.rowContent) h += v;
     if (g.ncols > 1) w += clean(spacing_.x) * static_cast<float>(g.ncols - 1);
+    // The heights are those the cells take at the column widths an arrange at the reported width
+    // gives (a parent that places the Grid at it, such as a Canvas, needs no more), or at the
+    // available width when that is narrower (a parent that fills it). A wider arrange gives
+    // wider columns, which need no more height.
+    measureGridRows(g, columnWidths(g, std::min(w, avail.w), clean(spacing_.x)), clean(spacing_.x), avail.h);
+    for (float v : g.rowContent) h += v;
     if (g.nrows > 1) h += clean(spacing_.y) * static_cast<float>(g.nrows - 1);
     return {w, h};
 }
@@ -296,18 +435,11 @@ void Grid::arrange(Rect rect) {
     auto g = gatherGrid(*this, columns_, rows_, {r.w, r.h});
     if (g.cells.empty()) return;
     float gx = clean(spacing_.x), gy = clean(spacing_.y);
-    float fixed = 0, totalWeight = 0;
-    for (std::size_t i = 0; i < g.colContent.size(); ++i) {
-        if (g.weight[i] > 0) totalWeight += g.weight[i];
-        else fixed += g.colContent[i];
-    }
-    float share = std::max(0.f, r.w - fixed - gx * static_cast<float>(std::max(0, g.ncols - 1)));
-    std::vector<float> colX(g.colContent.size() + 1), rowY(g.rowContent.size() + 1), colW(g.colContent.size());
+    const std::vector<float> colW = columnWidths(g, r.w, gx);
+    measureGridRows(g, colW, gx, r.h);
+    std::vector<float> colX(colW.size() + 1), rowY(g.rowContent.size() + 1);
     colX[0] = r.x;
-    for (std::size_t i = 0; i < colW.size(); ++i) {
-        colW[i] = g.weight[i] > 0 ? share * g.weight[i] / totalWeight : g.colContent[i];
-        colX[i + 1] = colX[i] + colW[i] + gx;
-    }
+    for (std::size_t i = 0; i < colW.size(); ++i) colX[i + 1] = colX[i] + colW[i] + gx;
     // Rows with weight > 0 share the height left after the content rows and spacing.
     float fixedH = 0, totalRowWeight = 0;
     for (std::size_t i = 0; i < g.rowContent.size(); ++i) {
@@ -315,9 +447,10 @@ void Grid::arrange(Rect rect) {
         else fixedH += g.rowContent[i];
     }
     const float shareH = std::max(0.f, r.h - fixedH - gy * static_cast<float>(std::max(0, g.nrows - 1)));
+    const std::vector<float> stretchH = totalRowWeight > 0 ? shareTracks(shareH, g.rowWeight, g.rowFloor) : std::vector<float>{};
     rowY[0] = r.y;
     for (std::size_t i = 0; i < g.rowContent.size(); ++i) {
-        const float h = g.rowWeight[i] > 0 ? shareH * g.rowWeight[i] / totalRowWeight : g.rowContent[i];
+        const float h = g.rowWeight[i] > 0 ? stretchH[i] : g.rowContent[i];
         rowY[i + 1] = rowY[i] + h + gy;
     }
     for (auto& c : g.cells) {
@@ -326,6 +459,11 @@ void Grid::arrange(Rect rect) {
         float cw = colX[c1] - gx - colX[c0], ch = rowY[r1] - gy - rowY[r0];
         float aw = std::max(0.f, cw - c.m.left - c.m.right), ah = std::max(0.f, ch - c.m.top - c.m.bottom);
         Align a = paramsOf(*c.w).crossAlign;
+        if (detail::aspectOf(paramsOf(*c.w)) > 0.f) {
+            const Rect slot{colX[c0] + c.m.left, rowY[r0] + c.m.top, aw, ah};
+            c.w->arrangeCached(detail::fitAspect(slot, paramsOf(*c.w), a, a));
+            continue;
+        }
         Placed px = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, a);
         Placed py = alignIn(ah, c.pref.h, c.lim.min.h, c.lim.max.h, a);
         c.w->arrangeCached({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
@@ -388,7 +526,39 @@ void arrangeCanvasChild(Widget& c, Rect rect) {
     if (y1 <= y0) y1 = y0 + p.h;
     float w = clampTo(x1 - x0, l.min.w, l.max.w), h = clampTo(y1 - y0, l.min.h, l.max.h);
     // Huge finite anchors or offsets can still overflow to inf (or inf - inf = NaN).
-    c.arrangeCached(cleanRect({r.x + x0, r.y + y0, w, h}));
+    Rect box = cleanRect({r.x + x0, r.y + y0, w, h});
+    if (aspectOf(lp) > 0.f) box = cleanRect(fitAspect(box, lp, lp.crossAlign, lp.crossAlign));
+    c.arrangeCached(box);
+}
+
+float aspectOf(const LayoutParams& lp) {
+    return std::isfinite(lp.aspectRatio) && lp.aspectRatio > 0.f ? lp.aspectRatio : 0.f;
+}
+
+Rect fitAspect(Rect slot, const LayoutParams& lp, Align alignX, Align alignY) {
+    const float ratio = aspectOf(lp);
+    if (ratio <= 0.f) return slot;
+    const Limits l = limitsOf(lp);
+    const float sw = clean(slot.w), sh = clean(slot.h);
+    // Both axes of the room are finite, so fitRatio always has a box.
+    const Size box = clampSize(fitRatio({std::min(sw, l.max.w), std::min(sh, l.max.h)}, ratio).value_or(Size{}), l);
+    auto place = [](float avail, float size, Align a) {
+        if (a == Align::Start) return 0.f;
+        if (a == Align::End) return avail - size;
+        return (avail - size) * 0.5f;
+    };
+    return {slot.x + place(sw, box.w, alignX), slot.y + place(sh, box.h, alignY), box.w, box.h};
+}
+
+float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l) {
+    const auto& lp = paramsOf(c);
+    if (!lp.minContent) return 0.f;
+    const Size room = vertical ? Size{std::min(avail.w, l.max.w), 0.f} : Size{0.f, std::min(avail.h, l.max.h)};
+    const Size m = c.measureCached(room);
+    Size natural{clean(m.w), clean(m.h)};
+    if (const float ratio = detail::aspectOf(lp); ratio > 0.f)
+        natural = natural.w > 0.f ? Size{natural.w, natural.w / ratio} : Size{natural.h * ratio, natural.h};
+    return vertical ? clampTo(natural.h, l.min.h, l.max.h) : clampTo(natural.w, l.min.w, l.max.w);
 }
 
 Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth) {

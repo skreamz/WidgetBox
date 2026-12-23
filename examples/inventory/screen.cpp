@@ -132,7 +132,8 @@ Screen::Screen(wb::App& app, const Options& o)
     compact_ = win_.size().w / ctx_.userScale() < kCompactBelow;
     placeLayout();
     changed(std::nullopt, false);
-    conns_.emplace_back(shell_->resized.connect([this](wb::Size) { onResized(); }));
+    conns_.emplace_back(win_.resized.connect([this](wb::Size s) { onResized(s.w / ctx_.userScale()); }));
+    conns_.emplace_back(shell_->resized.connect([this](wb::Size s) { onResized(s.w); }));
 }
 
 Screen::~Screen() {
@@ -230,11 +231,13 @@ void Screen::buildSheet() {
     sheetPanel_->layout().minSize.w = 340;
     sheetScroll_ = &sheetPanel_->add<wb::ScrollArea>();
     sheetScroll_->setDirections(false, true);
+    // The meters stay clear of the bar, with even margins.
+    sheetScroll_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);
     sheetScroll_->setAccessibleName("Character");
     sheetScroll_->layout().stretch = 1;
     sheetScroll_->layout().preferred.h = 0;
     sheetBox_ = &sheetScroll_->add<wb::Column>();
-    sheetBox_->setSpacing(10).setPadding({kBarRoom + 2, 0, kBarRoom + 2, 0});
+    sheetBox_->setSpacing(10);
     sheetBox_->layout().stretch = 1;
 
     section(*sheetBox_, "CHARACTER");
@@ -287,11 +290,13 @@ void Screen::buildDoll() {
     dollPanel_->layout().minSize.w = 380;
     dollScroll_ = &dollPanel_->add<wb::ScrollArea>();
     dollScroll_->setDirections(false, true);
+    // The slots stay clear of the bar, with even margins.
+    dollScroll_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);
     dollScroll_->setAccessibleName("Equipment");
     dollScroll_->layout().stretch = 1;
     dollScroll_->layout().preferred.h = 0;
     dollColumn_ = &dollScroll_->add<wb::Column>();
-    dollColumn_->setSpacing(12).setPadding({kBarRoom + 2, 0, kBarRoom + 2, 0});
+    dollColumn_->setSpacing(12).setPadding({kGlowRoom, 0, kGlowRoom, 0});
     dollColumn_->layout().stretch = 1;
 
     auto& head = dollColumn_->add<wb::Row>();
@@ -399,10 +404,18 @@ void Screen::buildBag(wb::Widget& parent) {
 
     bagScroll_ = &bagPanel_->add<wb::ScrollArea>();
     bagScroll_->setDirections(false, true);
+    bagScroll_->setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);  // even margins clear of the bar
     bagScroll_->setAccessibleName("Bag");
     bagScroll_->layout().stretch = 1;
     bagScroll_->layout().preferred.h = 0;
-    grid_ = &bagScroll_->add<SlotGrid>(kSlot, kGap, kGridMargin, 4, 8);
+    // As many whole columns of slots as fit (4 to 8), centred, with room for the glows.
+    grid_ = &bagScroll_->add<wb::FlowGrid>();
+    grid_->setMinColumnWidth(kSlot)
+        .setColumnLimits(4, 8)
+        .setStretchColumns(false)
+        .setContentAlign(wb::Align::Center)
+        .setSpacing(kGap);
+    grid_->layout().margin = {kGlowRoom, kGridMargin, kGlowRoom, kGridMargin};
     grid_->setFocusGroup(wb::FocusGroup{});
     for (std::size_t i = 0; i < kBagSlots; ++i) bag_[i] = &makeSlot(*grid_, SlotView::Place::Bag, i);
 
@@ -858,8 +871,7 @@ void Screen::frame(std::uint64_t f) {
 
 // --- Layout --------------------------------------------------------------------------------
 
-void Screen::onResized() {
-    const float width = shell_->bounds().w;
+void Screen::onResized(float width) {
     if (!(width > 0)) return;
     const bool want = width < kCompactBelow;
     if (want != compact_) {
@@ -875,11 +887,11 @@ void Screen::placeLayout() {
     if (compact_) {
         if (sheetBox_->parent() != dollColumn_) sheetBox_->moveTo(*dollColumn_);
         show(*sheetPanel_, false);
-        sheetBox_->setPadding({0, 18, 0, 0});  // the doll's column already keeps the scrollbar's room
+        sheetBox_->setPadding({0, 18, 0, 0});  // the doll's column keeps the glow and scrollbar room
     } else {
         if (sheetBox_->parent() != sheetScroll_) sheetBox_->moveTo(*sheetScroll_);
         show(*sheetPanel_, true);
-        sheetBox_->setPadding({kBarRoom + 2, 0, kBarRoom + 2, 0});
+        sheetBox_->setPadding({});
     }
     show(*dragHint_, !compact_);
 }

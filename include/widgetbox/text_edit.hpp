@@ -920,8 +920,11 @@ public:
     /// exception from fn propagates after the TextEdit's state is consistent (an edited it owes
     /// is emitted at the end of the next event). An empty fn does nothing.
     void runAsInputEvent(const std::function<void()>& fn);
-    /// The least scroll that shows p's row and x (inside the padding), applied at the next layout.
-    TextEdit& revealPosition(TextPosition p);
+    /// Scrolls to show p's row and x (inside the padding), placed by `align` (RevealAlign;
+    /// Nearest is the least scroll), at the next layout whose view has a height: a reveal asked
+    /// for before the editor has a size is kept until it has one. A user scroll,
+    /// setScrollOffset and another reveal (a caret move reveals the caret) drop it.
+    TextEdit& revealPosition(TextPosition p, RevealAlign align = RevealAlign::Nearest);
     float lineHeight() const;
 
     const TextEditStats& stats() const;
@@ -1071,6 +1074,8 @@ protected:
     bool translatesOnScroll() const override { return false; }
     void userScrolled() override;
     void offsetRequested() override;
+    /// setScrollOffset drops a pending revealPosition (or caret reveal).
+    void dropPendingReveals() override;
     /// Accessibility: role TextArea, states multiline and readOnly, the name label() (Widget's
     /// default), the value the whole document, and the primary selection's anchor
     /// (selectionStart) and caret (selectionEnd) as UTF-8 byte offsets into it. Actions while

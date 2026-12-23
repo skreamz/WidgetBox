@@ -27,6 +27,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/file_dialog.hpp"
 #include "widgetbox/file_system.hpp"
+#include "widgetbox/flow_grid.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture.hpp"

@@ -71,7 +71,7 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
     // Every cluster's advance carries the spacing after it, so a line that fits maxWidthPx without
     // the spacing after its last cluster fits maxWidthPx + spacing with it.
     // A negative spacing larger than the width would leave nothing to break at (a width <= 0 means
-    // one cluster per line): a sliver keeps zero-width clusters together instead.
+    // one word per line): a sliver keeps zero-width clusters together instead.
     float breakWidth = spacing != 0 && maxWidthPx > 0 && !unbounded(maxWidthPx) ? maxWidthPx + spacing : maxWidthPx;
     if (maxWidthPx > 0 && !(breakWidth > 0)) breakWidth = 1.0f / 1024;
 

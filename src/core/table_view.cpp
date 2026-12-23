@@ -16,6 +16,8 @@ namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr float kIconGap = 6;  // ViewItem's, between a cell's icon and its text
+// The most row keys a fitRows-0 FitContent column remembers as measured (refitColumns).
+constexpr std::size_t kMaxMeasuredRows = 4096;
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
@@ -78,6 +80,7 @@ void TableBody::setModel(std::shared_ptr<ListModel> model) {
 void TableBody::modelInserted(std::size_t first, std::size_t n) {
     ++modelGen_;
     if (n == 0) return;
+    table_->rowsShifted();
     first = std::min(first, rows_);
     rows_ += n;
     if (!sorted_) {
@@ -91,6 +94,7 @@ void TableBody::modelInserted(std::size_t first, std::size_t n) {
 void TableBody::modelRemoved(std::size_t first, std::size_t n) {
     ++modelGen_;
     if (n == 0 || first >= rows_) return;
+    table_->rowsShifted();
     n = std::min(n, rows_ - first);
     rows_ -= n;
     if (!sorted_) {
@@ -103,6 +107,7 @@ void TableBody::modelRemoved(std::size_t first, std::size_t n) {
 
 void TableBody::modelChanged(std::size_t first, std::size_t n) {
     ++modelGen_;
+    table_->dropFits();
     if (!sorted_) {
         itemsChanged(first, n);
         return;
@@ -112,6 +117,7 @@ void TableBody::modelChanged(std::size_t first, std::size_t n) {
 
 void TableBody::modelReset() {
     ++modelGen_;
+    table_->dropFits();
     rows_ = model_ ? model_->rowCount() : 0;
     // Every row may be another: reset as unsorted, then sort the new rows by the same column.
     const bool wasSorted = sorted_;
@@ -260,6 +266,13 @@ void TableBody::headerPan(float x) {
 }
 
 void TableBody::placeContent(Rect contentBox) {
+    // The columns follow the content viewport (narrowed by a scrollbar gutter), which the header
+    // shares. TableView::arrange lays them out for it first; this catches a body arranged on its
+    // own, and the header, which reads the columns as it paints, repaints with them.
+    if (const float w = contentViewportSize().w; w != table_->viewportW_) {
+        table_->layoutColumns(w);
+        table_->header_->invalidatePaint();
+    }
     // Column widths changed (a resize, the stretch following the viewport): the rows' cells
     // move with them, keeping their content. A row whose cells are for other columns is stale
     // and binds again in afterLayout().
@@ -273,6 +286,14 @@ void TableBody::placeContent(Rect contentBox) {
         lastScrollX_ = x;
         t.header_->invalidatePaint();
     }
+    // FitContent columns are measured once the rows are bound (afterLayout).
+    if (t.fitsPending()) requestAfterLayout();
+}
+
+void TableBody::afterLayout() {
+    ItemView::afterLayout();  // binds the rows: user code
+    if (!window() || removalPendingFor(*this) || removalPendingFor(*table_)) return;
+    table_->refitColumns();  // user code
 }
 
 void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
@@ -424,6 +445,7 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
     }
     columns_ = std::move(columns);
     ids_.clear();
+    fits_.assign(columns_.size(), Fit{});
     for (std::size_t i = 0; i < columns_.size(); ++i) {
         normalize(columns_[i], i);
         ids_.push_back(nextId_++);
@@ -441,6 +463,7 @@ TableView& TableView::addColumn(TableColumn column) {
     normalize(column, columns_.size());
     columns_.push_back(std::move(column));
     ids_.push_back(nextId_++);
+    fits_.emplace_back();
     structureChanged();
     return *this;
 }
@@ -454,7 +477,25 @@ bool TableView::storeWidth(std::size_t index, float width) {
 }
 
 TableView& TableView::setColumnWidth(std::size_t index, float width) {
-    if (index >= columns_.size() || !storeWidth(index, width)) return *this;
+    if (index >= columns_.size()) return *this;
+    bool changed = storeWidth(index, width);
+    // A width set by code is shown: the column becomes Fixed, as after a drag or fitColumn.
+    if (columns_[index].sizing != ColumnSizing::Fixed) {
+        columns_[index].sizing = ColumnSizing::Fixed;
+        changed = true;
+    }
+    if (!changed) return *this;
+    widthsChanged();
+    emitResized(index);
+    return *this;
+}
+
+TableView& TableView::setColumnSizing(std::size_t index, ColumnSizing sizing) {
+    if (index >= columns_.size() || columns_[index].sizing == sizing) return *this;
+    columns_[index].sizing = sizing;
+    // A FitContent column is measured afresh (the body's after-layout step).
+    fits_[index].dirty = true;
+    fits_[index].measured.clear();
     widthsChanged();
     emitResized(index);
     return *this;
@@ -463,6 +504,11 @@ TableView& TableView::setColumnWidth(std::size_t index, float width) {
 TableView& TableView::setColumnVisible(std::size_t index, bool visible) {
     if (index >= columns_.size() || columns_[index].visible == visible) return *this;
     columns_[index].visible = visible;
+    // Rows were bound without it meanwhile: shown again, it is measured afresh.
+    if (visible) {
+        fits_[index].dirty = true;
+        fits_[index].measured.clear();
+    }
     structureChanged();
     return *this;
 }
@@ -480,6 +526,7 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
     };
     rotate(columns_);
     rotate(ids_);
+    rotate(fits_);
     structureChanged();
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
@@ -487,37 +534,194 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
     return *this;
 }
 
-TableView& TableView::fitColumn(std::size_t index) {
-    if (index >= columns_.size()) return *this;
-    const std::uint64_t id = ids_[index];
-    const std::size_t modelColumn = columns_[index].modelColumn;
-    const bool delegated = static_cast<bool>(columns_[index].delegate.create);
+float TableView::titleWidth(std::size_t index) const {
+    return positiveOr0(detail::measureText(*header_, header_->sectionStyle({}), columns_[index].title, {}).w);
+}
+
+float TableView::fitPadding() const {
     const Style& sec = header_->sectionStyle({});
-    float w = detail::measureText(*header_, sec, columns_[index].title, {}).w;
-    // The materialised rows, read by the column (not by cell position, which may be stale right
-    // after a move or a hide): the model's text and icon, or the row's widget for the column.
+    return positiveOr0(sec.padding.left) + positiveOr0(sec.padding.right);
+}
+
+TableView::CellSource TableView::cellSource(std::size_t index) const {
+    return {ids_[index], columns_[index].modelColumn, static_cast<bool>(columns_[index].delegate.create)};
+}
+
+std::vector<std::pair<const ViewItem*, ItemKey>> TableView::materialisedRows() const {
     std::vector<std::pair<const ViewItem*, ItemKey>> rows;
     for (const auto& child : body_->children()) {
         const auto* row = dynamic_cast<const ViewItem*>(child.get());
         if (row && row->index() < body_->count() && row->visible()) rows.emplace_back(row, row->key());
     }
-    const std::shared_ptr<ListModel> m = body_->model_;
-    for (const auto& [row, key] : rows) {
-        float cw = 0;
-        if (delegated) {
-            if (Widget* cell = body_->cellWidget(*row, id); cell && cell->visible())
-                cw = cell->measureCached({kInf, kInf}).w;
-        } else if (m && key < m->rowCount()) {
-            const auto r = static_cast<std::size_t>(key);
-            cw = detail::measureText(*row, m->text(r, modelColumn), {}).w;  // user code
-            if (m->icon(r, modelColumn)) cw += ItemView::kIconSize + kIconGap;
-        }
-        w = std::max(w, positiveOr0(cw));
+    return rows;
+}
+
+float TableView::cellWidth(const CellSource& src, const ViewItem* row, const ViewItem& font, ItemKey key) const {
+    float cw = 0;
+    if (src.delegated) {
+        if (!row) return 0;
+        if (Widget* cell = body_->cellWidget(*row, src.id); cell && cell->visible())
+            cw = cell->measureCached({kInf, kInf}).w;  // user code
+    } else if (const std::shared_ptr<ListModel> m = body_->model_; m && key < m->rowCount()) {
+        const auto r = static_cast<std::size_t>(key);
+        cw = detail::measureText(font, m->text(r, src.modelColumn), {}).w;  // user code
+        if (m->icon(r, src.modelColumn)) cw += ItemView::kIconSize + kIconGap;
     }
-    w += positiveOr0(sec.padding.left) + positiveOr0(sec.padding.right);
+    return positiveOr0(cw);
+}
+
+TableView& TableView::fitColumn(std::size_t index) {
+    if (index >= columns_.size()) return *this;
+    const CellSource src = cellSource(index);
+    float w = titleWidth(index);
+    // The materialised rows, read by the column (not by cell position, which may be stale right
+    // after a move or a hide): the model's text and icon, or the row's widget for the column.
+    for (const auto& [row, key] : materialisedRows()) w = std::max(w, cellWidth(src, row, *row, key));
+    w += fitPadding();
     // The model may have changed the columns meanwhile: the column is found again by id.
-    const std::size_t now = indexOfId(id);
-    return now == npos ? *this : setColumnWidth(now, w);
+    const std::size_t now = indexOfId(src.id);
+    if (now == npos) return *this;
+    bool changed = storeWidth(now, w);
+    if (columns_[now].sizing != ColumnSizing::Fixed) {  // fitted once, then Fixed
+        columns_[now].sizing = ColumnSizing::Fixed;
+        changed = true;
+    }
+    if (!changed) return *this;
+    widthsChanged();
+    emitResized(now);
+    return *this;
+}
+
+float TableView::displayedColumnWidth(std::size_t column) const {
+    for (std::size_t v = 0; v < visible_.size() && v < ws_.size(); ++v)
+        if (visible_[v] == column) return ws_[v];
+    return 0;
+}
+
+void TableView::dropFits() {
+    bool any = false;
+    for (std::size_t i = 0; i < columns_.size(); ++i) {
+        fits_[i].dirty = true;
+        fits_[i].measured.clear();
+        any = any || columns_[i].sizing == ColumnSizing::FitContent;
+    }
+    if (any) body_->invalidateLayout();  // its placeContent asks for the after-layout step
+}
+
+void TableView::rowsShifted() {
+    // The rows' keys moved: the rows on screen are measured again (growing only), and the first
+    // fitRows rows may be others.
+    bool any = false;
+    for (std::size_t i = 0; i < columns_.size(); ++i) {
+        fits_[i].measured.clear();
+        if (columns_[i].fitRows > 0) fits_[i].dirty = true;
+        any = any || columns_[i].sizing == ColumnSizing::FitContent;
+    }
+    if (any) body_->invalidateLayout();
+}
+
+bool TableView::fitsPending() const {
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        if (columns_[i].visible && columns_[i].sizing == ColumnSizing::FitContent && fits_[i].dirty) return true;
+    return false;
+}
+
+void TableView::refitColumns() {
+    // What to measure, taken before any user code: a full fit (the title, then the first fitRows
+    // model rows or the rows on screen) or, with fitRows 0, the rows on screen not measured yet.
+    using RowKey = std::pair<const ViewItem*, ItemKey>;
+    // Most tables have no FitContent column: no rows are gathered for them.
+    bool anyFit = false;
+    for (const TableColumn& c : columns_) anyFit = anyFit || (c.visible && c.sizing == ColumnSizing::FitContent);
+    if (!anyFit) return;
+    struct Job {
+        CellSource src;
+        std::size_t fitRows = 0;
+        bool full = false;
+        float width = 0;
+        std::vector<RowKey> rows;  ///< the rows on screen to measure
+        bool complete = true;   ///< false: the model's rows could not be measured yet
+    };
+    const std::vector<RowKey> rows = materialisedRows();
+    std::vector<Job> jobs;
+    for (std::size_t i = 0; i < columns_.size(); ++i) {
+        const TableColumn& c = columns_[i];
+        if (!c.visible || c.sizing != ColumnSizing::FitContent) continue;
+        const Fit& fit = fits_[i];
+        if (!fit.dirty && c.fitRows > 0) continue;  // stable until the next refit
+        Job job;
+        job.src = cellSource(i);
+        job.fitRows = c.fitRows;
+        job.full = fit.dirty;
+        if (job.full) job.width = titleWidth(i);
+        // A full fit of the model's first rows reads the model instead (a delegate's widgets
+        // exist only on the rows on screen).
+        const bool modelRows = job.full && job.fitRows > 0 && !job.src.delegated;
+        if (!modelRows)
+            for (const RowKey& r : rows)
+                if (job.full || !std::binary_search(fit.measured.begin(), fit.measured.end(), r.second))
+                    job.rows.push_back(r);
+        if (!job.full && job.rows.empty()) continue;
+        jobs.push_back(std::move(job));
+    }
+    if (jobs.empty()) return;
+    const std::uint64_t gen = body_->modelGen_;
+    const std::shared_ptr<ListModel> m = body_->model_;  // kept alive while it is read
+    const std::size_t count = m ? body_->rows_ : 0;
+    for (Job& job : jobs) {
+        if (job.full && job.fitRows > 0 && !job.src.delegated) {
+            // The model's first rows, in a row's font.
+            const std::size_t n = std::min(job.fitRows, count);
+            if (n > 0 && rows.empty()) job.complete = false;  // no row's font yet: the next pass
+            for (std::size_t r = 0; r < n && !rows.empty() && body_->modelGen_ == gen; ++r)
+                job.width = std::max(job.width, cellWidth(job.src, nullptr, *rows.front().first, r));
+            continue;
+        }
+        for (const RowKey& r : job.rows) {
+            if (body_->modelGen_ != gen) break;
+            job.width = std::max(job.width, cellWidth(job.src, r.first, *r.first, r.second));
+        }
+    }
+    // A model change inside the user code above dropped the fits again: the next pass measures.
+    if (body_->modelGen_ != gen) {
+        body_->requestAfterLayout();
+        return;
+    }
+    bool changed = false;
+    const float pad = fitPadding();
+    for (const Job& job : jobs) {
+        const std::size_t i = indexOfId(job.src.id);  // the columns may have changed meanwhile
+        if (i == npos || columns_[i].sizing != ColumnSizing::FitContent) continue;
+        Fit& fit = fits_[i];
+        const float w = job.width + pad;
+        const float next = job.full ? w : std::max(fit.width, w);
+        if (job.full) {
+            fit.dirty = !job.complete;
+            fit.measured.clear();
+        }
+        if (job.fitRows == 0) {
+            // Sorted, with the new keys merged in. Past kMaxMeasuredRows the list starts again
+            // from the rows on screen: they are measured again later, which only ever widens.
+            auto& ms = fit.measured;
+            if (ms.size() + job.rows.size() > kMaxMeasuredRows) ms.clear();
+            const auto mid = static_cast<std::ptrdiff_t>(ms.size());
+            for (const RowKey& r : job.rows) ms.push_back(r.second);
+            std::sort(ms.begin() + mid, ms.end());
+            std::inplace_merge(ms.begin(), ms.begin() + mid, ms.end());
+            ms.erase(std::unique(ms.begin(), ms.end()), ms.end());
+        }
+        if (next != fit.width) {
+            fit.width = next;
+            changed = true;
+        }
+    }
+    // Laid out by the next TableView::arrange, header and cells together: laying the columns out
+    // now would paint the header at the new widths over cells placed at the old ones.
+    if (changed) {
+        body_->invalidateLayout();
+        header_->invalidateLayout();
+        header_->invalidatePaint();
+    }
 }
 
 TableView& TableView::setSort(std::size_t column, SortOrder order) {
@@ -580,10 +784,24 @@ TableView& TableView::setStretchLastColumn(bool on) {
     return *this;
 }
 
+float TableView::baseWidth(std::size_t index) const {
+    const TableColumn& c = columns_[index];
+    switch (c.sizing) {
+    case ColumnSizing::Stretch:
+        return c.minWidth;
+    case ColumnSizing::FitContent:
+        // Until it is first measured: its width.
+        return fits_[index].width < 0 ? c.width : std::max(fits_[index].width, c.minWidth);
+    case ColumnSizing::Fixed:
+        break;
+    }
+    return c.width;
+}
+
 float TableView::naturalWidth() const {
     float w = 0;
-    for (const TableColumn& c : columns_)
-        if (c.visible) w += c.width;
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        if (columns_[i].visible) w += baseWidth(i);
     return w;
 }
 
@@ -592,15 +810,49 @@ void TableView::layoutColumns(float viewportW) {
     visible_.clear();
     xs_.clear();
     ws_.clear();
-    for (std::size_t i = 0; i < columns_.size(); ++i)
-        if (columns_[i].visible) {
-            visible_.push_back(i);
-            ws_.push_back(columns_[i].width);
+    // Each visible column at its base width (FitContent measured, Fixed, Stretch at its min).
+    struct Share {
+        std::size_t v;  ///< into ws_
+        float weight, floor;
+        bool pinned = false;
+    };
+    std::vector<Share> shares;
+    float taken = 0;
+    for (std::size_t i = 0; i < columns_.size(); ++i) {
+        const TableColumn& c = columns_[i];
+        if (!c.visible) continue;
+        visible_.push_back(i);
+        ws_.push_back(baseWidth(i));
+        if (c.sizing == ColumnSizing::Stretch)
+            shares.push_back({ws_.size() - 1, std::isfinite(c.stretch) && c.stretch > 0 ? c.stretch : 0.f, c.minWidth});
+        else
+            taken += ws_.back();
+    }
+    // No Stretch column: setStretchLastColumn's last column, at least its own width.
+    if (shares.empty() && stretch_ && !ws_.empty()) {
+        taken -= ws_.back();
+        shares.push_back({ws_.size() - 1, 1.f, ws_.back()});
+    }
+    // The room left, shared by weight; a share below its column's floor pins the column there and
+    // the rest is shared again among the others.
+    float room = viewportW_ - taken;
+    for (bool again = true; again;) {
+        again = false;
+        float weights = 0;
+        for (const Share& sh : shares)
+            if (!sh.pinned) weights += sh.weight;
+        for (Share& sh : shares) {
+            if (sh.pinned) continue;
+            const float w = weights > 0 ? room * sh.weight / weights : 0.f;
+            if (!(w >= sh.floor)) {
+                sh.pinned = true;
+                room -= sh.floor;
+                ws_[sh.v] = sh.floor;
+                again = true;
+                break;
+            }
+            ws_[sh.v] = w;
         }
-    if (stretch_ && !ws_.empty()) {
-        float others = 0;
-        for (std::size_t v = 0; v + 1 < ws_.size(); ++v) others += ws_[v];
-        ws_.back() = std::max(ws_.back(), viewportW_ - others);
     }
     float x = 0;
     for (float w : ws_) {
@@ -634,6 +886,20 @@ void TableView::emitResized(std::size_t index) {
     columnResized.emit(index);
 }
 
+TableView& TableView::setVisibleRows(float rows) {
+    body_->setVisibleRows(rows);
+    return *this;
+}
+
+float TableView::visibleRows() const { return body_->visibleRows(); }
+
+TableView& TableView::setScrollbarGutter(ScrollbarGutter gutter) {
+    body_->setScrollbarGutter(gutter);
+    return *this;
+}
+
+ScrollbarGutter TableView::scrollbarGutter() const { return body_->scrollbarGutter(); }
+
 Size TableView::measure(Size available) {
     const Size h = header_->visible() ? header_->measureCached({available.w, kInf}) : Size{0, 0};
     const float rest = std::isfinite(available.h) ? std::max(0.f, available.h - h.h) : available.h;
@@ -641,13 +907,29 @@ Size TableView::measure(Size available) {
     return {std::max(h.w, b.w), h.h + b.h};
 }
 
+void TableView::themeChanged() {
+    Widget::themeChanged();
+    dropFits();
+}
+
 void TableView::arrange(Rect r) {
     Widget::arrange(r);
-    // No user code: the columns are laid out for the body's width, then both are placed.
-    layoutColumns(r.w);
+    // No user code: the columns are laid out for the body's content viewport (its width less a
+    // scrollbar gutter's room), then both are placed.
     const float hh = header_->visible() ? std::min(positiveOr0(r.h), header_->measureCached({r.w, kInf}).h) : 0.f;
+    const Rect bodyBox{r.x, r.y + hh, r.w, std::max(0.f, r.h - hh)};
+    // A theme, scale or font change measures text differently: the FitContent columns refit
+    // (the body's after-layout step).
+    if (const std::uint64_t epoch = window() ? window()->layoutEpoch() : 0; epoch != fitEpoch_) {
+        fitEpoch_ = epoch;
+        for (Fit& fit : fits_) {
+            fit.dirty = true;
+            fit.measured.clear();
+        }
+    }
+    layoutColumns(body_->visible() ? body_->contentViewportFor({bodyBox.w, bodyBox.h}).w : r.w);
     header_->arrangeCached({r.x, r.y, r.w, hh});
-    body_->arrangeCached({r.x, r.y + hh, r.w, std::max(0.f, r.h - hh)});
+    body_->arrangeCached(bodyBox);
 }
 
 }  // namespace wb

@@ -166,7 +166,11 @@ public:
     TreeView& clearSelection() { ItemView::clearSelection(); return *this; }
     TreeView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TreeView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
-    TreeView& scrollToIndex(std::size_t index) { ItemView::scrollToIndex(index); return *this; }
+    TreeView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    TreeView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
+        ItemView::scrollToIndex(index, align);
+        return *this;
+    }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
@@ -176,6 +180,10 @@ public:
     }
     TreeView& setDirections(bool horizontal, bool vertical) {
         ScrollArea::setDirections(horizontal, vertical);
+        return *this;
+    }
+    TreeView& setScrollbarGutter(ScrollbarGutter gutter) {
+        ScrollArea::setScrollbarGutter(gutter);
         return *this;
     }
     ///@}

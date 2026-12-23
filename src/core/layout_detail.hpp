@@ -1,18 +1,68 @@
 #pragma once
 // Internal layout helpers shared with the overlay (not installed).
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <optional>
 
 #include "widgetbox/widget.hpp"
 
 namespace wb::detail {
 
+// Sanitising helpers shared by the layout containers (layout.cpp, flow_grid.cpp).
+// NaN, infinite and negative values all become 0.
+inline float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
+// A maximum: NaN means none (+inf); negatives become 0.
+inline float cleanMax(float v) { return std::isnan(v) ? std::numeric_limits<float>::infinity() : std::max(v, 0.f); }
+inline float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
+inline Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
+
+// Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
+inline const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
+
+// A widget's size limits, sanitised: min clean, max at least min (NaN max: none).
+struct Limits { Size min, max; };
+inline Limits limitsOf(const LayoutParams& lp) {
+    Limits l{{clean(lp.minSize.w), clean(lp.minSize.h)}, {cleanMax(lp.maxSize.w), cleanMax(lp.maxSize.h)}};
+    l.max.w = std::max(l.max.w, l.min.w);
+    l.max.h = std::max(l.max.h, l.min.h);
+    return l;
+}
+
+// Position and size of a child inside `avail` (margins already removed) on one axis: Fill takes
+// the room, otherwise its preferred size capped at the room; then clamped to [lo, hi] and placed
+// by `a` (Start and Fill at the start).
+struct Placed { float offset, size; };
+inline Placed alignIn(float avail, float pref, float lo, float hi, Align a) {
+    const float size = a == Align::Fill ? clampTo(avail, lo, hi) : clampTo(std::min(pref, avail), lo, hi);
+    float off = 0;
+    if (a == Align::Center) off = (avail - size) * 0.5f;
+    else if (a == Align::End) off = avail - size;
+    return {off, size};
+}
+
 // Places c inside r as Canvas::arrange places each visible child (anchors, offsets, limits).
 void arrangeCanvasChild(Widget& c, Rect r);
+
+// lp.aspectRatio when it is a positive finite number, else 0 (none).
+float aspectOf(const LayoutParams& lp);
+
+// The box an aspect-ratio widget (aspectOf(lp) > 0) takes inside `slot`: the largest box with the
+// ratio that fits the slot and lp.maxSize, clamped per axis to lp.minSize and lp.maxSize, placed
+// across by alignX and down by alignY (Start, Center or End; Fill counts as Center). A box larger
+// than the slot overhangs it the same way. Without a ratio, the slot unchanged.
+Rect fitAspect(Rect slot, const LayoutParams& lp, Align alignX, Align alignY);
 
 // c's size as a layout would give it within `available` (NaN or infinite: unbounded): its
 // preferred size, else its measure, clamped to its min and max sizes. A fixedWidth replaces
 // layout().preferred.w (the height is then measured at that width).
 Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth = std::nullopt);
+
+// A minContent child's floor on one axis (vertical: the height): what it measures with zero
+// room on that axis and `avail` across, within its limits `l`. With an aspect ratio, the natural
+// size the ratio gives the measure (unshrunk). 0 without minContent. Shared by Row, Column, Grid
+// and FlowGrid.
+float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l);
 
 // A Column's (vertical) or Row's measure of self's visible children within `inner` (padding
 // already removed; NaN or infinite: unbounded), with `spacing` between them: the content size,
@@ -22,10 +72,18 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing);
 // A Column's or Row's arrange of self's visible children inside `inner`, through arrangeCached.
 void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing);
 
-// The scroll along one axis that brings [pos, pos + len) inside [view, view + viewLen) from
-// `offset`: none when it already is; the leading edges aligned when it starts before the view or
-// is larger (ScrollArea's reveal, ItemView::scrollToIndex).
-inline float revealAxis(float pos, float len, float view, float viewLen, float offset) {
+// The scroll along one axis, from `offset`, that brings [pos, pos + len) inside the view
+// [view, view + viewLen) by `align`, unclamped (the caller clamps it to the content). Nearest:
+// none when it already is inside; else the leading edges aligned when it starts before the view
+// or is larger, the trailing edges when it ends after. Start and End align that edge, Center the
+// centres (ScrollArea's reveal, ItemView::scrollToIndex, TextEdit::revealPosition).
+inline float revealAxis(float offset, float view, float viewLen, float pos, float len, RevealAlign align) {
+    switch (align) {
+    case RevealAlign::Start: return offset + (pos - view);
+    case RevealAlign::Center: return offset + ((pos + len * 0.5f) - (view + viewLen * 0.5f));
+    case RevealAlign::End: return offset + (pos + len - (view + viewLen));
+    case RevealAlign::Nearest: break;
+    }
     if (len > viewLen || pos < view) return offset + (pos - view);
     if (pos + len > view + viewLen) return offset + (pos + len - (view + viewLen));
     return offset;

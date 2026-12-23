@@ -356,19 +356,23 @@ endif()
 # Painter-drawn charts (line/area, bars, donut, sparklines), animated Counters and ValueBars, glass
 # cards (backdrop blur, glow) over a gradient, a sortable TableView, a light/dark toggle, and a card
 # grid that reflows 4 -> 2 -> 1 columns. Its smoke tests run 240 headless frames, resizing the
-# window between them to check the reflow, then check the data, the table and the layout; again
-# with --tooltip (a tooltip pinned on a chart point) and with --light --seed 42.
+# window between them to check the reflow and that every label and card fits, then check the
+# data, the table and the layout; again with --tooltip (a tooltip pinned on a chart point), with
+# --light --seed 42 and with --font-scale 1.5 (larger text still fits).
 add_executable(widgetbox_dashboard dashboard/main.cpp dashboard/charts.cpp dashboard/data.cpp)
 target_link_libraries(widgetbox_dashboard PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_dashboard)
 if(WIDGETBOX_BUILD_TESTS)
-  foreach(_wb_case IN ITEMS smoke tooltip light)
+  foreach(_wb_case IN ITEMS smoke tooltip light font_scale)
     if(_wb_case STREQUAL "smoke")
       set(_wb_flags "")
       set(_wb_name example_dashboard_smoke)
     elseif(_wb_case STREQUAL "light")
       set(_wb_flags --light --seed 42)
       set(_wb_name example_dashboard_light_smoke)
+    elseif(_wb_case STREQUAL "font_scale")
+      set(_wb_flags --font-scale 1.5)
+      set(_wb_name example_dashboard_font_scale_smoke)
     else()
       set(_wb_flags "--${_wb_case}")
       set(_wb_name example_dashboard_${_wb_case}_smoke)

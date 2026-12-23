@@ -81,7 +81,16 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
     std::size_t s = 0;
     while (s < c.size()) {
         std::size_t end = s + 1;  // progress guaranteed
-        if (maxWidth > 0) {
+        if (!(maxWidth > 0)) {
+            // No room: a line at every break opportunity, never inside a word, so the widest
+            // line is the widest word (its min-content width).
+            // Leading spaces stay with the first word.
+            std::size_t i = s;
+            while (i < c.size() && c[i].space) ++i;
+            while (i < c.size() && !c[i].space) ++i;
+            while (i < c.size() && c[i].space) ++i;
+            end = std::max(i, s + 1);
+        } else {
             float w = 0;
             std::size_t lastBreak = 0;  // index just after the latest space; 0 = none
             end = c.size();

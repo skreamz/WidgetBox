@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 
 #include "layout_detail.hpp"
@@ -357,6 +358,14 @@ ItemView& ItemView::setRowHeight(float h) {
     return *this;
 }
 
+ItemView& ItemView::setVisibleRows(float rows) {
+    rows = positiveOr0(rows);
+    if (rows == visibleRows_) return *this;
+    visibleRows_ = rows;
+    invalidateLayout();
+    return *this;
+}
+
 float ItemView::rowHeight() const {
     if (fixedRowHeight_ > 0) return fixedRowHeight_;
     const Style s = resolveStyle(itemType_, "", {});
@@ -400,7 +409,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
 }
 
 Rect ItemView::contentBoxNow() const {
-    const Rect b = bounds();
+    const Rect b = contentViewport();  // past a both-edges gutter's leading room
     const Vec2 off = placementOffset();  // a bounce's overscroll included
     const Size c = contentSize();
     return {b.x - off.x, b.y - off.y, c.w, c.h};
@@ -418,9 +427,9 @@ std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
     return std::nullopt;
 }
 
-ItemView& ItemView::scrollToIndex(std::size_t index) {
+ItemView& ItemView::scrollToIndex(std::size_t index, RevealAlign align) {
     stopFling();
-    reveal_ = Reveal{index, std::nullopt};
+    reveal_ = Reveal{index, std::nullopt, align};
     recordRevealKey();
     invalidateLayout();
     return *this;
@@ -492,24 +501,64 @@ Rect ItemView::outsideRect() const {
     return {b.x, b.y - h - 1, b.w, h};
 }
 
+float ItemView::visibleRowsExtent(float rows, float /*width*/) const { return rows * rh_; }
+
 Size ItemView::measureContent(Size available) {
     rh_ = rowHeight();
-    return contentExtent({std::isfinite(available.w) ? available.w : 0.f, available.h});
+    measuredWidth_ = std::isfinite(available.w) ? available.w : 0.f;
+    return contentExtent({measuredWidth_, available.h});
+}
+
+Size ItemView::measure(Size available) {
+    if (!(visibleRows_ > 0)) return ScrollArea::measure(available);
+    // The view is as tall as its visible rows plus a gutter's room below them, the content
+    // measured at the width it will be laid out at (the width less the room beside it).
+    const auto measureWith = [&](Vec2 room) {
+        const float w = scrollsHorizontally() ? kInf : (std::isfinite(available.w) ? std::max(available.w - room.x, 0.f) : available.w);
+        const Size m = measureContent({w, kInf});
+        // Along an unbounded width the rows are those of the width measureContent sized them for.
+        return std::pair{m, visibleRowsExtent(visibleRows_, std::isfinite(w) ? w : measuredWidth_)};
+    };
+    Vec2 room = stableRoom();
+    auto [m, rows] = measureWith(room);
+    if (scrollbarGutter() == ScrollbarGutter::Auto) {
+        // Auto keeps the vertical bar's room when the content has more than the visible rows (the
+        // view will scroll), and the horizontal bar's when it is wider than the view, or wider than
+        // what the vertical room leaves. The horizontal room goes below the rows, so it never
+        // makes the view scroll vertically.
+        const bool v = scrollsVertically() && m.h > rows;
+        bool h = scrollsHorizontally() && m.w > available.w;
+        if (v && !h) h = scrollsHorizontally() && m.w > available.w - kGutterSize;
+        if (v || h) {
+            room = {v ? kGutterSize : 0.f, h ? kGutterSize : 0.f};
+            std::tie(m, rows) = measureWith(room);
+        }
+    }
+    // Not capped at the available height: the rows are the view's natural (and, with
+    // LayoutParams::minContent, its minimum) height; the layout decides what it gets.
+    // std::min keeps the content's width when available.w is NaN.
+    return {std::min(m.w + room.x, available.w), rows + room.y};
 }
 
 void ItemView::arrange(Rect r) {
     if (reveal_) {
-        const std::size_t index = reveal_->index;
-        reveal_.reset();
-        if (index < count_) {
-            const Rect v{finiteOr0(r.x), finiteOr0(r.y), positiveOr0(r.w), positiveOr0(r.h)};
+        // Placed in the content viewport (the viewport less a scrollbar gutter's room).
+        const Rect v = contentViewportIn(r);
+        const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
+        // Kept until an arrange can carry it out: a viewport with a size, and the row there.
+        if (sized && reveal_->index < count_) {
+            const Reveal rv = *reveal_;
+            reveal_.reset();
             rh_ = rowHeight();
             const Size ext = contentExtent({v.w, kInf});
             Vec2 off = pendingScrollOffset();
+            // Measured from an offset inside the content (a pending FLT_MAX would swallow the
+            // row's position in float rounding).
+            off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
             const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
-            const Rect box = itemBox(index, cb);
-            if (scrollsHorizontally()) off.x = detail::revealAxis(box.x, box.w, v.x, v.w, off.x);
-            if (scrollsVertically()) off.y = detail::revealAxis(box.y, box.h, v.y, v.h, off.y);
+            const Rect box = itemBox(rv.index, cb);
+            if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
+            if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
             setArrangeOffset(off);  // clamped by ScrollArea::arrange
         }
     }
@@ -878,7 +927,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     lastPress_.reset();
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
-    recordRevealKey();
+    reveal_.reset();  // its row may hold other data now
     ++gen_;
     invalidateLayout();
     // Every key may name other data now: a drag of these rows is cancelled (user code).
@@ -1446,7 +1495,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     }
     if (count_ == 0 || other) return false;
     const std::size_t last = count_ - 1;
-    const float rows = rh_ > 0 ? std::floor(bounds().h / rh_) : 0.f;
+    const float rows = rh_ > 0 ? std::floor(contentViewportSize().h / rh_) : 0.f;
     const std::size_t page = rows > 1 ? static_cast<std::size_t>(rows) - 1 : 1;
     std::optional<std::size_t> to;
     switch (k.key) {

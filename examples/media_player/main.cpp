@@ -23,10 +23,13 @@
 //     controls. A horizontal swipe on the view moves to the neighbouring one (a PanRecognizer:
 //     the grid and the list scroll only vertically, so a sideways pan is the page's). Every
 //     button, slider and track row is at least 44 units tall here (touch-sized targets).
-//   The grid's cell size and the track table's column widths follow the width: the grid fits
-//   whole columns of cells at least as wide as the widest album title (and 140), widened to fill
-//   the row; the number and time columns fit their widest text (measured with the theme's fonts,
-//   as TableView::fitColumn does, over every track) and the title column takes the rest.
+//   The grid's cell size and the track table's column widths follow the width: the grid
+//   (GridView::setMinCellWidth) fits whole columns of cells at least as wide as the widest album
+//   title (and 140), widened to fill the row, each a square cover over its title's line
+//   (setCellHeightForWidth); the number and time columns fit their widest text over every track
+//   (ColumnSizing::FitContent) and the title column takes the rest (Stretch), beside the
+//   scrollbar's own room (ScrollbarGutter::Stable). The Now Playing cover stays square
+//   (LayoutParams::aspectRatio).
 // - Theme: media_player.wbtheme, read in place with hot reload (WIDGETBOX_THEME_DIR overrides the
 //   folder): the built-in dark rules over the example's tokens with an amber accent, and the
 //   example's rules. The icons are SVG files (icons/) drawn as skins of the example's Icon

@@ -63,6 +63,8 @@ public:
 /// weigh 1). Rows size to content by default; rows given a weight > 0 by setRows share the height
 /// left after the content rows and spacing, by weight (rows past the list weigh 0). As with
 /// setColumns, a list longer than the rows in use adds empty rows, each adding row spacing.
+/// A row is as tall as its tallest cell measured at the width its columns give it (height for
+/// width), so a wrapping Label in a narrow column gets the lines it needs.
 class Grid : public Widget {
 public:
     Grid() { setHitTestVisible(false); }

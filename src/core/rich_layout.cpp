@@ -104,7 +104,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
     std::vector<Unit> units;
     std::vector<Cluster> cs;
     std::vector<LineInfo> lines;
-    // As layoutText: a negative spacing larger than the width leaves a sliver, not "one cluster per
+    // As layoutText: a negative spacing larger than the width leaves a sliver, not "one word per
     // line" (a width <= 0).
     float breakWidth = spacing != 0 && o.maxWidth > 0 && !unbounded(o.maxWidth) ? o.maxWidth + spacing : o.maxWidth;
     if (o.maxWidth > 0 && !(breakWidth > 0)) breakWidth = 1.0f / 1024;

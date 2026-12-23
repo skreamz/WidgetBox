@@ -57,8 +57,8 @@ inline constexpr float kTouchTarget = 44;
 inline constexpr float kRoomyAlbum = 700;
 // From this window width the transport bar shows its volume slider.
 inline constexpr float kBarVolumeFrom = 900;
-// What the vertical scrollbar of a view covers at its right edge (its inset, width and inset).
-inline constexpr float kBarRoom = wb::ScrollArea::kBarThickness + 2 * wb::ScrollArea::kBarInset;
+// The gap between the Now Playing view's parts (the cover, the titles, the spectrum).
+inline constexpr float kNowSpacing = 10;
 // The transport bar's two sides (what plays, the volume) while the volume slider shows.
 inline constexpr float kBarSide = 280;
 // The --sweep run's widths, in order.
@@ -207,21 +207,15 @@ private:
     void placePages();
     void placeAlbum();
     void setBarSides(bool even);
-    // Hand-fitted until GridView sizes its own cells (gap 35) and TableColumn has FitContent and
-    // Stretch (gap 36), batch 8.
-    void fitGrid();
+    // The album grid's minimum cell width: the larger of kMinCell and the widest album title on
+    // one line in a cell.
     float minCell() const;
-    void fitTable();
-    void fitNowPlaying();
     // What the player shows: the track (cover, titles, the table's playing row, up next, the like
     // and play icons) when it changed, then the position, the times and the spectrum.
     void refresh();
     void refreshTrack();
     void refreshPosition();
     float volumeFactor() const;
-
-    // The width a table column needs for its title and every row.
-    float columnNeed(std::size_t column) const;
 
     // The --exit run.
     void pointer(wb::PointerAction a, wb::Vec2 p, wb::PointerType type, double dt = 0);

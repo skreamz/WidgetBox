@@ -73,7 +73,9 @@ Rect TableHeader::sectionRect(std::size_t displayIndex) const {
     if (v >= t.xs_.size()) return {};
     const Rect b = bounds();
     // The body's placement (its overscroll bounce included), so the header follows the rows.
-    return {b.x + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
+    // The body's columns start past a both-edges gutter's leading room; the header follows.
+    const float lead = t.body_->contentViewport().x - t.body_->bounds().x;
+    return {b.x + lead + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
 }
 
 int TableHeader::accessibilityPartCount() const {
@@ -169,6 +171,11 @@ void TableHeader::hoverWithinChanged(bool inside) {
     invalidatePaint();
 }
 
+bool TableHeader::resizedSince(std::size_t index, const Resize& r) const {
+    const TableColumn& c = table_->columns_[index];
+    return c.width != r.stored0 || c.sizing != r.sizing0;
+}
+
 void TableHeader::endResize() {
     if (!resize_) return;
     const Resize r = *resize_;
@@ -176,7 +183,7 @@ void TableHeader::endResize() {
     invalidatePaint();
     refreshCursor();
     const std::size_t index = table_->indexOfId(r.column);
-    if (index != npos && table_->columns_[index].width != r.stored0) table_->emitResized(index);  // last: user code
+    if (index != npos && resizedSince(index, r)) table_->emitResized(index);  // last: user code
 }
 
 std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
@@ -215,8 +222,11 @@ void TableHeader::cancelGesture() {
     const Resize r = *resize_;
     resize_.reset();
     const std::size_t index = table_->indexOfId(r.column);
-    if (index != npos && table_->columns_[index].width != r.stored0 && table_->storeWidth(index, r.stored0))
+    if (index != npos && resizedSince(index, r)) {
+        table_->storeWidth(index, r.stored0);
+        table_->columns_[index].sizing = r.sizing0;
         table_->widthsChanged();
+    }
     invalidatePaint();
     refreshCursor();
 }
@@ -276,7 +286,7 @@ void TableHeader::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (!resize_ || resize_->type != type || resize_->id != pointerId) return;
     // No user code here: columnResized follows in afterLayout().
     const std::size_t index = table_->indexOfId(resize_->column);
-    if (index != npos && table_->columns_[index].width != resize_->stored0) {
+    if (index != npos && resizedSince(index, *resize_)) {
         emitPending_ = resize_->column;
         requestAfterLayout();
     }
@@ -319,7 +329,7 @@ bool TableHeader::handleEvent(const Event& e) {
             // From the displayed width (a stretched last column is wider than its stored one),
             // so the edge follows the pointer.
             resize_ = Resize{table_->ids_[edge], p->type, p->pointerId, p->pos.x, sectionRect(edge).w,
-                             table_->columns_[edge].width};
+                             table_->columns_[edge].width, table_->columns_[edge].sizing};
             setHover(sectionAt(p->pos), edge);
             invalidatePaint();
             refreshCursor();
@@ -387,7 +397,14 @@ bool TableHeader::handleEvent(const Event& e) {
             return true;
         }
         const float w = resize_->width0 + (p->pos.x - resize_->start);
-        if (std::isfinite(w) && table_->storeWidth(index, w)) table_->widthsChanged();
+        if (!std::isfinite(w)) return true;
+        // A FitContent or Stretch column becomes Fixed at the dragged width.
+        bool changed = table_->storeWidth(index, w);
+        if (TableColumn& c = table_->columns_[index]; c.sizing != ColumnSizing::Fixed) {
+            c.sizing = ColumnSizing::Fixed;
+            changed = true;
+        }
+        if (changed) table_->widthsChanged();
         return true;
     }
     case PointerAction::Up:

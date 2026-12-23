@@ -398,6 +398,22 @@ public:
     /// The effective row height: the fixed one, else the row style's font line height (at least
     /// kIconSize) plus its vertical padding.
     float rowHeight() const;
+    /// The rows the view's natural height shows (0, the default: the content's measure, every
+    /// row). With rows > 0 its measure is that many rows at the current row height (so it grows
+    /// with the font scale), fractions included, whatever the row count, plus the room a
+    /// scrollbar gutter keeps below them (a horizontally scrolling view's Stable or
+    /// StableBothEdges gutter; Auto's when the content is wider). The rows are measured at the
+    /// width less the room kept beside them, under Auto when the content has more rows than
+    /// shown (the view will scroll), so a GridView's columns match its layout. A GridView's rows
+    /// are rows of cells with the spacing between them and its padding (GridView), and a
+    /// TableView's include its header (TableView::setVisibleRows). The measure is not capped at
+    /// the available height. A layout can still give the view more or less room; with
+    /// LayoutParams::minContent the rows are its minimum. Non-finite or negative values count
+    /// as 0.
+    ///@{
+    ItemView& setVisibleRows(float rows);
+    float visibleRows() const { return visibleRows_; }
+    ///@}
     /// Replaces the delegate: the pooled items are removed and created again. When a row's
     /// content holds focus, the view takes it first (its focused and blurred handlers run).
     ItemView& setDelegate(ItemDelegate d);
@@ -406,14 +422,19 @@ public:
     Rect itemRect(std::size_t index) const;
     /// The row under a window point inside the viewport, as of the last layout.
     std::optional<std::size_t> indexAt(Vec2 point) const;
-    /// Reveals the row (the least scroll) at the next layout. A reorder before then (a sort)
-    /// reveals the same row's data at its new index; a user scroll before then (wheel, keys, a
-    /// pan, ScrollArea::autoScroll) drops the request.
-    ItemView& scrollToIndex(std::size_t index);
+    /// Reveals the row, placed by `align` (RevealAlign; Nearest is the least scroll), at the next
+    /// layout that can: the request waits through layouts where the viewport is empty along an
+    /// axis that scrolls or the row does not exist yet (index >= count()), so a reveal asked for
+    /// before the window has a size, or before the model has the row, is carried out once it
+    /// can be. A reorder before then (a sort) reveals the same row's data at its new index. A
+    /// user scroll (wheel, keys, a pan, ScrollArea::autoScroll), setScrollOffset, a model reset
+    /// and another scrollToIndex drop the request.
+    ItemView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest);
     /// The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
 
     bool focusable() const override { return true; }
+    Size measure(Size available) override;
     void arrange(Rect r) override;
     bool handleEvent(const Event& e) override;
     /// The full text of the materialised row under the point (a table row: of the text cell under
@@ -520,6 +541,9 @@ protected:
     /// height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
     /// first one), so it resolves no style per call.
     virtual Size contentExtent(Size viewport) const;
+    /// The content height that shows `rows` rows (setVisibleRows, rows > 0) for a content width,
+    /// after a measure (it reads the cached row height). Default rows * rowHeight().
+    virtual float visibleRowsExtent(float rows, float width) const;
     /// A row's rect in the content box (default: a full-width row).
     virtual Rect itemBox(std::size_t index, Rect contentBox) const;
     /// The rows that meet the viewport, half-open, before the overscan.
@@ -533,6 +557,8 @@ protected:
     bool translatesOnScroll() const override { return false; }
     /// A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
     void userScrolled() override { reveal_.reset(); }
+    /// setScrollOffset drops a pending scrollToIndex.
+    void dropPendingReveals() override { reveal_.reset(); }
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;
@@ -774,13 +800,17 @@ private:
     std::size_t count_ = 0;
     float fixedRowHeight_ = 0;
     float rh_ = 0;  ///< the row height of the last measure or arrange
+    float visibleRows_ = 0;     ///< setVisibleRows (0: the content's measure)
+    float measuredWidth_ = 0;   ///< the content width measureContent last sized the rows for
     ItemDelegate delegate_;
     std::pair<std::size_t, std::size_t> range_{0, 0};  ///< the last placeContent's wantedRange
     /// scrollToIndex's request: the row's index and, when it had a row then, its key, which a
-    /// reorder follows (itemsReordered) and shiftKeys shifts.
+    /// reorder follows (itemsReordered) and shiftKeys shifts; and where the row goes. Kept until
+    /// an arrange can carry it out (a viewport with a size, the row in the model).
     struct Reveal {
         std::size_t index;
         std::optional<ItemKey> key;
+        RevealAlign align = RevealAlign::Nearest;
     };
     std::optional<Reveal> reveal_;
     /// Records the reveal's key from its index (inserts and removes keep the index).

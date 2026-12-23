@@ -459,6 +459,7 @@ struct TextEdit::Impl {
     struct Reveal {
         TextPosition pos;
         bool trailing = false, preedit = false;
+        RevealAlign align = RevealAlign::Nearest;
     };
     std::optional<Reveal> reveal;
     // Wrapping: whether the row map holds wrapped counts, and the text box width they are for.

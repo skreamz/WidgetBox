@@ -73,7 +73,7 @@ bool Window::releaseKeyboardAvoidance() {
         // anything else keeps its offset.
         ScrollArea& a = *s.area;
         if (a.window() != this || ctx_->removalPending(a) || a.scrollOffset() != s.set) continue;
-        a.setScrollOffset(s.prior);
+        a.requestOffset(s.prior);  // keeps the area's pending reveals
         layout = true;
     }
     avoidedScrolls_.clear();

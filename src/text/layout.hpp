@@ -47,7 +47,9 @@ struct LayoutExtras {
 // edge and the glyphs from there to the right shift by its width (all-RTL line: "…" at x = 0).
 // A tab advances to the next tab stop (tabStepPx) after its pen x, measured from the start of
 // its line in logical order, so a tab on a wrapped line aligns from that line's start.
-// NaN or +inf maxWidthPx is unbounded. With wrap, maxWidthPx <= 0 gives one cluster per line. `chain` must be non-empty; otherwise the result is empty with lineCount 0.
+// NaN or +inf maxWidthPx is unbounded. With wrap, maxWidthPx <= 0 gives one word per line,
+// breaking only at spaces, so the text is as wide as its widest word. `chain` must be non-empty;
+// otherwise the result is empty with lineCount 0.
 // With extras.maxLines, the last line shown ends in "…" when lines were dropped after it (kept
 // clusters chosen as for elide, so it fits maxWidthPx), and without wrap it is elided as elide does
 // when it overflows.

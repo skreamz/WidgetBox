@@ -96,6 +96,21 @@ enum class Role {
 
 enum class Align { Start, Center, End, Fill };
 
+/// Where a reveal puts its target along each axis that scrolls (Widget::scrollIntoView,
+/// ScrollArea::scrollToChild, ItemView::scrollToIndex, TextEdit::revealPosition). The offset is
+/// then clamped to the content as before, so a target near an end may stop short of the place.
+enum class RevealAlign : std::uint8_t {
+    /// The least scroll: none when the target already shows, else the nearer edge is brought in
+    /// (the leading edge for a target larger than the view). The default everywhere.
+    Nearest,
+    /// The target's leading edge at the view's leading edge.
+    Start,
+    /// The target's centre at the view's centre.
+    Center,
+    /// The target's trailing edge at the view's trailing edge.
+    End
+};
+
 /// How Widget::measureText, drawText and drawTextAt lay text out and colour it. The same spec
 /// measures and draws, so the two agree. The default is the widget's own style, starting at the
 /// left and centred down, on one line.
@@ -149,6 +164,25 @@ struct LayoutParams {
     Anchors anchors{};
     Insets offsets{};
     int gridColumn = 0, gridRow = 0, gridColumnSpan = 1, gridRowSpan = 1;
+    /// Width over height; 0 (the default), a negative or a non-finite value means none. Measure
+    /// reports a size with this ratio: the preferred axis set gives the other, else the measured
+    /// width gives the height, shrunk with the ratio kept when it overflows the available size.
+    /// In a Row, Column, Grid, FlowGrid or Canvas the widget gets the largest box with this ratio
+    /// inside the room the layout gives it, then clamped to minSize and maxSize (a minimum wins
+    /// over the ratio). Across a Row or Column it is placed by crossAlign and along it centred; in
+    /// a Grid or FlowGrid cell or a Canvas child's anchored rect crossAlign places it on both
+    /// axes. Align::Fill counts as Center.
+    float aspectRatio = 0.f;
+    /// On: in a Row, Column or Grid the widget never shrinks below its min-content size on the
+    /// layout's main axis (a Grid: across its stretch columns and down its stretch rows), what it
+    /// measures with zero room on that axis: a wrapping Label's widest word, other widgets their
+    /// natural size. In a FlowGrid its columns are at least as wide as its min-content width
+    /// needs (a span-n child's divided across its n columns and their gaps), so fewer columns
+    /// fit. maxSize still caps it and a larger minSize wins. When every child is at its floor (in
+    /// a FlowGrid: when even one column is too narrow) the rest overflows and is clipped, as
+    /// without it. Default off: children shrink in proportion to their natural size, text
+    /// included.
+    bool minContent = false;
 };
 
 /// A per-position tooltip (Widget::tooltipAt): the text, and the rect the tooltip opens below,
@@ -401,8 +435,8 @@ public:
     ///@}
 
     /// Hit-testing skips a widget that is not hit-test visible, but still tests its children.
-    /// Row, Column, Grid and Canvas start not hit-test visible; other widgets start visible.
-    /// A change re-hit-tests the hover after the next layout; the same value is a no-op.
+    /// Row, Column, Grid, FlowGrid and Canvas start not hit-test visible; other widgets start
+    /// visible. A change re-hit-tests the hover after the next layout; the same value is a no-op.
     ///@{
     void setHitTestVisible(bool v);
     bool hitTestVisible() const { return hitTestVisible_; }
@@ -815,13 +849,14 @@ public:
     Widget& setPlayerScope(std::optional<int> player);
     std::optional<int> playerScope() const;
     ///@}
-    /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: reveal()
+    /// Asks each ancestor, innermost first, to reveal this widget where it is drawn: revealRect()
     /// gets the widget's bounds (grown by the focus ring's offset + width while the ring shows)
     /// mapped through the render transforms of the widget and of the widgets between it and that
     /// ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
     /// ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
-    /// focus navigation call it (and move focus by where widgets are drawn).
-    void scrollIntoView();
+    /// focus navigation call it (and move focus by where widgets are drawn). `align` places the
+    /// widget in each ancestor (RevealAlign).
+    void scrollIntoView(RevealAlign align = RevealAlign::Nearest);
 
     /// Includes Disabled when the widget is effectively disabled.
     WidgetStates state() const;
@@ -1081,6 +1116,12 @@ protected:
     /// Returns whether anything moved. The children must be placed at once, so that an outer
     /// ancestor's reveal() sees them where they now are.
     virtual bool reveal(Rect /*windowRect*/) { return false; }
+    /// As reveal(), placing windowRect in the viewport by `align` (scrollIntoView passes its align
+    /// here). Override this one in a widget that can place what it reveals. The default calls
+    /// reveal(windowRect) for every align, and ScrollArea's sends Nearest through reveal(): an
+    /// override of reveal() alone runs for every Nearest reveal, while the other aligns reach it
+    /// only on a widget that does not derive from ScrollArea.
+    virtual bool revealRect(Rect windowRect, RevealAlign /*align*/) { return reveal(windowRect); }
     /// Asks for afterLayout() once, right after the next layout pass of this widget's window
     /// (Context::update), outside every arrange and inside a dispatch scope, so it may run user
     /// code. A no-op outside a window. Whatever afterLayout() invalidates is laid out again in

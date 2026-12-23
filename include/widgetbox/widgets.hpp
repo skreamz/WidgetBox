@@ -79,7 +79,9 @@ public:
     /// The rich text set by setRichText, or null when the label shows plain text.
     const RichText* richText() const;
     /// Wrap breaks lines at the content width; elide ends one overflowing line with an ellipsis.
-    /// Wrap wins when both are set. Both default to off.
+    /// Wrap wins when both are set. Both default to off. With no room across (an available
+    /// width no larger than its padding: LayoutParams::minContent measures so), wrapped text, plain
+    /// or rich, puts one word per line and is as wide as its widest word (TextOptions::maxWidth).
     ///@{
     Label& setWrap(bool on);
     bool wrap() const { return wrap_; }

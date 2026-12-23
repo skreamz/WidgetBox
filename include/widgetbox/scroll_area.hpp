@@ -33,10 +33,25 @@ struct VelocityTracker;
 /// When a ScrollArea is a keyboard-focusable viewport.
 enum class KeyboardScroll { Auto, Always, Never };
 
+/// Whether a ScrollArea keeps room beside its content for the scrollbars (ScrollArea::
+/// setScrollbarGutter). The room is ScrollArea::kGutterSize (10 layout units) off the content's
+/// width for the vertical bar, and off its height for the horizontal one.
+enum class ScrollbarGutter : std::uint8_t {
+    Overlay,  ///< no room: the bars are drawn over the content (the default)
+    Auto,     ///< room on a scrolling axis only while its content overflows
+    /// room on every scrolling axis, always, so nothing shifts when content starts to overflow
+    Stable,
+    /// as Stable, and the same room on the opposite edge too (the left for the vertical bar, the
+    /// top for the horizontal one), so the content stays centred: CSS's `scrollbar-gutter: stable
+    /// both-edges`. The bar sits in the trailing room.
+    StableBothEdges,
+};
+
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
 /// wide and tall as their measure on each scrollable axis (at least the viewport), and as the
-/// viewport on the others. They are offset by -scrollOffset() and clipped to the bounds. Its
-/// measure is the content's, clamped to the available size, so it shrinks or stretches like any
+/// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter.
+/// They are offset by -scrollOffset() and clipped to the bounds. Its measure is the content's
+/// (plus a gutter's room), clamped to the available size, so it shrinks or stretches like any
 /// child. It is hit-test visible. typeName "ScrollArea", parts "thumb" and
 /// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default).
 ///
@@ -51,11 +66,13 @@ enum class KeyboardScroll { Auto, Always, Never };
 ///   ScrollAreas forget that finger too.
 /// - Mouse and pen never drag the content. The scrollbars are drawn over the content on each
 ///   overflowing axis (6 thick, inset 2, the thumb at least 24 long and
-///   max(24, viewport * viewport / content)). For the mouse and pen they are controls: a press
-///   there belongs to the ScrollArea, even over a child. Pressing the thumb drags it, moving the
-///   content proportionally; pressing the track beside it pages toward the press. For touch they
-///   are indicators only: a finger there reaches the child underneath, and pans as anywhere else.
-/// - A page is the viewport minus 16, or half the viewport when that is more.
+///   max(24, viewport * viewport / content)), or in the room a gutter keeps beside it
+///   (setScrollbarGutter; "viewport" there is contentViewportSize()). For the mouse and pen they
+///   are controls: a press there belongs to the ScrollArea, even over a child. Pressing the thumb
+///   drags it, moving the content proportionally; pressing the track beside it pages toward the
+///   press. For touch they are indicators only: a finger there reaches the child underneath, and
+///   pans as anywhere else.
+/// - A page is the (content) viewport minus 16, or half of it when that is more.
 /// - Keys that bubble here unhandled: PageUp/PageDown move by a page, Home/End
 ///   jump to the ends (the vertical axis when it scrolls, else the horizontal one). Consumed
 ///   only when the offset changed.
@@ -115,6 +132,9 @@ public:
     static constexpr float kTouchSlop = 8;
     static constexpr float kBarThickness = 6;
     static constexpr float kBarInset = 2;
+    /// The room a scrollbar gutter keeps for one bar (ScrollbarGutter): the bar and its inset on
+    /// both sides, 10 layout units.
+    static constexpr float kGutterSize = kBarThickness + 2 * kBarInset;
     static constexpr float kMinThumb = 24;
     static constexpr float kPageMargin = 16;
     static constexpr float kLineStep = 40;
@@ -186,13 +206,34 @@ public:
     /// As of the last layout.
     Size contentSize() const { return content_; }
     Size viewportSize() const { return Size{bounds().w, bounds().h}; }
+    /// The viewport minus the room the gutter keeps for the scrollbars, as of the last layout
+    /// (viewportSize() under ScrollbarGutter::Overlay). The content is laid out in it: its width
+    /// (height) is the content box's on an axis that does not scroll, and its minimum on one that
+    /// does; the scroll range is contentSize() minus it, and reveals place their target inside it.
+    Size contentViewportSize() const;
+    /// The content viewport as a rect in window layout units, as of the last layout: the bounds'
+    /// origin moved past a StableBothEdges gutter's leading room (none under the other
+    /// gutters), and contentViewportSize(). The content is placed from its origin.
+    Rect contentViewport() const;
+
+    /// Room for the scrollbars beside the content (default Overlay: none, the bars are drawn over
+    /// it). Auto decides once per layout: when the content overflows at the full viewport, it is
+    /// measured and laid out again with room on each overflowing axis (an axis that fits only
+    /// once the other bar's room is taken counts too), and that second pass stands, so the room
+    /// never flips back within a layout. Lays out again.
+    ScrollArea& setScrollbarGutter(ScrollbarGutter gutter);
+    /// The gutter setScrollbarGutter set (default Overlay).
+    ScrollbarGutter scrollbarGutter() const { return gutter_; }
 
     /// Reveals `descendant` (as scrollIntoView, in this ScrollArea only): at once when it has been
     /// laid out, and again inside the next arrange of this ScrollArea, after the children are
     /// placed, so that a child never laid out yet (a list in a popup about to open) shows in the
     /// same layout pass. Any other scroll before that arrange cancels the request, and so does
     /// the descendant's destruction. Ignored when `descendant` is not inside this ScrollArea.
-    ScrollArea& scrollToChild(Widget& descendant);
+    /// `align` places it (RevealAlign). An arrange that leaves the viewport empty along an axis
+    /// that scrolls keeps the request for the next arrange, so a reveal asked for before the
+    /// window has a size is carried out once it has one.
+    ScrollArea& scrollToChild(Widget& descendant, RevealAlign align = RevealAlign::Nearest);
 
     Size measure(Size available) override;
     void arrange(Rect r) override;
@@ -231,7 +272,13 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
+    /// Scrolls the least that shows windowRect, as a user scroll (userScroll). Does nothing
+    /// before the first arrange.
     bool reveal(Rect windowRect) override;
+    /// Scrolls so that windowRect shows, placed by `align`, as a user scroll. Nearest goes through
+    /// reveal(), so a subclass that overrides only reveal() still gets every Nearest reveal
+    /// (scrollIntoView, focus moves); the other aligns are placed here.
+    bool revealRect(Rect windowRect, RevealAlign align) override;
     void afterLayout() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     /// Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
@@ -254,6 +301,18 @@ protected:
     /// The offset the next arrange starts from: a pending setScrollOffset request, else
     /// scrollOffset().
     Vec2 pendingScrollOffset() const { return pendingOffset_ ? *pendingOffset_ : offset_; }
+    /// The content viewport (contentViewportSize) an arrange at `viewport` would decide, for a
+    /// subclass's arrange that needs it before calling ScrollArea::arrange. Only under Auto does
+    /// it measure the content (measureContent, once or twice); it runs no user code of its own
+    /// (a subclass's measureContent may: GridView's runs its minimum-width and height functions).
+    Size contentViewportFor(Size viewport);
+    /// The content viewport rect (contentViewport) an arrange at `r` would decide, as
+    /// contentViewportFor does for its size.
+    Rect contentViewportIn(Rect r);
+    /// The room Stable or StableBothEdges keeps on each scrolling axis (x: beside the content for
+    /// the vertical bar; y: below it for the horizontal one; both edges' together); none under
+    /// Overlay or Auto, whose room depends on the content.
+    Vec2 stableRoom() const;
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
     /// would, but placing nothing now. A scrollToChild request still wins inside the arrange.
@@ -267,6 +326,15 @@ protected:
     /// drops state the explicit offset replaces (TextEdit's scroll anchor). It must run no user
     /// code.
     virtual void offsetRequested() {}
+    /// Called by setScrollOffset (through any reference), after offsetRequested(): a subclass
+    /// drops its pending reveals, which the app's explicit offset replaces (an item view's
+    /// scrollToIndex, TextEdit::revealPosition). requestOffset() does not call it. It must run no
+    /// user code.
+    virtual void dropPendingReveals() {}
+    /// setScrollOffset for the library's own scrolls (following a log's tail, putting back an
+    /// offset after the on-screen keyboard closes): the same request, except that pending reveals
+    /// are kept (dropPendingReveals is not called).
+    void requestOffset(Vec2 offset);
     /// A scroll by input or a reveal: stops a fling, drops pending setScrollOffset and
     /// scrollToChild requests (userScrolled), then moves to v (clamped). Returns whether the
     /// offset changed. Runs no user code (scrolled follows after the layout pass).
@@ -289,6 +357,13 @@ private:
         Vec2 start;        ///< the Down position
         Vec2 startOffset;  ///< the offset at the Down, plus the finger excess of a caught overscroll
     };
+    /// The room kept for the bars at a viewport size, and the content measured with it.
+    struct Fit {
+        /// x: the width kept for the vertical bar; y: the height kept for the horizontal one
+        Vec2 room;
+        Size content;  ///< measureContent in the viewport minus the room
+    };
+    Fit fit(Size viewport);
     /// The bar of one axis (0 horizontal, 1 vertical); false when that axis does not overflow.
     bool bar(int axis, Bar& out) const;
     Vec2 clampOffset(Vec2 v) const;
@@ -310,8 +385,13 @@ private:
     void releaseOverscroll();
     /// Lays the children out in the content box at the current offset; bounds stay the viewport.
     void placeChildren();
-    /// The offset that reveals r (window layout units) in the viewport.
-    Vec2 revealOffset(Rect r) const;
+    /// The offset that reveals r (window layout units) in the viewport, placed by `align`.
+    Vec2 revealOffset(Rect r, RevealAlign align) const;
+    /// Whether the viewport has a length along every axis that scrolls (a reveal can be placed).
+    bool viewportUsable() const;
+    /// Scrolls so that windowRect shows, placed by `align`, as a user scroll (reveal and
+    /// revealRect).
+    bool revealAt(Rect windowRect, RevealAlign align);
     bool contains(const Widget& w) const;
     bool handlePointer(const PointerEvent& p);
     bool handleKey(const KeyEvent& k);
@@ -345,11 +425,15 @@ private:
     Vec2 offset_{};
     Vec2 emitted_{};      ///< the offset scrolled last reported
     Size content_{};
+    ScrollbarGutter gutter_ = ScrollbarGutter::Overlay;
+    Vec2 room_{};  ///< the last arrange's Fit::room (both edges' under StableBothEdges)
+    Vec2 lead_{};  ///< the last arrange's room on the leading edges (StableBothEdges: half of room_)
     bool arranged_ = false;
     KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
     bool overflows_ = false;  ///< computed in arrange
     std::optional<Vec2> pendingOffset_;  ///< setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  ///< scrollToChild's pending descendant
+    RevealAlign requestAlign_ = RevealAlign::Nearest;  ///< and where it goes
     ScopedConnection requestGone_;
     std::vector<Touch> touches_;
     /// The touch pointer panning, if any.
