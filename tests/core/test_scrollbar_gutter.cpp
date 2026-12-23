@@ -63,12 +63,20 @@ struct ListFixture {
     }
 };
 
-// Counts its arranges and keeps the last width.
+// MSVC rejects the gnu:: attribute (C5030), so it is spelled for gcc and clang only.
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
+// Counts its arranges and keeps the last width. The same file also creates plain Labels, so the
+// override is kept out of line: gcc -O3 otherwise reports a bogus -Warray-bounds on its fields.
 struct CountingLabel : wb::Label {
     int arranges = 0;
     float lastWidth = 0;
     explicit CountingLabel(std::string text) : Label(std::move(text)) {}
-    void arrange(wb::Rect r) override {
+    WB_TEST_NOINLINE void arrange(wb::Rect r) override {
         ++arranges;
         lastWidth = r.w;
         Label::arrange(r);
