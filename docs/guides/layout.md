@@ -2,8 +2,9 @@
 
 This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
 virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
-widget, a row or a text position into view; how they keep room for their scrollbars; and how
-the layouts keep a widget at an aspect ratio. The widgets themselves (models, selection, keys)
+widget, a row or a text position into view; how they keep room for their scrollbars; how a
+`FlowGrid` flows widgets into responsive columns; and how the layouts keep a widget at an aspect
+ratio. The widgets themselves (models, selection, keys)
 are in the README's sections on virtualized views and tables; the text editor's own scrolling
 is in the [TextEdit guide](text-edit.md), section 5.
 
@@ -126,6 +127,46 @@ When the column count or the cell height changes (a resize, a new minimum, a new
 grid row of the first visible cell stays at the top, so the user keeps their place. The current
 cell is kept in view when one of the setters changes the geometry.
 
+## FlowGrid
+
+A `GridView` shows model items; a `FlowGrid` is a layout container for widgets that should flow
+into as many columns as fit, such as dashboard cards or inventory slots. Its visible children go
+left to right in rows:
+
+```cpp
+auto& cards = column.add<wb::FlowGrid>();
+cards.setMinColumnWidth(240).setSpacing(16);
+// 1000 wide: floor((1000 + 16) / (240 + 16)) = 3 columns,
+// each (1000 - 2 * 16) / 3 = 322.7 wide.
+auto& wide = cards.add<Card>();
+wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
+```
+
+- `setMinColumnWidth` (default 160) decides the count: as many columns of at least that width
+  as fit, never fewer than 1. `setColumnLimits(min, max)` clamps it (defaults 1 and 0, where 0
+  means no maximum). `columns()` is the count as of the last layout, and a resize that changes it
+  lays the children out again.
+- `setStretchColumns(true)`, the default, widens the columns to fill the width. With `false` each
+  column stays at the minimum width and `setContentAlign` places the group: `Start` (the
+  default), `Center` or `End`. An inventory bag of fixed slots centres itself that way:
+
+  ```cpp
+  bag.setMinColumnWidth(56).setStretchColumns(false).setContentAlign(wb::Align::Center)
+     .setColumnLimits(4, 8);
+  ```
+
+- `setSpacing` (default 8) is the gap between columns and between rows.
+- A child's `layout().gridColumnSpan` is honoured and clamped to the column count, so a wide card
+  is full width once only one column fits. A child that does not fit the rest of its row starts
+  the next one, leaving the rest of that row empty. `gridColumn` and `gridRow` are ignored.
+  Hidden children take no cell.
+- A row is as tall as its tallest child, measured at the width it gets (height for width), so a
+  card with a wrapping `Label` grows when its column narrows or the text scale grows. In its cell
+  a child is placed by its margin and `crossAlign`, as in a `Grid`: `Fill`, the default, fills the
+  cell, so the cards of a row are equally tall.
+- Measured at an infinite width (in a horizontally scrolling area), the children take one row of
+  minimum-width columns, still within the column limits.
+
 ## Scrollbar gutter
 
 A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,
@@ -187,7 +228,7 @@ the room everywhere else, so a box held at its minimum may overhang the slot.
 The box is placed inside the room:
 
 - across a `Row` or `Column`, by `crossAlign`; along it, centred;
-- in a `Grid` cell or a `Canvas` child's rect, by `crossAlign` on both axes.
+- in a `Grid` or `FlowGrid` cell or a `Canvas` child's rect, by `crossAlign` on both axes.
 
 `Align::Fill`, the default, counts as `Center`: a stretched square in a tall column sits in the
 middle of its slot.
