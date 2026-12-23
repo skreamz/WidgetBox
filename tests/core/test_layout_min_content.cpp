@@ -230,3 +230,22 @@ TEST_CASE("a minContent row floor in a Grid holds the wrapped height at the colu
     CHECK(l.bounds().h == doctest::Approx(l.measure({100.f, kInf}).h));
     CHECK(l.bounds().h == doctest::Approx(2 * 16.8));
 }
+
+TEST_CASE("a Grid placed at its measured width in a Canvas gives a wrapping Label its lines") {
+    wb::Context ctx; auto& w = ctx.createWindow({.size{400, 300}});
+    auto& canvas = w.root().add<wb::Canvas>();
+    auto& g = canvas.add<wb::Grid>();
+    g.setColumns({1, 1});
+    g.add<Fixed>(wb::Size{10, 10});
+    // 159.6 on one line: the Grid measures 169.6 wide, so each stretch column is 84.8 there.
+    auto& l = g.add<wb::Label>("aaaa bbbb cccc dddd");
+    l.setWrap(true);
+    l.layout().gridColumn = 1;
+    ctx.update(0);
+    REQUIRE(g.bounds().w == doctest::Approx(169.6));
+    REQUIRE(l.bounds().w == doctest::Approx(84.8));
+    const float need = l.measure({l.bounds().w, kInf}).h;
+    REQUIRE(need == doctest::Approx(2 * 16.8));
+    CHECK(l.bounds().h == doctest::Approx(need));
+    CHECK(g.bounds().h == doctest::Approx(need));
+}

@@ -358,8 +358,9 @@ from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.
   shrink. `maxSize` still caps it, a larger `minSize` wins, and when every child is at its floor
   the rest overflows and is clipped. In a `FlowGrid` it raises the minimum column width, so the
   cards drop to fewer columns before a counter is cut. In a `Grid` it keeps a stretch column (or
-  row) at least as wide as its minContent cells need, and a Grid measures each cell's height at the width its
-  columns give it, so a wrapping `Label` in a narrow column gets the lines it needs:
+  row) at least as wide as its minContent cells need, and a Grid measures each cell's height at
+  the width its columns give it, so a wrapping `Label` in a narrow column gets the lines it
+  needs:
 
   ```cpp
   auto& row = card.add<wb::Row>();

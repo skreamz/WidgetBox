@@ -387,6 +387,9 @@ void measureGridRows(GridMetrics& g, const std::vector<float>& colW, float gx, f
         for (int i = c.col; i < c.col + c.colSpan; ++i) cw += colW[static_cast<std::size_t>(i)];
         const float aw = std::max(0.f, cw - c.m.left - c.m.right);
         const auto& lp = paramsOf(*c.w);
+        // A Fill cell spanning rows sizes no row and is stretched to its rows: its height is
+        // never read, so it is not measured again.
+        if (c.rowSpan > 1 && lp.crossAlign == Align::Fill && detail::aspectOf(lp) <= 0.f) continue;
         if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
             if (!lp.preferred.h) {
                 const float w = clampTo(std::min(c.pref.w, aw), c.lim.min.w, c.lim.max.w);
@@ -415,10 +418,13 @@ Size Grid::measure(Size available) {
     auto g = gatherGrid(*this, columns_, rows_, avail);
     float w = 0, h = 0;
     for (float v : g.colContent) w += v;
-    // The heights are those the cells take at the column widths arrange gives at this width.
-    measureGridRows(g, columnWidths(g, avail.w, clean(spacing_.x)), clean(spacing_.x), avail.h);
-    for (float v : g.rowContent) h += v;
     if (g.ncols > 1) w += clean(spacing_.x) * static_cast<float>(g.ncols - 1);
+    // The heights are those the cells take at the column widths an arrange at the reported width
+    // gives (a parent that places the Grid at it, such as a Canvas, needs no more), or at the
+    // available width when that is narrower (a parent that fills it). A wider arrange gives
+    // wider columns, which need no more height.
+    measureGridRows(g, columnWidths(g, std::min(w, avail.w), clean(spacing_.x)), clean(spacing_.x), avail.h);
+    for (float v : g.rowContent) h += v;
     if (g.nrows > 1) h += clean(spacing_.y) * static_cast<float>(g.nrows - 1);
     return {w, h};
 }
