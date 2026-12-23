@@ -36,8 +36,8 @@ struct TextOptions {
     /// include it, and text laid out at its own measured width still fits. NaN or an infinity
     /// counts as 0, and other values are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing]. When
     /// wrapping, a cluster with its spacing never counts as narrower than nothing, so a negative
-    /// spacing breaks lines as if each cluster were at least 0 wide (never one cluster per line
-    /// unless the glyphs truly overlap). A provider that does not override the FontKey calls
+    /// spacing breaks lines as if each cluster were at least 0 wide (so it never breaks at every
+    /// word as a width of 0 would, unless the glyphs truly overlap). A provider that does not override the FontKey calls
     /// ignores it.
     float letterSpacing = 0;
     /// A multiplier of the font's line height: the line pitch, rounded to whole physical px, with

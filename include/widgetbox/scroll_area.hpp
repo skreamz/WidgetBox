@@ -303,7 +303,8 @@ protected:
     Vec2 pendingScrollOffset() const { return pendingOffset_ ? *pendingOffset_ : offset_; }
     /// The content viewport (contentViewportSize) an arrange at `viewport` would decide, for a
     /// subclass's arrange that needs it before calling ScrollArea::arrange. Only under Auto does
-    /// it measure the content (measureContent, once or twice); it runs no user code.
+    /// it measure the content (measureContent, once or twice); it runs no user code of its own
+    /// (a subclass's measureContent may: GridView's runs its minimum-width and height functions).
     Size contentViewportFor(Size viewport);
     /// The content viewport rect (contentViewport) an arrange at `r` would decide, as
     /// contentViewportFor does for its size.

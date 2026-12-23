@@ -39,7 +39,7 @@ class Context;
 /// Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
 /// each side. A change of the column count (a resize, setCellSize, setCellSpacing, the padding)
 /// keeps the first visible cell's grid row at the top (applied inside arrange, running no user
-/// code other than the height function).
+/// code other than the minimum-width function and the height function).
 ///
 /// Keys (while the view has focus; ItemView's modifiers: Shift extends from the anchor, Primary
 /// moves the current cell only, Multi): Left/Right move by one cell, Up/Down by a grid row,

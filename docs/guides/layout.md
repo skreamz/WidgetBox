@@ -274,15 +274,14 @@ table.setScrollbarGutter(wb::ScrollbarGutter::Stable);
 
 The room is `ScrollArea::kGutterSize` (`kBarThickness + 2 * kBarInset`), 10 layout units: off the
 content's width for the vertical bar, and off its height for the horizontal one (twice that under
-`StableBothEdges`). The bar's track
-stays where it is drawn without a gutter, so it sits in the room.
-`ScrollArea::contentViewportSize()` is the viewport less that room, as of the last layout, and
-`ScrollArea::contentViewport()` the same as a rect: the bounds' origin, moved past the leading
-room under `StableBothEdges`. The content is placed from that origin. The
-content is laid out in it: list and tree rows, a grid's columns and a table's columns (its header
-and its rows alike, so they line up) use its width. The scroll range is the content's size less
-it, and reveals place their target inside it, so a row revealed at the bottom isn't hidden under
-a horizontal bar. Use it where code used to subtract its own bar width.
+`StableBothEdges`). The bar's track stays where it is drawn without a gutter, so it sits in the
+room. `ScrollArea::contentViewportSize()` is the viewport less that room, as of the last layout,
+and `ScrollArea::contentViewport()` the same as a rect: the bounds' origin, moved past the
+leading room under `StableBothEdges`. The content is placed from that origin and laid out in
+it: list and tree rows, a grid's columns and a table's columns (its header and its rows alike,
+so they line up) use its width. The scroll range is the content's size less it, and reveals
+place their target inside it, so a row revealed at the bottom isn't hidden under a horizontal
+bar. Use it where code used to subtract its own bar width.
 
 A `TextEdit` honours the gutter too: wrapped lines break at the content viewport's width, so text
 stays out of the vertical bar's room, and a caret revealed at the bottom stays above the
