@@ -3,10 +3,10 @@
 This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
 virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
 widget, a row or a text position into view; how they keep room for their scrollbars; how a
-`FlowGrid` flows widgets into responsive columns; and how the layouts keep a widget at an aspect
-ratio. The widgets themselves (models, selection, keys)
-are in the README's sections on virtualized views and tables; the text editor's own scrolling
-is in the [TextEdit guide](text-edit.md), section 5.
+`FlowGrid` flows widgets into responsive columns; how the layouts keep a widget at an aspect
+ratio; and how a layout keeps fitting when the text grows. The widgets themselves (models,
+selection, keys) are in the README's sections on virtualized views and tables; the text
+editor's own scrolling is in the [TextEdit guide](text-edit.md), section 5.
 
 Sizes are layout units, the units of `Widget::bounds()`.
 
@@ -326,4 +326,46 @@ widget is measured as usual and its measured width gives the height, so it asks 
 size, not for all the room there is: a 100 x 100 thumbnail next to a label in a `Row` stays
 100 x 100 and leaves the label its width. Only when that size overflows the space available on
 either axis is it shrunk, keeping the ratio, to the largest box that fits. The growing happens
-when the layout places it: a stretched widget gets the largest box in its slot, as above. With both preferred axes set, the preference is used as it is.
+when the layout places it: a stretched widget gets the largest box in its slot, as above. With
+both preferred axes set, the preference is used as it is.
+
+## Text that grows
+
+A user's larger text (`ScalePreset::fontScale`, the system text size) makes every label ask for
+more room. A layout built from measured sizes follows it with no code of the app's; one built
+from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.5
+(`widgetbox_dashboard --font-scale 1.5`) with these pieces:
+
+- **Cards in a `FlowGrid`, with no fixed heights.** A row of cards is as tall as its tallest card
+  measured at its width, so cards grow with their text. Its cards stay 4, 2 or 1 to a row as the
+  window narrows: `setMinColumnWidth(250).setColumnLimits(1, 4).setColumnStep(2)`.
+- **Text that takes what its neighbours leave.** In a `Row`, a widget with `preferred.w = 0` and
+  `stretch = 1` asks for no width of its own and gets what the others leave; a wrapping `Label`
+  there takes a second line when it needs one, and the `Row` grows taller (height for width).
+  Without that, a `Row` too narrow for its children shrinks them all in proportion, and labels
+  are cut off:
+
+  ```cpp
+  auto& row = card.add<wb::Row>();
+  row.add<wb::Counter>();                      // keeps its width
+  auto& note = row.add<wb::Label>("vs previous period");
+  note.setWrap(true);
+  note.layout().preferred.w = 0;               // what the counter leaves
+  note.layout().stretch = 1;
+  ```
+
+- **A scroll area that takes what is left.** A `ScrollArea` with `stretch = 1` under a header in
+  a `Column` also gets `preferred.h = 0`: otherwise it asks for its whole content's height, and
+  the `Column` shrinks the header to make room for it.
+- **A header that moves its controls below its titles.** A two-column `FlowGrid`
+  (`setColumnLimits(1, 2)`) holding the titles and a `Row` of controls puts the controls on a
+  line of their own when both don't fit side by side.
+- **Table columns from their content.** `FitContent` columns refit when the font changes, and
+  `Stretch` columns share the rest, so no column width is written down.
+- **Margins measured from text.** A custom widget that draws text (a chart's axis labels) sizes
+  its margins with `Widget::measureText` in its own text style, in `measure()` and when it is laid
+  out, so they grow with the font scale too.
+
+The dashboard's `--exit` check measures every visible `Label` and `Counter` at the width it was
+given and fails if one needs more room than it has, or if a card's content overflows the card; its
+smoke tests run it at 1 and at 1.5.
