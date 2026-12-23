@@ -93,6 +93,24 @@ GridView& GridView::setCellSpacing(float s) {
     return *this;
 }
 
+GridView& GridView::setMinCellWidth(float w) {
+    w = finitePositiveOr0(w);
+    if (w > 0) w = std::max(w, 1.f);
+    if (w == minW_) return *this;
+    minW_ = w;
+    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    invalidateLayout();
+    return *this;
+}
+
+GridView& GridView::setCellHeightForWidth(std::function<float(float)> f) {
+    heightFor_ = std::move(f);
+    heightForW_ = -1;  // forget the old function's height
+    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    invalidateLayout();
+    return *this;
+}
+
 std::optional<std::size_t> GridView::indexOfKey(ItemKey key) const {
     if (key >= count()) return std::nullopt;
     return static_cast<std::size_t>(key);
@@ -138,29 +156,55 @@ void GridView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
     out.columnIndex = static_cast<int>(index % cols);
 }
 
-// ---- Geometry (no user code) ----
+// ---- Geometry (no user code but the height function, in cellFor) ----
 
 std::size_t GridView::columnsFor(float width) const {
+    // A minimum width counts the cells of at least that width; the cells then widen (cellFor).
+    const double minW = minW_ > 0 ? minW_ : cell_.w;
     const double avail = static_cast<double>(finitePositiveOr0(width)) - pad_.left - pad_.right + gap_;
-    const double n = std::floor(avail / (static_cast<double>(cell_.w) + gap_));
+    const double n = std::floor(avail / (minW + gap_));
     if (!(n >= 1)) return 1;
     return n >= static_cast<double>(kMaxColumns) ? kMaxColumns : static_cast<std::size_t>(n);
+}
+
+Size GridView::cellFor(float width) const {
+    Size s = cell_;
+    if (minW_ > 0) {
+        // The cells fill the row exactly: the width comes from the column count, never the
+        // count from the width, so rounding cannot lose a column.
+        const std::size_t cols = columnsFor(width);
+        const double avail = static_cast<double>(finitePositiveOr0(width)) - pad_.left - pad_.right;
+        const double w = (avail - static_cast<double>(gap_) * static_cast<double>(cols - 1)) / static_cast<double>(cols);
+        s.w = std::isfinite(w) ? std::max(static_cast<float>(w), 1.f) : 1.f;
+    }
+    if (heightFor_) {
+        if (s.w != heightForW_) {
+            const float h = heightFor_(s.w);  // user code: computes a height only
+            heightForW_ = s.w;
+            heightForH_ = std::isfinite(h) ? std::max(h, 1.f) : 1.f;
+        }
+        s.h = heightForH_;
+    }
+    return s;
 }
 
 Size GridView::contentExtent(Size viewport) const {
     const float w = finitePositiveOr0(viewport.w);
     const std::size_t cols = columnsFor(w);
     const std::size_t rows = (count() + cols - 1) / cols;
+    const double st = static_cast<double>(cellFor(w).h) + gap_;
     const double h = static_cast<double>(pad_.top) + pad_.bottom +
-                     (rows > 0 ? static_cast<double>(rows) * stride() - gap_ : 0.0);
+                     (rows > 0 ? static_cast<double>(rows) * st - gap_ : 0.0);
     return {w, static_cast<float>(h)};
 }
 
 Rect GridView::itemBox(std::size_t index, Rect contentBox) const {
     const std::size_t cols = columnsFor(contentBox.w);
+    const Size cell = cellFor(contentBox.w);
     const std::size_t row = index / cols, col = index % cols;
-    return {static_cast<float>(contentBox.x + pad_.left + static_cast<double>(col) * (cell_.w + gap_)),
-            static_cast<float>(contentBox.y + pad_.top + static_cast<double>(row) * stride()), cell_.w, cell_.h};
+    const double sx = static_cast<double>(cell.w) + gap_, sy = static_cast<double>(cell.h) + gap_;
+    return {static_cast<float>(contentBox.x + pad_.left + static_cast<double>(col) * sx),
+            static_cast<float>(contentBox.y + pad_.top + static_cast<double>(row) * sy), cell.w, cell.h};
 }
 
 std::pair<std::size_t, std::size_t> GridView::visibleRange(Rect contentBox, Rect viewport) const {
@@ -168,7 +212,7 @@ std::pair<std::size_t, std::size_t> GridView::visibleRange(Rect contentBox, Rect
     if (n == 0) return {0, 0};
     const std::size_t cols = columnsFor(contentBox.w);
     const double rows = static_cast<double>((n + cols - 1) / cols);
-    const double st = stride();
+    const double st = static_cast<double>(cellFor(contentBox.w).h) + gap_;
     const double y0 = static_cast<double>(viewport.y) - contentBox.y - pad_.top;
     const double y1 = y0 + viewport.h;
     if (!std::isfinite(y0) || !std::isfinite(y1)) return {0, 0};
@@ -195,7 +239,8 @@ void GridView::arrange(Rect r) {
     // The columns fill the content viewport: the width less a scrollbar gutter's room.
     width_ = finitePositiveOr0(contentViewportFor({r.w, r.h}).w);
     const std::size_t cols = columnsFor(width_);
-    const float st = stride();
+    const Size box = cellFor(width_);  // user code: the height function, if any
+    const float st = box.h + gap_;
     // A reflow keeps the first visible cell's grid row at the top, at the same fraction of a
     // row (no user code: the offset is a request the arrange below applies, clamped).
     if (laidOut_ && count() > 0 && lastStride_ > 0 &&
@@ -218,6 +263,7 @@ void GridView::arrange(Rect r) {
     lastGap_ = gap_;
     lastPadTop_ = pad_.top;
     cols_ = cols;
+    box_ = box;
     ItemView::arrange(r);
 }
 
@@ -354,13 +400,14 @@ void GridView::applyMarquee() {
         // The marquee in content units.
         const Rect r = spanning(marquee_->start, marquee_->pos - contentOrigin());
         const std::size_t cols = columnsFor(contentSize().w);
+        const Size cell = cellFor(contentSize().w);
         const double lastRow = static_cast<double>((n - 1) / cols);
-        const double sx = static_cast<double>(cell_.w) + gap_, sy = stride();
+        const double sx = static_cast<double>(cell.w) + gap_, sy = static_cast<double>(cell.h) + gap_;
         // The columns and rows whose cells meet [r.x, r.x + r.w] x [r.y, r.y + r.h]: a cell
         // spans [start, start + size).
-        const double c0 = std::max(0.0, std::floor((r.x - pad_.left - cell_.w) / sx) + 1);
+        const double c0 = std::max(0.0, std::floor((r.x - pad_.left - cell.w) / sx) + 1);
         const double c1 = std::min(static_cast<double>(cols - 1), std::floor((r.x + r.w - pad_.left) / sx));
-        const double r0 = std::max(0.0, std::floor((r.y - pad_.top - cell_.h) / sy) + 1);
+        const double r0 = std::max(0.0, std::floor((r.y - pad_.top - cell.h) / sy) + 1);
         const double r1 = std::min(lastRow, std::floor((r.y + r.h - pad_.top) / sy));
         if (std::isfinite(c0) && std::isfinite(c1) && std::isfinite(r0) && std::isfinite(r1) && c0 <= c1 && r0 <= r1) {
             const auto ca = static_cast<std::size_t>(c0), cb = static_cast<std::size_t>(c1);
@@ -416,6 +463,7 @@ std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
     const std::size_t n = count();
     const Vec2 o = contentOrigin();
     const std::size_t cols = columnsFor(contentSize().w);
+    const Size cell = cellFor(contentSize().w);
     const Rect cb{o.x, o.y, contentSize().w, contentSize().h};
     // A vertical line in the spacing before cell i's left edge, or after its right edge.
     auto lineAt = [&](std::size_t i, bool after) {
@@ -424,12 +472,12 @@ std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
     };
     DropPlace place;
     if (n == 0) {
-        place.box = {o.x + pad_.left, o.y + pad_.top, 0, cell_.h};
+        place.box = {o.x + pad_.left, o.y + pad_.top, 0, cell.h};
         return place;
     }
-    const double sx = static_cast<double>(cell_.w) + gap_;
+    const double sx = static_cast<double>(cell.w) + gap_;
     const double lx = static_cast<double>(p.x) - o.x - pad_.left, ly = static_cast<double>(p.y) - o.y - pad_.top;
-    const double row = std::max(0.0, std::floor(ly / stride()));
+    const double row = std::max(0.0, std::floor(ly / (static_cast<double>(cell.h) + gap_)));
     const double col = std::clamp(std::floor(lx / sx), 0.0, static_cast<double>(cols - 1));
     const double at = row * static_cast<double>(cols) + col;
     if (!std::isfinite(at) || at >= static_cast<double>(n)) {
@@ -439,7 +487,7 @@ std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
     }
     const auto i = static_cast<std::size_t>(at);
     const double x = lx - col * sx;  // inside the cell (the spacing after it: past cell.w)
-    const double w = cell_.w;
+    const double w = cell.w;
     DropSide side = x < w * 0.5 ? DropSide::Before : DropSide::After;
     if (dropOnItems()) side = x < w * 0.25 ? DropSide::Before : x >= w * 0.75 ? DropSide::After : DropSide::On;
     switch (side) {

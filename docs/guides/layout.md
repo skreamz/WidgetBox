@@ -82,6 +82,46 @@ calls `reveal` for every align. `ScrollArea`'s sends `Nearest` through `reveal` 
 other aligns itself, so a `ScrollArea` subclass (a `ListView`, a `TextEdit`) that overrides only
 `reveal` is skipped for `Start`, `Center` and `End`: override `revealRect` too to see those.
 
+## Grids
+
+A `GridView` flows its cells row by row into as many columns as fit. By default every cell is
+`cellSize()` (96 x 112), `cellSpacing()` apart (8), and the width left over at the right stays
+empty: at 600 wide with no padding, 96-wide cells and a spacing of 10, five columns take 570 and
+leave 30.
+
+`setMinCellWidth` makes the cells fill the row instead. The column count is how many cells of at
+least that width fit, and the cells widen to share the leftover:
+
+```cpp
+grid.setCellSpacing(10).setMinCellWidth(140);
+// 600 wide: floor((600 + 10) / (140 + 10)) = 4 columns,
+// each (600 - 3 * 10) / 4 = 142.5 wide; the fourth ends at 600.
+```
+
+The width is the content viewport's width less the view's padding, so a scrollbar gutter
+(below) and the padding both narrow it. A minimum wider than that gives one column as wide as
+it, and the count is never below 1. The width comes from the count, not the count from the
+width, so float rounding never loses a column, and the app needs no `- 0.01` of its own.
+`setMinCellWidth(0)`, the default, keeps the fixed `cellSize().w`.
+
+`setCellHeightForWidth` sizes the cells' height from their width, for a cover with a caption:
+
+```cpp
+grid.setCellHeightForWidth([](float w) { return w + 24; });  // a square cover, a 24 caption
+```
+
+Without it the height is `cellSize().h`. It works with the fixed width too. A result that is not
+finite, or is under 1, counts as 1. The library calls it during layout whenever the cell width
+changes, so it should only compute a height: it must not change the view or the widget tree.
+
+`cellBox()` is the cell size in use as of the last layout, for code that sizes what it draws in
+a cell (a delegate, a thumbnail request at the right resolution). `columns()` is the column
+count.
+
+When the column count or the cell height changes (a resize, a new minimum, a new gutter), the
+grid row of the first visible cell stays at the top, so the user keeps their place. The current
+cell is kept in view when one of the setters changes the geometry.
+
 ## Scrollbar gutter
 
 A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,

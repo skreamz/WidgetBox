@@ -27,7 +27,9 @@ class Context;
 /// A virtualized thumbnail grid of a ListModel's column 0 (text and icon): cells of cellSize()
 /// (default 96 x 112), cellSpacing() apart (default 8), flowed row-major inside the view's padding
 /// into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
-/// columns. Keys are the cell indices (they shift on insert and remove, as a ListView's).
+/// columns. With a minimum cell width (setMinCellWidth) the cells widen instead to fill the row
+/// exactly, and a height function (setCellHeightForWidth) can size them from their width;
+/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert and remove, as a ListView's).
 /// typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
 /// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
 /// "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view keeps its model
@@ -36,7 +38,7 @@ class Context;
 /// Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
 /// each side. A change of the column count (a resize, setCellSize, setCellSpacing, the padding)
 /// keeps the first visible cell's grid row at the top (applied inside arrange, running no user
-/// code).
+/// code other than the height function).
 ///
 /// Keys (while the view has focus; ItemView's modifiers: Shift extends from the anchor, Primary
 /// moves the current cell only, Multi): Left/Right move by one cell, Up/Down by a grid row,
@@ -82,6 +84,26 @@ public:
     /// has no effect on a grid.)
     GridView& setCellSpacing(float s);
     float cellSpacing() const { return gap_; }
+    /// The minimum cell width (default 0). Above 0, the column count is how many cells of at
+    /// least this width fit, max(1, floor((width + spacing) / (minimum + spacing))) of the width
+    /// inside the padding, and the cells widen to fill the row exactly: each is
+    /// (width - spacing * (columns - 1)) / columns wide (the whole width when the minimum is wider
+    /// than it, and at least 1). 0 keeps cellSize().w. Non-finite or negative values count as 0,
+    /// values between 0 and 1 as 1. Keeps the current cell shown and the first visible row at the
+    /// top, as setCellSize.
+    GridView& setMinCellWidth(float w);
+    /// The minimum cell width (setMinCellWidth); 0 when the cells keep cellSize().w.
+    float minCellWidth() const { return minW_; }
+    /// The cell height for a cell width (a cover and a caption: `w + captionHeight`), in place of
+    /// cellSize().h; an empty function restores cellSize().h. A result that is not finite or under
+    /// 1 counts as 1. It applies to the fixed cellSize().w as well as to a minimum cell width.
+    /// Called during layout and geometry queries, whenever the cell width changes: it must only
+    /// compute a height, not change this view or the widget tree. Keeps the current cell shown and
+    /// the first visible row at the top, as setCellSize.
+    GridView& setCellHeightForWidth(std::function<float(float)> f);
+    /// The cell size in use as of the last layout (cellSize() before it): cellSize(), or the width
+    /// filling the row (setMinCellWidth) and the height function's height (setCellHeightForWidth).
+    Size cellBox() const { return laidOut_ ? box_ : cell_; }
     /// The column count as of the last layout (1 before it): from the content viewport's width
     /// (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room, if any), the
     /// same width the cells are placed in (with horizontal scrolling the content stays that wide).
@@ -210,7 +232,10 @@ private:
     };
     /// The column count for a content width.
     std::size_t columnsFor(float width) const;
-    float stride() const { return cell_.h + gap_; }
+    /// The cell size for a content width (calls the height function; its result is cached).
+    Size cellFor(float width) const;
+    /// The grid-row stride of the cell size in use as of the last layout.
+    float stride() const { return cellBox().h + gap_; }
     /// The content box's top-left in window units at the current offset.
     Vec2 contentOrigin() const;
     bool handleMarquee(const PointerEvent& p);
@@ -227,6 +252,11 @@ private:
     ScopedConnection inserted_, removed_, changed_, reset_;
     Size cell_{96, 112};
     float gap_ = 8;
+    float minW_ = 0;
+    std::function<float(float)> heightFor_;
+    /// The height function's last call: its cell width and the height it gave (cleaned).
+    mutable float heightForW_ = -1, heightForH_ = 1;
+    Size box_{96, 112};  ///< the cell size of the last arrange
     Insets pad_{};  ///< the style's padding, as of the last measure or arrange
     std::size_t cols_ = 1;
     float width_ = 0;  ///< the viewport width of the last arrange, for a measure along an infinite width
