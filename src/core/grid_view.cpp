@@ -79,7 +79,7 @@ GridView& GridView::setCellSize(Size s) {
     s = {std::isfinite(s.w) ? std::max(s.w, 1.f) : 1.f, std::isfinite(s.h) ? std::max(s.h, 1.f) : 1.f};
     if (s == cell_) return *this;
     cell_ = s;
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -88,7 +88,7 @@ GridView& GridView::setCellSpacing(float s) {
     s = finitePositiveOr0(s);
     if (s == gap_) return *this;
     gap_ = s;
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -106,7 +106,7 @@ GridView& GridView::setMinCellWidth(float w) {
     if (w == minW_ && !minWFor_) return *this;
     minW_ = w;
     minWFor_ = nullptr;
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -115,7 +115,7 @@ GridView& GridView::setMinCellWidthFor(std::function<float()> f) {
     if (!f && !minWFor_) return *this;  // still none
     minWFor_ = std::move(f);
     minWAsked_ = 0;  // until the next layout asks the new function
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -128,7 +128,7 @@ GridView& GridView::setCellHeightForWidth(std::function<float(float)> f) {
     if (!f && !heightFor_) return *this;  // still none
     heightFor_ = std::move(f);
     heightForW_ = -1;  // forget the old function's height
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -348,7 +348,7 @@ bool GridView::handleItemKey(const KeyEvent& k) {
     case Key::PageDown: to = cur ? byRows(true, page) : 0; break;
     default: return false;
     }
-    moveCurrent(*to, m.shift, m.primary);
+    moveCurrent(*to, m.shift, m.primary, k.key == Key::PageUp || k.key == Key::PageDown);
     return true;
 }
 

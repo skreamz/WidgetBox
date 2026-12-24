@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/easing.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture_settings.hpp"
@@ -45,6 +46,17 @@ enum class ScrollbarGutter : std::uint8_t {
     /// top for the horizontal one), so the content stays centred: CSS's `scrollbar-gutter: stable
     /// both-edges`. The bar sits in the trailing room.
     StableBothEdges,
+};
+
+/// How ScrollArea::scrollTo, and the reveals and keys that smooth scrolling animates
+/// (ScrollArea::setSmoothScrolling), move to their offset: over `seconds` of the area's animation
+/// time (Widget::effectiveTimeScale), eased by `ease`. A `seconds` that is not positive and
+/// finite jumps at once.
+struct ScrollAnimation {
+    /// The duration in seconds of animation time (default 0.25).
+    float seconds = 0.25f;
+    /// The curve (default Ease::OutCubic).
+    Easing ease = Ease::OutCubic;
 };
 
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
@@ -114,6 +126,9 @@ enum class ScrollbarGutter : std::uint8_t {
 ///   scrollToChild, a reveal, hiding (the next step finds the area not visible) and destruction
 ///   stop it (so do disabling and a mouse or pen Down). While flinging, touch is claimed (claimsPointerAt) so the tap that stops a fling
 ///   reaches no child. Each step emits scrolled like any scroll.
+/// - Animated scrolling (scrollTo, setSmoothScrolling): one motion owns the offset at a time. A
+///   scrollTo animation, a fling and the overscroll spring each stop the others when they start,
+///   and the same things that stop a fling stop the animation (it keeps the offset it reached).
 ///
 /// Hover follows content moved by any scroll at the next update (as for any layout change).
 ///
@@ -155,9 +170,34 @@ public:
     ~ScrollArea() override;
 
     /// Whether a kinetic fling, or an overscroll springing back, is running. stopFling ends it,
-    /// keeping the offset (an overscroll snaps to 0).
+    /// keeping the offset (an overscroll snaps to 0); it ends a scrollTo animation too.
     bool flinging() const { return flingActive_; }
     void stopFling();
+
+    /// Scrolls to `offset` (NaN and negative values count as 0) over anim.seconds of this area's
+    /// animation time (its ticks, so Widget::setTimeScale scales it and 0 holds it), eased by
+    /// anim.ease, from the offset it has now. The target is clamped against the content again on
+    /// every frame, so content that shrinks or grows meanwhile is followed, and the last frame
+    /// lands exactly on it. Each frame emits scrolled. A new scrollTo or animated reveal retargets
+    /// it from where it is; setScrollOffset, a wheel, a key, a touch Down, a drag, a fling, a
+    /// thumb drag, an instant reveal and stopFling stop it where it is. Hiding the area lands it
+    /// on the target at once. It is instant (as setScrollOffset) when anim.seconds is not positive
+    /// and finite, under Context::reducedMotion(), outside a Context and before the first layout.
+    /// Like setScrollOffset it stops a fling, snaps an overscroll and drops pending reveals.
+    /// A subclass that overrides tick() must call ScrollArea::tick for the animation to run.
+    ScrollArea& scrollTo(Vec2 offset, ScrollAnimation anim);
+    /// Whether a scrollTo animation, or one smooth scrolling started, is running.
+    bool scrollAnimating() const { return anim_.has_value(); }
+    /// Off by default. On: the app's reveals (scrollToChild, Widget::scrollIntoView,
+    /// TextEdit::revealPosition, ItemView::scrollToIndex) and the PageUp, PageDown, Home and End
+    /// keys animate with the default ScrollAnimation, as scrollTo does (and are instant where it
+    /// would be). A page key pressed while one runs goes a page from its target. The reveals the
+    /// toolkit makes on its own stay instant: a caret move, focus following Tab or the arrows, a
+    /// selection moved by the arrow keys, a track click, keyboard avoidance and the
+    /// accessibility scroll actions.
+    ScrollArea& setSmoothScrolling(bool on);
+    /// Whether setSmoothScrolling is on.
+    bool smoothScrolling() const { return smooth_; }
 
     /// The overscroll past the content's ends, in signed layout units per axis: negative past the
     /// start, positive past the end; {0, 0} at rest. Never part of scrollOffset().
@@ -225,7 +265,8 @@ public:
     /// The gutter setScrollbarGutter set (default Overlay).
     ScrollbarGutter scrollbarGutter() const { return gutter_; }
 
-    /// Reveals `descendant` (as scrollIntoView, in this ScrollArea only): at once when it has been
+    /// Reveals `descendant` (as scrollIntoView, in this ScrollArea only; animated under
+    /// setSmoothScrolling, the request below then retargeting the animation): at once when it has been
     /// laid out, and again inside the next arrange of this ScrollArea, after the children are
     /// placed, so that a child never laid out yet (a list in a popup about to open) shows in the
     /// same layout pass. Any other scroll before that arrange cancels the request, and so does
@@ -280,6 +321,9 @@ protected:
     /// (scrollIntoView, focus moves); the other aligns are placed here.
     bool revealRect(Rect windowRect, RevealAlign align) override;
     void afterLayout() override;
+    /// Steps a scrollTo animation, then runs Widget::tick (the onTick handler). A subclass that
+    /// overrides tick() calls this one.
+    bool tick(float dt) override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     /// Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
     /// plus ScrollForward and ScrollBackward while it can scroll that way along its main axis
@@ -316,7 +360,17 @@ protected:
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
     /// would, but placing nothing now. A scrollToChild request still wins inside the arrange.
+    /// A running scroll animation is moved by the same change, so it keeps heading for the same
+    /// content (a reflow that keeps the first visible row).
     void setArrangeOffset(Vec2 offset);
+    /// For a subclass's arrange that places a reveal, before it calls ScrollArea::arrange: the
+    /// reveal's offset. That arrange animates to it (retargeting a running animation) when smooth
+    /// scrolling is on and an animation may run (as scrollTo, with the default ScrollAnimation;
+    /// the area laid out before), and else applies it as setArrangeOffset does. Runs no user code.
+    void setArrangeReveal(Vec2 offset);
+    /// Stops a scroll animation where it is, for a subclass's instant reveal (a caret move) that
+    /// must win over it. Runs no user code.
+    void stopScrollAnimation() { anim_.reset(); }
     /// Called by every user scroll (wheel, keys, a touch pan, a thumb drag or track click, a
     /// reveal, autoScroll) as it drops this area's pending requests, before the offset moves: a
     /// subclass drops its own pending scroll requests (an item view's scrollToIndex). It must run
@@ -411,6 +465,17 @@ private:
     /// pan's own test (handlePointer), and the gesture arena's turn for it (gesture.hpp, rule 7).
     bool panWouldStart(const PointerEvent& p) const;
     void clearRequest();
+    /// Whether an animation may run now: in a Context without reduced motion, laid out.
+    bool mayAnimate() const;
+    /// Whether this reveal or key animates: smoothScrolling() and mayAnimate().
+    bool smoothNow() const { return smooth_ && mayAnimate(); }
+    /// Starts (or retargets) the animation toward `target` (cleaned, clamped every frame) from
+    /// the offset now; a running one already heading there keeps going. Returns whether the
+    /// offset will change. No user code.
+    bool animateTo(Vec2 target, ScrollAnimation anim);
+    /// A user scroll's drops (userScroll's, without moving), then animateTo with the default
+    /// ScrollAnimation.
+    bool userAnimate(Vec2 target);
     void startFling(Vec2 velocity);
     void flingStep();
     void armFling();
@@ -434,6 +499,8 @@ private:
     std::optional<Vec2> pendingOffset_;  ///< setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  ///< scrollToChild's pending descendant
     RevealAlign requestAlign_ = RevealAlign::Nearest;  ///< and where it goes
+    bool requestAnimated_ = false;  ///< and whether it animates (smooth scrolling)
+    std::optional<Vec2> arrangeReveal_;  ///< setArrangeReveal's offset, for the next arrange
     ScopedConnection requestGone_;
     std::vector<Touch> touches_;
     /// The touch pointer panning, if any.
@@ -459,6 +526,15 @@ private:
     double flingLast_ = 0;
     Vec2 overscroll_{};
     Vec2 springVelocity_{};  ///< d overscroll / dt, layout units per second
+    /// The scrollTo animation: from the offset it started at to `to` (unclamped), `elapsed` of
+    /// `seconds` animation time so far.
+    struct Anim {
+        Vec2 from, to;
+        float seconds = 0, elapsed = 0;
+        Easing ease;
+    };
+    std::optional<Anim> anim_;
+    bool smooth_ = false;
 };
 
 /// @}

@@ -12,6 +12,7 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -190,7 +191,7 @@ bool Radio::handleEvent(const Event& e) {
     next->focus();
     // Used only when focus landed there (a focus handler may have moved it on).
     if (!next->hasFocus()) return false;
-    next->scrollIntoView();
+    detail::scrollIntoViewInstant(*next);
     if (!removalPendingFor(*next) && next->enabled()) next->activate();
     return true;
 }

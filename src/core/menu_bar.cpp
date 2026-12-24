@@ -304,7 +304,7 @@ void MenuBar::focusTitle(MenuBarItem& t) {
         ~Focusing() { flag = false; }
     } focusing{focusing_};
     t.focus();
-    if (t.hasFocus()) t.scrollIntoView();
+    if (t.hasFocus()) detail::scrollIntoViewInstant(t);
 }
 
 MenuBarItem* MenuBar::focusedTitle() const {

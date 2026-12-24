@@ -923,7 +923,8 @@ public:
     /// Scrolls to show p's row and x (inside the padding), placed by `align` (RevealAlign;
     /// Nearest is the least scroll), at the next layout whose view has a height: a reveal asked
     /// for before the editor has a size is kept until it has one. A user scroll,
-    /// setScrollOffset and another reveal (a caret move reveals the caret) drop it.
+    /// setScrollOffset and another reveal (a caret move reveals the caret) drop it. Under
+    /// ScrollArea::setSmoothScrolling it animates; a caret move's reveal stays instant.
     TextEdit& revealPosition(TextPosition p, RevealAlign align = RevealAlign::Nearest);
     float lineHeight() const;
 

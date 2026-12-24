@@ -1410,10 +1410,12 @@ void TextEdit::Impl::prepareArrange(Rect r) {
     // A view without a height cannot place a reveal: it waits for an arrange that can.
     const std::optional<Reveal> rv = vh > 0 ? std::exchange(reveal, std::nullopt) : std::nullopt;
     Vec2 off = self.pendingScrollOffset();
+    Vec2 anchored = off;  // the offset before the reveal (an animated reveal starts there)
     for (int pass = 0; pass < 3; ++pass) {
         rowsChanged = false;
         Vec2 o = self.pendingScrollOffset();
         if (anchor) o.y = resolveAnchor();
+        anchored = o;
         if (rv) o = revealOffset(*rv, o, vw, vh);
         const float contentH = static_cast<float>(static_cast<double>(rows.totalRows()) * lh) + pad.top + pad.bottom;
         const float y = std::clamp(std::isfinite(o.y) ? o.y : 0.f, 0.f, std::max(0.f, contentH - vh));
@@ -1422,7 +1424,14 @@ void TextEdit::Impl::prepareArrange(Rect r) {
         changed = changed || rowsChanged;
         if (!rowsChanged) break;
     }
-    if (anchor || rv) self.setArrangeOffset(off);
+    if (rv && rv->animate) {
+        // revealPosition: animated by ScrollArea::arrange under smooth scrolling.
+        if (anchor) self.setArrangeOffset(anchored);
+        self.setArrangeReveal(off);
+    } else {
+        if (rv) self.stopScrollAnimation();  // a caret reveal wins over a running animation
+        if (anchor || rv) self.setArrangeOffset(off);
+    }
     anchor.reset();
     placed = true;
     if (wrapOn && estimatedCount > 0) armRefine();

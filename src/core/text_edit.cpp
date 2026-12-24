@@ -593,7 +593,7 @@ const TextEditStats& TextEdit::stats() const { return impl_->stats; }
 void TextEdit::resetStats() { impl_->stats = {}; }
 
 TextEdit& TextEdit::revealPosition(TextPosition p, RevealAlign align) {
-    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p), false, false, align};
+    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p), false, false, align, true};
     invalidateLayout();
     return *this;
 }

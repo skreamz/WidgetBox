@@ -39,6 +39,14 @@ Vec2 cleanOffset(Vec2 v) {
     return {clean(v.x), clean(v.y)};
 }
 
+// Whether w and every ancestor are visible, in a window.
+bool visibleInWindow(const Widget& w) {
+    if (!w.window()) return false;
+    for (const Widget* x = &w; x; x = x->parent())
+        if (!x->visible()) return false;
+    return true;
+}
+
 }  // namespace
 
 ScrollArea& ScrollArea::setDirections(bool horizontal, bool vertical) {
@@ -115,6 +123,72 @@ void ScrollArea::stopMotion() {
     flingActive_ = false;
     flingVelocity_ = {};
     springVelocity_ = {};
+    anim_.reset();  // one motion owns the offset: whatever stops a fling stops a scrollTo
+}
+
+// --- Animated scrolling ----------------------------------------------------------------------
+
+bool ScrollArea::mayAnimate() const {
+    const Context* c = context();
+    return c && !c->reducedMotion() && arranged_;
+}
+
+ScrollArea& ScrollArea::setSmoothScrolling(bool on) {
+    smooth_ = on;
+    return *this;
+}
+
+ScrollArea& ScrollArea::scrollTo(Vec2 offset, ScrollAnimation anim) {
+    if (!(anim.seconds > 0) || !std::isfinite(anim.seconds) || !mayAnimate()) return setScrollOffset(offset);
+    // setScrollOffset's drops, then the animation in place of the request.
+    offsetRequested();
+    stopFling();  // a fling, a spring and a running animation; an overscroll snaps
+    clearRequest();
+    pendingOffset_.reset();
+    dropPendingReveals();
+    animateTo(offset, anim);
+    return *this;
+}
+
+bool ScrollArea::animateTo(Vec2 target, ScrollAnimation anim) {
+    const Vec2 to = cleanOffset(target);
+    if (anim_ && anim_->to == to) return clampOffset(to) != offset_;  // already heading there
+    anim_.reset();
+    if (clampOffset(to) == offset_) return false;
+    anim_ = Anim{offset_, to, anim.seconds, 0.f, anim.ease};
+    startTicking();  // the next update's animation step takes the first frame
+    return true;
+}
+
+bool ScrollArea::userAnimate(Vec2 target) {
+    stopFling();
+    clearRequest();
+    pendingOffset_.reset();
+    userScrolled();
+    return animateTo(target, ScrollAnimation{});
+}
+
+bool ScrollArea::tick(float dt) {
+    if (anim_) {
+        Anim& a = *anim_;
+        const Vec2 to = clampOffset(a.to);  // against the content as it is now
+        const Context* c = context();
+        // Hidden, or reduced motion turned on meanwhile: it lands at once.
+        bool done = !c || c->reducedMotion() || !visibleInWindow(*this);
+        if (!done) {
+            if (std::isfinite(dt) && dt > 0) a.elapsed += dt;
+            done = !(a.elapsed < a.seconds);
+        }
+        if (done) {
+            anim_.reset();
+            applyOffset(to);
+        } else {
+            const float e = a.ease(a.elapsed / a.seconds);
+            applyOffset(a.from + (to - a.from) * e);
+        }
+    }
+    const bool more = Widget::tick(dt);  // the onTick handler (it may start another scrollTo)
+    return anim_.has_value() || more;
 }
 
 void ScrollArea::stopFling() {
@@ -307,8 +381,17 @@ void ScrollArea::requestOffset(Vec2 offset) {
 }
 
 void ScrollArea::setArrangeOffset(Vec2 offset) {
-    pendingOffset_ = cleanOffset(offset);
+    const Vec2 next = cleanOffset(offset);
+    if (anim_) {
+        // A reflow keeping the first visible row: the animation heads for the same content.
+        const Vec2 d = next - pendingScrollOffset();
+        anim_->from = anim_->from + d;
+        anim_->to = cleanOffset(anim_->to + d);
+    }
+    pendingOffset_ = next;
 }
+
+void ScrollArea::setArrangeReveal(Vec2 offset) { arrangeReveal_ = cleanOffset(offset); }
 
 ScrollArea& ScrollArea::setKeyboardScroll(KeyboardScroll mode) {
     keyboardScroll_ = mode;
@@ -436,6 +519,7 @@ void ScrollArea::placeChildren() {
 }
 
 void ScrollArea::arrange(Rect r) {
+    const bool smooth = smoothNow();  // as laid out before this arrange
     r = {finiteOr0(r.x), finiteOr0(r.y), std::max(finiteOr0(r.w), 0.f), std::max(finiteOr0(r.h), 0.f)};
     const auto [room, m] = fit({r.w, r.h});
     room_ = room;
@@ -448,6 +532,17 @@ void ScrollArea::arrange(Rect r) {
     arranged_ = true;
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
     pendingOffset_.reset();
+    // A subclass's reveal (setArrangeReveal): animated from here, or applied at once.
+    if (arrangeReveal_) {
+        const Vec2 target = *arrangeReveal_;
+        arrangeReveal_.reset();
+        if (smooth) {
+            animateTo(target, ScrollAnimation{});
+        } else {
+            anim_.reset();
+            offset_ = clampOffset(target);
+        }
+    }
     // An overscroll left where the content no longer overflows (or capped by a smaller viewport).
     overscroll_ = sanitizeOverscroll(overscroll_);
     if (overscroll_.x == 0) springVelocity_.x = 0;
@@ -462,7 +557,10 @@ void ScrollArea::arrange(Rect r) {
         clearRequest();
         if (contains(*target)) {
             const Vec2 next = revealOffset(target->bounds(), requestAlign_);
-            if (next != offset_ || overscroll_ != Vec2{}) {
+            if (requestAnimated_ && smooth) {
+                animateTo(next, ScrollAnimation{});  // retargets the one scrollToChild started
+            } else if (next != offset_ || overscroll_ != Vec2{}) {
+                anim_.reset();
                 offset_ = next;
                 overscroll_ = {};  // a reveal snaps a live overscroll
                 springVelocity_ = {};
@@ -506,7 +604,11 @@ bool ScrollArea::revealRect(Rect windowRect, RevealAlign align) {
 
 bool ScrollArea::revealAt(Rect windowRect, RevealAlign align) {
     if (!arranged_) return false;
-    return userScroll(revealOffset(windowRect, align));
+    const Vec2 next = revealOffset(windowRect, align);
+    // The app's own Widget::scrollIntoView animates under smooth scrolling; the toolkit's
+    // (focus moves, keyboard avoidance) stays instant.
+    if (detail::revealAnimates() && smoothNow()) return userAnimate(next);
+    return userScroll(next);
 }
 
 ScrollArea& ScrollArea::scrollToChild(Widget& descendant, RevealAlign align) {
@@ -515,9 +617,13 @@ ScrollArea& ScrollArea::scrollToChild(Widget& descendant, RevealAlign align) {
     pendingOffset_.reset();
     request_ = &descendant;
     requestAlign_ = align;
+    requestAnimated_ = smooth_;
     requestGone_ = descendant.destroyed.connect([this] { request_ = nullptr; });
     const Rect b = descendant.bounds();
-    if (arranged_ && viewportUsable() && (b.w > 0 || b.h > 0)) applyOffset(revealOffset(b, align));
+    if (arranged_ && viewportUsable() && (b.w > 0 || b.h > 0)) {
+        if (smoothNow()) animateTo(revealOffset(b, align), ScrollAnimation{});
+        else applyOffset(revealOffset(b, align));
+    }
     invalidateLayout();  // the request is consumed by the next arrange that can place it
     return *this;
 }
@@ -634,15 +740,18 @@ bool ScrollArea::handleKey(const KeyEvent& k) {
     if (lineScroll(k.key, !k.mods.shift && !k.mods.ctrl && !k.mods.alt && !k.mods.super)) return true;
     const int axis = pageAxis();
     if (axis < 0) return false;
-    Vec2 next = offset_;
+    // Under smooth scrolling a page goes from a running animation's target, so presses add up.
+    const bool smooth = smoothNow();
+    const Vec2 base = smooth && anim_ ? clampOffset(anim_->to) : offset_;
+    Vec2 next = base;
     switch (k.key) {
-    case Key::PageDown: next = pageOffset(1); break;
-    case Key::PageUp: next = pageOffset(-1); break;
+    case Key::PageDown: setAxis(next, axis, axisOf(base, axis) + pageAmount(axis)); break;
+    case Key::PageUp: setAxis(next, axis, axisOf(base, axis) - pageAmount(axis)); break;
     case Key::Home: setAxis(next, axis, 0); break;
     case Key::End: setAxis(next, axis, axis ? content_.h : content_.w); break;
     default: return false;
     }
-    return userScroll(next);
+    return smooth ? userAnimate(next) : userScroll(next);
 }
 
 float ScrollArea::pageAmount(int axis) const {

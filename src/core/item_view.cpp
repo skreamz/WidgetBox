@@ -428,11 +428,15 @@ std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
 }
 
 ItemView& ItemView::scrollToIndex(std::size_t index, RevealAlign align) {
-    stopFling();
-    reveal_ = Reveal{index, std::nullopt, align};
+    requestReveal(index, align, true);
+    return *this;
+}
+
+void ItemView::requestReveal(std::size_t index, RevealAlign align, bool animate) {
+    stopFling();  // a running scroll animation too: the new reveal retargets it at the arrange
+    reveal_ = Reveal{index, std::nullopt, align, animate};
     recordRevealKey();
     invalidateLayout();
-    return *this;
 }
 
 void ItemView::recordRevealKey() {
@@ -559,7 +563,9 @@ void ItemView::arrange(Rect r) {
             const Rect box = itemBox(rv.index, cb);
             if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
             if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
-            setArrangeOffset(off);  // clamped by ScrollArea::arrange
+            // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
+            if (rv.animate) setArrangeReveal(off);
+            else setArrangeOffset(off);
         }
     }
     ScrollArea::arrange(r);
@@ -1192,7 +1198,7 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     return true;
 }
 
-void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
+void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool animate) {
     if (count_ == 0) return;
     index = std::min(index, count_ - 1);
     bool changed = false;
@@ -1207,7 +1213,7 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
         anchor_ = index;
     }
     cur_ = index;
-    scrollToIndex(index);
+    requestReveal(index, RevealAlign::Nearest, animate);
     announce(changed);
 }
 
@@ -1508,7 +1514,8 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     default: break;
     }
     if (to) {
-        moveCurrent(*to, m.shift, primary);
+        const bool jump = k.key == Key::Home || k.key == Key::End || k.key == Key::PageUp || k.key == Key::PageDown;
+        moveCurrent(*to, m.shift, primary, jump);
         return true;
     }
     switch (k.key) {

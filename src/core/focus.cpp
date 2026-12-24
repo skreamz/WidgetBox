@@ -18,6 +18,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -328,7 +329,7 @@ bool Window::navigateTab(bool backwards) {
 // Focus handlers may move focus elsewhere: only a widget that kept it is revealed.
 void Window::focusAndReveal(Widget* w) {
     setFocus(w);
-    if (w && focused_ == w) w->scrollIntoView();
+    if (w && focused_ == w) detail::scrollIntoViewInstant(*w);
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
@@ -773,7 +774,7 @@ bool Window::focusFirstForPlayer(int player, Widget& scope) {
     for (Widget* x : list) {
         if (x == &scope || !detail::within(x, scope) || x->skipsTab() || !x->drawn()) continue;
         putPlayerFocus(player, x);
-        x->scrollIntoView();
+        detail::scrollIntoViewInstant(*x);
         return true;
     }
     return false;
@@ -787,7 +788,7 @@ bool Window::navigatePlayer(int player, Widget& scope, Widget& from, Vec2 dir) {
     if (list.empty()) return false;
     auto land = [&](Widget& to) {
         putPlayerFocus(player, &to);
-        to.scrollIntoView();
+        detail::scrollIntoViewInstant(to);
         return true;
     };
     // A neighbour link (or block), as followNeighbor: the target, or its first candidate.

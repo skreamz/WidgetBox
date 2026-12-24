@@ -568,7 +568,7 @@ bool Toolbar::handleEvent(const Event& e) {
     if (Context* ctx = context()) guard.emplace(*ctx);
     target->focus();
     if (!target->hasFocus()) return false;
-    target->scrollIntoView();
+    detail::scrollIntoViewInstant(*target);
     return true;
 }
 

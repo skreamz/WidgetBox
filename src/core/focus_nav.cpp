@@ -10,6 +10,7 @@
 
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -230,7 +231,7 @@ bool Window::followNeighbor(Widget& from, NavDirection d) {
     if (!t || t == focused_ || t->window_ != this) return false;
     Widget* const before = focused_;
     if (t->enterFocus()) {
-        if (focused_) focused_->scrollIntoView();
+        if (focused_) detail::scrollIntoViewInstant(*focused_);
         return true;
     }
     // A focus handler moved focus elsewhere: the move is spent.

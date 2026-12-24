@@ -20,6 +20,7 @@
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -723,7 +724,31 @@ bool Widget::translateChildren(Vec2 delta) {
     return true;
 }
 
+namespace {
+// Whether the scrollIntoView running now animates (UI thread only), and how many toolkit reveals
+// (scrollIntoViewInstant) enclose it.
+bool gRevealAnimates = false;
+int gInstantReveals = 0;
+}  // namespace
+
+bool detail::revealAnimates() { return gRevealAnimates; }
+
+void detail::scrollIntoViewInstant(Widget& w, RevealAlign align) {
+    struct Scope {
+        Scope() { ++gInstantReveals; }
+        ~Scope() { --gInstantReveals; }
+    } scope;
+    w.scrollIntoView(align);
+}
+
 void Widget::scrollIntoView(RevealAlign align) {
+    // The app's call animates in a ScrollArea with smooth scrolling (revealAt reads the flag);
+    // restored on the way out, a nested call and an exception included.
+    struct Mode {
+        bool saved = gRevealAnimates;
+        ~Mode() { gRevealAnimates = saved; }
+    } mode;
+    gRevealAnimates = gInstantReveals == 0;
     // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
     const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
     // Where it is drawn: its rect goes through its own render transform and those of the

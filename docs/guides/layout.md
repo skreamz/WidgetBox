@@ -43,7 +43,8 @@ Along each axis that scrolls:
 
 The offset is then clamped to the content, so a target near either end stops short of the place
 asked for: `Center` on a list's last row shows the last page, with that row at the bottom.
-A reveal jumps; it does not animate. It snaps a live overscroll (a bounce or stretch) back.
+A reveal jumps, unless the ScrollArea has smooth scrolling on (below). It snaps a live overscroll
+(a bounce or stretch) back.
 
 ### Reveals that wait for layout
 
@@ -69,6 +70,48 @@ A waiting request is dropped by:
 - another reveal on the same view, which replaces it (a TextEdit's caret move reveals the caret);
 - for an item view, a model reset or `setModel`, because each row may hold other data then;
 - for `scrollToChild`, the descendant's destruction.
+
+### Smooth scrolling
+
+`ScrollArea::scrollTo(offset, wb::ScrollAnimation{seconds, ease})` animates to an offset. The
+default `ScrollAnimation{}` takes 0.25 s with `wb::Ease::OutCubic`. Each frame emits `scrolled`,
+and `scrollAnimating()` says whether one runs.
+
+```cpp
+area.scrollTo({0, 0}, wb::ScrollAnimation{});                     // back to the top
+area.scrollTo({0, 1200}, wb::ScrollAnimation{0.5f, wb::Ease::InOutCubic});
+```
+
+`setSmoothScrolling(true)` (off by default) makes the app's reveals animate the same way:
+`scrollToChild`, `Widget::scrollIntoView`, `ItemView::scrollToIndex` and
+`TextEdit::revealPosition`. The PageUp, PageDown, Home and End keys animate too. A page key
+pressed while one runs goes a page past where it was heading, so quick presses add up.
+
+The reveals the toolkit makes by itself stay instant even with smooth scrolling on. Those are a
+caret move in a text editor, focus following Tab or the arrows, a selection moved by the arrow
+keys, a scrollbar track click, keyboard avoidance and the accessibility scroll actions.
+
+One motion owns the offset at a time:
+
+- A new `scrollTo` or animated reveal starts from where the running one has got to and heads for
+  the new target.
+- `setScrollOffset`, the wheel, a key, a touch, a drag, a fling, a scrollbar drag, an instant
+  reveal and `stopFling()` stop it where it is.
+- Starting an animation stops a fling and snaps an overscroll.
+
+The target is clamped against the content again on every frame. If the content shrinks or grows
+meanwhile, the animation follows it, and the last frame lands exactly on the target.
+
+The animation runs on the area's animation time, so `Widget::setTimeScale` on it or an ancestor
+scales it, and a scale of 0 holds it where it is. Once it ends, nothing ticks and nothing keeps
+the app awake. Hiding the area lands it on its target at once, and destroying it ends it.
+
+The jump is instant when the seconds are not positive and finite, under
+`Context::reducedMotion()`, and before the area's first layout (as `setScrollOffset`).
+
+A `ScrollArea` subclass that overrides `tick()` must call `ScrollArea::tick` for the animation
+to run. One that places its own reveals in `arrange` passes the offset to
+`setArrangeReveal` (animated when smooth scrolling allows) instead of `setArrangeOffset`.
 
 ### A widget that scrolls its own way
 

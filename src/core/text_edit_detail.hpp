@@ -460,6 +460,7 @@ struct TextEdit::Impl {
         TextPosition pos;
         bool trailing = false, preedit = false;
         RevealAlign align = RevealAlign::Nearest;
+        bool animate = false;  // revealPosition's: smooth scrolling may animate it
     };
     std::optional<Reveal> reveal;
     // Wrapping: whether the row map holds wrapped counts, and the text box width they are for.

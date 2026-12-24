@@ -20,6 +20,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -584,7 +585,7 @@ MenuItem* Menu::pageTarget(const MenuItem* from, int dir) const {
 
 void Menu::focusItem(MenuItem& it) {
     it.focus();  // focus handlers are user code
-    if (it.hasFocus()) it.scrollIntoView();
+    if (it.hasFocus()) detail::scrollIntoViewInstant(it);
 }
 
 void Menu::activateItem(MenuItem& it, bool fromKeyboard) {

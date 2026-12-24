@@ -871,8 +871,10 @@ public:
     /// mapped through the render transforms of the widget and of the widgets between it and that
     /// ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
     /// ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
-    /// focus navigation call it (and move focus by where widgets are drawn). `align` places the
-    /// widget in each ancestor (RevealAlign).
+    /// focus navigation reveal the same way (and move focus by where widgets are drawn). `align`
+    /// places the widget in each ancestor (RevealAlign). This call animates in a ScrollArea with
+    /// smooth scrolling on (ScrollArea::setSmoothScrolling); focus navigation's reveals stay
+    /// instant.
     void scrollIntoView(RevealAlign align = RevealAlign::Nearest);
 
     /// Includes Disabled when the widget is effectively disabled.
