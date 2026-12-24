@@ -186,3 +186,21 @@ The budget is the HUD guide's: 1 ms of CPU a frame for update, prepare and rende
 - **On CI** the emulator renders in software (SwiftShader), where the blur runs about one frame a second, so the Android smoke runs the game at half the display's size and density (layout is density-scaled, so it is unchanged). Native-resolution behaviour on a device is not covered there. See the [mobile guide](mobile.md), section 9, for what the smoke checks.
 
 The tests to read are `test_flow.cpp` (the screens and their transitions, including that a pause push relayouts only the pause screen), `test_hud.cpp`, `test_input.cpp`, `test_inventory.cpp`, `test_chat.cpp`, `test_theme.cpp` (the theme loads with no diagnostics and every named texture resolves) and `test_scene.cpp`, all in `tests/examples/game_ui/`; the smoke ctests are `example_game_ui_smoke` (headless), `example_game_ui_sdl3_smoke` and `example_game_ui_vulkan_smoke`.
+
+## 10. Timers
+
+Timers run on the app clock, `Context::time()`: the sum of the `dt` passed to `update()`, real elapsed time. No time scale touches them, so a paused game (`Animator::setTimeScale(0)`) still runs its menus' timers; per-frame work that should pause with the game belongs in a widget tick or the game's own update instead. A timer fires inside `update()`, never in layout or paint, and firing does not request a redraw by itself.
+
+- **One-shot.** `ctx.addTimer(seconds, fn)` runs `fn` once, in the first update at or past its due time, and returns a `TimerId` for `cancelTimer`.
+- **Repeating.** `ctx.addRepeatingTimer(interval, fn)` runs `fn` every `interval` seconds until `cancelTimer` (also from inside `fn`). It does not drift: each due time is the last one plus the interval, not the fire time plus the interval, so a clock that ticks every second stays on the second whatever the frame rate. After a long stall (a large `dt`) it fires once and skips the periods it missed; it never fires twice in one update. An interval that is not positive and finite returns `TimerId::Invalid`.
+- **`wb::Timer`** (`widgetbox/timer.hpp`) owns one schedule and cancels it in its destructor, so a screen that owns a `Timer` member can be destroyed with the timer pending. `start(seconds, fn)` and `startRepeating(interval, fn)` replace whatever was scheduled; `stop()`, `active()` and `remaining()` do what they say. It is move-only, and a moved-from `Timer` is stopped. The callback may stop, restart, move or destroy its own `Timer`. A `Timer` must not outlive its Context.
+- **Debounce with `restart()`.** `restart()` starts the last schedule again from now with the same delay and callback. Calling it on every change makes the work run once, `delay` seconds after the last change:
+
+```cpp
+// search_ is a wb::Timer member of the screen, constructed with the Context.
+search_.start(0.3, [this] { runSearch(field_->text()); });  // the delay and the callback
+search_.stop();                                              // nothing pending yet
+field_->changed.connect([this](const std::string&) { search_.restart(); });
+```
+
+`Context::timeUntilNextTimer()` includes every pending timer, repeating ones and `wb::Timer`s too, so a host that sleeps until it (as `wb::App` does) wakes for them on time.

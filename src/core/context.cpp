@@ -574,16 +574,45 @@ TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
     return id;
 }
 
+TimerId Context::addRepeatingTimer(double intervalSeconds, std::function<void()> fn) {
+    if (!fn) return TimerId::Invalid;
+    if (!(intervalSeconds > 0) || !std::isfinite(intervalSeconds)) return TimerId::Invalid;
+    if (!std::isfinite(time_ + intervalSeconds)) return TimerId::Invalid;
+    auto seq = nextTimerSeq_++;
+    auto id = static_cast<TimerId>(seq);
+    timers_.push_back({id, time_ + intervalSeconds, seq, std::move(fn), intervalSeconds});
+    return id;
+}
+
 void Context::cancelTimer(TimerId id) {
     if (id == TimerId::Invalid) return;
-    std::erase_if(timers_, [&](const Timer& t) { return t.id == id; });
+    std::erase_if(timers_, [&](const TimerEntry& t) { return t.id == id; });
 }
+
+std::optional<double> Context::timerDue(TimerId id) const {
+    if (id == TimerId::Invalid) return std::nullopt;
+    for (const TimerEntry& t : timers_)
+        if (t.id == id) return t.due;
+    return std::nullopt;
+}
+
+namespace {
+// A repeating timer's next due time after firing at `now`: due plus whole intervals, the first
+// one past now (one fire per update, the missed periods skipped). Always > now.
+double nextRepeatDue(double due, double interval, double now) {
+    double next = due + interval;
+    if (next <= now) next = due + (std::floor((now - due) / interval) + 1.0) * interval;
+    if (!(next > now)) next = now + interval;  // rounding
+    if (!(next > now)) next = std::nextafter(now, std::numeric_limits<double>::infinity());  // tiny interval
+    return next;
+}
+}  // namespace
 
 std::optional<double> Context::timeUntilNextTimer() const {
     std::optional<double> next = animator_.core().nextWork();
     if (timers_.empty()) return next;
     double due = timers_.front().due;
-    for (const Timer& t : timers_) due = std::min(due, t.due);
+    for (const TimerEntry& t : timers_) due = std::min(due, t.due);
     const double timer = std::max(0.0, due - time_);
     return next ? std::min(*next, timer) : timer;
 }
@@ -624,9 +653,26 @@ void Context::update(double dtSeconds) {
                     best = it;
             }
             if (best == timers_.end()) break;
-            auto fn = std::move(best->fn);
-            timers_.erase(best);
-            fn();
+            if (best->interval > 0) {
+                // Repeating: the entry stays (so fn can cancel it) with its next due time, past
+                // time_, so it fires once in this update. fn is held here while it runs and put
+                // back after, unless fn cancelled the timer; an exception puts it back too.
+                best->due = nextRepeatDue(best->due, best->interval, time_);
+                struct PutBack {
+                    std::vector<TimerEntry>& timers;
+                    TimerId id;
+                    std::function<void()> fn;
+                    ~PutBack() {
+                        for (TimerEntry& t : timers)
+                            if (t.id == id) { t.fn = std::move(fn); break; }
+                    }
+                } held{timers_, best->id, std::move(best->fn)};
+                held.fn();
+            } else {
+                auto fn = std::move(best->fn);
+                timers_.erase(best);
+                fn();
+            }
         }
         // Texture names, then windowScalesChanged (texture_names.cpp): after jobs and timers,
         // before styles, so a re-resolved skin or a re-parsed theme paints in this update.

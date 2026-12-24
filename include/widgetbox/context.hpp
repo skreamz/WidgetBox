@@ -42,6 +42,7 @@ namespace wb {
 /// @{
 
 class Context;
+class Timer;
 class Popup;
 class ScrollArea;
 class WorldScreen;
@@ -1303,7 +1304,10 @@ public:
     void announce(std::string text, AccessLive live = AccessLive::Polite);
     std::string dumpAccessibilityTree(WindowId w) const;
     ///@}
-    /// Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
+    /// Timers run on the app clock, time(): real elapsed time, never scaled by
+    /// Animator::setTimeScale. addTimer's timers are one-shot (addRepeatingTimer repeats; the
+    /// wb::Timer object in widgetbox/timer.hpp wraps both and cancels itself when destroyed).
+    /// A timer that re-adds itself skips the periods missed after a large
     /// dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     /// Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
     /// A NaN or negative delay counts as 0. An empty fn, or a delay for which time() + delay is not finite,
@@ -1311,7 +1315,15 @@ public:
     /// Due timers fire in due order, ties by creation order. A timer added by a timer callback
     /// fires no earlier than the next update(). UI thread only. ~Context drops pending timers.
     TimerId addTimer(double delaySeconds, std::function<void()> fn);
-    /// Ignores unknown or already-fired ids.
+    /// Runs fn every intervalSeconds of time(), first at time() now plus the interval. Drift-free:
+    /// each due time is the last due time plus the interval, not the fire time plus the interval.
+    /// After a large dt it fires once and skips the periods it missed (the next due time is the
+    /// first one past time()), so it fires at most once per update(). Ordered with the one-shot
+    /// timers by due time, then creation. fn may cancel the timer (cancelTimer, also from inside
+    /// fn) and may add timers. Returns Invalid for an interval that is not positive and finite,
+    /// or one for which time() + interval is not finite, and for an empty fn. UI thread only.
+    TimerId addRepeatingTimer(double intervalSeconds, std::function<void()> fn);
+    /// Ignores unknown or already-fired ids. Stops a repeating timer, also from inside its own fn.
     void cancelTimer(TimerId id);
     /// Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers
     /// and no animation work. Animations count too: a delayed instance's start (its remaining
@@ -1846,6 +1858,7 @@ private:
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
+    friend class Timer;  // timerDue
     /// @endcond
 
     struct Texture {
@@ -2042,13 +2055,16 @@ private:
     std::vector<std::function<void()>> postQueue_;
     /// Guarded by postMutex_. post() copies the pointer under the lock and calls it after.
     std::shared_ptr<const std::function<void()>> wakeHook_;
-    struct Timer {
+    struct TimerEntry {
         TimerId id;
         double due;
         std::uint64_t seq;
-        std::function<void()> fn;
+        std::function<void()> fn;  ///< empty while a repeating timer's fn runs (update holds it)
+        double interval = 0;       ///< > 0: repeating (addRepeatingTimer)
     };
-    std::vector<Timer> timers_;
+    /// A pending timer's due time (wb::Timer::remaining), or nullopt for an unknown id.
+    std::optional<double> timerDue(TimerId id) const;
+    std::vector<TimerEntry> timers_;
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
     double doubleClickInterval_ = 0.5;
