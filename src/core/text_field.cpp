@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -599,7 +600,7 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind) {
     std::string gated(in);
     const detail::GateResult verdict = gate(a, b, gated);
     if (verdict == detail::GateResult::Refused) {
-        rejected.emit();
+        emitRejected();
         return false;
     }
     const std::string_view insert = gated;
@@ -612,7 +613,7 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind) {
     restartBlink();
     invalidatePaint();
     emitChanged();
-    if (verdict == detail::GateResult::Trimmed) rejected.emit();
+    if (verdict == detail::GateResult::Trimmed) emitRejected();
     return true;
 }
 
@@ -677,7 +678,7 @@ void TextField::replaceAllAsPaste(std::string_view text) {
     if (!in.empty() && in != text_) {
         std::string probe = in;
         if (gate(0, text_.size(), probe) == detail::GateResult::Refused) {
-            rejected.emit();
+            emitRejected();
             return;
         }
     }
@@ -685,6 +686,17 @@ void TextField::replaceAllAsPaste(std::string_view text) {
     setSelection(0, text_.size());
     if (!in.empty() && in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
     else replaceSelection(in, EditKind::Other);
+}
+
+void TextField::emitRejected() {
+    // A scope of its own: a feedback handler's removal waits until `rejected` has run, whichever
+    // path refused the edit.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Error, this);
+    }
+    rejected.emit();
 }
 
 // A copy: a handler that calls setText must not change what later handlers receive.
@@ -1129,7 +1141,7 @@ bool TextField::dropInsert(std::size_t at, std::string in) {
     // The gate first: a refused drop leaves the selection, the composition and the focus.
     const detail::GateResult verdict = gate(at, at, in);
     if (verdict == detail::GateResult::Refused) {
-        rejected.emit();
+        emitRejected();
         return false;
     }
     abandonComposition();
@@ -1144,7 +1156,7 @@ bool TextField::dropInsert(std::size_t at, std::string in) {
     restartBlink();
     invalidatePaint();
     emitChanged();
-    if (verdict == detail::GateResult::Trimmed) rejected.emit();
+    if (verdict == detail::GateResult::Trimmed) emitRejected();
     return true;
 }
 
@@ -1161,7 +1173,7 @@ bool TextField::dropMove(std::size_t at) {
     }
     // A move must pass untrimmed: a trim would lose the text it deletes.
     if (gateEdits(edits) != detail::GateResult::Accepted) {
-        rejected.emit();
+        emitRejected();
         return false;
     }
     abandonComposition();

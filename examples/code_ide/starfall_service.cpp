@@ -169,8 +169,6 @@ wb::code::Diagnostic unknownMember(std::size_t line, std::size_t b, std::size_t 
 
 }  // namespace
 
-StarfallService::~StarfallService() { ctx_.cancelTimer(timer_); }
-
 unsigned StarfallService::features() const {
     return wb::code::FeatureCompletion | wb::code::FeatureHover | wb::code::FeatureDiagnostics;
 }
@@ -179,18 +177,13 @@ void StarfallService::open(const std::shared_ptr<const wb::code::DocumentInfo>& 
     doc_ = doc;
     sink_ = &sink;
     changed_ = doc->document->changed.connect([this](const wb::TextChange&) {
-        ctx_.cancelTimer(timer_);
-        timer_ = ctx_.addTimer(kPublishDelaySeconds, [this] {
-            timer_ = wb::TimerId::Invalid;
-            publish();
-        });
+        timer_.start(kPublishDelaySeconds, [this] { publish(); });
     });
     publish();
 }
 
 void StarfallService::close(const wb::code::DocumentInfo&) {
-    ctx_.cancelTimer(timer_);
-    timer_ = wb::TimerId::Invalid;
+    timer_.stop();
     changed_.disconnect();
     sink_ = nullptr;
     doc_.reset();

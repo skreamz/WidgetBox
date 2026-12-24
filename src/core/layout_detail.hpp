@@ -89,4 +89,12 @@ inline float revealAxis(float offset, float view, float viewLen, float pos, floa
     return offset;
 }
 
+// Whether the reveal being asked for now comes from the app's own Widget::scrollIntoView, which
+// a ScrollArea with smooth scrolling animates (widget.cpp). False outside scrollIntoView and
+// inside scrollIntoViewInstant.
+bool revealAnimates();
+// Widget::scrollIntoView for the toolkit's own reveals (focus moved by keys, a radio or menu
+// item made current): always instant, whatever the ScrollAreas' smooth scrolling says.
+void scrollIntoViewInstant(Widget& w, RevealAlign align = RevealAlign::Nearest);
+
 }  // namespace wb::detail

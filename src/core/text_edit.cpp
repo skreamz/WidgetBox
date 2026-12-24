@@ -19,10 +19,12 @@ namespace wb {
 
 namespace {
 
-// "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 12> kParts{
+// "track" was appended in 3d, "refresh" (ScrollArea's pull-to-refresh indicator) in batch 9: the
+// indices of the earlier parts never change.
+constexpr std::array<std::string_view, 13> kParts{
     "thumb",  "selection",   "placeholder",         "current-line", "find-match", "find-current",
-    "gutter", "line-number", "line-number-current", "fold-marker",  "fold",       "track"};
+    "gutter", "line-number", "line-number-current", "fold-marker",  "fold",       "track",
+    "refresh"};
 
 // Where a position lands after a change: unchanged before it, moved with the text after it, the
 // change's start inside a removed range. At the exact insertion point of a pure insertion it
@@ -593,7 +595,7 @@ const TextEditStats& TextEdit::stats() const { return impl_->stats; }
 void TextEdit::resetStats() { impl_->stats = {}; }
 
 TextEdit& TextEdit::revealPosition(TextPosition p, RevealAlign align) {
-    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p), false, false, align};
+    impl_->reveal = Impl::Reveal{impl_->doc->clamp(p), false, false, align, true};
     invalidateLayout();
     return *this;
 }
@@ -974,7 +976,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     trailing.assign(sels.size(), 0);
     normalize();
     doc->setUndoSelectionsAfter(sels);
-    self.revealPosition(sels[primary].caret);
+    revealInstant(sels[primary].caret);
     restartBlink();
     self.invalidatePaint();
     editedPending = true;
@@ -1193,7 +1195,7 @@ bool TextEdit::Impl::undoRedo(bool redo) {
     sticky.assign(sels.size(), kUnset);
     trailing.assign(sels.size(), 0);
     normalize();
-    self.revealPosition(sels[primary].caret);
+    revealInstant(sels[primary].caret);
     restartBlink();
     self.invalidatePaint();
     return true;
@@ -1202,7 +1204,11 @@ bool TextEdit::Impl::undoRedo(bool redo) {
 void TextEdit::Impl::flushEdited() {
     const std::weak_ptr<int> token = alive;
     if (std::exchange(editedPending, false)) self.edited.emit();
-    if (!token.expired() && std::exchange(rejectedPending, false)) self.rejected.emit();
+    if (!token.expired() && std::exchange(rejectedPending, false)) {
+        // Error, then rejected unless a handler destroyed the editor.
+        if (Context* c = self.context()) c->emitFeedback(UiFeedback::Error, &self);
+        if (!token.expired()) self.rejected.emit();
+    }
 }
 
 // ---- IME composition --------------------------------------------------------------------------
@@ -1829,7 +1835,10 @@ bool TextEdit::handleEvent(const Event& e) {
         if (!token.expired() && pointerMove) pointerMoved.emit(pointerAt);
         if (!token.expired() && selectionMoved) selectionChanged.emit();
         if (wasEdited && !token.expired()) edited.emit();
-        if (wasRejected && !token.expired()) rejected.emit();
+        if (wasRejected && !token.expired()) {
+            if (Context* c = context()) c->emitFeedback(UiFeedback::Error, this);
+            if (!token.expired()) rejected.emit();
+        }
         if (foldsInput && !token.expired()) foldsChanged.emit();
     } catch (...) {
         emitPress();
@@ -2801,7 +2810,7 @@ bool TextEdit::performAccessibilityAction(AccessAction action, const AccessArgs&
             };
             const TextSelection s{positionAt(args.selectionStart), positionAt(args.selectionEnd)};
             setSelection(s);
-            revealPosition(s.caret);
+            d.revealInstant(s.caret);
         });
         return true;
     }

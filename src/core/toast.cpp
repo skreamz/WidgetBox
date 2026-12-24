@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include "animation_detail.hpp"
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
@@ -298,7 +299,9 @@ void Toast::close() {
     Context::DispatchGuard guard(*c);  // the toast stays alive until the handlers have run
     closed.emit();
     Widget* p = parent();
-    remove(Transition::Immediate);  // deferred by the guard
+    // Deferred by the guard. With its own on-disappear (detail::overlayExit) it is hidden now (the
+    // stack restacks without it) and removed when its ghost's exit ends.
+    remove(detail::overlayExit(*this) ? Transition::Animated : Transition::Immediate);
     if (auto* s = dynamic_cast<ToastStack*>(p); s && parent() == s) s->promote();
 }
 

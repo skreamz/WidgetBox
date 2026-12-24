@@ -866,7 +866,8 @@ void ColorPicker::commitHex() {
     if (text == hexShown_) return;
     const std::optional<ColorF> c = parseHexColor(text);
     if (!c) {
-        showHex();  // reverts, with no signal
+        showHex();  // reverts, with no signal but the refused commit's Error (the hex field's)
+        if (Context* ctx = context()) ctx->emitFeedback(UiFeedback::Error, hex_);
         return;
     }
     ColorF b = *c;

@@ -139,6 +139,10 @@ private:
 /// go when their item or this menu goes, and move with this menu to another window. Hovering a
 /// submenu item opens it after kSubmenuDelay seconds; hovering another item closes it at once.
 ///
+/// Closing plays a theme's "Menu" on-disappear as an exit, as Popup's Exit animation describes:
+/// a whole chain closes with each menu's ghost, and a secondary press that closes it still opens
+/// the next context menu at once.
+///
 /// Keys bubbled from the focused item (or reaching the focused Menu): Right opens the item's
 /// submenu on its first item; Left in a submenu closes it and focuses its item. Left on a root
 /// menu, or Right on an item without a submenu, emits navigateOut(Left or Right) from the chain root

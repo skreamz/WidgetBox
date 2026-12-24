@@ -15,7 +15,8 @@ namespace wb {
 namespace {
 
 // "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 4> kParts{"thumb", "marquee", "dropIndicator", "track"};
+// "refresh" (batch 9) appended: ScrollArea's pull-to-refresh indicator.
+constexpr std::array<std::string_view, 5> kParts{"thumb", "marquee", "dropIndicator", "track", "refresh"};
 constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
 
 float finitePositiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
@@ -79,7 +80,7 @@ GridView& GridView::setCellSize(Size s) {
     s = {std::isfinite(s.w) ? std::max(s.w, 1.f) : 1.f, std::isfinite(s.h) ? std::max(s.h, 1.f) : 1.f};
     if (s == cell_) return *this;
     cell_ = s;
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -88,7 +89,7 @@ GridView& GridView::setCellSpacing(float s) {
     s = finitePositiveOr0(s);
     if (s == gap_) return *this;
     gap_ = s;
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -106,7 +107,7 @@ GridView& GridView::setMinCellWidth(float w) {
     if (w == minW_ && !minWFor_) return *this;
     minW_ = w;
     minWFor_ = nullptr;
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -115,7 +116,7 @@ GridView& GridView::setMinCellWidthFor(std::function<float()> f) {
     if (!f && !minWFor_) return *this;  // still none
     minWFor_ = std::move(f);
     minWAsked_ = 0;  // until the next layout asks the new function
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -128,7 +129,7 @@ GridView& GridView::setCellHeightForWidth(std::function<float(float)> f) {
     if (!f && !heightFor_) return *this;  // still none
     heightFor_ = std::move(f);
     heightForW_ = -1;  // forget the old function's height
-    if (const std::optional<std::size_t> c = currentIndex()) ItemView::scrollToIndex(*c);
+    if (const std::optional<std::size_t> c = currentIndex()) requestReveal(*c, RevealAlign::Nearest, false);
     invalidateLayout();
     return *this;
 }
@@ -348,7 +349,7 @@ bool GridView::handleItemKey(const KeyEvent& k) {
     case Key::PageDown: to = cur ? byRows(true, page) : 0; break;
     default: return false;
     }
-    moveCurrent(*to, m.shift, m.primary);
+    moveCurrent(*to, m.shift, m.primary, k.key == Key::PageUp || k.key == Key::PageDown);
     return true;
 }
 
@@ -377,7 +378,10 @@ bool GridView::handleEvent(const Event& e) {
         case GamepadButton::DPadDown: k = Key::Down; break;
         default: break;
         }
-        if (k != Key::Unknown) return handleItemKey(KeyEvent{k, true, false, {}});
+        if (k != Key::Unknown) {
+            const KeyMove nav(*this);
+            return handleItemKey(KeyEvent{k, true, false, {}});
+        }
     }
     return ItemView::handleEvent(e);
 }

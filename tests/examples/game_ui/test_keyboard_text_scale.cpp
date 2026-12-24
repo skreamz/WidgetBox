@@ -1,6 +1,6 @@
 // The game UI's chat and lobby screens under the on-screen keyboard and at large system text, and
-// the HUD's opt-out of the system text size (Layer 4c Task 9). The window is the phone the smoke
-// run reports, 411 x 842.
+// the HUD's fixed text size (Layer 4c Task 9; Widget::setFixedTextSize since gap batch 9). The
+// window is the phone the smoke run reports, 411 x 842.
 #include <cstddef>
 #include <optional>
 #include <vector>
@@ -9,6 +9,7 @@
 
 #include "core/screens/chat_panel.hpp"
 #include "core/screens/lobby_screen.hpp"
+#include "core/screens/main_menu.hpp"
 #include "game_fixture.hpp"
 #include "glyph_bounds.hpp"
 
@@ -129,23 +130,34 @@ TEST_CASE("the lobby paints no glyph outside its widget at text scale 1, 1.3 and
     checkTextScales(f, *f.ui.lobby());
 }
 
-TEST_CASE("a game that opted out keeps the hud's layout at any system text scale") {
+TEST_CASE("the fixed-size hud keeps its layout at any system text scale while the menus follow it") {
     GameFixture base;  // the desktop: no system text size
     toPhone(base);
     base.toHud();
-    // A phone platform follows the system text size, here 2, before the game starts; the
-    // GameUi opts out (game::useFixedTextSize), as games often do.
+    // A phone platform follows the system text size, here 2, before the game starts. The menus
+    // follow it; the HUD (and its terminal's window) keeps fixed glyphs, as games often do
+    // (Widget::setFixedTextSize).
     GameFixture phone(game::test::PhoneTextScale{2});
     REQUIRE(phone.phoneText);
     toPhone(phone);
+    REQUIRE(phone.ui.mainMenu());
+    CHECK(phone.ctx.textScaleSettings().followSystem);
+    CHECK(phone.ctx.fontFactor() == 2);
+    CHECK(phone.ui.mainMenu()->play().fontFactor() == 2);
     phone.toHud();
     CHECK(phone.ctx.systemTextScale() == 2);
-    CHECK_FALSE(phone.ctx.textScaleSettings().followSystem);
-    CHECK(phone.ctx.fontFactor() == 1);
+    CHECK(phone.hud().fixedTextSize());
+    CHECK(phone.hud().fontFactor() == 1);
+    REQUIRE(phone.ui.terminalWindow());
+    CHECK(phone.ui.terminalWindow()->root().fontFactor() == 1);
     CHECK(base.ctx.fontFactor() == 1);
-    const std::vector<wb::Rect> a = boundsOf(base.win.root()), b = boundsOf(phone.win.root());
+    const std::vector<wb::Rect> a = boundsOf(base.hud()), b = boundsOf(phone.hud());
     REQUIRE(a.size() == b.size());
     CHECK(a == b);
+    const std::vector<wb::Rect> ta = boundsOf(base.ui.terminalWindow()->root()),
+                                tb = boundsOf(phone.ui.terminalWindow()->root());
+    REQUIRE(ta.size() == tb.size());
+    CHECK(ta == tb);
 }
 
 TEST_CASE("the chat field is lifted above a 400 keyboard in a short window and back") {

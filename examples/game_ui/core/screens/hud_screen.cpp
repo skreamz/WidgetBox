@@ -47,6 +47,9 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
       terminal_(ctx, {.size = kTerminalUnits, .pixelsPerUnit = 2, .clearBackground = true, .title = "terminal"}) {
     // The HUD itself takes the pointer (the left button fires), so empty space is not a pass-through.
     setHitTestVisible(true);
+    // Fixed glyphs: the system text size does not reach the HUD or the terminal (its own window).
+    setFixedTextSize(true);
+    terminal_.window().root().setFixedTextSize(true);
     const wb::WorldProjector project = makeProjector(world.camera(), [this] {
         const wb::Window* w = window();
         return w ? w->layoutSize() : wb::Size{};

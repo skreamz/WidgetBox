@@ -1,6 +1,7 @@
 // The pure desktop accessibility mappings (access_map_desktop.cpp).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -437,6 +438,17 @@ TEST_CASE("AT-SPI states, interfaces and actions") {
         REQUIRE(all.size() == 8);
         for (std::size_t k = 0; k < 8; ++k) CHECK(all[k].name == names[k]);
         CHECK(nd::atspiActions({}).empty());
+    }
+    SUBCASE("Refresh is AT-SPI's \"refresh\", after dismiss") {
+        const auto got = nd::atspiActions(actions({AccessAction::Refresh, AccessAction::Dismiss}));
+        REQUIRE(got.size() == 2);
+        CHECK(got[0].name == "dismiss");
+        CHECK(got[1].name == "refresh");
+        CHECK(got[1].action == AccessAction::Refresh);
+        AccessInfo info;
+        info.actions = actions({AccessAction::Refresh});
+        const auto ifaces = nd::atspiInterfaces(info);
+        CHECK(std::ranges::find(ifaces, std::string_view{"org.a11y.atspi.Action"}) != ifaces.end());
     }
 }
 

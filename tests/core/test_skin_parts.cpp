@@ -163,6 +163,18 @@ wb::Widget& scrolled(Scene& s) {
     return sa;
 }
 
+// A ScrollArea (or subclass) at its top, refreshing through the Refresh action: the pull-to-refresh
+// room is open (at once: a bare Context's overscroll is Off) and shows part "refresh".
+wb::Widget& startRefresh(Scene& s, wb::ScrollArea& sa) {
+    sa.setScrollOffset({0, 0});
+    s.ctx.update(0);
+    sa.setPullToRefresh(true);
+    REQUIRE(wb::TestAccess::accessAction(sa, wb::AccessAction::Refresh));
+    REQUIRE(sa.refreshing());
+    return sa;
+}
+wb::Widget& scrollRefreshing(Scene& s) { return startRefresh(s, static_cast<wb::ScrollArea&>(scrolled(s))); }
+
 wb::Widget& dropdown(Scene& s) { return s.col.add<wb::Dropdown>(std::vector<std::string>{"One", "Two"}); }
 wb::Widget& combo(Scene& s) {
     auto& c = s.col.add<wb::ComboBox>(std::vector<std::string>{"One", "Two"}, "Some text");
@@ -294,6 +306,7 @@ wb::ListView& listView(Scene& s) {
     return v;
 }
 wb::Widget& list(Scene& s) { return listView(s); }
+wb::Widget& listRefreshing(Scene& s) { return startRefresh(s, listView(s)); }
 
 // Row 0 of a ListView dragged between rows 2 and 3: the drop indicator shows.
 wb::Widget& listDrop(Scene& s) {
@@ -350,6 +363,7 @@ wb::Widget& grid(Scene& s) {
     g.setScrollOffset({0, 50});
     return g;
 }
+wb::Widget& gridRefreshing(Scene& s) { return startRefresh(s, gridView(s)); }
 // A marquee (multiple selection) dragged from the empty space right of the third column.
 wb::Widget& gridMarquee(Scene& s) {
     auto& g = gridView(s);
@@ -498,6 +512,7 @@ wb::Widget& editor(Scene& s) {
     te.setScrollOffset({0, 20});
     return te;
 }
+wb::Widget& editorRefreshing(Scene& s) { return startRefresh(s, textEdit(s)); }
 wb::Widget& editorSelection(Scene& s) { return textEdit(s).selectAll(); }
 // Focused with a caret: its line is the current line.
 wb::Widget& editorCurrentLine(Scene& s) {
@@ -549,6 +564,8 @@ const std::vector<Entry>& catalogue() {
         {"ProgressBar", "fill", Kind::Box, progress},
         {"ScrollArea", "thumb", Kind::Box, scrolled},
         {"ScrollArea", "track", Kind::Box, scrolled},
+        {"ScrollArea", "refresh", Kind::Box, scrollRefreshing},
+        {"ScrollArea", "refresh", Kind::Mark, scrollRefreshing},
         {"Dropdown", "arrow", Kind::Mark, dropdown},
         {"ComboBox", "arrow", Kind::Mark, combo},
         {"ComboBox", "selection", Kind::Box, combo},
@@ -580,6 +597,8 @@ const std::vector<Entry>& catalogue() {
         {"ListView", "thumb", Kind::Box, list},
         {"ListView", "track", Kind::Box, list},
         {"ListView", "dropIndicator", Kind::Box, listDrop},
+        {"ListView", "refresh", Kind::Box, listRefreshing},
+        {"ListView", "refresh", Kind::Mark, listRefreshing},
         {"TreeRow", "branch", Kind::Mark, treeRow},
         {"TableHeader", "section", Kind::Box, tableHeader},
         {"TableHeader", "sortArrow", Kind::Mark, tableHeader},
@@ -587,6 +606,8 @@ const std::vector<Entry>& catalogue() {
         {"GridView", "track", Kind::Box, grid},
         {"GridView", "marquee", Kind::Box, gridMarquee},
         {"GridView", "dropIndicator", Kind::Box, gridDrop},
+        {"GridView", "refresh", Kind::Box, gridRefreshing},
+        {"GridView", "refresh", Kind::Mark, gridRefreshing},
         {"PropertyRow", "arrow", Kind::Mark, propertyArrow},
         {"PropertyRow", "grip", Kind::Mark, propertyGrip},
         {"PropertyRow", "insert", Kind::Box, propertyInsert},
@@ -612,6 +633,8 @@ const std::vector<Entry>& catalogue() {
         {"TextEdit", "gutter", Kind::Box, editor},
         {"TextEdit", "fold", Kind::Box, editorFolded},
         {"TextEdit", "fold-marker", Kind::Mark, editor},
+        {"TextEdit", "refresh", Kind::Box, editorRefreshing},
+        {"TextEdit", "refresh", Kind::Mark, editorRefreshing},
     };
     return entries;
 }
@@ -748,7 +771,7 @@ TEST_CASE("appending track keeps every existing part index") {
     const List scroll3c{"thumb"};
     const List scroll = parts(scrolled(s));
     CHECK(prefix(scroll, scroll3c.size()) == scroll3c);
-    CHECK(scroll == List{"thumb", "track"});
+    CHECK(scroll == List{"thumb", "track", "refresh"});  // "refresh" appended in batch 9
     CHECK(parts(checkedBox(s)) == List{"indicator", "mixed"});
     CHECK(parts(checkedRadio(s)) == List{"indicator"});
     CHECK(parts(slider(s)) == List{"track", "fill", "thumb"});
@@ -1122,10 +1145,12 @@ TEST_CASE("appending track keeps the editor widgets' part indices") {
         return List(p.begin(), p.end());
     };
     Scene s;
-    CHECK(parts(list(s)) == List{"thumb", "dropIndicator", "track"});
-    CHECK(parts(gridView(s, 4)) == List{"thumb", "marquee", "dropIndicator", "track"});
+    // "refresh" (ScrollArea's pull-to-refresh indicator) appended in batch 9.
+    CHECK(parts(list(s)) == List{"thumb", "dropIndicator", "track", "refresh"});
+    CHECK(parts(gridView(s, 4)) == List{"thumb", "marquee", "dropIndicator", "track", "refresh"});
     CHECK(parts(textEdit(s)) == List{"thumb", "selection", "placeholder", "current-line", "find-match", "find-current",
-                                     "gutter", "line-number", "line-number-current", "fold-marker", "fold", "track"});
+                                     "gutter", "line-number", "line-number-current", "fold-marker", "fold", "track",
+                                     "refresh"});
     CHECK(parts(treeRow(s)) == List{"branch"});
     CHECK(parts(tableHeader(s)) == List{"section", "sortArrow"});
 }

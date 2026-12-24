@@ -36,6 +36,10 @@ inline constexpr std::uint32_t kExpand = 0x40000;
 inline constexpr std::uint32_t kCollapse = 0x80000;
 inline constexpr std::uint32_t kDismiss = 0x100000;
 inline constexpr std::uint32_t kSetText = 0x200000;
+// Not Android's: Refresh has no standard action, so it is a custom AccessibilityAction labelled
+// "Refresh" whose id is this bit (unused by the legacy ACTION_* bits, and no resource id, so it
+// meets no standard action's id). WidgetBoxAccessibility.java adds it from this bit.
+inline constexpr std::uint32_t kRefresh = 0x40000000;
 }  // namespace android_action
 
 // View.NO_ID and AccessibilityNodeProvider.HOST_VIEW_ID: never a virtual id.
@@ -58,7 +62,7 @@ std::string_view androidClassName(const AccessInfo& info);
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;
 //   Decrement and ScrollBackward SCROLL_BACKWARD (a SeekBar's increment is a forward scroll);
 //   Expand EXPAND; Collapse COLLAPSE; Dismiss DISMISS; SetText SET_TEXT; SetSelection
-//   SET_SELECTION. ACCESSIBILITY_FOCUS and CLEAR_ACCESSIBILITY_FOCUS are not included: the
+//   SET_SELECTION; Refresh android_action::kRefresh (a custom action). ACCESSIBILITY_FOCUS and CLEAR_ACCESSIBILITY_FOCUS are not included: the
 //   provider (Java) adds and handles them itself.
 std::uint32_t androidActions(const AccessActions& a);
 
@@ -147,7 +151,7 @@ std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, c
 std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from, AccessAction a);
 
 // The UIAccessibilityCustomActions of a node with actions `a`: Expand "Expand", Collapse
-// "Collapse" and ShowMenu "Menu", in that order, those it has.
+// "Collapse", ShowMenu "Menu" and Refresh "Refresh", in that order, those it has.
 struct IosCustomAction {
     AccessAction action;
     std::string_view name;

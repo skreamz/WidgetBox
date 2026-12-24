@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_model.hpp"
@@ -88,6 +89,10 @@ struct TestAccess {
     static void setInputExcluded(Widget& w, bool on) { w.setInputExcluded(on); }
     // Widget::styleParts (protected).
     static std::span<const std::string_view> styleParts(const Widget& w) { return w.styleParts(); }
+    // Widget::performAccessibilityAction (protected), without going through a tree.
+    static bool accessAction(Widget& w, AccessAction a, const AccessArgs& args = {}) {
+        return w.performAccessibilityAction(a, args);
+    }
     // Where TransientLayer draws its i-th live entry (oldest first), as paintContent does.
     static auto transientAt(const TransientLayer& l, std::size_t i) { return l.placement(i); }
 };

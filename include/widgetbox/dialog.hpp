@@ -28,6 +28,14 @@ class Window;
 /// Role::Dialog, focusable (the dialog itself skips Tab), styleParts {"card", "title", "grip"};
 /// its inkBounds() are its bounds and its scrim bleed (backgroundRect()).
 ///
+/// Exit animation (opt-in): close() (and accept(), reject()) is immediate unless the dialog has
+/// an on-disappear of its own (a theme rule naming "Dialog" or a tag it carries, or its code
+/// style; a rule for every widget does not count, and the built-in themes have none). Then the
+/// close still takes effect at once (off the modal stack, no input or hit tests, focus returned,
+/// `finished` emitted) and the dialog is painted as a ghost (exiting()) until the exit ends, at
+/// most Animator::kMaxExitSeconds later, its scrim fading out over the exit's time whatever the
+/// exit animates. open() meanwhile drops the ghost and opens it fresh.
+///
 /// Layout: the user's children are laid out as a Column (spacing 8, through measureCached and
 /// arrangeCached) inside the card's padding, below the title. addButton() adds to a trailing Row
 /// tagged "dialog-buttons" (right-aligned, spacing 8), creating it when the last child is not
@@ -118,7 +126,8 @@ public:
     /// stack, hides it, returns focus (when focus was inside the dialog or nowhere) to the widget
     /// focused before open() if it can still take it (else focus goes nowhere), then emits
     /// `finished(result)`. Runs in a dispatch scope, so a handler may remove the dialog or open
-    /// it (or another) again.
+    /// it (or another) again. With an on-disappear of its own the hide plays it as a ghost (see
+    /// Exit animation); every state above changes at once all the same.
     void close(int result);
     void accept() { close(Accepted); }
     void reject() { close(Rejected); }
@@ -211,6 +220,11 @@ private:
     void returnFocus(Window& win, bool focusInside);
     /// The window purged this open dialog from its modal stack (hidden or being removed).
     void modalLost();
+    /// Emits UiFeedback::Close unless the dialog of generation gen was re-opened; false when it
+    /// was (before or by the handler), and then `finished` is not emitted.
+    bool closeFeedback(std::uint64_t gen);
+    /// Escape, Back or B: UiFeedback::Back, then reject().
+    void backReject();
 
     /// Edges of the card a resize moves (bit set); 0 is a move.
     enum Edge : unsigned { kLeft = 1, kTop = 2, kRight = 4, kBottom = 8 };

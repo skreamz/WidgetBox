@@ -121,7 +121,7 @@ struct TextSpec {
     /// which is used as it is. It must outlive the call.
     const Style* style = nullptr;
     /// Instead of the style's size: a size as a theme writes it, which the call multiplies by the
-    /// font scale (Context::fontFactor). One that is not a positive number is ignored.
+    /// font scale (Widget::fontFactor). One that is not a positive number is ignored.
     std::optional<float> fontSize{};
     /// Instead of the style's weight (100 to 900, clamped).
     std::optional<int> fontWeight{};
@@ -706,7 +706,7 @@ public:
     /// top. A change re-resolves the styles at once without starting a transition (a running
     /// state transition heads for the new target). It relayouts when the old or the new entry
     /// sets padding, borderWidth, fontSize or fontFamily, and otherwise only repaints. A patch's
-    /// fontSize is multiplied by the font factor (Context::fontFactor) like a theme's. Called from
+    /// fontSize is multiplied by the font factor (Widget::fontFactor) like a theme's. Called from
     /// a state signal handler, it leaves that state change to the next update, as setSkin does.
     /// Kept in the visual block; setting an entry allocates, applying one does not.
     Widget& setStylePatch(std::string_view part, WidgetStates states, std::optional<StylePatch> p);
@@ -723,6 +723,23 @@ public:
     /// time-driven effect, or an animated skin (a sprite sheet still changing frames, while it is
     /// drawn and painted).
     bool isTicking() const;
+    /// Scales the animation time of this widget's subtree: its ticks and onTick dt, its animation
+    /// instances (those started on a widget of the subtree, theme triggers included), its exits
+    /// (an exit ghost plays on), its TransientLayers, and its style and theme transitions. Scales
+    /// multiply down the tree (effectiveTimeScale). Default 1; 0 freezes the subtree, which then
+    /// requests no redraws and does not count in Context::timeUntilNextTimer. A NaN, negative or
+    /// infinite value counts as 0 (an infinite one is not a huge speed-up). Timers
+    /// (Context::addTimer, wb::Timer) are never scaled. A widget moved out of a frozen subtree
+    /// runs again at once. Requests a redraw when the value changes. Returns *this.
+    Widget& setTimeScale(float s);
+    /// The scale setTimeScale set (after the NaN, negative and infinite rule): 1 by default.
+    float timeScale() const { return timeScale_; }
+    /// The scale this widget's animation time runs at: the product of timeScale() over this
+    /// widget and its ancestors, times Animator::timeScale() (1 outside a window). Always finite
+    /// (a product too large for a float is FLT_MAX). Style and theme transitions use the product
+    /// without the Animator's scale, as they always have. Cached: O(1) unless the subtree's
+    /// scale or its place in the tree changed.
+    float effectiveTimeScale() const;
     /// The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
     /// root first: maps this widget's frame to window layout units. Identity when no widget of
     /// the chain is transformed. O(depth).
@@ -854,8 +871,10 @@ public:
     /// mapped through the render transforms of the widget and of the widgets between it and that
     /// ancestor (as bounding boxes) and clipped by the clipping ones among them, in the
     /// ancestor's frame, read again after every inner one has scrolled. Keyboard and gamepad
-    /// focus navigation call it (and move focus by where widgets are drawn). `align` places the
-    /// widget in each ancestor (RevealAlign).
+    /// focus navigation reveal the same way (and move focus by where widgets are drawn). `align`
+    /// places the widget in each ancestor (RevealAlign). This call animates in a ScrollArea with
+    /// smooth scrolling on (ScrollArea::setSmoothScrolling); focus navigation's reveals stay
+    /// instant.
     void scrollIntoView(RevealAlign align = RevealAlign::Nearest);
 
     /// Includes Disabled when the widget is effectively disabled.
@@ -902,6 +921,22 @@ public:
     /// search walks up the parents, except that at a widget whose themeSource() is non-null it
     /// continues from that widget instead (a Popup continues from its anchor).
     const Theme& theme() const;
+    /// Exempts this subtree from the user's text size (default false): inside it, font sizes are
+    /// scaled by the scale preset's font scale alone (clamp(scalePreset().fontScale, 0.5, 4)),
+    /// ignoring the system and app text scale (Context::textScale). For a HUD whose layout is
+    /// tuned to fixed sizes while its menus follow the system. Inherited through the parents (not
+    /// through a Popup's anchor). A change of fixedTextSize() here re-resolves the subtree's
+    /// styles without animating, invalidates its layout, and runs Widget::themeChanged() on it in
+    /// the next update (not Context::themeChanged or fontFactorChanged). Moving a widget across
+    /// the boundary (moveTo) does the same for the widget moved.
+    Widget& setFixedTextSize(bool on);
+    /// Whether this widget or an ancestor set setFixedTextSize(true).
+    bool fixedTextSize() const;
+    /// The factor this widget's font sizes are multiplied by: Context::fontFactor(), or in a
+    /// fixedTextSize() subtree clamp(scalePreset().fontScale, 0.5, 4); 1 outside a Context.
+    /// style(), partStyle(), resolveStyle() and TextSpec::fontSize already include it; a custom
+    /// widget scaling a font size of its own multiplies by it.
+    float fontFactor() const;
     /// The current, animated style. The first call resolves it. A theme mutated in place (or
     /// a different theme object) is picked up, without animating, on the next Context::update().
     /// A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
@@ -909,7 +944,7 @@ public:
     /// which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
     /// borders, radius and shadow.
     const Style& style() const;
-    /// theme().resolve(type, tag, states, part) with the font scale (Context::fontFactor) in its
+    /// theme().resolve(type, tag, states, part) with the font scale (Widget::fontFactor) in its
     /// fontSize, as style() has it: the look of something another widget draws, such as a grid's
     /// cells, for measuring its text (TextSpec::style). It is what the theme says: another widget's
     /// own setSkin and setStylePatch are not in it.
@@ -1053,8 +1088,8 @@ public:
     Signal<bool> hoverChanged;
 
     /// A per-frame handler without a subclass: fn(dt) runs in every Context::update through the
-    /// base tick() (same dt and rules as tick: seconds scaled by Animator::timeScale(), not while
-    /// the time scale is 0) and keeps running while it returns true. Setting a handler starts
+    /// base tick() (same dt and rules as tick: seconds scaled by effectiveTimeScale(), not while
+    /// it is 0) and keeps running while it returns true. Setting a handler starts
     /// ticking; on a widget in no window yet (a constructor) it starts when the widget is added
     /// to one. Once it returns false it is removed; call onTick again for a new run. An empty fn
     /// removes the handler. The handler may remove its own widget (removal is deferred) or set
@@ -1064,9 +1099,9 @@ public:
 
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
-    /// animation step, inside a DispatchGuard, with dt * Animator::timeScale(); not while the
-    /// time scale is 0) until it returns false, and each update in which a tick ran requests a
-    /// redraw. Idempotent while ticking; call it again to tick again after tick returned false.
+    /// animation step, inside a DispatchGuard, with dt * effectiveTimeScale(), the Animator's
+    /// scale times the subtree's (setTimeScale); not while that is 0) until it returns false,
+    /// and each update in which a tick ran requests a redraw. Idempotent while ticking; call it again to tick again after tick returned false.
     /// Does nothing for a widget in no window (call it once the widget is in one). A destroyed
     /// widget is never ticked. tick is user code: it may remove widgets (deferred), start
     /// animations and throw (the exception propagates from update()).
@@ -1074,11 +1109,11 @@ protected:
     /// the next update, its dt covering the time slept.
     void startTicking();
     /// One animation step for a widget that startTicking started: `dt` is in seconds, already
-    /// scaled by Animator::timeScale(). Return true to keep ticking. The base runs the onTick
+    /// scaled by effectiveTimeScale(). Return true to keep ticking. The base runs the onTick
     /// handler, if one is set, and returns its answer; with none it returns false.
     virtual bool tick(float dt);
     /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
-    /// ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
+    /// ticks until `seconds` of animation time (dt * effectiveTimeScale()) have passed, then ticks once with
     /// a dt covering the whole wait. Meanwhile the widget requests no redraw and
     /// Context::timeUntilNextTimer reports the wake, so the frame clock can sleep. Call it from
     /// tick (returning true) or anywhere while ticking; does nothing while not ticking or for
@@ -1131,10 +1166,12 @@ protected:
     /// Runs once after the layout pass that requestAfterLayout asked for.
     virtual void afterLayout() {}
     /// Called in Context::update() after the theme or the fonts this widget uses changed (see
-    /// Context::themeChanged): on every widget in every window for a Context-wide change, on a
-    /// subtree for Widget::setTheme, and on each widget that re-resolved against a theme edited in
-    /// place (a ThemeFile reload, Theme::rule). Parents before children, at most once per update,
-    /// before the Context's signal. style() is already the new theme's. Override it to drop caches
+    /// Context::themeChanged): on every widget in every window for a Context-wide change (a font
+    /// factor change, Context::fontFactorChanged, included), on a subtree for Widget::setTheme and
+    /// for a change of fixedTextSize() (setFixedTextSize, or a move across its boundary), and on
+    /// each widget that re-resolved against a theme edited in place (a ThemeFile reload,
+    /// Theme::rule). Parents before children, at most once per update, before the Context's
+    /// signals. style() is already the new theme's. Override it to drop caches
     /// built from the theme or the fonts (measured text, shaped runs) and invalidate what depends
     /// on them; that is laid out in the same update. Runs inside a dispatch scope: it may run user
     /// code and remove widgets (a widget removed, or added, by an earlier call is not called). If
@@ -1546,10 +1583,12 @@ private:
     void clearStyleOverride(std::uint8_t field);
     bool hasStyleOverride(std::uint8_t field) const;
     /// Starts a transition when the state changed, then advances it. Returns true while animating.
-    /// `th` must be theme().
-    bool updateStyle(float dt, const Theme& th);
-    /// `inherited` is the parent's theme() (null: look it up).
-    static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr);
+    /// `th` must be theme(). `frozen`: its subtree's time scale is 0, so a running transition
+    /// holds (no advance, no redraw) unless reduced motion snaps it.
+    bool updateStyle(float dt, const Theme& th, bool frozen = false);
+    /// `inherited` is the parent's theme() (null: look it up). `scale` is the parent's
+    /// subtreeTimeScale(): each widget's dt is dt * its own subtree scale.
+    static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr, float scale = 1.f);
     static void snapStyleTree(const Widget& w);
     /// Context::setTheme(t, seconds): every track blends from its current values to the theme's
     /// over `seconds` (OutCubic), with the layout values taken at once. `th` must be theme().
@@ -1628,8 +1667,24 @@ private:
     bool resizeQueued_ = false;
     /// Owed a themeChanged() call at the next theme-change step (Context::notifyThemeChanged).
     bool themeChangeDue_ = false;
-    /// Marks this subtree owed a themeChanged() call, when it is in a window.
-    void markThemeChanged();
+    /// Marks this subtree owed a themeChanged() call, when it is in a window; with `signal`, the
+    /// Context's themeChanged signal is owed too.
+    void markThemeChanged(bool signal = true);
+    /// Set by setFixedTextSize (fixedTextSize() is this or an ancestor's).
+    bool fixedTextSize_ = false;
+    /// setTimeScale (finite, >= 0).
+    float timeScale_ = 1;
+    /// subtreeTimeScale's cache. A stale widget's descendants are all stale (computing one
+    /// computes its ancestors first), so invalidateTimeScale stops at a stale one.
+    mutable float subtreeTimeScale_ = 1;
+    mutable bool timeScaleStale_ = true;
+    /// The product of timeScale() over this widget and its ancestors (finite; FLT_MAX at most).
+    float subtreeTimeScale() const;
+    /// Marks this widget's and its descendants' cached subtreeTimeScale stale.
+    void invalidateTimeScale();
+    /// fixedTextSize() changed for this subtree: snaps its styles, invalidates its layout and owes
+    /// it a themeChanged() call.
+    void fixedTextSizeChanged();
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.
     Size resizedSize_{};

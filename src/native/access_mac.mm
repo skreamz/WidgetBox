@@ -1015,6 +1015,19 @@ void unwrapClass(Class cls) {
   return [self wbRequest:wb::AccessAction::Dismiss];
 }
 
+// Refresh has no AppKit action: a custom action named "Refresh" (VoiceOver's actions menu).
+- (NSArray<NSAccessibilityCustomAction*>*)accessibilityCustomActions {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  if (!l.node || !l.node->info.actions.has(wb::AccessAction::Refresh)) return nil;
+  __weak WBMacAccessElement* weakSelf = self;
+  return @[ [[NSAccessibilityCustomAction alloc] initWithName:@"Refresh"
+                                                      handler:^BOOL {
+                                                        WBMacAccessElement* element = weakSelf;
+                                                        return element ? [element wbRequest:wb::AccessAction::Refresh]
+                                                                       : NO;
+                                                      }] ];
+}
+
 - (void)setAccessibilityFocused:(BOOL)focused {
   if (focused) [self wbRequest:wb::AccessAction::Focus];
 }

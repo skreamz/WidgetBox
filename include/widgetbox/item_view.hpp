@@ -428,7 +428,9 @@ public:
     /// before the window has a size, or before the model has the row, is carried out once it
     /// can be. A reorder before then (a sort) reveals the same row's data at its new index. A
     /// user scroll (wheel, keys, a pan, ScrollArea::autoScroll), setScrollOffset, a model reset
-    /// and another scrollToIndex drop the request.
+    /// and another scrollToIndex drop the request. Under ScrollArea::setSmoothScrolling the
+    /// scroll animates (the keyboard's PageUp, PageDown, Home and End too; the arrows stay
+    /// instant).
     ItemView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest);
     /// The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
@@ -549,8 +551,23 @@ protected:
     /// The rows that meet the viewport, half-open, before the overscan.
     virtual std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const;
 
-    /// A keyboard move to `index`: current, then the selection by the modifiers; reveals it.
-    void moveCurrent(std::size_t index, bool shift, bool primary);
+    /// A keyboard move to `index`: current, then the selection by the modifiers; reveals it
+    /// (animated under smooth scrolling when `animate`: the page keys, Home and End).
+    void moveCurrent(std::size_t index, bool shift, bool primary, bool animate = false);
+    /// Marks a keyboard or gamepad input being handled (ItemView's and subclasses' handleEvent):
+    /// the first moveCurrent it reaches that changes the current item emits UiFeedback::FocusMove
+    /// with this view, once the move is announced. Pointer and programmatic moves emit none.
+    struct KeyMove {
+        ItemView& view;  ///< the view whose next moveCurrent is a key or button move
+        /// Sets the flag; the destructor clears it.
+        explicit KeyMove(ItemView& v) : view(v) { view.keyMove_ = true; }
+        ~KeyMove() { view.keyMove_ = false; }
+        KeyMove(const KeyMove&) = delete;
+        KeyMove& operator=(const KeyMove&) = delete;
+    };
+    /// scrollToIndex's request; `animate` false keeps it instant whatever smooth scrolling says
+    /// (the view's own reveals: a current row kept in view).
+    void requestReveal(std::size_t index, RevealAlign align, bool animate);
 
     Size measureContent(Size available) override;
     void placeContent(Rect contentBox) override;
@@ -719,8 +736,11 @@ private:
     bool handleKeyDown(const KeyEvent& k);
     bool typeAhead(char c);
     void activateCurrent();
+    /// UiFeedback::Activate (this view), then `activated` (key).
+    void emitActivated(ItemKey key);
 
     SelectionMode mode_ = SelectionMode::Single;
+    bool keyMove_ = false;  ///< set by KeyMove, taken by the first moveCurrent
     ItemSelection selection_;
     std::size_t cur_ = npos;  ///< the current row's index
     std::size_t anchor_ = npos;
@@ -811,6 +831,7 @@ private:
         std::size_t index;
         std::optional<ItemKey> key;
         RevealAlign align = RevealAlign::Nearest;
+        bool animate = false;  ///< smooth scrolling may animate it
     };
     std::optional<Reveal> reveal_;
     /// Records the reveal's key from its index (inserts and removes keep the index).

@@ -18,6 +18,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -68,6 +69,9 @@ void Window::setFocus(Widget* w) {
     if (w && kind_ == WindowKind::Preview) return;  // a drag's ghost never takes focus
     // Handlers run under a dispatch scope, so a widget they remove outlives this call.
     Context::DispatchGuard guard(*ctx_);
+    // A navigation's move (NavMove): only the first change it makes is the user's; a change
+    // made by a handler meanwhile is code focus.
+    const bool navigated = std::exchange(navMove_, false);
     Widget* old = std::exchange(focused_, w);
     // blurred is only owed to a widget whose focused signal was emitted.
     const bool owed = std::exchange(focusAnnounced_, false);
@@ -86,6 +90,10 @@ void Window::setFocus(Widget* w) {
     bool oldDying = false;
     for (const Widget* x = old; x && !oldDying; x = x->parent_) oldDying = x->dying_;
     try {
+        // A change owed by a destruction is reported first, then this one, before the widgets'
+        // own signals (a handler moving focus again reports its change after this one).
+        emitOwedFocusChanged();
+        focusChanged.emit(old, w);
         if (old && owed) old->blurred.emit();
         // A blurred handler may have moved focus again; then w's focused signal would be stale.
         if (w && focused_ == w) {
@@ -102,6 +110,13 @@ void Window::setFocus(Widget* w) {
         throw;
     }
     syncTextInput(oldDying);
+    // Last: w stays alive under the guard, and nothing is used after the emit.
+    if (navigated && w && focused_ == w) ctx_->emitFeedback(UiFeedback::FocusMove, w);
+}
+
+void Window::emitOwedFocusChanged() {
+    if (!std::exchange(focusChangedOwed_, false) || tearingDown_) return;
+    focusChanged.emit(nullptr, nullptr);  // the old widget is gone
 }
 
 void Window::clearFocus() { setFocus(nullptr); }
@@ -309,6 +324,7 @@ void Window::popModal(Widget& w) {
 bool Window::navigateTab(bool backwards) {
     // Tab passes over widgets that skip it (Widget::skipsTab), except the focused one, so Tab
     // moves on from where focus is. Spatial navigation still uses the whole focusOrder().
+    const NavMove nav(*this);
     NavScratch scratch(navScratch_);
     std::vector<Widget*>& list = scratch.list;
     focusOrderInto(list);
@@ -328,7 +344,7 @@ bool Window::navigateTab(bool backwards) {
 // Focus handlers may move focus elsewhere: only a widget that kept it is revealed.
 void Window::focusAndReveal(Widget* w) {
     setFocus(w);
-    if (w && focused_ == w) w->scrollIntoView();
+    if (w && focused_ == w) detail::scrollIntoViewInstant(*w);
 }
 
 // direction is a unit axis vector. Candidates must lie in the 90 degree cone around it.
@@ -336,6 +352,7 @@ void Window::focusAndReveal(Widget* w) {
 // focus group outwards, the group's search, its neighbour and its wrap rule for the axis.
 bool Window::navigateSpatial(Vec2 dir) {
     Context::DispatchGuard guard(*ctx_);  // focus handlers: removals wait, the list stays valid
+    const NavMove nav(*this);
     NavScratch scratch(navScratch_);
     std::vector<Widget*>& list = scratch.list;
     focusOrderInto(list);
@@ -486,6 +503,9 @@ void Window::routeKeyboard(const Event& e) {
     if (isPopupDismissInput(e)) {
         if (Popup* top = topDismissiblePopup()) {
             Context::DispatchGuard guard(*ctx_);  // dismissByKey may run user code
+            // The back input is consumed: Back, then the popup's own Close (top stays alive
+            // under the guard; a handler closing it first leaves dismissByKey nothing to do).
+            ctx_->emitFeedback(UiFeedback::Back, top);
             top->dismissByKey();
             return;
         }
@@ -773,7 +793,7 @@ bool Window::focusFirstForPlayer(int player, Widget& scope) {
     for (Widget* x : list) {
         if (x == &scope || !detail::within(x, scope) || x->skipsTab() || !x->drawn()) continue;
         putPlayerFocus(player, x);
-        x->scrollIntoView();
+        detail::scrollIntoViewInstant(*x);
         return true;
     }
     return false;
@@ -787,7 +807,7 @@ bool Window::navigatePlayer(int player, Widget& scope, Widget& from, Vec2 dir) {
     if (list.empty()) return false;
     auto land = [&](Widget& to) {
         putPlayerFocus(player, &to);
-        to.scrollIntoView();
+        detail::scrollIntoViewInstant(to);
         return true;
     };
     // A neighbour link (or block), as followNeighbor: the target, or its first candidate.
@@ -855,10 +875,11 @@ void Window::routePlayerButton(const GamepadEvent& g, int player, Widget& scope)
     // A handler above may have removed or moved things: look again.
     pf = playerFocus(player);
     if (dir || activate) {
-        if (!pf) {
-            used = !g.repeat && focusFirstForPlayer(player, scope);
-        } else if (dir) {
-            used = navigatePlayer(player, scope, *pf, *dir);
+        if (!pf || dir) {
+            used = !pf ? !g.repeat && focusFirstForPlayer(player, scope) : navigatePlayer(player, scope, *pf, *dir);
+            // The player's focus moved by the pad (no user code ran since: putPlayerFocus runs none).
+            if (Widget* now = playerFocus(player); used && now && now != pf)
+                ctx_->emitFeedback(UiFeedback::FocusMove, now);
         } else if (!g.repeat && pf->enabled() && !ctx_->removalPending(*pf)) {
             pf->runActivate();
             used = true;

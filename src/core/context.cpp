@@ -271,12 +271,14 @@ void Window::teardown() noexcept {
     afterLayout_.clear();
     resizedQueue_.clear();
     hoverQueue_.clear();
+    hoverFeedback_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;
     tooltipSpot_.reset();
     tooltipProgAnchor_ = nullptr;
     tooltipProgText_.reset();
     tooltipContent_ = nullptr;
+    tooltipRetired_ = nullptr;
     focusTipSource_ = nullptr;
     tooltipFocusAnchor_ = nullptr;
 }
@@ -290,6 +292,8 @@ void Window::setDpiScale(float s) {
 
 Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->fontsGeneration()) {
     themeFontsGeneration_ = layoutFontsGeneration_;
+    notifiedFontFactor_ = fontFactor();
+    notifiedFixedFontFactor_ = fixedFontFactor();
     gamepadState_ = std::make_unique<detail::GamepadState>();
     registerBuiltinTextures();
 }
@@ -564,6 +568,13 @@ void Context::haptic(HapticFeedback f) {
     }
 }
 
+void Context::emitFeedback(UiFeedback f, Widget* w) {
+    // No scope of its own: the callers hold one (or emit last), so a handler's removal of w waits
+    // for the caller's scope instead of running when this returns.
+    if (feedback.size() == 0) return;
+    feedback.emit(f, w);
+}
+
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
     if (!fn) return TimerId::Invalid;
     if (!(delaySeconds > 0)) delaySeconds = 0;  // NaN and negative
@@ -574,16 +585,45 @@ TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
     return id;
 }
 
+TimerId Context::addRepeatingTimer(double intervalSeconds, std::function<void()> fn) {
+    if (!fn) return TimerId::Invalid;
+    if (!(intervalSeconds > 0) || !std::isfinite(intervalSeconds)) return TimerId::Invalid;
+    if (!std::isfinite(time_ + intervalSeconds)) return TimerId::Invalid;
+    auto seq = nextTimerSeq_++;
+    auto id = static_cast<TimerId>(seq);
+    timers_.push_back({id, time_ + intervalSeconds, seq, std::move(fn), intervalSeconds});
+    return id;
+}
+
 void Context::cancelTimer(TimerId id) {
     if (id == TimerId::Invalid) return;
-    std::erase_if(timers_, [&](const Timer& t) { return t.id == id; });
+    std::erase_if(timers_, [&](const TimerEntry& t) { return t.id == id; });
 }
+
+std::optional<double> Context::timerDue(TimerId id) const {
+    if (id == TimerId::Invalid) return std::nullopt;
+    for (const TimerEntry& t : timers_)
+        if (t.id == id) return t.due;
+    return std::nullopt;
+}
+
+namespace {
+// A repeating timer's next due time after firing at `now`: due plus whole intervals, the first
+// one past now (one fire per update, the missed periods skipped). Always > now.
+double nextRepeatDue(double due, double interval, double now) {
+    double next = due + interval;
+    if (next <= now) next = due + (std::floor((now - due) / interval) + 1.0) * interval;
+    if (!(next > now)) next = now + interval;  // rounding
+    if (!(next > now)) next = std::nextafter(now, std::numeric_limits<double>::infinity());  // tiny interval
+    return next;
+}
+}  // namespace
 
 std::optional<double> Context::timeUntilNextTimer() const {
     std::optional<double> next = animator_.core().nextWork();
     if (timers_.empty()) return next;
     double due = timers_.front().due;
-    for (const Timer& t : timers_) due = std::min(due, t.due);
+    for (const TimerEntry& t : timers_) due = std::min(due, t.due);
     const double timer = std::max(0.0, due - time_);
     return next ? std::min(*next, timer) : timer;
 }
@@ -624,9 +664,26 @@ void Context::update(double dtSeconds) {
                     best = it;
             }
             if (best == timers_.end()) break;
-            auto fn = std::move(best->fn);
-            timers_.erase(best);
-            fn();
+            if (best->interval > 0) {
+                // Repeating: the entry stays (so fn can cancel it) with its next due time, past
+                // time_, so it fires once in this update. fn is held here while it runs and put
+                // back after, unless fn cancelled the timer; an exception puts it back too.
+                best->due = nextRepeatDue(best->due, best->interval, time_);
+                struct PutBack {
+                    std::vector<TimerEntry>& timers;
+                    TimerId id;
+                    std::function<void()> fn;
+                    ~PutBack() {
+                        for (TimerEntry& t : timers)
+                            if (t.id == id) { t.fn = std::move(fn); break; }
+                    }
+                } held{timers_, best->id, std::move(best->fn)};
+                held.fn();
+            } else {
+                auto fn = std::move(best->fn);
+                timers_.erase(best);
+                fn();
+            }
         }
         // Texture names, then windowScalesChanged (texture_names.cpp): after jobs and timers,
         // before styles, so a re-resolved skin or a re-parsed theme paints in this update.
@@ -641,6 +698,8 @@ void Context::update(double dtSeconds) {
     pollGamepads();
     // Animations (with their own DispatchGuard): widget ticks, instances, then due callbacks.
     animator_.core().step(dtSeconds);
+    // A tooltip ghost that ended lets its retired content go (removed by the next flush).
+    for (Window* w : windowPtrs_) w->settleTooltipGhost();
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
     // invalidate is laid out now).
@@ -750,9 +809,30 @@ void Context::notifyThemeChanged() {
         }
         themeWidgetsPending_ = themeSignalPending_ = true;
     }
-    if (!themeWidgetsPending_ && !themeSignalPending_) return;
+    // A new font factor (any of the three paths, however many changes since the last update):
+    // every widget is owed a call, then fontFactorChanged, but not the theme signal. A new factor
+    // for fixed text size subtrees alone (a preset font scale the capped factor hides) owes the
+    // calls only.
+    const float factor = fontFactor(), fixedFactor = fixedFontFactor();
+    const bool fontChanged = factor != notifiedFontFactor_;
+    if (fontChanged || fixedFactor != notifiedFixedFontFactor_) {
+        notifiedFontFactor_ = factor;
+        notifiedFixedFontFactor_ = fixedFactor;
+        auto mark = [](auto& self, Widget& w) -> void {
+            w.themeChangeDue_ = true;
+            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
+        };
+        for (Window* w : windowPtrs_) {
+            mark(mark, *w->rootPtr_);
+            mark(mark, *w->overlayPtr_);
+        }
+        themeWidgetsPending_ = true;
+        if (fontChanged) fontFactorSignalPending_ = true;
+    }
+    if (!themeWidgetsPending_ && !themeSignalPending_ && !fontFactorSignalPending_) return;
     // Cleared first: a change a call makes from here on is heard in the next update.
-    themeWidgetsPending_ = themeSignalPending_ = false;
+    const bool themeSignal = themeSignalPending_, fontSignal = fontFactorSignalPending_;
+    themeWidgetsPending_ = themeSignalPending_ = fontFactorSignalPending_ = false;
     DispatchGuard guard(*this);
     // Listed first: a call may add widgets (not called) or create windows. Removals wait for the
     // guard, so every widget listed stays alive; one removed by an earlier call is skipped.
@@ -772,13 +852,23 @@ void Context::notifyThemeChanged() {
         } catch (...) {
             // Like the other queued notifications: the rest (still flagged), then the signal,
             // run in the next update.
-            themeWidgetsPending_ = themeSignalPending_ = true;
+            themeWidgetsPending_ = true;
+            themeSignalPending_ = themeSignalPending_ || themeSignal;
+            fontFactorSignalPending_ = fontFactorSignalPending_ || fontSignal;
             walk.clear();
             throw;
         }
     }
     walk.clear();
-    themeChanged.emit();
+    if (themeSignal) {
+        try {
+            themeChanged.emit();
+        } catch (...) {
+            fontFactorSignalPending_ = fontFactorSignalPending_ || fontSignal;  // next update
+            throw;
+        }
+    }
+    if (fontSignal) fontFactorChanged.emit();
 }
 
 void Context::setSystemAppearance(Appearance a) {
@@ -821,16 +911,16 @@ void Context::applyFollowedTheme() {
     applyTheme(std::move(next), 0.f);
 }
 
-// Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
-// hooks. Round 2, the windows (a fresh list, so windows the hooks created count; windows whose
-// destruction they queued do not) that are layout-dirty or have pending afterLayout() requests
-// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): layout
-// if dirty, auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests
-// made by round-2 hooks wait for the next update, which bounds the work per update. Between the rounds,
-// every window a round-1 hook ran in or that runs round 2 has its styles brought up to date
-// with no time passing (updateStyleTree with dt 0: a state set by a hook, such as a bound row's
-// Checked, resolves now and starts its transition as the next frame would have, and a style
-// that changes the layout invalidates it, so round 2 lays it out).
+// Two rounds, then the auto-closes. Round 1, every window: layout if dirty, then the
+// afterLayout() hooks. Round 2, the windows (a fresh list, so windows the hooks created count;
+// windows whose destruction they queued do not) that are layout-dirty or have pending
+// afterLayout() requests after round 1's hooks (a view that bound rows in afterLayout and
+// invalidated itself): layout if dirty, then the requests made by round-1 hooks or round-2
+// arranges. Requests made by round-2 hooks wait for the next update, which bounds the work per
+// update. Between the rounds, every window a round-1 hook ran in or that runs round 2 has its
+// styles brought up to date with no time passing (updateStyleTree with dt 0: a state set by a
+// hook, such as a bound row's Checked, resolves now and starts its transition as the next frame
+// would have, and a style that changes the layout invalidates it, so round 2 lays it out).
 //
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again is laid
 // out in round 2 (or, in round 2, on the next update). The roots are arranged directly (their
@@ -838,9 +928,12 @@ void Context::applyFollowedTheme() {
 // change of the font provider's fontsGeneration() (FontSystem::addFont), checked before each
 // round, re-lays out every window. The overlay is arranged after the root, so popups read their
 // anchors' new rects. Arrange runs no user code: popups that must auto-close are only marked
-// there, and closed here, after every window of the round is arranged (their `closed` handlers
-// run in this dispatch scope). A throwing hook propagates: the hooks after it in its round are
-// dropped and round 2 does not run.
+// there, and decided here after the last round, so a resized handler or hook that brings an
+// anchor back into view keeps its popup open; the others close (their `closed` handlers run in
+// this dispatch scope). The windows those handlers leave layout-dirty get one more round, so
+// what they changed is laid out before the paint; marks made there wait for the next update.
+// A throwing hook propagates: the hooks after it in its round are dropped, round 2 does not run,
+// and the marks wait for the next update's layout.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     // Window destruction is deferred by the guard, so every window listed stays alive.
@@ -859,15 +952,6 @@ void Context::layoutWindows() {
             w->rootPtr_->arrange(w->rootRect());
             w->overlayPtr_->arrange(w->rootRect());
             requestRedraw();
-        }
-        // Entries are taken one at a time because a handler may hide or remove another marked
-        // popup (which purges it).
-        for (Window* w : ws) {
-            while (!w->autoClose_.empty()) {
-                Popup* p = w->autoClose_.front();
-                w->autoClose_.erase(w->autoClose_.begin());
-                p->close();
-            }
         }
         // resized signals, then the afterLayout() hooks (scrolled signals, row binding). Removal
         // is deferred under the guard, so every widget taken here stays alive through the loop;
@@ -923,6 +1007,42 @@ void Context::layoutWindows() {
     for (Window* w : windowPtrs_)
         if (runsAgain(w)) again.push_back(w);
     if (!again.empty()) round(again, false);
+    // The auto-closes the rounds marked (and owner-hidden ones queued since the last update),
+    // decided now that no round is left: a popup whose anchor a resized handler or a hook brought
+    // back into view stays open (and is placed again on the next layout, in case no round has
+    // placed it since), the others close. Entries are taken one at a time because a handler may
+    // hide or remove another marked popup (which purges it). A copy of the window list: a
+    // `closed` handler may create a window.
+    layoutRound_.assign(windowPtrs_.begin(), windowPtrs_.end());
+    for (Window* w : layoutRound_) {
+        while (!w->autoClose_.empty()) {
+            const Window::AutoClose e = w->autoClose_.front();
+            w->autoClose_.erase(w->autoClose_.begin());
+            Popup* p = e.popup;
+            if (!p->isOpen()) continue;
+            const Widget* a = p->anchor();
+            if (!e.always && a && a->window() == w && !Window::anchorOutOfView(*a)) {
+                p->invalidateLayout();
+                continue;
+            }
+            p->close();
+        }
+    }
+    // What those `closed` (and Close feedback) handlers changed is laid out before the paint:
+    // one more round for each window they left layout-dirty. Bounded: a popup this round marks
+    // waits for the next update's drain, as do the requests its hooks make.
+    again.clear();
+    for (Window* w : windowPtrs_)
+        if (w->layoutDirty_ && alive(w)) again.push_back(w);
+    if (again.empty()) return;
+    animating = false;
+    for (Window* w : again) {
+        animating |= Widget::updateStyleTree(*w->rootPtr_, 0.f);
+        animating |= Widget::updateStyleTree(*w->overlayPtr_, 0.f);
+    }
+    if (animating) requestRedraw();
+    animator_.core().runStyleTriggers();
+    round(again, false);
 }
 
 float Context::userScale() const {
@@ -956,6 +1076,8 @@ float Context::textScale() const {
 }
 
 float Context::fontFactor() const { return std::clamp(preset_.fontScale * textScale(), 0.5f, 4.0f); }
+
+float Context::fixedFontFactor() const { return std::clamp(preset_.fontScale, 0.5f, 4.0f); }
 
 void Context::setSystemTextScale(float factor) {
     if (!(std::isfinite(factor) && factor > 0)) factor = 1.0f;

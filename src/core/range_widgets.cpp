@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <string>
 
 #include "hold_hook.hpp"
@@ -78,7 +79,15 @@ Slider& Slider::setStep(float step) {
 void Slider::userSet(float v) {
     const float before = value_;
     setValue(v);
-    if (value_ != before) changed.emit(value_);
+    if (value_ == before) return;
+    // Step before user code: once per key press or increment, and during a drag only for a
+    // stepped slider (each landing on another step; an unstepped drag moves continuously).
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `changed`
+    if (Context* c = context(); c && (!dragging_ || step_ > 0)) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Step, this);
+    }
+    changed.emit(value_);
 }
 
 float Slider::keyStep() const { return step_ > 0 ? step_ : (max_ - min_) / 100.f; }

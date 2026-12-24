@@ -18,25 +18,45 @@ The example is split so the library-facing half carries no graphics API. `core/`
 
 ## 1. The shape of a game UI
 
-One `ScreenStack` holds the screens, and the game is a handful of pushes and pops on it (`examples/game_ui/core/game_ui.hpp:70-74`):
+One `ScreenStack` holds the screens, and the game is a handful of pushes and pops on it (`examples/game_ui/core/game_ui.hpp:65-71`):
 
 ```
-Main -> Play -> Loading (1 s of game time) -> HUD
+Main -> Play -> Loading (1 s of game time) -> HUD (replaces Loading)
 Main -> Lobby -> Join -> Loading -> HUD
 HUD -> Start or Escape -> Pause -> Resume (pops), Settings (pushes), Quit to menu (popTo main)
 HUD or Pause -> Inventory
 ```
 
-- **The HUD is a screen like the others.** `HudScreen` (`core/screens/hud_screen.cpp:44-201`) is a `Canvas` that places its parts by anchors: the world anchor layer and the transient layer under everything, then the crosshair, the bars, the compass, the minimap, the ammo, the chat, the prompt bar and, on top, the touch controls. It is pushed when loading finishes (`GameUi::update`, `core/game_ui.cpp:301-307`).
-- **Overlays are screens too.** The pause menu, the inventory and the settings screen are pushed over it. `ScreenStack` hides the screens under the top one, so the HUD is not drawn behind the pause menu; what the pause menu shows through its translucent card is the blurred 3D scene (section 3).
-- **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:91-217`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
+- **The HUD is a screen like the others.** `HudScreen` (`core/screens/hud_screen.cpp:45-205`) is a `Canvas` that places its parts by anchors: the world anchor layer and the transient layer under everything, then the crosshair, the bars, the compass, the minimap, the ammo, the chat, the prompt bar and, on top, the touch controls. It replaces the loading screen when loading finishes (`stack.replace<HudScreen>`, `GameUi::update`, `core/game_ui.cpp:299-300`), so a quit to the menu finds no loading screen under it.
+- **Overlays are screens too.** The inventory and the settings screen are pushed over it and cover it: `ScreenStack` hides the screens under a covering top. The pause menu is pushed with `ScreenOptions{.coversBelow = false, .enter = kFade, .exit = kFade, .pauseBelow = true}` (`GameUi::openPause`): it is translucent, so the HUD stays painted under its blurred scrim, frozen (its time scale 0) and taking no input, and it fades in and out while every other screen slides (the stack's one `setTransition`). See "Screen options" below.
+- **The HUD keeps its own text size.** The menus follow the system text size where the platform does (Android's font scale, iOS's Dynamic Type); the HUD, laid out for fixed glyphs as games often are, calls `setFixedTextSize(true)` on itself and on its terminal's window root, so neither follows it ([mobile guide](mobile.md), section 16).
+- **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:88-216`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
 - **Screens set no colours.** They create widgets and give them tags; the theme file does the rest (section 6).
+
+### Screen options: replace, translucent and pausing screens
+
+Each screen can carry its own `wb::ScreenOptions`, given with `pushWith<T>(options, args...)`, `push(widget, options)`, `replaceWith<T>(options, args...)` or `replace(widget, options)`. `ScreenOptions{}` is a plain push, and `push<T>(args...)` and `push(widget)` keep behaving as they always did.
+
+```cpp
+const wb::ScreenTransition kFade{wb::ScreenTransition::Kind::Fade, 0.2f};
+stack.push<LoadingScreen>();
+// ... when loading ends: one transition, one popped and one pushed, the depth unchanged.
+stack.replace<HudScreen>(world);
+// A pause menu over the HUD: the HUD stays drawn, gets no input, and is frozen.
+stack.pushWith<PauseMenu>(wb::ScreenOptions{.coversBelow = false, .enter = kFade, .exit = kFade,
+                                            .pauseBelow = true});
+```
+
+- **`enter` and `exit`.** A push or a replace plays the new screen's `enter`, a `pop()` or `popTo()` the leaving screen's `exit`; a screen that names none gets the stack's `setTransition`. `ScreenTransition::from` picks the side a `Slide` comes in from (`SlideFrom::Right`, `Left`, `Top` or `Bottom`); a pop slides the screen back out towards the same side.
+- **`replace`.** `replace<T>(args...)` and the other forms swap the top screen for a new one with a single transition: `popped` fires for the old top, then `pushed` for the new one. The old top exits as a popped one does (a created screen is destroyed after its exit). On an empty stack it is a push; a widget already on the stack is refused. A replace during a running transition finishes that transition first, as push and pop do.
+- **Translucent screens (`coversBelow = false`).** While such a screen is the top, the screens below it, down to and including the first that covers, stay visible, laid out and painted. They take no pointer input and no focus; back and focus stay on the top screen. Popups and menus anchored in them close after the next layout pass, as they do under a covering screen, so a dropdown left open on the HUD does not float over the pause menu or take its back; one that code opens there later (a timer, a network callback) closes the same way. A screen's popups also close as soon as it starts exiting in a Fade or Slide. Two translucent screens in a row keep everything painted down to the first covering screen. Pushing a covering screen over them hides them again (at the end of its transition), and popping it shows them again.
+- **Pausing (`pauseBelow = true`).** A pausing screen freezes every screen below it, shown or hidden: a pause menu pushed over the inventory freezes the game the inventory hides too. They get `setTimeScale(0)` (see the [animation guide](animation.md)): their ticks, `onTick`, animations and theme transitions stop while it is on the stack above them, also under another translucent screen pushed over it (a "Quit?" confirmation). Each gets its previous time scale back when no pausing screen is above it any more (the pausing screen left by pop, popTo or replace). A frozen screen that leaves the stack itself (popped by `popTo`, removed or hidden by other code, moved away) gets its scale back first, so its exit animation still ends. A non-zero scale the screen's owner set while it was frozen is kept.
 
 The screens are ordinary widgets: `TableView` for the lobby, `GridCell` slots with drag and drop for the inventory, `ButtonPrompt` rows for the prompts, `ValueBar`, `Counter`, `Minimap`, `Compass`, `TransientLayer` and `WorldAnchorLayer` from the [HUD guide](hud.md), and `ScreenStack`, `TouchControls` and the presets from the [game input guide](game-input.md).
 
 ## 2. Who owns input: the game or the UI
 
-A game has two consumers for one keyboard: the player and the widgets. The example gives it to exactly one of them at a time, with one rule (`core/game_ui.cpp:244-246`):
+A game has two consumers for one keyboard: the player and the widgets. The example gives it to exactly one of them at a time, with one rule (`core/game_ui.cpp:240-242`):
 
 ```cpp
 bool GameUi::gameInputActive() const {
@@ -46,14 +66,14 @@ bool GameUi::gameInputActive() const {
 
 The game reads input only while the HUD is the top screen, the chat is closed and the in-world terminal does not have focus. In every other state the UI navigates as usual: the chat's text field gets the keys, the terminal's focused button gets the pad's A, a menu moves its focus. The rest of the ownership follows from that rule:
 
-- **The HUD is the window's modal while it is the top screen** (`syncModal`, `core/game_ui.cpp:179-185`), so nothing else is focused and a D-pad press does not move an invisible focus ring. It leaves the modal stack when another screen goes over it, so the new screen can take focus. `leaveHud()` (`core/game_ui.cpp:187-196`) closes the chat, takes focus out of the terminal, cancels its pointers and drops held keys first.
-- **The actions are commands, bound to the HUD's scope** (`addCommands` and `bindHud`, `core/game_ui.cpp:80-129` and `169-177`). Each action (`Action::Fire`, `Use`, `Chat`, `Inventory`, `Pause`) is a `wb::Command` with a key and a pad button, moved to `ShortcutScope::of(screen)` when a HUD is pushed, so it fires while the HUD is the modal with nothing focused, or while focus is inside it (the chat's field). Pause is Start, Escape or `Key::Back`; the inventory is the pad's Back button or I; chat is Y or T; fire is the right trigger or the touch Fire button; use is X or E. Each command's updater disables it when it does not apply (`actionApplies`): fire, chat and use need `gameInputActive()`, so pressing T inside the chat field types a "t" and does not reopen it. The HUD's prompt bar is made of `ButtonPrompt(command)`s, so a rebound button shows there at once.
+- **The HUD is the window's modal while it is the top screen** (`syncModal`, `core/game_ui.cpp:177-183`, run when a screen is pushed or popped), so nothing else is focused and a D-pad press does not move an invisible focus ring. It leaves the modal stack when another screen goes over it, so the new screen can take focus; under the translucent pause menu the HUD stays shown, so this pop is what frees the focus (a hidden modal leaves the stack by itself). `leaveHud()` (`core/game_ui.cpp:185-194`) closes the chat, takes focus out of the terminal, cancels its pointers and drops held keys first.
+- **The actions are commands, bound to the HUD's scope** (`addCommands` and `bindHud`, `core/game_ui.cpp:78-127` and `167-175`). Each action (`Action::Fire`, `Use`, `Chat`, `Inventory`, `Pause`) is a `wb::Command` with a key and a pad button, moved to `ShortcutScope::of(screen)` when a HUD is pushed, so it fires while the HUD is the modal with nothing focused, or while focus is inside it (the chat's field). Pause is Start, Escape or `Key::Back`; the inventory is the pad's Back button or I; chat is Y or T; fire is the right trigger or the touch Fire button; use is X or E. Each command's updater disables it when it does not apply (`actionApplies`): fire, chat and use need `gameInputActive()`, so pressing T inside the chat field types a "t" and does not reopen it. The HUD's prompt bar is made of `ButtonPrompt(command)`s, so a rebound button shows there at once.
 - **The settings screen rebinds the pad buttons** (`core/screens/settings_screen.cpp`). The Controls page has a row per command: a `BindingButton` and the key, which stays fixed. Activating the button captures the next pad button or trigger, Back included (the capture times out after 3 s instead, and the button says so), and `CapturedInput::button()` becomes the command's button (`Command::setGamepadButton`); if another action had that button, the two swap. The key is a `ButtonPrompt(Shortcut)`. Each `BindingButton` follows its command's `changed` signal. The game saves nothing to disk, so bindings last as long as the `GameUi`; a game that saves them writes `wb::gamepadButtonName` and reads back with `wb::parseGamepadButton`.
 - **A shot fired from a pad rumbles it** (`GameUi::update`): `ctx.rumble(*ctx.activeGamepad(), ...)`, only while a pad is the input family. With no pad, or no platform, nothing happens.
-- **The HUD turns keys and sticks into a `PlayerInput`** (`HudScreen::heldInput`, `core/screens/hud_screen.cpp:303-318`): WASD and the left stick give `move`, the arrow keys and the right stick give `turn`, a right-button mouse drag gives `look` (at the touch pan's rate), the left mouse button gives `fire`, Space or the touch Jump button gives `jump`. `GameUi::update` reads it only while `gameInputActive()` is true and calls `releaseInput()` otherwise (`core/game_ui.cpp:313-321`), so a key held while the chat opens cannot stay "down".
+- **The HUD turns keys and sticks into a `PlayerInput`** (`HudScreen::heldInput`, `core/screens/hud_screen.cpp:310-325`): WASD and the left stick give `move`, the arrow keys and the right stick give `turn`, a right-button mouse drag gives `look` (at the touch pan's rate), the left mouse button gives `fire`, Space or the touch Jump button gives `jump`. `GameUi::update` reads it only while `gameInputActive()` is true and calls `releaseInput()` otherwise (`core/game_ui.cpp:307-314`), so a key held while the chat opens cannot stay "down".
 - **The camera is a touch surface under the HUD** (the camera surface at the top of the `HudScreen` constructor in `core/screens/hud_screen.cpp`). A `Panel` tagged `camera` fills the screen under everything and carries two recognisers: a one-finger `PanRecognizer` (a drag looks around, 0.005 rad per unit, a drag down looks down) and a `PinchRecognizer` (zoom: the field of view narrows by the pinch's scale over its last value, since `PinchGesture::scale` is cumulative from 1). A finger that lands on the stick, a button or the chat never reaches them (those consume their Down), so the stick and the camera work at once with two fingers. The recognisers ignore the mouse (`setAcceptsMouse(false)`): it looks with its right button held, in `HudScreen::handleEvent`, so its left button stays free to fire and to click the terminal; and the look and zoom are applied only while `gameInputActive()` is true. The surface must stay clear: the theme has a rule `Panel.camera { background: transparent; border-width: 0; padding: 0; radius: 0 }` (`assets/game_ui.wbtheme:188`), without which a `Panel` paints an opaque surface over the whole scene. The [gestures guide](gestures.md) explains the arbitration: the camera's pan and pinch are linked, so a second finger during a look starts the zoom and the look continues.
-- **The world keeps ticking while the HUD is the top screen**, even with the chat open or the terminal focused; only the player's input is gated. An online game does not stop for chat. Pausing (the HUD no longer being the top screen) freezes it, because `update` returns before `world_.update` (`core/game_ui.cpp:309-312`). `dt` is clamped to `GameWorld::kMaxDt`, so a resume from the background cannot jump the clock.
-- **Android's system Back is bound to pause** (`Key::Back`, `core/game_ui.cpp:173`), and the HUD does not pop, so a Back on the HUD opens the pause menu instead of falling through to the system action ([mobile guide](mobile.md), section 6).
+- **The world keeps ticking while the HUD is the top screen**, even with the chat open or the terminal focused; only the player's input is gated. An online game does not stop for chat. Pausing (the HUD no longer being the top screen) freezes it, because `update` returns before `world_.update` (`core/game_ui.cpp:302-305`); the pause menu's `pauseBelow` freezes the HUD's own widgets (its ticks, animations and transitions) the same way. `dt` is clamped to `GameWorld::kMaxDt`, so a resume from the background cannot jump the clock.
+- **Android's system Back is bound to pause** (`Key::Back`, `core/game_ui.cpp:171`), and the HUD does not pop, so a Back on the HUD opens the pause menu instead of falling through to the system action ([mobile guide](mobile.md), section 6).
 
 Tests: `tests/examples/game_ui/test_input.cpp` drives each state with queued events.
 
@@ -108,7 +128,7 @@ The terminal is a `wb::WorldScreen` (`core/screens/hud_screen.cpp:215-232`): a 3
 
 **Render.** The host draws the screen's window into a texture it owns whenever `needsRender()` says its content changed, and calls `markRendered()` after (section 3 shows where in each frame). The scene then samples that texture on a quad. The texture belongs to the host: it is created with the renderer's colour-target and sampler usage, re-created when the screen's pixel size changes (`invalidateRender()` forces the first draw), and kept alive until the frames that sample it have finished.
 
-**Ray input.** The host turns a mouse or finger event into a camera ray (`Camera::rayThrough`), the world turns the ray into the terminal's uv (`GameWorld::hitTerminal`, `core/world.cpp:151-163`: a ray-quad intersection, with u across and v down in `Projection::viewport`'s convention), and `GameUi::routeTerminalPointer` feeds the uv to the screen. `routeTerminalRay` (`host/main.cpp:57-63`) is those three steps, shared by all hosts, and `routeTerminalEvent` (`host/main.cpp:65-90`) is the SDL hosts' whole share: it turns the mouse's motion and left button, and each finger's down, motion, up and cancel, into that call, naming the pointer (`TerminalPointer`: the mouse, or a finger by its SDL id). `routeTerminalPointer` (`core/game_ui.cpp:257-295`) holds at most one press and remembers whose it is:
+**Ray input.** The host turns a mouse or finger event into a camera ray (`Camera::rayThrough`), the world turns the ray into the terminal's uv (`GameWorld::hitTerminal`, `core/world.cpp:151-163`: a ray-quad intersection, with u across and v down in `Projection::viewport`'s convention), and `GameUi::routeTerminalPointer` feeds the uv to the screen. `routeTerminalRay` (`host/main.cpp:57-63`) is those three steps, shared by all hosts, and `routeTerminalEvent` (`host/main.cpp:65-90`) is the SDL hosts' whole share: it turns the mouse's motion and left button, and each finger's down, motion, up and cancel, into that call, naming the pointer (`TerminalPointer`: the mouse, or a finger by its SDL id). `routeTerminalPointer` (`core/game_ui.cpp:253-291`) holds at most one press and remembers whose it is:
 
 - A press whose ray hits sends `pointerMove(uv)` and `pointerDown()` and, if the screen does not have focus yet, closes the chat, releases the held input and calls `enterFocus()`. From then on `gameInputActive()` is false and the game gives up the keyboard, so Escape or B leaves the terminal and the game has input again.
 - That pointer's motion and release are the terminal's wherever they land. A release off the quad still ends the press, so a button is never stuck.
@@ -136,7 +156,7 @@ The look is `assets/game_ui.wbtheme` (198 lines), found where `sdl3::readFile("g
 
 How the code selects a state: `HudScreen::sync` changes a tag only when a threshold is crossed (`hud-health` to `hud-health-low`, `hud-ammo` to `hud-ammo-low`), and the theme's rule for the new tag turns the wobble or pulse on. Tags change rarely, so restyling is rare. `dissolve-out` and `chat-fade` are played by name from code (`theme.animation("dissolve-out")`) because their start is an event, not an appearance.
 
-The images are generated at run time (`core/textures.cpp`: the panel, button, slot, item atlas, coin and map) and given to the context through a texture resolver (`ctx.setTextureResolver(textures_.resolver())`, `core/game_ui.cpp:41`), so the theme says `texture("game/panel")` and an engine's asset system could answer the same names. Create them once per `GameUi`, never per play session: textures belong to the context.
+The images are generated at run time (`core/textures.cpp`: the panel, button, slot, item atlas, coin and map) and given to the context through a texture resolver (`ctx.setTextureResolver(textures_.resolver())`, `core/game_ui.cpp:39`), so the theme says `texture("game/panel")` and an engine's asset system could answer the same names. Create them once per `GameUi`, never per play session: textures belong to the context.
 
 The guides for each effect: [theming](theming.md), [skinning](skinning.md), [animation](animation.md) and [effects](effects.md).
 
@@ -185,4 +205,59 @@ The budget is the HUD guide's: 1 ms of CPU a frame for update, prepare and rende
 - **What costs GPU time, measured as passes:** SDL_GPU has no timestamps, so the tour logs `Renderer::stats()` deltas per step. The damage numbers' outline and shadow (`text-outline`, `text-shadow`) are glyphs of their own in the text atlas, drawn with the numbers, so they cost no pass. The pause menu's backdrop blur costs one backdrop capture and two blur passes per frame; it is the first place to look on a phone.
 - **On CI** the emulator renders in software (SwiftShader), where the blur runs about one frame a second, so the Android smoke runs the game at half the display's size and density (layout is density-scaled, so it is unchanged). Native-resolution behaviour on a device is not covered there. See the [mobile guide](mobile.md), section 9, for what the smoke checks.
 
-The tests to read are `test_flow.cpp` (the screens and their transitions, including that a pause push relayouts only the pause screen), `test_hud.cpp`, `test_input.cpp`, `test_inventory.cpp`, `test_chat.cpp`, `test_theme.cpp` (the theme loads with no diagnostics and every named texture resolves) and `test_scene.cpp`, all in `tests/examples/game_ui/`; the smoke ctests are `example_game_ui_smoke` (headless), `example_game_ui_sdl3_smoke` and `example_game_ui_vulkan_smoke`.
+The tests to read are `test_flow.cpp` (the screens and their transitions, including that a pause push relayouts only the pause screen, that the HUD under the pause menu stays painted and frozen while the menu fades in, that the HUD replaces the loading screen, a pull-to-refresh on the lobby, and the `Context::feedback` sequence of a keyboard walk of the main menu), `test_hud.cpp`, `test_input.cpp`, `test_inventory.cpp`, `test_chat.cpp`, `test_theme.cpp` (the theme loads with no diagnostics and every named texture resolves) and `test_scene.cpp`, all in `tests/examples/game_ui/`; the smoke ctests are `example_game_ui_smoke` (headless), `example_game_ui_sdl3_smoke` and `example_game_ui_vulkan_smoke`.
+
+## 10. Timers
+
+Timers run on the app clock, `Context::time()`: the sum of the `dt` passed to `update()`, real elapsed time. No time scale touches them, so a paused game (a frozen subtree, such as the screens under a `ScreenOptions::pauseBelow` screen, or `Animator::setTimeScale(0)`) still runs its menus' timers; per-frame work that should pause with the game belongs in a widget tick or the game's own update instead. A timer fires inside `update()`, never in layout or paint, and firing does not request a redraw by itself.
+
+- **One-shot.** `ctx.addTimer(seconds, fn)` runs `fn` once, in the first update at or past its due time, and returns a `TimerId` for `cancelTimer`.
+- **Repeating.** `ctx.addRepeatingTimer(interval, fn)` runs `fn` every `interval` seconds until `cancelTimer` (also from inside `fn`). It does not drift: each due time is the last one plus the interval, not the fire time plus the interval, so a clock that ticks every second stays on the second whatever the frame rate. After a long stall (a large `dt`) it fires once and skips the periods it missed; it never fires twice in one update. An interval that is not positive and finite returns `TimerId::Invalid`.
+- **`wb::Timer`** (`widgetbox/timer.hpp`) owns one schedule and cancels it in its destructor, so a screen that owns a `Timer` member can be destroyed with the timer pending. `start(seconds, fn)` and `startRepeating(interval, fn)` replace whatever was scheduled; `stop()`, `active()` and `remaining()` do what they say. It is move-only, and a moved-from `Timer` is stopped. The callback may stop, restart, move or destroy its own `Timer`. A `Timer` must not outlive its Context.
+- **Debounce.** `start` replaces whatever was scheduled, so calling it from the `changed` handler on every change makes the work run once, `delay` seconds after the last change:
+
+```cpp
+// search_ is a wb::Timer member of the screen, constructed with the Context.
+field_->changed.connect([this](const std::string&) {
+    search_.start(0.3, [this] { runSearch(field_->text()); });  // replaces the pending one
+});
+```
+
+  `restart()` starts the last schedule again from now with the same delay and callback; it does nothing on a `Timer` that was never started, so use it only once a first `start` has set the schedule.
+
+`Context::timeUntilNextTimer()` includes every pending timer, repeating ones and `wb::Timer`s too, so a host that sleeps until it (as `wb::App` does) wakes for them on time.
+
+## 11. Sounds and feedback
+
+The toolkit plays nothing, but it tells you each moment a sound (or a rumble, or a flash) belongs to: `Context::feedback` is a `Signal<UiFeedback, Widget*>`, emitted once per moment with the widget concerned (the button, the popup, the screen). Connect it once and map the moments to your own sounds; there is no backend class to write.
+
+```cpp
+ctx.feedback.connect([&](wb::UiFeedback f, wb::Widget*) {
+    switch (f) {
+    case wb::UiFeedback::Hover:
+    case wb::UiFeedback::FocusMove: audio.play(tick); break;
+    case wb::UiFeedback::Activate:
+    case wb::UiFeedback::Toggle: audio.play(click); break;
+    case wb::UiFeedback::Step: audio.play(step); break;
+    case wb::UiFeedback::Back:
+    case wb::UiFeedback::Close: audio.play(whoosh_out); break;
+    case wb::UiFeedback::Open: audio.play(whoosh_in); break;
+    case wb::UiFeedback::Error: audio.play(buzz); break;
+    }
+});
+```
+
+- **Hover:** a mouse or pen enters an enabled widget that takes activation (a button, a menu item, a focusable control), from outside it, because the pointer moved. Content scrolled, flung or animated under a resting pointer, and a widget revealed under it when a popup or menu closes or a screen is pushed, take the hover state but emit no Hover, so a wheel scroll through a list of buttons does not tick for each one. Touch never hovers.
+- **Activate:** a button, a menu item or an item view's row is activated (a click, Enter, Space, A, or a dialog's Enter on its default button), or the user picks an entry of a Dropdown or ComboBox (by pointer, keyboard or gamepad; the widget is the Dropdown or ComboBox, and the Activate comes before its list's Close). Choosing from code (`setSelected`, `setCurrentIndex`) emits nothing.
+- **Toggle:** a Checkbox, Radio, Switch or checkable Button changes by the user. A checkable button emits Toggle, not Activate.
+- **Step:** a Slider or NumberField moves by the user: one per key press (PageUp's ten steps included), and during a drag or scrub of a stepped one each time it lands on another step.
+- **FocusMove:** keyboard or gamepad navigation moves focus (Tab, the arrows, the D-pad, a menu's own keys, a player's D-pad, a toolbar's or menu bar's arrows), or moves an item view's current item to another one (a ListView, TreeView, TableView or GridView row or cell; the widget is the view), a TabBar to another tab (the arrows, Home and End) or a Calendar to another date (the widget is the bar or the calendar). A key that leaves the item where it is (Down at the last row) emits nothing. Pointer focus and code focus (a menu focusing its first item as it opens, a dialog focusing its default button, focus returning after a close) do not count.
+- **Back:** a back input (Escape, Back, gamepad B) that something consumed: a `ScreenStack` pop, a dialog's reject, a popup's dismissal (emitted before the popup's `dismissByKey()` runs). A back that nothing used goes to `Window::backRequested` instead, and emits no Back.
+- **Open and Close:** a dismissible popup (a menu, a dropdown's list) or a dialog opens or closes, or a screen is pushed or leaves the stack. A `popTo` is one Close (for the old top), a `replace` a Close and then an Open. A menu chain closing with its submenus open is one Close, the root's. Tooltips emit nothing.
+- **Error:** a text edit the field refused (`TextField::rejected` or `TextEdit::rejected`: a filtered character, the max length, the validator) and a commit that is refused (a NumberField entry that does not evaluate and reverts).
+
+A back that pops a screen is a Back and then that screen's Close; a keyboard menu walk (open from the keyboard, Down, Down, Enter) is Open, FocusMove, FocusMove, Activate, Close. Play both or pick one: the moments are each emitted once, and which ones get a sound is yours to choose.
+
+The signal is emitted on the UI thread, never inside layout or paint (an auto-closed popup's Close comes with its `closed`, after the layout pass), inside a dispatch scope: a handler may run any code, and a widget it removes goes when the scope ends. A custom control emits its own moments with `ctx.emitFeedback(wb::UiFeedback::Activate, this)`.
+
+`Window::focusChanged` reports every change of the focused widget as (old, now), null included, once per change and after it. Use it for a focus highlight that follows the focus across the whole window, or to log where focus went in a test. Removing, hiding or disabling the focused widget reports the change at once, while the widget still exists.

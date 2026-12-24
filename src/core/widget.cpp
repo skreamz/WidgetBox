@@ -20,6 +20,7 @@
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -54,6 +55,7 @@ bool Widget::removalPendingFor(const Widget& w) const {
 
 void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appear) {
     child->parent_ = this;
+    child->invalidateTimeScale();  // its subtree's product changes with the new parent
     if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
     index = std::min(index, children_.size());
@@ -165,11 +167,13 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     Widget* old = parent_;
     auto it = std::find_if(old->children_.begin(), old->children_.end(),
                            [this](const auto& u) { return u.get() == this; });
+    const bool wasFixed = fixedTextSize();
     auto self = std::move(*it);
     old->children_.erase(it);
     if (hasHitSlop()) slopChildLinked(*old, false);
     old->invalidateLayout();
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
+    if (fixedTextSize() != wasFixed) fixedTextSizeChanged();  // no user code
     if (old != &newParent) old->childDetached(*this);  // no user code
 }
 
@@ -371,6 +375,8 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         newWin->hoverQueue_.push_back(h);
         return true;
     });
+    // Owed Hover feedback is dropped: the pointer entered it in the old window.
+    std::erase_if(oldWin->hoverFeedback_, [&](const Widget* x) { return within(x, *this); });
     runWindowChanged(*this, oldWin);
     appearAfterMove(false);  // another window: it was not shown there
     return true;
@@ -720,7 +726,32 @@ bool Widget::translateChildren(Vec2 delta) {
     return true;
 }
 
+namespace {
+// Whether the scrollIntoView running now animates (UI thread only), and how many toolkit reveals
+// (scrollIntoViewInstant) enclose it.
+// Per thread: Contexts may run on different threads (as focus.cpp's gRoutedKey).
+thread_local bool gRevealAnimates = false;
+thread_local int gInstantReveals = 0;
+}  // namespace
+
+bool detail::revealAnimates() { return gRevealAnimates; }
+
+void detail::scrollIntoViewInstant(Widget& w, RevealAlign align) {
+    struct Scope {
+        Scope() { ++gInstantReveals; }
+        ~Scope() { --gInstantReveals; }
+    } scope;
+    w.scrollIntoView(align);
+}
+
 void Widget::scrollIntoView(RevealAlign align) {
+    // The app's call animates in a ScrollArea with smooth scrolling (revealAt reads the flag);
+    // restored on the way out, a nested call and an exception included.
+    struct Mode {
+        bool saved = gRevealAnimates;
+        ~Mode() { gRevealAnimates = saved; }
+    } mode;
+    gRevealAnimates = gInstantReveals == 0;
     // The focus ring, when it shows, is revealed with the widget (it is drawn outside bounds()).
     const float ring = focusRingShows() ? std::max(0.f, style().focusRing.offset + style().focusRing.width) : 0.f;
     // Where it is drawn: its rect goes through its own render transform and those of the
@@ -958,7 +989,7 @@ void Widget::setTheme(std::shared_ptr<const Theme> t) {
     markThemeChanged();
 }
 
-void Widget::markThemeChanged() {
+void Widget::markThemeChanged(bool signal) {
     Context* c = context();
     if (!c || !window_) return;
     auto mark = [](auto& self, Widget& w) -> void {
@@ -966,7 +997,36 @@ void Widget::markThemeChanged() {
         for (auto& ch : w.children_) self(self, *ch);
     };
     mark(mark, *this);
-    c->themeWidgetsPending_ = c->themeSignalPending_ = true;
+    c->themeWidgetsPending_ = true;
+    if (signal) c->themeSignalPending_ = true;
+}
+
+Widget& Widget::setFixedTextSize(bool on) {
+    if (on == fixedTextSize_) return *this;
+    const bool before = fixedTextSize();
+    fixedTextSize_ = on;
+    if (fixedTextSize() != before) fixedTextSizeChanged();
+    return *this;
+}
+
+bool Widget::fixedTextSize() const {
+    for (const Widget* w = this; w; w = w->parent_)
+        if (w->fixedTextSize_) return true;
+    return false;
+}
+
+float Widget::fontFactor() const {
+    const Context* c = context();
+    if (!c) return 1.0f;
+    return fixedTextSize() ? c->fixedFontFactor() : c->fontFactor();
+}
+
+void Widget::fixedTextSizeChanged() {
+    // As a text-scale change: styles re-resolve without animating and the subtree lays out again.
+    if (Context* c = context()) c->discardPreparedFrame();
+    snapStyleTree(*this);
+    invalidateLayoutTree();
+    markThemeChanged(false);
 }
 
 void Widget::setTag(std::string t) {
@@ -995,7 +1055,7 @@ const Style& Widget::style() const {
 Style Widget::resolveStyle(std::string_view type, std::string_view tag, WidgetStates states,
                            std::string_view part) const {
     Style s = theme().resolve(type, tag, states, part);
-    if (const Context* ctx = context()) s.fontSize *= ctx->fontFactor();
+    s.fontSize *= fontFactor();
     return s;
 }
 
@@ -1048,9 +1108,9 @@ Style Widget::resolveSlot(const Theme& th, WidgetStates st, std::size_t slot) co
     const auto names = styleParts();
     const std::string_view part = slot == 0 || slot > names.size() ? std::string_view{} : names[slot - 1];
     Style s = th.resolve(typeName(), tag_, st, part);
-    // The font factor (preset fontScale x system text scale), once per resolved style (after the code skins, which may set a size).
-    const Context* ctx = context();
-    const float fontScale = ctx ? ctx->fontFactor() : 1.0f;
+    // The font factor (preset fontScale x system text scale, or fontScale alone in a fixed text
+    // size subtree), once per resolved style (after the code skins, which may set a size).
+    const float fontScale = fontFactor();
     if (!visual_ || (visual_->skins.empty() && visual_->patches.empty())) {
         if (fontScale != 1.0f) s.fontSize *= fontScale;
         return s;
@@ -1217,7 +1277,7 @@ void Widget::transitionStyleTree(Widget& w, float seconds, const Theme* inherite
     for (auto& c : w.children_) transitionStyleTree(*c, seconds, &th);
 }
 
-bool Widget::updateStyle(float dt, const Theme& th) {
+bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
     StyleState& s = style_;
     // Animated style values: the transition runs on the theme's values underneath, and the
     // overrides are written back on top whichever way this returns.
@@ -1280,13 +1340,16 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         if (Context* c = context()) c->requestRedraw();
     }
     if (!s.animating) return false;
+    const Context* ctx = context();
+    const bool snap = ctx && ctx->reducedMotion();
+    // A frozen subtree (Widget::setTimeScale(0)) holds its transitions where they are, asking
+    // for no redraw; reduced motion still snaps them.
+    if (frozen && !snap) return false;
     s.elapsed += dt;
     bool relayout = false;
     // Advances one track on its own duration, or a theme transition's (with OutCubic). A
     // non-positive or NaN duration snaps, and so does every track under reduced motion. The
     // layout fields are compared before the new value replaces the old (no copy of the old style).
-    const Context* ctx = context();
-    const bool snap = ctx && ctx->reducedMotion();
     const bool themed = s.themeSeconds > 0.f;
     auto advance = [&](StyleTrack& t) {
         if (!t.animating) return;
@@ -1316,10 +1379,14 @@ bool Widget::updateStyle(float dt, const Theme& th) {
     return s.animating;
 }
 
-bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
+bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited, float scale) {
     // The theme passed down is what theme() would find, without walking the ancestors again.
     const Theme& th = w.theme_ ? *w.theme_ : inherited && !w.themeSource() ? *inherited : w.theme();
-    bool animating = w.updateStyle(dt, th);
+    // The subtree time scale (Widget::setTimeScale), without the Animator's: style and theme
+    // transitions have never followed Animator::timeScale().
+    float sub = scale * w.timeScale_;
+    if (!std::isfinite(sub)) sub = std::numeric_limits<float>::max();
+    bool animating = w.updateStyle(dt * sub, th, !(sub > 0));
     // A snap (this one or a lazy one since the last update) asked to restart the instances its
     // triggers started: queued for the style phase that follows the walk.
     if (w.visual_ && w.visual_->restartPending) {
@@ -1327,7 +1394,7 @@ bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
         if (Context* c = w.context(); c && w.visual_->triggerInstances > 0)
             c->animator().core().restarts.push_back(&w);
     }
-    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th);
+    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th, sub);
     return animating;
 }
 

@@ -262,6 +262,12 @@ struct WidgetVisual {
     std::uint64_t skinVersion = 0;
 };
 
+// Whether a toolkit overlay close (Popup, Menu, Dialog, Toast, the tooltip) plays w's exit: w's
+// style has an on-disappear that is not only the one every widget gets, so it was set by a theme
+// rule naming w's type or tag, or by w's own code style. A rule for every widget (no type, no tag)
+// alone leaves the toolkit's closes immediate (animator.cpp).
+bool overlayExit(const Widget& w);
+
 // The Animator's state (animator.cpp). Owned by the Context's Animator through a shared_ptr;
 // handles hold weak_ptrs, so they answer safely after the Context is gone.
 struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
@@ -380,6 +386,10 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // the earliest delayed start, or 0 when an instance runs past its delay or a callback is
     // due. Nullopt when nothing waits (or the time scale is 0 and no callback is due).
     std::optional<double> nextWork() const;
+    // The subtree time scale (Widget::setTimeScale) of the widget an instance belongs to: the
+    // widget a stagger was started on, else its first live target (the started widget, unless
+    // it is gone); 1 when every one is gone.
+    static double ownerScale(const Instance& in);
 
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation,
                           Animator::StartOptions options);
@@ -410,6 +420,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     void settleExits();
     // Stops w's exit now (values restored) and forgets it.
     void cancelExit(Widget& w);
+    // How far w's exit has played (see detail::exitProgress).
+    float exitProgress(const Widget& w) const;
 
     // Handle operations: null when (slot, generation) is not a running instance.
     Instance* find(std::uint32_t slot, std::uint32_t generation) const;

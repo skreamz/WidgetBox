@@ -293,6 +293,13 @@ struct Selector {
     }
 };
 
+class Theme;
+/// @cond WB_INTERNAL
+namespace detail {
+bool disappearNamesWidget(const Theme& t, std::string_view type, std::string_view tag, WidgetStates state);
+}
+/// @endcond
+
 /// Widgets record the Theme object and generation they resolved against, and re-resolve
 /// (without animating) on the next Context::update() when either differs. So a theme can be
 /// mutated in place after setTheme, and the change shows on the next update.
@@ -356,6 +363,9 @@ public:
                   std::string_view part = {}) const;
 
 private:
+    /// @cond WB_INTERNAL
+    friend bool detail::disappearNamesWidget(const Theme&, std::string_view, std::string_view, WidgetStates);
+    /// @endcond
     struct Rule { Selector selector; StylePatch patch; };
     ThemeTokens tokens_;
     std::vector<Rule> rules_;

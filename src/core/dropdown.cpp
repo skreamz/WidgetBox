@@ -15,6 +15,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/widgets.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -97,7 +98,7 @@ public:
         if (pick < 0) return true;
         Widget* next = kids[static_cast<std::size_t>(pick)].get();
         next->focus();  // focus handlers are user code: read nothing from kids after this
-        if (next->hasFocus()) next->scrollIntoView();
+        if (next->hasFocus()) detail::scrollIntoViewInstant(*next);
         return true;
     }
 
@@ -275,7 +276,7 @@ void Dropdown::focusList() {
     Widget* target = listItem(selected_.value_or(0));
     if (!target) return;
     target->focus();
-    if (target->hasFocus()) target->scrollIntoView();
+    if (target->hasFocus()) detail::scrollIntoViewInstant(*target);
 }
 
 void Dropdown::activate() {
@@ -316,7 +317,12 @@ void Dropdown::choose(std::size_t index) {
     if (index >= items_.size()) return;
     // Handlers below may remove this Dropdown: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Activate, this);  // a user pick (setSelected emits nothing)
+        // A handler may have changed the items (a removal of this Dropdown waits for the guard).
+        if (index >= items_.size()) return;
+    }
     const bool differs = index != selected_;
     setSelected(index);
     close();

@@ -115,7 +115,15 @@ bool MenuBarItem::handleEvent(const Event& e) {
     }
     if (!hasFocus()) return false;
     auto step = [&](int dir) {
-        if (MenuBarItem* t = b->stepFrom(this, dir)) b->focusTitle(*t);
+        if (MenuBarItem* t = b->stepFrom(this, dir)) {
+            const bool moved = !t->hasFocus();
+            std::optional<Context::DispatchGuard> guard;  // t stays alive through the feedback
+            Context* const ctx = context();
+            if (ctx) guard.emplace(*ctx);
+            b->focusTitle(*t);
+            // A keyboard or gamepad move to another title (last: nothing is used after).
+            if (ctx && moved && t->hasFocus()) ctx->emitFeedback(UiFeedback::FocusMove, t);
+        }
         return true;
     };
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
@@ -304,7 +312,7 @@ void MenuBar::focusTitle(MenuBarItem& t) {
         ~Focusing() { flag = false; }
     } focusing{focusing_};
     t.focus();
-    if (t.hasFocus()) t.scrollIntoView();
+    if (t.hasFocus()) detail::scrollIntoViewInstant(t);
 }
 
 MenuBarItem* MenuBar::focusedTitle() const {

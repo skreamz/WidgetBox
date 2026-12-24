@@ -11,7 +11,7 @@
 // - Diagnostics: every call of a World member that does not exist, outside strings and
 //   comments: an Error in C++ and C# (as their compilers would say it, with a "did you mean"
 //   when a member's name is close), a Warning in Lua and Python. Published when the document
-//   opens and 0.3 s after the last edit (a Context timer).
+//   opens and 0.3 s after the last edit (a wb::Timer).
 //
 // One instance serves one CodeEditor (one document at a time).
 
@@ -23,6 +23,7 @@
 #include <widgetbox/code.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/signal.hpp>
+#include <widgetbox/timer.hpp>
 
 namespace code_ide {
 
@@ -31,7 +32,6 @@ public:
     static constexpr double kPublishDelaySeconds = 0.3;
 
     explicit StarfallService(wb::Context& ctx) : ctx_(ctx) {}
-    ~StarfallService() override;
 
     std::string_view name() const override { return "starfall-api"; }
     unsigned features() const override;
@@ -48,7 +48,7 @@ private:
     std::shared_ptr<const wb::code::DocumentInfo> doc_;
     wb::code::DiagnosticSink* sink_ = nullptr;
     wb::ScopedConnection changed_;
-    wb::TimerId timer_ = wb::TimerId::Invalid;
+    wb::Timer timer_{ctx_};  // the publish debounce; last, so it goes before what publish() reads
 };
 
 }  // namespace code_ide

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/easing.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture_settings.hpp"
@@ -47,13 +48,25 @@ enum class ScrollbarGutter : std::uint8_t {
     StableBothEdges,
 };
 
+/// How ScrollArea::scrollTo, and the reveals and keys that smooth scrolling animates
+/// (ScrollArea::setSmoothScrolling), move to their offset: over `seconds` of the area's animation
+/// time (Widget::effectiveTimeScale), eased by `ease`. A `seconds` that is not positive and
+/// finite jumps at once.
+struct ScrollAnimation {
+    /// The duration in seconds of animation time (default 0.25).
+    float seconds = 0.25f;
+    /// The curve (default Ease::OutCubic).
+    Easing ease = Ease::OutCubic;
+};
+
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
 /// wide and tall as their measure on each scrollable axis (at least the viewport), and as the
 /// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter.
 /// They are offset by -scrollOffset() and clipped to the bounds. Its measure is the content's
 /// (plus a gutter's room), clamped to the available size, so it shrinks or stretches like any
-/// child. It is hit-test visible. typeName "ScrollArea", parts "thumb" and
-/// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default).
+/// child. It is hit-test visible. typeName "ScrollArea", parts "thumb",
+/// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default)
+/// and "refresh" (the pull-to-refresh indicator, below).
 ///
 /// Input (only along the scrollable axes, see setDirections):
 /// - Wheel: kWheelStep units per notch. The event is consumed only when the offset changed, so a
@@ -114,6 +127,25 @@ enum class ScrollbarGutter : std::uint8_t {
 ///   scrollToChild, a reveal, hiding (the next step finds the area not visible) and destruction
 ///   stop it (so do disabling and a mouse or pen Down). While flinging, touch is claimed (claimsPointerAt) so the tap that stops a fling
 ///   reaches no child. Each step emits scrolled like any scroll.
+/// - Animated scrolling (scrollTo, setSmoothScrolling): one motion owns the offset at a time. A
+///   scrollTo animation, a fling and the overscroll spring each stop the others when they start,
+///   and the same things that stop a fling stop the animation (it keeps the offset it reached).
+/// - Pull to refresh (setPullToRefresh, off by default): on an area that scrolls vertically, a
+///   touch pan down at the top (content shorter than the viewport included) opens the room above
+///   the content instead of overscrolling there: the content follows the finger 1:1 up to
+///   kRefreshPull layout units, then past it on the rubber band (under Overscroll::Off it stops
+///   at kRefreshPull). Letting go with the finger kRefreshPull or more past the top emits
+///   refreshRequested once (none while refreshing()) and holds the room kRefreshPull tall, the
+///   content shifted down by it, until endRefresh(); a shorter pull closes. Opening to the hold
+///   and closing spring as an overscroll does (on the fling's timer, the same spring), and are
+///   instant where the overscroll would be Off (the style, reduced motion, no Context). The room
+///   shows part "refresh": a box kRefreshIndicatorSize square, centred across the content
+///   viewport and kRefreshPull / 2 above the content's top edge (so it slides in with the pull),
+///   its background or skin drawn as the part's box and a spinner (an arc in its foreground, as
+///   wide as its borderWidth or 2.5 when that is 0) as its mark; the arc grows with the pull
+///   and turns while refreshing on the area's animation time. Wheel, mouse and pen never pull. A
+///   scroll that moves the offset (wheel, keys, setScrollOffset, a reveal, a pan going on into
+///   the content) closes the room at once; refreshing() stays true until endRefresh().
 ///
 /// Hover follows content moved by any scroll at the next update (as for any layout change).
 ///
@@ -150,14 +182,58 @@ public:
                            kOverscrollMaxFraction = 0.5f;
     /// The spring's rate (per second, critically damped).
     static constexpr double kOverscrollSpring = 12;
+    /// Pull to refresh (see above): how far past the top, in layout units, the finger must pull
+    /// for a refresh, and the height of the room held open while refreshing.
+    static constexpr float kRefreshPull = 64.f;
+    /// The side of the "refresh" part's square, in layout units.
+    static constexpr float kRefreshIndicatorSize = 32.f;
 
     ScrollArea();
     ~ScrollArea() override;
 
     /// Whether a kinetic fling, or an overscroll springing back, is running. stopFling ends it,
-    /// keeping the offset (an overscroll snaps to 0).
+    /// keeping the offset (an overscroll snaps to 0); it ends a scrollTo animation too.
     bool flinging() const { return flingActive_; }
     void stopFling();
+
+    /// Scrolls to `offset` (NaN and negative values count as 0) over anim.seconds of this area's
+    /// animation time (its ticks, so Widget::setTimeScale scales it and 0 holds it), eased by
+    /// anim.ease, from the offset it has now. The target is clamped against the content again on
+    /// every frame, so content that shrinks or grows meanwhile is followed, and the last frame
+    /// lands exactly on it. Each frame emits scrolled. A new scrollTo or animated reveal retargets
+    /// it from where it is; setScrollOffset, a wheel, a key, a touch Down, a drag, a fling, a
+    /// thumb drag, an instant reveal and stopFling stop it where it is. Hiding the area lands it
+    /// on the target at once. It is instant (as setScrollOffset) when anim.seconds is not positive
+    /// and finite, under Context::reducedMotion(), outside a Context and before the first layout.
+    /// Like setScrollOffset it stops a fling, snaps an overscroll and drops pending reveals.
+    /// A subclass that overrides tick() must call ScrollArea::tick for the animation to run.
+    ScrollArea& scrollTo(Vec2 offset, ScrollAnimation anim);
+    /// Whether a scrollTo animation, or one smooth scrolling started, is running.
+    bool scrollAnimating() const { return anim_.has_value(); }
+    /// Off by default. On: the app's reveals (scrollToChild, Widget::scrollIntoView,
+    /// TextEdit::revealPosition, ItemView::scrollToIndex) and the PageUp, PageDown, Home and End
+    /// keys animate with the default ScrollAnimation, as scrollTo does (and are instant where it
+    /// would be). A page key pressed while one runs goes a page from its target. The reveals the
+    /// toolkit makes on its own stay instant: a caret move, focus following Tab or the arrows, a
+    /// selection moved by the arrow keys, a track click, keyboard avoidance and the
+    /// accessibility scroll actions.
+    ScrollArea& setSmoothScrolling(bool on);
+    /// Whether setSmoothScrolling is on.
+    bool smoothScrolling() const { return smooth_; }
+
+    /// Off by default. On: a touch pull down at the top refreshes (see "Pull to refresh" above)
+    /// and the accessibility action AccessAction::Refresh is offered while not refreshing().
+    /// Turning it off closes the room at once and ends a refresh without emitting anything.
+    ScrollArea& setPullToRefresh(bool on);
+    /// Whether setPullToRefresh is on.
+    bool pullToRefresh() const { return pullToRefresh_; }
+    /// Whether a refresh is running: from the release (or accessibility action) that emitted
+    /// refreshRequested until endRefresh() or setPullToRefresh(false).
+    bool refreshing() const { return refreshing_; }
+    /// Ends a refresh: refreshing() turns false and the held room springs closed (at once where
+    /// the overscroll would be Off; a finger still pulling keeps it until it lets go). Does
+    /// nothing when no refresh runs.
+    void endRefresh();
 
     /// The overscroll past the content's ends, in signed layout units per axis: negative past the
     /// start, positive past the end; {0, 0} at rest. Never part of scrollOffset().
@@ -225,7 +301,8 @@ public:
     /// The gutter setScrollbarGutter set (default Overlay).
     ScrollbarGutter scrollbarGutter() const { return gutter_; }
 
-    /// Reveals `descendant` (as scrollIntoView, in this ScrollArea only): at once when it has been
+    /// Reveals `descendant` (as scrollIntoView, in this ScrollArea only; animated under
+    /// setSmoothScrolling, the request below then retargeting the animation): at once when it has been
     /// laid out, and again inside the next arrange of this ScrollArea, after the children are
     /// placed, so that a child never laid out yet (a list in a popup about to open) shows in the
     /// same layout pass. Any other scroll before that arrange cancels the request, and so does
@@ -260,13 +337,17 @@ public:
     /// (input, setScrollOffset, a reveal, or a re-clamp when the content shrinks). Never emitted
     /// in the middle of an arrange.
     Signal<Vec2> scrolled;
+    /// Emitted once per refresh, from the touch release past kRefreshPull or the accessibility
+    /// action Refresh that starts it (refreshing() already true), never while one runs. Call
+    /// endRefresh() when the refreshed content is in place. A slot may destroy the area.
+    Signal<> refreshRequested;
 
 protected:
     bool clipsChildren() const override { return true; }
     /// The overscroll stretch (Overscroll::Stretch while overscroll() is not {0, 0}).
     std::optional<Affine2> childrenPaintTransform() const override;
     /// The offset the content is placed at: scrollOffset(), plus overscroll() under
-    /// Overscroll::Bounce. A subclass that places its content (translatesOnScroll() false) and
+    /// Overscroll::Bounce, less the pull-to-refresh room's height on y. A subclass that places its content (translatesOnScroll() false) and
     /// maps points through the offset reads this.
     Vec2 placementOffset() const;
     std::span<const std::string_view> styleParts() const override;
@@ -280,10 +361,16 @@ protected:
     /// (scrollIntoView, focus moves); the other aligns are placed here.
     bool revealRect(Rect windowRect, RevealAlign align) override;
     void afterLayout() override;
+    /// Steps a scrollTo animation and turns the refresh spinner, then runs Widget::tick (the
+    /// onTick handler). A subclass that overrides tick() calls this one.
+    bool tick(float dt) override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     /// Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
     /// plus ScrollForward and ScrollBackward while it can scroll that way along its main axis
     /// (vertical when it scrolls vertically). They scroll one page, as PageDown and PageUp do.
+    /// Plus Refresh while pullToRefresh() is on, not refreshing() and enabled: it starts a
+    /// refresh as a release past kRefreshPull does (refreshRequested; the room opens to its
+    /// hold when the area is at its top).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     /// The content's size for `available` (infinite along the scrolling axes). measure and
@@ -316,7 +403,17 @@ protected:
     /// For a subclass's arrange, before it calls ScrollArea::arrange: the offset that arrange
     /// applies (clamped there against the content it measures), as a setScrollOffset request
     /// would, but placing nothing now. A scrollToChild request still wins inside the arrange.
+    /// A running scroll animation is moved by the same change, so it keeps heading for the same
+    /// content (a reflow that keeps the first visible row).
     void setArrangeOffset(Vec2 offset);
+    /// For a subclass's arrange that places a reveal, before it calls ScrollArea::arrange: the
+    /// reveal's offset. That arrange animates to it (retargeting a running animation) when smooth
+    /// scrolling is on and an animation may run (as scrollTo, with the default ScrollAnimation;
+    /// the area laid out before), and else applies it as setArrangeOffset does. Runs no user code.
+    void setArrangeReveal(Vec2 offset);
+    /// Stops a scroll animation where it is, for a subclass's instant reveal (a caret move) that
+    /// must win over it. Runs no user code.
+    void stopScrollAnimation() { anim_.reset(); }
     /// Called by every user scroll (wheel, keys, a touch pan, a thumb drag or track click, a
     /// reveal, autoScroll) as it drops this area's pending requests, before the offset moves: a
     /// subclass drops its own pending scroll requests (an item view's scrollToIndex). It must run
@@ -411,11 +508,39 @@ private:
     /// pan's own test (handlePointer), and the gesture arena's turn for it (gesture.hpp, rule 7).
     bool panWouldStart(const PointerEvent& p) const;
     void clearRequest();
+    /// Whether an animation may run now: in a Context without reduced motion, laid out.
+    bool mayAnimate() const;
+    /// Whether this reveal or key animates: smoothScrolling() and mayAnimate().
+    bool smoothNow() const { return smooth_ && mayAnimate(); }
+    /// Starts (or retargets) the animation toward `target` (cleaned, clamped every frame) from
+    /// the offset now; a running one already heading there keeps going. Returns whether the
+    /// offset will change. No user code.
+    bool animateTo(Vec2 target, ScrollAnimation anim);
+    /// A user scroll's drops (userScroll's, without moving), then animateTo with the default
+    /// ScrollAnimation.
+    bool userAnimate(Vec2 target);
     void startFling(Vec2 velocity);
     void flingStep();
     void armFling();
     /// Cancels the fling's timer and its velocities, keeping the offset and the overscroll.
     void stopMotion();
+    /// As moveOffset, with the pull-to-refresh room set to `pull` (>= 0, 0 when pull-to-refresh
+    /// is off); the children move by the change of placementOffset().
+    bool moveContent(Vec2 v, Vec2 over, float pull);
+    /// The content's shift for a finger `excess` (>= 0) past the top: 1:1 up to kRefreshPull,
+    /// then the rubber band (capped as an overscroll), or kRefreshPull under Overscroll::Off.
+    float pullFor(float excess) const;
+    /// pullFor's inverse: the finger excess that gives the room `pull`.
+    float excessFor(float pull) const;
+    /// Where the room settles: kRefreshPull while refreshing (unless a scroll closed it), else 0.
+    float pullTarget() const { return refreshing_ && !pullClosed_ ? kRefreshPull : 0.f; }
+    /// Starts a refresh (refreshing, the room opening to its hold). No user code: the caller
+    /// emits refreshRequested afterwards.
+    void startRefresh();
+    /// The room jumps to pullTarget() (no spring).
+    void settlePull();
+    /// Paints part "refresh" in the room, when it is open.
+    void paintRefresh(Painter& p);
     /// Tells the scroll-motion observers (scroll_motion_hook.hpp) when moving() changed since it
     /// was last told. Called after each step that can start or end a pan or a fling (never in
     /// the middle of one, so a pan handing over to its fling is no stop). No user code.
@@ -434,6 +559,8 @@ private:
     std::optional<Vec2> pendingOffset_;  ///< setScrollOffset's request, unclamped
     Widget* request_ = nullptr;  ///< scrollToChild's pending descendant
     RevealAlign requestAlign_ = RevealAlign::Nearest;  ///< and where it goes
+    bool requestAnimated_ = false;  ///< and whether it animates (smooth scrolling)
+    std::optional<Vec2> arrangeReveal_;  ///< setArrangeReveal's offset, for the next arrange
     ScopedConnection requestGone_;
     std::vector<Touch> touches_;
     /// The touch pointer panning, if any.
@@ -459,6 +586,22 @@ private:
     double flingLast_ = 0;
     Vec2 overscroll_{};
     Vec2 springVelocity_{};  ///< d overscroll / dt, layout units per second
+    /// The scrollTo animation: from the offset it started at to `to` (unclamped), `elapsed` of
+    /// `seconds` animation time so far.
+    struct Anim {
+        Vec2 from, to;
+        float seconds = 0, elapsed = 0;
+        Easing ease;
+    };
+    std::optional<Anim> anim_;
+    bool smooth_ = false;
+    /// Pull to refresh: on, a refresh running, the room's height above the content, its spring's
+    /// speed (layout units per second), the finger excess of the pan holding it (0 when none) and
+    /// the spinner's turn (seconds of animation time). pullClosed_: a scroll into the content
+    /// closed the room during this refresh, so it settles closed until a pull opens it again.
+    bool pullToRefresh_ = false, refreshing_ = false, pullClosed_ = false;
+    float pull_ = 0, pullVelocity_ = 0, pullExcess_ = 0;
+    float spin_ = 0;
 };
 
 /// @}

@@ -490,6 +490,17 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     if (hover_) hover_->setStateFlag(WidgetState::Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(WidgetState::Hovered, true);
+    // Hover feedback: a mouse or pen entering, from outside it, a widget that takes activation,
+    // because the pointer moved (not content moved under a resting pointer: refreshHover).
+    // Queued (no user code here: the destruction path reaches this), emitted by emitHoverSignals.
+    if (w && k.type != PointerType::Touch && !dying && !hoverRefreshing_ && w->takesActivation() && w->enabled() &&
+        !within(old, *w) && ctx_->feedback.size() != 0) {
+        try {
+            hoverFeedback_.push_back(w);
+        } catch (...) {
+            // Out of memory on a path that must not throw: the feedback is lost.
+        }
+    }
     // hoverWithinChanged on the two ancestor-or-self chains below their nearest common ancestor,
     // innermost first. No allocation: the destruction path reaches this.
     {
@@ -561,7 +572,10 @@ void Window::applyCursor() {
 }
 
 void Window::emitHoverSignals() {
-    if (hoverQueue_.empty() || tearingDown_) return;
+    if (tearingDown_) return;
+    emitOwedFocusChanged();
+    emitHoverFeedback();
+    if (hoverQueue_.empty()) return;
     // The two lists trade places, so both keep their capacity; what handlers owe meanwhile goes
     // to the fresh queue and waits for the next call.
     std::vector<std::pair<Widget*, bool>>& due = hoverDue_;
@@ -576,6 +590,29 @@ void Window::emitHoverSignals() {
         }
     } catch (...) {
         hoverQueue_.insert(hoverQueue_.begin(), due.begin() + static_cast<std::ptrdiff_t>(i) + 1, due.end());
+        due.clear();
+        throw;
+    }
+    due.clear();
+}
+
+void Window::emitHoverFeedback() {
+    if (hoverFeedback_.empty()) return;
+    // Taken whole (the two lists trade places, so both keep their capacity): a handler's own
+    // hover changes wait for the next call. Removal is deferred under the caller's guard, so
+    // every widget listed stays alive.
+    std::vector<Widget*>& due = hoverFeedbackDue_;
+    due.clear();
+    due.swap(hoverFeedback_);
+    std::size_t i = 0;
+    try {
+        for (; i < due.size(); ++i) {
+            Widget* const x = due[i];
+            if (!x->dying_ && x->window_ == this && !ctx_->removalPending(*x) && x->enabled())
+                ctx_->emitFeedback(UiFeedback::Hover, x);
+        }
+    } catch (...) {
+        hoverFeedback_.insert(hoverFeedback_.begin(), due.begin() + static_cast<std::ptrdiff_t>(i) + 1, due.end());
         due.clear();
         throw;
     }
@@ -602,7 +639,11 @@ void Window::refreshHover() {
     if (!mayHover(key)) return;
     // A sticky drag holds no capture entry but suppresses hover (drag_drop.hpp).
     if (ctx_->dragSticky() && key.type != PointerType::Touch) return;
-    setHover(enabledOrNull(hitTest(hoverPos_->pos, key.type)), key);
+    // The pointer rests: what is under it moved (a layout, a scroll, a popup or screen change).
+    Widget* const under = enabledOrNull(hitTest(hoverPos_->pos, key.type));
+    hoverRefreshing_ = true;
+    setHover(under, key);  // throws nothing
+    hoverRefreshing_ = false;
 }
 
 bool Window::transferCapture(Widget& to, const PointerEvent& e) {
@@ -727,11 +768,13 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     if (silent && within(tooltip_, w)) {
         tooltip_ = nullptr;
         tooltipContent_ = nullptr;
+        tooltipRetired_ = nullptr;
         tooltipProgAnchor_ = nullptr;
         tooltipProgText_.reset();
         tooltipFocusAnchor_ = nullptr;
     }
     if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
+    if (silent && within(tooltipRetired_, w)) tooltipRetired_ = nullptr;
     if (within(tooltipSource_, w)) hideHoverTooltip();
     // A focus tooltip's widget going (removed, hidden, disabled, moved) hides it.
     if (within(focusTipSource_, w) || within(tooltipFocusAnchor_, w)) hideFocusTooltip();
@@ -781,14 +824,14 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         hoverDirty_ = true;
         return true;
     });
-    std::erase_if(autoClose_, gone);
+    std::erase_if(autoClose_, [&](const AutoClose& e) { return gone(e.popup); });
     // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
     // the next layout, as an auto-close (no user code runs here).
     if (!purged.empty()) {
         for (Popup* p : popups_)
             for (const Popup* o = p->owner_; o; o = o->owner_)
                 if (std::find(purged.begin(), purged.end(), o) != purged.end()) {
-                    markAutoClose(*p);
+                    markAutoClose(*p, true);
                     break;
                 }
     }
@@ -798,6 +841,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         std::erase_if(afterLayout_, [&](const Widget* x) { return within(x, w); });
         std::erase_if(resizedQueue_, [&](const Widget* x) { return within(x, w); });
         std::erase_if(hoverQueue_, [&](const std::pair<Widget*, bool>& h) { return within(h.first, w); });
+        std::erase_if(hoverFeedback_, [&](const Widget* x) { return within(x, w); });
     }
     // A player's focus inside goes first (no user code), so the window focus's state clears.
     dropPlayerFocusIn(w);
@@ -809,6 +853,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
             focused_->setStateFlag(WidgetState::Focused, false);
             focused_ = nullptr;
             focusAnnounced_ = false;
+            focusChangedOwed_ = true;  // reported by emitHoverSignals or the next setFocus
             ctx_->requestRedraw();
             syncTextInput(true);
         }

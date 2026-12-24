@@ -154,7 +154,6 @@ The editor shell's `EngineApiService` (`examples/editor_shell/engine_api_service
 class EngineApiService final : public wb::code::LanguageService {
 public:
     explicit EngineApiService(wb::Context& ctx) : ctx_(ctx) {}
-    ~EngineApiService() override { ctx_.cancelTimer(timer_); }
     std::string_view name() const override { return "engine-api"; }
     unsigned features() const override {
         return wb::code::FeatureCompletion | wb::code::FeatureHover | wb::code::FeatureSignatureHelp |
@@ -163,7 +162,7 @@ public:
     std::string completionTriggers(const wb::code::DocumentInfo&) const override { return "."; }
 ```
 
-1. **Open and close.** `open` keeps the `DocumentInfo` and the sink, connects to the document's `changed` (a `ScopedConnection`) to restart a 0.3 s Context timer that publishes again, and publishes once. `close` cancels the timer, disconnects and forgets the sink: the sink is valid only until `close` returns.
+1. **Open and close.** `open` keeps the `DocumentInfo` and the sink, connects to the document's `changed` (a `ScopedConnection`) to start a 0.3 s `wb::Timer` that publishes again (each change starts it again, so it fires 0.3 s after the last one), and publishes once. `close` stops the timer, disconnects and forgets the sink: the sink is valid only until `close` returns.
 2. **Completion.** `complete` reads the request's line up to the position; when the word there follows `Engine.`, it answers the members as snippets, otherwise an empty result (an empty answer shows nothing):
 
    ```cpp
@@ -179,7 +178,7 @@ public:
 5. **Definition.** On `Engine.<member>`, the location of the member's name in the script's own `local Engine = { ... }` line (same uri), so F12 selects it there; another uri would reach the host through `definitionRequested`.
 6. **Diagnostics.** The timer's `publish` scans every line outside strings and comments for `Engine.<name>` with an unknown name and publishes Warnings ("unknown Engine member", source `engine-api`) with the document's revision. Publishing for the revision it read keeps the squiggles right even if more edits came first.
 
-Its lifetime: the service is a `shared_ptr` the editor also holds; it is destroyed before the Context (it cancels its timer), and the `CodeEditor` before the TextEdit's window, all as locals of `main` declared after the `App`.
+Its lifetime: the service is a `shared_ptr` the editor also holds; it is destroyed before the Context (its `wb::Timer` member, declared last, stops when destroyed, before the state `publish` reads), and the `CodeEditor` before the TextEdit's window, all as locals of `main` declared after the `App`.
 
 ## 7. `CodeEditor`
 

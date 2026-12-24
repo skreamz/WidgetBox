@@ -132,7 +132,6 @@ Screen::Screen(wb::App& app, const Options& o)
     compact_ = win_.size().w / ctx_.userScale() < kCompactBelow;
     placeLayout();
     changed(std::nullopt, false);
-    conns_.emplace_back(win_.resized.connect([this](wb::Size s) { onResized(s.w / ctx_.userScale()); }));
     conns_.emplace_back(shell_->resized.connect([this](wb::Size s) { onResized(s.w); }));
 }
 

@@ -72,7 +72,8 @@ enum class TransientKindId : std::uint16_t {};
 ///
 /// Ticking: the layer ticks only while it has live entries and it and its ancestors are visible.
 /// Hidden, its entries neither age nor paint; its first paint once shown again resumes them where
-/// they were. Time scale 0 freezes them. Not hit-tested.
+/// they were. Its ages advance by dt * effectiveTimeScale(): Animator::setTimeScale(0), or
+/// setTimeScale(0) on the layer or an ancestor, freezes them. Not hit-tested.
 class TransientLayer : public Widget {
 public:
     static constexpr std::size_t kDefaultCapacity = 256, kMaxText = 23;

@@ -12,6 +12,7 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -113,6 +114,11 @@ void Checkbox::activate() {
     indeterminate_ = false;
     setCheckedState(next);
     invalidatePaint();
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `toggled`
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Toggle, this);  // before user code
+    }
     toggled.emit(next);
 }
 
@@ -150,6 +156,7 @@ void Radio::activate() {
     const std::vector<Radio*> others = checkedSiblings();
     for (Radio* other : others) other->setCheckedState(false);
     setCheckedState(true);
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Toggle, this);  // once, for this one
     // A handler may check a radio again (unchecking this one): each signal reports the state
     // as it still is when its turn comes.
     for (Radio* other : others)
@@ -187,10 +194,14 @@ bool Radio::handleEvent(const Event& e) {
     // Focus handlers may remove radios: the removals wait for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    const bool moved = !next->hasFocus();
     next->focus();
     // Used only when focus landed there (a focus handler may have moved it on).
     if (!next->hasFocus()) return false;
-    next->scrollIntoView();
+    // A keyboard move (FocusMove), then the check's Toggle (next stays alive under the guard).
+    if (Context* c = context(); c && moved) c->emitFeedback(UiFeedback::FocusMove, next);
+    if (removalPendingFor(*next) || !next->hasFocus()) return true;
+    detail::scrollIntoViewInstant(*next);
     if (!removalPendingFor(*next) && next->enabled()) next->activate();
     return true;
 }
@@ -289,6 +300,11 @@ Rect Switch::inkBounds() const {
 void Switch::activate() {
     const bool next = !checked();
     flip(next);
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `toggled`
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Toggle, this);  // before user code
+    }
     toggled.emit(next);
 }
 

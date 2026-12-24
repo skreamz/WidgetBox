@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 #include "layout_detail.hpp"
@@ -124,6 +125,10 @@ Button& Button::setChecked(bool on) {
 }
 
 void Button::activate() {
+    Context* const ctx = context();
+    // Feedback and signals below run user code: a removal waits (runActivate holds one too).
+    std::optional<Context::DispatchGuard> guard;
+    if (ctx) guard.emplace(*ctx);
     if (checkable_ && !(group_ && group_->exclusive() && checked())) {
         const bool on = !checked();
         ButtonGroup* const g = group_;
@@ -134,6 +139,9 @@ void Button::activate() {
         const std::vector<Button*> others =
             g && on && g->exclusive() ? g->uncheckOthers(*this) : std::vector<Button*>{};
         setCheckedState(on);
+        // Toggle (not Activate) for a checkable button, before the signals. runActivate's scope
+        // keeps this alive through a handler's removal.
+        if (ctx) ctx->emitFeedback(UiFeedback::Toggle, this);
         // Each signal runs user code: a slot may remove a button (the removal waits for
         // runActivate's dispatch scope, so this stays alive), delete a button that is in no
         // window (which takes it out of the group), take a button (this one too) out of the
@@ -150,7 +158,10 @@ void Button::activate() {
         if (removalPendingFor(*this)) return;
         if (live()) g->checkedChanged.emit(g->checked());
         if (removalPendingFor(*this)) return;
+        clicked.emit();
+        return;
     }
+    if (ctx) ctx->emitFeedback(UiFeedback::Activate, this);
     clicked.emit();
 }
 

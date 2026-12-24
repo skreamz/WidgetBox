@@ -687,3 +687,24 @@ TEST_CASE("an adjusted node's next value change is spoken once") {
     adj.adjusted(slider, 7.5);
     CHECK(adj.size() == 1);
 }
+
+TEST_CASE("Refresh is a custom action on Android and iOS") {
+    namespace aa = nd::android_action;
+    const AccessActions refresh = only(AccessAction::Refresh);
+    CHECK(nd::androidActions(refresh) == aa::kRefresh);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kRefresh)) == AccessAction::Refresh);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kRefresh), refresh) == AccessAction::Refresh);
+    // A bit of its own, beside every standard one.
+    AccessActions all;
+    for (int i = 0; i <= static_cast<int>(AccessAction::Refresh); ++i) all.add(static_cast<AccessAction>(i));
+    CHECK((nd::androidActions(all) & aa::kRefresh) == aa::kRefresh);
+    CHECK((nd::androidActions(only(AccessAction::Dismiss)) & aa::kRefresh) == 0);
+    // iOS: after Expand, Collapse and Menu.
+    AccessActions c = refresh;
+    c.add(AccessAction::ShowMenu);
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(c);
+    REQUIRE(custom.size() == 2);
+    CHECK(custom[0].action == AccessAction::ShowMenu);
+    CHECK(custom[1].action == AccessAction::Refresh);
+    CHECK(custom[1].name == "Refresh");
+}

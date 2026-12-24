@@ -274,8 +274,9 @@ private:
     void updateShown();
     void applyPlaceholder();
     /// Opens a session that sets the value to v (already normalized): editBegun, valueChanged,
-    /// editEnded(true). Clears mixed.
-    void runSession(double v);
+    /// editEnded(true). Clears mixed. With `step` (stepBy), UiFeedback::Step is emitted once the
+    /// value is set, before valueChanged.
+    void runSession(double v, bool step = false);
     /// A key session a throwing handler left open (not one that is emitting right now).
     bool keySessionStranded() const;
     /// Ends a stranded key session: editEnded(commit), restoring the value before it first when

@@ -460,6 +460,7 @@ struct TextEdit::Impl {
         TextPosition pos;
         bool trailing = false, preedit = false;
         RevealAlign align = RevealAlign::Nearest;
+        bool animate = false;  // revealPosition's: smooth scrolling may animate it
     };
     std::optional<Reveal> reveal;
     // Wrapping: whether the row map holds wrapped counts, and the text box width they are for.
@@ -1250,6 +1251,9 @@ struct TextEdit::Impl {
     Vec2 revealOffset(const Reveal& rv, Vec2 off, float vw, float vh);
     // Reveals the primary caret (inside the preedit while composing) at the next arrange.
     void revealCaret();
+    // The editor's own reveal of p (an edit, undo, a plug-in edit, accessibility): Nearest and
+    // instant, whatever smooth scrolling says (revealPosition is the app's, which may animate).
+    void revealInstant(TextPosition p);
     void dropLayouts();
     float scale() const;
     float lineHeight() const;

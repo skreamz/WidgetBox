@@ -155,9 +155,10 @@ private:
     void applyIconFx(SlotView& s);
     bool fxRunning() const { return !shines_.empty() || dissolve_.has_value(); }
     void startDriver();
-    // The wide or compact layout for a width in layout units: from the window's resized signal,
-    // before the layout (so no layout at the old arrangement squeezes the bag to a sliver), and
-    // from the root column's (a UI zoom change).
+    // The wide or compact layout for a width in layout units, from the root column's resized
+    // signal (a window resize or a UI zoom change). The second layout round of the same update
+    // lays the new arrangement out, before the paint, and a tooltip or popup over a slot that
+    // the switch keeps in view stays open.
     void onResized(float width);
     void placeLayout();
 

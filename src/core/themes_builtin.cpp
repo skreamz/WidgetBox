@@ -155,7 +155,12 @@ void addRules(Theme& t) {
     for (const char* area : {"ScrollArea", "ListView", "TreeView", "GridView", "TableBody"}) {
         t.rule({area, "", {}, "thumb"}, {.background = thumb, .radius = 3.f});
         t.rule({area, "", WidgetState::Hovered, "thumb"}, {.background = thumbHover});
+        // The pull-to-refresh indicator: a raised disc with a spinner in the primary colour.
+        // (A disc: half of ScrollArea::kRefreshIndicatorSize.)
+        t.rule({area, "", {}, "refresh"}, {.background = p.surfaceRaised, .foreground = p.primary, .radius = 16.f});
     }
+    // A TextEdit is a ScrollArea too (setPullToRefresh): the same indicator.
+    t.rule({"TextEdit", "", {}, "refresh"}, {.background = p.surfaceRaised, .foreground = p.primary, .radius = 16.f});
     // No rule for "track" (3d): the bars' tracks stay transparent unless a theme skins them.
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});

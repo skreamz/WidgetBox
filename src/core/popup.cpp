@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "access_tree_builder.hpp"
+#include "animation_detail.hpp"
 #include "layout_detail.hpp"
 #include "overlay.hpp"
 #include "tree_detail.hpp"
@@ -244,6 +245,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
         if (!x->visible()) return *this;
 
     Context::DispatchGuard guard(*context());
+    const bool wasOpen = open_;
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
         anchorGone_ = anchor.destroyed.connect([this, gone = &anchor] {
@@ -260,12 +262,14 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     nearRect_ = rect;
     open_ = true;
     // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
-    std::erase(win->autoClose_, this);
+    std::erase_if(win->autoClose_, [this](const Window::AutoClose& e) { return e.popup == this; });
     ++openGeneration_;
     win->raisePopup(*this);
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
     openChanged();
+    // Last (user code; this stays alive under the guard). Opening an open popup again moves it.
+    if (!wasOpen && dismissible_) context()->emitFeedback(UiFeedback::Open, this);
     return *this;
 }
 
@@ -314,11 +318,21 @@ void Popup::closeChain(bool returnFocus) {
     }
     open_ = false;
     const std::uint64_t generation = openGeneration_;
-    setVisible(false, Transition::Immediate);  // purges the popup stack and clears focus inside (blurred fires)
+    // Purges the popup stack and clears focus inside (blurred fires). With its own on-disappear
+    // (detail::overlayExit) the picture lingers as a ghost (no input, no hit tests, not on the
+    // stack); every state above and below changes now.
+    setVisible(false, detail::overlayExit(*this) ? Transition::Animated : Transition::Immediate);
     openChanged();
     // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
     // re-opening) already emitted closed.
     if (open_ || openGeneration_ != generation) return;
+    // Close for the popup close() was called on, not for those closing in its cascade (one
+    // moment), and not for a non-dismissible one (a tooltip). A handler re-opening it keeps
+    // the re-opening, as for blurred.
+    if (returnFocus && dismissible_) {
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Close, this);
+        if (open_ || openGeneration_ != generation) return;
+    }
     closed.emit();
     if (returnFocus && focusInside && !open_)
         if (Widget* target = focusReturnTarget()) target->focus();
@@ -360,7 +374,7 @@ Popup& Popup::setPassThrough(Widget* w) {
 void Popup::place(Rect area) {
     // A cross-window moveTo closes the popups anchored in the moved subtree first.
     assert((!open_ || !anchor_ || anchor_->window() == window()) && "an open popup's anchor is in another window");
-    if (open_ && (!anchor_ || anchor_->visibleBounds().empty())) {
+    if (open_ && (!anchor_ || Window::anchorOutOfView(*anchor_))) {
         if (Window* win = window()) win->markAutoClose(*this);
         return;
     }
@@ -489,18 +503,42 @@ void Window::dropProgrammaticTooltip() {
     if (tooltipProgAnchor_) hideTooltipPopup();
 }
 
-void Window::hideTooltipPopup() {
+void Window::hideTooltipPopup(Transition mode) {
     // The state goes first: hiding re-enters onSubtreeUnavailable, which then finds nothing.
     tooltipProgAnchor_ = nullptr;
     tooltipProgText_.reset();
     tooltipFocusAnchor_ = nullptr;
     Widget* content = std::exchange(tooltipContent_, nullptr);
-    // Hiding takes it off the popup stack without emitting closed: no user code runs.
-    if (tooltip_ && tooltip_->visible()) tooltip_->setVisible(false, Transition::Immediate);
-    // The content goes with the hidden popup and is destroyed by the next flush (its destructor
-    // and destroyed handlers are user code). It is not hidden itself here: openTooltipPopup hides
-    // a retired one before the popup shows again.
-    if (content && !content->dying_) ctx_->deferRemove(*content);
+    // An immediate hide also ends a ghost's content from an earlier animated hide.
+    if (mode == Transition::Immediate) dropRetiredTooltipContent();
+    // Hiding takes it off the popup stack without emitting closed: no user code runs (the
+    // tooltip has no host properties, so an exit's first values call no setter). Its own
+    // on-disappear (detail::overlayExit, a theme's "Tooltip" rule) plays as a ghost.
+    if (tooltip_ && tooltip_->visible()) {
+        const bool exits = mode == Transition::Animated && detail::overlayExit(*tooltip_);
+        tooltip_->setVisible(false, exits ? Transition::Animated : Transition::Immediate);
+    }
+    if (!content || content->dying_) return;
+    // A ghost paints its content to the end of the exit: the content is kept, retired, and goes
+    // when the ghost ends (settleTooltipGhost) or the tooltip shows again.
+    if (tooltip_ && tooltip_->exiting() && content->parent() == tooltip_) {
+        dropRetiredTooltipContent();
+        tooltipRetired_ = content;
+        return;
+    }
+    // Otherwise the content goes with the hidden popup and is destroyed by the next flush (its
+    // destructor and destroyed handlers are user code). It is not hidden itself here:
+    // openTooltipPopup hides a retired one before the popup shows again.
+    ctx_->deferRemove(*content);
+}
+
+void Window::dropRetiredTooltipContent() {
+    Widget* c = std::exchange(tooltipRetired_, nullptr);
+    if (c && !c->dying_) ctx_->deferRemove(*c);
+}
+
+void Window::settleTooltipGhost() {
+    if (tooltipRetired_ && !(tooltip_ && tooltip_->exiting())) dropRetiredTooltipContent();
 }
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
@@ -685,7 +723,8 @@ void Window::showTooltip(Widget& anchor, std::string text) {
 bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::string* text,
                             const std::optional<Rect>& spot, TipCause cause, TooltipSide side) {
     // The shown tooltip (a programmatic one, a content widget) goes; the pending source stays.
-    hideTooltipPopup();
+    // It is replaced at once, so no exit plays (a refused open below leaves it hidden).
+    hideTooltipPopup(Transition::Immediate);
     std::unique_ptr<Widget> content;
     if (!text && owner && owner->hasTooltipContent()) {
         // User code: removals and window destruction wait for this scope. The factory is copied,
@@ -723,6 +762,7 @@ bool Window::openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, c
         tooltip_->setInputExcluded(true);  // a content widget inside takes no input either
     }
     auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
+    dropRetiredTooltipContent();  // an exit ghost's content goes (hidden below with the others)
     // A content widget retired by a hide awaits the next flush: hidden now, so it neither lays out
     // nor paints in this tooltip (the popup is hidden, so this runs no user code).
     for (const auto& c : tip.children_)
@@ -760,8 +800,16 @@ void Window::raisePopup(Popup& p) {
     ctx_->requestRedraw();
 }
 
-void Window::markAutoClose(Popup& p) {
-    if (std::find(autoClose_.begin(), autoClose_.end(), &p) == autoClose_.end()) autoClose_.push_back(&p);
+bool Window::anchorOutOfView(const Widget& a) {
+    for (const Widget* x = &a; x; x = x->parent_)
+        if (x->inputExcluded_) return true;
+    return a.visibleBounds().empty();
+}
+
+void Window::markAutoClose(Popup& p, bool always) {
+    auto it = std::find_if(autoClose_.begin(), autoClose_.end(), [&](const AutoClose& e) { return e.popup == &p; });
+    if (it == autoClose_.end()) autoClose_.push_back({&p, always});
+    else it->always |= always;
 }
 
 Popup* Window::topDismissiblePopup() const {

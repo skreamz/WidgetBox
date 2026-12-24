@@ -42,6 +42,7 @@ namespace wb {
 /// @{
 
 class Context;
+class Timer;
 class Popup;
 class ScrollArea;
 class WorldScreen;
@@ -67,6 +68,32 @@ struct ThemeReloadHook;
 
 /// A timer's handle (Context::addTimer). Invalid names no timer.
 enum class TimerId : std::uint64_t { Invalid = 0 };
+
+/// A moment of user interaction an app may give a sound or other feedback (Context::feedback).
+/// - Hover: a mouse or pen pointer enters an enabled widget that takes activation
+///   (Widget::takesActivation) from outside it, because the pointer moved; touch never hovers.
+///   Content scrolled, flung or animated under a resting pointer, and a widget revealed under
+///   it (a popup closing, a screen pushed), change the hover but emit no Hover.
+/// - Activate: a Button is activated without toggling (one that toggles emits Toggle instead),
+///   or a menu item or an item view's row is activated, or the user picks a Dropdown's or
+///   ComboBox's entry (with the Dropdown or ComboBox, before its list's Close; setSelected and
+///   setCurrentIndex emit nothing).
+/// - Toggle: a Checkbox, Radio, Switch or checkable Button changes its checked state by the user.
+/// - Step: a Slider or NumberField moves one step by the user: once per key press (PageUp's ten
+///   steps too) or accessibility increment, and during a drag or scrub of a stepped one each time
+///   it lands on another step.
+/// - FocusMove: keyboard or gamepad navigation (Tab, arrows, D-pad, a menu's own keys, a player's
+///   D-pad, a Toolbar's or MenuBar's arrows) moves focus to another widget, or a key or button
+///   moves an item view's current item, a TabBar's tab or a Calendar's date to another (with the
+///   view, bar or calendar); pointer and code focus, and pointer or code moves, do not count.
+/// - Back: a back input (Escape, Key::Back, gamepad B) that a widget consumed: a ScreenStack pop,
+///   a Dialog's reject, a popup's dismissal by key. An unhandled one (Window::backRequested) is not.
+/// - Open and Close: a dismissible Popup (a Menu, a Dropdown's list) or a Dialog opens or closes,
+///   or a screen is pushed onto or leaves a ScreenStack (one Close for a popTo; a replace is a
+///   Close then an Open). Popups closing because their owner closes add no Close of their own.
+/// - Error: a refused edit (TextField or TextEdit `rejected`) or a commit that is refused (a NumberField or
+///   ColorPicker hex entry that does not evaluate and reverts).
+enum class UiFeedback : std::uint8_t { Hover, Activate, Toggle, Step, FocusMove, Back, Open, Close, Error };
 
 /// The system's dark or light appearance (Context::setSystemAppearance). Unknown: not reported.
 enum class Appearance : std::uint8_t { Unknown, Light, Dark };
@@ -252,6 +279,17 @@ public:
     bool requestClose();
     /// The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    /// Emitted (old, now) once per change of focusedWidget(), to and from null too, after the
+    /// change: before the old widget's `blurred` and the new one's `focused`, so a handler that
+    /// moves focus again reports its own change after this one. Never emitted for a focus that
+    /// did not change. Removing, hiding or disabling the focused widget reports the change at
+    /// once, while the widget still exists. Only on the destructor path, where no user code may
+    /// run (the window's teardown), focus goes silently: the change is then reported as
+    /// (nullptr, nullptr) after the next routed event or in the next Context::update, or before
+    /// the next change's report if that comes first; none is reported once the window is being
+    /// destroyed. Runs inside a dispatch scope, never inside layout or paint, so a handler may
+    /// run any code.
+    Signal<Widget*, Widget*> focusChanged;
     /// The widget a pointer of `type` at windowPoint (layout units, the window's frame) would hit:
     /// the same hit test pointer routing uses, with hit slop (Widget::setHitSlop), render
     /// transforms, clipping and Widget::claimsPointerAt. The overlay (popups, toasts) is tried
@@ -406,6 +444,12 @@ public:
     /// popup has the Tooltip role; its name is the text (a rich text's RichText::plainText(), the
     /// Label inside being hidden from screen readers), and a content widget keeps its own subtree
     /// under it (the tooltip is named by the widget's text if it has one, else by its anchor).
+    /// Hiding is immediate unless a theme rule naming "Tooltip" gives it an on-disappear (a rule
+    /// for every widget does not count): then the tooltip is hidden at once (tooltipAnchor() null)
+    /// and painted as a ghost, its content widget included, until the exit ends, at most
+    /// Animator::kMaxExitSeconds later; then the content widget is removed. Showing a tooltip
+    /// meanwhile drops the ghost and that content, and one tooltip replacing another replaces it
+    /// at once.
     ///@{
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
@@ -543,6 +587,7 @@ private:
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
     friend struct detail::InputBlockHook;  // a system dialog over the window blocks its input
+    friend class ScreenStack;  // closes the popups of a screen shown under a translucent one
     /// @endcond
     friend class WorldScreen;           // enterFocus shows the focus ring
     /// @cond WB_INTERNAL
@@ -561,8 +606,15 @@ private:
     // Popups (popup.cpp).
     /// Puts p last among the overlay's children and on top of the popup stack.
     void raisePopup(Popup& p);
-    /// Queues p to close after the current layout pass (Context::layoutWindows).
-    void markAutoClose(Popup& p);
+    /// Queues p for an auto-close, decided after the update's last layout round
+    /// (Context::layoutWindows): it closes then if its anchor is gone, hidden, in another window
+    /// or still out of view, and always when `always` (an owner hidden: the anchor does not
+    /// matter). Marking a queued popup again keeps it queued, `always` if either mark was.
+    void markAutoClose(Popup& p, bool always = false);
+    /// Whether a popup anchored on `a` counts as out of view: an empty visibleBounds(), or `a`
+    /// or an ancestor input-excluded (a screen under a translucent top or exiting, a faded
+    /// WorldAnchorLayer slot).
+    static bool anchorOutOfView(const Widget& a);
     /// The topmost open dismissible popup on the stack, or null.
     Popup* topDismissiblePopup() const;
     /// What a pointer Down at pos light-dismisses. `root` is the root of the topmost open
@@ -650,8 +702,15 @@ private:
     /// Why a tooltip is presented (presentTooltip's checks after a content factory ran).
     enum class TipCause : std::uint8_t { Hover, Programmatic, Focus };
     /// Hides the popup and retires its content widget (hidden now, removed at the next flush).
+    /// Animated plays the theme's on-disappear for "Tooltip" as a ghost, if it has one.
     /// Runs no user code.
-    void hideTooltipPopup();
+    void hideTooltipPopup(Transition mode = Transition::Animated);
+    /// Removes a content widget kept for the tooltip's exit ghost (tooltipRetired_), at the next
+    /// flush. Runs no user code.
+    void dropRetiredTooltipContent();
+    /// Context::update, after the animation step: once the tooltip's ghost has ended, its retired
+    /// content goes. Runs no user code.
+    void settleTooltipGhost();
     /// Shows the popup for `anchor` (placed on `side` of spot, a window rect, when set, else
     /// below the anchor) with
     /// `text` when set, else with `owner`'s own tooltip (content, rich, plain). Builds a content
@@ -877,9 +936,16 @@ private:
     /// Open popups, bottom to top (raw: onSubtreeUnavailable erases an entry when its popup is
     /// hidden or destroyed, so a popup removed without close() never dangles).
     std::vector<Popup*> popups_;
-    /// Popups the overlay's arrange found anchorless or with an empty anchor; closed by
-    /// Context::layoutWindows after its arrange loop. Purged like popups_.
-    std::vector<Popup*> autoClose_;
+    /// A popup queued for an auto-close: the overlay's arrange found it anchorless or with an
+    /// empty anchor (checked again after the last layout round), or its owner was hidden
+    /// (`always`: closes whatever its anchor).
+    struct AutoClose {
+        Popup* popup;
+        bool always;
+    };
+    /// Queued auto-closes, decided by Context::layoutWindows after the update's last layout
+    /// round. Purged like popups_; an open() of the popup drops its entry.
+    std::vector<AutoClose> autoClose_;
     /// Spare buffers for onSubtreeUnavailable's purged popups and dropCapturesIn's dropped
     /// captures (taken and given back, so hiding a popup allocates nothing in steady state).
     std::vector<Popup*> purgedSpare_;
@@ -912,6 +978,13 @@ private:
     /// the update's hover refresh. Purged like afterLayout_; hoverDue_ is the list being emitted.
     std::vector<std::pair<Widget*, bool>> hoverQueue_;
     std::vector<std::pair<Widget*, bool>> hoverDue_;
+    /// Hover feedback owed (UiFeedback::Hover), queued by setHover, emitted by emitHoverSignals.
+    /// Purged like hoverQueue_ (dropped, not moved, when a subtree changes window).
+    std::vector<Widget*> hoverFeedback_;
+    std::vector<Widget*> hoverFeedbackDue_;  ///< the list being emitted (the two swap)
+    /// Emits Context::feedback Hover for hoverFeedback_, skipping widgets that are dying,
+    /// disabled, awaiting removal or in another window. The caller holds a DispatchGuard.
+    void emitHoverFeedback();
     /// One hovered widget per window, set by mouse/pen moves and by touch while down. The
     /// pointer that set it owns it; while the owner holds a live capture, no other pointer
     /// may change it.
@@ -959,9 +1032,16 @@ private:
     /// Set while a pointer Move is routed: a hover tooltip that starts then hides a focus
     /// tooltip (a hover change from a layout under a resting pointer does not).
     bool hoverByMove_ = false;
+    /// Set while refreshHover re-hit-tests a resting pointer (a layout, scroll or animation moved
+    /// what is under it): the hover follows, but no UiFeedback::Hover is queued.
+    bool hoverRefreshing_ = false;
     /// The content widget (Widget::setTooltipContent) the popup shows, a child of tooltip_ (null:
     /// none). Raw: cleared when it is retired and when it is destroyed.
     Widget* tooltipContent_ = nullptr;
+    /// A content widget retired by an animated hide: it stays a child of the tooltip, painted in
+    /// its exit ghost, until the ghost ends (settleTooltipGhost), the tooltip shows or hides at
+    /// once again, or it is destroyed (null: none).
+    Widget* tooltipRetired_ = nullptr;
     /// Set by Widget::setEnabled(false) (and a move under a disabled, not hidden, parent) just
     /// before onSubtreeUnavailable, which takes and clears it first: only disabled, so a
     /// programmatic tooltip anchored inside stays.
@@ -1043,6 +1123,21 @@ private:
     void claimHeldTouch(Widget& target, std::uint64_t id);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  ///< focused_'s `focused` signal has been emitted
+    /// The focused widget was destroyed (the silent path): focusChanged is owed.
+    bool focusChangedOwed_ = false;
+    /// Emits the owed focusChanged (nullptr, nullptr), if any.
+    void emitOwedFocusChanged();
+    /// Set while a keyboard or gamepad navigation runs (NavMove): setFocus takes it, and the
+    /// first change it makes emits UiFeedback::FocusMove.
+    bool navMove_ = false;
+    /// Sets navMove_ for its lifetime (navigateTab, navigateSpatial, Menu's own navigation).
+    struct NavMove {
+        Window& w;
+        explicit NavMove(Window& win) : w(win) { w.navMove_ = true; }
+        ~NavMove() { w.navMove_ = false; }
+        NavMove(const NavMove&) = delete;
+        NavMove& operator=(const NavMove&) = delete;
+    };
     /// The player whose focus routes the event being dispatched (Widget::hasInputFocus); -1:
     /// the window focus.
     int routingPlayer_ = -1;
@@ -1224,15 +1319,17 @@ public:
     /// ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     /// the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
     /// propagates and the other due timers stay queued for the next update().
-    /// Layout runs in two rounds. Round 1, every window: layout if dirty, auto-close popups, then
+    /// Layout runs in two rounds. Round 1, every window: layout if dirty, then
     /// the afterLayout() hooks (Widget::requestAfterLayout). Then, with no time passing, the
     /// styles of every window a hook ran in or that runs round 2 (a state a hook set resolves
     /// now, before the paint). Round 2, only the windows (those the hooks created included) that
     /// are layout-dirty or have pending afterLayout() requests after those hooks: layout if dirty
-    /// (only the invalidated paths, through the layout caches), auto-close, then the requests
-    /// made by round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
+    /// (only the invalidated paths, through the layout caches), then the requests made by
+    /// round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
     /// update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same
-    /// update. A throwing hook propagates and round 2 does not run.
+    /// update. After the last round, popups whose anchor a layout found out of view auto-close
+    /// if it still is (see Popup), so a hook that brings the anchor back keeps its popup open.
+    /// A throwing hook propagates and round 2 does not run.
     /// Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 
@@ -1263,6 +1360,16 @@ public:
     HapticsBackend* haptics() const { return haptics_; }
     void haptic(HapticFeedback f);
     ///@}
+    /// UI feedback (see UiFeedback for the moments): the toolkit emits each moment once, with the
+    /// widget concerned (the button, the popup, the screen; null when there is none), so an app
+    /// plays its own sounds with no backend. Emitted on the UI thread, outside layout and paint
+    /// (an auto-close's Close comes with its `closed`, after the layout pass), inside a dispatch
+    /// scope: a handler may run any code, remove the widget (the removal waits for the scope)
+    /// or open and close things, whose own moments it then hears.
+    Signal<UiFeedback, Widget*> feedback;
+    /// Emits `feedback` (f, w). The toolkit's widgets call it; a custom widget may too, for its
+    /// own moments. Does nothing without a connected handler.
+    void emitFeedback(UiFeedback f, Widget* w);
 
     /// Accessibility (accessibility.hpp). Host thread only.
     /// - The bridge is not owned; null clears. Detach it before the native Platform goes.
@@ -1303,7 +1410,10 @@ public:
     void announce(std::string text, AccessLive live = AccessLive::Polite);
     std::string dumpAccessibilityTree(WindowId w) const;
     ///@}
-    /// Timers are one-shot. A timer that re-adds itself skips the periods missed after a large
+    /// Timers run on the app clock, time(): real elapsed time, never scaled by
+    /// Animator::setTimeScale. addTimer's timers are one-shot (addRepeatingTimer repeats; the
+    /// wb::Timer object in widgetbox/timer.hpp wraps both and cancels itself when destroyed).
+    /// A timer that re-adds itself skips the periods missed after a large
     /// dt instead of catching up: the next due time is time() + delay at the moment it re-adds.
     /// Runs fn once, in the first update() whose time() is >= time() now plus delaySeconds.
     /// A NaN or negative delay counts as 0. An empty fn, or a delay for which time() + delay is not finite,
@@ -1311,11 +1421,21 @@ public:
     /// Due timers fire in due order, ties by creation order. A timer added by a timer callback
     /// fires no earlier than the next update(). UI thread only. ~Context drops pending timers.
     TimerId addTimer(double delaySeconds, std::function<void()> fn);
-    /// Ignores unknown or already-fired ids.
+    /// Runs fn every intervalSeconds of time(), first at time() now plus the interval. Drift-free:
+    /// each due time is the last due time plus the interval, not the fire time plus the interval.
+    /// After a large dt it fires once and skips the periods it missed (the next due time is the
+    /// first one past time()), so it fires at most once per update(). Ordered with the one-shot
+    /// timers by due time, then creation. fn may cancel the timer (cancelTimer, also from inside
+    /// fn) and may add timers. Returns Invalid for an interval that is not positive and finite,
+    /// or one for which time() + interval is not finite, and for an empty fn. UI thread only.
+    TimerId addRepeatingTimer(double intervalSeconds, std::function<void()> fn);
+    /// Ignores unknown or already-fired ids. Stops a repeating timer, also from inside its own fn.
     void cancelTimer(TimerId id);
     /// Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers
     /// and no animation work. Animations count too: a delayed instance's start (its remaining
-    /// delay / timeScale; none while the time scale is 0), and 0 while an instance runs past its
+    /// delay / timeScale, the Animator's times its subtree's (Widget::effectiveTimeScale); none
+    /// while that is 0, so a frozen subtree's ticks and instances keep nothing awake; timers stay
+    /// unscaled), and 0 while an instance runs past its
     /// delay or an onFinish callback is due. Animated skins count on the frame clock, whatever
     /// the time scale: the time to the earliest next frame change of a painted sprite sheet. So
     /// a host may sleep until then.
@@ -1548,8 +1668,17 @@ public:
     /// followSystem ? clamp(systemTextScale(), 0.5, maxScale) : 1.
     float textScale() const;
     /// clamp(scalePreset().fontScale * textScale(), 0.5, 4): the one factor every font size is
-    /// scaled by.
+    /// scaled by, except inside a Widget::setFixedTextSize subtree (see Widget::fontFactor).
     float fontFactor() const;
+    /// Emitted by update() when fontFactor() differs from its value at the last emission (its
+    /// value when the Context was made, before the first): after setScalePreset,
+    /// setSystemTextScale or setTextScaleSettings, once per update however many changes came
+    /// before it, and not at all when the factor ends where it started. In the same update's
+    /// theme-change step (see themeChanged), Widget::themeChanged() runs first on every widget in
+    /// every window, then this signal, inside the same DispatchGuard and after
+    /// Context::themeChanged when both are owed. A font factor change alone does not emit
+    /// Context::themeChanged. A change made by a handler is heard in the next update.
+    Signal<> fontFactorChanged;
     /// Reduced motion. The platform's value (setSystemReducedMotion, by whoever knows it; default
     /// false) and the app's override (nullopt, the default, follows the system). Under
     /// reducedMotion():
@@ -1846,6 +1975,7 @@ private:
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
+    friend class Timer;  // timerDue
     /// @endcond
 
     struct Texture {
@@ -2042,13 +2172,16 @@ private:
     std::vector<std::function<void()>> postQueue_;
     /// Guarded by postMutex_. post() copies the pointer under the lock and calls it after.
     std::shared_ptr<const std::function<void()>> wakeHook_;
-    struct Timer {
+    struct TimerEntry {
         TimerId id;
         double due;
         std::uint64_t seq;
-        std::function<void()> fn;
+        std::function<void()> fn;  ///< empty while a repeating timer's fn runs (update holds it)
+        double interval = 0;       ///< > 0: repeating (addRepeatingTimer)
     };
-    std::vector<Timer> timers_;
+    /// A pending timer's due time (wb::Timer::remaining), or nullopt for an unknown id.
+    std::optional<double> timerDue(TimerId id) const;
+    std::vector<TimerEntry> timers_;
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
     double doubleClickInterval_ = 0.5;
@@ -2074,6 +2207,14 @@ private:
     bool themeWidgetsPending_ = false;
     /// The signal is owed (every change above, and a ThemeFile reload).
     bool themeSignalPending_ = false;
+    /// fontFactor() at the last fontFactorChanged (or when the Context was made).
+    float notifiedFontFactor_ = 1.0f;
+    /// fixedFontFactor() at the last theme-change step that compared it (or when the Context was made).
+    float notifiedFixedFontFactor_ = 1.0f;
+    /// clamp(scalePreset().fontScale, 0.5, 4): Widget::fontFactor() in a fixed text size subtree.
+    float fixedFontFactor() const;
+    /// fontFactorChanged is owed (a themeChanged() call before it threw).
+    bool fontFactorSignalPending_ = false;
     /// The provider's fontsGeneration() notifyThemeChanged last saw (or setFontProvider set).
     std::uint64_t themeFontsGeneration_ = 0;
     /// notifyThemeChanged's widget list (kept for its capacity).

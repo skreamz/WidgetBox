@@ -43,7 +43,8 @@ Along each axis that scrolls:
 
 The offset is then clamped to the content, so a target near either end stops short of the place
 asked for: `Center` on a list's last row shows the last page, with that row at the bottom.
-A reveal jumps; it does not animate. It snaps a live overscroll (a bounce or stretch) back.
+A reveal jumps, unless the ScrollArea has smooth scrolling on (below). It snaps a live overscroll
+(a bounce or stretch) back.
 
 ### Reveals that wait for layout
 
@@ -69,6 +70,95 @@ A waiting request is dropped by:
 - another reveal on the same view, which replaces it (a TextEdit's caret move reveals the caret);
 - for an item view, a model reset or `setModel`, because each row may hold other data then;
 - for `scrollToChild`, the descendant's destruction.
+
+### Smooth scrolling
+
+`ScrollArea::scrollTo(offset, wb::ScrollAnimation{seconds, ease})` animates to an offset. The
+default `ScrollAnimation{}` takes 0.25 s with `wb::Ease::OutCubic`. Each frame emits `scrolled`,
+and `scrollAnimating()` says whether one runs.
+
+```cpp
+area.scrollTo({0, 0}, wb::ScrollAnimation{});                     // back to the top
+area.scrollTo({0, 1200}, wb::ScrollAnimation{0.5f, wb::Ease::InOutCubic});
+```
+
+`setSmoothScrolling(true)` (off by default) makes the app's reveals animate the same way:
+`scrollToChild`, `Widget::scrollIntoView`, `ItemView::scrollToIndex` and
+`TextEdit::revealPosition`. The PageUp, PageDown, Home and End keys animate too. A page key
+pressed while one runs goes a page past where it was heading, so quick presses add up.
+
+The reveals the toolkit makes by itself stay instant even with smooth scrolling on. Those are a
+caret move, an edit or an undo in a text editor, focus following Tab or the arrows, a selection moved by the arrow
+keys, a scrollbar track click, keyboard avoidance and the accessibility scroll actions.
+
+One motion owns the offset at a time:
+
+- A new `scrollTo` or animated reveal starts from where the running one has got to and heads for
+  the new target.
+- `setScrollOffset`, the wheel, a key, a touch, a drag, a fling, a scrollbar drag, an instant
+  reveal and `stopFling()` stop it where it is.
+- Starting an animation stops a fling and snaps an overscroll.
+
+The target is clamped against the content again on every frame. If the content shrinks or grows
+meanwhile, the animation follows it, and the last frame lands exactly on the target.
+
+The animation runs on the area's animation time, so `Widget::setTimeScale` on it or an ancestor
+scales it, and a scale of 0 holds it where it is. Once it ends, nothing ticks and nothing keeps
+the app awake. Hiding the area lands it on its target at once, and destroying it ends it.
+
+Flings, overscroll springs and the pull-to-refresh room's spring are not animations: they run
+on the app clock (`Context::time()`), so a subtree time scale (or a `ScreenOptions::pauseBelow`
+screen above) holds a `scrollTo` or animated reveal but not a fling already moving. Stop the
+fling yourself (`stopFling()`) when pausing should stop it too.
+
+With smooth ScrollAreas nested inside each other, a reveal animates each level towards where its
+child is when the reveal starts. The outer area aims at the inner area's current rect, not at
+the place the inner animation will bring the target to, so only one level lands exactly; the
+other can stop short. Turn smooth scrolling on for one of the levels, or reveal instantly, when
+the target must land exactly.
+
+The jump is instant when the seconds are not positive and finite, under
+`Context::reducedMotion()`, and before the area's first layout (as `setScrollOffset`).
+
+A `ScrollArea` subclass that overrides `tick()` must call `ScrollArea::tick` for the animation
+to run. One that places its own reveals in `arrange` passes the offset to
+`setArrangeReveal` (animated when smooth scrolling allows) instead of `setArrangeOffset`.
+
+### Pull to refresh
+
+`setPullToRefresh(true)` (off by default) lets a touch pull at the top of a vertical
+`ScrollArea` (or a `ListView`, `TableView`, `GridView`) ask for fresh content. Connect
+`refreshRequested`, start the reload, and call `endRefresh()` once the new content is in place:
+
+```cpp
+list.setPullToRefresh(true);
+list.refreshRequested.connect([&] {
+    lobby.fetchGames([&](std::vector<Game> games) {   // the app's own reload
+        model->setGames(std::move(games));
+        list.endRefresh();
+    });
+});
+```
+
+- Pulling down at the top opens a room above the content. The content follows the finger 1:1 up
+  to `ScrollArea::kRefreshPull` (64 layout units), then more slowly, on the overscroll's rubber
+  band. Content shorter than the view pulls too.
+- Letting go with the finger 64 units or more past the top emits `refreshRequested` once and
+  holds the room 64 units tall, the content shifted down by it, while `refreshing()` is true. A
+  shorter pull closes again and emits nothing. A pull while a refresh runs opens and settles
+  back, but does not emit again.
+- `endRefresh()` closes the room and clears `refreshing()`. It does nothing when no refresh runs.
+  `setPullToRefresh(false)` ends a running refresh without emitting anything.
+- Opening and closing spring back as an overscroll does. With overscroll Off, under
+  `Context::reducedMotion()` and outside a Context, they are instant and the pull stops at 64
+  units.
+- Only touch pulls: the wheel, the mouse and the pen never do. A scroll that moves the offset
+  into the content (the wheel, keys, a reveal, a pan going on past the room) closes the room at
+  once; `refreshing()` stays true until `endRefresh()`.
+- The room shows the theme part `refresh` (see the theming guide): a disc with a spinner that
+  grows with the pull and turns while refreshing.
+- Screen readers get the same request as the accessibility action `Refresh` (see the
+  accessibility guide), offered while pull-to-refresh is on and no refresh runs.
 
 ### A widget that scrolls its own way
 

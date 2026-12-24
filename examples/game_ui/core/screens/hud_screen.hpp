@@ -29,6 +29,10 @@ class ChatPanel;
 // TransientLayer, the touch controls (stick, Fire, Jump), a prompt bar, the chat, and the in-world
 // terminal (a WorldScreen the host renders onto the terminal quad).
 //
+// The HUD keeps its own text size, as games often do: it and the terminal's window are laid out
+// for fixed glyphs, so both call Widget::setFixedTextSize(true) and follow only the scale
+// preset's font scale, not the system text size the menus follow.
+//
 // No widget of the HUD takes focus (the input ownership rule): it hears the game's keys as the
 // window's modal (GameUi pushes it while it is the top screen), so nothing is focused and the
 // D-pad moves no invisible focus. The key handler keeps WASD, the left and right arrows, Space,

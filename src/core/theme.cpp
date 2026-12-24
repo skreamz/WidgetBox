@@ -250,6 +250,28 @@ void Theme::clearRules() {
     generation_ = nextGeneration();
 }
 
+namespace detail {
+// Whether the rule that wins the on-disappear cascade for (type, tag, state) of the widget itself
+// (no part) names a type or a tag, and sets an animation (not an engaged null). Decided by the rule,
+// not by the animation's identity: a theme file hands out one object per @animation name.
+bool disappearNamesWidget(const Theme& t, std::string_view type, std::string_view tag, WidgetStates state) {
+    const Theme::Rule* winner = nullptr;
+    int winnerSpec = -1;
+    for (const Theme::Rule& r : t.rules_) {
+        if (!r.patch.onDisappear || !r.selector.matches(type, tag, state)) continue;
+        // Ascending specificity, ties by insertion order: a later rule of equal or higher
+        // specificity wins.
+        const int spec = r.selector.specificity();
+        if (spec >= winnerSpec) {
+            winner = &r;
+            winnerSpec = spec;
+        }
+    }
+    return winner && *winner->patch.onDisappear &&
+           (!winner->selector.type.empty() || !winner->selector.tag.empty());
+}
+}  // namespace detail
+
 Style Theme::resolve(std::string_view type, std::string_view tag, WidgetStates state,
                      std::string_view part) const {
     Style s;

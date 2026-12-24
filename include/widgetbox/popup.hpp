@@ -47,7 +47,7 @@ enum class Placement { Below, Above, Right, Left };
 /// them), deepest first, each emitting `closed`, dismissible or not. Only the popup close() was
 /// called on returns focus. Destroying the owner closes the popups it owns and clears their
 /// owner(). Hiding an open owner (setVisible(false)) closes every open popup it owns, in turn,
-/// right after the next layout pass, as an auto-close (an open() before then cancels it).
+/// right after the next update's layout, as an auto-close (an open() before then cancels it).
 ///
 /// Closing: close(), or a light dismiss of a dismissible() popup (the default). A pointer Down
 /// outside the chain of the topmost open dismissible popup closes that chain's root, and so the
@@ -66,7 +66,22 @@ enum class Placement { Below, Above, Right, Left };
 /// light dismiss (which calls close()) by overriding dismissByKey().
 /// It also closes by itself when its anchor is destroyed (at once) or when the anchor's
 /// visibleBounds() is empty at layout (hidden, clipped or scrolled away, or past the window
-/// edge): then it closes right after that layout pass, never in the middle of it.
+/// edge), or the anchor lies in a subtree that takes no input (a ScreenStack screen under a
+/// translucent top or exiting, a WorldAnchorLayer slot faded out): then it closes right after the update's last layout round, never in the middle of a
+/// layout, and only if the anchor is still out of view then. So a `resized` handler or an
+/// afterLayout() hook that brings the anchor back (a compact layout chosen at the new size)
+/// keeps the popup open, placed in the same update. What its `closed` handler changes (a popup it
+/// opens, a widget it adds) is laid out in the same update too, before the paint. Tooltips and
+/// openNear() follow the same rule.
+///
+/// Exit animation (opt-in): every close above is immediate unless the popup has an on-disappear
+/// of its own (Style::triggers.disappear from a theme rule naming its type, "Popup" or a
+/// subclass's typeName such as "Menu", or a tag it carries, or from its code style; a rule for
+/// every widget does not count, and the built-in themes have none). Then the close still takes
+/// effect at once (isOpen() false, off the popup stack, no input or hit tests, focus returned,
+/// `closed` emitted) and only the picture lingers: the popup is painted as a ghost (exiting())
+/// at its last bounds until the exit ends, at most Animator::kMaxExitSeconds later. Opening it
+/// again meanwhile drops the ghost and opens it fresh; removing it removes it at once.
 ///
 /// Styling: theme() continues from the anchor instead of the overlay, so a popup and its
 /// children use the anchor's scoped theme. Its style comes from "Popup" rules.
@@ -116,7 +131,8 @@ public:
     /// re-opens the popup while its owned popups close or while it is being hidden, close() stops
     /// there and does not emit `closed` (when the handler also closes it again, that inner close()
     /// emits it, once). Runs in a dispatch scope, so a `closed` handler may remove the popup or its
-    /// anchor (the removal waits for close() to return).
+    /// anchor (the removal waits for close() to return). With an on-disappear of its own (see Exit
+    /// animation) the hide plays it as a ghost; every state above changes at once all the same.
     void close();
     bool isOpen() const { return open_ && visible(); }
     /// The anchor of the last open(), until that anchor is destroyed (then null). Closing keeps it.
@@ -188,7 +204,8 @@ protected:
     /// The window's Escape, Back or gamepad-B dismissal of this popup, the topmost open
     /// dismissible one (a light dismiss by a press outside calls close() instead). Default:
     /// close(). It runs in the window's dispatch scope, so it may run user code and remove the
-    /// popup (the removal waits).
+    /// popup (the removal waits). The window emits UiFeedback::Back for the key before calling
+    /// it, so an override that keeps the popup open still follows a Back.
     virtual void dismissByKey() { close(); }
 
 private:

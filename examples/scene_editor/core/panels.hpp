@@ -13,6 +13,7 @@
 #include <widgetbox/property_grid.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/theme.hpp>
+#include <widgetbox/timer.hpp>
 #include <widgetbox/tree_view.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -152,7 +153,7 @@ private:
     wb::TextEdit* edit_ = nullptr;
     wb::Label* state_ = nullptr;
     wb::Command* saveCmd_ = nullptr;
-    wb::TimerId timer_ = wb::TimerId::Invalid;
+    wb::Timer timer_{ctx_};  ///< the reparse debounce; after everything parse() touches
     bool asking_ = false;  ///< the reload question is open
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  ///< for the dialog's callback
 };

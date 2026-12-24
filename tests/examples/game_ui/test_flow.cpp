@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -513,4 +514,113 @@ TEST_CASE("the menu screens get their theme panels") {
     f.step(1.0 / 60);
     REQUIRE(f.ui.loading());
     CHECK(f.ui.loading()->style().skin.has_value());
+}
+
+// Batch 9: the pause menu is a translucent, pausing screen over the HUD.
+TEST_CASE("under pause the hud stays painted and frozen while the menu fades in") {
+    Fixture f;
+    f.toHud();
+    REQUIRE(f.ui.top() == ScreenId::Hud);
+    HudScreen& hud = *f.ui.hud();
+    CHECK(hud.effectiveTimeScale() == 1.f);
+    f.ui.openPause();
+    f.step(1.0 / 60);
+    REQUIRE(f.ui.top() == ScreenId::Pause);
+    PauseMenu& pause = *f.ui.pause();
+    // The menu's fade runs, over a HUD that is shown and laid out but frozen.
+    CHECK(pause.opacity() > 0.f);
+    CHECK(pause.opacity() < 1.f);
+    CHECK(hud.visible());
+    CHECK(hud.bounds().w > 0);
+    CHECK(hud.effectiveTimeScale() == 0.f);
+    // The focus is the menu's, not the HUD's, and the HUD is no longer the modal.
+    CHECK(within(f.win.focusedWidget(), pause));
+    CHECK(f.win.modal() != static_cast<wb::Widget*>(&hud));
+    f.run(0.5);
+    CHECK(pause.opacity() == doctest::Approx(1.f));
+    CHECK(hud.visible());
+    CHECK(hud.effectiveTimeScale() == 0.f);
+    // Resume: the HUD runs again and is the modal again.
+    f.press(GamepadButton::A);
+    REQUIRE(f.ui.top() == ScreenId::Hud);
+    CHECK(hud.effectiveTimeScale() == 1.f);
+    CHECK(f.win.modal() == static_cast<wb::Widget*>(&hud));
+    CHECK(f.ui.gameInputActive());
+}
+
+TEST_CASE("the hud replaces the loading screen on the stack") {
+    Fixture f;
+    CHECK(f.ui.stack().depth() == 1);
+    f.ui.play();
+    f.run(0.1);
+    REQUIRE(f.ui.top() == ScreenId::Loading);
+    CHECK(f.ui.stack().depth() == 2);
+    f.load();
+    REQUIRE(f.ui.top() == ScreenId::Hud);
+    CHECK(f.ui.loading() == nullptr);
+    CHECK(f.ui.stack().depth() == 2);  // main and the HUD
+    // Pause and quit: straight back to the menu.
+    f.ui.openPause();
+    f.run(0.5);
+    CHECK(f.ui.stack().depth() == 3);
+    f.ui.quitToMenu();
+    f.run(0.5);
+    CHECK(f.ui.top() == ScreenId::MainMenu);
+    CHECK(f.ui.stack().depth() == 1);
+}
+
+TEST_CASE("a pull down on the lobby list refreshes it once") {
+    Fixture f;
+    f.ui.openLobby();
+    f.run(0.5);
+    REQUIRE(f.ui.top() == ScreenId::Lobby);
+    LobbyScreen& lobby = *f.ui.lobby();
+    wb::ItemView& list = lobby.table().body();
+    CHECK(list.pullToRefresh());
+    CHECK(list.scrollOffset().y == 0.f);
+    int refreshes = 0;
+    wb::ScopedConnection counted = list.refreshRequested.connect([&] { ++refreshes; });
+    const int pingBefore = lobby.shownRow(0).ping;
+    const wb::Rect r = list.mapRectToWindow(list.bounds());
+    const wb::Vec2 start{r.x + r.w * 0.5f, r.y + 20};
+    const auto touch = [&](wb::PointerAction a, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, 7});
+        f.step(1.0 / 60);
+    };
+    touch(wb::PointerAction::Down, start);
+    for (float dy = 20; dy <= 120; dy += 20) touch(wb::PointerAction::Move, {start.x, start.y + dy});
+    f.run(0.2);  // the finger rests: no fling
+    touch(wb::PointerAction::Up, {start.x, start.y + 120});
+    f.run(0.5);
+    CHECK(refreshes == 1);
+    CHECK_FALSE(list.refreshing());  // the rebuilt list ended it
+    CHECK(lobby.shownRow(0).ping != pingBefore);
+    CHECK(lobby.shownCount() == 40);
+}
+
+TEST_CASE("a keyboard walk of the main menu gives focus moves, an activation and the screen's open") {
+    Fixture f;
+    MainMenu& menu = *f.ui.mainMenu();
+    REQUIRE(menu.play().hasFocus());
+    std::vector<std::pair<wb::UiFeedback, const wb::Widget*>> heard;
+    wb::ScopedConnection listen =
+        f.ctx.feedback.connect([&](wb::UiFeedback fb, wb::Widget* w) { heard.emplace_back(fb, w); });
+    f.key(wb::Key::Down);
+    f.key(wb::Key::Down);
+    REQUIRE(menu.settings().hasFocus());
+    f.key(wb::Key::Enter);
+    REQUIRE(f.ui.top() == ScreenId::Settings);
+    using wb::UiFeedback;
+    const std::vector<std::pair<UiFeedback, const wb::Widget*>> want{
+        {UiFeedback::FocusMove, &menu.lobby()},
+        {UiFeedback::FocusMove, &menu.settings()},
+        {UiFeedback::Activate, &menu.settings()},
+        {UiFeedback::Open, f.ui.settingsScreen()},
+    };
+    REQUIRE(heard.size() == want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        INFO("feedback ", i);
+        CHECK(heard[i].first == want[i].first);
+        CHECK(heard[i].second == want[i].second);
+    }
 }

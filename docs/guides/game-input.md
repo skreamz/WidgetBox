@@ -95,12 +95,12 @@ stack.push(existingPanel);         // an existing child; hidden, not destroyed, 
 stack.pop();  stack.popTo(menu);   // pop returns false at depth 1
 ```
 
-- Screens below the top keep their state but are hidden: not laid out, not painted.
+- Screens below the top keep their state but are hidden: not laid out, not painted, unless the top is translucent (`ScreenOptions::coversBelow = false`; see the [game UI guide](game-ui.md), section 1).
 - A pushed screen without a group gets a remembering `FocusGroup`, so it returns focus to where it was. Push and pop focus the new top through `enterFocus()`.
 - **Back.** With `setBackPops(true)` (default) and a depth above 1, the stack consumes a bubbled back input and pops. Back inputs are a gamepad B down (not a repeat), Escape (no modifiers, not a repeat) and `Key::Back`. At depth 1 it does not consume. Popups, dialogs and drags take back first.
 - A top screen with nothing focusable makes the stack itself focusable (it skips Tab) so back still reaches it. Such a stack draws **no focus ring**: the built-in themes give `ScreenStack` a zero-width ring, and your theme can set one.
 - When focus leaves the stack for nowhere (the top's focused widget is hidden, disabled or removed, or `Window::clearFocus()` runs), the next layout focuses the top again (`enterFocus()`), else the stack, so back keeps popping instead of reaching `Window::backRequested`.
-- `setTransition(ScreenTransition{kind, seconds, ease})` with `Kind::Theme` (the screens' own appear and disappear triggers only), `Fade` or `Slide` (the incoming screen from the right, mirrored on pop). They animate transform and opacity only, so nothing relayouts. The exiting screen takes no input (a press held on it when the pop started is dropped, so it never clicks) and is hidden when its animation ends. A push or pop during a transition finishes the running one.
+- `setTransition(ScreenTransition{kind, seconds, ease})` with `Kind::Theme` (the screens' own appear and disappear triggers only), `Fade` or `Slide` (the incoming screen from the side `ScreenTransition::from` names, `SlideFrom::Right` by default, mirrored on pop). A screen's own `ScreenOptions::enter` and `exit` override it for that screen. They animate transform and opacity only, so nothing relayouts. The exiting screen takes no input (a press held on it when the pop started is dropped, so it never clicks) and is hidden when its animation ends. A push or pop during a transition finishes the running one.
 - Signals `pushed` and `popped` (`popped` fires before a created screen is destroyed). Screens are tracked through `childDetached`.
 
 ## 8. Button prompts

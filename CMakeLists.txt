@@ -126,6 +126,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/tab_bar.cpp
   src/core/tab_view.cpp
   src/core/screen_stack.cpp
+  src/core/timer.cpp
   src/core/button_prompt.cpp
   src/core/binding_button.cpp
   src/core/input_capture.cpp

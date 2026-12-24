@@ -730,6 +730,7 @@ bool TreeView::handleItemKey(const KeyEvent& k) {
 bool TreeView::handleEvent(const Event& e) {
     if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasInputFocus() &&
         (g->button == GamepadButton::DPadLeft || g->button == GamepadButton::DPadRight)) {
+        const KeyMove nav(*this);
         if (arrow(g->button == GamepadButton::DPadRight)) return true;
     }
     return ItemView::handleEvent(e);
@@ -763,6 +764,7 @@ void TreeView::itemDoubleClicked(std::size_t index) {
         }
     }
     const Scope scope(*this);
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, this);
     activated.emit(key);
 }
 

@@ -68,6 +68,7 @@
 #include "widgetbox/text_search.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
+#include "widgetbox/timer.hpp"
 #include "widgetbox/toast.hpp"
 #include "widgetbox/toolbar.hpp"
 #include "widgetbox/touch_controls.hpp"

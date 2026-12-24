@@ -20,7 +20,13 @@
     to { rotate: 0 }
 }
 
-// The pause panel fades out as it hides.
+// The pause dialog pops in as it opens and fades out as it closes.
+@animation pop-in {
+    duration: 0.2;
+    ease: out-cubic;
+    from { scale: 0.9; opacity: 0 }
+    to { scale: 1; opacity: 1 }
+}
 @animation fade-out {
     duration: 0.2;
     to { opacity: 0 }
@@ -38,4 +44,4 @@
 
 Column.menu { on-appear: menu-in }
 Button:hover { on-enter: wiggle }
-Panel.pause { on-disappear: fade-out }
+Dialog.pause { on-appear: pop-in; on-disappear: fade-out }

@@ -7,10 +7,12 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
@@ -25,7 +27,8 @@ namespace {
 
 constexpr std::array<std::string_view, 1> kItemParts{"branch"};
 // "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 3> kViewParts{"thumb", "dropIndicator", "track"};
+// "refresh" (batch 9) appended: ScrollArea's pull-to-refresh indicator.
+constexpr std::array<std::string_view, 4> kViewParts{"thumb", "dropIndicator", "track", "refresh"};
 constexpr float kDefaultIndicatorWidth = 2;  // a line's thickness without a borderWidth
 constexpr float kIconGap = 6;  // between a row's icon and its text
 constexpr float kInf = std::numeric_limits<float>::infinity();
@@ -428,11 +431,15 @@ std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
 }
 
 ItemView& ItemView::scrollToIndex(std::size_t index, RevealAlign align) {
-    stopFling();
-    reveal_ = Reveal{index, std::nullopt, align};
+    requestReveal(index, align, true);
+    return *this;
+}
+
+void ItemView::requestReveal(std::size_t index, RevealAlign align, bool animate) {
+    stopFling();  // a running scroll animation too: the new reveal retargets it at the arrange
+    reveal_ = Reveal{index, std::nullopt, align, animate};
     recordRevealKey();
     invalidateLayout();
-    return *this;
 }
 
 void ItemView::recordRevealKey() {
@@ -559,7 +566,9 @@ void ItemView::arrange(Rect r) {
             const Rect box = itemBox(rv.index, cb);
             if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
             if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
-            setArrangeOffset(off);  // clamped by ScrollArea::arrange
+            // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
+            if (rv.animate) setArrangeReveal(off);
+            else setArrangeOffset(off);
         }
     }
     ScrollArea::arrange(r);
@@ -1192,9 +1201,12 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     return true;
 }
 
-void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
+void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool animate) {
+    // Only the first move of a key or button counts as the user's (a handler's is code).
+    const bool byKey = std::exchange(keyMove_, false);
     if (count_ == 0) return;
     index = std::min(index, count_ - 1);
+    const bool moved = byKey && index != cur_;
     bool changed = false;
     const bool multi = mode_ == SelectionMode::Multi;
     if (mode_ == SelectionMode::NoSelection) {
@@ -1207,8 +1219,11 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary) {
         anchor_ = index;
     }
     cur_ = index;
-    scrollToIndex(index);
+    requestReveal(index, RevealAlign::Nearest, animate);
     announce(changed);
+    // Last (the event's dispatch scope keeps this alive through announce's handlers).
+    if (moved)
+        if (Context* c = context()) c->emitFeedback(UiFeedback::FocusMove, this);
 }
 
 void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
@@ -1239,14 +1254,25 @@ void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
 }
 
 void ItemView::itemDoubleClicked(std::size_t index) {
-    if (index < count_) activated.emit(keyAt(index));
+    if (index < count_) emitActivated(keyAt(index));
 }
 
 void ItemView::activateCurrent() {
     if (cur_ >= count_) return;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    activated.emit(keyAt(cur_));
+    emitActivated(keyAt(cur_));
+}
+
+void ItemView::emitActivated(ItemKey key) {
+    // The key is taken first: a feedback handler may change the model. Its removal of the view
+    // waits for `activated`.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Activate, this);
+    }
+    activated.emit(key);
 }
 
 void ItemView::focusChanged(bool gained) {
@@ -1272,10 +1298,14 @@ bool ItemView::handleEvent(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         // Only while the view itself has focus: keys bubbling from a delegate's field are the
         // field's, then ScrollArea's.
-        if (k->down && hasFocus() && handleKeyDown(*k)) return true;
+        if (k->down && hasFocus()) {
+            const KeyMove nav(*this);
+            if (handleKeyDown(*k)) return true;
+        }
         return ScrollArea::handleEvent(e);
     }
     if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasInputFocus() && count_ > 0) {
+        const KeyMove nav(*this);
         const bool has = cur_ < count_;
         switch (g->button) {
         case GamepadButton::A:
@@ -1508,7 +1538,8 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     default: break;
     }
     if (to) {
-        moveCurrent(*to, m.shift, primary);
+        const bool jump = k.key == Key::Home || k.key == Key::End || k.key == Key::PageUp || k.key == Key::PageDown;
+        moveCurrent(*to, m.shift, primary, jump);
         return true;
     }
     switch (k.key) {
@@ -1995,7 +2026,7 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
     switch (action) {
     case AccessAction::Activate:
         // Enter's emission (activateCurrent), for this row; the caller holds a DispatchGuard.
-        activated.emit(keyAt(index));
+        emitActivated(keyAt(index));
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
     default: return false;

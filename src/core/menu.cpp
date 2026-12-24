@@ -20,6 +20,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "layout_detail.hpp"
 
 namespace wb {
 
@@ -524,6 +525,9 @@ MenuItem* Menu::focusedItem() const {
 void Menu::navigate(MenuItem* from, int step, int jump, int page) {
     const auto items = enabledItems();
     if (items.empty()) return;
+    // The menu's own keys and D-pad: a keyboard or gamepad move (UiFeedback::FocusMove).
+    std::optional<Window::NavMove> nav;
+    if (Window* win = window()) nav.emplace(*win);
     const int n = static_cast<int>(items.size());
     const auto found = std::find(items.begin(), items.end(), from);
     const int i = found == items.end() ? -1 : static_cast<int>(found - items.begin());
@@ -584,7 +588,7 @@ MenuItem* Menu::pageTarget(const MenuItem* from, int dir) const {
 
 void Menu::focusItem(MenuItem& it) {
     it.focus();  // focus handlers are user code
-    if (it.hasFocus()) it.scrollIntoView();
+    if (it.hasFocus()) detail::scrollIntoViewInstant(it);
 }
 
 void Menu::activateItem(MenuItem& it, bool fromKeyboard) {
@@ -599,6 +603,8 @@ void Menu::activateItem(MenuItem& it, bool fromKeyboard) {
     const bool isCommand = it.command_ != nullptr;
     std::weak_ptr<Command> cmd = isCommand ? it.command_->weak_from_this() : std::weak_ptr<Command>{};
     std::function<void()> fn = it.action_;
+    // Activate, then the chain's Close (the item stays alive under the guard).
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, &it);
     chainRoot()->close();
     if (isCommand) {
         if (auto c = cmd.lock()) c->trigger();
@@ -674,6 +680,8 @@ bool Menu::mnemonicKey(const KeyEvent& k) {
     const auto cur = std::find(matches.begin(), matches.end(), focusedItem());
     const std::size_t next =
         cur == matches.end() ? 0 : static_cast<std::size_t>(cur - matches.begin() + 1) % matches.size();
+    std::optional<Window::NavMove> nav;  // a keyboard move
+    if (Window* win = window()) nav.emplace(*win);
     focusItem(*matches[next]);
     return true;
 }

@@ -80,8 +80,8 @@ struct AtspiActionEntry {
 };
 // The node's actions in this order and these names: Activate "click", Focus "focus", Increment
 // "increment", Decrement "decrement", Expand "expand", Collapse "collapse", ShowMenu "showmenu",
-// ScrollForward "scroll forward", ScrollBackward "scroll backward", Dismiss "dismiss". SetText and
-// SetSelection go through EditableText and Text instead.
+// ScrollForward "scroll forward", ScrollBackward "scroll backward", Dismiss "dismiss", Refresh
+// "refresh". SetText and SetSelection go through EditableText and Text instead.
 std::vector<AtspiActionEntry> atspiActions(const AccessActions& a);
 
 // ---- macOS ----

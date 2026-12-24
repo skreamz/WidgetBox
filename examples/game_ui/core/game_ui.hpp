@@ -57,20 +57,17 @@ struct TerminalPointer {
     friend bool operator==(const TerminalPointer&, const TerminalPointer&) = default;
 };
 
-// The game keeps its own text size, as games often do: its HUD and menus are laid out for fixed
-// glyphs, so the system text size (Android font scale, iOS Dynamic Type) is not followed. Sets
-// TextScaleSettings{.followSystem = false}, which outlasts a later Context::setPlatform. The
-// GameUi constructor calls it, so every host (SDL3, Vulkan, headless) gets it.
-void useFixedTextSize(wb::Context& ctx);
-
-// The game's whole UI: it opts out of the system text size (useFixedTextSize), creates the
-// textures once, applies the theme, owns the ScreenStack and moves between the menus, the loading
-// screen and the HUD.
+// The game's whole UI: it creates the textures once, applies the theme, owns the ScreenStack and
+// moves between the menus, the loading screen and the HUD. The menus follow the system text size
+// (Android font scale, iOS Dynamic Type) where the platform does; the HUD, laid out for fixed
+// glyphs as games often are, keeps its own (HudScreen sets Widget::setFixedTextSize).
 //
-//   Main -> Play -> Loading (1 s of game time) -> HUD
+//   Main -> Play -> Loading (1 s of game time) -> HUD (it replaces the loading screen)
 //   Main -> Lobby -> Join -> Loading -> HUD
 //   HUD -> Start or Escape -> Pause -> Resume (pops), Settings (pushes), Quit to menu
 //   (popTo(main) and world.reset()).   Main -> Quit sets finished().
+//   The pause menu is translucent and pauses below it (ScreenOptions): the HUD stays painted
+//   under it, frozen, and it fades in and out; every other screen slides.
 //   HUD or Pause -> Back (View) or I -> Inventory (B pops).
 //
 // Input ownership: the game reads input only while gameInputActive(): the HUD is the top screen,
@@ -166,7 +163,8 @@ private:
     void onPushed(wb::Widget& screen);
     void onPopped(wb::Widget& screen);
     void noteTop();
-    void syncStack();
+    // Back pops, except from the HUD and the loading screen.
+    bool backPops() const;
     void startLoading(std::string_view subject);
     void resume();
     void bindHud(HudScreen& screen);
@@ -178,7 +176,8 @@ private:
     // The HUD is the window's modal exactly while it is the top screen.
     void syncModal();
     // Before a screen goes over the HUD: the chat closes, the terminal leaves, the held input is
-    // dropped and the modal goes, so the new screen can take the focus.
+    // dropped and the modal goes, so the new screen can take the focus (the HUD stays shown,
+    // and so modal, under the translucent pause menu unless it is popped).
     void leaveHud();
     void postBots(float dt);
 
