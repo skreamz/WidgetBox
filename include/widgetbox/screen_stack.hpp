@@ -197,6 +197,9 @@ protected:
     void childDetached(Widget& child) override;
     void afterLayout() override;
     void focusWithinChanged(bool inside) override;
+    /// Runs the base (an onTick handler), and ends a Theme transition whose translucent screen's
+    /// disappear ghost has played, so the screens it kept shown below it hide.
+    bool tick(float dt) override;
 
 private:
     struct Entry {

@@ -642,3 +642,61 @@ TEST_CASE("push and push(Widget&) without options behave as before") {
     click(f.ctx, f.win, a.items[1]->bounds().center());
     CHECK(a.clicks == 1);
 }
+
+TEST_CASE("a Theme ghost of a translucent screen keeps the screens below shown only while it plays") {
+    // Under the default Theme transition the leaving translucent screen plays its disappear
+    // ghost while staying a child: once the ghost has played, what it showed below it hides.
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TestScreen"}, {.onDisappear = fadeOut(0.5f)});
+    wb::Context ctx;
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{300, 300}});
+    auto& stack = win.root().add<ScreenStack>();
+    ctx.update(0);
+    auto& base = stack.push<Screen>(1);
+    const auto paintsOfBase = [&] {
+        const int before = base.paints;
+        ctx.paintWindow(win);
+        return base.paints - before;
+    };
+
+    SUBCASE("a covering push over it") {
+        auto& p = stack.pushWith<Screen>(ScreenOptions{.coversBelow = false}, 1);
+        ctx.update(0);
+        REQUIRE(base.visible());
+        stack.push<Screen>(1);
+        ctx.update(0);
+        CHECK(p.exiting());
+        CHECK(base.visible());  // shown while the ghost plays
+        ctx.update(0.25f);
+        CHECK(base.visible());
+        ctx.update(1);
+        ctx.update(0.016f);  // the stack's tick sees the ghost has played
+        CHECK_FALSE(p.exiting());
+        CHECK_FALSE(p.visible());
+        CHECK(p.parent() == &stack);  // still on the stack, below
+        CHECK_FALSE(base.visible());
+        CHECK(paintsOfBase() == 0);
+        // Popping back shows both again.
+        CHECK(stack.pop());
+        ctx.update(0);
+        CHECK(p.visible());
+        CHECK(base.visible());
+    }
+    SUBCASE("an existing translucent screen replaced by a covering one") {
+        auto& p = win.root().add<Screen>(1);
+        stack.push(p, ScreenOptions{.coversBelow = false});
+        ctx.update(0);
+        REQUIRE(base.visible());
+        stack.replace<Screen>(1);
+        ctx.update(0);
+        CHECK(p.exiting());
+        CHECK(base.visible());
+        ctx.update(1);
+        ctx.update(0.016f);  // the stack's tick sees the ghost has played
+        CHECK_FALSE(p.exiting());
+        CHECK(p.parent() == &stack);  // an existing screen is hidden, kept
+        CHECK_FALSE(base.visible());
+        CHECK(paintsOfBase() == 0);
+    }
+}

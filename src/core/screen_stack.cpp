@@ -237,8 +237,10 @@ void ScreenStack::syncShown() {
     if (n == 0) return;
     std::size_t lowest = chainStart(n - 1);
     Widget* const ex = transitionActive_ ? running_.exiting : nullptr;
-    // A translucent screen leaving keeps what it showed below it until its transition ends.
-    if (ex && !running_.exitingCovers && running_.exitingIndex > 0)
+    // A translucent screen leaving keeps what it showed below it until its transition ends: a
+    // Fade or Slide until its animation's end, a Theme ghost while it still plays (tick() ends
+    // the transition when it has played).
+    if (ex && !running_.exitingCovers && running_.exitingIndex > 0 && (running_.animated || ex->exiting()))
         lowest = std::min(lowest, chainStart(std::min(running_.exitingIndex, n) - 1));
     for (std::size_t i = 0; i + 1 < n; ++i) {
         Widget& w = *screens_[i].widget;
@@ -305,6 +307,9 @@ void ScreenStack::playTransition(const Move& m, const ScreenTransition& t) {
         if (from->exiting()) {
             running_ = {from, &to, m.fromOwned, false, {}, m.fromCovers, m.fromIndex};
             transitionActive_ = true;
+            // Nothing tells the stack when the ghost has played, and a translucent one keeps
+            // screens below it shown until then: tick() watches it.
+            if (!m.fromCovers) startTicking();
         }
         return;
     }
@@ -420,6 +425,14 @@ void ScreenStack::childDetached(Widget& child) {
         requestAfterLayout();
     }
     invalidateLayout();
+}
+
+bool ScreenStack::tick(float dt) {
+    const bool more = Widget::tick(dt);  // an onTick handler set on the stack
+    if (!transitionActive_ || running_.animated || running_.exitingCovers || !running_.exiting) return more;
+    if (running_.exiting->exiting()) return true;  // the ghost still plays
+    finishTransition();                            // it has: the screens it kept shown hide
+    return more;
 }
 
 void ScreenStack::focusWithinChanged(bool inside) {
