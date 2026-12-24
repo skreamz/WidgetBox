@@ -819,14 +819,14 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
         hoverDirty_ = true;
         return true;
     });
-    std::erase_if(autoClose_, gone);
+    std::erase_if(autoClose_, [&](const AutoClose& e) { return gone(e.popup); });
     // Hiding an owner closes every open popup it owns, in turn, wherever it is anchored: after
     // the next layout, as an auto-close (no user code runs here).
     if (!purged.empty()) {
         for (Popup* p : popups_)
             for (const Popup* o = p->owner_; o; o = o->owner_)
                 if (std::find(purged.begin(), purged.end(), o) != purged.end()) {
-                    markAutoClose(*p);
+                    markAutoClose(*p, true);
                     break;
                 }
     }

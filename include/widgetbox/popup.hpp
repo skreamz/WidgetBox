@@ -47,7 +47,7 @@ enum class Placement { Below, Above, Right, Left };
 /// them), deepest first, each emitting `closed`, dismissible or not. Only the popup close() was
 /// called on returns focus. Destroying the owner closes the popups it owns and clears their
 /// owner(). Hiding an open owner (setVisible(false)) closes every open popup it owns, in turn,
-/// right after the next layout pass, as an auto-close (an open() before then cancels it).
+/// right after the next update's layout, as an auto-close (an open() before then cancels it).
 ///
 /// Closing: close(), or a light dismiss of a dismissible() popup (the default). A pointer Down
 /// outside the chain of the topmost open dismissible popup closes that chain's root, and so the
@@ -66,7 +66,10 @@ enum class Placement { Below, Above, Right, Left };
 /// light dismiss (which calls close()) by overriding dismissByKey().
 /// It also closes by itself when its anchor is destroyed (at once) or when the anchor's
 /// visibleBounds() is empty at layout (hidden, clipped or scrolled away, or past the window
-/// edge): then it closes right after that layout pass, never in the middle of it.
+/// edge): then it closes right after the update's last layout round, never in the middle of a
+/// layout, and only if the anchor is still out of view then. So a `resized` handler or an
+/// afterLayout() hook that brings the anchor back (a compact layout chosen at the new size)
+/// keeps the popup open, placed in the same update. Tooltips and openNear() follow the same rule.
 ///
 /// Exit animation (opt-in): every close above is immediate unless the popup has an on-disappear
 /// of its own (Style::triggers.disappear from a theme rule naming its type, "Popup" or a

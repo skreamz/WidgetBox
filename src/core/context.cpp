@@ -911,16 +911,16 @@ void Context::applyFollowedTheme() {
     applyTheme(std::move(next), 0.f);
 }
 
-// Two rounds. Round 1, every window: layout if dirty, then auto-close, then the afterLayout()
-// hooks. Round 2, the windows (a fresh list, so windows the hooks created count; windows whose
-// destruction they queued do not) that are layout-dirty or have pending afterLayout() requests
-// after round 1's hooks (a view that bound rows in afterLayout and invalidated itself): layout
-// if dirty, auto-close, then the requests made by round-1 hooks or round-2 arranges. Requests
-// made by round-2 hooks wait for the next update, which bounds the work per update. Between the rounds,
-// every window a round-1 hook ran in or that runs round 2 has its styles brought up to date
-// with no time passing (updateStyleTree with dt 0: a state set by a hook, such as a bound row's
-// Checked, resolves now and starts its transition as the next frame would have, and a style
-// that changes the layout invalidates it, so round 2 lays it out).
+// Two rounds, then the auto-closes. Round 1, every window: layout if dirty, then the
+// afterLayout() hooks. Round 2, the windows (a fresh list, so windows the hooks created count;
+// windows whose destruction they queued do not) that are layout-dirty or have pending
+// afterLayout() requests after round 1's hooks (a view that bound rows in afterLayout and
+// invalidated itself): layout if dirty, then the requests made by round-1 hooks or round-2
+// arranges. Requests made by round-2 hooks wait for the next update, which bounds the work per
+// update. Between the rounds, every window a round-1 hook ran in or that runs round 2 has its
+// styles brought up to date with no time passing (updateStyleTree with dt 0: a state set by a
+// hook, such as a bound row's Checked, resolves now and starts its transition as the next frame
+// would have, and a style that changes the layout invalidates it, so round 2 lays it out).
 //
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again is laid
 // out in round 2 (or, in round 2, on the next update). The roots are arranged directly (their
@@ -928,9 +928,10 @@ void Context::applyFollowedTheme() {
 // change of the font provider's fontsGeneration() (FontSystem::addFont), checked before each
 // round, re-lays out every window. The overlay is arranged after the root, so popups read their
 // anchors' new rects. Arrange runs no user code: popups that must auto-close are only marked
-// there, and closed here, after every window of the round is arranged (their `closed` handlers
-// run in this dispatch scope). A throwing hook propagates: the hooks after it in its round are
-// dropped and round 2 does not run.
+// there, and decided here after the last round, so a resized handler or hook that brings an
+// anchor back into view keeps its popup open; the others close (their `closed` handlers run in
+// this dispatch scope). A throwing hook propagates: the hooks after it in its round are dropped,
+// round 2 does not run, and the marks wait for the next update's layout.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     // Window destruction is deferred by the guard, so every window listed stays alive.
@@ -949,15 +950,6 @@ void Context::layoutWindows() {
             w->rootPtr_->arrange(w->rootRect());
             w->overlayPtr_->arrange(w->rootRect());
             requestRedraw();
-        }
-        // Entries are taken one at a time because a handler may hide or remove another marked
-        // popup (which purges it).
-        for (Window* w : ws) {
-            while (!w->autoClose_.empty()) {
-                Popup* p = w->autoClose_.front();
-                w->autoClose_.erase(w->autoClose_.begin());
-                p->close();
-            }
         }
         // resized signals, then the afterLayout() hooks (scrolled signals, row binding). Removal
         // is deferred under the guard, so every widget taken here stays alive through the loop;
@@ -1013,6 +1005,27 @@ void Context::layoutWindows() {
     for (Window* w : windowPtrs_)
         if (runsAgain(w)) again.push_back(w);
     if (!again.empty()) round(again, false);
+    // The auto-closes the rounds marked (and owner-hidden ones queued since the last update),
+    // decided now that no round is left: a popup whose anchor a resized handler or a hook brought
+    // back into view stays open (and is placed again on the next layout, in case no round has
+    // placed it since), the others close. Entries are taken one at a time because a handler may
+    // hide or remove another marked popup (which purges it). A copy of the window list: a
+    // `closed` handler may create a window.
+    layoutRound_.assign(windowPtrs_.begin(), windowPtrs_.end());
+    for (Window* w : layoutRound_) {
+        while (!w->autoClose_.empty()) {
+            const Window::AutoClose e = w->autoClose_.front();
+            w->autoClose_.erase(w->autoClose_.begin());
+            Popup* p = e.popup;
+            if (!p->isOpen()) continue;
+            const Widget* a = p->anchor();
+            if (!e.always && a && a->window() == w && !a->visibleBounds().empty()) {
+                p->invalidateLayout();
+                continue;
+            }
+            p->close();
+        }
+    }
 }
 
 float Context::userScale() const {

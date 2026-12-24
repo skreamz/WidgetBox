@@ -601,8 +601,11 @@ private:
     // Popups (popup.cpp).
     /// Puts p last among the overlay's children and on top of the popup stack.
     void raisePopup(Popup& p);
-    /// Queues p to close after the current layout pass (Context::layoutWindows).
-    void markAutoClose(Popup& p);
+    /// Queues p for an auto-close, decided after the update's last layout round
+    /// (Context::layoutWindows): it closes then if its anchor is gone, hidden, in another window
+    /// or still out of view, and always when `always` (an owner hidden: the anchor does not
+    /// matter). Marking a queued popup again keeps it queued, `always` if either mark was.
+    void markAutoClose(Popup& p, bool always = false);
     /// The topmost open dismissible popup on the stack, or null.
     Popup* topDismissiblePopup() const;
     /// What a pointer Down at pos light-dismisses. `root` is the root of the topmost open
@@ -924,9 +927,16 @@ private:
     /// Open popups, bottom to top (raw: onSubtreeUnavailable erases an entry when its popup is
     /// hidden or destroyed, so a popup removed without close() never dangles).
     std::vector<Popup*> popups_;
-    /// Popups the overlay's arrange found anchorless or with an empty anchor; closed by
-    /// Context::layoutWindows after its arrange loop. Purged like popups_.
-    std::vector<Popup*> autoClose_;
+    /// A popup queued for an auto-close: the overlay's arrange found it anchorless or with an
+    /// empty anchor (checked again after the last layout round), or its owner was hidden
+    /// (`always`: closes whatever its anchor).
+    struct AutoClose {
+        Popup* popup;
+        bool always;
+    };
+    /// Queued auto-closes, decided by Context::layoutWindows after the update's last layout
+    /// round. Purged like popups_; an open() of the popup drops its entry.
+    std::vector<AutoClose> autoClose_;
     /// Spare buffers for onSubtreeUnavailable's purged popups and dropCapturesIn's dropped
     /// captures (taken and given back, so hiding a popup allocates nothing in steady state).
     std::vector<Popup*> purgedSpare_;
@@ -1297,15 +1307,17 @@ public:
     /// ~Context. If a job throws, the exception propagates and the jobs not yet run go back to
     /// the front of the queue. Timers run inside a DispatchGuard; if one throws, the exception
     /// propagates and the other due timers stay queued for the next update().
-    /// Layout runs in two rounds. Round 1, every window: layout if dirty, auto-close popups, then
+    /// Layout runs in two rounds. Round 1, every window: layout if dirty, then
     /// the afterLayout() hooks (Widget::requestAfterLayout). Then, with no time passing, the
     /// styles of every window a hook ran in or that runs round 2 (a state a hook set resolves
     /// now, before the paint). Round 2, only the windows (those the hooks created included) that
     /// are layout-dirty or have pending afterLayout() requests after those hooks: layout if dirty
-    /// (only the invalidated paths, through the layout caches), auto-close, then the requests
-    /// made by round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
+    /// (only the invalidated paths, through the layout caches), then the requests made by
+    /// round-1 hooks or round-2 arranges. Requests made by round-2 hooks wait for the next
     /// update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same
-    /// update. A throwing hook propagates and round 2 does not run.
+    /// update. After the last round, popups whose anchor a layout found out of view auto-close
+    /// if it still is (see Popup), so a hook that brings the anchor back keeps its popup open.
+    /// A throwing hook propagates and round 2 does not run.
     /// Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 

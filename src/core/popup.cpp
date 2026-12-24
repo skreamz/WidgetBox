@@ -262,7 +262,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     nearRect_ = rect;
     open_ = true;
     // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
-    std::erase(win->autoClose_, this);
+    std::erase_if(win->autoClose_, [this](const Window::AutoClose& e) { return e.popup == this; });
     ++openGeneration_;
     win->raisePopup(*this);
     setVisible(true);
@@ -800,8 +800,10 @@ void Window::raisePopup(Popup& p) {
     ctx_->requestRedraw();
 }
 
-void Window::markAutoClose(Popup& p) {
-    if (std::find(autoClose_.begin(), autoClose_.end(), &p) == autoClose_.end()) autoClose_.push_back(&p);
+void Window::markAutoClose(Popup& p, bool always) {
+    auto it = std::find_if(autoClose_.begin(), autoClose_.end(), [&](const AutoClose& e) { return e.popup == &p; });
+    if (it == autoClose_.end()) autoClose_.push_back({&p, always});
+    else it->always |= always;
 }
 
 Popup* Window::topDismissiblePopup() const {
