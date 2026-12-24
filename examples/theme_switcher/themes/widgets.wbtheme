@@ -133,7 +133,7 @@ ScrollArea::thumb:hover { background: alpha($text-muted, 70%) }
 ListView::thumb, TreeView::thumb, GridView::thumb, TableBody::thumb { background: alpha($text-muted, 50%); radius: 3 }
 ListView::thumb:hover, TreeView::thumb:hover, GridView::thumb:hover, TableBody::thumb:hover { background: alpha($text-muted, 70%) }
 // The pull-to-refresh indicator: a raised disc (half of its 32-unit square) with a primary spinner.
-ScrollArea::refresh, ListView::refresh, TreeView::refresh, GridView::refresh, TableBody::refresh { background: $surface-raised; color: $primary; radius: 16 }
+ScrollArea::refresh, ListView::refresh, TreeView::refresh, GridView::refresh, TableBody::refresh, TextEdit::refresh { background: $surface-raised; color: $primary; radius: 16 }
 // Inset, so a ScrollArea filling the window still shows its focus ring.
 ScrollArea { focus-ring: 2 -2 $focus-ring }
 // A ScreenStack takes focus only so back input reaches it: no ring around the whole screen.

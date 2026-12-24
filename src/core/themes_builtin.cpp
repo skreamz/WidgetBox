@@ -159,6 +159,8 @@ void addRules(Theme& t) {
         // (A disc: half of ScrollArea::kRefreshIndicatorSize.)
         t.rule({area, "", {}, "refresh"}, {.background = p.surfaceRaised, .foreground = p.primary, .radius = 16.f});
     }
+    // A TextEdit is a ScrollArea too (setPullToRefresh): the same indicator.
+    t.rule({"TextEdit", "", {}, "refresh"}, {.background = p.surfaceRaised, .foreground = p.primary, .radius = 16.f});
     // No rule for "track" (3d): the bars' tracks stay transparent unless a theme skins them.
     // Inset, so a ScrollArea filling the window still shows its focus ring.
     t.rule({"ScrollArea"}, {.focusRing = FocusRing{p.focusRing, 2.f, -2.f}});
