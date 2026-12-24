@@ -66,7 +66,8 @@ enum class Placement { Below, Above, Right, Left };
 /// light dismiss (which calls close()) by overriding dismissByKey().
 /// It also closes by itself when its anchor is destroyed (at once) or when the anchor's
 /// visibleBounds() is empty at layout (hidden, clipped or scrolled away, or past the window
-/// edge): then it closes right after the update's last layout round, never in the middle of a
+/// edge), or the anchor lies in a subtree that takes no input (a ScreenStack screen under a
+/// translucent top or exiting, a WorldAnchorLayer slot faded out): then it closes right after the update's last layout round, never in the middle of a
 /// layout, and only if the anchor is still out of view then. So a `resized` handler or an
 /// afterLayout() hook that brings the anchor back (a compact layout chosen at the new size)
 /// keeps the popup open, placed in the same update. What its `closed` handler changes (a popup it

@@ -782,3 +782,45 @@ TEST_CASE("a pausing screen freezes every screen below it, shown or hidden") {
     CHECK(game.timeScale() == 0.5f);
     CHECK(inventory.timeScale() == 1.f);
 }
+
+TEST_CASE("a popup code opens on a screen under a translucent top closes after the update") {
+    Fixture f;
+    auto& hud = f.stack.push<Screen>(2);
+    f.ctx.update(0);
+    auto& menu = f.win.overlay().add<wb::Popup>();
+    menu.add<wb::Button>("entry");
+    int closed = 0;
+    menu.onClosed([&closed] { ++closed; });
+    f.stack.pushWith<Screen>(ScreenOptions{.coversBelow = false, .pauseBelow = true}, 1);
+    f.ctx.update(0);
+    // A Timer (the app clock is never frozen) opens a popup on the HUD while Pause is up.
+    f.ctx.addTimer(0.05, [&] { menu.open(*hud.items[0]); });
+    f.ctx.update(0.1f);
+    CHECK_FALSE(menu.isOpen());
+    CHECK(closed == 1);
+    key(f.ctx, f.win, Key::Escape);
+    CHECK(f.stack.depth() == 1);
+    CHECK(f.stack.top() == &hud);
+
+    // Back on the HUD, a popup opens and stays open.
+    menu.open(*hud.items[0]);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(menu.isOpen());
+    CHECK(closed == 1);
+}
+
+TEST_CASE("a screen's popups close as it starts exiting in a Fade") {
+    Fixture f;
+    auto& hud = f.stack.push<Screen>(2);
+    f.ctx.update(0);
+    auto& menu = f.win.overlay().add<wb::Popup>();
+    menu.add<wb::Button>("entry");
+    menu.open(*hud.items[0]);
+    f.ctx.update(0);
+    REQUIRE(menu.isOpen());
+    f.stack.pushWith<Screen>(ScreenOptions{.enter = kFade}, 1);
+    f.ctx.update(0.1f);
+    CHECK(hud.visible());  // still fading out
+    CHECK_FALSE(menu.isOpen());
+}

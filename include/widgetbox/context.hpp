@@ -611,6 +611,10 @@ private:
     /// or still out of view, and always when `always` (an owner hidden: the anchor does not
     /// matter). Marking a queued popup again keeps it queued, `always` if either mark was.
     void markAutoClose(Popup& p, bool always = false);
+    /// Whether a popup anchored on `a` counts as out of view: an empty visibleBounds(), or `a`
+    /// or an ancestor input-excluded (a screen under a translucent top or exiting, a faded
+    /// WorldAnchorLayer slot).
+    static bool anchorOutOfView(const Widget& a);
     /// The topmost open dismissible popup on the stack, or null.
     Popup* topDismissiblePopup() const;
     /// What a pointer Down at pos light-dismisses. `root` is the root of the topmost open

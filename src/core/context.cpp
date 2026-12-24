@@ -1021,7 +1021,7 @@ void Context::layoutWindows() {
             Popup* p = e.popup;
             if (!p->isOpen()) continue;
             const Widget* a = p->anchor();
-            if (!e.always && a && a->window() == w && !a->visibleBounds().empty()) {
+            if (!e.always && a && a->window() == w && !Window::anchorOutOfView(*a)) {
                 p->invalidateLayout();
                 continue;
             }

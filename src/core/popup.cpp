@@ -374,7 +374,7 @@ Popup& Popup::setPassThrough(Widget* w) {
 void Popup::place(Rect area) {
     // A cross-window moveTo closes the popups anchored in the moved subtree first.
     assert((!open_ || !anchor_ || anchor_->window() == window()) && "an open popup's anchor is in another window");
-    if (open_ && (!anchor_ || anchor_->visibleBounds().empty())) {
+    if (open_ && (!anchor_ || Window::anchorOutOfView(*anchor_))) {
         if (Window* win = window()) win->markAutoClose(*this);
         return;
     }
@@ -798,6 +798,12 @@ void Window::raisePopup(Popup& p) {
     std::erase(popups_, &p);
     popups_.push_back(&p);
     ctx_->requestRedraw();
+}
+
+bool Window::anchorOutOfView(const Widget& a) {
+    for (const Widget* x = &a; x; x = x->parent_)
+        if (x->inputExcluded_) return true;
+    return a.visibleBounds().empty();
 }
 
 void Window::markAutoClose(Popup& p, bool always) {

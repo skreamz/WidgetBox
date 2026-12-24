@@ -73,9 +73,11 @@ struct ScreenOptions {
 /// (Transition::Immediate), keep their state, and are neither laid out nor painted. A
 /// translucent top (ScreenOptions::coversBelow false) keeps the screens below it shown, down to
 /// and including the first that covers: they are laid out and painted under it but take no
-/// pointer input and no focus (as an exiting screen). Popups anchored in them close after the
-/// update's last layout round, as they do under a covering screen. ScreenOptions::pauseBelow
-/// sets the time scale of every screen below the pausing one to 0, shown or hidden. While a transition runs, the screens the leaving
+/// pointer input and no focus (as an exiting screen). A popup anchored in a screen that takes
+/// no input (shown under a translucent top, or exiting during a Fade or Slide) counts as out of
+/// view: it closes after the update's last layout round, as under a covering screen, also when
+/// code opens it there later. ScreenOptions::pauseBelow sets the time scale of every screen
+/// below the pausing one to 0, shown or hidden. While a transition runs, the screens the leaving
 /// screen showed below it stay shown until it ends.
 ///
 /// Focus: a screen pushed without a focus group gets FocusGroup{} (remembering), so its focus
