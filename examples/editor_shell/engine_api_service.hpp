@@ -16,6 +16,7 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/signal.hpp>
 #include <widgetbox/text_document.hpp>
+#include <widgetbox/timer.hpp>
 
 namespace editor_shell {
 
@@ -33,7 +34,7 @@ namespace editor_shell {
 //   "local Engine = { ... }" line.
 // - Diagnostics: a Warning "unknown Engine member" on every Engine.<name> not in the list (outside
 //   strings and comments), published when the document opens and again 0.3 s after the last edit
-//   (a Context timer).
+//   (a wb::Timer).
 class EngineApiService final : public wb::code::LanguageService {
 public:
     struct Member {
@@ -48,7 +49,6 @@ public:
     static constexpr double kPublishDelaySeconds = 0.3;
 
     explicit EngineApiService(wb::Context& ctx) : ctx_(ctx) {}
-    ~EngineApiService() override { ctx_.cancelTimer(timer_); }
 
     std::string_view name() const override { return "engine-api"; }
     unsigned features() const override {
@@ -59,17 +59,12 @@ public:
         doc_ = doc;
         sink_ = &sink;
         changed_ = doc->document->changed.connect([this](const wb::TextChange&) {
-            ctx_.cancelTimer(timer_);
-            timer_ = ctx_.addTimer(kPublishDelaySeconds, [this] {
-                timer_ = wb::TimerId::Invalid;
-                publish();
-            });
+            timer_.start(kPublishDelaySeconds, [this] { publish(); });
         });
         publish();
     }
     void close(const wb::code::DocumentInfo&) override {
-        ctx_.cancelTimer(timer_);
-        timer_ = wb::TimerId::Invalid;
+        timer_.stop();
         changed_.disconnect();
         sink_ = nullptr;
         doc_.reset();
@@ -238,7 +233,7 @@ private:
     std::shared_ptr<const wb::code::DocumentInfo> doc_;
     wb::code::DiagnosticSink* sink_ = nullptr;
     wb::ScopedConnection changed_;
-    wb::TimerId timer_ = wb::TimerId::Invalid;
+    wb::Timer timer_{ctx_};  // the publish debounce; last, so it goes before what publish() reads
 };
 
 }  // namespace editor_shell

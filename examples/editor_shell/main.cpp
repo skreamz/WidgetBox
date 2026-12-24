@@ -142,6 +142,7 @@
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
+#include <widgetbox/timer.hpp>
 #include <widgetbox/toast.hpp>
 #include <widgetbox/toolbar.hpp>
 #include <widgetbox/tree_view.hpp>
@@ -680,14 +681,8 @@ int main(int, char*[]) try {
         }
         notesEdit.setDecorations(todoLayer, std::move(todos));
     };
-    wb::TimerId notesTimer = wb::TimerId::Invalid;
-    notesEdit.onEdited([&ctx, &notesTimer, refreshNotes] {
-        ctx.cancelTimer(notesTimer);
-        notesTimer = ctx.addTimer(0.3, [&notesTimer, refreshNotes] {
-            notesTimer = wb::TimerId::Invalid;
-            refreshNotes();
-        });
-    });
+    wb::Timer notesTimer(ctx);
+    notesEdit.onEdited([&notesTimer, refreshNotes] { notesTimer.start(0.3, refreshNotes); });
 
 #if WB_HAVE_CODE
     // Script, tabbed with Notes (Layer 2f-1): a Lua TextEdit made a code editor by

@@ -23,9 +23,9 @@
 //     another column, Amount numerically), new rows arriving as the data ticks. Time, Event and
 //     Amount fit their content and Account and Region share the rest; a stable scrollbar gutter
 //     keeps Amount clear of the vertical scrollbar.
-// - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a Context
-//   timer wakes the loop at each tick boundary and the ticks follow the real time elapsed (so a
-//   144 Hz display ticks no faster than a 60 Hz one), and frames are drawn only while something
+// - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a repeating
+//   wb::Timer on the app clock ticks it every 0.25 s of real time (drift-free, so a 144 Hz
+//   display ticks no faster than a 60 Hz one), and frames are drawn only while something
 //   changes or animates (counters and charts easing to a tick's values, the live marker's
 //   blink); between ticks an idle window sleeps. A --frames run instead ticks once every 15
 //   drawn frames and asks for a frame every pass, so its numbers are the same on every machine.
@@ -58,7 +58,9 @@
 //                   bar highlighted with its tooltip text, the pinned tooltip open (only) with
 //                   --tooltip, the theme (light only with --light), and that every label shows
 //                   its whole text and every card holds its content (checked at each width, so
-//                   a --font-scale 1.5 run checks that the larger text fits). A failed check
+//                   a --font-scale 1.5 run checks that the larger text fits). Then it starts
+//                   the normal run's clock and, after a second of updates, checks that the data
+//                   ticked on it and the header's "updated" label changed. A failed check
 //                   prints "dashboard-check-failed: <why>" and exits with 1.
 // An unknown flag prints the usage and exits with 2.
 #include <algorithm>
@@ -99,6 +101,7 @@
 #include <widgetbox/signal.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/theme.hpp>
+#include <widgetbox/timer.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "charts.hpp"
@@ -128,9 +131,11 @@ constexpr double kProbeAt = 0.9;
 constexpr std::array<double, 2> kThemeSwitches{0.4, 0.6};
 constexpr float kThemeBlendSeconds = 0.3f;
 // A normal run's data ticks per second of real time (a --frames run: one per kFramesPerTick
-// frames, the same rate at 60 fps).
+// frames, the same rate at 60 fps), and the clock's interval.
 constexpr std::uint64_t kTicksPerSecond = 4;
-constexpr std::uint64_t kTickNs = 1'000'000'000 / kTicksPerSecond;
+constexpr double kTickSeconds = 1.0 / static_cast<double>(kTicksPerSecond);
+// The --exit run's clock check: the app-clock seconds of updates it waits for the label to change.
+constexpr double kClockCheckSeconds = 1.0;
 // The sections of the sidebar (the first is the page shown).
 constexpr std::array<std::string_view, 6> kSections{"Overview", "Audience", "Revenue", "Campaigns", "Reports",
                                                     "Settings"};
@@ -320,10 +325,7 @@ private:
 class Dashboard {
 public:
     Dashboard(wb::App& app, const Options& o);
-    ~Dashboard() {
-        conns_.clear();
-        ctx_.cancelTimer(clock_);
-    }
+    ~Dashboard() { conns_.clear(); }
     Dashboard(const Dashboard&) = delete;
     Dashboard& operator=(const Dashboard&) = delete;
 
@@ -345,6 +347,12 @@ public:
     std::string check(std::uint64_t frames);
     // The --tooltip card: shown, its text current, above its point (empty when right).
     std::string checkCard() const;
+    // A normal run's clock: one data tick every kTickSeconds of the app clock (Context::time).
+    // The --exit run starts it after its frame-driven checks, for its clock check.
+    void startClock();
+    // The header's "updated" label and the data's tick count, for the --exit clock check.
+    const std::string& updatedText() const { return updated_->text(); }
+    std::uint64_t ticks() const { return metrics_.ticks(); }
 
 private:
     void buildSidebar(wb::Widget& page);
@@ -365,8 +373,6 @@ private:
     void refresh(bool shifted);
     // Ticks the data up to `ticks` ticks in all, then shows it.
     void advanceTo(std::uint64_t ticks);
-    // A normal run: a timer at the next tick boundary of the real time since the start.
-    void scheduleTick();
 
     wb::Context& ctx_;
     wb::Window& win_;
@@ -375,9 +381,6 @@ private:
     bool light_on_ = false;
     Metrics metrics_;
     std::uint64_t lastShifts_ = 0;
-    // A normal run's clock: the start (SDL_GetTicksNS) and the pending tick timer.
-    std::uint64_t startNs_ = 0;
-    wb::TimerId clock_ = wb::TimerId::Invalid;
     dashboard::Dot* live_ = nullptr;
 
     std::vector<wb::Button*> nav_;
@@ -413,6 +416,8 @@ private:
     // Whether the window's tooltip shows the card now (Window::tooltipAnchor is the chart).
     bool cardShown() const;
     std::vector<wb::ScopedConnection> conns_;
+    // The clock (startClock). Last, so it is destroyed before everything its tick touches.
+    wb::Timer clock_{ctx_};
 };
 
 Dashboard::Dashboard(wb::App& app, const Options& o)
@@ -444,10 +449,7 @@ Dashboard::Dashboard(wb::App& app, const Options& o)
     if (opts_.tooltip) traffic_->setTooltipContent([this] { return makeCard(); });
     applyEffects();
     refresh(false);
-    if (!opts_.exitAfter) {
-        startNs_ = SDL_GetTicksNS();
-        scheduleTick();
-    }
+    if (!opts_.exitAfter) startClock();
 }
 
 void Dashboard::buildSidebar(wb::Widget& page) {
@@ -767,14 +769,8 @@ void Dashboard::advanceTo(std::uint64_t ticks) {
         wb::animate(*live_).duration(0.12f).fade(1, 0.3f).repeat(1).yoyo();
 }
 
-void Dashboard::scheduleTick() {
-    const std::uint64_t elapsed = SDL_GetTicksNS() - startNs_;
-    const std::uint64_t untilNext = kTickNs - elapsed % kTickNs;
-    clock_ = ctx_.addTimer(static_cast<double>(untilNext) * 1e-9, [this] {
-        clock_ = wb::TimerId::Invalid;
-        advanceTo((SDL_GetTicksNS() - startNs_) / kTickNs);
-        scheduleTick();
-    });
+void Dashboard::startClock() {
+    clock_.startRepeating(kTickSeconds, [this] { advanceTo(metrics_.ticks() + 1); });
 }
 
 void Dashboard::afterFirstFrame() {
@@ -972,12 +968,30 @@ int run(const Options& o) {
         std::size_t nextResize = 0;
         bool probed = false;
         std::size_t nextSwitch = 0;
+        // The --exit run's clock check, once its frames are checked: the app-clock time it
+        // started (negative before), and the label and tick count then.
+        double clockFrom = -1;
+        std::string clockLabel;
+        std::uint64_t clockTicks = 0;
+        bool clockChecked = false;
         for (;;) {
             // A --frames run draws every pass and ticks its data per frame drawn (deterministic);
-            // a normal run ticks on its timer and draws only what changes.
-            if (o.exitAfter) app.context().requestRedraw();
+            // a normal run, and the --exit run's clock check, tick on the clock and draw only
+            // what changes.
+            const bool framesDone = clockFrom >= 0;
+            if (o.exitAfter && !framesDone) app.context().requestRedraw();
             if (!app.iterate(true)) break;
             const std::uint64_t f = app.frameCount();
+            if (framesDone) {
+                if (clockChecked || app.context().time() - clockFrom < kClockCheckSeconds) continue;
+                clockChecked = true;
+                if (d.ticks() == clockTicks)
+                    why = "the clock did not tick the data in a second of updates";
+                else if (d.updatedText() == clockLabel)
+                    why = "the updated label still reads \"" + clockLabel + "\" after the clock ticked";
+                app.quit(0);
+                continue;
+            }
             if (o.exitAfter && f != seen) {
                 seen = f;
                 d.frame(f);
@@ -1013,17 +1027,29 @@ int run(const Options& o) {
                 if (o.tooltip && why.empty()) why = d.checkCard();
                 d.hoverProbe();
             }
-            if (o.exitAfter && f >= o.frames) app.quit(0);
+            if (o.exitAfter && f >= o.frames) {
+                frames = f;
+                if (why.empty()) {
+                    if (nextResize < kResizes.size() || nextSwitch < kThemeSwitches.size() || !probed)
+                        why = "the run ended before its resizes, theme switches and hover";
+                    else
+                        why = d.check(frames);
+                }
+                if (!why.empty()) {
+                    app.quit(0);
+                    continue;
+                }
+                clockLabel = d.updatedText();
+                clockTicks = d.ticks();
+                clockFrom = app.context().time();
+                d.startClock();
+            }
         }
-        frames = app.frameCount();
-        if (o.exitAfter) d.frame(frames);  // a frame drawn by the last iteration, if any
         if (o.exitAfter && why.empty()) {
             if (frames < o.frames)
                 why = "the app quit before its frames";
-            else if (nextResize < kResizes.size() || nextSwitch < kThemeSwitches.size() || !probed)
-                why = "the run ended before its resizes, theme switches and hover";
-            else
-                why = d.check(frames);
+            else if (!clockChecked)
+                why = "the app quit before its clock check";
         }
     }
     if (!o.exitAfter) return 0;

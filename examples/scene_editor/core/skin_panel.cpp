@@ -73,18 +73,13 @@ SkinPanel::SkinPanel(wb::Context& ctx, wb::DockPanel& panel, std::string path,
     edit_->layout().stretch = 1;
     edit_->onEdited([this] {
         refreshTitle();
-        ctx_.cancelTimer(timer_);
-        timer_ = ctx_.addTimer(kReparseDelay, [this] {
-            timer_ = wb::TimerId::Invalid;
-            parse(true);
-        });
+        timer_.start(kReparseDelay, [this] { parse(true); });
     });
     reload();
 }
 
 SkinPanel::~SkinPanel() {
     alive_.reset();
-    ctx_.cancelTimer(timer_);
     ctx_.commands().remove("skin.save");
     ctx_.commands().remove("skin.reload");
 }
@@ -96,7 +91,7 @@ bool SkinPanel::reload() {
         state_->setText("The skin file could not be read");
         return false;
     }
-    ctx_.cancelTimer(timer_);
+    timer_.stop();
     edit_->setText(*text);
     fileEnding_ = edit_->document().lineEnding();
     markSaved(edit_->text());
@@ -108,7 +103,7 @@ bool SkinPanel::reload() {
 bool SkinPanel::modified() const { return edit_->text() != saved_; }
 
 bool SkinPanel::setSource(std::string text) {
-    ctx_.cancelTimer(timer_);
+    timer_.stop();
     edit_->setText(text);
     refreshTitle();
     return parse(true);

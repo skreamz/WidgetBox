@@ -85,6 +85,7 @@
 #include <widgetbox/text_document.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/theme.hpp>
+#include <widgetbox/timer.hpp>
 #include <widgetbox/toast.hpp>
 #include <widgetbox/toolbar.hpp>
 #include <widgetbox/tree_view.hpp>
@@ -314,7 +315,7 @@ private:
     std::uint16_t logError_ = 0, logWarning_ = 0, logOk_ = 0, logDim_ = 0, logCommand_ = 0;
     std::vector<std::string> pendingLog_;
     std::size_t pendingAt_ = 0;
-    wb::TimerId buildTimer_ = wb::TimerId::Invalid;
+    wb::Timer buildTimer_{ctx_};  // streams pendingLog_; after the log state it writes
     std::shared_ptr<ProblemsModel> problemsModel_ = std::make_shared<ProblemsModel>();
     wb::TableView* problemsTable_ = nullptr;
     // Status bar.
@@ -369,7 +370,6 @@ CodeIde::CodeIde(wb::App& app, const Options& o)
 
 CodeIde::~CodeIde() {
     conns_.clear();
-    ctx_.cancelTimer(buildTimer_);
     current_ = nullptr;
     files_.clear();  // the CodeEditors, while their TextEdits are alive
 }
@@ -751,8 +751,7 @@ std::vector<std::string> CodeIde::buildLog() const {
 }
 
 void CodeIde::writeLog(const std::vector<std::string>& lines, bool stream) {
-    ctx_.cancelTimer(buildTimer_);
-    buildTimer_ = wb::TimerId::Invalid;
+    buildTimer_.stop();
     log_->setText("");
     if (!stream) {
         for (const std::string& l : lines) appendLogLine(l);
@@ -761,16 +760,11 @@ void CodeIde::writeLog(const std::vector<std::string>& lines, bool stream) {
     console_->activate();
     pendingLog_ = lines;
     pendingAt_ = 0;
-    // One line per tick, re-armed from the timer until the log is out.
-    auto step = std::make_shared<std::function<void()>>();
-    *step = [this, weak = std::weak_ptr<std::function<void()>>(step)] {
-        buildTimer_ = wb::TimerId::Invalid;
-        if (pendingAt_ >= pendingLog_.size()) return;
-        appendLogLine(pendingLog_[pendingAt_++]);
-        if (const auto next = weak.lock(); next && pendingAt_ < pendingLog_.size())
-            buildTimer_ = ctx_.addTimer(kBuildLineSeconds, [next] { (*next)(); });
-    };
-    buildTimer_ = ctx_.addTimer(kBuildLineSeconds, [step] { (*step)(); });
+    // One line per tick until the log is out.
+    buildTimer_.startRepeating(kBuildLineSeconds, [this] {
+        if (pendingAt_ < pendingLog_.size()) appendLogLine(pendingLog_[pendingAt_++]);
+        if (pendingAt_ >= pendingLog_.size()) buildTimer_.stop();
+    });
 }
 
 void CodeIde::appendLogLine(const std::string& text) {
