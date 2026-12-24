@@ -290,6 +290,8 @@ void Window::setDpiScale(float s) {
 
 Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->fontsGeneration()) {
     themeFontsGeneration_ = layoutFontsGeneration_;
+    notifiedFontFactor_ = fontFactor();
+    notifiedFixedFontFactor_ = fixedFontFactor();
     gamepadState_ = std::make_unique<detail::GamepadState>();
     registerBuiltinTextures();
 }
@@ -796,9 +798,30 @@ void Context::notifyThemeChanged() {
         }
         themeWidgetsPending_ = themeSignalPending_ = true;
     }
-    if (!themeWidgetsPending_ && !themeSignalPending_) return;
+    // A new font factor (any of the three paths, however many changes since the last update):
+    // every widget is owed a call, then fontFactorChanged, but not the theme signal. A new factor
+    // for fixed text size subtrees alone (a preset font scale the capped factor hides) owes the
+    // calls only.
+    const float factor = fontFactor(), fixedFactor = fixedFontFactor();
+    const bool fontChanged = factor != notifiedFontFactor_;
+    if (fontChanged || fixedFactor != notifiedFixedFontFactor_) {
+        notifiedFontFactor_ = factor;
+        notifiedFixedFontFactor_ = fixedFactor;
+        auto mark = [](auto& self, Widget& w) -> void {
+            w.themeChangeDue_ = true;
+            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
+        };
+        for (Window* w : windowPtrs_) {
+            mark(mark, *w->rootPtr_);
+            mark(mark, *w->overlayPtr_);
+        }
+        themeWidgetsPending_ = true;
+        if (fontChanged) fontFactorSignalPending_ = true;
+    }
+    if (!themeWidgetsPending_ && !themeSignalPending_ && !fontFactorSignalPending_) return;
     // Cleared first: a change a call makes from here on is heard in the next update.
-    themeWidgetsPending_ = themeSignalPending_ = false;
+    const bool themeSignal = themeSignalPending_, fontSignal = fontFactorSignalPending_;
+    themeWidgetsPending_ = themeSignalPending_ = fontFactorSignalPending_ = false;
     DispatchGuard guard(*this);
     // Listed first: a call may add widgets (not called) or create windows. Removals wait for the
     // guard, so every widget listed stays alive; one removed by an earlier call is skipped.
@@ -818,13 +841,23 @@ void Context::notifyThemeChanged() {
         } catch (...) {
             // Like the other queued notifications: the rest (still flagged), then the signal,
             // run in the next update.
-            themeWidgetsPending_ = themeSignalPending_ = true;
+            themeWidgetsPending_ = true;
+            themeSignalPending_ = themeSignalPending_ || themeSignal;
+            fontFactorSignalPending_ = fontFactorSignalPending_ || fontSignal;
             walk.clear();
             throw;
         }
     }
     walk.clear();
-    themeChanged.emit();
+    if (themeSignal) {
+        try {
+            themeChanged.emit();
+        } catch (...) {
+            fontFactorSignalPending_ = fontFactorSignalPending_ || fontSignal;  // next update
+            throw;
+        }
+    }
+    if (fontSignal) fontFactorChanged.emit();
 }
 
 void Context::setSystemAppearance(Appearance a) {
@@ -1002,6 +1035,8 @@ float Context::textScale() const {
 }
 
 float Context::fontFactor() const { return std::clamp(preset_.fontScale * textScale(), 0.5f, 4.0f); }
+
+float Context::fixedFontFactor() const { return std::clamp(preset_.fontScale, 0.5f, 4.0f); }
 
 void Context::setSystemTextScale(float factor) {
     if (!(std::isfinite(factor) && factor > 0)) factor = 1.0f;

@@ -165,11 +165,13 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     Widget* old = parent_;
     auto it = std::find_if(old->children_.begin(), old->children_.end(),
                            [this](const auto& u) { return u.get() == this; });
+    const bool wasFixed = fixedTextSize();
     auto self = std::move(*it);
     old->children_.erase(it);
     if (hasHitSlop()) slopChildLinked(*old, false);
     old->invalidateLayout();
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
+    if (fixedTextSize() != wasFixed) fixedTextSizeChanged();  // no user code
     if (old != &newParent) old->childDetached(*this);  // no user code
 }
 
@@ -958,7 +960,7 @@ void Widget::setTheme(std::shared_ptr<const Theme> t) {
     markThemeChanged();
 }
 
-void Widget::markThemeChanged() {
+void Widget::markThemeChanged(bool signal) {
     Context* c = context();
     if (!c || !window_) return;
     auto mark = [](auto& self, Widget& w) -> void {
@@ -966,7 +968,36 @@ void Widget::markThemeChanged() {
         for (auto& ch : w.children_) self(self, *ch);
     };
     mark(mark, *this);
-    c->themeWidgetsPending_ = c->themeSignalPending_ = true;
+    c->themeWidgetsPending_ = true;
+    if (signal) c->themeSignalPending_ = true;
+}
+
+Widget& Widget::setFixedTextSize(bool on) {
+    if (on == fixedTextSize_) return *this;
+    const bool before = fixedTextSize();
+    fixedTextSize_ = on;
+    if (fixedTextSize() != before) fixedTextSizeChanged();
+    return *this;
+}
+
+bool Widget::fixedTextSize() const {
+    for (const Widget* w = this; w; w = w->parent_)
+        if (w->fixedTextSize_) return true;
+    return false;
+}
+
+float Widget::fontFactor() const {
+    const Context* c = context();
+    if (!c) return 1.0f;
+    return fixedTextSize() ? c->fixedFontFactor() : c->fontFactor();
+}
+
+void Widget::fixedTextSizeChanged() {
+    // As a text-scale change: styles re-resolve without animating and the subtree lays out again.
+    if (Context* c = context()) c->discardPreparedFrame();
+    snapStyleTree(*this);
+    invalidateLayoutTree();
+    markThemeChanged(false);
 }
 
 void Widget::setTag(std::string t) {
@@ -995,7 +1026,7 @@ const Style& Widget::style() const {
 Style Widget::resolveStyle(std::string_view type, std::string_view tag, WidgetStates states,
                            std::string_view part) const {
     Style s = theme().resolve(type, tag, states, part);
-    if (const Context* ctx = context()) s.fontSize *= ctx->fontFactor();
+    s.fontSize *= fontFactor();
     return s;
 }
 
@@ -1048,9 +1079,9 @@ Style Widget::resolveSlot(const Theme& th, WidgetStates st, std::size_t slot) co
     const auto names = styleParts();
     const std::string_view part = slot == 0 || slot > names.size() ? std::string_view{} : names[slot - 1];
     Style s = th.resolve(typeName(), tag_, st, part);
-    // The font factor (preset fontScale x system text scale), once per resolved style (after the code skins, which may set a size).
-    const Context* ctx = context();
-    const float fontScale = ctx ? ctx->fontFactor() : 1.0f;
+    // The font factor (preset fontScale x system text scale, or fontScale alone in a fixed text
+    // size subtree), once per resolved style (after the code skins, which may set a size).
+    const float fontScale = fontFactor();
     if (!visual_ || (visual_->skins.empty() && visual_->patches.empty())) {
         if (fontScale != 1.0f) s.fontSize *= fontScale;
         return s;

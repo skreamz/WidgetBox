@@ -1560,8 +1560,17 @@ public:
     /// followSystem ? clamp(systemTextScale(), 0.5, maxScale) : 1.
     float textScale() const;
     /// clamp(scalePreset().fontScale * textScale(), 0.5, 4): the one factor every font size is
-    /// scaled by.
+    /// scaled by, except inside a Widget::setFixedTextSize subtree (see Widget::fontFactor).
     float fontFactor() const;
+    /// Emitted by update() when fontFactor() differs from its value at the last emission (its
+    /// value when the Context was made, before the first): after setScalePreset,
+    /// setSystemTextScale or setTextScaleSettings, once per update however many changes came
+    /// before it, and not at all when the factor ends where it started. In the same update's
+    /// theme-change step (see themeChanged), Widget::themeChanged() runs first on every widget in
+    /// every window, then this signal, inside the same DispatchGuard and after
+    /// Context::themeChanged when both are owed. A font factor change alone does not emit
+    /// Context::themeChanged. A change made by a handler is heard in the next update.
+    Signal<> fontFactorChanged;
     /// Reduced motion. The platform's value (setSystemReducedMotion, by whoever knows it; default
     /// false) and the app's override (nullopt, the default, follows the system). Under
     /// reducedMotion():
@@ -2090,6 +2099,14 @@ private:
     bool themeWidgetsPending_ = false;
     /// The signal is owed (every change above, and a ThemeFile reload).
     bool themeSignalPending_ = false;
+    /// fontFactor() at the last fontFactorChanged (or when the Context was made).
+    float notifiedFontFactor_ = 1.0f;
+    /// fixedFontFactor() at the last theme-change step that compared it (or when the Context was made).
+    float notifiedFixedFontFactor_ = 1.0f;
+    /// clamp(scalePreset().fontScale, 0.5, 4): Widget::fontFactor() in a fixed text size subtree.
+    float fixedFontFactor() const;
+    /// fontFactorChanged is owed (a themeChanged() call before it threw).
+    bool fontFactorSignalPending_ = false;
     /// The provider's fontsGeneration() notifyThemeChanged last saw (or setFontProvider set).
     std::uint64_t themeFontsGeneration_ = 0;
     /// notifyThemeChanged's widget list (kept for its capacity).

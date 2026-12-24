@@ -133,11 +133,11 @@ const Style& styleOf(const Widget& w, const TextSpec& spec) { return spec.style 
 // How the public text calls shape `text`, measuring and drawing alike; `boxWidth` stands in for an
 // unset maxWidth. The width is passed on only where it matters, as Label does, so the
 // two share cache entries.
-TextShape shapeOf(const Widget& w, const Context& ctx, std::string_view text, const TextSpec& spec, float boxWidth) {
+TextShape shapeOf(const Widget& w, std::string_view text, const TextSpec& spec, float boxWidth) {
     const Style& style = styleOf(w, spec);
     TextShape s{text, fontKeyOf(w, style), style.fontSize, multiLineOptions(style, styledOptions(style, spec.options))};
     if (spec.fontWeight) s.font.weight = std::clamp(*spec.fontWeight, 100, 900);
-    if (spec.fontSize && std::isfinite(*spec.fontSize) && *spec.fontSize > 0) s.size = *spec.fontSize * ctx.fontFactor();
+    if (spec.fontSize && std::isfinite(*spec.fontSize) && *spec.fontSize > 0) s.size = *spec.fontSize * w.fontFactor();
     if (spec.options.letterSpacing != 0) s.opts.letterSpacing = spec.options.letterSpacing;
     if (spec.options.lineHeight != 0) s.opts.lineHeight = spec.options.lineHeight;
     constexpr float kUnbounded = std::numeric_limits<float>::infinity();
@@ -153,7 +153,7 @@ Rect drawSpec(Painter& p, const Widget& w, std::string_view text, Rect box, cons
     if (!ctx || !std::isfinite(box.x) || !std::isfinite(box.y) || !std::isfinite(box.w) || !std::isfinite(box.h))
         return {};
     const Style& style = styleOf(w, spec);
-    return paintShape(p, *ctx, style, shapeOf(w, *ctx, text, spec, boxWidth), spec.color.value_or(style.foreground), box,
+    return paintShape(p, *ctx, style, shapeOf(w, text, spec, boxWidth), spec.color.value_or(style.foreground), box,
                       alignFraction(spec.align), alignFraction(spec.verticalAlign), overflowClip);
 }
 
@@ -262,7 +262,7 @@ namespace wb {
 Size Widget::measureText(std::string_view text, const TextSpec& spec) const {
     Context* ctx = context();
     if (!ctx) return {0, 0};
-    const detail::TextShape s = detail::shapeOf(*this, *ctx, text, spec, std::numeric_limits<float>::infinity());
+    const detail::TextShape s = detail::shapeOf(*this, text, spec, std::numeric_limits<float>::infinity());
     return ctx->textCache().measure(ctx->fonts(), s.text, s.font, s.size, detail::textScaleOf(*this, *ctx), s.opts);
 }
 

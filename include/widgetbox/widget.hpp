@@ -121,7 +121,7 @@ struct TextSpec {
     /// which is used as it is. It must outlive the call.
     const Style* style = nullptr;
     /// Instead of the style's size: a size as a theme writes it, which the call multiplies by the
-    /// font scale (Context::fontFactor). One that is not a positive number is ignored.
+    /// font scale (Widget::fontFactor). One that is not a positive number is ignored.
     std::optional<float> fontSize{};
     /// Instead of the style's weight (100 to 900, clamped).
     std::optional<int> fontWeight{};
@@ -706,7 +706,7 @@ public:
     /// top. A change re-resolves the styles at once without starting a transition (a running
     /// state transition heads for the new target). It relayouts when the old or the new entry
     /// sets padding, borderWidth, fontSize or fontFamily, and otherwise only repaints. A patch's
-    /// fontSize is multiplied by the font factor (Context::fontFactor) like a theme's. Called from
+    /// fontSize is multiplied by the font factor (Widget::fontFactor) like a theme's. Called from
     /// a state signal handler, it leaves that state change to the next update, as setSkin does.
     /// Kept in the visual block; setting an entry allocates, applying one does not.
     Widget& setStylePatch(std::string_view part, WidgetStates states, std::optional<StylePatch> p);
@@ -902,6 +902,22 @@ public:
     /// search walks up the parents, except that at a widget whose themeSource() is non-null it
     /// continues from that widget instead (a Popup continues from its anchor).
     const Theme& theme() const;
+    /// Exempts this subtree from the user's text size (default false): inside it, font sizes are
+    /// scaled by the scale preset's font scale alone (clamp(scalePreset().fontScale, 0.5, 4)),
+    /// ignoring the system and app text scale (Context::textScale). For a HUD whose layout is
+    /// tuned to fixed sizes while its menus follow the system. Inherited through the parents (not
+    /// through a Popup's anchor). A change of fixedTextSize() here re-resolves the subtree's
+    /// styles without animating, invalidates its layout, and runs Widget::themeChanged() on it in
+    /// the next update (not Context::themeChanged or fontFactorChanged). Moving a widget across
+    /// the boundary (moveTo) does the same for the widget moved.
+    Widget& setFixedTextSize(bool on);
+    /// Whether this widget or an ancestor set setFixedTextSize(true).
+    bool fixedTextSize() const;
+    /// The factor this widget's font sizes are multiplied by: Context::fontFactor(), or in a
+    /// fixedTextSize() subtree clamp(scalePreset().fontScale, 0.5, 4); 1 outside a Context.
+    /// style(), partStyle(), resolveStyle() and TextSpec::fontSize already include it; a custom
+    /// widget scaling a font size of its own multiplies by it.
+    float fontFactor() const;
     /// The current, animated style. The first call resolves it. A theme mutated in place (or
     /// a different theme object) is picked up, without animating, on the next Context::update().
     /// A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
@@ -909,7 +925,7 @@ public:
     /// which undoes the rule, and so on: hover may flip every frame. Keep hover rules to colours,
     /// borders, radius and shadow.
     const Style& style() const;
-    /// theme().resolve(type, tag, states, part) with the font scale (Context::fontFactor) in its
+    /// theme().resolve(type, tag, states, part) with the font scale (Widget::fontFactor) in its
     /// fontSize, as style() has it: the look of something another widget draws, such as a grid's
     /// cells, for measuring its text (TextSpec::style). It is what the theme says: another widget's
     /// own setSkin and setStylePatch are not in it.
@@ -1131,10 +1147,12 @@ protected:
     /// Runs once after the layout pass that requestAfterLayout asked for.
     virtual void afterLayout() {}
     /// Called in Context::update() after the theme or the fonts this widget uses changed (see
-    /// Context::themeChanged): on every widget in every window for a Context-wide change, on a
-    /// subtree for Widget::setTheme, and on each widget that re-resolved against a theme edited in
-    /// place (a ThemeFile reload, Theme::rule). Parents before children, at most once per update,
-    /// before the Context's signal. style() is already the new theme's. Override it to drop caches
+    /// Context::themeChanged): on every widget in every window for a Context-wide change (a font
+    /// factor change, Context::fontFactorChanged, included), on a subtree for Widget::setTheme and
+    /// for a change of fixedTextSize() (setFixedTextSize, or a move across its boundary), and on
+    /// each widget that re-resolved against a theme edited in place (a ThemeFile reload,
+    /// Theme::rule). Parents before children, at most once per update, before the Context's
+    /// signals. style() is already the new theme's. Override it to drop caches
     /// built from the theme or the fonts (measured text, shaped runs) and invalidate what depends
     /// on them; that is laid out in the same update. Runs inside a dispatch scope: it may run user
     /// code and remove widgets (a widget removed, or added, by an earlier call is not called). If
@@ -1628,8 +1646,14 @@ private:
     bool resizeQueued_ = false;
     /// Owed a themeChanged() call at the next theme-change step (Context::notifyThemeChanged).
     bool themeChangeDue_ = false;
-    /// Marks this subtree owed a themeChanged() call, when it is in a window.
-    void markThemeChanged();
+    /// Marks this subtree owed a themeChanged() call, when it is in a window; with `signal`, the
+    /// Context's themeChanged signal is owed too.
+    void markThemeChanged(bool signal = true);
+    /// Set by setFixedTextSize (fixedTextSize() is this or an ancestor's).
+    bool fixedTextSize_ = false;
+    /// fixedTextSize() changed for this subtree: snaps its styles, invalidates its layout and owes
+    /// it a themeChanged() call.
+    void fixedTextSizeChanged();
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.
     Size resizedSize_{};
