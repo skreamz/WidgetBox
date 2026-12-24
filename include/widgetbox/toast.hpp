@@ -82,7 +82,11 @@ public:
     const std::string& text() const { return text_; }
     /// Emits `closed` once (a later call, also from a handler, is a no-op), then removes the toast
     /// (deferred while dispatching: the toast stays valid until the dispatch scope ends) and shows
-    /// the next waiting toast.
+    /// the next waiting toast. With an on-disappear of its own (a theme rule naming "Toast" or one
+    /// of its tags, or its code style; a rule for every widget does not count, and the built-in
+    /// themes have none) the toast is hidden at once instead (the stack restacks without it, and
+    /// it takes no input) and painted as a ghost (exiting()) until the exit ends, at most
+    /// Animator::kMaxExitSeconds later; then it is removed.
     void close();
 
     Size measure(Size available) override;

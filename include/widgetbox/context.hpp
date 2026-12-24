@@ -407,6 +407,11 @@ public:
     /// popup has the Tooltip role; its name is the text (a rich text's RichText::plainText(), the
     /// Label inside being hidden from screen readers), and a content widget keeps its own subtree
     /// under it (the tooltip is named by the widget's text if it has one, else by its anchor).
+    /// Hiding is immediate unless a theme rule naming "Tooltip" gives it an on-disappear (a rule
+    /// for every widget does not count): then the tooltip is hidden at once (tooltipAnchor() null)
+    /// and painted as a ghost until the exit ends, at most Animator::kMaxExitSeconds later; a
+    /// content widget still goes at the next flush. Showing a tooltip meanwhile drops the ghost,
+    /// and one tooltip replacing another replaces it at once.
     ///@{
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
@@ -651,8 +656,9 @@ private:
     /// Why a tooltip is presented (presentTooltip's checks after a content factory ran).
     enum class TipCause : std::uint8_t { Hover, Programmatic, Focus };
     /// Hides the popup and retires its content widget (hidden now, removed at the next flush).
+    /// Animated plays the theme's on-disappear for "Tooltip" as a ghost, if it has one.
     /// Runs no user code.
-    void hideTooltipPopup();
+    void hideTooltipPopup(Transition mode = Transition::Animated);
     /// Shows the popup for `anchor` (placed on `side` of spot, a window rect, when set, else
     /// below the anchor) with
     /// `text` when set, else with `owner`'s own tooltip (content, rich, plain). Builds a content

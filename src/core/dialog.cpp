@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "animation_detail.hpp"
 #include "layout_detail.hpp"
 #include "number_detail.hpp"
 #include "skin_paint.hpp"
@@ -213,7 +214,9 @@ void Dialog::close(int result) {
     const bool focusInside = !f || Window::themeChainReaches(*f, *this);
     open_ = false;
     win->popModal(*this);
-    setVisible(false, Transition::Immediate);  // clears focus inside (blurred fires)
+    // Clears focus inside (blurred fires). With its own on-disappear (detail::overlayExit) the
+    // picture lingers as a ghost, the scrim fading over the exit's time (paint); it takes no input.
+    setVisible(false, detail::overlayExit(*this) ? Transition::Animated : Transition::Immediate);
     if (generation_ != gen || isOpen()) return;  // a blurred handler re-opened it
     returnFocus(*win, focusInside);
     finished.emit(result);
@@ -546,7 +549,12 @@ Rect Dialog::inkBounds() const {
 
 void Dialog::paint(Painter& p) {
     const Style& s = style();
-    detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);  // the scrim
+    // The scrim; during an exit (a ghost) it fades out over the exit's time, whatever the exit
+    // animates.
+    const float scrimFade = exiting() ? 1.f - detail::exitProgress(*this) : 1.f;
+    if (scrimFade < 1.f) p.pushOpacity(scrimFade);
+    detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
+    if (scrimFade < 1.f) p.popOpacity();
 
     const Style& c = partStyle(0);
     const Rect card = cardRect();

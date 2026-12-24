@@ -23,6 +23,9 @@ class Context;
 class Widget;
 namespace detail {
 struct AnimatorCore;
+/// @cond WB_INTERNAL
+float exitProgress(const Widget& w);
+/// @endcond
 }
 
 /// What a track animates. TranslateX/Y are layout units, ScaleX/Y factors, Rotate degrees
@@ -292,6 +295,9 @@ private:
     friend class Context;
     friend class Widget;
     friend class AnimationBuilder;
+    /// @cond WB_INTERNAL
+    friend float detail::exitProgress(const Widget& w);
+    /// @endcond
     explicit Animator(Context& ctx);
     detail::AnimatorCore& core() const { return *core_; }
     std::shared_ptr<detail::AnimatorCore> core_;

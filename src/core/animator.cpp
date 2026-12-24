@@ -1086,6 +1086,29 @@ void AnimatorCore::settleExits() {
     std::erase(exits, nullptr);
 }
 
+float AnimatorCore::exitProgress(const Widget& w) const {
+    const WidgetVisual* v = w.visual_.get();
+    if (!v || !v->exiting) return 0.f;
+    const Instance* in = find(v->exit.slot, v->exit.generation);
+    if (!in) return 1.f;
+    const double length = std::min(total(*in), static_cast<double>(Animator::kMaxExitSeconds));
+    if (!(length > 0)) return 1.f;
+    return static_cast<float>(std::clamp(in->elapsed / length, 0.0, 1.0));
+}
+
+bool overlayExit(const Widget& w) {
+    const std::shared_ptr<const Animation>& own = w.style().triggers.disappear;
+    if (!own) return false;
+    return own != w.theme().resolve({}, {}, w.state()).triggers.disappear;
+}
+
+// How far w's exit has played, 0 to 1, against its length capped by kMaxExitSeconds (a Dialog's
+// scrim fades by it). 0 when w is not exiting (or not in a Context), 1 once its instance ended.
+float exitProgress(const Widget& w) {
+    const Context* c = w.context();
+    return c ? c->animator().core().exitProgress(w) : 0.f;
+}
+
 void AnimatorCore::cancelExit(Widget& w) {
     WidgetVisual* v = w.visual_.get();
     if (!v || !v->exiting) return;

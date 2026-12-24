@@ -68,6 +68,15 @@ enum class Placement { Below, Above, Right, Left };
 /// visibleBounds() is empty at layout (hidden, clipped or scrolled away, or past the window
 /// edge): then it closes right after that layout pass, never in the middle of it.
 ///
+/// Exit animation (opt-in): every close above is immediate unless the popup has an on-disappear
+/// of its own (Style::triggers.disappear from a theme rule naming its type, "Popup" or a
+/// subclass's typeName such as "Menu", or a tag it carries, or from its code style; a rule for
+/// every widget does not count, and the built-in themes have none). Then the close still takes
+/// effect at once (isOpen() false, off the popup stack, no input or hit tests, focus returned,
+/// `closed` emitted) and only the picture lingers: the popup is painted as a ghost (exiting())
+/// at its last bounds until the exit ends, at most Animator::kMaxExitSeconds later. Opening it
+/// again meanwhile drops the ghost and opens it fresh; removing it removes it at once.
+///
 /// Styling: theme() continues from the anchor instead of the overlay, so a popup and its
 /// children use the anchor's scoped theme. Its style comes from "Popup" rules.
 ///
@@ -116,7 +125,8 @@ public:
     /// re-opens the popup while its owned popups close or while it is being hidden, close() stops
     /// there and does not emit `closed` (when the handler also closes it again, that inner close()
     /// emits it, once). Runs in a dispatch scope, so a `closed` handler may remove the popup or its
-    /// anchor (the removal waits for close() to return).
+    /// anchor (the removal waits for close() to return). With an on-disappear of its own (see Exit
+    /// animation) the hide plays it as a ghost; every state above changes at once all the same.
     void close();
     bool isOpen() const { return open_ && visible(); }
     /// The anchor of the last open(), until that anchor is destroyed (then null). Closing keeps it.
