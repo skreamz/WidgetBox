@@ -759,3 +759,26 @@ TEST_CASE("replace emits pushed for the new screen when a popped handler pushes 
     using Log = std::vector<std::pair<std::string, wb::Widget*>>;
     CHECK(log == Log{{"popped", a}, {"Open", c}, {"pushed", c}, {"Open", &b}, {"pushed", &b}});
 }
+
+TEST_CASE("a pausing screen freezes every screen below it, shown or hidden") {
+    Fixture f;
+    auto& game = f.stack.push<Screen>(1);
+    auto& inventory = f.stack.push<Screen>(1);  // covers: the game is hidden
+    f.ctx.update(0);
+    REQUIRE_FALSE(game.visible());
+    f.stack.pushWith<Screen>(ScreenOptions{.coversBelow = false, .pauseBelow = true}, 1);
+    CHECK(game.effectiveTimeScale() == 0.f);
+    CHECK(inventory.effectiveTimeScale() == 0.f);
+    game.setTimeScale(0.5f);  // its owner's non-zero scale while frozen is kept
+    CHECK(f.stack.pop());
+    CHECK(game.timeScale() == 0.5f);
+    CHECK(inventory.effectiveTimeScale() == 1.f);
+
+    // Frozen again, and restored to its saved scale when the pausing screen leaves.
+    f.stack.pushWith<Screen>(ScreenOptions{.pauseBelow = true}, 1);
+    CHECK(game.timeScale() == 0.f);
+    CHECK(inventory.timeScale() == 0.f);
+    CHECK(f.stack.pop());
+    CHECK(game.timeScale() == 0.5f);
+    CHECK(inventory.timeScale() == 1.f);
+}

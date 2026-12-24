@@ -293,11 +293,11 @@ void ScreenStack::syncShown() {
 }
 
 void ScreenStack::syncPause() {
-    // Screen i is frozen when a pauseBelow screen j > i is above it and i is at or above the
-    // start of the chain below j: chainStart(j - 1) <= i < j (shown or not).
+    // Screen i is frozen when any pauseBelow screen j > i is on the stack above it (shown or
+    // hidden): every screen below the highest pausing screen.
     std::size_t floor = npos;
     for (std::size_t i = screens_.size(); i-- > 0;) {
-        if (i + 1 < screens_.size() && screens_[i + 1].options.pauseBelow) floor = std::min(floor, chainStart(i));
+        if (i + 1 < screens_.size() && screens_[i + 1].options.pauseBelow) floor = 0;
         Entry& e = screens_[i];
         // One exiting (hidden or removed by other code) thaws, so its exit ends.
         const bool want = floor != npos && i >= floor && !e.widget->exiting();

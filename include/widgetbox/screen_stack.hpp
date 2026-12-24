@@ -55,13 +55,12 @@ struct ScreenOptions {
     /// Played when this screen leaves the top by pop() or popTo() instead of the stack's
     /// transition().
     std::optional<ScreenTransition> exit = std::nullopt;
-    /// Freezes (Widget::setTimeScale(0)) the screen directly below this one and that screen's
-    /// translucent chain, down to and including the first screen that covers, while this one
-    /// is on the stack above them, whether or not it shows them: a pause menu over a HUD, or a
-    /// covering pause menu over the game it hides. They stay frozen under further screens
-    /// pushed over this one. Each gets its previous scale back when this screen leaves, or when
-    /// the frozen screen itself leaves the stack or starts an exit; a non-zero scale its owner
-    /// set while it was frozen is kept.
+    /// Freezes (Widget::setTimeScale(0)) every screen below this one, shown or hidden, while
+    /// this one is on the stack: a pause menu over a HUD, or over an inventory that hides the
+    /// game. They stay frozen under further screens pushed over this one. Each gets its saved
+    /// scale back when no pausing screen is above it any more, or when the frozen screen itself
+    /// leaves the stack or starts an exit; a non-zero scale its owner set while it was frozen is
+    /// kept.
     bool pauseBelow = false;
 };
 
@@ -76,8 +75,7 @@ struct ScreenOptions {
 /// and including the first that covers: they are laid out and painted under it but take no
 /// pointer input and no focus (as an exiting screen). Popups anchored in them close after the
 /// update's last layout round, as they do under a covering screen. ScreenOptions::pauseBelow
-/// sets the time scale of the screen below the pausing one and of its translucent chain to 0,
-/// whether that screen is shown or hidden. While a transition runs, the screens the leaving
+/// sets the time scale of every screen below the pausing one to 0, shown or hidden. While a transition runs, the screens the leaving
 /// screen showed below it stay shown until it ends.
 ///
 /// Focus: a screen pushed without a focus group gets FocusGroup{} (remembering), so its focus
