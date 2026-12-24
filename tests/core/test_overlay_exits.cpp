@@ -18,6 +18,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/theme_file.hpp"
 #include "widgetbox/toast.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
@@ -258,6 +259,48 @@ TEST_CASE("an on-disappear for every widget leaves overlay closes immediate, a t
     CHECK(s.target->exiting());
 }
 
+TEST_CASE("a type rule opts in even when a rule for every widget names the same animation") {
+    SUBCASE("a code-built theme sharing one animation") {
+        auto t = testTheme(false);
+        const std::shared_ptr<const wb::Animation> shared = fadeOut();
+        t->rule({""}, {.onDisappear = shared});
+        t->rule({"Popup"}, {.onDisappear = shared});
+        Scene s(t);
+        wb::Popup& p = s.popup();
+        p.open(*s.anchor);
+        s.ctx.update(0);
+        p.close();
+        CHECK(p.exiting());
+    }
+    SUBCASE("a theme file") {
+        auto r = wb::parseTheme(R"(@base dark;
+@animation fade-out { duration: 0.2; to { opacity: 0 } }
+* { on-disappear: fade-out }
+Menu, Popup { on-disappear: fade-out }
+)");
+        for (const auto& d : r.diagnostics) MESSAGE(d.message);
+        REQUIRE(r.ok());
+        Scene s(r.theme);
+        wb::Popup& p = s.popup();
+        p.open(*s.anchor);
+        auto& m = s.win->overlay().add<wb::Menu>();
+        m.addAction("one", [] {});
+        s.ctx.update(0);
+        p.close();
+        CHECK(p.exiting());
+        m.showBelow(*s.anchor);
+        s.ctx.update(0);
+        m.close();
+        CHECK(m.exiting());
+        // A type without a rule of its own still closes at once.
+        auto& d = s.win->overlay().add<wb::Dialog>("Title");
+        d.open();
+        s.ctx.update(0);
+        d.accept();
+        CHECK_FALSE(d.exiting());
+    }
+}
+
 TEST_CASE("a dialog's scrim fades with its exit and blocks nothing") {
     // A slide (no opacity track) still fades the scrim, over the exit's time.
     for (const bool opacityExit : {true, false}) {
@@ -409,6 +452,57 @@ TEST_CASE("a tooltip hides with its exit") {
     CHECK(tip->visible());
     s.ctx.update(0);
     CHECK(paintedAlpha(s.ctx, *s.win, kTipBg) == 255);
+}
+
+TEST_CASE("a content tooltip's ghost paints its content until the exit ends") {
+    constexpr wb::Color kContent{250, 250, 20, 255};
+    Scene s(testTheme(true));
+    std::vector<wb::Widget*> made;
+    bool firstGone = false;
+    s.anchor->setTooltipContent([&] {
+        auto w = std::make_unique<wb::Panel>();
+        w->layout().preferred = wb::Size{60, 30};
+        w->setStylePatch(wb::StylePatch{.background = kContent});
+        made.push_back(w.get());
+        if (made.size() == 1) w->destroyed.connect([&] { firstGone = true; });
+        return w;
+    });
+    s.win->showTooltip(*s.anchor);
+    s.ctx.update(0);
+    REQUIRE(made.size() == 1);
+    REQUIRE(paintedAlpha(s.ctx, *s.win, kContent) == 255);
+    s.win->hideTooltip();
+    s.ctx.update(0.1);
+    REQUIRE(tooltipOf(*s.win)->exiting());
+    CHECK_FALSE(firstGone);
+    const int half = paintedAlpha(s.ctx, *s.win, kContent);
+    CHECK(half > 100);
+    CHECK(half < 160);
+
+    SUBCASE("the content goes when the exit ends") {
+        s.ctx.update(0.15);
+        CHECK_FALSE(tooltipOf(*s.win)->exiting());
+        s.ctx.update(0);
+        CHECK(firstGone);
+        CHECK(paintedAlpha(s.ctx, *s.win, kContent) == -1);
+    }
+    SUBCASE("a new tooltip during the exit removes the old content") {
+        s.win->showTooltip(*s.anchor);
+        s.ctx.update(0);
+        CHECK(firstGone);
+        REQUIRE(made.size() == 2);
+        CHECK_FALSE(tooltipOf(*s.win)->exiting());
+        CHECK(made[1]->parent() == tooltipOf(*s.win));
+        CHECK(paintedAlpha(s.ctx, *s.win, kContent) == 255);
+        s.win->hideTooltip();
+        s.ctx.update(0.3);
+        s.ctx.update(0);
+    }
+    SUBCASE("destroying the window during the exit") {
+        s.ctx.destroyWindow(*s.win);
+        s.ctx.update(0);
+        CHECK(firstGone);
+    }
 }
 
 TEST_CASE("re-opening during the exit opens fresh with no ghost left") {

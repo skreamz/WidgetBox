@@ -727,11 +727,13 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     if (silent && within(tooltip_, w)) {
         tooltip_ = nullptr;
         tooltipContent_ = nullptr;
+        tooltipRetired_ = nullptr;
         tooltipProgAnchor_ = nullptr;
         tooltipProgText_.reset();
         tooltipFocusAnchor_ = nullptr;
     }
     if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
+    if (silent && within(tooltipRetired_, w)) tooltipRetired_ = nullptr;
     if (within(tooltipSource_, w)) hideHoverTooltip();
     // A focus tooltip's widget going (removed, hidden, disabled, moved) hides it.
     if (within(focusTipSource_, w) || within(tooltipFocusAnchor_, w)) hideFocusTooltip();

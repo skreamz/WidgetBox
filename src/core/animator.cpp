@@ -1097,9 +1097,16 @@ float AnimatorCore::exitProgress(const Widget& w) const {
 }
 
 bool overlayExit(const Widget& w) {
-    const std::shared_ptr<const Animation>& own = w.style().triggers.disappear;
-    if (!own) return false;
-    return own != w.theme().resolve({}, {}, w.state()).triggers.disappear;
+    if (!w.style().triggers.disappear) return false;
+    // The widget's own code style patches apply over the theme: one that sets on-disappear (to
+    // the animation the style now has, as it is not null) is the widget's own.
+    if (const WidgetVisual* v = AnimatorCore::visualOf(w)) {
+        const WidgetStates st = w.state();
+        for (const CodeStylePatch& e : v->patches)
+            if (e.slot == 0 && st.hasAll(e.states) && e.patch.onDisappear) return true;
+    }
+    // Else the theme's winning rule decides: it must name the type or a tag, not every widget.
+    return disappearNamesWidget(w.theme(), w.typeName(), w.tag(), w.state());
 }
 
 // How far w's exit has played, 0 to 1, against its length capped by kMaxExitSeconds (a Dialog's

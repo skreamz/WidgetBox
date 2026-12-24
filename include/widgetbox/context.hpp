@@ -409,9 +409,10 @@ public:
     /// under it (the tooltip is named by the widget's text if it has one, else by its anchor).
     /// Hiding is immediate unless a theme rule naming "Tooltip" gives it an on-disappear (a rule
     /// for every widget does not count): then the tooltip is hidden at once (tooltipAnchor() null)
-    /// and painted as a ghost until the exit ends, at most Animator::kMaxExitSeconds later; a
-    /// content widget still goes at the next flush. Showing a tooltip meanwhile drops the ghost,
-    /// and one tooltip replacing another replaces it at once.
+    /// and painted as a ghost, its content widget included, until the exit ends, at most
+    /// Animator::kMaxExitSeconds later; then the content widget is removed. Showing a tooltip
+    /// meanwhile drops the ghost and that content, and one tooltip replacing another replaces it
+    /// at once.
     ///@{
     static constexpr double kTooltipDelay = 0.5;
     static constexpr float kTooltipMaxWidth = 320;
@@ -659,6 +660,12 @@ private:
     /// Animated plays the theme's on-disappear for "Tooltip" as a ghost, if it has one.
     /// Runs no user code.
     void hideTooltipPopup(Transition mode = Transition::Animated);
+    /// Removes a content widget kept for the tooltip's exit ghost (tooltipRetired_), at the next
+    /// flush. Runs no user code.
+    void dropRetiredTooltipContent();
+    /// Context::update, after the animation step: once the tooltip's ghost has ended, its retired
+    /// content goes. Runs no user code.
+    void settleTooltipGhost();
     /// Shows the popup for `anchor` (placed on `side` of spot, a window rect, when set, else
     /// below the anchor) with
     /// `text` when set, else with `owner`'s own tooltip (content, rich, plain). Builds a content
@@ -969,6 +976,10 @@ private:
     /// The content widget (Widget::setTooltipContent) the popup shows, a child of tooltip_ (null:
     /// none). Raw: cleared when it is retired and when it is destroyed.
     Widget* tooltipContent_ = nullptr;
+    /// A content widget retired by an animated hide: it stays a child of the tooltip, painted in
+    /// its exit ghost, until the ghost ends (settleTooltipGhost), the tooltip shows or hides at
+    /// once again, or it is destroyed (null: none).
+    Widget* tooltipRetired_ = nullptr;
     /// Set by Widget::setEnabled(false) (and a move under a disabled, not hidden, parent) just
     /// before onSubtreeUnavailable, which takes and clears it first: only disabled, so a
     /// programmatic tooltip anchored inside stays.

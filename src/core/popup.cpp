@@ -499,6 +499,8 @@ void Window::hideTooltipPopup(Transition mode) {
     tooltipProgText_.reset();
     tooltipFocusAnchor_ = nullptr;
     Widget* content = std::exchange(tooltipContent_, nullptr);
+    // An immediate hide also ends a ghost's content from an earlier animated hide.
+    if (mode == Transition::Immediate) dropRetiredTooltipContent();
     // Hiding takes it off the popup stack without emitting closed: no user code runs (the
     // tooltip has no host properties, so an exit's first values call no setter). Its own
     // on-disappear (detail::overlayExit, a theme's "Tooltip" rule) plays as a ghost.
@@ -506,10 +508,27 @@ void Window::hideTooltipPopup(Transition mode) {
         const bool exits = mode == Transition::Animated && detail::overlayExit(*tooltip_);
         tooltip_->setVisible(false, exits ? Transition::Animated : Transition::Immediate);
     }
-    // The content goes with the hidden popup and is destroyed by the next flush (its destructor
-    // and destroyed handlers are user code). It is not hidden itself here: openTooltipPopup hides
-    // a retired one before the popup shows again.
-    if (content && !content->dying_) ctx_->deferRemove(*content);
+    if (!content || content->dying_) return;
+    // A ghost paints its content to the end of the exit: the content is kept, retired, and goes
+    // when the ghost ends (settleTooltipGhost) or the tooltip shows again.
+    if (tooltip_ && tooltip_->exiting() && content->parent() == tooltip_) {
+        dropRetiredTooltipContent();
+        tooltipRetired_ = content;
+        return;
+    }
+    // Otherwise the content goes with the hidden popup and is destroyed by the next flush (its
+    // destructor and destroyed handlers are user code). It is not hidden itself here:
+    // openTooltipPopup hides a retired one before the popup shows again.
+    ctx_->deferRemove(*content);
+}
+
+void Window::dropRetiredTooltipContent() {
+    Widget* c = std::exchange(tooltipRetired_, nullptr);
+    if (c && !c->dying_) ctx_->deferRemove(*c);
+}
+
+void Window::settleTooltipGhost() {
+    if (tooltipRetired_ && !(tooltip_ && tooltip_->exiting())) dropRetiredTooltipContent();
 }
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
@@ -733,6 +752,7 @@ bool Window::openTooltipPopup(Widget& anchor, std::unique_ptr<Widget> content, c
         tooltip_->setInputExcluded(true);  // a content widget inside takes no input either
     }
     auto& tip = static_cast<detail::TooltipPopup&>(*tooltip_);  // tooltip_ only ever holds one
+    dropRetiredTooltipContent();  // an exit ghost's content goes (hidden below with the others)
     // A content widget retired by a hide awaits the next flush: hidden now, so it neither lays out
     // nor paints in this tooltip (the popup is hidden, so this runs no user code).
     for (const auto& c : tip.children_)
