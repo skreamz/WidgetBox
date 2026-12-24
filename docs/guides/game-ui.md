@@ -32,6 +32,25 @@ HUD or Pause -> Inventory
 - **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:91-217`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
 - **Screens set no colours.** They create widgets and give them tags; the theme file does the rest (section 6).
 
+### Screen options: replace, translucent and pausing screens
+
+Each screen can carry its own `wb::ScreenOptions`, given with `pushWith<T>(options, args...)`, `push(widget, options)`, `replaceWith<T>(options, args...)` or `replace(widget, options)`. `ScreenOptions{}` is a plain push, and `push<T>(args...)` and `push(widget)` keep behaving as they always did.
+
+```cpp
+const wb::ScreenTransition kFade{wb::ScreenTransition::Kind::Fade, 0.2f};
+stack.push<LoadingScreen>();
+// ... when loading ends: one transition, one popped and one pushed, the depth unchanged.
+stack.replace<HudScreen>(world);
+// A pause menu over the HUD: the HUD stays drawn, gets no input, and is frozen.
+stack.pushWith<PauseMenu>(wb::ScreenOptions{.coversBelow = false, .enter = kFade, .exit = kFade,
+                                            .pauseBelow = true});
+```
+
+- **`enter` and `exit`.** A push or a replace plays the new screen's `enter`, a `pop()` or `popTo()` the leaving screen's `exit`; a screen that names none gets the stack's `setTransition`. `ScreenTransition::from` picks the side a `Slide` comes in from (`SlideFrom::Right`, `Left`, `Top` or `Bottom`); a pop slides the screen back out towards the same side.
+- **`replace`.** `replace<T>(args...)` and the other forms swap the top screen for a new one with a single transition: `popped` fires for the old top, then `pushed` for the new one. The old top exits as a popped one does (a created screen is destroyed after its exit). On an empty stack it is a push; a widget already on the stack is refused. A replace during a running transition finishes that transition first, as push and pop do.
+- **Translucent screens (`coversBelow = false`).** While such a screen is the top, the screens below it, down to and including the first that covers, stay visible, laid out and painted. They take no pointer input and no focus; back and focus stay on the top screen. Two translucent screens in a row keep everything painted down to the first covering screen. Pushing a covering screen over them hides them again (at the end of its transition), and popping it shows them again.
+- **Pausing (`pauseBelow = true`).** The screens a pausing screen shows below it get `setTimeScale(0)` (see the [animation guide](animation.md)): their ticks, `onTick`, animations and theme transitions stop while it is on the stack above them, also under another translucent screen pushed over it (a "Quit?" confirmation). Each gets its previous time scale back when the pausing screen leaves, by pop, popTo or replace. A frozen screen that leaves the stack itself (popped by `popTo`, removed or hidden by other code, moved away) gets its scale back first, so its exit animation still ends. A scale the screen's owner changed while it was frozen is kept.
+
 The screens are ordinary widgets: `TableView` for the lobby, `GridCell` slots with drag and drop for the inventory, `ButtonPrompt` rows for the prompts, `ValueBar`, `Counter`, `Minimap`, `Compass`, `TransientLayer` and `WorldAnchorLayer` from the [HUD guide](hud.md), and `ScreenStack`, `TouchControls` and the presets from the [game input guide](game-input.md).
 
 ## 2. Who owns input: the game or the UI
