@@ -930,8 +930,10 @@ void Context::applyFollowedTheme() {
 // anchors' new rects. Arrange runs no user code: popups that must auto-close are only marked
 // there, and decided here after the last round, so a resized handler or hook that brings an
 // anchor back into view keeps its popup open; the others close (their `closed` handlers run in
-// this dispatch scope). A throwing hook propagates: the hooks after it in its round are dropped,
-// round 2 does not run, and the marks wait for the next update's layout.
+// this dispatch scope). The windows those handlers leave layout-dirty get one more round, so
+// what they changed is laid out before the paint; marks made there wait for the next update.
+// A throwing hook propagates: the hooks after it in its round are dropped, round 2 does not run,
+// and the marks wait for the next update's layout.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     // Window destruction is deferred by the guard, so every window listed stays alive.
@@ -1026,6 +1028,21 @@ void Context::layoutWindows() {
             p->close();
         }
     }
+    // What those `closed` (and Close feedback) handlers changed is laid out before the paint:
+    // one more round for each window they left layout-dirty. Bounded: a popup this round marks
+    // waits for the next update's drain, as do the requests its hooks make.
+    again.clear();
+    for (Window* w : windowPtrs_)
+        if (w->layoutDirty_ && alive(w)) again.push_back(w);
+    if (again.empty()) return;
+    animating = false;
+    for (Window* w : again) {
+        animating |= Widget::updateStyleTree(*w->rootPtr_, 0.f);
+        animating |= Widget::updateStyleTree(*w->overlayPtr_, 0.f);
+    }
+    if (animating) requestRedraw();
+    animator_.core().runStyleTriggers();
+    round(again, false);
 }
 
 float Context::userScale() const {

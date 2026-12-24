@@ -69,7 +69,9 @@ enum class Placement { Below, Above, Right, Left };
 /// edge): then it closes right after the update's last layout round, never in the middle of a
 /// layout, and only if the anchor is still out of view then. So a `resized` handler or an
 /// afterLayout() hook that brings the anchor back (a compact layout chosen at the new size)
-/// keeps the popup open, placed in the same update. Tooltips and openNear() follow the same rule.
+/// keeps the popup open, placed in the same update. What its `closed` handler changes (a popup it
+/// opens, a widget it adds) is laid out in the same update too, before the paint. Tooltips and
+/// openNear() follow the same rule.
 ///
 /// Exit animation (opt-in): every close above is immediate unless the popup has an on-disappear
 /// of its own (Style::triggers.disappear from a theme rule naming its type, "Popup" or a

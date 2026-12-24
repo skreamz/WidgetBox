@@ -234,3 +234,33 @@ TEST_CASE("an anchor destroyed during the update still closes at once") {
         CHECK(closed == 1);
     }
 }
+
+TEST_CASE("what a closed handler of an auto-closed popup changes is laid out in the same update") {
+    Shell s;
+    s.narrow = {130, 10, 160, 30};  // still past the 120 edge: p auto-closes
+    auto& p = s.popup();
+    auto& q = s.popup(50, 30);
+    auto& b = place(s.shell.add<wb::Widget>(), 10, 100, 40, 120);  // q's anchor, in view
+    wb::Widget* added = nullptr;
+    p.onClosed([&] {
+        q.open(b);
+        added = &place(s.shell.add<wb::Widget>(), 20, 150, 70, 170);
+    });
+    p.open(s.a);
+    s.ctx.update(0);
+    REQUIRE(p.isOpen());
+    s.w.resize({120, 200});
+    s.ctx.update(0);
+    CHECK_FALSE(p.isOpen());
+    REQUIRE(q.isOpen());
+    REQUIRE(added);
+    // Laid out before the paint of this update: no frame shows them unplaced.
+    CHECK(q.bounds().w == doctest::Approx(50));
+    CHECK(q.bounds().h == doctest::Approx(30));
+    CHECK(q.bounds().y == doctest::Approx(120 + 4));
+    CHECK(added->bounds() == wb::Rect{20, 150, 50, 20});
+    const wb::Rect placed = q.bounds();
+    s.ctx.update(0);
+    CHECK(q.isOpen());
+    CHECK(q.bounds() == placed);
+}
