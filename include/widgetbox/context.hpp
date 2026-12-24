@@ -79,8 +79,9 @@ enum class TimerId : std::uint64_t { Invalid = 0 };
 ///   steps too) or accessibility increment, and during a drag or scrub of a stepped one each time
 ///   it lands on another step.
 /// - FocusMove: keyboard or gamepad navigation (Tab, arrows, D-pad, a menu's own keys, a player's
-///   D-pad) moves focus to another widget, or moves an item view's current item to another
-///   (with the view); pointer and code focus, and pointer or code current-item moves, do not count.
+///   D-pad, a Toolbar's or MenuBar's arrows) moves focus to another widget, or a key or button
+///   moves an item view's current item, a TabBar's tab or a Calendar's date to another (with the
+///   view, bar or calendar); pointer and code focus, and pointer or code moves, do not count.
 /// - Back: a back input (Escape, Key::Back, gamepad B) that a widget consumed: a ScreenStack pop,
 ///   a Dialog's reject, a popup's dismissal by key. An unhandled one (Window::backRequested) is not.
 /// - Open and Close: a dismissible Popup (a Menu, a Dropdown's list) or a Dialog opens or closes,

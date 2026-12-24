@@ -114,7 +114,11 @@ void Checkbox::activate() {
     indeterminate_ = false;
     setCheckedState(next);
     invalidatePaint();
-    if (Context* c = context()) c->emitFeedback(UiFeedback::Toggle, this);  // before user code
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `toggled`
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Toggle, this);  // before user code
+    }
     toggled.emit(next);
 }
 
@@ -194,7 +198,7 @@ bool Radio::handleEvent(const Event& e) {
     next->focus();
     // Used only when focus landed there (a focus handler may have moved it on).
     if (!next->hasFocus()) return false;
-    // A keyboard move (FocusMove), then the check's Toggle.
+    // A keyboard move (FocusMove), then the check's Toggle (next stays alive under the guard).
     if (Context* c = context(); c && moved) c->emitFeedback(UiFeedback::FocusMove, next);
     if (removalPendingFor(*next) || !next->hasFocus()) return true;
     detail::scrollIntoViewInstant(*next);
@@ -296,7 +300,11 @@ Rect Switch::inkBounds() const {
 void Switch::activate() {
     const bool next = !checked();
     flip(next);
-    if (Context* c = context()) c->emitFeedback(UiFeedback::Toggle, this);  // before user code
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `toggled`
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Toggle, this);  // before user code
+    }
     toggled.emit(next);
 }
 

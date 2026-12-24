@@ -268,8 +268,9 @@ private:
     void cancelReorder();
     /// Whether this bar left `win` or awaits removal (after user code).
     bool gone(const Window* win) const;
-    /// Selects `index` as a user gesture: currentChanged when it changed (user code).
-    void userSelect(std::size_t index);
+    /// Selects `index` as a user gesture: currentChanged when it changed (user code). With
+    /// `byKey` (a key or gamepad move), a change first emits UiFeedback::FocusMove.
+    void userSelect(std::size_t index, bool byKey = false);
     void openOverflowMenu();
     /// A reorder's travel (the pointer's plus the strip's scroll since the press) and slot.
     void updateReorder();

@@ -566,9 +566,12 @@ bool Toolbar::handleEvent(const Event& e) {
     Widget* target = items[i];
     std::optional<Context::DispatchGuard> guard;
     if (Context* ctx = context()) guard.emplace(*ctx);
+    const bool moved = !target->hasFocus();
     target->focus();
     if (!target->hasFocus()) return false;
     detail::scrollIntoViewInstant(*target);
+    // A keyboard move (target stays alive under the guard; nothing is used after).
+    if (Context* ctx = context(); ctx && moved) ctx->emitFeedback(UiFeedback::FocusMove, target);
     return true;
 }
 

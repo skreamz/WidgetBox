@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <optional>
 #include <type_traits>
 
 #include "skin_paint.hpp"
@@ -391,12 +392,17 @@ void TabBar::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (press_ && press_->type == type && press_->id == pointerId) cancelPress();
 }
 
-void TabBar::userSelect(std::size_t index) {
+void TabBar::userSelect(std::size_t index, bool byKey) {
     if (index >= tabs_.size()) return;
     revealTab(index);
     if (current_ == index) return;
     current_ = index;
     invalidatePaint();
+    std::optional<Context::DispatchGuard> guard;  // a removal waits for currentChanged
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        if (byKey) c->emitFeedback(UiFeedback::FocusMove, this);
+    }
     currentChanged.emit(current_);  // last: user code
 }
 
@@ -673,10 +679,10 @@ bool TabBar::handleKey(const KeyEvent& k) {
     if (k.key == Key::W && primaryOnly) return requestClose();
     if (!plain) return false;
     switch (k.key) {
-    case Key::Left: userSelect(current_ ? (cur + n - 1) % n : 0); return true;
-    case Key::Right: userSelect(current_ ? (cur + 1) % n : 0); return true;
-    case Key::Home: userSelect(0); return true;
-    case Key::End: userSelect(n - 1); return true;
+    case Key::Left: userSelect(current_ ? (cur + n - 1) % n : 0, true); return true;
+    case Key::Right: userSelect(current_ ? (cur + 1) % n : 0, true); return true;
+    case Key::Home: userSelect(0, true); return true;
+    case Key::End: userSelect(n - 1, true); return true;
     case Key::Delete: return requestClose();
     case Key::Menu: {
         const Rect r = current_ ? tabRect(*current_) : bounds();
@@ -696,7 +702,7 @@ bool TabBar::handleEvent(const Event& e) {
         if (!g->down || !(left || right) || tabs_.empty() || dynamic_cast<const TabView*>(parent())) return false;
         const std::size_t n = tabs_.size();
         const std::size_t cur = current_.value_or(0);
-        userSelect(current_ ? (left ? (cur + n - 1) % n : (cur + 1) % n) : 0);
+        userSelect(current_ ? (left ? (cur + n - 1) % n : (cur + 1) % n) : 0, true);
         return true;
     }
     if (auto* s = std::get_if<ScrollEvent>(&e)) {

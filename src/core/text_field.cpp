@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -687,12 +688,18 @@ void TextField::replaceAllAsPaste(std::string_view text) {
     else replaceSelection(in, EditKind::Other);
 }
 
-// A copy: a handler that calls setText must not change what later handlers receive.
 void TextField::emitRejected() {
-    if (Context* c = context()) c->emitFeedback(UiFeedback::Error, this);
+    // A scope of its own: a feedback handler's removal waits until `rejected` has run, whichever
+    // path refused the edit.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Error, this);
+    }
     rejected.emit();
 }
 
+// A copy: a handler that calls setText must not change what later handlers receive.
 void TextField::emitChanged() {
     const std::string now = text_;
     changed.emit(now);

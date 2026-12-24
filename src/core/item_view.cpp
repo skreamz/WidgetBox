@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -1264,8 +1265,13 @@ void ItemView::activateCurrent() {
 }
 
 void ItemView::emitActivated(ItemKey key) {
-    // The key is taken first: a feedback handler may change the model.
-    if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, this);
+    // The key is taken first: a feedback handler may change the model. Its removal of the view
+    // waits for `activated`.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Activate, this);
+    }
     activated.emit(key);
 }
 

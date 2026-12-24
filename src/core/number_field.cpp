@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -221,8 +222,12 @@ void NumberField::runSession(double v, bool step) {
         applyPlaceholder();
     }
     showValue();
-    if (step)
-        if (Context* c = context()) c->emitFeedback(UiFeedback::Step, this);
+    // A scope for the feedback: a handler's removal waits for valueChanged and editEnded.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context(); c && step) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Step, this);
+    }
     valueChanged.emit(value_);
     keySession_ = false;
     editEnded.emit(true);
@@ -302,8 +307,11 @@ void NumberField::scrubBy(float dxLayout, Modifiers mods) {
     showValue();
     // A stepped field's scrub lands on another step at each change (an unstepped one is
     // continuous: no Step).
-    if (step_ > 0)
-        if (Context* c = context()) c->emitFeedback(UiFeedback::Step, this);
+    std::optional<Context::DispatchGuard> guard;  // scrubBy is public: a removal waits for valueChanged
+    if (Context* c = context(); c && step_ > 0) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Step, this);
+    }
     valueChanged.emit(value_);
 }
 

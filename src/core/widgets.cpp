@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 #include "layout_detail.hpp"
@@ -125,6 +126,9 @@ Button& Button::setChecked(bool on) {
 
 void Button::activate() {
     Context* const ctx = context();
+    // Feedback and signals below run user code: a removal waits (runActivate holds one too).
+    std::optional<Context::DispatchGuard> guard;
+    if (ctx) guard.emplace(*ctx);
     if (checkable_ && !(group_ && group_->exclusive() && checked())) {
         const bool on = !checked();
         ButtonGroup* const g = group_;

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -253,6 +254,12 @@ void Calendar::userMove(Date target) {
     // The selection is inside the range, so clamping stops a move at the end it was heading for.
     target = clampToRange(target);
     if (!select(target)) return;
+    // A key move to another date (FocusMove); a removal waits for dateChanged.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::FocusMove, this);
+    }
     dateChanged.emit(target);  // last: user code
 }
 

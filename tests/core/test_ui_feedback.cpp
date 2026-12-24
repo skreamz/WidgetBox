@@ -10,6 +10,8 @@
 #include <vector>
 
 #include "test_support.hpp"
+#include "widgetbox/calendar.hpp"
+#include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/grid_view.hpp"
@@ -19,8 +21,10 @@
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/screen_stack.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/toolbar.hpp"
 #include "widgetbox/widgets.hpp"
 #include "widgetbox/list_view.hpp"
 
@@ -609,4 +613,97 @@ TEST_CASE("error feedback on a rejected TextEdit edit") {
     type(f.ctx, f.win, "b");
     f.ctx.update(0);
     CHECK(gone);
+}
+
+TEST_CASE("a feedback handler may destroy the widget from an API call outside any dispatch") {
+    Fixture f;
+    auto& te = f.col.add<wb::TextEdit>();
+    te.layout().preferred = wb::Size{200, 60};
+    te.setInputFilter([](char32_t) { return false; });
+    auto& num = f.col.add<wb::NumberField>(1);
+    num.setStep(1);
+    f.ctx.update(0);
+    te.focus();
+    f.ctx.update(0);
+    auto destroy = f.ctx.feedback.connect([](UiFeedback, wb::Widget* w) {
+        if (w) w->remove(wb::Transition::Immediate);
+    });
+    int changes = 0;
+    bool teGone = false, numGone = false;
+    te.destroyed.connect([&] { teGone = true; });
+    num.valueChanged.connect([&](double) { ++changes; });
+    num.destroyed.connect([&] { numGone = true; });
+    // Each call runs from app code, with no dispatch scope open: the widget's own signals still
+    // reach a live widget (or are skipped for a destroyed one), and nothing is used after it goes.
+    te.typeText("a");  // refused: Error (its handler removes the editor)
+    CHECK(teGone);
+    num.beginScrub();
+    num.scrubBy(100.f, {});  // a stepped scrub: Step, then valueChanged on the live field
+    CHECK(changes == 1);
+    CHECK(numGone);
+    CHECK(f.col.children().empty());
+}
+
+TEST_CASE("toolbar and menu bar keyboard moves emit FocusMove") {
+    Fixture f;
+    auto& bar = f.col.add<wb::Toolbar>();
+    wb::ToolButton& t1 = bar.addCommand(f.ctx.commands().add("one", "One"));
+    wb::ToolButton& t2 = bar.addCommand(f.ctx.commands().add("two", "Two"));
+    f.ctx.update(0);
+    t1.focus();
+    key(f.ctx, f.win, Key::Right);
+    REQUIRE(t2.hasFocus());
+    CHECK(f.log == Log{{UiFeedback::FocusMove, &t2}});
+    f.log.clear();
+
+    auto& mb = f.col.add<wb::MenuBar>();
+    mb.addMenu("&File").addAction("New", [] {});
+    mb.addMenu("&Edit").addAction("Undo", [] {});
+    f.ctx.update(0);
+    key(f.ctx, f.win, Key::F10);  // focuses the first title: code focus
+    std::vector<wb::Widget*> titles;
+    auto collect = [&](auto&& self, const wb::Widget& w) -> void {
+        for (const auto& c : w.children()) {
+            if (dynamic_cast<wb::MenuBarItem*>(c.get())) titles.push_back(c.get());
+            self(self, *c);
+        }
+    };
+    collect(collect, mb);
+    REQUIRE(titles.size() == 2);
+    REQUIRE(titles[0]->hasFocus());
+    f.log.clear();
+    key(f.ctx, f.win, Key::Right);
+    REQUIRE(titles[1]->hasFocus());
+    CHECK(f.log == Log{{UiFeedback::FocusMove, titles[1]}});
+}
+
+TEST_CASE("tab bar and calendar keyboard moves emit FocusMove") {
+    Fixture f;
+    auto& tabs = f.col.add<wb::TabBar>();
+    tabs.addTab({.text = "One"});
+    tabs.addTab({.text = "Two"});
+    f.ctx.update(0);
+    tabs.focus();
+    tabs.setCurrent(0);  // code: nothing
+    key(f.ctx, f.win, Key::Right);
+    key(f.ctx, f.win, Key::Home);
+    key(f.ctx, f.win, Key::Home);  // already there: nothing
+    CHECK(tabs.current() == std::optional<std::size_t>{0});
+    CHECK(f.log == Log{{UiFeedback::FocusMove, &tabs}, {UiFeedback::FocusMove, &tabs}});
+    f.log.clear();
+    // A click on a tab selects it without FocusMove.
+    pointer(f.ctx, f.win, PointerAction::Down, tabs.bounds().center() + wb::Vec2{tabs.bounds().w * 0.3f, 0});
+    pointer(f.ctx, f.win, PointerAction::Up, tabs.bounds().center() + wb::Vec2{tabs.bounds().w * 0.3f, 0});
+    for (const Entry& e : f.log) CHECK(e.first != UiFeedback::FocusMove);
+    f.log.clear();
+
+    auto& cal = f.col.add<wb::Calendar>(wb::Date{2026, 12, 22});
+    cal.setRange(std::nullopt, wb::Date{2026, 12, 23});
+    f.ctx.update(0);
+    cal.focus();
+    f.log.clear();
+    key(f.ctx, f.win, Key::Right);  // the 23rd
+    key(f.ctx, f.win, Key::Right);  // at the end of the range: nothing
+    CHECK(cal.date() == wb::Date{2026, 12, 23});
+    CHECK(f.log == Log{{UiFeedback::FocusMove, &cal}});
 }

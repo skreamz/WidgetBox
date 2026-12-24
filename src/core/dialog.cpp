@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -275,7 +276,8 @@ void Dialog::describeAccessibility(AccessInfo& out) const {
 }
 
 void Dialog::backReject() {
-    // A consumed back input: Back, then reject()'s Close. The event's scope keeps this alive.
+    // A consumed back input: Back, then reject()'s Close; a removal waits for the reject.
+    Context::DispatchGuard guard(*context());
     context()->emitFeedback(UiFeedback::Back, this);
     reject();
 }
@@ -302,7 +304,8 @@ bool Dialog::handleEvent(const Event& e) {
             Button* b = findDefault(*this, *this);
             if (!b) return false;
             if (!k->repeat) {
-                context()->emitFeedback(UiFeedback::Activate, b);  // b stays alive: event scope
+                Context::DispatchGuard guard(*context());  // b stays alive through the feedback
+                context()->emitFeedback(UiFeedback::Activate, b);
                 b->clicked.emit();
             }
             return true;

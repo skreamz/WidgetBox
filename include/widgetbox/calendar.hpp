@@ -211,8 +211,8 @@ private:
     Date clampToRange(Date d) const;
     /// Selects `d` (already clamped and valid) and shows its month; true when it changed.
     bool select(Date d);
-    /// A user move to `target`, stopped at the range's ends: selects it and emits dateChanged
-    /// when the selection changed.
+    /// A user move by key to `target`, stopped at the range's ends: selects it and emits
+    /// UiFeedback::FocusMove, then dateChanged, when the selection changed.
     void userMove(Date target);
     /// A click on (or Activate of) cell `index`.
     void clickCell(int index);

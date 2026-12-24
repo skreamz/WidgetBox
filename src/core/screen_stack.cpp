@@ -397,8 +397,12 @@ void ScreenStack::arrange(Rect r) {
 
 bool ScreenStack::handleEvent(const Event& e) {
     if (!backPops_ || screens_.size() <= 1 || !isBackInput(e)) return false;
-    // A consumed back: Back, then the pop's Close. The event's scope keeps this alive.
-    if (Context* c = context()) c->emitFeedback(UiFeedback::Back, this);
+    // A consumed back: Back, then the pop's Close; a removal waits for the pop.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Back, this);
+    }
     pop();
     return true;
 }
