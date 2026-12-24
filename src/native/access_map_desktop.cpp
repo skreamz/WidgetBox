@@ -246,6 +246,7 @@ std::vector<AtspiActionEntry> atspiActions(const AccessActions& a) {
         {AccessAction::ScrollForward, "scroll forward"},
         {AccessAction::ScrollBackward, "scroll backward"},
         {AccessAction::Dismiss, "dismiss"},
+        {AccessAction::Refresh, "refresh"},
     };
     std::vector<AtspiActionEntry> out;
     for (const AtspiActionEntry& e : kAll)

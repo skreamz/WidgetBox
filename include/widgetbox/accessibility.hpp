@@ -36,10 +36,12 @@ enum class AccessRole : std::uint8_t {
     Status, ScrollArea, Splitter, Window, Tooltip, Switch
 };
 
-/// What a screen reader can ask a node to do.
+/// What a screen reader can ask a node to do. Refresh (batch 9, appended) reloads a node's
+/// content, as a pull to refresh does (ScrollArea::setPullToRefresh): AT-SPI's "refresh" action,
+/// a custom action named "Refresh" on Android, macOS and iOS; UIA has no pattern for it.
 enum class AccessAction : std::uint8_t {
     Activate, Increment, Decrement, ScrollForward, ScrollBackward, Expand, Collapse, SetText,
-    SetSelection, Focus, ShowMenu, Dismiss
+    SetSelection, Focus, ShowMenu, Dismiss, Refresh
 };
 
 /// How a change of a node's name or value is announced.

@@ -25,7 +25,8 @@ namespace {
 
 constexpr std::array<std::string_view, 1> kItemParts{"branch"};
 // "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 3> kViewParts{"thumb", "dropIndicator", "track"};
+// "refresh" (batch 9) appended: ScrollArea's pull-to-refresh indicator.
+constexpr std::array<std::string_view, 4> kViewParts{"thumb", "dropIndicator", "track", "refresh"};
 constexpr float kDefaultIndicatorWidth = 2;  // a line's thickness without a borderWidth
 constexpr float kIconGap = 6;  // between a row's icon and its text
 constexpr float kInf = std::numeric_limits<float>::infinity();

@@ -19,10 +19,12 @@ namespace wb {
 
 namespace {
 
-// "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 12> kParts{
+// "track" was appended in 3d, "refresh" (ScrollArea's pull-to-refresh indicator) in batch 9: the
+// indices of the earlier parts never change.
+constexpr std::array<std::string_view, 13> kParts{
     "thumb",  "selection",   "placeholder",         "current-line", "find-match", "find-current",
-    "gutter", "line-number", "line-number-current", "fold-marker",  "fold",       "track"};
+    "gutter", "line-number", "line-number-current", "fold-marker",  "fold",       "track",
+    "refresh"};
 
 // Where a position lands after a change: unchanged before it, moved with the text after it, the
 // change's start inside a removed range. At the exact insertion point of a pure insertion it

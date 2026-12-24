@@ -30,6 +30,7 @@ save.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{25
 
 A part is a named piece of a widget. The names are the widget's `Widget::styleParts()`, the same strings theme selectors use (`Slider::thumb:hover`) and code uses (`setSkin("thumb", wb::WidgetState::Hovered, ...)`). `""` is the widget itself: every widget's own skin covers its bounds.
 
+- **`refresh`.** Appended (batch 9) after `track` to the parts of `ScrollArea`, `TextEdit`, `ItemView` and `GridView`: the pull-to-refresh indicator. Appending it shifts no existing part's index.
 - **`track`.** It is appended to the parts of `ScrollArea`, `TextEdit`, `ItemView` (`ListView`, `TreeView`, `TableBody`) and `GridView`: the scrollbar's track, drawn under the thumb only while the bar shows. The built-in rules leave it transparent, and appending it shifts no existing part's index.
 - **A shape-drawn glyph is not a part.** It is the part's **mark** (`Style::mark`), so `Checkbox::indicator { skin: ...; mark: ... }` covers the box and the tick. A mark is drawn over its part's box (or over the shape's own square, see the catalogue), stretched, in `mark-tint`.
 - **Text parts draw only text**, so they take no image: `placeholder`, `prefix`, `shortcut`, `title`, `line-number`, `line-number-current`, `empty`.
@@ -53,6 +54,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `ProgressBar` | `""` | box | the track |
 | `ProgressBar` | `fill` | box with span | box: the content; span: the value, or the moving indeterminate segment |
 | `ScrollArea` | `thumb`, `track` | box | each bar's thumb and track (`track` only while its bar shows), over the content or in a scrollbar gutter's room (`setScrollbarGutter`) |
+| `ScrollArea` | `refresh` | box and mark | the pull-to-refresh indicator's 32-unit square while the room is open; the mark (the spinner arc, or the image stretched over the square inset by a fifth) turns with the spinner while refreshing. `ListView`, `TreeView`, `TableBody`, `GridView` and `TextEdit` list it too |
 | `Dropdown`, `ComboBox` | `arrow` | mark | the chevron's square |
 | `TextField`, `NumberField`, `ComboBox` | `selection` | box | each selection rectangle |
 | `NumberField` | `fill` | box with span | box: the field; span: the value's fraction |

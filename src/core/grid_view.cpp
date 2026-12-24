@@ -15,7 +15,8 @@ namespace wb {
 namespace {
 
 // "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 4> kParts{"thumb", "marquee", "dropIndicator", "track"};
+// "refresh" (batch 9) appended: ScrollArea's pull-to-refresh indicator.
+constexpr std::array<std::string_view, 5> kParts{"thumb", "marquee", "dropIndicator", "track", "refresh"};
 constexpr std::size_t kMaxColumns = std::size_t{1} << 20;
 
 float finitePositiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }

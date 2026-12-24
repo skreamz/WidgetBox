@@ -201,9 +201,15 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         return info;
     }
 
+    // Refresh (android_action::kRefresh): no standard action has it, so it is a custom one whose
+    // id is that bit; performAction hands the id to the native side like any other.
+    static final int ACTION_REFRESH = 0x40000000;
+    private static final AccessibilityAction REFRESH = new AccessibilityAction(ACTION_REFRESH, "Refresh");
+
     // The AccessibilityAction of an ACTION_* bit the native side gives (androidActions).
     private static AccessibilityAction standardAction(int bit) {
         switch (bit) {
+            case ACTION_REFRESH: return REFRESH;
             case AccessibilityNodeInfo.ACTION_FOCUS: return AccessibilityAction.ACTION_FOCUS;
             case AccessibilityNodeInfo.ACTION_CLICK: return AccessibilityAction.ACTION_CLICK;
             case AccessibilityNodeInfo.ACTION_LONG_CLICK: return AccessibilityAction.ACTION_LONG_CLICK;

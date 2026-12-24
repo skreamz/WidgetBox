@@ -9,6 +9,7 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/transform.hpp"
 #include "layout_detail.hpp"
 #include "scroll_motion_hook.hpp"
 #include "skin_paint.hpp"
@@ -19,8 +20,9 @@ namespace wb {
 namespace {
 
 constexpr float kInf = std::numeric_limits<float>::infinity();
-// "track" was appended in 3d: the indices of the earlier parts never change.
-constexpr std::array<std::string_view, 2> kParts{"thumb", "track"};
+// "track" was appended in 3d, "refresh" in batch 9: the indices of the earlier parts never
+// change.
+constexpr std::array<std::string_view, 3> kParts{"thumb", "track", "refresh"};
 constexpr std::size_t kMaxTouches = 16;
 constexpr float kGutterRoom = ScrollArea::kGutterSize;
 
@@ -123,6 +125,7 @@ void ScrollArea::stopMotion() {
     flingActive_ = false;
     flingVelocity_ = {};
     springVelocity_ = {};
+    pullVelocity_ = 0;
     anim_.reset();  // one motion owns the offset: whatever stops a fling stops a scrollTo
 }
 
@@ -169,6 +172,13 @@ bool ScrollArea::userAnimate(Vec2 target) {
 }
 
 bool ScrollArea::tick(float dt) {
+    // The refresh spinner turns while its room shows (one turn a second), not under reduced
+    // motion.
+    auto spinning = [this] {
+        const Context* c = context();
+        return refreshing_ && pull_ > 0 && c && !c->reducedMotion();
+    };
+    if (spinning() && std::isfinite(dt) && dt > 0) spin_ = std::fmod(spin_ + dt, 1.f);
     if (anim_) {
         Anim& a = *anim_;
         const Vec2 to = clampOffset(a.to);  // against the content as it is now
@@ -188,13 +198,65 @@ bool ScrollArea::tick(float dt) {
         }
     }
     const bool more = Widget::tick(dt);  // the onTick handler (it may start another scrollTo)
-    return anim_.has_value() || more;
+    return anim_.has_value() || spinning() || more;
 }
 
 void ScrollArea::stopFling() {
     stopMotion();
     if (overscroll_ != Vec2{}) moveOffset(offset_, {});
+    settlePull();  // a room springing lands where it was heading
     noteMotion();
+}
+
+// --- Pull to refresh -------------------------------------------------------------------------
+
+ScrollArea& ScrollArea::setPullToRefresh(bool on) {
+    if (on == pullToRefresh_) return *this;
+    pullToRefresh_ = on;
+    notifyAccessibilityChanged();  // the Refresh action comes or goes
+    if (!on) {
+        // A refresh ends without a signal, and the room closes at once.
+        refreshing_ = false;
+        pullExcess_ = 0;
+        pullVelocity_ = 0;
+        if (pull_ != 0) moveContent(offset_, overscroll_, 0);
+    }
+    return *this;
+}
+
+void ScrollArea::endRefresh() {
+    if (!refreshing_) return;
+    refreshing_ = false;
+    notifyAccessibilityChanged();  // Refresh is offered again
+    releaseOverscroll();  // a finger still holding the room keeps it until it lets go
+}
+
+void ScrollArea::startRefresh() {
+    refreshing_ = true;
+    pullClosed_ = false;
+    notifyAccessibilityChanged();  // Refresh is not offered while refreshing
+    startTicking();  // the spinner
+}
+
+void ScrollArea::settlePull() {
+    pullVelocity_ = 0;
+    if (pull_ != pullTarget()) moveContent(offset_, overscroll_, pullTarget());
+}
+
+float ScrollArea::pullFor(float excess) const {
+    if (!(excess > 0)) return 0;
+    if (excess <= kRefreshPull) return excess;
+    const float d = bounds().h;
+    if (overscrollStyle() == Overscroll::Off || !(d > 0)) return kRefreshPull;
+    return kRefreshPull + std::min(rubberBand(excess - kRefreshPull, d), kOverscrollMaxFraction * d);
+}
+
+float ScrollArea::excessFor(float pull) const {
+    if (!(pull > 0)) return 0;
+    if (pull <= kRefreshPull) return pull;
+    const float d = bounds().h;
+    if (overscrollStyle() == Overscroll::Off || !(d > 0)) return kRefreshPull;
+    return kRefreshPull + rubberBandInverse(std::min(pull - kRefreshPull, kOverscrollMaxFraction * d), d);
 }
 
 void ScrollArea::noteMotion() {
@@ -254,8 +316,10 @@ Vec2 ScrollArea::sanitizeOverscroll(Vec2 o) const {
 }
 
 Vec2 ScrollArea::placementOffset() const {
-    if (overscroll_ == Vec2{} || overscrollStyle() != Overscroll::Bounce) return offset_;
-    return offset_ + overscroll_;
+    Vec2 o = offset_;
+    if (overscroll_ != Vec2{} && overscrollStyle() == Overscroll::Bounce) o = o + overscroll_;
+    o.y -= pull_;  // the pull-to-refresh room above the content
+    return o;
 }
 
 std::optional<Affine2> ScrollArea::childrenPaintTransform() const {
@@ -276,7 +340,13 @@ std::optional<Affine2> ScrollArea::childrenPaintTransform() const {
 }
 
 void ScrollArea::releaseOverscroll() {
-    if (overscroll_ == Vec2{} || flingActive_ || panning_) return;
+    const bool pullRests = pull_ == pullTarget() && pullVelocity_ == 0;
+    if ((overscroll_ == Vec2{} && pullRests) || flingActive_ || panning_) return;
+    // Where the overscroll is Off the room jumps (it has no spring there).
+    if (overscrollStyle() == Overscroll::Off) {
+        settlePull();
+        if (overscroll_ == Vec2{}) return;
+    }
     startFling({});
 }
 
@@ -354,10 +424,28 @@ void ScrollArea::flingStep() {
     }
     flingVelocity_ = {flingVelocity_.x * keep, flingVelocity_.y * keep};
     if (std::hypot(flingVelocity_.x, flingVelocity_.y) < kFlingStopSpeed) flingVelocity_ = {};
-    moveOffset(clamped, over);
+    // The pull-to-refresh room: the same spring toward its target (the hold, or closed); a jump
+    // where the overscroll is Off.
+    float pull = pull_;
+    const float rest = pullTarget();
+    if (pull != rest || pullVelocity_ != 0) {
+        const double e0 = static_cast<double>(pull) - rest, pv0 = pullVelocity_;
+        const double a = pv0 + w * e0;
+        double e1 = (e0 + a * dt) * damp, v1 = (pv0 - w * a * dt) * damp;
+        const double sign = e0 != 0 ? e0 : pv0;
+        if (!bounces || !std::isfinite(e1) || !std::isfinite(v1) || e1 * sign < 0 ||
+            (std::abs(e1) < kOverscrollRest && std::abs(v1) < kFlingStopSpeed)) {
+            e1 = 0;
+            v1 = 0;
+        }
+        pull = std::max(0.f, rest + static_cast<float>(e1));
+        pullVelocity_ = static_cast<float>(v1);
+    }
+    moveContent(clamped, over, pull);
     // A handler of an earlier signal may have stopped (or restarted) the fling meanwhile.
     if (!flingActive_ || static_cast<std::uint64_t>(flingTimer_) != 0) return;
-    if (flingVelocity_ == Vec2{} && overscroll_ == Vec2{} && springVelocity_ == Vec2{}) {
+    if (flingVelocity_ == Vec2{} && overscroll_ == Vec2{} && springVelocity_ == Vec2{} && pull_ == pullTarget() &&
+        pullVelocity_ == 0) {
         stopMotion();
         return;
     }
@@ -429,14 +517,28 @@ Vec2 ScrollArea::clampOffset(Vec2 v) const {
 
 bool ScrollArea::applyOffset(Vec2 v) { return moveOffset(v, {}); }
 
-bool ScrollArea::moveOffset(Vec2 v, Vec2 over) {
+bool ScrollArea::moveOffset(Vec2 v, Vec2 over) { return moveContent(v, over, pull_); }
+
+bool ScrollArea::moveContent(Vec2 v, Vec2 over, float pull) {
     const Vec2 next = clampOffset(v);
     over = sanitizeOverscroll(over);
-    if (next == offset_ && over == overscroll_) return false;
+    if (!pullToRefresh_ || !vertical_ || !std::isfinite(pull) || pull < 0) pull = 0;
+    // The room exists only at the top: an offset moved into the content closes it (a refresh
+    // running then stays closed until a pull opens it again).
+    if (next.y > 0) {
+        if (pull_ > 0 || pull > 0) {
+            pullClosed_ = true;
+            pullVelocity_ = 0;
+        }
+        pull = 0;
+    }
+    if (next == offset_ && over == overscroll_ && pull == pull_) return false;
     const Vec2 before = placementOffset();
     const bool offsetMoved = next != offset_;
     offset_ = next;
     overscroll_ = over;
+    pull_ = pull;
+    if (refreshing_ && pull_ > 0) startTicking();  // the spinner turns while it shows
     if (offsetMoved) requestAfterLayout();  // the scrolled signal
     const Vec2 delta = before - placementOffset();
     if (delta == Vec2{}) {
@@ -547,6 +649,12 @@ void ScrollArea::arrange(Rect r) {
     overscroll_ = sanitizeOverscroll(overscroll_);
     if (overscroll_.x == 0) springVelocity_.x = 0;
     if (overscroll_.y == 0) springVelocity_.y = 0;
+    // The pull-to-refresh room shows only at the top of an area that scrolls vertically.
+    if (pull_ > 0 && (!vertical_ || offset_.y > 0)) {
+        pull_ = 0;
+        pullVelocity_ = 0;
+        pullClosed_ = true;
+    }
     placeChildren();
     overflows_ = (horizontal_ && content_.w > cv.w) || (vertical_ && content_.h > cv.h);
     // A scrollToChild request: revealed with the children already placed, then placed again,
@@ -661,9 +769,47 @@ bool ScrollArea::claimsPointerAt(Vec2 p, PointerType type) const {
     return (bar(1, b) && b.track.contains(p)) || (bar(0, b) && b.track.contains(p));
 }
 
-// The tracks (part "track", looked up by name: a subclass lists its own parts, "thumb" first),
-// then the thumbs over them, of the bars that show.
+// The pull-to-refresh indicator, centred kRefreshPull / 2 above the content's top edge: its box,
+// then its spinner (or its mark image), turned while refreshing. Clipped to the bounds.
+void ScrollArea::paintRefresh(Painter& p) {
+    if (!(pull_ > 0)) return;
+    const auto names = styleParts();
+    std::size_t index = names.size();
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (names[i] == "refresh") index = i;
+    if (index == names.size()) return;  // a subclass that does not list the part
+    const auto slot = static_cast<detail::PartSlot>(index + 1);
+    const Style& s = partStyle(index);
+    const Rect b = bounds(), cv = contentViewport();
+    constexpr float half = kRefreshIndicatorSize * 0.5f;
+    const Vec2 c{cv.x + cv.w * 0.5f, b.y + pull_ - kRefreshPull * 0.5f};
+    const Rect box{c.x - half, c.y - half, kRefreshIndicatorSize, kRefreshIndicatorSize};
+    p.pushClip(b);
+    {
+        detail::PartEffects fx(p, *this, slot, box, s);
+        detail::paintSkinOrFill(p, *this, slot, box, s, s.radius);
+        constexpr float inset = kRefreshIndicatorSize * 0.2f;
+        const Rect mark{box.x + inset, box.y + inset, box.w - 2 * inset, box.h - 2 * inset};
+        const bool turned = refreshing_ && spin_ != 0;
+        if (turned) {
+            p.pushTransform(Affine2::translation(c) * Affine2::rotation(spin_ * 360.f) *
+                            Affine2::translation(Vec2{-c.x, -c.y}));
+        }
+        // The arc grows with the pull (to 300 degrees), and is 270 degrees while refreshing.
+        const float sweep = refreshing_ ? 270.f : 300.f * std::min(1.f, pull_ / kRefreshPull);
+        detail::paintMark(p, *this, slot, mark, s, [&] {
+            const float width = s.borderWidth > 0 ? s.borderWidth : 2.5f;
+            p.strokeArc(c, mark.w * 0.5f - width * 0.5f, 0.f, sweep, width, s.foreground, LineCap::Round);
+        });
+        if (turned) p.popTransform();
+    }
+    p.popClip();
+}
+
+// The refresh indicator, then the tracks (part "track", looked up by name: a subclass lists its
+// own parts, "thumb" first), then the thumbs over them, of the bars that show.
 void ScrollArea::paintOverChildren(Painter& p) {
+    paintRefresh(p);  // under the bars
     const auto names = styleParts();
     std::size_t track = names.size();
     for (std::size_t i = 0; i < names.size(); ++i)
@@ -769,7 +915,8 @@ void ScrollArea::captureDropped(PointerType type, std::uint64_t pointerId) {
     // A pan that held an overscroll lets it spring back (without one, the pan's next event
     // finds the capture gone, as before; it no longer moves meanwhile).
     if (!panning_ || panType_ != type || panId_ != pointerId) return;
-    if (overscroll_ == Vec2{}) {
+    pullExcess_ = 0;  // a pull whose capture went never refreshes
+    if (overscroll_ == Vec2{} && pull_ == 0) {
         panDropped_ = true;
         noteMotion();
         return;
@@ -791,7 +938,10 @@ bool ScrollArea::panWouldStart(const PointerEvent& p) const {
     const Size cv = contentViewportSize();
     const bool alongX = horizontal_ && content_.w > cv.w && std::abs(d.x) > slop;
     const bool alongY = vertical_ && content_.h > cv.h && std::abs(d.y) > slop;
-    return alongX || alongY;
+    // Pull to refresh pans at the top even when the content fits: down to open the room, and
+    // either way while it is open.
+    const bool alongPull = pullToRefresh_ && vertical_ && offset_.y <= 0 && (d.y > slop || (pull_ > 0 && std::abs(d.y) > slop));
+    return alongX || alongY || alongPull;
 }
 
 bool ScrollArea::handlePointer(const PointerEvent& p) {
@@ -817,6 +967,11 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             for (int axis : {0, 1}) {
                 const float o = axisOf(overscroll_, axis), d = axis ? bounds().h : bounds().w;
                 if (o != 0 && d > 0) setAxis(start, axis, axisOf(start, axis) + std::copysign(rubberBandInverse(std::abs(o), d), o));
+            }
+            // The pull-to-refresh room (or a bounce at the top, which a pull then takes over).
+            if (pullToRefresh_ && vertical_) {
+                if (pull_ > 0) start.y = offset_.y - excessFor(pull_);
+                else if (overscroll_.y < 0) start.y = offset_.y - excessFor(-overscroll_.y);
             }
             touches_.push_back({p.type, p.pointerId, p.pos, start});
             return false;  // the bars do not take touch
@@ -877,6 +1032,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         if (samePan()) {
             if (!holdsCapture(p)) {
                 panning_ = false;
+                pullExcess_ = 0;
                 releaseOverscroll();
                 return false;
             }
@@ -903,11 +1059,20 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                     setAxis(over, axis, std::copysign(rubberBand(std::abs(x), d), x));
             }
         }
+        // Past the top with pull to refresh on: the room opens instead of an overscroll there.
+        float pull = 0;
+        pullExcess_ = 0;
+        if (pullToRefresh_ && vertical_ && wanted.y < 0 && std::isfinite(wanted.y)) {
+            over.y = 0;
+            pullExcess_ = -wanted.y;
+            pull = pullFor(pullExcess_);
+            pullClosed_ = false;
+        }
         stopMotion();
         clearRequest();
         pendingOffset_.reset();
         userScrolled();
-        moveOffset(next, over);
+        moveContent(next, over, pull);
         return true;
     }
     case PointerAction::Up:
@@ -919,13 +1084,18 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
         }
         if (samePan()) {
             panning_ = false;
+            // A release kRefreshPull or more past the top starts a refresh (none while one runs).
+            const bool refresh = p.action == PointerAction::Up && pullToRefresh_ && !refreshing_ &&
+                                 pullExcess_ >= kRefreshPull;
+            pullExcess_ = 0;
+            if (refresh) startRefresh();
             if (p.action == PointerAction::Up && context()) {
                 // Velocity of the content: opposite to the finger's, over the last window (a rest
                 // before lifting slows it; see VelocityTracker). An overscrolled axis springs back
                 // from rest instead.
                 const Vec2 finger = samples_->velocity(context()->time());
                 Vec2 v{horizontal_ && overscroll_.x == 0 ? -finger.x : 0.f,
-                       vertical_ && overscroll_.y == 0 ? -finger.y : 0.f};
+                       vertical_ && overscroll_.y == 0 && pull_ == 0 ? -finger.y : 0.f};
                 const float speed = std::hypot(v.x, v.y);
                 if (speed >= kFlingMinSpeed) {
                     const float k = std::min(1.f, kFlingMaxSpeed / speed);
@@ -937,6 +1107,8 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             // The Up stops here, so the enclosing ScrollAreas would keep this finger's track.
             for (Widget* a = parent(); a; a = a->parent())
                 if (auto* outer = dynamic_cast<ScrollArea*>(a)) outer->forgetTouch(p.type, p.pointerId);
+            // Last: a slot may destroy this area (its removal is deferred to the dispatch's end).
+            if (refresh) refreshRequested.emit();
             return true;
         }
         if (touch) releaseOverscroll();  // a tap that caught a bounce
@@ -952,6 +1124,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
 void ScrollArea::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
+    if (pullToRefresh_ && !refreshing_ && enabled()) out.actions.add(AccessAction::Refresh);
     if (pageAxis() < 0 || !enabled()) return;
     // Whether a page that way would move the offset (clamped to the content as last laid out).
     if (clampOffset(pageOffset(1)) != offset_) out.actions.add(AccessAction::ScrollForward);
@@ -960,6 +1133,15 @@ void ScrollArea::describeAccessibility(AccessInfo& out) const {
 
 // A page through userScroll, as PageDown and PageUp do (scrolled follows after the layout).
 bool ScrollArea::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
+    if (action == AccessAction::Refresh) {
+        if (!pullToRefresh_ || refreshing_ || !enabled()) return false;
+        // As a release past kRefreshPull: the room opens to its hold (at the top only).
+        startRefresh();
+        if (vertical_ && offset_.y <= 0) releaseOverscroll();
+        else pullClosed_ = true;
+        refreshRequested.emit();  // last: a slot may destroy this area
+        return true;
+    }
     if (action != AccessAction::ScrollForward && action != AccessAction::ScrollBackward)
         return Widget::performAccessibilityAction(action, args);
     if (pageAxis() < 0 || !enabled()) return false;

@@ -67,6 +67,7 @@ constexpr ActionBit kActionBits[] = {
     {AccessAction::Dismiss, aa::kDismiss},
     {AccessAction::SetText, aa::kSetText},
     {AccessAction::SetSelection, aa::kSetSelection},
+    {AccessAction::Refresh, aa::kRefresh},
 };
 
 }  // namespace
@@ -92,6 +93,7 @@ std::optional<AccessAction> fromAndroidAction(int action) {
         case aa::kDismiss: return AccessAction::Dismiss;
         case aa::kSetText: return AccessAction::SetText;
         case aa::kSetSelection: return AccessAction::SetSelection;
+        case aa::kRefresh: return AccessAction::Refresh;
         default: return std::nullopt;
     }
 }
@@ -235,7 +237,10 @@ std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from,
 std::vector<IosCustomAction> iosCustomActions(const AccessActions& a) {
     std::vector<IosCustomAction> out;
     constexpr IosCustomAction kCustom[] = {
-        {AccessAction::Expand, "Expand"}, {AccessAction::Collapse, "Collapse"}, {AccessAction::ShowMenu, "Menu"}};
+        {AccessAction::Expand, "Expand"},
+        {AccessAction::Collapse, "Collapse"},
+        {AccessAction::ShowMenu, "Menu"},
+        {AccessAction::Refresh, "Refresh"}};
     for (const IosCustomAction& c : kCustom)
         if (a.has(c.action)) out.push_back(c);
     return out;

@@ -113,6 +113,42 @@ A `ScrollArea` subclass that overrides `tick()` must call `ScrollArea::tick` for
 to run. One that places its own reveals in `arrange` passes the offset to
 `setArrangeReveal` (animated when smooth scrolling allows) instead of `setArrangeOffset`.
 
+### Pull to refresh
+
+`setPullToRefresh(true)` (off by default) lets a touch pull at the top of a vertical
+`ScrollArea` (or a `ListView`, `TableView`, `GridView`) ask for fresh content. Connect
+`refreshRequested`, start the reload, and call `endRefresh()` once the new content is in place:
+
+```cpp
+list.setPullToRefresh(true);
+list.refreshRequested.connect([&] {
+    lobby.fetchGames([&](std::vector<Game> games) {   // the app's own reload
+        model->setGames(std::move(games));
+        list.endRefresh();
+    });
+});
+```
+
+- Pulling down at the top opens a room above the content. The content follows the finger 1:1 up
+  to `ScrollArea::kRefreshPull` (64 layout units), then more slowly, on the overscroll's rubber
+  band. Content shorter than the view pulls too.
+- Letting go with the finger 64 units or more past the top emits `refreshRequested` once and
+  holds the room 64 units tall, the content shifted down by it, while `refreshing()` is true. A
+  shorter pull closes again and emits nothing. A pull while a refresh runs opens and settles
+  back, but does not emit again.
+- `endRefresh()` closes the room and clears `refreshing()`. It does nothing when no refresh runs.
+  `setPullToRefresh(false)` ends a running refresh without emitting anything.
+- Opening and closing spring back as an overscroll does. With overscroll Off, under
+  `Context::reducedMotion()` and outside a Context, they are instant and the pull stops at 64
+  units.
+- Only touch pulls: the wheel, the mouse and the pen never do. A scroll that moves the offset
+  into the content (the wheel, keys, a reveal, a pan going on past the room) closes the room at
+  once; `refreshing()` stays true until `endRefresh()`.
+- The room shows the theme part `refresh` (see the theming guide): a disc with a spinner that
+  grows with the pull and turns while refreshing.
+- Screen readers get the same request as the accessibility action `Refresh` (see the
+  accessibility guide), offered while pull-to-refresh is on and no refresh runs.
+
 ### A widget that scrolls its own way
 
 `scrollIntoView` asks each ancestor through the protected virtual
