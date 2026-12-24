@@ -263,7 +263,12 @@ void ComboBox::chooseRow(std::size_t row) {
     if (index >= items_.size()) return;
     // Handlers below may remove this ComboBox: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Activate, this);  // a user pick (setCurrentIndex emits nothing)
+        // A handler may have changed the items or the shown rows.
+        if (row >= shown_.size() || shown_[row] != index || index >= items_.size() || readOnly()) return;
+    }
     TextField::setText(items_[index]);
     baseline_ = text();
     // Read before itemChosen's handlers run: they may set another text.

@@ -490,9 +490,10 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
     if (hover_) hover_->setStateFlag(WidgetState::Hovered, false);
     hover_ = w;
     if (hover_) hover_->setStateFlag(WidgetState::Hovered, true);
-    // Hover feedback: a mouse or pen entering, from outside it, a widget that takes activation.
+    // Hover feedback: a mouse or pen entering, from outside it, a widget that takes activation,
+    // because the pointer moved (not content moved under a resting pointer: refreshHover).
     // Queued (no user code here: the destruction path reaches this), emitted by emitHoverSignals.
-    if (w && k.type != PointerType::Touch && !dying && w->takesActivation() && w->enabled() &&
+    if (w && k.type != PointerType::Touch && !dying && !hoverRefreshing_ && w->takesActivation() && w->enabled() &&
         !within(old, *w) && ctx_->feedback.size() != 0) {
         try {
             hoverFeedback_.push_back(w);
@@ -638,7 +639,11 @@ void Window::refreshHover() {
     if (!mayHover(key)) return;
     // A sticky drag holds no capture entry but suppresses hover (drag_drop.hpp).
     if (ctx_->dragSticky() && key.type != PointerType::Touch) return;
-    setHover(enabledOrNull(hitTest(hoverPos_->pos, key.type)), key);
+    // The pointer rests: what is under it moved (a layout, a scroll, a popup or screen change).
+    Widget* const under = enabledOrNull(hitTest(hoverPos_->pos, key.type));
+    hoverRefreshing_ = true;
+    setHover(under, key);  // throws nothing
+    hoverRefreshing_ = false;
 }
 
 bool Window::transferCapture(Widget& to, const PointerEvent& e) {

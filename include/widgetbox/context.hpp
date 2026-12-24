@@ -71,9 +71,13 @@ enum class TimerId : std::uint64_t { Invalid = 0 };
 
 /// A moment of user interaction an app may give a sound or other feedback (Context::feedback).
 /// - Hover: a mouse or pen pointer enters an enabled widget that takes activation
-///   (Widget::takesActivation) from outside it; touch never hovers.
+///   (Widget::takesActivation) from outside it, because the pointer moved; touch never hovers.
+///   Content scrolled, flung or animated under a resting pointer, and a widget revealed under
+///   it (a popup closing, a screen pushed), change the hover but emit no Hover.
 /// - Activate: a Button is activated without toggling (one that toggles emits Toggle instead),
-///   or a menu item or an item view's row is activated.
+///   or a menu item or an item view's row is activated, or the user picks a Dropdown's or
+///   ComboBox's entry (with the Dropdown or ComboBox, before its list's Close; setSelected and
+///   setCurrentIndex emit nothing).
 /// - Toggle: a Checkbox, Radio, Switch or checkable Button changes its checked state by the user.
 /// - Step: a Slider or NumberField moves one step by the user: once per key press (PageUp's ten
 ///   steps too) or accessibility increment, and during a drag or scrub of a stepped one each time
@@ -1024,6 +1028,9 @@ private:
     /// Set while a pointer Move is routed: a hover tooltip that starts then hides a focus
     /// tooltip (a hover change from a layout under a resting pointer does not).
     bool hoverByMove_ = false;
+    /// Set while refreshHover re-hit-tests a resting pointer (a layout, scroll or animation moved
+    /// what is under it): the hover follows, but no UiFeedback::Hover is queued.
+    bool hoverRefreshing_ = false;
     /// The content widget (Widget::setTooltipContent) the popup shows, a child of tooltip_ (null:
     /// none). Raw: cleared when it is retired and when it is destroyed.
     Widget* tooltipContent_ = nullptr;

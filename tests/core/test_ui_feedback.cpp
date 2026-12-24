@@ -11,6 +11,7 @@
 
 #include "test_support.hpp"
 #include "widgetbox/calendar.hpp"
+#include "widgetbox/combo_box.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -706,4 +707,167 @@ TEST_CASE("tab bar and calendar keyboard moves emit FocusMove") {
     key(f.ctx, f.win, Key::Right);  // at the end of the range: nothing
     CHECK(cal.date() == wb::Date{2026, 12, 23});
     CHECK(f.log == Log{{UiFeedback::FocusMove, &cal}});
+}
+
+TEST_CASE("hover feedback needs the pointer to move, not content moving under a resting mouse") {
+    Fixture f;
+    INFO("feedback: ", names(f.log));
+    auto& sa = f.col.add<wb::ScrollArea>();
+    sa.layout().preferred = wb::Size{200, 150};
+    std::vector<wb::Button*> rows;
+    for (int i = 0; i < 20; ++i) rows.push_back(&sa.add<wb::Button>("row " + std::to_string(i)));
+    f.ctx.update(0);
+    const wb::Vec2 rest = rows[1]->bounds().center();
+    pointer(f.ctx, f.win, PointerAction::Move, rest);
+    CHECK(f.log == Log{{UiFeedback::Hover, rows[1]}});
+    f.log.clear();
+
+    // Wheel scrolling moves other rows under the still mouse: their hover state follows, but no
+    // Hover feedback is emitted.
+    for (int i = 0; i < 3; ++i) {
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{rest, {0, -1}});
+        f.ctx.update(0);
+        f.ctx.update(0);
+    }
+    REQUIRE(sa.scrollOffset().y > 0.f);
+    wb::Button* under = nullptr;
+    for (wb::Button* b : rows)
+        if (b->bounds().contains(rest)) under = b;
+    REQUIRE(under);
+    CHECK(under != rows[1]);
+    CHECK(under->hasHoverWithin());
+    CHECK(f.log.empty());
+
+    // Moving the mouse onto another row is a Hover, once.
+    wb::Button* next = nullptr;
+    for (std::size_t i = 0; i + 1 < rows.size(); ++i)
+        if (rows[i] == under) next = rows[i + 1];
+    REQUIRE(next);
+    const wb::Vec2 there = next->bounds().center();
+    pointer(f.ctx, f.win, PointerAction::Move, there);
+    CHECK(f.log == Log{{UiFeedback::Hover, next}});
+    f.log.clear();
+
+    // A popup opening over the resting mouse and closing again: the popup's button and then the
+    // row come under it, with no Hover (the popup's Open and Close only).
+    auto& popup = f.win.overlay().add<wb::Popup>();
+    auto& inner = popup.add<wb::Button>("inner");
+    inner.layout().preferred = wb::Size{200, 200};
+    popup.openAt(*next, there - wb::Vec2{20, 20});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(inner.bounds().contains(there));
+    CHECK(inner.hasHoverWithin());
+    popup.close();
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(next->hasHoverWithin());
+    CHECK(kinds(f.log) == std::vector<UiFeedback>{UiFeedback::Open, UiFeedback::Close});
+}
+
+TEST_CASE("a Dropdown or ComboBox pick is an Activate, a programmatic choice is not") {
+    Fixture f;
+    INFO("feedback: ", names(f.log));
+    auto& d = f.col.add<wb::Dropdown>(std::vector<std::string>{"One", "Two", "Three"});
+    d.layout().crossAlign = wb::Align::Start;
+    auto& cb = f.col.add<wb::ComboBox>(std::vector<std::string>{"Red", "Green", "Blue"});
+    cb.layout().crossAlign = wb::Align::Start;
+    f.ctx.update(0);
+
+    // Keyboard: open, move, Enter. The pick is an Activate with the Dropdown, before the list's
+    // Close.
+    d.focus();
+    d.open();
+    f.ctx.update(0);
+    REQUIRE(d.isOpen());
+    f.log.clear();
+    key(f.ctx, f.win, Key::Down);
+    key(f.ctx, f.win, Key::Enter);
+    CHECK_FALSE(d.isOpen());
+    CHECK(d.selected().has_value());
+    REQUIRE(f.log.size() >= 2);
+    CHECK(f.log[f.log.size() - 2] == Entry{UiFeedback::Activate, &d});
+    CHECK(f.log.back().first == UiFeedback::Close);
+    f.log.clear();
+
+    // Pointer: a click on an entry.
+    d.open();
+    f.ctx.update(0);
+    f.ctx.update(0);
+    wb::Widget* entry = nullptr;
+    for (auto& c : f.win.overlay().children())
+        if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->isOpen() && p->anchor() == &d) {
+            std::vector<wb::Widget*> stack{p};
+            while (!stack.empty() && !entry) {
+                wb::Widget* x = stack.back();
+                stack.pop_back();
+                if (x->typeName() == "DropdownItem" && x->bounds().h > 0.f) entry = x;
+                for (auto& k : x->children()) stack.push_back(k.get());
+            }
+        }
+    REQUIRE(entry);
+    f.log.clear();
+    pointer(f.ctx, f.win, PointerAction::Down, entry->bounds().center());
+    pointer(f.ctx, f.win, PointerAction::Up, entry->bounds().center());
+    CHECK_FALSE(d.isOpen());
+    std::vector<UiFeedback> got = kinds(f.log);
+    std::erase(got, UiFeedback::Hover);
+    CHECK(got == std::vector<UiFeedback>{UiFeedback::Activate, UiFeedback::Close});
+    f.log.clear();
+
+    // Gamepad: open, D-pad down, A.
+    d.open();
+    f.ctx.update(0);
+    f.log.clear();
+    pad(f.ctx, f.win, GamepadButton::DPadDown);
+    pad(f.ctx, f.win, GamepadButton::A);
+    CHECK_FALSE(d.isOpen());
+    REQUIRE(f.log.size() >= 2);
+    CHECK(f.log[f.log.size() - 2] == Entry{UiFeedback::Activate, &d});
+    CHECK(f.log.back().first == UiFeedback::Close);
+    f.log.clear();
+
+    // From code: nothing.
+    d.setSelected(0);
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+
+    // ComboBox: open, Down, Enter picks the highlighted row.
+    cb.focus();
+    f.ctx.update(0);
+    cb.open();
+    f.ctx.update(0);
+    REQUIRE(cb.isOpen());
+    f.log.clear();
+    key(f.ctx, f.win, Key::Down);
+    key(f.ctx, f.win, Key::Enter);
+    CHECK_FALSE(cb.isOpen());
+    REQUIRE(cb.currentIndex());
+    REQUIRE(f.log.size() >= 2);
+    CHECK(f.log[f.log.size() - 2] == Entry{UiFeedback::Activate, &cb});
+    CHECK(f.log.back().first == UiFeedback::Close);
+    f.log.clear();
+    cb.setCurrentIndex(2);
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a Dropdown pick's Activate handler may remove the Dropdown") {
+    Fixture f;
+    auto& d = f.col.add<wb::Dropdown>(std::vector<std::string>{"One", "Two"});
+    f.ctx.update(0);
+    bool gone = false;
+    d.destroyed.connect([&] { gone = true; });
+    int changes = 0;
+    d.changed.connect([&](std::size_t) { ++changes; });
+    auto c = f.ctx.feedback.connect([&](UiFeedback k, wb::Widget* w) {
+        if (k == UiFeedback::Activate && w == &d) d.remove(wb::Transition::Immediate);
+    });
+    d.focus();
+    d.open();
+    f.ctx.update(0);
+    key(f.ctx, f.win, Key::Down);
+    key(f.ctx, f.win, Key::Enter);
+    f.ctx.update(0);
+    CHECK(gone);
 }

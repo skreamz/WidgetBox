@@ -317,7 +317,12 @@ void Dropdown::choose(std::size_t index) {
     if (index >= items_.size()) return;
     // Handlers below may remove this Dropdown: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
+    if (Context* c = context()) {
+        guard.emplace(*c);
+        c->emitFeedback(UiFeedback::Activate, this);  // a user pick (setSelected emits nothing)
+        // A handler may have changed the items (a removal of this Dropdown waits for the guard).
+        if (index >= items_.size()) return;
+    }
     const bool differs = index != selected_;
     setSelected(index);
     close();
