@@ -69,9 +69,26 @@ Documented gaps:
 ctx.animator().setTimeScale(0.25f);   // slow motion; 0 pauses every animation and tick
 ```
 
-**Redraw on demand.** While a tick or an unpaused instance past its delay runs on something drawn, the update requests a redraw. Delayed instances, paused instances and sleeping ticks do not, and neither do instances whose targets are not drawn: hidden, under a hidden ancestor, in no window, or under an ancestor's transform that draws nothing (a scale of 0); their changes request no redraw either. A target's own transform does not count: a pop-in from scale 0, or a keyframe hold at 0, redraws every frame. `Context::timeUntilNextTimer()` reports the earliest delayed start or wake in real seconds (animation time divided by the time scale; nothing while the scale is 0), and for an instance whose targets are not drawn, its end (so its `onFinish` runs on time); an endless one on hidden widgets (a spinner on a closed loading screen) lets `wb::App` sleep, and catches up from the elapsed time when something wakes it.
+**Redraw on demand.** While a tick or an unpaused instance past its delay runs on something drawn, the update requests a redraw. Delayed instances, paused instances and sleeping ticks do not, and neither do instances whose targets are not drawn: hidden, under a hidden ancestor, in no window, or under an ancestor's transform that draws nothing (a scale of 0); their changes request no redraw either. A target's own transform does not count: a pop-in from scale 0, or a keyframe hold at 0, redraws every frame. `Context::timeUntilNextTimer()` reports the earliest delayed start or wake in real seconds (animation time divided by the time scale; nothing while the scale is 0, the Animator's or a subtree's: see "Time scale per subtree" below), and for an instance whose targets are not drawn, its end (so its `onFinish` runs on time); an endless one on hidden widgets (a spinner on a closed loading screen) lets `wb::App` sleep, and catches up from the elapsed time when something wakes it.
 
 **Skins are not scaled.** Sprite-sheet skins run on `Context::time()`, the unscaled frame clock, not on the Animator's scaled time: a paused game (time scale 0) still animates its menus' flipbooks. They redraw only when a frame changes, and `Context::timeUntilNextTimer()` includes the next change ([skinning guide](skinning.md), section 8).
+
+### Time scale per subtree
+
+`Widget::setTimeScale(s)` scales one subtree's animation time: a HUD frozen under a pause menu, a slowed-down board, while the rest of the window runs normally. Scales multiply down the tree, and `effectiveTimeScale()` is the product over the widget and its ancestors times `Animator::timeScale()`.
+
+```cpp
+hud.setTimeScale(0);        // the HUD holds still under the pause menu
+board.setTimeScale(0.5f);   // half speed for the board and everything in it
+float s = piece.effectiveTimeScale();   // 0.5 * animator().timeScale()
+hud.setTimeScale(1);        // runs again from where it stopped
+```
+
+- It scales the subtree's ticks and `onTick` dt, the animation instances that belong to it (an instance belongs to the widget it was started on, theme triggers included), its exits (an exit ghost plays on at the subtree's speed), its `TransientLayer`s, and its state and theme transitions. Style and theme transitions use the subtree's product alone, without `Animator::timeScale()`, which has never applied to them.
+- 0 freezes all of that: no ticks, no advance, no redraws, and `Context::timeUntilNextTimer()` ignores the frozen subtree, so a frozen HUD's endless spinner does not keep `wb::App` awake. A ticking widget stays ticking and resumes with no time banked. Reduced motion still finishes and freezes instances, and snaps transitions, in a frozen subtree.
+- A NaN, negative or infinite scale counts as 0 (infinite is not a huge speed-up); `timeScale()` returns what was stored. A product too large for a float is the largest float.
+- A widget moved out of a frozen subtree (`moveTo`) runs again at once, and one moved into it freezes. Changing a scale requests a redraw, so a thawed subtree runs in the next update.
+- **Timers are never scaled.** `Context::addTimer`, `addRepeatingTimer` and `wb::Timer` run on `Context::time()`, so a timer started by a frozen widget's code still fires on time. Per-frame work that should pause with its subtree belongs in `onTick`.
 
 **In tests**, drive the clock yourself: `ctx.update(1.0 / 60)` advances every animation by one 60 Hz frame, deterministically; the project's tests count frames, never wall-clock time.
 

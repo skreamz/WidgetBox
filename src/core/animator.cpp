@@ -651,8 +651,11 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
 
 void AnimatorCore::step(double dt) {
     ++stats.updates;
-    const double scaled =
-        std::min(cleanTime(dt) * static_cast<double>(timeScale), AnimatorCore::kMaxStepSeconds);
+    // Animation time: dt * timeScale, times each widget's subtree scale (Widget::setTimeScale)
+    // for its ticks and for the instances that belong to it.
+    const double real = cleanTime(dt) * static_cast<double>(timeScale);
+    const double scaled = std::min(real, AnimatorCore::kMaxStepSeconds);
+    auto scaledBy = [real](double subtree) { return std::min(real * subtree, AnimatorCore::kMaxStepSeconds); };
     Context::DispatchGuard guard(ctx);
     bool animating = false;
     for (auto& in : slots) in->fresh = false;  // what the previous step started joins now
@@ -674,6 +677,7 @@ void AnimatorCore::step(double dt) {
             Widget* w = ticks[i];
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
+            const double wScaled = scaled > 0 ? scaledBy(static_cast<double>(w->subtreeTimeScale())) : 0.0;
             // The visual tick. A time-driven effect: a redraw while it stays time-driven, drawn,
             // and painted since the last step (past the ink and clip cull; paintTree starts it
             // again otherwise). An animated skin: a redraw once time() reaches its next frame
@@ -682,7 +686,7 @@ void AnimatorCore::step(double dt) {
                 const bool skin = skinClockRuns(*w);
                 if (skin && now >= v.skinNextFrame) animating = true;
                 bool fx;
-                if (scaled > 0) {
+                if (wScaled > 0) {
                     fx = v.effectPainted && w->effectsTimeDriven() && w->drawn();
                     if (fx) animating = true;
                     v.effectPainted = false;
@@ -691,11 +695,11 @@ void AnimatorCore::step(double dt) {
                 }
                 if (!fx && !skin) v.effectTick = false;
             }
-            if (v.ownTick && scaled > 0) {
-                v.tickSlept += scaled;
+            if (v.ownTick && wScaled > 0) {
+                v.tickSlept += wScaled;
                 bool awake = true;
                 if (v.tickSleep > 0) {
-                    v.tickSleep -= scaled;
+                    v.tickSleep -= wScaled;
                     // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
                     if (v.tickSleep > kWakeSlack)
                         awake = false;
@@ -726,7 +730,9 @@ void AnimatorCore::step(double dt) {
             const auto slot = static_cast<std::uint32_t>(i);
             Instance& in = *slots[i];
             if (in.state != State::Running || in.fresh || in.paused || in.frozen) continue;
-            in.elapsed += scaled;
+            const double inScaled = scaledBy(ownerScale(in));
+            if (!(inScaled > 0)) continue;  // its subtree is frozen
+            in.elapsed += inScaled;
             if (in.elapsed >= in.delay) {  // delayed instances hold their first values
                 if (!evaluate(slot, false)) continue;
                 // Only what is drawn needs a redraw: an instance on hidden widgets (or under a
@@ -1093,6 +1099,12 @@ void AnimatorCore::cancelExit(Widget& w) {
     end(o.slot, AnimationEnd::Stopped, true);
 }
 
+double AnimatorCore::ownerScale(const Instance& in) {
+    const Widget* w = in.origin;
+    for (std::size_t i = 0; !w && i < in.targets.size(); ++i) w = in.targets[i];
+    return w ? static_cast<double>(w->subtreeTimeScale()) : 1.0;
+}
+
 std::optional<double> AnimatorCore::nextWork() const {
     if (!due.empty()) return 0.0;
     std::optional<double> best;
@@ -1110,17 +1122,22 @@ std::optional<double> AnimatorCore::nextWork() const {
     if (!(timeScale > 0)) return best;
     for (Widget* w : ticks) {
         if (!w) continue;
+        // A frozen subtree (Widget::setTimeScale(0)) has no animation work.
+        const double scale = static_cast<double>(timeScale) * static_cast<double>(w->subtreeTimeScale());
+        if (!(scale > 0)) continue;
         const WidgetVisual& v = *w->visual_;
         if (v.effectTick && w->effectsTimeDriven()) return 0.0;
         if (!v.ownTick) continue;
         const double sleep = v.tickSleep;
         if (!(sleep > 0)) return 0.0;
-        const double wait = sleep / static_cast<double>(timeScale);
+        const double wait = sleep / scale;
         if (!best || wait < *best) best = wait;
     }
     for (const auto& p : slots) {
         const Instance& in = *p;
         if (in.state != State::Running || in.paused || in.frozen) continue;
+        const double scale = static_cast<double>(timeScale) * ownerScale(in);
+        if (!(scale > 0)) continue;
         double until;  // animation seconds until this instance next needs an update
         if (in.elapsed < in.delay) {
             until = in.delay - in.elapsed;
@@ -1134,7 +1151,7 @@ std::optional<double> AnimatorCore::nextWork() const {
             if (!std::isfinite(end)) continue;
             until = std::max(end - in.elapsed, 0.0);
         }
-        const double wait = until / static_cast<double>(timeScale);
+        const double wait = until / scale;
         if (!best || wait < *best) best = wait;
     }
     return best;
@@ -1376,6 +1393,43 @@ bool Widget::tick(float dt) {
 }
 
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }
+
+namespace {
+// A time scale as stored and multiplied: NaN, negative and infinite count as 0, and a product
+// too large for a float is FLT_MAX.
+float cleanScale(float s) { return std::isfinite(s) && s > 0 ? s : 0.f; }
+float clampProduct(float p) { return std::isfinite(p) ? p : std::numeric_limits<float>::max(); }
+}  // namespace
+
+Widget& Widget::setTimeScale(float s) {
+    const float clean = cleanScale(s);
+    if (clean == timeScale_) return *this;
+    timeScale_ = clean;
+    invalidateTimeScale();
+    if (Context* c = context()) c->requestRedraw();  // a thawed subtree runs in the next update
+    return *this;
+}
+
+float Widget::subtreeTimeScale() const {
+    if (timeScaleStale_) {
+        const float above = parent_ ? parent_->subtreeTimeScale() : 1.f;
+        subtreeTimeScale_ = clampProduct(above * timeScale_);
+        timeScaleStale_ = false;
+    }
+    return subtreeTimeScale_;
+}
+
+void Widget::invalidateTimeScale() {
+    if (timeScaleStale_) return;  // its descendants are stale already
+    timeScaleStale_ = true;
+    for (auto& c : children_) c->invalidateTimeScale();
+}
+
+float Widget::effectiveTimeScale() const {
+    const Context* c = context();
+    const float global = c ? c->animator().timeScale() : 1.f;
+    return clampProduct(subtreeTimeScale() * global);
+}
 
 float Widget::wakeTicking() {
     if (!visual_ || !visual_->ownTick || !(visual_->tickSleep > 0)) return 0;

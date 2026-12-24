@@ -200,7 +200,9 @@ private:
 
 /// The Context's animation runtime (Context::animator()). The frame clock is Context::update(dt):
 /// each update (between the timers and the styles) first ticks the widgets that asked for ticks
-/// (Widget::startTicking), then advances every instance by dt * timeScale(), then runs the
+/// (Widget::startTicking), then advances every instance by dt * timeScale() times the subtree
+/// time scale of the widget it was started on (Widget::setTimeScale, effectiveTimeScale), then
+/// runs the
 /// onFinish callbacks of the instances that ended, in end order, inside a DispatchGuard. A
 /// throwing callback propagates from update() and the remaining callbacks run in the next update.
 /// Callbacks may start, stop and destroy anything; instances started from a callback, a tick or a
@@ -264,14 +266,16 @@ public:
     void stopAll(Widget& target);
     /// How many instances run (not ended; paused and delayed ones included).
     std::size_t running() const;
-    /// Scales the time every update gives instances and ticks. Default 1; 0 freezes them (no
+    /// Scales the time every update gives instances and ticks, on top of each subtree's
+    /// Widget::setTimeScale (Widget::effectiveTimeScale). Default 1; 0 freezes them (no
     /// redraws). A NaN, negative or infinite value is ignored. One update gives at most 1e9
     /// seconds, so a huge dt times a huge scale stays finite.
     void setTimeScale(float s);
     float timeScale() const;
 
     /// The longest an exit animation (Widget::remove, Widget::setVisible(false)) may run, in
-    /// animation time (dt * timeScale()): it then ends Completed, its values restored.
+    /// animation time (dt * the exiting widget's effectiveTimeScale()): it then ends Completed,
+    /// its values restored. A frozen subtree's exit waits with it.
     static constexpr float kMaxExitSeconds = 5.f;
 
     /// Counters for tests and profiling.

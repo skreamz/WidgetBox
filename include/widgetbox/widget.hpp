@@ -723,6 +723,23 @@ public:
     /// time-driven effect, or an animated skin (a sprite sheet still changing frames, while it is
     /// drawn and painted).
     bool isTicking() const;
+    /// Scales the animation time of this widget's subtree: its ticks and onTick dt, its animation
+    /// instances (those started on a widget of the subtree, theme triggers included), its exits
+    /// (an exit ghost plays on), its TransientLayers, and its style and theme transitions. Scales
+    /// multiply down the tree (effectiveTimeScale). Default 1; 0 freezes the subtree, which then
+    /// requests no redraws and does not count in Context::timeUntilNextTimer. A NaN, negative or
+    /// infinite value counts as 0 (an infinite one is not a huge speed-up). Timers
+    /// (Context::addTimer, wb::Timer) are never scaled. A widget moved out of a frozen subtree
+    /// runs again at once. Requests a redraw when the value changes. Returns *this.
+    Widget& setTimeScale(float s);
+    /// The scale setTimeScale set (after the NaN, negative and infinite rule): 1 by default.
+    float timeScale() const { return timeScale_; }
+    /// The scale this widget's animation time runs at: the product of timeScale() over this
+    /// widget and its ancestors, times Animator::timeScale() (1 outside a window). Always finite
+    /// (a product too large for a float is FLT_MAX). Style and theme transitions use the product
+    /// without the Animator's scale, as they always have. Cached: O(1) unless the subtree's
+    /// scale or its place in the tree changed.
+    float effectiveTimeScale() const;
     /// The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
     /// root first: maps this widget's frame to window layout units. Identity when no widget of
     /// the chain is transformed. O(depth).
@@ -1069,8 +1086,8 @@ public:
     Signal<bool> hoverChanged;
 
     /// A per-frame handler without a subclass: fn(dt) runs in every Context::update through the
-    /// base tick() (same dt and rules as tick: seconds scaled by Animator::timeScale(), not while
-    /// the time scale is 0) and keeps running while it returns true. Setting a handler starts
+    /// base tick() (same dt and rules as tick: seconds scaled by effectiveTimeScale(), not while
+    /// it is 0) and keeps running while it returns true. Setting a handler starts
     /// ticking; on a widget in no window yet (a constructor) it starts when the widget is added
     /// to one. Once it returns false it is removed; call onTick again for a new run. An empty fn
     /// removes the handler. The handler may remove its own widget (removal is deferred) or set
@@ -1080,9 +1097,9 @@ public:
 
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
-    /// animation step, inside a DispatchGuard, with dt * Animator::timeScale(); not while the
-    /// time scale is 0) until it returns false, and each update in which a tick ran requests a
-    /// redraw. Idempotent while ticking; call it again to tick again after tick returned false.
+    /// animation step, inside a DispatchGuard, with dt * effectiveTimeScale(), the Animator's
+    /// scale times the subtree's (setTimeScale); not while that is 0) until it returns false,
+    /// and each update in which a tick ran requests a redraw. Idempotent while ticking; call it again to tick again after tick returned false.
     /// Does nothing for a widget in no window (call it once the widget is in one). A destroyed
     /// widget is never ticked. tick is user code: it may remove widgets (deferred), start
     /// animations and throw (the exception propagates from update()).
@@ -1090,11 +1107,11 @@ protected:
     /// the next update, its dt covering the time slept.
     void startTicking();
     /// One animation step for a widget that startTicking started: `dt` is in seconds, already
-    /// scaled by Animator::timeScale(). Return true to keep ticking. The base runs the onTick
+    /// scaled by effectiveTimeScale(). Return true to keep ticking. The base runs the onTick
     /// handler, if one is set, and returns its answer; with none it returns false.
     virtual bool tick(float dt);
     /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
-    /// ticks until `seconds` of animation time (dt * timeScale) have passed, then ticks once with
+    /// ticks until `seconds` of animation time (dt * effectiveTimeScale()) have passed, then ticks once with
     /// a dt covering the whole wait. Meanwhile the widget requests no redraw and
     /// Context::timeUntilNextTimer reports the wake, so the frame clock can sleep. Call it from
     /// tick (returning true) or anywhere while ticking; does nothing while not ticking or for
@@ -1564,10 +1581,12 @@ private:
     void clearStyleOverride(std::uint8_t field);
     bool hasStyleOverride(std::uint8_t field) const;
     /// Starts a transition when the state changed, then advances it. Returns true while animating.
-    /// `th` must be theme().
-    bool updateStyle(float dt, const Theme& th);
-    /// `inherited` is the parent's theme() (null: look it up).
-    static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr);
+    /// `th` must be theme(). `frozen`: its subtree's time scale is 0, so a running transition
+    /// holds (no advance, no redraw) unless reduced motion snaps it.
+    bool updateStyle(float dt, const Theme& th, bool frozen = false);
+    /// `inherited` is the parent's theme() (null: look it up). `scale` is the parent's
+    /// subtreeTimeScale(): each widget's dt is dt * its own subtree scale.
+    static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr, float scale = 1.f);
     static void snapStyleTree(const Widget& w);
     /// Context::setTheme(t, seconds): every track blends from its current values to the theme's
     /// over `seconds` (OutCubic), with the layout values taken at once. `th` must be theme().
@@ -1651,6 +1670,16 @@ private:
     void markThemeChanged(bool signal = true);
     /// Set by setFixedTextSize (fixedTextSize() is this or an ancestor's).
     bool fixedTextSize_ = false;
+    /// setTimeScale (finite, >= 0).
+    float timeScale_ = 1;
+    /// subtreeTimeScale's cache. A stale widget's descendants are all stale (computing one
+    /// computes its ancestors first), so invalidateTimeScale stops at a stale one.
+    mutable float subtreeTimeScale_ = 1;
+    mutable bool timeScaleStale_ = true;
+    /// The product of timeScale() over this widget and its ancestors (finite; FLT_MAX at most).
+    float subtreeTimeScale() const;
+    /// Marks this widget's and its descendants' cached subtreeTimeScale stale.
+    void invalidateTimeScale();
     /// fixedTextSize() changed for this subtree: snaps its styles, invalidates its layout and owes
     /// it a themeChanged() call.
     void fixedTextSizeChanged();

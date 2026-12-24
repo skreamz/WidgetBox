@@ -54,6 +54,7 @@ bool Widget::removalPendingFor(const Widget& w) const {
 
 void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appear) {
     child->parent_ = this;
+    child->invalidateTimeScale();  // its subtree's product changes with the new parent
     if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
     index = std::min(index, children_.size());
@@ -1248,7 +1249,7 @@ void Widget::transitionStyleTree(Widget& w, float seconds, const Theme* inherite
     for (auto& c : w.children_) transitionStyleTree(*c, seconds, &th);
 }
 
-bool Widget::updateStyle(float dt, const Theme& th) {
+bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
     StyleState& s = style_;
     // Animated style values: the transition runs on the theme's values underneath, and the
     // overrides are written back on top whichever way this returns.
@@ -1311,13 +1312,16 @@ bool Widget::updateStyle(float dt, const Theme& th) {
         if (Context* c = context()) c->requestRedraw();
     }
     if (!s.animating) return false;
+    const Context* ctx = context();
+    const bool snap = ctx && ctx->reducedMotion();
+    // A frozen subtree (Widget::setTimeScale(0)) holds its transitions where they are, asking
+    // for no redraw; reduced motion still snaps them.
+    if (frozen && !snap) return false;
     s.elapsed += dt;
     bool relayout = false;
     // Advances one track on its own duration, or a theme transition's (with OutCubic). A
     // non-positive or NaN duration snaps, and so does every track under reduced motion. The
     // layout fields are compared before the new value replaces the old (no copy of the old style).
-    const Context* ctx = context();
-    const bool snap = ctx && ctx->reducedMotion();
     const bool themed = s.themeSeconds > 0.f;
     auto advance = [&](StyleTrack& t) {
         if (!t.animating) return;
@@ -1347,10 +1351,14 @@ bool Widget::updateStyle(float dt, const Theme& th) {
     return s.animating;
 }
 
-bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
+bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited, float scale) {
     // The theme passed down is what theme() would find, without walking the ancestors again.
     const Theme& th = w.theme_ ? *w.theme_ : inherited && !w.themeSource() ? *inherited : w.theme();
-    bool animating = w.updateStyle(dt, th);
+    // The subtree time scale (Widget::setTimeScale), without the Animator's: style and theme
+    // transitions have never followed Animator::timeScale().
+    float sub = scale * w.timeScale_;
+    if (!std::isfinite(sub)) sub = std::numeric_limits<float>::max();
+    bool animating = w.updateStyle(dt * sub, th, !(sub > 0));
     // A snap (this one or a lazy one since the last update) asked to restart the instances its
     // triggers started: queued for the style phase that follows the walk.
     if (w.visual_ && w.visual_->restartPending) {
@@ -1358,7 +1366,7 @@ bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited) {
         if (Context* c = w.context(); c && w.visual_->triggerInstances > 0)
             c->animator().core().restarts.push_back(&w);
     }
-    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th);
+    for (auto& c : w.children_) animating |= updateStyleTree(*c, dt, &th, sub);
     return animating;
 }
 

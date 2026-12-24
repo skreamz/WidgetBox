@@ -1327,7 +1327,9 @@ public:
     void cancelTimer(TimerId id);
     /// Seconds until the earliest due time, clamped to >= 0, or nullopt when there are no timers
     /// and no animation work. Animations count too: a delayed instance's start (its remaining
-    /// delay / timeScale; none while the time scale is 0), and 0 while an instance runs past its
+    /// delay / timeScale, the Animator's times its subtree's (Widget::effectiveTimeScale); none
+    /// while that is 0, so a frozen subtree's ticks and instances keep nothing awake; timers stay
+    /// unscaled), and 0 while an instance runs past its
     /// delay or an onFinish callback is due. Animated skins count on the frame clock, whatever
     /// the time scale: the time to the earliest next frame change of a painted sprite sheet. So
     /// a host may sleep until then.

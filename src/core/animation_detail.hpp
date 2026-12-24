@@ -380,6 +380,10 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // the earliest delayed start, or 0 when an instance runs past its delay or a callback is
     // due. Nullopt when nothing waits (or the time scale is 0 and no callback is due).
     std::optional<double> nextWork() const;
+    // The subtree time scale (Widget::setTimeScale) of the widget an instance belongs to: the
+    // widget a stagger was started on, else its first live target (the started widget, unless
+    // it is gone); 1 when every one is gone.
+    static double ownerScale(const Instance& in);
 
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation,
                           Animator::StartOptions options);
