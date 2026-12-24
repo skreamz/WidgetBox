@@ -88,7 +88,7 @@ area.scrollTo({0, 1200}, wb::ScrollAnimation{0.5f, wb::Ease::InOutCubic});
 pressed while one runs goes a page past where it was heading, so quick presses add up.
 
 The reveals the toolkit makes by itself stay instant even with smooth scrolling on. Those are a
-caret move in a text editor, focus following Tab or the arrows, a selection moved by the arrow
+caret move, an edit or an undo in a text editor, focus following Tab or the arrows, a selection moved by the arrow
 keys, a scrollbar track click, keyboard avoidance and the accessibility scroll actions.
 
 One motion owns the offset at a time:

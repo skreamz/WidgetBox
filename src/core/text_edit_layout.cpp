@@ -1110,6 +1110,11 @@ Vec2 TextEdit::Impl::revealOffset(const Reveal& rv, Vec2 off, float vw, float vh
     return off;
 }
 
+void TextEdit::Impl::revealInstant(TextPosition p) {
+    reveal = Reveal{doc->clamp(p), false, false, RevealAlign::Nearest, false};
+    self.invalidateLayout();
+}
+
 void TextEdit::Impl::revealCaret() {
     reveal = Reveal{sels[primary].caret, trailing[primary] != 0, !preedit.empty()};
     self.invalidateLayout();

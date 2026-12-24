@@ -727,8 +727,9 @@ bool Widget::translateChildren(Vec2 delta) {
 namespace {
 // Whether the scrollIntoView running now animates (UI thread only), and how many toolkit reveals
 // (scrollIntoViewInstant) enclose it.
-bool gRevealAnimates = false;
-int gInstantReveals = 0;
+// Per thread: Contexts may run on different threads (as focus.cpp's gRoutedKey).
+thread_local bool gRevealAnimates = false;
+thread_local int gInstantReveals = 0;
 }  // namespace
 
 bool detail::revealAnimates() { return gRevealAnimates; }

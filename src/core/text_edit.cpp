@@ -974,7 +974,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     trailing.assign(sels.size(), 0);
     normalize();
     doc->setUndoSelectionsAfter(sels);
-    self.revealPosition(sels[primary].caret);
+    revealInstant(sels[primary].caret);
     restartBlink();
     self.invalidatePaint();
     editedPending = true;
@@ -1193,7 +1193,7 @@ bool TextEdit::Impl::undoRedo(bool redo) {
     sticky.assign(sels.size(), kUnset);
     trailing.assign(sels.size(), 0);
     normalize();
-    self.revealPosition(sels[primary].caret);
+    revealInstant(sels[primary].caret);
     restartBlink();
     self.invalidatePaint();
     return true;
@@ -2801,7 +2801,7 @@ bool TextEdit::performAccessibilityAction(AccessAction action, const AccessArgs&
             };
             const TextSelection s{positionAt(args.selectionStart), positionAt(args.selectionEnd)};
             setSelection(s);
-            revealPosition(s.caret);
+            d.revealInstant(s.caret);
         });
         return true;
     }

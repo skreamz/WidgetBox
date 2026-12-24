@@ -1251,6 +1251,9 @@ struct TextEdit::Impl {
     Vec2 revealOffset(const Reveal& rv, Vec2 off, float vw, float vh);
     // Reveals the primary caret (inside the preedit while composing) at the next arrange.
     void revealCaret();
+    // The editor's own reveal of p (an edit, undo, a plug-in edit, accessibility): Nearest and
+    // instant, whatever smooth scrolling says (revealPosition is the app's, which may animate).
+    void revealInstant(TextPosition p);
     void dropLayouts();
     float scale() const;
     float lineHeight() const;

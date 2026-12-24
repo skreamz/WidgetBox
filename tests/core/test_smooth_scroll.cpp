@@ -7,7 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/easing.hpp"
 #include "widgetbox/item_model.hpp"
@@ -372,6 +374,51 @@ TEST_CASE("smooth scrolling animates scrollToIndex and Page Down, not a caret mo
         f.ctx.update(0);
         CHECK_FALSE(f.te.scrollAnimating());
         CHECK(f.y() > target);
+    }
+}
+
+TEST_CASE("the editor's own reveals stay instant under smooth scrolling") {
+    EditFixture f;
+    f.te.setSmoothScrolling(true);
+    f.te.focus();
+    f.ctx.update(0);
+    sendKey(f.ctx, f.win, Key::End, {.ctrl = true, .primary = true});  // a caret move: instant
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.te.scrollAnimating());
+    const float bottom = f.y();
+    REQUIRE(bottom > 0);
+    SUBCASE("Enter at the last visible line") {
+        sendKey(f.ctx, f.win, Key::Enter);
+        CHECK_FALSE(f.te.scrollAnimating());
+        CHECK(f.y() > bottom);  // already at the new end
+    }
+    SUBCASE("undo") {
+        sendKey(f.ctx, f.win, Key::Enter);
+        f.te.setScrollOffset({0, 0});
+        f.ctx.update(0);
+        REQUIRE(f.y() == 0);
+        f.te.undo();
+        f.ctx.update(0);
+        CHECK_FALSE(f.te.scrollAnimating());
+        CHECK(f.y() == bottom);
+    }
+    SUBCASE("the accessibility SetSelection action") {
+        wb::test::RecordingAccessBridge bridge;
+        f.ctx.setAccessibilityBridge(&bridge);
+        f.ctx.setScreenReaderActive(true);
+        f.te.setScrollOffset({0, 0});
+        f.ctx.update(0);
+        f.ctx.render();
+        f.ctx.update(0);
+        REQUIRE(f.y() == 0);
+        wb::AccessArgs sel;
+        sel.selectionStart = static_cast<int>(f.te.text().size());
+        sel.selectionEnd = sel.selectionStart;
+        REQUIRE(f.ctx.requestAccessibilityAction({f.te.serial(), 0}, wb::AccessAction::SetSelection, sel));
+        f.ctx.update(0);
+        CHECK_FALSE(f.te.scrollAnimating());
+        CHECK(f.y() == bottom);
+        f.ctx.setAccessibilityBridge(nullptr);
     }
 }
 
