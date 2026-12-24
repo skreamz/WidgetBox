@@ -3,6 +3,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,13 +12,17 @@
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/grid_view.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/screen_stack.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
+#include "widgetbox/list_view.hpp"
 
 namespace {
 
@@ -522,4 +528,85 @@ TEST_CASE("a feedback handler may destroy the widget") {
     pointer(f.ctx, f.win, PointerAction::Move, h.bounds().center());
     f.ctx.update(0);
     CHECK(f.col.children().empty());
+}
+
+TEST_CASE("item-view keyboard moves emit FocusMove") {
+    Fixture f;
+    auto& list = f.col.add<wb::ListView>();
+    list.setRowHeight(20);
+    list.layout().preferred = wb::Size{200, 100};
+    list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"a", "b"}));
+    f.ctx.update(0);
+    list.focus();
+    auto moves = [&] {
+        std::size_t n = 0;
+        for (const Entry& e : f.log)
+            if (e.first == UiFeedback::FocusMove) {
+                CHECK(e.second == &list);
+                ++n;
+            }
+        return n;
+    };
+    // No current row yet: Down picks the first, Down the second, Down at the last row changes nothing.
+    key(f.ctx, f.win, Key::Down);
+    key(f.ctx, f.win, Key::Down);
+    key(f.ctx, f.win, Key::Down);
+    CHECK(list.currentIndex() == std::optional<std::size_t>{1});
+    CHECK(moves() == 2);
+    f.log.clear();
+    // The D-pad moves it too.
+    pad(f.ctx, f.win, GamepadButton::DPadUp);
+    CHECK(list.currentIndex() == std::optional<std::size_t>{0});
+    CHECK(moves() == 1);
+    const wb::ItemKey first = *list.current();
+    f.log.clear();
+    // A pointer click and a programmatic setCurrent move it without FocusMove.
+    const wb::Rect b = list.bounds();
+    pointer(f.ctx, f.win, PointerAction::Down, {b.x + 10, b.y + 30});
+    pointer(f.ctx, f.win, PointerAction::Up, {b.x + 10, b.y + 30});
+    CHECK(list.currentIndex() == std::optional<std::size_t>{1});
+    list.setCurrent(first);
+    CHECK(list.currentIndex() == std::optional<std::size_t>{0});
+    f.ctx.update(0);
+    CHECK(moves() == 0);
+    f.log.clear();
+
+    // A GridView: Right, Right, then Right at the last cell gives 2.
+    auto& grid = f.col.add<wb::GridView>();
+    grid.setCellSize({40, 40});
+    grid.layout().preferred = wb::Size{200, 100};
+    grid.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"x", "y"}));
+    f.ctx.update(0);
+    grid.focus();
+    key(f.ctx, f.win, Key::Right);
+    key(f.ctx, f.win, Key::Right);
+    key(f.ctx, f.win, Key::Right);
+    std::size_t gridMoves = 0;
+    for (const Entry& e : f.log)
+        if (e.first == UiFeedback::FocusMove && e.second == &grid) ++gridMoves;
+    CHECK(gridMoves == 2);
+}
+
+TEST_CASE("error feedback on a rejected TextEdit edit") {
+    Fixture f;
+    auto& te = f.col.add<wb::TextEdit>();
+    te.layout().preferred = wb::Size{200, 100};
+    te.setInputFilter([](char32_t) { return false; });
+    int rejected = 0;
+    te.rejected.connect([&] { ++rejected; });
+    f.ctx.update(0);
+    te.focus();
+    f.ctx.update(0);
+    type(f.ctx, f.win, "a");
+    CHECK(rejected == 1);
+    CHECK(f.log == Log{{UiFeedback::Error, &te}});
+    // A handler that removes the editor: rejected is not emitted on a destroyed one.
+    auto destroy = f.ctx.feedback.connect([](UiFeedback, wb::Widget* w) {
+        if (w) w->remove(wb::Transition::Immediate);
+    });
+    bool gone = false;
+    te.destroyed.connect([&] { gone = true; });
+    type(f.ctx, f.win, "b");
+    f.ctx.update(0);
+    CHECK(gone);
 }

@@ -378,7 +378,10 @@ bool GridView::handleEvent(const Event& e) {
         case GamepadButton::DPadDown: k = Key::Down; break;
         default: break;
         }
-        if (k != Key::Unknown) return handleItemKey(KeyEvent{k, true, false, {}});
+        if (k != Key::Unknown) {
+            const KeyMove nav(*this);
+            return handleItemKey(KeyEvent{k, true, false, {}});
+        }
     }
     return ItemView::handleEvent(e);
 }

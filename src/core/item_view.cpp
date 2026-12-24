@@ -11,6 +11,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
@@ -1200,8 +1201,11 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
 }
 
 void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool animate) {
+    // Only the first move of a key or button counts as the user's (a handler's is code).
+    const bool byKey = std::exchange(keyMove_, false);
     if (count_ == 0) return;
     index = std::min(index, count_ - 1);
+    const bool moved = byKey && index != cur_;
     bool changed = false;
     const bool multi = mode_ == SelectionMode::Multi;
     if (mode_ == SelectionMode::NoSelection) {
@@ -1216,6 +1220,9 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool ani
     cur_ = index;
     requestReveal(index, RevealAlign::Nearest, animate);
     announce(changed);
+    // Last (the event's dispatch scope keeps this alive through announce's handlers).
+    if (moved)
+        if (Context* c = context()) c->emitFeedback(UiFeedback::FocusMove, this);
 }
 
 void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
@@ -1285,10 +1292,14 @@ bool ItemView::handleEvent(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         // Only while the view itself has focus: keys bubbling from a delegate's field are the
         // field's, then ScrollArea's.
-        if (k->down && hasFocus() && handleKeyDown(*k)) return true;
+        if (k->down && hasFocus()) {
+            const KeyMove nav(*this);
+            if (handleKeyDown(*k)) return true;
+        }
         return ScrollArea::handleEvent(e);
     }
     if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && hasInputFocus() && count_ > 0) {
+        const KeyMove nav(*this);
         const bool has = cur_ < count_;
         switch (g->button) {
         case GamepadButton::A:

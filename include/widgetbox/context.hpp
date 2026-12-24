@@ -79,13 +79,14 @@ enum class TimerId : std::uint64_t { Invalid = 0 };
 ///   steps too) or accessibility increment, and during a drag or scrub of a stepped one each time
 ///   it lands on another step.
 /// - FocusMove: keyboard or gamepad navigation (Tab, arrows, D-pad, a menu's own keys, a player's
-///   D-pad) moves focus to another widget; pointer and code focus do not count.
+///   D-pad) moves focus to another widget, or moves an item view's current item to another
+///   (with the view); pointer and code focus, and pointer or code current-item moves, do not count.
 /// - Back: a back input (Escape, Key::Back, gamepad B) that a widget consumed: a ScreenStack pop,
 ///   a Dialog's reject, a popup's dismissal by key. An unhandled one (Window::backRequested) is not.
 /// - Open and Close: a dismissible Popup (a Menu, a Dropdown's list) or a Dialog opens or closes,
 ///   or a screen is pushed onto or leaves a ScreenStack (one Close for a popTo; a replace is a
 ///   Close then an Open). Popups closing because their owner closes add no Close of their own.
-/// - Error: a refused edit (TextField `rejected`) or a commit that is refused (a NumberField or
+/// - Error: a refused edit (TextField or TextEdit `rejected`) or a commit that is refused (a NumberField or
 ///   ColorPicker hex entry that does not evaluate and reverts).
 enum class UiFeedback : std::uint8_t { Hover, Activate, Toggle, Step, FocusMove, Back, Open, Close, Error };
 

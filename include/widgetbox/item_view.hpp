@@ -554,6 +554,17 @@ protected:
     /// A keyboard move to `index`: current, then the selection by the modifiers; reveals it
     /// (animated under smooth scrolling when `animate`: the page keys, Home and End).
     void moveCurrent(std::size_t index, bool shift, bool primary, bool animate = false);
+    /// Marks a keyboard or gamepad input being handled (ItemView's and subclasses' handleEvent):
+    /// the first moveCurrent it reaches that changes the current item emits UiFeedback::FocusMove
+    /// with this view, once the move is announced. Pointer and programmatic moves emit none.
+    struct KeyMove {
+        ItemView& view;  ///< the view whose next moveCurrent is a key or button move
+        /// Sets the flag; the destructor clears it.
+        explicit KeyMove(ItemView& v) : view(v) { view.keyMove_ = true; }
+        ~KeyMove() { view.keyMove_ = false; }
+        KeyMove(const KeyMove&) = delete;
+        KeyMove& operator=(const KeyMove&) = delete;
+    };
     /// scrollToIndex's request; `animate` false keeps it instant whatever smooth scrolling says
     /// (the view's own reveals: a current row kept in view).
     void requestReveal(std::size_t index, RevealAlign align, bool animate);
@@ -729,6 +740,7 @@ private:
     void emitActivated(ItemKey key);
 
     SelectionMode mode_ = SelectionMode::Single;
+    bool keyMove_ = false;  ///< set by KeyMove, taken by the first moveCurrent
     ItemSelection selection_;
     std::size_t cur_ = npos;  ///< the current row's index
     std::size_t anchor_ = npos;

@@ -1204,7 +1204,11 @@ bool TextEdit::Impl::undoRedo(bool redo) {
 void TextEdit::Impl::flushEdited() {
     const std::weak_ptr<int> token = alive;
     if (std::exchange(editedPending, false)) self.edited.emit();
-    if (!token.expired() && std::exchange(rejectedPending, false)) self.rejected.emit();
+    if (!token.expired() && std::exchange(rejectedPending, false)) {
+        // Error, then rejected unless a handler destroyed the editor.
+        if (Context* c = self.context()) c->emitFeedback(UiFeedback::Error, &self);
+        if (!token.expired()) self.rejected.emit();
+    }
 }
 
 // ---- IME composition --------------------------------------------------------------------------
@@ -1831,7 +1835,10 @@ bool TextEdit::handleEvent(const Event& e) {
         if (!token.expired() && pointerMove) pointerMoved.emit(pointerAt);
         if (!token.expired() && selectionMoved) selectionChanged.emit();
         if (wasEdited && !token.expired()) edited.emit();
-        if (wasRejected && !token.expired()) rejected.emit();
+        if (wasRejected && !token.expired()) {
+            if (Context* c = context()) c->emitFeedback(UiFeedback::Error, this);
+            if (!token.expired()) rejected.emit();
+        }
         if (foldsInput && !token.expired()) foldsChanged.emit();
     } catch (...) {
         emitPress();
