@@ -10,6 +10,7 @@
 #include "widgetbox/animation.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/screen_stack.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
@@ -699,4 +700,62 @@ TEST_CASE("a Theme ghost of a translucent screen keeps the screens below shown o
         CHECK_FALSE(base.visible());
         CHECK(paintsOfBase() == 0);
     }
+}
+
+TEST_CASE("a translucent push closes the popups anchored in the screens it shows below") {
+    Fixture f;
+    auto& hud = f.stack.push<Screen>(2);
+    f.ctx.update(0);
+    auto& menu = f.win.overlay().add<wb::Popup>();
+    menu.add<wb::Button>("entry");
+    int closed = 0;
+    menu.onClosed([&closed] { ++closed; });
+    menu.open(*hud.items[0]);
+    f.ctx.update(0);
+    REQUIRE(menu.isOpen());
+
+    auto& pause = f.stack.pushWith<Screen>(ScreenOptions{.coversBelow = false, .pauseBelow = true}, 1);
+    CHECK(menu.isOpen());  // no user code in the push: the close waits for the update
+    f.ctx.update(0);
+    CHECK_FALSE(menu.isOpen());
+    CHECK(closed == 1);
+    CHECK(hud.visible());
+    CHECK(hud.timeScale() == 0.f);
+
+    // One Escape pops the pause screen (no popup takes it first).
+    key(f.ctx, f.win, Key::Escape);
+    CHECK(f.stack.depth() == 1);
+    CHECK(f.stack.top() == &hud);
+    (void)pause;
+
+    // A popup anchored in the top screen itself stays open under a translucent push's own top.
+    auto& over = f.stack.pushWith<Screen>(ScreenOptions{.coversBelow = false}, 1);
+    f.ctx.update(0);
+    menu.open(*over.items[0]);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(menu.isOpen());
+}
+
+TEST_CASE("replace emits pushed for the new screen when a popped handler pushes another") {
+    Fixture f;
+    f.stack.push<Screen>(1);
+    f.ctx.update(0);
+    std::vector<std::pair<std::string, wb::Widget*>> log;
+    wb::Widget* c = nullptr;
+    f.stack.popped.connect([&](wb::Widget& w) {
+        log.emplace_back("popped", &w);
+        if (!c) c = &f.stack.push<Screen>(1);
+    });
+    f.stack.pushed.connect([&](wb::Widget& w) { log.emplace_back("pushed", &w); });
+    auto conn = f.ctx.feedback.connect([&](wb::UiFeedback fb, wb::Widget* w) {
+        if (fb == wb::UiFeedback::Open) log.emplace_back("Open", w);
+    });
+    wb::Widget* a = f.stack.top();
+    auto& b = f.stack.replace<Screen>(2);
+    REQUIRE(c);
+    CHECK(f.stack.top() == c);
+    CHECK(f.stack.depth() == 2);
+    using Log = std::vector<std::pair<std::string, wb::Widget*>>;
+    CHECK(log == Log{{"popped", a}, {"Open", c}, {"pushed", c}, {"Open", &b}, {"pushed", &b}});
 }

@@ -55,9 +55,13 @@ struct ScreenOptions {
     /// Played when this screen leaves the top by pop() or popTo() instead of the stack's
     /// transition().
     std::optional<ScreenTransition> exit = std::nullopt;
-    /// Freezes the screens shown below this one (Widget::setTimeScale(0)) while it is on the
-    /// stack above them, a pause menu over a HUD; each gets its previous scale back when this
-    /// screen leaves, or when the frozen screen itself leaves the stack or starts an exit.
+    /// Freezes (Widget::setTimeScale(0)) the screen directly below this one and that screen's
+    /// translucent chain, down to and including the first screen that covers, while this one
+    /// is on the stack above them, whether or not it shows them: a pause menu over a HUD, or a
+    /// covering pause menu over the game it hides. They stay frozen under further screens
+    /// pushed over this one. Each gets its previous scale back when this screen leaves, or when
+    /// the frozen screen itself leaves the stack or starts an exit; a non-zero scale its owner
+    /// set while it was frozen is kept.
     bool pauseBelow = false;
 };
 
@@ -70,9 +74,11 @@ struct ScreenOptions {
 /// (Transition::Immediate), keep their state, and are neither laid out nor painted. A
 /// translucent top (ScreenOptions::coversBelow false) keeps the screens below it shown, down to
 /// and including the first that covers: they are laid out and painted under it but take no
-/// pointer input and no focus (as an exiting screen), and with ScreenOptions::pauseBelow their
-/// time scale is 0. While a transition runs, the screens the leaving screen showed below it
-/// stay shown until it ends.
+/// pointer input and no focus (as an exiting screen). Popups anchored in them close after the
+/// update's last layout round, as they do under a covering screen. ScreenOptions::pauseBelow
+/// sets the time scale of the screen below the pausing one and of its translucent chain to 0,
+/// whether that screen is shown or hidden. While a transition runs, the screens the leaving
+/// screen showed below it stay shown until it ends.
 ///
 /// Focus: a screen pushed without a focus group gets FocusGroup{} (remembering), so its focus
 /// memory lives on the screen. Push and pop focus the new top through Widget::enterFocus(): a
@@ -224,8 +230,11 @@ private:
 
     void pushScreen(Widget& screen, bool owned, ScreenOptions options);
     void replaceScreen(Widget& screen, bool owned, ScreenOptions options);
-    /// While screen is still the top child: UiFeedback::Open, then `pushed` (user code).
-    void emitPushed(Widget& screen);
+    /// While screen is still the top child (`replacing`: still on the stack, which a popped
+    /// handler that pushed another keeps it): UiFeedback::Open, then `pushed` (user code).
+    void emitPushed(Widget& screen, bool replacing = false);
+    /// Queues an auto-close for every open popup of the window anchored in `screen`.
+    void closePopupsIn(Widget& screen);
     /// push(Widget&)'s checks and move: whether `screen` is now a child ready to go on the stack.
     bool adopt(Widget& screen);
     /// Pops entries [keep, depth) (keep >= 1).

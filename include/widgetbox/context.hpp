@@ -583,6 +583,7 @@ private:
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
     friend struct detail::InputBlockHook;  // a system dialog over the window blocks its input
+    friend class ScreenStack;  // closes the popups of a screen shown under a translucent one
     /// @endcond
     friend class WorldScreen;           // enterFocus shows the focus ring
     /// @cond WB_INTERNAL

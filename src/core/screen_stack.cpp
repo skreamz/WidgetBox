@@ -9,6 +9,7 @@
 
 #include "access_tree_builder.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/popup.hpp"
 
 namespace wb {
 
@@ -118,11 +119,15 @@ void ScreenStack::pushScreen(Widget& screen, bool owned, ScreenOptions options) 
     emitPushed(screen);
 }
 
-void ScreenStack::emitPushed(Widget& screen) {
-    // Last: user code. The caller's scope keeps the screen alive; each signal checks again.
-    if (screen.parent() != this || top() != &screen) return;
+void ScreenStack::emitPushed(Widget& screen, bool replacing) {
+    // Last: user code. The caller's scope keeps the screen alive; each signal checks again. A
+    // replacing screen that a popped handler pushed another over is still announced.
+    auto announced = [&] {
+        return screen.parent() == this && (replacing ? indexOnStack(&screen) != npos : top() == &screen);
+    };
+    if (!announced()) return;
     if (Context* c = context()) c->emitFeedback(UiFeedback::Open, &screen);
-    if (screen.parent() == this && top() == &screen) pushed.emit(screen);
+    if (announced()) pushed.emit(screen);
 }
 
 void ScreenStack::replaceScreen(Widget& screen, bool owned, ScreenOptions options) {
@@ -156,7 +161,7 @@ void ScreenStack::replaceScreen(Widget& screen, bool owned, ScreenOptions option
     }
     syncShown();
     invalidateLayout();
-    emitPushed(screen);
+    emitPushed(screen, true);
 }
 
 bool ScreenStack::pop() {
@@ -239,10 +244,26 @@ std::size_t ScreenStack::chainStart(std::size_t k) const {
 void ScreenStack::release(Entry& e) {
     if (e.paused) {
         e.paused = false;
-        // A scale its owner changed meanwhile is kept.
+        // A non-zero scale its owner set while it was frozen is kept.
         if (e.widget->timeScale() == 0.f) e.widget->setTimeScale(e.savedScale);
     }
     e.widget->setInputExcluded(false);
+}
+
+void ScreenStack::closePopupsIn(Widget& screen) {
+    // Shown under a translucent top, as a hidden screen would: its popups close after the
+    // update's last layout round (an auto-close, so no user code runs here).
+    Window* const win = window();
+    if (!win) return;
+    bool any = false;
+    for (Popup* p : win->popups_) {
+        const Widget* a = p->isOpen() ? p->anchor() : nullptr;
+        if (a && (a == &screen || screen.isAncestorOf(*a))) {
+            win->markAutoClose(*p, true);
+            any = true;
+        }
+    }
+    if (any) invalidateLayout();
 }
 
 void ScreenStack::syncShown() {
@@ -259,6 +280,7 @@ void ScreenStack::syncShown() {
         Widget& w = *screens_[i].widget;
         if (&w == ex) continue;
         if (i >= lowest) {
+            if (!w.inputExcluded_) closePopupsIn(w);
             w.setInputExcluded(true);  // drawn under the top, never hit or focused
             if (!w.visible()) w.setVisible(true, Transition::Immediate);
         } else {
@@ -271,7 +293,8 @@ void ScreenStack::syncShown() {
 }
 
 void ScreenStack::syncPause() {
-    // Screen i is frozen when a pauseBelow screen j > i shows it: chainStart(j - 1) <= i.
+    // Screen i is frozen when a pauseBelow screen j > i is above it and i is at or above the
+    // start of the chain below j: chainStart(j - 1) <= i < j (shown or not).
     std::size_t floor = npos;
     for (std::size_t i = screens_.size(); i-- > 0;) {
         if (i + 1 < screens_.size() && screens_[i + 1].options.pauseBelow) floor = std::min(floor, chainStart(i));
