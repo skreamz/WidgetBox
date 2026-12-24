@@ -763,6 +763,7 @@ void TreeView::itemDoubleClicked(std::size_t index) {
         }
     }
     const Scope scope(*this);
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, this);
     activated.emit(key);
 }
 

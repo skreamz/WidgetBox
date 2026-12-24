@@ -224,6 +224,8 @@ private:
 
     void pushScreen(Widget& screen, bool owned, ScreenOptions options);
     void replaceScreen(Widget& screen, bool owned, ScreenOptions options);
+    /// While screen is still the top child: UiFeedback::Open, then `pushed` (user code).
+    void emitPushed(Widget& screen);
     /// push(Widget&)'s checks and move: whether `screen` is now a child ready to go on the stack.
     bool adopt(Widget& screen);
     /// Pops entries [keep, depth) (keep >= 1).

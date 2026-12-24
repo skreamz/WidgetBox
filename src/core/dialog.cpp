@@ -199,6 +199,8 @@ Dialog& Dialog::open() {
     if (Button* b = findDefault(*this, *this)) b->focus();
     if (generation_ != gen || !isOpen()) return *this;
     if (!detail::within(win->focusedWidget(), *this) && !win->focusFirstIn(*this)) focus();
+    // Last: user code (this stays alive under the guard).
+    if (generation_ == gen && isOpen()) context()->emitFeedback(UiFeedback::Open, this);
     return *this;
 }
 
@@ -219,7 +221,14 @@ void Dialog::close(int result) {
     setVisible(false, detail::overlayExit(*this) ? Transition::Animated : Transition::Immediate);
     if (generation_ != gen || isOpen()) return;  // a blurred handler re-opened it
     returnFocus(*win, focusInside);
+    if (!closeFeedback(gen)) return;
     finished.emit(result);
+}
+
+bool Dialog::closeFeedback(std::uint64_t gen) {
+    if (generation_ != gen || isOpen()) return false;  // a focus handler re-opened it
+    context()->emitFeedback(UiFeedback::Close, this);
+    return generation_ == gen && !isOpen();  // as for a re-open by a blurred handler
 }
 
 void Dialog::returnFocus(Window& win, bool focusInside) {
@@ -252,7 +261,7 @@ void Dialog::modalLost() {
     const std::uint64_t gen = generation_;
     const Widget* f = win->focusedWidget();
     returnFocus(*win, !f || Window::themeChainReaches(*f, *this));
-    if (generation_ != gen || isOpen()) return;  // a focus handler re-opened it
+    if (!closeFeedback(gen)) return;  // a focus handler re-opened it
     finished.emit(Rejected);
 }
 
@@ -263,6 +272,12 @@ void Dialog::describeAccessibility(AccessInfo& out) const {
     const bool openNow = isOpen();
     out.states.modal = openNow;
     if (openNow && escapeRejects_ && enabled()) out.actions.add(AccessAction::Dismiss);
+}
+
+void Dialog::backReject() {
+    // A consumed back input: Back, then reject()'s Close. The event's scope keeps this alive.
+    context()->emitFeedback(UiFeedback::Back, this);
+    reject();
 }
 
 bool Dialog::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
@@ -277,7 +292,7 @@ bool Dialog::handleEvent(const Event& e) {
         if (!k->down || k->mods.ctrl || k->mods.alt || k->mods.super) return false;
         if (k->key == Key::Escape || k->key == Key::Back) {
             if (!escapeRejects_ || k->mods.shift) return false;
-            if (!k->repeat) reject();
+            if (!k->repeat) backReject();
             return true;
         }
         if (k->key == Key::Enter && !k->mods.shift) {
@@ -286,14 +301,17 @@ bool Dialog::handleEvent(const Event& e) {
             if (!f || !(f == this || (detail::within(f, *this) && !usesEnter(f->role())))) return false;
             Button* b = findDefault(*this, *this);
             if (!b) return false;
-            if (!k->repeat) b->clicked.emit();
+            if (!k->repeat) {
+                context()->emitFeedback(UiFeedback::Activate, b);  // b stays alive: event scope
+                b->clicked.emit();
+            }
             return true;
         }
         return false;
     }
     if (auto* g = std::get_if<GamepadEvent>(&e); g && g->down && !g->repeat && g->button == GamepadButton::B) {
         if (!escapeRejects_) return false;
-        reject();
+        backReject();
         return true;
     }
     if (auto* p = std::get_if<PointerEvent>(&e)) {

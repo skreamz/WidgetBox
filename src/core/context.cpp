@@ -271,6 +271,7 @@ void Window::teardown() noexcept {
     afterLayout_.clear();
     resizedQueue_.clear();
     hoverQueue_.clear();
+    hoverFeedback_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;
     tooltipSpot_.reset();
@@ -565,6 +566,13 @@ void Context::haptic(HapticFeedback f) {
     } catch (...) {
         // Feedback is optional.
     }
+}
+
+void Context::emitFeedback(UiFeedback f, Widget* w) {
+    // No scope of its own: the callers hold one (or emit last), so a handler's removal of w waits
+    // for the caller's scope instead of running when this returns.
+    if (feedback.size() == 0) return;
+    feedback.emit(f, w);
 }
 
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {

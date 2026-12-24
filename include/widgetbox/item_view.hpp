@@ -725,6 +725,8 @@ private:
     bool handleKeyDown(const KeyEvent& k);
     bool typeAhead(char c);
     void activateCurrent();
+    /// UiFeedback::Activate (this view), then `activated` (key).
+    void emitActivated(ItemKey key);
 
     SelectionMode mode_ = SelectionMode::Single;
     ItemSelection selection_;

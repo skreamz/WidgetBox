@@ -115,7 +115,14 @@ void ScreenStack::pushScreen(Widget& screen, bool owned, ScreenOptions options) 
         playTransition({old, false, !covers, oldCovers, screens_.size() - 2, &screen, false, true}, t);
     syncShown();
     invalidateLayout();
-    if (screen.parent() == this && top() == &screen) pushed.emit(screen);  // last: user code
+    emitPushed(screen);
+}
+
+void ScreenStack::emitPushed(Widget& screen) {
+    // Last: user code. The caller's scope keeps the screen alive; each signal checks again.
+    if (screen.parent() != this || top() != &screen) return;
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Open, &screen);
+    if (screen.parent() == this && top() == &screen) pushed.emit(screen);
 }
 
 void ScreenStack::replaceScreen(Widget& screen, bool owned, ScreenOptions options) {
@@ -137,7 +144,10 @@ void ScreenStack::replaceScreen(Widget& screen, bool owned, ScreenOptions option
     focusTop();
     refocusPending_ = true;
     requestAfterLayout();
-    if (isChild(old.widget)) popped.emit(*old.widget);  // user code
+    if (isChild(old.widget)) {
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Close, old.widget);  // user code
+        if (isChild(old.widget)) popped.emit(*old.widget);
+    }
     if (isChild(old.widget) && indexOnStack(old.widget) == npos) {
         Widget* const to = top();
         if (to && to != old.widget)
@@ -146,7 +156,7 @@ void ScreenStack::replaceScreen(Widget& screen, bool owned, ScreenOptions option
     }
     syncShown();
     invalidateLayout();
-    if (screen.parent() == this && top() == &screen) pushed.emit(screen);  // last: user code
+    emitPushed(screen);
 }
 
 bool ScreenStack::pop() {
@@ -181,6 +191,9 @@ void ScreenStack::popAbove(std::size_t keep) {
         to->setVisible(true, showMode(t));
     }
     focusTop();
+    // One Close, for the screen that was on top (a popTo is one moment), then the signals.
+    if (isChild(gone.front().widget))
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Close, gone.front().widget);  // user code
     for (const Entry& e : gone)
         if (isChild(e.widget)) popped.emit(*e.widget);  // user code
     // The screens between the old top and the target are hidden (or shown below a translucent
@@ -384,6 +397,8 @@ void ScreenStack::arrange(Rect r) {
 
 bool ScreenStack::handleEvent(const Event& e) {
     if (!backPops_ || screens_.size() <= 1 || !isBackInput(e)) return false;
+    // A consumed back: Back, then the pop's Close. The event's scope keeps this alive.
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Back, this);
     pop();
     return true;
 }

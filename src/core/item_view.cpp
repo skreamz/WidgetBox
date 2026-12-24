@@ -1246,14 +1246,20 @@ void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
 }
 
 void ItemView::itemDoubleClicked(std::size_t index) {
-    if (index < count_) activated.emit(keyAt(index));
+    if (index < count_) emitActivated(keyAt(index));
 }
 
 void ItemView::activateCurrent() {
     if (cur_ >= count_) return;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    activated.emit(keyAt(cur_));
+    emitActivated(keyAt(cur_));
+}
+
+void ItemView::emitActivated(ItemKey key) {
+    // The key is taken first: a feedback handler may change the model.
+    if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, this);
+    activated.emit(key);
 }
 
 void ItemView::focusChanged(bool gained) {
@@ -2003,7 +2009,7 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
     switch (action) {
     case AccessAction::Activate:
         // Enter's emission (activateCurrent), for this row; the caller holds a DispatchGuard.
-        activated.emit(keyAt(index));
+        emitActivated(keyAt(index));
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
     default: return false;

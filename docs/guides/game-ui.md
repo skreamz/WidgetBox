@@ -223,3 +223,38 @@ field_->changed.connect([this](const std::string&) { search_.restart(); });
 ```
 
 `Context::timeUntilNextTimer()` includes every pending timer, repeating ones and `wb::Timer`s too, so a host that sleeps until it (as `wb::App` does) wakes for them on time.
+
+## 11. Sounds and feedback
+
+The toolkit plays nothing, but it tells you each moment a sound (or a rumble, or a flash) belongs to: `Context::feedback` is a `Signal<UiFeedback, Widget*>`, emitted once per moment with the widget concerned (the button, the popup, the screen). Connect it once and map the moments to your own sounds; there is no backend class to write.
+
+```cpp
+ctx.feedback.connect([&](wb::UiFeedback f, wb::Widget*) {
+    switch (f) {
+    case wb::UiFeedback::Hover:
+    case wb::UiFeedback::FocusMove: audio.play(tick); break;
+    case wb::UiFeedback::Activate:
+    case wb::UiFeedback::Toggle: audio.play(click); break;
+    case wb::UiFeedback::Step: audio.play(step); break;
+    case wb::UiFeedback::Back:
+    case wb::UiFeedback::Close: audio.play(whoosh_out); break;
+    case wb::UiFeedback::Open: audio.play(whoosh_in); break;
+    case wb::UiFeedback::Error: audio.play(buzz); break;
+    }
+});
+```
+
+- **Hover:** a mouse or pen enters an enabled widget that takes activation (a button, a menu item, a focusable control), from outside it. Touch never hovers.
+- **Activate:** a button, a menu item or an item view's row is activated (a click, Enter, Space, A, or a dialog's Enter on its default button).
+- **Toggle:** a Checkbox, Radio, Switch or checkable Button changes by the user. A checkable button emits Toggle, not Activate.
+- **Step:** a Slider or NumberField moves by the user: one per key press (PageUp's ten steps included), and during a drag or scrub of a stepped one each time it lands on another step.
+- **FocusMove:** keyboard or gamepad navigation moves focus (Tab, the arrows, the D-pad, a menu's own keys, a player's D-pad). Pointer focus and code focus (a menu focusing its first item as it opens, a dialog focusing its default button, focus returning after a close) do not count.
+- **Back:** a back input (Escape, Back, gamepad B) that something consumed: a `ScreenStack` pop, a dialog's reject, a popup's dismissal. A back that nothing used goes to `Window::backRequested` instead, and emits no Back.
+- **Open and Close:** a dismissible popup (a menu, a dropdown's list) or a dialog opens or closes, or a screen is pushed or leaves the stack. A `popTo` is one Close (for the old top), a `replace` a Close and then an Open. A menu chain closing with its submenus open is one Close, the root's. Tooltips emit nothing.
+- **Error:** a text edit the field refused (`TextField::rejected`: a filtered character, the max length, the validator) and a commit that is refused (a NumberField entry that does not evaluate and reverts).
+
+A back that pops a screen is a Back and then that screen's Close; a keyboard menu walk (open from the keyboard, Down, Down, Enter) is Open, FocusMove, FocusMove, Activate, Close. Play both or pick one: the moments are each emitted once, and which ones get a sound is yours to choose.
+
+The signal is emitted on the UI thread, never inside layout or paint (an auto-closed popup's Close comes with its `closed`, after the layout pass), inside a dispatch scope: a handler may run any code, and a widget it removes goes when the scope ends. A custom control emits its own moments with `ctx.emitFeedback(wb::UiFeedback::Activate, this)`.
+
+`Window::focusChanged` reports every change of the focused widget as (old, now), null included, once per change and after it. Use it for a focus highlight that follows the focus across the whole window, or to log where focus went in a test. Removing, hiding or disabling the focused widget reports the change at once, while the widget still exists.

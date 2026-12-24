@@ -220,6 +220,11 @@ private:
     void returnFocus(Window& win, bool focusInside);
     /// The window purged this open dialog from its modal stack (hidden or being removed).
     void modalLost();
+    /// Emits UiFeedback::Close unless the dialog of generation gen was re-opened; false when it
+    /// was (before or by the handler), and then `finished` is not emitted.
+    bool closeFeedback(std::uint64_t gen);
+    /// Escape, Back or B: UiFeedback::Back, then reject().
+    void backReject();
 
     /// Edges of the card a resize moves (bit set); 0 is a move.
     enum Edge : unsigned { kLeft = 1, kTop = 2, kRight = 4, kBottom = 8 };

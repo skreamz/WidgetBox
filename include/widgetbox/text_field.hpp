@@ -451,6 +451,8 @@ private:
     /// Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
     void stopHoldDrag();
     void emitChanged();
+    /// UiFeedback::Error, then `rejected` (the caller's dispatch scope keeps this alive).
+    void emitRejected();
     void ensureCaretVisible();
     void restartBlink();
     void stopBlink();

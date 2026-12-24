@@ -245,6 +245,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
         if (!x->visible()) return *this;
 
     Context::DispatchGuard guard(*context());
+    const bool wasOpen = open_;
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
         anchorGone_ = anchor.destroyed.connect([this, gone = &anchor] {
@@ -267,6 +268,8 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
     openChanged();
+    // Last (user code; this stays alive under the guard). Opening an open popup again moves it.
+    if (!wasOpen && dismissible_) context()->emitFeedback(UiFeedback::Open, this);
     return *this;
 }
 
@@ -323,6 +326,13 @@ void Popup::closeChain(bool returnFocus) {
     // A blurred handler re-opened it: it never closed, or the handler's own close() (of that
     // re-opening) already emitted closed.
     if (open_ || openGeneration_ != generation) return;
+    // Close for the popup close() was called on, not for those closing in its cascade (one
+    // moment), and not for a non-dismissible one (a tooltip). A handler re-opening it keeps
+    // the re-opening, as for blurred.
+    if (returnFocus && dismissible_) {
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Close, this);
+        if (open_ || openGeneration_ != generation) return;
+    }
     closed.emit();
     if (returnFocus && focusInside && !open_)
         if (Widget* target = focusReturnTarget()) target->focus();

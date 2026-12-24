@@ -69,6 +69,26 @@ struct ThemeReloadHook;
 /// A timer's handle (Context::addTimer). Invalid names no timer.
 enum class TimerId : std::uint64_t { Invalid = 0 };
 
+/// A moment of user interaction an app may give a sound or other feedback (Context::feedback).
+/// - Hover: a mouse or pen pointer enters an enabled widget that takes activation
+///   (Widget::takesActivation) from outside it; touch never hovers.
+/// - Activate: a Button is activated without toggling (one that toggles emits Toggle instead),
+///   or a menu item or an item view's row is activated.
+/// - Toggle: a Checkbox, Radio, Switch or checkable Button changes its checked state by the user.
+/// - Step: a Slider or NumberField moves one step by the user: once per key press (PageUp's ten
+///   steps too) or accessibility increment, and during a drag or scrub of a stepped one each time
+///   it lands on another step.
+/// - FocusMove: keyboard or gamepad navigation (Tab, arrows, D-pad, a menu's own keys, a player's
+///   D-pad) moves focus to another widget; pointer and code focus do not count.
+/// - Back: a back input (Escape, Key::Back, gamepad B) that a widget consumed: a ScreenStack pop,
+///   a Dialog's reject, a popup's dismissal by key. An unhandled one (Window::backRequested) is not.
+/// - Open and Close: a dismissible Popup (a Menu, a Dropdown's list) or a Dialog opens or closes,
+///   or a screen is pushed onto or leaves a ScreenStack (one Close for a popTo; a replace is a
+///   Close then an Open). Popups closing because their owner closes add no Close of their own.
+/// - Error: a refused edit (TextField `rejected`) or a commit that is refused (a NumberField or
+///   ColorPicker hex entry that does not evaluate and reverts).
+enum class UiFeedback : std::uint8_t { Hover, Activate, Toggle, Step, FocusMove, Back, Open, Close, Error };
+
 /// The system's dark or light appearance (Context::setSystemAppearance). Unknown: not reported.
 enum class Appearance : std::uint8_t { Unknown, Light, Dark };
 
@@ -253,6 +273,17 @@ public:
     bool requestClose();
     /// The window's focused widget, or null. Focus is per window.
     Widget* focusedWidget() const { return focused_; }
+    /// Emitted (old, now) once per change of focusedWidget(), to and from null too, after the
+    /// change: before the old widget's `blurred` and the new one's `focused`, so a handler that
+    /// moves focus again reports its own change after this one. Never emitted for a focus that
+    /// did not change. Removing, hiding or disabling the focused widget reports the change at
+    /// once, while the widget still exists. Only on the destructor path, where no user code may
+    /// run (the window's teardown), focus goes silently: the change is then reported as
+    /// (nullptr, nullptr) after the next routed event or in the next Context::update, or before
+    /// the next change's report if that comes first; none is reported once the window is being
+    /// destroyed. Runs inside a dispatch scope, never inside layout or paint, so a handler may
+    /// run any code.
+    Signal<Widget*, Widget*> focusChanged;
     /// The widget a pointer of `type` at windowPoint (layout units, the window's frame) would hit:
     /// the same hit test pointer routing uses, with hit slop (Widget::setHitSlop), render
     /// transforms, clipping and Widget::claimsPointerAt. The overlay (popups, toasts) is tried
@@ -926,6 +957,13 @@ private:
     /// the update's hover refresh. Purged like afterLayout_; hoverDue_ is the list being emitted.
     std::vector<std::pair<Widget*, bool>> hoverQueue_;
     std::vector<std::pair<Widget*, bool>> hoverDue_;
+    /// Hover feedback owed (UiFeedback::Hover), queued by setHover, emitted by emitHoverSignals.
+    /// Purged like hoverQueue_ (dropped, not moved, when a subtree changes window).
+    std::vector<Widget*> hoverFeedback_;
+    std::vector<Widget*> hoverFeedbackDue_;  ///< the list being emitted (the two swap)
+    /// Emits Context::feedback Hover for hoverFeedback_, skipping widgets that are dying,
+    /// disabled, awaiting removal or in another window. The caller holds a DispatchGuard.
+    void emitHoverFeedback();
     /// One hovered widget per window, set by mouse/pen moves and by touch while down. The
     /// pointer that set it owns it; while the owner holds a live capture, no other pointer
     /// may change it.
@@ -1061,6 +1099,21 @@ private:
     void claimHeldTouch(Widget& target, std::uint64_t id);
     Widget* focused_ = nullptr;
     bool focusAnnounced_ = false;  ///< focused_'s `focused` signal has been emitted
+    /// The focused widget was destroyed (the silent path): focusChanged is owed.
+    bool focusChangedOwed_ = false;
+    /// Emits the owed focusChanged (nullptr, nullptr), if any.
+    void emitOwedFocusChanged();
+    /// Set while a keyboard or gamepad navigation runs (NavMove): setFocus takes it, and the
+    /// first change it makes emits UiFeedback::FocusMove.
+    bool navMove_ = false;
+    /// Sets navMove_ for its lifetime (navigateTab, navigateSpatial, Menu's own navigation).
+    struct NavMove {
+        Window& w;
+        explicit NavMove(Window& win) : w(win) { w.navMove_ = true; }
+        ~NavMove() { w.navMove_ = false; }
+        NavMove(const NavMove&) = delete;
+        NavMove& operator=(const NavMove&) = delete;
+    };
     /// The player whose focus routes the event being dispatched (Widget::hasInputFocus); -1:
     /// the window focus.
     int routingPlayer_ = -1;
@@ -1281,6 +1334,16 @@ public:
     HapticsBackend* haptics() const { return haptics_; }
     void haptic(HapticFeedback f);
     ///@}
+    /// UI feedback (see UiFeedback for the moments): the toolkit emits each moment once, with the
+    /// widget concerned (the button, the popup, the screen; null when there is none), so an app
+    /// plays its own sounds with no backend. Emitted on the UI thread, outside layout and paint
+    /// (an auto-close's Close comes with its `closed`, after the layout pass), inside a dispatch
+    /// scope: a handler may run any code, remove the widget (the removal waits for the scope)
+    /// or open and close things, whose own moments it then hears.
+    Signal<UiFeedback, Widget*> feedback;
+    /// Emits `feedback` (f, w). The toolkit's widgets call it; a custom widget may too, for its
+    /// own moments. Does nothing without a connected handler.
+    void emitFeedback(UiFeedback f, Widget* w);
 
     /// Accessibility (accessibility.hpp). Host thread only.
     /// - The bridge is not owned; null clears. Detach it before the native Platform goes.

@@ -203,7 +203,7 @@ NumberField& NumberField::setPlaceholder(std::string text) {
 
 bool NumberField::keySessionStranded() const { return keySession_ && !inSession_; }
 
-void NumberField::runSession(double v) {
+void NumberField::runSession(double v, bool step) {
     if (keySessionStranded()) endKeySession(true);
     keyStart_ = value_;
     keySession_ = true;
@@ -221,6 +221,8 @@ void NumberField::runSession(double v) {
         applyPlaceholder();
     }
     showValue();
+    if (step)
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Step, this);
     valueChanged.emit(value_);
     keySession_ = false;
     editEnded.emit(true);
@@ -246,7 +248,8 @@ void NumberField::commitEntry() {
     }
     const std::optional<double> r = detail::evaluateExpression(entry);
     if (!r) {
-        showValue();  // reverts, with no signal
+        showValue();  // reverts, with no signal but the refused commit's Error
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Error, this);
         return;
     }
     const double v = normalize(*r);
@@ -263,7 +266,7 @@ void NumberField::stepBy(double delta) {
         showValue();
         return;
     }
-    runSession(v);
+    runSession(v, true);
 }
 
 void NumberField::beginScrub() {
@@ -297,6 +300,10 @@ void NumberField::scrubBy(float dxLayout, Modifiers mods) {
     if (v == value_) return;
     value_ = v;
     showValue();
+    // A stepped field's scrub lands on another step at each change (an unstepped one is
+    // continuous: no Step).
+    if (step_ > 0)
+        if (Context* c = context()) c->emitFeedback(UiFeedback::Step, this);
     valueChanged.emit(value_);
 }
 

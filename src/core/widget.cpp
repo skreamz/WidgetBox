@@ -375,6 +375,8 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         newWin->hoverQueue_.push_back(h);
         return true;
     });
+    // Owed Hover feedback is dropped: the pointer entered it in the old window.
+    std::erase_if(oldWin->hoverFeedback_, [&](const Widget* x) { return within(x, *this); });
     runWindowChanged(*this, oldWin);
     appearAfterMove(false);  // another window: it was not shown there
     return true;
