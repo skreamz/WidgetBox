@@ -635,3 +635,51 @@ TEST_CASE("reduced motion skips overlay exits") {
     CHECK(gone);
     CHECK(countExiting(*s.win) == 0);
 }
+
+TEST_CASE("an overlay exit runs on its subtree's time scale and holds at 0 until thawed") {
+    Scene s(testTheme(true));
+    auto& m = s.win->overlay().add<wb::Menu>();
+    m.addAction("Plain", [] {});
+    s.ctx.update(0);
+
+    SUBCASE("a subtree scale of 0.5 takes twice as long") {
+        m.setTimeScale(0.5f);
+        m.showBelow(*s.anchor, true);
+        s.ctx.update(0);
+        m.close();
+        REQUIRE(m.exiting());
+        s.ctx.update(0.3f);  // 0.15 s of the 0.2 s exit
+        CHECK(m.exiting());
+        CHECK(paintedAlpha(s.ctx, *s.win, kMenuBg) > 0);
+        s.ctx.update(0.15f);  // 0.225 s
+        CHECK_FALSE(m.exiting());
+        CHECK(paintedAlpha(s.ctx, *s.win, kMenuBg) == -1);
+    }
+    SUBCASE("a subtree scale of 0 holds the ghost, painted and inert, until thawed") {
+        m.setTimeScale(0.f);
+        m.showBelow(*s.anchor, true);
+        s.ctx.update(0);
+        const wb::Rect area = m.bounds();
+        m.close();
+        for (int i = 0; i < 5; ++i) s.ctx.update(1.f);  // past kMaxExitSeconds of app time
+        CHECK(m.exiting());
+        CHECK(paintedAlpha(s.ctx, *s.win, kMenuBg) == 255);
+        click(s.ctx, *s.win, area.center());
+        CHECK(s.beneathClicks == 1);  // inert: the click reaches what is beneath
+        m.setTimeScale(1.f);
+        s.ctx.update(0.25f);
+        CHECK_FALSE(m.exiting());
+        CHECK(countExiting(*s.win) == 0);
+    }
+    SUBCASE("the Animator's global scale of 0 holds it too") {
+        m.showBelow(*s.anchor, true);
+        s.ctx.update(0);
+        s.ctx.animator().setTimeScale(0.f);
+        m.close();
+        for (int i = 0; i < 5; ++i) s.ctx.update(1.f);
+        CHECK(m.exiting());
+        s.ctx.animator().setTimeScale(1.f);
+        s.ctx.update(0.25f);
+        CHECK_FALSE(m.exiting());
+    }
+}

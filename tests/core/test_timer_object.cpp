@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -292,4 +293,89 @@ TEST_CASE("timeUntilNextTimer includes repeating and Timer timers") {
     CHECK(!ctx.timeUntilNextTimer());
     t.startRepeating(0.25, [] {});
     CHECK(*ctx.timeUntilNextTimer() == doctest::Approx(0.25));
+}
+
+TEST_CASE("a one-shot Timer moved inside its own callback fires once and both destroy cleanly") {
+    wb::Context ctx;
+    auto holder = std::make_unique<wb::Timer>(ctx);
+    std::unique_ptr<wb::Timer> moved;
+    int n = 0;
+    holder->start(0.1, [&] {
+        if (++n > 1) return;
+        moved = std::make_unique<wb::Timer>(std::move(*holder));
+        CHECK_FALSE(holder->active());
+        CHECK_FALSE(moved->active());  // fired: nothing pending
+    });
+    ctx.update(0.1);
+    CHECK(n == 1);
+    REQUIRE(moved);
+    ctx.update(1.0);
+    CHECK(n == 1);
+    CHECK(!ctx.timeUntilNextTimer());
+    holder.reset();
+    moved->restart();  // the moved-to Timer kept the schedule's delay and callback
+    ctx.update(0.1);
+    CHECK(n == 2);
+    moved.reset();
+    ctx.update(1.0);
+    CHECK(n == 2);
+
+    // Move-assigned over another active Timer from inside the callback: that one's schedule
+    // is cancelled, and the moved one fires no more.
+    wb::Timer a(ctx);
+    wb::Timer b(ctx);
+    int fa = 0;
+    int fb = 0;
+    b.start(0.5, [&] { ++fb; });
+    a.start(0.1, [&] {
+        ++fa;
+        b = std::move(a);
+    });
+    ctx.update(0.1);
+    ctx.update(1.0);
+    CHECK(fa == 1);
+    CHECK(fb == 0);
+    CHECK(!ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("a repeating Timer move-assigned inside its callback fires through its new owner") {
+    wb::Context ctx;
+    auto from = std::make_unique<wb::Timer>(ctx);
+    auto to = std::make_unique<wb::Timer>(ctx);
+    int n = 0;
+    from->startRepeating(0.1, [&] {
+        if (++n == 1) *to = std::move(*from);
+    });
+    ctx.update(0.1);
+    CHECK(n == 1);
+    CHECK(to->active());
+    CHECK_FALSE(from->active());
+    from.reset();  // destroying the moved-from one changes nothing
+    ctx.update(0.1);
+    ctx.update(0.1);
+    CHECK(n == 3);
+    to.reset();
+    ctx.update(0.1);
+    CHECK(n == 3);
+    CHECK(!ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("a repeating timer whose callback throws once fires again at the next interval") {
+    wb::Context ctx;
+    int n = 0;
+    std::vector<double> fires;
+    ctx.addRepeatingTimer(0.1, [&] {
+        fires.push_back(ctx.time());
+        if (++n == 1) throw std::runtime_error("once");
+    });
+    CHECK_THROWS_AS(ctx.update(0.1), std::runtime_error);
+    CHECK(n == 1);
+    REQUIRE(ctx.timeUntilNextTimer());
+    CHECK(*ctx.timeUntilNextTimer() == doctest::Approx(0.1));
+    ctx.update(0.1 + 1e-9);
+    CHECK(n == 2);
+    ctx.update(0.1);
+    CHECK(n == 3);
+    REQUIRE(fires.size() == 3);
+    CHECK(fires[2] - fires[1] == doctest::Approx(0.1).epsilon(0.01));
 }
