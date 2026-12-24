@@ -531,7 +531,13 @@ std::vector<Step> Screen::script() {
                      resizeWindow(kWindowSize);
                      return std::string();
                  }});
-    s.push_back({"wide", [this] { return checkLayout(); }});
+    s.push_back({"wide", [this] {
+                     // Back across the breakpoint: the tooltip stays open on its slot here too.
+                     if (opts_.tooltip) {
+                         if (std::string why = checkTip(*bag_[cellOf(kTooltipItem)]); !why.empty()) return why;
+                     }
+                     return checkLayout();
+                 }});
     return s;
 }
 

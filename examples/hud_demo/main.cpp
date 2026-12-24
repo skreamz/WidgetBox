@@ -1,8 +1,8 @@
 // HUD demo (Layer 3a): a game-style HUD showing the animation work. A health ValueBar (a gain
 // bar and a lagging bar behind it) and a score Counter react to the Damage, Heal and Score
-// buttons; an icon spins under the animate() builder; Pause shows and hides a panel, its show
-// animated in code (scale and fade) and its hide by the theme's on-disappear trigger. The menu's
-// slide-in, the buttons' hover wiggle and that fade-out are @animation blocks in hud.wbtheme.
+// buttons; an icon spins under the animate() builder; Pause opens a Dialog, which pops in and fades
+// out by the theme's on-appear and on-disappear triggers (Dialog.pause). The menu's slide-in, the
+// buttons' hover wiggle and the dialog's pop-in and fade-out are @animation blocks in hud.wbtheme.
 //
 // hud.wbtheme lives next to this file (WB_HUD_THEME_DIR, or the WIDGETBOX_THEME_DIR environment
 // variable). Edit it while the example runs: the change shows within half a second.
@@ -23,6 +23,8 @@
 // The smoke test (WIDGETBOX_APP_HEADLESS) presses Damage once and, after its frames, checks that
 // the HUD animated: it returns 1 (hud-check-failed) unless the value is 83, the fill has moved
 // off 100 towards it, the lagging bar has not fallen behind the fill, and the icon has turned.
+// It then opens and closes the pause dialog: closed, it is no longer open at once, and it is
+// painted (exiting) until its fade-out ends.
 // It also checks the world: 6 anchors, a spawned damage number alive, a compass marker on the
 // same side of the centre as its target in the 3D view, and a pointer click queued on the main
 // window over the plate (so TerminalPlate's uv mapping runs) that reached the terminal screen's
@@ -48,6 +50,7 @@
 
 #include <widgetbox/animation.hpp>
 #include <widgetbox/app.hpp>
+#include <widgetbox/dialog.hpp>
 #include <widgetbox/easing.hpp>
 #include <widgetbox/hud.hpp>
 #include <widgetbox/layout.hpp>
@@ -369,19 +372,13 @@ int runDemo() {
     heal.onClick([&] { health.setValue(health.value() + 25); });
     points.onClick([&] { score.setValue(score.value() + 1250); });
 
-    // Pause: show animates in code, hide runs the theme's on-disappear (Panel.pause).
-    auto& pause = hud.add<wb::Panel>();
+    // Pause: a dialog in the overlay. The theme's Dialog.pause rule pops it in and fades it out;
+    // Resume, Escape or the pad's B close it.
+    auto& pause = app.window().overlay().add<wb::Dialog>("Paused");
     pause.setTag("pause");
-    pause.add<wb::Label>("Paused");
-    pause.setVisible(false, wb::Transition::Immediate);
-    pauseButton.onClick([&] {
-        if (pause.visible()) {
-            pause.setVisible(false);
-        } else {
-            pause.setVisible(true);
-            wb::animate(pause).scale(0.9f, 1).fade(0, 1);
-        }
-    });
+    pause.add<wb::Label>("The game is paused.");
+    pause.addButton("Resume", wb::Dialog::Accepted, true);
+    pauseButton.onClick([&] { pause.open(); });
 
     // The world page: the view on the left, the minimap, the compass and the terminal on the right.
     auto& worldPage = shell.add<wb::Row>();
@@ -465,6 +462,25 @@ int runDemo() {
                               ctx.animator().running() > 0;
         if (!animated) {
             SDL_Log("hud-check-failed");
+            return 1;
+        }
+        // The pause dialog: a close takes effect at once, and the theme's fade-out (0.2 s) keeps
+        // painting it until it ends.
+        const auto advance = [&ctx](int frames) {
+            for (int i = 0; i < frames; ++i) ctx.update(1.0 / 60);
+        };
+        pause.open();
+        advance(18);  // 0.3 s: the pop-in has ended
+        const bool opened = pause.isOpen() && !pause.exiting();
+        pause.accept();
+        const bool closedAtOnce = !pause.isOpen() && pause.exiting();
+        advance(6);  // 0.1 s into the fade
+        const bool fading = !pause.isOpen() && pause.exiting();
+        advance(9);  // 0.25 s: past its end
+        const bool faded = !pause.exiting() && !pause.visible();
+        if (!(opened && closedAtOnce && fading && faded)) {
+            SDL_Log("hud-check-failed (pause) opened=%d closed=%d fading=%d faded=%d", opened ? 1 : 0,
+                    closedAtOnce ? 1 : 0, fading ? 1 : 0, faded ? 1 : 0);
             return 1;
         }
         SDL_Log("hud-ready");

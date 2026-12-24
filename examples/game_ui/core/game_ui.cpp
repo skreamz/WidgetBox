@@ -17,6 +17,7 @@ namespace game {
 
 namespace {
 
+// Every screen slides, except the pause menu, which fades in and out over the frozen HUD.
 const wb::ScreenTransition kSlide{.kind = wb::ScreenTransition::Kind::Slide, .seconds = 0.3f};
 const wb::ScreenTransition kFade{.kind = wb::ScreenTransition::Kind::Fade, .seconds = 0.25f};
 
@@ -33,11 +34,8 @@ constexpr BotLine kBotLines[] = {
 
 }  // namespace
 
-void useFixedTextSize(wb::Context& ctx) { ctx.setTextScaleSettings({.followSystem = false}); }
-
 GameUi::GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameUiOptions& opts)
     : ctx_(ctx), window_(main), world_(world), tour_(opts.tour), textures_(GameTextures::create(ctx, world)) {
-    useFixedTextSize(ctx);
     ctx.setTextureResolver(textures_.resolver());
     if (!opts.themePath.empty()) {
         theme_ = std::make_unique<wb::ThemeFile>(ctx, opts.themePath, opts.themeFile);
@@ -158,7 +156,7 @@ void GameUi::onPushed(wb::Widget& screen) {
     } else if (auto* inv = dynamic_cast<InventoryScreen*>(&screen)) {
         inventory_ = inv;
     }
-    syncStack();
+    stack_->setBackPops(backPops());
     syncModal();
     noteTop();
 }
@@ -208,19 +206,15 @@ void GameUi::onPopped(wb::Widget& screen) {
     if (gone == static_cast<wb::Widget*>(pause_)) pause_ = nullptr;
     if (gone == static_cast<wb::Widget*>(inventory_)) inventory_ = nullptr;
     if (gone == static_cast<wb::Widget*>(main_)) main_ = nullptr;
-    // The transition is left alone: the pop that is starting uses the one set for the screen it
-    // leaves (update and onPushed keep it so).
-    stack_->setBackPops(top() != ScreenId::Hud && top() != ScreenId::Loading);
+    stack_->setBackPops(backPops());
     syncModal();
     noteTop();
 }
 
 // Back pops, except from the HUD (Escape and Start open the pause menu there) and while loading.
-// The next transition is a fade for the pause menu (its pop), a slide otherwise.
-void GameUi::syncStack() {
+bool GameUi::backPops() const {
     const ScreenId id = top();
-    stack_->setBackPops(id != ScreenId::Hud && id != ScreenId::Loading);
-    stack_->setTransition(id == ScreenId::Pause ? kFade : kSlide);
+    return id != ScreenId::Hud && id != ScreenId::Loading;
 }
 
 void GameUi::noteTop() {
@@ -238,7 +232,9 @@ ScreenId GameUi::top() const {
     if (t == static_cast<wb::Widget*>(hud_)) return ScreenId::Hud;
     if (t == static_cast<wb::Widget*>(pause_)) return ScreenId::Pause;
     if (t == static_cast<wb::Widget*>(inventory_)) return ScreenId::Inventory;
-    return ScreenId::MainMenu;
+    if (t == static_cast<wb::Widget*>(main_) || !main_) return ScreenId::MainMenu;
+    // A screen onPushed has not met yet: a replace's new top while `popped` runs for the old one.
+    return lastTop_;
 }
 
 bool GameUi::gameInputActive() const {
@@ -296,15 +292,12 @@ bool GameUi::routeTerminalPointer(std::optional<wb::Vec2> uv, bool down, bool up
 
 void GameUi::update(float dt) {
     dt = std::clamp(dt, 0.f, GameWorld::kMaxDt);
-    syncStack();
-    syncModal();
     if (top() == ScreenId::Loading && loading_) {
         loadSeconds_ += dt;
         loading_->setProgress(loadSeconds_ / kLoadingSeconds);
-        if (loadSeconds_ >= kLoadingSeconds) {
-            stack_->setTransition(kSlide);
-            stack_->push<HudScreen>(ctx_, world_, textures_);
-        }
+        // The HUD takes the loading screen's place, so a quit to the menu finds no loading
+        // screen under it.
+        if (loadSeconds_ >= kLoadingSeconds) stack_->replace<HudScreen>(ctx_, world_, textures_);
     }
     if (top() != ScreenId::Hud || !hud_) {
         input_ = {};
@@ -347,7 +340,6 @@ void GameUi::postBots(float dt) {
 void GameUi::startLoading(std::string_view subject) {
     if (top() != ScreenId::MainMenu && top() != ScreenId::Lobby) return;
     loadSeconds_ = 0;
-    stack_->setTransition(kSlide);
     auto& screen = stack_->push<LoadingScreen>();
     screen.setSubject(std::string(subject));
 }
@@ -358,33 +350,31 @@ void GameUi::play() {
 
 void GameUi::openLobby() {
     if (top() != ScreenId::MainMenu) return;
-    stack_->setTransition(kSlide);
     stack_->push<LobbyScreen>(lobbyModel_);
 }
 
 void GameUi::openSettings() {
     if (top() != ScreenId::MainMenu && top() != ScreenId::Pause) return;
-    stack_->setTransition(kSlide);
     stack_->push<SettingsScreen>(ctx_, window_, uiSettings_, std::span<wb::Command* const>(commands_));
 }
 
 void GameUi::openPause() {
     if (top() != ScreenId::Hud) return;
     leaveHud();
-    stack_->setTransition(kFade);
-    stack_->push<PauseMenu>();
+    // Translucent and pausing: the HUD stays painted under the menu's scrim, frozen (its time
+    // scale 0) until the menu leaves.
+    stack_->pushWith<PauseMenu>(
+        wb::ScreenOptions{.coversBelow = false, .enter = kFade, .exit = kFade, .pauseBelow = true});
 }
 
 void GameUi::openInventory() {
     if (top() != ScreenId::Hud && top() != ScreenId::Pause) return;
     leaveHud();
-    stack_->setTransition(kSlide);
     stack_->push<InventoryScreen>(items_, textures_);
 }
 
 void GameUi::resume() {
     if (top() != ScreenId::Pause) return;
-    stack_->setTransition(kFade);
     stack_->pop();
 }
 
@@ -397,7 +387,6 @@ void GameUi::quitToMenu() {
     botClock_ = 0;
     botLine_ = 0;
     input_ = {};
-    stack_->setTransition(top() == ScreenId::Pause ? kFade : kSlide);
     stack_->popTo(*main_);
 }
 

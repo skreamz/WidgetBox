@@ -131,6 +131,10 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
     back_ = &buttons.add<wb::Button>("Back");
     for (wb::Button* b : {refresh_, join_, back_}) b->setTag("lobby-button");
     refresh_->onClick([this] { refreshRows(); });
+    // On a phone a pull down on the list refreshes too (the toolkit takes only a touch pull, so
+    // the mouse and the pad keep the button; screen readers get the list's refresh action).
+    table_->body().setPullToRefresh(true);
+    table_->body().refreshRequested.connect([this] { refreshRows(); });
     join_->onClick([this] { joinCurrent(); });
     table_->onActivated([this](wb::ItemKey) { joinCurrent(); });
     addPromptBar(*this);
@@ -154,6 +158,7 @@ void LobbyScreen::applyFilter() {
 void LobbyScreen::refreshRows() {
     lobby_.refresh();
     model_->refreshed();
+    table_->body().endRefresh();  // the list is rebuilt: a pull's held room closes
     if (wb::Context* c = context()) {
         if (auto a = table_->body().theme().animation("rows-in")) c->animator().start(table_->body(), std::move(a));
     }
