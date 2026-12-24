@@ -18,8 +18,10 @@ namespace wb {
 ///
 /// - start(seconds, fn) fires fn once, startRepeating(interval, fn) every interval (drift-free,
 ///   as Context::addRepeatingTimer). Starting an active Timer replaces its schedule.
-/// - restart() starts the last schedule again from now, with its delay and callback: a debounce
-///   calls restart() on each change and does its work when the changes stop.
+/// - restart() repeats the last start from now, with its delay and callback (nothing on a Timer
+///   never started). A debounce calls start(delay, fn) on each change (start replaces the
+///   pending fire), or restart() once a first start() has set the schedule, and does its work
+///   when the changes stop.
 /// - The callback may destroy, move, stop, restart or start the Timer: the running callback stays
 ///   alive until it returns, and nothing it does reaches a destroyed Timer.
 ///

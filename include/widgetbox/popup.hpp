@@ -203,7 +203,8 @@ protected:
     /// The window's Escape, Back or gamepad-B dismissal of this popup, the topmost open
     /// dismissible one (a light dismiss by a press outside calls close() instead). Default:
     /// close(). It runs in the window's dispatch scope, so it may run user code and remove the
-    /// popup (the removal waits).
+    /// popup (the removal waits). The window emits UiFeedback::Back for the key before calling
+    /// it, so an override that keeps the popup open still follows a Back.
     virtual void dismissByKey() { close(); }
 
 private:

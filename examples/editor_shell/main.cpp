@@ -681,6 +681,10 @@ int main(int, char*[]) try {
         }
         notesEdit.setDecorations(todoLayer, std::move(todos));
     };
+    // Declared after `app`, whose Context it runs on, so it is destroyed before that Context (a
+    // Timer must not outlive its Context). The onEdited handler's reference to it relies on the
+    // same order: the run loop has returned before this scope ends, so no edit reaches the
+    // handler once the Timer is gone.
     wb::Timer notesTimer(ctx);
     notesEdit.onEdited([&notesTimer, refreshNotes] { notesTimer.start(0.3, refreshNotes); });
 

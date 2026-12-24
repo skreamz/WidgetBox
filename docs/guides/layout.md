@@ -106,6 +106,17 @@ The animation runs on the area's animation time, so `Widget::setTimeScale` on it
 scales it, and a scale of 0 holds it where it is. Once it ends, nothing ticks and nothing keeps
 the app awake. Hiding the area lands it on its target at once, and destroying it ends it.
 
+Flings, overscroll springs and the pull-to-refresh room's spring are not animations: they run
+on the app clock (`Context::time()`), so a subtree time scale (or a `ScreenOptions::pauseBelow`
+screen above) holds a `scrollTo` or animated reveal but not a fling already moving. Stop the
+fling yourself (`stopFling()`) when pausing should stop it too.
+
+With smooth ScrollAreas nested inside each other, a reveal animates each level towards where its
+child is when the reveal starts. The outer area aims at the inner area's current rect, not at
+the place the inner animation will bring the target to, so only one level lands exactly; the
+other can stop short. Turn smooth scrolling on for one of the levels, or reveal instantly, when
+the target must land exactly.
+
 The jump is instant when the seconds are not positive and finite, under
 `Context::reducedMotion()`, and before the area's first layout (as `setScrollOffset`).
 
