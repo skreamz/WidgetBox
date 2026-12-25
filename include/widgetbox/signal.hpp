@@ -16,11 +16,53 @@ struct TestAccess;
 
 /// @cond WB_INTERNAL
 namespace detail {
+class EmissionWatch;
 // A Signal's emissions: how many started, and how many are running now (nested ones). A view
 // compares them with the ones its own slot has handled (ItemView::behindModel).
 struct EmissionCounts {
     std::uint64_t started = 0;
     int depth = 0;
+    EmissionWatch* watches = nullptr;  // a list through EmissionWatch::next_
+};
+// Reads a signal's counts, and calls `ended(owner)` whenever one of its emissions ended, also by
+// an exception and also when no slot of the owner ran. The call must not throw, run user code or
+// attach or detach a watch.
+class EmissionWatch {
+public:
+    using Ended = void (*)(void* owner) noexcept;
+    EmissionWatch() = default;
+    EmissionWatch(const EmissionWatch&) = delete;
+    EmissionWatch& operator=(const EmissionWatch&) = delete;
+    ~EmissionWatch() { detach(); }
+
+    // Null counts: no signal.
+    void attach(std::shared_ptr<EmissionCounts> counts, Ended ended, void* owner) noexcept {
+        detach();
+        counts_ = std::move(counts);
+        ended_ = ended;
+        owner_ = owner;
+        if (counts_) next_ = std::exchange(counts_->watches, this);
+    }
+    void detach() noexcept {
+        if (!counts_) return;
+        EmissionWatch** at = &counts_->watches;
+        while (*at != this) at = &(*at)->next_;
+        *at = next_;
+        next_ = nullptr;
+        counts_.reset();
+    }
+    explicit operator bool() const { return counts_ != nullptr; }
+    const EmissionCounts* operator->() const { return counts_.get(); }
+
+    static void notify(const EmissionCounts& c) noexcept {
+        for (const EmissionWatch* w = c.watches; w; w = w->next_) w->ended_(w->owner_);
+    }
+
+private:
+    std::shared_ptr<EmissionCounts> counts_;  // kept: the Signal may go first
+    EmissionWatch* next_ = nullptr;
+    Ended ended_ = nullptr;
+    void* owner_ = nullptr;
 };
 struct SignalProbe;
 }  // namespace detail
@@ -113,7 +155,11 @@ public:
         ++block->depth;
         struct Guard {
             Block& b;
-            ~Guard() { --b.depth; b.compact(); }
+            ~Guard() {
+                --b.depth;
+                b.compact();
+                if (b.watches) detail::EmissionWatch::notify(b);
+            }
         } guard{*block};
         for (std::size_t i = 0; i < n; ++i) {
             // Hold the entry: the vector may reallocate if a slot connects.
@@ -164,7 +210,7 @@ namespace detail {
 struct SignalProbe {
     // Valid after the Signal is gone too.
     template <class... Args>
-    static std::shared_ptr<const EmissionCounts> emissions(const Signal<Args...>& s) {
+    static std::shared_ptr<EmissionCounts> emissions(const Signal<Args...>& s) {
         return s.block_;
     }
 };

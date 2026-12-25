@@ -597,8 +597,17 @@ void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, Reading* 
     // Nothing is shown of the new rows a rebuild is reading: it reads them again.
     const auto shownAt = [&] { return rebuilding_ ? std::nullopt : indexOfKey(key); };
     std::optional<AnnounceHold> hold;
-    if (!recursive && !shownAt()) {
-        // Not shown: remembered, read when it shows.
+    // Behind the model the item may be gone from it. Its children read now have the changes the
+    // view still is to hear of.
+    bool unsure = false;
+    if (behindModel()) {
+        const std::optional<bool> has = model_->hasItem(key);
+        if (has == std::optional<bool>(false)) return;
+        unsure = !has;
+        rowsReadWhileBehind();
+    }
+    if (unsure || (!recursive && !shownAt())) {
+        // Not shown (or not to be read now): remembered, read when it shows.
         opened.push_back(key);
         expanded_.insert(key);
         changed();
@@ -690,6 +699,8 @@ void TreeView::collapseImpl(ItemKey key, bool recursive, const Watch& w) {
     const bool was = expanded_.erase(key) > 0;
     if (was) closed.push_back(key);
     auto row = indexOfKey(key);
+    // An item that may be gone from the model is not read there.
+    const bool readable = !behindModel() || model_->hasItem(key) == std::optional<bool>(true);
     if (recursive && !expanded_.empty()) {
         // The shown descendants first (no model reads), then the hidden ones from the model.
         if (row && was)
@@ -697,7 +708,7 @@ void TreeView::collapseImpl(ItemKey key, bool recursive, const Watch& w) {
                 if (expanded_.erase(rows_[i].key) > 0) closed.push_back(rows_[i].key);
         const std::shared_ptr<TreeModel> m = model_;
         std::vector<ItemKey> stack{key};
-        while (!stack.empty() && !expanded_.empty()) {
+        while (readable && !stack.empty() && !expanded_.empty()) {
             const ItemKey k = stack.back();
             stack.pop_back();
             const std::size_t n = m->childCount(k);
@@ -761,7 +772,7 @@ void TreeView::bindItem(ViewItem& item, std::size_t index) {
 
 bool TreeView::rowHasChildren(std::size_t index) const {
     if (index >= rows_.size()) return false;
-    if (rows_[index].kids != Kids::Unknown) return rows_[index].kids == Kids::Yes;
+    if (rows_[index].kids != Kids::Unknown || behindModel()) return rows_[index].kids == Kids::Yes;
     const std::shared_ptr<TreeModel> m = model_;
     return m && m->hasChildren(rows_[index].key);
 }
@@ -850,6 +861,7 @@ bool TreeView::arrow(bool right) {
         }
         if (rows_[i].kids == Kids::Unknown) {
             // An unbound current row (setCurrent off screen): read it now.
+            if (behindModel()) return true;  // it may be gone from the model
             const std::shared_ptr<TreeModel> m = model_;
             const Watch w{window(), m.get()};
             const bool has = m && m->hasChildren(key);
@@ -905,7 +917,7 @@ void TreeView::itemDoubleClicked(std::size_t index) {
     const Watch w{window(), model_.get()};
     if (expandOnDoubleClick_) {
         bool parent = isExpanded(key) || rows_[index].kids == Kids::Yes;
-        if (!parent && rows_[index].kids == Kids::Unknown && model_) {
+        if (!parent && rows_[index].kids == Kids::Unknown && model_ && !behindModel()) {
             const std::shared_ptr<TreeModel> m = model_;
             parent = m->hasChildren(key);
             if (lost(w)) return;

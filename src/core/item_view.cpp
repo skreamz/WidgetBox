@@ -612,7 +612,9 @@ void ItemView::placeContent(Rect contentBox) {
         else if (!hasRow || !pinned(*it)) toPark = true;  // left the range or lost its row
     }
     placeEditor();
-    if (behindModel() || unheard(emissions_.size()) > 0) requestAfterLayout();  // a missed signal: catchUp()
+    // Only once no emission is running: until then there is nothing to do, and the end of one that
+    // does not reach the view asks itself (emissionEnded).
+    if (missedSignal() || (behindModel() && unheard(emissions_.size()) == 0)) requestAfterLayout();  // catchUp()
     // Binding, parking and trimming wait for afterLayout().
     if (ready < needed || toPark || (parked > 0 && pool_.size() > 2 * needed)) requestAfterLayout();
 }
@@ -681,6 +683,8 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
 // asks for is deferred and every item stays alive throughout).
 void ItemView::bindRows() {
     if (binding_) return;
+    bindOwed_ = behindModel();
+    if (bindOwed_) return;  // the rows shown stay as they are until the view has caught up
     struct Reset {
         bool& b;
         ~Reset() { b = false; }
@@ -737,7 +741,7 @@ void ItemView::bindRows() {
             }
         }
         bindOne(*it, i);
-        stopped = interrupted(gen);
+        stopped = interrupted(gen) || behindModel();
     }
     if (removalPendingFor(*this) || !window()) return;
     if (stopped) {
@@ -1416,6 +1420,7 @@ void ItemView::activateCurrent() {
 }
 
 void ItemView::emitActivated(ItemKey key) {
+    if (keysBehind()) return;
     // The key is taken first: a feedback handler may change the model. Its removal of the view
     // waits for `activated`.
     std::optional<Context::DispatchGuard> guard;
@@ -1730,6 +1735,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
 }
 
 bool ItemView::typeAhead(char c) {
+    if (behindModel()) return true;  // the rows' texts cannot be told now
     const Context* ctx = context();
     const double now = ctx ? ctx->time() : 0;
     if (now - typedAt_ > kTypeAheadSeconds) typed_.clear();
@@ -1746,7 +1752,7 @@ bool ItemView::typeAhead(char c) {
     for (std::size_t n = 0; n < count_; ++n) {
         const std::size_t i = (start + n) % count_;
         const std::string text = itemText(i);  // user code
-        if (gone(win) || gen != gen_) return true;
+        if (gone(win) || gen != gen_ || behindModel()) return true;
         if (startsWithFolded(text, prefix)) {
             moveCurrent(i, false, false);
             return true;
@@ -1990,6 +1996,7 @@ std::vector<ItemKey> ItemView::draggedKeys(std::size_t pressed) const {
 }
 
 bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
+    if (behindModel()) return false;  // keys and texts may be other rows'
     std::vector<ItemKey> keys = draggedKeys(index);
     if (keys.empty()) return false;
     Window* const win = window();
@@ -2001,7 +2008,7 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     std::string text, first;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         std::string t = rows[i] < count_ ? itemText(rows[i]) : std::string();
-        if (gone(win)) return false;
+        if (gone(win) || gen != gen_ || behindModel()) return false;
         if (i == 0) first = t;
         else text += '\n';
         text += t;
@@ -2011,7 +2018,6 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     data.setValue(std::string(kItemsFormat), DraggedItems{this, keys});
     DragOptions options;
     options.label = keys.size() > 1 ? first + " (+" + std::to_string(keys.size() - 1) + ")" : first;
-    if (gen != gen_) return false;  // the model changed under itemText: no drag
     dragStarting.emit(keys, data, options);  // user code
     // A handler that removed the view, turned dragging off or changed the rows (the keys and
     // texts may name other data now) aborts the start: the press acts as a plain press.
@@ -2161,8 +2167,14 @@ bool ItemView::performAccessibilityPartAction(int index, AccessAction action, co
 
 void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
     out.role = AccessRole::ListItem;
-    // itemTextInto reads the model (user code) and is not const; it changes nothing in the view.
-    const_cast<ItemView*>(this)->itemTextInto(index, out.name);
+    if (behindModel()) {
+        // As shown: the model may have another row there.
+        const ViewItem* item = itemAt(index);
+        out.name = item ? item->text() : std::string_view{};
+    } else {
+        // itemTextInto reads the model (user code) and is not const; it changes nothing in the view.
+        const_cast<ItemView*>(this)->itemTextInto(index, out.name);
+    }
     out.rowIndex = partInt(index);
     const ItemKey key = keyAt(index);
     out.states.disabled = !enabled();
@@ -2180,6 +2192,7 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
     if (!enabled() || index >= count_) return false;
     switch (action) {
     case AccessAction::Activate:
+        if (keysBehind()) return false;
         // Enter's emission (activateCurrent), for this row; the caller holds a DispatchGuard.
         emitActivated(keyAt(index));
         return true;

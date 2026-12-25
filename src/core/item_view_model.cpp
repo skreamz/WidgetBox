@@ -18,8 +18,11 @@ namespace wb {
 void ItemView::watchEmissions(Emissions e) {
     // Emissions under way do not reach slots connected now, and the view reads the rows as they
     // are: they count as heard.
-    for (std::size_t i = 0; i < e.size(); ++i) heard_[i] = e[i] ? e[i]->started : 0;
-    emissions_ = std::move(e);
+    for (std::size_t i = 0; i < e.size(); ++i) {
+        heard_[i] = e[i] ? e[i]->started : 0;
+        emissions_[i].attach(
+            std::move(e[i]), [](void* v) noexcept { static_cast<ItemView*>(v)->emissionEnded(); }, this);
+    }
     kept_.clear();
     resync_ = Resync::Nothing;
     resetHeard_ = countOff_ = false;
@@ -34,6 +37,17 @@ std::size_t ItemView::unheard(std::size_t signals) const {
 
 bool ItemView::behindModel() const {
     return resync_ == Resync::Rows || countOff_ || !kept_.empty() || unheard(kStructural) > 0;
+}
+
+bool ItemView::missedSignal() const {
+    for (std::size_t i = 0; i < emissions_.size(); ++i)
+        if (emissions_[i] && emissions_[i]->started - heard_[i] > static_cast<std::uint64_t>(emissions_[i]->depth))
+            return true;
+    return false;
+}
+
+void ItemView::emissionEnded() noexcept {
+    if (missedSignal() && window() && !removalPendingFor(*this)) invalidateLayout();  // afterLayout() catches up
 }
 
 void ItemView::noteMissed() {
@@ -64,7 +78,10 @@ std::size_t ItemView::hear(ModelSignal s) {
         // At once, before a subclass reads the new rows: that may run user code.
         eachFollowed([](ItemKey&, bool& gone) { gone = true; });
     }
-    return unheard(emissions_.size());
+    const std::size_t outer = unheard(emissions_.size());
+    // What follows may have nothing to lay out (a change of no rows).
+    if (outer == 0 && bindOwed_) requestAfterLayout();
+    return outer;
 }
 
 void ItemView::resyncNow() {
@@ -81,8 +98,7 @@ bool ItemView::modelSignalled(ModelSignal s) {
         return true;
     }
     resync_ = Resync::Rows;
-    if (outer > 0) requestAfterLayout();
-    else resyncNow();
+    if (outer == 0) resyncNow();
     return false;
 }
 
@@ -111,8 +127,7 @@ void ItemView::rowsSignalled(ModelSignal s, std::size_t first, std::size_t n, st
         for (auto it = later; it != kept_.end(); ++it) it->outer = outer;
         kept_.insert(later, change);
     }
-    if (outer > 0) requestAfterLayout();  // in case an emission ends without the view
-    else catchUp();
+    if (outer == 0) catchUp();
 }
 
 std::optional<std::size_t> ItemView::countAfter(std::size_t count, const RowChange& c) {

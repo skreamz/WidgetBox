@@ -11,10 +11,12 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/grid_view.hpp"
 #include "widgetbox/item_model.hpp"
@@ -327,7 +329,7 @@ TEST_CASE("a view that missed a change resets from the model") {
                     for (const auto& s : f.views)
                         if (!s->early) s->ref.forgetAll();
                 if (next < kInner.size()) f.run(kInner[next]);  // with no layout in between
-                else f.views[1]->view->invalidateLayout(), f.views[2]->view->invalidateLayout(), f.settle();
+                else f.ctx.update(0);  // which nothing but the missed signal gives a layout to do
                 f.check();
             }
 }
@@ -408,7 +410,7 @@ TEST_CASE("signals of a view follow once it has caught up, one for all nested ch
 namespace {
 
 // Rounds of random changes, some made inside the signals of others (up to three deep), some
-// with a handler that throws.
+// with a handler that throws or updates.
 void fuzzOrder(std::uint32_t seed, int rounds) {
     CAPTURE(seed);
     std::uint32_t state = seed;
@@ -452,6 +454,7 @@ void fuzzOrder(std::uint32_t seed, int rounds) {
                 inside = inside || (!active.empty() && op.kind != Op::Change);
             };
             f.handler = [&] {
+                if (rnd(4) == 0) f.ctx.update(0);  // while views are behind
                 if (depth >= 3) return;
                 ++depth;
                 while (budget > 0) {
@@ -477,7 +480,6 @@ void fuzzOrder(std::uint32_t seed, int rounds) {
             if (structural && s + 1 < steps) f.settle();
         }
         if (rnd(2) == 0) f.settle();
-        for (const auto& v : f.views) v->view->invalidateLayout();
         f.settle();
         f.check();
     }
@@ -619,4 +621,381 @@ TEST_CASE("a view's own handler may change the model or remove the view while it
             if (remove) f.views.erase(f.views.begin() + 1);
             f.check();
         }
+}
+
+// ---- Updates while a view is behind its model ----
+
+namespace {
+
+// Never inlined, so gcc -O3 does not devirtualize speculatively (see test_font_factor_signal.cpp).
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
+// Rows with ids. Counts reads past the end, and all reads of rows.
+struct StrictRows : wb::ListModel {
+    std::vector<int> rows;
+    int next = 0;
+    mutable int bad = 0, reads = 0;
+    explicit StrictRows(int n) {
+        for (int i = 0; i < n; ++i) rows.push_back(next++);
+    }
+    void look(std::size_t row) const {
+        ++reads;
+        if (row >= rows.size()) ++bad;
+    }
+    std::size_t rowCount() const override { return rows.size(); }
+    std::string text(std::size_t row, std::size_t) const override {
+        look(row);
+        return row < rows.size() ? "r" + std::to_string(rows[row]) : "OUT";
+    }
+    std::optional<wb::Icon> icon(std::size_t row, std::size_t) const override {
+        look(row);
+        return std::nullopt;
+    }
+    bool canEdit(std::size_t row, std::size_t) const override {
+        look(row);
+        return true;
+    }
+};
+
+// A tree that counts reads of items it does not have.
+struct StrictTree : wb::TreeStore {
+    mutable int bad = 0, reads = 0;
+    void look(ItemKey k) const {
+        ++reads;
+        if (k != wb::kRootItem && !contains(k)) ++bad;
+    }
+    std::size_t childCount(ItemKey k) const override { return look(k), TreeStore::childCount(k); }
+    ItemKey child(ItemKey k, std::size_t i) const override {
+        look(k);
+        if (i >= TreeStore::childCount(k)) ++bad;
+        return TreeStore::child(k, i);
+    }
+    std::string text(ItemKey k, std::size_t c) const override { return look(k), TreeStore::text(k, c); }
+    void textInto(ItemKey k, std::size_t c, std::string& out) const override {
+        look(k);
+        TreeStore::textInto(k, c, out);
+    }
+    std::optional<wb::Icon> icon(ItemKey k, std::size_t c) const override { return look(k), TreeStore::icon(k, c); }
+    bool hasChildren(ItemKey k) const override { return look(k), TreeStore::hasChildren(k); }
+};
+
+template <class View>
+struct Counted : View {
+    int hooks = 0;  // afterLayout calls
+    using View::describeAccessibilityPart;
+    WB_TEST_NOINLINE void afterLayout() override {
+        ++hooks;
+        View::afterLayout();
+    }
+};
+
+// Everything a user or an assistive technology can do to a view, from inside a model's signal.
+template <class View, class Model>
+void useWhileBehind(wb::Context& ctx, wb::Window& win, Counted<View>& v, const Model& m) {
+    const auto send = [&](wb::Event e) {
+        ctx.queueEvent(win.id(), std::move(e));
+        ctx.update(0);
+    };
+    int activations = 0;
+    const wb::ScopedConnection c = v.activated.connect([&](ItemKey) { ++activations; });
+    v.setScrollOffset({0, 1e6f});
+    ctx.update(0);
+    ctx.update(0);
+    const int reads = m.reads;
+    v.setScrollOffset({0, 0});
+    ctx.update(0);
+    v.setScrollOffset({0, 1e6f});
+    ctx.update(0);
+    v.focus();
+    for (const Key k : {Key::R, Key::End, Key::Up, Key::PageUp, Key::Right, Key::Space, Key::F2}) {
+        send(wb::KeyEvent{k, true});
+        send(wb::KeyEvent{k, false});
+    }
+    const wb::Vec2 at = v.bounds().center();
+    using wb::PointerAction;
+    using wb::PointerType;
+    send(wb::PointerEvent{PointerAction::Down, PointerType::Mouse, at, 0, 0});
+    send(wb::PointerEvent{PointerAction::Move, PointerType::Mouse, {at.x + 40, at.y + 30}, 0, 0});
+    CHECK_FALSE(ctx.dragActive());
+    send(wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {at.x + 40, at.y + 30}, 0, 0});
+    for (std::size_t i = 0; i < v.count(); ++i) {
+        wb::AccessInfo info;
+        v.describeAccessibilityPart(static_cast<int>(i), info);
+    }
+    v.beginEdit(0);
+    CHECK_FALSE(v.editing());
+    CHECK(m.reads == reads);  // neither rows nor their neighbours
+    if constexpr (!std::is_same_v<View, wb::TreeView>) {
+        send(wb::KeyEvent{Key::Enter, true});
+        send(wb::KeyEvent{Key::Enter, false});
+        CHECK(activations == 0);  // the key would be another row's
+    }
+    // Updates that have nothing to do do nothing while the emission lasts.
+    ctx.update(0);
+    ctx.update(0);
+    const int hooks = v.hooks;
+    for (int i = 0; i < 5; ++i) ctx.update(0);
+    CHECK(v.hooks == hooks);
+}
+
+template <class View>
+void updatesWhileBehind(const Op& op, bool missed) {
+    CAPTURE(op.kind);
+    CAPTURE(op.first);
+    CAPTURE(missed);
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto m = std::make_shared<StrictRows>(60);
+    std::function<void()> handler;
+    const auto run = [&] {
+        if (handler) std::exchange(handler, nullptr)();
+    };
+    const wb::ScopedConnection c1 = m->rowsInserted.connect([&](std::size_t, std::size_t) { run(); });
+    const wb::ScopedConnection c2 = m->rowsRemoved.connect([&](std::size_t, std::size_t) { run(); });
+    const wb::ScopedConnection c3 = m->rowsMoved.connect([&](std::size_t, std::size_t, std::size_t) { run(); });
+    const wb::ScopedConnection c4 = m->reset.connect([&] { run(); });
+    auto& v = win.root().add<Counted<View>>();
+    v.layout().stretch = 1;
+    v.setRowHeight(20);
+    if constexpr (std::is_same_v<View, wb::GridView>) v.setCellSize({60, 40});
+    v.setSelectionMode(wb::SelectionMode::Multi).setEditable(true).setDragEnabled(true);
+    v.setModel(m);
+    ctx.update(0);
+    ctx.update(0);
+    handler = [&] {
+        useWhileBehind(ctx, win, v, *m);
+        if (missed) throw std::runtime_error("app");
+    };
+    auto& r = m->rows;
+    const auto at = [&](std::size_t i) { return r.begin() + static_cast<std::ptrdiff_t>(i); };
+    const auto emit = [&] {
+        switch (op.kind) {
+        case Op::Insert:
+            for (std::size_t i = 0; i < op.n; ++i) r.insert(at(op.first + i), m->next++);
+            m->rowsInserted.emit(op.first, op.n);
+            break;
+        case Op::Remove:
+            r.erase(at(op.first), at(op.first + op.n));
+            m->rowsRemoved.emit(op.first, op.n);
+            break;
+        case Op::Move: {
+            const std::vector<int> block(at(op.first), at(op.first + op.n));
+            r.erase(at(op.first), at(op.first + op.n));
+            r.insert(at(op.to), block.begin(), block.end());
+            m->rowsMoved.emit(op.first, op.n, op.to);
+            break;
+        }
+        case Op::Reset:
+            r.clear();
+            for (std::size_t i = 0; i < op.n; ++i) r.push_back(m->next++);
+            m->reset.emit();
+            break;
+        case Op::Change: break;
+        }
+    };
+    if (missed) CHECK_THROWS_AS(emit(), std::runtime_error);
+    else emit();
+    ctx.update(0);  // one is enough
+    CHECK(v.count() == r.size());
+    const auto shown = [&] {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < v.count(); ++i) {
+            const wb::Rect box = v.itemRect(i).intersect(v.bounds());
+            const wb::ViewItem* item = v.itemAt(i);
+            if (item) CHECK(item->text() == "r" + std::to_string(r[i]));
+            if (box.empty()) continue;
+            CHECK(item != nullptr);
+            ++n;
+        }
+        CHECK(n > 0);
+    };
+    shown();
+    v.setScrollOffset({0, 0});
+    ctx.update(0);
+    ctx.update(0);
+    shown();
+    CHECK(m->bad == 0);
+}
+
+const std::vector<Op> kBehind{{Op::Insert, 0, 3}, {Op::Insert, 60, 2}, {Op::Insert, 5, 0},   {Op::Remove, 0, 20},
+                              {Op::Remove, 50, 10}, {Op::Move, 0, 5, 55}, {Op::Move, 40, 20, 0}, {Op::Reset, 0, 12},
+                              {Op::Reset, 0, 80}};
+
+}  // namespace
+
+TEST_CASE("a list or grid binds and reads no row while it is behind its model") {
+    for (const Op& op : kBehind)
+        for (const bool missed : {false, true}) {
+            updatesWhileBehind<wb::ListView>(op, missed);
+            updatesWhileBehind<wb::GridView>(op, missed);
+        }
+}
+
+TEST_CASE("a tree binds and reads no row while it is behind its model") {
+    enum Change { Insert, InsertDeep, Remove, RemoveOpen, Move, Reset };
+    for (const Change change : {Insert, InsertDeep, Remove, RemoveOpen, Move, Reset})
+        for (const bool missed : {false, true}) {
+            CAPTURE(change);
+            CAPTURE(missed);
+            wb::Context ctx;
+            wb::Window& win = ctx.createWindow({.size{300, 200}});
+            auto m = std::make_shared<StrictTree>();
+            std::vector<ItemKey> top;
+            for (int i = 0; i < 30; ++i) {
+                top.push_back(m->add(wb::kRootItem, "r" + std::to_string(i)));
+                m->add(top.back(), "ra" + std::to_string(i));
+                m->add(top.back(), "rb" + std::to_string(i));
+            }
+            std::function<void()> handler;
+            const auto run = [&] {
+                if (handler) std::exchange(handler, nullptr)();
+            };
+            const wb::ScopedConnection c1 =
+                m->childrenInserted.connect([&](ItemKey, std::size_t, std::size_t) { run(); });
+            const wb::ScopedConnection c2 =
+                m->childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) { run(); });
+            const wb::ScopedConnection c3 =
+                m->childMoved.connect([&](ItemKey, std::size_t, ItemKey, std::size_t) { run(); });
+            const wb::ScopedConnection c4 = m->reset.connect([&] { run(); });
+            auto& v = win.root().add<Counted<wb::TreeView>>();
+            v.layout().stretch = 1;
+            v.setRowHeight(20).setSelectionMode(wb::SelectionMode::Multi).setEditable(true).setDragEnabled(true);
+            v.setModel(m);
+            for (const ItemKey k : {top[0], top[28], top[29]}) v.expand(k);
+            ctx.update(0);
+            ctx.update(0);
+            handler = [&] {
+                useWhileBehind(ctx, win, v, *m);
+                if (missed) throw std::runtime_error("app");
+            };
+            const auto act = [&] {
+                switch (change) {
+                case Insert: m->add(wb::kRootItem, "rnew", std::nullopt, 0); break;
+                case InsertDeep: m->add(top[29], "rnew", std::nullopt, 1); break;
+                case Remove: m->remove(top[5]); break;
+                case RemoveOpen: m->remove(top[29]); break;
+                case Move: m->move(top[29], wb::kRootItem, 0); break;
+                case Reset: m->reset.emit(); break;
+                }
+            };
+            if (missed) CHECK_THROWS_AS(act(), std::runtime_error);
+            else act();
+            ctx.update(0);
+            std::vector<ItemKey> want;
+            const std::function<void(ItemKey)> walk = [&](ItemKey p) {
+                for (std::size_t i = 0; i < m->childCount(p); ++i) {
+                    want.push_back(m->child(p, i));
+                    if (v.isExpanded(want.back())) walk(want.back());
+                }
+            };
+            walk(wb::kRootItem);
+            for (const float y : {-1.f, 0.f}) {
+                if (y == 0) {
+                    v.setScrollOffset({0, y});
+                    ctx.update(0);
+                }
+                REQUIRE(v.count() == want.size());
+                for (std::size_t i = 0; i < v.count(); ++i) {
+                    CHECK(v.keyOfIndex(i) == want[i]);
+                    const wb::ViewItem* item = v.itemAt(i);
+                    if (item) CHECK(item->text() == m->text(want[i], 0));
+                    if (!v.itemRect(i).intersect(v.bounds()).empty()) CHECK(item != nullptr);
+                }
+            }
+            CHECK(m->bad == 0);
+        }
+}
+
+TEST_CASE("an item expanded or collapsed while a tree is behind its model shows its children once") {
+    for (const int what : {0, 1, 2, 3, 4}) {
+        CAPTURE(what);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 400}});
+        auto m = std::make_shared<StrictTree>();
+        const ItemKey a = m->add(wb::kRootItem, "a"), a1 = m->add(a, "a1");
+        const ItemKey b = m->add(wb::kRootItem, "b");
+        m->add(a1, "a11");
+        m->add(b, "b1");
+        std::function<void()> handler;
+        const auto run = [&] {
+            if (handler) std::exchange(handler, nullptr)();
+        };
+        const wb::ScopedConnection c1 =
+            m->childrenInserted.connect([&](ItemKey, std::size_t, std::size_t) { run(); });
+        const wb::ScopedConnection c2 = m->childrenRemoved.connect([&](ItemKey, std::size_t, std::size_t) { run(); });
+        wb::TreeView& v = win.root().add<wb::TreeView>();
+        v.layout().stretch = 1;
+        v.setRowHeight(20).setModel(m);
+        ctx.update(0);
+        std::vector<std::string> expect;
+        if (what == 0) {  // the parent of the new child
+            handler = [&] { v.expand(a); };
+            m->add(a, "new", std::nullopt, 0);
+            expect = {"a", "new", "a1", "b"};
+        } else if (what == 1) {  // with its descendants
+            handler = [&] { v.expand(a, true); };
+            m->add(a, "new", std::nullopt, 0);
+            expect = {"a", "new", "a1", "a11", "b"};
+        } else if (what == 2) {  // the item that was removed
+            handler = [&] { v.expand(a); };
+            m->remove(a);
+            expect = {"b"};
+        } else if (what == 3) {
+            v.expand(a, true);
+            handler = [&] { v.collapse(a, true); };
+            m->remove(a);
+            expect = {"b"};
+        } else {
+            v.expand(a);
+            handler = [&] { v.collapse(a); };
+            m->add(a, "new", std::nullopt, 0);
+            expect = {"a", "b"};
+        }
+        CHECK(v.count() == expect.size());
+        ctx.update(0);
+        ctx.update(0);
+        CHECK(shown(v, *m) == expect);
+        CHECK(m->bad == 0);
+    }
+}
+
+TEST_CASE("a missed signal alone makes the view lay out again") {
+    OrderFixture f(6);
+    f.settle();
+    f.handler = [] { throw std::runtime_error("app"); };
+    CHECK_THROWS_AS(f.run({Op::Insert, 0, 2}), std::runtime_error);
+    f.handler = nullptr;
+    CHECK(f.ctx.needsRedraw());  // a host that sleeps wakes for it
+    f.ctx.update(0);
+    for (const auto& s : f.views) CHECK(s->view->count() == 8);
+    CHECK(f.views[1]->view->itemAt(0)->text() == IdModel::show(f.model->rows[0]));
+    // A missed rowsChanged: only the texts.
+    f.handler = [] { throw std::runtime_error("app"); };
+    CHECK_THROWS_AS(f.run({Op::Change, 0, 1}), std::runtime_error);
+    f.handler = nullptr;
+    f.ctx.update(0);
+    CHECK(f.views[1]->view->itemAt(0)->text() == IdModel::show(f.model->rows[0]));
+}
+
+TEST_CASE("a view removed before its model's emission ends is not told") {
+    for (const bool throws : {false, true}) {
+        CAPTURE(throws);
+        OrderFixture f(6);
+        f.handler = [&] {
+            f.views[1]->view->remove(wb::Transition::Immediate);
+            f.views.erase(f.views.begin() + 1);
+            dynamic_cast<wb::GridView&>(*f.views[1]->view).setModel(nullptr);
+            if (throws) throw std::runtime_error("app");
+        };
+        if (throws) CHECK_THROWS_AS(f.run({Op::Insert, 0, 2}), std::runtime_error);
+        else f.run({Op::Insert, 0, 2});
+        f.handler = nullptr;
+        f.settle();
+        CHECK(f.views[0]->view->count() == 8);
+        CHECK(f.views[1]->view->count() == 0);
+    }
 }

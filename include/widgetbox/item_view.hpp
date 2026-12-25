@@ -358,6 +358,11 @@ struct ItemDelegate {
 ///   the change, beginEdit returns false and changes nothing, and commitEditor returns false and
 ///   commits after the next layout, into the row the edit belongs to by then (it is cancelled when
 ///   that row is gone). From the view's own signals (selectionChanged, currentChanged) both work.
+///   An update made meanwhile binds no rows (those shown keep their text), and typing to select,
+///   dragging and activating a row (but for a tree, whose keys stay right) do nothing.
+/// - A handler that throws may keep such a signal, or a list model's rowsChanged, from the view. The
+///   view then lays out again and reads its rows from the model in the next update. (A tree is not
+///   told of a missed itemChanged: that row keeps its text until it is bound again.)
 /// - Focus in a popup anchored at the editor (a context menu) keeps the edit open; it commits when
 ///   the popup closes and the focus does not return.
 /// - In a dismissible Popup, Escape, Back and gamepad B first cancel the edit, then close the popup.
@@ -651,10 +656,10 @@ protected:
     /// the later change first. Such a change is kept until the earlier ones were heard, and all are
     /// applied in the order the model made them, with one selectionChanged and one currentChanged.
     /// A Reset among them replaces them. When a signal ended without reaching the view (a handler
-    /// before it threw), the view calls resyncRows at the next signal it hears or before the next
-    /// layout, and when the rows do not add up to modelRowCount() too. A count that is off after an
-    /// ordinary change is looked at before the next layout: a model may signal several changes
-    /// after making them all.
+    /// before it threw), the view asks for a layout as the emission ends, and calls resyncRows at
+    /// the next signal it hears or after that layout; it does so when the rows do not add up to
+    /// modelRowCount() too. A count that is off after an ordinary change is looked at before the
+    /// next layout: a model may signal several changes after making them all.
     ///@{
     template <class... I, class... R, class... M, class... S>
     void watchModel(const Signal<I...>& inserted, const Signal<R...>& removed, const Signal<M...>& moved,
@@ -683,8 +688,13 @@ protected:
     /// The model's rows, for a view that passes on rowsSignalled (user code). Default: not known.
     virtual std::optional<std::size_t> modelRowCount() const { return std::nullopt; }
     /// Whether the model has changes of rows the view has not applied: a key or an index may then
-    /// name another row in the model, so the model is not read or written through one.
+    /// name another row in the model, so the model is not read or written through one. The view
+    /// binds no rows (bindItem) and does not call itemText or itemTextInto meanwhile; it binds what
+    /// it owes once it has caught up.
     bool behindModel() const;
+    /// For stable ids: the subclass has read rows from the model while behind it, so the changes to
+    /// come are in them already. The view reads all rows again once it has heard them.
+    void rowsReadWhileBehind() { resync_ = Resync::Rows; }
     ///@}
 
     /// Bookkeeping for a model change, made by a subclass's model handlers after the model
@@ -1007,15 +1017,21 @@ private:
     bool followCheck_ = false;
 
     // ---- Following the model (item_view_model.cpp) ----
-    using Emissions = std::array<std::shared_ptr<const detail::EmissionCounts>, 5>;
+    using Emissions = std::array<std::shared_ptr<detail::EmissionCounts>, 5>;
     static constexpr std::size_t kStructural = 4;  ///< the first ones of ModelSignal: all but Changed
     /// What the view has to read again: every row's text, or the rows themselves.
     enum class Resync : std::uint8_t { Nothing, Texts, Rows };
     void watchEmissions(Emissions e);
     /// The emissions of the first `signals` signals the view has not heard.
     std::size_t unheard(std::size_t signals) const;
-    /// Notes the emissions that ended without reaching the view.
+    /// Whether an emission ended without reaching the view.
+    bool missedSignal() const;
+    /// Notes those emissions.
     void noteMissed();
+    /// An emission of a watched signal ended (detail::EmissionWatch).
+    void emissionEnded() noexcept;
+    /// Behind the model, with keys that are its rows: they may name others there.
+    bool keysBehind() const { return emissions_[kStructural] && behindModel(); }
     /// Books that the slot for `s` runs; the emissions still unheard, all earlier ones.
     std::size_t hear(ModelSignal s);
     /// Applies the kept changes, or reads the model again, once nothing is unheard (user code).
@@ -1023,12 +1039,13 @@ private:
     void resyncNow();
     /// The rows after a change of `count` rows; none when it does not fit them.
     static std::optional<std::size_t> countAfter(std::size_t count, const RowChange& c);
-    Emissions emissions_;                    ///< by ModelSignal (null: not watched)
+    std::array<detail::EmissionWatch, 5> emissions_;  ///< by ModelSignal (empty: not watched)
     std::array<std::uint64_t, 5> heard_{};   ///< of emissions_, how many the view has heard
     std::vector<RowChange> kept_;            ///< heard before an earlier one, in the model's order
     Resync resync_ = Resync::Nothing;
     bool resetHeard_ = false;  ///< a Reset is among what resyncRows is owed for
     bool countOff_ = false;    ///< count_ was not the model's after the last change
+    bool bindOwed_ = false;    ///< bindRows was put off while behind the model
 
     /// Selection and current-row helpers. The row looks of the bound items follow the books.
     void syncRow(ViewItem& item) const;
