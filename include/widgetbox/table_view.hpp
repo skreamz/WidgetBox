@@ -375,6 +375,10 @@ protected:
     void bindItem(ViewItem& item, std::size_t index) override;
     bool keysShiftWithRows() const override { return !sorted_; }
     bool contiguousKeys() const override { return !sorted_; }
+    std::optional<std::size_t> modelRowCount() const override;
+    /// Plain item bookkeeping while unsorted; while sorted the keys shift, and the rows sort again
+    /// at the last change (more == false).
+    void applyRowChange(const RowChange& c, bool more) override;
     /// The first visible column's text.
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
@@ -405,16 +409,18 @@ private:
     /// The row's widget for a column id (null when it has none).
     Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
     void setModel(std::shared_ptr<ListModel> model);
-    /// The model's handlers: plain item bookkeeping while unsorted; while sorted, the keys shift
-    /// (shiftKeys, moveKeys), the rows sort again and itemsReordered announces.
-    void modelInserted(std::size_t first, std::size_t n);
-    void modelRemoved(std::size_t first, std::size_t n);
-    void modelMoved(std::size_t first, std::size_t n, std::size_t to);
-    void modelChanged(std::size_t first, std::size_t n);
+    /// Books a change of the rows: rows_, the fits and, while sorted, the keys (shiftKeys,
+    /// moveKeys) and the permutation. False when it changes nothing. No user code.
+    bool bookRowChange(const RowChange& c);
     void modelReset();
+    /// Gives a permutation that is not one of rows_ rows (a sort that starts) the model's order.
+    void completeOrder();
+    /// inverse_ from order_.
+    void invertOrder();
     /// Sorts the rows by the table's sort (reading the model or the comparator: user code, under
     /// a dispatch scope) and applies the permutation with itemsReordered. Does nothing more when
-    /// a model change inside that user code sorted again already.
+    /// a model change inside that user code sorted again already. While the view is behind its
+    /// model it reads nothing and leaves the sort to the change to come (sortOwed_).
     void sortRows();
     /// Back to model order (itemsReordered); no user code.
     void unsortRows();
@@ -430,8 +436,9 @@ private:
     /// The sort permutation: view index -> model row, and its inverse (both empty: identity).
     std::vector<std::size_t> order_, inverse_;
     bool sorted_ = false;
+    bool sortOwed_ = false;  ///< the rows are to be sorted at the last change of a batch
     std::size_t rows_ = 0;         ///< the model's rows, as of its last signal
-    std::uint64_t modelGen_ = 0;   ///< bumped by every model signal and setModel
+    std::uint64_t modelGen_ = 0;   ///< bumped by every change of the rows, sort and setModel
     float lastScrollX_ = 0;
     /// The delegate widgets of each row, by column id; kept while their column is hidden.
     struct CellWidget {
@@ -483,7 +490,9 @@ private:
 /// reset keeps the sort column (the new rows are sorted). The sort follows its column through
 /// moves and hides. setColumns keeps it when the new columns have one with the sorted column's id
 /// (TableColumn::id), and otherwise drops it (model order; sortChanged(the old index, Unsorted)).
-/// Sorting runs in handlers and setSort, never in layout.
+/// Sorting runs in handlers and setSort, never in layout. While the view is behind its model
+/// (ItemView: a handler of the model's signal that runs before the table's), setSort takes the
+/// sort and the rows are sorted once the table has heard the change.
 ///
 /// Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
 /// column's width or sizing changed by setColumnWidth, setColumnSizing, fitColumn, or a header
@@ -554,7 +563,8 @@ public:
     /// Sets the column's width to fit its title and the column's cells in the rows materialised
     /// now (the model's text and icon for the row, or the row's widget's measure), plus the
     /// section padding, and makes it Fixed at that width (it fits once). Reads the model (user
-    /// code) for those rows. Emits columnResized when the width or the sizing changed.
+    /// code) for those rows. Emits columnResized when the width or the sizing changed. Ignored
+    /// while the view is behind its model (ItemView).
     TableView& fitColumn(std::size_t index);
     /// Column `column`'s width as laid out (display index): its sizing's width, a Stretch
     /// column's share, the stretched last column's width. 0 for a hidden or missing column.

@@ -23,6 +23,7 @@
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
+#include "widgetbox/table_view.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/tree_view.hpp"
 
@@ -73,10 +74,13 @@ struct Reference {
     std::vector<int> selected;
     std::optional<int> current;
     std::optional<int> edited;
+    bool sorted = false;      // a sorted table: which row follows a removed current one is its own affair
+    bool anyCurrent = false;  // that row was removed
 
     void forgetAll() {
         selected.clear();
         current.reset();
+        anyCurrent = false;
         edited.reset();
     }
     void apply(const Op& op, const std::vector<int>& after) {
@@ -90,7 +94,8 @@ struct Reference {
             if (current && isGone(*current)) {
                 // The row that took its index, else the last one.
                 const auto at = static_cast<std::size_t>(std::find(rows.begin(), rows.end(), *current) - rows.begin());
-                if (after.empty()) current.reset();
+                anyCurrent = sorted;
+                if (after.empty() || sorted) current.reset();
                 else current = after[std::min(at, after.size() - 1)];
             }
         }
@@ -102,12 +107,12 @@ struct Reference {
 struct OrderFixture {
     struct Seen {
         wb::ItemView* view;
-        bool early;  // connected before the app's handler
+        bool early;   // connected before the app's handler
         Reference ref;
         std::vector<std::pair<ItemKey, bool>> ended;
     };
     wb::Context ctx;
-    wb::Window& win = ctx.createWindow({.size{400, 600}});
+    wb::Window& win = ctx.createWindow({.size{400, 1000}});
     wb::Column& column = win.root().add<wb::Column>();
     std::shared_ptr<IdModel> model;
     std::vector<std::unique_ptr<Seen>> views;
@@ -128,18 +133,32 @@ struct OrderFixture {
         wb::GridView& grid = column.add<wb::GridView>();
         grid.setCellSize({60, 40});
         add(grid, false);
+        addTable(false);
+        addTable(true);
         settle();
     }
     template <class View>
     void add(View& v, bool early) {
         v.layout().preferred = wb::Size{390, 180};
+        v.setModel(model);
+        watch(v, early);
+    }
+    void addTable(bool sorted) {
+        wb::TableView& t = column.add<wb::TableView>();
+        t.layout().preferred = wb::Size{390, 180};
+        t.setColumns({{.title = "Row"}});
+        t.setModel(model);
+        if (sorted) t.setSort(0, wb::SortOrder::Descending);
+        watch(t.body(), false).ref.sorted = sorted;
+    }
+    Seen& watch(wb::ItemView& v, bool early) {
         v.setRowHeight(18);
         v.setSelectionMode(wb::SelectionMode::Multi).setEditable(true);
-        v.setModel(model);
         views.push_back(std::make_unique<Seen>(Seen{&v, early, {}, {}}));
         Seen* s = views.back().get();
         s->ref.rows = ids();
         v.editEnded.connect([s](ItemKey k, std::size_t, bool ok) { s->ended.emplace_back(k, ok); });
+        return *s;
     }
     void settle() {
         ctx.update(0);
@@ -158,7 +177,7 @@ struct OrderFixture {
             Seen& s = *views[i];
             s.view->cancelEditor();
             s.ended.clear();
-            s.ref = {ids(), {idAt(a)}, idAt(current), std::nullopt};
+            s.ref = {ids(), {idAt(a)}, idAt(current), std::nullopt, s.ref.sorted, false};
             if (a != b) s.ref.selected.push_back(idAt(b));
             wb::ItemSelection sel;
             sel.add(a, a);
@@ -230,9 +249,18 @@ struct OrderFixture {
             CHECK(selected == expected);
             const std::optional<ItemKey> cur = s.view->current();
             REQUIRE((!cur || *cur < model->rowCount()));
-            CHECK((cur ? std::optional<int>(idAt(*cur)) : std::nullopt) == s.ref.current);
-            for (std::size_t k = 0; k < model->rowCount(); ++k)
-                if (const wb::ViewItem* item = s.view->itemAt(k)) CHECK(item->text() == IdModel::show(model->rows[k]));
+            if (!s.ref.anyCurrent) CHECK((cur ? std::optional<int>(idAt(*cur)) : std::nullopt) == s.ref.current);
+            std::vector<ItemKey> order;
+            for (std::size_t k = 0; k < model->rowCount(); ++k) order.push_back(k);
+            if (s.ref.sorted)
+                std::stable_sort(order.begin(), order.end(), [&](ItemKey x, ItemKey y) {
+                    return wb::naturalLess(IdModel::show(model->rows[y]), IdModel::show(model->rows[x]));
+                });
+            for (std::size_t k = 0; k < order.size(); ++k) {
+                CHECK(s.view->keyOfIndex(k) == order[k]);
+                const wb::ViewItem* item = s.view->itemAt(k);
+                if (item) CHECK(item->text() == IdModel::show(model->rows[order[k]]));
+            }
             CHECK(s.view->editing() == s.ref.edited.has_value());
             if (!s.view->editing()) continue;
             model->committed.clear();
@@ -693,9 +721,36 @@ struct Counted : View {
     }
 };
 
+// The accessible parts of a table's body, which no test can derive from.
+struct BodyParts : wb::TableBody {
+    static void describe(const wb::TableBody& b, int part, wb::AccessInfo& out) {
+        (b.*(&BodyParts::describeAccessibilityPart))(part, out);
+    }
+    static int limit(const wb::TableBody& b) { return (b.*(&BodyParts::accessibilityPartLimit))(); }
+};
+template <class View>
+void describeParts(const View& v) {
+    if constexpr (std::is_same_v<View, wb::TableBody>) {
+        for (int i = 0; i < BodyParts::limit(v); ++i) {
+            wb::AccessInfo info;
+            BodyParts::describe(v, i, info);
+        }
+    } else {
+        for (std::size_t i = 0; i < v.count(); ++i) {
+            wb::AccessInfo info;
+            v.describeAccessibilityPart(static_cast<int>(i), info);
+        }
+    }
+}
+template <class View>
+int hooksOf(const View& v) {
+    if constexpr (std::is_same_v<View, wb::TableBody>) return 0;  // not counted
+    else return v.hooks;
+}
+
 // Everything a user or an assistive technology can do to a view, from inside a model's signal.
 template <class View, class Model>
-void useWhileBehind(wb::Context& ctx, wb::Window& win, Counted<View>& v, const Model& m) {
+void useWhileBehind(wb::Context& ctx, wb::Window& win, View& v, const Model& m) {
     const auto send = [&](wb::Event e) {
         ctx.queueEvent(win.id(), std::move(e));
         ctx.update(0);
@@ -722,14 +777,11 @@ void useWhileBehind(wb::Context& ctx, wb::Window& win, Counted<View>& v, const M
     send(wb::PointerEvent{PointerAction::Move, PointerType::Mouse, {at.x + 40, at.y + 30}, 0, 0});
     CHECK_FALSE(ctx.dragActive());
     send(wb::PointerEvent{PointerAction::Up, PointerType::Mouse, {at.x + 40, at.y + 30}, 0, 0});
-    for (std::size_t i = 0; i < v.count(); ++i) {
-        wb::AccessInfo info;
-        v.describeAccessibilityPart(static_cast<int>(i), info);
-    }
+    describeParts(v);
     v.beginEdit(0);
     CHECK_FALSE(v.editing());
     CHECK(m.reads == reads);  // neither rows nor their neighbours
-    if constexpr (!std::is_same_v<View, wb::TreeView>) {
+    if constexpr (!std::is_base_of_v<wb::TreeView, View>) {
         send(wb::KeyEvent{Key::Enter, true});
         send(wb::KeyEvent{Key::Enter, false});
         CHECK(activations == 0);  // the key would be another row's
@@ -737,13 +789,16 @@ void useWhileBehind(wb::Context& ctx, wb::Window& win, Counted<View>& v, const M
     // Updates that have nothing to do do nothing while the emission lasts.
     ctx.update(0);
     ctx.update(0);
-    const int hooks = v.hooks;
+    const int hooks = hooksOf(v);
     for (int i = 0; i < 5; ++i) ctx.update(0);
-    CHECK(v.hooks == hooks);
+    CHECK(hooksOf(v) == hooks);
 }
 
-template <class View>
-void updatesWhileBehind(const Op& op, bool missed) {
+// `make` adds the view for a model; `whileBehind` does more to it from inside the signal, and
+// `after` checks more at the end.
+template <class Make>
+void updatesWhileBehind(const Op& op, bool missed, Make make, std::function<void()> whileBehind = {},
+                        std::function<void(const StrictRows&)> after = {}) {
     CAPTURE(op.kind);
     CAPTURE(op.first);
     CAPTURE(missed);
@@ -758,16 +813,18 @@ void updatesWhileBehind(const Op& op, bool missed) {
     const wb::ScopedConnection c2 = m->rowsRemoved.connect([&](std::size_t, std::size_t) { run(); });
     const wb::ScopedConnection c3 = m->rowsMoved.connect([&](std::size_t, std::size_t, std::size_t) { run(); });
     const wb::ScopedConnection c4 = m->reset.connect([&] { run(); });
-    auto& v = win.root().add<Counted<View>>();
-    v.layout().stretch = 1;
+    auto& v = make(win.root(), m);
     v.setRowHeight(20);
-    if constexpr (std::is_same_v<View, wb::GridView>) v.setCellSize({60, 40});
-    v.setSelectionMode(wb::SelectionMode::Multi).setEditable(true).setDragEnabled(true);
-    v.setModel(m);
+    v.setSelectionMode(wb::SelectionMode::Multi);
+    v.setEditable(true);
+    v.setDragEnabled(true);
     ctx.update(0);
     ctx.update(0);
     handler = [&] {
         useWhileBehind(ctx, win, v, *m);
+        const int reads = m->reads;
+        if (whileBehind) whileBehind();
+        CHECK(m->reads == reads);
         if (missed) throw std::runtime_error("app");
     };
     auto& r = m->rows;
@@ -806,7 +863,7 @@ void updatesWhileBehind(const Op& op, bool missed) {
         for (std::size_t i = 0; i < v.count(); ++i) {
             const wb::Rect box = v.itemRect(i).intersect(v.bounds());
             const wb::ViewItem* item = v.itemAt(i);
-            if (item) CHECK(item->text() == "r" + std::to_string(r[i]));
+            if (item) CHECK(item->text() == "r" + std::to_string(r[v.keyOfIndex(i).value()]));
             if (box.empty()) continue;
             CHECK(item != nullptr);
             ++n;
@@ -818,6 +875,7 @@ void updatesWhileBehind(const Op& op, bool missed) {
     ctx.update(0);
     ctx.update(0);
     shown();
+    if (after) after(*m);
     CHECK(m->bad == 0);
 }
 
@@ -830,9 +888,146 @@ const std::vector<Op> kBehind{{Op::Insert, 0, 3}, {Op::Insert, 60, 2}, {Op::Inse
 TEST_CASE("a list or grid binds and reads no row while it is behind its model") {
     for (const Op& op : kBehind)
         for (const bool missed : {false, true}) {
-            updatesWhileBehind<wb::ListView>(op, missed);
-            updatesWhileBehind<wb::GridView>(op, missed);
+            updatesWhileBehind(op, missed, [](wb::Widget& root, const std::shared_ptr<StrictRows>& m) -> auto& {
+                auto& v = root.add<Counted<wb::ListView>>();
+                v.layout().stretch = 1;
+                v.setModel(m);
+                return v;
+            });
+            updatesWhileBehind(op, missed, [](wb::Widget& root, const std::shared_ptr<StrictRows>& m) -> auto& {
+                auto& v = root.add<Counted<wb::GridView>>();
+                v.layout().stretch = 1;
+                v.setCellSize({60, 40}).setModel(m);
+                return v;
+            });
         }
+}
+
+TEST_CASE("a table binds, sorts and reads no row while it is behind its model") {
+    for (const Op& op : kBehind)
+        for (const bool missed : {false, true})
+            for (const bool sorted : {false, true})
+                for (const int act : {0, 1, 2, 3}) {
+                    CAPTURE(sorted);
+                    CAPTURE(act);
+                    wb::TableView* table = nullptr;
+                    const auto make = [&](wb::Widget& root, const std::shared_ptr<StrictRows>& m) -> auto& {
+                        table = &root.add<wb::TableView>();
+                        table->layout().stretch = 1;
+                        wb::TableColumn fit{.title = "B", .width = 60, .modelColumn = 0};
+                        fit.sizing = wb::ColumnSizing::FitContent;
+                        table->setColumns({{.title = "A", .width = 90}, fit});
+                        table->setModel(m);
+                        if (sorted) table->setSort(0, wb::SortOrder::Descending);
+                        return table->body();
+                    };
+                    // What code can ask of the table meanwhile. The sort follows once it has caught up.
+                    const auto meanwhile = [&] {
+                        if (act == 1) table->setSort(1, wb::SortOrder::Ascending);
+                        if (act == 2) table->setSort(0, wb::SortOrder::Unsorted);
+                        if (act == 3) table->fitColumn(0);
+                    };
+                    updatesWhileBehind(op, missed, make, meanwhile, [&](const StrictRows& m) {
+                        const std::optional<std::size_t> by = table->sortColumn();
+                        CHECK(by.has_value() == (act == 1 || (sorted && act != 2)));
+                        std::vector<int> want = m.rows, got;
+                        if (by && *by == 1) std::sort(want.begin(), want.end());
+                        else if (by) std::sort(want.begin(), want.end(), std::greater<>());
+                        for (std::size_t i = 0; i < table->body().count(); ++i)
+                            got.push_back(m.rows[table->body().keyOfIndex(i).value()]);
+                        CHECK(got == want);
+                    });
+                }
+}
+
+TEST_CASE("a sorted table sorts again after a rowsChanged it did not hear") {
+    struct Named : wb::ListModel {
+        std::vector<std::string> names{"a", "b", "c"};
+        std::size_t rowCount() const override { return names.size(); }
+        std::string text(std::size_t row, std::size_t) const override { return names.at(row); }
+    };
+    wb::Context ctx;
+    auto m = std::make_shared<Named>();
+    bool fail = true;
+    const wb::ScopedConnection c = m->rowsChanged.connect([&](std::size_t, std::size_t) {
+        if (std::exchange(fail, false)) throw std::runtime_error("app");
+    });
+    auto& t = ctx.createWindow({.size{300, 200}}).root().add<wb::TableView>();
+    t.setColumns({{.title = "A"}});
+    t.setModel(m);
+    t.setSort(0, wb::SortOrder::Ascending);
+    ctx.update(0);
+    m->names[0] = "z";
+    CHECK_THROWS_AS(m->rowsChanged.emit(0, 1), std::runtime_error);
+    ctx.update(0);
+    ctx.update(0);
+    std::vector<std::string> shown;
+    for (std::size_t i = 0; i < 3; ++i) shown.push_back(t.body().itemAt(i)->text());
+    CHECK(shown == std::vector<std::string>{"b", "c", "z"});
+}
+
+TEST_CASE("a sorted table sorts once for changes nested in one another") {
+    auto m = std::make_shared<StrictRows>(6);
+    std::function<void()> handler;
+    const wb::ScopedConnection c = m->rowsInserted.connect([&](std::size_t, std::size_t) {
+        if (handler) std::exchange(handler, nullptr)();
+    });
+    wb::Context ctx;
+    auto& t = ctx.createWindow({.size{300, 200}}).root().add<wb::TableView>();
+    t.setColumns({{.title = "A"}});
+    t.setModel(m);
+    t.setSort(0, wb::SortOrder::Ascending);
+    ctx.update(0);
+    int selections = 0;
+    t.setSelection([] {
+        wb::ItemSelection s;
+        s.add(3, 3);
+        return s;
+    }());
+    t.onSelectionChanged([&] {
+        ++selections;
+        CHECK(t.body().count() == m->rows.size());
+    });
+    const int reads = m->reads;  // a sort reads each row's text once
+    handler = [&] {
+        m->rows.erase(m->rows.begin());
+        m->rowsRemoved.emit(0, 1);
+        CHECK(m->reads == reads);  // the first change has not reached the table yet
+    };
+    m->rows.insert(m->rows.begin(), m->next++);
+    m->rowsInserted.emit(0, 1);
+    CHECK(m->reads == reads + 6);
+    CHECK(m->bad == 0);
+    CHECK(selections == 1);  // one for both changes
+    CHECK(t.body().isSelected(3));
+    CHECK(t.body().count() == 6);
+}
+
+TEST_CASE("a table may be removed by the signals of a model reset it goes on to sort after") {
+    for (const bool sorted : {false, true}) {
+        CAPTURE(sorted);
+        wb::Context ctx;
+        auto m = std::make_shared<StrictRows>(6);
+        auto& t = ctx.createWindow({.size{300, 200}}).root().add<wb::TableView>();
+        t.setColumns({{.title = "A"}});
+        t.setModel(m);
+        if (sorted) t.setSort(0, wb::SortOrder::Descending);
+        t.setSelection([] {
+            wb::ItemSelection s;
+            s.add(3, 3);
+            return s;
+        }());
+        ctx.update(0);
+        bool gone = false;
+        const wb::ScopedConnection c = t.destroyed.connect([&] { gone = true; });
+        t.onSelectionChanged([&] { t.remove(wb::Transition::Immediate); });
+        m->rows.resize(3);
+        const int reads = m->reads;
+        m->reset.emit();  // not inside a dispatch: the removal is not put off by anyone else
+        CHECK(gone);
+        CHECK(m->reads == reads);
+        ctx.update(0);
+    }
 }
 
 TEST_CASE("a tree binds and reads no row while it is behind its model") {

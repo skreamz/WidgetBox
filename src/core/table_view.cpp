@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
 #include "block_move.hpp"
@@ -71,89 +72,116 @@ void TableBody::setModel(std::shared_ptr<ListModel> model) {
     reset_.disconnect();
     model_ = std::move(model);
     if (model_) {
-        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { modelInserted(f, n); });
-        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { modelRemoved(f, n); });
+        watchModel(*model_);
+        inserted_ = model_->rowsInserted.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Inserted, f, n); });
+        removed_ = model_->rowsRemoved.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Removed, f, n); });
         moved_ = model_->rowsMoved.connect(
-            [this](std::size_t f, std::size_t n, std::size_t to) { modelMoved(f, n, to); });
-        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { modelChanged(f, n); });
-        reset_ = model_->reset.connect([this] { modelReset(); });
+            [this](std::size_t f, std::size_t n, std::size_t to) { rowsSignalled(ModelSignal::Moved, f, n, to); });
+        changed_ = model_->rowsChanged.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Changed, f, n); });
+        reset_ = model_->reset.connect([this] { rowsSignalled(ModelSignal::Reset); });
+    } else {
+        unwatchModel();
     }
     modelReset();
 }
 
-void TableBody::modelInserted(std::size_t first, std::size_t n) {
-    ++modelGen_;
-    if (n == 0) return;
-    table_->rowsShifted();
-    first = std::min(first, rows_);
-    rows_ += n;
-    if (!sorted_) {
-        itemsInserted(first, n);
+std::optional<std::size_t> TableBody::modelRowCount() const { return model_ ? model_->rowCount() : 0; }
+
+void TableBody::applyRowChange(const RowChange& c, bool more) {
+    if (c.kind == ModelSignal::Reset) {
+        modelReset();
         return;
     }
-    shiftKeys(static_cast<ItemKey>(first), static_cast<std::int64_t>(n));
-    sortRows();
+    const bool changed = bookRowChange(c);
+    if (!sorted_) {
+        ItemView::applyRowChange(c, more);
+        return;
+    }
+    sortOwed_ = sortOwed_ || changed;
+    // With more to come the rows read now would not be those the keys name: one sort at the end,
+    // even when the last change itself changes nothing.
+    if (sortOwed_ && !more) sortRows();
 }
 
-void TableBody::modelRemoved(std::size_t first, std::size_t n) {
-    ++modelGen_;
-    if (n == 0 || first >= rows_) return;
-    table_->rowsShifted();
-    n = std::min(n, rows_ - first);
-    rows_ -= n;
-    if (!sorted_) {
-        itemsRemoved(first, n);
-        return;
-    }
-    shiftKeys(static_cast<ItemKey>(first), -static_cast<std::int64_t>(n));
-    sortRows();
-}
-
-void TableBody::modelMoved(std::size_t first, std::size_t n, std::size_t to) {
-    if (n == 0 || first >= rows_) return;
-    n = std::min(n, rows_ - first);
-    to = std::min(to, rows_ - n);
-    if (to == first) return;
-    ++modelGen_;
-    table_->rowsShifted();
-    if (!sorted_) {
-        itemsMoved(first, n, to);
-        return;
-    }
-    moveKeys(first, n, to);
-    // The permutation names the moved rows too, for the user code the sort runs. (A sort in
-    // progress has one of the size before its model change: it is replaced whole.)
-    if (order_.size() == rows_) {
-        const detail::BlockMove move(first, n, to);
-        for (std::size_t v = 0; v < rows_; ++v) {
-            order_[v] = static_cast<std::size_t>(move(order_[v]));
-            inverse_[order_[v]] = v;
+bool TableBody::bookRowChange(const RowChange& c) {
+    const std::size_t first = std::min(c.first, rows_);
+    std::size_t n = c.n;
+    if (sorted_) completeOrder();
+    // The permutation keeps naming the rows it named, for user code that runs before the sort
+    // has replaced it.
+    switch (c.kind) {
+    case ModelSignal::Inserted:
+        if (n == 0) return false;
+        table_->rowsShifted();
+        if (sorted_) {
+            shiftKeys(static_cast<ItemKey>(first), static_cast<std::int64_t>(n));
+            for (std::size_t& row : order_)
+                if (row >= first) row += n;
+            for (std::size_t i = 0; i < n; ++i) order_.push_back(first + i);
         }
+        rows_ += n;
+        break;
+    case ModelSignal::Removed:
+        n = std::min(n, rows_ - first);
+        if (n == 0) return false;
+        table_->rowsShifted();
+        if (sorted_) {
+            shiftKeys(static_cast<ItemKey>(first), -static_cast<std::int64_t>(n));
+            std::erase_if(order_, [&](std::size_t row) { return row >= first && row - first < n; });
+            for (std::size_t& row : order_)
+                if (row >= first) row -= n;
+        }
+        rows_ -= n;
+        break;
+    case ModelSignal::Moved: {
+        n = std::min(n, rows_ - first);
+        const std::size_t to = std::min(c.to, rows_ - n);
+        if (n == 0 || to == first) return false;
+        table_->rowsShifted();
+        if (sorted_) {
+            moveKeys(first, n, to);
+            const detail::BlockMove move(first, n, to);
+            for (std::size_t& row : order_) row = static_cast<std::size_t>(move(row));
+        }
+        break;
     }
-    sortRows();
+    case ModelSignal::Changed:
+    case ModelSignal::Reset: table_->dropFits(); break;
+    }
+    if (sorted_) invertOrder();
+    ++modelGen_;
+    return true;
 }
 
-void TableBody::modelChanged(std::size_t first, std::size_t n) {
-    ++modelGen_;
-    table_->dropFits();
-    if (!sorted_) {
-        itemsChanged(first, n);
-        return;
-    }
-    sortRows();
+void TableBody::completeOrder() {
+    if (order_.size() == rows_) return;
+    order_.resize(rows_);
+    std::iota(order_.begin(), order_.end(), std::size_t{0});
+    invertOrder();
+}
+
+void TableBody::invertOrder() {
+    inverse_.resize(order_.size());
+    for (std::size_t v = 0; v < order_.size(); ++v) inverse_[order_[v]] = v;
 }
 
 void TableBody::modelReset() {
+    // A handler of the signals below may remove the table: it stays until the sort is done.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     ++modelGen_;
     table_->dropFits();
     rows_ = model_ ? model_->rowCount() : 0;
     // Every row may be another: reset as unsorted, then sort the new rows by the same column.
     const bool wasSorted = sorted_;
-    sorted_ = false;
+    sorted_ = sortOwed_ = false;
     order_.clear();
     inverse_.clear();
-    itemsReset(rows_);
-    if (wasSorted) {
+    itemsReset(rows_);  // user code
+    if (wasSorted && !removalPendingFor(*this)) {
         sorted_ = true;
         sortRows();
     }
@@ -170,6 +198,14 @@ void TableBody::sortRows() {
     const std::size_t column = t.indexOfId(t.sortId_);
     if (column == npos || t.sortOrder_ == SortOrder::Unsorted) {
         unsortRows();
+        return;
+    }
+    completeOrder();
+    if (behindModel()) {
+        // The model's rows are not the ones the keys name. The change the table has not applied
+        // yet, or the reset that replaces it, sorts.
+        sortOwed_ = true;
+        itemsReordered(n);
         return;
     }
     // Copies: user code below may change the columns or the model.
@@ -204,12 +240,13 @@ void TableBody::sortRows() {
     for (std::size_t v = 0; v < n; ++v) inverse[order[v]] = v;
     order_ = std::move(order);
     inverse_ = std::move(inverse);
+    sortOwed_ = false;
     itemsReordered(n);
 }
 
 void TableBody::unsortRows() {
     ++modelGen_;
-    sorted_ = false;
+    sorted_ = sortOwed_ = false;
     order_.clear();
     inverse_.clear();
     itemsReordered(rows_);
@@ -270,6 +307,13 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
     out.columnIndex = static_cast<int>(std::min<std::size_t>(cell, 1u << 30));
     const std::shared_ptr<ListModel> m = model_;
     if (!m || cell >= t.visible_.size() || index >= count()) return;
+    if (behindModel()) {
+        // As shown: the model may have another row there.
+        const ViewItem* item = itemAt(index);
+        const bool shown = item && item->cells().size() == t.visible_.size();
+        out.name = shown ? std::string_view(item->cells()[cell].text) : std::string_view{};
+        return;
+    }
     const std::size_t column = t.columns_[t.visible_[cell]].modelColumn;
     const ItemKey key = keyAt(index);
     if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out.name);
@@ -744,7 +788,7 @@ float TableView::cellWidth(const CellSource& src, const ViewItem* row, const Vie
 }
 
 TableView& TableView::fitColumn(std::size_t index) {
-    if (index >= columns_.size()) return *this;
+    if (index >= columns_.size() || body_->behindModel()) return *this;
     const CellSource src = cellSource(index);
     float w = titleWidth(index);
     // The materialised rows, read by the column (not by cell position, which may be stale right
@@ -800,6 +844,7 @@ bool TableView::fitsPending() const {
 }
 
 void TableView::refitColumns() {
+    if (body_->behindModel()) return;  // the rows bound once it has caught up are measured
     // What to measure, taken before any user code: a full fit (the title, then the first fitRows
     // model rows or the rows on screen) or, with fitRows 0, the rows on screen not measured yet.
     using RowKey = std::pair<const ViewItem*, ItemKey>;

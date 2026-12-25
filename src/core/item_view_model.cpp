@@ -172,16 +172,17 @@ void ItemView::catchUp() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     const std::vector<RowChange> changes = std::exchange(kept_, {});
+    const RowChange everyText{ModelSignal::Changed, 0, count_, 0};
     if (!changes.empty()) {
         {
             const AnnounceHold hold(*this);  // left to the last one's signals
+            if (texts) applyRowChange(everyText, true);
             for (std::size_t i = 0; i + 1 < changes.size(); ++i) applyRowChange(changes[i], true);
         }
-        if (texts) itemsChanged(0, count_);
         applyRowChange(changes.back(), false);  // user code
         if (!removalPendingFor(*this)) announce(false);  // what is left when that one changed nothing
     } else {
-        itemsChanged(0, count_);
+        applyRowChange(everyText, false);  // user code: a sorted view sorts
     }
 }
 
