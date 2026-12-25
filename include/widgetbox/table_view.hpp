@@ -312,6 +312,8 @@ public:
     TableBody& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TableBody& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     TableBody& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    TableBody& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    TableBody& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     TableBody& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -382,14 +384,33 @@ protected:
     /// The first visible column's text.
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    /// Editing in place: an edit names its column by the column's id in the table (TableView::ids_),
+    /// and beginEdit and the signals by its display index.
+    ///@{
+    std::optional<std::size_t> editColumnId(std::size_t number) const override;
+    std::optional<std::size_t> editColumnNumber(std::size_t column) const override;
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    Rect editorBox(std::size_t index, std::size_t column) const override;
+    std::optional<std::pair<float, float>> editorSpan(std::size_t column) const override;
+    std::optional<std::pair<ItemKey, std::size_t>> nextEditable(ItemKey key, std::size_t column,
+                                                                bool backwards) const override;
+    std::optional<std::size_t> editColumn(std::size_t index, std::optional<Vec2> point) const override;
+    ///@}
     /// Accessibility: a Table (rowCount, columnCount = the visible columns) whose rows are Rows
     /// (named by the first visible column's text) holding one Cell part per visible column: named
-    /// by the cell's model text, columnIndex its place among the visible columns, rowIndex the row.
+    /// by the cell's model text, columnIndex its place among the visible columns, rowIndex the row,
+    /// with SetText while enabled() when the cell can be edited in place. An open edit's field is
+    /// under its cell.
     void describeAccessibility(AccessInfo& out) const override;
     std::size_t accessibilityCells() const override;
     void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;
     void describeAccessibilityCell(std::size_t index, std::size_t cell, AccessInfo& out) const override;
     Rect accessibilityCellRect(std::size_t index, std::size_t cell) const override;
+    bool performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,
+                                        const AccessArgs& args) override;
+    int accessibilityPartOfChild(const Widget& descendant) const override;
     Size contentExtent(Size viewport) const override;
     void placeContent(Rect contentBox) override;
     /// ItemView's (binding the rows), then the FitContent columns are measured (user code).
@@ -408,6 +429,12 @@ private:
     void headerPan(float x);
     /// The row's widget for a column id (null when it has none).
     Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
+    /// The place among the visible columns of the column with that id.
+    std::optional<std::size_t> shownAt(std::size_t column) const;
+    /// The visible columns' ids, in display order.
+    std::vector<std::size_t> shownColumns() const;
+    /// Ends the edit of a column that is no longer shown (checkEditColumn; user code).
+    void endHiddenEdit();
     void setModel(std::shared_ptr<ListModel> model);
     /// Books a change of the rows: rows_, the fits and, while sorted, the keys (shiftKeys,
     /// moveKeys) and the permutation. False when it changes nothing. No user code.
@@ -493,6 +520,10 @@ private:
 /// Sorting runs in handlers and setSort, never in layout. While the view is behind its model
 /// (ItemView: a handler of the model's signal that runs before the table's), setSort takes the
 /// sort and the rows are sorted once the table has heard the change.
+///
+/// Editing cells in place (setEditable, off by default): ItemView's class comment says how an edit
+/// starts and ends. The model's canEdit and commitEdit get the cell's model row and the column's
+/// modelColumn; beginEdit and the signals here name the column by its display index.
 ///
 /// Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
 /// column's width or sizing changed by setColumnWidth, setColumnSizing, fitColumn, or a header
@@ -653,6 +684,36 @@ public:
         return *this;
     }
     ///@}
+
+    /// Editing cells in place (see above): whether the user and beginEdit may edit cells (default
+    /// false); turning it off cancels an open edit.
+    ///@{
+    TableView& setEditable(bool on) { body_->setEditable(on); return *this; }
+    bool editable() const { return body_->editable(); }
+    ///@}
+    /// Whether a double click on an editable cell edits it instead of activating its row (default
+    /// false). It needs setEditable(true) too.
+    ///@{
+    TableView& setEditOnDoubleClick(bool on) { body_->setEditOnDoubleClick(on); return *this; }
+    bool editOnDoubleClick() const { return body_->editOnDoubleClick(); }
+    ///@}
+    /// Opens the editor on the cell of model row `key` in column `column` (a display index) and
+    /// scrolls the cell into view, both ways. An edit already open is committed first. False when
+    /// no edit was started: ItemView::beginEdit's reasons, a column that is hidden or missing, or
+    /// one with a delegate.
+    bool beginEdit(ItemKey key, std::size_t column) { return body_->beginEdit(key, column); }
+    /// ItemView::commitEditor: ends the open edit as Enter does.
+    bool commitEditor() { return body_->commitEditor(); }
+    /// ItemView::cancelEditor: ends the open edit as Escape does.
+    void cancelEditor() { body_->cancelEditor(); }
+    /// Whether an edit is open.
+    bool editing() const { return body_->editing(); }
+
+    /// ItemView::editStarted, with the cell's model row and its column's display index.
+    Signal<ItemKey, std::size_t, TextField&> editStarted;
+    /// ItemView::editEnded, with the cell's model row and its column's display index as it is now
+    /// (the last one it had when the column is gone).
+    Signal<ItemKey, std::size_t, bool> editEnded;
 
     Signal<std::size_t> columnResized;
     Signal<std::size_t, std::size_t> columnMoved;

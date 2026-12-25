@@ -282,7 +282,7 @@ const std::vector<Op> kInner{{Op::Insert, 2, 1}, {Op::Insert, 0, 3}, {Op::Remove
 TEST_CASE("a change made inside another one's signal reaches every view in the model's order") {
     for (std::size_t o = 0; o < kOuter.size(); ++o)
         for (std::size_t i = 0; i < kInner.size(); ++i)
-            for (std::size_t view = 0; view < 3; ++view)
+            for (std::size_t view = 0; view < 5; ++view)
                 for (const std::size_t edited : {std::size_t{0}, std::size_t{3}, std::size_t{7}}) {
                     CAPTURE(o);
                     CAPTURE(i);
@@ -303,19 +303,19 @@ TEST_CASE("a change made inside another one's signal reaches every view in the m
 TEST_CASE("changes nested twice, and two in a row inside one signal, keep the model's order") {
     for (std::size_t o = 0; o < kOuter.size(); ++o)
         for (std::size_t i = 0; i < kInner.size(); ++i)
-            for (const int shape : {0, 1, 2}) {  // o{i, insert}, o{i{move}}, o{i{move}, insert}
+            for (const int shape : {0, 1, 2, 3, 4, 5}) {  // o{i, insert}, o{i{move}}, o{i{move}, insert}
                 CAPTURE(o);
                 CAPTURE(i);
                 CAPTURE(shape);
                 OrderFixture f(9);
-                f.begin(2, 6, 5, 1, 6);
+                f.begin(2, 6, 5, shape < 3 ? 1 : 4, 6);  // a list's row, a sorted table's
                 int depth = 0;
                 f.handler = [&] {
                     const int d = depth++;
                     if (d == 0) {
                         f.run(kInner[i]);
-                        if (shape != 1) f.run({Op::Insert, 1, 1});
-                    } else if (shape != 0 && d == 1) {
+                        if (shape % 3 != 1) f.run({Op::Insert, 1, 1});
+                    } else if (shape % 3 != 0 && d == 1) {
                         f.run({Op::Move, 0, 1, f.model->rowCount() - 1});
                     }
                 };
@@ -343,7 +343,7 @@ TEST_CASE("an edit after a nested reset is on the row it shows") {
 TEST_CASE("a view that missed a change resets from the model") {
     for (std::size_t missed = 0; missed < kOuter.size(); ++missed)
         for (std::size_t next = 0; next < kInner.size() + 1; ++next)
-            for (std::size_t view = 0; view < 3; ++view) {
+            for (std::size_t view = 0; view < 5; ++view) {
                 CAPTURE(missed);
                 CAPTURE(next);
                 CAPTURE(view);
@@ -466,7 +466,7 @@ void fuzzOrder(std::uint32_t seed, int rounds) {
             continue;
         }
         const bool edit = rnd(4) > 0;
-        f.begin(rnd(n), rnd(n), rnd(n), edit ? std::optional<std::size_t>(rnd(3)) : std::nullopt, rnd(n));
+        f.begin(rnd(n), rnd(n), rnd(n), edit ? std::optional<std::size_t>(rnd(5)) : std::nullopt, rnd(n));
         const std::size_t steps = 1 + rnd(3);
         for (std::size_t s = 0; s < steps; ++s) {
             int depth = 0;
@@ -559,8 +559,8 @@ TEST_CASE("a tree shows the model's rows after nested and missed changes") {
     ctx.update(0);
     REQUIRE(v.beginEdit(b));
     const auto inside = [&](std::function<void()> fn) {
-        handler = [&handler, fn = std::move(fn)] {
-            const auto run = fn;
+        handler = [&handler, once = std::move(fn)] {
+            const auto run = once;
             handler = nullptr;
             run();
         };

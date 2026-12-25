@@ -581,7 +581,12 @@ void ItemView::arrange(Rect r) {
             // row's position in float rounding).
             off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
             const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
-            const Rect box = itemBox(rv.index, cb);
+            Rect box = itemBox(rv.index, cb);
+            if (rv.column)
+                if (const auto span = editorSpan(*rv.column)) {
+                    box.x += span->first;
+                    box.w = span->second;
+                }
             if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
             if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
             // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
@@ -2160,9 +2165,10 @@ Rect ItemView::accessibilityPartRect(int index) const {
 bool ItemView::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) {
     const std::size_t per = partsPerRow();
     const std::size_t row = static_cast<std::size_t>(index) / per;
-    // Cells have no actions of their own.
-    if (row >= count_ || static_cast<std::size_t>(index) % per != 0) return false;
-    return performAccessibilityRowAction(row, action, args);
+    const std::size_t sub = static_cast<std::size_t>(index) % per;
+    if (row >= count_) return false;
+    return sub == 0 ? performAccessibilityRowAction(row, action, args)
+                    : performAccessibilityCellAction(row, sub - 1, action, args);
 }
 
 void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
@@ -2184,11 +2190,12 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
     if (!enabled()) return;
     out.actions.add(AccessAction::Activate);
     out.actions.add(AccessAction::Focus);
+    if (accessibilityCells() == 0 && mayEdit(key, 0)) out.actions.add(AccessAction::SetText);
     // No ScrollForward: TalkBack's and VoiceOver's scroll gestures then reach the view, which
     // pages (a row's scroll would only reveal that row, and the list would never page).
 }
 
-bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& /*args*/) {
+bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) {
     if (!enabled() || index >= count_) return false;
     switch (action) {
     case AccessAction::Activate:
@@ -2197,6 +2204,7 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
         emitActivated(keyAt(index));
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
+    case AccessAction::SetText: return accessibilityCells() == 0 && setItemText(keyAt(index), 0, args.text);
     default: return false;
     }
 }

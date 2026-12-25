@@ -207,7 +207,7 @@ The data views' virtualization core has a list and a tree that stay smooth at 10
   - **Gamepad.** The D-pad moves, A activates.
   - **Activation.** Enter, A or a double click emits `activated`.
   - **Signals.** `selectionChanged`, `currentChanged` (a `std::optional<ItemKey>`: `nullopt` when no row is current any more) and `activated`. On a touch screen a tap selects on release, and a pan never selects.
-  - **Editing in place.** With `setEditable(true)`, F2 edits the current row's text in a field over it (`beginEdit` from code, a double click with `setEditOnDoubleClick`). The model accepts or refuses the text (`canEdit`, `commitEdit`). Off by default; `GridView` has it too.
+  - **Editing in place.** With `setEditable(true)`, F2 edits the current row's text in a field over it (`beginEdit` from code, a double click with `setEditOnDoubleClick`). The model accepts or refuses the text (`canEdit`, `commitEdit`). Off by default; `GridView` and the cells of a `TableView` have it too.
   - **Context menus.** A view's context menu (`setContextMenu`) opens on a right click at the clicked row (which it selects first), and on the Menu key or Shift+F10 at the current row.
   - **TreeView.** It expands lazily (`expanding` is emitted before a node's children are read, so a lazy model can fill them in), remembers expansion per key, and reads only the children it shows. Right and Left expand, collapse and move between parent and child, and the branch arrow toggles (with Alt, the whole subtree).
 - **Scrolling** (`<widgetbox/scroll_area.hpp>`):

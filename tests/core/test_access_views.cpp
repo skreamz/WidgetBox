@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -16,6 +17,7 @@
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -72,9 +74,9 @@ struct Fixture {
     }
     // Reads the node first, as a bridge does (an off-screen row is described on demand), then
     // requests the action and runs the update that performs it.
-    bool act(AccessNodeId id, AccessAction a) {
+    bool act(AccessNodeId id, AccessAction a, const std::string& text = {}) {
         if (!tree().node(id)) return false;
-        if (!ctx.requestAccessibilityAction(id, a)) return false;
+        if (!ctx.requestAccessibilityAction(id, a, {text, 0, 0})) return false;
         frame();
         frame();
         return true;
@@ -556,4 +558,205 @@ TEST_CASE("a row delegate's content is under its row") {
     REQUIRE(row.children.size() == 1);
     CHECK(row.children[0] == idOf(*row2->content()));
     CHECK(f.node(idOf(*row2->content())).info.role == AccessRole::Button);
+}
+
+// ---- SetText on rows and cells ----
+
+namespace {
+
+// Texts by row and column. Column 0 cannot be edited, and an empty text is refused.
+struct EditCells : wb::ListModel {
+    std::vector<std::vector<std::string>> rows{{"a", "1", "x"}, {"b", "2", "y"}, {"c", "3", "z"}};
+    std::vector<std::string> commits;
+    std::function<void()> inCommit;
+    std::size_t rowCount() const override { return rows.size(); }
+    std::string text(std::size_t row, std::size_t column) const override { return rows.at(row).at(column); }
+    bool canEdit(std::size_t, std::size_t column) const override { return column != 0; }
+    std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text) override {
+        commits.push_back(text);
+        if (inCommit) inCommit();
+        if (text.empty()) return "Give it a text";
+        rows.at(row).at(column) = std::move(text);
+        rowsChanged.emit(row, 1);
+        return std::nullopt;
+    }
+};
+
+// What the tree cannot tell: the answer of an action.
+struct BodyActions : wb::TableBody {
+    static bool setText(wb::TableBody& b, int part, const std::string& text) {
+        return (b.*(&BodyActions::performAccessibilityPartAction))(part, AccessAction::SetText, {text, 0, 0});
+    }
+};
+struct ListActions : wb::ListView {
+    using wb::ListView::performAccessibilityPartAction;
+    bool setText(int part, const std::string& text) {
+        return performAccessibilityPartAction(part, AccessAction::SetText, {text, 0, 0});
+    }
+};
+
+struct TableFixture : Fixture {
+    wb::TableView& table = win.root().add<wb::TableView>();
+    wb::TableBody& body = table.body();
+    std::shared_ptr<EditCells> model = std::make_shared<EditCells>();
+    int started = 0;
+    std::vector<bool> ended;
+    TableFixture() {
+        table.setColumns({{.title = "A", .width = 60}, {.title = "B", .width = 60}, {.title = "C", .width = 60}});
+        table.setModel(model);
+        table.setEditable(true);
+        table.editStarted.connect([this](ItemKey, std::size_t, wb::TextField&) { ++started; });
+        table.editEnded.connect([this](ItemKey, std::size_t, bool ok) { ended.push_back(ok); });
+        activate();
+    }
+    // The part of a cell: four parts per row.
+    static int part(std::size_t row, std::size_t cell) { return static_cast<int>(row * 4 + 1 + cell); }
+    AccessNodeId id(std::size_t row, std::size_t cell) const {
+        return idOf(body, static_cast<std::uint32_t>(part(row, cell) + 1));
+    }
+    bool offers(std::size_t row, std::size_t cell) { return node(id(row, cell)).info.actions.has(AccessAction::SetText); }
+    bool hasField() const {
+        for (const auto& c : body.children())
+            if (dynamic_cast<const wb::TextField*>(c.get())) return true;
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("SetText edits a cell without an editor") {
+    TableFixture f;
+    CHECK_FALSE(f.offers(1, 0));
+    CHECK(f.offers(1, 1));
+    CHECK_FALSE(f.node(idOf(f.body, 5)).info.actions.has(AccessAction::SetText));  // the row
+    REQUIRE(f.act(f.id(1, 1), AccessAction::SetText, "22"));
+    CHECK(f.model->rows[1][1] == "22");
+    CHECK(f.node(f.id(1, 1)).info.name == "22");
+    // Refused, and not editable.
+    CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(1, 1), ""));
+    CHECK(f.model->rows[1][1] == "22");
+    CHECK(f.model->commits == std::vector<std::string>{"22", ""});
+    CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(1, 0), "q"));
+    CHECK_FALSE(BodyActions::setText(f.body, 4, "q"));  // a row
+    CHECK_FALSE(f.act(f.id(1, 0), AccessAction::SetText, "q"));
+    CHECK(f.model->commits.size() == 2);
+    CHECK_FALSE(f.hasField());
+    CHECK(f.started == 0);
+    CHECK(f.ended.empty());
+    // In a sorted table with moved columns it is the cell that is shown there.
+    f.table.setSort(0, wb::SortOrder::Descending);
+    f.table.moveColumn(2, 0);
+    f.frame();
+    f.frame();
+    CHECK(BodyActions::setText(f.body, TableFixture::part(0, 0), "zz"));
+    CHECK(f.model->rows[2][2] == "zz");
+    // Neither a disabled table nor one that is not editable offers it.
+    f.table.setEnabled(false);
+    f.frame();
+    CHECK_FALSE(f.offers(0, 0));
+    CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(0, 0), "q"));
+    f.table.setEnabled(true);
+    f.table.setEditable(false);
+    f.table.body().notifyAccessibilityChanged();
+    f.frame();
+    CHECK_FALSE(f.offers(0, 0));
+    CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(0, 0), "q"));
+}
+
+TEST_CASE("SetText on a cell that is open in the editor") {
+    TableFixture f;
+    REQUIRE(f.table.beginEdit(1, 1));
+    f.frame();
+    // The editor is under its cell.
+    const wb::AccessNode& cell = f.node(f.id(1, 1));
+    REQUIRE(cell.children.size() == 1);
+    CHECK(f.node(cell.children[0]).info.role == AccessRole::TextField);
+    // Refused: it stays open. Another cell: it stays open too.
+    CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(1, 1), ""));
+    CHECK(f.table.editing());
+    CHECK(BodyActions::setText(f.body, TableFixture::part(1, 2), "other"));
+    CHECK(BodyActions::setText(f.body, TableFixture::part(0, 1), "other"));
+    CHECK(f.table.editing());
+    CHECK(f.ended.empty());
+    // Accepted: it is cancelled.
+    CHECK(BodyActions::setText(f.body, TableFixture::part(1, 1), "new"));
+    CHECK_FALSE(f.table.editing());
+    CHECK(f.ended == std::vector<bool>{false});
+    CHECK(f.model->rows[1][1] == "new");
+    CHECK(f.started == 1);
+}
+
+TEST_CASE("SetText while the table is behind its model or another edit is being written") {
+    auto model = std::make_shared<EditCells>();
+    std::function<void()> handler;
+    const wb::ScopedConnection c = model->rowsRemoved.connect([&](std::size_t, std::size_t) {
+        if (handler) handler();
+    });
+    TableFixture f;
+    f.table.setModel(model);
+    f.frame();
+    f.frame();
+    bool ran = false;
+    handler = [&] {
+        ran = true;
+        CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(1, 1), "q"));
+        CHECK(model->commits.empty());
+    };
+    model->rows.erase(model->rows.begin());
+    model->rowsRemoved.emit(0, 1);
+    CHECK(ran);
+    f.frame();
+    CHECK(BodyActions::setText(f.body, TableFixture::part(1, 1), "33"));
+    CHECK(model->rows[1][1] == "33");
+    // From inside commitEdit: neither SetText nor an edit.
+    model->inCommit = [&] {
+        const auto run = std::exchange(model->inCommit, nullptr);
+        CHECK_FALSE(BodyActions::setText(f.body, TableFixture::part(0, 1), "nested"));
+        CHECK_FALSE(f.table.beginEdit(0, 1));
+        CHECK(run);
+    };
+    CHECK(BodyActions::setText(f.body, TableFixture::part(1, 1), "44"));
+    CHECK(model->commits == std::vector<std::string>{"33", "44"});
+    CHECK(f.table.beginEdit(0, 1));
+    // A commitEdit that removes the table.
+    model->inCommit = [&] { f.table.remove(wb::Transition::Immediate); };
+    CHECK(BodyActions::setText(f.body, TableFixture::part(1, 1), "55"));
+    CHECK(model->rows[1][1] == "55");
+}
+
+TEST_CASE("SetText edits a list's or a tree's row") {
+    Fixture f;
+    auto names = std::make_shared<wb::StringListModel>(std::vector<std::string>{"one", "two"});
+    auto& list = f.win.root().add<ListActions>();
+    list.layout().preferred = wb::Size{300, 60};
+    list.setModel(names);
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey a = store->add(wb::kRootItem, "a"), b = store->add(wb::kRootItem, "b");
+    auto& tree = f.win.root().add<wb::TreeView>();
+    tree.layout().preferred = wb::Size{300, 60};
+    tree.setModel(store);
+    f.activate();
+    CHECK_FALSE(f.node(idOf(list, 2)).info.actions.has(AccessAction::SetText));  // not editable yet
+    CHECK_FALSE(list.setText(1, "q"));
+    list.setEditable(true);
+    tree.setEditable(true);
+    int ended = 0;
+    list.editEnded.connect([&](ItemKey, std::size_t, bool) { ++ended; });
+    list.notifyAccessibilityChanged();
+    f.frame();
+    CHECK(f.act(idOf(list, 2), AccessAction::SetText, "zwei"));
+    CHECK(names->at(1) == "zwei");
+    CHECK(f.act(idOf(tree, 2), AccessAction::SetText, "B"));
+    CHECK(store->text(b, 0) == "B");
+    CHECK(store->text(a, 0) == "a");
+    CHECK(ended == 0);
+    CHECK_FALSE(list.editing());
+    REQUIRE(list.beginEdit(1));
+    CHECK(list.setText(1, "drei"));
+    CHECK_FALSE(list.editing());
+    CHECK(ended == 1);
+    CHECK(names->at(1) == "drei");
+    // A row with a delegate's content is edited there.
+    list.setDelegate({.create = [](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Label>("x"); }, .bind = {}});
+    CHECK_FALSE(list.setText(1, "q"));
 }

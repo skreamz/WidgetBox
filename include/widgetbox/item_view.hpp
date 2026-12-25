@@ -350,6 +350,14 @@ struct ItemDelegate {
 ///   moves, sorts, and rows inserted or removed above it. A change of the row keeps what the user
 ///   typed. When the row leaves the view (removed, a collapsed parent) or the model is reset or
 ///   replaced, the edit is cancelled.
+/// - In a table the user edits one cell. F2 takes the first visible column of the current row that
+///   can be edited, a double click the cell under the pointer. Tab goes to the row's next visible
+///   editable cell, then to the rows after it. The cell is scrolled into view sideways too. The
+///   edit stays with its column through moves, resizes and TableView::restoreLayoutState, and is
+///   cancelled when the column is hidden or replaced. A column with a delegate is not edited.
+/// - Assistive technology edits a row (a table's cell) with AccessAction::SetText: the text goes to
+///   commitEdit with no editor and no edit signal. If that cell is open in the editor and the model
+///   took the text, the open edit is cancelled.
 /// - commitEdit and the handlers may change the model or remove the view. While commitEdit runs,
 ///   beginEdit and commitEditor return false; start another edit from editEnded.
 /// - A handler of a model signal (rows inserted, removed or moved, reset) that runs before the
@@ -456,8 +464,8 @@ public:
     }
     bool editOnDoubleClick() const { return editOnDoubleClick_; }
     ///@}
-    /// Opens the editor on a row's text and scrolls the row into view without animation. `column`
-    /// is the model column; lists, trees and grids edit column 0 only. An edit already open is
+    /// Opens the editor on a row's text and scrolls the row into view without animation. Lists,
+    /// trees and grids edit `column` 0 only; a table's column is its display index. An edit already open is
     /// committed first; when the model refuses that, it stays open and nothing else happens. False
     /// when no edit was started: the view is not editable, not in a window or cannot take focus,
     /// the key has no row, the row has a delegate's content, the model says no, or the view is
@@ -577,12 +585,16 @@ protected:
     /// a screen reader is active): the built-in views read the model's textInto, keeping out's
     /// capacity. Default: out = itemText(index).
     virtual void itemTextInto(std::size_t index, std::string& out) { out = itemText(index); }
-    /// Editing in place. `column` is whatever the subclass's columns are named by in beginEdit and
-    /// the edit signals (a model column). All but editorBox and commitItemEdit are asked from
-    /// event handlers and setters only.
+    /// Editing in place. `column` is the subclass's lasting name of a column, which an open edit
+    /// keeps while columns move (editColumnId): by default the number beginEdit was given.
     ///@{
+    /// The name of the column that beginEdit and the edit signals call `number`; none when it is
+    /// not shown. Runs no user code. Default: the number.
+    virtual std::optional<std::size_t> editColumnId(std::size_t number) const { return number; }
+    /// The number of a column now, none when it is gone. Runs no user code. Default: the name.
+    virtual std::optional<std::size_t> editColumnNumber(std::size_t column) const { return column; }
     /// Whether the cell may be edited (user code: the model). Asked for keys that have a row, never
-    /// with a row delegate set. Default false.
+    /// with a row delegate set; an accessibility description asks too. Default false.
     virtual bool canEditItem(ItemKey key, std::size_t column) const;
     /// Gives the model the user's text: std::nullopt when it took it, else its message (user
     /// code). It must keep the model alive while it runs. Default: refuses.
@@ -594,6 +606,10 @@ protected:
     /// tall enough for a line, within the row. Runs no user code (asked during layout). Default:
     /// the row's text, without its icon and indent (a tile's caption).
     virtual Rect editorBox(std::size_t index, std::size_t column) const;
+    /// Where a column's cells are in a row: their x from the row's left edge and their width. The
+    /// editor stays inside, and an edit that starts scrolls the cell into view sideways too. None
+    /// (the default): the whole row. Runs no user code (asked during layout).
+    virtual std::optional<std::pair<float, float>> editorSpan(std::size_t /*column*/) const { return std::nullopt; }
     /// The cell Tab goes to from this one (Shift+Tab: backwards), none past the last. Asked before
     /// the commit; the view keeps the key on its row through it. Default: the next row, in view
     /// order, whose canEditItem(key, column) is true.
@@ -605,6 +621,18 @@ protected:
     /// The open edit's key and column, and its field (none and null without an edit).
     std::optional<std::pair<ItemKey, std::size_t>> editedCell() const;
     TextField* editorField() const;
+    /// For a view whose columns change. Before columns go: remembers the open edit's column number
+    /// for editEnded. After a change: an edit whose column is no longer shown is over (editing() is
+    /// false); cancelEditor, or else the next layout, ends it. Neither runs user code.
+    void noteEditColumn() noexcept;
+    void checkEditColumn();
+    /// Gives the model `text` for a cell without an editor (AccessAction::SetText): false when the
+    /// cell cannot be edited now or the model refused, while another text is being given to the
+    /// model, and while the view is behind it. An edit open on the same cell is cancelled when the
+    /// model took the text. No other edit signal is emitted. User code.
+    bool setItemText(ItemKey key, std::size_t column, const std::string& text);
+    /// Whether an edit of the cell could start now (user code: canEditItem).
+    bool mayEdit(ItemKey key, std::size_t column) const;
     ///@}
     /// Whether the rows look active (false tags every row "inactive"). Default: focus is on the
     /// view or inside it. Asked when a row is created and when focus enters or leaves the view;
@@ -882,7 +910,8 @@ protected:
     /// Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),
     /// rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current
     /// row; while enabled() the actions Activate (emits activated for the row, as Enter does for
-    /// the current one) and Focus (setCurrent). Rows have no ScrollForward or ScrollBackward, so a
+    /// the current one) and Focus (setCurrent), and in a view without cells SetText when the row
+    /// can be edited in place (setItemText, column 0). Rows have no ScrollForward or ScrollBackward, so a
     /// screen reader's scroll gesture on a row reaches the view, which pages. An override calls
     /// the base first.
     virtual void describeAccessibilityRow(std::size_t index, AccessInfo& out) const;
@@ -891,6 +920,11 @@ protected:
     /// at the current offset (unclipped). Defaults: nothing, and the row's rect.
     virtual void describeAccessibilityCell(std::size_t /*index*/, std::size_t /*cell*/, AccessInfo& /*out*/) const {}
     virtual Rect accessibilityCellRect(std::size_t index, std::size_t /*cell*/) const { return itemRect(index); }
+    /// An action on that cell. Default: none (false).
+    virtual bool performAccessibilityCellAction(std::size_t /*index*/, std::size_t /*cell*/, AccessAction /*action*/,
+                                                const AccessArgs& /*args*/) {
+        return false;
+    }
 
 private:
     friend class ViewItem;
@@ -954,7 +988,8 @@ private:
     /// The open edit. Shared, so code that ran user code can tell whether it is still the one.
     struct Edit {
         ItemKey key = 0;
-        std::size_t column = 0;
+        std::size_t column = 0;               ///< its lasting name (editColumnId)
+        std::size_t number = 0;               ///< its number, as last noted
         std::string shown;                    ///< the text it started from, as the field holds it
         detail::ItemEditor* field = nullptr;  ///< null once user code destroyed it
         bool announced = false;   ///< editStarted was emitted: editEnded is owed
@@ -976,8 +1011,10 @@ private:
     void shiftFollowed(ItemKey first, std::uint64_t n, bool inserted);
     /// Marks the followed keys that have no row (followCheck_).
     void checkFollowed();
-    /// beginEdit's conditions for a key and column (user code: canEditItem).
-    bool mayEdit(const FollowedKey& key, std::size_t column) const;
+    /// beginEdit for a column's lasting name.
+    bool openEdit(ItemKey key, std::size_t column);
+    /// Whether the column of that name is shown (no user code).
+    bool columnShown(std::size_t column) const;
     /// Commits the open edit. False when it stays open. `refocus` as endEdit's. The caller holds a
     /// dispatch scope.
     bool tryCommit(bool refocus);
@@ -1010,6 +1047,7 @@ private:
     void releaseEditor() noexcept;
 
     bool editable_ = false, editOnDoubleClick_ = false;
+    bool settingText_ = false;  ///< inside setItemText's commitItemEdit: no edit starts or commits
     std::shared_ptr<Edit> edit_;
     std::vector<FollowedKey*> followed_;  ///< innermost last
     /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
@@ -1178,6 +1216,7 @@ private:
         std::optional<ItemKey> key;
         RevealAlign align = RevealAlign::Nearest;
         bool animate = false;  ///< smooth scrolling may animate it
+        std::optional<std::size_t> column{};  ///< of an edit: its cell is revealed, not the whole row
     };
     std::optional<Reveal> reveal_;
     /// Records the reveal's key from its index (inserts and removes keep the index).

@@ -167,34 +167,45 @@ bool ItemView::overEditor(Vec2 point) const {
 
 // ---- Starting ----
 
-bool ItemView::mayEdit(const FollowedKey& key, std::size_t column) const {
-    if (!editable_ || hasItemDelegate() || key.gone || behindModel()) return false;
-    const std::optional<std::size_t> index = indexOfKey(key.key);
-    return index && *index < count_ && canEditItem(key.key, column);  // user code last
+bool ItemView::mayEdit(ItemKey key, std::size_t column) const {
+    if (!editable_ || hasItemDelegate() || behindModel()) return false;
+    const std::optional<std::size_t> index = indexOfKey(key);
+    return index && *index < count_ && canEditItem(key, column);  // user code last
+}
+
+bool ItemView::columnShown(std::size_t column) const {
+    const std::optional<std::size_t> number = editColumnNumber(column);
+    return number && editColumnId(*number) == column;
 }
 
 bool ItemView::beginEdit(ItemKey key, std::size_t column) {
+    const std::optional<std::size_t> id = editColumnId(column);
+    return id && openEdit(key, *id);
+}
+
+bool ItemView::openEdit(ItemKey key, std::size_t column) {
     Window* const win = window();
-    if (!win || removalPendingFor(*this)) return false;
+    if (!win || removalPendingFor(*this) || settingText_) return false;
     Context::DispatchGuard guard(*context());
     if (behindModel()) {
         requestAfterLayout();  // a signal the view missed: it catches up there
         return false;
     }
     FollowedKey target(*this, key);
-    if (!mayEdit(target, column) || gone(win)) return false;
+    const auto may = [&] { return !target.gone && mayEdit(target.key, column); };  // user code
+    if (!may() || gone(win)) return false;
     // The field of an edit that this one follows keeps the focus until the new field takes it.
     const TextField* const before = edit_ ? edit_->field : nullptr;
     if (!tryCommit(false)) return false;
     // Whether user code since left things as they were: the view here, no other edit, and the
     // row still there and editable. Otherwise the focus must not stay in the old field.
     const auto start = [&] {
-        if (gone(win) || edit_ || !mayEdit(target, column) || gone(win) || edit_) return false;
+        if (gone(win) || edit_ || !may() || gone(win) || edit_) return false;
         std::string text = editText(target.key, column);
         if (gone(win) || edit_ || target.gone) return false;
         if (!setCurrent(target.key) || gone(win) || edit_ || target.gone) return false;
         const std::optional<std::size_t> index = indexOfKey(target.key);
-        if (!index || *index >= count_) return false;
+        if (!index || *index >= count_ || !columnShown(column)) return false;
         // The press that starts an edit does nothing else: no drag, no selection at its release.
         pending_.reset();
         dragPress_.reset();
@@ -202,11 +213,13 @@ bool ItemView::beginEdit(ItemKey key, std::size_t column) {
         touchDrag_.reset();
         lastPress_.reset();
         requestReveal(*index, RevealAlign::Nearest, false);
+        reveal_->column = column;
         const auto edit = std::make_shared<Edit>();
         detail::ItemEditor& field = add<detail::ItemEditor>(*this);
         field.setText(std::move(text));
         edit->key = target.key;
         edit->column = column;
+        edit->number = *editColumnNumber(column);
         edit->shown = field.text();
         edit->field = &field;
         edit_ = edit;
@@ -219,7 +232,8 @@ bool ItemView::beginEdit(ItemKey key, std::size_t column) {
         }
         field.selectAll();
         edit->announced = true;
-        editStarted.emit(edit->key, column, field);
+        noteEditColumn();
+        editStarted.emit(edit->key, edit->number, field);
         return edit_ == edit && !edit->gone && !gone(win);
     };
     if (start()) return true;
@@ -230,8 +244,9 @@ bool ItemView::beginEdit(ItemKey key, std::size_t column) {
 bool ItemView::editCurrent() {
     const std::optional<ItemKey> key = current();
     if (!key || !editable_) return false;
-    const std::optional<std::size_t> column = editColumn(cur_, std::nullopt);
-    return column && beginEdit(*key, *column);
+    const FollowedKey row(*this, *key);
+    const std::optional<std::size_t> column = editColumn(cur_, std::nullopt);  // user code
+    return column && !row.gone && openEdit(row.key, *column);
 }
 
 void ItemView::rowDoubleClicked(std::size_t index, Vec2 point) {
@@ -240,10 +255,10 @@ void ItemView::rowDoubleClicked(std::size_t index, Vec2 point) {
             Window* const win = window();
             const std::uint64_t gen = gen_;
             const FollowedKey key(*this, keyAt(index));
-            const bool can = mayEdit(key, *column);  // user code
+            const bool can = mayEdit(key.key, *column);  // user code
             if (gone(win) || gen != gen_) return;
             if (can) {
-                beginEdit(key.key, *column);
+                openEdit(key.key, *column);
                 return;
             }
         }
@@ -256,7 +271,7 @@ void ItemView::rowDoubleClicked(std::size_t index, Vec2 point) {
 bool ItemView::tryCommit(bool refocus) {
     const std::shared_ptr<Edit> edit = edit_;
     if (!edit) return true;
-    if (edit->committing) return false;
+    if (edit->committing || settingText_) return false;
     if (behindModel()) {
         // The key may name another row in the model: again once the view has caught up.
         edit->retry = true;
@@ -308,7 +323,42 @@ void ItemView::endEdit(bool committed, bool refocus) {
         }
         field->remove(Transition::Immediate);  // waits for the caller's dispatch scope
     }
-    if (edit->announced && !removalPendingFor(*this)) editEnded.emit(key.key, edit->column, committed);
+    if (edit->announced && !removalPendingFor(*this))
+        editEnded.emit(key.key, editColumnNumber(edit->column).value_or(edit->number), committed);
+}
+
+void ItemView::noteEditColumn() noexcept {
+    if (edit_) edit_->number = editColumnNumber(edit_->column).value_or(edit_->number);
+}
+
+void ItemView::checkEditColumn() {
+    if (!edit_ || edit_->gone || columnShown(edit_->column)) return;
+    edit_->gone = true;
+    requestAfterLayout();
+}
+
+bool ItemView::setItemText(ItemKey key, std::size_t column, const std::string& text) {
+    if (settingText_ || (edit_ && edit_->committing)) return false;
+    // The view outlives a removal that user code asks for.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const FollowedKey target(*this, key);
+    if (!mayEdit(target.key, column) || target.gone || behindModel() || removalPendingFor(*this)) return false;
+    std::optional<std::string> refusal;
+    {
+        struct Setting {
+            bool& on;
+            explicit Setting(bool& b) : on(b) { on = true; }
+            ~Setting() { on = false; }
+        } setting(settingText_);
+        refusal = commitItemEdit(target.key, column, text);  // user code
+    }
+    if (edit_) requestAfterLayout();  // a commit that came due meanwhile
+    if (refusal) return false;
+    if (editing() && !target.gone && edit_->key == target.key && edit_->column == column &&
+        !removalPendingFor(*this))
+        cancelEditor();  // user code
+    return true;
 }
 
 bool ItemView::commitEditor() {
@@ -347,7 +397,7 @@ void ItemView::tabFromEditor(bool backwards) {
     if (!tryCommit(false)) return;
     // A handler that opened another edit or moved the focus wins.
     if (edit_ || removalPendingFor(*this) || !field->hasFocus()) return;
-    if (!target.gone && beginEdit(target.key, next->second)) return;
+    if (!target.gone && openEdit(target.key, next->second)) return;
     if (!edit_ && !removalPendingFor(*this) && field->hasFocus()) focus();
 }
 
@@ -387,7 +437,7 @@ void ItemView::releaseEditor() noexcept {
 }
 
 void ItemView::flushEdit() {
-    if (!edit_ || edit_->committing) return;
+    if (!edit_ || edit_->committing || settingText_) return;
     const std::shared_ptr<Edit> edit = edit_;
     if (edit->field && !edit->gone && !edit->owed && !edit->retry) return;
     Context::DispatchGuard guard(*context());
@@ -420,7 +470,11 @@ void ItemView::placeEditor() {
         edit_->field->arrangeCached(outsideRect());
         return;
     }
-    const Rect row = itemRect(*index);
+    Rect row = itemRect(*index);
+    if (const auto span = editorSpan(edit_->column)) {
+        row.x += span->first;
+        row.w = span->second;
+    }
     const Rect text = editorBox(*index, edit_->column);
     const Insets pad = edit_->field->style().padding;
     const float x0 = std::max(row.x, text.x - positiveOr0(pad.left));

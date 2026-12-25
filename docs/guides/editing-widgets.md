@@ -561,10 +561,10 @@ reading that parent's children.
 Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
 emits it only from `move`, but other models may emit it at any time.
 
-### Editing rows in place
+### Editing rows and cells in place
 
-`setEditable(true)` lets the user rename a row of a `ListView`, `TreeView` or `GridView` in a text
-field over it. F2 edits the current row, Enter commits, Escape cancels, and Tab and Shift+Tab
+`setEditable(true)` lets the user rename a row of a `ListView`, `TreeView` or `GridView`, or edit a
+cell of a `TableView`, in a text field over it. F2 edits the current row, Enter commits, Escape cancels, and Tab and Shift+Tab
 commit and go on to the next or previous row. A click elsewhere commits too. An app `Command` bound
 to F2 wins over the edit. Double-click still activates unless you also call
 `setEditOnDoubleClick(true)`.
@@ -606,6 +606,27 @@ files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ..
   `selectionChanged` both work.
 - A context menu over the field keeps the edit open.
 - Rows built by an `ItemDelegate` are not edited this way: put a `TextField` in the delegate.
+
+In a table, F2 edits the first visible column of the current row that `canEdit` allows, and a double
+click (with `setEditOnDoubleClick(true)`) the cell under the pointer. Tab goes on to the row's next
+editable cell, then to the next row. `beginEdit(row, column)` and the table's `editStarted` and
+`editEnded` count columns as they are shown, like the table's other signals. Your model's `canEdit`
+and `commitEdit` get the `modelColumn`:
+
+```cpp
+table.setEditable(true);
+if (auto i = table.columnIndex("name")) table.beginEdit(row, *i);
+```
+
+- The row is always the model's, sorted or not. When a commit sorts the row elsewhere, Tab goes on in
+  the row at its new place; from the row's last editable cell it goes to the row that was next before
+  the commit.
+- The field stays with its column when columns are moved, resized or restored from a saved layout.
+  Hiding the column, or replacing the columns with `setColumns`, cancels the edit.
+- A column with a delegate is not edited this way.
+
+A screen reader can set the text of an editable row or cell without the field: see
+[accessibility](accessibility.md).
 
 ## 6. Paths and Windows rules
 

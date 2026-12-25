@@ -8,9 +8,11 @@
 #include <stdexcept>
 
 #include "block_move.hpp"
+#include "list_edit.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/text_field.hpp"
 
 namespace wb {
 
@@ -288,6 +290,123 @@ void TableBody::itemTextInto(std::size_t index, std::string& out) {
     else out.clear();
 }
 
+// ---- Editing in place ----
+
+std::optional<std::size_t> TableBody::shownAt(std::size_t column) const {
+    const TableView& t = *table_;
+    for (std::size_t v = 0; v < t.visible_.size() && v < t.xs_.size(); ++v)
+        if (t.ids_[t.visible_[v]] == column) return v;
+    return std::nullopt;
+}
+
+std::vector<std::size_t> TableBody::shownColumns() const {
+    std::vector<std::size_t> ids;
+    ids.reserve(table_->visible_.size());
+    for (const std::size_t c : table_->visible_) ids.push_back(static_cast<std::size_t>(table_->ids_[c]));
+    return ids;
+}
+
+std::optional<std::size_t> TableBody::editColumnId(std::size_t number) const {
+    const TableView& t = *table_;
+    if (number >= t.columns_.size() || !t.columns_[number].visible) return std::nullopt;
+    return static_cast<std::size_t>(t.ids_[number]);
+}
+
+std::optional<std::size_t> TableBody::editColumnNumber(std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    return i == npos ? std::nullopt : std::optional<std::size_t>{i};
+}
+
+bool TableBody::canEditItem(ItemKey key, std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    if (i == npos || behindModel()) return false;
+    const TableColumn& c = table_->columns_[i];
+    return c.visible && !c.delegate.create && detail::canEditCell(model_, key, c.modelColumn);
+}
+
+std::optional<std::string> TableBody::commitItemEdit(ItemKey key, std::size_t column, std::string text) {
+    const std::size_t i = table_->indexOfId(column);
+    if (i == npos) return detail::kNotEditable;
+    return detail::commitCell(model_, key, table_->columns_[i].modelColumn, std::move(text));
+}
+
+std::string TableBody::editText(ItemKey key, std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    return i == npos ? std::string() : detail::cellText(model_, key, table_->columns_[i].modelColumn);
+}
+
+std::optional<std::pair<float, float>> TableBody::editorSpan(std::size_t column) const {
+    const std::optional<std::size_t> v = shownAt(column);
+    if (!v) return std::nullopt;
+    return std::pair{table_->xs_[*v], table_->ws_[*v]};
+}
+
+Rect TableBody::editorBox(std::size_t index, std::size_t column) const {
+    const std::optional<std::size_t> v = shownAt(column);
+    if (!v) return itemRect(index);
+    const Rect cell = accessibilityCellRect(index, *v);
+    const ViewItem* item = itemAt(index);
+    if (!item) return cell;  // out of view: where exactly the text would be does not matter
+    // As ViewItem paints the cell: inside the row's padding, after the icon.
+    Rect box = cell.inset(item->style().padding);
+    if (*v < item->cells().size() && item->cells()[*v].icon) {
+        box.x += kIconSize + kIconGap;
+        box.w -= kIconSize + kIconGap;
+    }
+    return {box.x, box.y, std::max(0.f, box.w), std::max(0.f, box.h)};
+}
+
+std::optional<std::pair<ItemKey, std::size_t>> TableBody::nextEditable(ItemKey key, std::size_t column,
+                                                                       bool backwards) const {
+    const std::optional<std::size_t> from = indexOfKey(key);
+    const std::vector<std::size_t> columns = shownColumns();
+    const auto at = std::find(columns.begin(), columns.end(), column);
+    if (!from || at == columns.end()) return std::nullopt;
+    const std::uint64_t gen = rowsGeneration();
+    std::size_t row = *from, c = static_cast<std::size_t>(at - columns.begin());
+    // canEditItem is user code: a change of the rows ends the search.
+    while (rowsGeneration() == gen) {
+        if (backwards) {
+            if (c == 0) {
+                if (row == 0) break;
+                --row;
+                c = columns.size();
+            }
+            --c;
+        } else if (++c == columns.size()) {
+            if (++row >= count()) break;
+            c = 0;
+        }
+        const ItemKey k = keyAt(row);
+        if (canEditItem(k, columns[c]) && rowsGeneration() == gen) return std::pair{k, columns[c]};
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> TableBody::editColumn(std::size_t index, std::optional<Vec2> point) const {
+    if (point) {
+        const float x = point->x - itemRect(index).x;
+        for (const std::size_t id : shownColumns())
+            if (const auto span = editorSpan(id); span && x >= span->first && x < span->first + span->second) return id;
+        return std::nullopt;
+    }
+    if (hasItemDelegate() || behindModel() || index >= count()) return std::nullopt;
+    const ItemKey key = keyAt(index);
+    const std::uint64_t gen = rowsGeneration();
+    for (const std::size_t id : shownColumns()) {
+        const bool can = canEditItem(key, id);  // user code
+        if (rowsGeneration() != gen) return std::nullopt;
+        if (can) return id;
+    }
+    return std::nullopt;
+}
+
+void TableBody::endHiddenEdit() {
+    if (!editing()) cancelEditor();
+}
+
+// ---- Accessibility ----
+
 void TableBody::describeAccessibility(AccessInfo& out) const {
     ItemView::describeAccessibility(out);
     out.columnCount = static_cast<int>(std::min<std::size_t>(table_->visible_.size(), 1u << 30));
@@ -317,6 +436,27 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
     const std::size_t column = t.columns_[t.visible_[cell]].modelColumn;
     const ItemKey key = keyAt(index);
     if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out.name);
+    if (cell >= t.visible_.size()) return;  // the model's text is user code
+    if (enabled() && mayEdit(key, static_cast<std::size_t>(t.ids_[t.visible_[cell]])))
+        out.actions.add(AccessAction::SetText);
+}
+
+bool TableBody::performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,
+                                               const AccessArgs& args) {
+    const std::vector<std::size_t> columns = shownColumns();
+    if (action != AccessAction::SetText || !enabled() || index >= count() || cell >= columns.size()) return false;
+    return setItemText(keyAt(index), columns[cell], args.text);
+}
+
+int TableBody::accessibilityPartOfChild(const Widget& descendant) const {
+    const int part = ItemView::accessibilityPartOfChild(descendant);
+    if (part < 0 || &descendant != editorField()) return part;
+    // The row's part: the cell's follow it.
+    const auto edited = editedCell();
+    const std::optional<std::size_t> v = edited ? shownAt(edited->second) : std::nullopt;
+    return v && *v < static_cast<std::size_t>(std::numeric_limits<int>::max() - part)
+               ? part + 1 + static_cast<int>(*v)
+               : part;
 }
 
 Rect TableBody::accessibilityCellRect(std::size_t index, std::size_t cell) const {
@@ -473,6 +613,7 @@ bool TableBody::itemsHoldWidgets() const {
 }
 
 void TableBody::columnsRestructured() {
+    checkEditColumn();
     itemsChanged(0, count());
     invalidateLayout();
 }
@@ -491,6 +632,10 @@ void TableBody::dropCellWidgets() {
 TableView::TableView() {
     header_ = &add<TableHeader>(TableHeader::Passkey{}, *this);
     body_ = &add<TableBody>(TableBody::Passkey{}, *this);
+    body_->editStarted.connect(
+        [this](ItemKey key, std::size_t column, TextField& field) { editStarted.emit(key, column, field); });
+    body_->editEnded.connect(
+        [this](ItemKey key, std::size_t column, bool committed) { editEnded.emit(key, column, committed); });
 }
 
 TableView& TableView::setModel(std::shared_ptr<ListModel> model) {
@@ -530,6 +675,7 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
         sortOrder_ = SortOrder::Unsorted;
         body_->unsortRows();
     }
+    body_->noteEditColumn();
     columns_ = std::move(columns);
     ids_.clear();
     fits_.assign(columns_.size(), Fit{});
@@ -539,13 +685,12 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
     }
     if (keep != npos) sortId_ = ids_[keep];
     structureChanged();
-    if (keep != npos) {
-        body_->sortRows();  // the new column may order the rows differently (user code)
-    } else if (wasSorted != npos) {
-        std::optional<Context::DispatchGuard> guard;
-        if (Context* c = context()) guard.emplace(*c);
-        sortChanged.emit(wasSorted, SortOrder::Unsorted);
-    }
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (keep != npos) body_->sortRows();  // the new column may order the rows differently (user code)
+    else if (wasSorted != npos) sortChanged.emit(wasSorted, SortOrder::Unsorted);
+    // An edit needs a Context; without one a handler may have deleted the table.
+    if (guard) body_->endHiddenEdit();  // user code
     return *this;
 }
 
@@ -659,6 +804,7 @@ TableView& TableView::restoreLayoutState(const TableLayoutState& state) {
         body_->sortRows();  // back to model order when unsorted
         header_->invalidatePaint();
     }
+    if (guard) body_->endHiddenEdit();  // user code; there is no edit without a Context
 
     // The signals. Outside a window a handler may delete the table at once: `destroyed` isn't
     // emitted there, but its connections go with it.
@@ -723,6 +869,7 @@ TableView& TableView::setColumnVisible(std::size_t index, bool visible) {
         fits_[index].measured.clear();
     }
     structureChanged();
+    body_->endHiddenEdit();  // user code
     return *this;
 }
 
