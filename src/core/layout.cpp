@@ -230,30 +230,34 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, 
     // What the sizes, margins and gaps leave over: none when the children overflow.
     float free = (vertical ? inner.h : inner.w) - gap * static_cast<float>(items.size() - 1);
     for (const auto& it : items) free -= it.size + it.lead + it.trail;
-    free = clean(free);
-    // How far the i-th child moves from its Start position, in whole units (SpaceBetween's last
-    // child takes all of it, to end at the far edge).
-    const auto shift = [&](std::size_t i) {
-        switch (align) {
-        case MainAlign::Start: break;
-        case MainAlign::Center: return std::floor(free * 0.5f);
-        case MainAlign::End: return std::floor(free);
-        case MainAlign::SpaceBetween:
-            if (i == 0) return 0.f;
-            if (i + 1 == items.size()) return free;
-            return std::floor(free * static_cast<float>(i) / static_cast<float>(items.size() - 1));
-        }
-        return 0.f;
-    };
+    // The float error of those sums: a residue below it is no free space, and a position that
+    // close under a whole unit counts as on it.
+    constexpr float kSlack = 0.01f;
+    free = free >= kSlack ? free : 0.f;
 
-    float pos = vertical ? inner.y : inner.x;
+    // Center and End start the whole group on a whole unit (never before the leading edge); the
+    // children then follow at the exact spacing.
+    const float origin = vertical ? inner.y : inner.x;
+    float pos = origin;
+    if (free > 0.f && (align == MainAlign::Center || align == MainAlign::End)) {
+        const float share = align == MainAlign::Center ? free * 0.5f : free;
+        pos = std::max(origin, std::floor(origin + share + kSlack));
+    }
+    const bool between = free > 0.f && align == MainAlign::SpaceBetween;
+    float previousEnd = origin;  // where the child before stops, with its margin and the gap
     for (std::size_t i = 0; i < items.size(); ++i) {
         auto& it = items[i];
         const auto& lp = paramsOf(*it.w);
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
         float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
-        const float at = pos + shift(i);
+        // SpaceBetween: every child after the first takes its share of the free space and is
+        // floored to a whole unit, but not into the child before it.
+        float at = pos;
+        if (between && i > 0) {
+            const float share = free * static_cast<float>(i) / static_cast<float>(items.size() - 1);
+            at = std::max(std::floor(pos + share + kSlack), previousEnd + it.lead);
+        }
         Rect out;
         if (aspectOf(lp) > 0.f) {
             // The whole slot, then the ratio's box in it: crossAlign across, centred along.
@@ -266,6 +270,7 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, 
             out = vertical ? Rect{crossPos, at, c.size, it.size} : Rect{at, crossPos, it.size, c.size};
         }
         it.w->arrangeCached(out);
+        previousEnd = at + it.size + it.trail + gap;
         pos += it.size + it.trail + gap;
     }
 }

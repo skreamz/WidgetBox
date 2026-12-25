@@ -449,8 +449,19 @@ card.setMainAlign(wb::MainAlign::Center);                // a Panel's content, m
 | `SpaceBetween` | the first and last at the two ends, the spare space shared among the gaps; one child stays at the start |
 
 The spare space is what is left of the padded inside after the children's sizes, their margins and
-the spacing. Hidden children take none. Sizes do not change, only positions, and the added
-offsets are whole layout units. `crossAlign` still places each child across.
+the spacing. Hidden children take none. Sizes do not change, only positions. `crossAlign` still
+places each child across.
+
+Moved positions are whole layout units, so text and edges stay sharp:
+
+- `Center` and `End` round down where the group starts (never before the leading edge); the
+  children follow at the exact spacing, so a fractional size leaves the next one fractional.
+- `SpaceBetween` keeps the first child at the leading edge and rounds down each later child's
+  position (never into the child before it). With fractional sizes the last child can end less
+  than a unit short of the far edge.
+
+`Start`, and any layout with no spare space, keeps its positions as they are, fractions included.
+Spare space below 0.01 units, which is rounding error, counts as none.
 
 There is nothing to align, and every value looks like `Start`, when:
 
