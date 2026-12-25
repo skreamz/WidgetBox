@@ -221,28 +221,49 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing) 
     return vertical ? Size{cross, main} : Size{main, cross};
 }
 
-void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing) {
+void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, MainAlign align) {
     const float gap = clean(spacing);
     auto items = resolveBox(self, vertical, {inner.w, inner.h}, gap);
     if (items.empty()) return;
     float innerCross = vertical ? inner.w : inner.h;
 
+    // What the sizes, margins and gaps leave over: none when the children overflow.
+    float free = (vertical ? inner.h : inner.w) - gap * static_cast<float>(items.size() - 1);
+    for (const auto& it : items) free -= it.size + it.lead + it.trail;
+    free = clean(free);
+    // How far the i-th child moves from its Start position, in whole units (SpaceBetween's last
+    // child takes all of it, to end at the far edge).
+    const auto shift = [&](std::size_t i) {
+        switch (align) {
+        case MainAlign::Start: break;
+        case MainAlign::Center: return std::floor(free * 0.5f);
+        case MainAlign::End: return std::floor(free);
+        case MainAlign::SpaceBetween:
+            if (i == 0) return 0.f;
+            if (i + 1 == items.size()) return free;
+            return std::floor(free * static_cast<float>(i) / static_cast<float>(items.size() - 1));
+        }
+        return 0.f;
+    };
+
     float pos = vertical ? inner.y : inner.x;
-    for (auto& it : items) {
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        auto& it = items[i];
         const auto& lp = paramsOf(*it.w);
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
         float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
+        const float at = pos + shift(i);
         Rect out;
         if (aspectOf(lp) > 0.f) {
             // The whole slot, then the ratio's box in it: crossAlign across, centred along.
             // fitAspect applies the limits itself, so it.cross, crossLo and crossHi go unused.
-            const Rect slot = vertical ? Rect{crossStart, pos, crossAvail, it.size} : Rect{pos, crossStart, it.size, crossAvail};
+            const Rect slot = vertical ? Rect{crossStart, at, crossAvail, it.size} : Rect{at, crossStart, it.size, crossAvail};
             out = vertical ? fitAspect(slot, lp, lp.crossAlign, Align::Center) : fitAspect(slot, lp, Align::Center, lp.crossAlign);
         } else {
             Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, lp.crossAlign);
             float crossPos = crossStart + c.offset;
-            out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+            out = vertical ? Rect{crossPos, at, c.size, it.size} : Rect{at, crossPos, it.size, c.size};
         }
         it.w->arrangeCached(out);
         pos += it.size + it.trail + gap;
@@ -262,7 +283,7 @@ Size BoxLayout::measure(Size available) {
 void BoxLayout::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
-    detail::arrangeBoxChildren(*this, vertical_, r.inset(cleanInsets(padding_)), spacing_);
+    detail::arrangeBoxChildren(*this, vertical_, r.inset(cleanInsets(padding_)), spacing_, mainAlign_);
 }
 
 namespace {

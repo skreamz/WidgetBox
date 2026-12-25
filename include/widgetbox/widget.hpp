@@ -96,6 +96,20 @@ enum class Role {
 
 enum class Align { Start, Center, End, Fill };
 
+/// Where a Row, Column or Panel places its children along its own direction when they leave
+/// space over (setMainAlign).
+enum class MainAlign : std::uint8_t {
+    /// Packed at the leading edge, the spare space after them. The default.
+    Start,
+    /// Packed, with half the spare space on each side.
+    Center,
+    /// Packed at the trailing edge.
+    End,
+    /// The first at the leading edge, the last at the trailing edge, the spare space shared among
+    /// the gaps. One child sits at the leading edge.
+    SpaceBetween
+};
+
 /// Where a reveal puts its target along each axis that scrolls (Widget::scrollIntoView,
 /// ScrollArea::scrollToChild, ItemView::scrollToIndex, TextEdit::revealPosition). The offset is
 /// then clamped to the content as before, so a target near an end may stop short of the place.

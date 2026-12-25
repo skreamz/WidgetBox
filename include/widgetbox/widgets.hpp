@@ -36,6 +36,11 @@ public:
     Panel() : BoxLayout(true) { setHitTestVisible(true); }
     /// The gap between children, in layout units. The padding is the style's.
     Panel& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
+    /// Where the children go when they do not fill the height (MainAlign). Default Start.
+    ///@{
+    Panel& setMainAlign(MainAlign a) { mainAlign_ = a; invalidateLayout(); return *this; }
+    MainAlign mainAlign() const { return mainAlign_; }
+    ///@}
     Size measure(Size available) override;
     void arrange(Rect r) override;
     /// Widget::setTooltip, returning this type for fluent chains.

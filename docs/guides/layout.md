@@ -4,7 +4,8 @@ This guide covers how WidgetBox's scrolling views place what they show: scroll a
 virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
 widget, a row or a text position into view; how they keep room for their scrollbars; how a
 `FlowGrid` flows widgets into responsive columns; how the layouts keep a widget at an aspect
-ratio; and how a layout keeps fitting when the text grows. The widgets themselves (models,
+ratio; how a row or column places children that leave space over; and how a layout keeps
+fitting when the text grows. The widgets themselves (models,
 selection, keys) are in the README's sections on virtualized views and tables; the text
 editor's own scrolling is in the [TextEdit guide](text-edit.md), section 5.
 
@@ -428,6 +429,38 @@ size, not for all the room there is: a 100 x 100 thumbnail next to a label in a 
 either axis is it shrunk, keeping the ratio, to the largest box that fits. The growing happens
 when the layout places it: a stretched widget gets the largest box in its slot, as above. With
 both preferred axes set, the preference is used as it is.
+
+## Aligning along the row or column
+
+`setMainAlign` on a `Row`, `Column` or `Panel` says where the children go along the layout's own
+direction when they do not fill it: across a `Row`, down a `Column` or `Panel`. It replaces the
+empty stretching widgets used as spacers.
+
+```cpp
+buttons.setSpacing(8).setMainAlign(wb::MainAlign::End);  // OK and Cancel at the right
+card.setMainAlign(wb::MainAlign::Center);                // a Panel's content, middle of its height
+```
+
+| `MainAlign` | The children |
+|-------------|--------------|
+| `Start` (the default) | packed at the left or top, the spare space after them |
+| `Center` | packed, half the spare space on each side |
+| `End` | packed at the right or bottom |
+| `SpaceBetween` | the first and last at the two ends, the spare space shared among the gaps; one child stays at the start |
+
+The spare space is what is left of the padded inside after the children's sizes, their margins and
+the spacing. Hidden children take none. Sizes do not change, only positions, and the added
+offsets are whole layout units. `crossAlign` still places each child across.
+
+There is nothing to align, and every value looks like `Start`, when:
+
+- a stretch child takes the spare space. One stopped by its `maxSize` leaves the rest to align;
+- the children overflow: they start at the left or top, whatever the value;
+- the layout is only as large as its content, as a `Column` in a `ScrollArea` is along the
+  scrolling axis (the area gives it its natural height).
+
+A widget with an aspect ratio that keeps stretch space keeps it inside its own slot, its box
+centred there, as above.
 
 ## Text that grows
 

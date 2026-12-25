@@ -24,6 +24,8 @@ protected:
     explicit BoxLayout(bool vertical) : vertical_(vertical) {}
     float spacing_ = 0;
     Insets padding_{};
+    /// What setMainAlign set (Row, Column and Panel).
+    MainAlign mainAlign_ = MainAlign::Start;
 
 private:
     bool vertical_;
@@ -41,6 +43,11 @@ public:
     Row& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Row& setPadding(Insets p) { padding_ = p; invalidateLayout(); return *this; }
     ///@}
+    /// Where the children go when they do not fill the width (MainAlign). Default Start.
+    ///@{
+    Row& setMainAlign(MainAlign a) { mainAlign_ = a; invalidateLayout(); return *this; }
+    MainAlign mainAlign() const { return mainAlign_; }
+    ///@}
     std::string_view typeName() const override { return "Row"; }
 };
 
@@ -55,6 +62,11 @@ public:
     ///@{
     Column& setSpacing(float s) { spacing_ = s; invalidateLayout(); return *this; }
     Column& setPadding(Insets p) { padding_ = p; invalidateLayout(); return *this; }
+    ///@}
+    /// Where the children go when they do not fill the height (MainAlign). Default Start.
+    ///@{
+    Column& setMainAlign(MainAlign a) { mainAlign_ = a; invalidateLayout(); return *this; }
+    MainAlign mainAlign() const { return mainAlign_; }
     ///@}
     std::string_view typeName() const override { return "Column"; }
 };
