@@ -143,6 +143,7 @@ const Triples kBuiltinTriples = {
     {"GridView", "", "refresh"}, {"TableBody", "", "refresh"}, {"TextEdit", "", "refresh"},
     {"Dropdown", "", ""}, {"Dropdown", "", "arrow"}, {"Dropdown", "", "placeholder"},
     {"TextField", "", ""}, {"TextField", "", "selection"}, {"TextField", "", "placeholder"},
+    {"TextField", "item-editor", ""},
     {"NumberField", "", ""}, {"NumberField", "", "selection"}, {"NumberField", "", "placeholder"},
     {"NumberField", "", "prefix"}, {"NumberField", "", "fill"},
     {"ComboBox", "", ""}, {"ComboBox", "", "selection"}, {"ComboBox", "", "placeholder"},

@@ -177,6 +177,8 @@ public:
     TreeView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TreeView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     TreeView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    TreeView& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    TreeView& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     TreeView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -247,6 +249,12 @@ protected:
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
+    ///@{
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    ///@}
     /// Accessibility: a row is a TreeItem with level depth + 1, expandable when it has children
     /// (read from the model, as a bind does, when not known yet) and expanded; while enabled(),
     /// Expand on a collapsed parent and Collapse on an expanded one, which run expand(key) and

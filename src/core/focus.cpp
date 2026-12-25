@@ -16,6 +16,7 @@
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "layout_detail.hpp"
@@ -598,6 +599,15 @@ bool Window::builtInKey(const KeyEvent& k) {
         if (!focused_ || !focused_->enabled() || ctx_->removalPending(*focused_)) return false;
         if (!k.repeat) focused_->runActivate();
         return true;
+    case Key::F2: {
+        // Here, after the bindings, so an app's Command on F2 wins over the edit.
+        const Modifiers& m = k.mods;
+        if (k.repeat || m.ctrl || m.alt || m.shift || m.super || !focused_ || !focused_->enabled() ||
+            ctx_->removalPending(*focused_))
+            return false;
+        auto* view = dynamic_cast<ItemView*>(focused_);
+        return view && view->editCurrent();
+    }
     case Key::Back:
         if (k.repeat) return false;
         backRequested.emit();

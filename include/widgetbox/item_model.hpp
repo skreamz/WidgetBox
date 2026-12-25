@@ -34,6 +34,13 @@ public:
     /// out = text(row, column).
     virtual void textInto(std::size_t row, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(std::size_t row, std::size_t column) const;
+    /// Whether the user may edit the text of this cell in place (ItemView::setEditable). Default
+    /// false. Views ask it when an edit is about to start, not during layout.
+    virtual bool canEdit(std::size_t row, std::size_t column) const;
+    /// The user's new text for a cell. Accept it by storing it, emitting the usual change signal
+    /// (rowsChanged) and returning std::nullopt; refuse it by returning a message for the user,
+    /// changing nothing. Default: refuses with "This item cannot be edited."
+    virtual std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text);
 
     Signal<std::size_t, std::size_t> rowsInserted;  ///< first, count
     Signal<std::size_t, std::size_t> rowsRemoved;   ///< first, count
@@ -56,6 +63,10 @@ public:
     std::size_t rowCount() const override { return rows_.size(); }
     std::string text(std::size_t row, std::size_t column) const override;
     void textInto(std::size_t row, std::size_t column, std::string& out) const override;
+    /// True for column 0 of every row (a view still has to opt in: ItemView::setEditable).
+    bool canEdit(std::size_t row, std::size_t column) const override;
+    /// set(row, text), which emits rowsChanged. Accepts any text, empty included.
+    std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text) override;
 
     void setRows(std::vector<std::string> rows);  ///< emits reset
     /// Inserts before `row`; a row past the end appends (as remove clamps).
@@ -90,6 +101,10 @@ public:
     /// text(item, column) assigned to `out` (as ListModel::textInto). Default: out = text(...).
     virtual void textInto(ItemKey item, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
+    /// Whether the user may edit this text in place (as ListModel::canEdit). Default false.
+    virtual bool canEdit(ItemKey item, std::size_t column) const;
+    /// The user's new text (as ListModel::commitEdit, with itemChanged as the change signal).
+    virtual std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text);
     /// Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
     /// model that answers lets a TreeView drop the keys of removed items it never showed from its
     /// expansion set and selection, and a running drag drop them. Cheap, no side effects (it may
@@ -157,6 +172,10 @@ public:
     std::string text(ItemKey item, std::size_t column) const override;
     void textInto(ItemKey item, std::size_t column, std::string& out) const override;
     std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
+    /// True for column 0 of every item (a view still has to opt in: ItemView::setEditable).
+    bool canEdit(ItemKey item, std::size_t column) const override;
+    /// setText(item, text), which emits itemChanged. Accepts any text, empty included.
+    std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text) override;
     /// contains(key) or kRootItem.
     std::optional<bool> hasItem(ItemKey key) const override;
 

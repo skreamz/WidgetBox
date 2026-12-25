@@ -777,6 +777,22 @@ void TreeView::itemTextInto(std::size_t index, std::string& out) {
     else out.clear();
 }
 
+bool TreeView::canEditItem(ItemKey key, std::size_t column) const {
+    const std::shared_ptr<TreeModel> m = model_;
+    return m && column == 0 && key != kRootItem && m->canEdit(key, 0);
+}
+
+std::optional<std::string> TreeView::commitItemEdit(ItemKey key, std::size_t column, std::string text) {
+    const std::shared_ptr<TreeModel> m = model_;  // held: a handler it runs may replace the model
+    if (!m || column != 0 || key == kRootItem) return ItemView::commitItemEdit(key, column, std::move(text));
+    return m->commitEdit(key, 0, std::move(text));
+}
+
+std::string TreeView::editText(ItemKey key, std::size_t column) const {
+    const std::shared_ptr<TreeModel> m = model_;
+    return m && column == 0 && key != kRootItem ? m->text(key, 0) : std::string();
+}
+
 float TreeView::leadingInset(const ViewItem& item) const {
     return static_cast<float>(item.depth() + 1) * effectiveIndent();
 }

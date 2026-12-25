@@ -21,6 +21,7 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/text_field.hpp"
 
 namespace wb {
 
@@ -254,21 +255,30 @@ void ViewItem::paintContent(Painter& p) {
         paintTile(p);
         return;
     }
-    const Rect box = innerBox(bounds());
-    float x = box.x;
-    if (icon_) {
+    if (icon_ && icon_->texture != TextureId::Invalid) {
+        const Rect box = innerBox(bounds());
         const float size = ItemView::kIconSize;
-        if (icon_->texture != TextureId::Invalid) {
-            const Rect dst{x, box.y + (box.h - size) * 0.5f, size, size};
-            p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
-        }
-        x += size + kIconGap;
+        const Rect dst{box.x, box.y + (box.h - size) * 0.5f, size, size};
+        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
     }
-    const float w = std::max(0.f, box.x + box.w - x);
+    const Rect box = textBox(bounds());
     TextOptions opts;
-    opts.maxWidth = w;
+    opts.maxWidth = box.w;
     opts.elide = true;
-    detail::paintText(p, *this, text_, {x, box.y, w, box.h}, s.foreground, opts);
+    detail::paintText(p, *this, text_, box, s.foreground, opts);
+}
+
+Rect ViewItem::textBox(Rect r) const {
+    if (itemLayout_ == Layout::Tile) {
+        // One line below the top square (paintTile).
+        const Rect in = r.inset(style().padding);
+        const float w = std::max(0.f, in.w), h = std::max(0.f, in.h);
+        const float side = std::min(w, h);
+        return {in.x, in.y + side, w, h - side};
+    }
+    const Rect box = innerBox(r);
+    const float x = icon_ ? box.x + ItemView::kIconSize + kIconGap : box.x;
+    return {x, box.y, std::max(0.f, box.x + box.w - x), box.h};
 }
 
 void ViewItem::paintTile(Painter& p) {
@@ -291,9 +301,8 @@ void ViewItem::paintTile(Painter& p) {
         p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
     }
     // The text on one line below the square, centred; it may run into the bottom padding.
-    const float top = in.y + side;
-    const Rect box{in.x, top, in.w, std::max(0.f, in.y + inH - top)};
-    const Rect clip{in.x, top, in.w, std::max(0.f, b.y + b.h - top)};
+    const Rect box = textBox(b);
+    const Rect clip{box.x, box.y, box.w, std::max(0.f, b.y + b.h - box.y)};
     TextOptions opts;
     opts.maxWidth = in.w;
     opts.elide = true;
@@ -352,6 +361,7 @@ ItemView::ItemView(std::string_view itemType) : itemType_(itemType) {}
 ItemView::~ItemView() {
     // The items are destroyed after this destructor (by ~Widget) on a plain destruction.
     for (ViewItem* it : pool_) it->view_ = nullptr;
+    releaseEditor();
 }
 
 ItemView& ItemView::setRowHeight(float h) {
@@ -384,6 +394,12 @@ float ItemView::rowHeight() const {
 }
 
 ItemView& ItemView::setDelegate(ItemDelegate d) {
+    // Rows with a delegate's content are not edited in place.
+    std::optional<Context::DispatchGuard> guard;
+    if (edit_ && d.create) {
+        if (Context* c = context()) guard.emplace(*c);
+        cancelEditor();  // user code
+    }
     // Content that holds focus goes with its item: the view takes focus first, so the keyboard
     // stays in the list (as when a focused row is parked). User code: focused and blurred.
     for (ViewItem* it : pool_)
@@ -457,6 +473,7 @@ ViewItem* ItemView::boundAt(std::size_t index) const {
 ViewItem* ItemView::itemAt(std::size_t index) const { return boundAt(index); }
 
 std::optional<TooltipSpot> ItemView::tooltipAt(Vec2 p) const {
+    if (overEditor(p)) return std::nullopt;  // the row's text is not what shows there
     const std::optional<std::size_t> index = indexAt(p);
     if (!index) return std::nullopt;
     const ViewItem* item = boundAt(*index);
@@ -594,14 +611,18 @@ void ItemView::placeContent(Rect contentBox) {
         if (!it->visible()) ++parked;
         else if (!hasRow || !pinned(*it)) toPark = true;  // left the range or lost its row
     }
+    placeEditor();
     // Binding, parking and trimming wait for afterLayout().
     if (ready < needed || toPark || (parked > 0 && pool_.size() > 2 * needed)) requestAfterLayout();
 }
 
 void ItemView::afterLayout() {
-    ScrollArea::afterLayout();  // the scrolled signal first (P21)
+    flushEdit();  // user code
+    if (interrupted(gen_)) return;
+    ScrollArea::afterLayout();  // the scrolled signal before the rows bind (P21)
     if (interrupted(gen_)) return;
     bindRows();
+    raiseEditor();
 }
 
 bool ItemView::interrupted(std::uint64_t gen) const {
@@ -803,7 +824,11 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     if (pending_) shift(pending_->index);
     if (touch_) shift(touch_->index);
     dragPress_.reset();  // its row may hold other data now: the press drags nothing
-    if (keysShiftWithRows()) dragKeysShifted(first, static_cast<std::int64_t>(n));
+    if (keysShiftWithRows()) {
+        dragKeysShifted(first, static_cast<std::int64_t>(n));
+        shiftFollowed(first, static_cast<std::int64_t>(n));
+    }
+    followCheck_ = true;
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
@@ -905,7 +930,11 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     fix(pending_);
     fix(touch_);
     dragPress_.reset();
-    if (keysShiftWithRows()) dragKeysShifted(first, -static_cast<std::int64_t>(n));
+    if (keysShiftWithRows()) {
+        dragKeysShifted(first, -static_cast<std::int64_t>(n));
+        shiftFollowed(first, -static_cast<std::int64_t>(n));
+    }
+    followCheck_ = true;
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -949,6 +978,8 @@ void ItemView::itemsReset(std::size_t newCount) {
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
     reveal_.reset();  // its row may hold other data now
+    eachFollowed([](ItemKey&, bool& gone) { gone = true; });  // so may an edit's
+    followCheck_ = true;
     ++gen_;
     invalidateLayout();
     // Every key may name other data now: a drag of these rows is cancelled (user code).
@@ -993,6 +1024,7 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
     dragKeysShifted(first, delta);
+    shiftFollowed(first, delta);
 }
 
 void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
@@ -1017,6 +1049,7 @@ void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
         if (it->index_ != npos && !it->keyDropped_) it->key_ = move(it->key_);
     if (DraggedItems* items = activeDraggedItems())
         for (ItemKey& k : items->keys) k = move(k);
+    eachFollowed([&](ItemKey& k, bool&) { k = move(k); });
 }
 
 void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
@@ -1117,6 +1150,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
     if (reveal_ && reveal_->key)
         if (const std::optional<std::size_t> i = find(*reveal_->key)) reveal_->index = *i;
     recordRevealKey();
+    followCheck_ = true;
     ++gen_;
     invalidateLayout();
     announce(std::exchange(keysSelChanged_, false), moved);
@@ -1162,6 +1196,22 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
         heldCurrentMoved_ = currentMoved;
         return;
     }
+    std::optional<Context::DispatchGuard> guard;
+    if (std::exchange(followCheck_, false)) {
+        eachFollowed([&](ItemKey& k, bool& gone) {
+            const std::optional<std::size_t> i = indexOfKey(k);
+            gone = !i || *i >= count_;
+        });
+        // An edit whose row went ends after the signals (one inside commitItemEdit, when that
+        // returns). The view outlives a removal their handlers ask for.
+        if (edit_ && edit_->gone && !edit_->committing)
+            if (Context* c = context()) guard.emplace(*c);
+    }
+    emitChanges(selChanged, currentMoved);
+    if (guard && edit_ && edit_->gone && !edit_->committing) endEdit(false, true);
+}
+
+void ItemView::emitChanges(bool selChanged, bool currentMoved) {
     const std::optional<ItemKey> now = current();
     const bool curChanged = now != announcedCurrent_ || (now && currentMoved);
     announcedCurrent_ = now;
@@ -1459,7 +1509,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             const bool used = ScrollArea::handleEvent(e);
             touch_.reset();
             const std::optional<std::size_t> i =
-                !wasFlinging && !used && p.button == 0 ? indexAt(p.pos) : std::nullopt;
+                !wasFlinging && !used && p.button == 0 && !overEditor(p.pos) ? indexAt(p.pos) : std::nullopt;
             touchDrag_.reset();
             if (i && *i < count_) {
                 touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks), keyAt(*i)};
@@ -1471,7 +1521,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             return used;  // unconsumed: an enclosing ScrollArea may still pan
         }
         const std::optional<std::size_t> hit = indexAt(p.pos);
-        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type)) {
+        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type) || overEditor(p.pos)) {
             lastPress_.reset();
             return ScrollArea::handleEvent(e);  // the bars, the space below the rows
         }
@@ -1508,7 +1558,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             (mode_ == SelectionMode::NoSelection || isSelected(keyAt(index))))
             dragPress_ = DragPress{p.type, p.pointerId, p.pos, keyAt(index)};
         // A handler that changed the rows makes `index` name another row: no activation (I1).
-        if (clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
+        if (clicks == 2 && !gone(win) && gen == gen_ && index < count_) rowDoubleClicked(index, p.pos);
         return true;
     }
     case PointerAction::Up: {
@@ -1534,7 +1584,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             }
             if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
             pointerSelect(index, p);
-            if (t->clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
+            if (t->clicks == 2 && !gone(win) && gen == gen_ && index < count_) rowDoubleClicked(index, p.pos);
             return true;
         }
         if (pending_ && pending_->type == p.type && pending_->id == p.pointerId && p.button == 0) {
@@ -2065,6 +2115,10 @@ int ItemView::accessibilityPartParent(int index) const {
 }
 
 int ItemView::accessibilityPartOfChild(const Widget& descendant) const {
+    if (const Widget* field = editorField(); field && &descendant == field) {
+        const std::optional<std::size_t> row = indexOfKey(edit_->key);
+        return row && *row < count_ ? partInt(*row * partsPerRow()) : -1;
+    }
     const auto* item = dynamic_cast<const ViewItem*>(descendant.parent());
     if (!item || item->view_ != this || item->index_ >= count_) return -1;
     const std::size_t per = partsPerRow();

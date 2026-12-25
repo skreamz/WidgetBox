@@ -561,6 +561,47 @@ reading that parent's children.
 Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
 emits it only from `move`, but other models may emit it at any time.
 
+### Editing rows in place
+
+`setEditable(true)` lets the user rename a row of a `ListView`, `TreeView` or `GridView` in a text
+field over it. F2 edits the current row, Enter commits, Escape cancels, and Tab and Shift+Tab
+commit and go on to the next or previous row. A click elsewhere commits too. An app `Command` bound
+to F2 wins over the edit. Double-click still activates unless you also call
+`setEditOnDoubleClick(true)`.
+
+`StringListModel` and `TreeStore` accept any text. A model of your own decides in two functions:
+
+```cpp
+bool canEdit(std::size_t row, std::size_t column) const override { return column == 0 && !locked(row); }
+
+std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+    if (text.empty()) return "Enter a name.";  // refused: the user sees this
+    names_[row] = std::move(text);
+    rowsChanged.emit(row, 1);
+    return std::nullopt;                        // accepted
+}
+```
+
+After a refusal on Enter or Tab the field stays open, marked invalid, with the message in a tooltip.
+If the user has already gone elsewhere, a refusal cancels the edit instead.
+
+`beginEdit(key)` starts an edit from code (a Rename menu item, say), and `editStarted` hands you
+the `TextField` to set up:
+
+```cpp
+files.setEditable(true);
+files.editStarted.connect([](wb::ItemKey, std::size_t, wb::TextField& field) {
+    field.setSelection(0, field.text().rfind('.'));  // the name without its extension
+});
+files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ... */ });
+```
+
+- The field stays with its row when rows are inserted, removed, moved or sorted around it. If the
+  row itself goes, or the model is reset, the edit is cancelled.
+- Text the user left unchanged ends the edit as cancelled, and `commitEdit` is not called.
+- While `commitEdit` runs, `beginEdit` returns false. Start a follow-up edit from `editEnded`.
+- Rows built by an `ItemDelegate` are not edited this way: put a `TextField` in the delegate.
+
 ## 6. Paths and Windows rules
 
 Core never asks the OS about a path. Every path operation goes through `<widgetbox/path.hpp>` and takes a `PathStyle` (`Posix` or `Windows`). So Windows rules work, and are tested, on every host. `nativePathStyle()` is the compile-time answer for the platform.

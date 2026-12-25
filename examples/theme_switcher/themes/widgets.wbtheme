@@ -159,6 +159,8 @@ TextField:readonly { background: $surface }  // read-only: nothing to type into
 TextField:invalid { border-color: $danger }  // text it cannot accept, through focus and hover
 TextField::selection { background: alpha($primary, 40%) }
 TextField::placeholder { color: $text-muted }
+// The field a list, tree or grid edits a row in: over the row's text, barely taller than a line.
+TextField.item-editor { padding: 2 4 }
 // A subclass with its own type name repeats TextField's rules.
 NumberField {
   background: $background; color: $text; border-color: $border; border-width: 1;

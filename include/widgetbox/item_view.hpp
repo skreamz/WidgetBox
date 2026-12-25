@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -25,6 +26,13 @@ namespace wb {
 /// @{
 
 class ItemView;
+class TextField;
+
+/// @cond WB_INTERNAL
+namespace detail {
+class ItemEditor;
+}
+/// @endcond
 
 /// One materialised row of an ItemView: a pooled widget the view binds to a row and rebinds as
 /// it scrolls. Only the view creates them. typeName is the view's row type ("ListRow",
@@ -132,6 +140,8 @@ private:
     Rect cellInner(Rect r, const Cell& c) const;
     /// Arranges the cells' widgets for the row rect r.
     void arrangeCells(Rect r);
+    /// Where the text goes for the row rect r: after the icon (Row), below the square (Tile).
+    Rect textBox(Rect r) const;
     /// Paints the icon and text as a tile (Layout::Tile).
     void paintTile(Painter& p);
     /// ItemView::tooltipAt: the elided text under p (window units) and its box, as painted.
@@ -317,6 +327,32 @@ struct ItemDelegate {
 ///   recycles one for another row (scrolling does not replay it); rows the view parks or removes
 ///   play no on-disappear.
 ///
+/// Editing in place (setEditable; off by default). The user changes a row's text in a TextField
+/// placed over it, one at a time. The model decides (ListModel::canEdit, TreeModel::canEdit) and
+/// writes (commitEdit); StringListModel and TreeStore accept any text. A row with a delegate's
+/// content is not edited this way.
+/// - Starting: F2 on the current row (while the view itself has focus, and only when no binding
+///   takes the key, so an app's Command on F2 wins), beginEdit() from code, and with
+///   setEditOnDoubleClick(true) a double click or double tap, which then does not activate the row
+///   (nor toggle a tree's); on a row that cannot be edited it does what it always does. The row is
+///   revealed and becomes current, the text is selected, and editStarted follows.
+/// - Ending: Enter commits and Escape cancels; focus then returns to the view. Tab and Shift+Tab
+///   commit and edit the next or previous editable row; after the last one the view has the focus.
+///   Focus that goes elsewhere commits, after the next layout. Text left as it was ends the edit as
+///   cancelled, without asking the model. editEnded(key, column, committed) follows once.
+/// - A refusal (commitEdit returns a message) on Enter or Tab keeps the editor open, marks it invalid
+///   (Widget::setInvalidReason), shows the message in a tooltip and emits UiFeedback::Error; the
+///   next change of the text clears it. When focus went elsewhere, a refusal cancels the edit.
+/// - Up, Down, PageUp and PageDown do nothing in the editor. While an input method composes, its
+///   keys neither commit, cancel nor move on.
+/// - While it is open the edit stays with its row's data: it scrolls with the row and follows
+///   moves, sorts, and rows inserted or removed above it. A change of the row keeps what the user
+///   typed. When the row leaves the view (removed, a collapsed parent) or the model is reset or
+///   replaced, the edit is cancelled.
+/// - commitEdit and the handlers may change the model or remove the view. While commitEdit runs,
+///   beginEdit and commitEditor return false; start another edit from editEnded.
+/// - The editor is a TextField with the tag "item-editor". Tab never stops at it separately.
+///
 /// Subclassing: the protected interface is for the built-in views (ListView, TreeView, GridView
 /// and TableBody). Subclassing ItemView is possible but not covered by the 1.0 compatibility
 /// promise: its protected members may change in a minor release.
@@ -389,6 +425,43 @@ public:
 
     Signal<const std::vector<ItemKey>&, DragData&, DragOptions&> dragStarting;
     Signal<const DragEvent&, const DropPosition&, DropAction> dropped;
+
+    /// Editing in place (see above). Whether the user and beginEdit may edit rows (default
+    /// false); turning it off cancels an open edit.
+    ///@{
+    ItemView& setEditable(bool on);
+    bool editable() const { return editable_; }
+    ///@}
+    /// Whether a double click on an editable row edits it instead of activating it (default
+    /// false). It needs setEditable(true) too.
+    ///@{
+    ItemView& setEditOnDoubleClick(bool on) {
+        editOnDoubleClick_ = on;
+        return *this;
+    }
+    bool editOnDoubleClick() const { return editOnDoubleClick_; }
+    ///@}
+    /// Opens the editor on a row's text and scrolls the row into view without animation. `column`
+    /// is the model column; lists, trees and grids edit column 0 only. An edit already open is
+    /// committed first; when the model refuses that, it stays open and nothing else happens. False
+    /// when no edit was started: the view is not editable, not in a window or cannot take focus,
+    /// the key has no row, the row has a delegate's content, or the model says no.
+    bool beginEdit(ItemKey key, std::size_t column = 0);
+    /// Ends the open edit as Enter does. False when the model refused the text and the editor
+    /// stays open (or while commitEdit is running); true otherwise, also with no edit open.
+    bool commitEditor();
+    /// Ends the open edit as Escape does; nothing without one.
+    void cancelEditor();
+    /// Whether an edit is open.
+    bool editing() const;
+
+    /// An edit opened: the row's key, the column and the editor, which already has focus with all
+    /// its text selected. Connect here to add a validator, a filter or a length limit, or to
+    /// change the selection. The field lives as long as the edit: do not keep it.
+    Signal<ItemKey, std::size_t, TextField&> editStarted;
+    /// An edit ended: the row's key now (the last one it had when the row is gone), the column, and
+    /// whether the model took the text. Once for each editStarted, unless the view goes first.
+    Signal<ItemKey, std::size_t, bool> editEnded;
 
     ~ItemView() override;
 
@@ -487,6 +560,35 @@ protected:
     /// a screen reader is active): the built-in views read the model's textInto, keeping out's
     /// capacity. Default: out = itemText(index).
     virtual void itemTextInto(std::size_t index, std::string& out) { out = itemText(index); }
+    /// Editing in place. `column` is whatever the subclass's columns are named by in beginEdit and
+    /// the edit signals (a model column). All but editorBox and commitItemEdit are asked from
+    /// event handlers and setters only.
+    ///@{
+    /// Whether the cell may be edited (user code: the model). Asked for keys that have a row, never
+    /// with a row delegate set. Default false.
+    virtual bool canEditItem(ItemKey key, std::size_t column) const;
+    /// Gives the model the user's text: std::nullopt when it took it, else its message (user
+    /// code). It must keep the model alive while it runs. Default: refuses.
+    virtual std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text);
+    /// The text an edit starts from (user code: the model). Default "".
+    virtual std::string editText(ItemKey key, std::size_t column) const;
+    /// The box of the text the editor covers, in window layout units at the current offset. The
+    /// view widens it by the editor's side padding, so the text stays where it was, and makes it
+    /// tall enough for a line, within the row. Runs no user code (asked during layout). Default:
+    /// the row's text, without its icon and indent (a tile's caption).
+    virtual Rect editorBox(std::size_t index, std::size_t column) const;
+    /// The cell Tab goes to from this one (Shift+Tab: backwards), none past the last. Asked before
+    /// the commit; the view keeps the key on its row through it. Default: the next row, in view
+    /// order, whose canEditItem(key, column) is true.
+    virtual std::optional<std::pair<ItemKey, std::size_t>> nextEditable(ItemKey key, std::size_t column,
+                                                                        bool backwards) const;
+    /// The column F2 (no point) or a double click at a window point edits in row `index`; none
+    /// when there is nothing to edit there. Default 0.
+    virtual std::optional<std::size_t> editColumn(std::size_t index, std::optional<Vec2> point) const;
+    /// The open edit's key and column, and its field (none and null without an edit).
+    std::optional<std::pair<ItemKey, std::size_t>> editedCell() const;
+    TextField* editorField() const;
+    ///@}
     /// Whether the rows look active (false tags every row "inactive"). Default: focus is on the
     /// view or inside it. Asked when a row is created and when focus enters or leaves the view;
     /// a subclass whose answer changes otherwise must not rely on it being asked again. It must
@@ -692,7 +794,8 @@ protected:
     bool accessibilityHidesChildren() const override { return true; }
     /// A bound row's delegate widgets stay reachable: a row delegate's content() under its row
     /// part, a column delegate's cell widget under its cell part (with its own description and
-    /// actions). The ViewItems themselves are walked through, never nodes.
+    /// actions). The ViewItems themselves are walked through, never nodes. An open edit's field is
+    /// under its row's part.
     int accessibilityPartOfChild(const Widget& descendant) const override;
     /// The cells per row (a table's visible columns). Default 0: rows have no cell parts.
     virtual std::size_t accessibilityCells() const { return 0; }
@@ -713,6 +816,8 @@ private:
     friend class ViewItem;
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
+    friend class detail::ItemEditor;    // the editor reports its keys, focus and destruction
+    friend class Window;                // editCurrent (F2, once no binding took it)
     /// @endcond
     /// Whether a touch press of this pointer on a row may still start a row drag
     /// (setDragEnabled): before its first Move past the slop. No side effect. (A mouse or pen
@@ -754,6 +859,74 @@ private:
     bool interrupted(std::uint64_t gen) const;
     void forget(ViewItem& item);  ///< from ~ViewItem
 
+    // ---- Editing in place (item_editor.cpp) ----
+    /// A key user code may move meanwhile: the calls that book key changes keep it on its row's
+    /// data, and set `gone` when the row went. Registered in followed_ for a scope.
+    struct FollowedKey {
+        FollowedKey(ItemView& v, ItemKey k) : view(v), key(k) { v.followed_.push_back(this); }
+        ~FollowedKey() { view.followed_.pop_back(); }
+        FollowedKey(const FollowedKey&) = delete;
+        FollowedKey& operator=(const FollowedKey&) = delete;
+        ItemView& view;
+        ItemKey key;
+        bool gone = false;
+    };
+    /// The open edit. Shared, so code that ran user code can tell whether it is still the one.
+    struct Edit {
+        ItemKey key = 0;
+        std::size_t column = 0;
+        std::string shown;                    ///< the text it started from, as the field holds it
+        detail::ItemEditor* field = nullptr;  ///< null once user code destroyed it
+        bool announced = false;   ///< editStarted was emitted: editEnded is owed
+        bool owed = false;        ///< focus left: commit after the next layout
+        bool gone = false;        ///< its row went, or it was cancelled during commitItemEdit
+        bool committing = false;  ///< inside commitItemEdit: nothing else ends it
+    };
+    /// Applies fn(key, gone) to the open edit's key and every FollowedKey whose row is not gone.
+    template <class Fn>
+    void eachFollowed(Fn&& fn) {
+        if (edit_ && !edit_->gone) fn(edit_->key, edit_->gone);
+        for (FollowedKey* f : followed_)
+            if (!f->gone) fn(f->key, f->gone);
+    }
+    /// Keys at or after `first` move by delta; a negative delta drops [first, first - delta).
+    void shiftFollowed(ItemKey first, std::int64_t delta);
+    /// beginEdit's conditions for a key and column (user code: canEditItem).
+    bool mayEdit(const FollowedKey& key, std::size_t column) const;
+    /// Commits the open edit. False when it stays open. `refocus` as endEdit's. The caller holds a
+    /// dispatch scope.
+    bool tryCommit(bool refocus);
+    /// Closes the open edit and emits editEnded. With `refocus`, a focus in the field goes to the
+    /// view and the row becomes current. The caller holds a dispatch scope.
+    void endEdit(bool committed, bool refocus);
+    /// From afterLayout: the commit a lost focus owes, or the end of an edit whose field went.
+    void flushEdit();
+    /// Places the field over its text (no user code).
+    void placeEditor();
+    /// Keeps the field above the rows made since it opened (no user code).
+    void raiseEditor();
+    /// Whether the point is on the open edit's field.
+    bool overEditor(Vec2 point) const;
+    /// F2: edits the current row. False when it did not.
+    bool editCurrent();
+    /// A double click: edits the row when setEditOnDoubleClick says so and it can, else
+    /// itemDoubleClicked.
+    void rowDoubleClicked(std::size_t index, Vec2 point);
+    /// Tab in the field: commits, then edits the next or previous cell.
+    void tabFromEditor(bool backwards);
+    /// The field got or lost the focus, or is being destroyed (no user code, must not throw).
+    void editorFocusChanged(bool gained) noexcept;
+    void editorDestroyed() noexcept;
+    /// ~ItemView: the field, destroyed after it, no longer reports to it.
+    void releaseEditor() noexcept;
+
+    bool editable_ = false, editOnDoubleClick_ = false;
+    std::shared_ptr<Edit> edit_;
+    std::vector<FollowedKey*> followed_;  ///< innermost last
+    /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
+    /// and ends the edit of one that has none.
+    bool followCheck_ = false;
+
     /// Selection and current-row helpers. The row looks of the bound items follow the books.
     void syncRow(ViewItem& item) const;
     void syncRows() const;
@@ -762,8 +935,11 @@ private:
     /// Syncs the row looks and records the keys (recordKeys), then, under a dispatch scope, emits
     /// selectionChanged when `selectionChanged_`, and currentChanged when current() differs from
     /// the value last announced (or `currentMoved`: the current row was removed).
-    /// Under an AnnounceHold it only notes both flags.
+    /// Under an AnnounceHold it only notes both flags. After the signals, an edit whose row went
+    /// ends (user code).
     void announce(bool selectionChanged_, bool currentMoved = false);
+    /// announce's signals.
+    void emitChanges(bool selChanged, bool currentMoved);
     /// Whether user code removed the view (or took it out of its window) since `win`.
     bool gone(const Window* win) const;
     /// The selection as `rows` [a, b] (in either order), replacing or added. Both return whether

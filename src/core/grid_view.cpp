@@ -173,6 +173,22 @@ void GridView::itemTextInto(std::size_t index, std::string& out) {
     else out.clear();
 }
 
+bool GridView::canEditItem(ItemKey key, std::size_t column) const {
+    const std::shared_ptr<ListModel> m = model_;
+    return m && column == 0 && key < m->rowCount() && m->canEdit(static_cast<std::size_t>(key), 0);
+}
+
+std::optional<std::string> GridView::commitItemEdit(ItemKey key, std::size_t column, std::string text) {
+    const std::shared_ptr<ListModel> m = model_;  // held: a handler it runs may replace the model
+    if (!m || column != 0 || key >= m->rowCount()) return ItemView::commitItemEdit(key, column, std::move(text));
+    return m->commitEdit(static_cast<std::size_t>(key), 0, std::move(text));
+}
+
+std::string GridView::editText(ItemKey key, std::size_t column) const {
+    const std::shared_ptr<ListModel> m = model_;
+    return m && column == 0 && key < m->rowCount() ? m->text(static_cast<std::size_t>(key), 0) : std::string();
+}
+
 std::span<const std::string_view> GridView::styleParts() const { return kParts; }
 
 void GridView::describeAccessibility(AccessInfo& out) const {

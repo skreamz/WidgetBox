@@ -55,6 +55,8 @@ public:
     ListView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     ListView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     ListView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    ListView& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    ListView& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     ListView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -119,6 +121,12 @@ protected:
     bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
+    ///@{
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    ///@}
 
 private:
     std::shared_ptr<ListModel> model_;

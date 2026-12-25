@@ -156,6 +156,8 @@ public:
     GridView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     GridView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     GridView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    GridView& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    GridView& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     GridView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -220,6 +222,12 @@ protected:
     bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
+    ///@{
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    ///@}
     bool handleItemKey(const KeyEvent& k) override;
     /// Accessibility: ItemView's, as a Grid of columns() columns: rowCount the grid rows
     /// (ceil(count() / columns())), columnCount columns(); item i is a ListItem at rowIndex

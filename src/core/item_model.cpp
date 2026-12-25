@@ -6,9 +6,15 @@
 
 namespace wb {
 
+namespace {
+constexpr const char* kNotEditable = "This item cannot be edited.";
+}
+
 std::string ListModel::text(std::size_t, std::size_t) const { return {}; }
 void ListModel::textInto(std::size_t row, std::size_t column, std::string& out) const { out = text(row, column); }
 std::optional<Icon> ListModel::icon(std::size_t, std::size_t) const { return std::nullopt; }
+bool ListModel::canEdit(std::size_t, std::size_t) const { return false; }
+std::optional<std::string> ListModel::commitEdit(std::size_t, std::size_t, std::string) { return kNotEditable; }
 
 StringListModel::StringListModel(std::vector<std::string> rows) : rows_(std::move(rows)) {}
 
@@ -19,6 +25,14 @@ std::string StringListModel::text(std::size_t row, std::size_t column) const {
 void StringListModel::textInto(std::size_t row, std::size_t column, std::string& out) const {
     if (column == 0 && row < rows_.size()) out.assign(rows_[row]);
     else out.clear();
+}
+
+bool StringListModel::canEdit(std::size_t row, std::size_t column) const { return column == 0 && row < rows_.size(); }
+
+std::optional<std::string> StringListModel::commitEdit(std::size_t row, std::size_t column, std::string text) {
+    if (!StringListModel::canEdit(row, column)) return kNotEditable;
+    set(row, std::move(text));
+    return std::nullopt;
 }
 
 void StringListModel::setRows(std::vector<std::string> rows) {
@@ -65,6 +79,8 @@ const std::string& StringListModel::at(std::size_t row) const {
 std::string TreeModel::text(ItemKey, std::size_t) const { return {}; }
 void TreeModel::textInto(ItemKey item, std::size_t column, std::string& out) const { out = text(item, column); }
 std::optional<Icon> TreeModel::icon(ItemKey, std::size_t) const { return std::nullopt; }
+bool TreeModel::canEdit(ItemKey, std::size_t) const { return false; }
+std::optional<std::string> TreeModel::commitEdit(ItemKey, std::size_t, std::string) { return kNotEditable; }
 
 void TreeStore::attach(ItemKey item, ItemKey parent, std::size_t index) {
     Node& p = nodes_.at(parent);
@@ -211,6 +227,14 @@ void TreeStore::textInto(ItemKey item, std::size_t column, std::string& out) con
 
 std::optional<Icon> TreeStore::icon(ItemKey item, std::size_t column) const {
     return column == 0 && contains(item) ? nodes_.at(item).icon : std::nullopt;
+}
+
+bool TreeStore::canEdit(ItemKey item, std::size_t column) const { return column == 0 && contains(item); }
+
+std::optional<std::string> TreeStore::commitEdit(ItemKey item, std::size_t column, std::string text) {
+    if (!TreeStore::canEdit(item, column)) return kNotEditable;
+    setText(item, std::move(text));
+    return std::nullopt;
 }
 
 }  // namespace wb
