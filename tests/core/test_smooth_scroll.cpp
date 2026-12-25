@@ -93,6 +93,7 @@ struct EditFixture {
     wb::TextEdit& te = win.root().add<wb::TextEdit>();
 
     EditFixture() {
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
         te.setText(manyLines(300));
         ctx.update(0);
     }
