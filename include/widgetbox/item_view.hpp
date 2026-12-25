@@ -558,6 +558,26 @@ protected:
     /// currentChanged only when the current key changed. O(bound items) plus the subclass's
     /// indexOfKey lookups.
     void itemsReordered(std::size_t newCount);
+    /// Makes several of the calls above one change: while a hold lives, itemsInserted,
+    /// itemsRemoved, itemsReordered and itemsReset keep their books but emit nothing, and
+    /// announce() then emits at most one selectionChanged and one currentChanged for all of
+    /// them. Hold it only while no user code can run, and end with announce(): a hold that dies
+    /// without it (an exception) leaves its changes to the next announcement.
+    class AnnounceHold {
+    public:
+        /// Starts holding back `v`'s signals.
+        explicit AnnounceHold(ItemView& v) : view_(&v) { ++v.holds_; }
+        ~AnnounceHold() {
+            if (view_) --view_->holds_;
+        }
+        AnnounceHold(const AnnounceHold&) = delete;
+        AnnounceHold& operator=(const AnnounceHold&) = delete;
+        /// Ends the hold and emits (user code).
+        void announce();
+
+    private:
+        ItemView* view_;
+    };
 
     /// The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
     /// height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
@@ -740,6 +760,7 @@ private:
     /// Syncs the row looks and records the keys (recordKeys), then, under a dispatch scope, emits
     /// selectionChanged when `selectionChanged_`, and currentChanged when current() differs from
     /// the value last announced (or `currentMoved`: the current row was removed).
+    /// Under an AnnounceHold it only notes both flags.
     void announce(bool selectionChanged_, bool currentMoved = false);
     /// Whether user code removed the view (or took it out of its window) since `win`.
     bool gone(const Window* win) const;
@@ -778,6 +799,8 @@ private:
     /// itemsReset ran since the last bind or reorder: the items' keys may name other data.
     bool rowsReset_ = false;
     std::optional<ItemKey> announcedCurrent_;  ///< the key currentChanged last reported
+    int holds_ = 0;  ///< the live AnnounceHolds, and what they keep back
+    bool heldSelChanged_ = false, heldCurrentMoved_ = false;
     bool focusWithin_ = false;
     /// A plain press on a row of a multi-row selection, applied at its release.
     struct PendingPress {

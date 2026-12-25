@@ -831,7 +831,7 @@ TEST_CASE("a handler that changes the model during a move leaves the books on th
         }
 }
 
-TEST_CASE("a focused row moved while its parent is being read hands the focus to the tree") {
+TEST_CASE("a focused row moved while its parent is being read keeps the focus where both places show") {
     Base f;
     auto store = std::make_shared<wb::TreeStore>();
     const ItemKey p = store->add(wb::kRootItem, "P");
@@ -863,13 +863,17 @@ TEST_CASE("a focused row moved while its parent is being read hands the focus to
     store->move(x, p, 0);  // x shows, expanded: P's new child is read, and the handler moves b
     REQUIRE(moved);
     f.ctx.update(0);
-    CHECK_FALSE(field.hasFocus());
-    CHECK(f.win.focusedWidget() == &tree);
+    // Q's rows are shown: b's row goes there with its field. P's are being read: b leaves the
+    // rows until that is done, and the tree takes the focus.
+    CHECK(field.hasFocus() == (under == q));
+    CHECK((f.win.focusedWidget() == &tree) == (under == p));
+    if (under == q) CHECK(static_cast<const ViewItem*>(field.parent())->key() == b);
     checkRows(tree, true);
     Texts shown;
     for (std::size_t i = 0; i < tree.count(); ++i) {
         shown.push_back(store->text(*tree.keyOfIndex(i), 0));
-        CHECK(f.fieldAt(tree, i).text() == shown.back());
+        const bool typed = under == q && *tree.keyOfIndex(i) == b;
+        CHECK(f.fieldAt(tree, i).text() == (typed ? field.text() : shown.back()));
     }
     if (under == p) CHECK(shown == Texts{"P", "b", "x", "x0", "a", "Q", "q0", "Shut"});
     else CHECK(shown == Texts{"P", "x", "x0", "a", "Q", "b", "q0", "Shut"});

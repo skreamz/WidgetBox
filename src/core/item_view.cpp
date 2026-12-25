@@ -1155,6 +1155,13 @@ void ItemView::recordKeys() {
 void ItemView::announce(bool selChanged, bool currentMoved) {
     recordKeys();
     syncRows();
+    selChanged = std::exchange(heldSelChanged_, false) || selChanged;
+    currentMoved = std::exchange(heldCurrentMoved_, false) || currentMoved;
+    if (holds_ > 0) {
+        heldSelChanged_ = selChanged;
+        heldCurrentMoved_ = currentMoved;
+        return;
+    }
     const std::optional<ItemKey> now = current();
     const bool curChanged = now != announcedCurrent_ || (now && currentMoved);
     announcedCurrent_ = now;
@@ -1173,6 +1180,13 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
     if (after != now && after == announcedCurrent_) return;
     announcedCurrent_ = after;
     currentChanged.emit(after);
+}
+
+void ItemView::AnnounceHold::announce() {
+    ItemView* const v = std::exchange(view_, nullptr);
+    if (!v) return;
+    --v->holds_;
+    v->announce(false);
 }
 
 ItemView& ItemView::setSelectionMode(SelectionMode mode) {
