@@ -70,6 +70,7 @@ struct AccessOverridesDeleter {
     void operator()(AccessOverrides* o) const noexcept;
 };
 class AccessTreeBuilder;
+struct AccessPartTarget;
 }  // namespace detail
 // Accessibility (accessibility.hpp: include it to describe a widget or set its role).
 enum class AccessRole : std::uint8_t;
@@ -1453,6 +1454,20 @@ protected:
         return false;
     }
     ///@}
+    /// @cond WB_INTERNAL
+    /// For parts whose numbers may name another item later (an item view's rows and cells). An
+    /// action asked for by part number runs in the next update, and must then reach the item it
+    /// was asked for.
+    /// Goes up with every change of what the part numbers name. A request made after a change the
+    /// tree has not described yet is refused: its number is from before. Runs no user code.
+    virtual std::uint64_t accessibilityPartsChange() const { return 0; }
+    /// Binds a part to its item, for as long as the caller keeps the result. Null (the default):
+    /// the number stays the part's. Runs no user code.
+    virtual std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int /*index*/) { return nullptr; }
+    /// The part a target of this widget is now, -1 when its item is gone or not shown. Runs no user
+    /// code.
+    virtual int accessibilityPartOfTarget(const detail::AccessPartTarget& /*target*/) const { return -1; }
+    /// @endcond
     /// Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
     /// recycled child widgets): the children are then skipped, except where
     /// accessibilityPartOfChild places them. Default false.

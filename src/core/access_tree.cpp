@@ -247,6 +247,8 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
     }
     WindowTree& wt = k.wt;
     const std::uint32_t me = newSlot(wt);
+    // Before the descriptions, which may run user code: a change made by it is not described yet.
+    const std::uint64_t partsChange = x.accessibilityPartsChange();
     x.describeAccessibilityInto(wt.slots[me].node.info);
     // The built parts: [firstPart, firstPart + parts), clipped to [0, limit).
     const int limit = std::max(0, x.accessibilityPartLimit());
@@ -271,6 +273,7 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         s.node.rect = visibleRect(k.win, wt.id, x, x.bounds());
         s.node.children.clear();
         s.widget = &x;
+        s.partsChange = partsChange;
     }
     wt.slots[parent].node.children.push_back(id);
     // The parts' slots follow the widget's in order, so part i's slot is firstSlot + (i - first).
@@ -586,6 +589,16 @@ bool AccessTreeBuilder::partAlive(const AccessTree& t, AccessNodeId id) {
     return owner && owner->widget && partInRange(*owner->widget, id.part);
 }
 
+bool AccessTreeBuilder::partsDescribed(const AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    return owner && owner->widget && owner->partsChange == owner->widget->accessibilityPartsChange();
+}
+
+std::shared_ptr<AccessPartTarget> AccessTreeBuilder::partTarget(const AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    return owner && owner->widget ? owner->widget->accessibilityPartTarget(static_cast<int>(id.part - 1)) : nullptr;
+}
+
 const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id) {
     const Slot* owner = t.find({id.widget, 0});
     if (!owner || !owner->widget || id.part == 0) return nullptr;
@@ -618,7 +631,8 @@ void AccessTreeBuilder::widgetGone(AccessTree& t, const Widget& w) {
     }
 }
 
-void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction action, const AccessArgs& args) {
+void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, const AccessPartTarget* target, AccessAction action,
+                                  const AccessArgs& args) {
     AccessTree* t = c.accessTree_.get();
     if (!t) return;
     const Slot* owner = t->find({id.widget, 0});
@@ -637,6 +651,12 @@ void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction acti
     if (id.part == 0) {
         (void)w.performAccessibilityAction(action, args);
         return;
+    }
+    if (target) {
+        // An item may have another number now, or none: a no-op then.
+        const int part = w.accessibilityPartOfTarget(*target);
+        if (part < 0) return;
+        id.part = static_cast<std::uint32_t>(part) + 1;
     }
     // The part may have gone since the request (the parts shrank): a no-op then.
     if (partInRange(w, id.part)) (void)w.performAccessibilityPartAction(static_cast<int>(id.part - 1), action, args);
@@ -811,9 +831,15 @@ bool Context::requestAccessibilityAction(AccessNodeId id, AccessAction action, A
     if (!accessTree_) return false;
     const AccessNode* n = accessTree_->lookup(id);
     if (!n || !n->info.actions.has(action)) return false;
-    if (id.part > 0 && !detail::AccessTreeBuilder::partAlive(*accessTree_, id)) return false;
-    post([this, id, action, a = std::move(args)] {
-        detail::AccessTreeBuilder::runAction(*this, id, action, a);
+    std::shared_ptr<detail::AccessPartTarget> target;
+    if (id.part > 0) {
+        if (!detail::AccessTreeBuilder::partAlive(*accessTree_, id)) return false;
+        // The number is from before a change of the rows or columns: it may name another one now.
+        if (!detail::AccessTreeBuilder::partsDescribed(*accessTree_, id)) return false;
+        target = detail::AccessTreeBuilder::partTarget(*accessTree_, id);
+    }
+    post([this, id, action, bound = std::move(target), a = std::move(args)] {
+        detail::AccessTreeBuilder::runAction(*this, id, bound.get(), action, a);
     });
     return true;
 }

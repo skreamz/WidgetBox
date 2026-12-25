@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -20,8 +21,10 @@ public:
     static void populate(Context& c, AccessTree& t);
     // The flush step of Context::update (inside its DispatchGuard).
     static void flush(Context& c, AccessTree& t);
-    // A posted action's run (inside the jobs' DispatchGuard).
-    static void runAction(Context& c, AccessNodeId id, AccessAction action, const AccessArgs& args);
+    // A posted action's run (inside the jobs' DispatchGuard). With a target it runs on the part
+    // that is the target now, wherever id's part went.
+    static void runAction(Context& c, AccessNodeId id, const AccessPartTarget* target, AccessAction action,
+                          const AccessArgs& args);
     // ~Widget (Context::forget): the widget's nodes forget it.
     static void widgetGone(AccessTree& t, const Widget& w);
     // Describes window w into t, with no comparison and no events (dumpAccessibilityTree).
@@ -33,6 +36,11 @@ public:
     static bool partInRange(const Widget& w, std::uint32_t part);
     // Whether id's owner is alive and id.part is in range now (requestAccessibilityAction).
     static bool partAlive(const AccessTree& t, AccessNodeId id);
+    // Whether the part numbers of id's owner still name what the last build described
+    // (Widget::accessibilityPartsChange).
+    static bool partsDescribed(const AccessTree& t, AccessNodeId id);
+    // Binds part id.part of the owner to its item (Widget::accessibilityPartTarget); may be null.
+    static std::shared_ptr<AccessPartTarget> partTarget(const AccessTree& t, AccessNodeId id);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
     // another (a Popup after its anchor, a ScreenStack after its top screen): its
     // setAccessibleName override, else its label(), else (only then) the name of a full

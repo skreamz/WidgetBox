@@ -32,7 +32,15 @@ class TextField;
 /// @cond WB_INTERNAL
 namespace detail {
 class ItemEditor;
-}
+/// The row or cell a queued accessibility action was asked for. The view keeps the key on its row's
+/// data, as an open edit's.
+struct AccessPartTarget {
+    ItemKey key = 0;
+    std::size_t column = 0;  ///< a cell's: the lasting name of its column
+    bool cell = false;
+    bool gone = false;  ///< its row went
+};
+}  // namespace detail
 /// @endcond
 
 /// One materialised row of an ItemView: a pooled widget the view binds to a row and rebinds as
@@ -626,7 +634,8 @@ protected:
     /// false); cancelEditor, or else the next layout, ends it. Neither runs user code.
     void noteEditColumn() noexcept;
     void checkEditColumn();
-    /// Gives the model `text` for a cell without an editor (AccessAction::SetText): false when the
+    /// Gives the model `text` for a cell without an editor (AccessAction::SetText), as the editor's
+    /// one-line field would hold it (line breaks and tabs become spaces): false when the
     /// cell cannot be edited now or the model refused, while another text is being given to the
     /// model, and while the view is behind it. An edit open on the same cell is cancelled when the
     /// model took the text. No other edit signal is emitted. User code.
@@ -926,6 +935,18 @@ protected:
         return false;
     }
 
+    /// @cond WB_INTERNAL
+    std::uint64_t accessibilityPartsChange() const override { return partsChange_; }
+    std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int index) override;
+    int accessibilityPartOfTarget(const detail::AccessPartTarget& target) const override;
+    /// For a view whose columns change: the lasting name of the column of cell `cell`, and the cell
+    /// that column has now (none: not shown). Default: the cell's number. Run no user code.
+    virtual std::optional<std::size_t> accessibilityCellColumn(std::size_t cell) const { return cell; }
+    virtual std::optional<std::size_t> accessibilityColumnCell(std::size_t column) const { return column; }
+    /// The cells' columns changed (their number, order or visibility).
+    void accessibilityColumnsChanged() noexcept { ++partsChange_; }
+    /// @endcond
+
 private:
     friend class ViewItem;
     /// @cond WB_INTERNAL
@@ -1000,12 +1021,15 @@ private:
         /// The `closed` and `destroyed` of the popup an owed commit waits for.
         ScopedConnection held, heldGone;
     };
-    /// Applies fn(key, gone) to the open edit's key and every FollowedKey whose row is not gone.
+    /// Applies fn(key, gone) to the key of the open edit, of every FollowedKey and of every queued
+    /// accessibility action, when its row is not gone.
     template <class Fn>
     void eachFollowed(Fn&& fn) {
         if (edit_ && !edit_->gone) fn(edit_->key, edit_->gone);
         for (FollowedKey* f : followed_)
             if (!f->gone) fn(f->key, f->gone);
+        for (const std::weak_ptr<detail::AccessPartTarget>& w : targets_)
+            if (const std::shared_ptr<detail::AccessPartTarget> t = w.lock(); t && !t->gone) fn(t->key, t->gone);
     }
     /// The followed keys' part of shiftKeys and itemsInserted or itemsRemoved.
     void shiftFollowed(ItemKey first, std::uint64_t n, bool inserted);
@@ -1050,6 +1074,8 @@ private:
     bool settingText_ = false;  ///< inside setItemText's commitItemEdit: no edit starts or commits
     std::shared_ptr<Edit> edit_;
     std::vector<FollowedKey*> followed_;  ///< innermost last
+    std::vector<std::weak_ptr<detail::AccessPartTarget>> targets_;  ///< of queued accessibility actions
+    std::uint64_t partsChange_ = 0;  ///< bumped when an index or a cell may name another row or column
     /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
     /// and ends the edit of one that has none.
     bool followCheck_ = false;

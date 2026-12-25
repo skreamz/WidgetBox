@@ -16,6 +16,7 @@
 
 #include "list_edit.hpp"
 #include "popup_focus.hpp"
+#include "widget_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/popup.hpp"
@@ -200,10 +201,11 @@ bool ItemView::openEdit(ItemKey key, std::size_t column) {
     // Whether user code since left things as they were: the view here, no other edit, and the
     // row still there and editable. Otherwise the focus must not stay in the old field.
     const auto start = [&] {
-        if (gone(win) || edit_ || !may() || gone(win) || edit_) return false;
+        if (gone(win) || edit_ || !may() || gone(win) || edit_ || behindModel()) return false;
         std::string text = editText(target.key, column);
         if (gone(win) || edit_ || target.gone) return false;
         if (!setCurrent(target.key) || gone(win) || edit_ || target.gone) return false;
+        if (behindModel()) return false;  // the key may name another row in the model by now
         const std::optional<std::size_t> index = indexOfKey(target.key);
         if (!index || *index >= count_ || !columnShown(column)) return false;
         // The press that starts an edit does nothing else: no drag, no selection at its release.
@@ -228,6 +230,10 @@ bool ItemView::openEdit(ItemKey key, std::size_t column) {
         if (edit_ != edit) return false;
         if (gone(win) || edit->gone || !field.hasFocus()) {
             endEdit(false, false);  // not announced: silent
+            return false;
+        }
+        if (behindModel()) {
+            endEdit(false, true);
             return false;
         }
         field.selectAll();
@@ -351,7 +357,7 @@ bool ItemView::setItemText(ItemKey key, std::size_t column, const std::string& t
             explicit Setting(bool& b) : on(b) { on = true; }
             ~Setting() { on = false; }
         } setting(settingText_);
-        refusal = commitItemEdit(target.key, column, text);  // user code
+        refusal = commitItemEdit(target.key, column, detail::singleLineText(text));  // user code
     }
     if (edit_) requestAfterLayout();  // a commit that came due meanwhile
     if (refusal) return false;

@@ -760,3 +760,364 @@ TEST_CASE("SetText edits a list's or a tree's row") {
     list.setDelegate({.create = [](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Label>("x"); }, .bind = {}});
     CHECK_FALSE(list.setText(1, "q"));
 }
+
+// ---- An action stays on the row it was asked for ----
+
+namespace {
+
+// A request, as a bridge makes it: the node is read first. The next frame runs it.
+bool ask(Fixture& f, AccessNodeId id, AccessAction a, const std::string& text = {}) {
+    f.tree().node(id);
+    return f.ctx.requestAccessibilityAction(id, a, {text, 0, 0});
+}
+
+void insertRow(EditCells& m, std::size_t at, const std::string& name) {
+    m.rows.insert(m.rows.begin() + static_cast<std::ptrdiff_t>(at), {name, name + "1", name + "2"});
+    m.rowsInserted.emit(at, 1);
+}
+void removeRow(EditCells& m, std::size_t at) {
+    m.rows.erase(m.rows.begin() + static_cast<std::ptrdiff_t>(at));
+    m.rowsRemoved.emit(at, 1);
+}
+
+using Rows = std::vector<std::vector<std::string>>;
+
+// A list or a grid of three names, editable.
+template <class View>
+struct NamesFixture : Fixture {
+    std::shared_ptr<wb::StringListModel> names =
+        std::make_shared<wb::StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    View& view = win.root().template add<View>();
+    std::vector<ItemKey> activated;
+    NamesFixture() {
+        view.setModel(names);
+        view.setEditable(true);
+        view.activated.connect([this](ItemKey k) { activated.push_back(k); });
+        activate();
+    }
+    AccessNodeId id(std::uint32_t row) const { return idOf(view, row + 1); }
+    std::vector<std::string> all() const {
+        std::vector<std::string> out;
+        for (std::size_t i = 0; i < names->rowCount(); ++i) out.push_back(names->at(i));
+        return out;
+    }
+};
+
+using Names = std::vector<std::string>;
+
+template <class View>
+void checkNamesView() {
+    {
+        // An insert, a move and a removal after the requests.
+        NamesFixture<View> f;
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        REQUIRE(ask(f, f.id(2), AccessAction::Activate));
+        REQUIRE(ask(f, f.id(2), AccessAction::Focus));
+        f.names->insert(0, "0");
+        f.names->move(3, 1, 1);  // c before a
+        f.frame();
+        CHECK(f.all() == Names{"0", "c", "a", "B"});
+        CHECK(f.activated == std::vector<ItemKey>{1});
+        CHECK(f.view.current() == std::optional<ItemKey>{1});
+        f.names->remove(0);
+        f.frame();
+        REQUIRE(ask(f, f.id(2), AccessAction::SetText, "BB"));
+        f.names->remove(0);
+        f.frame();
+        CHECK(f.all() == Names{"a", "BB"});
+    }
+    {
+        // Its row went, and another took its place.
+        NamesFixture<View> f;
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        REQUIRE(ask(f, f.id(1), AccessAction::Activate));
+        f.names->remove(1);
+        f.names->insert(1, "new");
+        f.frame();
+        CHECK(f.all() == Names{"a", "new", "c"});
+        CHECK(f.activated.empty());
+    }
+    {
+        // The rows were reset, or another model came.
+        NamesFixture<View> f;
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        f.names->setRows({"x", "y", "z"});
+        f.frame();
+        CHECK(f.all() == Names{"x", "y", "z"});
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        const auto old = f.names;
+        f.names = std::make_shared<wb::StringListModel>(Names{"p", "q", "r"});
+        f.view.setModel(f.names);
+        f.frame();
+        CHECK(f.all() == Names{"p", "q", "r"});
+        CHECK(old->at(1) == "y");
+    }
+    {
+        // A handler that runs before the view's inserts again: the view hears that change first.
+        auto names = std::make_shared<wb::StringListModel>(Names{"a", "b", "c"});
+        bool nested = false;
+        const wb::ScopedConnection c = names->rowsInserted.connect([&](std::size_t, std::size_t) {
+            if (!std::exchange(nested, true)) names->insert(0, "00");
+        });
+        NamesFixture<View> f;
+        f.names = names;
+        f.view.setModel(names);
+        f.frame();
+        f.frame();
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        names->insert(2, "0");
+        f.frame();
+        CHECK(f.all() == Names{"00", "a", "B", "0", "c"});
+    }
+    {
+        // A signal that never reached the view: nothing says where its row went.
+        auto names = std::make_shared<wb::StringListModel>(Names{"a", "b", "c"});
+        bool fail = false;
+        const wb::ScopedConnection c = names->rowsInserted.connect([&](std::size_t, std::size_t) {
+            if (std::exchange(fail, false)) throw 1;
+        });
+        NamesFixture<View> f;
+        f.names = names;
+        f.view.setModel(names);
+        f.frame();
+        f.frame();
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        REQUIRE(ask(f, f.id(1), AccessAction::Activate));
+        fail = true;
+        CHECK_THROWS(names->insert(0, "0"));
+        f.frame();
+        f.frame();
+        CHECK(f.all() == Names{"0", "a", "b", "c"});
+        CHECK(f.activated.empty());
+        REQUIRE(ask(f, f.id(2), AccessAction::SetText, "B"));
+        f.frame();
+        CHECK(f.all() == Names{"0", "a", "B", "c"});
+    }
+    {
+        // Refused until the tree has described the change, on screen or not.
+        NamesFixture<View> f;
+        f.names->insert(0, "0");
+        CHECK_FALSE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        CHECK_FALSE(ask(f, f.id(3), AccessAction::Activate));
+        CHECK(ask(f, idOf(f.view), AccessAction::Focus));  // the view itself is no row
+        f.frame();
+        CHECK(f.all() == Names{"0", "a", "b", "c"});
+        CHECK(ask(f, f.id(2), AccessAction::SetText, "B"));
+        f.names->set(0, "00");  // a text says nothing about where rows are
+        CHECK(ask(f, f.id(3), AccessAction::SetText, "C"));
+        f.frame();
+        CHECK(f.all() == Names{"00", "a", "B", "C"});
+    }
+    {
+        // The view went.
+        NamesFixture<View> f;
+        REQUIRE(ask(f, f.id(1), AccessAction::SetText, "B"));
+        f.view.remove(wb::Transition::Immediate);
+        f.frame();
+        CHECK(f.all() == Names{"a", "b", "c"});
+    }
+}
+
+}  // namespace
+
+TEST_CASE("an accessibility action stays on the list row it was asked for") { checkNamesView<wb::ListView>(); }
+
+TEST_CASE("an accessibility action stays on the grid item it was asked for") { checkNamesView<wb::GridView>(); }
+
+TEST_CASE("an accessibility action stays on the tree row it was asked for") {
+    Fixture f;
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey a = store->add(wb::kRootItem, "a");
+    const ItemKey a1 = store->add(a, "a1");
+    const ItemKey b = store->add(wb::kRootItem, "b");
+    const ItemKey b1 = store->add(b, "b1");
+    const ItemKey c = store->add(wb::kRootItem, "c");
+    auto& tree = f.win.root().add<wb::TreeView>();
+    tree.setModel(store);
+    tree.setEditable(true);
+    std::vector<ItemKey> activated;
+    tree.activated.connect([&](ItemKey k) { activated.push_back(k); });
+    f.activate();
+    // Rows a, b, c. An item moves in front of them.
+    REQUIRE(ask(f, idOf(tree, 2), AccessAction::SetText, "B"));
+    REQUIRE(ask(f, idOf(tree, 2), AccessAction::Expand));
+    REQUIRE(ask(f, idOf(tree, 2), AccessAction::Activate));
+    store->move(c, wb::kRootItem, 0);
+    f.frame();
+    CHECK(store->text(b, 0) == "B");
+    CHECK(store->text(a, 0) == "a");
+    CHECK(tree.isExpanded(b));
+    CHECK_FALSE(tree.isExpanded(a));
+    CHECK(activated == std::vector<ItemKey>{b});
+    f.frame();
+    // Rows c, a, b, b1. The first of two requests in one update opens a row above the second.
+    REQUIRE(ask(f, idOf(tree, 2), AccessAction::Expand));
+    REQUIRE(ask(f, idOf(tree, 3), AccessAction::Collapse));
+    REQUIRE(ask(f, idOf(tree, 1), AccessAction::SetText, "C"));
+    f.frame();
+    CHECK(tree.isExpanded(a));
+    CHECK_FALSE(tree.isExpanded(b));
+    CHECK(store->text(c, 0) == "C");
+    f.frame();
+    // Rows c, a, a1, b. Refused before the tree has described a change.
+    tree.expand(b);
+    CHECK_FALSE(ask(f, idOf(tree, 3), AccessAction::SetText, "no"));
+    f.frame();
+    f.frame();
+    // Its row is hidden, and then its item removed.
+    REQUIRE(ask(f, idOf(tree, 3), AccessAction::SetText, "no"));
+    tree.collapse(a);
+    f.frame();
+    CHECK(store->text(a1, 0) == "a1");
+    f.frame();
+    REQUIRE(ask(f, idOf(tree, 4), AccessAction::SetText, "no"));  // b1
+    store->remove(b1);
+    f.frame();
+    CHECK(store->text(b, 0) == "B");
+    f.frame();
+    // Another model with the same ids.
+    REQUIRE(ask(f, idOf(tree, 1), AccessAction::SetText, "no"));
+    auto other = std::make_shared<wb::TreeStore>();
+    for (const char* name : {"p", "q", "r", "s", "t"}) other->add(wb::kRootItem, name);
+    tree.setModel(other);
+    f.frame();
+    CHECK(other->text(c, 0) == "t");
+    CHECK(store->text(c, 0) == "C");
+    f.frame();
+    REQUIRE(ask(f, idOf(tree, 1), AccessAction::SetText, "no"));
+    tree.remove(wb::Transition::Immediate);
+    f.frame();
+    CHECK(other->text(a, 0) == "p");
+}
+
+TEST_CASE("SetText stays on the table cell it was asked for") {
+    SUBCASE("a row is inserted") {
+        TableFixture f;
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "FOR-B"));
+        insertRow(*f.model, 0, "0");
+        f.frame();
+        CHECK(f.model->rows == Rows{{"0", "01", "02"}, {"a", "1", "x"}, {"b", "FOR-B", "y"}, {"c", "3", "z"}});
+    }
+    SUBCASE("two in one update, the first of which sorts the rows") {
+        TableFixture f;
+        f.table.setSort(1, wb::SortOrder::Ascending);
+        f.frame();
+        f.frame();
+        REQUIRE(ask(f, f.id(0, 1), AccessAction::SetText, "9"));
+        REQUIRE(ask(f, f.id(1, 2), AccessAction::SetText, "FOR-B"));
+        f.frame();
+        CHECK(f.model->rows == Rows{{"a", "9", "x"}, {"b", "2", "FOR-B"}, {"c", "3", "z"}});
+    }
+    SUBCASE("the sort is reversed, and rows come and go in a sorted table") {
+        TableFixture f;
+        f.table.setSort(1, wb::SortOrder::Ascending);
+        f.frame();
+        f.frame();
+        REQUIRE(ask(f, f.id(0, 2), AccessAction::SetText, "FOR-A"));
+        f.table.setSort(1, wb::SortOrder::Descending);
+        insertRow(*f.model, 0, "0");
+        removeRow(*f.model, 2);
+        f.frame();
+        CHECK(f.model->rows == Rows{{"0", "01", "02"}, {"a", "1", "FOR-A"}, {"c", "3", "z"}});
+    }
+    SUBCASE("its column moves, and others are hidden") {
+        TableFixture f;
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "FOR-B"));
+        f.table.moveColumn(1, 2);
+        f.table.setColumnVisible(0, false);
+        f.frame();
+        CHECK(f.model->rows == Rows{{"a", "1", "x"}, {"b", "FOR-B", "y"}, {"c", "3", "z"}});
+        f.frame();
+        // Two cells in a row now, C and B.
+        const AccessNodeId second = idOf(f.body, 3 + 3);
+        REQUIRE(f.node(second).info.name == "FOR-B");
+        REQUIRE(ask(f, second, AccessAction::SetText, "2"));
+        f.table.setColumnVisible(0, true);
+        f.frame();
+        CHECK(f.model->rows == Rows{{"a", "1", "x"}, {"b", "2", "y"}, {"c", "3", "z"}});
+    }
+    SUBCASE("its column, its row, the model or the table goes") {
+        const Rows before{{"a", "1", "x"}, {"b", "2", "y"}, {"c", "3", "z"}};
+        TableFixture f;
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "no"));
+        f.table.setColumnVisible(1, false);
+        f.frame();
+        CHECK(f.model->rows == before);
+        f.table.setColumnVisible(1, true);
+        f.frame();
+        f.frame();
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "no"));
+        f.table.setColumns({{.title = "A", .width = 60}, {.title = "B", .width = 60}, {.title = "C", .width = 60}});
+        f.frame();
+        CHECK(f.model->rows == before);
+        f.frame();
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "no"));
+        const auto old = f.model;
+        f.model = std::make_shared<EditCells>();
+        f.table.setModel(f.model);
+        f.frame();
+        CHECK(f.model->rows == before);
+        CHECK(old->rows == before);
+        f.frame();
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "no"));
+        removeRow(*f.model, 1);
+        f.frame();
+        CHECK(f.model->rows == Rows{before[0], before[2]});
+        f.frame();
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "no"));
+        f.table.remove(wb::Transition::Immediate);
+        f.frame();
+        CHECK(f.model->rows == Rows{before[0], before[2]});
+    }
+    SUBCASE("refused until the change is described") {
+        TableFixture f;
+        const auto refused = [&] {
+            const bool no = !ask(f, f.id(1, 1), AccessAction::SetText, "no");
+            f.frame();
+            f.frame();
+            return no;
+        };
+        insertRow(*f.model, 0, "0");
+        CHECK(refused());
+        f.table.moveColumn(1, 2);
+        CHECK(refused());
+        f.table.moveColumn(2, 1);
+        f.frame();
+        f.table.setSort(0, wb::SortOrder::Descending);
+        CHECK(refused());
+        f.table.setColumnVisible(0, false);
+        f.table.setColumnVisible(0, true);
+        CHECK(refused());
+        REQUIRE(ask(f, f.id(1, 1), AccessAction::SetText, "yes"));  // c, b, a, 0
+        f.frame();
+        CHECK(f.model->rows[2] == std::vector<std::string>{"b", "yes", "y"});
+        CHECK(f.model->commits == std::vector<std::string>{"yes"});
+    }
+}
+
+TEST_CASE("Activate and Focus stay on the table row they were asked for") {
+    TableFixture f;
+    std::vector<ItemKey> activated;
+    f.body.activated.connect([&](ItemKey k) { activated.push_back(k); });
+    REQUIRE(ask(f, idOf(f.body, 5), AccessAction::Activate));
+    REQUIRE(ask(f, idOf(f.body, 5), AccessAction::Focus));
+    insertRow(*f.model, 0, "0");
+    f.table.setSort(0, wb::SortOrder::Descending);
+    f.table.setColumnVisible(2, false);
+    f.frame();
+    CHECK(activated == std::vector<ItemKey>{2});
+    CHECK(f.body.current() == std::optional<ItemKey>{2});
+}
+
+TEST_CASE("the text of a SetText on a row or cell is one line") {
+    TableFixture f;
+    REQUIRE(f.act(f.id(1, 1), AccessAction::SetText, "one\r\ntwo\tthree\x01"));
+    CHECK(f.model->rows[1][1] == "one  two three");
+    NamesFixture<wb::ListView> l;
+    REQUIRE(l.act(l.id(1), AccessAction::SetText, "one\ntwo"));
+    CHECK(l.names->at(1) == "one two");
+    // As the editor's field makes it.
+    wb::TextField field;
+    field.setText("one\r\ntwo\tthree\x01");
+    CHECK(field.text() == f.model->rows[1][1]);
+}

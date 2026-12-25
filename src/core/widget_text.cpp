@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/text_cache.hpp"
 
@@ -253,6 +254,20 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h, Rect overflowClip) {
     paintRun(p, w, w.style(), text, box, c, o, h, overflowClip);
+}
+
+std::string singleLineText(std::string_view in) {
+    std::string out;
+    out.reserve(in.size());
+    for (std::size_t i = 0; i < in.size();) {
+        const std::size_t start = i;
+        const char32_t cp = decodeUtf8(in, i);
+        if (cp == U'\r' || cp == U'\n' || cp == U'\t') out += ' ';
+        else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) continue;
+        else if (cp == 0xFFFD && i - start == 1) out += "\xEF\xBF\xBD";
+        else out.append(in.substr(start, i - start));
+    }
+    return out;
 }
 
 }  // namespace wb::detail

@@ -610,8 +610,8 @@ files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ..
 In a table, F2 edits the first visible column of the current row that `canEdit` allows, and a double
 click (with `setEditOnDoubleClick(true)`) the cell under the pointer. Tab goes on to the row's next
 editable cell, then to the next row. `beginEdit(row, column)` and the table's `editStarted` and
-`editEnded` count columns as they are shown, like the table's other signals. Your model's `canEdit`
-and `commitEdit` get the `modelColumn`:
+`editEnded` name a column by its display index, hidden columns included, like the table's other
+signals. Your model's `canEdit` and `commitEdit` get the `modelColumn`:
 
 ```cpp
 table.setEditable(true);

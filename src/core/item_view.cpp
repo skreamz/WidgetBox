@@ -841,6 +841,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
         shiftFollowed(first, n, true);
     }
     followCheck_ = true;
+    ++partsChange_;
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
@@ -947,6 +948,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
         shiftFollowed(first, n, false);
     }
     followCheck_ = true;
+    ++partsChange_;
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -992,6 +994,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     reveal_.reset();  // its row may hold other data now
     eachFollowed([](ItemKey&, bool& gone) { gone = true; });  // so may an edit's
     followCheck_ = true;
+    ++partsChange_;
     ++gen_;
     invalidateLayout();
     // Every key may name other data now: a drag of these rows is cancelled (user code).
@@ -1037,6 +1040,7 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
         if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
     dragKeysShifted(first, delta);
     shiftFollowed(first, n, delta > 0);
+    ++partsChange_;  // the subclass books its rows now, and announces them later
 }
 
 void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
@@ -1062,6 +1066,7 @@ void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
     if (DraggedItems* items = activeDraggedItems())
         for (ItemKey& k : items->keys) k = move(k);
     eachFollowed([&](ItemKey& k, bool&) { k = move(k); });
+    ++partsChange_;
 }
 
 void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
@@ -1163,6 +1168,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
         if (const std::optional<std::size_t> i = find(*reveal_->key)) reveal_->index = *i;
     recordRevealKey();
     followCheck_ = true;
+    ++partsChange_;
     ++gen_;
     invalidateLayout();
     announce(std::exchange(keysSelChanged_, false), moved);
@@ -2169,6 +2175,38 @@ bool ItemView::performAccessibilityPartAction(int index, AccessAction action, co
     if (row >= count_) return false;
     return sub == 0 ? performAccessibilityRowAction(row, action, args)
                     : performAccessibilityCellAction(row, sub - 1, action, args);
+}
+
+std::shared_ptr<detail::AccessPartTarget> ItemView::accessibilityPartTarget(int index) {
+    const std::size_t per = partsPerRow();
+    const std::size_t row = static_cast<std::size_t>(index) / per;
+    const std::size_t sub = static_cast<std::size_t>(index) % per;
+    auto target = std::make_shared<detail::AccessPartTarget>();
+    target->cell = sub > 0;
+    const std::optional<std::size_t> column = target->cell ? accessibilityCellColumn(sub - 1) : std::nullopt;
+    if (row >= count_ || (target->cell && !column)) {
+        target->gone = true;
+        return target;
+    }
+    target->key = keyAt(row);
+    target->column = column.value_or(0);
+    std::erase_if(targets_, [](const auto& t) { return t.expired(); });
+    targets_.push_back(target);
+    return target;
+}
+
+int ItemView::accessibilityPartOfTarget(const detail::AccessPartTarget& target) const {
+    const std::optional<std::size_t> row = target.gone ? std::nullopt : indexOfKey(target.key);
+    if (!row || *row >= count_) return -1;
+    const std::size_t per = partsPerRow();
+    std::size_t sub = 0;
+    if (target.cell) {
+        const std::optional<std::size_t> cell = accessibilityColumnCell(target.column);
+        if (!cell || *cell + 1 >= per) return -1;
+        sub = *cell + 1;
+    }
+    if (*row > (static_cast<std::size_t>(std::numeric_limits<int>::max()) - sub) / per) return -1;
+    return static_cast<int>(*row * per + sub);
 }
 
 void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {

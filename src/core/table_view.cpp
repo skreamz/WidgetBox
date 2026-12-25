@@ -448,6 +448,12 @@ bool TableBody::performAccessibilityCellAction(std::size_t index, std::size_t ce
     return setItemText(keyAt(index), columns[cell], args.text);
 }
 
+std::optional<std::size_t> TableBody::accessibilityCellColumn(std::size_t cell) const {
+    const TableView& t = *table_;
+    if (cell >= t.visible_.size()) return std::nullopt;
+    return static_cast<std::size_t>(t.ids_[t.visible_[cell]]);
+}
+
 int TableBody::accessibilityPartOfChild(const Widget& descendant) const {
     const int part = ItemView::accessibilityPartOfChild(descendant);
     if (part < 0 || &descendant != editorField()) return part;
@@ -613,6 +619,7 @@ bool TableBody::itemsHoldWidgets() const {
 }
 
 void TableBody::columnsRestructured() {
+    accessibilityColumnsChanged();
     checkEditColumn();
     itemsChanged(0, count());
     invalidateLayout();

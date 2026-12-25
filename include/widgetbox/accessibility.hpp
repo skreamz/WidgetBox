@@ -209,6 +209,7 @@ private:
         Widget* widget = nullptr;  ///< the widget (a part's: its owner); null once destroyed
         double valueSentAt = -1e300;  ///< Context::time() of the last ValueChanged
         bool valuePending = false;    ///< a value change waits for the throttle
+        std::uint64_t partsChange = 0;  ///< a widget's: its accessibilityPartsChange() when described
     };
     struct IndexEntry {
         AccessNodeId id;

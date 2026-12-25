@@ -1392,11 +1392,13 @@ public:
     ///     joined by ". ", when it appears in a window already described or its name or value
     ///     changes.
     /// - requestAccessibilityAction returns false when the node is not in the tree (described on
-    ///   demand counts) or does not list the action. Otherwise the action is posted (post(): the
-    ///   wake hook runs) and runs in the next update() among the posted jobs, inside their
-    ///   DispatchGuard, through Widget::performAccessibilityAction or
+    ///   demand counts) or does not list the action, and for a row or cell of an item view whose
+    ///   rows or columns changed since the last flush described them. Otherwise the action is
+    ///   posted (post(): the wake hook runs) and runs in the next update() among the posted jobs,
+    ///   inside their DispatchGuard, through Widget::performAccessibilityAction or
     ///   performAccessibilityPartAction. A widget gone or awaiting removal by then is a no-op, as
-    ///   is any action once the tree is freed.
+    ///   is any action once the tree is freed. An action on an item view's row or cell follows it
+    ///   until then, and is a no-op when it is gone or hidden.
     /// - announce queues an Announcement for the next flush; with no tree it is dropped.
     /// - dumpAccessibilityTree describes the window into a temporary tree when none is active
     ///   (debugging); empty for an unknown window or one without a shown root.

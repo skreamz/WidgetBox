@@ -505,6 +505,64 @@ TEST_CASE("a cell edit waits while the table is behind its model") {
     }
 }
 
+TEST_CASE("an edit does not open once its start left the table behind its model") {
+    // An app handler that hears the model before the table starts an edit. What runs as it starts
+    // removes the first row, which the table then has not applied.
+    const auto run = [](const std::function<void(Fixture&, const std::function<void()>&)>& arrange) {
+        Fixture f;
+        auto model = std::make_shared<Cells>(people());
+        std::function<void()> handler;
+        const wb::ScopedConnection c = model->rowsChanged.connect([&](std::size_t, std::size_t) {
+            if (const auto h = std::exchange(handler, nullptr)) h();
+        });
+        f.model = model;
+        f.table->setModel(model);
+        f.update();
+        bool armed = false;
+        arrange(f, [&] {
+            if (std::exchange(armed, false)) model->removeRow(0);
+        });
+        int asked = 0;
+        handler = [&] {
+            armed = true;
+            ++asked;
+            CHECK_FALSE(f.table->beginEdit(1, 0));
+            CHECK_FALSE(armed);
+            armed = false;
+        };
+        model->rowsChanged.emit(2, 1);
+        CHECK(asked == 1);
+        f.update();
+        f.update();
+        CHECK_FALSE(f.table->editing());
+        CHECK(f.started.empty());
+        CHECK(f.ended.empty());
+        CHECK(model->rows.size() == 2);
+        // It opens once the table has caught up.
+        CHECK(f.table->beginEdit(0, 0));
+        CHECK(f.started == std::vector<Started>{{0, 0, "bob"}});
+    };
+    SUBCASE("from currentChanged") {
+        run([](Fixture& f, const std::function<void()>& remove) {
+            f.table->body().currentChanged.connect([remove](std::optional<ItemKey>) { remove(); });
+        });
+    }
+    SUBCASE("from canEdit") {
+        run([](Fixture& f, const std::function<void()>& remove) {
+            // The second time: the first answer is looked at again anyway.
+            f.model->can = [remove, n = 0](std::size_t, std::size_t) mutable {
+                if (++n == 2) remove();
+                return true;
+            };
+        });
+    }
+    SUBCASE("from the focus moving into the field") {
+        run([](Fixture& f, const std::function<void()>& remove) {
+            f.table->body().blurred.connect([remove] { remove(); });
+        });
+    }
+}
+
 TEST_CASE("random changes never send a cell edit to another cell") {
     std::uint32_t seed = 4711;
     const auto rnd = [&](std::size_t n) {

@@ -411,6 +411,10 @@ protected:
     bool performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,
                                         const AccessArgs& args) override;
     int accessibilityPartOfChild(const Widget& descendant) const override;
+    /// @cond WB_INTERNAL
+    std::optional<std::size_t> accessibilityCellColumn(std::size_t cell) const override;
+    std::optional<std::size_t> accessibilityColumnCell(std::size_t column) const override { return shownAt(column); }
+    /// @endcond
     Size contentExtent(Size viewport) const override;
     void placeContent(Rect contentBox) override;
     /// ItemView's (binding the rows), then the FitContent columns are measured (user code).
