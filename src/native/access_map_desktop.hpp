@@ -13,6 +13,13 @@
 
 namespace wb::native::detail {
 
+// The value of a node as a desktop client reads and edits it (UIA's Value, AT-SPI's EditableText,
+// AXValue): info.value, except that a row, item or cell that offers SetText and has no value gives
+// its name. That is its text, and what a SetText replaces. An empty text field stays empty,
+// whatever its name. The core's description keeps the value empty, or a reader that says name and
+// value would say the text twice. A view into `info`.
+std::string_view editableValue(const AccessInfo& info);
+
 // ---- UI Automation ----
 
 // UIA_*ControlTypeId.

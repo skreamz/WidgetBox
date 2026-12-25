@@ -54,7 +54,8 @@
 //   ScreenChanged -> LayoutChanged on the view with NSAccessibilityUIElementsKey (the window's
 //   top-level elements); ValueChanged -> ValueChanged on the element, and NodeChanged ->
 //   TitleChanged when the name differs from the last one the element saw (a rect-only change posts
-//   nothing), ValueChanged when a checkable's checked or mixed state differs, and RowExpanded or
+//   nothing; ValueChanged too when the name is the value, editableValue), ValueChanged when a
+//   checkable's checked or mixed state differs, and RowExpanded or
 //   RowCollapsed when an expandable's expanded state does, all only for an element VoiceOver may
 //   know (cached). For a text node, either event
 //   also posts SelectedTextChanged when the selection moved, and a NodeChanged posts ValueChanged
@@ -793,7 +794,8 @@ void unwrapClass(Class cls) {
   if (info.states.checkable) return @(info.states.mixed ? 2 : info.states.checked ? 1 : 0);
   // A range node's: its number (the text is the value description).
   if (info.range) return @(wb::native::detail::floatSafeRange(*info.range).now);
-  const std::string text = wb::native::detail::iosValueText(info);
+  std::string text = wb::native::detail::iosValueText(info);
+  if (text.empty()) text = wb::native::detail::editableValue(info);
   return text.empty() ? nil : nsString(text);
 }
 
@@ -1157,8 +1159,12 @@ public:
           mac::View* v = nullptr;
           if (WBMacAccessElement* element = elementOf(tree, e, false, &v))
             if (const AccessNode* n = tree.node(e.node)) {
-              if ([element wbNameChanged:n->info.name])
+              if ([element wbNameChanged:n->info.name]) {
                 NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
+                // An editable row's or cell's name is its value too.
+                if (n->info.value.empty() && !editableValue(n->info).empty())
+                  NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
+              }
               BOOL toggled = NO, unfolded = NO;
               [element wbStatesChanged:n->info.states toggle:&toggled expanded:&unfolded];
               if (toggled && n->info.states.checkable)

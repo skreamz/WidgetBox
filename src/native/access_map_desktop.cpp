@@ -59,6 +59,13 @@ std::string_view uiaLocalizedType(AccessRole r) {
     }
 }
 
+std::string_view editableValue(const AccessInfo& info) {
+    const AccessRole r = info.role;
+    const bool item = r == AccessRole::ListItem || r == AccessRole::TreeItem || r == AccessRole::Row ||
+                      r == AccessRole::Cell;
+    return item && info.value.empty() && info.actions.has(AccessAction::SetText) ? info.name : info.value;
+}
+
 UiaPatterns uiaPatterns(const AccessInfo& info) {
     const AccessStates& s = info.states;
     const AccessActions& a = info.actions;

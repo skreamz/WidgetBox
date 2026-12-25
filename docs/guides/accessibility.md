@@ -431,7 +431,7 @@ NSAccessibility (`macRole`):
 - UIA `RangeValue` and AT-SPI `CurrentValue` move one `step` at a time: there is no set-value action, so setting a value runs one `Increment` or `Decrement` towards it, not a jump to it.
 - There are no per-character rectangles.
 - AT-SPI screen coordinates equal window coordinates (the window's pixels): the window's screen origin needs X11 calls, and Wayland offers none.
-- `Copy`, `Cut` and `Paste` in AT-SPI's `EditableText` are not performed (`CopyText` answers an empty reply; `CutText` and `PasteText` answer false). `SetTextContents`, `InsertText` and `DeleteText` work, except that a password field refuses the last two.
+- `Copy`, `Cut` and `Paste` in AT-SPI's `EditableText` are not performed (`CopyText` answers an empty reply; `CutText` and `PasteText` answer false). `SetTextContents`, `InsertText` and `DeleteText` work, except that a password field refuses the last two. An editable row or cell has no `Text` interface; there the last two edit the text it shows, its name.
 - Word boundaries are byte-class runs, not Unicode word segmentation: a byte of 0x80 or above (any non-ASCII text) counts as a word byte, and a newline counts as a trailing space, so a word unit can end past a line end.
 
 The shared text rules (units, boundaries, UTF-8 and UTF-16 offsets) are `src/native/access_text.hpp`.

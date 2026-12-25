@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <optional>
 
+#include "access_map_desktop.hpp"
 #include "access_text.hpp"
 #include "utf8_decode.hpp"
 
@@ -215,7 +216,7 @@ const char* editableTextMethod(DBusMessage* call, std::string_view member, const
     dbus::Reader r(call);
     const bool canSet = t.info.actions.has(AccessAction::SetText);
     const bool canEdit = canSet && !t.info.states.password;
-    const std::string_view value = t.info.value;
+    const std::string_view value = editableValue(t.info);
     if (member == "SetTextContents") {
         std::string_view text;
         if (!r.readString(text)) return kErrInvalidArgs;

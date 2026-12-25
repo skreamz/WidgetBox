@@ -28,8 +28,11 @@
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/list_view.hpp>
 #include <widgetbox/native.hpp>
+#include <widgetbox/table_view.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -1142,6 +1145,66 @@ TEST_CASE("AT-SPI editable text") {
     t.rig.frame();
     t.rig.frame();
     CHECK(secret.text() == "hunter2");
+}
+
+TEST_CASE("AT-SPI editable text of a list's row and a table's cell") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    // Texts that commitEdit writes and announces.
+    struct Names : ListModel {
+        std::string name = "a\xC3\xA9" "b";
+        int commits = 0;
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
+            name = std::move(text);
+            ++commits;
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    const auto names = std::make_shared<Names>();
+    const auto cells = std::make_shared<Names>();
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 80};
+    list.setModel(names);
+    list.setEditable(true);
+    auto& table = at(rig.canvas.add<TableView>(), 0, 100);
+    table.setColumns({{.title = "A", .width = 60}});
+    table.layout().preferred = Size{200, 80};
+    table.setModel(cells);
+    table.setEditable(true);
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    for (const AccessRole role : {AccessRole::ListItem, AccessRole::Cell}) {
+        CAPTURE(static_cast<int>(role));
+        const auto& model = role == AccessRole::Cell ? cells : names;
+        const auto until = [&](int commits) {
+            for (int i = 0; i < kTurns && model->commits < commits; ++i) {
+                rig.frame();
+                if (model->commits < commits) waitTurn();
+            }
+            rig.frame();  // the bridge has the new text
+        };
+        const std::string path = rig.pathWhere([&](const AccessInfo& info) { return info.role == role; });
+        REQUIRE_FALSE(path.empty());
+        REQUIRE(c.boolean(path, kEditableText, "InsertText", [](dbus::Writer& w) { w.i32(2).str("X").i32(1); }));
+        until(1);
+        REQUIRE(model->name == "a\xC3\xA9Xb");
+        REQUIRE(c.boolean(path, kEditableText, "DeleteText", [](dbus::Writer& w) { w.i32(1).i32(3); }));
+        until(2);
+        REQUIRE(model->name == "ab");
+        REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("new"); }));
+        until(3);
+        CHECK(model->name == "new");
+    }
 }
 
 TEST_CASE("AT-SPI text: a label's name, and nodes without the interfaces") {

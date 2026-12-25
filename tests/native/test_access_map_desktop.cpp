@@ -328,6 +328,30 @@ TEST_CASE("UIA patterns follow the actions and states") {
     }
 }
 
+TEST_CASE("the editable value of a row or cell without a value is its name") {
+    AccessInfo info;
+    info.name = "shown";
+    for (const AccessRole r : {AccessRole::ListItem, AccessRole::TreeItem, AccessRole::Row, AccessRole::Cell}) {
+        CAPTURE(static_cast<int>(r));
+        info.role = r;
+        info.value.clear();
+        info.actions = {};
+        CHECK(nd::editableValue(info).empty());  // it cannot be edited: no value
+        info.actions.add(AccessAction::SetText);
+        CHECK(nd::editableValue(info) == "shown");
+        info.value = "own";
+        CHECK(nd::editableValue(info) == "own");
+    }
+    // An empty field is empty, whatever its name.
+    info.value.clear();
+    for (const AccessRole r : {AccessRole::TextField, AccessRole::TextArea, AccessRole::SpinButton,
+                               AccessRole::ComboBox, AccessRole::Generic}) {
+        CAPTURE(static_cast<int>(r));
+        info.role = r;
+        CHECK(nd::editableValue(info).empty());
+    }
+}
+
 TEST_CASE("AT-SPI states, interfaces and actions") {
     SUBCASE("a disabled focused checked checkbox") {
         AccessInfo i;

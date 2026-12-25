@@ -790,7 +790,7 @@ public:
         Found f;
         if (const HRESULT hr = findNode(f); FAILED(hr)) return hr;
         VARIANT v;
-        setString(&v, f.node->info.value);
+        setString(&v, editableValue(f.node->info));
         *ret = v.bstrVal;
         return S_OK;
     }
@@ -1275,8 +1275,8 @@ private:
             after.dblVal = node.info.range->now;
             raiseProperty(p, UIA_RangeValueValuePropertyId, before, after);
         } else {
-            if (old) setString(&before, old->info.value);
-            setString(&after, node.info.value);
+            if (old) setString(&before, editableValue(old->info));
+            setString(&after, editableValue(node.info));
             raiseProperty(p, UIA_ValueValuePropertyId, before, after);
         }
     }
@@ -1299,7 +1299,8 @@ private:
             raiseProperty(p, UIA_NamePropertyId, before, after);
         }
         const bool rangeMoved = a.range && (!b.range || a.range->now != b.range->now);
-        if ((patterns.value || patterns.rangeValue) && (a.value != b.value || rangeMoved)) raiseValue(p, node, old);
+        const bool valueMoved = editableValue(a) != editableValue(b);
+        if ((patterns.value || patterns.rangeValue) && (valueMoved || rangeMoved)) raiseValue(p, node, old);
         if (patterns.toggle && uiaToggleState(a.states) != uiaToggleState(b.states)) {
             setInt(&before, uiaToggleState(b.states));
             setInt(&after, uiaToggleState(a.states));
