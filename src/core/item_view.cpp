@@ -826,7 +826,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     dragPress_.reset();  // its row may hold other data now: the press drags nothing
     if (keysShiftWithRows()) {
         dragKeysShifted(first, static_cast<std::int64_t>(n));
-        shiftFollowed(first, static_cast<std::int64_t>(n));
+        followChange(ModelSignal::Inserted, first, n);
     }
     followCheck_ = true;
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
@@ -932,7 +932,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     dragPress_.reset();
     if (keysShiftWithRows()) {
         dragKeysShifted(first, -static_cast<std::int64_t>(n));
-        shiftFollowed(first, -static_cast<std::int64_t>(n));
+        followChange(ModelSignal::Removed, first, n);
     }
     followCheck_ = true;
     recordRevealKey();
@@ -978,7 +978,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
     reveal_.reset();  // its row may hold other data now
-    eachFollowed([](ItemKey&, bool& gone) { gone = true; });  // so may an edit's
+    followChange(ModelSignal::Reset, 0, 0);  // so may an edit's
     followCheck_ = true;
     ++gen_;
     invalidateLayout();
@@ -1024,7 +1024,7 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
     dragKeysShifted(first, delta);
-    shiftFollowed(first, delta);
+    followChange(delta > 0 ? ModelSignal::Inserted : ModelSignal::Removed, first, n);
 }
 
 void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
@@ -1049,7 +1049,7 @@ void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
         if (it->index_ != npos && !it->keyDropped_) it->key_ = move(it->key_);
     if (DraggedItems* items = activeDraggedItems())
         for (ItemKey& k : items->keys) k = move(k);
-    eachFollowed([&](ItemKey& k, bool&) { k = move(k); });
+    followChange(ModelSignal::Moved, first, count, to);
 }
 
 void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
@@ -1197,11 +1197,9 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
         return;
     }
     std::optional<Context::DispatchGuard> guard;
-    if (std::exchange(followCheck_, false)) {
-        eachFollowed([&](ItemKey& k, bool& gone) {
-            const std::optional<std::size_t> i = indexOfKey(k);
-            gone = !i || *i >= count_;
-        });
+    // Behind the model, the followed keys may still be to move: the last change to come checks.
+    if (!behindModel() && std::exchange(followCheck_, false)) {
+        checkFollowed();
         // An edit whose row went ends after the signals (one inside commitItemEdit, when that
         // returns). The view outlives a removal their handlers ask for.
         if (edit_ && edit_->gone && !edit_->committing)

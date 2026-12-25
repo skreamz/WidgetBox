@@ -16,15 +16,19 @@
 #include <utility>
 #include <variant>
 
+#include "block_move.hpp"
+#include "list_edit.hpp"
+#include "popup_focus.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_view.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
 
 namespace wb {
 
-namespace {
+using detail::kNotEditable;
 
-constexpr const char* kNotEditable = "This item cannot be edited.";
+namespace {
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
@@ -74,11 +78,21 @@ public:
         case Key::PageDown: break;
         default: return TextField::handleEvent(e);
         }
-        if (composing()) return true;                 // the input method's
-        if (dismissTouchSelection(*k)) return true;   // Escape hides the touch edit bar first
+        if (k->key == Key::Escape) {
+            dismiss(k);
+            return true;
+        }
+        if (composing()) return true;  // the input method's
+        dismissTouchSelection(*k);
         if (tab) view_->tabFromEditor(k->mods.shift);
-        else if (k->key == Key::Escape) view_->cancelEditor();
         return true;  // Up, Down and the page keys neither leave the field nor scroll the view
+    }
+
+    // Escape, or (in a popup) Back or a gamepad's B (no key): one step out of the edit.
+    void dismiss(const KeyEvent* k) {
+        if (composing()) return;                     // the input method's
+        if (k && dismissTouchSelection(*k)) return;  // hides the touch edit bar first
+        if (view_) view_->cancelEditor();
     }
 
 protected:
@@ -154,19 +168,84 @@ bool ItemView::overEditor(Vec2 point) const {
     return field && field->bounds().contains(point);
 }
 
-void ItemView::shiftFollowed(ItemKey first, std::int64_t delta) {
-    if (delta == 0) return;
-    const std::uint64_t n = delta > 0 ? static_cast<std::uint64_t>(delta)
-                                      : static_cast<std::uint64_t>(-(delta + 1)) + 1;
+// ---- Following the model ----
+
+void ItemView::watchEmissions(Emissions e) {
+    // Emissions under way do not reach slots connected now, and the view reads the rows as they
+    // are: they count as handled.
+    for (std::size_t i = 0; i < e.size(); ++i) handled_[i] = e[i] ? e[i]->started : 0;
+    emissions_ = std::move(e);
+    early_.clear();
+    followHeld_ = false;
+}
+
+std::size_t ItemView::unhandledSignals() const {
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < emissions_.size(); ++i)
+        if (const auto& e = emissions_[i]; e && e->depth > 0) n += static_cast<std::size_t>(e->started - handled_[i]);
+    return n;
+}
+
+void ItemView::dropMissedSignals() {
+    bool missed = false;
+    for (std::size_t i = 0; i < emissions_.size(); ++i) {
+        const auto& e = emissions_[i];
+        if (!e || e->started - handled_[i] <= static_cast<std::uint64_t>(e->depth)) continue;
+        missed = true;
+        if (e->depth == 0) handled_[i] = e->started;
+    }
+    if (!missed) return;
+    early_.clear();
+    eachFollowed([](ItemKey&, bool& gone) { gone = true; });
+    requestAfterLayout();  // the edit ends there
+}
+
+void ItemView::modelSignalled(ModelSignal s) {
+    dropMissedSignals();
+    const auto i = static_cast<std::size_t>(s);
+    if (emissions_[i] && handled_[i] < emissions_[i]->started) ++handled_[i];
+    // At once, before a subclass reads the new rows: that may run user code.
+    if (s == ModelSignal::Reset) eachFollowed([](ItemKey&, bool& gone) { gone = true; });
+}
+
+void ItemView::rowsSignalled(ModelSignal s, std::size_t first, std::size_t n, std::size_t to) {
+    modelSignalled(s);
+    followHeld_ = false;
+    const std::size_t outer = unhandledSignals();
+    if (outer == 0 && early_.empty()) return;  // in order: the items* call moves the keys
+    // The emissions still to come are a stack, and this one was its top. So the changes heard
+    // while this one was still to come (their `outer` is above this one's) were made after it.
+    const auto later = std::find_if(early_.begin(), early_.end(), [&](const RowChange& c) { return c.outer > outer; });
+    for (auto it = later; it != early_.end(); ++it) it->outer = outer;
+    early_.insert(later, RowChange{s, first, n, to, outer});
+    followHeld_ = true;
+    if (outer > 0) return;
+    for (const RowChange& c : early_) moveFollowed(c.kind, c.first, c.n, c.to);
+    early_.clear();
+    followCheck_ = true;
+    requestAfterLayout();  // the items* call may find nothing to do, and so not look
+}
+
+void ItemView::followChange(ModelSignal kind, ItemKey first, std::uint64_t n, ItemKey to) {
+    if (!std::exchange(followHeld_, false)) moveFollowed(kind, first, n, to);
+}
+
+void ItemView::moveFollowed(ModelSignal kind, ItemKey first, std::uint64_t n, ItemKey to) {
+    if (kind != ModelSignal::Reset && n == 0) return;
     eachFollowed([&](ItemKey& k, bool& gone) {
-        if (k < first) return;
-        if (delta > 0) {
+        switch (kind) {
+        case ModelSignal::Reset: gone = true; break;
+        case ModelSignal::Moved: k = detail::BlockMove(first, n, to)(k); break;
+        case ModelSignal::Inserted:
+            if (k < first) break;
             if (std::numeric_limits<ItemKey>::max() - k < n) gone = true;
             else k += n;
-        } else if (k - first < n) {
-            gone = true;
-        } else {
-            k -= n;
+            break;
+        case ModelSignal::Removed:
+            if (k < first) break;
+            if (k - first < n) gone = true;
+            else k -= n;
+            break;
         }
     });
 }
@@ -174,7 +253,7 @@ void ItemView::shiftFollowed(ItemKey first, std::int64_t delta) {
 // ---- Starting ----
 
 bool ItemView::mayEdit(const FollowedKey& key, std::size_t column) const {
-    if (!editable_ || hasItemDelegate() || key.gone) return false;
+    if (!editable_ || hasItemDelegate() || key.gone || behindModel()) return false;
     const std::optional<std::size_t> index = indexOfKey(key.key);
     return index && *index < count_ && canEditItem(key.key, column);  // user code last
 }
@@ -183,6 +262,7 @@ bool ItemView::beginEdit(ItemKey key, std::size_t column) {
     Window* const win = window();
     if (!win || removalPendingFor(*this)) return false;
     Context::DispatchGuard guard(*context());
+    dropMissedSignals();
     FollowedKey target(*this, key);
     if (!mayEdit(target, column) || gone(win)) return false;
     // The field of an edit that this one follows keeps the focus until the new field takes it.
@@ -259,6 +339,14 @@ bool ItemView::tryCommit(bool refocus) {
     const std::shared_ptr<Edit> edit = edit_;
     if (!edit) return true;
     if (edit->committing) return false;
+    dropMissedSignals();
+    if (behindModel()) {
+        // The key may name another row in the model: again once the view has caught up.
+        edit->retry = true;
+        requestAfterLayout();
+        return false;
+    }
+    edit->retry = false;
     if (edit->gone || !edit->field || edit->field->text() == edit->shown) {
         endEdit(false, refocus);
         return true;
@@ -278,7 +366,8 @@ bool ItemView::tryCommit(bool refocus) {
         return true;
     }
     // Refused. Without its row, its field or the focus there is nothing to keep open.
-    if (edit->gone || edit->owed || !edit->field || removalPendingFor(*this)) {
+    const bool left = edit->owed && !(edit->field && detail::popupHoldingFocus(*edit->field));
+    if (edit->gone || left || !edit->field || removalPendingFor(*this)) {
         endEdit(false, refocus);
         return true;
     }
@@ -294,9 +383,11 @@ void ItemView::endEdit(bool committed, bool refocus) {
     key.gone = edit->gone;
     if (detail::ItemEditor* const field = std::exchange(edit->field, nullptr)) {
         field->detach();
-        if (refocus && field->hasFocus() && !removalPendingFor(*this)) {
+        // A popup anchored at the field closes with it and has nowhere to return the focus to.
+        const bool toView = (refocus && field->hasFocus()) || detail::popupHoldingFocus(*field);
+        if (toView && !removalPendingFor(*this)) {
             focus();  // user code
-            if (!key.gone && !edit_ && !removalPendingFor(*this)) setCurrent(key.key);  // user code
+            if (refocus && !key.gone && !edit_ && !removalPendingFor(*this)) setCurrent(key.key);  // user code
         }
         field->remove(Transition::Immediate);  // waits for the caller's dispatch scope
     }
@@ -325,6 +416,10 @@ void ItemView::tabFromEditor(bool backwards) {
     const std::shared_ptr<Edit> edit = edit_;
     if (!edit || edit->committing || !edit->field) return;
     Context::DispatchGuard guard(*context());
+    if (behindModel()) {
+        tryCommit(false);  // commits later; the next cell cannot be told now
+        return;
+    }
     const TextField* const field = edit->field;
     // Asked before the commit, which may sort the row elsewhere: Tab goes to the row the user
     // sees next.
@@ -339,9 +434,16 @@ void ItemView::tabFromEditor(bool backwards) {
     if (!edit_ && !removalPendingFor(*this) && field->hasFocus()) focus();
 }
 
+bool ItemView::dismissEditor(const Event& e) {
+    if (!editing() || edit_->committing || !edit_->field || !edit_->field->hasFocus()) return false;
+    edit_->field->dismiss(std::get_if<KeyEvent>(&e));
+    return true;
+}
+
 void ItemView::editorFocusChanged(bool gained) noexcept {
     if (!edit_) return;
     edit_->owed = !gained;
+    edit_->held.disconnect();
     if (gained) return;
     try {
         // The focus may leave because the view is being removed or hidden: the commit waits.
@@ -368,10 +470,36 @@ void ItemView::releaseEditor() noexcept {
 
 void ItemView::flushEdit() {
     if (!edit_ || edit_->committing) return;
-    if (edit_->field && !edit_->gone && !edit_->owed) return;
+    dropMissedSignals();
+    if (behindModel()) return;
+    if (std::exchange(followCheck_, false)) checkFollowed();
+    const std::shared_ptr<Edit> edit = edit_;
+    if (edit->field && !edit->gone && !edit->owed && !edit->retry) return;
     Context::DispatchGuard guard(*context());
-    if (edit_->gone || !edit_->field) endEdit(false, true);
-    else tryCommit(false);
+    if (edit->gone || !edit->field) {
+        endEdit(false, true);
+        return;
+    }
+    const bool retry = edit->retry;
+    if (Popup* p = retry ? nullptr : detail::popupHoldingFocus(*edit->field)) {
+        // Still the same edit: focus returning to the field drops the commit.
+        edit->held = p->closed.connect([this] { requestAfterLayout(); });
+        return;
+    }
+    try {
+        tryCommit(retry);
+    } catch (...) {
+        // Without the focus nothing would commit or cancel it any more.
+        if (edit_ == edit && edit->owed) endEdit(false, false);
+        throw;
+    }
+}
+
+void ItemView::checkFollowed() {
+    eachFollowed([&](ItemKey& k, bool& gone) {
+        const std::optional<std::size_t> i = indexOfKey(k);
+        gone = !i || *i >= count_;
+    });
 }
 
 // ---- Geometry ----

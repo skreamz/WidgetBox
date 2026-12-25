@@ -503,7 +503,10 @@ void Window::routeKeyboard(const Event& e) {
     if (navigation && !typing) setFocusVisible(true);
     if (isPopupDismissInput(e)) {
         if (Popup* top = topDismissiblePopup()) {
-            Context::DispatchGuard guard(*ctx_);  // dismissByKey may run user code
+            Context::DispatchGuard guard(*ctx_);  // dismissEditor and dismissByKey may run user code
+            // An item view's open editor inside it is dismissed first (its parent is the view).
+            if (focused_ && detail::within(focused_, *top))
+                if (auto* view = dynamic_cast<ItemView*>(focused_->parent()); view && view->dismissEditor(e)) return;
             // The back input is consumed: Back, then the popup's own Close (top stays alive
             // under the guard; a handler closing it first leaves dismissByKey nothing to do).
             ctx_->emitFeedback(UiFeedback::Back, top);

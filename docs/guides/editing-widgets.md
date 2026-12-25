@@ -600,6 +600,11 @@ files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ..
   row itself goes, or the model is reset, the edit is cancelled.
 - Text the user left unchanged ends the edit as cancelled, and `commitEdit` is not called.
 - While `commitEdit` runs, `beginEdit` returns false. Start a follow-up edit from `editEnded`.
+- A handler of the model's own `rowsInserted`, `rowsRemoved`, `rowsMoved` or `reset` may run before
+  the view has seen the change. There `beginEdit` returns false, and `commitEditor` returns false
+  and commits a moment later, into the right row. In the view's `currentChanged` and
+  `selectionChanged` both work.
+- A context menu over the field keeps the edit open.
 - Rows built by an `ItemDelegate` are not edited this way: put a `TextField` in the delegate.
 
 ## 6. Paths and Windows rules

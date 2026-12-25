@@ -4,11 +4,11 @@
 #include <stdexcept>
 #include <utility>
 
+#include "list_edit.hpp"
+
 namespace wb {
 
-namespace {
-constexpr const char* kNotEditable = "This item cannot be edited.";
-}
+using detail::kNotEditable;
 
 std::string ListModel::text(std::size_t, std::size_t) const { return {}; }
 void ListModel::textInto(std::size_t row, std::size_t column, std::string& out) const { out = text(row, column); }

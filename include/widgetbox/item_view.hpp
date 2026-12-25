@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -351,6 +352,15 @@ struct ItemDelegate {
 ///   replaced, the edit is cancelled.
 /// - commitEdit and the handlers may change the model or remove the view. While commitEdit runs,
 ///   beginEdit and commitEditor return false; start another edit from editEnded.
+/// - A handler of a model signal (rows inserted, removed or moved, reset) that runs before the
+///   view's own, such as one connected before setModel, or one of another view on the same model,
+///   finds the view behind its model: its keys still name the old rows. Until the view has handled
+///   the signal, beginEdit returns false and changes nothing, and commitEditor returns false and
+///   commits after the next layout, into the row the edit belongs to by then (it is cancelled when
+///   that row is gone). From the view's own signals (selectionChanged, currentChanged) both work.
+/// - Focus in a popup anchored at the editor (a context menu) keeps the edit open; it commits when
+///   the popup closes and the focus does not return.
+/// - In a dismissible Popup, Escape, Back and gamepad B first cancel the edit, then close the popup.
 /// - The editor is a TextField with the tag "item-editor". Tab never stops at it separately.
 ///
 /// Subclassing: the protected interface is for the built-in views (ListView, TreeView, GridView
@@ -445,10 +455,12 @@ public:
     /// is the model column; lists, trees and grids edit column 0 only. An edit already open is
     /// committed first; when the model refuses that, it stays open and nothing else happens. False
     /// when no edit was started: the view is not editable, not in a window or cannot take focus,
-    /// the key has no row, the row has a delegate's content, or the model says no.
+    /// the key has no row, the row has a delegate's content, the model says no, or the view is
+    /// behind its model (see above).
     bool beginEdit(ItemKey key, std::size_t column = 0);
     /// Ends the open edit as Enter does. False when the model refused the text and the editor
-    /// stays open (or while commitEdit is running); true otherwise, also with no edit open.
+    /// stays open, while commitEdit is running, and while the view is behind its model (the commit
+    /// then follows after the next layout); true otherwise, also with no edit open.
     bool commitEditor();
     /// Ends the open edit as Escape does; nothing without one.
     void cancelEditor();
@@ -616,6 +628,31 @@ protected:
     /// when its column geometry changed. Repaints and arranges the cells' widgets at once when
     /// anything moved; returns whether it did.
     static bool setItemCellGeometry(ViewItem& item, std::span<const float> xs, std::span<const float> ws);
+
+    /// The model signals after which keys may name other rows.
+    enum class ModelSignal : std::uint8_t { Inserted, Removed, Moved, Reset };
+    /// Tells the view which signals its model announces changes of rows with, so it knows when it
+    /// is behind the model (behindModel). Called when a subclass connects its slots to them, before
+    /// itemsReset; each slot then first calls modelSignalled or rowsSignalled, once per emission
+    /// and before anything else (an early return included).
+    template <class... I, class... R, class... M, class... S>
+    void watchModel(const Signal<I...>& inserted, const Signal<R...>& removed, const Signal<M...>& moved,
+                    const Signal<S...>& reset) {
+        watchEmissions({detail::SignalProbe::emissions(inserted), detail::SignalProbe::emissions(removed),
+                        detail::SignalProbe::emissions(moved), detail::SignalProbe::emissions(reset)});
+    }
+    /// For no model.
+    void unwatchModel() { watchEmissions({}); }
+    /// The view's slot for a watched signal runs, in a view whose keys are stable ids.
+    void modelSignalled(ModelSignal s);
+    /// The same in a view whose keys are the model's rows, with the signal's arguments as they
+    /// came. When a change was made inside another's emission the view hears of the later one
+    /// first: the keys of an open edit are then moved once all are known, in the model's order.
+    void rowsSignalled(ModelSignal s, std::size_t first = 0, std::size_t n = 0, std::size_t to = 0);
+    /// Whether a watched signal is being emitted and the view's slot for that emission has not
+    /// run: a key may then name another row in the model, so the model is not read or written
+    /// through one.
+    bool behindModel() const { return unhandledSignals() > 0; }
 
     /// Bookkeeping for a model change, made by a subclass's model handlers after the model
     /// changed: shifts the bound items, marks changed ones stale, and asks for a layout. Rows
@@ -879,8 +916,16 @@ private:
         detail::ItemEditor* field = nullptr;  ///< null once user code destroyed it
         bool announced = false;   ///< editStarted was emitted: editEnded is owed
         bool owed = false;        ///< focus left: commit after the next layout
+        bool retry = false;       ///< a commit came while behind the model: again after the layout
         bool gone = false;        ///< its row went, or it was cancelled during commitItemEdit
         bool committing = false;  ///< inside commitItemEdit: nothing else ends it
+        ScopedConnection held;    ///< the `closed` of the popup an owed commit waits for
+    };
+    /// A change of rows heard inside the emission of an earlier one that is still to come.
+    struct RowChange {
+        ModelSignal kind;
+        std::size_t first, n, to;
+        std::size_t outer;  ///< the earlier emissions still to come when this one was heard
     };
     /// Applies fn(key, gone) to the open edit's key and every FollowedKey whose row is not gone.
     template <class Fn>
@@ -889,8 +934,17 @@ private:
         for (FollowedKey* f : followed_)
             if (!f->gone) fn(f->key, f->gone);
     }
-    /// Keys at or after `first` move by delta; a negative delta drops [first, first - delta).
-    void shiftFollowed(ItemKey first, std::int64_t delta);
+    /// The followed keys' part of shiftKeys, moveKeys and itemsReset, unless rowsSignalled does it.
+    void followChange(ModelSignal kind, ItemKey first, std::uint64_t n, ItemKey to = 0);
+    void moveFollowed(ModelSignal kind, ItemKey first, std::uint64_t n, ItemKey to);
+    using Emissions = std::array<std::shared_ptr<const detail::EmissionCounts>, 4>;
+    void watchEmissions(Emissions e);
+    std::size_t unhandledSignals() const;
+    /// Drops the followed keys when an emission ended without reaching the view (a handler before
+    /// it threw): nothing says which rows they name.
+    void dropMissedSignals();
+    /// Marks the followed keys that have no row (followCheck_).
+    void checkFollowed();
     /// beginEdit's conditions for a key and column (user code: canEditItem).
     bool mayEdit(const FollowedKey& key, std::size_t column) const;
     /// Commits the open edit. False when it stays open. `refocus` as endEdit's. The caller holds a
@@ -899,7 +953,8 @@ private:
     /// Closes the open edit and emits editEnded. With `refocus`, a focus in the field goes to the
     /// view and the row becomes current. The caller holds a dispatch scope.
     void endEdit(bool committed, bool refocus);
-    /// From afterLayout: the commit a lost focus owes, or the end of an edit whose field went.
+    /// From afterLayout: the commit a lost focus or commitEditor owes, or the end of an edit whose
+    /// row or field went.
     void flushEdit();
     /// Places the field over its text (no user code).
     void placeEditor();
@@ -912,6 +967,9 @@ private:
     /// A double click: edits the row when setEditOnDoubleClick says so and it can, else
     /// itemDoubleClicked.
     void rowDoubleClicked(std::size_t index, Vec2 point);
+    /// A key or button that would close the popup the view is in, with the focus in the field: the
+    /// edit is dismissed first (Window::routeKeyboard). False when no edit takes it.
+    bool dismissEditor(const Event& e);
     /// Tab in the field: commits, then edits the next or previous cell.
     void tabFromEditor(bool backwards);
     /// The field got or lost the focus, or is being destroyed (no user code, must not throw).
@@ -926,6 +984,10 @@ private:
     /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
     /// and ends the edit of one that has none.
     bool followCheck_ = false;
+    Emissions emissions_;                    ///< by ModelSignal (null without a model)
+    std::array<std::uint64_t, 4> handled_{};  ///< of emissions_, how many the view has handled
+    std::vector<RowChange> early_;  ///< changes heard before an earlier one, in the model's order
+    bool followHeld_ = false;       ///< rowsSignalled moves the followed keys for this change
 
     /// Selection and current-row helpers. The row looks of the bound items follow the books.
     void syncRow(ViewItem& item) const;

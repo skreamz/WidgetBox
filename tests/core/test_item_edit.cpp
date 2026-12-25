@@ -23,6 +23,8 @@
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
+#include "widgetbox/menu.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/tree_view.hpp"
@@ -1118,4 +1120,487 @@ TEST_CASE("the models accept and refuse edits") {
     } plain;
     CHECK_FALSE(plain.canEdit(0, 0));
     CHECK(plain.commitEdit(0, 0, "x") == "This item cannot be edited.");
+}
+
+namespace {
+
+// A view whose model has an app handler connected before the view's own: `early` runs while the
+// view does not know the change yet.
+template <class View>
+struct BehindFixture : Fixture<View> {
+    std::shared_ptr<EditModel> model = std::make_shared<EditModel>(Strings{"a", "b", "c", "d"});
+    std::function<void()> early;
+    std::vector<wb::ScopedConnection> connections;
+
+    BehindFixture() {
+        const auto run = [this] {
+            if (early) early();
+        };
+        connections.emplace_back(model->rowsInserted.connect([run](std::size_t, std::size_t) { run(); }));
+        connections.emplace_back(model->rowsRemoved.connect([run](std::size_t, std::size_t) { run(); }));
+        connections.emplace_back(
+            model->rowsMoved.connect([run](std::size_t, std::size_t, std::size_t) { run(); }));
+        connections.emplace_back(model->reset.connect(run));
+        this->view->setModel(model);
+        this->update();
+        this->view->focus();
+        this->update();
+    }
+    void edit(ItemKey k) {
+        REQUIRE(this->view->beginEdit(k));
+        this->type("MINE");
+    }
+};
+
+}  // namespace
+
+TEST_CASE_TEMPLATE("a commit from a model signal the view has not seen yet waits for it", View, wb::ListView,
+                   wb::GridView) {
+    BehindFixture<View> f;
+    f.edit(1);
+    int asked = 0;
+    f.early = [&] {
+        ++asked;
+        CHECK_FALSE(f.view->commitEditor());
+        CHECK(f.view->editing());
+        CHECK(f.model->commits == 0);
+    };
+    Strings expect;
+    std::vector<Ended> ended;
+    SUBCASE("rows inserted above") {
+        f.model->insert(0, "new");
+        expect = {"new", "a", "MINE", "c", "d"};
+        ended = {{2, 0, true}};
+    }
+    SUBCASE("a row removed above") {
+        f.model->remove(0);
+        expect = {"MINE", "c", "d"};
+        ended = {{0, 0, true}};
+    }
+    SUBCASE("rows moved") {
+        f.model->move(0, 1, 3);
+        expect = {"MINE", "c", "d", "a"};
+        ended = {{0, 0, true}};
+    }
+    SUBCASE("the edited row removed") {
+        f.model->remove(1);
+        expect = {"a", "c", "d"};
+        ended = {{1, 0, false}};
+    }
+    SUBCASE("a reset to as many rows") {
+        f.model->setRows({"p", "q", "r", "s"});
+        expect = {"p", "q", "r", "s"};
+        ended = {{1, 0, false}};
+    }
+    f.update();
+    CHECK(asked == 1);
+    CHECK(f.model->all() == expect);
+    CHECK(f.ended == ended);
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.view->hasFocus());
+}
+
+TEST_CASE_TEMPLATE("beginEdit from a model signal the view has not seen yet does nothing", View, wb::ListView,
+                   wb::GridView) {
+    const std::vector<std::function<void(EditModel&)>> changes{
+        [](EditModel& m) { m.insert(0, "new"); },
+        [](EditModel& m) { m.remove(0); },
+        [](EditModel& m) { m.move(0, 1, 3); },
+        [](EditModel& m) { m.setRows({"p", "q", "r", "s"}); },
+    };
+    for (std::size_t change = 0; change < changes.size(); ++change) {
+        for (const bool open : {false, true}) {
+            CAPTURE(change);
+            CAPTURE(open);
+            BehindFixture<View> f;
+            if (open) f.edit(1);
+            f.started.clear();
+            int asked = 0;
+            f.early = [&] {
+                ++asked;
+                CHECK_FALSE(f.view->beginEdit(0));
+                CHECK(f.view->editing() == open);
+                CHECK(f.model->commits == 0);
+            };
+            changes[change](*f.model);
+            const Strings expect = f.model->all();
+            f.update();
+            CHECK(asked == 1);
+            CHECK(f.started.empty());
+            CHECK(f.view->editing() == (open && change != 3));
+            CHECK(f.model->all() == expect);
+            f.early = nullptr;
+            CHECK(f.view->beginEdit(0));  // caught up
+        }
+    }
+}
+
+TEST_CASE("a second view on the model commits and edits only once it has caught up") {
+    ListFixture f({"a", "b", "c"});
+    auto model = std::make_shared<EditModel>(Strings{"a", "b", "c"});
+    wb::ListView& first = f.column.add<wb::ListView>();
+    first.setModel(model);
+    f.view->setModel(model);
+    f.update();
+    first.setCurrent(1);
+    f.view->focus();
+    f.edit(1, "MINE");
+    bool answer = true;
+    SUBCASE("commit") {
+        first.currentChanged.connect([&](std::optional<ItemKey>) { answer = f.view->commitEditor(); });
+        model->insert(0, "new");
+        CHECK_FALSE(answer);
+        f.update();
+        CHECK(model->all() == Strings{"new", "a", "MINE", "c"});
+        CHECK(f.ended == std::vector<Ended>{{2, 0, true}});
+    }
+    SUBCASE("beginEdit") {
+        first.currentChanged.connect([&](std::optional<ItemKey> k) { answer = f.view->beginEdit(*k); });
+        model->insert(0, "new");
+        CHECK_FALSE(answer);
+        f.update();
+        CHECK(f.view->editing());
+        CHECK(f.editor()->text() == "MINE");
+        CHECK(model->all() == Strings{"new", "a", "b", "c"});
+    }
+}
+
+TEST_CASE("a handler that runs once the view has caught up commits and edits at once") {
+    BehindFixture<wb::ListView> f;
+    f.view->setCurrent(2);
+    f.edit(1);
+    int runs = 0;
+    f.view->currentChanged.connect([&](std::optional<ItemKey>) {
+        if (runs++ > 0) return;
+        CHECK(f.view->commitEditor());
+        CHECK(f.view->beginEdit(3));
+    });
+    f.model->insert(0, "new");  // inside this emission
+    CHECK(runs > 0);
+    CHECK(f.model->all() == Strings{"new", "a", "MINE", "c", "d"});
+    CHECK(f.view->editing());
+    CHECK(f.ended == std::vector<Ended>{{2, 0, true}});
+    f.update();
+    CHECK(f.editor()->text() == "c");
+}
+
+TEST_CASE("a change made inside another change's signal leaves the edit on its row") {
+    // The view sees the inner change first, then the outer one.
+    BehindFixture<wb::ListView> f;
+    f.edit(1);  // "b"
+    int depth = 0;
+    std::function<void()> inner;
+    f.early = [&] {
+        if (depth++ == 0) inner();
+        f.view->commitEditor();
+    };
+    Strings expect;
+    SUBCASE("two inserts whose order matters") {
+        inner = [&] { f.model->insert(2, "in"); };
+        f.model->insert(0, "out");
+        expect = {"out", "a", "in", "MINE", "c", "d"};
+    }
+    SUBCASE("the inserted row removed again") {
+        inner = [&] { f.model->remove(0); };
+        f.model->insert(0, "out");
+        expect = {"a", "MINE", "c", "d"};
+    }
+    SUBCASE("an insert past the rows the view knows") {
+        inner = [&] { f.model->insert(5, "in"); };
+        f.model->insert(0, "out");
+        expect = {"out", "a", "MINE", "c", "d", "in"};
+    }
+    SUBCASE("a move inside a removal") {
+        inner = [&] { f.model->move(0, 1, 2); };
+        f.model->remove(0);
+        expect = {"c", "d", "MINE"};
+    }
+    SUBCASE("the row removed inside an insert") {
+        inner = [&] { f.model->remove(2); };
+        f.model->insert(0, "out");
+        expect = {"out", "a", "c", "d"};
+    }
+    SUBCASE("a reset inside an insert") {
+        inner = [&] { f.model->setRows({"p", "q", "r"}); };
+        f.model->insert(0, "out");
+        expect = {"p", "q", "r"};
+    }
+    f.update();
+    f.update();
+    CHECK(depth == 2);
+    CHECK(f.model->all() == expect);
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.ended.size() == 1);
+}
+
+TEST_CASE("a view given its model during an emission knows the rows as they are") {
+    ListFixture f;
+    auto model = std::make_shared<EditModel>(Strings{"a", "b"});
+    bool began = false;
+    const wb::ScopedConnection c = model->rowsInserted.connect([&](std::size_t, std::size_t) {
+        f.view->setModel(model);
+        began = f.view->beginEdit(1);
+    });
+    model->insert(0, "new");
+    CHECK(began);
+    f.type("MINE");
+    f.key(Key::Enter);
+    CHECK(model->all() == Strings{"new", "MINE", "b"});
+}
+
+TEST_CASE("a view behind one model is not behind the next") {
+    BehindFixture<wb::ListView> f;
+    auto next = std::make_shared<EditModel>(Strings{"p", "q"});
+    f.early = [&] {
+        CHECK_FALSE(f.view->beginEdit(0));
+        f.view->setModel(next);
+        CHECK(f.view->beginEdit(0));
+    };
+    f.model->insert(0, "new");
+    f.type("MINE");
+    CHECK(f.view->commitEditor());
+    CHECK(next->all() == Strings{"MINE", "q"});
+    CHECK(f.model->all() == Strings{"new", "a", "b", "c", "d"});
+}
+
+TEST_CASE("a change the view never heard of cancels the edit") {
+    BehindFixture<wb::ListView> f;
+    f.edit(1);
+    f.early = [] { throw std::runtime_error("app"); };
+    CHECK_THROWS_AS(f.model->insert(0, "new"), std::runtime_error);
+    f.view->commitEditor();
+    f.update();
+    CHECK(f.model->all() == Strings{"new", "a", "b", "c", "d"});
+    CHECK(f.ended == std::vector<Ended>{{1, 0, false}});
+}
+
+TEST_CASE("a tree edits nothing through a reset it has not seen yet") {
+    TreeFixture f;
+    f.view->setModel(nullptr);
+    bool answer = true;
+    const wb::ScopedConnection c = f.store->reset.connect([&] { answer = f.view->commitEditor(); });
+    f.view->setModel(f.store);
+    f.update();
+    REQUIRE(f.view->beginEdit(f.b));
+    f.type("MINE");
+    f.store->reset.emit();
+    CHECK_FALSE(answer);
+    f.update();
+    CHECK(f.store->text(f.b, 0) == "b");
+    CHECK(f.ended == std::vector<Ended>{{f.b, 0, false}});
+}
+
+namespace {
+
+// A list in an open popup, with an edit open and typed text.
+struct PopupFixture : Fixture<wb::ListView> {
+    std::shared_ptr<EditModel> model = std::make_shared<EditModel>(Strings{"a", "b"});
+    wb::Popup& popup = win.overlay().add<wb::Popup>();
+    PopupFixture() {
+        view->moveTo(popup);
+        view->setModel(model);
+        update();
+        popup.open(other);
+        update();
+        REQUIRE(view->beginEdit(0));
+        type("typed");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Escape and Back in a popup cancel the edit first, then close the popup") {
+    PopupFixture f;
+    Key key = Key::Escape;
+    SUBCASE("Escape") {}
+    SUBCASE("Back") { key = Key::Back; }
+    int backs = 0;
+    f.win.backRequested.connect([&] { ++backs; });
+    f.key(key);
+    CHECK(f.popup.isOpen());
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.view->hasFocus());
+    CHECK(f.ended == std::vector<Ended>{{0, 0, false}});
+    f.key(key);
+    CHECK_FALSE(f.popup.isOpen());
+    CHECK(f.model->all() == Strings{"a", "b"});
+    CHECK(f.model->commits == 0);
+    CHECK(backs == 0);
+}
+
+TEST_CASE("gamepad B in a popup cancels the edit first") {
+    PopupFixture f;
+    wb::GamepadEvent b{};
+    b.button = wb::GamepadButton::B;
+    b.down = true;
+    f.ctx.queueEvent(f.win.id(), b);
+    f.update();
+    CHECK(f.popup.isOpen());
+    CHECK(f.ended == std::vector<Ended>{{0, 0, false}});
+    CHECK(f.model->commits == 0);
+}
+
+TEST_CASE("a composition in a popup's editor keeps Escape") {
+    PopupFixture f;
+    f.compose("ni");
+    f.key(Key::Escape);
+    CHECK(f.popup.isOpen());
+    CHECK(f.view->editing());
+}
+
+TEST_CASE("a menu opened over an editor in a popup takes Escape first") {
+    PopupFixture f;
+    wb::Menu& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Item", [] {});
+    f.view->setContextMenu(&menu);
+    f.key(Key::Menu);
+    REQUIRE(menu.isOpen());
+    f.key(Key::Escape);
+    CHECK_FALSE(menu.isOpen());
+    CHECK(f.popup.isOpen());
+    CHECK(f.view->editing());
+    CHECK(f.editor()->hasFocus());
+    f.key(Key::Escape);
+    CHECK(f.popup.isOpen());
+    CHECK_FALSE(f.view->editing());
+    f.key(Key::Escape);
+    CHECK_FALSE(f.popup.isOpen());
+    CHECK(f.model->commits == 0);
+}
+
+TEST_CASE("a popup without the editor closes on Escape and leaves the edit") {
+    ListFixture f;
+    f.edit(0, "typed");
+    wb::Popup& popup = f.win.overlay().add<wb::Popup>();
+    popup.add<wb::Label>("hint");
+    popup.open(f.other);
+    f.update();
+    REQUIRE(f.editor()->hasFocus());
+    f.key(Key::Escape);
+    CHECK_FALSE(popup.isOpen());
+    CHECK(f.view->editing());
+}
+
+namespace {
+
+struct MenuFixture : ListFixture {
+    wb::Menu& menu = win.overlay().add<wb::Menu>();
+    std::function<void()> action;
+    MenuFixture() : ListFixture({"a", "b", "c"}) {
+        menu.addAction("Item", [this] {
+            if (action) action();
+        });
+    }
+    void openMenu(bool keyboard) {
+        if (keyboard) {
+            key(Key::Menu);
+        } else {
+            const wb::Vec2 at = editor()->bounds().center();
+            pointer(PointerAction::Down, at, 2);
+            pointer(PointerAction::Up, at, 2);
+        }
+        update();
+        update();
+    }
+    void runItem() {
+        key(Key::Down);
+        if (menu.isOpen()) key(Key::Enter);
+        update();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a context menu over the editor keeps the edit open") {
+    MenuFixture f;
+    bool keyboard = false, onField = false;
+    SUBCASE("the view's, by a right click") {}
+    SUBCASE("the view's, by the Menu key") { keyboard = true; }
+    SUBCASE("the field's, by a right click") { onField = true; }
+    SUBCASE("the field's, by the Menu key") { keyboard = onField = true; }
+    if (onField)
+        f.view->editStarted.connect([&](ItemKey, std::size_t, TextField& t) { t.setContextMenu(&f.menu); });
+    else
+        f.view->setContextMenu(&f.menu);
+    f.edit(1, "typed");
+    f.openMenu(keyboard);
+    CHECK(f.menu.isOpen());
+    CHECK(f.view->editing());
+    CHECK(f.model->commits == 0);
+    f.key(Key::Escape);
+    CHECK_FALSE(f.menu.isOpen());
+    REQUIRE(f.view->editing());
+    CHECK(f.editor()->hasFocus());
+    CHECK(f.editor()->text() == "typed");
+    f.key(Key::Enter);
+    CHECK(f.model->all() == Strings{"a", "typed", "c"});
+    CHECK(f.view->hasFocus());
+    CHECK(f.ended.size() == 1);
+}
+
+TEST_CASE("a menu that closes with the focus elsewhere commits the edit") {
+    MenuFixture f;
+    f.view->setContextMenu(&f.menu);
+    f.edit(1, "typed");
+    f.openMenu(false);
+    REQUIRE(f.menu.isOpen());
+    f.action = [&] { f.other.focus(); };
+    f.runItem();
+    CHECK_FALSE(f.menu.isOpen());
+    CHECK(f.other.hasFocus());
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.model->all() == Strings{"a", "typed", "c"});
+}
+
+TEST_CASE("a menu over the editor that takes its row away leaves the focus on the view") {
+    MenuFixture f;
+    f.view->setContextMenu(&f.menu);
+    f.edit(1, "typed");
+    f.openMenu(false);
+    REQUIRE(f.menu.isOpen());
+    SUBCASE("its action") {
+        f.action = [&] { f.model->remove(1); };
+        f.runItem();
+    }
+    SUBCASE("while it is open") {
+        f.model->remove(1);
+        f.update();
+    }
+    f.update();
+    CHECK_FALSE(f.menu.isOpen());
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.view->hasFocus());
+    CHECK(f.model->all() == Strings{"a", "c"});
+    CHECK(f.model->commits == 0);
+    CHECK(f.ended == std::vector<Ended>{{1, 0, false}});
+}
+
+TEST_CASE("an exception from the commit of a lost focus ends the edit") {
+    ListFixture f;
+    f.edit(0, "x");
+    f.model->inCommit = [] { throw std::runtime_error("disk"); };
+    f.other.focus();
+    CHECK_THROWS_AS(f.update(), std::runtime_error);
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.ended == std::vector<Ended>{{0, 0, false}});
+    f.update();
+    CHECK_FALSE(f.editor());
+    CHECK(f.other.hasFocus());
+    CHECK(f.model->at(0) == "one");
+}
+
+TEST_CASE("an exception from a commit that waited for the model ends an edit without the focus") {
+    BehindFixture<wb::ListView> f;
+    f.edit(1);
+    f.model->inCommit = [] { throw std::runtime_error("disk"); };
+    f.early = [&] {
+        CHECK_FALSE(f.view->commitEditor());
+        f.other.focus();
+    };
+    f.model->insert(0, "new");
+    CHECK_THROWS_AS(f.update(), std::runtime_error);
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.ended == std::vector<Ended>{{2, 0, false}});
+    f.update();
+    CHECK(f.model->all() == Strings{"new", "a", "b", "c", "d"});
 }

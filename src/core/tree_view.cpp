@@ -52,15 +52,26 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
     opening_.clear();
     vanished_.clear();
     if (model_) {
-        inserted_ = model_->childrenInserted.connect(
-            [this](ItemKey p, std::size_t f, std::size_t n) { onInserted(p, f, n); });
-        removed_ = model_->childrenRemoved.connect(
-            [this](ItemKey p, std::size_t f, std::size_t n) { onRemoved(p, f, n); });
+        watchModel(model_->childrenInserted, model_->childrenRemoved, model_->childMoved, model_->reset);
+        inserted_ = model_->childrenInserted.connect([this](ItemKey p, std::size_t f, std::size_t n) {
+            modelSignalled(ModelSignal::Inserted);
+            onInserted(p, f, n);
+        });
+        removed_ = model_->childrenRemoved.connect([this](ItemKey p, std::size_t f, std::size_t n) {
+            modelSignalled(ModelSignal::Removed);
+            onRemoved(p, f, n);
+        });
         moved_ = model_->childMoved.connect([this](ItemKey op, std::size_t oi, ItemKey np, std::size_t ni) {
+            modelSignalled(ModelSignal::Moved);
             onMoved(op, oi, np, ni);
         });
         changed_ = model_->itemChanged.connect([this](ItemKey k) { onChanged(k); });
-        reset_ = model_->reset.connect([this] { onReset(); });
+        reset_ = model_->reset.connect([this] {
+            modelSignalled(ModelSignal::Reset);
+            onReset();
+        });
+    } else {
+        unwatchModel();
     }
     const Scope scope(*this);
     rebuild(false);

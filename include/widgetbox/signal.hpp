@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -12,6 +13,18 @@ namespace wb {
 /// @{
 
 struct TestAccess;
+
+/// @cond WB_INTERNAL
+namespace detail {
+// A Signal's emissions: how many started, and how many are running now (nested ones). A view
+// compares them with the ones its own slot has handled (ItemView::behindModel).
+struct EmissionCounts {
+    std::uint64_t started = 0;
+    int depth = 0;
+};
+struct SignalProbe;
+}  // namespace detail
+/// @endcond
 
 /// Copyable, non-owning handle to a connected slot. Safe to use after the
 /// Signal is destroyed (it then reports disconnected and disconnect is a no-op).
@@ -96,6 +109,7 @@ public:
         // Keep the block alive even if a slot destroys the Signal.
         auto block = block_;
         const std::size_t n = block->slots.size();
+        ++block->started;
         ++block->depth;
         struct Guard {
             Block& b;
@@ -118,16 +132,16 @@ public:
 
 private:
     friend struct TestAccess;
+    friend struct detail::SignalProbe;
     struct Entry {
         std::function<void(Args...)> fn;
         std::shared_ptr<bool> alive;
         bool isAlive() const { return *alive; }
     };
-    struct Block {
+    struct Block : detail::EmissionCounts {
         std::vector<std::shared_ptr<Entry>> slots;
         std::size_t compactAt = 8;
         std::size_t compactions = 0;  ///< compactions run (read by tests)
-        int depth = 0;
         void compact() {
             if (depth != 0) return;
             ++compactions;
@@ -144,5 +158,17 @@ private:
 };
 
 /// @}
+
+/// @cond WB_INTERNAL
+namespace detail {
+struct SignalProbe {
+    // Valid after the Signal is gone too.
+    template <class... Args>
+    static std::shared_ptr<const EmissionCounts> emissions(const Signal<Args...>& s) {
+        return s.block_;
+    }
+};
+}  // namespace detail
+/// @endcond
 
 } // namespace wb

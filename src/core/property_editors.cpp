@@ -18,6 +18,7 @@
 #include <variant>
 #include <vector>
 
+#include "popup_focus.hpp"
 #include "property_grid_internal.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
@@ -237,29 +238,11 @@ private:
         // Focus in a popup anchored at this editor (its context menu, a popup opened through
         // openPopupAt) is still the same gesture: the commit stays owed until the popup closes.
         // Focus returning here clears it (focusWithinChanged); otherwise it runs then.
-        if (Popup* p = holdingPopup()) {
+        if (Popup* p = detail::popupHoldingFocus(*this)) {
             held_ = p->closed.connect([this] { requestAfterLayout(); });
             return;
         }
         commit();
-    }
-
-    // The popup nearest this editor on the way from the window's focused widget to this editor
-    // through parents and popup anchors (null: focus is not in a popup anchored here).
-    Popup* holdingPopup() const {
-        Window* w = window();
-        if (!w) return nullptr;
-        Popup* nearest = nullptr;
-        for (Widget* x = w->focusedWidget(); x;) {
-            if (x == this) return nearest;
-            if (auto* p = dynamic_cast<Popup*>(x); p && p->isOpen()) {
-                nearest = p;
-                x = p->anchor();
-            } else {
-                x = x->parent();
-            }
-        }
-        return nullptr;
     }
 
     void commit() {
