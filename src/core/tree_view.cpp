@@ -11,10 +11,9 @@ namespace wb {
 
 namespace {
 
-// A build disturbed by user code (an expanding handler changing the model elsewhere) is read
-// again; after this many tries it is read once more without emitting expanding, so nothing can
-// disturb it.
-constexpr int kMaxBuilds = 4;
+// How many late items (added by expanding handlers under parents already read) one read
+// announces: handlers that keep adding more would otherwise never let it end.
+constexpr int kMaxLate = 4;
 
 // A dispatch scope for an entry point that may run user code, so a removal it asks for waits
 // until the entry point returned (the caller touches nothing after the scope ends).
@@ -122,37 +121,42 @@ void TreeView::onReset() {
     rebuild(true);
 }
 
-void TreeView::rebuild(bool keepExpansion) {
+void TreeView::rebuild(bool keepExpansion, Reading* resumed) {
     if (!keepExpansion) expanded_.clear();
     changed();
+    const Watch w{window(), model_.get()};
     std::vector<Row> out;
+    Reading own;
+    Reading& reading = resumed ? *resumed : own;
     if (model_) {
-        const Watch w{window(), model_.get()};
-        std::vector<ItemKey> opened;
-        for (int attempt = 0;; ++attempt) {
+        for (;;) {
             out.clear();
             // The old rows stand as they are while the new ones are read: the model's signals
             // about them only disturb the read.
             const Build b = [&] {
-                const FlagScope reading(rebuilding_);
-                return build(kRootItem, 0, npos, 0, false, false, out, opened, nullptr, attempt >= kMaxBuilds, w);
+                const FlagScope flag(rebuilding_);
+                return build(kRootItem, 0, npos, 0, false, false, out, reading, nullptr, w);
             }();
             if (model_.get() != w.model) return;  // a handler replaced the model (and rebuilt)
             if (b != Build::Restart) break;
         }
     }
+    std::erase_if(reading.closed, [&](ItemKey k) { return expanded_.erase(k) == 0; });
     rows_ = std::move(out);
     rowOf_.clear();
     validBelow_ = 0;
     changed();
-    itemsReset(rows_.size());
+    itemsReset(rows_.size());  // may run user code (the signals)
+    for (const ItemKey k : reading.closed) {
+        if (lost(w)) return;
+        collapsed.emit(k);  // user code
+    }
 }
 
 void TreeView::onInserted(ItemKey parent, std::size_t first, std::size_t n) {
     if (n == 0 || !model_) return;
     const Scope scope(*this);
-    // The announced item's own children (a lazy model filling them) disturb no build.
-    if (announced_ != parent) changed();
+    if (disturbs(parent)) changed();
     if (rebuilding_) return;
     // Under a parent whose inserted children are being read, the rows lack them: the reader
     // reads the parent again whole.
@@ -174,20 +178,20 @@ void TreeView::onInserted(ItemKey parent, std::size_t first, std::size_t n) {
     const Watch w{window(), model_.get()};
     const std::shared_ptr<TreeModel> m = model_;
     std::vector<Row> out;
-    std::vector<ItemKey> opened;
+    Reading reading;
     const std::uint64_t epoch = epoch_;
     inserting_.insert(parent);
-    const Build b = build(parent, first, first + n, depth, false, false, out, opened, nullptr, false, w);
+    const Build b = build(parent, first, first + n, depth, false, false, out, reading, nullptr, w);
     inserting_.erase(parent);
     if (b == Build::Abort || lost(w)) return;
     if (b == Build::Restart || epoch_ != epoch) {
         // User code changed the rows while the new children's subtrees were read: the parent's
         // shown subtree is read again whole.
         if (parent == kRootItem) {
-            rebuild(true);
+            rebuild(true, &reading);
             return;
         }
-        if (indexOfKey(parent) && expanded_.contains(parent)) expandImpl(parent, false, w, true);
+        if (indexOfKey(parent) && expanded_.contains(parent)) expandImpl(parent, false, w, &reading);
         return;
     }
     // Nothing changed since: `prow` and `first` hold. Where child `first` starts: an append goes
@@ -203,7 +207,7 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
     if (n == 0) return;
     requestPrune();
     const Scope scope(*this);
-    if (announced_ != parent) changed();
+    if (disturbs(parent)) changed();
     if (rebuilding_) return;
     if (inserting_.contains(parent)) {
         dropChildRows(parent);  // read again whole by the inserter
@@ -261,7 +265,7 @@ bool TreeView::childrenShown(ItemKey parent, std::size_t& row) const {
 void TreeView::onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParent, std::size_t newIndex) {
     if (!model_) return;
     const Scope scope(*this);
-    if (announced_ != oldParent || announced_ != newParent) changed();
+    if (disturbs(oldParent) || disturbs(newParent)) changed();
     if (rebuilding_) return;
     std::size_t oldRow = npos, newRow = npos;
     const bool oldShown = childrenShown(oldParent, oldRow);
@@ -450,34 +454,60 @@ bool TreeView::announce(ItemKey key, const Watch& w) {
     return !lost(w);
 }
 
+bool TreeView::disturbs(ItemKey parent) {
+    if (announced_ == parent) return false;
+    if (!reads_) return true;
+    for (ActiveRead* r = reads_; r; r = r->outer) {
+        for (; r->mapped < r->out.size(); ++r->mapped) r->reached.insert(r->out[r->mapped].key);
+        if (parent == r->parent || r->reached.contains(parent)) return true;
+    }
+    return false;
+}
+
 TreeView::Build TreeView::build(ItemKey parent, std::size_t first, std::size_t last, std::uint32_t depth,
-                                bool recursive, bool announceParent, std::vector<Row>& out,
-                                std::vector<ItemKey>& opened, std::size_t* parentCount, bool quiet,
-                                const Watch& w) {
+                                bool recursive, bool announceParent, std::vector<Row>& out, Reading& reading,
+                                std::size_t* parentCount, const Watch& w) {
     const std::shared_ptr<TreeModel> m = model_;
     if (!m) return Build::Abort;
     const std::uint64_t epoch = epoch_;
-    if (announceParent && !quiet) {
+    const ActiveRead active(*this, parent, out);
+    reading.opened.clear();
+    reading.closed.clear();
+    reading.known.insert(reading.found.begin(), reading.found.end());
+    reading.found.clear();
+    if (announceParent && reading.announced.insert(parent).second) {
         if (!announce(parent, w)) return Build::Abort;
         if (epoch_ != epoch) return Build::Restart;
     }
-    if (last == npos) {
+    struct Frame {
+        std::vector<ItemKey> kids;
+        std::size_t next;
+        std::uint32_t depth;
+        bool again;  ///< an earlier try read these children too
+    };
+    std::vector<Frame> stack;
+    // Reads the keys of p's children [from, to). No user code runs between them, so they are one
+    // state of the model.
+    const auto push = [&](ItemKey p, std::size_t from, std::size_t to, std::uint32_t d, bool whole) {
+        Frame f{{}, 0, d, whole && !reading.parents.insert(p).second};
+        f.kids.reserve(to - from);
+        for (std::size_t i = from; i < to; ++i) f.kids.push_back(m->child(p, i));
+        if (whole && !f.again) reading.found.insert(reading.found.end(), f.kids.begin(), f.kids.end());
+        stack.push_back(std::move(f));
+    };
+    const bool whole = last == npos;
+    if (whole) {
         last = m->childCount(parent);
         if (parentCount) *parentCount = last;
     }
-    struct Frame {
-        ItemKey parent;
-        std::size_t next, end;
-        std::uint32_t depth;
-    };
-    std::vector<Frame> stack{{parent, first, last, depth}};
+    push(parent, first, last, depth, whole);
     while (!stack.empty()) {
         Frame& f = stack.back();
-        if (f.next >= f.end) {
+        if (f.next >= f.kids.size()) {
             stack.pop_back();
             continue;
         }
-        const ItemKey c = m->child(f.parent, f.next++);
+        const ItemKey c = f.kids[f.next++];
         const std::uint32_t d = f.depth;  // f dies with a push
         out.push_back({c, d, Kids::Unknown});
         const bool remembered = expanded_.contains(c);
@@ -487,15 +517,23 @@ TreeView::Build TreeView::build(ItemKey parent, std::size_t first, std::size_t l
             continue;
         }
         const std::size_t at = out.size() - 1;
-        if (!quiet) {
+        if (!reading.announced.contains(c)) {
+            if (f.again && !reading.known.contains(c)) {
+                if (reading.late >= kMaxLate) {
+                    // Never shown open without its expanding: it stays collapsed.
+                    if (remembered) reading.closed.push_back(c);
+                    continue;
+                }
+                ++reading.late;
+            }
+            reading.announced.insert(c);
             if (!announce(c, w)) return Build::Abort;
             if (epoch_ != epoch) return Build::Restart;
         }
         const std::size_t n = m->childCount(c);
-        // Not announced, a lazy item may be empty only so far: its arrow is read at the bind.
-        out[at].kids = n > 0 ? Kids::Yes : quiet ? Kids::Unknown : Kids::No;
-        if (!remembered && n > 0) opened.push_back(c);
-        if (n > 0) stack.push_back({c, 0, n, d + 1});
+        out[at].kids = n > 0 ? Kids::Yes : Kids::No;
+        if (!remembered && n > 0) reading.opened.push_back(c);
+        push(c, 0, n, d + 1, true);
     }
     return Build::Done;
 }
@@ -519,11 +557,14 @@ void TreeView::toggle(ItemKey key) {
     else expand(key);
 }
 
-void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool reread) {
+void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, Reading* reread) {
     if (opening_.contains(key)) return;  // from its own expanding handler
     const bool was = expanded_.contains(key);
     if (was && !recursive && !reread) return;
-    std::vector<ItemKey> opened;  // what this call expands
+    Reading own;
+    Reading& reading = reread ? *reread : own;
+    std::vector<ItemKey>& opened = reading.opened;  // what this call expands
+    std::vector<ItemKey>& closed = reading.closed;  // and what it had to leave collapsed
     // Nothing is shown of the new rows a rebuild is reading: it reads them again.
     const auto shownAt = [&] { return rebuilding_ ? std::nullopt : indexOfKey(key); };
     std::optional<AnnounceHold> hold;
@@ -537,12 +578,13 @@ void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool rere
         std::vector<Row> out;
         std::size_t count = 0;
         Build b = Build::Done;
-        for (int attempt = 0;; ++attempt) {
+        // Every try but the last announced an item for the first time, and only so many late ones
+        // are announced (kMaxLate).
+        for (;;) {
             out.clear();
-            opened.clear();
             const auto row = shownAt();
             const std::uint32_t depth = row ? rows_[*row].depth + 1 : 0;
-            b = build(key, 0, npos, depth, recursive, true, out, opened, &count, attempt >= kMaxBuilds, w);
+            b = build(key, 0, npos, depth, recursive, true, out, reading, &count, w);
             if (b != Build::Restart || vanished_.contains(key)) break;
             // A reset in the handler names no removed item: ask, before its children are read.
             if (model_->hasItem(key) == std::optional<bool>(false)) {
@@ -560,6 +602,7 @@ void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool rere
         hold.emplace(*this);
         if (!expanded_.contains(key)) opened.insert(opened.begin(), key);
         expanded_.insert(opened.begin(), opened.end());
+        std::erase_if(closed, [&](ItemKey k) { return expanded_.erase(k) == 0; });
         changed();
         if (const auto row = shownAt()) {
             const std::size_t r = *row;
@@ -592,6 +635,11 @@ void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool rere
                     spliceIn(r + 1 + offset, std::vector<Row>(from, from + static_cast<std::ptrdiff_t>(length)));
                 }
             }
+            for (const ItemKey k : closed)
+                if (const auto c = indexOfKey(k)) {
+                    rows_[*c].kids = Kids::Unknown;
+                    refreshBranch(*c);
+                }
         }
     }
     if (hold) {
@@ -600,6 +648,10 @@ void TreeView::expandImpl(ItemKey key, bool recursive, const Watch& w, bool rere
     }
     for (const ItemKey k : opened) {
         expanded.emit(k);  // user code
+        if (lost(w)) return;
+    }
+    for (const ItemKey k : closed) {
+        collapsed.emit(k);  // user code
         if (lost(w)) return;
     }
 }

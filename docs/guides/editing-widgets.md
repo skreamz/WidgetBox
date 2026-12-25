@@ -555,7 +555,8 @@ through a move, a table sort and a tree move. What was typed stays while the fie
 Once the focus leaves, the row shows the model's text again, so commit the text in the field's
 `blurred` handler (or on Enter) if you want to keep it. When the row leaves the view (it was
 removed, or moved under a collapsed parent) the view takes the focus. It also does when an
-`expanding` handler moves a tree row while the tree is reading the children of that row's parent.
+`expanding` handler moves a tree row to another place under the same parent while the tree is
+reading that parent's children.
 
 Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
 emits it only from `move`, but other models may emit it at any time.

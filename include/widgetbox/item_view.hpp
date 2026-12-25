@@ -562,7 +562,9 @@ protected:
     /// itemsRemoved, itemsReordered and itemsReset keep their books but emit nothing, and
     /// announce() then emits at most one selectionChanged and one currentChanged for all of
     /// them. Hold it only while no user code can run, and end with announce(): a hold that dies
-    /// without it (an exception) leaves its changes to the next announcement.
+    /// without it (an exception) leaves its changes to the next announcement. itemsReset may
+    /// still cancel a running drag of the view's rows, which runs user code: do not call it under
+    /// a hold.
     class AnnounceHold {
     public:
         /// Starts holding back `v`'s signals.
