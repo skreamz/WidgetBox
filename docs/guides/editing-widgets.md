@@ -15,6 +15,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
   - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
+- Table column ids and saved table layouts: `TableColumn::id`, `TableView::layoutState` and `restoreLayoutState` (`<widgetbox/table_view.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -504,6 +505,35 @@ chat.setMaxLength(120).setReturnKey(wb::ReturnKey::Send).setReturnAction(wb::Ret
 ```
 
 How each kind reaches Android through SDL is in [WidgetBox on phones](mobile.md) (Keyboard kinds on Android).
+
+### Column ids and saved table layouts
+
+Users move, resize, hide and sort a `TableView`'s columns, so an index doesn't name a column for
+long. Give each column a `TableColumn::id`, unique within the table, and look its index up when
+you need it:
+
+```cpp
+table.setColumns({
+    {.title = "Name", .sizing = wb::ColumnSizing::Stretch, .id = "name"},
+    {.title = "Size", .width = 90, .id = "size"},
+});
+if (auto i = table.columnIndex("size")) table.setColumnVisible(*i, false);
+```
+
+`layoutState()` returns the columns' order, widths, sizing and visibility and the sort as a plain
+`TableLayoutState`. Store it as you like and give it to `restoreLayoutState` in the next run:
+
+- A layout from another version of the app is fine: ids the table no longer has are ignored, and
+  new columns come after the ones the layout names. A layout can't hide every column.
+- Columns without an id are not saved. A restore puts them after the named ones.
+- Store `TableColumnState::sizing` too. It tells a `Stretch` or `FitContent` column the user
+  resized (now `Fixed`) from one left alone; without it, a restored column keeps the sizing your
+  code gave it and the user's width doesn't show.
+- `columnMoved`, `columnResized` and `sortChanged` follow for what changed, once everything is
+  restored.
+
+`setColumns` also uses the ids: the table stays sorted when the sorted column's id is among the
+new columns. Without ids it drops the sort.
 
 ## 6. Paths and Windows rules
 

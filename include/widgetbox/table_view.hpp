@@ -78,6 +78,39 @@ struct TableColumn {
     float stretch = 1.f;
     /// The rows a FitContent column measures: 0, the rows on screen; N, the model's first N.
     std::size_t fitRows = 0;
+    /// The column's stable name, for TableView::columnIndex and saved layouts (TableLayoutState):
+    /// unique within the table, or empty (the default) for a column that needs none.
+    std::string id{};
+};
+
+/// One column in a TableLayoutState.
+struct TableColumnState {
+    /// The column's TableColumn::id.
+    std::string id;
+    /// Its stored TableColumn::width (what a Fixed column shows).
+    float width = 0;
+    /// Whether it is shown.
+    bool visible = true;
+    /// Its sizing: a column the user resized is Fixed, whatever the app gave it. Restoring with
+    /// none (a layout stored without it), or with a value that is no ColumnSizing, leaves the
+    /// column's sizing as it is.
+    std::optional<ColumnSizing> sizing{};
+    /// Equal when every field is.
+    bool operator==(const TableColumnState&) const = default;
+};
+
+/// What a user changes about a TableView's columns: their order, widths and visibility, and the
+/// sort. A plain value (TableView::layoutState and restoreLayoutState) for the app to store as
+/// it likes.
+struct TableLayoutState {
+    /// The columns that have an id, in display order.
+    std::vector<TableColumnState> columns;
+    /// The sorted column's id; empty while unsorted, and when that column has no id.
+    std::string sortColumn;
+    /// The sort's order; Unsorted whenever sortColumn is empty.
+    SortOrder sortOrder = SortOrder::Unsorted;
+    /// Equal when every field is.
+    bool operator==(const TableLayoutState&) const = default;
 };
 
 /// The sticky header of a TableView: one section per visible column, drawn by the header itself
@@ -447,7 +480,8 @@ private:
 /// neither selectionChanged nor currentChanged and keeps the scroll offset. While sorted, every
 /// model change sorts again in full (O(n log n)): inserted rows land in sorted position, and a
 /// reset keeps the sort column (the new rows are sorted). The sort follows its column through
-/// moves and hides; setColumns drops it (model order; sortChanged(the old index, Unsorted)).
+/// moves and hides. setColumns keeps it when the new columns have one with the sorted column's id
+/// (TableColumn::id), and otherwise drops it (model order; sortChanged(the old index, Unsorted)).
 /// Sorting runs in handlers and setSort, never in layout.
 ///
 /// Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
@@ -455,7 +489,8 @@ private:
 /// resize (once, at its release); columnMoved(from, to) by moveColumn or a header section drag
 /// (at its release); sortChanged(column, order) by setSort, setColumns or a header click, after
 /// the rows were sorted, with the sorted column's display index as it is then (Unsorted: the
-/// column that was sorted). The selection API is the body's (body() gives the rest of ItemView).
+/// column that was sorted). restoreLayoutState emits all three, once everything is restored.
+/// The selection API is the body's (body() gives the rest of ItemView).
 class TableView : public Widget {
 public:
     TableView();
@@ -466,13 +501,42 @@ public:
     ListModel* model() const;
 
     /// Replaces the columns (their delegate widgets go). A modelColumn left npos becomes the
-    /// column's index.
+    /// column's index. When the sorted column has an id and the new columns have one with that
+    /// id, the table stays sorted by it: the rows are sorted again with the new column's
+    /// comparator or texts (user code) and no sortChanged is emitted, though the sorted column's
+    /// index may have changed (sortColumn()). Otherwise a sort is dropped. Throws
+    /// std::invalid_argument, changing nothing, when two columns have the same id (empty ids
+    /// aside).
     TableView& setColumns(std::vector<TableColumn> columns);
-    /// Appends a column (modelColumn npos: its index).
+    /// Appends a column (modelColumn npos: its index). Throws std::invalid_argument, changing
+    /// nothing, when a column already has its id (an empty id aside).
     TableView& addColumn(TableColumn column);
     std::size_t columnCount() const { return columns_.size(); }
     /// Throws std::out_of_range past columnCount().
     const TableColumn& column(std::size_t index) const { return columns_.at(index); }
+    /// The display index of the column with that TableColumn::id; none when there is no such
+    /// column, or for an empty id.
+    std::optional<std::size_t> columnIndex(std::string_view id) const;
+    /// The columns' order, widths, sizing and visibility and the sort, to store and give to
+    /// restoreLayoutState later. Columns without an id are left out.
+    TableLayoutState layoutState() const;
+    /// Applies a stored layout, which may come from another version of the app; never throws for
+    /// what it holds:
+    /// - The columns it names come first, in its order, then the table's others (new ones, and
+    ///   those without an id) in the order they had. Ids the table doesn't have are ignored, and
+    ///   the first entry of a repeated id counts.
+    /// - Each named column gets its width (raised to its min width; one that is not finite is
+    ///   ignored), its sizing (TableColumnState::sizing) and its visibility. When that would
+    ///   leave no column visible, no column's visibility changes.
+    /// - The table is sorted by sortColumn in sortOrder; a column it doesn't have or that is not
+    ///   sortable, or Unsorted, leaves it unsorted.
+    ///
+    /// The signals follow for what changed only, after everything was applied: columnMoved(from,
+    /// to) once per step, columnResized once per column whose width or sizing changed, then
+    /// sortChanged. The table already has its final order when the first columnMoved arrives;
+    /// making the same moves in turn on a copy of the old order gives the new one. A handler
+    /// that changes the order itself ends the steps.
+    TableView& restoreLayoutState(const TableLayoutState& state);
     /// Sets the column's width (clamped to its min width) and makes it Fixed, so the width is
     /// shown, as a header drag or fitColumn does. Emits columnResized when the width or the
     /// sizing changed. Out of range: ignored.
@@ -622,6 +686,8 @@ private:
     void layoutColumns(float viewportW);
     /// Sets a column's width without a signal; returns whether it changed.
     bool storeWidth(std::size_t index, float width);
+    /// Moves a column and what is kept per column; nothing else (both in range).
+    void rotateColumns(std::size_t from, std::size_t to);
     /// After a width change: lay out again, place the rows' cells.
     void widthsChanged();
     /// After a change of the visible set or order.
@@ -670,7 +736,7 @@ private:
     void dropSort();
 
     std::vector<TableColumn> columns_;
-    std::vector<std::uint64_t> ids_;  ///< a column's identity, for its delegate widgets
+    std::vector<std::uint64_t> ids_;  ///< a column's identity within the view (TableColumn::id is the app's)
     std::uint64_t nextId_ = 1;
     bool stretch_ = true;
     bool sortingEnabled_ = true;

@@ -435,10 +435,25 @@ void TableView::normalize(TableColumn& c, std::size_t index) const {
 }
 
 TableView& TableView::setColumns(std::vector<TableColumn> columns) {
+    {
+        std::vector<std::string_view> names;
+        for (const TableColumn& c : columns)
+            if (!c.id.empty()) names.push_back(c.id);
+        std::sort(names.begin(), names.end());
+        if (std::adjacent_find(names.begin(), names.end()) != names.end())
+            throw std::invalid_argument("wb::TableView::setColumns: two columns have the same id");
+    }
     body_->dropCellWidgets();
-    // The sorted column goes with the others: model order, announced last.
     const std::size_t wasSorted = sortOrder_ != SortOrder::Unsorted ? indexOfId(sortId_) : npos;
-    if (sortOrder_ != SortOrder::Unsorted) {
+    // The sort stays with the sorted column's id, when the new columns have it.
+    std::size_t keep = npos;
+    if (wasSorted != npos && !columns_[wasSorted].id.empty()) {
+        const auto it = std::find_if(columns.begin(), columns.end(),
+                                     [&](const TableColumn& c) { return c.id == columns_[wasSorted].id; });
+        if (it != columns.end()) keep = static_cast<std::size_t>(it - columns.begin());
+    }
+    // Otherwise the sorted column goes with the others: model order, announced last.
+    if (sortOrder_ != SortOrder::Unsorted && keep == npos) {
         sortId_ = 0;
         sortOrder_ = SortOrder::Unsorted;
         body_->unsortRows();
@@ -450,8 +465,11 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
         normalize(columns_[i], i);
         ids_.push_back(nextId_++);
     }
+    if (keep != npos) sortId_ = ids_[keep];
     structureChanged();
-    if (wasSorted != npos) {
+    if (keep != npos) {
+        body_->sortRows();  // the new column may order the rows differently (user code)
+    } else if (wasSorted != npos) {
         std::optional<Context::DispatchGuard> guard;
         if (Context* c = context()) guard.emplace(*c);
         sortChanged.emit(wasSorted, SortOrder::Unsorted);
@@ -460,11 +478,134 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
 }
 
 TableView& TableView::addColumn(TableColumn column) {
+    if (columnIndex(column.id))
+        throw std::invalid_argument("wb::TableView::addColumn: a column already has this id");
     normalize(column, columns_.size());
     columns_.push_back(std::move(column));
     ids_.push_back(nextId_++);
     fits_.emplace_back();
     structureChanged();
+    return *this;
+}
+
+std::optional<std::size_t> TableView::columnIndex(std::string_view id) const {
+    if (id.empty()) return std::nullopt;
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        if (columns_[i].id == id) return i;
+    return std::nullopt;
+}
+
+TableLayoutState TableView::layoutState() const {
+    TableLayoutState s;
+    for (const TableColumn& c : columns_)
+        if (!c.id.empty()) s.columns.push_back({c.id, c.width, c.visible, c.sizing});
+    if (const std::optional<std::size_t> sorted = sortColumn(); sorted && !columns_[*sorted].id.empty()) {
+        s.sortColumn = columns_[*sorted].id;
+        s.sortOrder = sortOrder_;
+    }
+    return s;
+}
+
+TableView& TableView::restoreLayoutState(const TableLayoutState& state) {
+    // Removals user code asks for (the sort's reads, the handlers) wait until the end.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+
+    // The state's first entry for each column, and the new order: the named columns, then the rest.
+    std::vector<const TableColumnState*> entries(columns_.size(), nullptr);
+    std::vector<std::uint64_t> order;
+    order.reserve(columns_.size());
+    for (const TableColumnState& e : state.columns) {
+        const std::optional<std::size_t> i = columnIndex(e.id);
+        if (!i || entries[*i]) continue;
+        entries[*i] = &e;
+        order.push_back(ids_[*i]);
+    }
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        if (!entries[i]) order.push_back(ids_[i]);
+
+    bool anyVisible = false;
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        anyVisible = anyVisible || (entries[i] ? entries[i]->visible : columns_[i].visible);
+
+    bool restructured = false;
+    std::vector<std::uint64_t> newWidths;
+    for (std::size_t i = 0; i < columns_.size(); ++i) {
+        if (!entries[i]) continue;
+        const TableColumnState& e = *entries[i];
+        TableColumn& c = columns_[i];
+        bool refit = false;
+        bool changed = std::isfinite(e.width) && storeWidth(i, e.width);
+        if (e.sizing && *e.sizing <= ColumnSizing::Stretch && *e.sizing != c.sizing) {
+            c.sizing = *e.sizing;
+            changed = refit = true;
+        }
+        if (changed) newWidths.push_back(ids_[i]);
+        if (anyVisible && c.visible != e.visible) {
+            c.visible = e.visible;
+            restructured = true;
+            refit = refit || c.visible;
+        }
+        // As setColumnSizing and setColumnVisible: a FitContent column is measured afresh.
+        if (refit) {
+            fits_[i].dirty = true;
+            fits_[i].measured.clear();
+        }
+    }
+
+    // The moves, each putting the right column at `to`: the one there goes straight to its own
+    // place when that is enough (one move for one dragged column), else the right one comes.
+    std::vector<std::pair<std::size_t, std::size_t>> moves;
+    for (std::size_t to = 0; to < order.size(); ++to) {
+        if (ids_[to] == order[to]) continue;
+        std::pair<std::size_t, std::size_t> m{indexOfId(order[to]), to};
+        if (ids_[to + 1] == order[to])  // in range: the right column is somewhere after `to`
+            m = {to, static_cast<std::size_t>(std::find(order.begin(), order.end(), ids_[to]) - order.begin())};
+        rotateColumns(m.first, m.second);
+        moves.push_back(m);
+    }
+    restructured = restructured || !moves.empty();
+    if (restructured) structureChanged();
+    else if (!newWidths.empty()) widthsChanged();
+
+    // The sort, last of the changes: it runs user code (`state` is not read after it).
+    const std::uint64_t oldSort = sortOrder_ != SortOrder::Unsorted ? sortId_ : 0;
+    const SortOrder oldOrder = sortOrder_;
+    std::uint64_t newSort = 0;
+    SortOrder newOrder = SortOrder::Unsorted;
+    if (state.sortOrder == SortOrder::Ascending || state.sortOrder == SortOrder::Descending) {
+        if (const std::optional<std::size_t> i = columnIndex(state.sortColumn); i && columns_[*i].sortable) {
+            newSort = ids_[*i];
+            newOrder = state.sortOrder;
+        }
+    }
+    const bool sortChanges = newSort != oldSort || newOrder != oldOrder;
+    if (sortChanges) {
+        sortId_ = newSort;
+        sortOrder_ = newOrder;
+        body_->sorted_ = newSort != 0;
+        body_->sortRows();  // back to model order when unsorted
+        header_->invalidatePaint();
+    }
+
+    // The signals. Outside a window a handler may delete the table at once: `destroyed` isn't
+    // emitted there, but its connections go with it.
+    const ScopedConnection alive = destroyed.connect([] {});
+    for (const auto& [from, to] : moves) {
+        if (ids_ != order) break;  // user code changed the columns: the steps no longer apply
+        columnMoved.emit(from, to);
+        if (!alive.connected()) return *this;
+    }
+    for (const std::uint64_t id : newWidths) {
+        const std::size_t i = indexOfId(id);
+        if (i == npos) continue;
+        columnResized.emit(i);
+        if (!alive.connected()) return *this;
+    }
+    // User code that changed the sort itself announced its own change.
+    if (!sortChanges || sortId_ != newSort || sortOrder_ != newOrder) return *this;
+    const std::size_t i = indexOfId(newSort != 0 ? newSort : oldSort);
+    if (i != npos) sortChanged.emit(i, newOrder);
     return *this;
 }
 
@@ -517,6 +658,15 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
     if (from >= columns_.size()) return *this;
     to = std::min(to, columns_.size() - 1);
     if (from == to) return *this;
+    rotateColumns(from, to);
+    structureChanged();
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    columnMoved.emit(from, to);
+    return *this;
+}
+
+void TableView::rotateColumns(std::size_t from, std::size_t to) {
     auto rotate = [&](auto& v) {
         if (from < to) std::rotate(v.begin() + static_cast<std::ptrdiff_t>(from),
                                    v.begin() + static_cast<std::ptrdiff_t>(from) + 1,
@@ -527,11 +677,6 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
     rotate(columns_);
     rotate(ids_);
     rotate(fits_);
-    structureChanged();
-    std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
-    columnMoved.emit(from, to);
-    return *this;
 }
 
 float TableView::titleWidth(std::size_t index) const {
