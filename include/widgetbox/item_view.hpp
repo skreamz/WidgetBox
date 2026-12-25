@@ -148,6 +148,7 @@ private:
     Layout itemLayout_ = Layout::Row;
     bool current_ = false;
     bool stale_ = false;  ///< bound, but its row changed: bind again
+    bool keyDropped_ = false;  ///< shiftKeys dropped key_: the next itemsReordered parks a pinned item
     std::string text_;
     std::optional<Icon> icon_;
     Widget* content_ = nullptr;
@@ -198,7 +199,9 @@ struct ItemDelegate {
 /// its content) and arranged 1 unit above the viewport; parking and unparking happen only in
 /// afterLayout() or handlers. An item whose subtree holds the window's focus or a pointer
 /// capture keeps its row while it does (placed outside the viewport while that row is out of
-/// range). Parked items beyond twice the rows needed are removed.
+/// range), and stays with that row's data through a move or a reorder: it takes the row's new
+/// index with its content untouched, or is parked when the row is gone. Parked items beyond
+/// twice the rows needed are removed.
 ///
 /// Delegate content (and any widgets rows hold: itemsHoldWidgets) follows row order among the
 /// view's children (bound rows by index, then the parked items), so Tab walks a delegate's
@@ -249,11 +252,13 @@ struct ItemDelegate {
 ///   last row (a tree's collapse moves it to the collapsed item). A reset clears the selection and
 ///   the current row. A reorder (itemsReordered: a sort, a tree move) keeps the selection and
 ///   finds the current row, the anchor and a pending press again by their keys, so they stay on
-///   the same data; it emits currentChanged only when the current key changed.
+///   the same data; it emits currentChanged only when the current key changed. Rows a list's
+///   model moves (ListModel::rowsMoved) keep all of these too; their keys change with their
+///   places, so both signals can follow.
 ///
 /// Signals, emitted from event handlers, the model's handlers or the setters (never from
-/// layout): selectionChanged when selection() changed (a list's keys shifting by an insert or
-/// remove above them included); currentChanged(current()) when current() changed or the current
+/// layout): selectionChanged when selection() changed (a list's keys shifting by an insert,
+/// remove or move included); currentChanged(current()) when current() changed or the current
 /// row was removed, with std::nullopt when the current row goes away (a reset, the last row
 /// removed, setModel(nullptr)); activated(key) on a double click, a double tap, Enter or
 /// gamepad A.
@@ -280,8 +285,8 @@ struct ItemDelegate {
 ///   drag-enabled view is the view's to drag: a drag-source ancestor does not take it (a touch
 ///   Down stays unconsumed, so an enclosing ScrollArea still pans a quick swipe).
 ///   While the drag runs the view keeps its DraggedItems keys on the same data: a list, grid or
-///   table shifts them with rows inserted or removed before them (a removed row's key leaves;
-///   a sort changes no key), a tree drops the keys of items removed from the model (not of
+///   table shifts them with rows inserted or removed before them and with moves (a removed row's
+///   key leaves; a sort changes no key), a tree drops the keys of items removed from the model (not of
 ///   rows a collapse hides; an item removed while hidden under a collapsed parent is not
 ///   noticed), and a model reset cancels the drag. Targets see the keys as of their hook.
 /// - Target (setDropEnabled): the view answers dragOver itself (its DropHandler is then not asked;
@@ -521,20 +526,35 @@ protected:
     void itemsRemoved(std::size_t first, std::size_t n, std::span<const ItemKey> removedKeys,
                       std::optional<std::size_t> currentTo = std::nullopt);
     void itemsChanged(std::size_t first, std::size_t n);
+    /// Rows moved as a block (ListModel::rowsMoved's arguments, clamped to the rows), for keys
+    /// that are row indices: moveKeys, then itemsReordered.
+    void itemsMoved(std::size_t first, std::size_t n, std::size_t to);
     void itemsReset(std::size_t newCount);
     /// Books a shift of the keys themselves (keys that are model rows, shown in another order):
     /// delta > 0: keys >= first move up by delta (a model insert); delta < 0: keys in
     /// [first, first - delta) are dropped and later keys move down by -delta (a model remove).
-    /// Applies to the selection and the recorded current, anchor, press and reveal keys. Books only: the
+    /// Applies to the selection, the recorded current, anchor, press and reveal keys and the bound
+    /// items' keys. Books only: the
     /// following itemsInserted, itemsRemoved or itemsReordered announces (at most one
     /// selectionChanged and one currentChanged); a dropped current key moves the current row as
     /// a removal does (to the row now at its old index, clamped).
     void shiftKeys(ItemKey first, std::int64_t delta);
+    /// Books a move of the keys themselves (keys that are model rows): the keys
+    /// [first, first + count) become [to, to + count), `to` counted after they left, and the
+    /// others close the gap (ItemSelection::moveKeys). Applies to the selection, the recorded
+    /// current, anchor, press and reveal keys, the bound items' keys and an active drag's keys.
+    /// No key is dropped. Books only: the following itemsReordered finds the rows by their new
+    /// keys and announces. Runs no user code.
+    void moveKeys(ItemKey first, std::uint64_t count, ItemKey to);
     /// The rows were reordered (and their number is now newCount); the keys name the same data.
     /// The selection is kept (as shiftKeys left it); the current row, the anchor and the pending
     /// and touch presses and a pending scrollToIndex are found again by their keys (indexOfKey;
-    /// a reveal whose key went keeps its index). Bound items past newCount are
-    /// unbound, the others take their row's key and rebind in the next afterLayout(). Emits
+    /// a reveal whose key went keeps its index). A bound item holding focus or a pointer capture
+    /// takes the index of its key and keeps its content; when the key has no row it is unbound,
+    /// and parked as a removed row's item is (after an itemsReset not laid out yet, whose keys
+    /// may name other data, it keeps its index). The other bound items keep their index, or take
+    /// one such an item left, so no two are on one index; those past newCount are unbound, the
+    /// others take their row's key and rebind in the next afterLayout(). Emits
     /// currentChanged only when the current key changed. O(bound items) plus the subclass's
     /// indexOfKey lookups.
     void itemsReordered(std::size_t newCount);
@@ -619,7 +639,7 @@ protected:
     virtual void itemDragStarted(const PointerEvent& /*p*/) {}
     /// A view with stable keys (keysShiftWithRows() false) reports the keys its model removed
     /// here, so an active drag of its rows drops them from its DraggedItems (row-number keys
-    /// follow itemsInserted, itemsRemoved and shiftKeys on their own). Runs no user code.
+    /// follow itemsInserted, itemsRemoved, shiftKeys and moveKeys on their own). Runs no user code.
     void dragKeysRemoved(std::span<const ItemKey> removed);
     /// The keys of an active drag of this view's rows (empty without one), in drag order.
     std::vector<ItemKey> draggedKeys();
@@ -703,6 +723,9 @@ private:
     void bindOne(ViewItem& item, std::size_t index);
     ViewItem& createItem();
     void unbind(ViewItem& item);
+    /// Puts each pinned item on the index its key has among `newCount` rows (unbound when it has
+    /// none) and gives an item that was there an index a pinned one left.
+    void followPinned(std::size_t newCount);
     /// Puts the bound items in row order among the children, parked ones after (delegates only).
     void orderItems();
     /// Whether user code removed this view or changed the books since `gen`.
@@ -752,6 +775,8 @@ private:
     bool keysSelChanged_ = false;  ///< the selection's keys shifted
     bool curKeyDropped_ = false;   ///< the current key was removed
     bool anchorKeyDropped_ = false;
+    /// itemsReset ran since the last bind or reorder: the items' keys may name other data.
+    bool rowsReset_ = false;
     std::optional<ItemKey> announcedCurrent_;  ///< the key currentChanged last reported
     bool focusWithin_ = false;
     /// A plain press on a row of a multi-row selection, applied at its release.

@@ -39,6 +39,12 @@ public:
     Signal<std::size_t, std::size_t> rowsRemoved;   ///< first, count
     Signal<std::size_t, std::size_t> rowsChanged;   ///< first, count
     Signal<> reset;                                 ///< everything may have changed
+    /// first, count, to: the rows [first, first + count) moved as a block, and the first of them
+    /// is now row `to` (counted after they left their old place, as TreeModel::childMoved counts).
+    /// Emitted once, after the move. The views keep the selection, the current row and focus on
+    /// the same data. A model that never emits it reports a move as rowsRemoved and rowsInserted
+    /// (the moved rows are then new rows) or as reset.
+    Signal<std::size_t, std::size_t, std::size_t> rowsMoved;
 };
 
 /// A list of strings (column 0).
@@ -57,6 +63,11 @@ public:
     /// Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
     /// (count 0 or row past the end) emits nothing.
     void remove(std::size_t row, std::size_t count = 1);
+    /// Moves up to `count` rows from `first`, keeping their order, so that the first of them ends
+    /// at row `to`, counted after they left their old place. `count` is clamped to the rows that
+    /// exist and `to` to the rows left. Emits rowsMoved once, after the move; nothing to move
+    /// (count 0 or first past the end) or `to == first` emits nothing.
+    void move(std::size_t first, std::size_t count, std::size_t to);
     /// Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
     void set(std::size_t row, std::string text);
     /// Throws std::out_of_range for a row that does not exist.

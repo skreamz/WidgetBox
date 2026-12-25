@@ -29,8 +29,8 @@ class Context;
 /// into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
 /// columns. With a minimum cell width (setMinCellWidth) the cells widen instead to fill the row
 /// exactly, and a height function (setCellHeightForWidth) can size them from their width;
-/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert and
-/// remove, as a ListView's).
+/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert,
+/// remove and move, as a ListView's).
 /// typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
 /// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
 /// "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view keeps its model
@@ -279,7 +279,7 @@ private:
     void autoScrollStep();
 
     std::shared_ptr<ListModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     Size cell_{96, 112};
     float gap_ = 8;
     float minW_ = 0;

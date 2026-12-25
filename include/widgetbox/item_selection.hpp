@@ -47,6 +47,10 @@ public:
     /// Drops the keys [first, first + count) and moves later keys down by count; ranges that
     /// become adjacent merge. The removed span is clamped at UINT64_MAX.
     void shiftRemoved(ItemKey first, std::uint64_t count);
+    /// The keys [first, first + count) move as a block so that `first` becomes `to`, counted
+    /// after the block left its old place; the keys between the two places close the gap. No key
+    /// is dropped: the block and `to` are clamped to the key space. O(ranges).
+    void moveKeys(ItemKey first, std::uint64_t count, ItemKey to);
 
     friend bool operator==(const ItemSelection&, const ItemSelection&) = default;
 

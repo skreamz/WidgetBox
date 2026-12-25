@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "block_move.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -65,12 +66,15 @@ void TableBody::setModel(std::shared_ptr<ListModel> model) {
     // Disconnected before the old model may go with the last reference.
     inserted_.disconnect();
     removed_.disconnect();
+    moved_.disconnect();
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
     if (model_) {
         inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { modelInserted(f, n); });
         removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { modelRemoved(f, n); });
+        moved_ = model_->rowsMoved.connect(
+            [this](std::size_t f, std::size_t n, std::size_t to) { modelMoved(f, n, to); });
         changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { modelChanged(f, n); });
         reset_ = model_->reset.connect([this] { modelReset(); });
     }
@@ -102,6 +106,30 @@ void TableBody::modelRemoved(std::size_t first, std::size_t n) {
         return;
     }
     shiftKeys(static_cast<ItemKey>(first), -static_cast<std::int64_t>(n));
+    sortRows();
+}
+
+void TableBody::modelMoved(std::size_t first, std::size_t n, std::size_t to) {
+    if (n == 0 || first >= rows_) return;
+    n = std::min(n, rows_ - first);
+    to = std::min(to, rows_ - n);
+    if (to == first) return;
+    ++modelGen_;
+    table_->rowsShifted();
+    if (!sorted_) {
+        itemsMoved(first, n, to);
+        return;
+    }
+    moveKeys(first, n, to);
+    // The permutation names the moved rows too, for the user code the sort runs. (A sort in
+    // progress has one of the size before its model change: it is replaced whole.)
+    if (order_.size() == rows_) {
+        const detail::BlockMove move(first, n, to);
+        for (std::size_t v = 0; v < rows_; ++v) {
+            order_[v] = static_cast<std::size_t>(move(order_[v]));
+            inverse_[order_[v]] = v;
+        }
+    }
     sortRows();
 }
 

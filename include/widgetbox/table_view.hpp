@@ -406,9 +406,10 @@ private:
     Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
     void setModel(std::shared_ptr<ListModel> model);
     /// The model's handlers: plain item bookkeeping while unsorted; while sorted, the keys shift
-    /// (shiftKeys), the rows sort again and itemsReordered announces.
+    /// (shiftKeys, moveKeys), the rows sort again and itemsReordered announces.
     void modelInserted(std::size_t first, std::size_t n);
     void modelRemoved(std::size_t first, std::size_t n);
+    void modelMoved(std::size_t first, std::size_t n, std::size_t to);
     void modelChanged(std::size_t first, std::size_t n);
     void modelReset();
     /// Sorts the rows by the table's sort (reading the model or the comparator: user code, under
@@ -425,7 +426,7 @@ private:
 
     TableView* table_;
     std::shared_ptr<ListModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     /// The sort permutation: view index -> model row, and its inverse (both empty: identity).
     std::vector<std::size_t> order_, inverse_;
     bool sorted_ = false;
@@ -716,7 +717,7 @@ private:
     float cellWidth(const CellSource& src, const ViewItem* row, const ViewItem& font, ItemKey key) const;
     /// Marks every FitContent column for a full refit and asks the body for an after-layout step.
     void dropFits();
-    /// The model's rows moved (inserted, removed): fitRows columns refit, the others measure the
+    /// The model's rows shifted (inserted, removed, moved): fitRows columns refit, the others measure the
     /// rows on screen again (growing only).
     void rowsShifted();
     /// Whether a visible FitContent column waits for a full refit.

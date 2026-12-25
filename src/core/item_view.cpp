@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "block_move.hpp"
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -610,6 +611,7 @@ bool ItemView::interrupted(std::uint64_t gen) const {
 void ItemView::unbind(ViewItem& item) {
     item.index_ = npos;
     item.stale_ = false;
+    item.keyDropped_ = false;
     item.current_ = false;
 }
 
@@ -632,6 +634,7 @@ ViewItem& ItemView::createItem() {
 void ItemView::bindOne(ViewItem& item, std::size_t index) {
     item.index_ = index;
     item.key_ = keyAt(index);
+    item.keyDropped_ = false;
     if (const std::size_t d = depthAt(index); d != item.depth_) {
         item.depth_ = d;
         item.invalidateLayout();  // the content moves with the leading inset
@@ -659,6 +662,7 @@ void ItemView::bindRows() {
         ~Reset() { b = false; }
     } reset{binding_};
     binding_ = true;
+    rowsReset_ = false;
 
     const std::uint64_t gen = gen_;
     const std::size_t hi = std::min(range_.second, count_);
@@ -780,9 +784,10 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     const std::size_t oldCount = count_;
     count_ += n;
     for (ViewItem* it : pool_) {
-        if (it->index_ == npos || it->index_ < first) continue;
-        it->index_ += n;
+        if (it->index_ == npos) continue;
+        if (it->index_ >= first) it->index_ += n;
         it->key_ = keyAt(it->index_);
+        it->keyDropped_ = false;
     }
     // List keys shift with their rows; so do the current row, the anchor and pending presses.
     bool selChanged = std::exchange(keysSelChanged_, false);
@@ -845,13 +850,14 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     const std::size_t oldCount = count_;
     count_ -= n;
     for (ViewItem* it : pool_) {
-        if (it->index_ == npos || it->index_ < first) continue;
-        if (it->index_ < first + n) {
+        if (it->index_ == npos) continue;
+        if (it->index_ >= first && it->index_ < first + n) {
             unbind(*it);  // parked by the next afterLayout
-        } else {
-            it->index_ -= n;
-            it->key_ = keyAt(it->index_);
+            continue;
         }
+        if (it->index_ >= first) it->index_ -= n;
+        it->key_ = keyAt(it->index_);
+        it->keyDropped_ = false;
     }
     bool selChanged = std::exchange(keysSelChanged_, false);
     if (keysShiftWithRows() && !selection_.empty()) {
@@ -922,9 +928,15 @@ void ItemView::itemsReset(std::size_t newCount) {
     count_ = newCount;
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
-        if (it->index_ >= newCount) unbind(*it);
-        else it->stale_ = true;
+        if (it->index_ >= newCount) {
+            unbind(*it);
+            continue;
+        }
+        it->key_ = keyAt(it->index_);
+        it->keyDropped_ = false;
+        it->stale_ = true;
     }
+    rowsReset_ = true;
     // Every row may be another: no selection, no current row.
     const bool selChanged = !selection_.empty();
     selection_.clear();
@@ -977,18 +989,92 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
     // A dropped reveal key leaves the reveal on its index.
     if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();
+    for (ViewItem* it : pool_)
+        if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
     dragKeysShifted(first, delta);
+}
+
+void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
+    const detail::BlockMove move(first, count, to);
+    if (move.changesNothing()) return;
+    if (!selection_.empty()) {
+        ItemSelection next = selection_;
+        next.moveKeys(first, count, to);
+        if (next != selection_) {
+            selection_ = std::move(next);
+            keysSelChanged_ = true;
+        }
+    }
+    if (cur_ < count_ && !curKeyDropped_) curKey_ = move(curKey_);
+    if (anchor_ < count_ && !anchorKeyDropped_) anchorKey_ = move(anchorKey_);
+    if (pending_) pending_->key = move(pending_->key);
+    if (touch_) touch_->key = move(touch_->key);
+    if (dragPress_) dragPress_->key = move(dragPress_->key);
+    if (lastPress_) lastPress_->key = move(lastPress_->key);
+    if (reveal_ && reveal_->key) reveal_->key = move(*reveal_->key);
+    for (ViewItem* it : pool_)
+        if (it->index_ != npos && !it->keyDropped_) it->key_ = move(it->key_);
+    if (DraggedItems* items = activeDraggedItems())
+        for (ItemKey& k : items->keys) k = move(k);
+}
+
+void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
+    if (n == 0 || first >= count_) return;
+    n = std::min(n, count_ - first);
+    to = std::min(to, count_ - n);
+    if (to == first) return;
+    moveKeys(first, n, to);
+    itemsReordered(count_);
+}
+
+void ItemView::followPinned(std::size_t newCount) {
+    if (std::exchange(rowsReset_, false)) return;  // nothing says where their data went
+    std::vector<ViewItem*> kept;     // the pinned items that have a row: a few at most
+    std::vector<std::size_t> freed;  // the indices they had
+    auto holds = [&](std::size_t index) {
+        return std::any_of(kept.begin(), kept.end(), [&](const ViewItem* it) { return it->index_ == index; });
+    };
+    for (ViewItem* it : pool_) {
+        if (it->index_ == npos || !pinned(*it)) continue;
+        const std::optional<std::size_t> to = it->keyDropped_ ? std::nullopt : indexOfKey(it->key_);
+        if (!to || *to >= newCount || holds(*to)) {
+            unbind(*it);
+            continue;
+        }
+        freed.push_back(it->index_);
+        it->index_ = *to;
+        if (const std::size_t d = depthAt(*to); d != it->depth_) {
+            it->depth_ = d;  // it is not bound again while pinned
+            it->invalidateLayout();
+        }
+        kept.push_back(it);
+    }
+    if (kept.empty()) return;
+    std::erase_if(freed, holds);
+    for (ViewItem* it : pool_) {
+        if (it->index_ == npos || !holds(it->index_) || std::find(kept.begin(), kept.end(), it) != kept.end())
+            continue;
+        if (freed.empty()) {
+            unbind(*it);
+        } else {
+            it->index_ = freed.back();
+            freed.pop_back();
+        }
+    }
+    requestAfterLayout();  // the rows' order among the children (orderItems), whatever is stale
 }
 
 void ItemView::itemsReordered(std::size_t newCount) {
     const std::size_t oldCount = count_;
     count_ = newCount;
+    followPinned(newCount);
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
         if (it->index_ >= newCount) {
             unbind(*it);  // parked by the next afterLayout
         } else {
             it->key_ = keyAt(it->index_);
+            it->keyDropped_ = false;
             it->stale_ = true;
         }
     }

@@ -40,6 +40,17 @@ void StringListModel::remove(std::size_t row, std::size_t count) {
     rowsRemoved.emit(row, count);
 }
 
+void StringListModel::move(std::size_t first, std::size_t count, std::size_t to) {
+    if (first >= rows_.size() || count == 0) return;
+    count = std::min(count, rows_.size() - first);
+    to = std::min(to, rows_.size() - count);
+    if (to == first) return;
+    const auto at = [this](std::size_t i) { return rows_.begin() + static_cast<std::ptrdiff_t>(i); };
+    if (to > first) std::rotate(at(first), at(first + count), at(to + count));
+    else std::rotate(at(to), at(first), at(first + count));
+    rowsMoved.emit(first, count, to);
+}
+
 void StringListModel::set(std::size_t row, std::string text) {
     if (row >= rows_.size()) throw std::out_of_range("StringListModel::set: no such row");
     rows_[row] = std::move(text);

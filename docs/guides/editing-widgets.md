@@ -16,6 +16,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
 - Table column ids and saved table layouts: `TableColumn::id`, `TableView::layoutState` and `restoreLayoutState` (`<widgetbox/table_view.hpp>`).
+- Moving rows: `StringListModel::move` and `ListModel::rowsMoved` (`<widgetbox/item_model.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -534,6 +535,27 @@ if (auto i = table.columnIndex("size")) table.setColumnVisible(*i, false);
 
 `setColumns` also uses the ids: the table stays sorted when the sorted column's id is among the
 new columns. Without ids it drops the sort.
+
+### Moving rows
+
+`StringListModel::move(first, count, to)` moves a block of rows. `to` is where the first of them
+ends, counted after the block left its old place, as in `TreeStore::move`:
+
+```cpp
+names->move(1, 2, 5);  // A B C D E F G H -> A D E F G B C H
+```
+
+A model of your own moves its rows, then emits `rowsMoved(first, count, to)` once. `ListView`,
+`GridView` and `TableView`, sorted or not, then keep the selection, the current row, a pending
+`scrollToIndex` and a running drag on the same data. In a list the key is the row index, so
+`selectionChanged` and `currentChanged` follow when a selected or current row changed place.
+
+A row widget that holds the focus, such as a `TextField` a delegate made, stays with its row
+through a move, a table sort and a tree move, and keeps what was typed. When the row leaves the
+view (it was removed, or moved under a collapsed parent) the view takes the focus.
+
+Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
+emits it only from `move`, but other models may emit it at any time.
 
 ## 6. Paths and Windows rules
 

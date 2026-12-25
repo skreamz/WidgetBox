@@ -4,6 +4,8 @@
 #include <limits>
 #include <utility>
 
+#include "block_move.hpp"
+
 namespace wb {
 
 namespace {
@@ -136,6 +138,29 @@ void ItemSelection::shiftRemoved(ItemKey first, std::uint64_t count) {
             pushMerged(out, Range{lo - count, r.last - count});
         }
     }
+    ranges_ = std::move(out);
+}
+
+void ItemSelection::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
+    const detail::BlockMove move(first, count, to);
+    if (move.changesNothing() || ranges_.empty()) return;
+    // The move swaps two neighbouring runs of keys, [lo, mid) and [mid, hi]; each run keeps its
+    // order, so its ranges stay ranges.
+    const ItemKey lo = std::min(move.first, move.to);
+    const ItemKey hi = std::max(move.first, move.to) + (move.count - 1);
+    const ItemKey mid = move.to > move.first ? move.first + move.count : move.first;
+    std::vector<Range> out;
+    out.reserve(ranges_.size() + 3);
+    auto take = [&](ItemKey a, ItemKey b) {  // the keys of [a, b], at their new places
+        for (const Range& r : ranges_) {
+            const ItemKey x = std::max(r.first, a), y = std::min(r.last, b);
+            if (x <= y) pushMerged(out, Range{move(x), move(y)});
+        }
+    };
+    if (lo > 0) take(0, lo - 1);
+    take(mid, hi);
+    take(lo, mid - 1);
+    if (hi < kMax) take(hi + 1, kMax);
     ranges_ = std::move(out);
 }
 

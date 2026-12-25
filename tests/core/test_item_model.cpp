@@ -18,18 +18,20 @@ struct Rec {
     std::string kind;
     ItemKey parent;
     std::size_t first, count;
+    std::size_t to = 0;
     friend bool operator==(const Rec&, const Rec&) = default;
 };
 using Log = std::vector<Rec>;
 
 struct ListLog {
     Log log;
-    ScopedConnection a, b, c, d;
+    ScopedConnection a, b, c, d, e;
     explicit ListLog(wb::ListModel& m) {
         a = m.rowsInserted.connect([this](std::size_t f, std::size_t n) { log.push_back({"ins", 0, f, n}); });
         b = m.rowsRemoved.connect([this](std::size_t f, std::size_t n) { log.push_back({"rem", 0, f, n}); });
         c = m.rowsChanged.connect([this](std::size_t f, std::size_t n) { log.push_back({"chg", 0, f, n}); });
         d = m.reset.connect([this] { log.push_back({"reset", 0, 0, 0}); });
+        e = m.rowsMoved.connect([this](std::size_t f, std::size_t n, std::size_t to) { log.push_back({"mov", 0, f, n, to}); });
     }
 };
 
@@ -85,6 +87,53 @@ TEST_CASE("remove clamps to the rows that exist") {
     m.remove(1);      // the end
     CHECK(l.log.empty());
     CHECK(m.rowCount() == 1);
+}
+
+TEST_CASE("StringListModel::move moves a block and emits rowsMoved once after it") {
+    auto rowsOf = [](const wb::StringListModel& m) {
+        std::string s;
+        for (std::size_t i = 0; i < m.rowCount(); ++i) s += m.at(i);
+        return s;
+    };
+    wb::StringListModel m({"A", "B", "C", "D", "E", "F", "G", "H"});
+    ListLog l(m);
+    std::string seen;
+    ScopedConnection c = m.rowsMoved.connect([&](std::size_t, std::size_t, std::size_t) { seen = rowsOf(m); });
+    m.move(1, 2, 5);
+    CHECK(rowsOf(m) == "ADEFGBCH");
+    CHECK(seen == "ADEFGBCH");
+    CHECK(l.log == Log{{"mov", 0, 1, 2, 5}});
+    m.move(5, 2, 1);
+    CHECK(rowsOf(m) == "ABCDEFGH");
+    CHECK(l.log == Log{{"mov", 0, 1, 2, 5}, {"mov", 0, 5, 2, 1}});
+}
+
+TEST_CASE("StringListModel::move clamps and skips no-ops") {
+    constexpr std::size_t kHuge = static_cast<std::size_t>(-1);
+    wb::StringListModel m({"a", "b", "c", "d"});
+    ListLog l(m);
+    m.move(2, kHuge, 0);  // count clamped to the two rows that exist
+    CHECK(m.at(0) == "c");
+    CHECK(m.at(1) == "d");
+    CHECK(l.log == Log{{"mov", 0, 2, 2, 0}});
+    l.log.clear();
+    m.move(0, 1, kHuge);  // `to` clamped to the rows left
+    CHECK(m.at(3) == "c");
+    CHECK(l.log == Log{{"mov", 0, 0, 1, 3}});
+    l.log.clear();
+    m.move(1, 0, 3);      // nothing to move
+    m.move(4, 1, 0);      // past the end
+    m.move(kHuge, 2, 0);
+    m.move(1, 2, 1);      // already there
+    m.move(2, 2, 9);      // already there once clamped
+    m.move(0, kHuge, 3);  // every row: nowhere to go
+    CHECK(l.log.empty());
+    CHECK(m.at(0) == "d");
+    CHECK(m.at(3) == "c");
+    wb::StringListModel none;
+    ListLog n(none);
+    none.move(0, 1, 0);
+    CHECK(n.log.empty());
 }
 
 TEST_CASE("StringListModel insert past the end appends and bad rows throw") {

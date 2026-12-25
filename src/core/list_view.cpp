@@ -9,12 +9,15 @@ ListView& ListView::setModel(std::shared_ptr<ListModel> model) {
     // Disconnected before the old model may go with the last reference.
     inserted_.disconnect();
     removed_.disconnect();
+    moved_.disconnect();
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
     if (model_) {
         inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { itemsInserted(f, n); });
         removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { itemsRemoved(f, n); });
+        moved_ = model_->rowsMoved.connect(
+            [this](std::size_t f, std::size_t n, std::size_t to) { itemsMoved(f, n, to); });
         changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
         reset_ = model_->reset.connect([this] { itemsReset(model_ ? model_->rowCount() : 0); });
     }
