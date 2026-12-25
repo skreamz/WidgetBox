@@ -16,30 +16,24 @@ ListView& ListView::setModel(std::shared_ptr<ListModel> model) {
     reset_.disconnect();
     model_ = std::move(model);
     if (model_) {
-        watchModel(model_->rowsInserted, model_->rowsRemoved, model_->rowsMoved, model_->reset);
-        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) {
-            rowsSignalled(ModelSignal::Inserted, f, n);
-            itemsInserted(f, n);
-        });
-        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) {
-            rowsSignalled(ModelSignal::Removed, f, n);
-            itemsRemoved(f, n);
-        });
-        moved_ = model_->rowsMoved.connect([this](std::size_t f, std::size_t n, std::size_t to) {
-            rowsSignalled(ModelSignal::Moved, f, n, to);
-            itemsMoved(f, n, to);
-        });
-        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
-        reset_ = model_->reset.connect([this] {
-            rowsSignalled(ModelSignal::Reset);
-            itemsReset(model_ ? model_->rowCount() : 0);
-        });
+        watchModel(*model_);
+        inserted_ = model_->rowsInserted.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Inserted, f, n); });
+        removed_ = model_->rowsRemoved.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Removed, f, n); });
+        moved_ = model_->rowsMoved.connect(
+            [this](std::size_t f, std::size_t n, std::size_t to) { rowsSignalled(ModelSignal::Moved, f, n, to); });
+        changed_ = model_->rowsChanged.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Changed, f, n); });
+        reset_ = model_->reset.connect([this] { rowsSignalled(ModelSignal::Reset); });
     } else {
         unwatchModel();
     }
     itemsReset(model_ ? model_->rowCount() : 0);
     return *this;
 }
+
+std::optional<std::size_t> ListView::modelRowCount() const { return model_ ? model_->rowCount() : 0; }
 
 std::optional<std::size_t> ListView::indexOfKey(ItemKey key) const {
     if (key >= count()) return std::nullopt;

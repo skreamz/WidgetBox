@@ -1604,3 +1604,17 @@ TEST_CASE("an exception from a commit that waited for the model ends an edit wit
     f.update();
     CHECK(f.model->all() == Strings{"new", "a", "b", "c", "d"});
 }
+
+TEST_CASE("a menu over the editor that is removed instead of closed lets the edit commit") {
+    MenuFixture f;
+    f.view->setContextMenu(&f.menu);
+    f.edit(1, "typed");
+    f.openMenu(false);
+    REQUIRE(f.menu.isOpen());
+    f.menu.remove(wb::Transition::Immediate);
+    f.update();
+    f.update();
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.model->all() == Strings{"a", "typed", "c"});
+    CHECK(f.ended.size() == 1);
+}

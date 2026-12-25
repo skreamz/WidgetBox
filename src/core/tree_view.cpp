@@ -54,21 +54,25 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
     if (model_) {
         watchModel(model_->childrenInserted, model_->childrenRemoved, model_->childMoved, model_->reset);
         inserted_ = model_->childrenInserted.connect([this](ItemKey p, std::size_t f, std::size_t n) {
-            modelSignalled(ModelSignal::Inserted);
-            onInserted(p, f, n);
+            const Scope scope(*this);
+            if (modelSignalled(ModelSignal::Inserted)) onInserted(p, f, n);
+            else changed();  // a read in progress starts again
         });
         removed_ = model_->childrenRemoved.connect([this](ItemKey p, std::size_t f, std::size_t n) {
-            modelSignalled(ModelSignal::Removed);
-            onRemoved(p, f, n);
+            const Scope scope(*this);
+            if (modelSignalled(ModelSignal::Removed)) onRemoved(p, f, n);
+            else changed();  // a read in progress starts again
         });
         moved_ = model_->childMoved.connect([this](ItemKey op, std::size_t oi, ItemKey np, std::size_t ni) {
-            modelSignalled(ModelSignal::Moved);
-            onMoved(op, oi, np, ni);
+            const Scope scope(*this);
+            if (modelSignalled(ModelSignal::Moved)) onMoved(op, oi, np, ni);
+            else changed();  // a read in progress starts again
         });
         changed_ = model_->itemChanged.connect([this](ItemKey k) { onChanged(k); });
         reset_ = model_->reset.connect([this] {
-            modelSignalled(ModelSignal::Reset);
-            onReset();
+            const Scope scope(*this);
+            if (modelSignalled(ModelSignal::Reset)) onReset();
+            else changed();  // a read in progress starts again
         });
     } else {
         unwatchModel();
@@ -132,7 +136,19 @@ void TreeView::onReset() {
     rebuild(true);
 }
 
-void TreeView::rebuild(bool keepExpansion, Reading* resumed) {
+void TreeView::resyncRows(bool reset) {
+    if (reset) {
+        onReset();
+        return;
+    }
+    // Changes were heard out of order or not at all. The ids still name the same items, so what is
+    // selected, current and edited stays; indices in the signals' arguments say nothing now.
+    requestPrune();
+    const Scope scope(*this);
+    if (!rebuilding_) rebuild(true, nullptr, true);  // else that read starts again (changed())
+}
+
+void TreeView::rebuild(bool keepExpansion, Reading* resumed, bool keepKeys) {
     if (!keepExpansion) expanded_.clear();
     changed();
     const Watch w{window(), model_.get()};
@@ -157,7 +173,9 @@ void TreeView::rebuild(bool keepExpansion, Reading* resumed) {
     rowOf_.clear();
     validBelow_ = 0;
     changed();
-    itemsReset(rows_.size());  // may run user code (the signals)
+    // Either may run user code (the signals).
+    if (keepKeys) itemsReordered(rows_.size());
+    else itemsReset(rows_.size());
     for (const ItemKey k : reading.closed) {
         if (lost(w)) return;
         collapsed.emit(k);  // user code

@@ -8,15 +8,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <variant>
 
-#include "block_move.hpp"
 #include "list_edit.hpp"
 #include "popup_focus.hpp"
 #include "widgetbox/context.hpp"
@@ -168,88 +165,6 @@ bool ItemView::overEditor(Vec2 point) const {
     return field && field->bounds().contains(point);
 }
 
-// ---- Following the model ----
-
-void ItemView::watchEmissions(Emissions e) {
-    // Emissions under way do not reach slots connected now, and the view reads the rows as they
-    // are: they count as handled.
-    for (std::size_t i = 0; i < e.size(); ++i) handled_[i] = e[i] ? e[i]->started : 0;
-    emissions_ = std::move(e);
-    early_.clear();
-    followHeld_ = false;
-}
-
-std::size_t ItemView::unhandledSignals() const {
-    std::size_t n = 0;
-    for (std::size_t i = 0; i < emissions_.size(); ++i)
-        if (const auto& e = emissions_[i]; e && e->depth > 0) n += static_cast<std::size_t>(e->started - handled_[i]);
-    return n;
-}
-
-void ItemView::dropMissedSignals() {
-    bool missed = false;
-    for (std::size_t i = 0; i < emissions_.size(); ++i) {
-        const auto& e = emissions_[i];
-        if (!e || e->started - handled_[i] <= static_cast<std::uint64_t>(e->depth)) continue;
-        missed = true;
-        if (e->depth == 0) handled_[i] = e->started;
-    }
-    if (!missed) return;
-    early_.clear();
-    eachFollowed([](ItemKey&, bool& gone) { gone = true; });
-    requestAfterLayout();  // the edit ends there
-}
-
-void ItemView::modelSignalled(ModelSignal s) {
-    dropMissedSignals();
-    const auto i = static_cast<std::size_t>(s);
-    if (emissions_[i] && handled_[i] < emissions_[i]->started) ++handled_[i];
-    // At once, before a subclass reads the new rows: that may run user code.
-    if (s == ModelSignal::Reset) eachFollowed([](ItemKey&, bool& gone) { gone = true; });
-}
-
-void ItemView::rowsSignalled(ModelSignal s, std::size_t first, std::size_t n, std::size_t to) {
-    modelSignalled(s);
-    followHeld_ = false;
-    const std::size_t outer = unhandledSignals();
-    if (outer == 0 && early_.empty()) return;  // in order: the items* call moves the keys
-    // The emissions still to come are a stack, and this one was its top. So the changes heard
-    // while this one was still to come (their `outer` is above this one's) were made after it.
-    const auto later = std::find_if(early_.begin(), early_.end(), [&](const RowChange& c) { return c.outer > outer; });
-    for (auto it = later; it != early_.end(); ++it) it->outer = outer;
-    early_.insert(later, RowChange{s, first, n, to, outer});
-    followHeld_ = true;
-    if (outer > 0) return;
-    for (const RowChange& c : early_) moveFollowed(c.kind, c.first, c.n, c.to);
-    early_.clear();
-    followCheck_ = true;
-    requestAfterLayout();  // the items* call may find nothing to do, and so not look
-}
-
-void ItemView::followChange(ModelSignal kind, ItemKey first, std::uint64_t n, ItemKey to) {
-    if (!std::exchange(followHeld_, false)) moveFollowed(kind, first, n, to);
-}
-
-void ItemView::moveFollowed(ModelSignal kind, ItemKey first, std::uint64_t n, ItemKey to) {
-    if (kind != ModelSignal::Reset && n == 0) return;
-    eachFollowed([&](ItemKey& k, bool& gone) {
-        switch (kind) {
-        case ModelSignal::Reset: gone = true; break;
-        case ModelSignal::Moved: k = detail::BlockMove(first, n, to)(k); break;
-        case ModelSignal::Inserted:
-            if (k < first) break;
-            if (std::numeric_limits<ItemKey>::max() - k < n) gone = true;
-            else k += n;
-            break;
-        case ModelSignal::Removed:
-            if (k < first) break;
-            if (k - first < n) gone = true;
-            else k -= n;
-            break;
-        }
-    });
-}
-
 // ---- Starting ----
 
 bool ItemView::mayEdit(const FollowedKey& key, std::size_t column) const {
@@ -262,7 +177,10 @@ bool ItemView::beginEdit(ItemKey key, std::size_t column) {
     Window* const win = window();
     if (!win || removalPendingFor(*this)) return false;
     Context::DispatchGuard guard(*context());
-    dropMissedSignals();
+    if (behindModel()) {
+        requestAfterLayout();  // a signal the view missed: it catches up there
+        return false;
+    }
     FollowedKey target(*this, key);
     if (!mayEdit(target, column) || gone(win)) return false;
     // The field of an edit that this one follows keeps the focus until the new field takes it.
@@ -339,7 +257,6 @@ bool ItemView::tryCommit(bool refocus) {
     const std::shared_ptr<Edit> edit = edit_;
     if (!edit) return true;
     if (edit->committing) return false;
-    dropMissedSignals();
     if (behindModel()) {
         // The key may name another row in the model: again once the view has caught up.
         edit->retry = true;
@@ -444,6 +361,7 @@ void ItemView::editorFocusChanged(bool gained) noexcept {
     if (!edit_) return;
     edit_->owed = !gained;
     edit_->held.disconnect();
+    edit_->heldGone.disconnect();
     if (gained) return;
     try {
         // The focus may leave because the view is being removed or hidden: the commit waits.
@@ -470,9 +388,6 @@ void ItemView::releaseEditor() noexcept {
 
 void ItemView::flushEdit() {
     if (!edit_ || edit_->committing) return;
-    dropMissedSignals();
-    if (behindModel()) return;
-    if (std::exchange(followCheck_, false)) checkFollowed();
     const std::shared_ptr<Edit> edit = edit_;
     if (edit->field && !edit->gone && !edit->owed && !edit->retry) return;
     Context::DispatchGuard guard(*context());
@@ -484,6 +399,7 @@ void ItemView::flushEdit() {
     if (Popup* p = retry ? nullptr : detail::popupHoldingFocus(*edit->field)) {
         // Still the same edit: focus returning to the field drops the commit.
         edit->held = p->closed.connect([this] { requestAfterLayout(); });
+        edit->heldGone = p->destroyed.connect([this] { requestAfterLayout(); });  // removed while open
         return;
     }
     try {
@@ -493,13 +409,6 @@ void ItemView::flushEdit() {
         if (edit_ == edit && edit->owed) endEdit(false, false);
         throw;
     }
-}
-
-void ItemView::checkFollowed() {
-    eachFollowed([&](ItemKey& k, bool& gone) {
-        const std::optional<std::size_t> i = indexOfKey(k);
-        gone = !i || *i >= count_;
-    });
 }
 
 // ---- Geometry ----

@@ -612,11 +612,14 @@ void ItemView::placeContent(Rect contentBox) {
         else if (!hasRow || !pinned(*it)) toPark = true;  // left the range or lost its row
     }
     placeEditor();
+    if (behindModel() || unheard(emissions_.size()) > 0) requestAfterLayout();  // a missed signal: catchUp()
     // Binding, parking and trimming wait for afterLayout().
     if (ready < needed || toPark || (parked > 0 && pool_.size() > 2 * needed)) requestAfterLayout();
 }
 
 void ItemView::afterLayout() {
+    catchUp();  // user code
+    if (interrupted(gen_)) return;
     flushEdit();  // user code
     if (interrupted(gen_)) return;
     ScrollArea::afterLayout();  // the scrolled signal before the rows bind (P21)
@@ -826,7 +829,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     dragPress_.reset();  // its row may hold other data now: the press drags nothing
     if (keysShiftWithRows()) {
         dragKeysShifted(first, static_cast<std::int64_t>(n));
-        followChange(ModelSignal::Inserted, first, n);
+        shiftFollowed(first, n, true);
     }
     followCheck_ = true;
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
@@ -932,7 +935,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     dragPress_.reset();
     if (keysShiftWithRows()) {
         dragKeysShifted(first, -static_cast<std::int64_t>(n));
-        followChange(ModelSignal::Removed, first, n);
+        shiftFollowed(first, n, false);
     }
     followCheck_ = true;
     recordRevealKey();
@@ -978,7 +981,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
     reveal_.reset();  // its row may hold other data now
-    followChange(ModelSignal::Reset, 0, 0);  // so may an edit's
+    eachFollowed([](ItemKey&, bool& gone) { gone = true; });  // so may an edit's
     followCheck_ = true;
     ++gen_;
     invalidateLayout();
@@ -1024,7 +1027,7 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
     dragKeysShifted(first, delta);
-    followChange(delta > 0 ? ModelSignal::Inserted : ModelSignal::Removed, first, n);
+    shiftFollowed(first, n, delta > 0);
 }
 
 void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
@@ -1049,7 +1052,7 @@ void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
         if (it->index_ != npos && !it->keyDropped_) it->key_ = move(it->key_);
     if (DraggedItems* items = activeDraggedItems())
         for (ItemKey& k : items->keys) k = move(k);
-    followChange(ModelSignal::Moved, first, count, to);
+    eachFollowed([&](ItemKey& k, bool&) { k = move(k); });
 }
 
 void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
@@ -1197,8 +1200,7 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
         return;
     }
     std::optional<Context::DispatchGuard> guard;
-    // Behind the model, the followed keys may still be to move: the last change to come checks.
-    if (!behindModel() && std::exchange(followCheck_, false)) {
+    if (std::exchange(followCheck_, false)) {
         checkFollowed();
         // An edit whose row went ends after the signals (one inside commitItemEdit, when that
         // returns). The view outlives a removal their handlers ask for.

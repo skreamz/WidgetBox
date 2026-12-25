@@ -249,6 +249,7 @@ protected:
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    void resyncRows(bool reset) override;
     /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
     ///@{
     bool canEditItem(ItemKey key, std::size_t column) const override;
@@ -352,7 +353,8 @@ private:
     /// Whether row `index` has children: its cached kids, else the model's hasChildren (user
     /// code), not cached.
     bool rowHasChildren(std::size_t index) const;
-    void rebuild(bool keepExpansion, Reading* resumed = nullptr);
+    /// With `keepKeys` the selection, the current row and an open edit stay with their items.
+    void rebuild(bool keepExpansion, Reading* resumed = nullptr, bool keepKeys = false);
     void changed() { ++epoch_; }
     float effectiveIndent() const { return indent_ > kBranchSize ? indent_ : kBranchSize; }
     /// Right (expand, else to the first child) or Left (collapse, else to the parent) on the
