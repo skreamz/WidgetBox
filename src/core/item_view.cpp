@@ -986,6 +986,7 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (anchor_ < count_ && !anchorKeyDropped_ && !shift(anchorKey_)) anchorKeyDropped_ = true;
     if (pending_ && !shift(pending_->key)) pending_.reset();
     if (touch_ && !shift(touch_->key)) touch_.reset();
+    if (dragPress_ && !shift(dragPress_->key)) dragPress_.reset();  // its row went: no drag
     if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
     // A dropped reveal key leaves the reveal on its index.
     if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();

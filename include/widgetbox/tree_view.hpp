@@ -68,6 +68,8 @@ namespace wb {
 /// selection are forgotten, a current row inside moves as for a removal), and so does a
 /// childMoved arriving while the view is reading the inserted children of either parent (an
 /// expanding handler moving an item then), which the view handles as a removal then an insertion.
+/// A row holding focus goes with its item while both places are shown; in the other cases the row
+/// is parked and the view takes the focus.
 /// If an expanding handler changes the model while the subtree of inserted children is read,
 /// the parent's shown subtree is read again whole: the selection inside it is dropped and a
 /// current row inside it moves to the parent (at the root: as a reset). itemChanged rebinds

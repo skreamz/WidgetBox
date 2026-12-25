@@ -735,6 +735,146 @@ TEST_CASE("a press follows its row through a move") {
     }
 }
 
+TEST_CASE("a pressed row of a sorted table keeps its key until the drag starts") {
+    ViewFixture<wb::TableView> f(letters());
+    f.items().setSelectionMode(SelectionMode::NoSelection);  // the drag carries the pressed row
+    f.items().setDragEnabled(true);
+    f.view.setSort(0, SortOrder::Ascending);
+    f.ctx.update(0);
+    std::vector<Texts> dragged;
+    f.items().onDragStarting([&](const Keys& keys, wb::DragData&, wb::DragOptions&) {
+        Texts& t = dragged.emplace_back();
+        for (ItemKey k : keys) t.push_back(f.model->at(static_cast<std::size_t>(k)));
+    });
+    const wb::Vec2 p = f.at(2);  // C
+    f.ptr(A::Down, p, 1);
+    SUBCASE("an insert before it") {
+        f.model->insert(0, "Z");
+        f.ptr(A::Move, p + wb::Vec2{0, 6});
+        CHECK(dragged == std::vector<Texts>{{"C"}});
+        CHECK(f.ctx.dragActive());
+    }
+    SUBCASE("a removal before it") {
+        f.model->remove(0);
+        f.ptr(A::Move, p + wb::Vec2{0, 6});
+        CHECK(dragged == std::vector<Texts>{{"C"}});
+        CHECK(f.ctx.dragActive());
+    }
+    SUBCASE("its own removal: no drag starts") {
+        f.model->remove(2);
+        f.ptr(A::Move, p + wb::Vec2{0, 6});
+        CHECK(dragged.empty());
+        CHECK_FALSE(f.ctx.dragActive());
+    }
+    f.ptr(A::Up, p + wb::Vec2{0, 6});
+}
+
+TEST_CASE("a handler that changes the model during a move leaves the books on the right data") {
+    auto run = [](auto& f, bool onCurrent, int change) {
+        CAPTURE(onCurrent);
+        CAPTURE(change);
+        auto& items = f.items();
+        items.setDelegate(fieldDelegate());
+        items.setSelection(keysSelection({1, 2, 5}));  // B, C, F
+        REQUIRE(items.setCurrent(2));                  // C
+        f.ctx.update(0);
+        std::size_t row = 0;
+        while (items.keyOfIndex(row) != ItemKey{2}) ++row;
+        TextField& field = f.fieldAt(items, row);
+        const std::string typed = f.typeInto(field);
+        int runs = 0;
+        auto handler = [&] {
+            if (runs++ > 0) return;  // its own change comes back here
+            if (change == 0) f.model->insert(0, "new");
+            else if (change == 1) f.model->remove(3, 2);  // F and G
+            else f.model->move(4, 3, 0);                  // G, B and C
+        };
+        if (onCurrent) items.onCurrentChanged([&](std::optional<ItemKey>) { handler(); });
+        else items.onSelectionChanged([&] { handler(); });
+        f.model->move(1, 2, 5);  // A D E F G B C H
+        CHECK(runs == 2);
+        Texts want{"B", "C", "F"};
+        if (change == 1) want.pop_back();
+        Texts got = f.selected();
+        std::sort(got.begin(), got.end());
+        CHECK(got == want);
+        CHECK(f.currentText() == "C");
+        CHECK(items.count() == f.model->rowCount());
+        f.ctx.update(0);
+        checkRows(items, true);
+        const auto* item = static_cast<const ViewItem*>(field.parent());
+        CHECK(f.model->at(static_cast<std::size_t>(item->key())) == "C");
+        CHECK(item->isCurrent());
+        CHECK(field.hasFocus());
+        CHECK(field.text() == typed);
+        for (std::size_t i = 0; i < items.count(); ++i) {
+            REQUIRE(items.itemAt(i));
+            if (items.itemAt(i) == item) continue;
+            CHECK(items.itemAt(i)->text() == f.model->at(static_cast<std::size_t>(*items.keyOfIndex(i))));
+        }
+    };
+    for (const bool onCurrent : {false, true})
+        for (int change = 0; change < 3; ++change) {
+            {
+                ViewFixture<wb::ListView> f(letters(), {400, 420});
+                run(f, onCurrent, change);
+            }
+            {
+                ViewFixture<wb::GridView> f(letters(), {400, 420});
+                run(f, onCurrent, change);
+            }
+            {
+                ViewFixture<wb::TableView> f(letters(), {400, 420});
+                f.view.setSort(0, SortOrder::Descending);
+                run(f, onCurrent, change);
+            }
+        }
+}
+
+TEST_CASE("a focused row moved while its parent is being read hands the focus to the tree") {
+    Base f;
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey p = store->add(wb::kRootItem, "P");
+    const ItemKey q = store->add(wb::kRootItem, "Q");
+    const ItemKey shut = store->add(wb::kRootItem, "Shut");
+    const ItemKey x = store->add(shut, "x");
+    store->add(x, "x0");
+    store->add(p, "a");
+    const ItemKey b = store->add(p, "b");
+    store->add(q, "q0");
+    auto& tree = f.win.root().add<wb::TreeView>();
+    tree.setModel(store);
+    tree.setRowHeight(20);
+    tree.setDelegate(fieldDelegate());
+    tree.expand(p);
+    tree.expand(q);
+    tree.expand(x);  // not shown yet: remembered
+    f.ctx.update(0);  // P a b Q q0 Shut
+    TextField& field = f.fieldAt(tree, 2);
+    REQUIRE(static_cast<const ViewItem*>(field.parent())->key() == b);
+    f.typeInto(field);
+    ItemKey under = p;
+    SUBCASE("within the parent") {}
+    SUBCASE("to another shown parent") { under = q; }
+    bool moved = false;
+    tree.expanding.connect([&](ItemKey k) {
+        if (k == x && !std::exchange(moved, true)) store->move(b, under, 0);
+    });
+    store->move(x, p, 0);  // x shows, expanded: P's new child is read, and the handler moves b
+    REQUIRE(moved);
+    f.ctx.update(0);
+    CHECK_FALSE(field.hasFocus());
+    CHECK(f.win.focusedWidget() == &tree);
+    checkRows(tree, true);
+    Texts shown;
+    for (std::size_t i = 0; i < tree.count(); ++i) {
+        shown.push_back(store->text(*tree.keyOfIndex(i), 0));
+        CHECK(f.fieldAt(tree, i).text() == shown.back());
+    }
+    if (under == p) CHECK(shown == Texts{"P", "b", "x", "x0", "a", "Q", "q0", "Shut"});
+    else CHECK(shown == Texts{"P", "x", "x0", "a", "Q", "b", "q0", "Shut"});
+}
+
 TEST_CASE("a move during a row drag keeps the dragged keys") {
     auto run = [](auto& f) {
         auto& items = f.items();
