@@ -65,6 +65,7 @@ std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w
             out.id = ids.idFor(n.id);
             out.parent = p.parent;
             out.node = n.id;
+            out.partsChange = n.partsChange;
             out.info = n.info;
             if (out.info.range) out.info.range = floatSafeRange(*out.info.range);
             if (n.info.selectionStart >= 0) out.selectionStart16 = utf16Offset(n.info.value, n.info.selectionStart);
@@ -97,7 +98,7 @@ std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, in
     if (!n) return std::nullopt;
     const std::optional<AccessAction> a = fromAndroidAction(action, n->info.actions);
     if (!a || !n->info.actions.has(*a)) return std::nullopt;
-    AccessRequest r{n->node, *a, {}};
+    AccessRequest r{n->node, *a, {}, n->partsChange};
     if (*a == AccessAction::SetText) r.args.text = std::string(text);
     if (*a == AccessAction::SetSelection) {
         r.args.selectionStart = utf8Offset(n->info.value, arg0);

@@ -772,7 +772,7 @@ private:
         if (target == now) return nullptr;
         const AccessAction a = target > now ? AccessAction::Increment : AccessAction::Decrement;
         if (!info.actions.has(a)) return kErrNotSupported;
-        shared_->postAccessAction(t.node->node, a, {});
+        shared_->postAccessAction(t.node->node, a, {}, t.node->partsChange);
         return nullptr;
     }
 
@@ -889,7 +889,7 @@ private:
             w.dbl(1.0);
         } else if (member == "GrabFocus") {
             const bool can = t.node && t.node->info.actions.has(AccessAction::Focus);
-            if (can) shared_->postAccessAction(t.node->node, AccessAction::Focus, {});
+            if (can) shared_->postAccessAction(t.node->node, AccessAction::Focus, {}, t.node->partsChange);
             w.boolean(can);
         } else {
             return kErrUnknownMethod;
@@ -920,7 +920,7 @@ private:
         } else if (member == "GetDescription" || member == "GetKeyBinding") {
             w.str("");
         } else if (member == "DoAction") {
-            if (entry && t.node) shared_->postAccessAction(t.node->node, entry->action, {});
+            if (entry && t.node) shared_->postAccessAction(t.node->node, entry->action, {}, t.node->partsChange);
             w.boolean(entry && t.node);
         } else {
             return kErrUnknownMethod;
@@ -935,7 +935,7 @@ private:
             .info = t.node->info,
             .extents = [&t](std::uint32_t coordType) { return extents(t, coordType); },
             .post = [this, &t](AccessAction a, const AccessArgs& args) {
-                shared_->postAccessAction(t.node->node, a, args);
+                shared_->postAccessAction(t.node->node, a, args, t.node->partsChange);
             }};
         return iface == atspi_text::kIfText ? atspi_text::textMethod(call, member, c, w)
                                             : atspi_text::editableTextMethod(call, member, c, w);

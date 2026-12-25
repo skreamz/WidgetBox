@@ -321,6 +321,8 @@ bool voiceOverEnabled() { return NSWorkspace.sharedWorkspace.voiceOverEnabled ? 
 // differs from the previous record and *expanded when the expanded state does (the first record
 // changes nothing). Either pointer may be null.
 - (void)wbStatesChanged:(const wb::AccessStates&)states toggle:(BOOL*)toggle expanded:(BOOL*)expanded;
+// Records the node's AccessNode::partsChange as the one VoiceOver last saw.
+- (void)wbPartsSeen:(std::uint64_t)partsChange;
 @end
 
 namespace wb::native::detail::mac {
@@ -338,12 +340,13 @@ struct Live {
 namespace {
 
 // A new element for a node, with the node's current name and states recorded (TitleChanged,
-// ValueChanged and RowExpanded compare).
+// ValueChanged and RowExpanded compare), and its partsChange (its actions carry it).
 WBMacAccessElement* newElement(WBMacAccessOwner* owner, WindowId w, AccessNodeId nodeId, AccessTree* tree) {
   WBMacAccessElement* e = [[WBMacAccessElement alloc] initWithOwner:owner window:w node:nodeId];
   if (const AccessNode* n = tree ? tree->node(nodeId) : nullptr) {
     [e wbNameChanged:n->info.name];
     [e wbStatesChanged:n->info.states toggle:nullptr expanded:nullptr];
+    [e wbPartsSeen:n->partsChange];
   }
   return e;
 }
@@ -377,11 +380,12 @@ Live resolve(WBMacAccessOwner* owner, WindowId w, AccessNodeId nodeId) {
   return out;
 }
 
-// Requests the action at the node; whether the Context queued it.
-bool request(const Live& l, AccessAction action, AccessArgs args = {}) {
+// Requests the action at the node, for an element that last showed it at `partsSeen` (an element
+// kept from an older tree may stand for another row now: refused); whether the Context queued it.
+bool request(const Live& l, std::uint64_t partsSeen, AccessAction action, AccessArgs args = {}) {
   if (!l.node) return false;
   const AccessNodeId target = l.node->id;
-  return l.ctx->requestAccessibilityAction(target, action, std::move(args));
+  return l.ctx->requestAccessibilityAction(target, action, std::move(args), partsSeen);
 }
 
 // Whether `node` is `ancestor` or under it.
@@ -694,6 +698,9 @@ void unwrapClass(Class cls) {
   BOOL _named;
   wb::AccessStates _seenStates;  // the states VoiceOver last saw (wbStatesChanged:)
   BOOL _stated;
+  // The node's AccessNode::partsChange when the element was made or VoiceOver last read its label
+  // or value (wbPartsSeen:).
+  std::uint64_t _partsSeen;
 }
 
 - (instancetype)initWithOwner:(WBMacAccessOwner*)owner window:(wb::WindowId)window node:(wb::AccessNodeId)node {
@@ -706,6 +713,10 @@ void unwrapClass(Class cls) {
     _stated = NO;
   }
   return self;
+}
+
+- (void)wbPartsSeen:(std::uint64_t)partsChange {
+  _partsSeen = partsChange;
 }
 
 - (BOOL)wbNameChanged:(const std::string&)name {
@@ -758,6 +769,7 @@ void unwrapClass(Class cls) {
 
 - (NSString*)accessibilityLabel {
   const wb::native::detail::mac::Live l = [self wbLive];
+  if (l.node) _partsSeen = l.node->partsChange;
   return l.node && !l.node->info.name.empty() ? nsString(l.node->info.name) : nil;
 }
 
@@ -789,6 +801,7 @@ void unwrapClass(Class cls) {
 - (id)accessibilityValue {
   const wb::native::detail::mac::Live l = [self wbLive];
   if (!l.node) return nil;
+  _partsSeen = l.node->partsChange;
   const wb::AccessInfo& info = l.node->info;
   // A checkbox's AXValue: 0 off, 1 on, 2 mixed.
   if (info.states.checkable) return @(info.states.mixed ? 2 : info.states.checked ? 1 : 0);
@@ -985,20 +998,20 @@ void unwrapClass(Class cls) {
   wb::AccessArgs args;
   args.selectionStart = bytes.start;
   args.selectionEnd = bytes.end;
-  wb::native::detail::mac::request(l, wb::AccessAction::SetSelection, std::move(args));
+  wb::native::detail::mac::request(l, _partsSeen, wb::AccessAction::SetSelection, std::move(args));
 }
 
 // ---- Actions ----
 
 - (BOOL)wbRequest:(wb::AccessAction)action {
-  return wb::native::detail::mac::request([self wbLive], action) ? YES : NO;
+  return wb::native::detail::mac::request([self wbLive], _partsSeen, action) ? YES : NO;
 }
 
 - (BOOL)accessibilityPerformPress {
   const wb::native::detail::mac::Live l = [self wbLive];
   if (!l.node) return NO;
   const std::optional<wb::AccessAction> action = wb::native::detail::iosActivateAction(l.node->info.actions);
-  return action && wb::native::detail::mac::request(l, *action) ? YES : NO;
+  return action && wb::native::detail::mac::request(l, _partsSeen, *action) ? YES : NO;
 }
 
 - (BOOL)accessibilityPerformIncrement {
@@ -1042,7 +1055,7 @@ void unwrapClass(Class cls) {
   if (![value isKindOfClass:[NSString class]]) return;
   wb::AccessArgs args;
   args.text = utf8String((NSString*)value);
-  wb::native::detail::mac::request([self wbLive], wb::AccessAction::SetText, std::move(args));
+  wb::native::detail::mac::request([self wbLive], _partsSeen, wb::AccessAction::SetText, std::move(args));
 }
 
 - (BOOL)isAccessibilitySelectorAllowed:(SEL)selector {

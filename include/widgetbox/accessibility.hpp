@@ -136,13 +136,21 @@ struct AccessNode {
     /// layout units (WorldScreen::setAccessibilityProjection); empty without a projection.
     Rect rect;
     std::vector<AccessNodeId> children;  ///< reading order
+    /// The widget's change counter when this was described: it moves on when one of the widget's part
+    /// numbers may name another part (a row was inserted), and 0 for a widget that keeps none. A
+    /// bridge that queues an action, or keeps node ids, gives it back with the action
+    /// (Context::requestAccessibilityAction), which is refused when the parts changed since. A new
+    /// counter alone is described again but is no change of the node.
+    std::uint64_t partsChange = 0;
 };
 
 /// What changed since the last flush, handed to AccessibilityBridge::accessibilityEvents.
 /// - TreeChanged: the children of `node` changed (a window's root itself when it is new, and
 ///   node {} when the window's root went: the window closed or its root was hidden).
 /// - NodeChanged: the node's description or rect changed. ValueChanged: only its value or range
-///   changed (at most once every 0.5 s of Context::time() per node; see Context).
+///   changed (at most once every 0.5 s of Context::time() per node; see Context). When only a
+///   widget's AccessNode::partsChange did, and the flush has no other event of its window but
+///   announcements, that widget's node gets a NodeChanged, so a kept copy of the tree is renewed.
 /// - FocusChanged: the window's focused node is now `node` ({}: none).
 /// - Announcement: `text` is to be spoken with `live` (Context::announce, or a live node).
 /// - ScreenChanged: the window's modal state changed (a modal opened or closed); node is the root.
@@ -209,7 +217,6 @@ private:
         Widget* widget = nullptr;  ///< the widget (a part's: its owner); null once destroyed
         double valueSentAt = -1e300;  ///< Context::time() of the last ValueChanged
         bool valuePending = false;    ///< a value change waits for the throttle
-        std::uint64_t partsChange = 0;  ///< a widget's: its accessibilityPartsChange() when described
     };
     struct IndexEntry {
         AccessNodeId id;

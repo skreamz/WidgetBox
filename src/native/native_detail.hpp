@@ -52,15 +52,18 @@ public:
     // active whatever the platform reports; false lifts the force (the report applies again).
     void forceScreenReader(bool on);
     // Any thread (Android's UI thread): an action a screen reader asked for, applied by the next
-    // poll() through Context::requestAccessibilityAction in the order posted.
-    void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args);
+    // poll() through Context::requestAccessibilityAction in the order posted. partsChange is the
+    // AccessNode::partsChange of the node the reader saw: an action on a part (a row, a cell) is
+    // refused when the parts changed since. It does not matter for a widget itself.
+    void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args, std::uint64_t partsChange = 0);
     // postAccessAction in two halves, for a caller that queues under a lock of its own (a UIA
     // provider, under its window's mutex, so nothing is queued after detach): queues the action
     // and returns the wake due, which the caller passes to callWake once it holds no lock (the
     // wake never runs under a lock: setWake's contract).
     [[nodiscard]] std::shared_ptr<const std::function<void()>> queueAccessAction(AccessNodeId node,
                                                                                  AccessAction action,
-                                                                                 AccessArgs args);
+                                                                                 AccessArgs args,
+                                                                                 std::uint64_t partsChange = 0);
     // Calls a wake queueAccessAction returned (null: none due).
     static void callWake(const std::shared_ptr<const std::function<void()>>& wake);
     // Android: the AccessOut whose snapshots the JNI natives read (android.cpp reaches it from
@@ -77,6 +80,7 @@ public:
         std::uint8_t action = 0;
         std::string text;
         int selectionStart = 0, selectionEnd = 0;
+        std::uint64_t partsChange = 0;
     };
     struct Taken {
         std::optional<float> textScale;

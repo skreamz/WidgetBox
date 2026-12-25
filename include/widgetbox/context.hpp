@@ -1399,6 +1399,10 @@ public:
     ///   performAccessibilityPartAction. A widget gone or awaiting removal by then is a no-op, as
     ///   is any action once the tree is freed. An action on an item view's row or cell follows it
     ///   until then, and is a no-op when it is gone or hidden.
+    /// - The overload with partsChange is for a caller that read the node earlier (a copy of the
+    ///   tree, an element kept from an older one): it gives the AccessNode::partsChange it read, and
+    ///   an action on a part is also refused when the parts changed since, even if they were
+    ///   described again. partsChange does not matter for a widget itself (part 0).
     /// - announce queues an Announcement for the next flush; with no tree it is dropped.
     /// - dumpAccessibilityTree describes the window into a temporary tree when none is active
     ///   (debugging); empty for an unknown window or one without a shown root.
@@ -1409,6 +1413,7 @@ public:
     bool screenReaderActive() const { return screenReaderActive_; }
     AccessTree* accessibilityTree() { return accessTree_.get(); }
     bool requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args = {});
+    bool requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args, std::uint64_t partsChange);
     void announce(std::string text, AccessLive live = AccessLive::Polite);
     std::string dumpAccessibilityTree(WindowId w) const;
     ///@}

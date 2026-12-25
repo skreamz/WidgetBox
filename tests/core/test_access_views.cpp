@@ -1109,6 +1109,48 @@ TEST_CASE("Activate and Focus stay on the table row they were asked for") {
     CHECK(f.body.current() == std::optional<ItemKey>{2});
 }
 
+TEST_CASE("an action read before the rows or columns changed is refused") {
+    const auto readAt = [](Fixture& f, AccessNodeId id) { return f.node(id).partsChange; };
+    TableFixture f;
+    const AccessNodeId cell = f.id(1, 1);
+    const auto asked = [&](std::uint64_t at, const char* text) {
+        return f.ctx.requestAccessibilityAction(cell, AccessAction::SetText, {text, 0, 0}, at);
+    };
+    std::uint64_t read = readAt(f, cell);
+    CHECK(read == f.node(idOf(f.body)).partsChange);
+    REQUIRE(asked(read, "one"));
+    f.frame();
+    CHECK(f.model->rows[1][1] == "one");
+    CHECK(readAt(f, cell) == read);  // a text is no change of the rows
+    const auto stale = [&] {
+        f.frame();
+        f.frame();
+        const bool refused = !asked(read, "no");
+        read = readAt(f, cell);
+        return refused;
+    };
+    insertRow(*f.model, 0, "0");
+    CHECK(stale());
+    f.table.moveColumn(1, 2);
+    CHECK(stale());
+    f.table.setSort(0, wb::SortOrder::Descending);
+    CHECK(stale());
+    f.frame();
+    CHECK(f.model->commits == std::vector<std::string>{"one"});
+    // The number does not matter for the widget itself.
+    CHECK(f.ctx.requestAccessibilityAction(idOf(f.body), AccessAction::Focus, {}, read + 1));
+    // An off-screen row, described on demand, has the counter too.
+    NamesFixture<wb::ListView> l;
+    l.names->setRows(std::vector<std::string>(500, "row"));
+    l.frame();
+    l.frame();
+    const std::uint64_t far = readAt(l, l.id(400));
+    CHECK(far != 0);
+    CHECK(l.ctx.requestAccessibilityAction(l.id(400), AccessAction::SetText, {"far", 0, 0}, far));
+    l.frame();
+    CHECK(l.names->at(400) == "far");
+}
+
 TEST_CASE("the text of a SetText on a row or cell is one line") {
     TableFixture f;
     REQUIRE(f.act(f.id(1, 1), AccessAction::SetText, "one\r\ntwo\tthree\x01"));

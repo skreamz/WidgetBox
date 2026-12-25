@@ -351,7 +351,7 @@ jboolean JNICALL a11yAction(JNIEnv* env, jclass, jlong ptr, jint id, jint action
   return withSnapshot<jboolean>(ptr, JNI_FALSE, [&](Shared& shared, const AccessSnapshot& snap) -> jboolean {
     std::optional<AccessRequest> request = androidActionRequest(snap, id, action, a, b, utf8);
     if (!request) return JNI_FALSE;
-    shared.postAccessAction(request->node, request->action, std::move(request->args));
+    shared.postAccessAction(request->node, request->action, std::move(request->args), request->partsChange);
     return JNI_TRUE;
   });
 }

@@ -199,15 +199,16 @@ void Shared::forceScreenReader(bool on) {
   callWake(wake);
 }
 
-void Shared::postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args) {
-  callWake(queueAccessAction(node, action, std::move(args)));
+void Shared::postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args, std::uint64_t partsChange) {
+  callWake(queueAccessAction(node, action, std::move(args), partsChange));
 }
 
 std::shared_ptr<const std::function<void()>> Shared::queueAccessAction(AccessNodeId node, AccessAction action,
-                                                                       AccessArgs args) {
+                                                                       AccessArgs args,
+                                                                       std::uint64_t partsChange) {
   std::lock_guard lock(mutex_);
   pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
-                             args.selectionStart, args.selectionEnd});
+                             args.selectionStart, args.selectionEnd, partsChange});
   return dueWake();
 }
 
@@ -333,10 +334,11 @@ bool Platform::poll() {
   if (t.reducedMotion) ctx_.setSystemReducedMotion(*t.reducedMotion);
   if (t.displayDensity) impl_->displayDensity = t.displayDensity;
   if (t.screenReader) ctx_.setScreenReaderActive(*t.screenReader);
-  // A node gone since the reader asked (or no tree any more) is not acted on.
+  // A node gone since the reader asked (or no tree any more) is not acted on, nor is a row or cell
+  // of a view whose rows or columns changed since the reader's snapshot.
   for (auto& a : t.accessActions)
     ctx_.requestAccessibilityAction({a.widget, a.part}, static_cast<AccessAction>(a.action),
-                                    AccessArgs{std::move(a.text), a.selectionStart, a.selectionEnd});
+                                    AccessArgs{std::move(a.text), a.selectionStart, a.selectionEnd}, a.partsChange);
   for (const auto& [id, rect] : t.keyboard)
     for (Window* w : ctx_.windows())
       if (w->id() == id) w->setKeyboardRect(rect);

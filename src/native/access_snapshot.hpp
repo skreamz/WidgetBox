@@ -34,6 +34,7 @@ namespace wb::native::detail {
 //     buildSnapshot is given, each edge rounded (a non-finite edge gives 0, and each edge is
 //     clamped to int).
 //   - children: their virtual ids, in reading order.
+//   - partsChange: the node's AccessNode::partsChange, which goes with an action on it.
 struct AccessSnapshotNode {
     int id = 0, parent = kAndroidHostViewId;
     AccessNodeId node;
@@ -41,6 +42,7 @@ struct AccessSnapshotNode {
     std::array<int, 4> rectPx{};
     std::vector<int> children;
     int selectionStart16 = -1, selectionEnd16 = -1;
+    std::uint64_t partsChange = 0;
 };
 
 // One window's nodes in preorder (nodes[0] is the root, a parent precedes its children and a later
@@ -90,6 +92,7 @@ struct AccessRequest {
     AccessNodeId node;
     AccessAction action = AccessAction::Activate;
     AccessArgs args;
+    std::uint64_t partsChange = 0;  // the snapshot node's
 };
 
 // The request of an AccessibilityNodeProvider.performAction (Android's UI thread) for the node

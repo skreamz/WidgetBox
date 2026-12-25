@@ -187,7 +187,7 @@ HRESULT postAction(UiaWindow& w, int id, bool UiaPatterns::*pattern, AccessActio
         if (const HRESULT hr = findLocked(w, id, f); FAILED(hr)) return hr;
         if (!f.node) return kGone;
         if (pattern && !(uiaPatterns(f.node->info).*pattern)) return kInvalidOperation;
-        wake = w.shared->queueAccessAction(f.node->node, action, std::move(args));
+        wake = w.shared->queueAccessAction(f.node->node, action, std::move(args), f.node->partsChange);
     }
     Shared::callWake(wake);
     return S_OK;

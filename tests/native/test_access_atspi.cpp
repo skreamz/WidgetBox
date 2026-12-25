@@ -1207,6 +1207,66 @@ TEST_CASE("AT-SPI editable text of a list's row and a table's cell") {
     }
 }
 
+TEST_CASE("AT-SPI: an action on a row is refused once the rows changed") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    const auto others = std::make_shared<StringListModel>(std::vector<std::string>{"x", "y"});
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(names);
+    list.setEditable(true);
+    auto& other = at(rig.canvas.add<ListView>(), 0, 120);
+    other.layout().preferred = Size{200, 100};
+    other.setModel(others);
+    std::vector<ItemKey> activated;
+    list.activated.connect([&](ItemKey k) { activated.push_back(k); });
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    // An action is posted before its call is answered, so it waits for the next poll().
+    const auto write = [&](std::string_view name, const char* text) {
+        const std::string path = rig.pathOf(name);
+        REQUIRE_FALSE(path.empty());
+        REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [&](dbus::Writer& w) { w.str(text); }));
+    };
+    const auto describe = [&] {  // a frame without its poll()
+        rig.ctx.update(0);
+        rig.ctx.render();
+    };
+
+    // An unchanged view: accepted.
+    write("b", "B");
+    rig.frame();
+    CHECK(names->at(1) == "B");
+    rig.frame();
+
+    // A row inserted and described since: refused.
+    write("B", "no");
+    REQUIRE(c.boolean(rig.pathOf("B"), "org.a11y.atspi.Action", "DoAction", [](dbus::Writer& w) { w.i32(0); }));
+    REQUIRE(c.boolean(rig.pathOf("B"), "org.a11y.atspi.Component", "GrabFocus", {}));
+    names->insert(0, "0");
+    describe();
+    rig.frame();
+    rig.frame();
+    CHECK(names->at(1) == "a");
+    CHECK(names->at(2) == "B");
+    CHECK(activated.empty());
+    CHECK_FALSE(list.current());
+
+    // A change in another view: accepted.
+    write("a", "A");
+    others->insert(0, "w");
+    describe();
+    rig.frame();
+    CHECK(names->at(1) == "A");
+}
+
 TEST_CASE("AT-SPI text: a label's name, and nodes without the interfaces") {
     if (!haveBus()) return;
     AtspiBusGuard guard(dbus::sessionAddress());

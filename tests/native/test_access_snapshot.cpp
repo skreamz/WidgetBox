@@ -24,7 +24,9 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/list_view.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -465,6 +467,110 @@ TEST_CASE("the Platform applies the reader state and actions at poll") {
     CHECK(clicks == 1);
     p.setWake(nullptr);
     ctx.setAccessibilityBridge(nullptr);
+}
+
+// A reader's action goes through a snapshot, and is requested by the host later.
+TEST_CASE("a snapshot's action on a row is refused once the rows changed") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    const auto others = std::make_shared<StringListModel>(std::vector<std::string>{"x", "y"});
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(names);
+    list.setEditable(true);
+    auto& other = at(f.canvas.add<ListView>(), 0, 120);
+    other.layout().preferred = Size{200, 100};
+    other.setModel(others);
+    f.activate();
+    f.frame();
+    f.frame();
+    nd::Shared& shared = nd::PlatformAccess::shared(f.platform);
+    // SetText on row `row`, as Android's performAction maps it against the latest snapshot.
+    const auto request = [&](std::uint32_t row, std::string_view text) {
+        const auto s = f.snap();
+        const auto r = nd::androidActionRequest(*s, nodeOf(*s, {list.serial(), row + 1}).id,
+                                                static_cast<int>(nd::android_action::kSetText), -1, -1, text);
+        REQUIRE(r);
+        return *r;
+    };
+    const auto post = [&](const nd::AccessRequest& r) {
+        shared.postAccessAction(r.node, r.action, r.args, r.partsChange);
+    };
+    const auto all = [&] {
+        std::vector<std::string> out;
+        for (std::size_t i = 0; i < names->rowCount(); ++i) out.push_back(names->at(i));
+        return out;
+    };
+    using Names = std::vector<std::string>;
+
+    // An unchanged view: accepted.
+    post(request(1, "B"));
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"a", "B", "c"});
+    f.frame();
+
+    // A row inserted and described since: refused, in the queue or not yet in it.
+    const nd::AccessRequest held = request(1, "no");
+    post(held);
+    names->insert(0, "0");
+    f.frame();
+    REQUIRE(nodeOf(*f.snap(), {list.serial(), 2}).info.name == "a");
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"0", "a", "B", "c"});
+    post(held);
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"0", "a", "B", "c"});
+
+    // The new snapshot's: accepted; so is one while another view changes.
+    post(request(1, "A"));
+    others->insert(0, "w");
+    f.frame();
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"0", "A", "B", "c"});
+
+    // The view itself takes its actions whatever its rows did.
+    const auto s = f.snap();
+    const nd::AccessSnapshotNode& view = nodeOf(*s, idOf(list));
+    REQUIRE(view.info.actions.has(AccessAction::Focus));
+    shared.postAccessAction(view.node, AccessAction::Focus, {}, view.partsChange);
+    names->insert(0, "-");
+    f.frame();
+    f.platform.poll();
+    f.frame();
+    CHECK(list.hasFocus());
+}
+
+TEST_CASE("a snapshot is renewed when only the rows' identity changed") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"same", "same", "same"});
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(names);
+    list.setEditable(true);
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto before = f.snap();
+    names->move(0, 1, 2);  // reads the same
+    f.frame();
+    const auto s = f.snap();
+    const nd::AccessSnapshotNode& row = nodeOf(*s, {list.serial(), 2});
+    CHECK(row.partsChange != nodeOf(*before, {list.serial(), 2}).partsChange);
+    nd::PlatformAccess::shared(f.platform).postAccessAction(row.node, AccessAction::SetText, {"new", 0, 0},
+                                                            row.partsChange);
+    f.platform.poll();
+    f.frame();
+    CHECK(names->at(1) == "new");
+    // Nothing changed: the snapshot stays.
+    f.frame();
+    const auto kept = f.snap();
+    list.invalidatePaint();
+    f.frame();
+    CHECK(f.snap() == kept);
 }
 
 TEST_CASE("snapshots are published and read across threads") {
