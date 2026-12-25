@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -137,6 +139,61 @@ struct CountingTree : wb::TreeModel {
         return "Item " + std::to_string(item);
     }
     void zero() const { childCountCalls = childCalls = hasChildrenCalls = textCalls = 0; }
+};
+
+// A host's own tree. With `split` it reports a move as a removal and an insertion of the same id.
+struct NamedTree : wb::TreeModel {
+    std::unordered_map<ItemKey, std::vector<ItemKey>> kids;
+    std::unordered_map<ItemKey, std::string> names;
+    bool split = false;
+
+    std::size_t childCount(ItemKey parent) const override {
+        const auto it = kids.find(parent);
+        return it == kids.end() ? 0 : it->second.size();
+    }
+    ItemKey child(ItemKey parent, std::size_t index) const override { return kids.at(parent).at(index); }
+    std::string text(ItemKey item, std::size_t) const override { return names.at(item); }
+
+    std::pair<ItemKey, std::size_t> placeOf(ItemKey item) const {
+        for (const auto& [parent, list] : kids)
+            for (std::size_t i = 0; i < list.size(); ++i)
+                if (list[i] == item) return {parent, i};
+        FAIL("no such item");
+        return {};
+    }
+    ItemKey add(ItemKey parent, std::string name, std::size_t index = wb::Widget::npos) {
+        const ItemKey id = names.size() + 1;
+        names[id] = std::move(name);
+        put(id, parent, std::min(index, kids[parent].size()));
+        return id;
+    }
+    void remove(ItemKey item) {
+        const auto [parent, index] = take(item);
+        childrenRemoved.emit(parent, index, 1);
+    }
+    void move(ItemKey item, ItemKey to, std::size_t index) {
+        const auto [parent, old] = take(item);
+        if (split) childrenRemoved.emit(parent, old, 1);
+        index = std::min(index, kids[to].size());
+        if (split) {
+            put(item, to, index);
+            return;
+        }
+        kids[to].insert(kids[to].begin() + static_cast<std::ptrdiff_t>(index), item);
+        childMoved.emit(parent, old, to, index);
+    }
+
+private:
+    std::pair<ItemKey, std::size_t> take(ItemKey item) {
+        const auto place = placeOf(item);
+        std::vector<ItemKey>& list = kids[place.first];
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(place.second));
+        return place;
+    }
+    void put(ItemKey item, ItemKey parent, std::size_t index) {
+        kids[parent].insert(kids[parent].begin() + static_cast<std::ptrdiff_t>(index), item);
+        childrenInserted.emit(parent, index, 1);
+    }
 };
 
 }  // namespace
@@ -1105,4 +1162,115 @@ TEST_CASE("a host model that cannot tell keeps unshown expansion and dragged key
     f.store->remove(f.A3);
     f.ctx.update(0);
     CHECK(f.tree.isExpanded(f.A3));
+}
+
+TEST_CASE("rows stay findable when an expanding handler changes the model") {
+    // How the children of P come to be read while its rows show, and whose expanding handler
+    // makes the change.
+    struct Read {
+        std::string name;
+        bool insert;  // an item with remembered expansion moves into P, else expand(P, true)
+        std::string from;
+    };
+    const Read reads[] = {{"an insert into P", true, "x"}, {"expand(P, true)", false, "P"}, {"expand(P, true)", false, "c"}};
+    using Id = std::function<ItemKey(const std::string&)>;  // an item by its name
+    struct Change {
+        std::string name;
+        std::function<void(NamedTree&, const Id&)> run;
+        std::string newParent = {};  // of b, when it moves to another shown parent
+    };
+    const Change changes[] = {
+        {"b moves above, into Q", [](NamedTree& m, const Id& id) { m.move(id("b"), id("Q"), 0); }, "Q"},
+        {"b moves above, to the top level", [](NamedTree& m, const Id& id) { m.move(id("b"), wb::kRootItem, 0); }},
+        {"b moves below, into Low", [](NamedTree& m, const Id& id) { m.move(id("b"), id("Low"), 0); }, "Low"},
+        {"b moves within P", [](NamedTree& m, const Id& id) { m.move(id("b"), id("P"), 0); }},
+        {"b is removed", [](NamedTree& m, const Id& id) { m.remove(id("b")); }},
+        {"an insert above, into Q", [](NamedTree& m, const Id& id) { m.add(id("Q"), "new", 0); }},
+        {"an insert above, at the top level", [](NamedTree& m, const Id&) { m.add(wb::kRootItem, "new", 0); }},
+        {"a removal above, from Q", [](NamedTree& m, const Id& id) { m.remove(id("q0")); }},
+        {"a removal above, at the top level", [](NamedTree& m, const Id& id) { m.remove(id("Q")); }},
+        {"an item above moves into P", [](NamedTree& m, const Id& id) { m.move(id("q0"), id("P"), 1); }},
+    };
+    for (const Read& read : reads)
+        for (const Change& change : changes)
+            for (const bool split : {false, true}) {
+                CAPTURE(read.name);
+                CAPTURE(read.from);
+                CAPTURE(change.name);
+                CAPTURE(split);
+                wb::Context ctx;
+                wb::Window& win = ctx.createWindow({.size{300, 80}});  // four rows: the rest scroll
+                auto model = std::make_shared<NamedTree>();
+                model->split = split;
+                const Id id = [&](const std::string& name) {
+                    for (const auto& [k, n] : model->names)
+                        if (n == name) return k;
+                    return wb::kRootItem;
+                };
+                model->add(wb::kRootItem, "Top");
+                model->add(model->add(wb::kRootItem, "Q"), "q0");
+                const ItemKey p = model->add(wb::kRootItem, "P");
+                model->add(p, "a");
+                model->add(model->add(p, "b"), "b0");
+                model->add(model->add(p, "c"), "c0");
+                model->add(model->add(wb::kRootItem, "Low"), "l0");
+                const ItemKey x = model->add(model->add(wb::kRootItem, "Shut"), "x");
+                model->add(x, "x0");
+                TreeView& tree = win.root().add<TreeView>();
+                tree.setRowHeight(20);
+                tree.setSelectionMode(SelectionMode::Multi);
+                tree.setModel(model);
+                for (const char* open : {"Q", "P", "b", "c", "Low", "x"}) tree.expand(id(open));
+                ctx.update(0);
+                REQUIRE(tree.count() == 12);
+
+                bool done = false;
+                tree.onExpanding([&](ItemKey k) {
+                    if (k != id(read.from) || done) return;
+                    done = true;
+                    change.run(*model, id);
+                    // Already on its new row while P is still being read.
+                    if (!change.newParent.empty()) CHECK(tree.parentOf(id("b")) == id(change.newParent));
+                });
+                if (read.insert) {
+                    model->move(x, p, wb::Widget::npos);  // hidden until now: its expansion is remembered
+                } else {
+                    tree.expand(p, true);
+                }
+                REQUIRE(done);
+
+                // What the model shows, walked through the expanded items.
+                std::vector<std::pair<ItemKey, std::size_t>> want;
+                const std::function<void(ItemKey, std::size_t)> walk = [&](ItemKey parent, std::size_t depth) {
+                    for (std::size_t i = 0; i < model->childCount(parent); ++i) {
+                        const ItemKey k = model->child(parent, i);
+                        want.emplace_back(k, depth);
+                        if (tree.isExpanded(k)) walk(k, depth + 1);
+                    }
+                };
+                walk(wb::kRootItem, 0);
+                CHECK(tree.isExpanded(p));
+                REQUIRE(tree.count() == want.size());
+                for (std::size_t i = 0; i < want.size(); ++i) {
+                    const auto [k, depth] = want[i];
+                    CAPTURE(model->names.at(k));
+                    CHECK(tree.keyOfIndex(i) == k);
+                    CHECK(tree.depthOf(k) == depth);
+                    CHECK(tree.parentOf(k) == model->placeOf(k).first);
+                    // Its row can be made current, selected and scrolled to by its key.
+                    CHECK(tree.setCurrent(k));
+                    CHECK(tree.currentIndex() == i);
+                    ItemSelection s;
+                    s.add(k, k);
+                    tree.setSelection(s);
+                    if (tree.currentIndex()) tree.scrollToIndex(*tree.currentIndex());
+                    ctx.update(0);
+                    const ViewItem* item = tree.itemAt(i);
+                    REQUIRE(item);
+                    CHECK(item->text() == model->names.at(k));
+                    CHECK(item->isSelected());
+                    CHECK(item->isCurrent());
+                    CHECK(tree.bounds().intersect(item->bounds()).h == doctest::Approx(20));
+                }
+            }
 }

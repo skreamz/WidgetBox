@@ -290,7 +290,14 @@ private:
     void spliceIn(std::size_t at, std::vector<Row>&& rows);
     /// Removes rows [first, last), dropping their keys from the map (and, with `forget`, from
     /// the expansion set) and the selection. May run user code (ItemView's signals).
-    void spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget);
+    /// `disturbs` false: builds in progress go on (they read these rows' items after this).
+    void spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget,
+                   bool disturbs = true);
+    /// The rows under a parent whose children are being read, when one of them left it: which one
+    /// is not known from its index (the rows lack the items being read), and it may show again
+    /// elsewhere at once, so all go before that. A key has one row at a time. The reader shows
+    /// the children again. May run user code.
+    void dropChildRows(ItemKey parent);
     void refreshBranch(std::size_t row);
     ViewItem::Branch branchOf(const Row& r) const;
     /// Whether row `index` has children: its cached kids, else the model's hasChildren (user

@@ -190,7 +190,10 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
     requestPrune();
     const Scope scope(*this);
     if (announced_ != parent) changed();
-    if (inserting_.contains(parent)) return;  // read again whole by the inserter
+    if (inserting_.contains(parent)) {
+        dropChildRows(parent);  // read again whole by the inserter
+        return;
+    }
     std::size_t prow = npos;
     std::uint32_t depth = 0;
     if (parent != kRootItem) {
@@ -202,6 +205,7 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
             // Collapsed: whether it still has children is read at its next bind.
             rows_[prow].kids = Kids::Unknown;
             itemsChanged(prow, 1);
+            if (opening_.contains(parent)) dropChildRows(parent);  // being read again whole
             return;
         }
     }
@@ -214,6 +218,20 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
         refreshBranch(prow);
     }
     if (b > a) spliceOut(a, b, std::nullopt, true);
+}
+
+void TreeView::dropChildRows(ItemKey parent) {
+    std::size_t first = 0, last = rows_.size();
+    std::optional<std::size_t> currentTo;
+    if (parent != kRootItem) {
+        const auto r = indexOfKey(parent);
+        if (!r) return;
+        first = *r + 1;
+        last = subtreeEnd(*r);
+        currentTo = *r;
+    }
+    // The announced item's own children disturb no build (a lazy model may refill them).
+    spliceOut(first, last, currentTo, false, announced_ != parent);
 }
 
 bool TreeView::childrenShown(ItemKey parent, std::size_t& row) const {
@@ -229,10 +247,11 @@ void TreeView::onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParen
     if (!model_) return;
     const Scope scope(*this);
     if (announced_ != oldParent || announced_ != newParent) changed();
-    if (inserting_.contains(oldParent) || inserting_.contains(newParent)) {
+    if (inserting_.contains(oldParent) || inserting_.contains(newParent) || opening_.contains(oldParent)) {
         // A parent being read is read again whole by its reader: handled as remove and insert.
-        onRemoved(oldParent, oldIndex, 1);
-        if (!lost(Watch{window(), model_.get()})) onInserted(newParent, newIndex, 1);
+        const Watch w{window(), model_.get()};
+        onRemoved(oldParent, oldIndex, 1);  // may run user code (the signals)
+        if (!lost(w)) onInserted(newParent, newIndex, 1);
         return;
     }
     std::size_t oldRow = npos, newRow = npos;
@@ -351,7 +370,8 @@ void TreeView::spliceIn(std::size_t at, std::vector<Row>&& rows) {
     itemsInserted(at, n);
 }
 
-void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget) {
+void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget,
+                         bool disturbs) {
     if (first >= last) return;
     std::vector<ItemKey> keys;
     keys.reserve(last - first);
@@ -365,7 +385,7 @@ void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std:
     }
     rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(first), rows_.begin() + static_cast<std::ptrdiff_t>(last));
     validBelow_ = std::min(validBelow_, first);
-    changed();
+    if (disturbs) changed();
     if (forget) dragKeysRemoved(keys);  // gone from the model (a collapse keeps them)
     itemsRemoved(first, last - first, keys, currentTo);  // may run user code (the signals)
 }
