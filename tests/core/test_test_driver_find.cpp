@@ -474,6 +474,25 @@ TEST_CASE("test driver finds what a reader can") {
     }
 }
 
+TEST_CASE("the driver's tree is of this moment, as find is") {
+    Fixture f;
+    auto& label = f.add<wb::Label>({10, 10, 100, 20}, "Before");
+    f.ctx.update(0);
+    f.ctx.setAccessibilityBridge(&f.bridge);
+    f.ctx.setScreenReaderActive(true);
+    f.ctx.update(0);
+    REQUIRE(has(f.ui.tree(), "Text \"Before\""));
+    label.setText("After");
+    CHECK(f.ui.find("After").widget() == &label);
+    CHECK(has(f.ui.tree(), "Text \"After\""));
+    CHECK_FALSE(has(f.ui.tree(), "Before"));
+    // The reader's own tree waits for the update.
+    CHECK(has(f.ctx.dumpAccessibilityTree(f.win.id()), "Before"));
+    f.bridge.clear();
+    f.ctx.update(0);
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::NodeChanged, {label.serial(), 0}) == 1);
+}
+
 TEST_CASE("a found row follows its data") {
     Fixture f;
     const auto model = songs(100);

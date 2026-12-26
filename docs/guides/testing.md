@@ -138,7 +138,7 @@ CHECK(ui.exists("Opens another file"));
 - `waitUntil(condition, timeout, what)` runs frames until the condition holds. The timeout is 5 seconds unless you give one. When it runs out, the call throws, and the error says `what` you waited for.
 - `wait(0)` runs one update in which no time passes.
 
-A click, a key or the wheel ends a tooltip. It shows again only after the mouse has left the widget and come back, so `hover` something else first.
+A click, a key or the wheel ends a tooltip. It shows again only after the mouse has left the widget, or the spot in it that the tooltip belongs to (such as one tab of a `TabBar`), and come back, so `hover` something else first.
 
 A few other calls let time pass when they need it: those that wait for a moving widget, and the touch calls in the next section.
 

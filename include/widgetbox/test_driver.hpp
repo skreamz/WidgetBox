@@ -173,7 +173,8 @@ public:
     void rightClick(const TestTarget& at, Modifiers mods = {});
     /// Moves the mouse there. When it comes from elsewhere, the widget's tooltip shows after wait(1).
     /// As for a user, a click, a key or the wheel ends it, and it shows again only once the mouse has
-    /// left and come back: hover something else first. The widget may be disabled: the mouse goes
+    /// left the widget, or the spot in it that the tooltip belongs to (Widget::tooltipAt, such as a
+    /// tab's), and come back: hover something else first. The widget may be disabled: the mouse goes
     /// there, but the window gives a disabled widget no hover and so no tooltip of its own.
     void hover(const TestTarget& at);
     /// Moves the mouse there and holds the button down, until release. With a count of 2, a click
@@ -255,8 +256,9 @@ public:
     /// effect from the next frame.
     void setFrame(std::function<void(double)> frame);
 
-    /// The window's accessibility tree as text (Context::dumpAccessibilityTree), to print when a
-    /// test fails.
+    /// The window's accessibility tree as text, to print when a test fails: in the form of
+    /// Context::dumpAccessibilityTree, but always as the window is now, as find sees it, also while
+    /// a screen reader is active.
     std::string tree() const;
 
 private:

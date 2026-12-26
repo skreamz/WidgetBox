@@ -53,7 +53,7 @@ auto& volume = form.add<wb::Slider>(0.0f, 1.0f, 0.8f);
 volume.setLabeledBy(&title);
 ```
 
-The control's name is then the label's, read each time the control is described, so it follows a changed or translated text. It wins over the control's own `label()` and text; `setAccessibleName` on the control wins over it, and a label with an empty name leaves the control its own. One label may name several controls, and `setLabeledBy(nullptr)` or destroying the label ends the link. The link is for names only: a click on the label does not focus the control. A `DragLabel` links its `NumberField` by itself, unless you set another label.
+The control's name is then the label's, read each time the control is described, so it follows a changed or translated text. It wins over the control's own `label()` and text; `setAccessibleName` on the control wins over it, and a label with an empty name leaves the control its own. One label may name several controls, and `setLabeledBy(nullptr)` or destroying the label ends the link. For a `TableView` link its body, as above: `table.body().setLabeledBy(&title)`. The link is for names only: a click on the label does not focus the control. A `DragLabel` links its `NumberField` by itself, unless you set another label.
 
 A screen reader is also told which node the label is, where the platform has such a relation (section 9). It is not when the label did not give the name, or has no node in the control's window (it is hidden, or in another window): the control then has the name alone.
 

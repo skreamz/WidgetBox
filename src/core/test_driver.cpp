@@ -1071,8 +1071,8 @@ void TestDriver::setFrame(std::function<void(double)> frame) {
 }
 
 std::string TestDriver::tree() const {
-    window();
-    return ctx_->dumpAccessibilityTree(id_);
+    // Described afresh, as find does: a reader's tree is as old as the last update.
+    return Described(*ctx_, window()).tree.dump(id_);
 }
 
 }  // namespace wb
