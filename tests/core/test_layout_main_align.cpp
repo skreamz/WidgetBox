@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -428,6 +430,76 @@ TEST_CASE("main align in an infinite rect is Start") {
             // The shared arrange has no end to align to.
             wb::detail::arrangeBoxChildren(*s.box, s.vertical, r, 10, mode);
             for (std::size_t i = 0; i < 3; ++i) CHECK(s.at(i) == 50.f * static_cast<float>(i));
+        }
+    }
+}
+
+TEST_CASE("main align space between never passes the trailing edge nor overlaps") {
+    std::srand(1);
+    for (int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        float past = -1, overlap = -1;
+        for (int run = 0; run < 1500; ++run) {
+            Strip s(kind, 100, 0, 0, {20, 20, 20, 20});
+            float sum = 0;
+            for (Fixed* k : s.kids) {
+                const float size = 10 + static_cast<float>(std::rand() % 2000) * 0.01f;
+                k->s = {size, size};
+                sum += size;
+            }
+            const float from = static_cast<float>(std::rand() % 30) * 0.33f;
+            const float outer = sum + static_cast<float>(std::rand() % 60) * 0.001f;
+            wb::detail::arrangeBoxChildren(*s.box, s.vertical, s.vertical ? wb::Rect{0, from, 200, outer}
+                                                                          : wb::Rect{from, 0, outer, 200},
+                                           0, wb::MainAlign::SpaceBetween);
+            past = std::max(past, s.end(3) - (from + outer));
+            for (std::size_t i = 1; i < 4; ++i) overlap = std::max(overlap, s.end(i - 1) - s.at(i));
+        }
+        CHECK(past < 0.0001f);
+        CHECK(overlap < 0.0001f);
+    }
+}
+
+TEST_CASE("main align places a child with an aspect ratio in its slot") {
+    for (int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        Strip s(kind, 300, 0, 10, {40, 40, 40});
+        // A Row 200 across gives the ratio box its height, a Column its width: 40 x 20 or 20 x 40.
+        wb::LayoutParams& lp = s.kids[1]->layout();
+        lp.aspectRatio = s.vertical ? 0.5f : 2.f;
+        lp.crossAlign = wb::Align::Start;
+        (s.vertical ? lp.preferred.h : lp.preferred.w) = 40.f;
+        const Expected want[] = {{wb::MainAlign::Start, 0, 50, 100},
+                                 {wb::MainAlign::Center, 80, 130, 180},
+                                 {wb::MainAlign::End, 160, 210, 260},
+                                 {wb::MainAlign::SpaceBetween, 0, 130, 260}};
+        for (const Expected& e : want) {
+            CAPTURE(static_cast<int>(e.align));
+            s.align(e.align);
+            CHECK(s.at(0) == e.a);
+            CHECK(s.at(1) == e.b);
+            CHECK(s.end(1) == e.b + 40);
+            CHECK(s.at(2) == e.c);
+            const wb::Rect b = s.kids[1]->bounds();
+            CHECK((s.vertical ? b.w : b.h) == 20);
+        }
+    }
+}
+
+TEST_CASE("main align with an aspect child that overflows is Start") {
+    for (int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        Strip s(kind, 60, 0, 10, {40, 40, 40});
+        s.kids[1]->layout().aspectRatio = 1.f;
+        for (Fixed* k : s.kids) (s.vertical ? k->layout().minSize.h : k->layout().minSize.w) = 40.f;
+        s.align(wb::MainAlign::Start);
+        const float at[] = {s.at(0), s.at(1), s.at(2)};
+        CHECK(at[0] == 0);
+        CHECK(s.end(2) > 60);
+        for (auto mode : kModes) {
+            CAPTURE(static_cast<int>(mode));
+            s.align(mode);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(s.at(i) == at[i]);
         }
     }
 }

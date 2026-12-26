@@ -252,17 +252,16 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, 
         float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
         // SpaceBetween: the children between take their share of the free space and are floored
-        // to a whole unit, but not into the child before. Its last child, and End's, is placed
+        // to a whole unit, but neither into the child before nor (a position just under a whole
+        // unit) past what leaves the ones after it their room. Its last child, and End's, is placed
         // back from the trailing edge, so no rounding is left there.
         float at = pos;
         const bool last = i + 1 == items.size();
-        if (toEnd && last) {
+        if (last && (toEnd || (between && i > 0))) {
             at = trailing - it.trail - it.size;
-        } else if (between && last && i > 0) {
-            at = std::max(trailing - it.trail - it.size, previousEnd + it.lead);
         } else if (between && i > 0) {
             const float share = free * static_cast<float>(i) / static_cast<float>(items.size() - 1);
-            at = std::max(std::floor(pos + share + kSlack), previousEnd + it.lead);
+            at = std::max(std::min(std::floor(pos + share + kSlack), pos + free), previousEnd + it.lead);
         }
         Rect out;
         if (aspectOf(lp) > 0.f) {
