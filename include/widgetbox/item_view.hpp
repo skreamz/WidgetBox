@@ -1287,7 +1287,7 @@ private:
     void checkReveal();
     void dropDoneReveal();
     /// A last step that did not move the view asks for no layout, which a pending reveal needs.
-    void scrollAnimationEnded() override;
+    void scrollAnimationRanOut() override;
     bool keepsGutterRoom(Size viewport) const override;
 
     std::shared_ptr<detail::ItemHeights> heights_;  ///< null: uniform rows, and nothing per row
@@ -1461,15 +1461,26 @@ private:
         RevealAlign align = RevealAlign::Nearest;
         bool animate = false;  ///< smooth scrolling may animate it
         std::optional<std::size_t> column{};  ///< of an edit: its cell is revealed, not the whole row
-        // Of a view that measures its rows, which places it again until the heights are known:
+        // Once an arrange began it. A view that measures its rows places it again until the heights
+        // are known, every other one while its animation runs:
         std::optional<RevealAlign> side{};  ///< Nearest: the end it came to
         bool started = false;               ///< an arrange placed it, or started the animation
         bool placed = false;                ///< an arrange has carried it out: it follows its row now
         bool moving = false;                ///< its animation ran after the last arrange, toward `heading`
         Vec2 heading{};
         bool done = false;                  ///< carried out; only this update still keeps to it
+        // Of a view that knows its heights, what `heading` was worked out from:
+        std::array<Rect, 2> place{};  ///< the row in the content, and the viewport's and the content's size
+        std::uint64_t gen = 0;        ///< gen_ at the last arrange that placed it
     };
     std::optional<Reveal> reveal_;
+    /// The box to reveal, in a content box: the row's or, for an edit, its cell's.
+    Rect revealBox(const Reveal& rv, Rect contentBox) const;
+    /// From arrange, in a view that knows its rows' heights: puts the reveal's row in its place, or
+    /// bends the animation under way there. False without one that can be carried out.
+    bool revealKnownRow(Rect r);
+    /// From afterLayout: drops a reveal whose animation is over, which has nothing left to follow.
+    void settleReveal();
     /// The offset that shows the reveal's row in the viewport v, for a content of size ext.
     Vec2 revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const;
     /// Records the reveal's key from its index (inserts and removes keep the index).

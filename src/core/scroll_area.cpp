@@ -192,7 +192,7 @@ bool ScrollArea::tick(float dt) {
         if (done) {
             anim_.reset();
             applyOffset(to);
-            scrollAnimationEnded();
+            scrollAnimationRanOut();
         } else {
             const float e = a.ease(a.elapsed / a.seconds);
             applyOffset(a.from + (to - a.from) * e);

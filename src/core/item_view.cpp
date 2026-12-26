@@ -593,18 +593,22 @@ Size ItemView::measure(Size available) {
     return {std::min(m.w + room.x, available.w), rows + room.y};
 }
 
-Vec2 ItemView::revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const {
-    Vec2 off = pendingScrollOffset();
-    // Measured from an offset inside the content (a pending FLT_MAX would swallow the row's
-    // position in float rounding).
-    off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
-    const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
-    Rect box = itemBox(rv.index, cb);
+Rect ItemView::revealBox(const Reveal& rv, Rect contentBox) const {
+    Rect box = itemBox(rv.index, contentBox);
     if (rv.column)
         if (const auto span = editorSpan(*rv.column)) {
             box.x += span->first;
             box.w = span->second;
         }
+    return box;
+}
+
+Vec2 ItemView::revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const {
+    Vec2 off = pendingScrollOffset();
+    // Measured from an offset inside the content (a pending FLT_MAX would swallow the row's
+    // position in float rounding).
+    off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
+    const Rect box = revealBox(rv, {v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)});
     if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
     if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, alignY);
     return off;
@@ -618,28 +622,61 @@ void ItemView::arrange(Rect r) {
         if (measuresRows()) rowsArranged();
         return;
     }
+    dropDoneReveal();
     if (heights_) {
         useRowHeight();
         applyAnchor();
     }
-    // A reveal waits for heights still to be asked for: afterLayout() arranges again.
-    if (reveal_ && !(heights_ && heights_->due > 0)) {
-        // Placed in the content viewport (the viewport less a scrollbar gutter's room).
-        const Rect v = contentViewportIn(r);
-        const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
-        // Kept until an arrange can carry it out: a viewport with a size, and the row there.
-        if (sized && reveal_->index < count_) {
-            const Reveal rv = *reveal_;
-            reveal_.reset();
-            useRowHeight();
-            const Vec2 off = revealOffsetOf(rv, v, contentExtent({v.w, kInf}), rv.align);
-            // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
-            if (rv.animate) setArrangeReveal(off);
-            else setArrangeOffset(off);
-        }
-    }
+    const bool placed = revealKnownRow(r);
     ScrollArea::arrange(r);
+    if (placed) {
+        // Only an animation leaves something to follow the row for.
+        reveal_->moving = scrollAnimating();
+        if (!reveal_->moving) reveal_.reset();
+    }
     if (heights_) settleAnchor();
+}
+
+bool ItemView::revealKnownRow(Rect r) {
+    // It waits for heights still to be asked for: afterLayout() arranges again. And it is kept until
+    // an arrange can carry it out: a viewport with a size, and the row there.
+    if (!reveal_ || reveal_->index >= count_ || (heights_ && heights_->due > 0)) return false;
+    // Placed in the content viewport (the viewport less a scrollbar gutter's room).
+    const Rect v = contentViewportIn(r);
+    if ((scrollsHorizontally() && !(v.w > 0)) || (scrollsVertically() && !(v.h > 0))) return false;
+    useRowHeight();
+    Reveal& rv = *reveal_;
+    const Size ext = contentExtent({v.w, kInf});
+    const std::array<Rect, 2> place{revealBox(rv, {0, 0, std::max(ext.w, v.w), std::max(ext.h, v.h)}),
+                                    Rect{v.w, v.h, ext.w, ext.h}};
+    // The offset is worked out again only when the row's place changed, so that the layouts a scroll
+    // makes on its way do not move its end by rounding.
+    if (!rv.started || place != rv.place) {
+        RevealAlign align = rv.side.value_or(rv.align);
+        if (align == RevealAlign::End && rv.side && place[0].h > v.h) align = RevealAlign::Start;
+        const Vec2 off = revealOffsetOf(rv, v, ext, align);
+        if (align == RevealAlign::Nearest) {
+            // One of the ends, found from where the view was when it was asked.
+            const float from = std::clamp(pendingScrollOffset().y, 0.f, std::max(0.f, ext.h - v.h));
+            if (off.y != from) rv.side = off.y < from ? RevealAlign::Start : RevealAlign::End;
+        }
+        rv.heading = off;
+        rv.place = place;
+    }
+    // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
+    if (rv.started && scrollAnimating()) bendScrollAnimation(rv.heading);
+    else if (rv.animate && !rv.started) setArrangeReveal(rv.heading);
+    else setArrangeOffset(rv.heading);
+    rv.started = rv.placed = true;
+    rv.gen = gen_;
+    return true;
+}
+
+void ItemView::settleReveal() {
+    if (measuresRows() || !reveal_ || !reveal_->started || scrollAnimating()) return;
+    if (behindModel() || (heights_ && heights_->due > 0)) return;  // another layout comes
+    if (reveal_->gen == gen_) reveal_.reset();
+    else invalidateLayout();  // the rows changed since: it lands once more, on its row
 }
 
 // Runs inside arrange and on every offset change: places, never binds.
@@ -679,6 +716,7 @@ void ItemView::afterLayout() {
     if (interrupted(gen_)) return;
     askHeights();  // user code
     if (interrupted(gen_)) return;
+    settleReveal();
     ScrollArea::afterLayout();  // the scrolled signal before the rows bind (P21)
     if (interrupted(gen_)) return;
     bindRows();

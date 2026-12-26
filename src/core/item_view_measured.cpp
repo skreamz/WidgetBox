@@ -166,8 +166,8 @@ void ItemView::dropDoneReveal() {
     if (scrollOffset() != clampOffset(reveal_->heading)) reveal_.reset();
 }
 
-void ItemView::scrollAnimationEnded() {
-    if (measuresRows() && reveal_) requestAfterLayout();  // checkReveal()
+void ItemView::scrollAnimationRanOut() {
+    if (reveal_) requestAfterLayout();  // checkReveal() or settleReveal()
 }
 
 void ItemView::heightsWillChange() {

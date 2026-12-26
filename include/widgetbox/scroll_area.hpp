@@ -466,7 +466,7 @@ private:
     int thumbDragEnd() const;
     /// Called when a scroll animation has run out (not when something stopped it). Runs no user
     /// code.
-    virtual void scrollAnimationEnded() {}
+    virtual void scrollAnimationRanOut() {}
     /// Bends a running scroll animation toward `target`: it goes on from where it is now, and
     /// lands there at the time it would have.
     void bendScrollAnimation(Vec2 target);
