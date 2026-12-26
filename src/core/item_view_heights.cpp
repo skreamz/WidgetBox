@@ -238,6 +238,10 @@ void ItemView::keysWillMove(ItemKey first, std::uint64_t n, bool changed) {
     if (heights_->due > 0) requestAfterLayout();
 }
 
+void ItemView::sortStaysOwed() {
+    if (heights_) heights_->sortOwed = true;
+}
+
 void ItemView::keepScrollOffset() {
     if (!heights_) return;
     takeAnchor();
@@ -347,6 +351,7 @@ void ItemView::heightsReordered() {
     ItemHeights& h = *heights_;
     const std::vector<ItemHeights::Row> old = std::exchange(h.rows, {});
     const detail::RowHeights was = std::exchange(h.index, {});
+    const bool sortOwed = std::exchange(h.sortOwed, false);
     // Where each key was: a table when the keys are row indices (or near), else a map.
     ItemKey top = 0;
     for (const ItemHeights::Row& r : old)
@@ -375,7 +380,7 @@ void ItemView::heightsReordered() {
         if (const std::size_t from = find(key); from != kNone) {
             now[from] = i;
             h.rows[i] = old[from];
-            h.rows[i].named = false;
+            h.rows[i].named = h.rows[i].named && sortOwed;
             heights[i] = was.height(from);
         } else {
             std::tie(h.rows[i], heights[i]) = newRow(h, key);

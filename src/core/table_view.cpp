@@ -219,6 +219,7 @@ void TableBody::sortRows() {
         // The model's rows are not the ones the keys name. The change the table has not applied
         // yet, or the reset that replaces it, sorts.
         sortOwed_ = true;
+        sortStaysOwed();
         itemsReordered(n);
         return;
     }
@@ -254,6 +255,7 @@ void TableBody::sortRows() {
         // so a row on screen is the one its key names. The next change sorts them.
         if (modelGen_ == gen && sorted_) {
             sortOwed_ = true;
+            sortStaysOwed();
             itemsReordered(n);  // user code
         }
         throw;

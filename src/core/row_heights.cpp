@@ -13,12 +13,12 @@ std::ptrdiff_t at(std::size_t i) { return static_cast<std::ptrdiff_t>(i); }
 
 // Which rows kept their order: those in one of the heaviest chains of rows that are in the same
 // order before and after. A row the change named weighs less than one it did not, however many it
-// named, so what moved is told from what it moved past.
-std::vector<bool> keptOrder(const std::vector<ItemHeights::Row>& rows, const std::vector<std::size_t>& now) {
+// named, so what moved is told from what it moved past. `same`: all of them did.
+std::vector<bool> keptOrder(const std::vector<ItemHeights::Row>& rows, const std::vector<std::size_t>& now, bool& same) {
     constexpr std::size_t kNone = ItemHeights::kNone;
     std::vector<bool> kept(rows.size());
     std::size_t last = 0, count = 0;
-    bool same = true;
+    same = true;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         kept[i] = now[i] != kNone;
         if (!kept[i]) continue;
@@ -147,24 +147,49 @@ void ItemHeights::reorderAnchor(const std::vector<Row>& old, const RowHeights& w
                                 double offset, double view) {
     if (!anchor || anchor->row == kNone) return;
     Anchor& a = *anchor;
-    if (a.open) {
+    bool same = true;
+    const std::vector<bool> stayed = keptOrder(old, now, same);
+    if (a.open && !same) {
         a.into = 0;  // the row after the place started the view
         a.open = false;
         a.before = 0;
     }
-    const std::vector<bool> stayed = keptOrder(old, now);
     std::size_t row = a.row;
-    if (!stayed[row]) {
-        const bool gone = now[row] == kNone;
-        const double top = was.offset(row) + std::min(a.into, static_cast<double>(was.height(row)));
-        do ++row;
-        while (row < old.size() && !stayed[row]);
-        // After a row that moved only one that shows takes over; after one that went, the next.
-        if (row >= old.size() || (!gone && was.offset(row) >= top + view)) {
+    if (a.open || now[row] == kNone) {
+        // The place of the removed rows is before the next row that kept its order.
+        for (std::size_t i = row; i > 0 && now[i - 1] == kNone; --i) ++a.before;
+        while (row < old.size() && !stayed[row]) ++row;
+        if (row >= old.size()) {
             holdOffset(offset);
             return;
         }
-        a.into = gone ? 0 : top - was.offset(row);
+        a.open = true;
+        a.row = now[row];
+        // The new rows there.
+        std::vector<bool> known(a.row);
+        for (const std::size_t i : now)
+            if (i < a.row) known[i] = true;
+        std::size_t added = 0;
+        while (added < a.row && !known[a.row - 1 - added]) ++added;
+        if (added > a.before) {
+            a.row -= added - a.before;
+            a.open = false;
+            a.before = 0;
+        } else {
+            a.before -= added;
+        }
+        return;
+    }
+    if (!stayed[row]) {
+        const double top = was.offset(row) + std::min(a.into, static_cast<double>(was.height(row)));
+        do ++row;
+        while (row < old.size() && !stayed[row]);
+        // Only a row that shows takes over.
+        if (row >= old.size() || was.offset(row) >= top + view) {
+            holdOffset(offset);
+            return;
+        }
+        a.into = top - was.offset(row);
     }
     a.row = now[row];
 }

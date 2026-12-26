@@ -1468,6 +1468,93 @@ TEST_CASE("a change of the first visible row of a sorted table keeps it unless t
     }
 }
 
+TEST_CASE("rows inserted where the first visible one of a sorted table was removed take its place") {
+    SortedRig f(80);
+    bool descending = false;
+    SUBCASE("ascending") {}
+    SUBCASE("descending") { descending = true; }
+    if (descending) f.table.setSort(0, wb::SortOrder::Descending);
+    f.scroll(20 * 35.5f + 5);  // the 21st row shown first, 5 of it out of view
+    const auto keyOf = [&](int shown) { return descending ? 79 - shown : shown; };
+    REQUIRE(near(f.topOf(keyOf(20)), -5));
+    const float before = f.table.body().scrollOffset().y;
+    std::vector<KeyedModel::Row>& rows = f.model->rows;
+    const auto at = [&](int key) {
+        return std::find_if(rows.begin(), rows.end(), [&](const KeyedModel::Row& r) { return r.key == key; }) - rows.begin();
+    };
+    const auto remove = [&](int key, int n) {
+        const auto i = at(key);
+        rows.erase(rows.begin() + i, rows.begin() + i + n);
+        f.model->rowsRemoved.emit(static_cast<std::size_t>(i), static_cast<std::size_t>(n));
+    };
+    // New rows with these keys at the model's end: only the sort says where they show.
+    const auto insert = [&](const std::vector<int>& keys) {
+        const std::size_t first = rows.size();
+        for (const int k : keys) rows.push_back({f.model->next++, k, k % 2 == 0 ? 30.f : 41.f});
+        f.model->rowsInserted.emit(first, keys.size());
+    };
+    const int k = keyOf(20);
+    SUBCASE("that row") {
+        remove(k, 1);
+        insert({k});
+        f.ctx.update(0);
+        CHECK(near(f.table.body().scrollOffset().y, before));
+        CHECK(near(f.topOf(f.model->next - 1), -5));
+        // In a later update the row that takes over is what stays.
+        remove(k, 1);
+        f.ctx.update(0);
+        CHECK(near(f.topOf(keyOf(21)), 0));
+        insert({k});
+        f.ctx.update(0);
+        CHECK(near(f.topOf(keyOf(21)), 0));
+    }
+    SUBCASE("a block around it") {
+        remove(k - 3, 7);
+        insert({k - 3, k - 2, k - 1, k, k + 1, k + 2, k + 3});
+        f.ctx.update(0);
+        CHECK(near(f.table.body().scrollOffset().y, before));
+    }
+    SUBCASE("a block around it, back one by one from the top") {
+        remove(k - 3, 7);
+        for (int i = 17; i <= 23; ++i) insert({keyOf(i)});
+        f.ctx.update(0);
+        CHECK(near(f.table.body().scrollOffset().y, before));
+    }
+    SUBCASE("a change of another row in between") {
+        remove(k, 1);
+        rows[static_cast<std::size_t>(at(keyOf(5)))].height += 9;
+        f.model->rowsChanged.emit(static_cast<std::size_t>(at(keyOf(5))), 1);
+        insert({k});
+        f.ctx.update(0);
+        CHECK(near(f.topOf(f.model->next - 1), -5));
+    }
+    SUBCASE("a row that lands elsewhere does not") {
+        remove(k, 1);
+        insert({keyOf(4)});
+        f.ctx.update(0);
+        CHECK(near(f.topOf(keyOf(21)), 0));
+    }
+}
+
+TEST_CASE("a sorted table behind its model still knows which row changed when it sorts") {
+    SortedRig f(80);
+    f.scroll(20 * 35.5f + 5);
+    const float next = f.topOf(21);
+    REQUIRE(near(f.topOf(20), -5));
+    std::vector<KeyedModel::Row>& rows = f.model->rows;
+    // Two inserts made before either is signalled: the table is behind in between.
+    rows.push_back({f.model->next++, 500, 30});
+    rows.push_back({f.model->next++, 501, 30});
+    f.model->rowsInserted.emit(80, 1);
+    std::swap(rows[20].key, rows[21].key);
+    // Row 20 is what the model says changed: it moves past row 21, which stays.
+    f.model->rowsChanged.emit(20, 1);
+    f.model->rowsInserted.emit(81, 1);
+    f.ctx.update(0);
+    REQUIRE(f.topOf(20) > f.topOf(21));
+    CHECK(near(f.topOf(21), next));
+}
+
 TEST_CASE("between a change above and the layout, positions name the rows on screen") {
     Fixture f(60);
     f.list.setSelectionMode(wb::SelectionMode::Single);

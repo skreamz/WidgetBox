@@ -64,6 +64,7 @@ struct ItemHeights {
     std::vector<Row> rows;   // as many as the index has
     std::size_t due = 0;     // how many rows are due
     bool asking = false;     // the function is being asked
+    bool sortOwed = false;   // the next reorder is not the sort that the named rows wait for
 
     // The heights of rows that left the view while the model still has their items (a collapsed
     // parent's), 0 for a plain one. Not used while in doubt: an item removed since may have given
@@ -76,7 +77,8 @@ struct ItemHeights {
     // - The first visible row stays where it is, whatever happens around it.
     // - When it is removed, its place is held open until the next arrange: rows inserted there
     //   take the places of the removed ones, in order, and the one that takes the anchor's is the
-    //   anchor. Until one does the row after the place starts the view.
+    //   anchor. Until one does the row after the place starts the view. A sort may put new rows
+    //   there too. A change of the order closes the place.
     // - When a reorder moves it among the rows that kept their order, the next visible row that
     //   kept it stays where it is instead.
     // - When there is no such row, the scroll offset stays.
@@ -98,8 +100,8 @@ struct ItemHeights {
     // The scroll offset is what stays: `offset`, the one the area has.
     void holdOffset(double offset);
     // The order changed: old row i is row now[i] (kNone: gone), its height in `was`, its books in
-    // `old`. Passes the anchor on when it has to; `offset` as for holdOffset, `view` the height of
-    // the viewport.
+    // `old`; rows that no old one became are new. Passes the anchor on when it has to; `offset` as
+    // for holdOffset, `view` the height of the viewport.
     void reorderAnchor(const std::vector<Row>& old, const RowHeights& was, const std::vector<std::size_t>& now,
                        double offset, double view);
 };

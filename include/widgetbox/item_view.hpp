@@ -243,11 +243,12 @@ struct ItemDelegate {
 ///   inserts, removals, moves): the offset moves with them in the same update, without an
 ///   animation, and scrolled is emitted. itemRect, indexAt and clicks go by the new places as soon
 ///   as the model has changed. When that row is removed, a row inserted in its place before the
-///   next layout takes over (a block that is removed and inserted again row for row), else the
-///   next row starts the view. When it is moved, or a sorted table's change moves it among the
-///   other rows, the next visible row that kept its order stays in place. When there is no such
-///   row (the model was cleared and filled again) the offset stays. A view at the top (offset 0)
-///   stays there. A sort by the user or the app, a reset and setScrollOffset keep the offset.
+///   next layout takes over (a block that is removed and inserted again row for row; in a sorted
+///   table, a new row that the sort puts there), else the next row starts the view. When it is
+///   moved, or a sorted table's change moves it among the other rows, the next visible row that
+///   kept its order stays in place. When there is no such row (the model was cleared and filled
+///   again) the offset stays. A view at the top (offset 0) stays there. A sort by the user or the
+///   app, a reset and setScrollOffset keep the offset.
 /// - PageDown goes to the last row that fits in the view wholly together with the current one, at
 ///   least one row on; PageUp does the same upwards. rowHeight() stays the uniform height, which
 ///   setVisibleRows counts in.
@@ -1136,6 +1137,9 @@ private:
     /// The same for the rows whose keys are in [first, first + n), for a sort that may move them;
     /// `changed`: their data did, so their heights are asked for again.
     void keysWillMove(ItemKey first, std::uint64_t n, bool changed);
+    /// The itemsReordered that follows only applies the order the rows have, and a sort is still to
+    /// come: the rows named for it stay named.
+    void sortStaysOwed();
     /// The rows are about to be sorted afresh: the scroll offset stays, not the first visible row.
     void keepScrollOffset();
     /// The rows [first, first + n) are about to leave (an itemsRemoved follows) while the model
