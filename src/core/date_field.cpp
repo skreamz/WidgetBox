@@ -123,7 +123,16 @@ protected:
         if (!label().empty()) return;
         // The DateField's name, over the placeholder. No out.labeledBy: a label linked to the
         // DateField is its label, not this field's.
-        if (f) AccessTreeBuilder::nameInto(*f, out.name);
+        // Not again inside it: a subclass may describe this field, or the popup named after it, to
+        // describe itself.
+        if (f && !naming_) {
+            struct Naming {
+                bool& flag;
+                ~Naming() { flag = false; }
+            } guard{naming_};
+            naming_ = true;
+            AccessTreeBuilder::nameInto(*f, out.name);
+        }
         if (out.name.empty()) out.name = placeholder();
         if (out.name.empty()) out.name = "Date";  // focusable: a screen reader needs a name
     }
@@ -145,6 +154,7 @@ protected:
 private:
     DateField* owner() const { return dynamic_cast<DateField*>(parent()); }
     bool blurOwed_ = false;
+    mutable bool naming_ = false;  ///< the DateField's name is being asked for
 };
 
 // The popup's Calendar. It tells a click (a pointer release on a day, or the accessibility

@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -873,5 +874,76 @@ TEST_CASE("DateField: the text field is read with the DateField's name") {
         CHECK(text.hasFocus());
         ui.key(wb::Key::Down);
         CHECK(df.isOpen());
+    }
+}
+
+namespace {
+
+// DateFields whose description asks for that of a widget of their own, which is named after them.
+struct FieldReader : wb::DateField {
+    using DateField::DateField;
+    bool fails = false;
+    std::string own;  // a name it gives itself
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        DateField::describeAccessibility(out);
+        if (fails) throw std::runtime_error("no description");
+        out.value = describe(textField()).value;
+        if (!own.empty()) out.name = own;
+    }
+};
+struct PopupReader : wb::DateField {
+    using DateField::DateField;
+    const wb::Popup* popup() const {
+        const wb::Widget* w = calendar();
+        while (w && !dynamic_cast<const wb::Popup*>(w)) w = w->parent();
+        return static_cast<const wb::Popup*>(w);
+    }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        DateField::describeAccessibility(out);
+        if (const wb::Popup* p = popup()) out.value = describe(*p).name;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("DateField: a subclass may read its text field or popup to describe itself") {
+    wb::Context ctx;
+    wb::Column& col = ctx.createWindow({.size{500, 500}}).root().add<wb::Column>();
+    auto& title = col.add<wb::Label>("Due date");
+    SUBCASE("the text field") {
+        auto& df = col.add<FieldReader>(Date{2026, 12, 22});
+        CHECK(describe(df.textField()).name == "Date");
+        CHECK(describe(df).value == "2026-12-22");
+        df.setLabel("Due");
+        CHECK(describe(df.textField()).name == "Due");
+        CHECK(describe(df).value == "2026-12-22");
+        df.setLabeledBy(&title);
+        CHECK(describe(df.textField()).name == "Due date");
+        CHECK(describe(df).name == "Due date");
+        CHECK(describe(df).value == "2026-12-22");
+    }
+    SUBCASE("the text field, and names itself") {
+        auto& df = col.add<FieldReader>(Date{2026, 12, 22});
+        df.own = "Deadline";
+        CHECK(describe(df.textField()).name == "Deadline");
+        df.fails = true;  // it leaves nothing behind
+        CHECK_THROWS_AS(describe(df.textField()), std::runtime_error);
+        df.fails = false;
+        CHECK(describe(df.textField()).name == "Deadline");
+    }
+    SUBCASE("the popup, which is named after the text field") {
+        auto& df = col.add<PopupReader>(Date{2026, 12, 22});
+        ctx.update(0);
+        df.open();
+        ctx.update(0);
+        REQUIRE(df.popup() != nullptr);
+        CHECK(describe(df.textField()).name == "Date");
+        CHECK(describe(*df.popup()).name == "Date");
+        CHECK(describe(df).value == "Date");
+        df.setLabeledBy(&title);
+        CHECK(describe(df.textField()).name == "Due date");
+        CHECK(describe(df).value == "Due date");
     }
 }

@@ -69,7 +69,9 @@ public:
     // another (a Popup after its anchor, a DateField's text field after the DateField): its
     // setAccessibleName override, else its label's name (labelNameInto), else its label(), else
     // (only then) the name of a full description into a reused scratch AccessInfo, so a
-    // re-describe allocates nothing once the scratch has grown. Host thread.
+    // re-describe allocates nothing once the scratch has grown. That holds for a call and one nested
+    // in its description; from the third level on, each uses a local AccessInfo, which may allocate.
+    // Host thread.
     static void nameInto(const Widget& w, std::string& out);
     // Assigns the name of the widget that labels w (Widget::setLabeledBy) to `out` and gives
     // true. False, with `out` as it was, when w has no label or the label no name, and inside
