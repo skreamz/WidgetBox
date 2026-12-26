@@ -818,39 +818,72 @@ void TestDriver::lift(std::size_t which) {
 void TestDriver::orLift(const std::function<void()>& act) {
     orUndo(act, [&] {
         for (std::size_t i = 0; i < fingers_.size(); ++i)
-            if (fingers_[i])
-                ignoringErrors([&] {
-                    finger(PointerAction::Cancel, i, *fingers_[i]);
-                    fingers_[i].reset();
-                    frame(0);
-                });
+            if (fingers_[i]) {
+                finger(PointerAction::Cancel, i, *fingers_[i]);
+                fingers_[i].reset();
+            }
+        // A handler that throws ends its update, and what is queued after its event waits for the next
+        // one: until one goes through, which has then delivered them all.
+        bool through = false;
+        for (int i = 0; i < 16 && !through; ++i)
+            ignoringErrors([&] {
+                frame(0);
+                through = true;
+            });
     });
 }
 
-// Whether a touch at p would make a double tap with the last one. Then lets the time for that pass.
+// Whether a touch at p might make a double tap with the last one. Then lets the time for that pass.
+// Where a recogniser gets the touch the distance does not count: it measures in its widget's own
+// units, which a transform may change between the two.
 bool TestDriver::apartFromLast(Vec2 p) {
+    if (!lastTouch_) return false;
     const GestureSettings& g = ctx_->gestureSettings();
-    if (!lastTouch_ || std::hypot(p.x - lastTouch_->at.x, p.y - lastTouch_->at.y) > g.doubleTapSlop) return false;
     const double left = lastTouch_->lifted + g.doubleTapSeconds - ctx_->time();
     if (left < 0) return false;
+    bool counts = std::hypot(p.x - lastTouch_->at.x, p.y - lastTouch_->at.y) <= g.doubleTapSlop;
+    for (const Widget* w = window().widgetAt(p, PointerType::Touch); w && !counts; w = w->parent())
+        counts = !w->gestures().empty();
+    if (!counts) return false;
     run(left + kFrame, nullptr);  // past it: a second tap just then still counts
     return true;
 }
 
-// Puts one finger down at `at` after making it ready, runs `held` and lifts the finger where it then is.
+// Whether a finger that goes from a to b is no tap for anything there: it passes the slop in the units
+// of the window and of each widget under a.
+bool TestDriver::passesSlop(Vec2 a, Vec2 b) const {
+    const float slop = ctx_->gestureSettings().touchSlop;
+    if (std::hypot(b.x - a.x, b.y - a.y) <= slop) return false;
+    for (const Widget* w = window().widgetAt(a, PointerType::Touch); w; w = w->parent()) {
+        const std::optional<Vec2> from = w->mapFromWindow(a), to = w->mapFromWindow(b);
+        if (from && to && std::hypot(to->x - from->x, to->y - from->y) <= slop) return false;
+    }
+    return true;
+}
+
+// Puts one finger down at `at` after making it ready, runs `held` and lifts the finger.
 void TestDriver::touch(const TestTarget& at, const std::function<void()>& held) {
     Vec2 p = aim(at, Aim::Act, PointerType::Touch);
     if (apartFromLast(p)) p = aim(at, Aim::Act, PointerType::Touch);
-    touchFrom(at, p, held);
+    touchFrom(at, p, std::nullopt, [&](Vec2) { held(); });
 }
 
-void TestDriver::touchFrom(const TestTarget& at, Vec2 p, const std::function<void()>& held) {
+// The same from p, once ready. `held` gets where the finger came down, and moves it to `to` if set.
+void TestDriver::touchFrom(const TestTarget& at, Vec2 p, std::optional<Vec2> to,
+                           const std::function<void(Vec2)>& held) {
+    if (at.kind_ == TestTarget::Kind::Part && !Part(*this, at, PointerType::Touch).takes(p, true)) {
+        // Looking at it changed it: another point, once.
+        p = shownPoint(at, Aim::Act, PointerType::Touch);
+        if (!Part(*this, at, PointerType::Touch).takes(p, true))
+            throw TestDriverError("a press on " + at.name_ + " would miss it: it changes each time it is looked at");
+    }
     checkPress(at, p, PointerType::Touch);
+    const bool tap = !to || !passesSlop(p, *to);
     orLift([&] {
         finger(PointerAction::Down, 0, p);
         frame(0);
-        held();
-        lastTouch_ = {p, ctx_->time()};
+        held(p);
+        if (tap) lastTouch_ = {p, ctx_->time()};
         lift(0);
     });
 }
@@ -866,9 +899,11 @@ void TestDriver::longPress(const TestTarget& at) {
 void TestDriver::swipe(const TestTarget& from, const TestTarget& to, double seconds) {
     checkSeconds("swipe", seconds);
     auto [a, b] = ends(from, to, PointerType::Touch);
-    if (apartFromLast(a)) std::tie(a, b) = ends(from, to, PointerType::Touch);
-    touchFrom(from, a, [&, a = a, b = b] {
-        run(seconds, nullptr, [&](float done) { finger(PointerAction::Move, 0, done < 1 ? a + (b - a) * done : b); });
+    if (!passesSlop(a, b) && apartFromLast(a)) std::tie(a, b) = ends(from, to, PointerType::Touch);
+    touchFrom(from, a, b, [&, b = b](Vec2 start) {
+        run(seconds, nullptr, [&](float done) {
+            finger(PointerAction::Move, 0, done < 1 ? start + (b - start) * done : b);
+        });
     });
 }
 
@@ -997,7 +1032,7 @@ void TestDriver::send(Event e) {
 // ---- TestDriver: time ----
 
 // Frames until `seconds` have passed (one of 0 s for 0), or until `stop` holds after one. `input` queues
-// what comes with each frame and gets the part of the time that has passed after it, up to 1.
+// what comes with each frame and gets the share of the time that has passed after it, 1 for the last.
 void TestDriver::run(double seconds, const std::function<bool()>& stop, const std::function<void(float)>& input) {
     const double end = ctx_->time() + seconds;
     const double frames = std::max(std::ceil(seconds / kFrame - 1e-6), 1.0);
@@ -1008,7 +1043,7 @@ void TestDriver::run(double seconds, const std::function<bool()>& stop, const st
             const double left = end - ctx_->time();
             dt = left > 0 && left < 2 * kFrame ? left : seconds - (frames - 1) * kFrame;
         }
-        if (input) input(static_cast<float>(i / frames));
+        if (input) input(i < frames ? static_cast<float>(i * kFrame / seconds) : 1.f);
         frame(dt);
         if (stop && stop()) return;
     }

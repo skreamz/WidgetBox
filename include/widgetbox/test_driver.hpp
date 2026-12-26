@@ -111,8 +111,8 @@ struct TestDrag {
 ///   of it, the call throws), and that a press keeps off what is not the row, cell or tab itself:
 ///   see find.
 /// - **Input takes no time.** Each event gets an update of 0 seconds. Time passes only in wait and
-///   waitUntil, in the touch calls that need it (longPress, swipe, pinch, and between two taps at one
-///   place), and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
+///   waitUntil, in the touch calls that need it (longPress, swipe, pinch, and between two taps
+///   that could be a double tap), and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
 ///   widget that does (Widget::startTicking), costs a frame or more even when it stays still, as
 ///   only a frame shows whether it moves. It is Context::time(), so nothing sleeps.
 /// - Two calls of click are two single clicks, however close: use doubleClick for a double click.
@@ -195,9 +195,10 @@ public:
     /// Taps with a finger: a touch down and up at once. The mouse stays where it is. As every touch call
     /// it reaches what a finger reaches, which may not be what the mouse does (a scroll bar takes no
     /// finger), and throws for a point outside the window. Two calls are two taps and never a double
-    /// tap: one at the place of the last touch, less than GestureSettings::doubleTapSeconds after it,
-    /// first lets that time pass. A TapRecognizer beside a DoubleTapRecognizer waits for it too: wait
-    /// for doubleTapSeconds before checking its tap.
+    /// tap: less than GestureSettings::doubleTapSeconds after the last touch, one at the same place, or
+    /// on something with a gesture recogniser on it or around it, first lets that time pass. A
+    /// TapRecognizer beside a DoubleTapRecognizer waits for it too: wait for doubleTapSeconds before
+    /// checking its tap.
     void tap(const TestTarget& at);
     /// Holds a finger there for GestureSettings::longPressSeconds and lifts it, which opens a context
     /// menu.
@@ -287,12 +288,13 @@ private:
     void orLift(const std::function<void()>& act);
     bool apartFromLast(Vec2 p);
     void touch(const TestTarget& at, const std::function<void()>& held);
-    void touchFrom(const TestTarget& at, Vec2 p, const std::function<void()>& held);
+    bool passesSlop(Vec2 a, Vec2 b) const;
+    void touchFrom(const TestTarget& at, Vec2 p, std::optional<Vec2> to, const std::function<void(Vec2)>& held);
     Vec2 pinchReach(const TestTarget& at, Vec2 middle, float scale) const;
     void downUp(const Event& down, const Event& up);
     Modifiers resolved(Modifiers mods) const;
 
-    // A finger's last touch: where it came down and when it was lifted.
+    // A finger's last touch that may be the first of a double tap: where it came down and when it was lifted.
     struct Touch {
         Vec2 at;
         double lifted = 0;

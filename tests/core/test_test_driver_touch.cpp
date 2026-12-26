@@ -174,15 +174,48 @@ TEST_CASE("test driver taps") {
             f.ui.wait(apart);
             CHECK(taps == 2);
             CHECK(doubles == 0);
-            // At another place no time need pass.
-            const double before = f.ctx.time();
             f.ui.tap(Vec2{30, 30});
             f.ui.tap(Vec2{180, 90});
-            CHECK(f.ctx.time() == before);
             f.ui.wait(apart);
             CHECK(taps == 4);
             CHECK(doubles == 0);
         }
+    }
+    SUBCASE("two apart, on something enlarged") {
+        // The recogniser measures in its widget's own units.
+        for (const float scale : {1.f, 1.5f, 3.f}) {
+            CAPTURE(scale);
+            Fixture f;
+            auto& card = f.add<wb::Panel>({100, 100, 60, 60});
+            card.setRenderTransform({.scale = {scale, scale}});
+            int doubles = 0;
+            card.addGesture<wb::DoubleTapRecognizer>().doubleTapped.connect([&](const wb::TapGesture&) { ++doubles; });
+            f.ctx.update(0);
+            f.ui.tap(Vec2{110, 130});
+            f.ui.tap(Vec2{130, 130});
+            CHECK(doubles == 0);
+        }
+    }
+    SUBCASE("two on something that the first enlarges") {
+        Fixture f;
+        auto& card = f.add<wb::Panel>({100, 100, 60, 60});
+        int doubles = 0;
+        card.addGesture<wb::DoubleTapRecognizer>().doubleTapped.connect([&](const wb::TapGesture&) { ++doubles; });
+        f.ctx.update(0);
+        f.ui.tap(Vec2{110, 130});
+        card.setRenderTransform({.scale = {3, 3}});
+        f.ui.tap(Vec2{70, 130});  // the same place on the card
+        CHECK(doubles == 0);
+    }
+    SUBCASE("two buttons take no time") {
+        Fixture f;
+        int clicks = 0;
+        auto& a = f.button("One", {20, 20, 80, 30}, clicks);
+        auto& b = f.button("Two", {20, 70, 80, 30}, clicks);
+        f.ui.tap(a);
+        f.ui.tap(b);
+        CHECK(clicks == 2);
+        CHECK(f.ctx.time() == 0);
     }
     SUBCASE("nor a long press and a tap") {
         Fixture f;
@@ -268,6 +301,55 @@ TEST_CASE("test driver taps") {
         CHECK(deleted == 0);
         CHECK(list.current() == std::optional<wb::ItemKey>(1));
     }
+}
+
+TEST_CASE("test driver touches a found row that changes") {
+    // Something in the row that says it can be activated only from its second description on, or at
+    // every second one.
+    struct Shifty : wb::Panel {
+        bool always = false;
+        mutable int asked = 0;
+        void describeAccessibility(wb::AccessInfo& out) const override {
+            Panel::describeAccessibility(out);
+            ++asked;
+            if (always ? asked % 2 == 0 : asked >= 2) out.actions.add(wb::AccessAction::Activate);
+        }
+    };
+    Fixture f;
+    auto& list = f.add<wb::ListView>({10, 10, 300, 200});
+    Shifty* shifty = nullptr;
+    list.setDelegate({.create = [&](wb::ViewItem& item) -> wb::Widget& {
+                          auto& row = item.add<wb::Canvas>();
+                          shifty = &row.add<Shifty>();
+                          shifty->setHitTestVisible(true);
+                          place(*shifty, {120, 0, 60, 24});
+                          return row;
+                      },
+                      .bind = {}});
+    list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"One"}));
+    f.ctx.update(0);
+    const TestTarget t = f.ui.find("One");
+    REQUIRE(f.win.widgetAt(list.itemRect(0).center(), PointerType::Touch) == shifty);
+    bool pressed = false;
+    f.ui.setFrame([&](double dt) {
+        f.ctx.update(dt);
+        pressed = pressed || shifty->state().has(wb::WidgetState::Pressed);
+    });
+    shifty->asked = 0;
+    SUBCASE("once") {
+        SUBCASE("tap") {
+            f.ui.tap(t);
+            CHECK(list.current() == std::optional<wb::ItemKey>(0));
+        }
+        SUBCASE("long press") { f.ui.longPress(t); }
+        SUBCASE("swipe") { f.ui.swipe(t, Vec2{200, 150}); }
+    }
+    SUBCASE("each time") {
+        shifty->always = true;
+        CHECK(errorOf([&] { f.ui.tap(t); }) == "a press on One would miss it: it changes each time it is looked at");
+        CHECK_FALSE(list.current());
+    }
+    CHECK_FALSE(pressed);
 }
 
 TEST_CASE("test driver long press") {
@@ -368,6 +450,44 @@ TEST_CASE("test driver swipes") {
         f.ui.swipe(middle, Vec2{210, 110}, 1);  // too slow for one
         CHECK(seen.size() == 4);
     }
+    SUBCASE("at its own speed, also in a last frame that is shorter") {
+        Fixture f;
+        auto& pad = f.add<wb::Panel>({0, 0, 400, 300});
+        std::vector<float> speeds;
+        pad.addGesture<wb::SwipeRecognizer>().swiped.connect(
+            [&](const wb::SwipeGesture& g) { speeds.push_back(g.velocity.x); });
+        f.ctx.update(0);
+        f.ui.swipe(Vec2{50, 100}, Vec2{154, 100}, 0.21);  // 495 units/s: too slow for one
+        CHECK(speeds.empty());
+        for (const double seconds : {0.2, 0.2001, 0.21, 0.234}) {
+            CAPTURE(seconds);
+            speeds.clear();
+            f.ui.swipe(Vec2{50, 200}, Vec2{250, 200}, seconds);
+            REQUIRE(speeds.size() == 1);
+            CHECK(speeds[0] == doctest::Approx(200 / seconds).epsilon(0.005));
+        }
+    }
+    SUBCASE("two in a row take no time between them") {
+        Scrolled f;
+        f.ui.swipe(Vec2{100, 180}, Vec2{100, 80});
+        f.ui.swipe(Vec2{100, 180}, Vec2{100, 80});
+        CHECK(f.ctx.time() == doctest::Approx(0.4));
+        CHECK(f.area.scrollOffset().y == doctest::Approx(200));
+    }
+    SUBCASE("one too short to be more than a tap is one") {
+        for (const float scale : {1.f, 3.f}) {
+            CAPTURE(scale);
+            Fixture f;
+            auto& card = f.add<wb::Panel>({100, 100, 60, 60});
+            card.setRenderTransform({.scale = {scale, scale}});
+            int doubles = 0;
+            card.addGesture<wb::DoubleTapRecognizer>().doubleTapped.connect([&](const wb::TapGesture&) { ++doubles; });
+            f.ctx.update(0);
+            f.ui.swipe(Vec2{120, 130}, Vec2{120 + 6 * scale, 130}, 0.1);
+            f.ui.tap(Vec2{120, 130});
+            CHECK(doubles == 0);
+        }
+    }
     SUBCASE("in no time") {
         Scrolled f;
         f.ui.swipe(Vec2{100, 180}, Vec2{100, 80}, 0);
@@ -422,6 +542,17 @@ TEST_CASE("test driver pinches") {
             f.check(map, 0.5f);
             f.check(Vec2{150, 100}, 2);
             CHECK(std::abs(f.got.back().focus.x - 150) < 0.1f);
+        }
+    }
+    SUBCASE("at its own speed, also in a last frame that is shorter") {
+        Pinched f;
+        auto& map = f.panel({10, 10, 300, 220});
+        for (const double seconds : {0.3, 0.3001, 0.21}) {
+            CAPTURE(seconds);
+            f.got.clear();
+            f.ui.pinch(map, 2, seconds);
+            REQUIRE_FALSE(f.got.empty());
+            CHECK(f.got.back().velocity == doctest::Approx(1 / seconds).epsilon(0.005));
         }
     }
     SUBCASE("two fingers, 50 units from the centre") {
@@ -584,6 +715,14 @@ TEST_CASE("touch input is released after a throw") {
         int clicks = 0;
         f.ui.tap(f.button("Save", {20, 20, 80, 30}, clicks));
         CHECK(clicks == 1);
+    }
+    SUBCASE("a handler that throws at every move and cancel") {
+        r.then = [](const wb::PointerEvent& p) {
+            if (p.action == PointerAction::Move || p.action == PointerAction::Cancel) throw std::runtime_error("no");
+        };
+        CHECK_THROWS_WITH(f.ui.pinch(r, 2), "no");
+        CHECK(r.count(PointerAction::Cancel) == 2);
+        CHECK(r.held() == 0);
     }
     SUBCASE("a frame function that throws half way") {
         int left = 5;
