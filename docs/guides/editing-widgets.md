@@ -666,8 +666,8 @@ A screen reader reads the field as named by the text its row had when the edit s
 table by the column's title (else the row's text). When that is blank the field takes the view's
 accessible name, else "Text". To name it yourself, call `setAccessibleName` on the field from
 `editStarted`; the name lasts for that edit. A screen reader can also set the text of an editable
-row or cell without the field, replacing what the field would start from: see
-[accessibility](accessibility.md).
+row or cell without the field, replacing what the field would start from. On Android and Linux it
+cannot where your `editText` differs from the text shown: see [accessibility](accessibility.md).
 
 ### Rows of different heights
 
