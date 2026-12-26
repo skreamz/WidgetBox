@@ -332,13 +332,11 @@ void Screen::buildDoll() {
     column({Slot::Hands, Slot::Feet, Slot::Ring1, Slot::Ring2});
 
     auto& weapons = dollColumn_->add<wb::Row>();
-    weapons.setSpacing(16);
-    weapons.add<wb::Spacer>();
+    weapons.setSpacing(16).setMainAlign(wb::MainAlign::Center);
     equip_[static_cast<std::size_t>(Slot::MainHand)] = &makeSlot(weapons, SlotView::Place::Equip,
                                                                  static_cast<std::size_t>(Slot::MainHand));
     equip_[static_cast<std::size_t>(Slot::OffHand)] = &makeSlot(weapons, SlotView::Place::Equip,
                                                                 static_cast<std::size_t>(Slot::OffHand));
-    weapons.add<wb::Spacer>();
 
     // What the worn items add, stat by stat.
     section(*dollColumn_, "FROM GEAR");
