@@ -22,9 +22,12 @@ public:
     // The flush step of Context::update (inside its DispatchGuard).
     static void flush(Context& c, AccessTree& t);
     // A posted action's run (inside the jobs' DispatchGuard). With a target it runs on the part
-    // that is the target now, wherever id's part went.
+    // that is the target now, wherever id's part went. byShownText: see requestShownTextEdit.
     static void runAction(Context& c, AccessNodeId id, const AccessPartTarget* target, AccessAction action,
-                          const AccessArgs& args);
+                          const AccessArgs& args, bool byShownText = false);
+    // Whether Context::requestAccessibilityAction may post the action; binds a part to its item.
+    static bool mayRequest(const AccessTree& t, AccessNodeId id, AccessAction action, std::uint64_t partsChange,
+                           std::shared_ptr<AccessPartTarget>& target);
     // ~Widget (Context::forget): the widget's nodes forget it.
     static void widgetGone(AccessTree& t, const Widget& w);
     // Describes window w into t, with no comparison and no events (dumpAccessibilityTree).
@@ -51,7 +54,7 @@ public:
     static void describePartNow(Context& c, const Widget& w, std::uint32_t part, AccessInfo& out);
     // Posts an action (requestAccessibilityAction, AccessBinding), checked already.
     static void postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
-                           AccessAction action, AccessArgs args);
+                           AccessAction action, AccessArgs args, bool byShownText = false);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
     // another (a Popup after its anchor, a ScreenStack after its top screen): its
     // setAccessibleName override, else its label(), else (only then) the name of a full

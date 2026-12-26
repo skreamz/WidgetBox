@@ -55,8 +55,8 @@ public:
     // poll() through Context::requestAccessibilityAction in the order posted. partsChange is the
     // AccessNode::partsChange of the node the reader saw: an action on a part (a row, a cell) is
     // refused when the parts changed since. It does not matter for a widget itself. The client can
-    // read only the shown text: a SetText is dropped too when the node, by the time of the poll,
-    // shows another text than a SetText replaces (shownTextActions).
+    // read only the shown text: a SetText is dropped too when the node, by the time it runs, shows
+    // another text than a SetText replaces (shownTextActions, asked of a fresh description).
     void postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args, std::uint64_t partsChange = 0);
     // postAccessAction in two halves, for a caller that queues under a lock of its own (a UIA
     // provider, under its window's mutex, so nothing is queued after detach). Its client reads the

@@ -52,4 +52,13 @@ private:
     bool bound_ = false;
 };
 
+// The actions a client that can read only the shown text may take on a node: without SetText where
+// that replaces another text (info.editText), which it cannot read.
+AccessActions shownTextActions(const AccessInfo& info);
+
+// Context::requestAccessibilityAction(id, SetText, ...) for such a client. The node is described
+// afresh right before the action runs, and must still offer SetText by shownTextActions: a row that
+// shows more than is edited by then keeps its text. Runs user code only then.
+bool requestShownTextEdit(Context& c, AccessNodeId id, AccessArgs args, std::uint64_t partsChange);
+
 }  // namespace wb::detail

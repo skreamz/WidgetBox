@@ -11,6 +11,7 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/detail/access_binding.hpp>
 
 #include "access_map.hpp"
 #include "native_detail.hpp"
@@ -341,14 +342,12 @@ bool Platform::poll() {
   for (auto& a : t.accessActions) {
     const AccessNodeId id{a.widget, a.part};
     const auto action = static_cast<AccessAction>(a.action);
-    if (a.byShownText && action == AccessAction::SetText) {
-      // The row may show more than is edited by now.
-      AccessTree* const tree = ctx_.accessibilityTree();
-      const AccessNode* const n = tree ? tree->node(id) : nullptr;
-      if (!n || !detail::shownTextActions(n->info).has(action)) continue;
-    }
-    ctx_.requestAccessibilityAction(id, action, AccessArgs{std::move(a.text), a.selectionStart, a.selectionEnd},
-                                    a.partsChange);
+    AccessArgs args{std::move(a.text), a.selectionStart, a.selectionEnd};
+    // The row may show more than is edited by the time the action runs: checked there.
+    if (a.byShownText && action == AccessAction::SetText)
+      wb::detail::requestShownTextEdit(ctx_, id, std::move(args), a.partsChange);
+    else
+      ctx_.requestAccessibilityAction(id, action, std::move(args), a.partsChange);
   }
   for (const auto& [id, rect] : t.keyboard)
     for (Window* w : ctx_.windows())

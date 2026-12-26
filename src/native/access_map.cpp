@@ -74,13 +74,6 @@ constexpr ActionBit kActionBits[] = {
 
 }  // namespace
 
-AccessActions shownTextActions(const AccessInfo& info) {
-    AccessActions a = info.actions;
-    if (info.editText && *info.editText != (info.value.empty() ? info.name : info.value))
-        a.remove(AccessAction::SetText);
-    return a;
-}
-
 std::uint32_t androidActions(const AccessActions& a) {
     std::uint32_t bits = 0;
     for (const ActionBit& e : kActionBits)

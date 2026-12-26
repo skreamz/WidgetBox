@@ -63,7 +63,7 @@ std::string_view androidClassName(const AccessInfo& info);
 // Android and AT-SPI: info.actions, without SetText where that replaces another text
 // (AccessInfo::editText). Such a client would send back the shown text with its change. A UIA or
 // macOS client reads the text itself (editableValue).
-AccessActions shownTextActions(const AccessInfo& info);
+using wb::detail::shownTextActions;
 
 // The ACTION_* bits of a node's actions (packAndroidNode gives it shownTextActions):
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;

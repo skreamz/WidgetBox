@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -629,6 +630,99 @@ TEST_CASE("Android sets the text of a row only where that is the text it shows")
     run();
     CHECK(activated == 1);
     CHECK(model->name == "Stop");
+}
+
+TEST_CASE("a shown text is not saved over a row that came to show more since it was described") {
+    // Shows name + kind and edits the name.
+    struct Shown : ListModel {
+        std::string name = "Play", kind;
+        std::function<void()> inEditText;
+        std::size_t rowCount() const override { return 2; }
+        std::string text(std::size_t row, std::size_t) const override { return row == 0 ? name + kind : "other"; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t row, std::size_t) const override {
+            if (inEditText) inEditText();
+            return row == 0 ? name : "other";
+        }
+        std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+            REQUIRE(row == 0);
+            name = std::move(text);
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    Rig f;
+    const auto model = std::make_shared<Shown>();
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(model);
+    list.setEditable(true);
+    f.activate();
+    f.frame();
+    f.frame();
+    nd::Shared& shared = nd::PlatformAccess::shared(f.platform);
+    const auto post = [&](std::string_view text, bool byShownText) {
+        const auto s = f.snap();
+        const nd::AccessSnapshotNode& row = nodeOf(*s, {list.serial(), 1});
+        nd::Shared::callWake(shared.queueAccessAction(row.node, AccessAction::SetText, {std::string(text), 0, 0},
+                                                      row.partsChange, byShownText));
+    };
+    const auto show = [&](std::string kind) {
+        model->kind = std::move(kind);
+        model->rowsChanged.emit(0, 1);
+    };
+    SUBCASE("before the host takes it") {
+        post("Playx", true);
+        show("  (Button)");
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Play");
+    }
+    SUBCASE("before it runs") {
+        post("Playx", true);
+        f.platform.poll();
+        show("  (Button)");
+        f.frame();
+        CHECK(model->name == "Play");
+    }
+    SUBCASE("by a job that runs before it") {
+        post("Playx", true);
+        f.ctx.post([&] { show("  (Button)"); });
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Play");
+    }
+    SUBCASE("a row that shows what is edited by now takes it") {
+        show("  (Button)");
+        f.frame();
+        show("");
+        f.frame();
+        post("Start", true);
+        model->name = "Pla";  // renamed, still shown as edited
+        model->rowsChanged.emit(0, 1);
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Start");
+    }
+    SUBCASE("a client that reads the edit text may set it") {
+        post("Start", false);
+        show("  (Button)");
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Start");
+    }
+    SUBCASE("the check removes the view") {
+        post("Start", true);
+        f.platform.poll();
+        model->inEditText = [&] {
+            model->inEditText = nullptr;
+            list.remove(Transition::Immediate);
+        };
+        f.frame();
+        f.frame();
+        CHECK(model->name == "Play");
+        CHECK(f.canvas.children().empty());
+    }
 }
 
 TEST_CASE("a snapshot is renewed when only the rows' identity changed") {
