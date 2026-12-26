@@ -13,7 +13,8 @@ namespace {
 // The HUD, then the inventory by the pad's Back (View).
 InventoryScreen& openInventory(GameFixture& f) {
     f.toHud();
-    f.press(GamepadButton::Back);
+    f.driver.pad(GamepadButton::Back);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.top() == ScreenId::Inventory);
     REQUIRE(f.ui.inventory());
     return *f.ui.inventory();
@@ -28,21 +29,25 @@ TEST_CASE("pad pick-up and drop moves an item") {
     REQUIRE(inv.itemAt(0) == 0);  // the sword
     REQUIRE(inv.itemAt(4) == Inventory::kEmpty);
     inv.bag().setCurrent(0);
-    f.step(0);
-    f.press(GamepadButton::A);
+    f.driver.wait(0);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(0.5);
     CHECK(inv.held() == 0);
     // Four cells right: slot 4, empty.
-    for (int i = 0; i < 4; ++i) f.press(GamepadButton::DPadRight);
+    for (int i = 0; i < 4; ++i) f.driver.pad(GamepadButton::DPadRight);
     REQUIRE(inv.bag().current() == std::optional<wb::ItemKey>{4});
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(0.5);
     CHECK(inv.held() == -1);
     CHECK(inv.itemAt(4) == 0);
     CHECK(inv.itemAt(0) == Inventory::kEmpty);
     // The state outlives the screen: B pops, and the HUD's inventory reopens as it was.
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.top() == ScreenId::Hud);
     CHECK(f.ui.inventory() == nullptr);
-    f.press(GamepadButton::Back);
+    f.driver.pad(GamepadButton::Back);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.inventory());
     CHECK(f.ui.inventory()->itemAt(4) == 0);
 }
@@ -85,7 +90,8 @@ TEST_CASE("equip slots accept only matching kinds") {
     inv.equipSlot(1).focus();
     inv.activateSlot(3);
     REQUIRE(inv.held() == 3);
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(0.5);
     CHECK(inv.held() == 3);
     CHECK(inv.itemAt(3) == 3);
 }
@@ -96,23 +102,26 @@ TEST_CASE("the bin dissolves the held item away") {
     inv.activateSlot(4 + 1);  // the key
     REQUIRE(inv.held() == 5);
     inv.bin().focus();
-    f.step(0);
-    f.press(GamepadButton::A);
+    f.driver.wait(0);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(0.5);
     CHECK(inv.held() == -1);
-    f.run(0.8);
+    f.driver.wait(0.8);
     CHECK(inv.itemAt(5) == Inventory::kEmpty);
 }
 
 TEST_CASE("pause opens the inventory") {
     GameFixture f;
     f.toHud();
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.pause());
     CHECK(f.ui.pause()->inventory().enabled());
     f.ui.pause()->inventory().clicked.emit();
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK(f.ui.top() == ScreenId::Inventory);
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(0.5);
     CHECK(f.ui.top() == ScreenId::Pause);
 }
 
@@ -124,16 +133,16 @@ TEST_CASE("two items binned back to back discard only those two") {
     REQUIRE(inv.itemAt(10) == 7);  // the coin
     inv.activateSlot(5);
     REQUIRE(inv.discardHeld());
-    f.step(1.0 / 60);  // the key's dissolve is running
+    f.driver.wait(1.0 / 60);  // the key's dissolve is running
     inv.activateSlot(7);
     REQUIRE(inv.discardHeld());  // ends the key's dissolve at once, starts the scroll's
     CHECK(inv.itemAt(5) == Inventory::kEmpty);
-    f.step(1.0 / 60);  // the key's stopped instance calls back now: it must not touch the scroll
+    f.driver.wait(1.0 / 60);  // the key's stopped instance calls back now: it must not touch the scroll
     CHECK(inv.itemAt(7) == 5);
     CHECK_FALSE(inv.move(10, 7));  // the scroll's slot is still dissolving
     // The coin into the key's slot, just binned: it must survive the rest.
     CHECK(inv.move(10, 5));
-    f.run(1.0);
+    f.driver.wait(1.0);
     CHECK(inv.itemAt(7) == Inventory::kEmpty);
     CHECK(inv.itemAt(5) == 7);
     int items = 0;

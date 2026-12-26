@@ -100,6 +100,7 @@
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/signal.hpp>
 #include <widgetbox/table_view.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/theme.hpp>
 #include <widgetbox/timer.hpp>
 #include <widgetbox/widgets.hpp>
@@ -339,7 +340,7 @@ public:
     // Every label shows its whole text and every card holds its content (empty when right).
     // Lays out first what changed since the last frame (a data tick's new texts).
     std::string checkFit();
-    // The --exit run's hover: a mouse move queued over the bar chart's kProbedBar.
+    // The --exit run's hover: the mouse goes over the bar chart's kProbedBar.
     void hoverProbe();
     // The --exit run's theme switches: a click of the header's theme button.
     void clickThemeButton() { themeButton_->clicked.emit(); }
@@ -810,12 +811,11 @@ std::string Dashboard::checkCard() const {
 }
 
 void Dashboard::hoverProbe() {
-    // Larger text makes the cards taller, so the chart may be below the fold: shown first.
-    bars_->scrollIntoView();
-    ctx_.update(0);
-    const wb::Vec2 at = bars_->barCentre(kProbedBar);
-    ctx_.queueEvent(win_.id(), wb::PointerEvent{.action = wb::PointerAction::Move, .type = wb::PointerType::Mouse,
-                                                .pos = at});
+    wb::TestDriver ui(win_);
+    // Larger text makes the cards taller, so the chart may be below the fold: a hover of the chart
+    // scrolls to it, and its bar is a point in it.
+    ui.hover(*bars_);
+    ui.hover(bars_->barCentre(kProbedBar));
 }
 
 std::string Dashboard::checkFit() {
@@ -1074,6 +1074,9 @@ int main(int argc, char* argv[]) {
     }
     try {
         return run(o);
+    } catch (const wb::TestDriverError& e) {  // something a user could not do
+        std::fprintf(stderr, "dashboard smoke: %s\n", e.what());
+        return 1;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "dashboard: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
         return 1;

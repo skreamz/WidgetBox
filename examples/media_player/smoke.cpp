@@ -1,6 +1,6 @@
-// The media player's --exit run (see main.cpp's header): queued input at even steps of the
-// frames, a resize across the layout threshold and back, and the checks after each step and at
-// the end. State checks only, never pixels.
+// The media player's --exit run (see main.cpp's header): a wb::TestDriver works the window at even
+// steps of the frames, a resize goes across the layout threshold and back, and each step and the
+// end are checked. State checks only, never pixels.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,6 +17,7 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/theme.hpp>
 
 #include "player.hpp"
@@ -41,75 +42,21 @@ float textNeed(const wb::TableView& table, const wb::ListModel& model, std::size
     return w + section.padding.left + section.padding.right;
 }
 
+// Where a click puts the slider at `fraction`: the thumb's centre spans the content box inset by 8
+// on each side.
+wb::Vec2 sliderPoint(const wb::Slider& s, float fraction) {
+    const wb::Rect c = s.bounds().inset(s.style().padding);
+    return {c.x + 8 + fraction * (c.w - 16), c.y + c.h * 0.5f};
+}
+
+// How far a finger goes to turn a page of the narrow layout.
+constexpr wb::Vec2 kPageSwipe{160, 0};
+
 }  // namespace
 
 // --- The --exit run ------------------------------------------------------------------------
 
-void Player::pointer(wb::PointerAction a, wb::Vec2 p, wb::PointerType type, double dt) {
-    // Queued positions are platform logical units: layout units times the UI zoom.
-    const float s = ctx_.userScale();
-    wb::PointerEvent e{.action = a, .type = type, .pos = {p.x * s, p.y * s}};
-    e.pointerId = type == wb::PointerType::Touch ? 1 : 0;
-    ctx_.queueEvent(win_.id(), e);
-    ctx_.update(dt);
-}
-
-void Player::click(wb::Vec2 p) {
-    pointer(wb::PointerAction::Down, p, wb::PointerType::Mouse);
-    pointer(wb::PointerAction::Up, p, wb::PointerType::Mouse);
-}
-
-void Player::settle() {
-    // Context time only (playback follows the frames): lets a view's slide-in finish, so the
-    // widgets are where their bounds say before a click.
-    ctx_.update(0.3);
-}
-
-void Player::clickSlider(const wb::Slider& s, float fraction) {
-    settle();
-    // The thumb's centre spans the content box inset by 8 on each side.
-    const wb::Rect c = s.bounds().inset(s.style().padding);
-    click({c.x + 8 + fraction * (c.w - 16), c.y + c.h * 0.5f});
-}
-
-void Player::longPress(wb::Vec2 p) {
-    pointer(wb::PointerAction::Down, p, wb::PointerType::Touch);
-    // Held still past the long-press time: the touch hold opens the context menu.
-    ctx_.update(ctx_.gestureSettings().longPressSeconds + 0.15);
-    pointer(wb::PointerAction::Up, p, wb::PointerType::Touch);
-}
-
-void Player::swipe(float dx) {
-    const wb::Rect r = host_->bounds();
-    wb::Vec2 at{r.x + r.w * 0.5f - dx * 0.5f, r.y + r.h * 0.4f};
-    pointer(wb::PointerAction::Down, at, wb::PointerType::Touch, 0.016);
-    for (int i = 0; i < 8; ++i) {
-        at.x += dx / 8;
-        pointer(wb::PointerAction::Move, at, wb::PointerType::Touch, 0.016);
-    }
-    pointer(wb::PointerAction::Up, at, wb::PointerType::Touch, 0.016);
-}
-
 void Player::resizeWindow(wb::Size s) { win_.setWindowSize(s); }
-
-const wb::ViewItem* Player::itemAt(const wb::ItemView& view, std::size_t index) const {
-    for (const auto& c : view.children())
-        if (const auto* item = dynamic_cast<const wb::ViewItem*>(c.get());
-            item && item->visible() && item->index() == index)
-            return item;
-    return nullptr;
-}
-
-wb::MenuItem* Player::menuItem(std::string_view text) const {
-    std::vector<wb::Widget*> stack{trackMenu_};
-    while (!stack.empty()) {
-        wb::Widget* w = stack.back();
-        stack.pop_back();
-        if (auto* item = dynamic_cast<wb::MenuItem*>(w); item && item->text() == text) return item;
-        for (const auto& c : w->children()) stack.push_back(c.get());
-    }
-    return nullptr;
-}
 
 std::string Player::checkOpening() const {
     const LayoutMode start = opts_.narrow ? LayoutMode::Narrow : LayoutMode::Wide;
@@ -260,7 +207,7 @@ std::string Player::checkFit() const {
     // The grid: even margins on the left and the right of a full row, and the cells clear of the
     // vertical scrollbar.
     if (libraryPage_->visible() && grid_->columns() > 0 && grid_->count() >= grid_->columns()) {
-        const wb::ViewItem *first = itemAt(*grid_, 0), *last = itemAt(*grid_, grid_->columns() - 1);
+        const wb::ViewItem *first = grid_->itemAt(0), *last = grid_->itemAt(grid_->columns() - 1);
         const wb::Rect g = grid_->bounds();
         if (first && last) {
             const float left = first->bounds().x - g.x, right = g.x + g.w - (last->bounds().x + last->bounds().w);
@@ -349,32 +296,32 @@ std::string Player::checkFontScale() {
     return why;
 }
 
-std::vector<Step> Player::narrowTour() {
+std::vector<Step> Player::narrowTour(wb::TestDriver& ui) {
     std::vector<Step> s;
-    s.push_back({"narrow layout", [this] {
+    s.push_back({"narrow layout", [this, &ui] {
                      if (mode_ != LayoutMode::Narrow) return std::string("the layout is not narrow");
                      if (std::string why = checkLayout(); !why.empty()) return why;
-                     if (page_ != Page::Library) click(*tabs_[0]);
+                     if (page_ != Page::Library) ui.click(*tabs_[0]);
                      return std::string();
                  }});
-    s.push_back({"swipe to the album", [this] {
+    s.push_back({"swipe to the album", [this, &ui] {
                      if (page_ != Page::Library) return std::string("the Library tab did not open the library");
-                     swipe(-160);
+                     ui.swipe(*host_, host_->bounds().center() - kPageSwipe);
                      if (page_ != Page::Album) return std::string("a swipe left did not open the album");
                      return std::string();
                  }});
-    s.push_back({"long press a track", [this] {
-                     settle();
+    s.push_back({"long press a track", [this, &ui] {
+                     ui.wait(0.3);  // the page has slid in
                      if (std::string why = checkLayout(); !why.empty()) return why;
-                     const wb::ViewItem* row = itemAt(table_->body(), 1);
+                     wb::ViewItem* row = table_->body().itemAt(1);
                      if (!row) return std::string("the second track row is not shown");
-                     longPress(centreOf(row->bounds()));
+                     ui.longPress(*row);
                      if (!trackMenu_->isOpen()) return std::string("a long press did not open the track menu");
                      if (table_->current() != std::optional<wb::ItemKey>(1))
                          return std::string("the long press did not pick its track");
-                     wb::MenuItem* add = menuItem("Add to queue");
-                     if (!add) return std::string("the menu has no Add to queue");
-                     click(*add);
+                     if (!ui.exists("Add to queue", wb::AccessRole::MenuItem))
+                         return std::string("the menu has no Add to queue");
+                     ui.click(ui.find("Add to queue", wb::AccessRole::MenuItem));
                      ++expectedToasts_;
                      const TrackRef want{shownAlbum_, 1};
                      if (playback_.queue().empty() || !(playback_.queue().back() == want))
@@ -382,26 +329,27 @@ std::vector<Step> Player::narrowTour() {
                      if (trackMenu_->isOpen()) return std::string("the menu stayed open");
                      return std::string();
                  }});
-    s.push_back({"swipe to now playing", [this] {
-                     swipe(-160);
+    s.push_back({"swipe to now playing", [this, &ui] {
+                     ui.swipe(*host_, host_->bounds().center() - kPageSwipe);
                      if (page_ != Page::NowPlaying) return std::string("a swipe left did not open Now Playing");
                      return std::string();
                  }});
-    s.push_back({"seek", [this] {
+    s.push_back({"seek", [this, &ui] {
                      if (std::string why = checkLayout(); !why.empty()) return why;
-                     clickSlider(*narrow_t_.seek, 0.25f);
+                     ui.hover(*narrow_t_.seek);  // waits for the page to slide in
+                     ui.click(sliderPoint(*narrow_t_.seek, 0.25f));
                      const double want = 0.25 * playback_.duration();
                      if (std::abs(playback_.position() - want) > 0.02 * playback_.duration())
                          return "the seek went to " + mp::formatTime(playback_.position()) + ", not " +
                                 mp::formatTime(want);
-                     swipe(160);
+                     ui.swipe(*host_, host_->bounds().center() + kPageSwipe);
                      if (page_ != Page::Album) return std::string("a swipe right did not go back to the album");
                      return std::string();
                  }});
-    s.push_back({"library tab", [this] {
+    s.push_back({"library tab", [this, &ui] {
                      // The toast from Add to queue covers the tab bar until it closes: wait it out.
-                     ctx_.update(2.5);
-                     click(*tabs_[0]);
+                     ui.wait(2.5);
+                     ui.click(*tabs_[0]);
                      if (page_ != Page::Library) return std::string("the Library tab did not open the library");
                      return std::string();
                  }});
@@ -412,21 +360,21 @@ std::vector<Step> Player::narrowTour() {
 // local constexpr without capturing it).
 constexpr std::size_t kOther = 5;
 
-std::vector<Step> Player::wideTour() {
+std::vector<Step> Player::wideTour(wb::TestDriver& ui) {
     std::vector<Step> s;
-    s.push_back({"wide layout", [this] {
+    s.push_back({"wide layout", [this, &ui] {
                      if (mode_ != LayoutMode::Wide) return std::string("the layout is not wide");
                      if (std::string why = checkLayout(); !why.empty()) return why;
-                     if (page_ != Page::Library) click(*nav_[0]);
+                     if (page_ != Page::Library) ui.click(*nav_[0]);
                      grid_->scrollToIndex(kOther);
                      return std::string();
                  }});
-    s.push_back({"select an album", [this] {
+    s.push_back({"select an album", [this, &ui] {
                      if (page_ != Page::Library) return std::string("Library in the sidebar did not open the library");
-                     const wb::ViewItem* cell = itemAt(*grid_, kOther);
+                     wb::ViewItem* cell = grid_->itemAt(kOther);
                      if (!cell) return std::string("the album's cell is not shown");
                      const TrackRef playing = playback_.current();
-                     click(*cell);
+                     ui.click(*cell);
                      if (!grid_->selection().contains(kOther) || shownAlbum_ != kOther)
                          return std::string("a click did not select the album");
                      if (table_->body().count() != library_[kOther].tracks.size())
@@ -434,62 +382,62 @@ std::vector<Step> Player::wideTour() {
                      if (!(playback_.current() == playing)) return std::string("selecting an album changed the track");
                      return std::string();
                  }});
-    s.push_back({"long press a track", [this] {
-                     const wb::ViewItem* row = itemAt(table_->body(), 2);
+    s.push_back({"long press a track", [this, &ui] {
+                     wb::ViewItem* row = table_->body().itemAt(2);
                      if (!row) return std::string("the third track row is not shown");
-                     longPress(centreOf(row->bounds()));
+                     ui.longPress(*row);
                      if (!trackMenu_->isOpen()) return std::string("a long press did not open the track menu");
-                     wb::MenuItem* next = menuItem("Play next");
-                     if (!next) return std::string("the menu has no Play next");
-                     click(*next);
+                     if (!ui.exists("Play next", wb::AccessRole::MenuItem))
+                         return std::string("the menu has no Play next");
+                     ui.click(ui.find("Play next", wb::AccessRole::MenuItem));
                      ++expectedToasts_;
                      const TrackRef want{kOther, 2};
                      if (playback_.queue().empty() || !(playback_.queue().front() == want))
                          return std::string("Play next did not queue the track first");
                      return std::string();
                  }});
-    s.push_back({"seek", [this] {
-                     clickSlider(*wide_t_.seek, 0.6f);
+    s.push_back({"seek", [this, &ui] {
+                     ui.click(sliderPoint(*wide_t_.seek, 0.6f));
                      const double want = 0.6 * playback_.duration();
                      if (std::abs(playback_.position() - want) > 0.02 * playback_.duration())
                          return "the seek went to " + mp::formatTime(playback_.position()) + ", not " +
                                 mp::formatTime(want);
-                     click(*nav_[1]);
+                     ui.click(*nav_[1]);
                      return std::string();
                  }});
-    s.push_back({"now playing view", [this] {
+    s.push_back({"now playing view", [this, &ui] {
                      if (page_ != Page::NowPlaying) return std::string("Now Playing in the sidebar did not open it");
                      if (std::string why = checkLayout(); !why.empty()) return why;
-                     click(*nav_[0]);
+                     ui.click(*nav_[0]);
                      return std::string();
                  }});
-    s.push_back({"play the album", [this] {
+    s.push_back({"play the album", [this, &ui] {
                      if (page_ != Page::Library) return std::string("Library in the sidebar did not open the library");
                      if (std::string why = checkLayout(); !why.empty()) return why;
-                     click(*albumPlay_);
+                     ui.click(*albumPlay_);
                      if (!(playback_.current() == TrackRef{kOther, 0}) || !playback_.playing())
                          return std::string("the album's Play did not play its first track");
                      const std::size_t queued = playback_.queue().size();
-                     click(*wide_t_.next);
+                     ui.click(*wide_t_.next);
                      if (!(playback_.current() == TrackRef{kOther, 2}) || playback_.queue().size() + 1 != queued)
                          return std::string("next did not play the queued track");
-                     click(*wide_t_.previous);
+                     ui.click(*wide_t_.previous);
                      if (!(playback_.current() == TrackRef{kOther, 1}))
                          return std::string("previous did not go back a track");
                      return std::string();
                  }});
-    s.push_back({"mute and like", [this] {
+    s.push_back({"mute and like", [this, &ui] {
                      // Toasts show over the bar's right end, where the volume group is: wait out
                      // Play next's, and mute before liking.
-                     ctx_.update(3.5);
-                     click(*wide_t_.mute);
+                     ui.wait(3.5);
+                     ui.click(*wide_t_.mute);
                      if (!playback_.muted()) return std::string("the mute button did not mute");
                      for (const Transport* tr : {&wide_t_, &narrow_t_})
                          if (tr->mute && !tr->mute->checked())
                              return std::string("a mute button is not checked while muted");
                      const TrackRef t = playback_.current();
                      const bool before = liked_[t.album][t.track];
-                     click(*wide_t_.like);
+                     ui.click(*wide_t_.like);
                      ++expectedToasts_;
                      if (liked_[t.album][t.track] == before) return std::string("the like button did nothing");
                      for (const Transport* tr : {&wide_t_, &narrow_t_})
@@ -500,28 +448,28 @@ std::vector<Step> Player::wideTour() {
     return s;
 }
 
-std::vector<Step> Player::script() {
+std::vector<Step> Player::script(wb::TestDriver& ui) {
     std::vector<Step> s;
     s.push_back({"opening", [this] {
                      if (std::string why = checkOpening(); !why.empty()) return why;
                      return checkLayout();
                  }});
-    s.push_back({"pause", [this] {
+    s.push_back({"pause", [this, &ui] {
                      wb::Button* play = mode_ == LayoutMode::Wide ? wide_t_.play
                                         : page_ == Page::NowPlaying ? narrow_t_.play
                                                                     : miniPlay_;
-                     click(*play);
+                     ui.click(*play);
                      if (playback_.playing()) return std::string("the play button did not pause");
                      return std::string();
                  }});
-    s.push_back({"resume", [this] {
+    s.push_back({"resume", [this, &ui] {
                      if (playback_.position() != snap_.playback.position())
                          return std::string("the position moved while paused");
                      if (!(playback_.energy() < 1)) return std::string("the spectrum did not settle while paused");
                      wb::Button* play = mode_ == LayoutMode::Wide ? wide_t_.play
                                         : page_ == Page::NowPlaying ? narrow_t_.play
                                                                     : miniPlay_;
-                     click(*play);
+                     ui.click(*play);
                      if (!playback_.playing()) return std::string("the play button did not resume");
                      return std::string();
                  }});
@@ -542,8 +490,8 @@ std::vector<Step> Player::script() {
         return s;
     }
     const wb::Size other = opts_.narrow ? kWideSize : kNarrowSize;
-    std::vector<Step> first = opts_.narrow ? narrowTour() : wideTour();
-    std::vector<Step> second = opts_.narrow ? wideTour() : narrowTour();
+    std::vector<Step> first = opts_.narrow ? narrowTour(ui) : wideTour(ui);
+    std::vector<Step> second = opts_.narrow ? wideTour(ui) : narrowTour(ui);
     for (Step& st : first) s.push_back(std::move(st));
     s.push_back({"resize across the threshold", [this, other] {
                      resizeWindow(other);

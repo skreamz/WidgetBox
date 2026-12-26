@@ -23,7 +23,7 @@ constexpr float kMargin = wb::Window::kKeyboardMargin;
 
 void toPhone(GameFixture& f, float height = kPhone.h) {
     f.win.resize({kPhone.w, height});
-    f.run(0.5);
+    f.driver.wait(0.5);
 }
 
 wb::Rect keyboard(const wb::Window& w, float height) {
@@ -49,13 +49,13 @@ std::vector<wb::Rect> boundsOf(wb::Widget& root) {
 // margin, nothing else moved when it already was, everything back when the keyboard hides.
 void checkKeyboard(GameFixture& f, wb::Widget& screen, wb::Widget& field) {
     REQUIRE(field.hasFocus());
-    f.run(0.5);
+    f.driver.wait(0.5);
     const std::vector<wb::Rect> before = boundsOf(screen);
     const float bottomBefore = inputArea(field).y + inputArea(field).h;
     for (const float h : {0.f, 260.f, 400.f}) {
         INFO("keyboard height ", h);
         f.win.setKeyboardRect(h > 0 ? std::optional<wb::Rect>(keyboard(f.win, h)) : std::nullopt);
-        f.run(0.5);
+        f.driver.wait(0.5);
         const wb::Rect a = inputArea(field);
         if (h == 0) {
             CHECK(f.win.keyboardLift() == 0);
@@ -70,7 +70,7 @@ void checkKeyboard(GameFixture& f, wb::Widget& screen, wb::Widget& field) {
         }
     }
     f.win.setKeyboardRect(std::nullopt);
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK(f.win.keyboardLift() == 0);
     CHECK(boundsOf(screen) == before);
 }
@@ -81,7 +81,7 @@ void checkTextScales(GameFixture& f, wb::Widget& screen) {
     for (const float s : {1.f, 1.3f, 2.f}) {
         INFO("text scale ", s);
         f.ctx.setSystemTextScale(s);
-        f.run(0.5);
+        f.driver.wait(0.5);
         std::size_t quads = 0;
         CHECK(wb::test::treeGlyphEscapes(f.ctx, f.win, screen, &quads) == 0);
         CHECK(quads > 0);
@@ -94,7 +94,8 @@ TEST_CASE("the chat field stays above the keyboard at 0, 260 and 400") {
     GameFixture f;
     toPhone(f);
     f.toHud();
-    f.key(wb::Key::T);
+    f.driver.key(wb::Key::T);
+    f.driver.wait(0.5);
     ChatPanel& chat = *f.ui.chat();
     REQUIRE(chat.isOpen());
     checkKeyboard(f, chat, chat.field());
@@ -104,7 +105,7 @@ TEST_CASE("the lobby filter stays above the keyboard at 0, 260 and 400") {
     GameFixture f;
     toPhone(f);
     f.ui.openLobby();
-    f.run(1);
+    f.driver.wait(1);
     REQUIRE(f.ui.top() == ScreenId::Lobby);
     LobbyScreen& lobby = *f.ui.lobby();
     lobby.filter().focus();
@@ -115,7 +116,8 @@ TEST_CASE("the chat paints no glyph outside its widget at text scale 1, 1.3 and 
     GameFixture f;
     toPhone(f);
     f.toHud();
-    f.key(wb::Key::T);
+    f.driver.key(wb::Key::T);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.chat()->isOpen());
     f.ui.chat()->post("Mole", "a rather long line of chat that needs to wrap in a narrow panel on a phone");
     checkTextScales(f, *f.ui.chat());
@@ -125,7 +127,7 @@ TEST_CASE("the lobby paints no glyph outside its widget at text scale 1, 1.3 and
     GameFixture f;
     toPhone(f);
     f.ui.openLobby();
-    f.run(1);
+    f.driver.wait(1);
     REQUIRE(f.ui.top() == ScreenId::Lobby);
     checkTextScales(f, *f.ui.lobby());
 }
@@ -164,17 +166,18 @@ TEST_CASE("the chat field is lifted above a 400 keyboard in a short window and b
     GameFixture f;
     toPhone(f, 500);  // the keyboard's top is at 100, above the field
     f.toHud();
-    f.key(wb::Key::T);
+    f.driver.key(wb::Key::T);
+    f.driver.wait(0.5);
     ChatPanel& chat = *f.ui.chat();
     REQUIRE(chat.isOpen());
-    f.run(0.5);
+    f.driver.wait(0.5);
     const wb::Rect before = chat.bounds();
     f.win.setKeyboardRect(keyboard(f.win, 400));
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK(f.win.keyboardLift() > 0);
     CHECK(inputArea(chat.field()).y + inputArea(chat.field()).h <= 100 - kMargin + 0.01f);
     f.win.setKeyboardRect(std::nullopt);
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK(f.win.keyboardLift() == 0);
     CHECK(chat.bounds() == before);
 }
@@ -183,16 +186,16 @@ TEST_CASE("the lobby filter is lifted above a 400 keyboard in a short window and
     GameFixture f;
     toPhone(f, 500);  // the keyboard's top is at 100, above the filter
     f.ui.openLobby();
-    f.run(1);
+    f.driver.wait(1);
     REQUIRE(f.ui.top() == ScreenId::Lobby);
     LobbyScreen& lobby = *f.ui.lobby();
     lobby.filter().focus();
-    f.run(0.5);
+    f.driver.wait(0.5);
     f.win.setKeyboardRect(keyboard(f.win, 400));
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK(f.win.keyboardLift() > 0);
     CHECK(inputArea(lobby.filter()).y + inputArea(lobby.filter()).h <= 100 - kMargin + 0.01f);
     f.win.setKeyboardRect(std::nullopt);
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK(f.win.keyboardLift() == 0);
 }

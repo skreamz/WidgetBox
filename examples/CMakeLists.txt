@@ -391,7 +391,7 @@ endif()
 # album grid, now-playing panel, transport bar) and narrow (one view at a time, a tab bar, a
 # mini-player, swipes between views). Its GPU-free core (the library, the covers, the layout rule,
 # the playback clock and the spectrum) has doctest cases. Its smoke tests run headless frames that
-# drive it through queued input, resizing the window across the threshold and back, and check the
+# drive it with wb::TestDriver, resizing the window across the threshold and back, and check the
 # layout and the state after each step: from the wide layout, from the narrow one (--narrow), from
 # Now Playing (--now-playing), and stepping the width across the threshold both ways (--sweep). A
 # theme diagnostic fails them.

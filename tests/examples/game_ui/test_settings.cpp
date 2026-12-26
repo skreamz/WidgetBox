@@ -11,7 +11,6 @@ using namespace game;
 using namespace game::test;
 using wb::GamepadAxis;
 using wb::GamepadButton;
-using wb::PointerAction;
 
 namespace {
 
@@ -20,24 +19,16 @@ constexpr std::size_t kControlsPage = 2;
 // Opens the settings from the main menu on the Controls page.
 SettingsScreen& openControls(GameFixture& f) {
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.top() == ScreenId::Settings);
     SettingsScreen& s = *f.ui.settingsScreen();
     s.tabs().setCurrent(kControlsPage);
-    f.run(0.5);
+    f.driver.wait(0.5);
     REQUIRE(s.bindingButtons().size() == kActions.size());
     return s;
 }
 
 wb::BindingButton& bindingOf(SettingsScreen& s, Action a) { return *s.bindingButtons()[static_cast<std::size_t>(a)]; }
-
-void click(GameFixture& f, const wb::Widget& w) {
-    const wb::Vec2 c = w.mapRectToWindow(w.bounds()).center();
-    f.mouse(PointerAction::Move, c);
-    f.mouse(PointerAction::Down, c);
-    f.mouse(PointerAction::Up, c);
-    f.run(0.1);
-}
 
 std::optional<GamepadButton> buttonOf(GameFixture& f, Action a) { return f.ui.command(a).gamepadButton(); }
 
@@ -50,64 +41,68 @@ TEST_CASE("a binding button rebinds its command's pad button") {
     CHECK(fire.binding() == std::optional{GamepadButton::RightTrigger});
 
     // A click starts the capture; the next button is taken (LB does not switch the tab).
-    click(f, fire);
+    f.driver.click(fire);
     REQUIRE(fire.capturing());
-    f.press(GamepadButton::LeftShoulder);
+    f.driver.pad(GamepadButton::LeftShoulder);
+    f.driver.wait(0.5);
     CHECK_FALSE(fire.capturing());
     CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftShoulder});
     CHECK(fire.binding() == std::optional{GamepadButton::LeftShoulder});
     CHECK(s.tabs().current() == std::optional{kControlsPage});
 
     // A trigger pulled past half way binds as the trigger button.
-    click(f, fire);
+    f.driver.click(fire);
     REQUIRE(fire.capturing());
-    f.axis(GamepadAxis::LeftTrigger, 1);
-    f.axis(GamepadAxis::LeftTrigger, 0);
-    f.run(0.1);
+    f.driver.padAxis(GamepadAxis::LeftTrigger, 1);
+    f.driver.padAxis(GamepadAxis::LeftTrigger, 0);
+    f.driver.wait(0.1);
     CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
 
     // Back can be bound: the inventory, which had it, takes the left trigger.
-    click(f, fire);
+    f.driver.click(fire);
     REQUIRE(fire.capturing());
     CHECK(fire.text() == "Press a button (wait to cancel)");
-    f.press(GamepadButton::Back);
+    f.driver.pad(GamepadButton::Back);
+    f.driver.wait(0.5);
     CHECK_FALSE(fire.capturing());
     CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::Back});
     CHECK(buttonOf(f, Action::Inventory) == std::optional{GamepadButton::LeftTrigger});
     CHECK(f.ui.top() == ScreenId::Settings);
-    click(f, fire);
-    f.axis(GamepadAxis::LeftTrigger, 1);
-    f.axis(GamepadAxis::LeftTrigger, 0);
-    f.run(0.1);
+    f.driver.click(fire);
+    f.driver.padAxis(GamepadAxis::LeftTrigger, 1);
+    f.driver.padAxis(GamepadAxis::LeftTrigger, 0);
+    f.driver.wait(0.1);
     CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
     CHECK(buttonOf(f, Action::Inventory) == std::optional{GamepadButton::Back});
 
     // Waiting cancels and changes nothing.
-    click(f, fire);
+    f.driver.click(fire);
     REQUIRE(fire.capturing());
-    f.run(3.5);
+    f.driver.wait(3.5);
     CHECK_FALSE(fire.capturing());
     CHECK(buttonOf(f, Action::Fire) == std::optional{GamepadButton::LeftTrigger});
 
     // A reopened screen shows the command's button.
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.top() == ScreenId::MainMenu);
     SettingsScreen& again = openControls(f);
     CHECK(bindingOf(again, Action::Fire).binding() == std::optional{GamepadButton::LeftTrigger});
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(0.5);
 
     // In the game the left trigger fires and the right one no longer does.
     f.toHud();
     const int ammo = f.world.ammo();
-    f.axis(GamepadAxis::RightTrigger, 1);
-    f.run(0.5);
-    f.axis(GamepadAxis::RightTrigger, 0);
-    f.run(0.2);
+    f.driver.padAxis(GamepadAxis::RightTrigger, 1);
+    f.driver.wait(0.5);
+    f.driver.padAxis(GamepadAxis::RightTrigger, 0);
+    f.driver.wait(0.2);
     CHECK(f.world.ammo() == ammo);
-    f.axis(GamepadAxis::LeftTrigger, 1);
-    f.run(0.5);
-    f.axis(GamepadAxis::LeftTrigger, 0);
-    f.run(0.2);
+    f.driver.padAxis(GamepadAxis::LeftTrigger, 1);
+    f.driver.wait(0.5);
+    f.driver.padAxis(GamepadAxis::LeftTrigger, 0);
+    f.driver.wait(0.2);
     CHECK(f.world.ammo() == ammo - 1);
 }
 
@@ -119,9 +114,10 @@ TEST_CASE("binding a button another action has swaps the two") {
     REQUIRE(chat.binding() == std::optional{GamepadButton::Y});
     REQUIRE(pause.binding() == std::optional{GamepadButton::Start});
 
-    click(f, chat);
+    f.driver.click(chat);
     REQUIRE(chat.capturing());
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(0.5);
     CHECK(buttonOf(f, Action::Chat) == std::optional{GamepadButton::Start});
     CHECK(buttonOf(f, Action::Pause) == std::optional{GamepadButton::Y});
     CHECK(chat.binding() == std::optional{GamepadButton::Start});
@@ -134,17 +130,20 @@ TEST_CASE("binding a button another action has swaps the two") {
     CHECK(buttonOf(f, Action::Pause) == std::optional{GamepadButton::Y});
 
     // The HUD's prompts follow, and the buttons do the swapped actions.
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(0.5);
     f.toHud();
     bool chatPrompt = false;
     for (const auto& c : f.hud().prompts().children())
         if (auto* p = dynamic_cast<const wb::ButtonPrompt*>(c.get()); p && p->label() == "Chat")
             chatPrompt = p->button() == std::optional{GamepadButton::Start};
     CHECK(chatPrompt);
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(0.5);
     CHECK(f.hud().chat().isOpen());
     f.hud().chat().close();
-    f.run(0.2);
-    f.press(GamepadButton::Y);
+    f.driver.wait(0.2);
+    f.driver.pad(GamepadButton::Y);
+    f.driver.wait(0.5);
     CHECK(f.ui.top() == ScreenId::Pause);
 }

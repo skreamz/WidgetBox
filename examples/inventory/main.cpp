@@ -59,11 +59,11 @@
 //   --sweep         with --exit: resize through a list of sizes (1440 down to 960 wide and back),
 //                   checking the layout at each;
 //   --frames <n>    with --exit, quit after n frames (default 600);
-//   --exit          quit after the frames, then check the run. While it runs it acts through queued
-//                   input at even steps of the frames and checks the state after each: the opening
-//                   state (the bag 41 of 48 full with every rarity, nine slots worn, no tooltip
-//                   unless a flag asks, the bag not scrolling at the default size). Without a flag:
-//                   a drag from the bag to the main hand (a swap, the sheet follows, the item
+//   --exit          quit after the frames, then check the run. While it runs a wb::TestDriver
+//                   plays at even steps of the frames, and the state is checked after each: the
+//                   opening state (the bag 41 of 48 full with every rarity, nine slots worn, no
+//                   tooltip unless a flag asks, the bag not scrolling at the default size). Without
+//                   a flag: a drag from the bag to the main hand (a swap, the sheet follows, the item
 //                   shines), the helm dragged back to the bag, a ring dragged to the bin (the gold,
 //                   the dissolve), the keyboard (a click focuses without acting, the arrows move,
 //                   Enter wears a ring), the pad (the D-pad, A twice, X salvages; the prompts switch
@@ -92,6 +92,7 @@
 #include <SDL3/SDL_log.h>
 
 #include <widgetbox/context.hpp>
+#include <widgetbox/test_driver.hpp>
 
 #include "screen.hpp"
 
@@ -135,8 +136,9 @@ int run(const Options& o) {
     std::uint64_t frames = 0;
     {
         Screen screen(app, o);
+        wb::TestDriver ui(app.window());
         std::vector<Step> steps;
-        if (o.exitAfter) steps = screen.script();
+        if (o.exitAfter) steps = screen.script(ui);
         std::size_t next = 0;
         std::uint64_t seen = 0;
         bool flagged = false;
@@ -157,7 +159,12 @@ int run(const Options& o) {
             }
             // The steps at even intervals of the frames, the last one well before the end.
             if (next < steps.size() && f >= (next + 1) * o.frames / (steps.size() + 1)) {
-                const std::string failed = steps[next].run();
+                std::string failed;
+                try {
+                    failed = steps[next].run();
+                } catch (const wb::TestDriverError& e) {  // something a player could not do
+                    failed = e.what();
+                }
                 if (!failed.empty()) {
                     why = steps[next].name + ": " + failed;
                     app.quit(0);

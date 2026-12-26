@@ -21,6 +21,7 @@
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/skin.hpp>
 #include <widgetbox/tab_bar.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
@@ -60,10 +61,8 @@ struct Options {
     std::uint64_t frames = 600;
 };
 
-inline wb::Vec2 centreOf(wb::Rect r) { return {r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
-
-// One step of an --exit run: it acts (queued input, a resize) and checks what the earlier steps
-// left; it returns why it failed, or nothing.
+// One step of an --exit run: it acts (input, a resize) and checks what the earlier
+// steps left; it returns why it failed, or nothing.
 struct Step {
     std::string name;
     std::function<std::string()> run;
@@ -105,7 +104,7 @@ public:
     void applyFlags();
     // A --frames run, after each drawn frame: advances the effects a fixed step per frame up to f.
     void frame(std::uint64_t f);
-    std::vector<Step> script();
+    std::vector<Step> script(wb::TestDriver& ui);  // the steps keep the driver
     std::string checkEnd() const;
 
 private:
@@ -163,15 +162,6 @@ private:
     void placeLayout();
 
     // The --exit runs (smoke.cpp).
-    void pointer(wb::PointerAction a, wb::Vec2 p, int button = 0, double dt = 0);
-    void click(wb::Vec2 p, int button = 0);
-    void click(const wb::Widget& w, int button = 0) { click(centreOf(w.bounds()), button); }
-    void drag(const wb::Widget& from, const wb::Widget& to);
-    void key(wb::Key k, wb::Modifiers mods = {});
-    void pad(wb::GamepadButton b);
-    void type(std::string text);
-    void settle();
-    void waitForTooltip();
     void resizeWindow(wb::Size s);
     std::size_t cellOf(std::string_view name) const;
     std::string checkOpening() const;
@@ -180,8 +170,8 @@ private:
     std::string checkSheet() const;
     std::string checkSlots() const;
     std::string checkTip(const SlotView& s) const;
-    std::vector<Step> tour();
-    std::vector<Step> padRun();
+    std::vector<Step> tour(wb::TestDriver& ui);
+    std::vector<Step> padRun(wb::TestDriver& ui);
 
     wb::App& app_;
     wb::Context& ctx_;

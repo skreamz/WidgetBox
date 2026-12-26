@@ -55,6 +55,7 @@
 #include <widgetbox/hud.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/tab_bar.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/widgets.hpp>
 #include <widgetbox/world_screen.hpp>
 
@@ -466,17 +467,15 @@ int runDemo() {
         }
         // The pause dialog: a close takes effect at once, and the theme's fade-out (0.2 s) keeps
         // painting it until it ends.
-        const auto advance = [&ctx](int frames) {
-            for (int i = 0; i < frames; ++i) ctx.update(1.0 / 60);
-        };
+        wb::TestDriver ui(app.window());
         pause.open();
-        advance(18);  // 0.3 s: the pop-in has ended
+        ui.wait(0.3);  // the pop-in has ended
         const bool opened = pause.isOpen() && !pause.exiting();
         pause.accept();
         const bool closedAtOnce = !pause.isOpen() && pause.exiting();
-        advance(6);  // 0.1 s into the fade
+        ui.wait(0.1);  // into the fade
         const bool fading = !pause.isOpen() && pause.exiting();
-        advance(9);  // 0.25 s: past its end
+        ui.wait(0.15);  // past its end
         const bool faded = !pause.exiting() && !pause.visible();
         if (!(opened && closedAtOnce && fading && faded)) {
             SDL_Log("hud-check-failed (pause) opened=%d closed=%d fading=%d faded=%d", opened ? 1 : 0,
@@ -487,7 +486,7 @@ int runDemo() {
         // Show the world, lay it out, and throw one damage number through the projector.
         page.setVisible(false, wb::Transition::Immediate);
         worldPage.setVisible(true, wb::Transition::Immediate);
-        ctx.update(0);
+        ui.wait(0);
         world.advance(0);
         world.onMoved();
         world.spawnDamage();
@@ -512,11 +511,8 @@ int runDemo() {
         // uv and forwards it to the screen (laid out by the updates above).
         {
             const wb::Rect pb = plate.bounds(), b0 = kScreenButtons[0];
-            const wb::Vec2 at{pb.x + (b0.x + b0.w / 2) / kScreen.w * pb.w,
-                              pb.y + (b0.y + b0.h / 2) / kScreen.h * pb.h};
-            for (wb::PointerAction a : {wb::PointerAction::Move, wb::PointerAction::Down, wb::PointerAction::Up})
-                ctx.queueEvent(app.window().id(), wb::PointerEvent{a, wb::PointerType::Mouse, at, 0});
-            ctx.update(0);
+            ui.click(wb::Vec2{pb.x + (b0.x + b0.w / 2) / kScreen.w * pb.w,
+                              pb.y + (b0.y + b0.h / 2) / kScreen.h * pb.h});
         }
         const bool worldOk = world.names().anchorCount() == kTargets && world.numbers().liveCount() > 0 &&
                              terminalClicks[0] == 1 && terminalClicks[1] == 0 && sideOk;
@@ -543,6 +539,9 @@ int main() try {
         SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS") != nullptr)
         SDL_Log("hud-demo-exit");
     return code;
+} catch (const wb::TestDriverError& e) {  // a smoke step that a user could not do
+    std::fprintf(stderr, "hud_demo smoke: %s\n", e.what());
+    return 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "hud_demo: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
                  e.what());

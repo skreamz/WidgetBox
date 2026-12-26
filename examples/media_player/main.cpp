@@ -55,9 +55,8 @@
 // simulation). The swipe between views is a PanRecognizer judged by distance (a SwipeRecognizer
 // judges by speed, which a queued headless run cannot give reliably). The grid's cells show the
 // album's title only (a GridView cell has one line of text); the artist and year are on the
-// album's card. The --exit run reaches the gestures as the data views smoke does: touch events
-// queued on the Context, with Context::update steps of simulated time for the long press (no
-// test hook of its own).
+// album's card. The --exit run makes the gestures with wb::TestDriver, in simulated time (no test
+// hook of its own).
 //
 // Flags (the smoke tests run them under the offscreen video driver):
 //   --narrow        open at 390 x 844 (the narrow layout) instead of 1440 x 900;
@@ -66,8 +65,8 @@
 //                   (1440, 1100, 1079, 721, 720, 719, 500, 390, 719, 720, 1440 wide), checking
 //                   the layout at each;
 //   --frames <n>    with --exit, quit after n frames (default 360);
-//   --exit          quit after the frames, then check the run. While it runs it drives the player
-//                   through queued input at even steps of the frames: the opening state (an album
+//   --exit          quit after the frames, then check the run. While it runs a wb::TestDriver works
+//                   the player at even steps of the frames: the opening state (an album
 //                   selected, a track playing part-way, no empty panel), pause and resume through
 //                   the play button, then the start layout's tour, a resize across the threshold,
 //                   the other layout's tour and a resize back, checking the layout mode and the
@@ -97,6 +96,7 @@
 #include <SDL3/SDL_log.h>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/test_driver.hpp>
 
 #include "player.hpp"
 
@@ -145,8 +145,9 @@ int run(const Options& o) {
     std::uint64_t frames = 0;
     {
         Player player(app, o);
+        wb::TestDriver ui(app.window());
         std::vector<Step> steps;
-        if (o.exitAfter) steps = player.script();
+        if (o.exitAfter) steps = player.script(ui);
         std::size_t next = 0;
         std::uint64_t seen = 0;
         for (;;) {
@@ -162,7 +163,12 @@ int run(const Options& o) {
             }
             // The steps at even intervals of the frames, the last one well before the end.
             if (next < steps.size() && f >= (next + 1) * o.frames / (steps.size() + 1)) {
-                const std::string failed = steps[next].run();
+                std::string failed;
+                try {
+                    failed = steps[next].run();
+                } catch (const wb::TestDriverError& e) {  // something a user could not do
+                    failed = e.what();
+                }
                 player.snapshot();
                 if (!failed.empty()) {
                     why = steps[next].name + ": " + failed;
