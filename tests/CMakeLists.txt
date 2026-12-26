@@ -41,6 +41,10 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
 target_include_directories(widgetbox_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
   "${PROJECT_SOURCE_DIR}/src/core")
 wb_set_warnings(widgetbox_core_tests)
+if(MSVC)
+  # The random tests read WB_ORDER_SEEDS with std::getenv (C4996 under /W4 /WX).
+  target_compile_definitions(widgetbox_core_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
   target_compile_options(widgetbox_core_tests PRIVATE "-Wno-#warnings")
