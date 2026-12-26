@@ -929,10 +929,10 @@ TEST_CASE("test driver time") {
         // It goes on using what it captured, after it is no longer the driver's.
         const auto log = std::make_shared<std::vector<std::string>>();
         f.ui.setFrame([&f, log, name = std::string("the first function, with a long name")](double dt) {
-            f.ui.setFrame([&f, log, name = std::string("the second function, with a long name")](double t) {
+            f.ui.setFrame([&f, log, second = std::string("the second function, with a long name")](double t) {
                 f.ui.setFrame(nullptr);
                 f.ctx.update(t);
-                log->push_back(name);
+                log->push_back(second);
             });
             f.ctx.update(dt);
             log->push_back(name);

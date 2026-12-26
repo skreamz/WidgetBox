@@ -900,9 +900,9 @@ void TestDriver::swipe(const TestTarget& from, const TestTarget& to, double seco
     checkSeconds("swipe", seconds);
     auto [a, b] = ends(from, to, PointerType::Touch);
     if (!passesSlop(a, b) && apartFromLast(a)) std::tie(a, b) = ends(from, to, PointerType::Touch);
-    touchFrom(from, a, b, [&, b = b](Vec2 start) {
+    touchFrom(from, a, b, [&, end = b](Vec2 start) {
         run(seconds, nullptr, [&](float done) {
-            finger(PointerAction::Move, 0, done < 1 ? start + (b - start) * done : b);
+            finger(PointerAction::Move, 0, done < 1 ? start + (end - start) * done : end);
         });
     });
 }
