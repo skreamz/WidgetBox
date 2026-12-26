@@ -2144,11 +2144,9 @@ int main(int, char*[]) try {
             check(scriptEdit.document().lineText(3) == "Engine.bogus()",
                   "typing Engine.bogus() on a new line in Script failed");
             // The service publishes 0.3 s after the last edit: poll the frames, no fixed wait.
-            const wb::GutterMarker* warning = nullptr;
-            for (double t = 0; t < 5 && !warning; t += 0.05) {
-                ui.wait(0.05);
-                warning = scriptEdit.gutterMarker("diagnostics", 3);
-            }
+            ui.waitUntil([&] { return scriptEdit.gutterMarker("diagnostics", 3) != nullptr; }, 5,
+                         "Script's gutter marker on Engine.bogus()");
+            const wb::GutterMarker* warning = scriptEdit.gutterMarker("diagnostics", 3);
             check(warning && warning->cls == "warning" && warning->tooltip == "unknown Engine member",
                   "Script's gutter did not mark Engine.bogus() with an unknown-member warning");
             ui.key(wb::Key::Up, {.alt = true});
@@ -2186,22 +2184,19 @@ int main(int, char*[]) try {
         // squiggle appears), Enter and "al", Primary+Space (the list shows the server's alpha),
         // Escape; then Restart Language Server: the old client leaves the CodeEditor and goes, the
         // new one reaches Running, and the CodeEditor holds exactly one LSP service (one "bad
-        // word" warning). The server answers from its own process, so these steps run the loop
-        // in real time until their condition holds, each at most a generous hang guard. At exit
-        // the client is shut down (after app.run(), below).
+        // word" warning). The server answers from its own process, so here a frame takes as long as
+        // it says (setFrame) and each waitUntil gives the server that much real time, a generous
+        // hang guard. At exit the client is shut down (after app.run(), below).
         if (scriptLsp) {
             using wb::code::LspState;
-            auto waitFor = [&ui](const auto& done, double seconds) {
-                const std::uint64_t until = SDL_GetTicks() + static_cast<std::uint64_t>(seconds * 1000);
-                while (!done() && SDL_GetTicks() < until) {
-                    ui.wait(0.01);
-                    SDL_Delay(5);
-                }
-                return done();
-            };
+            ui.setFrame([&ctx](double seconds) {
+                SDL_Delay(static_cast<Uint32>(std::ceil(seconds * 1000)));
+                ctx.update(seconds);
+            });
             auto running = [&] {
-                return waitFor([&] { return scriptLsp->state() != LspState::Starting; }, 60) &&
-                       scriptLsp->state() == LspState::Running;
+                ui.waitUntil([&] { return scriptLsp->state() != LspState::Starting; }, 60,
+                             "the Script language server to start");
+                return scriptLsp->state() == LspState::Running;
             };
             // The server's warnings on "bad" (one per occurrence and LSP service).
             auto badWords = [&] {
@@ -2227,8 +2222,7 @@ int main(int, char*[]) try {
             check(scriptEdit.hasFocus() && scriptEdit.caret() == wb::TextPosition{last, 0},
                   "Primary+End in Script did not put the caret at its end");
             ui.type("bad");
-            check(waitFor([&] { return badWords() == 1; }, 30),
-                  "typing bad in Script did not show the language server's warning");
+            ui.waitUntil([&] { return badWords() == 1; }, 30, "the language server's warning on bad typed in Script");
             const std::vector<wb::code::Diagnostic> at = scriptCode.diagnosticsAt({last, 1});
             check(at.size() == 1 && at[0].range == wb::TextRange{{last, 0}, {last, 3}},
                   "the language server's warning is not on the typed bad");
@@ -2240,25 +2234,21 @@ int main(int, char*[]) try {
                 const std::vector<std::string> labels = scriptCode.completionLabels();
                 return std::find(labels.begin(), labels.end(), "alpha") != labels.end();
             };
-            check(waitFor(showsAlpha, 30), "Primary+Space after al did not list the language server's alpha");
+            ui.waitUntil(showsAlpha, 30, "the language server's alpha in the list Primary+Space opens after al");
             ui.key(wb::Key::Escape);
             check(!scriptCode.completionOpen(), "Escape did not close Script's completion list");
 
             const std::weak_ptr<wb::code::LspClient> old = scriptLsp;
             restartLspCmd->trigger();
-            check(waitFor([&] { return old.expired(); }, 10),
-                  "Restart Language Server did not release the old client");
+            ui.waitUntil([&] { return old.expired(); }, 10, "Restart Language Server to release the old client");
             check(scriptLsp && running(), "the restarted Script language server did not reach Running");
-            check(waitFor([&] { return badWords() >= 1; }, 30),
-                  "the restarted language server did not publish its warning");
-            for (int i = 0; i < 20; ++i) {  // a second LSP service would publish its own
-                ui.wait(0.01);
-                SDL_Delay(5);
-            }
+            ui.waitUntil([&] { return badWords() >= 1; }, 30, "the restarted language server's warning");
+            ui.wait(0.2);  // a second LSP service would publish its own
             check(badWords() == 1,
                   "after Restart Language Server the CodeEditor does not hold exactly one LSP service");
             check(lspStatus->text() == "Language server: running",
                   "the status line does not show the restarted language server running");
+            ui.setFrame({});
         }
         ui.wait(0);
 #endif
