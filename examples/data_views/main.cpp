@@ -819,7 +819,7 @@ int main() try {
         // The Type header dragged in front of Name moves the column; Restore Layout brings back the
         // order, the widths and the unsorted rows as they were saved.
         const wb::Rect nameHeader = table.header().sectionRect(nameColumn);
-        ui.drag(table.header().sectionRect(typeColumn),
+        ui.drag(ui.find("Type", wb::AccessRole::ColumnHeader),
                 wb::Vec2{nameHeader.x + 4, nameHeader.y + nameHeader.h / 2});
         ui.wait(0);
         check(table.columnIndex("type") == 0u && table.columnIndex("name") == 1u && table.sortColumn(),

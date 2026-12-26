@@ -132,11 +132,14 @@ struct Fixture {
     wb::Vec2 onCanvas(std::string_view name) {
         return centreOf(editor->plainView().designToView(nodeRect(node(name))));
     }
-    // The hierarchy's row of a node (realised: in its viewport).
+    // The hierarchy's row of a node, which must show whole: a Rect is used as it is, not scrolled to.
     wb::Rect row(NodeId id) {
-        const std::size_t index = treeIndex(id);
-        REQUIRE(editor->hierarchy().itemAt(index));
-        return editor->hierarchy().itemRect(index);
+        const wb::Rect r = editor->hierarchy().itemRect(treeIndex(id));
+        const wb::Rect shown = editor->hierarchy().visibleBounds();
+        REQUIRE(r.h > 0);
+        REQUIRE(r.y >= shown.y);
+        REQUIRE(r.y + r.h <= shown.y + shown.h);
+        return r;
     }
     // A point of that row at `fraction` of its height (0.15: the top quarter, a drop before the
     // row; 0.85: the bottom quarter, a drop after it).
