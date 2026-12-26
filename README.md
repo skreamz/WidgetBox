@@ -224,7 +224,7 @@ list.setModel(names).setSelectionMode(wb::SelectionMode::Multi);
 list.onActivated([&](wb::ItemKey row) { std::printf("open %s\n", names->at(row).c_str()); });
 ```
 
-The `widgetbox_data_views` example (an asset browser, see [Tables, thumbnail grids, drag and drop](#tables-thumbnail-grids-drag-and-drop)) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
+The `widgetbox_data_views` example (an asset browser, see [Tables, thumbnail grids, drag and drop](#tables-thumbnail-grids-drag-and-drop)) keeps a list of 100 000 rows with a context menu bound to commands; its selected rows drag to another place in the list. Known limits:
 
 - With measured rows (`RowSizing::Measured`) a row that has not been on screen yet has an estimated height, so the scroll bar's thumb changes a little while you scroll to new rows.
 - Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement, with rows of one height or of many.
@@ -251,7 +251,7 @@ field.setDropHandler({
 });
 ```
 
-The `widgetbox_data_views` example is an asset browser built only from these blocks: a folder tree (folders reorder by drag, assets dropped on a folder move into it, and the status line counts the current folder's assets), a grid or table of 100 000 assets with colour thumbnails, and an inspector field that takes asset drags and files from the OS.
+The `widgetbox_data_views` example is an asset browser built only from these blocks: a folder tree (folders reorder by drag, assets dropped on a folder move into it, and the status line counts the current folder's assets), a grid or table of 100 000 assets with colour thumbnails, and an inspector field that takes asset drags and files from the OS. In the table, names and types are edited in place (F2 or a double click), and Save Layout and Restore Layout keep its columns and sort. A feed of 2000 posts has rows as high as their text.
 
 ### Docking in a window
 

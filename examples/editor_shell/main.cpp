@@ -3,8 +3,8 @@
 //
 // - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open...,
 //   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an
-//   UndoStack; Rename... on F2: the selected object's new name, asked with wb::askText, which
-//   refuses an empty name and another object's), View (a checkable Show Toolbar, Save Layout,
+//   UndoStack; Rename on F2: the selected object's name is edited in place in the Hierarchy, whose
+//   model refuses an empty name and another object's), View (a checkable Show Toolbar, Save Layout,
 //   Load Layout, Reset Layout and a radio group of four themes) and Window (a checkable item per
 //   panel: checked shows it, unchecked closes it; and Dock To... for the active panel: move into
 //   any window and click a dock target).
@@ -60,7 +60,7 @@
 //   docs/superpowers/notes/2026-10-21-layer1a-followups.md).
 // - Below it, the Layer 2d-2 property grid inspects the objects selected in the Hierarchy (a
 //   TreeView in Multi selection: Primary+click adds an object). Each item is a SceneObject
-//   described once with PropertyClass<SceneObject>: Name (refusing what Rename... refuses,
+//   described once with PropertyClass<SceneObject>: Name (refusing what Rename refuses,
 //   through PropertyMeta::validate: the field says why and keeps the text), Description (a
 //   multi-line "text" editor: Enter adds a line, Primary+Enter or leaving it sets the value),
 //   Active (a Switch: the host's "switch" editor), Shown from (the first day seasonal content is
@@ -412,6 +412,17 @@ wb::PropertyEditorFactory dateEditor() {
     return f;
 }
 
+// The Hierarchy's items. A name typed over a row goes to `rename`, which takes it (nullopt) or
+// says why it can't be used.
+class HierarchyModel final : public wb::TreeStore {
+public:
+    std::function<std::optional<std::string>(wb::ItemKey item, const std::string& name)> rename;
+
+    std::optional<std::string> commitEdit(wb::ItemKey item, std::size_t, std::string text) override {
+        return rename(item, text);
+    }
+};
+
 // SceneObject for the inspector, member by member (PropertyClass is a helper, not reflection).
 // `rename` is the name setter's hook (it renames the Hierarchy item); `checkName` says why a
 // name may not be set (the Hierarchy's rule: not empty, not another object's), else nullopt.
@@ -549,7 +560,7 @@ int main(int, char*[]) try {
     wb::Command& quitCmd = reg.add("file.quit", "&Quit", key("Primary+Q"));
     wb::Command& undoCmd = reg.add("edit.undo", "&Undo", key("Primary+Z"));
     wb::Command& redoCmd = reg.add("edit.redo", "&Redo", key("Primary+Shift+Z"));
-    wb::Command& renameCmd = reg.add("edit.rename", "Re&name...", key("F2"));
+    wb::Command& renameCmd = reg.add("edit.rename", "Re&name", key("F2"));
     wb::Command& toolbarCmd = reg.add("view.toolbar", "Show &Toolbar");
     toolbarCmd.setCheckable(true).setChecked(true);
     wb::Command& saveLayoutCmd = reg.add("view.layout.save", "Sa&ve Layout");
@@ -594,7 +605,7 @@ int main(int, char*[]) try {
     editMenu.addCommand(undoCmd);
     editMenu.addCommand(redoCmd);
     editMenu.addSeparator();
-    editMenu.addCommand(renameCmd);
+    wb::MenuItem& renameItem = editMenu.addCommand(renameCmd);  // pressed by the smoke run
     wb::Menu& viewMenu = bar.addMenu("&View");
     viewMenu.addCommand(toolbarCmd);
     viewMenu.addSeparator();
@@ -717,7 +728,7 @@ int main(int, char*[]) try {
     wb::DockPanel& hierarchy =
         space.addPanel("hierarchy", "Hierarchy", {"scene", wb::DockSide::Left, 0.2f});
     hierarchy.layout().minSize.w = 120;
-    auto store = std::make_shared<wb::TreeStore>();
+    auto store = std::make_shared<HierarchyModel>();
     // Adds an object and its Hierarchy item.
     auto addObject = [&](wb::ItemKey parent, std::string name) -> SceneObject& {
         auto o = std::make_unique<SceneObject>();
@@ -750,7 +761,7 @@ int main(int, char*[]) try {
     addObject(player, "Weapon").mesh = "/project/meshes/crate.mesh";
     auto& tree = hierarchy.add<wb::TreeView>();
     tree.setModel(store);
-    tree.setSelectionMode(wb::SelectionMode::Multi);
+    tree.setSelectionMode(wb::SelectionMode::Multi).setEditable(true);
     tree.setAccessibleName("Hierarchy");
     tree.layout().stretch = 1;
     tree.expand(sceneRoot);
@@ -1051,7 +1062,7 @@ int main(int, char*[]) try {
     // The inspector edits the objects selected in the Hierarchy (in view order), through the
     // shell's undo stack; its Mesh field browses the same file system as Open.... Renaming an
     // object renames its Hierarchy item. Each committed edit is named on the status line.
-    // The naming rule the Name field and Rename... share: why `name` cannot be given to the
+    // The naming rule the Name field and Rename share: why `name` cannot be given to the
     // objects `renamed` (empty, one name for several objects, or another object's), else nullopt.
     auto nameProblem = [&objectOf](std::string_view name,
                                    const std::vector<SceneObject*>& renamed) -> std::optional<std::string> {
@@ -1075,32 +1086,33 @@ int main(int, char*[]) try {
         renameCmd.setEnabled(selected.size() == 1);
         grid.setProperties(sceneClass.bind(std::move(selected)));
     };
-    // Rename... (F2): the one inspected object's new name, asked in a dialog that refuses what
-    // the naming rule refuses (OK stays disabled and the reason shows). One undo entry.
-    wb::Dialog* renameDialog = nullptr;  // the last one opened (read by the smoke run)
+    // Rename (F2) edits the one inspected object's name in the Hierarchy, brought to the front if it
+    // is closed or behind another tab. The model takes a name the naming rule allows, as one undo
+    // entry; for any other the editor stays open and shows the reason.
     renameCmd.onTriggered([&] {
         if (inspected.size() != 1) return;
-        SceneObject* obj = inspected.front();
-        renameDialog = &wb::askText(
-            win, "Rename", "New name for " + obj->name, obj->name,
-            [&history, &say, &grid, &renameDialog, store, obj](std::optional<std::string> name) {
-                renameDialog = nullptr;  // it removes itself
-                if (!name || *name == obj->name) return;
-                auto setName = [&grid, store, obj](std::string n) {
-                    return [&grid, store, obj, n] {
-                        obj->name = n;
-                        store->setText(obj->key, n);
-                        grid.refresh();
-                    };
-                };
-                const std::string old = obj->name;
-                history.push("Rename " + old, setName(*name), setName(old));
-                say("Renamed " + old + " to " + *name);
-            },
-            {.maxLength = 64,
-             .validate = [&nameProblem, obj](std::string_view text) { return nameProblem(text, {obj}); },
-             .okText = "Rename"});
+        space.showPanel(hierarchy);
+        tree.beginEdit(inspected.front()->key);
     });
+    tree.editStarted.connect([](wb::ItemKey, std::size_t, wb::TextField& editor) { editor.setMaxLength(64); });
+    auto renameObject = [&history, &say, &grid, store](SceneObject& obj, const std::string& name) {
+        auto setName = [&grid, store, o = &obj](std::string n) {
+            return [&grid, store, o, n] {
+                o->name = n;
+                store->setText(o->key, n);
+                grid.refresh();
+            };
+        };
+        const std::string old = obj.name;
+        history.push("Rename " + old, setName(name), setName(old));
+        say("Renamed " + old + " to " + name);
+    };
+    store->rename = [&](wb::ItemKey item, const std::string& name) -> std::optional<std::string> {
+        SceneObject* obj = objectOf.at(item);
+        if (std::optional<std::string> problem = nameProblem(name, {obj})) return problem;
+        renameObject(*obj, name);
+        return std::nullopt;
+    };
     grid.setUndoStack(&history);
     grid.setFileSystem(files);
     grid.onEditEnded([&say](const wb::PropertyEdit& e, bool committed) {
@@ -1140,8 +1152,9 @@ int main(int, char*[]) try {
     // in memory); the toolbar's overflow menu from the keyboard. Then, with the layout reset, the
     // inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
     // undo entry) and Primary+Z, a name typed into Name, Main Camera's name refused there and
-    // Escape, the Active Switch pressed and Undo, a date typed into Shown from and Undo, Rename...
-    // by F2 (an empty name and Main Camera's refused, then a new name, and Undo), Main Camera
+    // Escape, the Active Switch pressed and Undo, a date typed into Shown from and Undo, Rename
+    // by F2 in the Hierarchy's row (Main Camera's name and an empty one refused with their reasons,
+    // then a new name, and Undo) and by the Edit menu with the Hierarchy closed, Main Camera
     // added by Primary+click (the mixed Position X) and 5 typed into X, Tags' + clicked and
     // element 2's grip dragged above element 0, the Tint popup's colour area pressed and the edit
     // cancelled with Escape, Mesh's ... button and a double click on a .mesh file, an asset
@@ -1796,42 +1809,56 @@ int main(int, char*[]) try {
             check(dateField && !playerObject.showFrom && !dateField->date(), "Undo did not empty Shown from");
         }
 
-        // Rename... (F2) asks for Hero's new name: an empty name and Main Camera's are refused
-        // (Rename disabled, the reason under the field); "Hero 2" and Enter rename the object,
-        // its Hierarchy item and its Name field as one undo entry, and Undo brings Hero back.
+        // Rename (F2) edits Hero's name over its Hierarchy row, selected whole. Main Camera's name
+        // and an empty one are refused: the editor stays open and says why. "Hero 2" and Enter
+        // rename the object, its item and its Name field as one undo entry; Undo brings Hero back.
         {
+            wb::TextField* editor = nullptr;  // the open edit's field, null without one
+            wb::ScopedConnection started = tree.editStarted.connect(
+                [&](wb::ItemKey item, std::size_t, wb::TextField& f) { editor = item == player ? &f : nullptr; });
+            wb::ScopedConnection ended =
+                tree.editEnded.connect([&](wb::ItemKey, std::size_t, bool) { editor = nullptr; });
+            const std::size_t entries = history.index();
+            auto named = [&](const std::string& name) {
+                return playerObject.name == name && store->text(player, 0) == name &&
+                       textOf(grid.rowFor(Path{"name"})) == name;
+            };
+            auto refused = [&](std::string_view reason) {
+                return editor && editor->hasFocus() && editor->invalidReason() == reason && named("Hero") &&
+                       history.index() == entries;
+            };
             sendKey(wb::Key::F2, {});
-            wb::Dialog* d = renameDialog && renameDialog->isOpen() ? renameDialog : nullptr;
-            const std::vector<wb::TextField*> fields =
-                d ? d->findChildren<wb::TextField>() : std::vector<wb::TextField*>{};
-            wb::Button* renameOk = d ? buttonIn(*d, "Rename") : nullptr;
-            wb::Label* reason = nullptr;
-            if (d)
-                for (wb::Label* l : d->findChildren<wb::Label>())
-                    if (l->tag() == "dialog-error") reason = l;
-            check(fields.size() == 1 && renameOk && reason && fields[0]->text() == "Hero" && renameOk->enabled() &&
-                      fields[0]->hasFocus(),
-                  "F2 did not open Rename with Hero's name in a focused field");
-            if (fields.size() == 1 && renameOk && reason) {
-                fields[0]->selectAll();
-                sendKey(wb::Key::Backspace, {});
-                check(!renameOk->enabled() && reason->text() == "A name cannot be empty",
-                      "Rename accepted an empty name");
-                type("Main Camera");
-                check(!renameOk->enabled() && reason->text() == "Another object is named Main Camera",
-                      "Rename accepted another object's name");
-                fields[0]->selectAll();
-                type("Hero 2");
-                check(renameOk->enabled() && reason->text().empty(), "Rename refused a free name");
-                sendKey(wb::Key::Enter, {});
-            }
-            check(playerObject.name == "Hero 2" && store->text(player, 0) == "Hero 2" &&
-                      textOf(grid.rowFor(Path{"name"})) == "Hero 2" && history.undoLabel() == "Rename Hero",
+            check(editor && editor->hasFocus() && editor->text() == "Hero" && editor->selectedText() == "Hero",
+                  "F2 did not open an editor over Hero's row with the name selected");
+            type("Main Camera");
+            sendKey(wb::Key::Enter, {});
+            check(refused("Another object is named Main Camera"),
+                  "Rename did not refuse another object's name with its reason");
+            if (editor) editor->selectAll();
+            sendKey(wb::Key::Backspace, {});
+            sendKey(wb::Key::Enter, {});
+            check(refused("A name cannot be empty"), "Rename did not refuse an empty name with its reason");
+            type("Hero 2");
+            sendKey(wb::Key::Enter, {});
+            check(!tree.editing() && tree.hasFocus() && named("Hero 2") && history.index() == entries + 1 &&
+                      history.undoLabel() == "Rename Hero",
                   "Rename did not rename Hero as one undo entry");
-            undoCmd.trigger();
-            check(playerObject.name == "Hero" && store->text(player, 0) == "Hero" &&
-                      textOf(grid.rowFor(Path{"name"})) == "Hero",
-                  "Undo did not bring the name Hero back");
+            sendKey(wb::Key::Z, primaryMods);
+            check(named("Hero") && history.index() == entries, "Undo did not bring the name Hero back");
+
+            // Edit > Rename with the Hierarchy closed shows it and starts the edit; Escape ends it.
+            space.closePanel(hierarchy);
+            ctx.update(0);
+            press(centreOf(*bar.children()[1]), 0);
+            check(!hierarchy.isOpen() && editMenu.isOpen() && renameItem.enabled(),
+                  "Edit does not offer Rename with the Hierarchy closed");
+            press(centreOf(renameItem), 0);
+            ctx.update(0);
+            check(hierarchy.isOpen() && editor && editor->hasFocus() && editor->text() == "Hero",
+                  "Edit > Rename did not show the Hierarchy and edit Hero's name");
+            sendKey(wb::Key::Escape, {});
+            check(!tree.editing() && tree.hasFocus() && named("Hero") && history.index() == entries,
+                  "Escape did not end the rename and keep the name");
         }
 
         // Primary+click on Main Camera inspects both; Position X differs (the dash), Z agrees.

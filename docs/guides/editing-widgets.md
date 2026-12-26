@@ -249,7 +249,7 @@ wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes)
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
-The `widgetbox_editor_shell` example's Edit > Rename... (F2) is an askText whose validator refuses an empty name and another object's; its inspector's Name field refuses the same names through the property grid's validator ([inspector guide](inspector.md), section 5, "Refusing an edit").
+The `widgetbox_editor_shell` example's Edit > Rename (F2) needs no dialog: it edits the object's row in the Hierarchy ([Editing rows and cells in place](#editing-rows-and-cells-in-place)), and the model refuses an empty name and another object's. Its inspector's Name field refuses the same names through the property grid's validator ([inspector guide](inspector.md), section 5, "Refusing an edit").
 
 ### Buttons: alignment, trailing icons, checkable buttons and groups
 
