@@ -1664,3 +1664,90 @@ TEST_CASE("random changes of a tree keep every item's height") {
     }
     CHECK(unknown == 0);
 }
+
+// ---- A scroll in the update of a reset ----
+
+namespace {
+
+// 500 rows from 20 to 80 high (50 on average) with an estimate, scrolled to 5000.
+struct ResetRig : Fixture {
+    explicit ResetRig(float estimate) : Fixture(500, {20, 80, 50, 35, 65}) {
+        list.setRowHeight(estimate);
+        start();
+        scroll(5000);
+        REQUIRE(y() == 5000);
+    }
+    void scroll(float to) {
+        list.setScrollOffset({0, to});
+        ctx.update(0);
+    }
+    float y() const { return list.scrollOffset().y; }
+    void touch(wb::PointerAction a, float at) {
+        wb::PointerEvent p;
+        p.action = a;
+        p.pos = {50, at};
+        p.type = wb::PointerType::Touch;
+        p.pointerId = 1;
+        ctx.queueEvent(win.id(), p);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a scroll in the update of a reset moves rows of different heights by the scroll") {
+    for (const float estimate : {24.f, 50.f, 100.f}) {
+        CAPTURE(estimate);
+        ResetRig f(estimate);
+        const float step = wb::ScrollArea::kWheelStep;
+        SUBCASE("a wheel turn down") {
+            f.model->reset.emit();
+            f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{10, 10}, {0, -1}});
+            f.ctx.update(0);
+            CHECK(near(f.y(), 5000 + step));
+        }
+        SUBCASE("a wheel turn up, then another update") {
+            f.model->reset.emit();
+            f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{10, 10}, {0, 1}});
+            f.ctx.update(0);
+            f.ctx.update(0);
+            CHECK(near(f.y(), 5000 - step));
+        }
+        SUBCASE("a touch pan") {
+            f.touch(wb::PointerAction::Down, 150);
+            f.ctx.update(0.01);
+            f.touch(wb::PointerAction::Move, 110);
+            f.ctx.update(0.01);
+            const float at = f.y();
+            REQUIRE(near(at, 5040));
+            f.model->reset.emit();
+            f.touch(wb::PointerAction::Move, 100);
+            f.ctx.update(0.01);
+            CHECK(near(f.y(), at + 10));
+            f.touch(wb::PointerAction::Move, 90);  // and the pan goes on from there
+            f.ctx.update(0.01);
+            CHECK(near(f.y(), at + 20));
+        }
+        f.check();
+    }
+}
+
+TEST_CASE("a smooth scroll goes on to its row through a reset of rows of different heights") {
+    for (const float estimate : {24.f, 50.f, 100.f}) {
+        CAPTURE(estimate);
+        ResetRig f(estimate);
+        f.list.setSmoothScrolling(true);
+        f.list.scrollToIndex(300, wb::RevealAlign::Start);
+        f.ctx.update(0);
+        f.ctx.update(0.05);
+        REQUIRE(f.list.scrollAnimating());
+        const float at = f.y();
+        f.model->reset.emit();
+        f.ctx.update(0.01);
+        CHECK(f.y() >= at);  // on its way, not somewhere else
+        CHECK(f.y() < 15000);
+        for (int i = 0; i < 40; ++i) f.ctx.update(0.05);
+        CHECK_FALSE(f.list.scrollAnimating());
+        CHECK(near(f.list.itemRect(300).y, 0));
+        f.check();
+    }
+}

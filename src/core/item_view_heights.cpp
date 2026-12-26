@@ -265,7 +265,9 @@ void ItemView::applyAnchor() {
     const Vec2 now = pendingScrollOffset();
     // Scrolled since: another row may be the first one.
     if (const double moved = static_cast<double>(now.y) - a.seen; moved != 0) {
-        h.anchorTo(h.anchorOffset() + moved);
+        // While the offset is what stays, no row can take over before the heights are known.
+        if (a.row == kNone && h.due > 0) a.into = std::max(a.into + moved, 0.0);
+        else h.anchorTo(h.anchorOffset() + moved);
         a.at += moved;
     } else if (a.open) {
         // Nothing took the place in this update: the row after it starts the view from now on.
