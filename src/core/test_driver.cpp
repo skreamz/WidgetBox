@@ -24,7 +24,8 @@ using detail::within;
 
 // What the call does with its target.
 enum class TestDriver::Aim : std::uint8_t {
-    Act,   // a press or a hover: enabled, scrolled into view, nothing on top of it
+    Act,   // a press: enabled, scrolled into view, nothing on top of it
+    Look,  // a hover or the wheel: as Act, perhaps disabled
     Drop,  // a drag's end before the press: scrolled into view, perhaps disabled
     Held,  // a move with a button down: as it is, some of it showing
 };
@@ -90,6 +91,33 @@ bool ticks(const Widget& w) {
     for (const Widget* x = &w; x; x = x->parent())
         if (x->isTicking()) return true;
     return false;
+}
+
+// A point where w shows. visibleBounds() is a box in w's own frame, so its centre may be outside
+// what shows of a rotated widget (or one in a rotated clip): then the middle of the points of a grid
+// that do show. What shows is convex, so that is inside it.
+std::optional<Vec2> visiblePoint(const Widget& w) {
+    const Rect box = w.visibleBounds();
+    if (box.empty()) return std::nullopt;
+    if (const Vec2 p = w.mapToWindow(box.center()); w.visibleAt(p)) return p;
+    for (const int n : {8, 64}) {
+        Vec2 sum{};
+        std::optional<Vec2> last;
+        int found = 0;
+        for (int i = 0; i < n * n; ++i) {
+            const Vec2 at{(static_cast<float>(i % n) + 0.5f) / static_cast<float>(n),
+                          (static_cast<float>(i / n) + 0.5f) / static_cast<float>(n)};
+            const Vec2 p = w.mapToWindow({box.x + at.x * box.w, box.y + at.y * box.h});
+            if (!w.visibleAt(p)) continue;
+            sum = sum + p;
+            last = p;
+            ++found;
+        }
+        if (!last) continue;
+        const Vec2 middle = sum * (1.f / static_cast<float>(found));
+        return w.visibleAt(middle) ? middle : *last;  // rounding, for a sliver
+    }
+    return std::nullopt;
 }
 
 Rect drawnRect(const Widget& w) { return w.mapRectToWindow(w.bounds()); }
@@ -171,14 +199,12 @@ bool TestDriver::settle(const TestTarget& at, bool scrollsOnly) {
     return true;
 }
 
-// The centre of the part of the widget that shows; a point as it is.
+// The middle of the part of the widget that shows; a point as it is.
 Vec2 TestDriver::shownPoint(const TestTarget& at) const {
     if (at.kind_ == TestTarget::Kind::Point) return at.point_;
     const Widget& w = widgetOf(at);
-    const Vec2 p = w.mapToWindow(w.visibleBounds().center());
-    if (w.visibleBounds().empty() || !w.visibleAt(p))
-        throw TestDriverError(nameOf(w) + " is out of view, and scrolling does not bring it in");
-    return p;
+    if (const std::optional<Vec2> p = visiblePoint(w)) return *p;
+    throw TestDriverError(nameOf(w) + " is out of view, and scrolling does not bring it in");
 }
 
 // Makes the target ready for `how` and gives the point to use, in layout units.
@@ -205,28 +231,29 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
         check();
     }
     const Vec2 p = shownPoint(at);
-    if (how == Aim::Act) checkReached(at, p);
+    if (how == Aim::Act || how == Aim::Look) checkReached(at, p);
     return p;
 }
 
-// Throws unless the mouse at p reaches the target. `dragged`: what a drag to it takes along, which
-// may lie over it now.
-void TestDriver::checkReached(const TestTarget& at, Vec2 p, const Widget* dragged) const {
-    if (at.kind_ == TestTarget::Kind::Point) return;
+// Throws unless the mouse at p reaches the target. `dragged`: what a drag to it takes along. When
+// that, or what holds it, lies over the target now, gives the one that does: the drag must move it
+// away. Else null.
+Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, Widget* dragged) const {
+    if (at.kind_ == TestTarget::Kind::Point) return nullptr;
     const Window& win = window();
     const Widget& w = widgetOf(at);
     const Widget* const hit = win.widgetAt(p);
-    if (hit && within(hit, w)) return;
+    if (hit && within(hit, w)) return nullptr;
     if (const Widget* modal = win.modal(); modal && !within(&w, *modal) && (!hit || within(hit, *modal)))
         throw TestDriverError(nameOf(w) + " is behind " + nameOf(*modal) + ", which is modal");
     // The mouse passes through a widget that is not hit-test visible (a Label) to what holds it.
     const Widget* stands = &w;
     while (stands && !stands->hitTestVisible()) stands = stands->parent();
-    if (stands != &w && hit == stands) return;
+    if (stands != &w && hit == stands) return nullptr;
     if (!hit) throw TestDriverError(nameOf(w) + " does not take the mouse now, though it shows");
     // Part of what holds the dragged widget and not the target (a floating dock window).
-    for (const Widget* x = dragged; x && !within(&w, *x); x = x->parent())
-        if (within(hit, *x)) return;
+    for (Widget* x = dragged; x && !within(&w, *x); x = x->parent())
+        if (within(hit, *x)) return x;
     throw TestDriverError(nameOf(w) + " is covered by " + nameOf(*hit));
 }
 
@@ -239,7 +266,7 @@ void TestDriver::checkNotHeld() const {
 
 void TestDriver::frame(double seconds) {
     if (ctx_->dispatching()) throw TestDriverError("a TestDriver cannot be used from inside an update");
-    if (frame_) frame_(seconds);
+    if (const auto run = frame_) (*run)(seconds);  // held here: it may call setFrame
     else ctx_->update(seconds);
 }
 
@@ -278,6 +305,11 @@ void TestDriver::orCancel(const Held& with, const std::function<void()>& act) {
 void TestDriver::pressAt(const TestTarget& at, Vec2 p, const Held& with, int count) {
     mouse(PointerAction::Move, p, with);
     checkReached(at, p);  // the move may have opened, moved or closed something
+    // A press on a disabled widget goes to nobody, not to the one around it.
+    if (at.kind_ == TestTarget::Kind::Widget)
+        if (const Widget* hit = window().widgetAt(p); hit && !hit->enabled())
+            throw TestDriverError("a press on " + nameOf(widgetOf(at)) + " lands on " + nameOf(*hit) +
+                                  " in it, which is disabled");
     orCancel(with, [&] {
         for (int i = 1; i <= std::max(count, 1); ++i) {
             if (i > 1) mouse(PointerAction::Up, p, with);
@@ -317,7 +349,10 @@ void TestDriver::rightClick(const TestTarget& at, Modifiers mods) {
     click(at, {.button = 2, .mods = mods, .count = 1});
 }
 
-void TestDriver::hover(const TestTarget& at) { moveTo(at); }
+void TestDriver::hover(const TestTarget& at) {
+    if (held_) return moveTo(at);
+    mouse(PointerAction::Move, aim(at, Aim::Look), {});
+}
 
 void TestDriver::press(const TestTarget& at, TestClick how) {
     checkNotHeld();
@@ -353,17 +388,27 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
                                   ", so nothing can be dragged between them");
     }
     const Vec2 a = shownPoint(from), b = shownPoint(to);
-    checkReached(to, b, window().widgetAt(a));
+    const Widget* const over = checkReached(to, b, window().widgetAt(a));
+    const std::uint64_t holder = over ? over->serial() : 0;
     const Held with{how.button, resolved(how.mods)};
     pressAt(from, a, with, 1);
     orCancel(with, [&] {
+        const Widget* held = holder ? findSerial(*ctx_, holder) : nullptr;
+        const Rect was = held ? drawnRect(*held) : Rect{};
         glide(b, how.steps, with);
+        // What held the dragged widget and lay over the target did not move, so the drop is its.
+        held = holder ? findSerial(*ctx_, holder) : nullptr;
+        const Widget* const hit = held ? window().widgetAt(b) : nullptr;
+        const Widget* const target = to.widget();
+        if (hit && target && within(hit, *held) && !within(hit, *target) && drawnRect(*held) == was)
+            throw TestDriverError(nameOf(*target) + " is covered by " + nameOf(*hit) +
+                                  ", which the drag does not move away");
         mouse(PointerAction::Up, b, with);
     });
 }
 
 void TestDriver::wheel(const TestTarget& at, Vec2 notches) {
-    const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Act);
+    const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Look);
     mouse(PointerAction::Move, p, held_.value_or(Held{}));
     queue(ScrollEvent{p * ctx_->userScale(), notches});
     frame(0);
@@ -406,8 +451,9 @@ void TestDriver::type(std::string_view text) {
             ++end;
         const std::string_view one = text.substr(i, end - i);
         i = end;
-        if (one == "\n" || one == "\t") {
-            key(one == "\n" ? Key::Enter : Key::Tab);
+        if (one == "\r" && i < text.size() && text[i] == '\n') continue;  // CR LF: the LF presses Enter
+        if (one == "\n" || one == "\r" || one == "\t") {
+            key(one == "\t" ? Key::Tab : Key::Enter);
             continue;
         }
         const Window& win = window();
@@ -458,7 +504,10 @@ void TestDriver::waitUntil(const std::function<bool()>& condition, double timeou
     if (!holds) throw TestDriverError("the condition did not hold within " + secondsText(timeoutSeconds));
 }
 
-void TestDriver::setFrame(std::function<void(double)> frame) { frame_ = std::move(frame); }
+void TestDriver::setFrame(std::function<void(double)> frame) {
+    // The last one may be running, and frame() keeps it until it returns.
+    frame_ = frame ? std::make_shared<const std::function<void(double)>>(std::move(frame)) : nullptr;
+}
 
 std::string TestDriver::tree() const {
     window();

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -84,11 +85,15 @@ struct TestDrag {
 /// - **Acting on a widget is what a user could do.** The call scrolls it into view, waits for it to
 ///   stop moving, and uses the centre of the part that shows. One that never stops (a pulsing
 ///   button) is used where it is after 2 seconds. When the widget is hidden, disabled, empty or
-///   covered, the call throws a TestDriverError that says so. A point or an area is used as it is.
+///   covered, or a press on it would land on something disabled inside it, the call throws a
+///   TestDriverError that says so. A point or an area is used as it is.
 /// - **Input takes no time.** Each event gets an update of 0 seconds. Time passes only in wait and
-///   waitUntil, and while a target moves, in frames of 1/60 s. It is Context::time(), so nothing
-///   sleeps.
+///   waitUntil, and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
+///   widget that does (Widget::startTicking), costs a frame or more even when it stays still, as
+///   only a frame shows whether it moves. It is Context::time(), so nothing sleeps.
 /// - Two calls of click are two single clicks, however close: use doubleClick for a double click.
+///   Only a DoubleTapRecognizer that accepts the mouse counts by its own time: put a
+///   wait(GestureSettings::doubleTapSeconds) or longer between two clicks on its widget.
 /// - While a menu or another popup that closes by itself is open, a click outside it only closes
 ///   it, as a user's does.
 /// - Modifiers::primary in a call means Cmd with Context::appleModifiers(), else Ctrl.
@@ -109,21 +114,25 @@ public:
     void doubleClick(const TestTarget& at, Modifiers mods = {});
     /// A click with the secondary button, which opens a context menu.
     void rightClick(const TestTarget& at, Modifiers mods = {});
-    /// Moves the mouse there. A tooltip shows after wait(1).
+    /// Moves the mouse there. A tooltip shows after wait(1). The widget may be disabled: the mouse
+    /// goes there, but the window gives a disabled widget no hover and so no tooltip of its own.
     void hover(const TestTarget& at);
     /// Moves the mouse there and holds the button down, until release. With a count of 2, a click
     /// comes first. Throws while a button is already down, as click and drag do.
     void press(const TestTarget& at, TestClick how = {});
-    /// Moves the mouse there, in several steps while a button is down. A widget target is then not
-    /// scrolled into view: some of it must show. It may be disabled or covered.
+    /// Moves the mouse there. Without a button down it is hover for an enabled widget. While one is
+    /// down it takes several steps, and a widget target is not scrolled into view: some of it must
+    /// show. It may then be disabled or covered.
     void moveTo(const TestTarget& at);
     /// Lets go of the button press holds down.
     void release();
     /// Presses at `from`, moves to `to` and lets go. Both are scrolled into view first and must
-    /// show at the same time. `to` may be disabled. A drag that throws is cancelled, so no button
-    /// stays down.
+    /// show at the same time. `to` may be disabled. What holds `from` may cover `to` if the drag
+    /// moves it (a floating window docked under itself); if it stays, the call throws before the
+    /// release. A drag that throws is cancelled, so no button stays down.
     void drag(const TestTarget& from, const TestTarget& to, TestDrag how = {});
     /// Moves the mouse there and turns the wheel, as ScrollEvent::delta: +y scrolls the content up.
+    /// The widget may be disabled: the wheel then does nothing, as for a user.
     void wheel(const TestTarget& at, Vec2 notches);
 
     /// Presses and lets go of a key. It types no text: use type for that.
@@ -131,8 +140,9 @@ public:
     /// Presses a shortcut written as in Shortcut ("Primary+Shift+S"). Throws for a text that is not
     /// one.
     void shortcut(std::string_view text);
-    /// Types UTF-8 text into the focused widget, one event for each character. A newline in it
-    /// presses Enter and a tab presses Tab. Throws when a character finds nothing focused.
+    /// Types UTF-8 text into the focused widget, one event for each character. A line end in it (LF,
+    /// CR or CR LF) presses Enter once and a tab presses Tab. Throws when a character finds nothing
+    /// focused.
     void type(std::string_view text);
 
     /// Queues any other event, then runs an update of 0 seconds. Positions are as a platform sends
@@ -146,7 +156,8 @@ public:
     void waitUntil(const std::function<bool()>& condition, double timeoutSeconds = 5);
     /// Runs every frame through `frame` in place of Context::update, for a game that runs its own
     /// step first. It gets the frame's seconds (0 for input) and must call Context::update itself.
-    /// An empty function brings Context::update back.
+    /// An empty function brings Context::update back. `frame` may call setFrame itself: it takes
+    /// effect from the next frame.
     void setFrame(std::function<void(double)> frame);
 
     /// The window's accessibility tree as text (Context::dumpAccessibilityTree), to print when a
@@ -165,7 +176,7 @@ private:
     Vec2 aim(const TestTarget& at, Aim how);
     bool settle(const TestTarget& at, bool scrollsOnly = false);
     Vec2 shownPoint(const TestTarget& at) const;
-    void checkReached(const TestTarget& at, Vec2 p, const Widget* dragged = nullptr) const;
+    Widget* checkReached(const TestTarget& at, Vec2 p, Widget* dragged = nullptr) const;
     void checkNotHeld() const;
     void frame(double seconds);
     void queue(Event e);
@@ -180,7 +191,7 @@ private:
     WindowId id_;
     Vec2 mouse_{};              // where the mouse is, in layout units
     std::optional<Held> held_;  // the button press holds down
-    std::function<void(double)> frame_;
+    std::shared_ptr<const std::function<void(double)>> frame_;  // shared: it may replace itself
 };
 
 /// @}

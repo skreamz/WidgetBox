@@ -121,6 +121,41 @@ wb::Animation slideIn(float seconds, int repeat = 0) {
     return a;
 }
 
+// A handle whose drag moves `moves` along.
+struct Grip : Recorder {
+    wb::Widget* moves = nullptr;
+    bool handleEvent(const wb::Event& e) override {
+        if (const auto* p = std::get_if<wb::PointerEvent>(&e);
+            p && moves && p->action == wb::PointerAction::Move && pressed) {
+            const Vec2 d = p->pos - start;
+            place(*moves, {was.x + d.x, was.y + d.y, was.w, was.h});
+        } else if (p) {
+            pressed = p->action == wb::PointerAction::Down;
+            start = p->pos;
+            if (moves) was = moves->bounds();
+        }
+        return Recorder::handleEvent(e);
+    }
+    bool pressed = false;
+    Vec2 start{};
+    Rect was{};
+};
+
+// A widget whose drags carry a text, and one that counts what is dropped on it.
+void dragsText(wb::Widget& w) {
+    w.setDragSource([](wb::DragData& d, wb::DragOptions&) {
+        d.setText(std::string(wb::kTextFormat), "chip");
+        return true;
+    });
+}
+void countsDrops(wb::Widget& w, int& drops) {
+    w.setDropHandler({.over = [](const wb::DragEvent&) { return wb::DropAction::Copy; },
+                      .drop = [&drops](const wb::DragEvent&, wb::DropAction) {
+                          ++drops;
+                          return true;
+                      }});
+}
+
 bool hovered(const wb::Widget& w) { return w.state().has(wb::WidgetState::Hovered); }
 bool pressed(const wb::Widget& w) { return w.state().has(wb::WidgetState::Pressed); }
 
@@ -173,6 +208,43 @@ TEST_CASE("test driver clicks a button") {
 }
 
 TEST_CASE("test driver clicks the part of a widget that shows") {
+    SUBCASE("a rotated one at the window's edge") {
+        // Its corners reach into the window, while the centre of the box around that part is outside the button.
+        for (const float degrees : {45.f, -45.f, 135.f}) {
+            CAPTURE(degrees);
+            Fixture f;
+            int clicks = 0;
+            auto& b = f.button("Ribbon", {-120, 100, 200, 40}, clicks);
+            b.setRenderTransform({.rotate = degrees});
+            f.ui.click(b);
+            CHECK(clicks == 1);
+            CHECK(f.ctx.time() == 0);
+        }
+    }
+    SUBCASE("a rotated one at the corner of a clip") {
+        Fixture f;
+        auto& area = f.canvas.add<wb::ScrollArea>();
+        place(area, {100, 20, 150, 250});
+        auto& inside = area.add<wb::Canvas>();
+        inside.layout().preferred.h = 250;
+        int clicks = 0;
+        auto& b = inside.add<wb::Button>("Ribbon");
+        place(b, {-120, 100, 200, 40});
+        b.setRenderTransform({.rotate = 45});
+        b.onClick([&] { ++clicks; });
+        f.ctx.update(0);
+        REQUIRE_FALSE(b.visibleAt(b.mapToWindow(b.visibleBounds().center())));
+        f.ui.click(b);
+        CHECK(clicks == 1);
+    }
+    SUBCASE("a rotated one that only its box brings into the window") {
+        Fixture f;
+        int clicks = 0;
+        auto& b = f.button("Ribbon", {-150, -90, 200, 40}, clicks);
+        b.setRenderTransform({.rotate = -45});
+        CHECK(errorOf([&] { f.ui.click(b); }) == "Ribbon is out of view, and scrolling does not bring it in");
+        CHECK(clicks == 0);
+    }
     Fixture f;
     int clicks = 0;
     auto& clip = f.canvas.add<wb::ScrollArea>();
@@ -500,15 +572,69 @@ TEST_CASE("test driver drags") {
         auto& floating = f.canvas.add<wb::Panel>();
         place(floating, {20, 20, 200, 150});
         auto& inside = floating.add<wb::Canvas>();
-        auto& bar = inside.add<Recorder>();
+        auto& bar = inside.add<Grip>();
+        bar.moves = &floating;
         place(bar, {0, 0, 100, 20});
         f.ctx.update(0);
         REQUIRE(f.win.widgetAt({90, 95}) != &to);
+        const Vec2 grip = bar.bounds().center();
         f.ui.drag(bar, to);
         REQUIRE_FALSE(bar.pointers.empty());
         CHECK(bar.pointers.back().action == wb::PointerAction::Up);
         CHECK(bar.pointers.back().pos.x == doctest::Approx(90));
         CHECK(bar.pointers.back().pos.y == doctest::Approx(95));
+        CHECK(floating.bounds().x == doctest::Approx(20 + 90 - grip.x));  // it went along, and still covers the target
+        CHECK(f.win.widgetAt({90, 95}) != &to);
+    }
+    SUBCASE("to a widget under what holds the dragged one and stays") {
+        // A palette over the bin: a drop there lands on the palette.
+        Fixture f;
+        int binned = 0, returned = 0;
+        auto& to = f.canvas.add<wb::Button>("Bin");
+        place(to, {60, 80, 60, 30});
+        countsDrops(to, binned);
+        auto& palette = f.canvas.add<wb::Panel>();
+        palette.setAccessibleName("Palette");
+        place(palette, {20, 20, 200, 150});
+        countsDrops(palette, returned);
+        auto& chip = palette.add<wb::Canvas>().add<Recorder>();
+        place(chip, {0, 0, 60, 20});
+        dragsText(chip);
+        f.ctx.update(0);
+        const std::string error = errorOf([&] { f.ui.drag(chip, to); });
+        CHECK(error.starts_with("Bin is covered by "));
+        CHECK(binned == 0);
+        CHECK(returned == 0);
+        CHECK_FALSE(f.ctx.dragActive());
+        f.ui.click(chip);  // no button stayed down
+        // Out of the palette's way it lands.
+        place(to, {300, 80, 60, 30});
+        f.ui.drag(chip, to);
+        CHECK(binned == 1);
+        CHECK(returned == 0);
+    }
+    SUBCASE("to a widget that something covers during the drag") {
+        // A preview shown over the target once the drag moves is part of the drag.
+        Fixture f;
+        auto& to = f.canvas.add<wb::Button>("Dock");
+        place(to, {260, 80, 60, 30});
+        auto& preview = f.canvas.add<wb::Panel>();
+        place(preview, {250, 70, 100, 60});
+        preview.setVisible(false);
+        struct Shows : Recorder {
+            wb::Widget* preview = nullptr;
+            bool handleEvent(const wb::Event& e) override {
+                if (const auto* p = std::get_if<wb::PointerEvent>(&e); p && p->action == wb::PointerAction::Down)
+                    preview->setVisible(true);
+                return Recorder::handleEvent(e);
+            }
+        };
+        auto& from = f.canvas.add<Shows>();
+        from.preview = &preview;
+        place(from, {20, 20, 60, 30});
+        f.ui.drag(from, to);
+        CHECK(from.pointers.back().action == wb::PointerAction::Up);
+        CHECK(f.win.widgetAt({290, 95}) != &to);
     }
     SUBCASE("to a covered widget") {
         Fixture f;
@@ -574,6 +700,31 @@ TEST_CASE("test driver wheel and hover") {
         CHECK(f.win.tooltipAnchor() == &b);
         CHECK(clicks == 0);
     }
+    SUBCASE("a disabled widget") {
+        Fixture f;
+        int clicks = 0;
+        auto& on = f.button("Save", {20, 20, 80, 30}, clicks);
+        auto& off = f.button("Send", {20, 60, 80, 30}, clicks);
+        off.setTooltip("Write something first");
+        off.setEnabled(false);
+        f.ui.hover(on);
+        REQUIRE(hovered(on));
+        CHECK(errorOf([&] { f.ui.hover(off); }).empty());
+        CHECK_FALSE(hovered(on));
+        // The window gives a disabled widget no hover, so its tooltip does not show by itself.
+        f.ui.wait(1);
+        CHECK_FALSE(hovered(off));
+        CHECK(f.win.tooltipAnchor() == nullptr);
+        f.win.showTooltip(off);
+        f.ui.hover(off);
+        CHECK(f.win.tooltipAnchor() == &off);
+        CHECK(errorOf([&] { f.ui.wheel(off, {0, -1}); }).empty());
+        for (const auto& call : std::vector<std::function<void()>>{
+                 [&] { f.ui.click(off); }, [&] { f.ui.doubleClick(off); }, [&] { f.ui.rightClick(off); },
+                 [&] { f.ui.press(off); }, [&] { f.ui.moveTo(off); }, [&] { f.ui.drag(off, on); }})
+            CHECK(errorOf(call) == "Send is disabled");
+        CHECK(clicks == 0);
+    }
 }
 
 TEST_CASE("test driver types") {
@@ -589,6 +740,12 @@ TEST_CASE("test driver types") {
         f.ui.type("e\u0301x\ny\t");
         CHECK(r.texts == std::vector<std::string>{"e\u0301", "x", "y"});
         CHECK(r.keys == std::vector<wb::Key>{wb::Key::Enter, wb::Key::Tab});
+        r.texts.clear();
+        r.keys.clear();
+        f.ui.type("a\r\nb\rc\n\r\n");
+        CHECK(r.texts == std::vector<std::string>{"a", "b", "c"});
+        CHECK(r.keys.size() == 4);
+        CHECK(r.keys == std::vector<wb::Key>(4, wb::Key::Enter));
     }
     SUBCASE("into fields") {
         auto& a = f.canvas.add<wb::TextField>();
@@ -689,6 +846,32 @@ TEST_CASE("test driver time") {
         f.ui.wait(0);
         CHECK(clicks == 2);
     }
+    SUBCASE("a frame function that replaces itself") {
+        // It goes on using what it captured, after it is no longer the driver's.
+        const auto log = std::make_shared<std::vector<std::string>>();
+        f.ui.setFrame([&f, log, name = std::string("the first function, with a long name")](double dt) {
+            f.ui.setFrame([&f, log, name = std::string("the second function, with a long name")](double t) {
+                f.ui.setFrame(nullptr);
+                f.ctx.update(t);
+                log->push_back(name);
+            });
+            f.ctx.update(dt);
+            log->push_back(name);
+        });
+        f.ui.wait(0.05);
+        CHECK(*log == std::vector<std::string>{"the first function, with a long name",
+                                               "the second function, with a long name"});
+        CHECK(f.ctx.time() == doctest::Approx(0.05));
+    }
+    SUBCASE("a frame function keeps its own state") {
+        std::vector<int> seen;
+        f.ui.setFrame([&, n = 0](double dt) mutable {
+            seen.push_back(++n);
+            f.ctx.update(dt);
+        });
+        f.ui.wait(0.05);
+        CHECK(seen == std::vector<int>{1, 2, 3});
+    }
     SUBCASE("a time that is none") {
         for (const double s : {-1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
             CHECK_THROWS_AS(f.ui.wait(s), TestDriverError);
@@ -722,6 +905,22 @@ TEST_CASE("test driver says what is wrong") {
         save.setEnabled(true);
         panel.setEnabled(false);
         CHECK(clickError(save) == "Save is disabled, because Settings around it is disabled");
+    }
+    SUBCASE("something disabled in the middle of it") {
+        auto& row = f.canvas.add<wb::Canvas>();
+        row.setTag("row");
+        place(row, {220, 20, 100, 40});
+        auto& off = row.add<wb::Button>("Off");
+        place(off, {0, 0, 100, 40});
+        off.setEnabled(false);
+        f.ctx.update(0);
+        REQUIRE(f.win.widgetAt(row.bounds().center()) == &off);
+        const std::string error = "a press on row lands on Off in it, which is disabled";
+        CHECK(clickError(row) == error);
+        CHECK(errorOf([&] { f.ui.press(row); }) == error);
+        CHECK(errorOf([&] { f.ui.drag(row, save); }) == error);
+        f.ui.hover(row);
+        f.ui.drag(save, row);  // where a drag ends may be disabled
     }
     SUBCASE("no size") {
         auto& w = f.canvas.add<wb::Widget>();
