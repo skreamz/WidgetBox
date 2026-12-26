@@ -178,7 +178,9 @@ public:
 
 private:
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
     friend struct detail::SignalProbe;
+    /// @endcond
     struct Entry {
         std::function<void(Args...)> fn;
         std::shared_ptr<bool> alive;
