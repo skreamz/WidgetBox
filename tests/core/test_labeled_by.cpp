@@ -3,6 +3,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "recording_access_bridge.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -249,6 +250,8 @@ TEST_CASE("labeled by a label in no window") {
     label.reset();
     CHECK(check.labeledBy() == nullptr);
     CHECK(nameOf(check) == "Own text");
+    f.frame();
+    CHECK(f.treeName(check) == "Own text");
     auto next = std::make_unique<wb::Label>("Next");
     check.setLabeledBy(next.get());
     CHECK(check.labeledBy() == next.get());
@@ -346,6 +349,13 @@ TEST_CASE("labeled by makes an image more than decoration") {
     image.setLabeledBy(&label);
     CHECK(describe(image).role == wb::AccessRole::Image);
     CHECK(nameOf(image) == "The map");
+    label.setText("");  // names nothing: decoration again, and no node
+    CHECK(describe(image).role == wb::AccessRole::Generic);
+    f.activate();
+    CHECK(f.ctx.accessibilityTree()->node(idOf(image)) == nullptr);
+    label.setText("The map");
+    f.frame();
+    CHECK(f.treeName(image) == "The map");
 }
 
 TEST_CASE("drag label names its field") {
@@ -378,6 +388,30 @@ TEST_CASE("drag label names its field") {
         number.setAccessibleName("");
         CHECK(nameOf(number) == "R");
         CHECK(describe(number).labeledBy == idOf(drag));
+    }
+    SUBCASE("a target in no window, deleted by its owner") {  // which emits no `destroyed`
+        std::optional<wb::NumberField> loose(std::in_place);
+        auto& drag = f.col.add<wb::DragLabel>("Value", &*loose);
+        CHECK(drag.target() == &*loose);
+        CHECK(drag.cursor() == wb::PlatformBackend::Cursor::ResizeH);
+        loose.reset();
+        CHECK(drag.target() == nullptr);
+        CHECK(drag.cursor() == wb::PlatformBackend::Cursor::Arrow);
+        SUBCASE("then no target") {
+            drag.setTarget(nullptr);
+            CHECK(drag.target() == nullptr);
+        }
+        SUBCASE("then another") {
+            drag.setTarget(&other);
+            CHECK(drag.target() == &other);
+            CHECK(other.labeledBy() == &drag);
+        }
+        SUBCASE("then a new one at the same address") {
+            loose.emplace();
+            drag.setTarget(&*loose);
+            CHECK(drag.target() == &*loose);
+            CHECK(loose->labeledBy() == &drag);
+        }
     }
     SUBCASE("the app's own link, set before") {
         number.setLabeledBy(&title);

@@ -1,6 +1,7 @@
 #include "widgetbox/accessibility.hpp"
 
 #include <memory>
+#include <string>
 #include <utility>
 
 #include "access_tree_builder.hpp"
@@ -128,7 +129,10 @@ void Widget::setAccessibleName(std::string name) {
 }
 
 bool Widget::hasAccessibleNameOverride() const {
-    return accessOverrides_ && (!accessOverrides_->name.empty() || labeledBy());
+    if (!accessOverrides_) return false;
+    if (!accessOverrides_->name.empty()) return true;
+    static thread_local std::string name;  // reused: asked at each description
+    return detail::AccessTreeBuilder::labelNameInto(*this, name);
 }
 
 void Widget::setAccessibleDescription(std::string description) {

@@ -2250,3 +2250,54 @@ TEST_CASE("Paste and Reset to Default go through validation") {
     CHECK(f.log.setsOf("speed") == 1);
     CHECK(f.row("speed").context().refusal() == std::optional<std::string>("At least 2"));
 }
+
+// A custom editor of fields, each with its own DragLabel: the label's name alone does not say
+// which row it is in, so the field is named by the row and its component, as without a DragLabel.
+// A field with a label() of its own keeps the DragLabel's, and one the app linked to another label
+// keeps that.
+TEST_CASE("a custom editor's fields with DragLabels are named after the row") {
+    wb::Context ctx;
+    auto& grid = ctx.createWindow({.size{500, 300}}).root().add<wb::PropertyGrid>();
+    wb::PropertySet set;
+    set.objects = 1;
+    wb::PropertyDesc d;
+    d.id = "position";
+    d.type = wb::PropertyType::Vector;
+    d.meta.componentLabels = {"X", "Y", "Z", "W"};
+    d.get = [](std::size_t) -> PropertyValue {
+        wb::PropertyVector v;
+        v.size = 2;
+        return v;
+    };
+    d.set = [](std::size_t, const PropertyValue&) {};
+    std::vector<wb::NumberField*> fields;
+    auto editor = std::make_shared<PropertyEditorFactory>();
+    editor->create = [&fields](wb::Widget& parent, PropertyEditorContext&) -> wb::Widget& {
+        auto& row = parent.add<wb::Row>();
+        auto& title = row.add<wb::Label>("Depth");
+        for (const char* letter : {"X", "Y", "Z", "W"}) {
+            auto& drag = row.add<wb::DragLabel>(letter);
+            auto& field = row.add<wb::NumberField>();
+            if (fields.size() == 2) field.setLabeledBy(&title);
+            if (fields.size() == 3) field.setLabel("Own");
+            drag.setTarget(&field);
+            fields.push_back(&field);
+        }
+        return row;
+    };
+    d.editorFactory = editor;
+    set.properties.push_back(d);
+    grid.setProperties(std::move(set));
+    ctx.update(0);
+    REQUIRE(fields.size() == 4);
+    const auto nameOf = [](const wb::Widget& w) {
+        wb::AccessInfo info;
+        w.describeAccessibilityInto(info);
+        return info.name;
+    };
+    CHECK(nameOf(*fields[0]) == "Position X");
+    CHECK(nameOf(*fields[1]) == "Position Y");
+    CHECK(nameOf(*fields[2]) == "Depth");
+    CHECK(nameOf(*fields[3]) == "W");  // the link wins over the field's own label()
+    CHECK(fields[3]->labeledBy() != nullptr);
+}

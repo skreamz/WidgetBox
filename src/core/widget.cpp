@@ -26,7 +26,10 @@ namespace wb {
 
 // Runs no user code: all teardown (and the destroyed signal) happens in teardown().
 Widget::~Widget() {
-    gestures_.reset();  // first: each recogniser leaves its arena and cancels its deadline
+    // Deleted with no teardown: the widgets it labels are still linked, and lose their name. After
+    // a teardown `destroyed` has unlinked them. It sets their windows' flags and no more.
+    tellLabeled();
+    gestures_.reset();  // before the rest: each recogniser leaves its arena and cancels its deadline
     detail::FocusNav::forgetRemembered(*this);  // no focus group keeps a dangling memory
     if (auto* c = context()) c->forget(*this);
 }

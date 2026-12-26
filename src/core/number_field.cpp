@@ -535,8 +535,8 @@ DragLabel::DragLabel(std::string text, NumberField* target) : Label(std::move(te
 DragLabel::~DragLabel() = default;
 
 DragLabel& DragLabel::setTarget(NumberField* target) {
-    if (target == target_) return *this;
-    NumberField* old = target_;
+    NumberField* old = this->target();
+    if (target == old && target == target_) return *this;  // else a target deleted unheard goes
     const bool scrubbing = press_ && press_->scrubbing && !press_->cancelled;
     press_.reset();
     target_ = target;
@@ -556,7 +556,8 @@ DragLabel& DragLabel::setTarget(NumberField* target) {
 }
 
 PlatformBackend::Cursor DragLabel::cursor() const {
-    return target_ && !target_->readOnly() ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::Arrow;
+    const NumberField* const t = target();
+    return t && !t->readOnly() ? PlatformBackend::Cursor::ResizeH : PlatformBackend::Cursor::Arrow;
 }
 
 bool DragLabel::handleEvent(const Event& e) {
@@ -566,7 +567,7 @@ bool DragLabel::handleEvent(const Event& e) {
     if (press_ && (press_->type != p->type || press_->id != p->pointerId))  // the first pointer owns it
         return p->action == PointerAction::Down && !touch;
     if (!press_) {
-        if (p->action != PointerAction::Down || p->button != 0 || !target_ || !target_->enabled()) return false;
+        if (p->action != PointerAction::Down || p->button != 0 || !target() || !target()->enabled()) return false;
         press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
         detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
         return !touch;  // a touch Down is never consumed
@@ -574,15 +575,15 @@ bool DragLabel::handleEvent(const Event& e) {
     switch (p->action) {
     case PointerAction::Down: return !touch;
     case PointerAction::Move: {
-        if (press_->cancelled || !target_) return !touch;
-        NumberField* t = target_;
+        if (press_->cancelled || !target()) return !touch;
+        NumberField* t = target();
         if (!press_->scrubbing) {
             if (!startsScrub(press_->start, p->pos, touch)) return !touch;
             press_->scrubbing = true;
             press_->lastX = p->pos.x;
             t->beginScrub();
             // editBegun's handlers may have hidden this label or changed the target.
-            if (!press_ || !press_->scrubbing || target_ != t) return true;
+            if (!press_ || !press_->scrubbing || target() != t) return true;
             t->scrubBy(p->pos.x - press_->start.x, p->mods);
             return true;
         }
@@ -594,13 +595,13 @@ bool DragLabel::handleEvent(const Event& e) {
     case PointerAction::Up: {
         const Press pr = *press_;
         press_.reset();
-        if (pr.cancelled || !target_) return !touch;
+        if (pr.cancelled || !target()) return !touch;
         if (pr.scrubbing) {
-            target_->endScrub(true);
+            target()->endScrub(true);
             return !touch;
         }
         if (holdsCapture(*p) && visibleBounds().contains(p->pos)) {  // a click: type into the target
-            NumberField* t = target_;
+            NumberField* t = target();
             t->focus();
             if (t->hasFocus()) t->selectAll();
         }
@@ -609,7 +610,7 @@ bool DragLabel::handleEvent(const Event& e) {
     case PointerAction::Cancel: {
         const Press pr = *press_;
         press_.reset();
-        if (pr.scrubbing && !pr.cancelled && target_) target_->endScrub(true);
+        if (pr.scrubbing && !pr.cancelled && target()) target()->endScrub(true);
         return false;
     }
     case PointerAction::Leave: return false;
@@ -620,7 +621,7 @@ bool DragLabel::handleEvent(const Event& e) {
 bool DragLabel::cancelPointerGesture() {
     if (!press_ || !press_->scrubbing || press_->cancelled) return false;
     press_->cancelled = true;
-    if (target_) target_->endScrub(false);
+    if (target()) target()->endScrub(false);
     return true;
 }
 
@@ -628,7 +629,7 @@ void DragLabel::captureDropped(PointerType type, std::uint64_t pointerId) {
     if (!press_ || press_->type != type || press_->id != pointerId) return;
     const bool owed = press_->scrubbing && !press_->cancelled;
     press_.reset();
-    if (owed && target_) target_->deferEnd();  // the target sends editEnded(true) from afterLayout()
+    if (owed && target()) target()->deferEnd();  // the target sends editEnded(true) from afterLayout()
 }
 
 // --- Accessibility ---------------------------------------------------------------------------

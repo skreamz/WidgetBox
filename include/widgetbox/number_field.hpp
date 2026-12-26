@@ -338,7 +338,7 @@ public:
     /// link back from the field it leaves.
     ///@{
     DragLabel& setTarget(NumberField* target);
-    NumberField* target() const { return target_; }
+    NumberField* target() const { return targetGone_.connected() ? target_ : nullptr; }
     ///@}
     /// Label's setters, returning this type for fluent chains.
     ///@{
@@ -374,6 +374,8 @@ private:
         bool cancelled = false;
     };
 
+    /// Read through target(): alive only while targetGone_ is connected. A field deleted without
+    /// a teardown (in no window) emits no `destroyed`, but its signal takes the connection along.
     NumberField* target_ = nullptr;
     ScopedConnection targetGone_;
     std::optional<Press> press_;

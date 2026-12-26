@@ -600,11 +600,12 @@ public:
     /// each description, so it follows a changed or translated text. It wins over the widget's own
     /// label() and text; a name set here with setAccessibleName wins over it, and a label with an
     /// empty name leaves the widget its own. In both cases labeledBy() still gives the label, but
-    /// screen readers are told of no relation to it (AccessInfo::labeledBy). A hidden label, or one in another window, names its
-    /// control all the same. One label may name several widgets. The link is one step: the label's
-    /// own link is not followed, so two widgets may name each other. Null clears it, as does
-    /// destroying the label; moving either widget keeps it. The widget itself as `label` does
-    /// nothing. For names only: a click on the label does not focus this widget. Runs no user code.
+    /// screen readers are told of no relation to it (AccessInfo::labeledBy). A hidden label, or one
+    /// in another window, names its control all the same. One label may name several widgets. The
+    /// link is one step: the label's own link is not followed, so two widgets may name each other.
+    /// Null clears it, as does destroying the label; moving either widget keeps it. The widget
+    /// itself as `label` does nothing. For names only: a click on the label does not focus this
+    /// widget. Runs no user code.
     ///@{
     void setLabeledBy(Widget* label);
     Widget* labeledBy() const;
@@ -1445,8 +1446,8 @@ protected:
     /// hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu
     /// opens the context menu at the centre (showContextMenuAt), anything else returns false.
     virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
-    /// Whether the app named the widget (setAccessibleName, or a label by setLabeledBy, whatever
-    /// that label's name is), which describeAccessibilityInto applies after describeAccessibility:
+    /// Whether the app named the widget (setAccessibleName, or a label by setLabeledBy that has a
+    /// name), which describeAccessibilityInto applies after describeAccessibility:
     /// a description that depends on being named (an Image is decoration until it has a name)
     /// reads it.
     bool hasAccessibleNameOverride() const;
