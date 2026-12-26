@@ -182,7 +182,16 @@ void TableBody::modelReset() {
     sorted_ = sortOwed_ = false;
     order_.clear();
     inverse_.clear();
-    itemsReset(rows_);  // user code
+    try {
+        itemsReset(rows_);  // user code
+    } catch (...) {
+        // The sort stays the table's, and later changes keep to it.
+        if (wasSorted && !sorted_ && table_->sortOrder_ != SortOrder::Unsorted && !removalPendingFor(*this)) {
+            sorted_ = true;
+            sortRows();  // user code
+        }
+        throw;
+    }
     if (wasSorted && !removalPendingFor(*this)) {
         sorted_ = true;
         sortRows();

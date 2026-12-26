@@ -1255,6 +1255,30 @@ TEST_CASE("rows are described again after a sort that threw") {
     CHECK(f.node(f.id(1, 0)).info.name == "d");
 }
 
+TEST_CASE("a table stays sorted when a handler of a reset throws") {
+    TableFixture f;
+    f.table.setSort(0, wb::SortOrder::Descending);  // c, b, a
+    f.frame();
+    f.body.setCurrent(0);
+    bool fail = true;
+    f.body.currentChanged.connect([&](std::optional<ItemKey>) {
+        if (fail) throw std::runtime_error("handler");
+    });
+    const auto shown = [&] {
+        std::string out;
+        for (std::size_t i = 0; i < f.body.count(); ++i) out += f.model->rows.at(f.body.keyOfIndex(i).value())[0];
+        return out;
+    };
+    f.model->rows.push_back({"d", "4", "w"});
+    CHECK_THROWS_AS(f.model->reset.emit(), std::runtime_error);
+    fail = false;
+    CHECK(f.table.sortOrder() == wb::SortOrder::Descending);
+    CHECK(shown() == "dcba");
+    insertRow(*f.model, 0, "e");
+    f.frame();
+    CHECK(shown() == "edcba");
+}
+
 // AccessBinding: what an element of macOS or iOS stands for, however long ago it was read.
 struct Bound : wb::detail::AccessBinding {
     Fixture& f;
