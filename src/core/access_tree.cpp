@@ -115,6 +115,7 @@ AccessTree::Slot* AccessTree::find(AccessNodeId id) {
 
 const AccessNode* AccessTree::lookup(AccessNodeId id) const {
     if (const Slot* s = find(id)) return &s->node;
+    if (id.part == 0) return nullptr;  // only parts are described on demand
     for (std::size_t i = 0; i < onDemandCount_; ++i)
         if (onDemand_[i]->id == id) return onDemand_[i].get();
     return nullptr;
@@ -618,16 +619,19 @@ const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id
     if (!partInRange(w, id.part)) return nullptr;
     const int i = static_cast<int>(id.part - 1);
     if (t.onDemandCount_ == t.onDemand_.size()) t.onDemand_.push_back(std::make_unique<AccessNode>());
-    AccessNode& n = *t.onDemand_[t.onDemandCount_];
+    // Taken now, and the owner's fields copied: the description may describe other parts.
+    AccessNode& n = *t.onDemand_[t.onDemandCount_++];
+    const AccessNodeId ownerId = owner->node.id;
+    const WindowId window = owner->node.window;
+    n.id = {};  // found by its id only once it is described
     resetInfo(n.info);
     n.partsChange = w.accessibilityPartsChange();  // before the description, which may run user code
     w.describeAccessibilityPart(i, n.info);
-    ++t.onDemandCount_;
     n.id = id;
     const int holder = w.accessibilityPartParent(i);
     n.parent = holder >= 0 && holder < i ? AccessNodeId{id.widget, static_cast<std::uint32_t>(holder + 1)}
-                                         : owner->node.id;
-    n.window = owner->node.window;
+                                         : ownerId;
+    n.window = window;
     const Window* in = w.window();
     n.rect = in ? visibleRect(*in, n.window, w, w.accessibilityPartRect(i)) : Rect{};
     n.children.clear();

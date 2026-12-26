@@ -1599,3 +1599,53 @@ TEST_CASE("a change of the text a SetText replaces alone is a change of the valu
               return e.kind == wb::AccessEvent::Kind::ValueChanged && e.node == idOf(list, 1);
           }) == 1);
 }
+
+TEST_CASE("a part whose description reads other parts is still the one asked for") {
+    struct Asking : RowsModel {
+        using RowsModel::RowsModel;
+        std::function<void()> ask;
+        bool canEdit(std::size_t, std::size_t) const override {
+            if (ask) ask();
+            return true;
+        }
+    };
+    Fixture f;
+    const auto model = std::make_shared<Asking>(1000);
+    auto& list = f.win.root().add<wb::ListView>();
+    list.setModel(model);
+    list.setEditable(true);
+    f.activate();
+    int depth = 0;
+    bool boom = false;
+    std::vector<const wb::AccessNode*> inner;
+    model->ask = [&] {
+        if (depth == 3) {
+            if (boom) throw std::runtime_error("app");
+            return;
+        }
+        ++depth;
+        inner.push_back(f.tree().node(idOf(list, static_cast<std::uint32_t>(500 + depth))));
+        --depth;
+    };
+    SUBCASE("each its own") {
+        const wb::AccessNode* const n = f.tree().node(idOf(list, 401));
+        REQUIRE(n);
+        CHECK(n->id == idOf(list, 401));
+        CHECK(n->info.name == "Row 400");
+        REQUIRE(inner.size() == 3);
+        for (const wb::AccessNode* x : inner) {
+            REQUIRE(x);
+            CHECK(x->id.part > 500);
+            CHECK(x->info.name == "Row " + std::to_string(x->id.part - 1));
+        }
+    }
+    SUBCASE("one that throws is described again") {
+        boom = true;
+        CHECK_THROWS_AS((void)f.tree().node(idOf(list, 401)), std::runtime_error);
+        model->ask = {};
+        const wb::AccessNode* const n = f.tree().node(idOf(list, 401));
+        REQUIRE(n);
+        CHECK(n->id == idOf(list, 401));
+        CHECK(n->info.name == "Row 400");
+    }
+}
