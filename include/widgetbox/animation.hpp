@@ -25,6 +25,7 @@ namespace detail {
 struct AnimatorCore;
 /// @cond WB_INTERNAL
 float exitProgress(const Widget& w);
+bool mayMove(const Widget& w);
 /// @endcond
 }
 
@@ -297,6 +298,7 @@ private:
     friend class AnimationBuilder;
     /// @cond WB_INTERNAL
     friend float detail::exitProgress(const Widget& w);
+    friend bool detail::mayMove(const Widget& w);
     /// @endcond
     explicit Animator(Context& ctx);
     detail::AnimatorCore& core() const { return *core_; }

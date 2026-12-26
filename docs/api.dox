@@ -35,6 +35,10 @@
 /// The Context, the standalone App, the platform and renderer interfaces, the SDL3 and Vulkan
 /// backends, draw data and the Painter.
 
+/// @defgroup testing Testing
+/// The driver that works a window with the mouse and the keyboard in an app's own tests. Not part
+/// of `widgetbox/widgetbox.hpp`: include `widgetbox/test_driver.hpp`.
+
 /// @defgroup values Core values
 /// Plain value types with no widget behind them: dates, times and their names.
 

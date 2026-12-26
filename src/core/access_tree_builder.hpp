@@ -65,6 +65,8 @@ public:
     // true. False, with `out` as it was, when w has no label or the label no name, and inside
     // another call: a link is followed one step. Allocates nothing once warm. Host thread.
     static bool labelNameInto(const Widget& w, std::string& out);
+    // Whether w gets a root: not a Preview, not a world screen.
+    static bool isOsWindow(const Window& w);
 
 private:
     using Slot = AccessTree::Slot;
@@ -92,8 +94,6 @@ private:
     static void describeWindow(Context& c, WindowTree& wt, Window& win);
     // Describes world screen window x under wt's root (slot 0).
     static void addWorld(WindowTree& wt, Window& x);
-    // Whether w gets a root: not a Preview, not a world screen.
-    static bool isOsWindow(const Window& w);
     // The OS window whose tree world screen window x hangs under: its projection's host when
     // that is an OS window of c, else c's first OS window; null when x is not a world screen's
     // window, or c has no OS window (x then keeps its own root).

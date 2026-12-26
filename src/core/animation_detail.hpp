@@ -420,6 +420,9 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     void settleExits();
     // Stops w's exit now (values restored) and forgets it.
     void cancelExit(Widget& w);
+    // Whether a running animation may be moving w: a render transform of w or an ancestor, or a
+    // host property of w's window, which may change the layout (an endless one is not waited for).
+    bool mayMove(const Widget& w) const;
     // How far w's exit has played (see detail::exitProgress).
     float exitProgress(const Widget& w) const;
 
