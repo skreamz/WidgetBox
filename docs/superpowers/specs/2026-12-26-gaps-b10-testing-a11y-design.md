@@ -1,6 +1,6 @@
 # Gap batch 10, testing and accessibility: design
 
-Date: 2026-12-26. Status: for the user's approval. Part of the v1.0 gap programme
+Date: 2026-12-26. Status: approved by the user 2026-12-26. Part of the v1.0 gap programme
 (docs/superpowers/notes/2026-12-20-v1-gap-audit.md): gap 30 (a public UI test driver), gap 14 (a
 "labelled by" link), and the accessibility Edit action the user added on 2026-12-26.
 
@@ -39,10 +39,12 @@ an app that does not use it pays nothing.
 
 - `TestDriver(Window&)` drives one window. Popups, menus and dialogs shown in it are reached too.
 - **Targets.** Every pointer call takes a `Widget&`, a point in the window's layout units, or a
-  target found by name. The driver applies the UI zoom and render transforms.
+  target found by name; a rectangle, such as a row's, means its centre. The driver applies the UI zoom and render transforms.
 - **Finding.** `find(name)` and `find(name, AccessRole)` look for what a screen reader would call it,
   including rows, cells and tabs that are not widgets. `findByTag(tag)` finds a widget by its tag.
   None or several matches is a failure that lists what was there. `exists(name, role)` only asks.
+  When a control and plain text share a name (a slider and the label that names it), the name means
+  the control.
 - **Pointer:** `click` (with modifiers, a button and a click count), `doubleClick`, `rightClick`,
   `hover`, `drag(from, to)`, `wheel`, and `press`, `moveTo` and `release` for a drag held half way.
 - **Touch:** `tap`, `longPress`, `swipe`, `pinch`. They use the context's own gesture timings.
@@ -57,6 +59,7 @@ an app that does not use it pays nothing.
   A point is used as it is.
 - **Failures throw `TestDriverError`** with a sentence for the author. Every test framework reports an
   exception, and the test stops at the wrong step instead of a later one.
+- `send(event)` queues any other event, such as a file dropped from outside or a key held down.
 - `tree()` returns the accessibility tree as text, to print when a test fails.
 
 ### 2. The label link (gap 14)
@@ -86,8 +89,8 @@ an app that does not use it pays nothing.
 
 ### 4. Examples
 
-- data_views, editor_shell, scene_editor's tour and the example tests use TestDriver, and their own
-  click, drag, key and type helpers go. game_ui's tour runs inside the app's real event loop, one
+- Every example that drives itself, and the example tests, use TestDriver, and their own click, drag,
+  key and type helpers go. game_ui's tour runs inside the app's real event loop, one
   step a frame, so it keeps its step list.
 - theme_switcher and game_ui's settings use `setLabeledBy` or `DragLabel` instead of copied names,
   wherever a visible label is there.
