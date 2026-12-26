@@ -520,6 +520,19 @@ private:
         ScopedConnection gone;
     };
     std::unordered_map<const ViewItem*, RowWidgets> cellWidgets_;
+    /// What bindItem works with, kept from one row to the next.
+    struct BoundColumn {
+        std::uint64_t id;
+        std::size_t modelColumn;
+        Align align;
+        float x, w;
+        bool delegated;
+    };
+    struct BindCells {
+        std::vector<BoundColumn> columns;
+        std::vector<ViewItem::Cell> cells;
+    };
+    BindCells bindCells_;
 };
 
 /// A table: a sticky TableHeader above a virtualized TableBody (siblings, placed with
@@ -839,8 +852,10 @@ private:
     float naturalWidth() const;
     /// Column `index`'s width before any stretch, as naturalWidth counts it.
     float baseWidth(std::size_t index) const;
-    /// The materialised rows (visible, in range) and their keys, in child order.
-    std::vector<std::pair<const ViewItem*, ItemKey>> materialisedRows() const;
+    /// The materialised rows (visible, in range) and their keys, in child order, in the storage of
+    /// `into`.
+    std::vector<std::pair<const ViewItem*, ItemKey>> materialisedRows(
+        std::vector<std::pair<const ViewItem*, ItemKey>> into = {}) const;
     /// A column's snapshot for measuring its cells (user code may change the columns meanwhile).
     struct CellSource {
         std::uint64_t id = 0;
@@ -879,6 +894,9 @@ private:
 
     std::vector<TableColumn> columns_;
     std::vector<std::uint64_t> ids_;  ///< a column's identity within the view (TableColumn::id is the app's)
+    /// The columns' delegates, parallel to columns_: held while one runs, since it may change the
+    /// columns, without a copy of its functions for each row.
+    std::vector<std::shared_ptr<const ItemDelegate>> delegates_;
     std::uint64_t nextId_ = 1;
     bool stretch_ = true;
     bool sortingEnabled_ = true;
@@ -896,6 +914,14 @@ private:
     /// The visible columns (indices into columns_) and their laid-out x and widths.
     std::vector<std::size_t> visible_;
     std::vector<float> xs_, ws_;
+    /// What layoutColumns and refitColumns work with, kept from one layout to the next.
+    struct Share {
+        std::size_t v;  ///< into ws_
+        float weight, floor;
+        bool pinned = false;
+    };
+    std::vector<Share> shares_;
+    std::vector<std::pair<const ViewItem*, ItemKey>> fitRowsKept_;
     TableHeader* header_;
     TableBody* body_;
 };

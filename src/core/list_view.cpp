@@ -48,7 +48,7 @@ void ListView::bindItem(ViewItem& item, std::size_t index) {
     }
     // Held across the calls: a handler they run may replace the model.
     const std::shared_ptr<ListModel> m = model_;
-    item.setText(m->text(index, 0));
+    bindText(item, [&](std::string& out) { m->textInto(index, 0, out); });
     item.setIcon(m->icon(index, 0));
 }
 

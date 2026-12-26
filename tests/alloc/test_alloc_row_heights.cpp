@@ -1,5 +1,6 @@
-// Scrolling a list places its rows without allocating: uniform rows keep no storage per row, and
-// rows with the app's heights only read theirs.
+// Scrolling a list allocates nothing, neither where its rows are only placed nor in whole updates,
+// which bind them: uniform rows keep no storage per row, and rows with the app's heights only read
+// theirs. test_alloc_item_views.cpp has the other views.
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -54,9 +55,12 @@ TEST_CASE("uniform rows allocate nothing while scrolling") {
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
     CHECK(rows > 0);
+    for (int i = 0; i < 6; ++i) rig.scroll();
+    const std::size_t updates = rig.scroll();
+    CHECK(updates == 0);
 }
 
-TEST_CASE("rows of different heights allocate no more than uniform ones while scrolling") {
+TEST_CASE("rows of different heights allocate nothing while scrolling") {
     Rig rig;
     rig.list.setRowHeights([](wb::ItemKey k) { return k % 2 == 0 ? 20.f : 30.f; });
     rig.ctx.update(0);
@@ -67,13 +71,8 @@ TEST_CASE("rows of different heights allocate no more than uniform ones while sc
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
     CHECK(rows > 0);
-    // Whole updates, the binding included: the same rows, all 20 high, with a function and without.
-    rig.list.setRowHeights([](wb::ItemKey) { return 20.f; });
-    rig.ctx.update(0);
-    rig.scroll();
-    const std::size_t given = rig.scroll();
-    rig.list.setRowHeights({});
-    rig.ctx.update(0);
-    rig.scroll();
-    CHECK(given == rig.scroll());
+    // Whole updates, the binding included.
+    for (int i = 0; i < 6; ++i) rig.scroll();
+    const std::size_t updates = rig.scroll();
+    CHECK(updates == 0);
 }

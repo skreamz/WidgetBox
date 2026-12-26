@@ -770,7 +770,7 @@ void TreeView::bindItem(ViewItem& item, std::size_t index) {
     const std::shared_ptr<TreeModel> m = model_;
     const ItemKey key = rows_[index].key;
     const std::uint64_t epoch = epoch_;
-    item.setText(m->text(key, 0));
+    bindText(item, [&](std::string& out) { m->textInto(key, 0, out); });
     item.setIcon(m->icon(key, 0));
     auto same = [&] { return epoch_ == epoch && model_ == m && index < rows_.size() && rows_[index].key == key; };
     if (!same()) return;  // ItemView binds the row again

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <typeinfo>
 #include <unordered_set>
 #include <utility>
 
@@ -25,7 +26,9 @@ std::string StringListModel::text(std::size_t row, std::size_t column) const {
 }
 
 void StringListModel::textInto(std::size_t row, std::size_t column, std::string& out) const {
-    if (column == 0 && row < rows_.size()) out.assign(rows_[row]);
+    // A subclass may answer another text, and not know of this.
+    if (typeid(*this) != typeid(StringListModel)) out = text(row, column);
+    else if (column == 0 && row < rows_.size()) out.assign(rows_[row]);
     else out.clear();
 }
 
@@ -330,6 +333,10 @@ std::string TreeStore::text(ItemKey item, std::size_t column) const {
 }
 
 void TreeStore::textInto(ItemKey item, std::size_t column, std::string& out) const {
+    if (typeid(*this) != typeid(TreeStore)) {  // as StringListModel's
+        out = text(item, column);
+        return;
+    }
     const auto it = column == 0 && item != kRootItem ? nodes_.find(item) : nodes_.end();
     if (it != nodes_.end()) out.assign(it->second.text);
     else out.clear();

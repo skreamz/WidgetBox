@@ -133,6 +133,8 @@ protected:
 
 private:
     friend class ItemView;
+    /// setCells that leaves the cells it replaced in `cells`, so that a binding reuses their strings.
+    void swapCells(std::vector<Cell>& cells);
     /// The current row's ring: current, the view focused, focus visible, a visible ring style.
     bool ringShows() const;
     /// The content box after the view's leading inset.
@@ -745,6 +747,19 @@ protected:
     /// Fills the item's text and icon from the model (user code). Called only from afterLayout()
     /// or handlers, with the item's index, key and depth already set.
     virtual void bindItem(ViewItem& item, std::size_t index) = 0;
+    /// For bindItem: read(out) reads the row's text into a string the view keeps (user code; as
+    /// ListModel::textInto), and the item shows it. Allocates nothing once the strings have grown.
+    template <class Read>
+    void bindText(ViewItem& item, Read&& read) {
+        std::string text = std::exchange(boundText_, {});  // held across the read, which may bind too
+        read(text);
+        showText(item, text);
+        boundText_ = std::move(text);
+    }
+    /// ViewItem::setText, keeping the capacity of the item's string.
+    static void showText(ViewItem& item, std::string_view text);
+    /// ViewItem::setCells, trading the cells for the ones the item had.
+    static void showCells(ViewItem& item, std::vector<ViewItem::Cell>& cells) { item.swapCells(cells); }
     /// The nesting depth of a row (a tree's; 0 by default). Runs no user code.
     virtual std::size_t depthAt(std::size_t /*index*/) const { return 0; }
     /// The space before a row's content inside its padding (a tree's indent; 0 by default).
@@ -1096,7 +1111,7 @@ private:
     /// none) and gives an item that was there an index a pinned one left.
     void followPinned(std::size_t newCount);
     /// Puts the bound items in row order among the children, parked ones after (delegates only).
-    void orderItems();
+    void orderItems(std::vector<ViewItem*>& order);
     /// Whether user code removed this view or changed the books since `gen`.
     bool interrupted(std::uint64_t gen) const;
     void forget(ViewItem& item);  ///< from ~ViewItem
@@ -1493,6 +1508,11 @@ private:
     void endReveal();
     std::uint64_t gen_ = 0;  ///< bumped by every bookkeeping change and pool reset
     bool binding_ = false;
+    std::string boundText_;  ///< bindText's
+    /// The lists a pass of bindRows works with, kept from one to the next. A pass takes them, so one
+    /// that user code cuts short or that runs inside another only makes new ones.
+    struct BindLists;
+    std::shared_ptr<BindLists> bindLists_;
 };
 
 /// @}

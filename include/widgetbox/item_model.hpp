@@ -30,10 +30,12 @@ public:
 
     virtual std::size_t rowCount() const = 0;
     virtual std::string text(std::size_t row, std::size_t column) const;
-    /// text(row, column) assigned to `out`. A view's accessibility description reads the rows
-    /// through it on every repaint while a screen reader is active: an override that assigns
-    /// (out.assign) keeps out's capacity, so an unchanged row allocates nothing. Default:
-    /// out = text(row, column).
+    /// text(row, column) assigned to `out`. The views read the rows they show through it, and so
+    /// does a view's accessibility description, on every repaint while a screen reader is active:
+    /// an override that assigns (out.assign) keeps out's capacity, so scrolling and an unchanged
+    /// row allocate nothing. It must answer what text does. Default: out = text(row, column), which
+    /// allocates for a text longer than a short string; a subclass of StringListModel or TreeStore
+    /// gets that too, unless it overrides this.
     virtual void textInto(std::size_t row, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(std::size_t row, std::size_t column) const;
     /// Whether the user may edit the text of this cell in place (ItemView::setEditable). Default

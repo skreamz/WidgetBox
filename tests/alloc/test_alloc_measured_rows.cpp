@@ -1,5 +1,5 @@
-// Placing measured rows whose heights are known allocates nothing, and measuring adds no allocation
-// to an update that scrolls over them.
+// Measured rows whose heights are known allocate nothing, neither where they are only placed nor in
+// whole updates that scroll over them and bind them.
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -65,7 +65,7 @@ TEST_CASE("placing measured rows that are already known allocates nothing") {
     CHECK(rows > 0);
 }
 
-TEST_CASE("updates that scroll over known measured rows allocate no more than with heights from the app") {
+TEST_CASE("updates that scroll over known measured rows allocate nothing") {
     Rig rig;
     rig.visit();
     const auto count = [&](auto offset) {
@@ -76,15 +76,17 @@ TEST_CASE("updates that scroll over known measured rows allocate no more than wi
         }
         return wb::test::allocations() - before;
     };
-    // Within the rows that are bound, and far, where others are bound: binding allocates in every
-    // view, measuring adds nothing to it. The first round warms up what the updates reuse.
+    // Within the rows that are bound, and far, where others are bound. The first rounds warm up what
+    // the updates reuse.
     const auto within = [&] { return count([](int i) { return 1000 + static_cast<float>(i % 8); }); };
     const auto far = [&] { return count([&](int i) { return rig.offset(i); }); };
-    within();
+    for (int i = 0; i < 4; ++i) within();
     const std::size_t measuredWithin = within();
+    CHECK(measuredWithin == 0);
     CHECK(rig.list.scrollOffset().y == 1007);
-    far();
+    for (int i = 0; i < 4; ++i) far();
     const std::size_t measuredFar = far();
+    CHECK(measuredFar == 0);
     std::vector<float> heights;
     for (std::size_t i = 0; i < 200; ++i) heights.push_back(rig.list.itemRect(i).h);
     rig.list.setRowHeights([&](wb::ItemKey k) { return heights[static_cast<std::size_t>(k)]; });

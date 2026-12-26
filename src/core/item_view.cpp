@@ -11,7 +11,6 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 
 #include "block_move.hpp"
@@ -104,27 +103,37 @@ ViewItem& ViewItem::setIcon(std::optional<Icon> icon) {
 }
 
 ViewItem& ViewItem::setCells(std::vector<Cell> cells) {
+    swapCells(cells);
+    return *this;
+}
+
+void ViewItem::swapCells(std::vector<Cell>& cells) {
     auto same = [](const Cell& a, const Cell& b) {
         return a.text == b.text && a.icon == b.icon && a.x == b.x && a.w == b.w && a.align == b.align &&
                a.widget == b.widget;
     };
-    if (cells.size() == cells_.size() && std::equal(cells.begin(), cells.end(), cells_.begin(), same)) return *this;
-    std::vector<ScopedConnection> gone;
-    gone.reserve(cells.size());
-    for (std::size_t i = 0; i < cells.size(); ++i) {
-        if (!cells[i].widget) {
-            gone.emplace_back();
-            continue;
+    const auto sameAsMine = [&](auto equal) {
+        return cells.size() == cells_.size() && std::equal(cells.begin(), cells.end(), cells_.begin(), equal);
+    };
+    if (sameAsMine(same)) return;
+    // The connections are by index: they hold while each cell keeps its widget.
+    if (!sameAsMine([](const Cell& a, const Cell& b) { return a.widget == b.widget; })) {
+        std::vector<ScopedConnection> gone;
+        gone.reserve(cells.size());
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            if (!cells[i].widget) {
+                gone.emplace_back();
+                continue;
+            }
+            gone.push_back(cells[i].widget->destroyed.connect([this, i] {
+                if (i < cells_.size()) cells_[i].widget = nullptr;
+            }));
         }
-        gone.push_back(cells[i].widget->destroyed.connect([this, i] {
-            if (i < cells_.size()) cells_[i].widget = nullptr;
-        }));
+        cellGone_ = std::move(gone);
     }
-    cells_ = std::move(cells);
-    cellGone_ = std::move(gone);
+    cells_.swap(cells);
     invalidatePaint();
     arrangeCells(bounds());
-    return *this;
 }
 
 Rect ViewItem::cellBox(Rect r, const Cell& c) const {
@@ -765,7 +774,20 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true, Transition::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
-    bindItem(item, index);  // user code
+    try {
+        bindItem(item, index);  // user code
+    } catch (...) {
+        // Nothing instead of what the item showed for another row. The row is read again when it
+        // changes, or when the rows did meanwhile.
+        showText(item, {});
+        item.setIcon(std::nullopt);
+        for (ViewItem::Cell& c : item.cells_) {
+            c.text.clear();
+            c.icon.reset();
+        }
+        if (interrupted(gen) && item.index_ != npos) item.stale_ = true;
+        throw;
+    }
     if (interrupted(gen)) {
         // The model changed while it was read (a lazy model appending rows): the delegate has
         // not run, so the item binds again in the next pass.
@@ -774,6 +796,36 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     }
     if (delegate_.bind && item.content_) delegate_.bind(item, *item.content_);
 }
+
+void ItemView::showText(ViewItem& item, std::string_view text) {
+    if (text == item.text_) return;
+    item.text_.assign(text);
+    item.invalidatePaint();
+}
+
+struct ItemView::BindLists {
+    std::vector<ViewItem*> bound;  // by row, from the first one in range; null: none
+    // orphans: visible items whose row went while focus or a capture is inside them; parked,
+    // never reused in this pass.
+    std::vector<ViewItem*> spare, parked, orphans, order;
+
+    // Held by one pass, and given back however it ends.
+    class Use {
+    public:
+        explicit Use(std::shared_ptr<BindLists>& home)
+            : home_(home), lists_(home ? std::exchange(home, nullptr) : std::make_shared<BindLists>()) {
+            for (auto* v : {&lists_->bound, &lists_->spare, &lists_->parked, &lists_->orphans, &lists_->order}) v->clear();
+        }
+        ~Use() { home_ = std::move(lists_); }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+        BindLists& operator*() const { return *lists_; }
+
+    private:
+        std::shared_ptr<BindLists>& home_;
+        std::shared_ptr<BindLists> lists_;
+    };
+};
 
 // Runs from afterLayout() only (inside the layout's dispatch scope, so every removal user code
 // asks for is deferred and every item stays alive throughout).
@@ -793,10 +845,9 @@ void ItemView::bindRows() {
     const std::size_t lo = std::min(range_.first, hi);
     // The rows already bound, and the items free to take: those that left the range (visible)
     // first, then the parked ones. Items keeping a row for focus or a capture are neither.
-    std::unordered_map<std::size_t, ViewItem*> bound;
-    // orphans: visible items whose row went while focus or a capture is inside them; parked,
-    // never reused in this pass.
-    std::vector<ViewItem*> spare, parked, orphans;
+    const BindLists::Use lists(bindLists_);
+    auto& [bound, spare, parked, orphans, order] = *lists;
+    bound.assign(hi - lo, nullptr);
     for (ViewItem* it : pool_) {
         if (removalPendingFor(*it)) {
             unbind(*it);  // user code removed it: its row binds another item
@@ -804,7 +855,7 @@ void ItemView::bindRows() {
         }
         const bool hasRow = it->index_ < count_;
         if (hasRow && it->index_ >= lo && it->index_ < hi) {
-            bound[it->index_] = it;
+            bound[it->index_ - lo] = it;
             continue;
         }
         if (pinned(*it)) {
@@ -826,8 +877,7 @@ void ItemView::bindRows() {
 
     bool stopped = false;
     for (std::size_t i = lo; i < hi && !stopped; ++i) {
-        auto found = bound.find(i);
-        ViewItem* it = found != bound.end() ? found->second : nullptr;
+        ViewItem* it = bound[i - lo];
         if (it && (!it->stale_ || pinned(*it))) continue;
         if (!it) {
             it = &take();  // may run the delegate's create
@@ -836,7 +886,12 @@ void ItemView::bindRows() {
                 break;
             }
         }
-        bindOne(*it, i);
+        try {
+            bindOne(*it, i);
+        } catch (...) {
+            requestAfterLayout();  // for the rows after it
+            throw;
+        }
         stopped = interrupted(gen) || behindModel();
     }
     if (removalPendingFor(*this) || !window()) return;
@@ -876,16 +931,15 @@ void ItemView::bindRows() {
             it->view_ = nullptr;
             it->remove(Transition::Immediate);  // deferred: runs no user code now
         }
-        if (itemsHoldWidgets()) orderItems();
+        if (itemsHoldWidgets()) orderItems(order);
     }
     // Shown in this update: placed at once, hover refreshed after the layout step.
     placeContent(contentBoxNow());
     if (!translateChildren({})) invalidateLayout();  // a popup anchored inside follows at layout
 }
 
-void ItemView::orderItems() {
-    std::vector<ViewItem*> order;
-    order.reserve(pool_.size());
+void ItemView::orderItems(std::vector<ViewItem*>& order) {
+    order.clear();
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !removalPendingFor(*it)) order.push_back(it);
     std::sort(order.begin(), order.end(), [](const ViewItem* a, const ViewItem* b) { return a->index_ < b->index_; });
