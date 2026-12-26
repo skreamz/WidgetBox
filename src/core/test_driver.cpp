@@ -395,12 +395,17 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
     orCancel(with, [&] {
         const Widget* held = holder ? findSerial(*ctx_, holder) : nullptr;
         const Rect was = held ? drawnRect(*held) : Rect{};
+        const auto stays = [&] {
+            const Rect now = drawnRect(*held);
+            return now.x == was.x && now.y == was.y;  // it may have another size
+        };
         glide(b, how.steps, with);
-        // What held the dragged widget and lay over the target did not move, so the drop is its.
+        // What held the dragged widget still lies over the target. A drag and drop then ends on it
+        // wherever it is; any other drag is meant to move it along.
         held = holder ? findSerial(*ctx_, holder) : nullptr;
         const Widget* const hit = held ? window().widgetAt(b) : nullptr;
         const Widget* const target = to.widget();
-        if (hit && target && within(hit, *held) && !within(hit, *target) && drawnRect(*held) == was)
+        if (hit && target && within(hit, *held) && !within(hit, *target) && (ctx_->dragActive() || stays()))
             throw TestDriverError(nameOf(*target) + " is covered by " + nameOf(*hit) +
                                   ", which the drag does not move away");
         mouse(PointerAction::Up, b, with);

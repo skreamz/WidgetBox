@@ -22,6 +22,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/dock.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
@@ -612,6 +613,82 @@ TEST_CASE("test driver drags") {
         f.ui.drag(chip, to);
         CHECK(binned == 1);
         CHECK(returned == 0);
+    }
+    SUBCASE("to a widget under what holds the dragged one and only changes size") {
+        // The palette makes room as the drag starts and still lies over the bin, whichever edge moves.
+        for (const Rect smaller : {Rect{20, 20, 200, 140}, Rect{20, 30, 200, 140}, Rect{25, 25, 190, 140}}) {
+            CAPTURE(smaller.x);
+            CAPTURE(smaller.y);
+            Fixture f;
+            int binned = 0, returned = 0;
+            auto& to = f.canvas.add<wb::Button>("Bin");
+            place(to, {60, 80, 60, 30});
+            countsDrops(to, binned);
+            auto& palette = f.canvas.add<wb::Panel>();
+            place(palette, {20, 20, 200, 150});
+            countsDrops(palette, returned);
+            auto& chip = palette.add<wb::Canvas>().add<Recorder>();
+            place(chip, {0, 0, 60, 20});
+            chip.setDragSource([&](wb::DragData& d, wb::DragOptions&) {
+                d.setText(std::string(wb::kTextFormat), "chip");
+                place(palette, smaller);
+                return true;
+            });
+            f.ctx.update(0);
+            CHECK(errorOf([&] { f.ui.drag(chip, to); }).starts_with("Bin is covered by "));
+            CHECK(palette.bounds() == smaller);
+            CHECK(binned == 0);
+            CHECK(returned == 0);
+            CHECK_FALSE(f.ctx.dragActive());
+        }
+    }
+    SUBCASE("to a widget under a panel that a grip resizes") {
+        // No drag and drop runs: the panel stays where it is, so it still covers the target.
+        Fixture f;
+        auto& to = f.canvas.add<wb::Button>("Bin");
+        place(to, {60, 80, 60, 30});
+        auto& panel = f.canvas.add<wb::Panel>();
+        place(panel, {20, 20, 200, 150});
+        struct Shrinks : Recorder {
+            wb::Widget* panel = nullptr;
+            bool handleEvent(const wb::Event& e) override {
+                if (const auto* p = std::get_if<wb::PointerEvent>(&e);
+                    p && p->action == wb::PointerAction::Move && holdsCapture(*p))
+                    place(*panel, {20, 20, 200, 140});
+                return Recorder::handleEvent(e);
+            }
+        };
+        auto& grip = panel.add<wb::Canvas>().add<Shrinks>();
+        place(grip, {0, 0, 60, 20});
+        grip.panel = &panel;
+        f.ctx.update(0);
+        CHECK(errorOf([&] { f.ui.drag(grip, to); }).starts_with("Bin is covered by "));
+        CHECK(panel.bounds().h == 140);
+        CHECK(grip.pointers.back().action == wb::PointerAction::Cancel);
+    }
+    SUBCASE("a dock frame by its tab strip to a button under it") {
+        wb::Context ctx;
+        auto& win = ctx.createWindow({.size = {1000, 700}});
+        auto& space = win.root().add<wb::DockSpace>();
+        auto& to = space.addPanel("scene", "Scene").add<wb::Canvas>().add<wb::Button>("Deploy");
+        place(to, {350, 250, 80, 30});
+        auto& console = space.addPanel("console", "Console", {"scene", wb::DockSide::Bottom, 0.3f});
+        ctx.update(0);
+        REQUIRE(space.floatPanel(console, {300, 200, 320, 240}));
+        ctx.update(0);
+        REQUIRE(space.frames().size() == 1);
+        const wb::DockFrame& frame = *space.frames()[0];
+        const Vec2 target = to.bounds().center();
+        REQUIRE(frame.bounds().contains(target));
+        const auto* stack = dynamic_cast<const wb::DockStack*>(console.parent());
+        REQUIRE(stack != nullptr);
+        const Rect strip = stack->bar().stripRect();
+        const Vec2 grip{strip.x + strip.w - 10, strip.y + strip.h * 0.5f};
+        const Rect was = frame.bounds();
+        TestDriver ui(win);
+        ui.drag(grip, to);
+        CHECK(frame.bounds().x == doctest::Approx(was.x + target.x - grip.x));
+        CHECK(frame.bounds().y == doctest::Approx(was.y + target.y - grip.y));
     }
     SUBCASE("to a widget that something covers during the drag") {
         // A preview shown over the target once the drag moves is part of the drag.
