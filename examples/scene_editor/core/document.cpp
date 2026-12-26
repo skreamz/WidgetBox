@@ -172,6 +172,20 @@ private:
     Place from_, to_;
 };
 
+/// Gives a node another name.
+class Document::Rename : public Command {
+public:
+    Rename(Scene& scene, NodeId id, std::string name)
+        : Command(scene, "Rename '" + scene.find(id)->name + "'"), id_(id), other_(std::move(name)) {}
+
+    void redo() override { std::swap(scene_.find(id_)->name, other_); }
+    void undo() override { redo(); }
+
+private:
+    NodeId id_;
+    std::string other_;  ///< the name the node does not have now
+};
+
 Document::Document() {
     undoChanged_ = undo_.changed.connect([this] { historyChanged(); });
 }
@@ -289,6 +303,18 @@ bool Document::reparent(NodeId id, NodeId newParent, std::size_t index) {
     if (parent == node->parent && index > from.index) --index;
     if (parent == node->parent && index == from.index) return false;
     push(std::make_unique<Move>(scene_, id, from, Move::Place{newParent, index}));
+    return true;
+}
+
+std::optional<std::string> Document::nameProblem(std::string_view name) {
+    if (name.find_first_not_of(' ') == std::string_view::npos) return "A name cannot be empty";
+    return std::nullopt;
+}
+
+bool Document::rename(NodeId id, std::string name) {
+    const Node* node = scene_.find(id);
+    if (!node || !node->parent || node->name == name || nameProblem(name)) return false;
+    push(std::make_unique<Rename>(scene_, id, std::move(name)));
     return true;
 }
 

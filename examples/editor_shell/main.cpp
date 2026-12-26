@@ -538,10 +538,12 @@ int main(int, char*[]) try {
     wb::App app{"Editor shell", {1100, 720}};
     wb::Context& ctx = app.context();
     wb::Window& win = app.window();
-    // Each built-in theme with the shell's own rules: Notes' bookmarks in the primary colour.
+    // Each built-in theme with the shell's own rules: Notes' bookmarks in the primary colour, and
+    // the status line in grey.
     auto shellTheme = [](const std::shared_ptr<const wb::Theme>& base) -> std::shared_ptr<const wb::Theme> {
         auto t = std::make_shared<wb::Theme>(*base);
         t->rule({"GutterMarker", "bookmark"}, {.foreground = t->tokens().palette.primary});
+        t->rule({"Label", "muted"}, {.foreground = t->tokens().palette.textMuted});
         return t;
     };
     const std::shared_ptr<const wb::Theme> darkTheme = shellTheme(wb::themes::dark()),

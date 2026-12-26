@@ -77,9 +77,11 @@ struct Inspector::Classes {
         };
         auto vec = [](wb::Vec2 v) { return wb::PropertyValue(wb::PropertyVector{{v.x, v.y, 0, 0}, 2}); };
 
+        auto nameProblem = [](const wb::PropertyValue& v) { return Document::nameProblem(std::get<std::string>(v)); };
+
         wb::PropertyClass<Node> c;
         c.property("name", wb::PropertyType::String, [](const Node& n) { return wb::PropertyValue(n.name); },
-                   setter(&Node::name), {.category = "Node", .tooltip = "The node's name in the scene file (F2)"});
+                   setter(&Node::name), {.category = "Node", .tooltip = "The node's name in the scene file (F2 edits it in the Hierarchy)", .validate = nameProblem});
         c.property("type", wb::PropertyType::String,
                    [](const Node& n) { return wb::PropertyValue(std::string(typeName(n.type))); }, {},
                    {.category = "Node"});
@@ -206,18 +208,6 @@ void Inspector::commitPending() {
         }
     }
     grid_->rebuild();
-}
-
-bool Inspector::focusName() {
-    if (bound_.empty()) return false;
-    wb::PropertyRow* row = grid_->rowFor({"name"});
-    if (!row || !row->editor()) return false;
-    wb::TextField* field = dynamic_cast<wb::TextField*>(row->editor());
-    if (!field) field = row->editor()->findChild<wb::TextField>({}, false);
-    if (!field) return false;
-    field->focus();
-    field->selectAll();
-    return true;
 }
 
 }  // namespace scene_editor

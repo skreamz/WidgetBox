@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -72,6 +73,12 @@ public:
     /// false) the root, unknown ids, a parent inside the node's own subtree, and a move that
     /// leaves the node where it is.
     bool reparent(NodeId id, NodeId newParent, std::size_t index);
+    /// Why `name` cannot be a node's name, or nullopt when it can: it may not be empty or blank. Two
+    /// nodes may share a name (duplicate() makes such nodes).
+    static std::optional<std::string> nameProblem(std::string_view name);
+    /// Gives a node another name. Refuses (returns false) an unknown id, the root, a name with a
+    /// nameProblem, and the name the node already has.
+    bool rename(NodeId id, std::string name);
     /// Copies the nodes (with their subtrees) next to each original, moved by +16,+16 (a Stretch
     /// node, whose offset is an inset, is not moved), and selects the copies. Ids are filtered as
     /// for remove(). Returns the copies' ids.
@@ -92,6 +99,7 @@ private:
     class Remove;
     class Geometry;
     class Move;
+    class Rename;
 
     void push(std::unique_ptr<Command> command);
     /// Pushes an insertion and returns the ids of the nodes it inserted.

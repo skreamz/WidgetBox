@@ -21,7 +21,7 @@
 // - On the right an "Inspector" Panel: a field that takes asset drags (it shows the asset's
 //   name) and files dropped from the OS (it shows their paths), and the current asset's details.
 //   Below it a ListView of 100 000 StringListModel rows with multi-selection, whose selected rows
-//   drag to another place in it (StringListModel::move, which keeps them selected), and a
+//   drag to another place in it (StringListModel::moveRows, which keeps them selected), and a
 //   context menu holding Copy Name and Delete, bound to commands with shortcuts (Primary+C and
 //   Delete, scoped to the list). Delete removes the selected rows from the model.
 // - A status line shows the list's selection count, the last activated item and how many
@@ -37,8 +37,6 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
-#include <ranges>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -555,52 +553,14 @@ int main() try {
             showStatus();  // the current folder's count
             return;
         }
-        const std::vector<wb::ItemKey> keys = items->keys;  // a copy: the moves below run user code
-        auto dragged = [&](wb::ItemKey k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); };
-        if (pos.kind == wb::DropPosition::Kind::OnItem) {
-            for (wb::ItemKey k : keys) store->move(k, pos.item, store->childCount(pos.item));
-            return;
-        }
-        // Between: before the first sibling at or after the index that is not being moved.
-        std::optional<wb::ItemKey> anchor;
-        for (std::size_t i = pos.index; i < store->childCount(pos.parent); ++i)
-            if (const wb::ItemKey c = store->child(pos.parent, i); !dragged(c)) {
-                anchor = c;
-                break;
-            }
-        for (wb::ItemKey k : keys) {
-            std::size_t at = store->childCount(pos.parent);
-            if (anchor) at = store->indexOf(*anchor).value_or(at);
-            // move counts the index after the item left its old place. A key a handler removed
-            // meanwhile has no index (move then ignores it).
-            const std::optional<std::size_t> from = store->indexOf(k);
-            if (anchor && from && store->parentOf(k) == pos.parent && *from < at) --at;
-            store->move(k, pos.parent, at);
-        }
+        // Folders: into the folder, after what it holds, or between two others.
+        const bool into = pos.kind == wb::DropPosition::Kind::OnItem;
+        store->moveItems(items->keys, into ? pos.item : pos.parent, into ? store->childCount(pos.item) : pos.index);
     });
 
-    // The list's dragged rows close up at the drop place, in their order. The rows above the place
-    // go down to it, the nearest first, and those below it come up, so no move shifts a row that is
-    // still to be moved. Neighbours move as one block.
+    // The list's dragged rows close up at the drop place, in their order.
     list.onDropped([&](const wb::DragEvent& e, const wb::DropPosition& pos, wb::DropAction) {
-        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
-        if (!items) return;
-        const auto place = std::ranges::lower_bound(items->keys, pos.index);  // the keys are in view order
-        wb::ItemSelection above, below;
-        above.add(std::span(items->keys.begin(), place));
-        below.add(std::span(place, items->keys.end()));
-        std::size_t to = pos.index;
-        for (const wb::ItemSelection::Range& r : above.ranges() | std::views::reverse) {
-            const std::size_t n = r.last - r.first + 1;
-            to -= n;
-            rows->move(r.first, n, to);
-        }
-        to = pos.index;
-        for (const wb::ItemSelection::Range& r : below.ranges()) {
-            const std::size_t n = r.last - r.first + 1;
-            rows->move(r.first, n, to);
-            to += n;
-        }
+        if (const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat)) rows->moveRows(items->keys, pos.index);
     });
 
     // Commands: the list's context menu and its shortcuts share them. Enabled while the list
