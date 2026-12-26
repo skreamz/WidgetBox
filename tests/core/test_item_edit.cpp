@@ -86,7 +86,7 @@ template <class View>
 struct Fixture {
     wb::Context ctx;
     wb::Window& win = ctx.createWindow({.size{300, 200}});
-    KeyPanel& panel = win.root().add<KeyPanel>();
+    KeyPanel& panel = win.root().template add<KeyPanel>();
     wb::Column& column = panel.add<wb::Column>();
     View* view = &column.add<View>();
     wb::Button& other = column.add<wb::Button>("Other");
