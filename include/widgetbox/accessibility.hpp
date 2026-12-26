@@ -99,8 +99,9 @@ struct AccessInfo {
     std::uint64_t valueRevision = 0;
     /// The text a SetText replaces, where that is neither `value` nor, for a row, item or cell
     /// without a value, its name: a row that shows "Play  (Button)" and is edited as "Play"
-    /// (ListModel::editText). May be empty. The desktop bridges give it as the node's value; it is
-    /// not in `value`, which is spoken after the name.
+    /// (ListModel::editText). May be empty. UIA and macOS give it as the node's value; it is not in
+    /// `value`, which is spoken after the name. Android and AT-SPI clients can read only the text
+    /// shown, so there such a node does not offer SetText.
     std::optional<std::string> editText;
     bool operator==(const AccessInfo&) const = default;
 };

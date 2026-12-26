@@ -97,8 +97,8 @@ struct AccessRequest {
 
 // The request of an AccessibilityNodeProvider.performAction (Android's UI thread) for the node
 // with virtual id `virtualId` in `snap`: nullopt when the snapshot has no such node, the ACTION_*
-// value `action` has no AccessAction, or the node does not list the one it resolves to against its
-// own actions (fromAndroidAction(action, has): SCROLL_FORWARD is Increment on a slider). The
+// value `action` has no AccessAction, or the node does not offer the one it resolves to against its
+// own actions (shownTextActions, fromAndroidAction(action, has): SCROLL_FORWARD is Increment on a slider). The
 // arguments: SET_TEXT's `text`; SET_SELECTION's start `arg0` and end `arg1`, UTF-16 offsets into
 // the snapshot's value, converted to UTF-8 bytes (utf8Offset; a negative one stays -1).
 std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, int virtualId, int action, int arg0,

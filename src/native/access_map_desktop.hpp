@@ -15,8 +15,8 @@ namespace wb::native::detail {
 
 // The value of a node as a desktop client reads and edits it (UIA's Value, AT-SPI's EditableText,
 // AXValue): info.editText when there is one, else info.value, except that a row, item or cell that
-// offers SetText and has no value gives its name. That is its text, and what a SetText replaces. An empty text field stays empty,
-// whatever its name. The core's description keeps the value empty, or a reader that says name and
+// offers SetText and has no value gives its name. That is its text, and what a SetText replaces.
+// An empty text field stays empty, whatever its name. The core's description keeps the value empty, or a reader that says name and
 // value would say the text twice. A view into `info`.
 std::string_view editableValue(const AccessInfo& info);
 
@@ -77,8 +77,8 @@ inline constexpr unsigned kActive = 1, kChecked = 4, kCollapsed = 5, kEditable =
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing);
 // GetInterfaces: always "org.a11y.atspi.Accessible" and "org.a11y.atspi.Component"; plus Action when
 // any action maps (atspiActions), Value with a range, Text for TextField, TextArea and SpinButton
-// (always) and for Text or Status with a value or name, and EditableText with SetText. In that
-// order.
+// (always) and for Text or Status with a value or name, and EditableText with SetText (but not
+// where that replaces a text the client cannot read, shownTextActions). In that order.
 std::vector<std::string_view> atspiInterfaces(const AccessInfo& info);
 
 struct AtspiActionEntry {

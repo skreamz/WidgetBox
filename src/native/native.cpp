@@ -12,6 +12,7 @@
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 
+#include "access_map.hpp"
 #include "native_detail.hpp"
 
 namespace wb::native {
@@ -200,15 +201,16 @@ void Shared::forceScreenReader(bool on) {
 }
 
 void Shared::postAccessAction(AccessNodeId node, AccessAction action, AccessArgs args, std::uint64_t partsChange) {
-  callWake(queueAccessAction(node, action, std::move(args), partsChange));
+  callWake(queueAccessAction(node, action, std::move(args), partsChange, true));
 }
 
 std::shared_ptr<const std::function<void()>> Shared::queueAccessAction(AccessNodeId node, AccessAction action,
                                                                        AccessArgs args,
-                                                                       std::uint64_t partsChange) {
+                                                                       std::uint64_t partsChange,
+                                                                       bool byShownText) {
   std::lock_guard lock(mutex_);
   pendingActions_.push_back({node.widget, node.part, static_cast<std::uint8_t>(action), std::move(args.text),
-                             args.selectionStart, args.selectionEnd, partsChange});
+                             args.selectionStart, args.selectionEnd, partsChange, byShownText});
   return dueWake();
 }
 
@@ -336,9 +338,18 @@ bool Platform::poll() {
   if (t.screenReader) ctx_.setScreenReaderActive(*t.screenReader);
   // A node gone since the reader asked (or no tree any more) is not acted on, nor is a row or cell
   // of a view whose rows or columns changed since the reader's snapshot.
-  for (auto& a : t.accessActions)
-    ctx_.requestAccessibilityAction({a.widget, a.part}, static_cast<AccessAction>(a.action),
-                                    AccessArgs{std::move(a.text), a.selectionStart, a.selectionEnd}, a.partsChange);
+  for (auto& a : t.accessActions) {
+    const AccessNodeId id{a.widget, a.part};
+    const auto action = static_cast<AccessAction>(a.action);
+    if (a.byShownText && action == AccessAction::SetText) {
+      // The row may show more than is edited by now.
+      AccessTree* const tree = ctx_.accessibilityTree();
+      const AccessNode* const n = tree ? tree->node(id) : nullptr;
+      if (!n || !detail::shownTextActions(n->info).has(action)) continue;
+    }
+    ctx_.requestAccessibilityAction(id, action, AccessArgs{std::move(a.text), a.selectionStart, a.selectionEnd},
+                                    a.partsChange);
+  }
   for (const auto& [id, rect] : t.keyboard)
     for (Window* w : ctx_.windows())
       if (w->id() == id) w->setKeyboardRect(rect);

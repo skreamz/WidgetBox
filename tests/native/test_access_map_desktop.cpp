@@ -357,6 +357,35 @@ TEST_CASE("the editable value of a row or cell without a value is its name") {
     }
 }
 
+TEST_CASE("only a client that can read the text a SetText replaces is offered it") {
+    AccessInfo info;
+    info.role = AccessRole::ListItem;
+    info.name = "Play  (Button)";
+    info.actions = actions({AccessAction::Activate, AccessAction::SetText});
+    const auto atspi = [&] {
+        const auto all = nd::atspiInterfaces(info);
+        const bool listed = std::find(all.begin(), all.end(), "org.a11y.atspi.EditableText") != all.end();
+        const bool state = bit(nd::atspiStates(info, true), nd::atspi_state::kEditable);
+        CHECK(listed == state);
+        return listed;
+    };
+    CHECK(atspi());  // edited as shown
+    CHECK(nd::uiaPatterns(info).value);
+    info.editText = "Play";
+    CHECK_FALSE(atspi());
+    CHECK(nd::uiaPatterns(info).value);  // UIA reads it as the value
+    info.editText = "";
+    CHECK_FALSE(atspi());
+    info.editText = info.name;
+    CHECK(atspi());
+    // A widget with a value shows that.
+    info.role = AccessRole::TextField;
+    info.value = "Play";
+    CHECK_FALSE(atspi());
+    info.editText = "Play";
+    CHECK(atspi());
+}
+
 TEST_CASE("AT-SPI states, interfaces and actions") {
     SUBCASE("a disabled focused checked checkbox") {
         AccessInfo i;

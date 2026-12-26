@@ -59,7 +59,13 @@ std::string_view androidClassName(AccessRole r);
 // other node is its role's.
 std::string_view androidClassName(const AccessInfo& info);
 
-// The ACTION_* bits of a node's actions:
+// The actions a client that can read only the shown text (the value, else the name) is offered, on
+// Android and AT-SPI: info.actions, without SetText where that replaces another text
+// (AccessInfo::editText). Such a client would send back the shown text with its change. A UIA or
+// macOS client reads the text itself (editableValue).
+AccessActions shownTextActions(const AccessInfo& info);
+
+// The ACTION_* bits of a node's actions (packAndroidNode gives it shownTextActions):
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;
 //   Decrement and ScrollBackward SCROLL_BACKWARD (a SeekBar's increment is a forward scroll);
 //   Expand EXPAND; Collapse COLLAPSE; Dismiss DISMISS; SetText SET_TEXT; SetSelection

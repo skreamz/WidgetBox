@@ -96,8 +96,9 @@ std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, in
                                                   int arg1, std::string_view text) {
     const AccessSnapshotNode* n = snap.find(virtualId);
     if (!n) return std::nullopt;
-    const std::optional<AccessAction> a = fromAndroidAction(action, n->info.actions);
-    if (!a || !n->info.actions.has(*a)) return std::nullopt;
+    const AccessActions offered = shownTextActions(n->info);
+    const std::optional<AccessAction> a = fromAndroidAction(action, offered);
+    if (!a || !offered.has(*a)) return std::nullopt;
     AccessRequest r{n->node, *a, {}, n->partsChange};
     if (*a == AccessAction::SetText) r.args.text = std::string(text);
     if (*a == AccessAction::SetSelection) {
@@ -137,7 +138,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     p[an::kParent] = n.parent;
     p[an::kRole] = static_cast<int>(r);
     p[an::kFlags] = static_cast<int>(flags);
-    p[an::kActions] = static_cast<int>(androidActions(n.info.actions));
+    p[an::kActions] = static_cast<int>(androidActions(shownTextActions(n.info)));
     p[an::kLeft] = n.rectPx[0];
     p[an::kTop] = n.rectPx[1];
     p[an::kRight] = n.rectPx[2];

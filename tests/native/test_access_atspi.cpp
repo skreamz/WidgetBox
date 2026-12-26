@@ -1207,15 +1207,15 @@ TEST_CASE("AT-SPI editable text of a list's row and a table's cell") {
     }
 }
 
-TEST_CASE("AT-SPI: a row edited as another text than it shows takes a whole text, and no edit by position") {
+TEST_CASE("AT-SPI: a row edited as another text than it shows is not edited by a client") {
     if (!haveBus()) return;
     AtspiBusGuard guard(dbus::sessionAddress());
     Rig rig;
-    // Shows "Play  (Button)" and edits "Play".
+    // Shows "Play  (Button)" and edits "Play"; with no kind, shows what it edits.
     struct Shown : ListModel {
-        std::string name = "Play";
+        std::string name = "Play", kind = "  (Button)";
         std::size_t rowCount() const override { return 1; }
-        std::string text(std::size_t, std::size_t) const override { return name + "  (Button)"; }
+        std::string text(std::size_t, std::size_t) const override { return name + kind; }
         bool canEdit(std::size_t, std::size_t) const override { return true; }
         std::optional<std::string> editText(std::size_t, std::size_t) const override { return name; }
         std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
@@ -1247,23 +1247,21 @@ TEST_CASE("AT-SPI: a row edited as another text than it shows takes a whole text
         const auto& model = role == AccessRole::Cell ? cells : rows;
         const std::string path = rig.pathWhere([&](const AccessInfo& info) { return info.role == role; });
         REQUIRE_FALSE(path.empty());
-        // The only text a client has of it, and counts in, is its name.
-        for (const bool insert : {true, false}) {
-            dbus::Message reply = c.call(path, kEditableText, insert ? "InsertText" : "DeleteText",
-                                         [insert](dbus::Writer& w) {
-                                             if (insert)
-                                                 w.i32(14).str("x").i32(1);
-                                             else
-                                                 w.i32(4).i32(-1);
-                                         });
-            REQUIRE(reply);
-            dbus::Reader r(reply.get());
-            bool done = true;
-            CHECK((r.readBool(done) && !done));
-            for (int i = 0; i < 3; ++i) rig.frame();
-            CHECK(model->name == "Play");
-        }
-        REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("Start"); }));
+        // A client can read the name alone, so whatever it sent would hold the kind too.
+        const auto write = [&](const char* text) {
+            return c.call(path, kEditableText, "SetTextContents", [text](dbus::Writer& w) { w.str(text); });
+        };
+        CHECK_FALSE(write("Play  (Button)x"));
+        CHECK_FALSE(c.call(path, kEditableText, "InsertText", [](dbus::Writer& w) { w.i32(14).str("x").i32(1); }));
+        CHECK_FALSE(c.call(path, kEditableText, "DeleteText", [](dbus::Writer& w) { w.i32(4).i32(-1); }));
+        for (int i = 0; i < 3; ++i) rig.frame();
+        CHECK(model->name == "Play");
+        // The same row, showing what is edited: as any row.
+        model->kind.clear();
+        model->rowsChanged.emit(0, 1);
+        rig.frame();
+        rig.frame();
+        REQUIRE(write("Start"));
         for (int i = 0; i < kTurns && model->name != "Start"; ++i) {
             rig.frame();
             if (model->name != "Start") waitTurn();

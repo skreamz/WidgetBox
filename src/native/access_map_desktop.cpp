@@ -1,6 +1,8 @@
 // The pure desktop accessibility mappings (access_map_desktop.hpp).
 #include "access_map_desktop.hpp"
 
+#include "access_map.hpp"
+
 namespace wb::native::detail {
 
 int uiaControlType(AccessRole r) {
@@ -234,7 +236,7 @@ std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     set(st::kCollapsed, s.expandable && !s.expanded);
     set(st::kReadOnly, s.readOnly);
     set(st::kModal, s.modal);
-    set(st::kEditable, info.actions.has(AccessAction::SetText) && !s.readOnly);
+    set(st::kEditable, shownTextActions(info).has(AccessAction::SetText) && !s.readOnly);
     set(st::kMultiLine, s.multiline);
     set(st::kSingleLine, !s.multiline && info.role == AccessRole::TextField);
     set(st::kInvalidEntry, s.invalid);
@@ -273,7 +275,7 @@ std::vector<std::string_view> atspiInterfaces(const AccessInfo& info) {
     const bool labelRole = r == AccessRole::Text || r == AccessRole::Status;
     if (editableRole || (labelRole && (!info.value.empty() || !info.name.empty())))
         out.push_back("org.a11y.atspi.Text");
-    if (info.actions.has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
+    if (shownTextActions(info).has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
     return out;
 }
 

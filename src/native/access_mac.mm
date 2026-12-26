@@ -54,7 +54,8 @@
 //   ScreenChanged -> LayoutChanged on the view with NSAccessibilityUIElementsKey (the window's
 //   top-level elements); ValueChanged -> ValueChanged on the element, and NodeChanged ->
 //   TitleChanged when the name differs from the last one the element saw (a rect-only change posts
-//   nothing; ValueChanged too when the name is the value, editableValue), ValueChanged when a
+//   nothing; ValueChanged too when the name is the value, editableValue), ValueChanged when the
+//   text to edit (AccessInfo::editText) differs from the last one the element saw or a
 //   checkable's checked or mixed state differs, and RowExpanded or
 //   RowCollapsed when an expandable's expanded state does, all only for an element VoiceOver may
 //   know (cached). For a text node, either event
@@ -317,6 +318,9 @@ bool voiceOverEnabled() { return NSWorkspace.sharedWorkspace.voiceOverEnabled ? 
 // Records `name` as the one VoiceOver last saw; whether it differs from the previous record (the
 // first record does not count as a change).
 - (BOOL)wbNameChanged:(const std::string&)name;
+// Records `text` (AccessInfo::editText) as the one VoiceOver last saw; whether it differs from the
+// previous record, as wbNameChanged:.
+- (BOOL)wbEditTextChanged:(const std::optional<std::string>&)text;
 // Records `states` as the ones VoiceOver last saw; sets *toggle when the checked or mixed state
 // differs from the previous record and *expanded when the expanded state does (the first record
 // changes nothing). Either pointer may be null.
@@ -346,6 +350,7 @@ WBMacAccessElement* newElement(WBMacAccessOwner* owner, WindowId w, AccessNodeId
   WBMacAccessElement* e = [[WBMacAccessElement alloc] initWithOwner:owner window:w node:nodeId];
   if (const AccessNode* n = tree ? tree->node(nodeId) : nullptr) {
     [e wbNameChanged:n->info.name];
+    [e wbEditTextChanged:n->info.editText];
     [e wbStatesChanged:n->info.states toggle:nullptr expanded:nullptr];
     [e wbBind];
   }
@@ -698,6 +703,8 @@ void unwrapClass(Class cls) {
   wb::AccessNodeId _node;
   std::string _seenName;  // the name VoiceOver last saw (wbNameChanged:)
   BOOL _named;
+  std::optional<std::string> _seenEditText;  // the text to edit VoiceOver last saw (wbEditTextChanged:)
+  BOOL _edited;
   wb::AccessStates _seenStates;  // the states VoiceOver last saw (wbStatesChanged:)
   BOOL _stated;
   // What the element was when it was made or VoiceOver last read its label or value (wbBind). Its
@@ -712,6 +719,7 @@ void unwrapClass(Class cls) {
     _window = window;
     _node = node;
     _named = NO;
+    _edited = NO;
     _stated = NO;
   }
   return self;
@@ -725,6 +733,13 @@ void unwrapClass(Class cls) {
   const BOOL changed = _named && _seenName != name ? YES : NO;
   _seenName = name;
   _named = YES;
+  return changed;
+}
+
+- (BOOL)wbEditTextChanged:(const std::optional<std::string>&)text {
+  const BOOL changed = _edited && _seenEditText != text ? YES : NO;
+  _seenEditText = text;
+  _edited = YES;
   return changed;
 }
 
@@ -811,7 +826,8 @@ void unwrapClass(Class cls) {
   if (info.range) return @(wb::native::detail::floatSafeRange(*info.range).now);
   std::string text = wb::native::detail::iosValueText(info);
   if (text.empty()) text = wb::native::detail::editableValue(info);
-  return text.empty() ? nil : nsString(text);
+  // An empty text to edit is a value, under a name that is not empty ("(unnamed)").
+  return text.empty() && !info.editText ? nil : nsString(text);
 }
 
 - (NSString*)accessibilityValueDescription {
@@ -1169,7 +1185,10 @@ public:
           mac::View* v = nullptr;
           if (WBMacAccessElement* element = elementOf(tree, e, false, &v)) {
             NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
-            if (const AccessNode* n = tree.node(e.node)) textEvents(*n, *v, element, true);
+            if (const AccessNode* n = tree.node(e.node)) {
+              [element wbEditTextChanged:n->info.editText];
+              textEvents(*n, *v, element, true);
+            }
           }
           break;
         }
@@ -1180,12 +1199,12 @@ public:
           mac::View* v = nullptr;
           if (WBMacAccessElement* element = elementOf(tree, e, false, &v))
             if (const AccessNode* n = tree.node(e.node)) {
-              if ([element wbNameChanged:n->info.name]) {
-                NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
-                // An editable row's or cell's name is its value too.
-                if (n->info.editText || (n->info.value.empty() && !editableValue(n->info).empty()))
-                  NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
-              }
+              const BOOL renamed = [element wbNameChanged:n->info.name];
+              const BOOL edited = [element wbEditTextChanged:n->info.editText];
+              if (renamed) NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
+              // The value is the text to edit, or, without one, an editable row's or cell's name.
+              if (edited || (renamed && !n->info.editText && n->info.value.empty() && !editableValue(n->info).empty()))
+                NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
               BOOL toggled = NO, unfolded = NO;
               [element wbStatesChanged:n->info.states toggle:&toggled expanded:&unfolded];
               if (toggled && n->info.states.checkable)

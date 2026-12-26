@@ -547,6 +547,90 @@ TEST_CASE("a snapshot's action on a row is refused once the rows changed") {
     CHECK(list.hasFocus());
 }
 
+TEST_CASE("Android sets the text of a row only where that is the text it shows") {
+    // Shows name + kind and edits the name.
+    struct Shown : ListModel {
+        std::string name = "Play", kind = "  (Button)";
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name + kind; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t, std::size_t) const override { return name; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
+            name = std::move(text);
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    Rig f;
+    const auto model = std::make_shared<Shown>();
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(model);
+    list.setEditable(true);
+    f.activate();
+    f.frame();
+    f.frame();
+    nd::Shared& shared = nd::PlatformAccess::shared(f.platform);
+    const auto row = [&](const std::shared_ptr<const nd::AccessSnapshot>& s) -> const nd::AccessSnapshotNode& {
+        return nodeOf(*s, {list.serial(), 1});
+    };
+    const auto request = [&](std::string_view text) {
+        const auto s = f.snap();
+        return nd::androidActionRequest(*s, row(s).id, static_cast<int>(nd::android_action::kSetText), -1, -1, text);
+    };
+    const auto offered = [&] {
+        const auto s = f.snap();
+        const auto bits = static_cast<std::uint32_t>(nd::packAndroidNode(row(s))[nd::android_node::kActions]);
+        CHECK((bits & nd::android_action::kClick) != 0);  // the rest stays
+        return (bits & nd::android_action::kSetText) != 0;
+    };
+    const auto show = [&](std::string kind) {
+        model->kind = std::move(kind);
+        model->rowsChanged.emit(0, 1);
+        f.frame();
+    };
+    const auto run = [&] {
+        f.platform.poll();
+        f.frame();
+    };
+
+    // The node's text is "Play  (Button)", and so is all a client can send back changed.
+    CHECK_FALSE(offered());
+    CHECK_FALSE(request("Play  (Button)x"));
+    CHECK(row(f.snap()).info.actions.has(AccessAction::SetText));  // the core's description has both
+    CHECK(row(f.snap()).info.editText == "Play");
+
+    // Shown as it is edited: as any row.
+    show("");
+    CHECK(offered());
+    std::optional<nd::AccessRequest> r = request("Start");
+    REQUIRE(r);
+    shared.postAccessAction(r->node, r->action, r->args, r->partsChange);
+    run();
+    CHECK(model->name == "Start");
+    f.frame();
+
+    // Asked while it did, and the row shows more by the time the host takes it: refused, whether
+    // it waited in the queue or comes from the old snapshot.
+    r = request("Startx");
+    REQUIRE(r);
+    shared.postAccessAction(r->node, r->action, r->args, r->partsChange);
+    show("  (Button)");
+    run();
+    CHECK(model->name == "Start");
+    shared.postAccessAction(r->node, r->action, r->args, r->partsChange);
+    run();
+    CHECK(model->name == "Start");
+    // Another action of that row is taken, and a client that reads the edit text may set it (UIA).
+    int activated = 0;
+    list.activated.connect([&](ItemKey) { ++activated; });
+    shared.postAccessAction(r->node, AccessAction::Activate, {}, r->partsChange);
+    nd::Shared::callWake(shared.queueAccessAction(r->node, AccessAction::SetText, {"Stop", 0, 0}, r->partsChange));
+    run();
+    CHECK(activated == 1);
+    CHECK(model->name == "Stop");
+}
+
 TEST_CASE("a snapshot is renewed when only the rows' identity changed") {
     Rig f;
     const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"same", "same", "same"});

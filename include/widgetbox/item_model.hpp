@@ -42,7 +42,8 @@ public:
     /// The text an edit of this cell starts from, for a model that shows more than the user may
     /// change ("Play  (Button)", where the name is "Play"); commitEdit is given the edited one.
     /// Default: none, which is text(row, column). Views ask it when an edit starts and, for cells
-    /// that canEdit allows, when a screen reader reads them.
+    /// that canEdit allows, on every repaint while a screen reader is active: each answer longer
+    /// than a short string allocates there, unlike textInto's.
     virtual std::optional<std::string> editText(std::size_t row, std::size_t column) const;
     /// The user's new text for a cell. Accept it by storing it, emitting the usual change signal
     /// (rowsChanged) and returning std::nullopt; refuse it by returning a message for the user,
@@ -130,7 +131,8 @@ public:
     /// Whether the user may edit this text in place (as ListModel::canEdit). Default false.
     virtual bool canEdit(ItemKey item, std::size_t column) const;
     /// The text an edit starts from (as ListModel::editText). Default: none, which is
-    /// text(item, column).
+    /// text(item, column). Asked on every repaint while a screen reader is active, where a long
+    /// answer allocates.
     virtual std::optional<std::string> editText(ItemKey item, std::size_t column) const;
     /// The user's new text (as ListModel::commitEdit, with itemChanged as the change signal).
     virtual std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text);
