@@ -1052,18 +1052,29 @@ void unwrapClass(Class cls) {
   return [self wbRequest:wb::AccessAction::Dismiss];
 }
 
-// Refresh has no AppKit action: a custom action named "Refresh" (VoiceOver's actions menu).
+// Refresh and Edit have no AppKit action: custom actions named "Refresh" and "Edit" (VoiceOver's
+// actions menu).
 - (NSArray<NSAccessibilityCustomAction*>*)accessibilityCustomActions {
   wb::Context* ctx = wb::native::detail::mac::liveContext(_owner, _window);
   const std::optional<wb::AccessActions> actions = ctx ? _binding.actions(*ctx) : std::nullopt;
-  if (!actions || !actions->has(wb::AccessAction::Refresh)) return nil;
+  if (!actions) return nil;
+  struct Custom {
+    wb::AccessAction action;
+    NSString* name;
+  };
+  const Custom all[] = {{wb::AccessAction::Refresh, @"Refresh"}, {wb::AccessAction::Edit, @"Edit"}};
+  NSMutableArray<NSAccessibilityCustomAction*>* out = [NSMutableArray array];
   __weak WBMacAccessElement* weakSelf = self;
-  return @[ [[NSAccessibilityCustomAction alloc] initWithName:@"Refresh"
-                                                      handler:^BOOL {
-                                                        WBMacAccessElement* element = weakSelf;
-                                                        return element ? [element wbRequest:wb::AccessAction::Refresh]
-                                                                       : NO;
-                                                      }] ];
+  for (const Custom& c : all) {
+    if (!actions->has(c.action)) continue;
+    const wb::AccessAction action = c.action;
+    [out addObject:[[NSAccessibilityCustomAction alloc] initWithName:c.name
+                                                             handler:^BOOL {
+                                                               WBMacAccessElement* element = weakSelf;
+                                                               return element ? [element wbRequest:action] : NO;
+                                                             }]];
+  }
+  return out.count > 0 ? out : nil;
 }
 
 - (void)setAccessibilityFocused:(BOOL)focused {

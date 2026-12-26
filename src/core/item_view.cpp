@@ -2450,6 +2450,7 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
 void ItemView::describeEditable(ItemKey key, std::size_t column, AccessInfo& out) const {
     if (!mayEdit(key, column)) return;
     out.actions.add(AccessAction::SetText);
+    out.actions.add(AccessAction::Edit);
     if (std::optional<std::string> text = modelEditText(key, column); text && *text != out.name)
         out.editText = std::move(text);
 }
@@ -2464,6 +2465,7 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
     case AccessAction::SetText: return accessibilityCells() == 0 && setItemText(keyAt(index), 0, args.text);
+    case AccessAction::Edit: return accessibilityCells() == 0 && !keysBehind() && beginEdit(keyAt(index), 0);
     default: return false;
     }
 }

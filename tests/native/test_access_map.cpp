@@ -708,3 +708,37 @@ TEST_CASE("Refresh is a custom action on Android and iOS") {
     CHECK(custom[1].action == AccessAction::Refresh);
     CHECK(custom[1].name == "Refresh");
 }
+
+TEST_CASE("Edit is a custom action on Android and iOS") {
+    namespace aa = nd::android_action;
+    const AccessActions edit = only(AccessAction::Edit);
+    CHECK(nd::androidActions(edit) == aa::kEdit);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kEdit)) == AccessAction::Edit);
+    CHECK(nd::fromAndroidAction(static_cast<int>(aa::kEdit), edit) == AccessAction::Edit);
+    // Not mixed up with Refresh's bit, nor with a standard one.
+    CHECK((nd::androidActions(only(AccessAction::Refresh)) & aa::kEdit) == 0);
+    AccessActions others;
+    for (int i = 0; i < static_cast<int>(AccessAction::Edit); ++i) others.add(static_cast<AccessAction>(i));
+    CHECK((nd::androidActions(others) & aa::kEdit) == 0);
+    AccessActions both = edit;
+    both.add(AccessAction::Refresh);
+    CHECK(nd::androidActions(both) == (aa::kEdit | aa::kRefresh));
+    // iOS: after Refresh.
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(both);
+    REQUIRE(custom.size() == 2);
+    CHECK(custom[0].action == AccessAction::Refresh);
+    CHECK(custom[1].action == AccessAction::Edit);
+    CHECK(custom[1].name == "Edit");
+}
+
+TEST_CASE("Edit stays offered where SetText replaces a text the client cannot read") {
+    namespace aa = nd::android_action;
+    AccessInfo row;
+    row.role = AccessRole::ListItem;
+    row.name = "Play  (Button)";
+    row.editText = "Play";
+    row.actions = only(AccessAction::SetText);
+    row.actions.add(AccessAction::Edit);
+    CHECK(nd::shownTextActions(row) == only(AccessAction::Edit));
+    CHECK(nd::androidActions(nd::shownTextActions(row)) == aa::kEdit);
+}

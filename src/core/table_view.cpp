@@ -481,8 +481,13 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
 bool TableBody::performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,
                                                const AccessArgs& args) {
     const std::vector<std::size_t> columns = shownColumns();
-    if (action != AccessAction::SetText || !enabled() || index >= count() || cell >= columns.size()) return false;
-    return setItemText(keyAt(index), columns[cell], args.text);
+    if (!enabled() || index >= count() || cell >= columns.size()) return false;
+    switch (action) {
+    case AccessAction::SetText: return setItemText(keyAt(index), columns[cell], args.text);
+    // beginEdit takes the column's display index, not its id.
+    case AccessAction::Edit: return !keysBehind() && beginEdit(keyAt(index), table_->visible_[cell]);
+    default: return false;
+    }
 }
 
 std::optional<std::size_t> TableBody::accessibilityCellColumn(std::size_t cell) const {

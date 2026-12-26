@@ -42,7 +42,8 @@ TEST_CASE("AccessActions add and has round-trip every action") {
         wb::AccessAction::ScrollBackward, wb::AccessAction::Expand,
         wb::AccessAction::Collapse,      wb::AccessAction::SetText,
         wb::AccessAction::SetSelection,  wb::AccessAction::Focus,
-        wb::AccessAction::ShowMenu,      wb::AccessAction::Dismiss};
+        wb::AccessAction::ShowMenu,      wb::AccessAction::Dismiss,
+        wb::AccessAction::Refresh,       wb::AccessAction::Edit};
     for (const auto a : all) {
         wb::AccessActions one;
         CHECK_FALSE(one.has(a));

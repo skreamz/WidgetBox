@@ -440,7 +440,8 @@ enum class RowSizing : std::uint8_t {
 ///   cancelled when the column is hidden or replaced. A column with a delegate is not edited.
 /// - Assistive technology edits a row (a table's cell) with AccessAction::SetText: the text goes to
 ///   commitEdit with no editor and no edit signal. If that cell is open in the editor and the model
-///   took the text, the open edit is cancelled.
+///   took the text, the open edit is cancelled. AccessAction::Edit opens the editor there instead,
+///   as beginEdit does.
 /// - commitEdit and the handlers may change the model or remove the view. While commitEdit runs,
 ///   beginEdit and commitEditor return false; start another edit from editEnded.
 /// - A handler of a model signal (rows inserted, removed or moved, reset) that runs before the
@@ -738,7 +739,8 @@ protected:
     /// Whether an edit of the cell could start now (user code: canEditItem).
     bool mayEdit(ItemKey key, std::size_t column) const;
     /// For an accessibility description that has the shown text in out.name: when an edit could
-    /// start, offers SetText, and sets out.editText where that replaces another text (user code).
+    /// start, offers SetText and Edit, and sets out.editText where SetText replaces another text
+    /// (user code).
     void describeEditable(ItemKey key, std::size_t column, AccessInfo& out) const;
     ///@}
     /// Whether the rows look active (false tags every row "inactive"). Default: focus is on the
@@ -1042,10 +1044,10 @@ protected:
     /// Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),
     /// rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current
     /// row; while enabled() the actions Activate (emits activated for the row, as Enter does for
-    /// the current one) and Focus (setCurrent), and in a view without cells SetText when the row
-    /// can be edited in place (setItemText, column 0). Rows have no ScrollForward or ScrollBackward, so a
-    /// screen reader's scroll gesture on a row reaches the view, which pages. An override calls
-    /// the base first.
+    /// the current one) and Focus (setCurrent), and in a view without cells SetText (setItemText)
+    /// and Edit (beginEdit) when the row can be edited in place, both of column 0. Rows
+    /// have no ScrollForward or ScrollBackward, so a screen reader's scroll gesture on a row
+    /// reaches the view, which pages. An override calls the base first.
     virtual void describeAccessibilityRow(std::size_t index, AccessInfo& out) const;
     virtual bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args);
     /// Cell `cell` (< accessibilityCells()) of row `index`, and its rect in window layout units

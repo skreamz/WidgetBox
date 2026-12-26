@@ -436,8 +436,8 @@ protected:
     /// Accessibility: a Table (rowCount, columnCount = the visible columns) whose rows are Rows
     /// (named by the first visible column's text) holding one Cell part per visible column: named
     /// by the cell's model text, columnIndex its place among the visible columns, rowIndex the row,
-    /// with SetText while enabled() when the cell can be edited in place. An open edit's field is
-    /// under its cell.
+    /// with SetText and Edit while enabled() when the cell can be edited in place. An open edit's
+    /// field is under its cell.
     void describeAccessibility(AccessInfo& out) const override;
     std::size_t accessibilityCells() const override;
     void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;

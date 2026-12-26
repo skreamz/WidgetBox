@@ -21,9 +21,9 @@
 // - Actions go through Context::requestAccessibilityAction and return its result: activate
 //   (Activate, else Focus), increment, decrement, scroll (ScrollForward or ScrollBackward) and
 //   escape (Dismiss), the last two at the element or its nearest ancestor with the action
-//   (iosActionTarget); Expand, Collapse, ShowMenu and Refresh are custom actions ("Expand",
-//   "Collapse", "Menu", "Refresh"), the element's own and those of the collapsed containers above it ("<name>: Menu",
-//   iosCustomActionTargets). An increment or decrement is recorded (IosAdjustments) and the
+//   (iosActionTarget); Expand, Collapse, ShowMenu, Refresh and Edit are custom actions ("Expand",
+//   "Collapse", "Menu", "Refresh", "Edit"), the element's own and those of the collapsed
+//   containers above it ("<name>: Menu", iosCustomActionTargets). An increment or decrement is recorded (IosAdjustments) and the
 //   flush that reports the node's change announces its new value: the action runs in the next
 //   update(), after VoiceOver read the old one. A text field's value is read; it is edited with
 //   the normal keyboard once Activate focused it. Character navigation inside it (UITextInput) is
@@ -263,8 +263,8 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
   return [self wbRequestUp:wb::AccessAction::Dismiss];
 }
 
-// The Expand, Collapse, Menu and Refresh of what the element stands for, and those of the collapsed
-// containers above it (which are no elements), each sent to what has it (elementActions).
+// The Expand, Collapse, Menu, Refresh and Edit of what the element stands for, and those of the
+// collapsed containers above it (which are no elements), each sent to what has it (elementActions).
 - (NSArray<UIAccessibilityCustomAction*>*)accessibilityCustomActions {
   wb::Context* ctx = [self wbContext];
   if (!ctx) return nil;

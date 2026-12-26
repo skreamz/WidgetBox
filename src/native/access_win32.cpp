@@ -16,7 +16,8 @@
 //   - A text node (uiaPatterns(info).text) has the TextPattern: UiaTextRange objects over the
 //     node's value, whose endpoints are UTF-8 byte offsets (access_text's units do the stepping).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard. Nor has
-// Refresh (UIA has no custom actions); a pull to refresh is a touch gesture there.
+// Refresh (UIA has no custom actions); a pull to refresh is a touch gesture there. Nor has Edit: a
+// row or cell is edited through the ValuePattern (SetText).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif

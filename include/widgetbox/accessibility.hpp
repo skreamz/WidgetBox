@@ -41,9 +41,12 @@ enum class AccessRole : std::uint8_t {
 /// What a screen reader can ask a node to do. Refresh (batch 9, appended) reloads a node's
 /// content, as a pull to refresh does (ScrollArea::setPullToRefresh): AT-SPI's "refresh" action,
 /// a custom action named "Refresh" on Android, macOS and iOS; UIA has no pattern for it.
+/// Edit (batch 10, appended) opens the in-place editor of an item view's row or cell
+/// (ItemView::beginEdit), where SetText gives the text without one: AT-SPI's "edit" action, a
+/// custom action named "Edit" on Android, macOS and iOS; UIA has no pattern for it either.
 enum class AccessAction : std::uint8_t {
     Activate, Increment, Decrement, ScrollForward, ScrollBackward, Expand, Collapse, SetText,
-    SetSelection, Focus, ShowMenu, Dismiss, Refresh
+    SetSelection, Focus, ShowMenu, Dismiss, Refresh, Edit
 };
 
 /// How a change of a node's name or value is announced.
