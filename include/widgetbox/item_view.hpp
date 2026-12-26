@@ -1184,6 +1184,9 @@ private:
     /// A key or button that would close the popup the view is in, with the focus in the field: the
     /// edit is dismissed first (Window::routeKeyboard). False when no edit takes it.
     bool dismissEditor(const Event& e);
+    /// cancelEditor() for a key's press, or (null) a gamepad's: the key's repeats go nowhere until it
+    /// is released.
+    void cancelByKey(const KeyEvent* key);
     /// Tab in the field: commits, then edits the next or previous cell.
     void tabFromEditor(bool backwards);
     /// The field got or lost the focus, or is being destroyed (no user code, must not throw).

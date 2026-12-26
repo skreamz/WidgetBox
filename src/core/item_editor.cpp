@@ -93,7 +93,7 @@ public:
     void dismiss(const KeyEvent* k) {
         if (composing()) return;                     // the input method's
         if (k && dismissTouchSelection(*k)) return;  // hides the touch edit bar first
-        if (view_) view_->cancelEditor();
+        if (view_) view_->cancelByKey(k);
     }
 
 protected:
@@ -402,6 +402,12 @@ void ItemView::cancelEditor() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     endEdit(false, true);
+}
+
+void ItemView::cancelByKey(const KeyEvent* key) {
+    // Held on, it is not for what is behind the edit.
+    if (key) context()->swallowRepeats(key->key);
+    cancelEditor();
 }
 
 void ItemView::tabFromEditor(bool backwards) {

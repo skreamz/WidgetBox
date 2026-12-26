@@ -121,6 +121,12 @@ void Context::checkCaptureTimeout() {
     if (capture_ && capture_->deadline > 0 && time_ >= capture_->deadline) finishCapture(CapturedInput{});
 }
 
+void Context::swallowRepeats(Key key) {
+    const CaptureSwallow s{CaptureSwallow::Kind::KeyRepeat, 0, static_cast<int>(key)};
+    if (std::find(captureSwallow_.begin(), captureSwallow_.end(), s) == captureSwallow_.end())
+        captureSwallow_.push_back(s);
+}
+
 bool Context::captureEvent(const Event& e, bool take) {
     using Kind = CaptureSwallow::Kind;
     auto swallowed = [this](Kind k, int pad, int code) {
@@ -148,6 +154,10 @@ bool Context::captureEvent(const Event& e, bool take) {
     }
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         const int code = static_cast<int>(k->key);
+        if (swallowed(Kind::KeyRepeat, 0, code)) {
+            if (k->down && k->repeat) return true;
+            forget(Kind::KeyRepeat, 0, code);  // its up, or a new press whose up was lost
+        }
         if (swallowed(Kind::Key, 0, code)) {
             if (!k->down) forget(Kind::Key, 0, code);
             swallowText_ = k->down;  // a swallowed repeat types too

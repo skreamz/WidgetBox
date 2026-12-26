@@ -1984,7 +1984,7 @@ private:
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
-    friend class ItemView;  // layoutStep_ and askRestingDrag
+    friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     /// @endcond
 
     struct Texture {
@@ -2273,12 +2273,16 @@ private:
     /// What a capture took or cancelled that still swallows its rest: a pad button or key until
     /// its up, a pad axis until it falls below the release level.
     struct CaptureSwallow {
-        enum class Kind : std::uint8_t { Button, Key, Axis } kind;
+        /// KeyRepeat: only the key's repeats, until its up or a new press (swallowRepeats).
+        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat } kind;
         int pad = 0;
         int code = 0;  ///< the GamepadButton, Key or GamepadAxis
         friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
     };
     std::vector<CaptureSwallow> captureSwallow_;
+    /// The repeats of `key`, whose press was used up, go nowhere until it is released: an item
+    /// view's Escape that cancelled an edit does not go on to close what the view is in.
+    void swallowRepeats(Key key);
     /// A key was taken (or its repeat swallowed): the TextInputEvent it produces is swallowed
     /// too. Cleared by that text, the key's up or another key's down.
     bool swallowText_ = false;

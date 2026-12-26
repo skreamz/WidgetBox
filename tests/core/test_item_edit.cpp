@@ -1817,3 +1817,93 @@ TEST_CASE("Tab ends the edit when commitEdit resets a list, whose rows may all b
     CHECK_FALSE(f.view->editing());
     CHECK(f.view->hasFocus());
 }
+
+TEST_CASE("an edit whose row went ends though a selectionChanged handler threw") {
+    ListFixture f({"one", "two", "three"});
+    REQUIRE(f.view->setCurrent(1));
+    wb::ItemSelection s;
+    s.add(1, 1);
+    f.view->setSelection(s);
+    f.edit(1, "typed");
+    bool boom = true;
+    f.view->selectionChanged.connect([&] {
+        if (std::exchange(boom, false)) throw std::runtime_error("app");
+    });
+    CHECK_THROWS_AS(f.model->remove(1), std::runtime_error);
+    f.update();
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.ended.size() == 1);
+    CHECK(f.model->commits == 0);
+}
+
+TEST_CASE("the repeats of the Escape that cancelled an edit go nowhere until it is released") {
+    const auto press = [](auto& f, Key k, bool down, bool repeat) {
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{k, down, repeat, {}});
+        f.ctx.update(0);
+    };
+    SUBCASE("they reach no ancestor") {
+        ListFixture f;
+        f.edit(1, "changed");
+        f.panel.keys.clear();
+        press(f, Key::Escape, true, false);
+        REQUIRE_FALSE(f.view->editing());
+        for (int i = 0; i < 3; ++i) press(f, Key::Escape, true, true);
+        CHECK(f.panel.keys.empty());
+        // Another key meanwhile is its own.
+        f.key(Key::F5);
+        CHECK(f.panel.keys == std::vector<Key>{Key::F5});
+        press(f, Key::Escape, true, true);
+        CHECK(f.panel.keys == std::vector<Key>{Key::F5});
+        press(f, Key::Escape, false, false);
+        press(f, Key::Escape, true, false);
+        press(f, Key::Escape, true, true);  // of a press that cancelled nothing
+        CHECK(f.panel.keys == std::vector<Key>{Key::F5, Key::Escape, Key::Escape});
+    }
+    SUBCASE("a new press counts though the release was lost") {
+        ListFixture f;
+        f.edit(1, "changed");
+        f.panel.keys.clear();
+        press(f, Key::Escape, true, false);
+        press(f, Key::Escape, true, false);
+        press(f, Key::Escape, true, true);
+        CHECK(f.panel.keys == std::vector<Key>{Key::Escape, Key::Escape});
+    }
+    SUBCASE("they do not close the popup the view is in") {
+        Key key = Key::Escape;
+        SUBCASE("Escape") {}
+        SUBCASE("Back") { key = Key::Back; }
+        PopupFixture f;
+        press(f, key, true, false);
+        REQUIRE_FALSE(f.view->editing());
+        for (int i = 0; i < 3; ++i) press(f, key, true, true);
+        CHECK(f.popup.isOpen());
+        press(f, key, false, false);
+        f.key(key);
+        CHECK_FALSE(f.popup.isOpen());
+    }
+    SUBCASE("an Escape that ended only a composition swallows nothing") {
+        ListFixture f;
+        f.edit(1, "changed");
+        f.compose("ni");
+        press(f, Key::Escape, true, false);
+        REQUIRE(f.view->editing());
+        f.compose("");
+        press(f, Key::Escape, true, true);
+        CHECK_FALSE(f.view->editing());
+    }
+    SUBCASE("the edit's end removes the view") {
+        ListFixture f;
+        f.edit(1, "changed");
+        f.panel.keys.clear();
+        f.view->editEnded.connect([&](ItemKey, std::size_t, bool) { f.view->remove(wb::Transition::Immediate); });
+        press(f, Key::Escape, true, false);
+        CHECK(f.view == nullptr);
+        f.panel.setFocusable(true);
+        f.panel.focus();
+        press(f, Key::Escape, true, true);
+        CHECK(f.panel.keys.empty());
+        press(f, Key::Escape, false, false);
+        press(f, Key::Escape, true, false);
+        CHECK(f.panel.keys == std::vector<Key>{Key::Escape});
+    }
+}
