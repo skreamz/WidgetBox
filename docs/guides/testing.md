@@ -119,7 +119,7 @@ ui.key(wb::Key::Enter);
 | `shortcut("Primary+S")` | Presses a shortcut. `Primary` is Cmd with Apple's keys, else Ctrl. |
 | `send(event)` | Queues any other event, such as a key that is held down. |
 
-Two calls of `click` are two single clicks. For a double click, use `doubleClick`.
+Two calls of `click` are two single clicks. For a double click, use `doubleClick`. The one exception is a widget with a `DoubleTapRecognizer` that accepts the mouse: it counts by its own time, so put a `wait` of `GestureSettings::doubleTapSeconds` or longer between two single clicks on it (section 4).
 
 ## 4. Time
 
@@ -137,6 +137,8 @@ CHECK(ui.exists("Opens another file"));
 - `wait(seconds)` runs frames of 1/60 s. Use it for something that takes a known time, such as a tooltip or an animation.
 - `waitUntil(condition, timeout, what)` runs frames until the condition holds. The timeout is 5 seconds unless you give one. When it runs out, the call throws, and the error says `what` you waited for.
 - `wait(0)` runs one update in which no time passes.
+
+A click, a key or the wheel ends a tooltip. It shows again only after the mouse has left the widget and come back, so `hover` something else first.
 
 A few other calls let time pass when they need it: those that wait for a moving widget, and the touch calls in the next section.
 
@@ -215,6 +217,6 @@ Your function must call `context.update` itself. It also runs for each click or 
 - **Images.** It does not take or compare screenshots. A test can check what is there and what it says, not how it looks.
 - **Other processes.** It runs inside your test and works on your widgets directly. It cannot drive an app that is already running, nor the system's own windows, such as a native file dialog.
 - **Several windows.** One driver works one window, with the menus, popups and dialogs shown inside it. For a second window, make a second driver.
-- **Calls from a handler.** A driver cannot be used inside an update, for example in an `onClick`. The call throws.
+- **Calls from a handler.** Inside an update, for example in an `onClick`, a call that acts or lets time pass throws.
 
 See also: [accessibility](accessibility.md), for the names, and [gestures](gestures.md).

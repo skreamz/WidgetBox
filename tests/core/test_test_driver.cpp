@@ -777,6 +777,29 @@ TEST_CASE("test driver wheel and hover") {
         CHECK(f.win.tooltipAnchor() == &b);
         CHECK(clicks == 0);
     }
+    SUBCASE("a tooltip shows again once the mouse has left and come back") {
+        Fixture f;
+        int clicks = 0;
+        auto& b = f.button("Save", {20, 20, 80, 30}, clicks);
+        auto& other = f.button("Open", {20, 60, 80, 30}, clicks);
+        b.setTooltip("Writes the file");
+        for (const auto& input : std::vector<std::function<void()>>{
+                 [&] { f.ui.click(b); }, [&] { f.ui.key(wb::Key::F5); }, [&] { f.ui.wheel(b, {0, -1}); }}) {
+            f.ui.hover(other);
+            f.ui.hover(b);
+            f.ui.wait(1);
+            CHECK(f.win.tooltipAnchor() == &b);
+            input();
+            CHECK(f.win.tooltipAnchor() == nullptr);
+            f.ui.hover(b);
+            f.ui.wait(1);
+            CHECK(f.win.tooltipAnchor() == nullptr);
+        }
+        f.ui.hover(other);
+        f.ui.hover(b);
+        f.ui.wait(1);
+        CHECK(f.win.tooltipAnchor() == &b);
+    }
     SUBCASE("a disabled widget") {
         Fixture f;
         int clicks = 0;

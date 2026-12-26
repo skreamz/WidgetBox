@@ -171,8 +171,10 @@ public:
     void doubleClick(const TestTarget& at, Modifiers mods = {});
     /// A click with the secondary button, which opens a context menu.
     void rightClick(const TestTarget& at, Modifiers mods = {});
-    /// Moves the mouse there. A tooltip shows after wait(1). The widget may be disabled: the mouse
-    /// goes there, but the window gives a disabled widget no hover and so no tooltip of its own.
+    /// Moves the mouse there. When it comes from elsewhere, the widget's tooltip shows after wait(1).
+    /// As for a user, a click, a key or the wheel ends it, and it shows again only once the mouse has
+    /// left and come back: hover something else first. The widget may be disabled: the mouse goes
+    /// there, but the window gives a disabled widget no hover and so no tooltip of its own.
     void hover(const TestTarget& at);
     /// Moves the mouse there and holds the button down, until release. With a count of 2, a click
     /// comes first. Throws while a button is already down, as click and drag do.

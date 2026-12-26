@@ -20,8 +20,9 @@ namespace game::test {
 inline const std::string kThemePath = WB_EXAMPLES_DIR "/game_ui/assets/game_ui.wbtheme";
 
 // What a test waits after input that changes the screen: the screens' transitions (0.3 s at most)
-// and what the theme plays as one appears (0.35 s at most) end within it.
-inline constexpr double kTransitions = 0.5;
+// and what the theme plays as one appears (0.53 s at most, the main menu's staggered buttons) end
+// within it.
+inline constexpr double kTransitions = 0.6;
 
 struct PhoneTextScale {
     float scale = 1;
