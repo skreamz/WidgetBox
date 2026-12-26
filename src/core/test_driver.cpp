@@ -159,9 +159,22 @@ private:
     }
 };
 
+// What labels a control or holds it, and so may share its name.
 bool stepsBack(AccessRole r) {
-    return r == AccessRole::Text || r == AccessRole::Generic || r == AccessRole::Group || r == AccessRole::Image ||
-           r == AccessRole::Tooltip;
+    switch (r) {
+    case AccessRole::Text:
+    case AccessRole::Generic:
+    case AccessRole::Group:
+    case AccessRole::Image:
+    case AccessRole::Tooltip:
+    case AccessRole::Row:
+    case AccessRole::TabPanel:
+    case AccessRole::Menu:
+    case AccessRole::Dialog:
+    case AccessRole::Window:
+    case AccessRole::ScrollArea: return true;
+    default: return false;
+    }
 }
 
 // A name for a message: on one line, and cut when it is long.

@@ -133,18 +133,21 @@ public:
     /// update may have no rows yet: wait(0) first. The widgets of a WorldScreen are left out, as their
     /// input does not come from this window.
     ///
-    /// When several things have the name, those with the role Text, Generic, Group, Image or Tooltip
-    /// step back if that leaves one: a slider and the Label that names it are the slider. Else the
-    /// call throws and lists them. Give a role for a table's row or first cell, a TabView's current
-    /// tab or page, and an open menu or the title that opened it: each two have one name.
+    /// When several things have the name, those that label or hold others step back if that leaves
+    /// exactly one: the roles Text, Generic, Group, Image, Tooltip, Row, TabPanel, Menu, Dialog,
+    /// Window and ScrollArea. So the name means the slider and not the Label that names it, a table
+    /// row's first cell and not the row, the tab and not its page, the title and not the menu it
+    /// opened, a dialog's button and not the dialog of that title. Give the role for the other one.
+    /// Else the call throws and lists them.
     /// Throws when nothing has the name, with the names there are, and for an empty name.
     TestTarget find(std::string_view name) const;
-    /// The same among the things with this role.
+    /// The same among the things with this role, none of which steps back.
     TestTarget find(std::string_view name, AccessRole role) const;
     /// The one widget in the window with this tag (Widget::setTag), shown or not. Throws for none or
     /// several, and for an empty tag.
     Widget& findByTag(std::string_view tag) const;
-    /// Whether find would see anything with this name, one or several. False for an empty name.
+    /// Whether anything has this name, one or several, whatever the role: also where find would throw
+    /// because several have it. False for an empty name.
     bool exists(std::string_view name) const;
     /// The same with this role.
     bool exists(std::string_view name, AccessRole role) const;

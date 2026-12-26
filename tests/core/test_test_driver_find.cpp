@@ -202,7 +202,7 @@ TEST_CASE("test driver finds by name") {
         SUBCASE("a table cell, its row and a column header") {
             f.ui.click(f.ui.find("Moscow"));
             CHECK(table.body().current() == std::optional<ItemKey>(2));
-            f.ui.click(f.ui.find("Ada", AccessRole::Cell));  // the row is named by its first cell
+            f.ui.click(f.ui.find("Ada"));
             CHECK(table.body().current() == std::optional<ItemKey>(0));
             f.ui.click(f.ui.find("Emmy", AccessRole::Row));
             CHECK(table.body().current() == std::optional<ItemKey>(1));
@@ -245,6 +245,68 @@ TEST_CASE("test driver prefers the control") {
         auto& label = f.add<wb::Label>({10, 10, 80, 30}, "Ready");
         f.ctx.update(0);
         CHECK(f.ui.find("Ready").widget() == &label);
+    }
+    SUBCASE("a table's first cell and its row") {
+        auto& table = f.add<wb::TableView>({10, 10, 300, 200});
+        table.addColumn({.title = "Name"}).addColumn({.title = "Town"});
+        table.setModel(std::make_shared<People>());
+        // Over the middle of the rows, clear of the first column.
+        f.add<wb::Panel>({140, 0, 200, 220}).setAccessibleName("Curtain");
+        f.ctx.update(0);
+        CHECK(errorOf([&] { f.ui.click(f.ui.find("Emmy", AccessRole::Row)); }) == "Emmy is covered by Curtain");
+        f.ui.click(f.ui.find("Emmy"));
+        CHECK(table.body().current() == std::optional<ItemKey>(1));
+    }
+    SUBCASE("a tab and the page it shows") {
+        auto& view = f.add<wb::TabView>({10, 10, 300, 200});
+        view.addPage<wb::Canvas>({.text = "Audio"});
+        view.addPage<wb::Canvas>({.text = "Video"});
+        f.ctx.update(0);
+        f.ui.click(f.ui.find("Video"));
+        REQUIRE(view.current() == std::optional<std::size_t>(1));
+        CHECK(f.ui.find("Video", AccessRole::TabPanel).widget() == &view);
+        CHECK(f.ui.find("Video").widget() == &view.bar());
+        CHECK(f.ui.find("Audio").widget() == &view.bar());
+    }
+    SUBCASE("an open menu and its title") {
+        auto& bar = f.add<wb::MenuBar>({0, 0, 600, 30});
+        auto& menu = bar.addMenu("File");
+        menu.addAction("Open", [] {});
+        f.ctx.update(0);
+        const TestTarget title = f.ui.find("File");
+        f.ui.click(title);
+        REQUIRE(menu.isOpen());
+        CHECK(f.ui.find("File", AccessRole::Menu).widget() == &menu);
+        CHECK(f.ui.find("File").widget() == title.widget());
+        CHECK(title.widget() != &menu);
+    }
+    SUBCASE("a dialog and its button") {
+        auto& d = f.win.overlay().add<wb::Dialog>("Delete");
+        d.open();
+        f.ctx.update(0);
+        CHECK(f.ui.find("Delete").widget() == &d);  // alone
+        auto& button = d.addButton("Delete", wb::Dialog::Accepted);
+        f.ctx.update(0);
+        CHECK(f.ui.find("Delete").widget() == &button);
+        CHECK(f.ui.find("Delete", AccessRole::Dialog).widget() == &d);
+        // Two controls stay an error, with the dialog in the list.
+        d.addButton("Delete", wb::Dialog::Rejected);
+        f.ctx.update(0);
+        CHECK(errorOf([&] { static_cast<void>(f.ui.find("Delete")); }).starts_with("3 things are called \"Delete\": "));
+    }
+    SUBCASE("a window, a scroll area and a button") {
+        f.win.setTitle("Tools");
+        f.ctx.update(0);
+        CHECK(f.ui.find("Tools").widget() == &f.win.root());
+        auto& area = f.add<wb::ScrollArea>({10, 10, 100, 100});
+        area.setAccessibleName("Tools");
+        f.ctx.update(0);
+        CHECK(errorOf([&] { static_cast<void>(f.ui.find("Tools")); }).starts_with("2 things are called \"Tools\": "));
+        auto& button = f.add<wb::Button>({10, 120, 80, 30}, "Tools");
+        f.ctx.update(0);
+        CHECK(f.ui.find("Tools").widget() == &button);
+        CHECK(f.ui.find("Tools", AccessRole::ScrollArea).widget() == &area);
+        CHECK(f.ui.find("Tools", AccessRole::Window).widget() == &f.win.root());
     }
     SUBCASE("a control among two labels, and labels alone") {
         f.add<wb::Label>({10, 10, 80, 30}, "Name");
