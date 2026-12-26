@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 #include "list_edit.hpp"
@@ -37,12 +38,14 @@ std::optional<std::string> StringListModel::commitEdit(std::size_t row, std::siz
 
 void StringListModel::setRows(std::vector<std::string> rows) {
     rows_ = std::move(rows);
+    ++*renumbered_;
     reset.emit();
 }
 
 void StringListModel::insert(std::size_t row, std::string text) {
     row = std::min(row, rows_.size());
     rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(row), std::move(text));
+    ++*renumbered_;
     rowsInserted.emit(row, 1);
 }
 
@@ -51,6 +54,7 @@ void StringListModel::remove(std::size_t row, std::size_t count) {
     count = std::min(count, rows_.size() - row);
     const auto b = rows_.begin() + static_cast<std::ptrdiff_t>(row);
     rows_.erase(b, b + static_cast<std::ptrdiff_t>(count));
+    ++*renumbered_;
     rowsRemoved.emit(row, count);
 }
 
@@ -62,7 +66,55 @@ void StringListModel::move(std::size_t first, std::size_t count, std::size_t to)
     const auto at = [this](std::size_t i) { return rows_.begin() + static_cast<std::ptrdiff_t>(i); };
     if (to > first) std::rotate(at(first), at(first + count), at(to + count));
     else std::rotate(at(to), at(first), at(first + count));
+    ++*renumbered_;
     rowsMoved.emit(first, count, to);
+}
+
+void StringListModel::moveRows(std::span<const ItemKey> rows, std::size_t gap) {
+    gap = std::min(gap, rows_.size());
+    // A copy: `rows` may be a view's own list, which follows the moves.
+    std::vector<std::size_t> sorted;
+    sorted.reserve(rows.size());
+    for (ItemKey k : rows)
+        if (k < rows_.size()) sorted.push_back(static_cast<std::size_t>(k));
+    std::ranges::sort(sorted);
+    const auto repeats = std::ranges::unique(sorted);
+    sorted.erase(repeats.begin(), repeats.end());
+
+    struct Step {
+        std::size_t first, count, to;
+    };
+    // The rows above the gap go down to it, the nearest block first, and those below come up, so no
+    // step gives a row that is still to move another number.
+    std::vector<Step> steps;
+    const auto split = std::ranges::lower_bound(sorted, gap);
+    std::size_t end = gap;
+    for (auto last = split; last != sorted.begin();) {
+        auto first = last - 1;
+        while (first != sorted.begin() && *(first - 1) + 1 == *first) --first;
+        const auto count = static_cast<std::size_t>(last - first);
+        end -= count;
+        steps.push_back({*first, count, end});
+        last = first;
+    }
+    std::size_t start = gap;
+    for (auto first = split; first != sorted.end();) {
+        auto last = first + 1;
+        while (last != sorted.end() && *(last - 1) + 1 == *last) ++last;
+        const auto count = static_cast<std::size_t>(last - first);
+        steps.push_back({*first, count, start});
+        start += count;
+        first = last;
+    }
+
+    const std::weak_ptr<const std::uint64_t> watch = renumbered_;
+    std::uint64_t expected = *renumbered_;
+    for (const Step& s : steps) {
+        if (s.first == s.to) continue;
+        move(s.first, s.count, s.to);  // user code
+        const auto now = watch.lock();
+        if (!now || *now != ++expected) return;  // the model is gone, or its rows were renumbered
+    }
 }
 
 void StringListModel::set(std::size_t row, std::string text) {
@@ -162,6 +214,62 @@ bool TreeStore::move(ItemKey item, ItemKey newParent, std::size_t index) {
     const std::size_t newIndex = indexIn(item);
     if (newParent == oldParent && newIndex == oldIndex) return true;  // already there
     childMoved.emit(oldParent, oldIndex, newParent, newIndex);
+    return true;
+}
+
+bool TreeStore::moveItems(std::span<const ItemKey> items, ItemKey newParent, std::size_t index) {
+    if (!nodes_.contains(newParent)) return false;
+    std::unordered_set<ItemKey> listed;
+    for (ItemKey k : items)
+        if (contains(k)) listed.insert(k);
+    // Whether `item` or something above it is listed.
+    const auto inListed = [&](ItemKey item) {
+        for (ItemKey a = item; a != kRootItem; a = nodes_.at(a).parent)
+            if (listed.contains(a)) return true;
+        return false;
+    };
+    if (inListed(newParent)) return false;
+
+    // The items that move, sorted into tree order by their places from the root down.
+    struct Item {
+        std::vector<std::size_t> path;
+        ItemKey key;
+    };
+    std::vector<Item> moving;
+    for (ItemKey k : listed) {
+        if (inListed(nodes_.at(k).parent)) continue;  // goes with that one
+        Item item{{}, k};
+        for (ItemKey a = k; a != kRootItem; a = nodes_.at(a).parent) item.path.push_back(indexIn(a));
+        std::ranges::reverse(item.path);
+        moving.push_back(std::move(item));
+    }
+    if (moving.empty()) return true;
+    std::ranges::sort(moving, {}, &Item::path);
+
+    // What the next item goes before: the last of these still under newParent, else the end.
+    std::vector<ItemKey> anchors;
+    anchors.reserve(moving.size() + 1);
+    std::vector<ItemKey>& children = nodes_.at(newParent).children;
+    for (std::size_t i = index; i < children.size(); ++i) {
+        if (listed.contains(children[i])) continue;
+        anchors.push_back(children[i]);
+        break;
+    }
+    // Room for all of them now, so running out of memory here moves nothing.
+    const std::size_t room = children.size() + moving.size();
+    if (room > children.capacity()) children.reserve(std::max(room, children.size() * 2));
+
+    const std::weak_ptr<const bool> alive = alive_;
+    for (std::size_t i = moving.size(); i-- > 0;) {
+        const ItemKey item = moving[i].key;
+        while (!anchors.empty() && parentOf(anchors.back()) != newParent) anchors.pop_back();
+        std::size_t at = anchors.empty() ? childCount(newParent) : indexIn(anchors.back());
+        // move() counts the index after the item left its old place.
+        if (parentOf(item) == newParent && indexIn(item) < at) --at;
+        const bool moved = move(item, newParent, at);  // user code
+        if (alive.expired()) return true;
+        if (moved) anchors.push_back(item);
+    }
     return true;
 }
 

@@ -393,8 +393,9 @@ enum class RowSizing : std::uint8_t {
 ///   drawn over the rows and cleared when the drag leaves, is cancelled or drops. The drop reads the
 ///   position and the refusal again at the release (the rows may have changed since the last Move; a
 ///   place that is gone or refused now refuses the drop, without asking the filter again) and emits
-///   dropped(event, position, action) from the drop hook; the host changes the model (a tree's host
-///   with TreeStore::move, which keeps expansion and selection through childMoved).
+///   dropped(event, position, action) from the drop hook; the host changes the model (with
+///   StringListModel::moveRows or TreeStore::moveItems, which take the dragged keys and the
+///   position's index and keep the selection and a tree's expansion).
 /// - Animation triggers: rows (and the TableView cell widgets bound with them) play a theme's
 ///   on-appear only as part of their view appearing, never when the view creates, re-shows or
 ///   recycles one for another row (scrolling does not replay it); rows the view parks or removes

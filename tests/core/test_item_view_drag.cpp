@@ -299,6 +299,52 @@ TEST_CASE("a tree drop applied with TreeStore::move keeps the moved items select
     CHECK(f.tree.keyOfIndex(3) == std::optional<ItemKey>{f.a1});
 }
 
+TEST_CASE("a tree drop of several items applied with moveItems keeps them selected and one current") {
+    TreeFixture f;
+    wb::ItemSelection sel;
+    const ItemKey b = f.b;
+    sel.add(f.a, f.a);
+    sel.add(b, b);
+    f.tree.setSelection(sel);
+    f.tree.onDropped([&](const wb::DragEvent& e, const DropPosition& p, DropAction) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        REQUIRE(items);
+        CHECK(f.store->moveItems(items->keys, p.parent, p.index));
+    });
+    f.startOn(3);  // b, which becomes current
+    f.ptr(A::Move, f.at(4, 0.9f));  // after c
+    f.ptr(A::Up, f.at(4, 0.9f));
+    CHECK(f.store->indexOf(f.a) == 1u);
+    CHECK(f.store->indexOf(b) == 2u);
+    CHECK(f.tree.isExpanded(f.a));
+    CHECK(f.tree.selection().contains(f.a));
+    CHECK(f.tree.selection().contains(b));
+    CHECK(f.tree.selection().count() == 2);
+    CHECK(f.tree.current() == std::optional<ItemKey>{b});
+    CHECK(f.tree.keyOfIndex(4) == std::optional<ItemKey>{b});  // c, a, a's two children, b
+}
+
+TEST_CASE("a list drop of rows on both sides applied with moveRows keeps them selected and one current") {
+    ListFixture f;
+    wb::ItemSelection sel;
+    for (ItemKey k : {ItemKey{1}, ItemKey{2}, ItemKey{5}, ItemKey{8}}) sel.add(k, k);
+    f.list.setSelection(sel);
+    f.list.onDropped([&](const wb::DragEvent& e, const DropPosition& p, DropAction) {
+        const auto* items = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+        REQUIRE(items);
+        f.model->moveRows(items->keys, p.index);  // the view renumbers these keys while it runs
+    });
+    f.startOn(5);  // becomes current
+    f.ptr(A::Move, f.at(4, 0.1f));  // before row 4
+    REQUIRE(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 4));
+    f.ptr(A::Up, f.at(4, 0.1f));
+    std::vector<std::string> now;
+    for (std::size_t i = 0; i < 10; ++i) now.push_back(f.model->at(i));
+    CHECK(now == std::vector<std::string>{"Row 0", "Row 3", "Row 1", "Row 2", "Row 5", "Row 8", "Row 4", "Row 6", "Row 7", "Row 9"});
+    CHECK(keysOf(f.list.selection()) == Keys{2, 3, 4, 5});
+    CHECK(f.list.current() == std::optional<ItemKey>{4});
+}
+
 TEST_CASE("a grid reports the index before or after a cell and OnItem in the middle") {
     Base f;
     auto& grid = f.win.root().add<wb::GridView>();

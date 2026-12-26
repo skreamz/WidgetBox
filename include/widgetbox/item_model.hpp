@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -79,6 +81,17 @@ public:
     /// exist and `to` to the rows left. Emits rowsMoved once, after the move; nothing to move
     /// (count 0 or first past the end) or `to == first` emits nothing.
     void move(std::size_t first, std::size_t count, std::size_t to);
+    /// Moves any set of rows together to one place, in list order, as a drop does: `rows` are the
+    /// dragged keys (DraggedItems::keys) and `gap` is DropPosition::index, the row they go before,
+    /// both counted before anything moves. The order of `rows` does not matter; repeats and rows
+    /// that do not exist are ignored; a gap past the end appends. A sorted table's drop index is a
+    /// view index: map it with ItemView::keyOfIndex first.
+    ///
+    /// Emits rowsMoved once per block of neighbours, each after its own move(), and nothing for a
+    /// block that is already in place. If a handler inserts, removes, moves or resets rows meanwhile
+    /// the rows still to move may be others by then, so it stops there; the moves made stand, as
+    /// they do when a handler throws. A handler may also destroy the model.
+    void moveRows(std::span<const ItemKey> rows, std::size_t gap);
     /// Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
     void set(std::size_t row, std::string text);
     /// Throws std::out_of_range for a row that does not exist.
@@ -86,6 +99,9 @@ public:
 
 private:
     std::vector<std::string> rows_;
+    /// Counts the changes that give rows new numbers. Shared with a running moveRows, which reads it
+    /// after each step.
+    std::shared_ptr<std::uint64_t> renumbered_ = std::make_shared<std::uint64_t>(0);
 };
 
 /// A hierarchical model. Item keys are stable ids; kRootItem names the invisible root whose
@@ -135,7 +151,9 @@ public:
 /// store and may mutate it (remove the item a childMoved reports, add siblings, move again). A
 /// handler that throws leaves the change made (move(): the item at its new place). add() leaves
 /// the store unchanged if it throws before its signal; move() allocates before it changes
-/// anything, so an allocation failure leaves the item where it was.
+/// anything, so an allocation failure leaves the item where it was. moveItems() is a move() per
+/// item, so its handlers see each item arrive; keys stay valid whatever a handler does, so it goes
+/// on after a change (see there).
 /// Handler order: handlers run in connection order, and a handler that mutates the store emits
 /// the nested signals before later handlers see the first one. A view (TreeView) keeps its rows
 /// in step with the signals in the order it receives them, so connect the views to the store
@@ -157,6 +175,19 @@ public:
     /// item left its old place). False when newParent is the item or inside it, or either key is
     /// unknown. Emits childMoved once, after the move (nothing when the item is already there).
     bool move(ItemKey item, ItemKey newParent, std::size_t index);
+    /// Moves any set of items (with their subtrees) together under newParent, in tree order, as a
+    /// drop does: `items` are the dragged keys (DraggedItems::keys) and `index` is
+    /// DropPosition::index, the child of newParent they go before, counted before anything moves
+    /// (past the end appends). The order of `items` does not matter; repeats, unknown keys and
+    /// kRootItem are ignored, and an item inside another listed one stays in it. False, with
+    /// nothing moved, when newParent is unknown, or is a listed item or inside one.
+    ///
+    /// Emits childMoved once per item that changes place, the last item first, each after its own
+    /// move(). A handler may change the store: an item it removed, or that move() would refuse by
+    /// then, is skipped, and the others still go before the item placed last (before the next one
+    /// still there when that is gone). When a handler throws the moves made stand. A handler may
+    /// also destroy the store.
+    bool moveItems(std::span<const ItemKey> items, ItemKey newParent, std::size_t index);
     void setText(ItemKey item, std::string text);
     void setIcon(ItemKey item, std::optional<Icon> icon);
 
@@ -202,6 +233,7 @@ private:
     std::unordered_map<ItemKey, Node> nodes_{{kRootItem, Node{}}};
     ItemKey next_ = 1;
     mutable std::size_t renumbered_ = 0;  ///< nodes re-indexed by indexIn (tests)
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  ///< watched by a running moveItems
 };
 
 /// @}

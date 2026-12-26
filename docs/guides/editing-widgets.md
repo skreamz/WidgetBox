@@ -16,7 +16,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
 - Table column ids and saved table layouts: `TableColumn::id`, `TableView::layoutState` and `restoreLayoutState` (`<widgetbox/table_view.hpp>`).
-- Moving rows: `StringListModel::move` and `ListModel::rowsMoved` (`<widgetbox/item_model.hpp>`).
+- Moving rows: `StringListModel::move` and `moveRows`, `TreeStore::moveItems` and `ListModel::rowsMoved` (`<widgetbox/item_model.hpp>`).
 - Rows of different heights: `setRowHeights` and `setRowSizing` on `ListView`, `TreeView` and `TableView` (`<widgetbox/item_view.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
@@ -546,6 +546,27 @@ ends, counted after the block left its old place, as in `TreeStore::move`:
 names->move(1, 2, 5);  // A B C D E F G H -> A D E F G B C H
 ```
 
+A drop usually moves several rows, not always neighbours. `StringListModel::moveRows` and
+`TreeStore::moveItems` take the dragged keys and the drop's index as they are:
+
+```cpp
+list.onDropped([names](const wb::DragEvent& e, const wb::DropPosition& at, wb::DropAction) {
+    if (const auto* d = e.data.value<wb::DraggedItems>(wb::kItemsFormat)) names->moveRows(d->keys, at.index);
+});
+tree.onDropped([store](const wb::DragEvent& e, const wb::DropPosition& at, wb::DropAction) {
+    const auto* d = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+    if (d && at.kind == wb::DropPosition::Kind::Between) store->moveItems(d->keys, at.parent, at.index);
+});
+```
+
+- The rows end up together there, in list or tree order. The index is counted before anything
+  moves, unlike `move`'s.
+- An item inside another moved item goes with it. `moveItems` returns false, and moves nothing, for
+  a target inside one of the items.
+- Each step emits its own `rowsMoved` or `childMoved`. If a handler inserts, removes or moves rows
+  in between, `moveRows` stops there, as the rows left may be others by then. `moveItems` goes on,
+  as its keys still name the same items.
+
 A model of your own moves its rows, then emits `rowsMoved(first, count, to)` once. `ListView`,
 `GridView` and `TableView`, sorted or not, then keep the selection, the current row, a pending
 `scrollToIndex` and a running drag on the same data. In a list the key is the row index, so
@@ -560,7 +581,7 @@ removed, or moved under a collapsed parent) the view takes the focus. It also do
 reading that parent's children.
 
 Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
-emits it only from `move`, but other models may emit it at any time.
+emits it only from `move` and `moveRows`, but other models may emit it at any time.
 
 ### Editing rows and cells in place
 
