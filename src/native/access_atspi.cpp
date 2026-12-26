@@ -53,7 +53,9 @@
 // emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form. A NodeChanged
 // sends only what changed against the window's snapshot before (PropertyChange accessible-name;
 // StateChanged checked, indeterminate, expanded, selected, invalid-entry); a ValueChanged, PropertyChange
-// accessible-value; a ScreenChanged, StateChanged modal on the root, on while a node is modal.
+// accessible-value (AccessInfo::value; a row's edit text is not sent); a ScreenChanged, StateChanged
+// modal on the root, on while a node is modal. A new snapshot sends StateChanged editable for the
+// nodes in which that differs from the one before.
 //
 // Text signals. The thread keeps, per window and node, the text and selection (code points) it
 // last reported of each node of a text role (atspi_text::isTextRole). It seeds them from each new
@@ -1021,11 +1023,25 @@ private:
             // The snapshot before this flush's, for comparisons (a checkbox's checked state).
             auto& now = current_[p.event.window];
             if (now != p.snap) {
+                emitEditable(p.event.window, now.get(), p.snap.get());
                 previous_[p.event.window] = now;
                 now = p.snap;
                 seedText(p.event.window, p.snap.get());
             }
             emitEvent(p);
+        }
+    }
+
+    // StateChanged editable for the nodes that became editable, or no longer are, since the snapshot
+    // last seen. Not from their events: a NodeChanged tells it, or a ValueChanged, which may come
+    // some snapshots late (the throttle).
+    void emitEditable(WindowId window, const AccessSnapshot* before, const AccessSnapshot* now) {
+        if (!before || !now) return;
+        for (const AccessSnapshotNode& n : now->nodes) {
+            const AccessSnapshotNode* old = before->find(n.id);
+            if (!old || old->node != n.node) continue;
+            const bool on = atspiEditable(n.info);
+            if (on != atspiEditable(old->info)) emitState(nodePath(window, n.id), "editable", on);
         }
     }
 
@@ -1154,9 +1170,10 @@ private:
             } else if (node->info.range) {
                 emit(path, kIfEventObject, "PropertyChange", "accessible-value", 0, "d",
                      [node](dbus::Writer& w) { w.dbl(node->info.range->now); });
-            } else {
+            } else if (!old || old->info.editText == node->info.editText || old->info.value != node->info.value) {
+                // The value a client reads: a change of the edit text alone says nothing here.
                 emit(path, kIfEventObject, "PropertyChange", "accessible-value", 0, "s",
-                     [node](dbus::Writer& w) { w.str(editableValue(node->info)); });
+                     [node](dbus::Writer& w) { w.str(node->info.value); });
             }
             emitTextEvents(e.window, path, *node);
             break;

@@ -73,6 +73,9 @@ inline constexpr unsigned kActive = 1, kChecked = 4, kCollapsed = 5, kEditable =
     kIndeterminate = 32, kInvalidEntry = 36, kCheckable = 41, kReadOnly = 43;
 }  // namespace atspi_state
 
+// Whether a node is EDITABLE for AT-SPI: a client may write the text it can read (shownTextActions).
+bool atspiEditable(const AccessInfo& info);
+
 // GetState: two uint32 words, a bit per AtspiStateType.
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing);
 // GetInterfaces: always "org.a11y.atspi.Accessible" and "org.a11y.atspi.Component"; plus Action when

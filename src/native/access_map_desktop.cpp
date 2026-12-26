@@ -213,6 +213,10 @@ std::string_view atspiRoleName(const AccessInfo& info) {
     return atspiRoleName(info.role);
 }
 
+bool atspiEditable(const AccessInfo& info) {
+    return shownTextActions(info).has(AccessAction::SetText) && !info.states.readOnly;
+}
+
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     std::array<std::uint32_t, 2> w{0, 0};
     auto set = [&w](unsigned bit, bool on) {
@@ -236,7 +240,7 @@ std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     set(st::kCollapsed, s.expandable && !s.expanded);
     set(st::kReadOnly, s.readOnly);
     set(st::kModal, s.modal);
-    set(st::kEditable, shownTextActions(info).has(AccessAction::SetText) && !s.readOnly);
+    set(st::kEditable, atspiEditable(info));
     set(st::kMultiLine, s.multiline);
     set(st::kSingleLine, !s.multiline && info.role == AccessRole::TextField);
     set(st::kInvalidEntry, s.invalid);
