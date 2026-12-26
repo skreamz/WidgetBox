@@ -359,8 +359,9 @@ private:
     void buildSidebar(wb::Widget& page);
     void buildHeader(wb::Widget& content);
     void buildCards();
-    // A card spanning `span` of the grid's (up to 4) columns.
-    wb::Panel& addCard(std::string_view title, std::string_view subtitle, int span, std::string_view tag = "card");
+    // A card spanning `span` of the grid's (up to 4) columns. `titleOut` gets its title's label.
+    wb::Panel& addCard(std::string_view title, std::string_view subtitle, int span, std::string_view tag = "card",
+                       wb::Label** titleOut = nullptr);
     void buildKpi(std::size_t i);
     // The pinned card: the traffic chart's tooltip content (--tooltip), and its three lines'
     // texts for the pinned bucket.
@@ -524,7 +525,8 @@ void Dashboard::buildHeader(wb::Widget& content) {
     themeButton_->setText(light_on_ ? "Dark theme" : "Light theme");
 }
 
-wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle, int span, std::string_view tag) {
+wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle, int span, std::string_view tag,
+                              wb::Label** titleOut) {
     auto& card = grid_->add<wb::Panel>();
     card.setTag(std::string(tag));
     card.setSpacing(10);
@@ -533,7 +535,9 @@ wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle,
     if (!title.empty()) {
         auto& head = card.add<wb::Column>();
         head.setSpacing(3);
-        head.add<wb::Label>(std::string(title)).setTag("card-title");
+        auto& label = head.add<wb::Label>(std::string(title));
+        label.setTag("card-title");
+        if (titleOut) *titleOut = &label;
         if (!subtitle.empty()) head.add<wb::Label>(std::string(subtitle)).setTag("muted");
     }
     return card;
@@ -637,7 +641,8 @@ void Dashboard::buildCards() {
     bars_->setAccessibleName("Revenue by channel chart");
     bars_->layout().stretch = 1;
 
-    wb::Panel& recent = addCard("Recent events", "Live \xC2\xB7 click a column to sort", 2);
+    wb::Label* recentTitle = nullptr;
+    wb::Panel& recent = addCard("Recent events", "Live \xC2\xB7 click a column to sort", 2, "card", &recentTitle);
     table_ = &recent.add<wb::TableView>();
     const auto byId = [m = events_](std::size_t a, std::size_t b) { return m->rows()[a].id < m->rows()[b].id; };
     const auto byAmount = [m = events_](std::size_t a, std::size_t b) {
@@ -655,7 +660,7 @@ void Dashboard::buildCards() {
     events_->sync(metrics_.events());
     table_->setModel(events_);
     table_->setSort(table_->columnIndex("time").value(), wb::SortOrder::Descending);
-    table_->body().setAccessibleName("Recent events");  // the body is the table's accessibility node
+    table_->body().setLabeledBy(recentTitle);  // the body is the table's accessibility node
     // A table has no height of its own (it scrolls): it asks for room for six rows at the
     // current font scale, and fills the card when its row of cards is taller.
     table_->setVisibleRows(6);

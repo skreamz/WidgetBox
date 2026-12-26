@@ -43,19 +43,22 @@ an app that does not use it pays nothing.
 - **Finding.** `find(name)` and `find(name, AccessRole)` look for what a screen reader would call it,
   including rows, cells and tabs that are not widgets. `findByTag(tag)` finds a widget by its tag.
   None or several matches is a failure that lists what was there. `exists(name, role)` only asks.
-  When a control and plain text share a name (a slider and the label that names it), the name means
-  the control.
+  When several things share a name, those with the roles Text, Generic, Group, Image, Tooltip, Row,
+  TabPanel, Menu, Dialog, Window and ScrollArea step back if that leaves exactly one: a slider wins
+  over the label that names it, a button over the dialog of its name. Giving a role finds the others.
 - **Pointer:** `click` (with modifiers, a button and a click count), `doubleClick`, `rightClick`,
   `hover`, `drag(from, to)`, `wheel`, and `press`, `moveTo` and `release` for a drag held half way.
 - **Touch:** `tap`, `longPress`, `swipe`, `pinch`. They use the context's own gesture timings.
 - **Keyboard:** `key(Key, Modifiers)`, `shortcut("Primary+S")` in the syntax of `Shortcut`, with Cmd
   or Ctrl chosen for the context, and `type(text)`.
 - **Gamepad:** `pad(button)`, `padAxis(axis, value)` and `connectPad(type)`.
-- **Time:** `wait(seconds)` runs frames of 1/60 s; `waitUntil(condition, timeout)` runs them until it
-  holds. Time is the context's own, so nothing sleeps. `setFrame(fn)` replaces the plain
-  `Context::update(dt)`, for a game that runs its own step first.
+- **Time:** `wait(seconds)` runs frames of 1/60 s; `waitUntil(condition, timeout, what)` runs them until
+  it holds, and `what` says in its error what was awaited. Time is the context's own, so nothing
+  sleeps. `setFrame(fn)` replaces the plain `Context::update(dt)`, for a game that runs its own step
+  first.
 - **Acting on a widget is what a user could do.** It is scrolled into view first. If it is hidden or
   disabled, has no size, or something else covers it, the call fails and says what is in the way.
+  `hover` and `wheel` accept a disabled widget, as a user's mouse does.
   A point is used as it is.
 - **Failures throw `TestDriverError`** with a sentence for the author. Every test framework reports an
   exception, and the test stops at the wrong step instead of a later one.

@@ -365,8 +365,6 @@ wb::PropertyEditorFactory switchEditor() {
     f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
         auto& sw = parent.add<wb::Switch>("");
         sw.layout().crossAlign = wb::Align::Start;
-        const std::string& label = ctx.desc().label;
-        sw.setAccessibleName(label.empty() ? wb::nicifyPropertyName(ctx.desc().id) : label);
         sw.onToggle([&ctx](bool on) { ctx.apply(wb::PropertyValue(on)); });
         return sw;
     };
@@ -396,8 +394,6 @@ wb::PropertyEditorFactory dateEditor() {
     wb::PropertyEditorFactory f;
     f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
         auto& field = parent.add<wb::DateField>();
-        const std::string& label = ctx.desc().label;
-        field.setAccessibleName(label.empty() ? wb::nicifyPropertyName(ctx.desc().id) : label);
         field.onDateChanged([&ctx](std::optional<wb::Date> d) {
             ctx.apply(wb::PropertyValue(wb::PropertyCustom{std::any(d)}));
         });

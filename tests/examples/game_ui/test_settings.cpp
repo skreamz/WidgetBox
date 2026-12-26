@@ -147,3 +147,28 @@ TEST_CASE("binding a button another action has swaps the two") {
     f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Pause);
 }
+
+TEST_CASE("each setting is named by the label beside it") {
+    GameFixture f;
+    SettingsScreen& s = openControls(f);
+    const auto named = [&](wb::Widget& control, wb::AccessRole role, const std::string& name) {
+        INFO(name);
+        auto* label = dynamic_cast<wb::Label*>(control.labeledBy());
+        REQUIRE(label);
+        CHECK(label->tag() == "setting-label");
+        CHECK(label->parent() == control.parent());
+        CHECK(label->text() == name);
+        CHECK(f.driver.find(name, role).widget() == &control);
+    };
+    for (std::size_t i = 0; i < kActions.size(); ++i)
+        named(*s.bindingButtons()[i], wb::AccessRole::Button, f.ui.command(static_cast<Action>(i)).plainLabel());
+    named(s.invertY(), wb::AccessRole::Switch, "Invert Y");
+    s.tabs().setCurrent(0);
+    f.driver.wait(kTransitions);
+    named(s.preset(), wb::AccessRole::ComboBox, "Scale preset");
+    named(s.uiScale(), wb::AccessRole::Slider, "UI scale");
+    named(s.fullscreen(), wb::AccessRole::Switch, "Fullscreen");
+    s.tabs().setCurrent(1);
+    f.driver.wait(kTransitions);
+    named(s.master(), wb::AccessRole::Slider, "Master volume");
+}

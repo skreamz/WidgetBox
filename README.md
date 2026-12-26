@@ -717,7 +717,11 @@ See [WidgetBox on phones, sections 3, 18 and 19](docs/guides/mobile.md#18-haptic
 
 ## Screen readers
 
-Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), UI Automation screen readers such as Narrator and NVDA (Windows) and Orca (Linux, AT-SPI), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. See [Accessibility](docs/guides/accessibility.md).
+Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), UI Automation screen readers such as Narrator and NVDA (Windows) and Orca (Linux, AT-SPI), which `wb::App` wires through the native module at no cost while no screen reader is on; custom widgets override `describeAccessibility`, and `WIDGETBOX_APP_A11Y_CHECK=1` lists nameless controls. A control can take its name from the `Label` beside it (`setLabeledBy`). See [Accessibility](docs/guides/accessibility.md).
+
+## Testing your UI
+
+`wb::TestDriver` (`<widgetbox/test_driver.hpp>`, in `widgetbox::core`) works a window in your own tests as a user does: it finds things by the name a screen reader uses, clicks, drags, types, taps and presses gamepad buttons, and says what was in the way when it can't. It needs no window on a screen, no GPU and no particular test framework. See [Testing your UI](docs/guides/testing.md).
 
 ## Packaging
 
@@ -725,7 +729,7 @@ Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), 
 
 ## Examples and guides
 
-The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [layout](docs/guides/layout.md), [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
+The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [layout](docs/guides/layout.md), [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [testing your UI](docs/guides/testing.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
 
 ## SDL3 backend
 
