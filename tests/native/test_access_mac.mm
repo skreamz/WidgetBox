@@ -396,6 +396,38 @@ TEST_CASE("macOS: Refresh and Edit are custom actions, in that order") {
   CHECK(edit.done.empty());
 }
 
+TEST_CASE("macOS: the title element is the label's") {
+  Rig r;
+  auto& slider = r.canvas.add<wb::Slider>(0.0f, 10.0f, 5.0f);
+  auto& label = at(r.canvas.add<wb::Label>("Volume"), 0, 40);
+  wb::Window& other = r.ctx.createWindow({.title = "Other", .size{200, 100}});
+  auto& away = other.root().add<wb::Label>("Elsewhere");
+  slider.setLabeledBy(&label);
+  r.activate();
+
+  REQUIRE(r.elements().count == 2);
+  NSAccessibilityElement* sl = r.element(0);
+  NSAccessibilityElement* text = r.element(1);
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Volume"]);
+  CHECK(([sl accessibilityTitleUIElement] == text));
+  CHECK(([text accessibilityTitleUIElement] == nil));
+
+  // A label with no node, in another window, or that is the window's root: the name only.
+  label.setAccessibilityHidden(true);
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Volume"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
+  slider.setLabeledBy(&away);
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Elsewhere"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
+  r.win.root().setLabel("Everything");
+  slider.setLabeledBy(&r.win.root());
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Everything"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
+}
+
 TEST_CASE("macOS: checked and expanded state changes reach the elements") {
   Rig r;
   auto& box = r.canvas.add<wb::Checkbox>("Loud");

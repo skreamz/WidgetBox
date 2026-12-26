@@ -83,6 +83,12 @@ std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w
         }
     }
     ids.endPass();
+    // Once every node has its id: a label may follow the control it names.
+    for (AccessSnapshotNode& n : snap->nodes) {
+        if (!n.info.labeledBy) continue;
+        const std::optional<int> label = ids.find(*n.info.labeledBy);
+        if (label && *label != snap->nodes.front().id) n.labeledBy = *label;
+    }
     snap->index.reserve(snap->nodes.size());
     for (std::size_t i = 0; i < snap->nodes.size(); ++i)
         snap->index.emplace_back(snap->nodes[i].id, static_cast<std::uint32_t>(i));
@@ -150,6 +156,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     p[an::kSelectionStart] = n.selectionStart16;
     p[an::kSelectionEnd] = n.selectionEnd16;
     p[an::kLive] = static_cast<int>(n.info.live);
+    p[an::kLabeledBy] = n.labeledBy;
     return p;
 }
 
@@ -175,6 +182,7 @@ AndroidNodeFields unpackAndroidNode(std::span<const int> packed) {
     f.selectionStart16 = packed[an::kSelectionStart];
     f.selectionEnd16 = packed[an::kSelectionEnd];
     f.live = static_cast<AccessLive>(packed[an::kLive]);
+    f.labeledBy = packed[an::kLabeledBy];
     return f;
 }
 

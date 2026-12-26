@@ -644,6 +644,13 @@ public:
         case UIA_IsDialogPropertyId: setBool(ret, info.role == AccessRole::Dialog); break;
         case UIA_LiveSettingPropertyId: setInt(ret, uiaLiveSetting(info.live)); break;
         case UIA_AutomationIdPropertyId: setString(ret, "wb-" + std::to_string(n.id)); break;
+        case UIA_LabeledByPropertyId:
+            if (n.labeledBy >= 0)
+                if (IRawElementProviderSimple* label = simpleOf(providerFor(*f.snap, n.labeledBy))) {
+                    ret->vt = VT_UNKNOWN;
+                    ret->punkVal = label;  // the variant takes providerFor's reference
+                }
+            break;
         default: break;
         }
         return S_OK;

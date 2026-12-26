@@ -48,7 +48,8 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
     static final int N_SELECTION_START = 12;
     static final int N_SELECTION_END = 13;
     static final int N_LIVE = 14;
-    static final int N_SIZE = 15;
+    static final int N_LABELED_BY = 15;
+    static final int N_SIZE = 16;
 
     // Its flags (android_flag).
     static final int F_DISABLED = 1;
@@ -120,6 +121,9 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         int[] children = WidgetBoxNative.a11yChildren(ptr, virtualViewId);
         if (children != null)
             for (int c : children) info.addChild(mHost, c);
+
+        // The label that names it (Widget::setLabeledBy), another virtual view.
+        if (n[N_LABELED_BY] != HOST_VIEW_ID) info.setLabeledBy(mHost, n[N_LABELED_BY]);
 
         // Texts: an editable field's text is its value, and its name the hint; an image's name is
         // its content description; any other node's text is its name, and its value the state

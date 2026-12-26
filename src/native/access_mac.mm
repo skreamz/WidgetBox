@@ -868,6 +868,17 @@ void unwrapClass(Class cls) {
   return [self wbElementFor:l node:parent];
 }
 
+// The label that names this element (setLabeledBy), nil when it has no element here: hidden, in
+// another window, or the root.
+- (id)accessibilityTitleUIElement {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  if (!l.node || !l.node->info.labeledBy) return nil;
+  const wb::AccessNodeId label = *l.node->info.labeledBy;
+  const wb::AccessNode* root = l.tree->root(_window);
+  if (!root || label == root->id || !wb::native::detail::mac::within(*l.tree, label, root->id)) return nil;
+  return [self wbElementFor:l node:label];
+}
+
 - (id)accessibilityWindow {
   const wb::native::detail::mac::Live l = [self wbLive];
   return l.node ? l.host.window : nil;

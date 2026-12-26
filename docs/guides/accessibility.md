@@ -16,11 +16,12 @@ Each widget describes itself into an `AccessInfo`:
 | `name`, `description`, `value` | What is spoken: the label, the hint (by default the tooltip), and the current value as text. |
 | `range` | An optional `AccessRange {min, max, now, step}` for sliders, progress bars and spin buttons. |
 | `states` | `AccessStates`, a struct of flags: `disabled`, `focusable`, `focused`, `checkable`, `checked`, `mixed`, `selectable`, `selected`, `expandable`, `expanded`, `readOnly`, `modal`, `password`, `multiline`, `invalid` (an invalid reason or `WidgetState::Invalid`). |
-| `actions` | `AccessActions`, a set of `AccessAction`: `Activate`, `Increment`, `Decrement`, `ScrollForward`, `ScrollBackward`, `Expand`, `Collapse`, `SetText`, `SetSelection`, `Focus`, `ShowMenu`, `Dismiss`, `Refresh` (reload the node's content, as a pull to refresh does; appended in batch 9). |
+| `actions` | `AccessActions`, a set of `AccessAction`: `Activate`, `Increment`, `Decrement`, `ScrollForward`, `ScrollBackward`, `Expand`, `Collapse`, `SetText`, `SetSelection`, `Focus`, `ShowMenu`, `Dismiss`, `Refresh` (reload the node's content, as a pull to refresh does; appended in batch 9), `Edit` (open the in-place editor of a row or cell, section 4; appended in batch 10). |
 | `editText` | The text a `SetText` replaces, only where that is neither `value` nor the row's or cell's name (a model's `editText`). UIA and macOS report it as the node's value; it is not spoken after the name, as `value` is. On Android and AT-SPI such a node does not offer `SetText`, and refuses one asked for before it came to show more. AT-SPI announces the change as the state `editable`. |
 | `live` | `AccessLive::Off`, `Polite` or `Assertive` (section 6). |
 | `selectionStart`, `selectionEnd` | UTF-8 byte offsets into `value` (a text field's anchor and caret; the anchor may come after the caret). -1 when there is none. |
 | `rowCount`, `columnCount`, `rowIndex`, `columnIndex`, `level` | Collection positions; -1 when unknown. |
+| `labeledBy` | The `AccessNodeId` of the label that gave the name (`setLabeledBy`, below), unset without one. |
 
 While a bridge is installed and a screen reader is active, the Context keeps an `AccessTree`: one root per shown OS window (role `Window`, named by the window title), built from the widgets' descriptions. Its rules (the full list is the `AccessTree` comment in `accessibility.hpp`):
 
@@ -43,6 +44,18 @@ canvas.setAccessibleRole(wb::AccessRole::Group);   // std::nullopt restores the 
 ```
 
 An empty string, or `std::nullopt` for the role, clears the override. A `TableView`'s node is its body: name it with `table.body().setAccessibleName("Servers")`.
+
+Where the name is already on screen, in a `Label` beside the control, link the two instead of copying the text:
+
+```cpp
+auto& title = form.add<wb::Label>("Music volume");
+auto& volume = form.add<wb::Slider>(0.0f, 1.0f, 0.8f);
+volume.setLabeledBy(&title);
+```
+
+The control's name is then the label's, read each time the control is described, so it follows a changed or translated text. It wins over the control's own `label()` and text; `setAccessibleName` on the control wins over it, and a label with an empty name leaves the control its own. One label may name several controls, and `setLabeledBy(nullptr)` or destroying the label ends the link. The link is for names only: a click on the label does not focus the control. A `DragLabel` links its `NumberField` by itself, unless you set another label.
+
+A screen reader is also told which node the label is, where the platform has such a relation (section 9). It is not when the label did not give the name, or has no node in the control's window (it is hidden, or in another window): the control then has the name alone.
 
 A few built-ins give themselves a fallback name when they have none, because they are focusable or dismissible: a `TabBar` is "Tabs", a `Calendar` is "Calendar", a `DateField`'s text field takes the DateField's `label()` (else "Date") and its button is "Choose date", a `TimeField` is "Time", a `ScreenStack` takes its top screen's name (else "Screens"), a `PropertyGrid` is "Properties", a `Menu` takes the text of what opened it (else "Menu"), and an unnamed `Popup` takes its anchor's name (a `Dropdown`'s list is named as the `Dropdown`). A derived name is the other widget's `setAccessibleName`, else its `label()`, else its described name. A `ColorPicker`'s fields and a `FileDialog`'s fields and lists name themselves too, and the code editor's popups are "Completions", "Signature" and "Hover".
 
@@ -160,7 +173,7 @@ Each widget's header documents its description under "Accessibility". In short:
 - Text: `TextField` exposes its text and selection, with `SetText` (one undo step, as a paste) and `SetSelection`; a password field exposes no text. `NumberField` and `ComboBox` commit a `SetText` as Enter does, but do not submit (`submitted` is not emitted). `TextEdit` is a `TextArea` with the whole document as its value. A widget with an invalid reason (`Widget::setInvalidReason`: a TextField's text, a `DateField`'s unparsable date, a PropertyGrid editor's refused edit) gives the reason as its description, unless the app set its own with `setAccessibleDescription`, and has `states.invalid`: AT-SPI's INVALID_ENTRY state, macOS's AXInvalid ("true"), UIA's IsDataValidForForm false, Android's `setContentInvalid(true)`, and on iOS, which has no such trait, ", invalid" after the hint. When it changes, AT-SPI emits a StateChanged "invalid-entry" and Android sends its usual content-changed event for the node; macOS, UIA and iOS raise no event for it, so a reader sees the new state and description the next time it reads the node (on focus, or when it asks again).
 - Choices: `Dropdown`, `ComboBox` and a `DateField`'s text field (`Expand` while closed, `Collapse` while open), `TabBar` (a `Tab` part per tab), `Calendar` (a `Grid` whose value is the selected date, with a `Cell` part per day named with its full date, selected and disabled where they apply; `Activate` on a cell is a click on it), menus (`MenuItem`, `Expand` on a submenu item).
 - Containers: `Dialog` (`modal`, `Dismiss` as Escape), `Popup` and `Menu` (`Dismiss`), `ScreenStack` (`Dismiss` pops, as back), `DockPanel`, `PropertyGrid` rows (`Expand`/`Collapse`), `ScrollArea` (`ScrollForward`/`ScrollBackward` while it can page; `Refresh` while `setPullToRefresh` is on and no refresh runs: it emits `refreshRequested` and opens the refresh room, as a touch pull released past the threshold does, see the [layout guide](layout.md)).
-- Views: section 3. A tree's rows are `TreeItem`s with `level`, `Expand` and `Collapse`; a table's rows hold `Cell` parts, and its header has a `ColumnHeader` part per column. In a view with `setEditable(true)`, a list's, tree's or grid's item and a table's cell that the model lets the user edit (`canEdit`) offer `SetText`: the text replaces the one an edit starts from (the model's `editText`, else what the row shows) and goes to `commitEdit` with no editor shown and no `editStarted` or `editEnded`, and a refusal changes nothing (the model's message is not announced). The text is one line, as in the editor: line breaks and tabs become spaces. If the same item or cell is open in the editor, a `SetText` the model accepts cancels that edit. The open editor is a `TextField` under its row, or its cell in a table. iOS has no such request, so VoiceOver there edits through the editor. So do Android and AT-SPI where the model's `editText` differs from what the row shows: a client there can read only the shown text ("Play  (Button)") and would send it back into the name, so the row offers no `SetText` or `EditableText`, and a request that was already on its way is dropped. The user edits such a row in place, in the editor, which a reader reads as a text field. No action of the row opens that editor: F2 does, on the current row, and your app can call `beginEdit`, from a Rename button or menu item or, on a touch screen, from `activated`.
+- Views: section 3. A tree's rows are `TreeItem`s with `level`, `Expand` and `Collapse`; a table's rows hold `Cell` parts, and its header has a `ColumnHeader` part per column. In a view with `setEditable(true)`, a list's, tree's or grid's item and a table's cell that the model lets the user edit (`canEdit`) offer `SetText`: the text replaces the one an edit starts from (the model's `editText`, else what the row shows) and goes to `commitEdit` with no editor shown and no `editStarted` or `editEnded`, and a refusal changes nothing (the model's message is not announced). The text is one line, as in the editor: line breaks and tabs become spaces. If the same item or cell is open in the editor, a `SetText` the model accepts cancels that edit. The open editor is a `TextField` under its row, or its cell in a table. iOS has no such request, so VoiceOver there edits through the editor. So do Android and AT-SPI where the model's `editText` differs from what the row shows: a client there can read only the shown text ("Play  (Button)") and would send it back into the name, so the row offers no `SetText` or `EditableText`, and a request that was already on its way is dropped. The user edits such a row in place, in the editor, which a reader reads as a text field. Every row or cell that can be edited also offers `Edit`, on every platform but Windows: it calls `beginEdit`, as F2 does on the current row, so the editor opens and the reader's focus moves into it. `Edit` on the row or cell already being edited commits what was typed and opens it again.
 - Game widgets: `Minimap` ("Map") and `Compass` speak the heading; `Counter` its displayed text; `ButtonPrompt` its prompt; `VirtualStick` is a named group with no actions.
 
 ## 5. Hiding decorative subtrees
@@ -224,6 +237,16 @@ WidgetBox does not know your camera, so the uv-to-screen projection is yours to 
 
 ## 9. What each platform gets
 
+The label link (`setLabeledBy`, section 1) reaches each platform as:
+
+| Platform | The relation |
+|---|---|
+| Android | `AccessibilityNodeInfo.setLabeledBy`, the label's virtual view |
+| iOS | none: the element has the label's text as its name |
+| Windows | the `LabeledBy` property, the label's provider |
+| macOS | `accessibilityTitleUIElement`, the label's element |
+| Linux | a `LABELLED_BY` relation in `GetRelationSet` |
+
 ### Android (TalkBack)
 
 The bridge publishes an immutable snapshot of each window's tree at every flush (pixel rects, stable virtual ids). `WidgetBoxSurface`, a subclass of SDL's surface (through SDL's own `createSDLSurface` hook; SDL is not patched), returns `WidgetBoxAccessibility`, an `AccessibilityNodeProvider`, once the native side has started (`WidgetBoxNative.start`); before that it returns the default provider. The UI thread only reads the snapshot and posts actions. Each node's class name, from `androidClassName(AccessRole)`:
@@ -247,7 +270,7 @@ The bridge publishes an immutable snapshot of each window's tree at every flush 
 | `Switch` | `android.widget.Switch` |
 | **Unmapped:** `Generic`, `ListItem`, `TreeItem`, `Row`, `Cell`, `ColumnHeader`, `Tab`, `MenuItem`, `Separator`, `Splitter` | `android.view.View` |
 
-The actions map to the legacy `ACTION_*` constants: `Activate` to CLICK, `ShowMenu` to LONG_CLICK, `Focus` to FOCUS, `Increment` and `ScrollForward` to SCROLL_FORWARD, `Decrement` and `ScrollBackward` to SCROLL_BACKWARD, and `Expand`, `Collapse`, `Dismiss`, `SetText` and `SetSelection` one to one. `Refresh` has no Android action: it is a custom `AccessibilityAction` labelled "Refresh" (TalkBack's actions menu), whose id is the bit `0x40000000`, which no legacy action uses. A SCROLL_FORWARD on a node that has `Increment` but no `ScrollForward` increments. A CLICK (TalkBack's double tap) on a node that has `Focus` but no `Activate` (a text field) focuses it, as iOS's double tap does. A live node's own `Announcement` is not passed on: the node carries its live region, which TalkBack speaks itself, so it is not spoken twice (`Context::announce` is spoken as before). The text roles get `setEditable(!readOnly)` and their text and selection (converted to UTF-16); a `ColumnHeader` is a heading (API 28+); ranges become `RangeInfo` (an unbounded `NumberField` reaches Java as plus or minus `FLT_MAX`); collection fields become `CollectionInfo` and `CollectionItemInfo`. Window-root events name the host view, so TalkBack's cache follows a tree that changes.
+The actions map to the legacy `ACTION_*` constants: `Activate` to CLICK, `ShowMenu` to LONG_CLICK, `Focus` to FOCUS, `Increment` and `ScrollForward` to SCROLL_FORWARD, `Decrement` and `ScrollBackward` to SCROLL_BACKWARD, and `Expand`, `Collapse`, `Dismiss`, `SetText` and `SetSelection` one to one. `Refresh` has no Android action: it is a custom `AccessibilityAction` labelled "Refresh" (TalkBack's actions menu), whose id is the bit `0x40000000`, which no legacy action uses. `Edit` is another, labelled "Edit", with the bit `0x20000000`. A SCROLL_FORWARD on a node that has `Increment` but no `ScrollForward` increments. A CLICK (TalkBack's double tap) on a node that has `Focus` but no `Activate` (a text field) focuses it, as iOS's double tap does. A live node's own `Announcement` is not passed on: the node carries its live region, which TalkBack speaks itself, so it is not spoken twice (`Context::announce` is spoken as before). The text roles get `setEditable(!readOnly)` and their text and selection (converted to UTF-16); a `ColumnHeader` is a heading (API 28+); ranges become `RangeInfo` (an unbounded `NumberField` reaches Java as plus or minus `FLT_MAX`); collection fields become `CollectionInfo` and `CollectionItemInfo`. Window-root events name the host view, so TalkBack's cache follows a tree that changes.
 
 ### iOS (VoiceOver)
 
@@ -267,7 +290,7 @@ The bridge sets the SDL view's `accessibilityElements` to one `UIAccessibilityEl
 | `notEnabled` | `states.disabled` |
 | **Unmapped** (no trait of their own): `Generic`, `Group`, `Slider` and `SpinButton` (adjustable from their actions), `TextField`, `TextArea`, `List`, `ListItem`, `Tree`, `TreeItem`, `Table`, `Row`, `Cell`, `Grid`, `TabPanel`, `Menu`, `MenuBar`, `Toolbar`, `Separator`, `Dialog`, `ScrollArea`, `Splitter`, `Window`; `keyboardKey` is never set | |
 
-An element's value is `info.value`, or, for a node with only a range, its place in the range as "NN%". A double tap runs `Activate`, else `Focus`. The three-finger scroll gesture runs `ScrollForward` or `ScrollBackward` on the element or its nearest ancestor that has it, and the two-finger escape (Z) runs `Dismiss` the same way. `Expand`, `Collapse`, `ShowMenu` and `Refresh` are custom actions (the rotor's Actions), the element's own and its collapsed containers', each named "Menu", "Expand", "Collapse" or "Refresh" (a container's prefixed by its name when it has one: "Files: Menu"). After an increment or decrement VoiceOver speaks the new value.
+An element's value is `info.value`, or, for a node with only a range, its place in the range as "NN%". A double tap runs `Activate`, else `Focus`. The three-finger scroll gesture runs `ScrollForward` or `ScrollBackward` on the element or its nearest ancestor that has it, and the two-finger escape (Z) runs `Dismiss` the same way. `Expand`, `Collapse`, `ShowMenu`, `Refresh` and `Edit` are custom actions (the rotor's Actions), the element's own and its collapsed containers', each named "Menu", "Expand", "Collapse", "Refresh" or "Edit" (a container's prefixed by its name when it has one: "Files: Menu"). After an increment or decrement VoiceOver speaks the new value.
 
 ### Desktop (Windows, macOS, Linux)
 
@@ -429,6 +452,7 @@ NSAccessibility (`macRole`):
 
 - UIA `ShowMenu` and `Dismiss` are not mapped: UIA has no pattern for them, and a reader reaches them through the keyboard. AT-SPI (`showmenu`, `dismiss`) and macOS (`accessibilityPerformShowMenu`, `accessibilityPerformCancel`) do map them.
 - UIA `Refresh` is not mapped either: UIA has no pattern or custom action for it. AT-SPI maps it to the action `refresh`, and macOS to a custom action named "Refresh" (`accessibilityCustomActions`, VoiceOver's actions menu).
+- UIA `Edit` is not mapped, for the same reason: a client there sets the text through the Value pattern (`SetText`). AT-SPI maps it to the action `edit`, and macOS to a custom action named "Edit".
 - UIA `RangeValue` and AT-SPI `CurrentValue` move one `step` at a time: there is no set-value action, so setting a value runs one `Increment` or `Decrement` towards it, not a jump to it.
 - There are no per-character rectangles.
 - AT-SPI screen coordinates equal window coordinates (the window's pixels): the window's screen origin needs X11 calls, and Wayland offers none.
