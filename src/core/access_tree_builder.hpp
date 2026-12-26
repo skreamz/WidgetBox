@@ -52,6 +52,13 @@ public:
     static std::uint32_t partOf(const Widget& w, const AccessPartTarget& target);
     // AccessBinding: describes part `part` (1-based, in range) of w afresh into `out`.
     static void describePartNow(Context& c, const Widget& w, std::uint32_t part, AccessInfo& out);
+    // TestDriver: what shows of part `part` (1-based, in range) inside w's bounds(), in w's frame.
+    static Rect partRect(const Widget& w, std::uint32_t part);
+    // TestDriver: whether the mouse on `hit` (w or inside it) is on part `part` of w, as far as the
+    // widgets tell: no child of w with a node of its own, or with another part's, lies there.
+    static bool partTakes(const Widget& w, std::uint32_t part, const Widget& hit);
+    // TestDriver: Widget::scrollIntoView for a part. It scrolls what is around w, not w itself.
+    static void revealPart(const Widget& w, std::uint32_t part);
     // Posts an action (requestAccessibilityAction, AccessBinding), checked already.
     static void postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
                            AccessAction action, AccessArgs args, bool byShownText = false);

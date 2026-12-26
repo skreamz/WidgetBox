@@ -8,6 +8,7 @@
 #include <string>
 #include <string_view>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/backend.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
@@ -28,9 +29,11 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-/// Where a TestDriver call acts: a widget, a point or an area. Each converts to it, so a call
-/// takes any of them. It does not keep a widget alive: used after the widget is gone, the call
-/// throws. The widget's Context must outlive it.
+/// Where a TestDriver call acts: a widget, a point or an area, each of which converts to it, or what
+/// TestDriver::find found, which may also be a part of a widget that is no widget itself (a row, a
+/// cell, a tab). Such a part is followed as rows and tabs come, go and move. It does not keep a
+/// widget alive: used after the widget or the part is gone, the call throws. The widget's Context
+/// must outlive it.
 class TestTarget {
 public:
     /// The widget, looked up again at each use.
@@ -41,18 +44,29 @@ public:
     /// ItemView::itemRect, a tab's TabBar::tabRect).
     TestTarget(Rect area);  // NOLINT(google-explicit-constructor)
 
-    /// The widget, or null for a point or an area, and once the widget is gone (destroyed, or
-    /// removed and only playing its exit) or in no window.
+    /// The widget, or for a found row, cell or tab the widget that shows it. Null for a point or an
+    /// area, and once the widget is gone (destroyed, or removed and only playing its exit) or in no
+    /// window, or the part is gone.
     Widget* widget() const;
 
 private:
     friend class TestDriver;
-    enum class Kind : std::uint8_t { Point, Widget };
+    enum class Kind : std::uint8_t { Point, Widget, Part };
+
+    std::uint32_t partIn(const Widget& owner) const;  // the part's number now, 1-based; 0: gone
+    Rect boxIn(const Widget& w) const;                // in w's own frame; a part's: what lies in w
+    std::string nameIn(const Widget& w) const;
+
     Kind kind_ = Kind::Point;
     Vec2 point_{};
     Context* ctx_ = nullptr;    // the widget's, null when it was in no window
     std::uint64_t serial_ = 0;  // Widget::serial
-    std::string name_;          // the widget's name when the target was made, for errors
+    std::string name_;          // the widget's or part's name when the target was made, for errors
+    // A part: followed by item_. Without one, its number, which holds while the widget's parts do
+    // not change (Widget::accessibilityPartsChange).
+    std::shared_ptr<detail::AccessPartTarget> item_;
+    std::uint32_t part_ = 0;
+    std::uint64_t partsChange_ = 0;
 };
 
 /// How TestDriver::click and press press the mouse.
@@ -76,17 +90,22 @@ struct TestDrag {
 ///
 /// @code
 /// wb::TestDriver ui(window);
-/// ui.click(nameField);
+/// ui.click(ui.find("Name"));
 /// ui.type("Ada");
 /// ui.shortcut("Primary+S");
 /// CHECK(saved == "Ada");
 /// @endcode
 ///
+/// - **Things are found by the name a screen reader uses** (find): a button's text, a control's
+///   label, a row's, a cell's or a tab's text. No screen reader has to run, and finding changes
+///   nothing in the app.
 /// - **Acting on a widget is what a user could do.** The call scrolls it into view, waits for it to
 ///   stop moving, and uses the centre of the part that shows. One that never stops (a pulsing
 ///   button) is used where it is after 2 seconds. When the widget is hidden, disabled, empty or
 ///   covered, or a press on it would land on something disabled inside it, the call throws a
-///   TestDriverError that says so. A point or an area is used as it is.
+///   TestDriverError that says so. A point or an area is used as it is. A found row, cell or tab is
+///   treated as a widget is, except that its own view is not scrolled to it: when the view shows none
+///   of it, the call throws.
 /// - **Input takes no time.** Each event gets an update of 0 seconds. Time passes only in wait and
 ///   waitUntil, and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
 ///   widget that does (Widget::startTicking), costs a frame or more even when it stays still, as
@@ -107,6 +126,28 @@ public:
     /// Drives `window`. Throws for a drag preview's window and a WorldScreen's, whose input does
     /// not come from the event queue.
     explicit TestDriver(Window& window);
+
+    /// The one thing in the window with exactly this accessible name now: a widget, or a row, cell or
+    /// tab. As for a screen reader, nothing hidden, behind a modal or Widget::accessibilityHidden is
+    /// found, nor a row far out of view, which its view has not made. A view added since the last
+    /// update may have no rows yet: wait(0) first. The widgets of a WorldScreen are left out, as their
+    /// input does not come from this window.
+    ///
+    /// When several things have the name, those with the role Text, Generic, Group, Image or Tooltip
+    /// step back if that leaves one: a slider and the Label that names it are the slider. Else the
+    /// call throws and lists them. Give a role for a table's row or first cell, a TabView's current
+    /// tab or page, and an open menu or the title that opened it: each two have one name.
+    /// Throws when nothing has the name, with the names there are, and for an empty name.
+    TestTarget find(std::string_view name) const;
+    /// The same among the things with this role.
+    TestTarget find(std::string_view name, AccessRole role) const;
+    /// The one widget in the window with this tag (Widget::setTag), shown or not. Throws for none or
+    /// several, and for an empty tag.
+    Widget& findByTag(std::string_view tag) const;
+    /// Whether find would see anything with this name, one or several. False for an empty name.
+    bool exists(std::string_view name) const;
+    /// The same with this role.
+    bool exists(std::string_view name, AccessRole role) const;
 
     /// Moves the mouse there and clicks. The mouse stays there.
     void click(const TestTarget& at, TestClick how = {});
@@ -172,8 +213,10 @@ private:
     };
 
     Window& window() const;
+    TestTarget findOne(std::string_view name, std::optional<AccessRole> role) const;
     Widget& widgetOf(const TestTarget& at) const;
     Vec2 aim(const TestTarget& at, Aim how);
+    Rect targetRect(const TestTarget& at) const;
     bool settle(const TestTarget& at, bool scrollsOnly = false);
     Vec2 shownPoint(const TestTarget& at) const;
     Widget* checkReached(const TestTarget& at, Vec2 p, Widget* dragged = nullptr) const;

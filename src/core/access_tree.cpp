@@ -750,6 +750,40 @@ void AccessTreeBuilder::describePartNow(Context& c, const Widget& w, std::uint32
     w.describeAccessibilityPart(static_cast<int>(part - 1), out);
 }
 
+Rect AccessTreeBuilder::partRect(const Widget& w, std::uint32_t part) {
+    return w.accessibilityPartRect(static_cast<int>(part - 1)).intersect(w.bounds());
+}
+
+bool AccessTreeBuilder::partTakes(const Widget& w, std::uint32_t part, const Widget& hit) {
+    const int wanted = static_cast<int>(part - 1);
+    for (const Widget* x = &hit; x && x != &w; x = x->parent_) {
+        if (!w.accessibilityHidesChildren()) return false;
+        int on = w.accessibilityPartOfChild(*x);
+        if (on < 0) continue;
+        // A cell is on its row too.
+        while (on > wanted) {
+            const int holder = w.accessibilityPartParent(on);
+            if (holder >= on) break;
+            on = holder;
+        }
+        return on == wanted;
+    }
+    return true;
+}
+
+void AccessTreeBuilder::revealPart(const Widget& w, std::uint32_t part) {
+    // As Widget::scrollIntoView: found again for each ancestor, as the one inside it may have moved it.
+    for (Widget* p = w.parent_; p; p = p->parent_) {
+        Rect r = partRect(w, part);
+        for (const Widget* q = &w; q != p; q = q->parent_) {
+            if (q != &w && q->clipsChildren()) r = r.intersect(q->childClipRect());
+            if (q->visual_ && !q->renderTransform().isIdentity())
+                r = q->renderTransform().matrix(q->bounds_).mapBounds(r);
+        }
+        p->revealRect(r, RevealAlign::Nearest);
+    }
+}
+
 // ---- A client that reads only the shown text ----
 
 AccessActions shownTextActions(const AccessInfo& info) {

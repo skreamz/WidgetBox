@@ -5,8 +5,10 @@
 #include <cmath>
 #include <cstddef>
 #include <locale>
+#include <set>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 #include "access_tree_builder.hpp"
 #include "animation_detail.hpp"
@@ -20,6 +22,7 @@
 
 namespace wb {
 
+using detail::AccessTreeBuilder;
 using detail::within;
 
 // What the call does with its target.
@@ -38,7 +41,7 @@ constexpr int kSettleFrames = 120;  // 2 s
 // What an error calls w: its accessible name, else its tag, else its type.
 std::string nameOf(const Widget& w) {
     std::string name;
-    detail::AccessTreeBuilder::nameInto(w, name);
+    AccessTreeBuilder::nameInto(w, name);
     if (name.empty()) name = w.tag();
     if (name.empty()) name = w.typeName();
     return name;
@@ -61,26 +64,27 @@ Widget* findSerial(const Context& c, std::uint64_t serial) {
     return nullptr;
 }
 
-void checkShown(const Widget& w) {
+// For w itself, or for a part of it called `name`.
+void checkShown(const Widget& w, const std::string& name, bool part) {
     for (const Widget* x = &w; x; x = x->parent()) {
         if (x->visible()) continue;
-        if (x == &w) throw TestDriverError(nameOf(w) + " is hidden");
-        throw TestDriverError(nameOf(w) + " is hidden, because " + nameOf(*x) + " around it is hidden");
+        if (x == &w && !part) throw TestDriverError(name + " is hidden");
+        throw TestDriverError(name + " is hidden, because " + nameOf(*x) + " around it is hidden");
     }
 }
 
-void checkEnabled(const Widget& w) {
+void checkEnabled(const Widget& w, const std::string& name, bool part) {
     if (w.enabled()) return;
     // The outermost disabled widget: enabled() counts the ancestors.
     const Widget* off = &w;
     while (off->parent() && !off->parent()->enabled()) off = off->parent();
-    if (off == &w) throw TestDriverError(nameOf(w) + " is disabled");
-    throw TestDriverError(nameOf(w) + " is disabled, because " + nameOf(*off) + " around it is disabled");
+    if (off == &w && !part) throw TestDriverError(name + " is disabled");
+    throw TestDriverError(name + " is disabled, because " + nameOf(*off) + " around it is disabled");
 }
 
-// Whether a ScrollArea around w is scrolling by itself.
-bool scrolling(const Widget& w) {
-    for (const Widget* x = w.parent(); x; x = x->parent())
+// Whether a ScrollArea from w up is scrolling by itself.
+bool scrolling(const Widget* w) {
+    for (const Widget* x = w; x; x = x->parent())
         if (const auto* s = dynamic_cast<const ScrollArea*>(x); s && (s->flinging() || s->scrollAnimating()))
             return true;
     return false;
@@ -93,11 +97,11 @@ bool ticks(const Widget& w) {
     return false;
 }
 
-// A point where w shows. visibleBounds() is a box in w's own frame, so its centre may be outside
-// what shows of a rotated widget (or one in a rotated clip): then the middle of the points of a grid
-// that do show. What shows is convex, so that is inside it.
-std::optional<Vec2> visiblePoint(const Widget& w) {
-    const Rect box = w.visibleBounds();
+// A point where `part` of w shows, a box in w's own frame, as visibleBounds() is. So the centre may be
+// outside what shows of a rotated widget (or one in a rotated clip): then the middle of the points of
+// a grid that do show. What shows is convex, so that is inside it.
+std::optional<Vec2> visiblePoint(const Widget& w, Rect part) {
+    const Rect box = part.intersect(w.visibleBounds());
     if (box.empty()) return std::nullopt;
     if (const Vec2 p = w.mapToWindow(box.center()); w.visibleAt(p)) return p;
     for (const int n : {8, 64}) {
@@ -121,6 +125,91 @@ std::optional<Vec2> visiblePoint(const Widget& w) {
 }
 
 Rect drawnRect(const Widget& w) { return w.mapRectToWindow(w.bounds()); }
+
+// ---- Finding ----
+
+// The window as a screen reader would get it now, and its nodes with a name in reading order.
+// Described afresh each time: the Context has a tree only for an active reader, and that one is as
+// old as the last update. A test asks right after it changed something, and one description costs
+// it little.
+struct Described {
+    // First, so last to go: a description is user code, and what it removes stays until the end.
+    Context::DispatchGuard guard;
+    AccessTree tree;
+    std::vector<const AccessNode*> named;
+
+    Described(Context& c, Window& w) : guard(c), tree(c) {
+        AccessTreeBuilder::describeOnce(tree, w);
+        add(tree.root(w.id()), w);
+    }
+    std::vector<const AccessNode*> called(std::string_view name, std::optional<AccessRole> role) const {
+        std::vector<const AccessNode*> found;
+        for (const AccessNode* n : named)
+            if (n->info.name == name && (!role || n->info.role == *role)) found.push_back(n);
+        return found;
+    }
+
+private:
+    void add(const AccessNode* n, const Window& w) {
+        if (!n) return;
+        const Widget* const owner = AccessTreeBuilder::ownerOf(tree, n->id);
+        if (!owner || owner->window() != &w) return;  // a world screen's
+        if (!n->info.name.empty()) named.push_back(n);
+        for (const AccessNodeId& c : n->children) add(tree.node(c), w);
+    }
+};
+
+bool stepsBack(AccessRole r) {
+    return r == AccessRole::Text || r == AccessRole::Generic || r == AccessRole::Group || r == AccessRole::Image ||
+           r == AccessRole::Tooltip;
+}
+
+// A name for a message: on one line, and cut when it is long.
+std::string quoted(std::string_view name) {
+    constexpr std::size_t kLongest = 40;
+    std::size_t end = name.size();
+    if (end > kLongest) {
+        end = kLongest;
+        while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;
+    }
+    std::string out = "\"";
+    for (const char c : name.substr(0, end)) out += static_cast<unsigned char>(c) < 0x20 ? ' ' : c;
+    out += end < name.size() ? "...\"" : "\"";
+    return out;
+}
+
+std::string roleAndName(const AccessNode& n) {
+    return std::string(accessRoleName(n.info.role)) + " " + quoted(n.info.name);
+}
+
+// Where something shows, from its rect in the window.
+std::string placeText(Rect r) {
+    if (r.empty()) return " out of view";
+    const auto whole = [](float v) { return std::to_string(std::lround(v)); };
+    return " at (" + whole(r.x) + ", " + whole(r.y) + ") " + whole(r.w) + " x " + whole(r.h);
+}
+
+std::string listed(const std::vector<std::string>& things) {
+    constexpr std::size_t kMost = 30;
+    std::string out;
+    for (std::size_t i = 0; i < things.size() && i < kMost; ++i) {
+        if (i > 0) out += ", ";
+        out += things[i];
+    }
+    if (things.size() > kMost) out += " and " + std::to_string(things.size() - kMost) + " more";
+    return out;
+}
+
+std::string listed(const std::vector<const AccessNode*>& nodes) {
+    std::vector<std::string> things;
+    for (const AccessNode* n : nodes) things.push_back(roleAndName(*n) + placeText(n->rect));
+    return listed(things);
+}
+
+// Each text once, in the order they came.
+void addOnce(std::vector<std::string>& to, std::set<std::string>& seen, std::string text) {
+    if (seen.insert(text).second) to.push_back(std::move(text));
+}
 
 std::string secondsText(double s) {
     std::ostringstream out;
@@ -146,13 +235,28 @@ TestTarget::TestTarget(Vec2 point) : point_(point) {}
 TestTarget::TestTarget(Rect area) : point_(area.center()) {}
 
 Widget* TestTarget::widget() const {
-    return kind_ == Kind::Widget && ctx_ ? findSerial(*ctx_, serial_) : nullptr;
+    Widget* const w = kind_ != Kind::Point && ctx_ ? findSerial(*ctx_, serial_) : nullptr;
+    return w && (kind_ != Kind::Part || partIn(*w) > 0) ? w : nullptr;
 }
 
-// ---- TestDriver: finding the point ----
+std::uint32_t TestTarget::partIn(const Widget& owner) const {
+    if (item_) return AccessTreeBuilder::partOf(owner, *item_);
+    const bool same = AccessTreeBuilder::partsChangeOf(owner) == partsChange_;
+    return same && AccessTreeBuilder::partInRange(owner, part_) ? part_ : 0;
+}
+
+Rect TestTarget::boxIn(const Widget& w) const {
+    if (kind_ != Kind::Part) return w.bounds();
+    const std::uint32_t part = partIn(w);
+    return part > 0 ? AccessTreeBuilder::partRect(w, part) : Rect{};
+}
+
+std::string TestTarget::nameIn(const Widget& w) const { return kind_ == Kind::Part ? name_ : nameOf(w); }
+
+// ---- TestDriver ----
 
 TestDriver::TestDriver(Window& window) : ctx_(&window.context()), id_(window.id()) {
-    if (!detail::AccessTreeBuilder::isOsWindow(window))
+    if (!AccessTreeBuilder::isOsWindow(window))
         throw TestDriverError(
             "a TestDriver cannot drive a drag preview's window or a WorldScreen's, whose input does not come from the "
             "event queue");
@@ -163,35 +267,123 @@ Window& TestDriver::window() const {
     throw TestDriverError("the driven window is gone");
 }
 
+// ---- TestDriver: finding by name and tag ----
+
+TestTarget TestDriver::findOne(std::string_view name, std::optional<AccessRole> role) const {
+    Window& win = window();
+    if (name.empty()) throw TestDriverError("find needs a name, not an empty text");
+    const Described now(*ctx_, win);
+    std::vector<const AccessNode*> found = now.called(name, role);
+    if (found.size() > 1 && std::ranges::count_if(found, [](auto* n) { return !stepsBack(n->info.role); }) == 1)
+        std::erase_if(found, [](auto* n) { return stepsBack(n->info.role); });
+    const std::string with = role ? " with the role " + std::string(accessRoleName(*role)) : "";
+    if (found.size() > 1)
+        throw TestDriverError(std::to_string(found.size()) + " things" + with + " are called " + quoted(name) + ": " +
+                              listed(found));
+    if (found.empty()) {
+        if (const auto others = now.called(name, std::nullopt); !others.empty())
+            throw TestDriverError("nothing" + with + " is called " + quoted(name) + "; what has that name: " +
+                                  listed(others));
+        std::vector<std::string> names;
+        std::set<std::string> seen;
+        for (const AccessNode* n : now.named) addOnce(names, seen, roleAndName(*n));
+        throw TestDriverError("nothing is called " + quoted(name) +
+                              (names.empty() ? ", and nothing here has a name" : "; what is here: " + listed(names)));
+    }
+    const AccessNode& n = *found.front();
+    TestTarget t(*AccessTreeBuilder::ownerOf(now.tree, n.id));
+    t.name_ = n.info.name;
+    if (n.id.part > 0) {
+        t.kind_ = TestTarget::Kind::Part;
+        t.part_ = n.id.part;
+        t.partsChange_ = n.partsChange;
+        t.item_ = AccessTreeBuilder::partTarget(now.tree, n.id);
+    }
+    return t;
+}
+
+TestTarget TestDriver::find(std::string_view name) const { return findOne(name, std::nullopt); }
+
+TestTarget TestDriver::find(std::string_view name, AccessRole role) const { return findOne(name, role); }
+
+bool TestDriver::exists(std::string_view name) const {
+    Window& win = window();
+    return !Described(*ctx_, win).called(name, std::nullopt).empty();
+}
+
+bool TestDriver::exists(std::string_view name, AccessRole role) const {
+    Window& win = window();
+    return !Described(*ctx_, win).called(name, role).empty();
+}
+
+Widget& TestDriver::findByTag(std::string_view tag) const {
+    Window& win = window();
+    if (tag.empty()) throw TestDriverError("findByTag needs a tag, not an empty text");
+    std::vector<Widget*> found;
+    std::vector<std::string> tags;
+    std::set<std::string> seen;
+    const auto look = [&](Widget& w) {
+        if (w.tag() == tag) found.push_back(&w);
+        if (!w.tag().empty()) addOnce(tags, seen, quoted(w.tag()));
+    };
+    for (Widget* top : {&win.root(), &win.overlay()}) {
+        look(*top);
+        for (Widget* w : top->findChildren()) look(*w);
+    }
+    if (found.empty())
+        throw TestDriverError("no widget has the tag " + quoted(tag) +
+                              (tags.empty() ? ", and no widget here has one" : "; the tags here: " + listed(tags)));
+    if (found.size() > 1) {
+        std::vector<std::string> things;
+        for (const Widget* w : found)
+            things.push_back(std::string(w->typeName()) + " " + quoted(nameOf(*w)) +
+                             placeText(w->mapRectToWindow(w->visibleBounds())));
+        throw TestDriverError(std::to_string(found.size()) + " widgets have the tag " + quoted(tag) + ": " +
+                              listed(things));
+    }
+    return *found.front();
+}
+
+// ---- TestDriver: finding the point ----
+
 Widget& TestDriver::widgetOf(const TestTarget& at) const {
     const Window& win = window();
     Widget* const w = at.widget();
+    if (!w && at.kind_ == TestTarget::Kind::Part && findSerial(*ctx_, at.serial_))
+        throw TestDriverError(at.name_ + " is gone: it was removed or is no longer shown");
     if (!w && at.ctx_) throw TestDriverError(at.name_ + " is gone: it was destroyed or removed");
     if (!w || w->window() != &win) throw TestDriverError(at.name_ + " is not in this window");
     return *w;
 }
 
+Rect TestDriver::targetRect(const TestTarget& at) const {
+    const Widget& w = widgetOf(at);
+    return w.mapRectToWindow(at.boxIn(w));
+}
+
 // Runs updates until the target stays where it is: of 0 s, then frames while something moves it, 2 s
 // at most; false when it still moves then. `scrollsOnly`: waits for scrolling alone, for such a one.
 bool TestDriver::settle(const TestTarget& at, bool scrollsOnly) {
-    Rect was = drawnRect(widgetOf(at));
+    Rect was = targetRect(at);
     bool moved = false;
     // The second one only when the first laid it out elsewhere.
     for (int i = 0; i < 2 && (i == 0 || moved); ++i) {
         frame(0);
-        const Rect now = drawnRect(widgetOf(at));
+        const Rect now = targetRect(at);
         moved = !(now == was);
         was = now;
     }
     bool look = ticks(widgetOf(at));
     const auto wait = [&] {
         const Widget& w = widgetOf(at);
-        return scrolling(w) || (!scrollsOnly && (moved || look || detail::mayMove(w)));
+        // A part moves with its own view's scrolling too.
+        return scrolling(at.kind_ == TestTarget::Kind::Part ? &w : w.parent()) ||
+               (!scrollsOnly && (moved || look || detail::mayMove(w)));
     };
     for (int i = 0; wait(); ++i) {
         if (i == kSettleFrames) return false;
         frame(kFrame);
-        const Rect now = drawnRect(widgetOf(at));
+        const Rect now = targetRect(at);
         moved = !(now == was);
         was = now;
         look = false;
@@ -203,8 +395,8 @@ bool TestDriver::settle(const TestTarget& at, bool scrollsOnly) {
 Vec2 TestDriver::shownPoint(const TestTarget& at) const {
     if (at.kind_ == TestTarget::Kind::Point) return at.point_;
     const Widget& w = widgetOf(at);
-    if (const std::optional<Vec2> p = visiblePoint(w)) return *p;
-    throw TestDriverError(nameOf(w) + " is out of view, and scrolling does not bring it in");
+    if (const std::optional<Vec2> p = visiblePoint(w, at.boxIn(w))) return *p;
+    throw TestDriverError(at.nameIn(w) + " is out of view, and scrolling does not bring it in");
 }
 
 // Makes the target ready for `how` and gives the point to use, in layout units.
@@ -217,18 +409,30 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
     }
     if (detail::InputBlockHook::blocked(win))
         throw TestDriverError(at.name_ + " cannot be reached: a system dialog is open over the window");
+    const bool part = at.kind_ == TestTarget::Kind::Part;
     const auto check = [&] {
         const Widget& w = widgetOf(at);
-        checkShown(w);
-        if (how == Aim::Act) checkEnabled(w);
-        if (w.bounds().empty()) throw TestDriverError(nameOf(w) + " has no size");
+        const std::string name = at.nameIn(w);
+        checkShown(w, name, part);
+        if (how == Aim::Act) checkEnabled(w, name, part);
+        if (!at.boxIn(w).empty()) return;
+        throw TestDriverError(name + (part ? " is out of view: scroll " + nameOf(w) + " to it first" : " has no size"));
     };
     const bool rests = settle(at);
     check();
     if (how != Aim::Held) {
-        widgetOf(at).scrollIntoView();
+        Widget& w = widgetOf(at);
+        if (part) AccessTreeBuilder::revealPart(w, at.partIn(w));
+        else w.scrollIntoView();
         settle(at, !rests);
         check();
+    }
+    if (part && how == Aim::Act) {
+        // One of its own, as a day a Calendar does not offer.
+        const Widget& w = widgetOf(at);
+        AccessInfo info;
+        AccessTreeBuilder::describePartNow(*ctx_, w, at.partIn(w), info);
+        if (info.states.disabled) throw TestDriverError(at.name_ + " is disabled");
     }
     const Vec2 p = shownPoint(at);
     if (how == Aim::Act || how == Aim::Look) checkReached(at, p);
@@ -243,18 +447,19 @@ Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, Widget* dragged) 
     const Window& win = window();
     const Widget& w = widgetOf(at);
     const Widget* const hit = win.widgetAt(p);
-    if (hit && within(hit, w)) return nullptr;
+    const bool part = at.kind_ == TestTarget::Kind::Part;
+    if (hit && within(hit, w) && (!part || AccessTreeBuilder::partTakes(w, at.partIn(w), *hit))) return nullptr;
     if (const Widget* modal = win.modal(); modal && !within(&w, *modal) && (!hit || within(hit, *modal)))
-        throw TestDriverError(nameOf(w) + " is behind " + nameOf(*modal) + ", which is modal");
+        throw TestDriverError(at.nameIn(w) + " is behind " + nameOf(*modal) + ", which is modal");
     // The mouse passes through a widget that is not hit-test visible (a Label) to what holds it.
     const Widget* stands = &w;
     while (stands && !stands->hitTestVisible()) stands = stands->parent();
     if (stands != &w && hit == stands) return nullptr;
-    if (!hit) throw TestDriverError(nameOf(w) + " does not take the mouse now, though it shows");
+    if (!hit) throw TestDriverError(at.nameIn(w) + " does not take the mouse now, though it shows");
     // Part of what holds the dragged widget and not the target (a floating dock window).
     for (Widget* x = dragged; x && !within(&w, *x); x = x->parent())
         if (within(hit, *x)) return x;
-    throw TestDriverError(nameOf(w) + " is covered by " + nameOf(*hit));
+    throw TestDriverError(at.nameIn(w) + " is covered by " + nameOf(*hit));
 }
 
 void TestDriver::checkNotHeld() const {
@@ -306,9 +511,9 @@ void TestDriver::pressAt(const TestTarget& at, Vec2 p, const Held& with, int cou
     mouse(PointerAction::Move, p, with);
     checkReached(at, p);  // the move may have opened, moved or closed something
     // A press on a disabled widget goes to nobody, not to the one around it.
-    if (at.kind_ == TestTarget::Kind::Widget)
+    if (at.kind_ != TestTarget::Kind::Point)
         if (const Widget* hit = window().widgetAt(p); hit && !hit->enabled())
-            throw TestDriverError("a press on " + nameOf(widgetOf(at)) + " lands on " + nameOf(*hit) +
+            throw TestDriverError("a press on " + at.nameIn(widgetOf(at)) + " lands on " + nameOf(*hit) +
                                   " in it, which is disabled");
     orCancel(with, [&] {
         for (int i = 1; i <= std::max(count, 1); ++i) {
@@ -380,11 +585,11 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
     aim(to, Aim::Drop);
     aim(from, Aim::Act);
     // Showing `from` may have scrolled `to` away.
-    if (to.kind_ == TestTarget::Kind::Widget) {
+    if (to.kind_ != TestTarget::Kind::Point) {
         settle(to);
-        if (const Widget& w = widgetOf(to); w.visibleBounds().empty())
-            throw TestDriverError(nameOf(w) + " does not show at the same time as " +
-                                  (from.widget() ? nameOf(widgetOf(from)) : "the start of the drag") +
+        if (const Widget& w = widgetOf(to); to.boxIn(w).intersect(w.visibleBounds()).empty())
+            throw TestDriverError(to.nameIn(w) + " does not show at the same time as " +
+                                  (from.widget() ? from.nameIn(widgetOf(from)) : "the start of the drag") +
                                   ", so nothing can be dragged between them");
     }
     const Vec2 a = shownPoint(from), b = shownPoint(to);
@@ -406,7 +611,7 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
         const Widget* const hit = held ? window().widgetAt(b) : nullptr;
         const Widget* const target = to.widget();
         if (hit && target && within(hit, *held) && !within(hit, *target) && (ctx_->dragActive() || stays()))
-            throw TestDriverError(nameOf(*target) + " is covered by " + nameOf(*hit) +
+            throw TestDriverError(to.nameIn(*target) + " is covered by " + nameOf(*hit) +
                                   ", which the drag does not move away");
         mouse(PointerAction::Up, b, with);
     });
