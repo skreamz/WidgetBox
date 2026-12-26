@@ -227,9 +227,9 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
     // Set here, so no describeAccessibility override can drop it.
     if (state().has(WidgetState::Invalid) || !invalidReason().empty()) out.states.invalid = true;
     if (const auto* o = accessOverrides_.get()) {
-        if (const Widget* l = labeledBy()) out.labeledBy = AccessNodeId{l->serial(), 0};
         if (!o->name.empty()) out.name = o->name;
-        else (void)detail::AccessTreeBuilder::labelNameInto(*this, out.name);
+        else if (detail::AccessTreeBuilder::labelNameInto(*this, out.name))
+            out.labeledBy = AccessNodeId{labeledBy()->serial(), 0};
         // The invalid reason replaces the widget's own description; the app's still wins.
         if (!o->description.empty()) out.description = o->description;
         else if (!o->invalidReason.empty()) out.description = o->invalidReason;

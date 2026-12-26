@@ -113,8 +113,9 @@ struct AccessInfo {
     /// `value`, which is spoken after the name. Android and AT-SPI clients can read only the text
     /// shown, so there such a node does not offer SetText.
     std::optional<std::string> editText;
-    /// The widget that labels this one (Widget::setLabeledBy), part 0: set by
-    /// Widget::describeAccessibilityInto while there is a link, whatever the name comes from.
+    /// The widget whose name `name` is (Widget::setLabeledBy), part 0, set by
+    /// Widget::describeAccessibilityInto. Unset when the name is not the label's: the app set one
+    /// with setAccessibleName, or the label's is empty (Widget::labeledBy still gives the label).
     /// It may have no node: a hidden label, or one in no window or in another one.
     std::optional<AccessNodeId> labeledBy;
     bool operator==(const AccessInfo&) const = default;

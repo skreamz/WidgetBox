@@ -113,12 +113,19 @@ TEST_CASE("labeled by order") {
     CHECK(nameOf(check) == "Volume");  // and its label()
     check.setAccessibleName("X");
     CHECK(nameOf(check) == "X");
+    // The description points at the label only while the name is the label's.
+    CHECK_FALSE(describe(check).labeledBy.has_value());
     CHECK(check.labeledBy() == &label);
     check.setAccessibleName("");
     CHECK(nameOf(check) == "Volume");
+    CHECK(describe(check).labeledBy == idOf(label));
     label.setText("");
     CHECK(nameOf(check) == "Own label");  // an empty name names nothing
+    CHECK_FALSE(describe(check).labeledBy.has_value());
     CHECK(check.labeledBy() == &label);
+    label.setText("Loudness");
+    CHECK(nameOf(check) == "Loudness");
+    CHECK(describe(check).labeledBy == idOf(label));
 }
 
 TEST_CASE("labeled by keeps the other overrides") {
@@ -360,6 +367,17 @@ TEST_CASE("drag label names its field") {
         drag.setTarget(&number);
         drag.remove(wb::Transition::Immediate);
         CHECK(number.labeledBy() == nullptr);
+    }
+    SUBCASE("the app's own name") {  // as a ColorPicker's channels: "R" beside a field named "Red"
+        auto& drag = f.col.add<wb::DragLabel>("R", &number);
+        CHECK(describe(number).labeledBy == idOf(drag));
+        number.setAccessibleName("Red");
+        CHECK(nameOf(number) == "Red");
+        CHECK_FALSE(describe(number).labeledBy.has_value());
+        CHECK(number.labeledBy() == &drag);
+        number.setAccessibleName("");
+        CHECK(nameOf(number) == "R");
+        CHECK(describe(number).labeledBy == idOf(drag));
     }
     SUBCASE("the app's own link, set before") {
         number.setLabeledBy(&title);

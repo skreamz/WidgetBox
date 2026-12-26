@@ -599,7 +599,8 @@ public:
     /// the label's (setAccessibleName, label() or text, whichever the label is read by), read at
     /// each description, so it follows a changed or translated text. It wins over the widget's own
     /// label() and text; a name set here with setAccessibleName wins over it, and a label with an
-    /// empty name leaves the widget its own. A hidden label, or one in another window, names its
+    /// empty name leaves the widget its own. In both cases labeledBy() still gives the label, but
+    /// screen readers are told of no relation to it (AccessInfo::labeledBy). A hidden label, or one in another window, names its
     /// control all the same. One label may name several widgets. The link is one step: the label's
     /// own link is not followed, so two widgets may name each other. Null clears it, as does
     /// destroying the label; moving either widget keeps it. The widget itself as `label` does
