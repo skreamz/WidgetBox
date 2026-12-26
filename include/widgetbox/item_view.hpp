@@ -282,7 +282,10 @@ enum class RowSizing : std::uint8_t {
 /// - Only bound rows are measured. A height is remembered, for the row wherever it moves, until its
 ///   data, its content, the width, the theme, the font or the scale changes. A row not measured
 ///   yet has an estimate, its last height or rowHeight(), so the content size and the scroll bar's
-///   thumb change while the user scrolls to new rows.
+///   thumb change while the user scrolls to new rows. After a model reset the rows' old heights are
+///   their estimates (by key, else by place), so a reset with the same data shows the same rows.
+///   Other data keeps wrong ones for the rows not shown yet: the offset is kept, and the content
+///   size is right once they were.
 /// - Corrections move no row the user was looking at. The first of these that applies decides:
 ///   a pending scrollToIndex, which keeps its target until that row and those that show with it
 ///   are measured (a scroll by the user drops it); then the bottom, where a view stays that was at
@@ -392,7 +395,9 @@ enum class RowSizing : std::uint8_t {
 ///   An accepted position shows as the indicator (part "dropIndicator": a line borderWidth thick in
 ///   its skin or background between rows or cells, the item's outline in its border colour on an
 ///   item, over its skin when it has one),
-///   drawn over the rows and cleared when the drag leaves, is cancelled or drops. The drop reads the
+///   drawn over the rows and cleared when the drag leaves, is cancelled or drops. When the rows
+///   change or scroll under a drag at rest, it moves to where the drop would go now, or is hidden
+///   when that place is refused (without asking the filter again). The drop reads the
 ///   position and the refusal again at the release (the rows may have changed since the last Move; a
 ///   place that is gone or refused now refuses the drop, without asking the filter again) and emits
 ///   dropped(event, position, action) from the drop hook; the host changes the model (with
@@ -617,9 +622,9 @@ public:
     /// and another scrollToIndex drop the request. Under ScrollArea::setSmoothScrolling the
     /// scroll animates (the keyboard's PageUp, PageDown, Home and End too; the arrows stay
     /// instant). With measured rows (RowSizing::Measured) the request lasts until the heights
-    /// around the row are known. From the first layout that carries it out it follows the row
-    /// through inserts, removals, moves and sorts; it ends, and its animation stops, when the row
-    /// is removed or a reset leaves the model without the row's key.
+    /// around the row are known. While the scroll animates or a measured request lasts, it follows
+    /// the row through inserts, removals, moves and sorts; it ends, and its animation stops, when
+    /// the row is removed or a reset leaves the model without the row's key.
     ItemView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest);
     /// The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
@@ -859,10 +864,9 @@ protected:
     /// delta > 0: keys >= first move up by delta (a model insert); delta < 0: keys in
     /// [first, first - delta) are dropped and later keys move down by -delta (a model remove).
     /// Applies to the selection, the recorded current, anchor, press and reveal keys and the bound
-    /// items' keys. Books only: the
-    /// following itemsInserted, itemsRemoved or itemsReordered announces (at most one
-    /// selectionChanged and one currentChanged); a dropped current key moves the current row as
-    /// a removal does (to the row now at its old index, clamped).
+    /// items' keys. Books only: the following itemsInserted, itemsRemoved or itemsReordered
+    /// announces (at most one selectionChanged and one currentChanged); a dropped current key
+    /// moves the current row as a removal does (to the row now at its old index, clamped).
     void shiftKeys(ItemKey first, std::int64_t delta);
     /// Books a move of the keys themselves (keys that are model rows): the keys
     /// [first, first + count) become [to, to + count), `to` counted after they left, and the

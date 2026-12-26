@@ -1329,7 +1329,8 @@ public:
     /// update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same
     /// update. After the last round, popups whose anchor a layout found out of view auto-close
     /// if it still is (see Popup), so a hook that brings the anchor back keeps its popup open.
-    /// A throwing hook propagates and round 2 does not run.
+    /// A throwing hook (or resized handler) propagates and round 2 does not run; the hooks and
+    /// resized signals after it run in the next update.
     /// Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 

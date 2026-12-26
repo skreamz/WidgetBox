@@ -631,7 +631,7 @@ public:
     /// to) once per step, columnResized once per column whose width or sizing changed, then
     /// sortChanged. The table already has its final order when the first columnMoved arrives;
     /// making the same moves in turn on a copy of the old order gives the new one. A handler
-    /// that changes the order itself ends the steps.
+    /// that changes the order itself, or adds a column, ends the steps.
     TableView& restoreLayoutState(const TableLayoutState& state);
     /// Sets the column's width (clamped to its min width) and makes it Fixed, so the width is
     /// shown, as a header drag or fitColumn does. Emits columnResized when the width or the

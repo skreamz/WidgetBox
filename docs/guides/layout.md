@@ -100,6 +100,10 @@ One motion owns the offset at a time:
   reveal and `stopFling()` stop it where it is.
 - Starting an animation stops a fling and snaps an overscroll.
 
+An animated `scrollToIndex` heads for its row, not for a fixed offset: rows inserted, removed, moved
+or sorted meanwhile move the target with the row. When the row itself is removed, or a reset leaves
+the model without its key, the animation stops where it is.
+
 The target is clamped against the content again on every frame. If the content shrinks or grows
 meanwhile, the animation follows it, and the last frame lands exactly on the target.
 

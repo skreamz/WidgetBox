@@ -636,6 +636,8 @@ files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ..
 - From `commitEdit`, emit the change you made (`rowsChanged`, `itemChanged`). If you emit `reset`
   instead, Tab goes on to the next item in a tree, whose keys last, but ends in a list or a table.
 - Text the user left unchanged ends the edit as cancelled, and `commitEdit` is not called.
+- Holding Escape on after it cancelled the edit does nothing more: a popup or dialog around the view
+  closes on the next press.
 - While `commitEdit` runs, `beginEdit` returns false. Start a follow-up edit from `editEnded`.
 - A handler of the model's own `rowsInserted`, `rowsRemoved`, `rowsMoved` or `reset` may run before
   the view has seen the change. There `beginEdit` returns false, and `commitEditor` returns false
@@ -699,7 +701,8 @@ list.setRowSizing(wb::RowSizing::Measured);
 
 - **What is measured.** The delegate's content at the row's inner width, plus the row's padding. A table row takes its tallest delegate cell, each at its column's width. Text cells do not count, so give a column whose text must fit a delegate. A row without delegate content has `rowHeight()`.
 - **When.** Once a row is bound, before it shows. The height is remembered until the row's data, its content, the width, the theme, the font or the scale changes. Content that grows later, such as an image that has loaded, resizes its row in the next update.
-- **Estimates.** A row that has never been bound counts with `rowHeight()`, so the thumb of the scroll bar changes while the user scrolls to new rows. A `setRowHeight` near the usual height keeps that small.
+- **Estimates.** A row that has never been bound counts with `rowHeight()`, so the thumb of the scroll bar changes while the user scrolls to new rows. A `setRowHeight` near the usual height keeps that small. With one far too low, the list races over the last few units of the thumb's way.
+- **After a `reset`.** The old heights serve as estimates until the rows show again, so a reset with the same data shows the same rows. With other data the offset is kept, and rows not shown yet count with the old heights at first.
 - **What stays in place.** In this order: the row of a `scrollToIndex` that is not finished, the bottom for a view scrolled to the very bottom, and otherwise the first visible row that already showed. A scroll by the user drops a pending `scrollToIndex`, and a scroll up leaves the bottom. Rows appended below do not scroll the view: call `scrollToIndex` with the last row to follow a log or a chat.
 - **`setRowHeights`** and measured rows exclude each other: the last one set wins.
 

@@ -107,7 +107,8 @@ public:
 
     /// Expands the item (recursive: and every descendant with children). An item not shown is
     /// remembered (recursive reads its subtree). From an expanding handler, expanding the item
-    /// being read is ignored.
+    /// being read is ignored. While the view is behind its model (ItemView) and the model's hasItem
+    /// answers none, the item is only remembered: a recursive call opens no descendants.
     void expand(ItemKey key, bool recursive = false);
     /// Collapses the item (recursive: and every expanded descendant, read from the model). The
     /// shown descendants leave the rows and the selection, and a current row among them moves to
