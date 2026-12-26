@@ -563,6 +563,11 @@ tree.onDropped([store](const wb::DragEvent& e, const wb::DropPosition& at, wb::D
   moves, unlike `move`'s.
 - An item inside another moved item goes with it. `moveItems` returns false, and moves nothing, for
   a target inside one of the items.
+- The cost grows with the number of separate blocks: each is a move of its own, after which every
+  view of the model updates, and a sorted table sorts again. A few blocks cost little. In a
+  list of 100 000 rows, thousands of scattered ones can take seconds, and in a sorted table a
+  hundred already do. There, rearrange the data yourself and emit one `reset`. The views then lose
+  their selection.
 - Each step emits its own `rowsMoved` or `childMoved`. If a handler inserts, removes or moves rows
   in between, `moveRows` stops there, as the rows left may be others by then. `moveItems` goes on,
   as its keys still name the same items.
@@ -604,6 +609,14 @@ std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string 
 }
 ```
 
+When a row shows more than the user may change, `editText` gives the part an edit starts from. It is
+optional: without it, or for a cell it answers `std::nullopt` for, that is the text shown.
+
+```cpp
+std::string text(std::size_t row, std::size_t) const override { return names_[row] + "  (Button)"; }
+std::optional<std::string> editText(std::size_t row, std::size_t) const override { return names_[row]; }
+```
+
 After a refusal on Enter or Tab the field stays open, marked invalid, with the message in a tooltip.
 If the user has already gone elsewhere, a refusal cancels the edit instead.
 
@@ -620,6 +633,8 @@ files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ..
 
 - The field stays with its row when rows are inserted, removed, moved or sorted around it. If the
   row itself goes, or the model is reset, the edit is cancelled.
+- From `commitEdit`, emit the change you made (`rowsChanged`, `itemChanged`). If you emit `reset`
+  instead, Tab goes on to the next item in a tree, whose keys last, but ends in a list or a table.
 - Text the user left unchanged ends the edit as cancelled, and `commitEdit` is not called.
 - While `commitEdit` runs, `beginEdit` returns false. Start a follow-up edit from `editEnded`.
 - A handler of the model's own `rowsInserted`, `rowsRemoved`, `rowsMoved` or `reset` may run before
@@ -651,7 +666,8 @@ A screen reader reads the field as named by the text its row had when the edit s
 table by the column's title (else the row's text). When that is blank the field takes the view's
 accessible name, else "Text". To name it yourself, call `setAccessibleName` on the field from
 `editStarted`; the name lasts for that edit. A screen reader can also set the text of an editable
-row or cell without the field: see [accessibility](accessibility.md).
+row or cell without the field, replacing what the field would start from: see
+[accessibility](accessibility.md).
 
 ### Rows of different heights
 
