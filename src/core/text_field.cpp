@@ -716,6 +716,21 @@ void TextField::stopBlink() {
     caretOn_ = true;
 }
 
+const TextField::LastPress& TextField::countPress(const PointerEvent& p) {
+    // The platform's or the window's count goes over the whole window, and a platform's may allow
+    // more distance: a press goes on only from the one before it when that was here and near.
+    LastPress now{p.pos, p.clicks, 1};
+    if (lastPress_ && p.clicks > 1 && p.clicks == lastPress_->clicks + 1) {
+        const Vec2 d = p.pos - lastPress_->pos;
+        if (d.x * d.x + d.y * d.y <= Window::kDoubleClickSlop * Window::kDoubleClickSlop) {
+            now.run = lastPress_->run + 1;
+            now.all = lastPress_->all && now.run == 2;
+        }
+    }
+    lastPress_ = now;
+    return *lastPress_;
+}
+
 void TextField::focusChanged(bool gained) {
     dragging_ = false;
     if (drag_) drag_->armed = false;
@@ -728,6 +743,7 @@ void TextField::focusChanged(bool gained) {
     touchDownCaret_ = kNoCaret;
     if (!gained) {
         focusedByThisDown_ = false;
+        lastPress_.reset();
         abandonComposition();
         stopBlink();
         invalidatePaint();
@@ -1000,10 +1016,11 @@ bool TextField::handlePointer(const PointerEvent& p) {
             }
             return false;
         }
-        // Every second press of a run: the third is a click again. 0 is an event nobody counted.
-        if (p.clicks > 0 && p.clicks % 2 == 0) {
+        // Every second press of a run: the third is a click again.
+        if (const LastPress press = countPress(p); press.run % 2 == 0) {
             dragging_ = false;
-            selectWordAt(stopAtX(p.pos.x));
+            if (press.all) selectAll();
+            else selectWordAt(stopAtX(p.pos.x));
             return true;
         }
         if (!password_ && anchor_ != caret_ && detail::TextDragState::canArm(p) && !isDragSource() &&

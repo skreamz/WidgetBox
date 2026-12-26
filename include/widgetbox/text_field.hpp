@@ -72,6 +72,7 @@ enum class ReturnAction : std::uint8_t {
 /// - Mouse and pen: a press puts the caret at the nearest stop and a drag selects. A double click
 ///   (PointerEvent::clicks: the platform's count, or the window's by Context::doubleClickInterval)
 ///   selects the word under it. A third press places the caret, a fourth selects the word again.
+///   Only presses in this field count, each within Window::kDoubleClickSlop of the one before it.
 /// - Touch: a touch Down is never consumed, so an enclosing ScrollArea always sees it. When this
 ///   Down gave the field its focus, the Moves are not consumed either (an enclosing ScrollArea
 ///   pans) and the caret goes where the finger lifts, unless the gesture became a pan. When the
@@ -538,6 +539,20 @@ private:
     /// pointer Down, or programmatically then), read and cleared by the next pointer Down, and
     /// cleared by any other event and by blur.
     bool focusedByThisDown_ = false;
+    /// The last primary mouse or pen press here (unset by blur), for a double click in this field.
+    struct LastPress {
+        Vec2 pos;
+        int clicks;  ///< PointerEvent::clicks: the next press goes on from it when it has one more
+        int run;     ///< counted in this field, near each other
+        bool all = false;  ///< it selected all (a NumberField's focusing click), and so does the next
+    };
+    std::optional<LastPress> lastPress_;
+    /// Counts the press in lastPress_ and gives its record.
+    const LastPress& countPress(const PointerEvent& p);
+    /// The press at `pos` with this count was a click that focused the field and selected all: a
+    /// double click that goes on from it selects all again.
+    void pressSelectedAll(Vec2 pos, int clicks) { lastPress_ = LastPress{pos, clicks, 1, true}; }
+    friend class NumberField;
     /// A touch whose Down focused the field: the caret goes where it lifts (cleared by Cancel).
     bool tapPending_ = false;
     PointerType tapType_ = PointerType::Touch;

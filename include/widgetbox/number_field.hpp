@@ -64,7 +64,8 @@ namespace wb {
 ///   horizontal travel since the press in layout units, accumulated move by move with the
 ///   multiplier of each (10 with Shift, 0.1 with Alt), rounded, snapped and clamped; each change
 ///   emits valueChanged. The release ends it with editEnded(true). A release without scrubbing
-///   focuses the field and selects all (typing).
+///   focuses the field and selects all (typing), and a double click leaves all selected. In the
+///   focused or read-only field a double click selects the word under it, as on a TextField.
 /// - speed: dragSpeed() when set (> 0), else step * 0.25 with a step, else (max - min) / 400 for
 ///   a finite range (as set), else max(|start|, 1) * 0.01, per layout unit.
 /// - Escape (cancelPointerGesture) restores the start value (valueChanged(start) when it
@@ -260,6 +261,7 @@ private:
         std::uint64_t id;
         Vec2 start;
         float lastX;
+        int clicks;  ///< the Down's PointerEvent::clicks
         bool scrubbing = false;
         bool cancelled = false;  ///< Escape: the rest of the press does nothing
     };

@@ -549,6 +549,54 @@ TEST_CASE("a TextField's double click is the event's click count") {
     }
 }
 
+TEST_CASE("a TextField's double click is two presses in it, near each other") {
+    Fixture f("hello big world");
+    auto& next = f.col.add<wb::TextField>();
+    next.setText("other text here");
+    next.layout().crossAlign = wb::Align::Start;
+    f.ctx.update(0);
+    const float x = kContentX + kCell * 7 + 1;
+    // Counted by a platform (0: by the window).
+    const auto press = [&](wb::Widget& in, float at, int clicks) {
+        const wb::Vec2 p{at, in.bounds().center().y};
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0, 0, clicks});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p});
+        f.ctx.update(0);
+    };
+    SUBCASE("the first press in a field after one in its neighbour") {
+        press(f.tf, x, 1);
+        press(next, x, 2);
+        CHECK(next.hasFocus());
+        CHECK(next.selectedText().empty());
+        CHECK(next.caret() == 7);
+        press(next, x, 3);  // the second one here
+        CHECK(next.selectedText() == "text");
+        press(f.tf, x, 4);
+        CHECK(f.tf.selectedText().empty());
+    }
+    SUBCASE("a neighbour's press between two") {
+        f.tf.focus();
+        press(f.tf, x, 1);
+        press(f.other, x, 2);
+        press(f.tf, x, 3);
+        CHECK(f.tf.selectedText().empty());
+        CHECK(f.tf.caret() == 7);
+    }
+    SUBCASE("two quick presses far apart") {
+        press(f.tf, kContentX + kCell * 2, 1);
+        press(f.tf, x, 2);
+        CHECK(f.tf.selectedText().empty());
+        CHECK(f.tf.caret() == 7);
+        press(f.tf, x, 3);
+        CHECK(f.tf.selectedText() == "big");
+    }
+    SUBCASE("two presses a little apart") {
+        press(f.tf, x, 1);
+        press(f.tf, x + 3, 2);
+        CHECK(f.tf.selectedText() == "big");
+    }
+}
+
 TEST_CASE("Tab focus selects all and a click does not") {
     Fixture f("hello");
     f.other.focus();

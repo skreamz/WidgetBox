@@ -364,7 +364,7 @@ bool NumberField::handleEvent(const Event& e) {
         if (scrubbing_ && p->action == PointerAction::Down) return p->type != PointerType::Touch;
         // Read-only: no scrub, so the press is the text field's (focus, selection).
         if (p->action == PointerAction::Down && p->button == 0 && !hasFocus() && !readOnly()) {
-            press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
+            press_ = Press{p->type, p->pointerId, p->pos, p->pos.x, p->clicks};
             detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
             return p->type != PointerType::Touch;  // a touch Down is never consumed
         }
@@ -437,7 +437,10 @@ bool NumberField::handlePress(const PointerEvent& p) {
         }
         if (holdsCapture(p) && visibleBounds().contains(p.pos)) {  // a click or a tap: typing
             focus();
-            if (hasFocus()) selectAll();
+            if (hasFocus()) {
+                selectAll();
+                if (!touch) pressSelectedAll(pr.start, pr.clicks);
+            }
         }
         return !touch;
     }
