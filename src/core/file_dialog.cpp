@@ -45,12 +45,16 @@ constexpr std::size_t kNameColumn = 0, kSizeColumn = 1, kModifiedColumn = 2;
 constexpr std::array<const char*, 3> kColumnIds{"name", "size", "modified"};
 
 // Where one of them is now (titles may be translated, columns moved): by its id, or, once a
-// host set columns of its own without that id, by what it shows.
+// host set columns of its own without that id, by what it shows (a visible column first).
 std::optional<std::size_t> findColumn(const TableView& table, std::size_t modelColumn) {
     if (const auto i = table.columnIndex(kColumnIds[modelColumn])) return i;
-    for (std::size_t i = 0; i < table.columnCount(); ++i)
-        if (table.column(i).modelColumn == modelColumn) return i;
-    return std::nullopt;
+    std::optional<std::size_t> hidden;
+    for (std::size_t i = 0; i < table.columnCount(); ++i) {
+        if (table.column(i).modelColumn != modelColumn) continue;
+        if (table.column(i).visible) return i;
+        if (!hidden) hidden = i;
+    }
+    return hidden;
 }
 
 bool isFolder(const FileInfo& e) { return e.kind == FileKind::Directory; }

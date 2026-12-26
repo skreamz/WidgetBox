@@ -805,6 +805,21 @@ TEST_CASE("a host's own columns without ids are fitted by what they show") {
     CHECK(t.column(columnIndex(t, "File")).width == doctest::Approx(t.body().bounds().w - 220));
 }
 
+TEST_CASE("a host's hidden column does not stand for the shown one of the same kind") {
+    Fixture f;
+    FileDialog& d = f.open();
+    wb::TableView& t = d.table();
+    t.setColumns({{.title = "Path", .width = 50, .visible = false, .modelColumn = 0},
+                  {.title = "File", .width = 50, .modelColumn = 0},
+                  {.title = "Bytes", .width = 50, .modelColumn = 1}});
+    d.setCardSize(wb::Size{900, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(t.column(columnIndex(t, "File")).width == doctest::Approx(t.body().bounds().w - 80));
+    CHECK(t.column(columnIndex(t, "Path")).width == doctest::Approx(50));
+}
+
+
 TEST_CASE("a column comparator copied out of the table is safe after the dialog is gone") {
     Fixture f;
     FileDialog& d = f.open();
