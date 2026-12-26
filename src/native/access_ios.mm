@@ -46,7 +46,6 @@
 
 #include <TargetConditionals.h>
 
-#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -137,22 +136,21 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 @end
 
 @interface WBAccessElement : UIAccessibilityElement
-- (void)wbSetBridge:(WBAccessBridge*)bridge node:(wb::AccessNodeId)node partsChange:(std::uint64_t)partsChange;
+- (void)wbSetBridge:(WBAccessBridge*)bridge node:(wb::AccessNodeId)node;
 @end
 
 @implementation WBAccessElement {
   __weak WBAccessBridge* _bridge;
   wb::AccessNodeId _node;
-  // The node's AccessNode::partsChange when the element was made or VoiceOver last read its label
-  // or value: an element kept from an older tree may stand for another row now, and its action is
-  // refused until it is read again.
-  std::uint64_t _partsSeen;
+  // What the element was when it was made or VoiceOver last read its label or value. Its actions go
+  // there: the row at _node may be another one by then.
+  wb::detail::AccessBinding _binding;
 }
 
-- (void)wbSetBridge:(WBAccessBridge*)bridge node:(wb::AccessNodeId)node partsChange:(std::uint64_t)partsChange {
+- (void)wbSetBridge:(WBAccessBridge*)bridge node:(wb::AccessNodeId)node {
   _bridge = bridge;
   _node = node;
-  _partsSeen = partsChange;
+  [self wbBind];
 }
 
 - (wb::Context*)wbContext {
@@ -168,27 +166,22 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
   return tree ? tree->node(_node) : nullptr;
 }
 
-- (BOOL)wbRequest:(wb::AccessAction)action at:(wb::AccessNodeId)target partsChange:(std::uint64_t)partsChange {
+// The action at what the element stands for (its binding).
+- (BOOL)wbRequest:(wb::AccessAction)action {
   wb::Context* ctx = [self wbContext];
-  return ctx && ctx->requestAccessibilityAction(target, action, {}, partsChange) ? YES : NO;
-}
-
-// What the element knows of `target`'s parts: what it last showed for a node of its own widget, else
-// (an ancestor found in the tree just now) the tree's.
-- (std::uint64_t)wbPartsChangeOf:(wb::AccessNodeId)target tree:(wb::AccessTree&)tree {
-  if (target.widget == _node.widget) return _partsSeen;
-  const wb::AccessNode* n = tree.node(target);
-  return n ? n->partsChange : 0;
+  return ctx && _binding.request(*ctx, action) ? YES : NO;
 }
 
 // The action at this element or its nearest ancestor that has it.
 - (BOOL)wbRequestUp:(wb::AccessAction)action {
   wb::Context* ctx = [self wbContext];
-  wb::AccessTree* tree = ctx ? ctx->accessibilityTree() : nullptr;
-  if (!tree) return NO;
-  const std::optional<wb::AccessNodeId> target = wb::native::detail::iosActionTarget(*tree, _node, action);
-  if (!target) return NO;
-  return [self wbRequest:action at:*target partsChange:[self wbPartsChangeOf:*target tree:*tree]];
+  return ctx && wb::native::detail::requestElementUp(*ctx, _binding, action) ? YES : NO;
+}
+
+// The element stands for what its node is now: when it is made, and when VoiceOver reads its label or
+// value.
+- (void)wbBind {
+  if (wb::Context* ctx = [self wbContext]) _binding.bind(*ctx, _node);
 }
 
 - (BOOL)isAccessibilityElement {
@@ -196,15 +189,15 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 }
 
 - (NSString*)accessibilityLabel {
+  [self wbBind];
   const wb::AccessNode* n = [self wbNode];
-  if (n) _partsSeen = n->partsChange;
   return n && !n->info.name.empty() ? nsString(n->info.name) : nil;
 }
 
 - (NSString*)accessibilityValue {
+  [self wbBind];
   const wb::AccessNode* n = [self wbNode];
   if (!n) return nil;
-  _partsSeen = n->partsChange;
   // A switch with the toggle trait and no value text: "1" while on, "0" while off.
   if (n->info.value.empty() && hasToggleTrait() && wb::native::detail::iosTraits(n->info).toggleButton)
     return n->info.states.checked ? @"1" : @"0";
@@ -236,10 +229,10 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 }
 
 - (BOOL)accessibilityActivate {
-  const wb::AccessNode* n = [self wbNode];
-  if (!n) return NO;
-  const std::optional<wb::AccessAction> action = wb::native::detail::iosActivateAction(n->info.actions);
-  return action ? [self wbRequest:*action at:_node partsChange:_partsSeen] : NO;
+  wb::Context* ctx = [self wbContext];
+  if (!ctx || !ctx->accessibilityTree()) return NO;
+  // NO makes VoiceOver tap at the element's place, where another row may be when its own is gone.
+  return wb::native::detail::pressElement(*ctx, _binding) != wb::native::detail::ElementPress::NoAction ? YES : NO;
 }
 
 // Increment or Decrement. The action runs in the next update(), after VoiceOver has read the
@@ -247,7 +240,9 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 - (void)wbAdjust:(wb::AccessAction)action {
   WBAccessBridge* bridge = _bridge;
   wb::Context* ctx = bridge ? bridge.ctx : nullptr;
-  if (ctx && [self wbRequest:action at:_node partsChange:_partsSeen]) [bridge adjustments]->adjusted(_node, ctx->time());
+  if (!ctx || ![self wbRequest:action]) return;
+  const std::optional<wb::AccessNodeId> node = _binding.node(*ctx);
+  if (node) [bridge adjustments]->adjusted(*node, ctx->time());
 }
 
 - (void)accessibilityIncrement {
@@ -268,27 +263,24 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
   return [self wbRequestUp:wb::AccessAction::Dismiss];
 }
 
-// The node's Expand, Collapse, Menu and Refresh, and those of the collapsed containers above it (which
-// are no elements), each sent to the node that has it (iosCustomActionTargets).
+// The Expand, Collapse, Menu and Refresh of what the element stands for, and those of the collapsed
+// containers above it (which are no elements), each sent to what has it (elementActions).
 - (NSArray<UIAccessibilityCustomAction*>*)accessibilityCustomActions {
   wb::Context* ctx = [self wbContext];
-  wb::AccessTree* tree = ctx ? ctx->accessibilityTree() : nullptr;
-  if (!tree) return nil;
-  const std::vector<wb::native::detail::IosCustomActionTarget> custom =
-      wb::native::detail::iosCustomActionTargets(*tree, _node);
+  if (!ctx) return nil;
+  const std::vector<wb::native::detail::ElementAction> custom = wb::native::detail::elementActions(*ctx, _binding);
   if (custom.empty()) return nil;
   NSMutableArray<UIAccessibilityCustomAction*>* out = [NSMutableArray arrayWithCapacity:custom.size()];
   __weak WBAccessElement* weakSelf = self;
-  for (const wb::native::detail::IosCustomActionTarget& c : custom) {
+  for (const wb::native::detail::ElementAction& c : custom) {
     const wb::AccessAction action = c.action;
-    const wb::AccessNodeId target = c.target;
-    const std::uint64_t partsChange = [self wbPartsChangeOf:target tree:*tree];
+    const wb::detail::AccessBinding target = c.target;
     [out addObject:[[UIAccessibilityCustomAction alloc]
                        initWithName:nsString(c.name)
                       actionHandler:^BOOL(UIAccessibilityCustomAction*) {
                         WBAccessElement* element = weakSelf;
-                        return element ? [element wbRequest:action at:target partsChange:partsChange]
-                                       : NO;
+                        wb::Context* now = element ? [element wbContext] : nullptr;
+                        return now && target.request(*now, action) ? YES : NO;
                       }]];
   }
   return out;
@@ -389,8 +381,7 @@ private:
         element = found->second;
       } else {
         element = [[WBAccessElement alloc] initWithAccessibilityContainer:view];
-        const AccessNode* n = tree.node(node);
-        [element wbSetBridge:bridge_ node:node partsChange:n ? n->partsChange : 0];
+        [element wbSetBridge:bridge_ node:node];
       }
       if (next.emplace(node, element).second) [array addObject:element];
     }

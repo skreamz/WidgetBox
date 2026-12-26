@@ -14,6 +14,7 @@
 #include "widgetbox/calendar.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/access_binding.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/scroll_area.hpp"
@@ -264,6 +265,24 @@ TEST_CASE("an action on a Calendar's cell stays on the date it was asked for") {
     CHECK(ask({2027, 1, 10}));
     f.frame();
     CHECK(cal.date() == wb::Date{2027, 1, 10});
+}
+
+TEST_CASE("a bound day of a Calendar is followed") {
+    Fixture f;
+    auto& cal = f.col.add<wb::Calendar>(wb::Date{2026, 12, 22});
+    f.activate();
+    wb::detail::AccessBinding day;
+    for (int i = 0; i < wb::Calendar::kCells; ++i)
+        if (cal.cellDate(i) == wb::Date{2026, 12, 31})
+            day.bind(f.ctx, {cal.serial(), static_cast<std::uint32_t>(i + 1)});
+    cal.setVisibleMonth(2027, 5);
+    f.frame();
+    CHECK_FALSE(day.request(f.ctx, AccessAction::Activate));
+    cal.setVisibleMonth(2027, 1);
+    cal.setFirstWeekday(3);
+    CHECK(day.request(f.ctx, AccessAction::Activate));
+    f.frame();
+    CHECK(cal.date() == wb::Date{2026, 12, 31});
 }
 
 TEST_CASE("a Calendar is a Grid of named Cells, and Activate on a cell is a click on it") {

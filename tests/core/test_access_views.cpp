@@ -15,6 +15,7 @@
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/access_binding.hpp"
 #include "widgetbox/grid_view.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/list_view.hpp"
@@ -1252,6 +1253,224 @@ TEST_CASE("rows are described again after a sort that threw") {
     f.frame();
     CHECK(f.node(f.id(0, 0)).info.name == "e");
     CHECK(f.node(f.id(1, 0)).info.name == "d");
+}
+
+// AccessBinding: what an element of macOS or iOS stands for, however long ago it was read.
+struct Bound : wb::detail::AccessBinding {
+    Fixture& f;
+    std::string name;  // as read
+    Bound(Fixture& fixture, AccessNodeId id) : f(fixture) { read(id); }
+    void read(AccessNodeId id) {
+        name = f.node(id).info.name;
+        bind(f.ctx, id);
+    }
+    std::string now() const {
+        wb::AccessInfo info;
+        return describe(f.ctx, info) ? info.name : "gone";
+    }
+    bool write(const std::string& text) const {
+        const bool asked = request(f.ctx, AccessAction::SetText, {text, 0, 0});
+        f.frame();
+        f.frame();
+        return asked;
+    }
+};
+
+TEST_CASE("a bound cell is followed through every change of the rows and columns") {
+    TableFixture f;
+    f.table.setSort(0, wb::SortOrder::Ascending);
+    f.frame();
+    f.frame();
+    const Bound b(f, f.id(1, 1));     // row b, column B
+    const Bound same(f, f.id(1, 1));  // another element on it
+    const Bound c(f, f.id(1, 2));     // the same row, column C
+    CHECK(b.name == "2");
+    const auto rowB = [&] {
+        for (const auto& row : f.model->rows)
+            if (row[0] == "b") return row;
+        return std::vector<std::string>{};
+    };
+    int step = 0;
+    // Acts before the change is described, and again after.
+    const auto follows = [&] {
+        CAPTURE(step);
+        CHECK(b.now() == rowB().at(1));
+        const std::string first = "B" + std::to_string(++step), second = "C" + std::to_string(step);
+        CHECK(b.write(first));
+        CHECK(rowB().at(1) == first);
+        CHECK(c.write(second));
+        CHECK(rowB().at(2) == second);
+        CHECK(same.now() == first);
+        // Nothing else was written.
+        for (const auto& row : f.model->rows)
+            if (row[0] != "b") CHECK((row[1] + row[2]).find_first_of("BC") == std::string::npos);
+    };
+    follows();
+    insertRow(*f.model, 3, "z");  // below
+    follows();
+    for (int i = 0; i < 3; ++i) {
+        insertRow(*f.model, 0, "0");  // above
+        f.frame();
+    }
+    follows();
+    f.table.setSort(0, wb::SortOrder::Descending);
+    follows();
+    f.table.setSort(0, wb::SortOrder::Unsorted);
+    follows();
+    std::rotate(f.model->rows.begin(), f.model->rows.end() - 1, f.model->rows.end());
+    f.model->rowsMoved.emit(f.model->rows.size() - 1, 1, 0);
+    follows();
+    f.table.moveColumn(1, 2);
+    follows();
+    f.table.setColumnVisible(0, false);
+    follows();
+    f.table.setColumnVisible(0, true);
+    // A change made while another is announced, by a handler that hears it first or last.
+    {
+        bool once = true;
+        const wb::ScopedConnection nested = f.model->rowsInserted.connect([&](std::size_t, std::size_t) {
+            if (!std::exchange(once, false)) return;
+            removeRow(*f.model, 0);
+            insertRow(*f.model, 1, "n");
+        });
+        insertRow(*f.model, 0, "m");
+        follows();
+    }
+    // Its column is hidden: refused until it is shown.
+    f.table.setColumnVisible(1, false);
+    CHECK_FALSE(c.write("no"));
+    f.table.setColumnVisible(1, true);
+    follows();
+    // The row goes, and one that reads the same comes in its place.
+    const auto was = rowB();
+    std::size_t at = 0;
+    while (f.model->rows[at][0] != "b") ++at;
+    removeRow(*f.model, at);
+    f.model->rows.insert(f.model->rows.begin() + static_cast<std::ptrdiff_t>(at), was);
+    f.model->rowsInserted.emit(at, 1);
+    CHECK(b.now() == "gone");
+    CHECK_FALSE(b.write("no"));
+    CHECK_FALSE(c.write("no"));
+    CHECK(rowB() == was);
+    CHECK_FALSE(b.node(f.ctx));
+}
+
+TEST_CASE("a bound part is what was read last") {
+    NamesFixture<wb::ListView> f;
+    Bound b(f, f.id(1));
+    f.names->insert(0, "0");
+    f.frame();
+    CHECK(b.now() == "b");
+    b.read(f.id(1));
+    CHECK(b.name == "a");
+    f.names->insert(0, "-");
+    // Read again before the change is described: the text is the old description's, and so is the row.
+    b.read(f.id(1));
+    CHECK(b.name == "a");
+    CHECK(b.write("A"));
+    CHECK(f.all() == Names{"-", "0", "A", "b", "c"});
+    // Not bound since that description: nothing it could mean is safe.
+    f.names->insert(0, "+");
+    Bound fresh(f, f.id(1));
+    CHECK(fresh.name == "0");
+    CHECK_FALSE(fresh.write("no"));
+    fresh.read(f.id(1));
+    CHECK(fresh.write("one"));
+    CHECK(f.all() == Names{"+", "one", "0", "A", "b", "c"});
+    // The view itself.
+    Bound view(f, idOf(f.view));
+    f.names->insert(0, "x");
+    CHECK(view.request(f.ctx, AccessAction::Focus));
+    f.frame();
+    CHECK(f.view.hasFocus());
+    // Its row no longer takes the action.
+    f.view.setEditable(false);
+    CHECK(fresh.now() == "one");
+    CHECK_FALSE(fresh.write("no"));
+}
+
+TEST_CASE("a bound part is gone with its rows, model, view, window and tree") {
+    SUBCASE("reset, and another model") {
+        NamesFixture<wb::ListView> f;
+        Bound b(f, f.id(1));
+        f.names->setRows({"a", "b", "c"});
+        CHECK_FALSE(b.write("no"));
+        b.read(f.id(1));
+        const auto old = f.names;
+        f.names = std::make_shared<wb::StringListModel>(Names{"a", "b", "c"});
+        f.view.setModel(f.names);
+        CHECK_FALSE(b.write("no"));
+        CHECK(f.all() == Names{"a", "b", "c"});
+        CHECK(old->at(1) == "b");
+    }
+    SUBCASE("the view, the tree") {
+        NamesFixture<wb::ListView> f;
+        const Bound b(f, f.id(1));
+        f.ctx.setScreenReaderActive(false);
+        CHECK_FALSE(b.write("no"));
+        f.ctx.setScreenReaderActive(true);
+        CHECK(b.write("B"));
+        // Asked, then destroyed before it runs.
+        CHECK(b.request(f.ctx, AccessAction::SetText, {"no", 0, 0}));
+        f.view.remove(wb::Transition::Immediate);
+        CHECK_FALSE(b.write("no"));
+        CHECK(b.now() == "gone");
+        CHECK(f.all() == Names{"a", "B", "c"});
+    }
+    SUBCASE("the window, and the Context") {
+        wb::detail::AccessBinding kept;
+        {
+            Fixture f;
+            wb::Window& other = f.ctx.createWindow({.size{200, 100}});
+            auto& list = other.root().add<wb::ListView>();
+            const auto names = std::make_shared<wb::StringListModel>(Names{"a", "b"});
+            list.setModel(names);
+            list.setEditable(true);
+            f.activate();
+            kept.bind(f.ctx, idOf(list, 2));
+            REQUIRE(kept.node(f.ctx));
+            f.ctx.destroyWindow(other);
+            CHECK_FALSE(kept.request(f.ctx, AccessAction::SetText, {"no", 0, 0}));
+            f.frame();
+            CHECK_FALSE(kept.node(f.ctx));
+            CHECK(names->at(1) == "b");
+        }
+        // Released after everything.
+    }
+}
+
+TEST_CASE("a bound part of a tree and of a table header") {
+    Fixture f;
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey a = store->add(wb::kRootItem, "a"), b = store->add(wb::kRootItem, "b");
+    auto& tree = f.win.root().add<wb::TreeView>();
+    tree.setModel(store);
+    tree.setEditable(true);
+    f.activate();
+    const Bound row(f, idOf(tree, 2));
+    REQUIRE(row.name == "b");
+    store->add(a, "a1");
+    tree.expand(a);
+    f.frame();
+    f.frame();
+    CHECK(row.write("B"));
+    CHECK(store->text(b, 0) == "B");
+
+    TableFixture t;
+    std::vector<std::string> sorted;
+    t.table.sortChanged.connect([&](std::size_t c, wb::SortOrder) { sorted.push_back(t.table.column(c).title); });
+    t.frame();
+    t.frame();
+    const Bound header(t, idOf(t.table.header(), 2));
+    REQUIRE(header.name == "B");
+    t.table.moveColumn(1, 2);
+    t.frame();
+    t.table.moveColumn(0, 1);
+    CHECK(header.request(t.ctx, AccessAction::Activate));
+    t.frame();
+    CHECK(sorted == std::vector<std::string>{"B"});
+    t.table.setColumnVisible(2, false);
+    CHECK_FALSE(header.request(t.ctx, AccessAction::Activate));
 }
 
 TEST_CASE("the text of a SetText on a row or cell is one line") {

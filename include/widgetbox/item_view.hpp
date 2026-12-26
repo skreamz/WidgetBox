@@ -1066,7 +1066,9 @@ private:
     bool settingText_ = false;  ///< inside setItemText's commitItemEdit: no edit starts or commits
     std::shared_ptr<Edit> edit_;
     std::vector<FollowedKey*> followed_;  ///< innermost last
-    std::vector<std::weak_ptr<detail::AccessPartTarget>> targets_;  ///< of queued accessibility actions
+    std::vector<std::weak_ptr<detail::AccessPartTarget>> targets_;  ///< of queued accessibility actions and
+                                                                  ///< of AccessBindings
+    std::size_t targetsSweep_ = 16;  ///< the size at which targets_ drops the released ones
     std::uint64_t partsChange_ = 0;  ///< bumped when an index or a cell may name another row or column
     /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
     /// and ends the edit of one that has none.

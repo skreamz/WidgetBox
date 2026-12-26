@@ -2190,7 +2190,12 @@ std::shared_ptr<detail::AccessPartTarget> ItemView::accessibilityPartTarget(int 
     }
     target->key = keyAt(row);
     target->second = column.value_or(0);
-    std::erase_if(targets_, [](const auto& t) { return t.expired(); });
+    // An element of the reader may hold its target for long, and many are bound at once: the released
+    // ones are dropped when the list has doubled.
+    if (targets_.size() >= targetsSweep_) {
+        std::erase_if(targets_, [](const auto& t) { return t.expired(); });
+        targetsSweep_ = std::max<std::size_t>(16, 2 * targets_.size());
+    }
     targets_.push_back(target);
     return target;
 }

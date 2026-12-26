@@ -6,6 +6,8 @@
 #include <climits>
 #include <cmath>
 
+#include <widgetbox/context.hpp>
+
 #include "utf8_decode.hpp"
 
 namespace wb::native::detail {
@@ -277,6 +279,48 @@ std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, con
 
 std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node) {
     return iosCustomActionTargets(node, [&tree](AccessNodeId n) { return tree.node(n); });
+}
+
+ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element) {
+    AccessInfo info;
+    if (!element.describe(c, info)) return ElementPress::Gone;
+    const std::optional<AccessAction> action = iosActivateAction(info.actions);
+    if (!action) return ElementPress::NoAction;
+    return element.request(c, *action) ? ElementPress::Posted : ElementPress::Gone;
+}
+
+namespace {
+
+// What an action found at node `at` goes to: the element itself, or an ancestor bound now.
+wb::detail::AccessBinding bindingAt(Context& c, const wb::detail::AccessBinding& element, AccessNodeId from,
+                                    AccessNodeId at) {
+    if (at == from) return element;
+    wb::detail::AccessBinding out;
+    out.bind(c, at);
+    return out;
+}
+
+}  // namespace
+
+bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, AccessAction action) {
+    AccessInfo info;
+    if (!element.describe(c, info)) return false;
+    if (info.actions.has(action)) return element.request(c, action);
+    const std::optional<AccessNodeId> from = element.node(c);
+    AccessTree* tree = c.accessibilityTree();
+    if (!from || !tree) return false;
+    const std::optional<AccessNodeId> at = iosActionTarget(*tree, *from, action);
+    return at && bindingAt(c, element, *from, *at).request(c, action);
+}
+
+std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element) {
+    std::vector<ElementAction> out;
+    const std::optional<AccessNodeId> from = element.node(c);
+    AccessTree* tree = c.accessibilityTree();
+    if (!from || !tree) return out;
+    for (IosCustomActionTarget& t : iosCustomActionTargets(*tree, *from))
+        out.push_back({t.action, std::move(t.name), bindingAt(c, element, *from, t.target)});
+    return out;
 }
 
 void IosAdjustments::adjusted(AccessNodeId node, double now) {

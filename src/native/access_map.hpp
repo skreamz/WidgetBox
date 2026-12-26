@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <widgetbox/accessibility.hpp>
+#include <widgetbox/detail/access_binding.hpp>
 
 namespace wb::native::detail {
 
@@ -149,6 +150,25 @@ std::optional<AccessAction> iosScrollAction(int direction);
 // dialog: the containers are not elements). Nullopt when none has it or `from` is not found.
 std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, const AccessLookup& lookup);
 std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from, AccessAction a);
+
+// ---- What the elements of macOS and iOS ask (host thread) ----
+// Such an element outlives a tree, and the number of its node may be another row's by the time
+// VoiceOver acts. It holds an AccessBinding, made with it and again when its label or value is read,
+// and asks through these: the action reaches what was read, or is refused.
+
+// The element's default action (iosActivateAction). Gone: what it stood for is, or no longer takes it;
+// nothing was asked. NoAction: it has none.
+enum class ElementPress { Posted, Gone, NoAction };
+ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element);
+// The action at the element or its nearest ancestor that has it (iosActionTarget); whether it was posted.
+bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, AccessAction action);
+// The element's custom actions (iosCustomActionTargets), each bound to what it goes to.
+struct ElementAction {
+    AccessAction action;
+    std::string name;
+    wb::detail::AccessBinding target;
+};
+std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element);
 
 // The UIAccessibilityCustomActions of a node with actions `a`: Expand "Expand", Collapse
 // "Collapse", ShowMenu "Menu" and Refresh "Refresh", in that order, those it has.

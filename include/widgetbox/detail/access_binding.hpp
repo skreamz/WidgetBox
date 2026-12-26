@@ -1,0 +1,47 @@
+#pragma once
+// Internal: what an accessibility element that outlives a tree (macOS, iOS) stands for. Shared by the
+// native module's Apple bridges and the core's tests.
+#include <cstdint>
+#include <memory>
+#include <optional>
+
+#include "widgetbox/accessibility.hpp"
+
+namespace wb {
+class Context;
+}
+
+namespace wb::detail {
+
+// The widget, or the part of one (a row, a cell, a tab, a day), that a node id named when the binding
+// was made. A part is followed through its widget's changes, as the target of a queued action is
+// (Widget::accessibilityPartTarget), so what is asked of it later reaches the row that was read,
+// whatever number that row has by then.
+//
+// Host thread only. It keeps no pointer to the widget: it answers "gone" once the row, the model, the
+// view, the window or the tree is. A copy stands for the same part. Cost: a bound row or cell is one
+// small allocation and one weak reference in its view, which moves its key along on each change of the
+// rows (a few instructions per bound part); the view drops the references of released bindings as it
+// binds new ones, so it holds at most about twice as many as are alive.
+class AccessBinding {
+public:
+    // Binds to node `id`, as the tree describes it now. A part whose widget changed since that
+    // description has no safe meaning: a binding made from the same description stays, else it is unbound
+    // (as if gone) until the next bind. May describe a part (user code), as AccessTree::node does.
+    void bind(Context& c, AccessNodeId id);
+    // The node id it has now; none when gone. Runs no user code.
+    std::optional<AccessNodeId> node(Context& c) const;
+    // Describes it as it is now into `out`; false when gone. May run user code.
+    bool describe(Context& c, AccessInfo& out) const;
+    // Context::requestAccessibilityAction for it: false when it is gone or does not list the action. A
+    // change the tree has not described yet does not matter. May run user code (its description).
+    bool request(Context& c, AccessAction action, AccessArgs args = {}) const;
+
+private:
+    AccessNodeId id_{};
+    std::shared_ptr<AccessPartTarget> target_;  // null: a widget, or a part that is its number
+    std::uint64_t partsChange_ = 0;             // the description's that it was bound from
+    bool bound_ = false;
+};
+
+}  // namespace wb::detail

@@ -41,6 +41,17 @@ public:
     static bool partsDescribed(const AccessTree& t, AccessNodeId id);
     // Binds part id.part of the owner to its item (Widget::accessibilityPartTarget); may be null.
     static std::shared_ptr<AccessPartTarget> partTarget(const AccessTree& t, AccessNodeId id);
+    // The widget of a node or part, while its node is in the tree; else null.
+    static Widget* ownerOf(const AccessTree& t, AccessNodeId id);
+    // w's Widget::accessibilityPartsChange().
+    static std::uint64_t partsChangeOf(const Widget& w);
+    // AccessBinding: the part of w a target is now, 1-based (0: gone, or past the limit).
+    static std::uint32_t partOf(const Widget& w, const AccessPartTarget& target);
+    // AccessBinding: describes part `part` (1-based, in range) of w afresh into `out`.
+    static void describePartNow(Context& c, const Widget& w, std::uint32_t part, AccessInfo& out);
+    // Posts an action (requestAccessibilityAction, AccessBinding), checked already.
+    static void postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
+                           AccessAction action, AccessArgs args);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
     // another (a Popup after its anchor, a ScreenStack after its top screen): its
     // setAccessibleName override, else its label(), else (only then) the name of a full

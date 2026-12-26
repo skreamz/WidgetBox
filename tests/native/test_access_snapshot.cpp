@@ -27,6 +27,7 @@
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/list_view.hpp>
+#include <widgetbox/tree_view.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -571,6 +572,92 @@ TEST_CASE("a snapshot is renewed when only the rows' identity changed") {
     list.invalidatePaint();
     f.frame();
     CHECK(f.snap() == kept);
+}
+
+// What the elements of macOS and iOS ask, on a list whose rows change.
+TEST_CASE("an element's actions reach the row that was read") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"a", "b"});
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 60};
+    list.setModel(names);
+    auto& ok = at(f.canvas.add<Button>("OK"), 0, 100);
+    int clicks = 0, activated = 0;
+    ItemKey key = 0;
+    ok.clicked.connect([&] { ++clicks; });
+    list.activated.connect([&](ItemKey k) {
+        key = k;
+        ++activated;
+    });
+    auto& label = at(f.canvas.add<Label>("text"), 0, 140);
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto bound = [&](AccessNodeId id) {
+        wb::detail::AccessBinding b;
+        b.bind(f.ctx, id);
+        return b;
+    };
+    const auto row = bound({list.serial(), 2}), button = bound(idOf(ok)), text = bound(idOf(label));
+    for (int i = 0; i < 40; ++i) {  // a live list
+        names->insert(0, "new");
+        names->insert(names->rowCount(), "last");
+        if (i % 2 == 0) f.frame();
+    }
+    CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Posted);
+    f.frame();
+    CHECK(activated == 1);
+    CHECK(key == 41);
+    // A scroll of the row reaches the list.
+    list.setScrollOffset({0, 0});
+    f.frame();
+    f.frame();
+    const float before = list.scrollOffset().y;
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));
+    f.frame();
+    f.frame();
+    CHECK(list.scrollOffset().y > before);
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Dismiss));
+    names->remove(41);
+    CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Gone);
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));
+    CHECK(nd::elementActions(f.ctx, row).empty());
+    f.frame();
+    CHECK(activated == 1);
+    // Widgets.
+    CHECK(nd::pressElement(f.ctx, button) == nd::ElementPress::Posted);
+    f.frame();
+    CHECK(clicks == 1);
+    CHECK(nd::pressElement(f.ctx, text) == nd::ElementPress::NoAction);
+}
+
+TEST_CASE("an element's custom actions stay with what they were listed for") {
+    Rig f;
+    auto store = std::make_shared<TreeStore>();
+    const ItemKey a = store->add(kRootItem, "a"), b = store->add(kRootItem, "b");
+    store->add(a, "a1");
+    store->add(b, "b1");
+    auto& tree = at(f.canvas.add<TreeView>(), 0, 0);
+    tree.layout().preferred = Size{200, 200};
+    tree.setModel(store);
+    f.activate();
+    f.frame();
+    f.frame();
+    wb::detail::AccessBinding row;
+    row.bind(f.ctx, {tree.serial(), 2});
+    const std::vector<nd::ElementAction> actions = nd::elementActions(f.ctx, row);
+    REQUIRE_FALSE(actions.empty());
+    REQUIRE(actions[0].action == AccessAction::Expand);
+    CHECK(actions[0].name == "Expand");
+    tree.expand(a);  // b is the third row now
+    f.frame();
+    CHECK(actions[0].target.request(f.ctx, actions[0].action));
+    f.frame();
+    CHECK(tree.isExpanded(b));
+    // Its own actions now.
+    const std::vector<nd::ElementAction> now = nd::elementActions(f.ctx, row);
+    REQUIRE_FALSE(now.empty());
+    CHECK(now[0].action == AccessAction::Collapse);
 }
 
 TEST_CASE("snapshots are published and read across threads") {

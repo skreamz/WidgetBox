@@ -15,6 +15,7 @@
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/access_binding.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/dock.hpp"
 #include "widgetbox/file_dialog.hpp"
@@ -525,6 +526,38 @@ TEST_CASE("an action on a tab stays on the tab it was asked for") {
     REQUIRE(ask(1));
     f.frame();
     CHECK(current() == "e");
+}
+
+TEST_CASE("a bound tab and a bound splitter handle are followed") {
+    Fixture f;
+    auto& bar = f.col.add<wb::TabBar>();
+    for (const char* t : {"a", "b", "c"}) bar.addTab({.text = t});
+    auto& sp = f.col.add<wb::Splitter>(wb::Orientation::Horizontal);
+    sp.layout().preferred = wb::Size{400, 100};
+    std::vector<wb::Widget*> panes;
+    for (int i = 0; i < 3; ++i) panes.push_back(&sp.add<wb::Widget>());
+    std::vector<std::size_t> moved;
+    sp.onHandleMoved([&](std::size_t h) { moved.push_back(h); });
+    sp.setSizes({130, 130, 130});
+    f.frame();
+    f.activate();
+    wb::detail::AccessBinding tab, handle;
+    tab.bind(f.ctx, partOf(bar, 2));
+    handle.bind(f.ctx, partOf(sp, 1));
+    panes[0]->remove(wb::Transition::Immediate);
+    for (int i = 0; i < 3; ++i) {
+        bar.insertTab(0, {.text = "new"});
+        f.frame();
+        bar.moveTab(1, 0);
+    }
+    CHECK(tab.request(f.ctx, AccessAction::Activate));
+    f.frame();
+    CHECK(bar.tab(bar.current().value()).text == "c");
+    CHECK(handle.request(f.ctx, AccessAction::Increment));
+    f.frame();
+    CHECK(moved == std::vector<std::size_t>{0});
+    bar.removeTab(bar.current().value());
+    CHECK_FALSE(tab.request(f.ctx, AccessAction::Activate));
 }
 
 TEST_CASE("TabBar exposes role name value states and actions") {
