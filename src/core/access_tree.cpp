@@ -712,6 +712,7 @@ void AccessBinding::bind(Context& c, AccessNodeId id) {
     if (n && !current && bound_ && id == id_ && n->partsChange == partsChange_) return;
     id_ = id;
     target_.reset();
+    listed_ = n ? n->info.actions : AccessActions{};
     bound_ = current;
     if (!current) return;
     partsChange_ = n->partsChange;
@@ -739,6 +740,22 @@ bool AccessBinding::describe(Context& c, AccessInfo& out) const {
     }
     AccessTreeBuilder::describePartNow(c, *AccessTreeBuilder::ownerOf(*t, *now), now->part, out);
     return true;
+}
+
+std::optional<AccessActions> AccessBinding::actions(Context& c) const {
+    const std::optional<AccessNodeId> now = node(c);
+    if (now && now->part == 0) {
+        const AccessNode* n = c.accessibilityTree()->node(*now);
+        return n ? std::optional(n->info.actions) : std::nullopt;
+    }
+    AccessInfo info;
+    return now && describe(c, info) ? std::optional(info.actions) : std::nullopt;
+}
+
+std::optional<AccessNodeId> AccessBinding::owner(Context& c) const {
+    const AccessTree* t = c.accessibilityTree();
+    if (!t || id_.part == 0 || !AccessTreeBuilder::ownerOf(*t, id_)) return std::nullopt;
+    return AccessNodeId{id_.widget, 0};
 }
 
 bool AccessBinding::request(Context& c, AccessAction action, AccessArgs args) const {

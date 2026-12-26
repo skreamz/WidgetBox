@@ -33,6 +33,13 @@ public:
     std::optional<AccessNodeId> node(Context& c) const;
     // Describes it as it is now into `out`; false when gone. May run user code.
     bool describe(Context& c, AccessInfo& out) const;
+    // The actions it lists now (describe's, without copying a widget's texts); none when gone.
+    std::optional<AccessActions> actions(Context& c) const;
+    // Whether what it was bound to listed the action then.
+    bool listed(AccessAction action) const { return listed_.has(action); }
+    // For a part, gone or not: the node of its widget, which outlives its rows. None when the widget is
+    // gone too, or for a binding to a widget. Runs no user code.
+    std::optional<AccessNodeId> owner(Context& c) const;
     // Context::requestAccessibilityAction for it: false when it is gone or does not list the action. A
     // change the tree has not described yet does not matter. May run user code (its description).
     bool request(Context& c, AccessAction action, AccessArgs args = {}) const;
@@ -41,6 +48,7 @@ private:
     AccessNodeId id_{};
     std::shared_ptr<AccessPartTarget> target_;  // null: a widget, or a part that is its number
     std::uint64_t partsChange_ = 0;             // the description's that it was bound from
+    AccessActions listed_;                      // the description's
     bool bound_ = false;
 };
 

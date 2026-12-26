@@ -160,9 +160,13 @@ std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from,
 // nothing was asked. NoAction: it has none.
 enum class ElementPress { Posted, Gone, NoAction };
 ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element);
-// The action at the element or its nearest ancestor that has it (iosActionTarget); whether it was posted.
+// The action at the element or its nearest ancestor that has it (iosActionTarget); whether it was
+// posted. When the element's row is gone and its widget is not, the widget and the widgets above it are
+// asked (a scroll still reaches the list, an escape the dialog around it), never another row, and not
+// for an action that the row had itself.
 bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, AccessAction action);
-// The element's custom actions (iosCustomActionTargets), each bound to what it goes to.
+// The element's custom actions (iosCustomActionTargets), each bound to what it goes to. When its row is
+// gone: those of the containers that are left, from its widget up.
 struct ElementAction {
     AccessAction action;
     std::string name;

@@ -257,23 +257,33 @@ Rect iosPointRect(Rect layout, float userScale) {
     return Rect{scaled(layout.x), scaled(layout.y), scaled(layout.w), scaled(layout.h)};
 }
 
-std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup) {
-    std::vector<IosCustomActionTarget> out;
-    const AccessNode* n = lookup(node);
-    if (!n) return out;
-    for (const IosCustomAction& c : iosCustomActions(n->info.actions))
-        out.push_back({c.action, n->id, std::string(c.name)});
+namespace {
+
+// Appends the custom actions of the collapsed containers from `from` up to the root.
+void appendContainerActions(std::vector<IosCustomActionTarget>& out, AccessNodeId from, const AccessLookup& lookup) {
     // Bounded: a malformed lookup whose parents loop ends the walk.
     constexpr int kMaxDepth = 1 << 16;
-    for (int depth = 0; depth < kMaxDepth && n->parent != AccessNodeId{}; ++depth) {
-        n = lookup(n->parent);
+    for (int depth = 0; depth < kMaxDepth && from != AccessNodeId{}; ++depth) {
+        const AccessNode* n = lookup(from);
         if (!n) break;
+        from = n->parent;
         if (!iosIsCollapsedContainer(*n)) continue;  // an element of its own: its actions are there
         for (const IosCustomAction& c : iosCustomActions(n->info.actions)) {
             std::string name = n->info.name.empty() ? std::string(c.name) : n->info.name + ": " + std::string(c.name);
             out.push_back({c.action, n->id, std::move(name)});
         }
     }
+}
+
+}  // namespace
+
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup) {
+    std::vector<IosCustomActionTarget> out;
+    const AccessNode* n = lookup(node);
+    if (!n) return out;
+    for (const IosCustomAction& c : iosCustomActions(n->info.actions))
+        out.push_back({c.action, n->id, std::string(c.name)});
+    appendContainerActions(out, n->parent, lookup);
     return out;
 }
 
@@ -282,44 +292,62 @@ std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, Acce
 }
 
 ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element) {
-    AccessInfo info;
-    if (!element.describe(c, info)) return ElementPress::Gone;
-    const std::optional<AccessAction> action = iosActivateAction(info.actions);
+    const std::optional<AccessActions> actions = element.actions(c);
+    if (!actions) return ElementPress::Gone;
+    const std::optional<AccessAction> action = iosActivateAction(*actions);
     if (!action) return ElementPress::NoAction;
     return element.request(c, *action) ? ElementPress::Posted : ElementPress::Gone;
 }
 
 namespace {
 
-// What an action found at node `at` goes to: the element itself, or an ancestor bound now.
-wb::detail::AccessBinding bindingAt(Context& c, const wb::detail::AccessBinding& element, AccessNodeId from,
-                                    AccessNodeId at) {
+// What an action found at node `at` goes to: the element itself (at node `from`, none when it is
+// gone), or an ancestor bound now.
+wb::detail::AccessBinding bindingAt(Context& c, const wb::detail::AccessBinding& element,
+                                    std::optional<AccessNodeId> from, AccessNodeId at) {
     if (at == from) return element;
     wb::detail::AccessBinding out;
     out.bind(c, at);
     return out;
 }
 
+// The tree's widgets only: a part answers with the widget that has it. What is looked for from the
+// widget of a row that is gone must not end at another row.
+AccessLookup widgetsOf(AccessTree& tree) {
+    return [&tree](AccessNodeId id) { return tree.node({id.widget, 0}); };
+}
+
 }  // namespace
 
 bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, AccessAction action) {
-    AccessInfo info;
-    if (!element.describe(c, info)) return false;
-    if (info.actions.has(action)) return element.request(c, action);
-    const std::optional<AccessNodeId> from = element.node(c);
+    if (const std::optional<AccessActions> own = element.actions(c); own && own->has(action))
+        return element.request(c, action);
     AccessTree* tree = c.accessibilityTree();
-    if (!from || !tree) return false;
-    const std::optional<AccessNodeId> at = iosActionTarget(*tree, *from, action);
-    return at && bindingAt(c, element, *from, *at).request(c, action);
+    if (!tree) return false;
+    std::optional<AccessNodeId> from = element.node(c), at;
+    if (from) {
+        at = iosActionTarget(*tree, *from, action);
+    } else {
+        // Its row is gone, the widget may not be. An action the row had was asked of the row.
+        from = element.owner(c);
+        if (!from || element.listed(action)) return false;
+        at = iosActionTarget(*from, action, widgetsOf(*tree));
+        from.reset();
+    }
+    return at && bindingAt(c, element, from, *at).request(c, action);
 }
 
 std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element) {
     std::vector<ElementAction> out;
     const std::optional<AccessNodeId> from = element.node(c);
     AccessTree* tree = c.accessibilityTree();
-    if (!from || !tree) return out;
-    for (IosCustomActionTarget& t : iosCustomActionTargets(*tree, *from))
-        out.push_back({t.action, std::move(t.name), bindingAt(c, element, *from, t.target)});
+    if (!tree) return out;
+    std::vector<IosCustomActionTarget> targets;
+    if (from) targets = iosCustomActionTargets(*tree, *from);
+    else if (const std::optional<AccessNodeId> owner = element.owner(c))
+        appendContainerActions(targets, *owner, widgetsOf(*tree));
+    for (IosCustomActionTarget& t : targets)
+        out.push_back({t.action, std::move(t.name), bindingAt(c, element, from, t.target)});
     return out;
 }
 

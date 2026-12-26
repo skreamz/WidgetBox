@@ -24,9 +24,11 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/dialog.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/list_view.hpp>
+#include <widgetbox/menu.hpp>
 #include <widgetbox/tree_view.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/widgets.hpp>
@@ -620,7 +622,7 @@ TEST_CASE("an element's actions reach the row that was read") {
     CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Dismiss));
     names->remove(41);
     CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Gone);
-    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));  // the list is still there
     CHECK(nd::elementActions(f.ctx, row).empty());
     f.frame();
     CHECK(activated == 1);
@@ -658,6 +660,197 @@ TEST_CASE("an element's custom actions stay with what they were listed for") {
     const std::vector<nd::ElementAction> now = nd::elementActions(f.ctx, row);
     REQUIRE_FALSE(now.empty());
     CHECK(now[0].action == AccessAction::Collapse);
+}
+
+namespace {
+
+// A list whose rows can be dismissed themselves.
+struct ClosableRows : ListView {
+protected:
+    void describeAccessibilityPart(int index, AccessInfo& out) const override {
+        ListView::describeAccessibilityPart(index, out);
+        out.actions.add(AccessAction::Dismiss);
+    }
+};
+
+std::vector<std::string> manyNames() { return std::vector<std::string>(40, "name"); }
+
+wb::detail::AccessBinding boundTo(Context& c, AccessNodeId id) {
+    wb::detail::AccessBinding b;
+    b.bind(c, id);
+    REQUIRE(b.node(c) == id);
+    return b;
+}
+
+}  // namespace
+
+TEST_CASE("an element whose row is gone still scrolls its list") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(manyNames());
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 60};
+    list.setModel(names);
+    int activated = 0;
+    list.activated.connect([&](ItemKey) { ++activated; });
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list.serial(), 2});
+    SUBCASE("a reset") { names->setRows(manyNames()); }
+    SUBCASE("a reset, described") {
+        names->setRows(manyNames());
+        f.frame();
+        f.frame();
+    }
+    SUBCASE("the row was dropped") { names->remove(0, 2); }
+    SUBCASE("the row was dropped, described") {
+        names->remove(0, 2);
+        f.frame();
+        f.frame();
+    }
+    CHECK_FALSE(row.node(f.ctx));
+    const float before = list.scrollOffset().y;
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));
+    f.frame();
+    f.frame();
+    const float after = list.scrollOffset().y;
+    CHECK(after > before);
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollBackward));
+    f.frame();
+    f.frame();
+    CHECK(list.scrollOffset().y < after);
+    // The row's own actions reach nothing: not the row at its number, not the list.
+    CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Gone);
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Activate));
+    CHECK_FALSE(row.request(f.ctx, AccessAction::Activate));
+    f.frame();
+    CHECK(activated == 0);
+}
+
+TEST_CASE("an element whose row is gone still escapes from the dialog around its list") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(manyNames());
+    auto& dialog = f.win.overlay().add<Dialog>("Pick");
+    ListView* list = nullptr;
+    bool closable = false;
+    SUBCASE("plain rows") { list = &dialog.add<ListView>(); }
+    SUBCASE("rows with a Dismiss of their own") {
+        list = &dialog.add<ClosableRows>();
+        closable = true;
+    }
+    list->layout().preferred = Size{200, 60};
+    list->setModel(names);
+    dialog.open();
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list->serial(), 2});
+    names->setRows(manyNames());
+    f.frame();
+    f.frame();
+    REQUIRE_FALSE(row.node(f.ctx));
+    // What was asked of the row is not asked of the dialog instead.
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::Dismiss) == !closable);
+    f.frame();
+    CHECK(dialog.isOpen() == closable);
+}
+
+TEST_CASE("an element whose row is gone keeps the custom actions of the containers above") {
+    Rig f;
+    auto store = std::make_shared<TreeStore>();
+    const ItemKey a = store->add(kRootItem, "a"), b = store->add(kRootItem, "b");
+    store->add(a, "a1");
+    store->add(b, "b1");
+    auto& menu = f.win.overlay().add<Menu>();
+    menu.addAction("Sort", [] {});
+    auto& tree = at(f.canvas.add<TreeView>(), 0, 0);
+    tree.layout().preferred = Size{200, 200};
+    tree.setAccessibleName("Files");
+    tree.setModel(store);
+    tree.setContextMenu(&menu);
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {tree.serial(), 1});
+    REQUIRE(nd::elementActions(f.ctx, row).size() == 2);  // Expand, and the tree's menu
+    store->remove(a);  // b has its number now, and can be expanded too
+    SUBCASE("before the update") {}
+    SUBCASE("described") {
+        f.frame();
+        f.frame();
+    }
+    const std::vector<nd::ElementAction> now = nd::elementActions(f.ctx, row);
+    REQUIRE(now.size() == 1);
+    CHECK(now[0].action == AccessAction::ShowMenu);
+    CHECK(now[0].name == "Files: Menu");
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Expand));
+    CHECK(now[0].target.request(f.ctx, now[0].action));
+    f.frame();
+    CHECK(menu.isOpen());
+    CHECK_FALSE(tree.isExpanded(b));
+}
+
+TEST_CASE("an element whose row is gone never reaches a row around its list") {
+    Rig f;
+    const auto inner = std::make_shared<StringListModel>(manyNames());
+    auto& outer = at(f.canvas.add<ListView>(), 0, 0);
+    outer.layout().preferred = Size{200, 200};
+    outer.setRowHeight(80);
+    outer.setDelegate({.create = [](ViewItem& item) -> Widget& { return item.add<ListView>(); }, .bind = {}});
+    outer.setModel(std::make_shared<StringListModel>(std::vector<std::string>{"one", "two"}));
+    int activated = 0;
+    outer.activated.connect([&](ItemKey) { ++activated; });
+    f.activate();
+    f.frame();
+    f.frame();
+    ViewItem* item = outer.itemAt(0);
+    REQUIRE(item != nullptr);
+    auto* list = dynamic_cast<ListView*>(item->content());
+    REQUIRE(list != nullptr);
+    list->setModel(inner);
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list->serial(), 1});
+    inner->setRows({});
+    f.frame();
+    f.frame();
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Activate));
+    // Made when the row was gone already: nothing is known of its own actions.
+    wb::detail::AccessBinding unread;
+    unread.bind(f.ctx, {list->serial(), 1});
+    CHECK_FALSE(nd::requestElementUp(f.ctx, unread, AccessAction::Activate));
+    f.frame();
+    CHECK(activated == 0);
+}
+
+TEST_CASE("an element whose list is gone reaches nothing") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(manyNames());
+    auto& dialog = f.win.overlay().add<Dialog>("Pick");
+    auto& list = dialog.add<ListView>();
+    list.layout().preferred = Size{200, 60};
+    list.setModel(names);
+    dialog.open();
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list.serial(), 2}), whole = boundTo(f.ctx, idOf(list));
+    SUBCASE("removed") { list.remove(Transition::Immediate); }
+    SUBCASE("removed after its row") {
+        names->setRows({});
+        list.remove(Transition::Immediate);
+    }
+    SUBCASE("hidden") { list.setVisible(false); }
+    f.frame();
+    f.frame();
+    for (const auto* element : {&row, &whole}) {
+        CHECK_FALSE(nd::requestElementUp(f.ctx, *element, AccessAction::ScrollForward));
+        CHECK_FALSE(nd::requestElementUp(f.ctx, *element, AccessAction::Dismiss));
+        CHECK(nd::elementActions(f.ctx, *element).empty());
+        CHECK(nd::pressElement(f.ctx, *element) == nd::ElementPress::Gone);
+    }
+    f.frame();
+    CHECK(dialog.isOpen());
 }
 
 TEST_CASE("snapshots are published and read across threads") {

@@ -1039,8 +1039,8 @@ void unwrapClass(Class cls) {
 // Refresh has no AppKit action: a custom action named "Refresh" (VoiceOver's actions menu).
 - (NSArray<NSAccessibilityCustomAction*>*)accessibilityCustomActions {
   wb::Context* ctx = wb::native::detail::mac::liveContext(_owner, _window);
-  wb::AccessInfo info;
-  if (!ctx || !_binding.describe(*ctx, info) || !info.actions.has(wb::AccessAction::Refresh)) return nil;
+  const std::optional<wb::AccessActions> actions = ctx ? _binding.actions(*ctx) : std::nullopt;
+  if (!actions || !actions->has(wb::AccessAction::Refresh)) return nil;
   __weak WBMacAccessElement* weakSelf = self;
   return @[ [[NSAccessibilityCustomAction alloc] initWithName:@"Refresh"
                                                       handler:^BOOL {
@@ -1086,12 +1086,11 @@ void unwrapClass(Class cls) {
   }
   // The actions of what the element stands for, which its setters and performers reach.
   wb::Context* ctx = wb::native::detail::mac::liveContext(_owner, _window);
-  wb::AccessInfo info;
-  if (!ctx || !_binding.describe(*ctx, info)) return NO;
-  const wb::AccessActions& actions = info.actions;
-  if (press) return wb::native::detail::iosActivateAction(actions) ? YES : NO;
+  const std::optional<wb::AccessActions> actions = ctx ? _binding.actions(*ctx) : std::nullopt;
+  if (!actions) return NO;
+  if (press) return wb::native::detail::iosActivateAction(*actions) ? YES : NO;
   if (*action == wb::AccessAction::SetSelection && !wb::native::detail::mac::textOf([self wbLive])) return NO;
-  return actions.has(*action) || (other && actions.has(*other)) ? YES : NO;
+  return actions->has(*action) || (other && actions->has(*other)) ? YES : NO;
 }
 
 @end
