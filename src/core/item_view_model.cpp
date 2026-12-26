@@ -16,6 +16,7 @@
 namespace wb {
 
 void ItemView::watchEmissions(Emissions e) {
+    endReveal();  // another model, whose keys name other rows
     // Emissions under way do not reach slots connected now, and the view reads the rows as they
     // are: they count as heard.
     for (std::size_t i = 0; i < e.size(); ++i) {

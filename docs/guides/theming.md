@@ -163,7 +163,10 @@ For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. Two
 The data view rows are pooled: a view rebinds the same row widget to other rows as it scrolls. So:
 
 - The view owns a row's tag (`inactive`, or none): a tag set on a row by other code is overwritten at the next focus change.
-- Rows have one height per view, derived from the row style's font and padding unless `setRowHeight` fixes it or `setRowHeights` gives each row its own or `setRowSizing(RowSizing::Measured)` fits each row to its content.
+- Rows have one height per view, derived from the row style's font and padding. An app can change that:
+  - `setRowHeight` fixes the height,
+  - `setRowHeights` gives each row its own,
+  - `setRowSizing(RowSizing::Measured)` fits each row to its content.
 - Rows take no `transition`: the built-in rules give them none, so a recycled row never fades from another row's look. Give `ListRow`, `TreeRow`, `TableRow` or `GridCell` a transition only if you accept that fade.
 
 ### Touch selection handles and the edit bar

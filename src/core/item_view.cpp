@@ -473,6 +473,11 @@ void ItemView::recordRevealKey() {
     if (reveal_) reveal_->key = reveal_->index < count_ ? std::optional<ItemKey>{keyAt(reveal_->index)} : std::nullopt;
 }
 
+void ItemView::endReveal() {
+    if (reveal_ && reveal_->placed) stopScrollAnimation();
+    reveal_.reset();
+}
+
 ViewItem* ItemView::boundAt(std::size_t index) const {
     if (index >= count_) return nullptr;
     for (ViewItem* it : pool_)
@@ -892,6 +897,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
+    if (reveal_ && reveal_->placed) shift(reveal_->index);
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -997,6 +1003,10 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     }
     followCheck_ = true;
     ++partsChange_;
+    if (reveal_ && reveal_->placed && reveal_->index >= first) {
+        if (reveal_->index < first + n) endReveal();
+        else reveal_->index -= n;
+    }
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -1040,7 +1050,12 @@ void ItemView::itemsReset(std::size_t newCount) {
     lastPress_.reset();
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
-    reveal_.reset();  // its row may hold other data now
+    // A pending reveal's row may hold other data now. One that is under way goes on to its key,
+    // while the model has it.
+    std::optional<std::size_t> to;
+    if (reveal_ && reveal_->placed && reveal_->key) to = indexOfKey(*reveal_->key);
+    if (to && *to < newCount) reveal_->index = *to;
+    else endReveal();
     eachFollowed([](ItemKey&, bool& gone) { gone = true; });  // so may an edit's
     followCheck_ = true;
     ++partsChange_;
@@ -1083,8 +1098,11 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (touch_ && !shift(touch_->key)) touch_.reset();
     if (dragPress_ && !shift(dragPress_->key)) dragPress_.reset();  // its row went: no drag
     if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
-    // A dropped reveal key leaves the reveal on its index.
-    if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();
+    // A dropped reveal key leaves the reveal on its index, and ends one that is under way.
+    if (reveal_ && reveal_->key && !shift(*reveal_->key)) {
+        if (reveal_->placed) endReveal();
+        else reveal_->key.reset();
+    }
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
     if (heights_)
@@ -1219,9 +1237,11 @@ void ItemView::itemsReordered(std::size_t newCount) {
     };
     refind(pending_);
     refind(touch_);
-    // A pending reveal follows its key (else it keeps its index).
-    if (reveal_ && reveal_->key)
+    // A pending reveal follows its key (else it keeps its index, or ends when it is under way).
+    if (reveal_ && reveal_->key) {
         if (const std::optional<std::size_t> i = find(*reveal_->key)) reveal_->index = *i;
+        else if (reveal_->placed) endReveal();
+    }
     recordRevealKey();
     followCheck_ = true;
     ++partsChange_;

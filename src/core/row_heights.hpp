@@ -132,7 +132,10 @@ struct ItemHeights {
         std::optional<Anchor> held;  // the row that stays, between two arranges of one update
 
         // An Auto gutter's room, kept at this viewport size until rows change (keepsGutterRoom).
+        // Estimates may have taken it: once every row is measured and they fit beside the room, it is
+        // given back, once. Rows that then overflow without it take it for good.
         bool room = false;
+        bool roomTried = false;
         Size roomFor;
         std::uint64_t changes = 0, roomChanges = 0;  // changes other than by a new width
     };

@@ -1,4 +1,5 @@
-// Scrolling over measured rows whose heights are known allocates nothing.
+// Placing measured rows whose heights are known allocates nothing, and measuring adds no allocation
+// to an update that scrolls over them.
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -46,7 +47,7 @@ struct Rig {
 
 }  // namespace
 
-TEST_CASE("scrolling measured rows that are already known allocates nothing") {
+TEST_CASE("placing measured rows that are already known allocates nothing") {
     Rig rig;
     rig.visit();
     std::size_t rows = 0;
@@ -62,16 +63,34 @@ TEST_CASE("scrolling measured rows that are already known allocates nothing") {
     place();
     CHECK(wb::test::allocations() - before == 0);
     CHECK(rows > 0);
-    // Updates that arrange the view and measure its bound rows, with no row to bind.
-    rig.list.setScrollOffset({0, 1000});
-    for (int i = 0; i < 4; ++i) {
-        rig.list.invalidateLayout();
-        rig.ctx.update(0);
-    }
-    before = wb::test::allocations();
-    for (int i = 0; i < 20; ++i) {
-        rig.list.invalidateLayout();
-        rig.ctx.update(0);
-    }
-    CHECK(wb::test::allocations() - before == 0);
+}
+
+TEST_CASE("updates that scroll over known measured rows allocate no more than with heights from the app") {
+    Rig rig;
+    rig.visit();
+    const auto count = [&](auto offset) {
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < 200; ++i) {
+            rig.list.setScrollOffset({0, offset(i)});
+            rig.ctx.update(0);
+        }
+        return wb::test::allocations() - before;
+    };
+    // Within the rows that are bound, and far, where others are bound: binding allocates in every
+    // view, measuring adds nothing to it. The first round warms up what the updates reuse.
+    const auto within = [&] { return count([](int i) { return 1000 + static_cast<float>(i % 8); }); };
+    const auto far = [&] { return count([&](int i) { return rig.offset(i); }); };
+    within();
+    const std::size_t measuredWithin = within();
+    CHECK(rig.list.scrollOffset().y == 1007);
+    far();
+    const std::size_t measuredFar = far();
+    std::vector<float> heights;
+    for (std::size_t i = 0; i < 200; ++i) heights.push_back(rig.list.itemRect(i).h);
+    rig.list.setRowHeights([&](wb::ItemKey k) { return heights[static_cast<std::size_t>(k)]; });
+    rig.ctx.update(0);
+    within();
+    CHECK(measuredWithin <= within());
+    far();
+    CHECK(measuredFar <= far());
 }

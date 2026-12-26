@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -1209,6 +1210,480 @@ TEST_CASE("no row is measured while a view is behind its model") {
     CHECK(near(list.itemRect(0).h - list.itemRect(1).h, -10));
 }
 
+// ---- A reveal that runs while rows come and go ----
+
+namespace {
+
+// Lets a smooth scroll run out.
+template <class R>
+void finish(R& f) {
+    for (int i = 0; i < 40; ++i) f.ctx.update(0.05);
+}
+
+// Starts a smooth scrollToIndex and stops the clock in the middle of it.
+void startReveal(Rig& f, std::size_t row, wb::RevealAlign align = wb::RevealAlign::Start) {
+    f.list.setSmoothScrolling(true);
+    f.list.scrollToIndex(row, align);
+    f.ctx.update(0);
+    f.ctx.update(0.03);
+    f.ctx.update(0.03);
+    REQUIRE(f.list.scrollAnimating());
+}
+
+}  // namespace
+
+TEST_CASE("a running smooth reveal follows its row") {
+    Rig f(500);
+    SUBCASE("rows inserted above") {
+        startReveal(f, 300);
+        f.model->insert(10, sizes(20));
+    }
+    SUBCASE("rows removed above") {
+        startReveal(f, 300);
+        f.model->remove(10, 20);
+    }
+    SUBCASE("rows inserted right before it") {
+        startReveal(f, 300);
+        f.model->insert(300, sizes(3));
+    }
+    SUBCASE("moved itself") {
+        startReveal(f, 300);
+        f.model->move(300, 1, 100);
+    }
+    SUBCASE("another block moved past it") {
+        startReveal(f, 300);
+        f.model->move(350, 30, 20);
+    }
+    SUBCASE("changes in several updates") {
+        startReveal(f, 300);
+        for (int i = 0; i < 4; ++i) {
+            f.model->insert(5, sizes(7));
+            f.model->remove(40, 3);
+            f.ctx.update(0.02);
+        }
+    }
+    finish(f);
+    CHECK_FALSE(f.list.scrollAnimating());
+    CHECK(near(f.topOf(300), 0));
+    f.check();
+}
+
+TEST_CASE("no reveal is left to move the view later") {
+    Rig f(500);
+    const auto quiet = [&](const std::map<int, float>& shown) {
+        finish(f);
+        CHECK(f.shown() == shown);
+        f.model->insert(f.model->rows.size(), sizes(40));
+        finish(f);
+        CHECK(f.shown() == shown);
+    };
+    SUBCASE("trimmed above until its old index is past the end") {
+        startReveal(f, 490);
+        f.model->remove(10, 20);
+        finish(f);
+        CHECK(near(f.topOf(490), 0));
+        quiet(f.shown());
+    }
+    SUBCASE("the row is removed") {
+        startReveal(f, 300);
+        f.model->remove(300, 1);
+        f.ctx.update(0);
+        CHECK_FALSE(f.list.scrollAnimating());
+        quiet(f.shown());
+    }
+    SUBCASE("a block around the row is removed") {
+        startReveal(f, 300);
+        f.model->remove(290, 30);
+        f.ctx.update(0);
+        CHECK_FALSE(f.list.scrollAnimating());
+        quiet(f.shown());
+    }
+    SUBCASE("a reset without the row") {
+        startReveal(f, 300);
+        f.model->rows.resize(250);
+        f.model->reset.emit();
+        f.ctx.update(0);
+        CHECK_FALSE(f.list.scrollAnimating());
+        quiet(f.shown());
+    }
+    SUBCASE("a reset that keeps the row") {
+        startReveal(f, 300);
+        f.model->reset.emit();
+        finish(f);
+        CHECK(near(f.topOf(300), 0));
+        quiet(f.shown());
+    }
+    SUBCASE("another model") {
+        startReveal(f, 300);
+        f.model = std::make_shared<SizeModel>();
+        f.model->insert(0, sizes(400));
+        f.list.setModel(f.model);
+        f.ctx.update(0);
+        CHECK_FALSE(f.list.scrollAnimating());
+        quiet(f.shown());
+    }
+    SUBCASE("a press stops the scroll") {
+        startReveal(f, 300);
+        wb::PointerEvent down;
+        down.action = wb::PointerAction::Down;
+        down.type = wb::PointerType::Touch;
+        down.pointerId = 1;
+        down.pos = {50, 100};
+        f.ctx.queueEvent(f.win.id(), down);
+        f.ctx.update(0);
+        REQUIRE_FALSE(f.list.scrollAnimating());
+        quiet(f.shown());
+    }
+    SUBCASE("it arrived at the end") {
+        startReveal(f, 499);
+        finish(f);
+        CHECK(f.y() == f.end());
+        quiet(f.shown());
+    }
+    SUBCASE("it arrived over rows known before") {
+        for (std::size_t i = 440; i < 500; i += 2) {
+            f.list.scrollToIndex(i, wb::RevealAlign::Start);
+            f.ctx.update(0);
+        }
+        f.wheel(-700);
+        startReveal(f, 499);
+        finish(f);
+        CHECK(f.y() == f.end());
+        quiet(f.shown());
+    }
+}
+
+// ---- An Auto gutter and estimates ----
+
+TEST_CASE("an Auto gutter gives back room that only estimates took") {
+    // Six rows, much lower than estimated.
+    Rig f(0);
+    f.list.setRowHeight(60).setScrollbarGutter(wb::ScrollbarGutter::Auto);
+    const auto wide = [&] {
+        f.ctx.update(0);
+        f.ctx.update(0);
+        REQUIRE(f.list.count() == 6);
+        CHECK(f.end() == 0);
+        CHECK(f.list.contentViewportSize().w == 300);
+        CHECK(f.list.itemRect(0).w == 300);
+        f.check();
+    };
+    SUBCASE("loaded into an empty list") {
+        f.model->insert(0, sizes(6, {14, 18, 11}));
+        wide();
+    }
+    SUBCASE("a long list cut short") {
+        f.model->insert(0, sizes(40, {14, 18, 11}));
+        f.ctx.update(0);
+        CHECK(f.list.contentViewportSize().w < 300);
+        f.model->remove(6, 34);
+        f.model->reset.emit();
+        wide();
+    }
+    SUBCASE("rows that do need it keep it") {
+        f.model->insert(0, sizes(6, {40, 50, 60}));
+        for (int i = 0; i < 4; ++i) {
+            f.ctx.update(0);
+            CHECK(f.list.contentViewportSize().w < 300);
+        }
+        f.check();
+    }
+}
+
+TEST_CASE("a table's Auto gutter gives back room that only estimates took") {
+    TableRig f(4);
+    f.win.resize({400, 260});
+    f.body().setRowHeight(120);
+    f.body().setScrollbarGutter(wb::ScrollbarGutter::Auto);
+    for (std::size_t i = 0; i < 4; ++i) f.model->rows[i].size = 20;
+    f.model->reset.emit();
+    f.ctx.update(0);
+    f.ctx.update(0);
+    f.check();
+    CHECK(f.body().contentSize().h <= f.body().bounds().h);
+    CHECK(f.body().contentViewportSize().w == f.body().bounds().w);
+}
+
+// ---- A thumb dragged to the ends of its track ----
+
+namespace {
+
+// Drags the thumb with the mouse, an update for each event, and checks that the rows that show
+// before and after move as one.
+struct ThumbDrag {
+    Rig& f;
+    float at = 0;
+    explicit ThumbDrag(Rig& rig, float from) : f(rig) { send(wb::PointerAction::Down, from); }
+    ~ThumbDrag() { send(wb::PointerAction::Up, at); }
+    ThumbDrag(const ThumbDrag&) = delete;
+    ThumbDrag& operator=(const ThumbDrag&) = delete;
+    void send(wb::PointerAction a, float y) {
+        at = y;
+        f.ctx.queueEvent(f.win.id(), pointer(a, {f.list.bounds().w - 4, y}));
+        f.ctx.update(0);
+    }
+    void to(float y) {
+        const auto before = f.shown();
+        send(wb::PointerAction::Move, y);
+        const auto after = f.shown();
+        std::optional<float> moved;
+        for (const auto& [id, top] : after) {
+            const auto it = before.find(id);
+            if (it == before.end()) continue;
+            if (moved) CHECK(near(top - it->second, *moved));
+            moved = top - it->second;
+        }
+    }
+    void slide(float y, float step = 1) {
+        while (at != y) to(y > at ? std::min(at + step, y) : std::max(at - step, y));
+    }
+    void rest() {
+        const auto shown = f.shown();
+        const float y = f.y(), end = f.end();
+        to(at);
+        CAPTURE(at);
+        CAPTURE(y);
+        CAPTURE(end);
+        CAPTURE(f.y());
+        CAPTURE(f.end());
+        for (const auto& [id, top] : shown) CHECK(near(f.topOf(id), top));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a thumb dragged over the whole track arrives at both ends") {
+    float estimate = 24;
+    std::vector<float> cycle{14};
+    std::size_t rows = 60;
+    SUBCASE("a little higher than estimated") {}
+    SUBCASE("much higher") { cycle = {50}; }
+    SUBCASE("much higher, a long list") {
+        cycle = {50, 110, 20};
+        rows = 300;
+    }
+    SUBCASE("lower") {
+        estimate = 60;
+        cycle = {14, 8};
+        rows = 300;
+    }
+    float step = 1;
+    SUBCASE("slowly") {}
+    SUBCASE("fast") { step = 23; }
+    Rig f(rows, cycle);
+    f.list.setRowHeight(estimate);
+    f.ctx.update(0);
+    {
+        ThumbDrag drag(f, 4);
+        drag.slide(197, step);
+        CHECK(f.y() > 0);
+        CHECK(f.y() == f.end());
+        f.check();
+        drag.rest();
+        CHECK(f.y() == f.end());
+        // Back in the same drag, over rows that are known now.
+        drag.slide(3, step);
+        CHECK(f.y() == 0);
+        drag.rest();
+        f.check();
+    }
+    // From the end up, over rows never seen.
+    f.list.setRowSizing(wb::RowSizing::Uniform).setRowSizing(wb::RowSizing::Measured);
+    f.scroll(1e9f);
+    f.ctx.update(0);
+    REQUIRE(f.y() == f.end());
+    ThumbDrag drag(f, 196);
+    drag.slide(2, step);
+    CHECK(f.y() == 0);
+    drag.rest();
+    CHECK(f.y() == 0);
+    f.check();
+}
+
+TEST_CASE("a thumb drag may turn round and leave the track") {
+    Rig f(300, {50, 110, 20});
+    f.ctx.update(0);
+    ThumbDrag drag(f, 4);
+    drag.slide(90);
+    const float half = f.y();
+    drag.slide(60);
+    CHECK(f.y() < half);
+    CHECK(f.y() > 0);
+    drag.rest();
+    // Past the end and back: the content waits until the pointer is over the track again.
+    drag.slide(260, 7);
+    CHECK(f.y() == f.end());
+    drag.rest();
+    drag.slide(205);
+    CHECK(f.y() == f.end());
+    drag.slide(150);
+    CHECK(f.y() < f.end());
+    CHECK(f.y() > 0);
+    f.check();
+    // The same at the start.
+    drag.slide(-40, 7);
+    CHECK(f.y() == 0);
+    drag.slide(1);
+    CHECK(f.y() == 0);
+    drag.slide(60);
+    CHECK(f.y() > 0);
+    f.check();
+}
+
+TEST_CASE("one long move of the thumb arrives at an end that lies further than thought") {
+    // Every row that comes in is higher than its estimate, and none of them was bound.
+    Rig f(300, {50, 110, 20});
+    f.ctx.update(0);
+    ThumbDrag drag(f, 4);
+    drag.to(198);
+    CHECK(f.y() == f.end());
+    f.check();
+    drag.rest();
+    CHECK(f.y() == f.end());
+    drag.to(2);
+    CHECK(f.y() == 0);
+    drag.rest();
+    // From the middle of rows never seen, up.
+    f.list.setRowSizing(wb::RowSizing::Uniform).setRowSizing(wb::RowSizing::Measured);
+    f.ctx.update(0);
+    drag.to(120);
+    drag.to(12);
+    drag.to(2);
+    CHECK(f.y() == 0);
+    drag.rest();
+    f.check();
+}
+
+TEST_CASE("a table's thumb arrives at both ends") {
+    TableRig f(200);
+    const float x = f.body().bounds().x + f.body().bounds().w - 4, top = f.body().bounds().y, h = f.body().bounds().h;
+    const auto send = [&](wb::PointerAction a, float y) {
+        f.ctx.queueEvent(f.win.id(), pointer(a, {x, top + y}));
+        f.ctx.update(0);
+    };
+    send(wb::PointerAction::Down, 4);
+    for (float y = 4; y < h - 3; y += 1) send(wb::PointerAction::Move, y);
+    send(wb::PointerAction::Move, h - 3);
+    CHECK(f.body().scrollOffset().y > 0);
+    CHECK(f.body().scrollOffset().y == f.body().contentSize().h - f.body().contentViewportSize().h);
+    f.check();
+    for (float y = h - 3; y > 3; y -= 1) send(wb::PointerAction::Move, y);
+    send(wb::PointerAction::Move, 3);
+    CHECK(f.body().scrollOffset().y == 0);
+    send(wb::PointerAction::Up, 3);
+}
+
+// "the row removed" is the last subcase of each: it returns, and doctest runs no subcase after that.
+TEST_CASE("a table's running reveal follows its row") {
+    TableRig f(400);
+    f.body().setSmoothScrolling(true);
+    const auto start = [&] {
+        f.body().scrollToIndex(300, wb::RevealAlign::Start);
+        f.ctx.update(0);
+        f.ctx.update(0.03);
+        f.ctx.update(0.03);
+        REQUIRE(f.body().scrollAnimating());
+    };
+    SUBCASE("inserts and removes") {
+        start();
+        f.model->insert(10, sizes(20));
+        f.model->remove(50, 5);
+    }
+    SUBCASE("a sort") {
+        start();
+        f.table.setSort(0, wb::SortOrder::Descending);
+    }
+    SUBCASE("a sorted table") {
+        f.table.setSort(0, wb::SortOrder::Ascending);
+        f.ctx.update(0);
+        start();
+        f.model->insert(10, sizes(20));
+        f.model->remove(50, 5);
+    }
+    SUBCASE("the row removed") {
+        start();
+        f.model->remove(300, 1);
+        f.ctx.update(0);
+        CHECK_FALSE(f.body().scrollAnimating());
+        const float y = f.body().scrollOffset().y;
+        finish(f);
+        f.model->insert(f.model->rows.size(), sizes(40));
+        finish(f);
+        CHECK(f.body().scrollOffset().y == y);
+        return;
+    }
+    finish(f);
+    CHECK(near(f.body().itemRect(f.viewRow(300)).y, f.body().bounds().y));
+    f.check();
+}
+
+TEST_CASE("a tree's running reveal follows its row") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto store = std::make_shared<wb::TreeStore>();
+    std::vector<ItemKey> top;
+    for (int i = 0; i < 300; ++i) top.push_back(store->add(wb::kRootItem, "x"));
+    for (int i = 0; i < 25; ++i) store->add(top[3], "child");
+    wb::TreeView& v = win.root().add<wb::TreeView>();
+    v.setRowHeight(24).setModel(store);
+    v.setDelegate({[](wb::ViewItem& it) -> wb::Widget& { return it.add<Block>(); },
+                   [](wb::ViewItem& it, wb::Widget& w) {
+                       const float h = 20.f + static_cast<float>(it.key() % 5) * 9;
+                       static_cast<Block&>(w).height = [h](float) { return h; };
+                       w.invalidateLayout();
+                   }});
+    v.setRowSizing(wb::RowSizing::Measured).setSmoothScrolling(true);
+    const ItemKey target = top[200];
+    const auto start = [&] {
+        ctx.update(0);
+        for (std::size_t i = 0; i < v.count(); ++i)
+            if (v.keyOfIndex(i) == target) v.scrollToIndex(i, wb::RevealAlign::Start);
+        ctx.update(0);
+        ctx.update(0.03);
+        ctx.update(0.03);
+        REQUIRE(v.scrollAnimating());
+    };
+    const auto row = [&]() -> std::optional<std::size_t> {
+        for (std::size_t i = 0; i < v.count(); ++i)
+            if (v.keyOfIndex(i) == target) return i;
+        return std::nullopt;
+    };
+    SUBCASE("expanded above") {
+        start();
+        v.expand(top[3]);
+    }
+    SUBCASE("collapsed above") {
+        v.expand(top[3]);
+        start();
+        v.collapse(top[3]);
+    }
+    SUBCASE("items removed above") {
+        start();
+        store->remove(top[5]);
+        store->remove(top[6]);
+    }
+    SUBCASE("a reset that keeps the row") {
+        start();
+        store->remove(top[5]);
+        store->reset.emit();
+    }
+    SUBCASE("the row removed") {
+        start();
+        store->remove(target);
+        ctx.update(0);
+        CHECK_FALSE(v.scrollAnimating());
+        const float y = v.scrollOffset().y;
+        for (int i = 0; i < 40; ++i) ctx.update(0.05);
+        for (int i = 0; i < 40; ++i) store->add(wb::kRootItem, "x");
+        for (int i = 0; i < 40; ++i) ctx.update(0.05);
+        CHECK(v.scrollOffset().y == y);
+        return;
+    }
+    for (int i = 0; i < 40; ++i) ctx.update(0.05);
+    REQUIRE(row());
+    CHECK(near(v.itemRect(*row()).y, 0));
+}
+
 // ---- Random changes ----
 
 namespace {
@@ -1328,5 +1803,103 @@ TEST_CASE("random changes and scrolls of measured rows never move a row that sho
                 for (const auto& [t, other] : kept) CHECK(near(f.topOf(other), t));
         }
         CHECK(checked > 100);
+    }
+}
+
+TEST_CASE("random smooth reveals of measured rows land on their row while rows come and go") {
+    for (std::uint32_t seed = 0; seed < seeds(); ++seed) {
+        CAPTURE(seed);
+        Random rnd{20261231u + seed};
+        std::vector<float> cycle;
+        for (int i = 0; i < 17; ++i) cycle.push_back(static_cast<float>(6 + rnd(100)));
+        Rig f(300, cycle);
+        f.list.setSmoothScrolling(true);
+        const auto some = [&](std::size_t n) {
+            std::vector<float> out;
+            for (std::size_t i = 0; i < n; ++i) out.push_back(static_cast<float>(6 + rnd(100)));
+            return out;
+        };
+        int landed = 0;
+        for (int round = 0; round < 40; ++round) {
+            CAPTURE(round);
+            if (f.model->rows.size() < 150) f.model->insert(rnd(100), some(150));
+            finish(f);
+            const std::size_t row = rnd(f.model->rows.size());
+            const int id = f.model->rows[row].id;
+            const wb::RevealAlign align = std::array{wb::RevealAlign::Start, wb::RevealAlign::Center, wb::RevealAlign::End,
+                                                     wb::RevealAlign::Nearest}[rnd(4)];
+            const auto alive = [&] { return f.rowOf(id) < f.model->rows.size(); };
+            f.list.scrollToIndex(row, align);
+            f.ctx.update(0);
+            for (int i = 0; i < 12 && alive(); ++i) {
+                f.ctx.update(static_cast<double>(rnd(4)) * 0.01);
+                if (!f.list.scrollAnimating()) break;  // it is there: nothing holds the row any more
+                const std::size_t kind = rnd(5);
+                const std::size_t count = f.model->rows.size();
+                if (kind == 0) f.model->insert(rnd(count + 1), some(1 + rnd(12)));
+                if (kind == 1) f.model->remove(rnd(count - 12), 1 + rnd(12));
+                if (kind == 2) f.model->move(rnd(count - 12), 1 + rnd(12), rnd(count - 12));
+            }
+            const bool lands = alive();
+            f.ctx.update(0);
+            const auto shown = f.shown();
+            finish(f);
+            CHECK_FALSE(f.list.scrollAnimating());
+            f.check();
+            if (lands) {
+                ++landed;
+                const wb::Rect r = f.list.itemRect(f.rowOf(id));
+                CAPTURE(r.y);
+                CAPTURE(r.h);
+                const float want = align == wb::RevealAlign::Start    ? 0
+                                   : align == wb::RevealAlign::Center ? (200 - r.h) / 2
+                                                                      : 200 - r.h;
+                if (align == wb::RevealAlign::Nearest) CHECK((r.y > -0.02f && r.y + r.h < 200.02f));
+                else CHECK((near(r.y, want) || (r.y > want && f.y() == f.end()) || (r.y < want && f.y() == 0)));
+            } else {
+                CHECK(f.shown() == shown);
+            }
+            // Nothing is left of it.
+            const auto rest = f.shown();
+            f.model->insert(f.model->rows.size(), some(20));
+            finish(f);
+            CHECK(f.shown() == rest);
+        }
+        CHECK(landed > 10);
+    }
+}
+
+TEST_CASE("random thumb drags of measured rows arrive at the ends and never jump") {
+    for (std::uint32_t seed = 0; seed < seeds(); ++seed) {
+        CAPTURE(seed);
+        Random rnd{20270101u + seed};
+        for (int round = 0; round < 6; ++round) {
+            CAPTURE(round);
+            std::vector<float> cycle;
+            for (int i = 0; i < 13; ++i) cycle.push_back(static_cast<float>(6 + rnd(120)));
+            Rig f(40 + rnd(400), cycle);
+            f.list.setRowHeight(static_cast<float>(15 + rnd(100)));
+            f.ctx.update(0);
+            if (f.end() < 100) continue;
+            const bool down = rnd(2) == 0;
+            if (!down) f.scroll(1e9f);
+            f.ctx.update(0);
+            ThumbDrag drag(f, down ? 4.f : 196.f);
+            // A few turns, then the one end and the other.
+            for (std::size_t i = rnd(4); i > 0; --i) {
+                drag.slide(static_cast<float>(rnd(240)) - 20, static_cast<float>(1 + rnd(20)));
+                drag.rest();
+            }
+            f.check();
+            drag.slide(down ? 198.f : 2.f, static_cast<float>(1 + rnd(20)));
+            CHECK(f.y() == (down ? f.end() : 0.f));
+            drag.rest();
+            CHECK(f.y() == (down ? f.end() : 0.f));
+            f.check();
+            drag.slide(down ? 2.f : 198.f, static_cast<float>(1 + rnd(20)));
+            CHECK(f.y() == (down ? 0.f : f.end()));
+            drag.rest();
+            f.check();
+        }
     }
 }

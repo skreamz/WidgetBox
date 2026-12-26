@@ -606,7 +606,10 @@ public:
     /// user scroll (wheel, keys, a pan, ScrollArea::autoScroll), setScrollOffset, a model reset
     /// and another scrollToIndex drop the request. Under ScrollArea::setSmoothScrolling the
     /// scroll animates (the keyboard's PageUp, PageDown, Home and End too; the arrows stay
-    /// instant).
+    /// instant). With measured rows (RowSizing::Measured) the request lasts until the heights
+    /// around the row are known. From the first layout that carries it out it follows the row
+    /// through inserts, removals, moves and sorts; it ends, and its animation stops, when the row
+    /// is removed or a reset leaves the model without the row's key.
     ItemView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest);
     /// The item bound to that row, when it is materialised (else null).
     ViewItem* itemAt(std::size_t index) const;
@@ -912,7 +915,7 @@ protected:
     /// A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
     void userScrolled() override;
     /// setScrollOffset drops a pending scrollToIndex.
-    void dropPendingReveals() override { reveal_.reset(); }
+    void dropPendingReveals() override { endReveal(); }
     /// setScrollOffset: that offset stays, not the first visible row (setRowHeights, RowSizing).
     void offsetRequested() override;
     void afterLayout() override;
@@ -1238,6 +1241,8 @@ private:
     /// From afterLayout: measures the rows just bound and binds the ones that brings into view.
     /// User code.
     void measureBoundRows();
+    /// Whether no row counts with an estimate.
+    bool allMeasured() const;
     /// Whether every row in range has an item with its content.
     bool rangeBound() const;
     /// The first use of the measuring books in an update: how the view was before it.
@@ -1258,6 +1263,8 @@ private:
     /// Marks the pending reveal done once the rows around it are measured.
     void checkReveal();
     void dropDoneReveal();
+    /// A last step that did not move the view asks for no layout, which a pending reveal needs.
+    void scrollAnimationEnded() override;
     bool keepsGutterRoom(Size viewport) const override;
 
     std::shared_ptr<detail::ItemHeights> heights_;  ///< null: uniform rows, and nothing per row
@@ -1428,7 +1435,9 @@ private:
         // Of a view that measures its rows, which places it again until the heights are known:
         std::optional<RevealAlign> side{};  ///< Nearest: the end it came to
         bool started = false;               ///< an arrange placed it, or started the animation
-        bool placed = false;                ///< the last arrange left the row where it was asked
+        bool placed = false;                ///< an arrange has carried it out: it follows its row now
+        bool moving = false;                ///< its animation ran after the last arrange, toward `heading`
+        Vec2 heading{};
         bool done = false;                  ///< carried out; only this update still keeps to it
     };
     std::optional<Reveal> reveal_;
@@ -1436,6 +1445,9 @@ private:
     Vec2 revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const;
     /// Records the reveal's key from its index (inserts and removes keep the index).
     void recordRevealKey();
+    /// Drops the pending reveal. One that is under way (Reveal::placed) takes its animation along,
+    /// so that nothing of it moves the view later. Runs no user code.
+    void endReveal();
     std::uint64_t gen_ = 0;  ///< bumped by every bookkeeping change and pool reset
     bool binding_ = false;
 };

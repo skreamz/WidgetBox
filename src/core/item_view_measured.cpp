@@ -147,6 +147,12 @@ void ItemView::beginMeasuring() {
     m.before = m.stamp;
     m.bottom = m.bottomNow;
     m.top = m.topNow;
+    // A thumb dragged to an end of its track asks for that end, wherever it turns out to be.
+    if (const int end = thumbDragEnd(); end != 0) {
+        const float y = pendingScrollOffset().y;
+        if (end < 0 && !(y > 0)) m.top = true;
+        if (end > 0 && y >= contentSize().h - contentViewportSize().h) m.bottom = true;
+    }
     m.askedNow = false;
     m.held.reset();
     dropDoneReveal();
@@ -154,6 +160,14 @@ void ItemView::beginMeasuring() {
 
 void ItemView::dropDoneReveal() {
     if (reveal_ && reveal_->done) reveal_.reset();
+    if (!reveal_ || !reveal_->moving || scrollAnimating()) return;
+    // Its animation is over. Short of the end something else stopped it (a press): it is over too.
+    reveal_->moving = false;
+    if (scrollOffset() != clampOffset(reveal_->heading)) reveal_.reset();
+}
+
+void ItemView::scrollAnimationEnded() {
+    if (measuresRows() && reveal_) requestAfterLayout();  // checkReveal()
 }
 
 void ItemView::heightsWillChange() {
@@ -218,7 +232,7 @@ void ItemView::measureForArrange(Rect r) {
     const bool gutter = scrollbarGutter() == ScrollbarGutter::Auto;
     const Size size{r.w, r.h};
     if (gutter && (m.roomFor != size || m.roomChanges != m.changes)) {
-        m.room = false;
+        m.room = m.roomTried = false;
         m.roomFor = size;
         m.roomChanges = m.changes;
     }
@@ -243,10 +257,22 @@ void ItemView::measureForArrange(Rect r) {
         }
         const bool again = measureRows();  // user code
         changed = changed || again;
-        if (heights_ != h || !again || !gutter) break;  // only an Auto gutter's room follows heights
+        if (heights_ != h || !gutter) break;  // only an Auto gutter's room follows heights
+        const bool back = m.room && !m.roomTried && h->index.total() <= static_cast<double>(v.h) && allMeasured();
+        if (back) {
+            m.room = false;
+            m.roomTried = true;
+        }
+        if (!again && !back) break;
     }
     // The content's height may be the view's own: what is around it is laid out again.
     if (changed) invalidateLayout();
+}
+
+bool ItemView::allMeasured() const {
+    const ItemHeights& h = *heights_;
+    return std::all_of(h.rows.begin(), h.rows.end(),
+                       [&](const ItemHeights::Row& r) { return r.measuredIn == h.measure->gen; });
 }
 
 bool ItemView::revealRow(Rect r) {
@@ -282,6 +308,7 @@ bool ItemView::revealRow(Rect r) {
         setArrangeOffset(off);
     }
     rv.started = rv.placed = true;
+    rv.heading = off;
     return true;
 }
 
@@ -314,7 +341,8 @@ void ItemView::rowsArranged() {
     m.stick = false;
     m.topNow = !(y > 0);
     m.bottomNow = content.h > view.h && y >= end;
-    if (std::exchange(m.changed, false)) rebaseThumbDrag();
+    rebaseThumbDrag(std::exchange(m.changed, false));
+    if (reveal_) reveal_->moving = reveal_->started && scrollAnimating();
     noteShownRows();
     checkReveal();
 }

@@ -192,6 +192,7 @@ bool ScrollArea::tick(float dt) {
         if (done) {
             anim_.reset();
             applyOffset(to);
+            scrollAnimationEnded();
         } else {
             const float e = a.ease(a.elapsed / a.seconds);
             applyOffset(a.from + (to - a.from) * e);
@@ -485,10 +486,30 @@ void ScrollArea::shiftArrangeOffset(Vec2 offset, Vec2 by) {
     if (dragAxis_ >= 0) dragStartOffset_ += axisOf(by, dragAxis_);
 }
 
-void ScrollArea::rebaseThumbDrag() {
-    if (dragAxis_ != 1) return;
-    dragStart_ = dragAt_;
+void ScrollArea::rebaseThumbDrag(bool changed) {
+    Bar b;
+    if (dragAxis_ != 1 || !bar(1, b) || (!changed && b.range == dragRange_)) return;
+    // A pointer past an end of the track scrolls again once it is back over it.
+    const float first = b.track.y + dragBefore_, last = std::max(first, b.track.y + b.track.h - dragAfter_);
+    dragStart_ = std::clamp(dragAt_, first, last);
     dragStartOffset_ = offset_.y;
+    dragRange_ = b.range;
+    dragRebased_ = true;
+}
+
+float ScrollArea::rebasedDragOffset(float at, const Bar& b) const {
+    const float first = b.track.y + dragBefore_, last = b.track.y + b.track.h - dragAfter_;
+    if (at <= first) return 0;
+    if (at >= last) return b.range;
+    if (at >= dragStart_) return dragStartOffset_ + (at - dragStart_) / (last - dragStart_) * (b.range - dragStartOffset_);
+    return dragStartOffset_ - (dragStart_ - at) / (dragStart_ - first) * dragStartOffset_;
+}
+
+int ScrollArea::thumbDragEnd() const {
+    Bar b;
+    if (dragAxis_ != 1 || !bar(1, b)) return 0;
+    if (dragAt_ <= b.track.y + dragBefore_) return -1;
+    return dragAt_ >= b.track.y + b.track.h - dragAfter_ ? 1 : 0;
 }
 
 void ScrollArea::bendScrollAnimation(Vec2 target) {
@@ -1026,6 +1047,10 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 dragId_ = p.pointerId;
                 dragStart_ = dragAt_ = at;
                 dragStartOffset_ = axisOf(offset_, axis);
+                dragBefore_ = at - axisOf({b.thumb.x, b.thumb.y}, axis);
+                dragAfter_ = (axis ? b.thumb.h : b.thumb.w) - dragBefore_;
+                dragRange_ = b.range;
+                dragRebased_ = false;
             } else {
                 const float page = pageAmount(axis);
                 const float thumbStart = axis ? b.thumb.y : b.thumb.x;
@@ -1049,7 +1074,8 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             const float travel = dragAxis_ ? b.track.h - b.thumb.h : b.track.w - b.thumb.w;
             if (!(travel > 0)) return true;
             Vec2 next = offset_;
-            setAxis(next, dragAxis_, dragStartOffset_ + (axisOf(p.pos, dragAxis_) - dragStart_) * b.range / travel);
+            if (dragRebased_) next.y = rebasedDragOffset(p.pos.y, b);
+            else setAxis(next, dragAxis_, dragStartOffset_ + (axisOf(p.pos, dragAxis_) - dragStart_) * b.range / travel);
             userScroll(next);
             return true;
         }
