@@ -206,6 +206,13 @@ TEST_CASE("test driver click count and buttons") {
     field.setText("incomprehensibilities");
 
     SUBCASE("two clicks are not a double click") {
+        f.ui.click(field);
+        f.ui.click(field);
+        CHECK(field.hasFocus());
+        CHECK(field.selectedText().empty());
+        CHECK(f.ctx.time() == 0);
+    }
+    SUBCASE("nor in a TextEdit") {
         auto& edit = f.canvas.add<wb::TextEdit>();
         place(edit, {20, 100, 200, 80});
         edit.setText("incomprehensibilities");
@@ -218,12 +225,6 @@ TEST_CASE("test driver click count and buttons") {
         CHECK(edit.selectedText().empty());
         f.ui.doubleClick(word);
         CHECK(edit.selectedText() == "incomprehensibilities");
-        // A TextField counts its presses itself, by Context::time().
-        f.ui.click(field);
-        f.ui.wait(0.5);
-        f.ui.click(field);
-        CHECK(field.hasFocus());
-        CHECK(field.selectedText().empty());
     }
     SUBCASE("a double click selects the word") {
         f.ui.doubleClick(field);
@@ -251,6 +252,23 @@ TEST_CASE("test driver click count and buttons") {
         f.ui.click(item);
         CHECK(chosen == 1);
         CHECK_FALSE(menu.isOpen());
+    }
+    SUBCASE("a click outside an open menu only closes it") {
+        auto& menu = f.win.overlay().add<wb::Menu>();
+        int chosen = 0, clicks = 0;
+        menu.addAction("Rename", [&] { ++chosen; });
+        auto& file = f.canvas.add<wb::Button>("File");
+        place(file, {20, 100, 60, 30});
+        file.setContextMenu(&menu);
+        auto& b = f.button("Save", {300, 20, 80, 30}, clicks);
+        f.ui.rightClick(file);
+        REQUIRE(menu.isOpen());
+        f.ui.click(b);
+        CHECK_FALSE(menu.isOpen());
+        CHECK(clicks == 0);
+        CHECK(chosen == 0);
+        f.ui.click(b);
+        CHECK(clicks == 1);
     }
     SUBCASE("the primary modifier") {
         auto& r = f.canvas.add<Recorder>();
@@ -358,9 +376,29 @@ TEST_CASE("test driver waits for a moving target") {
         int clicks = 0;
         auto& b = f.button("Comet", {20, 20, 80, 30}, clicks);
         f.ctx.animator().start(b, std::make_shared<const wb::Animation>(slideIn(0.7f, -1)));
-        CHECK(errorOf([&] { f.ui.click(b); }).starts_with("Comet is still moving after 2 s"));
-        CHECK(clicks == 0);
+        f.ui.click(b);  // where it is after 2 s
+        CHECK(clicks == 1);
         CHECK(f.ctx.time() == doctest::Approx(2));
+        auto& over = f.canvas.add<wb::Panel>();
+        place(over, {0, 0, 400, 300});
+        CHECK(errorOf([&] { f.ui.click(b); }) == "Comet is covered by Panel");
+        CHECK(clicks == 1);
+    }
+    SUBCASE("one that pulses for ever") {
+        int clicks = 0;
+        auto& b = f.button("Play", {100, 100, 80, 30}, clicks);
+        wb::animate(b).scale(1, 1.2f).duration(0.35f).repeat(-1).yoyo().start();
+        f.ui.click(b);
+        CHECK(clicks == 1);
+        CHECK(f.ctx.time() == doctest::Approx(2));
+    }
+    SUBCASE("one that pulses below the fold of a smooth ScrollArea") {
+        Scrolled s;
+        s.area.setSmoothScrolling(true);
+        wb::animate(*s.buttons[26]).scale(1, 1.1f).duration(0.35f).repeat(-1).yoyo().start();
+        s.ui.click(*s.buttons[26]);
+        CHECK(s.clicks[26] == 1);
+        CHECK_FALSE(s.area.scrollAnimating());
     }
 }
 
@@ -453,6 +491,24 @@ TEST_CASE("test driver drags") {
         CHECK(from.pointers.back().action == wb::PointerAction::Up);
         CHECK(from.pointers.back().pos.x == doctest::Approx(150));
         CHECK(from.pointers.back().pos.y == doctest::Approx(115));
+    }
+    SUBCASE("to a widget under what is dragged") {
+        // A floating window over its target: its other parts cover the target, and go with the drag.
+        Fixture f;
+        auto& to = f.canvas.add<wb::Button>("Dock");
+        place(to, {60, 80, 60, 30});
+        auto& floating = f.canvas.add<wb::Panel>();
+        place(floating, {20, 20, 200, 150});
+        auto& inside = floating.add<wb::Canvas>();
+        auto& bar = inside.add<Recorder>();
+        place(bar, {0, 0, 100, 20});
+        f.ctx.update(0);
+        REQUIRE(f.win.widgetAt({90, 95}) != &to);
+        f.ui.drag(bar, to);
+        REQUIRE_FALSE(bar.pointers.empty());
+        CHECK(bar.pointers.back().action == wb::PointerAction::Up);
+        CHECK(bar.pointers.back().pos.x == doctest::Approx(90));
+        CHECK(bar.pointers.back().pos.y == doctest::Approx(95));
     }
     SUBCASE("to a covered widget") {
         Fixture f;

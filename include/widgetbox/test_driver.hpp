@@ -82,15 +82,13 @@ struct TestDrag {
 /// @endcode
 ///
 /// - **Acting on a widget is what a user could do.** The call scrolls it into view, waits for it to
-///   stop moving, and uses the centre of the part that shows. When the widget is hidden, disabled,
-///   empty or covered, or still moves after 2 seconds, the call throws a TestDriverError that says
-///   so. A point or an area is used as it is.
+///   stop moving, and uses the centre of the part that shows. One that never stops (a pulsing
+///   button) is used where it is after 2 seconds. When the widget is hidden, disabled, empty or
+///   covered, the call throws a TestDriverError that says so. A point or an area is used as it is.
 /// - **Input takes no time.** Each event gets an update of 0 seconds. Time passes only in wait and
 ///   waitUntil, and while a target moves, in frames of 1/60 s. It is Context::time(), so nothing
 ///   sleeps.
 /// - Two calls of click are two single clicks, however close: use doubleClick for a double click.
-///   Only a TextField counts by the time between them (TextField::kDoubleClickSeconds): call
-///   wait(0.5) between two clicks on one.
 /// - While a menu or another popup that closes by itself is open, a click outside it only closes
 ///   it, as a user's does.
 /// - Modifiers::primary in a call means Cmd with Context::appleModifiers(), else Ctrl.
@@ -165,7 +163,7 @@ private:
     Window& window() const;
     Widget& widgetOf(const TestTarget& at) const;
     Vec2 aim(const TestTarget& at, Aim how);
-    void settle(const TestTarget& at);
+    bool settle(const TestTarget& at, bool scrollsOnly = false);
     Vec2 shownPoint(const TestTarget& at) const;
     void checkReached(const TestTarget& at, Vec2 p, const Widget* dragged = nullptr) const;
     void checkNotHeld() const;

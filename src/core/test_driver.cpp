@@ -77,12 +77,12 @@ void checkEnabled(const Widget& w) {
     throw TestDriverError(nameOf(w) + " is disabled, because " + nameOf(*off) + " around it is disabled");
 }
 
-// Whether a scroll, a fling or an animation is running that may move w.
-bool moving(const Widget& w) {
+// Whether a ScrollArea around w is scrolling by itself.
+bool scrolling(const Widget& w) {
     for (const Widget* x = w.parent(); x; x = x->parent())
         if (const auto* s = dynamic_cast<const ScrollArea*>(x); s && (s->flinging() || s->scrollAnimating()))
             return true;
-    return detail::mayMove(w);
+    return false;
 }
 
 // Whether w or an ancestor ticks (Widget::startTicking), which moves it if at all in the next frame.
@@ -143,8 +143,9 @@ Widget& TestDriver::widgetOf(const TestTarget& at) const {
     return *w;
 }
 
-// Runs updates until the target stays where it is: of 0 s, then frames while something moves it.
-void TestDriver::settle(const TestTarget& at) {
+// Runs updates until the target stays where it is: of 0 s, then frames while something moves it, 2 s
+// at most; false when it still moves then. `scrollsOnly`: waits for scrolling alone, for such a one.
+bool TestDriver::settle(const TestTarget& at, bool scrollsOnly) {
     Rect was = drawnRect(widgetOf(at));
     bool moved = false;
     // The second one only when the first laid it out elsewhere.
@@ -155,19 +156,19 @@ void TestDriver::settle(const TestTarget& at) {
         was = now;
     }
     bool look = ticks(widgetOf(at));
-    for (int i = 0; moved || look || moving(widgetOf(at)); ++i) {
-        if (i == kSettleFrames) {
-            if (!moved) return;  // the animation does not move it after all
-            throw TestDriverError(nameOf(widgetOf(at)) +
-                                  " is still moving after 2 s: stop its animation "
-                                  "(Context::setReducedMotionOverride) or give a point");
-        }
+    const auto wait = [&] {
+        const Widget& w = widgetOf(at);
+        return scrolling(w) || (!scrollsOnly && (moved || look || detail::mayMove(w)));
+    };
+    for (int i = 0; wait(); ++i) {
+        if (i == kSettleFrames) return false;
         frame(kFrame);
         const Rect now = drawnRect(widgetOf(at));
         moved = !(now == was);
         was = now;
         look = false;
     }
+    return true;
 }
 
 // The centre of the part of the widget that shows; a point as it is.
@@ -196,11 +197,11 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
         if (how == Aim::Act) checkEnabled(w);
         if (w.bounds().empty()) throw TestDriverError(nameOf(w) + " has no size");
     };
-    settle(at);
+    const bool rests = settle(at);
     check();
     if (how != Aim::Held) {
         widgetOf(at).scrollIntoView();
-        settle(at);
+        settle(at, !rests);
         check();
     }
     const Vec2 p = shownPoint(at);
