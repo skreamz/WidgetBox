@@ -203,6 +203,11 @@ protected:
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    std::uint64_t accessibilityPartsChange() const override { return tabsChange_; }
+    std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int index) override;
+    int accessibilityPartOfTarget(const detail::AccessPartTarget& target) const override;
+    /// @endcond
     std::span<const std::string_view> styleParts() const override;
     bool focusOnPress() const override { return false; }
     bool cancelPointerGesture() override;
@@ -290,6 +295,7 @@ private:
     std::optional<std::size_t> insert_;
     std::optional<Press> press_;
     std::uint64_t nextId_ = 1;
+    std::uint64_t tabsChange_ = 1;  ///< bumped when an index may name another tab
     float scroll_ = 0;
     float laidOutWidth_ = -1;
     bool overflowing_ = false;

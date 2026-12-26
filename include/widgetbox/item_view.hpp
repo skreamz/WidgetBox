@@ -32,14 +32,6 @@ class TextField;
 /// @cond WB_INTERNAL
 namespace detail {
 class ItemEditor;
-/// The row or cell a queued accessibility action was asked for. The view keeps the key on its row's
-/// data, as an open edit's.
-struct AccessPartTarget {
-    ItemKey key = 0;
-    std::size_t column = 0;  ///< a cell's: the lasting name of its column
-    bool cell = false;
-    bool gone = false;  ///< its row went
-};
 }  // namespace detail
 /// @endcond
 

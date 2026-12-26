@@ -217,7 +217,7 @@ void TableBody::sortRows() {
     const std::shared_ptr<ListModel> m = model_;
     std::vector<std::size_t> order(n);
     for (std::size_t i = 0; i < n; ++i) order[i] = i;
-    {
+    try {
         if (less) {
             if (descending)
                 std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return less(b, a); });
@@ -237,6 +237,14 @@ void TableBody::sortRows() {
         }
         // A model change (or another sort) inside the user code above sorted again already.
         if (modelGen_ != gen || !sorted_) return;
+    } catch (...) {
+        // The changes are booked: the view shows (and describes) the rows in the order they have now,
+        // so a row on screen is the one its key names. The next change sorts them.
+        if (modelGen_ == gen && sorted_) {
+            sortOwed_ = true;
+            itemsReordered(n);  // user code
+        }
+        throw;
     }
     std::vector<std::size_t> inverse(n);
     for (std::size_t v = 0; v < n; ++v) inverse[order[v]] = v;
@@ -1242,6 +1250,7 @@ void TableView::widthsChanged() {
 
 void TableView::structureChanged() {
     layoutColumns(viewportW_);
+    ++header_->columnsChange_;
     body_->columnsRestructured();
     header_->invalidateLayout();
     header_->invalidatePaint();

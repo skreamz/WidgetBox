@@ -265,6 +265,13 @@ void Splitter::arrange(Rect r) {
         }
     }
     panes_.assign(panes.begin(), panes.end());
+    // By serial: a new pane may have the address of one that went.
+    if (!std::equal(panes.begin(), panes.end(), paneSerials_.begin(), paneSerials_.end(),
+                    [](const Widget* pane, std::uint64_t serial) { return pane->serial() == serial; })) {
+        paneSerials_.clear();
+        for (const Widget* pane : panes) paneSerials_.push_back(pane->serial());
+        ++handlesChange_;
+    }
     sizes_ = std::move(s);
     // The current handle follows its pane; else it stays in range.
     if (n < 2) {
@@ -525,6 +532,22 @@ bool Splitter::performAccessibilityPartAction(int index, AccessAction action, co
     const auto h = static_cast<std::size_t>(index);
     const float at = h < sizes_.size() ? sizes_[h] : 0.f;
     return keyMove(h, action == AccessAction::Increment ? at + kKeyStep : at - kKeyStep);
+}
+
+std::shared_ptr<detail::AccessPartTarget> Splitter::accessibilityPartTarget(int index) {
+    auto target = std::make_shared<detail::AccessPartTarget>();
+    const auto h = static_cast<std::size_t>(index);
+    if (h + 1 < paneSerials_.size()) {  // serials are never 0
+        target->key = paneSerials_[h];
+        target->second = paneSerials_[h + 1];
+    }
+    return target;
+}
+
+int Splitter::accessibilityPartOfTarget(const detail::AccessPartTarget& target) const {
+    for (std::size_t h = 0; h + 1 < paneSerials_.size(); ++h)
+        if (paneSerials_[h] == target.key && paneSerials_[h + 1] == target.second) return static_cast<int>(h);
+    return -1;
 }
 
 bool Splitter::handleEvent(const Event& e) {

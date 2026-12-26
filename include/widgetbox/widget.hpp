@@ -70,7 +70,15 @@ struct AccessOverridesDeleter {
     void operator()(AccessOverrides* o) const noexcept;
 };
 class AccessTreeBuilder;
-struct AccessPartTarget;
+// What a queued accessibility action on a part was asked for, whatever number the part has by then
+// (Widget::accessibilityPartTarget).
+struct AccessPartTarget {
+    std::uint64_t key = 0;     ///< a row's key (kept on its data by the view), a tab's or column's id, a date, or
+                               ///< the serial of the pane before a splitter's handle
+    std::uint64_t second = 0;  ///< a cell's column (its lasting name), or the pane after a handle
+    bool cell = false;
+    bool gone = false;  ///< its row went
+};
 }  // namespace detail
 // Accessibility (accessibility.hpp: include it to describe a widget or set its role).
 enum class AccessRole : std::uint8_t;
@@ -1455,10 +1463,10 @@ protected:
     }
     ///@}
     /// @cond WB_INTERNAL
-    /// For parts whose numbers may name another item later (an item view's rows and cells). An
+    /// For parts whose numbers may name another item later (an item view's rows and cells, tabs). An
     /// action asked for by part number runs in the next update, and must then reach the item it
     /// was asked for.
-    /// Goes up with every change of what the part numbers name. A request made after a change the
+    /// Another value after every change of what the part numbers name. A request made after a change the
     /// tree has not described yet is refused: its number is from before. Runs no user code.
     virtual std::uint64_t accessibilityPartsChange() const { return 0; }
     /// Binds a part to its item, for as long as the caller keeps the result. Null (the default):

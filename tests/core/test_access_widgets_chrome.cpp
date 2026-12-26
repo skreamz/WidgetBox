@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -427,6 +428,103 @@ TEST_CASE("Splitter exposes role name value states and actions") {
     f.actOn(partOf(sp, 0), AccessAction::Decrement);
     CHECK(moved == 4);
     CHECK(changed == 4);
+}
+
+TEST_CASE("an action on a splitter handle stays between the panes it was asked for") {
+    Fixture f;
+    auto& sp = f.col.add<wb::Splitter>(wb::Orientation::Horizontal);
+    sp.layout().preferred = wb::Size{400, 100};
+    std::vector<wb::Widget*> panes;
+    for (int i = 0; i < 4; ++i) {
+        panes.push_back(&sp.add<wb::Widget>());
+        panes.back()->layout().preferred = wb::Size{90, 100};
+    }
+    std::vector<std::size_t> moved;
+    sp.onHandleMoved([&](std::size_t h) { moved.push_back(h); });
+    f.frame();
+    f.frame();
+    f.activate();
+    const auto read = [&] { return f.tree().node(partOf(sp, 0))->partsChange; };
+    const std::uint64_t before = read();
+    f.frame();
+    CHECK(read() == before);
+
+    // The first pane goes, before the action runs and before a layout: the last handle is still that.
+    REQUIRE(f.ctx.requestAccessibilityAction(partOf(sp, 2), AccessAction::Increment));
+    panes[0]->remove(wb::Transition::Immediate);
+    const float at = panes[2]->bounds().w;
+    f.frame();
+    f.frame();
+    CHECK(moved.size() == 1);
+    CHECK(panes[2]->bounds().w > at);
+
+    // The handles were numbered again since the read: refused.
+    CHECK(read() != before);
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(partOf(sp, 1), AccessAction::Increment, {}, before));
+
+    // A layout between the request and its run (a layout measured by the app).
+    moved.clear();
+    REQUIRE(f.ctx.requestAccessibilityAction(partOf(sp, 1), AccessAction::Increment));
+    panes[1]->setVisible(false);
+    sp.arrange(sp.bounds());
+    f.frame();
+    f.frame();
+    CHECK(moved == std::vector<std::size_t>{0});
+
+    // A pane beside the handle went: nothing moves.
+    moved.clear();
+    REQUIRE(f.ctx.requestAccessibilityAction(partOf(sp, 0), AccessAction::Increment));
+    panes[2]->setVisible(false);
+    panes[1]->setVisible(true);
+    sp.arrange(sp.bounds());
+    f.frame();
+    f.frame();
+    CHECK(moved.empty());
+}
+
+TEST_CASE("an action on a tab stays on the tab it was asked for") {
+    Fixture f;
+    auto& bar = f.col.add<wb::TabBar>();
+    for (const char* t : {"a", "b", "c"}) bar.addTab({.text = t});
+    f.frame();
+    f.activate();
+    const auto current = [&] { return bar.current() ? bar.tab(*bar.current()).text : std::string(); };
+    const auto ask = [&](int tab) { return f.ctx.requestAccessibilityAction(partOf(bar, tab), AccessAction::Activate); };
+
+    // A tab goes and another comes before the action runs.
+    REQUIRE(ask(2));
+    bar.removeTab(0);
+    bar.addTab({.text = "d"});
+    f.frame();
+    CHECK(current() == "c");  // b, c, d
+    f.frame();
+
+    // Tabs were moved, and its text changed.
+    REQUIRE(ask(0));
+    bar.moveTab(0, 2);
+    bar.setTab(2, {.text = "B"});
+    f.frame();
+    CHECK(current() == "B");  // c, d, B
+    f.frame();
+
+    // The tab went.
+    REQUIRE(ask(0));
+    bar.removeTab(0);
+    bar.insertTab(0, {.text = "e"});
+    f.frame();
+    CHECK(current() == "B");  // e, d, B
+    f.frame();
+
+    // Refused until a change is described, and with a number read before it.
+    const std::uint64_t read = f.part(bar, 1).partsChange;
+    bar.insertTab(0, {.text = "f"});
+    CHECK_FALSE(ask(1));
+    f.frame();
+    f.frame();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(partOf(bar, 1), AccessAction::Activate, {}, read));
+    REQUIRE(ask(1));
+    f.frame();
+    CHECK(current() == "e");
 }
 
 TEST_CASE("TabBar exposes role name value states and actions") {

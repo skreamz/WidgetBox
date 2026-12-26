@@ -2189,7 +2189,7 @@ std::shared_ptr<detail::AccessPartTarget> ItemView::accessibilityPartTarget(int 
         return target;
     }
     target->key = keyAt(row);
-    target->column = column.value_or(0);
+    target->second = column.value_or(0);
     std::erase_if(targets_, [](const auto& t) { return t.expired(); });
     targets_.push_back(target);
     return target;
@@ -2201,7 +2201,7 @@ int ItemView::accessibilityPartOfTarget(const detail::AccessPartTarget& target) 
     const std::size_t per = partsPerRow();
     std::size_t sub = 0;
     if (target.cell) {
-        const std::optional<std::size_t> cell = accessibilityColumnCell(target.column);
+        const std::optional<std::size_t> cell = accessibilityColumnCell(static_cast<std::size_t>(target.second));
         if (!cell || *cell + 1 >= per) return -1;
         sub = *cell + 1;
     }

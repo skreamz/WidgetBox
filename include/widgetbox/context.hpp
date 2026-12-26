@@ -1392,13 +1392,14 @@ public:
     ///     joined by ". ", when it appears in a window already described or its name or value
     ///     changes.
     /// - requestAccessibilityAction returns false when the node is not in the tree (described on
-    ///   demand counts) or does not list the action, and for a row or cell of an item view whose
-    ///   rows or columns changed since the last flush described them. Otherwise the action is
+    ///   demand counts) or does not list the action, and for a part whose number may name another
+    ///   one since the last flush described it: a row or cell of an item view whose rows or columns
+    ///   changed, a tab, a table header's section, a calendar's day, a splitter's handle. Otherwise the action is
     ///   posted (post(): the wake hook runs) and runs in the next update() among the posted jobs,
     ///   inside their DispatchGuard, through Widget::performAccessibilityAction or
     ///   performAccessibilityPartAction. A widget gone or awaiting removal by then is a no-op, as
-    ///   is any action once the tree is freed. An action on an item view's row or cell follows it
-    ///   until then, and is a no-op when it is gone or hidden.
+    ///   is any action once the tree is freed. An action on such a part follows its row, cell, tab,
+    ///   column, date or pair of panes until then, and is a no-op when it is gone or hidden.
     /// - The overload with partsChange is for a caller that read the node earlier (a copy of the
     ///   tree, an element kept from an older one): it gives the AccessNode::partsChange it read, and
     ///   an action on a part is also refused when the parts changed since, even if they were

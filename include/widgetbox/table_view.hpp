@@ -191,6 +191,11 @@ protected:
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    std::uint64_t accessibilityPartsChange() const override { return columnsChange_; }
+    std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int index) override;
+    int accessibilityPartOfTarget(const detail::AccessPartTarget& target) const override;
+    /// @endcond
 
 private:
     friend class TableView;
@@ -229,6 +234,7 @@ private:
     void autoScrollStep();
 
     TableView* table_;
+    std::uint64_t columnsChange_ = 1;  ///< bumped when a section's number may name another column
     struct Resize {
         std::uint64_t column = 0;  ///< the column's id (TableView::ids_)
         PointerType type = PointerType::Mouse;

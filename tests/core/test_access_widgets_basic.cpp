@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -214,6 +215,55 @@ TEST_CASE("a Switch exposes the Switch role, checkable and checked, and Activate
     f.key(wb::Key::Space);
     REQUIRE(toggles.size() == 2);
     CHECK_FALSE(toggles[1]);
+}
+
+TEST_CASE("an action on a Calendar's cell stays on the date it was asked for") {
+    Fixture f;
+    auto& cal = f.col.add<wb::Calendar>(wb::Date{2026, 12, 22});
+    f.activate();
+    const auto cell = [&](wb::Date d) {
+        for (int i = 0; i < wb::Calendar::kCells; ++i)
+            if (cal.cellDate(i) == d) return wb::AccessNodeId{cal.serial(), static_cast<std::uint32_t>(i + 1)};
+        return wb::AccessNodeId{};
+    };
+    const auto ask = [&](wb::Date d) { return f.ctx.requestAccessibilityAction(cell(d), AccessAction::Activate); };
+
+    // Another month before the action runs: the date is not on its page, nothing happens.
+    REQUIRE(ask({2026, 12, 15}));
+    cal.setVisibleMonth(2027, 3);
+    f.frame();
+    f.frame();
+    CHECK(cal.date() == wb::Date{2026, 12, 22});
+
+    // The next month shows it too, in another cell.
+    cal.setVisibleMonth(2026, 12);
+    f.frame();
+    f.frame();
+    REQUIRE(ask({2026, 12, 31}));
+    cal.setVisibleMonth(2027, 1);
+    f.frame();
+    f.frame();
+    CHECK(cal.date() == wb::Date{2026, 12, 31});
+
+    // The first weekday moves every cell.
+    REQUIRE(ask({2026, 12, 10}));
+    cal.setFirstWeekday(6);
+    f.frame();
+    f.frame();
+    CHECK(cal.date() == wb::Date{2026, 12, 10});
+
+    // Refused until a change is described, and with a number read before it.
+    const wb::AccessNodeId tenth = cell({2026, 12, 10});
+    const std::uint64_t read = f.tree().node(tenth)->partsChange;
+    CHECK(read != 0);
+    cal.setVisibleMonth(2027, 1);
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(tenth, AccessAction::Activate));
+    f.frame();
+    f.frame();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(tenth, AccessAction::Activate, {}, read));
+    CHECK(ask({2027, 1, 10}));
+    f.frame();
+    CHECK(cal.date() == wb::Date{2027, 1, 10});
 }
 
 TEST_CASE("a Calendar is a Grid of named Cells, and Activate on a cell is a click on it") {

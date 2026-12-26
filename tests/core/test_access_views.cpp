@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1149,6 +1151,107 @@ TEST_CASE("an action read before the rows or columns changed is refused") {
     CHECK(l.ctx.requestAccessibilityAction(l.id(400), AccessAction::SetText, {"far", 0, 0}, far));
     l.frame();
     CHECK(l.names->at(400) == "far");
+}
+
+TEST_CASE("an action on a table header's section stays on its column") {
+    TableFixture f;
+    wb::TableHeader& header = f.table.header();
+    std::vector<std::string> sorted;
+    f.table.sortChanged.connect([&](std::size_t c, wb::SortOrder) { sorted.push_back(f.table.column(c).title); });
+    f.table.setSortingEnabled(true);
+    f.frame();
+    f.frame();
+    const auto section = [&](std::uint32_t v) { return idOf(header, v + 1); };
+    const auto drain = [&] {
+        f.frame();
+        f.frame();
+        return std::exchange(sorted, {});
+    };
+    using Titles = std::vector<std::string>;
+
+    REQUIRE(ask(f, section(1), AccessAction::Activate));  // B
+    f.table.moveColumn(1, 2);
+    CHECK(drain() == Titles{"B"});  // A, C, B
+    REQUIRE(ask(f, section(1), AccessAction::Activate));  // C
+    f.table.setColumnVisible(0, false);
+    CHECK(drain() == Titles{"C"});
+    // It is hidden, or gone, by then.
+    REQUIRE(ask(f, section(0), AccessAction::Activate));
+    f.table.setColumnVisible(1, false);
+    CHECK(drain().empty());
+    REQUIRE(ask(f, section(0), AccessAction::Activate));
+    f.table.setSort(0, wb::SortOrder::Unsorted);
+    sorted.clear();
+    f.table.setColumns({{.title = "D", .width = 60}, {.title = "E", .width = 60}});
+    CHECK(drain().empty());
+
+    // Refused until a change is described, and with a number read before it. A row is no change.
+    const std::uint64_t read = f.node(section(0)).partsChange;
+    insertRow(*f.model, 0, "0");
+    f.frame();
+    f.frame();
+    CHECK(f.node(section(0)).partsChange == read);
+    f.table.moveColumn(0, 1);
+    CHECK_FALSE(ask(f, section(0), AccessAction::Activate));
+    f.frame();
+    f.frame();
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(section(0), AccessAction::Activate, {}, read));
+    CHECK(ask(f, section(0), AccessAction::Activate));
+    CHECK(drain() == Titles{"E"});
+}
+
+TEST_CASE("rows are described again after a sort that threw") {
+    TableFixture f;
+    bool fail = false;
+    f.table.setColumns({{.title = "A",
+                         .width = 60,
+                         .less = [&](std::size_t a, std::size_t b) {
+                             if (fail) throw std::runtime_error("less");
+                             return f.model->rows.at(a)[0] < f.model->rows.at(b)[0];
+                         }},
+                        {.title = "B", .width = 60},
+                        {.title = "C", .width = 60}});
+    f.table.setSort(0, wb::SortOrder::Descending);  // c, b, a
+    f.frame();
+    f.frame();
+    const auto change = [&](const std::function<void()>& what) {
+        fail = true;
+        bool threw = false;
+        const auto guarded = [&](const std::function<void()>& run) {
+            try {
+                run();
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+        };
+        guarded(what);
+        for (int i = 0; i < 3; ++i) guarded([&] { f.frame(); });
+        fail = false;
+        CHECK(threw);
+    };
+    // The text a row shows is the text of the row an action on it reaches.
+    const auto writes = [&](std::size_t row, const std::string& text) {
+        const std::string name = f.node(f.id(row, 0)).info.name;
+        REQUIRE(ask(f, f.id(row, 1), AccessAction::SetText, text));
+        f.frame();
+        const auto& rows = f.model->rows;
+        const auto at = std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r[1] == text; });
+        REQUIRE(at != rows.end());
+        CHECK((*at)[0] == name);
+        f.frame();
+    };
+    change([&] { insertRow(*f.model, 0, "d"); });
+    CHECK(f.body.count() == 4);
+    for (std::size_t i = 0; i < 4; ++i) writes(i, "in" + std::to_string(i));
+    change([&] { removeRow(*f.model, 2); });
+    CHECK(f.body.count() == 3);
+    for (std::size_t i = 0; i < 3; ++i) writes(i, "out" + std::to_string(i));
+    // The next change sorts.
+    insertRow(*f.model, 0, "e");
+    f.frame();
+    f.frame();
+    CHECK(f.node(f.id(0, 0)).info.name == "e");
+    CHECK(f.node(f.id(1, 0)).info.name == "d");
 }
 
 TEST_CASE("the text of a SetText on a row or cell is one line") {

@@ -136,8 +136,9 @@ struct AccessNode {
     /// layout units (WorldScreen::setAccessibilityProjection); empty without a projection.
     Rect rect;
     std::vector<AccessNodeId> children;  ///< reading order
-    /// The widget's change counter when this was described: it moves on when one of the widget's part
-    /// numbers may name another part (a row was inserted), and 0 for a widget that keeps none. A
+    /// The widget's change counter when this was described: another value once one of the widget's
+    /// part numbers may name another part (a row was inserted, a tab moved, a calendar shows another
+    /// month), and always 0 for a widget that keeps none. A
     /// bridge that queues an action, or keeps node ids, gives it back with the action
     /// (Context::requestAccessibilityAction), which is refused when the parts changed since. A new
     /// counter alone is described again but is no change of the node.
