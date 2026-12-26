@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -7,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/backend.hpp"
@@ -83,10 +86,10 @@ struct TestDrag {
     int steps = 8;     ///< the moves from one end to the other (less than 1 counts as 1)
 };
 
-/// Works a window in a test as a user would, with the mouse and the keyboard. It queues the events
-/// a platform would (Context::queueEvent) and runs updates, so it needs no window on a screen, no
-/// GPU and no particular test framework. It drives one window, with the popups, menus and dialogs
-/// shown in it.
+/// Works a window in a test as a user would, with the mouse, fingers, the keyboard and gamepads. It
+/// queues the events a platform would (Context::queueEvent) and runs updates, so it needs no window on
+/// a screen, no GPU and no particular test framework. It drives one window, with the popups, menus and
+/// dialogs shown in it.
 ///
 /// @code
 /// wb::TestDriver ui(window);
@@ -108,7 +111,8 @@ struct TestDrag {
 ///   of it, the call throws), and that a press keeps off what is not the row, cell or tab itself:
 ///   see find.
 /// - **Input takes no time.** Each event gets an update of 0 seconds. Time passes only in wait and
-///   waitUntil, and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
+///   waitUntil, in the touch calls that need it (longPress, swipe, pinch, and between two taps at one
+///   place), and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
 ///   widget that does (Widget::startTicking), costs a frame or more even when it stays still, as
 ///   only a frame shows whether it moves. It is Context::time(), so nothing sleeps.
 /// - Two calls of click are two single clicks, however close: use doubleClick for a double click.
@@ -188,6 +192,40 @@ public:
     /// The widget may be disabled: the wheel then does nothing, as for a user.
     void wheel(const TestTarget& at, Vec2 notches);
 
+    /// Taps with a finger: a touch down and up at once. The mouse stays where it is. As every touch call
+    /// it reaches what a finger reaches, which may not be what the mouse does (a scroll bar takes no
+    /// finger), and throws for a point outside the window. Two calls are two taps and never a double
+    /// tap: one at the place of the last touch, less than GestureSettings::doubleTapSeconds after it,
+    /// first lets that time pass. A TapRecognizer beside a DoubleTapRecognizer waits for it too: wait
+    /// for doubleTapSeconds before checking its tap.
+    void tap(const TestTarget& at);
+    /// Holds a finger there for GestureSettings::longPressSeconds and lifts it, which opens a context
+    /// menu.
+    void longPress(const TestTarget& at);
+    /// Moves a finger from `from` to `to` in `seconds`, at one speed, and lifts it. Both are scrolled
+    /// into view first and must show at the same time. `to` only says where the finger goes: it may be
+    /// disabled or covered. The finger does not rest before it is lifted, so what it scrolls goes on
+    /// scrolling after a quick swipe (ScrollArea::kFlingMinSpeed): wait for the end of that, or take
+    /// more seconds. A swipe that throws is cancelled, so no finger stays down.
+    void swipe(const TestTarget& from, const TestTarget& to, double seconds = 0.2);
+    /// Puts two fingers down, one on each side of the target's centre, and moves them until they are
+    /// `scale` times as far apart: above 1 zooms in, below 1 out. They start 50 units from the centre,
+    /// or nearer to it to land on the target and stay inside the window, side by side or else one above
+    /// the other. Throws when there is no room for that, and for a scale that is not finite and above
+    /// 0. As for a user, a scale so near to 1 that the fingers move less than
+    /// GestureSettings::touchSlop is no pinch.
+    void pinch(const TestTarget& at, float scale, double seconds = 0.3);
+
+    /// Connects a gamepad, as Context::queueGamepadDevice, or changes the type of the one with that id.
+    /// A button works without it, as one of a pad of no known type. Throws for kVirtualGamepadId.
+    void connectPad(GamepadType type, int id = 0);
+    /// Presses and lets go of a gamepad button.
+    void pad(GamepadButton b, int id = 0);
+    /// Moves a stick or a trigger and leaves it there, until 0 lets it rest: a stick held to one side
+    /// moves the focus again as time passes (Context::setNavRepeat). The value is clamped as in
+    /// Context::queueEvent.
+    void padAxis(GamepadAxis a, float value, int id = 0);
+
     /// Presses and lets go of a key. It types no text: use type for that.
     void key(Key k, Modifiers mods = {});
     /// Presses a shortcut written as in Shortcut ("Primary+Shift+S"). Throws for a text that is not
@@ -228,25 +266,44 @@ private:
     Window& window() const;
     TestTarget findOne(std::string_view name, std::optional<AccessRole> role) const;
     Widget& widgetOf(const TestTarget& at) const;
-    Vec2 aim(const TestTarget& at, Aim how);
+    Vec2 aim(const TestTarget& at, Aim how, PointerType type);
     Rect targetRect(const TestTarget& at) const;
     bool settle(const TestTarget& at, bool scrollsOnly = false);
-    Vec2 shownPoint(const TestTarget& at, Aim how) const;
-    Widget* checkReached(const TestTarget& at, Vec2 p, Widget* dragged = nullptr) const;
+    Vec2 shownPoint(const TestTarget& at, Aim how, PointerType type) const;
+    static bool reaches(const TestTarget& at, const Widget& w, const Widget* hit);
+    Widget* checkReached(const TestTarget& at, Vec2 p, PointerType type, Widget* dragged = nullptr) const;
+    void checkPress(const TestTarget& at, Vec2 p, PointerType type) const;
+    std::pair<Vec2, Vec2> ends(const TestTarget& from, const TestTarget& to, PointerType type);
     void checkNotHeld() const;
     void frame(double seconds);
     void queue(Event e);
-    void run(double seconds, const std::function<bool()>& stop);
+    void run(double seconds, const std::function<bool()>& stop, const std::function<void(float)>& input = nullptr);
     void mouse(PointerAction action, Vec2 p, const Held& with, int clicks = 0);
     void pressAt(const TestTarget& at, Vec2 p, const Held& with, int count);
     void glide(Vec2 to, int steps, const Held& with);
     void orCancel(const Held& with, const std::function<void()>& act);
+    void finger(PointerAction action, std::size_t which, Vec2 p);
+    void lift(std::size_t which);
+    void orLift(const std::function<void()>& act);
+    bool apartFromLast(Vec2 p);
+    void touch(const TestTarget& at, const std::function<void()>& held);
+    void touchFrom(const TestTarget& at, Vec2 p, const std::function<void()>& held);
+    Vec2 pinchReach(const TestTarget& at, Vec2 middle, float scale) const;
+    void downUp(const Event& down, const Event& up);
     Modifiers resolved(Modifiers mods) const;
+
+    // A finger's last touch: where it came down and when it was lifted.
+    struct Touch {
+        Vec2 at;
+        double lifted = 0;
+    };
 
     Context* ctx_;
     WindowId id_;
     Vec2 mouse_{};              // where the mouse is, in layout units
     std::optional<Held> held_;  // the button press holds down
+    std::array<std::optional<Vec2>, 2> fingers_;  // where each finger that is down is
+    std::optional<Touch> lastTouch_;
     std::shared_ptr<const std::function<void(double)>> frame_;  // shared: it may replace itself
 };
 

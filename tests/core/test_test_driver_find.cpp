@@ -952,7 +952,9 @@ TEST_CASE("a found row with a control in it") {
             for (const bool picture : {true, false}) {
                 CAPTURE(picture);
                 with([picture](wb::Canvas& row) -> wb::Widget& {
-                    wb::Widget& w = picture ? static_cast<wb::Widget&>(row.add<wb::Image>(wb::TextureId{}, wb::Size{16, 16})) : row.add<wb::ProgressBar>();
+                    wb::Widget& w = picture ? static_cast<wb::Widget&>(
+                                                  row.add<wb::Image>(wb::TextureId{}, wb::Size{16, 16}))
+                                            : row.add<wb::ProgressBar>();
                     w.setHitTestVisible(true);
                     return w;
                 });

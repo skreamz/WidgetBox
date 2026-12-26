@@ -58,8 +58,8 @@ public:
     // child that belongs to the part or to one that the part holds (a widget in the row or its cell).
     // False for a child of another part, or of w alone.
     static bool partHolds(const Widget& w, std::uint32_t part, const Widget& hit);
-    // TestDriver: Widget::accessibilityPartTakesPress of part `part` (1-based, in range) for the mouse.
-    static bool partTakesPress(const Widget& w, std::uint32_t part, Vec2 p);
+    // TestDriver: Widget::accessibilityPartTakesPress of part `part` (1-based, in range).
+    static bool partTakesPress(const Widget& w, std::uint32_t part, Vec2 p, PointerType type);
     // TestDriver: Widget::scrollIntoView for a part. It scrolls what is around w, not w itself.
     static void revealPart(const Widget& w, std::uint32_t part);
     // Posts an action (requestAccessibilityAction, AccessBinding), checked already.

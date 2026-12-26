@@ -7,6 +7,7 @@
 #include <locale>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
+#include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/tab_bar.hpp"
@@ -30,7 +32,7 @@ using detail::within;
 
 // What the call does with its target.
 enum class TestDriver::Aim : std::uint8_t {
-    Act,   // a press: enabled, scrolled into view, nothing on top of it
+    Act,   // a press or a touch: enabled, scrolled into view, nothing on top of it
     Look,  // a hover or the wheel: as Act, perhaps disabled
     Drop,  // a drag's end before the press: scrolled into view, perhaps disabled
     Held,  // a move with a button down: as it is, some of it showing
@@ -40,6 +42,9 @@ namespace {
 
 constexpr double kFrame = 1.0 / 60;
 constexpr int kSettleFrames = 120;  // 2 s
+// The ids of the driver's fingers: with the touch bit of the SDL backend, so none is the mouse's 0.
+constexpr std::uint64_t kFirstFinger = (std::uint64_t{1} << 63) | 1;
+constexpr float kPinchReach = 50;  // from the middle of a pinch to each finger at its start
 
 // What an error calls w: its accessible name, else its tag, else its type.
 std::string nameOf(const Widget& w) {
@@ -91,6 +96,13 @@ bool scrolling(const Widget* w) {
         if (const auto* s = dynamic_cast<const ScrollArea*>(x); s && (s->flinging() || s->scrollAnimating()))
             return true;
     return false;
+}
+
+// What the pointer hits where w is: w, or the one that holds it when w is not hit-test visible (a Label).
+const Widget* standIn(const Widget& w) {
+    const Widget* x = &w;
+    while (x && !x->hitTestVisible()) x = x->parent();
+    return x;
 }
 
 // Whether w or an ancestor ticks (Widget::startTicking), which moves it if at all in the next frame.
@@ -267,16 +279,35 @@ void addOnce(std::vector<std::string>& to, std::set<std::string>& seen, std::str
     if (seen.insert(text).second) to.push_back(std::move(text));
 }
 
-std::string secondsText(double s) {
+std::string numberText(double v) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << s << " s";
+    out << v;
     return out.str();
 }
+
+std::string secondsText(double s) { return numberText(s) + " s"; }
 
 void checkSeconds(const char* call, double s) {
     if (std::isfinite(s) && s >= 0) return;
     throw TestDriverError(std::string(call) + " needs a time that is finite and not negative, not " + secondsText(s));
+}
+
+void ignoringErrors(const std::function<void()>& act) {
+    try {
+        act();
+    } catch (...) {
+    }
+}
+
+// Runs `act`. If it throws, runs `undo` and throws on: the first error is the one to report.
+void orUndo(const std::function<void()>& act, const std::function<void()>& undo) {
+    try {
+        act();
+    } catch (...) {
+        ignoringErrors(undo);
+        throw;
+    }
 }
 
 }  // namespace
@@ -464,15 +495,16 @@ struct TestDriver::Part {
     const Window& win;
     const Widget& w;
     std::uint32_t number;
+    PointerType type;
     mutable std::unordered_map<const Widget*, bool> acts;  // each widget is described once
 
-    Part(const TestDriver& d, const TestTarget& at)
-        : guard(*d.ctx_), win(d.window()), w(d.widgetOf(at)), number(at.partIn(w)) {}
+    Part(const TestDriver& d, const TestTarget& at, PointerType t)
+        : guard(*d.ctx_), win(d.window()), w(d.widgetOf(at)), number(at.partIn(w)), type(t) {}
 
     // What takes a press at p inside the part, in place of the part: a button in a row, an open editor.
     // Null when nothing does, or p is not on the part.
     const Widget* controlAt(Vec2 p) const {
-        const Widget* const hit = win.widgetAt(p);
+        const Widget* const hit = win.widgetAt(p, type);
         if (!hit || !within(hit, w) || !AccessTreeBuilder::partHolds(w, number, *hit)) return nullptr;
         for (const Widget* x = hit; x && x != &w; x = x->parent()) {  // a description may move it away
             const auto [known, added] = acts.try_emplace(x, false);
@@ -482,21 +514,21 @@ struct TestDriver::Part {
         return nullptr;
     }
 
-    // Whether the mouse at p is on the part itself, not on something else its widget has there.
+    // Whether the pointer at p is on the part itself, not on something else its widget has there.
     // `press`: nor on a control in it.
     bool takes(Vec2 p, bool press) const {
         const std::optional<Vec2> own = w.mapFromWindow(p);
-        return own && AccessTreeBuilder::partTakesPress(w, number, *own) && !(press && controlAt(p));
+        return own && AccessTreeBuilder::partTakesPress(w, number, *own, type) && !(press && controlAt(p));
     }
 };
 
 // The middle of the part of the widget that shows; a point as it is. For a part of a widget, a point
 // where `how` reaches the part: a drop and a move with the button down press nothing, so any will do.
-Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how) const {
+Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how, PointerType type) const {
     if (at.kind_ == TestTarget::Kind::Point) return at.point_;
     const auto any = [](Vec2) { return true; };
     if (at.kind_ == TestTarget::Kind::Part && (how == Aim::Act || how == Aim::Look)) {
-        const Part part(*this, at);
+        const Part part(*this, at, type);
         const Widget& w = part.w;
         const Rect box = at.boxIn(w);
         if (const auto p = visiblePoint(w, box, [&](Vec2 q) { return part.takes(q, how == Aim::Act); })) return *p;
@@ -515,11 +547,15 @@ Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how) const {
 }
 
 // Makes the target ready for `how` and gives the point to use, in layout units.
-Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
+Vec2 TestDriver::aim(const TestTarget& at, Aim how, PointerType type) {
     const Window& win = window();
     if (at.kind_ == TestTarget::Kind::Point) {
         if (!std::isfinite(at.point_.x) || !std::isfinite(at.point_.y))
             throw TestDriverError("the point to use is not finite");
+        if (const Size s = win.layoutSize(); type == PointerType::Touch && (at.point_.x < 0 || at.point_.y < 0 ||
+                                                                            at.point_.x > s.w || at.point_.y > s.h))
+            throw TestDriverError("the point to touch, (" + numberText(at.point_.x) + ", " + numberText(at.point_.y) +
+                                  "), is outside the window, which is " + numberText(s.w) + " x " + numberText(s.h));
         return at.point_;
     }
     if (detail::InputBlockHook::blocked(win))
@@ -549,32 +585,50 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
         AccessTreeBuilder::describePartNow(*ctx_, w, at.partIn(w), info);
         if (info.states.disabled) throw TestDriverError(at.name_ + " is disabled");
     }
-    const Vec2 p = shownPoint(at, how);
-    if (how == Aim::Act || how == Aim::Look) checkReached(at, p);
+    const Vec2 p = shownPoint(at, how, type);
+    if (how == Aim::Act || how == Aim::Look) checkReached(at, p, type);
     return p;
 }
 
-// Throws unless the mouse at p reaches the target. `dragged`: what a drag to it takes along. When
+// Whether a pointer that hits `hit` reaches the target, which is w or a part of it.
+bool TestDriver::reaches(const TestTarget& at, const Widget& w, const Widget* hit) {
+    if (!hit) return false;
+    if (within(hit, w) &&
+        (at.kind_ != TestTarget::Kind::Part || AccessTreeBuilder::partHolds(w, at.partIn(w), *hit)))
+        return true;
+    return hit != &w && hit == standIn(w);
+}
+
+// Throws unless the pointer at p reaches the target. `dragged`: what a drag to it takes along. When
 // that, or what holds it, lies over the target now, gives the one that does: the drag must move it
 // away. Else null.
-Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, Widget* dragged) const {
+Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, PointerType type, Widget* dragged) const {
     if (at.kind_ == TestTarget::Kind::Point) return nullptr;
     const Window& win = window();
     const Widget& w = widgetOf(at);
-    const Widget* const hit = win.widgetAt(p);
-    const bool part = at.kind_ == TestTarget::Kind::Part;
-    if (hit && within(hit, w) && (!part || AccessTreeBuilder::partHolds(w, at.partIn(w), *hit))) return nullptr;
+    const Widget* const hit = win.widgetAt(p, type);
+    if (reaches(at, w, hit)) return nullptr;
     if (const Widget* modal = win.modal(); modal && !within(&w, *modal) && (!hit || within(hit, *modal)))
         throw TestDriverError(at.nameIn(w) + " is behind " + nameOf(*modal) + ", which is modal");
-    // The mouse passes through a widget that is not hit-test visible (a Label) to what holds it.
-    const Widget* stands = &w;
-    while (stands && !stands->hitTestVisible()) stands = stands->parent();
-    if (stands != &w && hit == stands) return nullptr;
-    if (!hit) throw TestDriverError(at.nameIn(w) + " does not take the mouse now, though it shows");
+    if (!hit) {
+        if (!standIn(w)) return nullptr;  // a Label on nothing: the pointer hits nothing there either
+        throw TestDriverError(at.nameIn(w) + " does not take " +
+                              (type == PointerType::Touch ? "a finger" : "the mouse") + " now, though it shows");
+    }
     // Part of what holds the dragged widget and not the target (a floating dock window).
     for (Widget* x = dragged; x && !within(&w, *x); x = x->parent())
         if (within(hit, *x)) return x;
     throw TestDriverError(at.nameIn(w) + " is covered by " + nameOf(*hit));
+}
+
+// Throws unless a press at p, where the pointer is or comes down now, acts on the target.
+void TestDriver::checkPress(const TestTarget& at, Vec2 p, PointerType type) const {
+    checkReached(at, p, type);
+    // A press on a disabled widget goes to nobody, not to the one around it.
+    if (at.kind_ != TestTarget::Kind::Point)
+        if (const Widget* hit = window().widgetAt(p, type); hit && !hit->enabled())
+            throw TestDriverError("a press on " + at.nameIn(widgetOf(at)) + " lands on " + nameOf(*hit) +
+                                  " in it, which is disabled");
 }
 
 void TestDriver::checkNotHeld() const {
@@ -609,34 +663,20 @@ void TestDriver::mouse(PointerAction action, Vec2 p, const Held& with, int click
 
 // Runs a part of a press. If it throws, the press is cancelled, so the button is up again.
 void TestDriver::orCancel(const Held& with, const std::function<void()>& act) {
-    try {
-        act();
-    } catch (...) {
-        try {
-            mouse(PointerAction::Cancel, mouse_, with);
-        } catch (...) {
-            // The first error is the one to report.
-        }
-        throw;
-    }
+    orUndo(act, [&] { mouse(PointerAction::Cancel, mouse_, with); });
 }
 
 // Moves to p and presses `count` times; the last press stays down.
 void TestDriver::pressAt(const TestTarget& at, Vec2 p, const Held& with, int count) {
     mouse(PointerAction::Move, p, with);
-    if (at.kind_ == TestTarget::Kind::Part && !Part(*this, at).takes(p, true)) {
+    if (at.kind_ == TestTarget::Kind::Part && !Part(*this, at, PointerType::Mouse).takes(p, true)) {
         // The mouse there brought something up in it, or moved it: another point, once.
-        p = shownPoint(at, Aim::Act);
+        p = shownPoint(at, Aim::Act, PointerType::Mouse);
         mouse(PointerAction::Move, p, with);
-        if (!Part(*this, at).takes(p, true))
+        if (!Part(*this, at, PointerType::Mouse).takes(p, true))
             throw TestDriverError("a press on " + at.name_ + " would miss it: it changes as the mouse comes to it");
     }
-    checkReached(at, p);  // the move may have opened, moved or closed something
-    // A press on a disabled widget goes to nobody, not to the one around it.
-    if (at.kind_ != TestTarget::Kind::Point)
-        if (const Widget* hit = window().widgetAt(p); hit && !hit->enabled())
-            throw TestDriverError("a press on " + at.nameIn(widgetOf(at)) + " lands on " + nameOf(*hit) +
-                                  " in it, which is disabled");
+    checkPress(at, p, PointerType::Mouse);  // the move may have opened, moved or closed something
     orCancel(with, [&] {
         for (int i = 1; i <= std::max(count, 1); ++i) {
             if (i > 1) mouse(PointerAction::Up, p, with);
@@ -662,7 +702,7 @@ Modifiers TestDriver::resolved(Modifiers mods) const {
 
 void TestDriver::click(const TestTarget& at, TestClick how) {
     checkNotHeld();
-    const Vec2 p = aim(at, Aim::Act);
+    const Vec2 p = aim(at, Aim::Act, PointerType::Mouse);
     const Held with{how.button, resolved(how.mods)};
     pressAt(at, p, with, how.count);
     orCancel(with, [&] { mouse(PointerAction::Up, mouse_, with); });
@@ -678,19 +718,19 @@ void TestDriver::rightClick(const TestTarget& at, Modifiers mods) {
 
 void TestDriver::hover(const TestTarget& at) {
     if (held_) return moveTo(at);
-    mouse(PointerAction::Move, aim(at, Aim::Look), {});
+    mouse(PointerAction::Move, aim(at, Aim::Look, PointerType::Mouse), {});
 }
 
 void TestDriver::press(const TestTarget& at, TestClick how) {
     checkNotHeld();
-    const Vec2 p = aim(at, Aim::Act);
+    const Vec2 p = aim(at, Aim::Act, PointerType::Mouse);
     const Held with{how.button, resolved(how.mods)};
     pressAt(at, p, with, how.count);
     held_ = with;
 }
 
 void TestDriver::moveTo(const TestTarget& at) {
-    const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Act);
+    const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Act, PointerType::Mouse);
     if (held_) glide(p, TestDrag{}.steps, *held_);
     else mouse(PointerAction::Move, p, {});
 }
@@ -702,20 +742,28 @@ void TestDriver::release() {
     orCancel(with, [&] { mouse(PointerAction::Up, mouse_, with); });
 }
 
-void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how) {
-    checkNotHeld();
-    aim(to, Aim::Drop);
-    aim(from, Aim::Act);
+// The points a drag or a swipe goes from and to, once both show.
+std::pair<Vec2, Vec2> TestDriver::ends(const TestTarget& from, const TestTarget& to, PointerType type) {
+    const bool touch = type == PointerType::Touch;
+    aim(to, Aim::Drop, type);
+    aim(from, Aim::Act, type);
     // Showing `from` may have scrolled `to` away.
     if (to.kind_ != TestTarget::Kind::Point) {
         settle(to);
         if (const Widget& w = widgetOf(to); to.boxIn(w).intersect(w.visibleBounds()).empty())
             throw TestDriverError(to.nameIn(w) + " does not show at the same time as " +
-                                  (from.widget() ? from.nameIn(widgetOf(from)) : "the start of the drag") +
-                                  ", so nothing can be dragged between them");
+                                  (from.widget() ? from.nameIn(widgetOf(from))
+                                                 : std::string("the start of the ") + (touch ? "swipe" : "drag")) +
+                                  (touch ? ", so no finger can go from one to the other"
+                                         : ", so nothing can be dragged between them"));
     }
-    const Vec2 a = shownPoint(from, Aim::Act), b = shownPoint(to, Aim::Drop);
-    const Widget* const over = checkReached(to, b, window().widgetAt(a));
+    return {shownPoint(from, Aim::Act, type), shownPoint(to, Aim::Drop, type)};
+}
+
+void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how) {
+    checkNotHeld();
+    const auto [a, b] = ends(from, to, PointerType::Mouse);
+    const Widget* const over = checkReached(to, b, PointerType::Mouse, window().widgetAt(a));
     const std::uint64_t holder = over ? over->serial() : 0;
     const Held with{how.button, resolved(how.mods)};
     pressAt(from, a, with, 1);
@@ -740,31 +788,173 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
 }
 
 void TestDriver::wheel(const TestTarget& at, Vec2 notches) {
-    const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Look);
+    const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Look, PointerType::Mouse);
     mouse(PointerAction::Move, p, held_.value_or(Held{}));
     queue(ScrollEvent{p * ctx_->userScale(), notches});
     frame(0);
 }
 
+// ---- TestDriver: touch ----
+
+// Queues a finger's event.
+void TestDriver::finger(PointerAction action, std::size_t which, Vec2 p) {
+    PointerEvent e{action, PointerType::Touch, p * ctx_->userScale()};
+    e.pointerId = kFirstFinger + which;
+    // Counted here, as the mouse's: two taps are never a double tap by the window's count.
+    if (action == PointerAction::Down) e.clicks = 1;
+    queue(e);
+    fingers_[which] = p;
+}
+
+// Lifts a finger where it is. It counts as down until the event went through: a handler of an Up that
+// throws leaves the window holding the finger, which then needs a Cancel.
+void TestDriver::lift(std::size_t which) {
+    finger(PointerAction::Up, which, *fingers_[which]);
+    frame(0);
+    fingers_[which].reset();
+}
+
+// Runs a part of a gesture. If it throws, the fingers that are down are lifted by a Cancel.
+void TestDriver::orLift(const std::function<void()>& act) {
+    orUndo(act, [&] {
+        for (std::size_t i = 0; i < fingers_.size(); ++i)
+            if (fingers_[i])
+                ignoringErrors([&] {
+                    finger(PointerAction::Cancel, i, *fingers_[i]);
+                    fingers_[i].reset();
+                    frame(0);
+                });
+    });
+}
+
+// Whether a touch at p would make a double tap with the last one. Then lets the time for that pass.
+bool TestDriver::apartFromLast(Vec2 p) {
+    const GestureSettings& g = ctx_->gestureSettings();
+    if (!lastTouch_ || std::hypot(p.x - lastTouch_->at.x, p.y - lastTouch_->at.y) > g.doubleTapSlop) return false;
+    const double left = lastTouch_->lifted + g.doubleTapSeconds - ctx_->time();
+    if (left < 0) return false;
+    run(left + kFrame, nullptr);  // past it: a second tap just then still counts
+    return true;
+}
+
+// Puts one finger down at `at` after making it ready, runs `held` and lifts the finger where it then is.
+void TestDriver::touch(const TestTarget& at, const std::function<void()>& held) {
+    Vec2 p = aim(at, Aim::Act, PointerType::Touch);
+    if (apartFromLast(p)) p = aim(at, Aim::Act, PointerType::Touch);
+    touchFrom(at, p, held);
+}
+
+void TestDriver::touchFrom(const TestTarget& at, Vec2 p, const std::function<void()>& held) {
+    checkPress(at, p, PointerType::Touch);
+    orLift([&] {
+        finger(PointerAction::Down, 0, p);
+        frame(0);
+        held();
+        lastTouch_ = {p, ctx_->time()};
+        lift(0);
+    });
+}
+
+void TestDriver::tap(const TestTarget& at) {
+    touch(at, [] {});
+}
+
+void TestDriver::longPress(const TestTarget& at) {
+    touch(at, [&] { run(ctx_->gestureSettings().longPressSeconds, nullptr); });
+}
+
+void TestDriver::swipe(const TestTarget& from, const TestTarget& to, double seconds) {
+    checkSeconds("swipe", seconds);
+    auto [a, b] = ends(from, to, PointerType::Touch);
+    if (apartFromLast(a)) std::tie(a, b) = ends(from, to, PointerType::Touch);
+    touchFrom(from, a, [&, a = a, b = b] {
+        run(seconds, nullptr, [&](float done) { finger(PointerAction::Move, 0, done < 1 ? a + (b - a) * done : b); });
+    });
+}
+
+// From the middle of a pinch at `at` to its second finger as it goes down; the first is opposite. Both
+// must land on the target, and stay in the window as the pinch opens.
+Vec2 TestDriver::pinchReach(const TestTarget& at, Vec2 middle, float scale) const {
+    const Window& win = window();
+    const Size s = win.layoutSize();
+    const float roomX = std::min(middle.x, s.w - middle.x), roomY = std::min(middle.y, s.h - middle.y);
+    const float widest = std::max(scale, 1.f);
+    const auto moves = [&](float r) { return 2 * r * std::abs(scale - 1) > ctx_->gestureSettings().touchSlop; };
+    const auto lands = [&](Vec2 p) {
+        if (at.kind_ == TestTarget::Kind::Point) return true;
+        const Widget& w = widgetOf(at);
+        const Widget* const hit = win.widgetAt(p, PointerType::Touch);
+        if (!w.visibleAt(p) || !reaches(at, w, hit) || !hit->enabled()) return false;
+        if (at.kind_ == TestTarget::Kind::Widget) return true;
+        const std::optional<Vec2> own = w.mapFromWindow(p);
+        return own && at.boxIn(w).contains(*own) && Part(*this, at, PointerType::Touch).takes(p, true);
+    };
+    for (float r = std::min(kPinchReach, std::max(roomX, roomY) / widest); r >= 1; r *= 0.9f) {
+        // Closer together than usual, they must still move enough for a pinch, if this is to be one.
+        if (moves(kPinchReach) && !moves(r)) break;
+        for (const Vec2 d : {Vec2{r, 0}, Vec2{0, r}})
+            if (r * widest <= (d.x > 0 ? roomX : roomY) && lands(middle - d) && lands(middle + d)) return d;
+    }
+    throw TestDriverError((at.kind_ == TestTarget::Kind::Point ? "the point" : at.nameIn(widgetOf(at))) +
+                          " has no room around it for the two fingers of a pinch by " + numberText(scale));
+}
+
+void TestDriver::pinch(const TestTarget& at, float scale, double seconds) {
+    checkSeconds("pinch", seconds);
+    if (!std::isfinite(scale) || !(scale > 0))
+        throw TestDriverError("pinch needs a scale that is finite and above 0, not " + numberText(scale));
+    const Vec2 middle = aim(at, Aim::Act, PointerType::Touch);
+    const Vec2 reach = pinchReach(at, middle, scale);
+    orLift([&] {
+        finger(PointerAction::Down, 0, middle - reach);
+        frame(0);
+        finger(PointerAction::Down, 1, middle + reach);
+        frame(0);
+        run(seconds, nullptr, [&](float done) {
+            const Vec2 now = reach * (1 + (scale - 1) * done);
+            finger(PointerAction::Move, 0, middle - now);
+            finger(PointerAction::Move, 1, middle + now);
+        });
+        lift(0);
+        lift(1);
+    });
+}
+
+// ---- TestDriver: the gamepad ----
+
+void TestDriver::connectPad(GamepadType type, int id) {
+    window();
+    if (ctx_->dispatching()) throw TestDriverError("a TestDriver cannot be used from inside an update");
+    if (id == kVirtualGamepadId)
+        throw TestDriverError("no pad can connect with the id " + std::to_string(id) +
+                              ": it is that of the touch controls (kVirtualGamepadId)");
+    ctx_->queueGamepadDevice({.gamepadId = id, .connected = true, .type = type, .name = "Test pad"});
+    frame(0);
+}
+
+void TestDriver::pad(GamepadButton b, int id) {
+    downUp(GamepadEvent{b, true, id}, GamepadEvent{b, false, id});
+}
+
+void TestDriver::padAxis(GamepadAxis a, float value, int id) { send(GamepadAxisEvent{a, value, id}); }
+
 // ---- TestDriver: the keyboard ----
 
-void TestDriver::key(Key k, Modifiers mods) {
+// Presses a key or a pad's button and lets go of it, also when the press throws.
+void TestDriver::downUp(const Event& down, const Event& up) {
     window();
-    const Modifiers held = resolved(mods);
-    queue(KeyEvent{k, true, false, held});
-    try {
+    const auto letGo = [&] {
+        queue(up);
         frame(0);
-    } catch (...) {
-        queue(KeyEvent{k, false, false, held});
-        try {
-            frame(0);
-        } catch (...) {
-            // The first error is the one to report.
-        }
-        throw;
-    }
-    queue(KeyEvent{k, false, false, held});
-    frame(0);
+    };
+    queue(down);
+    orUndo([&] { frame(0); }, letGo);
+    letGo();
+}
+
+void TestDriver::key(Key k, Modifiers mods) {
+    const Modifiers held = resolved(mods);
+    downUp(KeyEvent{k, true, false, held}, KeyEvent{k, false, false, held});
 }
 
 void TestDriver::shortcut(std::string_view text) {
@@ -806,8 +996,9 @@ void TestDriver::send(Event e) {
 
 // ---- TestDriver: time ----
 
-// Frames until `seconds` have passed (one of 0 s for 0), or until `stop` holds after one.
-void TestDriver::run(double seconds, const std::function<bool()>& stop) {
+// Frames until `seconds` have passed (one of 0 s for 0), or until `stop` holds after one. `input` queues
+// what comes with each frame and gets the part of the time that has passed after it, up to 1.
+void TestDriver::run(double seconds, const std::function<bool()>& stop, const std::function<void(float)>& input) {
     const double end = ctx_->time() + seconds;
     const double frames = std::max(std::ceil(seconds / kFrame - 1e-6), 1.0);
     for (double i = 1; i <= frames; ++i) {
@@ -817,6 +1008,7 @@ void TestDriver::run(double seconds, const std::function<bool()>& stop) {
             const double left = end - ctx_->time();
             dt = left > 0 && left < 2 * kFrame ? left : seconds - (frames - 1) * kFrame;
         }
+        if (input) input(static_cast<float>(i / frames));
         frame(dt);
         if (stop && stop()) return;
     }

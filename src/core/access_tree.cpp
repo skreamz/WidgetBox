@@ -771,8 +771,8 @@ bool AccessTreeBuilder::partHolds(const Widget& w, std::uint32_t part, const Wid
     return true;
 }
 
-bool AccessTreeBuilder::partTakesPress(const Widget& w, std::uint32_t part, Vec2 p) {
-    return w.accessibilityPartTakesPress(static_cast<int>(part - 1), p, PointerType::Mouse);
+bool AccessTreeBuilder::partTakesPress(const Widget& w, std::uint32_t part, Vec2 p, PointerType type) {
+    return w.accessibilityPartTakesPress(static_cast<int>(part - 1), p, type);
 }
 
 void AccessTreeBuilder::revealPart(const Widget& w, std::uint32_t part) {
