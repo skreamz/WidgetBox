@@ -1112,7 +1112,7 @@ int main(int, char*[]) try {
     store->rename = [&](wb::ItemKey item, const std::string& name) -> std::optional<std::string> {
         SceneObject* obj = objectOf.at(item);
         if (std::optional<std::string> problem = nameProblem(name, {obj})) return problem;
-        renameObject(*obj, name);
+        if (name != obj->name) renameObject(*obj, name);  // a screen reader may give the same one
         return std::nullopt;
     };
     grid.setUndoStack(&history);
@@ -1847,6 +1847,11 @@ int main(int, char*[]) try {
                   "Rename did not rename Hero as one undo entry");
             sendKey(wb::Key::Z, primaryMods);
             check(named("Hero") && history.index() == entries, "Undo did not bring the name Hero back");
+            // A screen reader's SetText may give the name it already has: no undo entry.
+            const std::size_t recorded = history.count();
+            check(!store->commitEdit(player, 0, "Hero") && named("Hero") && history.count() == recorded &&
+                      history.index() == entries,
+                  "giving Hero the name it has made an undo entry");
 
             // Edit > Rename with the Hierarchy closed shows it and starts the edit; Escape ends it.
             space.closePanel(hierarchy);

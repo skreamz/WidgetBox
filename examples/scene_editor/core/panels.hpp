@@ -68,7 +68,6 @@ public:
 
 private:
     class Model;
-    class Tree;
 
     void sceneChanged();
     void documentSelectionChanged();

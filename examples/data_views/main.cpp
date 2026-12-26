@@ -5,7 +5,7 @@
 //   three levels deep: Project, modules, packages). Right and Left expand and collapse, a double
 //   click on a folder toggles it, and a double click (or Enter) activates it. Folders drag:
 //   dropped between two folders they move there, dropped on a folder they move into it
-//   (TreeStore::move, which keeps their expansion and selection). Assets dropped on a folder
+//   (TreeStore::moveItems, which keeps their expansion and selection). Assets dropped on a folder
 //   move into it in the host's data; the status line counts the current folder's assets.
 // - In the middle a Toolbar over one of three views, picked with its Dropdown (Grid, Details,
 //   Feed); the rest of the toolbar belongs to the shown view. Grid and Details are a GridView and

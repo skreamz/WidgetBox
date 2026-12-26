@@ -668,6 +668,42 @@ TEST_CASE("a rename that is cancelled, unchanged or in Play mode leaves the scen
     CHECK_FALSE(tree.beginEdit(play));
 }
 
+TEST_CASE("Tab after a new name goes on to the next hierarchy row") {
+    Fixture f("rename-tab");
+    wb::TreeView& tree = f.editor->hierarchy();
+    const NodeId play = f.node("Play").id;
+    const std::size_t next = f.treeIndex(play) + 1;
+    REQUIRE(next < tree.count());
+    const NodeId below = *tree.keyOfIndex(next);
+    const std::string name = f.doc().scene().find(below)->name;
+    f.click(f.row(tree, f.treeIndex(play)));
+    f.key(Key::F2);
+    f.type("Start");
+    f.key(Key::Tab);
+    CHECK(f.doc().scene().find(play)->name == "Start");
+    REQUIRE(tree.editing());
+    auto* field = dynamic_cast<wb::TextField*>(f.win.focusedWidget());
+    REQUIRE(field);
+    CHECK(field->text() == name);
+    f.type("Leave");
+    f.key(Key::Enter);
+    CHECK(f.doc().scene().find(below)->name == "Leave");
+}
+
+TEST_CASE("a screen reader's text for a hierarchy row is the name, and the same name is no edit") {
+    Fixture f("rename-reader");
+    const NodeId play = f.node("Play").id;
+    const std::size_t entries = f.doc().undo().count();
+    wb::TreeModel& model = *f.editor->hierarchy().model();
+    CHECK(model.text(play, 0) == "Play  (Button)");
+    CHECK(model.editText(play, 0) == "Play");
+    CHECK_FALSE(model.commitEdit(play, 0, "Play"));  // accepted
+    CHECK(f.doc().undo().count() == entries);
+    CHECK_FALSE(model.commitEdit(play, 0, "Start"));
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().scene().find(play)->name == "Start");
+}
+
 TEST_CASE("the inspector's Name field renames and refuses what the hierarchy refuses") {
     Fixture f("rename-inspector");
     const NodeId play = f.node("Play").id;

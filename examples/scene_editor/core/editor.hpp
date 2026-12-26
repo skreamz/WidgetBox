@@ -168,9 +168,9 @@ private:
     void setClipboard(std::string text);
     std::string clipboard();
     void refreshCommands();
-    /// Loads `scene` as the document (the Inspector lets go of the old nodes first).
     /// Takes what is being typed into the scene: a name in the Hierarchy, a value in the Inspector.
     void commitPending();
+    /// Loads `scene` as the document (the Inspector lets go of the old nodes first).
     void loadScene(Scene scene);
 
     wb::Window& window_;

@@ -41,6 +41,11 @@ public:
         const Node* n = doc_.scene().find(item);
         return n && n->parent;
     }
+    // The rows show "Play  (Button)"; the name alone is edited.
+    std::optional<std::string> editText(wb::ItemKey item, std::size_t) const override {
+        const Node* n = doc_.scene().find(item);
+        return n ? std::optional(n->name) : std::nullopt;
+    }
     std::optional<std::string> commitEdit(wb::ItemKey item, std::size_t, std::string text) override {
         if (std::optional<std::string> problem = Document::nameProblem(text)) return problem;
         doc_.rename(item, std::move(text));
@@ -51,24 +56,9 @@ private:
     Document& doc_;
 };
 
-/// The rows show "Play  (Button)"; an edit starts from the name alone.
-class Hierarchy::Tree final : public wb::TreeView {
-public:
-    explicit Tree(Document& doc) : doc_(doc) {}
-
-protected:
-    std::string editText(wb::ItemKey item, std::size_t) const override {
-        const Node* n = doc_.scene().find(item);
-        return n ? n->name : std::string{};
-    }
-
-private:
-    Document& doc_;
-};
-
 Hierarchy::Hierarchy(Document& document, wb::DockPanel& panel, wb::Menu& contextMenu)
     : doc_(document), model_(std::make_shared<Model>(document)) {
-    tree_ = &panel.add<Tree>(document);
+    tree_ = &panel.add<wb::TreeView>();
     tree_->setModel(model_);
     tree_->setSelectionMode(wb::SelectionMode::Multi);
     tree_->setAccessibleName("Hierarchy");
