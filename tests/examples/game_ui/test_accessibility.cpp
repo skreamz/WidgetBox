@@ -13,6 +13,7 @@
 
 using namespace game;
 using game::test::GameFixture;
+using game::test::kTransitions;
 
 namespace {
 
@@ -60,7 +61,7 @@ struct WalkedGame {
     WalkedGame() {
         f.ctx.setAccessibilityBridge(&bridge);
         f.ctx.setScreenReaderActive(true);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
     }
     ~WalkedGame() { f.ctx.setAccessibilityBridge(nullptr); }
     WalkedGame(const WalkedGame&) = delete;
@@ -80,14 +81,14 @@ TEST_CASE("every game screen names its interactive nodes") {
         WalkedGame g;
         REQUIRE(g.f.ui.top() == ScreenId::MainMenu);
         g.f.ui.openSettings();
-        g.f.driver.wait(0.5);
+        g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.top() == ScreenId::Settings);
         g.check();
     }
     SUBCASE("the lobby") {
         WalkedGame g;
         g.f.ui.openLobby();
-        g.f.driver.wait(0.5);
+        g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.top() == ScreenId::Lobby);
         g.check();
     }
@@ -95,13 +96,13 @@ TEST_CASE("every game screen names its interactive nodes") {
         WalkedGame g;
         g.f.toHud();
         g.f.driver.key(wb::Key::T);  // opens the chat
-        g.f.driver.wait(0.5);
+        g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.chat()->isOpen());
         g.f.driver.type("hi");
         g.f.driver.key(wb::Key::Enter);
-        g.f.driver.wait(0.5);
+        g.f.driver.wait(kTransitions);
         g.f.ui.openPause();
-        g.f.driver.wait(0.5);
+        g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.top() == ScreenId::Pause);
         g.check();
     }
@@ -109,7 +110,7 @@ TEST_CASE("every game screen names its interactive nodes") {
         WalkedGame g;
         g.f.toHud();
         g.f.driver.pad(wb::GamepadButton::Back);
-        g.f.driver.wait(0.5);
+        g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.top() == ScreenId::Inventory);
         g.check();
     }

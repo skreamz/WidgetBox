@@ -15,6 +15,7 @@
 
 using namespace game;
 using game::test::GameFixture;
+using game::test::kTransitions;
 
 namespace {
 
@@ -95,7 +96,7 @@ TEST_CASE("the chat field stays above the keyboard at 0, 260 and 400") {
     toPhone(f);
     f.toHud();
     f.driver.key(wb::Key::T);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     ChatPanel& chat = *f.ui.chat();
     REQUIRE(chat.isOpen());
     checkKeyboard(f, chat, chat.field());
@@ -117,7 +118,7 @@ TEST_CASE("the chat paints no glyph outside its widget at text scale 1, 1.3 and 
     toPhone(f);
     f.toHud();
     f.driver.key(wb::Key::T);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.chat()->isOpen());
     f.ui.chat()->post("Mole", "a rather long line of chat that needs to wrap in a narrow panel on a phone");
     checkTextScales(f, *f.ui.chat());
@@ -167,7 +168,7 @@ TEST_CASE("the chat field is lifted above a 400 keyboard in a short window and b
     toPhone(f, 500);  // the keyboard's top is at 100, above the field
     f.toHud();
     f.driver.key(wb::Key::T);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     ChatPanel& chat = *f.ui.chat();
     REQUIRE(chat.isOpen());
     f.driver.wait(0.5);

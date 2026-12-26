@@ -343,7 +343,7 @@ public:
     // The --exit run's hover: the mouse goes over the bar chart's kProbedBar.
     void hoverProbe();
     // The --exit run's theme switches: a click of the header's theme button.
-    void clickThemeButton() { themeButton_->clicked.emit(); }
+    void clickThemeButton() { wb::TestDriver(win_).click(*themeButton_); }
     // The --exit checks: empty when the run is right, else why not.
     std::string check(std::uint64_t frames);
     // The --tooltip card: shown, its text current, above its point (empty when right).

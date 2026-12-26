@@ -8,6 +8,7 @@
 
 using namespace game;
 using game::test::GameFixture;
+using game::test::kTransitions;
 using wb::GamepadButton;
 using wb::Key;
 
@@ -40,13 +41,13 @@ TEST_CASE("enter sends and closes") {
     ChatPanel& chat = *f.ui.chat();
     const std::size_t lines = chat.lineCount();
     f.driver.key(Key::T);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     CHECK(chat.field().hasFocus());
     CHECK_FALSE(f.ui.gameInputActive());
     f.driver.type("hello");
     f.driver.key(Key::Enter);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(chat.lineCount() == lines + 1);
     CHECK(lastLine(chat) == "You: hello");
@@ -54,7 +55,7 @@ TEST_CASE("enter sends and closes") {
     CHECK(f.win.focusedWidget() == nullptr);
     // The pad's Y opens it too.
     f.driver.pad(GamepadButton::Y);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(chat.isOpen());
 }
 
@@ -63,7 +64,7 @@ TEST_CASE("the chat field stops at 120 characters, asks for Send and closes the 
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
     f.driver.key(Key::T);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     wb::TextField& field = chat.field();
     CHECK(field.maxLength() == ChatPanel::kMaxLength);
@@ -80,7 +81,7 @@ TEST_CASE("the chat field stops at 120 characters, asks for Send and closes the 
     CHECK(field.text() == full);
     CHECK(rejected == 1);
     f.driver.key(Key::Enter);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(lastLine(chat) == "You: " + full);
     CHECK(f.win.focusedWidget() == nullptr);
@@ -92,22 +93,22 @@ TEST_CASE("escape closes without sending") {
     ChatPanel& chat = *f.ui.chat();
     const std::size_t lines = chat.lineCount();
     f.driver.pad(GamepadButton::Y);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     f.driver.type("wasd");
     f.driver.key(Key::Escape);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(chat.lineCount() == lines);
     CHECK(f.ui.top() == ScreenId::Hud);  // Escape closed the chat; it did not pause
     CHECK(f.ui.gameInputActive());
     // B closes too, and the field starts empty next time.
     f.driver.pad(GamepadButton::Y);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     CHECK(chat.field().text().empty());
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(f.ui.top() == ScreenId::Hud);
 }
@@ -124,12 +125,12 @@ TEST_CASE("bots post every 4 seconds of game time only in game") {
     CHECK(chat.lineCount() == 2);
     // Paused: game time stops for the bots too.
     f.driver.pad(GamepadButton::Start);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Pause);
     f.driver.wait(8);
     CHECK(chat.lineCount() == 2);
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Hud);
     f.driver.wait(4);
     CHECK(chat.lineCount() == 3);

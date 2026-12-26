@@ -19,6 +19,10 @@ namespace game::test {
 
 inline const std::string kThemePath = WB_EXAMPLES_DIR "/game_ui/assets/game_ui.wbtheme";
 
+// What a test waits after input that changes the screen: the screens' transitions (0.3 s at most)
+// and what the theme plays as one appears (0.35 s at most) end within it.
+inline constexpr double kTransitions = 0.5;
+
 struct PhoneTextScale {
     float scale = 1;
 };
@@ -30,7 +34,7 @@ struct GameFixture {
     GameWorld world;
     std::string themeText = wb::readFileBytes(kThemePath).value_or("");
     GameUi ui{ctx, win, world, GameUiOptions{.themeText = themeText}};
-    // Input that changes the screen is followed by a wait(0.5): the screens' transitions end in it.
+    // Input that changes the screen is followed by a wait(kTransitions).
     wb::TestDriver driver{win};
 
     GameFixture() { start(); }
@@ -49,13 +53,13 @@ struct GameFixture {
         });
         driver.connectPad(wb::GamepadType::Xbox);
         ctx.setInputFamily(wb::InputFamily::Xbox);
-        driver.wait(0.5);
+        driver.wait(kTransitions);
     }
 
     // Plays the loading screen out.
     void load() {
         driver.waitUntil([this] { return ui.top() == ScreenId::Hud; }, 2, "the HUD after the loading screen");
-        driver.wait(0.5);
+        driver.wait(kTransitions);
     }
     void toHud() {
         ui.play();

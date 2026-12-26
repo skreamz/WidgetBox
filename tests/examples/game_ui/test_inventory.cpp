@@ -6,6 +6,7 @@
 
 using namespace game;
 using game::test::GameFixture;
+using game::test::kTransitions;
 using wb::GamepadButton;
 
 namespace {
@@ -14,7 +15,7 @@ namespace {
 InventoryScreen& openInventory(GameFixture& f) {
     f.toHud();
     f.driver.pad(GamepadButton::Back);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Inventory);
     REQUIRE(f.ui.inventory());
     return *f.ui.inventory();
@@ -31,23 +32,23 @@ TEST_CASE("pad pick-up and drop moves an item") {
     inv.bag().setCurrent(0);
     f.driver.wait(0);
     f.driver.pad(GamepadButton::A);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(inv.held() == 0);
     // Four cells right: slot 4, empty.
     for (int i = 0; i < 4; ++i) f.driver.pad(GamepadButton::DPadRight);
     REQUIRE(inv.bag().current() == std::optional<wb::ItemKey>{4});
     f.driver.pad(GamepadButton::A);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(inv.held() == -1);
     CHECK(inv.itemAt(4) == 0);
     CHECK(inv.itemAt(0) == Inventory::kEmpty);
     // The state outlives the screen: B pops, and the HUD's inventory reopens as it was.
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Hud);
     CHECK(f.ui.inventory() == nullptr);
     f.driver.pad(GamepadButton::Back);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.inventory());
     CHECK(f.ui.inventory()->itemAt(4) == 0);
 }
@@ -91,7 +92,7 @@ TEST_CASE("equip slots accept only matching kinds") {
     inv.activateSlot(3);
     REQUIRE(inv.held() == 3);
     f.driver.pad(GamepadButton::A);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(inv.held() == 3);
     CHECK(inv.itemAt(3) == 3);
 }
@@ -104,7 +105,7 @@ TEST_CASE("the bin dissolves the held item away") {
     inv.bin().focus();
     f.driver.wait(0);
     f.driver.pad(GamepadButton::A);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(inv.held() == -1);
     f.driver.wait(0.8);
     CHECK(inv.itemAt(5) == Inventory::kEmpty);
@@ -114,14 +115,14 @@ TEST_CASE("pause opens the inventory") {
     GameFixture f;
     f.toHud();
     f.driver.pad(GamepadButton::Start);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.pause());
     CHECK(f.ui.pause()->inventory().enabled());
     f.ui.pause()->inventory().clicked.emit();
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Inventory);
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Pause);
 }
 

@@ -84,6 +84,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -136,9 +137,9 @@ int run(const Options& o) {
     std::uint64_t frames = 0;
     {
         Screen screen(app, o);
-        wb::TestDriver ui(app.window());
+        std::optional<wb::TestDriver> ui;  // only for the --exit run
         std::vector<Step> steps;
-        if (o.exitAfter) steps = screen.script(ui);
+        if (o.exitAfter) steps = screen.script(ui.emplace(app.window()));
         std::size_t next = 0;
         std::uint64_t seen = 0;
         bool flagged = false;

@@ -21,6 +21,7 @@
 
 using namespace game;
 using game::test::GameFixture;
+using game::test::kTransitions;
 using wb::GamepadAxis;
 using wb::GamepadButton;
 using wb::Key;
@@ -126,7 +127,7 @@ TEST_CASE("menus and chat swallow game input") {
 
     SUBCASE("pause") {
         f.driver.pad(GamepadButton::Start);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         REQUIRE(f.ui.top() == ScreenId::Pause);
         const GameState before(f.world);
         attemptGameInput(f, {10, 10}, false);
@@ -135,9 +136,9 @@ TEST_CASE("menus and chat swallow game input") {
     }
     SUBCASE("settings") {
         f.driver.pad(GamepadButton::Start);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         f.ui.openSettings();
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         REQUIRE(f.ui.top() == ScreenId::Settings);
         const GameState before(f.world);
         attemptGameInput(f, {10, 10}, false);
@@ -146,7 +147,7 @@ TEST_CASE("menus and chat swallow game input") {
     }
     SUBCASE("chat") {
         f.driver.pad(GamepadButton::Y);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         REQUIRE(f.ui.chat());
         REQUIRE(f.ui.chat()->isOpen());
         CHECK_FALSE(f.ui.gameInputActive());
@@ -167,25 +168,25 @@ TEST_CASE("the hud takes no ui focus") {
     for (GamepadButton b : {GamepadButton::DPadUp, GamepadButton::DPadDown, GamepadButton::DPadLeft,
                             GamepadButton::DPadRight, GamepadButton::DPadDown}) {
         f.driver.pad(b);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         CHECK(f.win.focusedWidget() == nullptr);
     }
     for (Key k : {Key::Tab, Key::Down, Key::Right}) {
         f.driver.key(k);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         CHECK(f.win.focusedWidget() == nullptr);
     }
     // Back from the pause menu, still none.
     f.driver.pad(GamepadButton::Start);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Pause);
     CHECK(f.win.focusedWidget() != nullptr);
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Hud);
     CHECK(f.win.focusedWidget() == nullptr);
     f.driver.pad(GamepadButton::DPadUp);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.win.focusedWidget() == nullptr);
 }
 
@@ -193,11 +194,11 @@ TEST_CASE("android back on the hud opens the pause menu") {
     GameFixture f;
     f.toHud();
     f.driver.key(Key::Back);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Pause);
     // On the pause menu Back pops, as everywhere else in the menus.
     f.driver.key(Key::Back);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Hud);
 }
 
@@ -247,7 +248,7 @@ TEST_CASE("touch controls follow the input family") {
     CHECK(prompt->shownFamily() == wb::InputFamily::Xbox);
     // The keyboard.
     f.driver.key(Key::Q);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ctx.inputFamily() == wb::InputFamily::KeyboardMouse);
     CHECK_FALSE(hud.touchControls().visible());
     CHECK(prompt->shownFamily() == wb::InputFamily::KeyboardMouse);
@@ -258,7 +259,7 @@ TEST_CASE("every menu target meets the phone minimum size") {
     f.ctx.setScalePreset(wb::presets::phone());
     const float minSize = f.ctx.scalePreset().minTargetSize;
     REQUIRE(minSize > 0);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     auto checkScreen = [&](const wb::Widget* screen, const char* name) {
         INFO(name);
         REQUIRE(screen);
@@ -277,7 +278,7 @@ TEST_CASE("every menu target meets the phone minimum size") {
     f.driver.wait(0.6);
     checkScreen(f.ui.lobby(), "lobby");
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     f.ui.openSettings();
     f.driver.wait(0.6);
     REQUIRE(f.ui.settingsScreen());
@@ -287,10 +288,10 @@ TEST_CASE("every menu target meets the phone minimum size") {
         checkScreen(f.ui.settingsScreen(), "settings");
     }
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     f.toHud();
     f.driver.pad(GamepadButton::Start);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     checkScreen(f.ui.pause(), "pause");
     f.ui.openInventory();
     f.driver.wait(0.6);
@@ -304,7 +305,7 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     // Far away, X does nothing.
     REQUIRE_FALSE(hud.nearTerminal());
     f.driver.pad(GamepadButton::X);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(hud.terminal().hasFocus());
 
     // Within reach, X takes the terminal and the game input stops.
@@ -315,7 +316,7 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     f.driver.wait(0);
     REQUIRE(hud.nearTerminal());
     f.driver.pad(GamepadButton::X);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK(hud.terminal().hasFocus());
     CHECK_FALSE(f.ui.gameInputActive());
     {
@@ -326,7 +327,7 @@ TEST_CASE("the terminal takes focus and back leaves it") {
         checkUnchanged(before, f.world);
     }
     f.driver.pad(GamepadButton::B);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(hud.terminal().hasFocus());
     CHECK(f.ui.gameInputActive());
     CHECK(f.win.focusedWidget() == nullptr);
@@ -354,7 +355,7 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     // A miss is the main window's.
     CHECK_FALSE(f.ui.routeTerminalPointer(std::nullopt, false, false));
     f.driver.key(Key::Escape);
-    f.driver.wait(0.5);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(hud.terminal().hasFocus());
     CHECK(f.ui.top() == ScreenId::Hud);  // back left the terminal; it did not pause
     CHECK(f.ui.gameInputActive());
@@ -474,11 +475,12 @@ struct TerminalInFront {
         REQUIRE_FALSE(f.hud().controlAt(off));
     }
     std::optional<wb::Vec2> uvAt(wb::Vec2 q) { return f.world.hitTerminal(f.world.camera().rayThrough(q, view)); }
-    // The host's step for one pointer event: the terminal first, else the main window.
-    bool route(PointerAction a, wb::Vec2 q, game::TerminalPointer who) {
-        const bool took = f.ui.routeTerminalPointer(uvAt(q), a == PointerAction::Down, a == PointerAction::Up, q, who);
+    // The host's step for one event of the finger with this id: the terminal first, else the main window.
+    bool routeFinger(PointerAction a, wb::Vec2 q, std::uint64_t finger) {
+        const bool took = f.ui.routeTerminalPointer(uvAt(q), a == PointerAction::Down, a == PointerAction::Up, q,
+                                                    {.finger = true, .id = finger});
         if (!took)
-            f.driver.send(fingerEvent(a, q, who.id));
+            f.driver.send(fingerEvent(a, q, finger));
         else
             f.driver.wait(0);
         return took;
@@ -516,11 +518,11 @@ TEST_CASE("a mouse press that starts off the terminal and is released over it is
 
 TEST_CASE("the touch stick dragged over the terminal and lifted there is released") {
     TerminalInFront t;
-    const game::TerminalPointer finger{.finger = true, .id = 3};
-    CHECK_FALSE(t.route(PointerAction::Down, t.stickAt, finger));  // over the stick: the UI's
-    CHECK_FALSE(t.route(PointerAction::Move, t.off, finger));
+    const std::uint64_t finger = 3;
+    CHECK_FALSE(t.routeFinger(PointerAction::Down, t.stickAt, finger));  // over the stick: the UI's
+    CHECK_FALSE(t.routeFinger(PointerAction::Move, t.off, finger));
     CHECK(t.stick->value().x * t.stick->value().x + t.stick->value().y * t.stick->value().y > 0.25f);
-    CHECK_FALSE(t.route(PointerAction::Up, t.off, finger));  // over the terminal, but not its press
+    CHECK_FALSE(t.routeFinger(PointerAction::Up, t.off, finger));  // over the terminal, but not its press
     t.f.driver.wait(0.1);
     CHECK(t.stick->value().x == 0);
     CHECK(t.stick->value().y == 0);
@@ -531,25 +533,25 @@ TEST_CASE("the touch stick dragged over the terminal and lifted there is release
 
 TEST_CASE("while the terminal holds one finger's press another finger's events are the window's") {
     TerminalInFront t;
-    const game::TerminalPointer a{.finger = true, .id = 1}, b{.finger = true, .id = 2};
-    CHECK_FALSE(t.route(PointerAction::Down, t.stickAt, a));
-    CHECK(t.route(PointerAction::Down, t.off, b));  // the terminal takes b's press
+    const std::uint64_t a = 1, b = 2;
+    CHECK_FALSE(t.routeFinger(PointerAction::Down, t.stickAt, a));
+    CHECK(t.routeFinger(PointerAction::Down, t.off, b));  // the terminal takes b's press
     CHECK(t.f.hud().terminal().hasFocus());
     // a's drag and lift, over the terminal, are the window's (the stick's), and do not end b's
     // press.
-    CHECK_FALSE(t.route(PointerAction::Move, t.off, a));
-    CHECK_FALSE(t.route(PointerAction::Up, t.off, a));
+    CHECK_FALSE(t.routeFinger(PointerAction::Move, t.off, a));
+    CHECK_FALSE(t.routeFinger(PointerAction::Up, t.off, a));
     t.f.driver.wait(0.1);
     CHECK(t.stick->value().x == 0);
     CHECK(t.stick->value().y == 0);
     // The mouse's motion and a press by the mouse are not the terminal's while b holds it.
     CHECK_FALSE(t.f.ui.routeTerminalPointer(t.uvAt(t.off), false, false, t.off));
     // b's own drag and release still are, the release even off the quad.
-    CHECK(t.route(PointerAction::Move, t.off, b));
-    CHECK(t.f.ui.routeTerminalPointer(std::nullopt, false, true, std::nullopt, b));
+    CHECK(t.routeFinger(PointerAction::Move, t.off, b));
+    CHECK(t.f.ui.routeTerminalPointer(std::nullopt, false, true, std::nullopt, {.finger = true, .id = b}));
     // Then a new press is the terminal's again.
-    CHECK(t.route(PointerAction::Down, t.off, a));
-    CHECK(t.route(PointerAction::Up, t.off, a));
+    CHECK(t.routeFinger(PointerAction::Down, t.off, a));
+    CHECK(t.routeFinger(PointerAction::Up, t.off, a));
 }
 
 namespace {
@@ -671,7 +673,7 @@ TEST_CASE("menus and chat swallow camera gestures") {
     f.toHud();
     SUBCASE("pause") {
         f.driver.pad(GamepadButton::Start);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         REQUIRE(f.ui.top() == ScreenId::Pause);
         const float yaw = f.world.camera().yaw;
         f.driver.swipe(wb::Vec2{400, 200}, wb::Vec2{500, 200});
@@ -680,7 +682,7 @@ TEST_CASE("menus and chat swallow camera gestures") {
     }
     SUBCASE("chat") {
         f.driver.pad(GamepadButton::Y);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         REQUIRE(f.ui.chat()->isOpen());
         const float yaw = f.world.camera().yaw, fov = f.world.camera().fovY;
         f.driver.swipe(wb::Vec2{400, 100}, wb::Vec2{500, 100});
@@ -708,7 +710,7 @@ TEST_CASE("fifty play sessions leave no growth") {
         CHECK(f.hud().transientCapacity() == capacity);
         f.driver.wait(0.2);
         f.driver.pad(GamepadButton::Start);
-        f.driver.wait(0.5);
+        f.driver.wait(kTransitions);
         REQUIRE(f.ui.top() == ScreenId::Pause);
         f.ui.quitToMenu();
         f.driver.wait(0.6);
