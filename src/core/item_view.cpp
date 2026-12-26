@@ -2,6 +2,7 @@
 #include "widgetbox/item_view.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -11,15 +12,17 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 
+#include "block_move.hpp"
 #include "layout_detail.hpp"
+#include "row_heights.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/text_field.hpp"
 
 namespace wb {
 
@@ -101,27 +104,37 @@ ViewItem& ViewItem::setIcon(std::optional<Icon> icon) {
 }
 
 ViewItem& ViewItem::setCells(std::vector<Cell> cells) {
+    swapCells(cells);
+    return *this;
+}
+
+void ViewItem::swapCells(std::vector<Cell>& cells) {
     auto same = [](const Cell& a, const Cell& b) {
         return a.text == b.text && a.icon == b.icon && a.x == b.x && a.w == b.w && a.align == b.align &&
                a.widget == b.widget;
     };
-    if (cells.size() == cells_.size() && std::equal(cells.begin(), cells.end(), cells_.begin(), same)) return *this;
-    std::vector<ScopedConnection> gone;
-    gone.reserve(cells.size());
-    for (std::size_t i = 0; i < cells.size(); ++i) {
-        if (!cells[i].widget) {
-            gone.emplace_back();
-            continue;
+    const auto sameAsMine = [&](auto equal) {
+        return cells.size() == cells_.size() && std::equal(cells.begin(), cells.end(), cells_.begin(), equal);
+    };
+    if (sameAsMine(same)) return;
+    // The connections are by index: they hold while each cell keeps its widget.
+    if (!sameAsMine([](const Cell& a, const Cell& b) { return a.widget == b.widget; })) {
+        std::vector<ScopedConnection> gone;
+        gone.reserve(cells.size());
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            if (!cells[i].widget) {
+                gone.emplace_back();
+                continue;
+            }
+            gone.push_back(cells[i].widget->destroyed.connect([this, i] {
+                if (i < cells_.size()) cells_[i].widget = nullptr;
+            }));
         }
-        gone.push_back(cells[i].widget->destroyed.connect([this, i] {
-            if (i < cells_.size()) cells_[i].widget = nullptr;
-        }));
+        cellGone_ = std::move(gone);
     }
-    cells_ = std::move(cells);
-    cellGone_ = std::move(gone);
+    cells_.swap(cells);
     invalidatePaint();
     arrangeCells(bounds());
-    return *this;
 }
 
 Rect ViewItem::cellBox(Rect r, const Cell& c) const {
@@ -253,21 +266,30 @@ void ViewItem::paintContent(Painter& p) {
         paintTile(p);
         return;
     }
-    const Rect box = innerBox(bounds());
-    float x = box.x;
-    if (icon_) {
+    if (icon_ && icon_->texture != TextureId::Invalid) {
+        const Rect box = innerBox(bounds());
         const float size = ItemView::kIconSize;
-        if (icon_->texture != TextureId::Invalid) {
-            const Rect dst{x, box.y + (box.h - size) * 0.5f, size, size};
-            p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
-        }
-        x += size + kIconGap;
+        const Rect dst{box.x, box.y + (box.h - size) * 0.5f, size, size};
+        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
     }
-    const float w = std::max(0.f, box.x + box.w - x);
+    const Rect box = textBox(bounds());
     TextOptions opts;
-    opts.maxWidth = w;
+    opts.maxWidth = box.w;
     opts.elide = true;
-    detail::paintText(p, *this, text_, {x, box.y, w, box.h}, s.foreground, opts);
+    detail::paintText(p, *this, text_, box, s.foreground, opts);
+}
+
+Rect ViewItem::textBox(Rect r) const {
+    if (itemLayout_ == Layout::Tile) {
+        // One line below the top square (paintTile).
+        const Rect in = r.inset(style().padding);
+        const float w = std::max(0.f, in.w), h = std::max(0.f, in.h);
+        const float side = std::min(w, h);
+        return {in.x, in.y + side, w, h - side};
+    }
+    const Rect box = innerBox(r);
+    const float x = icon_ ? box.x + ItemView::kIconSize + kIconGap : box.x;
+    return {x, box.y, std::max(0.f, box.x + box.w - x), box.h};
 }
 
 void ViewItem::paintTile(Painter& p) {
@@ -290,9 +312,8 @@ void ViewItem::paintTile(Painter& p) {
         p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
     }
     // The text on one line below the square, centred; it may run into the bottom padding.
-    const float top = in.y + side;
-    const Rect box{in.x, top, in.w, std::max(0.f, in.y + inH - top)};
-    const Rect clip{in.x, top, in.w, std::max(0.f, b.y + b.h - top)};
+    const Rect box = textBox(b);
+    const Rect clip{box.x, box.y, box.w, std::max(0.f, b.y + b.h - box.y)};
     TextOptions opts;
     opts.maxWidth = in.w;
     opts.elide = true;
@@ -351,6 +372,7 @@ ItemView::ItemView(std::string_view itemType) : itemType_(itemType) {}
 ItemView::~ItemView() {
     // The items are destroyed after this destructor (by ~Widget) on a plain destruction.
     for (ViewItem* it : pool_) it->view_ = nullptr;
+    releaseEditor();
 }
 
 ItemView& ItemView::setRowHeight(float h) {
@@ -383,6 +405,12 @@ float ItemView::rowHeight() const {
 }
 
 ItemView& ItemView::setDelegate(ItemDelegate d) {
+    // Rows with a delegate's content are not edited in place.
+    std::optional<Context::DispatchGuard> guard;
+    if (edit_ && d.create) {
+        if (Context* c = context()) guard.emplace(*c);
+        cancelEditor();  // user code
+    }
     // Content that holds focus goes with its item: the view takes focus first, so the keyboard
     // stays in the list (as when a focused row is parked). User code: focused and blurred.
     for (ViewItem* it : pool_)
@@ -393,6 +421,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
     delegate_ = std::move(d);
     // Every item goes (its content is the old delegate's); the next layout builds new ones.
     pool_.clear();
+    if (measuresRows()) ++heights_->measure->gen;  // the heights were the old content's
     ++gen_;
     for (;;) {
         ViewItem* next = nullptr;
@@ -415,6 +444,10 @@ Rect ItemView::contentBoxNow() const {
     const Rect b = contentViewport();  // past a both-edges gutter's leading room
     const Vec2 off = placementOffset();  // a bounce's overscroll included
     const Size c = contentSize();
+    // Rows of different heights have the places the next arrange gives them already: the ones on
+    // screen stay under the pointer while rows above them change.
+    if (heights_ && heights_->anchor)
+        return {b.x - off.x, b.y - (off.y - scrollOffset().y + anchoredOffset()), c.w, c.h};
     return {b.x - off.x, b.y - off.y, c.w, c.h};
 }
 
@@ -423,6 +456,10 @@ Rect ItemView::itemRect(std::size_t index) const { return itemBox(index, content
 std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
     if (!bounds().contains(p) || count_ == 0) return std::nullopt;
     const Rect cb = contentBoxNow();
+    if (heights_) {
+        const std::optional<std::size_t> i = rowAtHeight(p.y, cb);
+        return i && p.x >= cb.x && p.x < cb.x + cb.w ? i : std::nullopt;
+    }
     auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
     last = std::min(std::max(last, first + 1), count_);
     for (std::size_t i = first; i < last; ++i)
@@ -446,6 +483,11 @@ void ItemView::recordRevealKey() {
     if (reveal_) reveal_->key = reveal_->index < count_ ? std::optional<ItemKey>{keyAt(reveal_->index)} : std::nullopt;
 }
 
+void ItemView::endReveal() {
+    if (reveal_ && reveal_->placed) stopScrollAnimation();
+    reveal_.reset();
+}
+
 ViewItem* ItemView::boundAt(std::size_t index) const {
     if (index >= count_) return nullptr;
     for (ViewItem* it : pool_)
@@ -456,6 +498,7 @@ ViewItem* ItemView::boundAt(std::size_t index) const {
 ViewItem* ItemView::itemAt(std::size_t index) const { return boundAt(index); }
 
 std::optional<TooltipSpot> ItemView::tooltipAt(Vec2 p) const {
+    if (overEditor(p)) return std::nullopt;  // the row's text is not what shows there
     const std::optional<std::size_t> index = indexAt(p);
     if (!index) return std::nullopt;
     const ViewItem* item = boundAt(*index);
@@ -476,14 +519,27 @@ bool ItemView::focusWithin(const ViewItem& item) const {
 bool ItemView::pinned(const ViewItem& item) const { return focusWithin(item) || item.captureWithin(); }
 
 Size ItemView::contentExtent(Size viewport) const {
-    return {std::isfinite(viewport.w) ? std::max(viewport.w, 0.f) : 0.f, static_cast<float>(count_) * rh_};
+    return {std::isfinite(viewport.w) ? std::max(viewport.w, 0.f) : 0.f,
+            heights_ ? static_cast<float>(heights_->index.total()) : static_cast<float>(count_) * rh_};
 }
 
 Rect ItemView::itemBox(std::size_t index, Rect contentBox) const {
+    if (heights_)
+        return {contentBox.x, static_cast<float>(static_cast<double>(contentBox.y) + heights_->index.offset(index)),
+                contentBox.w, heightOf(index)};
     return {contentBox.x, contentBox.y + static_cast<float>(index) * rh_, contentBox.w, rh_};
 }
 
 std::pair<std::size_t, std::size_t> ItemView::visibleRange(Rect contentBox, Rect viewport) const {
+    if (heights_) {
+        const double from = static_cast<double>(viewport.y) - static_cast<double>(contentBox.y);
+        const double to = from + static_cast<double>(viewport.h);
+        if (!std::isfinite(from) || !std::isfinite(to)) return {0, 0};
+        const std::size_t start = heights_->index.indexAt(from);
+        std::size_t end = heights_->index.indexAt(to);
+        if (end < count_ && heights_->index.offset(end) < to) ++end;
+        return {start, std::max(start, end)};
+    }
     if (!(rh_ > 0) || count_ == 0) return {0, 0};
     const double top = (static_cast<double>(viewport.y) - contentBox.y) / rh_;
     const double bottom = (static_cast<double>(viewport.y) + viewport.h - contentBox.y) / rh_;
@@ -502,16 +558,16 @@ std::pair<std::size_t, std::size_t> ItemView::wantedRange(Rect contentBox) const
     return {first - std::min(first, kOverscan), std::min(count_, last + kOverscan)};
 }
 
-Rect ItemView::outsideRect() const {
+Rect ItemView::outsideRect(float h) const {
     const Rect b = bounds();
-    const float h = rh_ > 0 ? rh_ : 1.f;
+    if (!(h > 0)) h = rh_ > 0 ? rh_ : 1.f;
     return {b.x, b.y - h - 1, b.w, h};
 }
 
 float ItemView::visibleRowsExtent(float rows, float /*width*/) const { return rows * rh_; }
 
 Size ItemView::measureContent(Size available) {
-    rh_ = rowHeight();
+    useRowHeight();
     measuredWidth_ = std::isfinite(available.w) ? available.w : 0.f;
     return contentExtent({measuredWidth_, available.h});
 }
@@ -547,35 +603,97 @@ Size ItemView::measure(Size available) {
     return {std::min(m.w + room.x, available.w), rows + room.y};
 }
 
-void ItemView::arrange(Rect r) {
-    if (reveal_) {
-        // Placed in the content viewport (the viewport less a scrollbar gutter's room).
-        const Rect v = contentViewportIn(r);
-        const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
-        // Kept until an arrange can carry it out: a viewport with a size, and the row there.
-        if (sized && reveal_->index < count_) {
-            const Reveal rv = *reveal_;
-            reveal_.reset();
-            rh_ = rowHeight();
-            const Size ext = contentExtent({v.w, kInf});
-            Vec2 off = pendingScrollOffset();
-            // Measured from an offset inside the content (a pending FLT_MAX would swallow the
-            // row's position in float rounding).
-            off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
-            const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
-            const Rect box = itemBox(rv.index, cb);
-            if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
-            if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
-            // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
-            if (rv.animate) setArrangeReveal(off);
-            else setArrangeOffset(off);
+Rect ItemView::revealBox(const Reveal& rv, Rect contentBox) const {
+    Rect box = itemBox(rv.index, contentBox);
+    if (rv.column)
+        if (const auto span = editorSpan(*rv.column)) {
+            box.x += span->first;
+            box.w = span->second;
         }
+    return box;
+}
+
+Vec2 ItemView::revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const {
+    Vec2 off = pendingScrollOffset();
+    // Measured from an offset inside the content (a pending FLT_MAX would swallow the row's
+    // position in float rounding).
+    off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
+    const Rect box = revealBox(rv, {v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)});
+    if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
+    if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, alignY);
+    return off;
+}
+
+void ItemView::arrange(Rect r) {
+    if (measuresRows()) measureForArrange(r);  // user code: may end the measuring
+    if (measuresRows()) {
+        if (!revealRow(r)) keepPlace(r);
+        ScrollArea::arrange(r);
+        if (measuresRows()) rowsArranged();
+        return;
     }
+    dropDoneReveal();
+    if (heights_) {
+        useRowHeight();
+        applyAnchor();
+    }
+    const bool placed = revealKnownRow(r);
     ScrollArea::arrange(r);
+    // Content that scrolls the view in its own arrange has ended this reveal, or asked for another
+    // that has not started.
+    if (placed && reveal_ && reveal_->started) {
+        // Only an animation leaves something to follow the row for.
+        reveal_->moving = scrollAnimating();
+        if (!reveal_->moving) reveal_.reset();
+    }
+    if (heights_) settleAnchor();
+}
+
+bool ItemView::revealKnownRow(Rect r) {
+    // It waits for heights still to be asked for: afterLayout() arranges again. And it is kept until
+    // an arrange can carry it out: a viewport with a size, and the row there.
+    if (!reveal_ || reveal_->index >= count_ || (heights_ && heights_->due > 0)) return false;
+    // Placed in the content viewport (the viewport less a scrollbar gutter's room).
+    const Rect v = contentViewportIn(r);
+    if ((scrollsHorizontally() && !(v.w > 0)) || (scrollsVertically() && !(v.h > 0))) return false;
+    useRowHeight();
+    Reveal& rv = *reveal_;
+    const Size ext = contentExtent({v.w, kInf});
+    const std::array<Rect, 2> place{revealBox(rv, {0, 0, std::max(ext.w, v.w), std::max(ext.h, v.h)}),
+                                    Rect{v.w, v.h, ext.w, ext.h}};
+    // The offset is worked out again only when the row's place changed, so that the layouts a scroll
+    // makes on its way do not move its end by rounding.
+    if (!rv.started || place != rv.place) {
+        RevealAlign align = rv.side.value_or(rv.align);
+        if (align == RevealAlign::End && rv.side && place[0].h > v.h) align = RevealAlign::Start;
+        const Vec2 off = revealOffsetOf(rv, v, ext, align);
+        if (align == RevealAlign::Nearest) {
+            // One of the ends, found from where the view was when it was asked.
+            const float from = std::clamp(pendingScrollOffset().y, 0.f, std::max(0.f, ext.h - v.h));
+            if (off.y != from) rv.side = off.y < from ? RevealAlign::Start : RevealAlign::End;
+        }
+        rv.heading = off;
+        rv.place = place;
+    }
+    // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
+    if (rv.started && scrollAnimating()) bendScrollAnimation(rv.heading);
+    else if (rv.animate && !rv.started) setArrangeReveal(rv.heading);
+    else setArrangeOffset(rv.heading);
+    rv.started = rv.placed = true;
+    rv.gen = gen_;
+    return true;
+}
+
+void ItemView::settleReveal() {
+    if (measuresRows() || !reveal_ || !reveal_->started || scrollAnimating()) return;
+    if (behindModel() || (heights_ && heights_->due > 0)) return;  // another layout comes
+    if (reveal_->gen == gen_) reveal_.reset();
+    else invalidateLayout();  // the rows changed since: it lands once more, on its row
 }
 
 // Runs inside arrange and on every offset change: places, never binds.
 void ItemView::placeContent(Rect contentBox) {
+    if (heights_ && heights_->anchor) contentBox = contentBoxNow();  // a scroll before the arrange
     range_ = wantedRange(contentBox);
     const Rect outside = outsideRect();
     const std::size_t needed = range_.second - range_.first;
@@ -589,18 +707,35 @@ void ItemView::placeContent(Rect contentBox) {
             if (!it->stale_ || pinned(*it)) ++ready;
             continue;
         }
-        it->arrangeCached(outside);
+        it->arrangeCached(heights_ && hasRow ? outsideRect(heightOf(it->index_)) : outside);
         if (!it->visible()) ++parked;
         else if (!hasRow || !pinned(*it)) toPark = true;  // left the range or lost its row
     }
+    placeEditor();
+    if (dropAccepted_) requestAfterLayout();  // renewDropLine()
+    // Only once no emission is running: until then there is nothing to do, and the end of one that
+    // does not reach the view asks itself (emissionEnded).
+    if (missedSignal() || (behindModel() && unheard(emissions_.size()) == 0)) requestAfterLayout();  // catchUp()
+    if (heights_ && heights_->due > 0 && !behindModel()) requestAfterLayout();  // askHeights()
     // Binding, parking and trimming wait for afterLayout().
     if (ready < needed || toPark || (parked > 0 && pool_.size() > 2 * needed)) requestAfterLayout();
 }
 
 void ItemView::afterLayout() {
-    ScrollArea::afterLayout();  // the scrolled signal first (P21)
+    catchUp();  // user code
+    if (interrupted(gen_)) return;
+    flushEdit();  // user code
+    if (interrupted(gen_)) return;
+    askHeights();  // user code
+    if (interrupted(gen_)) return;
+    settleReveal();
+    ScrollArea::afterLayout();  // the scrolled signal before the rows bind (P21)
     if (interrupted(gen_)) return;
     bindRows();
+    if (measuresRows()) measureBoundRows();  // user code: the contents' measure()
+    if (!window() || removalPendingFor(*this)) return;
+    raiseEditor();
+    renewDropLine();
 }
 
 bool ItemView::interrupted(std::uint64_t gen) const {
@@ -610,6 +745,7 @@ bool ItemView::interrupted(std::uint64_t gen) const {
 void ItemView::unbind(ViewItem& item) {
     item.index_ = npos;
     item.stale_ = false;
+    item.keyDropped_ = false;
     item.current_ = false;
 }
 
@@ -632,6 +768,7 @@ ViewItem& ItemView::createItem() {
 void ItemView::bindOne(ViewItem& item, std::size_t index) {
     item.index_ = index;
     item.key_ = keyAt(index);
+    item.keyDropped_ = false;
     if (const std::size_t d = depthAt(index); d != item.depth_) {
         item.depth_ = d;
         item.invalidateLayout();  // the content moves with the leading inset
@@ -640,7 +777,20 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true, Transition::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
-    bindItem(item, index);  // user code
+    try {
+        bindItem(item, index);  // user code
+    } catch (...) {
+        // Nothing instead of what the item showed for another row. The row is read again when it
+        // changes, or when the rows did meanwhile.
+        showText(item, {});
+        item.setIcon(std::nullopt);
+        for (ViewItem::Cell& c : item.cells_) {
+            c.text.clear();
+            c.icon.reset();
+        }
+        if (interrupted(gen) && item.index_ != npos) item.stale_ = true;
+        throw;
+    }
     if (interrupted(gen)) {
         // The model changed while it was read (a lazy model appending rows): the delegate has
         // not run, so the item binds again in the next pass.
@@ -650,25 +800,57 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     if (delegate_.bind && item.content_) delegate_.bind(item, *item.content_);
 }
 
+void ItemView::showText(ViewItem& item, std::string_view text) {
+    if (text == item.text_) return;
+    item.text_.assign(text);
+    item.invalidatePaint();
+}
+
+struct ItemView::BindLists {
+    std::vector<ViewItem*> bound;  // by row, from the first one in range; null: none
+    // orphans: visible items whose row went while focus or a capture is inside them; parked,
+    // never reused in this pass.
+    std::vector<ViewItem*> spare, parked, orphans, order;
+
+    // Held by one pass, and given back however it ends.
+    class Use {
+    public:
+        explicit Use(std::shared_ptr<BindLists>& home)
+            : home_(home), lists_(home ? std::exchange(home, nullptr) : std::make_shared<BindLists>()) {
+            for (auto* v : {&lists_->bound, &lists_->spare, &lists_->parked, &lists_->orphans, &lists_->order}) v->clear();
+        }
+        ~Use() { home_ = std::move(lists_); }
+        Use(const Use&) = delete;
+        Use& operator=(const Use&) = delete;
+        BindLists& operator*() const { return *lists_; }
+
+    private:
+        std::shared_ptr<BindLists>& home_;
+        std::shared_ptr<BindLists> lists_;
+    };
+};
+
 // Runs from afterLayout() only (inside the layout's dispatch scope, so every removal user code
 // asks for is deferred and every item stays alive throughout).
 void ItemView::bindRows() {
     if (binding_) return;
+    bindOwed_ = behindModel();
+    if (bindOwed_) return;  // the rows shown stay as they are until the view has caught up
     struct Reset {
         bool& b;
         ~Reset() { b = false; }
     } reset{binding_};
     binding_ = true;
+    rowsReset_ = false;
 
     const std::uint64_t gen = gen_;
     const std::size_t hi = std::min(range_.second, count_);
     const std::size_t lo = std::min(range_.first, hi);
     // The rows already bound, and the items free to take: those that left the range (visible)
     // first, then the parked ones. Items keeping a row for focus or a capture are neither.
-    std::unordered_map<std::size_t, ViewItem*> bound;
-    // orphans: visible items whose row went while focus or a capture is inside them; parked,
-    // never reused in this pass.
-    std::vector<ViewItem*> spare, parked, orphans;
+    const BindLists::Use lists(bindLists_);
+    auto& [bound, spare, parked, orphans, order] = *lists;
+    bound.assign(hi - lo, nullptr);
     for (ViewItem* it : pool_) {
         if (removalPendingFor(*it)) {
             unbind(*it);  // user code removed it: its row binds another item
@@ -676,7 +858,7 @@ void ItemView::bindRows() {
         }
         const bool hasRow = it->index_ < count_;
         if (hasRow && it->index_ >= lo && it->index_ < hi) {
-            bound[it->index_] = it;
+            bound[it->index_ - lo] = it;
             continue;
         }
         if (pinned(*it)) {
@@ -698,8 +880,7 @@ void ItemView::bindRows() {
 
     bool stopped = false;
     for (std::size_t i = lo; i < hi && !stopped; ++i) {
-        auto found = bound.find(i);
-        ViewItem* it = found != bound.end() ? found->second : nullptr;
+        ViewItem* it = bound[i - lo];
         if (it && (!it->stale_ || pinned(*it))) continue;
         if (!it) {
             it = &take();  // may run the delegate's create
@@ -708,8 +889,13 @@ void ItemView::bindRows() {
                 break;
             }
         }
-        bindOne(*it, i);
-        stopped = interrupted(gen);
+        try {
+            bindOne(*it, i);
+        } catch (...) {
+            requestAfterLayout();  // for the rows after it
+            throw;
+        }
+        stopped = interrupted(gen) || behindModel();
     }
     if (removalPendingFor(*this) || !window()) return;
     if (stopped) {
@@ -748,16 +934,15 @@ void ItemView::bindRows() {
             it->view_ = nullptr;
             it->remove(Transition::Immediate);  // deferred: runs no user code now
         }
-        if (itemsHoldWidgets()) orderItems();
+        if (itemsHoldWidgets()) orderItems(order);
     }
     // Shown in this update: placed at once, hover refreshed after the layout step.
     placeContent(contentBoxNow());
     if (!translateChildren({})) invalidateLayout();  // a popup anchored inside follows at layout
 }
 
-void ItemView::orderItems() {
-    std::vector<ViewItem*> order;
-    order.reserve(pool_.size());
+void ItemView::orderItems(std::vector<ViewItem*>& order) {
+    order.clear();
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !removalPendingFor(*it)) order.push_back(it);
     std::sort(order.begin(), order.end(), [](const ViewItem* a, const ViewItem* b) { return a->index_ < b->index_; });
@@ -779,10 +964,12 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     first = std::min(first, count_);
     const std::size_t oldCount = count_;
     count_ += n;
+    heightsInserted(first, n);
     for (ViewItem* it : pool_) {
-        if (it->index_ == npos || it->index_ < first) continue;
-        it->index_ += n;
+        if (it->index_ == npos) continue;
+        if (it->index_ >= first) it->index_ += n;
         it->key_ = keyAt(it->index_);
+        it->keyDropped_ = false;
     }
     // List keys shift with their rows; so do the current row, the anchor and pending presses.
     bool selChanged = std::exchange(keysSelChanged_, false);
@@ -798,10 +985,16 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     if (pending_) shift(pending_->index);
     if (touch_) shift(touch_->index);
     dragPress_.reset();  // its row may hold other data now: the press drags nothing
-    if (keysShiftWithRows()) dragKeysShifted(first, static_cast<std::int64_t>(n));
+    if (keysShiftWithRows()) {
+        dragKeysShifted(first, static_cast<std::int64_t>(n));
+        shiftFollowed(first, n, true);
+    }
+    followCheck_ = true;
+    ++partsChange_;
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
     if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
+    if (reveal_ && reveal_->placed) shift(reveal_->index);
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -844,14 +1037,16 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     n = std::min(n, count_ - first);
     const std::size_t oldCount = count_;
     count_ -= n;
+    heightsRemoved(first, n);
     for (ViewItem* it : pool_) {
-        if (it->index_ == npos || it->index_ < first) continue;
-        if (it->index_ < first + n) {
+        if (it->index_ == npos) continue;
+        if (it->index_ >= first && it->index_ < first + n) {
             unbind(*it);  // parked by the next afterLayout
-        } else {
-            it->index_ -= n;
-            it->key_ = keyAt(it->index_);
+            continue;
         }
+        if (it->index_ >= first) it->index_ -= n;
+        it->key_ = keyAt(it->index_);
+        it->keyDropped_ = false;
     }
     bool selChanged = std::exchange(keysSelChanged_, false);
     if (keysShiftWithRows() && !selection_.empty()) {
@@ -899,7 +1094,16 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     fix(pending_);
     fix(touch_);
     dragPress_.reset();
-    if (keysShiftWithRows()) dragKeysShifted(first, -static_cast<std::int64_t>(n));
+    if (keysShiftWithRows()) {
+        dragKeysShifted(first, -static_cast<std::int64_t>(n));
+        shiftFollowed(first, n, false);
+    }
+    followCheck_ = true;
+    ++partsChange_;
+    if (reveal_ && reveal_->placed && reveal_->index >= first) {
+        if (reveal_->index < first + n) endReveal();
+        else reveal_->index -= n;
+    }
     recordRevealKey();
     ++gen_;
     invalidateLayout();
@@ -920,11 +1124,18 @@ void ItemView::itemsChanged(std::size_t first, std::size_t n) {
 
 void ItemView::itemsReset(std::size_t newCount) {
     count_ = newCount;
+    heightsReset();
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
-        if (it->index_ >= newCount) unbind(*it);
-        else it->stale_ = true;
+        if (it->index_ >= newCount) {
+            unbind(*it);
+            continue;
+        }
+        it->key_ = keyAt(it->index_);
+        it->keyDropped_ = false;
+        it->stale_ = true;
     }
+    rowsReset_ = true;
     // Every row may be another: no selection, no current row.
     const bool selChanged = !selection_.empty();
     selection_.clear();
@@ -936,7 +1147,15 @@ void ItemView::itemsReset(std::size_t newCount) {
     lastPress_.reset();
     keysSelChanged_ = curKeyDropped_ = anchorKeyDropped_ = false;
     typed_.clear();
-    reveal_.reset();  // its row may hold other data now
+    // A pending reveal's row may hold other data now. One that is under way goes on to its key,
+    // while the model has it.
+    std::optional<std::size_t> to;
+    if (reveal_ && reveal_->placed && reveal_->key) to = indexOfKey(*reveal_->key);
+    if (to && *to < newCount) reveal_->index = *to;
+    else endReveal();
+    eachFollowed([](ItemKey&, bool& gone) { gone = true; });  // so may an edit's
+    followCheck_ = true;
+    ++partsChange_;
     ++gen_;
     invalidateLayout();
     // Every key may name other data now: a drag of these rows is cancelled (user code).
@@ -974,21 +1193,110 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (anchor_ < count_ && !anchorKeyDropped_ && !shift(anchorKey_)) anchorKeyDropped_ = true;
     if (pending_ && !shift(pending_->key)) pending_.reset();
     if (touch_ && !shift(touch_->key)) touch_.reset();
+    if (dragPress_ && !shift(dragPress_->key)) dragPress_.reset();  // its row went: no drag
     if (lastPress_ && !shift(lastPress_->key)) lastPress_.reset();
-    // A dropped reveal key leaves the reveal on its index.
-    if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();
+    // A dropped reveal key leaves the reveal on its index, and ends one that is under way.
+    if (reveal_ && reveal_->key && !shift(*reveal_->key)) {
+        if (reveal_->placed) endReveal();
+        else reveal_->key.reset();
+    }
+    for (ViewItem* it : pool_)
+        if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
+    if (heights_)
+        for (detail::ItemHeights::Row& r : heights_->rows)
+            if (!r.gone && !shift(r.key)) r.gone = true;
     dragKeysShifted(first, delta);
+    shiftFollowed(first, n, delta > 0);
+    ++partsChange_;  // the subclass books its rows now, and announces them later
+}
+
+void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
+    const detail::BlockMove move(first, count, to);
+    if (move.changesNothing()) return;
+    if (!selection_.empty()) {
+        ItemSelection next = selection_;
+        next.moveKeys(first, count, to);
+        if (next != selection_) {
+            selection_ = std::move(next);
+            keysSelChanged_ = true;
+        }
+    }
+    if (cur_ < count_ && !curKeyDropped_) curKey_ = move(curKey_);
+    if (anchor_ < count_ && !anchorKeyDropped_) anchorKey_ = move(anchorKey_);
+    if (pending_) pending_->key = move(pending_->key);
+    if (touch_) touch_->key = move(touch_->key);
+    if (dragPress_) dragPress_->key = move(dragPress_->key);
+    if (lastPress_) lastPress_->key = move(lastPress_->key);
+    if (reveal_ && reveal_->key) reveal_->key = move(*reveal_->key);
+    for (ViewItem* it : pool_)
+        if (it->index_ != npos && !it->keyDropped_) it->key_ = move(it->key_);
+    if (heights_)
+        for (detail::ItemHeights::Row& r : heights_->rows) r.key = move(r.key);
+    if (DraggedItems* items = activeDraggedItems())
+        for (ItemKey& k : items->keys) k = move(k);
+    eachFollowed([&](ItemKey& k, bool&) { k = move(k); });
+    ++partsChange_;
+}
+
+void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
+    if (n == 0 || first >= count_) return;
+    n = std::min(n, count_ - first);
+    to = std::min(to, count_ - n);
+    if (to == first) return;
+    rowsWillMove(first, n);
+    moveKeys(first, n, to);
+    itemsReordered(count_);
+}
+
+void ItemView::followPinned(std::size_t newCount) {
+    if (std::exchange(rowsReset_, false)) return;  // nothing says where their data went
+    std::vector<ViewItem*> kept;     // the pinned items that have a row: a few at most
+    std::vector<std::size_t> freed;  // the indices they had
+    auto holds = [&](std::size_t index) {
+        return std::any_of(kept.begin(), kept.end(), [&](const ViewItem* it) { return it->index_ == index; });
+    };
+    for (ViewItem* it : pool_) {
+        if (it->index_ == npos || !pinned(*it)) continue;
+        const std::optional<std::size_t> to = it->keyDropped_ ? std::nullopt : indexOfKey(it->key_);
+        if (!to || *to >= newCount || holds(*to)) {
+            unbind(*it);
+            continue;
+        }
+        freed.push_back(it->index_);
+        it->index_ = *to;
+        if (const std::size_t d = depthAt(*to); d != it->depth_) {
+            it->depth_ = d;  // it is not bound again while pinned
+            it->invalidateLayout();
+        }
+        kept.push_back(it);
+    }
+    if (kept.empty()) return;
+    std::erase_if(freed, holds);
+    for (ViewItem* it : pool_) {
+        if (it->index_ == npos || !holds(it->index_) || std::find(kept.begin(), kept.end(), it) != kept.end())
+            continue;
+        if (freed.empty()) {
+            unbind(*it);
+        } else {
+            it->index_ = freed.back();
+            freed.pop_back();
+        }
+    }
+    requestAfterLayout();  // the rows' order among the children (orderItems), whatever is stale
 }
 
 void ItemView::itemsReordered(std::size_t newCount) {
     const std::size_t oldCount = count_;
     count_ = newCount;
+    heightsReordered();
+    followPinned(newCount);
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
         if (it->index_ >= newCount) {
             unbind(*it);  // parked by the next afterLayout
         } else {
             it->key_ = keyAt(it->index_);
+            it->keyDropped_ = false;
             it->stale_ = true;
         }
     }
@@ -1026,10 +1334,14 @@ void ItemView::itemsReordered(std::size_t newCount) {
     };
     refind(pending_);
     refind(touch_);
-    // A pending reveal follows its key (else it keeps its index).
-    if (reveal_ && reveal_->key)
+    // A pending reveal follows its key (else it keeps its index, or ends when it is under way).
+    if (reveal_ && reveal_->key) {
         if (const std::optional<std::size_t> i = find(*reveal_->key)) reveal_->index = *i;
+        else if (reveal_->placed) endReveal();
+    }
     recordRevealKey();
+    followCheck_ = true;
+    ++partsChange_;
     ++gen_;
     invalidateLayout();
     announce(std::exchange(keysSelChanged_, false), moved);
@@ -1068,6 +1380,26 @@ void ItemView::recordKeys() {
 void ItemView::announce(bool selChanged, bool currentMoved) {
     recordKeys();
     syncRows();
+    selChanged = std::exchange(heldSelChanged_, false) || selChanged;
+    currentMoved = std::exchange(heldCurrentMoved_, false) || currentMoved;
+    if (holds_ > 0) {
+        heldSelChanged_ = selChanged;
+        heldCurrentMoved_ = currentMoved;
+        return;
+    }
+    std::optional<Context::DispatchGuard> guard;
+    if (std::exchange(followCheck_, false)) {
+        checkFollowed();
+        // An edit whose row went ends after the signals (one inside commitItemEdit, when that
+        // returns). The view outlives a removal their handlers ask for.
+        if (edit_ && edit_->gone && !edit_->committing)
+            if (Context* c = context()) guard.emplace(*c);
+    }
+    emitChanges(selChanged, currentMoved);
+    if (guard && edit_ && edit_->gone && !edit_->committing) endEdit(false, true);
+}
+
+void ItemView::emitChanges(bool selChanged, bool currentMoved) {
     const std::optional<ItemKey> now = current();
     const bool curChanged = now != announcedCurrent_ || (now && currentMoved);
     announcedCurrent_ = now;
@@ -1076,16 +1408,36 @@ void ItemView::announce(bool selChanged, bool currentMoved) {
     Window* const win = window();
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    std::exception_ptr thrown;
     if (selChanged) {
-        selectionChanged.emit();
-        if (gone(win)) return;
+        try {
+            selectionChanged.emit();
+        } catch (...) {
+            thrown = std::current_exception();  // rethrown below: currentChanged is still owed
+        }
     }
-    if (!curChanged) return;
     // A selectionChanged handler may have moved it (and announced it) already.
-    const std::optional<ItemKey> after = current();
-    if (after != now && after == announcedCurrent_) return;
-    announcedCurrent_ = after;
-    currentChanged.emit(after);
+    if (const std::optional<ItemKey> after = current();
+        curChanged && !(selChanged && gone(win)) && (after == now || after != announcedCurrent_)) {
+        announcedCurrent_ = after;
+        if (!thrown) {
+            currentChanged.emit(after);
+            return;
+        }
+        try {
+            currentChanged.emit(after);
+        } catch (...) {
+            if (Context* c = context()) c->deferError(std::current_exception());  // the first one is thrown here
+        }
+    }
+    if (thrown) std::rethrow_exception(thrown);
+}
+
+void ItemView::AnnounceHold::announce() {
+    ItemView* const v = std::exchange(view_, nullptr);
+    if (!v) return;
+    --v->holds_;
+    v->announce(false);
 }
 
 ItemView& ItemView::setSelectionMode(SelectionMode mode) {
@@ -1265,6 +1617,7 @@ void ItemView::activateCurrent() {
 }
 
 void ItemView::emitActivated(ItemKey key) {
+    if (keysBehind()) return;
     // The key is taken first: a feedback handler may change the model. Its removal of the view
     // waits for `activated`.
     std::optional<Context::DispatchGuard> guard;
@@ -1358,7 +1711,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             const bool used = ScrollArea::handleEvent(e);
             touch_.reset();
             const std::optional<std::size_t> i =
-                !wasFlinging && !used && p.button == 0 ? indexAt(p.pos) : std::nullopt;
+                !wasFlinging && !used && p.button == 0 && !overEditor(p.pos) ? indexAt(p.pos) : std::nullopt;
             touchDrag_.reset();
             if (i && *i < count_) {
                 touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks), keyAt(*i)};
@@ -1370,7 +1723,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             return used;  // unconsumed: an enclosing ScrollArea may still pan
         }
         const std::optional<std::size_t> hit = indexAt(p.pos);
-        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type)) {
+        if (!hit || (p.button != 0 && p.button != 2) || claimsPointerAt(p.pos, p.type) || overEditor(p.pos)) {
             lastPress_.reset();
             return ScrollArea::handleEvent(e);  // the bars, the space below the rows
         }
@@ -1407,7 +1760,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             (mode_ == SelectionMode::NoSelection || isSelected(keyAt(index))))
             dragPress_ = DragPress{p.type, p.pointerId, p.pos, keyAt(index)};
         // A handler that changed the rows makes `index` name another row: no activation (I1).
-        if (clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
+        if (clicks == 2 && !gone(win) && gen == gen_ && index < count_) rowDoubleClicked(index, p.pos);
         return true;
     }
     case PointerAction::Up: {
@@ -1433,7 +1786,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             }
             if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
             pointerSelect(index, p);
-            if (t->clicks == 2 && !gone(win) && gen == gen_ && index < count_) itemDoubleClicked(index);
+            if (t->clicks == 2 && !gone(win) && gen == gen_ && index < count_) rowDoubleClicked(index, p.pos);
             return true;
         }
         if (pending_ && pending_->type == p.type && pending_->id == p.pointerId && p.button == 0) {
@@ -1533,8 +1886,8 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     case Key::Down: to = has ? std::min(cur_ + 1, last) : 0; break;
     case Key::Home: to = 0; break;
     case Key::End: to = last; break;
-    case Key::PageUp: to = has ? cur_ - std::min(cur_, page) : 0; break;
-    case Key::PageDown: to = has ? cur_ + std::min(last - cur_, page) : 0; break;
+    case Key::PageUp: to = has && heights_ ? pageTarget(false) : has ? cur_ - std::min(cur_, page) : 0; break;
+    case Key::PageDown: to = has && heights_ ? pageTarget(true) : has ? cur_ + std::min(last - cur_, page) : 0; break;
     default: break;
     }
     if (to) {
@@ -1579,6 +1932,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
 }
 
 bool ItemView::typeAhead(char c) {
+    if (behindModel()) return true;  // the rows' texts cannot be told now
     const Context* ctx = context();
     const double now = ctx ? ctx->time() : 0;
     if (now - typedAt_ > kTypeAheadSeconds) typed_.clear();
@@ -1595,7 +1949,7 @@ bool ItemView::typeAhead(char c) {
     for (std::size_t n = 0; n < count_; ++n) {
         const std::size_t i = (start + n) % count_;
         const std::string text = itemText(i);  // user code
-        if (gone(win) || gen != gen_) return true;
+        if (gone(win) || gen != gen_ || behindModel()) return true;
         if (startsWithFolded(text, prefix)) {
             moveCurrent(i, false, false);
             return true;
@@ -1619,12 +1973,13 @@ ItemView& ItemView::setDragEnabled(bool on) {
 
 ItemView& ItemView::setDropEnabled(bool on) {
     dropEnabled_ = on;
-    if (!on) setIndicator(std::nullopt);
+    if (!on) endDropLine();
     return *this;
 }
 
 ItemView& ItemView::setDropOnItems(bool on) {
     dropOnItems_ = on;
+    if (dropAccepted_) requestAfterLayout();  // a drag at rest may be over another place now
     return *this;
 }
 
@@ -1654,6 +2009,23 @@ void ItemView::setIndicator(std::optional<DropPlace> place) {
     invalidatePaint();
 }
 
+void ItemView::endDropLine() {
+    dropAccepted_ = false;
+    setIndicator(std::nullopt);
+}
+
+void ItemView::renewDropLine() {
+    if (!dropAccepted_) return;
+    const Context* c = context();
+    if (!c) return;
+    // As the drop reads it: the place and the refusal, not the filter.
+    c->askRestingDrag(*this, [this](const DragEvent& e) {
+        std::optional<DropPlace> place = dropPlaceAt(e.pos);
+        if (place && refusesDrop(e, place->position)) place.reset();
+        setIndicator(place);
+    });
+}
+
 std::optional<ItemView::DropHit> ItemView::dropHitAt(Vec2 p) const {
     if (!bounds().contains(p)) return std::nullopt;
     if (count_ == 0) return DropHit{0, DropSide::Before};
@@ -1661,11 +2033,15 @@ std::optional<ItemView::DropHit> ItemView::dropHitAt(Vec2 p) const {
     // is on the row at its height.
     const Rect cb = contentBoxNow();
     std::optional<std::size_t> i;
-    auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
-    last = std::min(std::max(last, first + 1), count_);
-    for (std::size_t j = first; j < last && !i; ++j) {
-        const Rect b = itemBox(j, cb);
-        if (p.y >= b.y && p.y < b.y + b.h) i = j;
+    if (heights_) {
+        i = rowAtHeight(p.y, cb);
+    } else {
+        auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
+        last = std::min(std::max(last, first + 1), count_);
+        for (std::size_t j = first; j < last && !i; ++j) {
+            const Rect b = itemBox(j, cb);
+            if (p.y >= b.y && p.y < b.y + b.h) i = j;
+        }
     }
     if (!i) {
         // Past the last row (above the first one only while the content is shorter: never).
@@ -1715,7 +2091,7 @@ std::optional<ItemView::DropPlace> ItemView::dropPlaceAt(Vec2 p) const {
 
 DropAction ItemView::dragOver(const DragEvent& e) {
     if (!dropEnabled_) {
-        setIndicator(std::nullopt);
+        endDropLine();
         const bool was = handlerTarget_;
         const DropAction a = Widget::dragOver(e);  // the DropHandler's over
         handlerTarget_ = allowsAction(e.allowed, a);
@@ -1738,21 +2114,22 @@ DropAction ItemView::dragOver(const DragEvent& e) {
         }
     }
     if (!dropEnabled_ || !allowsAction(e.allowed, act)) {
-        setIndicator(std::nullopt);
+        endDropLine();
         return DropAction::Ignore;
     }
+    dropAccepted_ = true;
     setIndicator(place);
     return act;
 }
 
 void ItemView::dragLeave() {
-    setIndicator(std::nullopt);
+    endDropLine();
     // The DropHandler hears leave only when its over made this view the target.
     if (std::exchange(handlerTarget_, false)) Widget::dragLeave();
 }
 
 bool ItemView::drop(const DragEvent& e, DropAction action) {
-    setIndicator(std::nullopt);
+    endDropLine();
     if (std::exchange(handlerTarget_, false)) return Widget::drop(e, action);
     if (!dropEnabled_) return false;
     // Read again at the release (no user code): the session re-asks only when the pointer or
@@ -1839,6 +2216,7 @@ std::vector<ItemKey> ItemView::draggedKeys(std::size_t pressed) const {
 }
 
 bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
+    if (behindModel()) return false;  // keys and texts may be other rows'
     std::vector<ItemKey> keys = draggedKeys(index);
     if (keys.empty()) return false;
     Window* const win = window();
@@ -1850,7 +2228,7 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     std::string text, first;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         std::string t = rows[i] < count_ ? itemText(rows[i]) : std::string();
-        if (gone(win)) return false;
+        if (gone(win) || gen != gen_ || behindModel()) return false;
         if (i == 0) first = t;
         else text += '\n';
         text += t;
@@ -1860,7 +2238,6 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     data.setValue(std::string(kItemsFormat), DraggedItems{this, keys});
     DragOptions options;
     options.label = keys.size() > 1 ? first + " (+" + std::to_string(keys.size() - 1) + ")" : first;
-    if (gen != gen_) return false;  // the model changed under itemText: no drag
     dragStarting.emit(keys, data, options);  // user code
     // A handler that removed the view, turned dragging off or changed the rows (the keys and
     // texts may name other data now) aborts the start: the press acts as a plain press.
@@ -1964,6 +2341,10 @@ int ItemView::accessibilityPartParent(int index) const {
 }
 
 int ItemView::accessibilityPartOfChild(const Widget& descendant) const {
+    if (const Widget* field = editorField(); field && &descendant == field) {
+        const std::optional<std::size_t> row = indexOfKey(edit_->key);
+        return row && *row < count_ ? partInt(*row * partsPerRow()) : -1;
+    }
     const auto* item = dynamic_cast<const ViewItem*>(descendant.parent());
     if (!item || item->view_ != this || item->index_ >= count_) return -1;
     const std::size_t per = partsPerRow();
@@ -1999,15 +2380,59 @@ Rect ItemView::accessibilityPartRect(int index) const {
 bool ItemView::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) {
     const std::size_t per = partsPerRow();
     const std::size_t row = static_cast<std::size_t>(index) / per;
-    // Cells have no actions of their own.
-    if (row >= count_ || static_cast<std::size_t>(index) % per != 0) return false;
-    return performAccessibilityRowAction(row, action, args);
+    const std::size_t sub = static_cast<std::size_t>(index) % per;
+    if (row >= count_) return false;
+    return sub == 0 ? performAccessibilityRowAction(row, action, args)
+                    : performAccessibilityCellAction(row, sub - 1, action, args);
+}
+
+std::shared_ptr<detail::AccessPartTarget> ItemView::accessibilityPartTarget(int index) {
+    const std::size_t per = partsPerRow();
+    const std::size_t row = static_cast<std::size_t>(index) / per;
+    const std::size_t sub = static_cast<std::size_t>(index) % per;
+    auto target = std::make_shared<detail::AccessPartTarget>();
+    target->cell = sub > 0;
+    const std::optional<std::size_t> column = target->cell ? accessibilityCellColumn(sub - 1) : std::nullopt;
+    if (row >= count_ || (target->cell && !column)) {
+        target->gone = true;
+        return target;
+    }
+    target->key = keyAt(row);
+    target->second = column.value_or(0);
+    // An element of the reader may hold its target for long, and many are bound at once: the released
+    // ones are dropped when the list has doubled.
+    if (targets_.size() >= targetsSweep_) {
+        std::erase_if(targets_, [](const auto& t) { return t.expired(); });
+        targetsSweep_ = std::max<std::size_t>(16, 2 * targets_.size());
+    }
+    targets_.push_back(target);
+    return target;
+}
+
+int ItemView::accessibilityPartOfTarget(const detail::AccessPartTarget& target) const {
+    const std::optional<std::size_t> row = target.gone ? std::nullopt : indexOfKey(target.key);
+    if (!row || *row >= count_) return -1;
+    const std::size_t per = partsPerRow();
+    std::size_t sub = 0;
+    if (target.cell) {
+        const std::optional<std::size_t> cell = accessibilityColumnCell(static_cast<std::size_t>(target.second));
+        if (!cell || *cell + 1 >= per) return -1;
+        sub = *cell + 1;
+    }
+    if (*row > (static_cast<std::size_t>(std::numeric_limits<int>::max()) - sub) / per) return -1;
+    return static_cast<int>(*row * per + sub);
 }
 
 void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) const {
     out.role = AccessRole::ListItem;
-    // itemTextInto reads the model (user code) and is not const; it changes nothing in the view.
-    const_cast<ItemView*>(this)->itemTextInto(index, out.name);
+    if (behindModel()) {
+        // As shown: the model may have another row there.
+        const ViewItem* item = itemAt(index);
+        out.name = item ? item->text() : std::string_view{};
+    } else {
+        // itemTextInto reads the model (user code) and is not const; it changes nothing in the view.
+        const_cast<ItemView*>(this)->itemTextInto(index, out.name);
+    }
     out.rowIndex = partInt(index);
     const ItemKey key = keyAt(index);
     out.states.disabled = !enabled();
@@ -2017,18 +2442,28 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
     if (!enabled()) return;
     out.actions.add(AccessAction::Activate);
     out.actions.add(AccessAction::Focus);
+    if (accessibilityCells() == 0) describeEditable(key, 0, out);
     // No ScrollForward: TalkBack's and VoiceOver's scroll gestures then reach the view, which
     // pages (a row's scroll would only reveal that row, and the list would never page).
 }
 
-bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& /*args*/) {
+void ItemView::describeEditable(ItemKey key, std::size_t column, AccessInfo& out) const {
+    if (!mayEdit(key, column)) return;
+    out.actions.add(AccessAction::SetText);
+    if (std::optional<std::string> text = modelEditText(key, column); text && *text != out.name)
+        out.editText = std::move(text);
+}
+
+bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) {
     if (!enabled() || index >= count_) return false;
     switch (action) {
     case AccessAction::Activate:
+        if (keysBehind()) return false;
         // Enter's emission (activateCurrent), for this row; the caller holds a DispatchGuard.
         emitActivated(keyAt(index));
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
+    case AccessAction::SetText: return accessibilityCells() == 0 && setItemText(keyAt(index), 0, args.text);
     default: return false;
     }
 }

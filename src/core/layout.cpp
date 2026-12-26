@@ -221,30 +221,61 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing) 
     return vertical ? Size{cross, main} : Size{main, cross};
 }
 
-void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing) {
+void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, MainAlign align) {
     const float gap = clean(spacing);
     auto items = resolveBox(self, vertical, {inner.w, inner.h}, gap);
     if (items.empty()) return;
     float innerCross = vertical ? inner.w : inner.h;
 
-    float pos = vertical ? inner.y : inner.x;
-    for (auto& it : items) {
+    // What the sizes, margins and gaps leave over: none when the children overflow.
+    float free = (vertical ? inner.h : inner.w) - gap * static_cast<float>(items.size() - 1);
+    for (const auto& it : items) free -= it.size + it.lead + it.trail;
+    // The float error of those sums: a residue below it is no free space, and a position that
+    // close under a whole unit counts as on it.
+    constexpr float kSlack = 0.01f;
+    free = std::isfinite(free) && free >= kSlack ? free : 0.f;
+
+    // Center starts the whole group on a whole unit (never before the leading edge), End where
+    // it ends at the trailing edge; the children then follow at the exact spacing.
+    const float origin = vertical ? inner.y : inner.x;
+    const float trailing = origin + (vertical ? inner.h : inner.w);
+    float pos = origin;
+    if (free > 0.f && align == MainAlign::Center) pos = std::max(origin, std::floor(origin + free * 0.5f + kSlack));
+    const bool toEnd = free > 0.f && align == MainAlign::End;
+    if (toEnd) pos = origin + free;
+    const bool between = free > 0.f && align == MainAlign::SpaceBetween;
+    float previousEnd = origin;  // where the child before stops, with its margin and the gap
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        auto& it = items[i];
         const auto& lp = paramsOf(*it.w);
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
         float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
+        // SpaceBetween: the children between take their share of the free space and are floored
+        // to a whole unit, but neither into the child before nor (a position just under a whole
+        // unit) past what leaves the ones after it their room. Its last child, and End's, is placed
+        // back from the trailing edge, so no rounding is left there.
+        float at = pos;
+        const bool last = i + 1 == items.size();
+        if (last && (toEnd || (between && i > 0))) {
+            at = trailing - it.trail - it.size;
+        } else if (between && i > 0) {
+            const float share = free * static_cast<float>(i) / static_cast<float>(items.size() - 1);
+            at = std::max(std::min(std::floor(pos + share + kSlack), pos + free), previousEnd + it.lead);
+        }
         Rect out;
         if (aspectOf(lp) > 0.f) {
             // The whole slot, then the ratio's box in it: crossAlign across, centred along.
             // fitAspect applies the limits itself, so it.cross, crossLo and crossHi go unused.
-            const Rect slot = vertical ? Rect{crossStart, pos, crossAvail, it.size} : Rect{pos, crossStart, it.size, crossAvail};
+            const Rect slot = vertical ? Rect{crossStart, at, crossAvail, it.size} : Rect{at, crossStart, it.size, crossAvail};
             out = vertical ? fitAspect(slot, lp, lp.crossAlign, Align::Center) : fitAspect(slot, lp, Align::Center, lp.crossAlign);
         } else {
             Placed c = alignIn(crossAvail, it.cross, it.crossLo, it.crossHi, lp.crossAlign);
             float crossPos = crossStart + c.offset;
-            out = vertical ? Rect{crossPos, pos, c.size, it.size} : Rect{pos, crossPos, it.size, c.size};
+            out = vertical ? Rect{crossPos, at, c.size, it.size} : Rect{at, crossPos, it.size, c.size};
         }
         it.w->arrangeCached(out);
+        previousEnd = at + it.size + it.trail + gap;
         pos += it.size + it.trail + gap;
     }
 }
@@ -262,7 +293,7 @@ Size BoxLayout::measure(Size available) {
 void BoxLayout::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
-    detail::arrangeBoxChildren(*this, vertical_, r.inset(cleanInsets(padding_)), spacing_);
+    detail::arrangeBoxChildren(*this, vertical_, r.inset(cleanInsets(padding_)), spacing_, mainAlign_);
 }
 
 namespace {

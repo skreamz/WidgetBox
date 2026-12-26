@@ -199,6 +199,8 @@ void addRules(Theme& t) {
         t.rule({type, "", {}, "selection"}, {.background = selection});
         t.rule({type, "", {}, "placeholder"}, {.foreground = p.textMuted});
     }
+    // The field an item view edits a row in: over the row's text, so barely taller than a line.
+    t.rule({"TextField", "item-editor"}, {.padding = Insets{4, 2, 4, 2}});
     // The text editor (2e): TextField's look, its own scrollbar thumbs, and the current line, find
     // matches and selection behind the text.
     t.rule({"TextEdit"}, {.background = p.background,

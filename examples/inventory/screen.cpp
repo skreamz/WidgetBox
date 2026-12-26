@@ -183,9 +183,8 @@ Screen::Meter Screen::meter(wb::Widget& parent, std::string name, std::string ta
     auto& box = parent.add<wb::Column>();
     box.setSpacing(4);
     auto& row = box.add<wb::Row>();
-    row.setSpacing(8);
+    row.setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
     row.add<wb::Label>(name).setTag("meter-name");
-    row.add<wb::Spacer>();
     Meter m;
     m.value = &row.add<wb::Label>("");
     m.value->setTag("meter-value");
@@ -255,9 +254,8 @@ void Screen::buildSheet() {
              {{"Attack power", &attackPower_}, {"Spell power", &spellPower_}, {"Defence", &defence_},
               {"Critical chance", &crit_}, {"Dodge chance", &dodge_}, {"Gear power", &gearPower_}}}) {
         auto& row = sheetBox_->add<wb::Row>();
-        row.setSpacing(8);
+        row.setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
         row.add<wb::Label>(name).setTag("stat-name");
-        row.add<wb::Spacer>();
         *label = &row.add<wb::Label>("");
         (*label)->setTag("stat-value");
     }
@@ -299,9 +297,8 @@ void Screen::buildDoll() {
     dollColumn_->layout().stretch = 1;
 
     auto& head = dollColumn_->add<wb::Row>();
-    head.setSpacing(8);
+    head.setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
     section(head, "EQUIPMENT");
-    head.add<wb::Spacer>();
     auto& level = head.add<wb::Label>("Level " + std::to_string(hero().level));
     level.setTag("badge");
     level.layout().crossAlign = wb::Align::Center;
@@ -332,13 +329,11 @@ void Screen::buildDoll() {
     column({Slot::Hands, Slot::Feet, Slot::Ring1, Slot::Ring2});
 
     auto& weapons = dollColumn_->add<wb::Row>();
-    weapons.setSpacing(16);
-    weapons.add<wb::Spacer>();
+    weapons.setSpacing(16).setMainAlign(wb::MainAlign::Center);
     equip_[static_cast<std::size_t>(Slot::MainHand)] = &makeSlot(weapons, SlotView::Place::Equip,
                                                                  static_cast<std::size_t>(Slot::MainHand));
     equip_[static_cast<std::size_t>(Slot::OffHand)] = &makeSlot(weapons, SlotView::Place::Equip,
                                                                 static_cast<std::size_t>(Slot::OffHand));
-    weapons.add<wb::Spacer>();
 
     // What the worn items add, stat by stat.
     section(*dollColumn_, "FROM GEAR");
@@ -346,12 +341,11 @@ void Screen::buildDoll() {
     grid.setColumns({1, 1}).setSpacing({24, 6});
     for (std::size_t i = 0; i < kStats; ++i) {
         auto& cell = grid.add<wb::Row>();
-        cell.setSpacing(8);
+        cell.setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
         cell.layout().gridColumn = static_cast<int>(i % 2);
         cell.layout().gridRow = static_cast<int>(i / 2);
         cell.add<wb::Label>(i == static_cast<std::size_t>(Stat::Crit) ? "Critical" : statName(static_cast<Stat>(i)))
             .setTag("stat-name");
-        cell.add<wb::Spacer>();
         gearStats_[i] = &cell.add<wb::Label>("");
         gearStats_[i]->setTag("stat-value");
     }
@@ -365,9 +359,8 @@ void Screen::buildBag(wb::Widget& parent) {
     bagPanel_->layout().preferred.w = 0;  // what the other panels leave
 
     auto& head = bagPanel_->add<wb::Row>();
-    head.setSpacing(8);
+    head.setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
     section(head, "BAG");
-    head.add<wb::Spacer>();
     capacity_ = &head.add<wb::Label>("");
     capacity_->setTag("badge");
     capacity_->layout().crossAlign = wb::Align::Center;
@@ -687,13 +680,12 @@ std::unique_ptr<wb::Widget> Screen::makeTip(const SlotView& s) {
     else type += std::string("  \xC2\xB7  ") + categoryName(categoryOf(item.kind));
     label(*card, std::move(type), "tip-type");
     auto& levelRow = card->add<wb::Row>();
-    levelRow.setSpacing(8);
+    levelRow.setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
     label(levelRow,
           gear ? "Item level " + std::to_string(item.level)
                : "Stack of " + std::to_string(count) + " (holds " + std::to_string(item.maxStack) + ")",
           "tip-small");
     if (gear) {
-        levelRow.add<wb::Spacer>();
         label(levelRow, "Power " + std::to_string(itemPower(item)), "tip-small");
         card->add<wb::Separator>().layout().margin = {0, 4, 0, 4};
     }
@@ -706,10 +698,9 @@ std::unique_ptr<wb::Widget> Screen::makeTip(const SlotView& s) {
         const char* unit = line.stat == Stat::Crit ? "%" : "";
         TipLine& t = tipLines_[i];
         t.row = &card->add<wb::Row>();
-        t.row->setSpacing(8);
+        t.row->setSpacing(8).setMainAlign(wb::MainAlign::SpaceBetween);
         t.text = &label(*t.row, signedText(line.value) + unit + " " + statName(line.stat),
                         line.value == 0 ? "tip-stat-lost" : "tip-stat");
-        t.row->add<wb::Spacer>();
         if (comparing)
             t.delta = &label(*t.row, line.delta == 0 ? "=" : signedText(line.delta) + unit,
                              line.delta > 0 ? "tip-up" : line.delta < 0 ? "tip-down" : "tip-same");

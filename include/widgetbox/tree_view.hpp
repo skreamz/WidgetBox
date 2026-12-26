@@ -32,11 +32,14 @@ namespace wb {
 /// parent expands. `expanding` is emitted before an item's children are read (so a lazy model
 /// fills them in its handler), for every item whose children are read: an expanded item, its
 /// remembered-expanded descendants restored with it, and those of children inserted under a
-/// shown, expanded parent. A handler that changes the model elsewhere (outside the item being
-/// read) makes the view read again, so it may see expanding again for the same items (at most
-/// 4 reads). `expanded` and `collapsed` follow a change of an item's state (for every item a
-/// recursive call changed); an item an expanding handler removes is neither expanded nor
-/// announced.
+/// shown, expanded parent. A handler that changes what the view has read already, or its shown
+/// rows (anything but the item announced and what is new under it), makes it read again. An item
+/// already announced is not announced again for that read, except a parent that children were
+/// inserted under. An item is never shown expanded without its expanding: when handlers keep
+/// adding items under parents already read, the first 4 are announced and the others stay
+/// collapsed (`collapsed` follows for one remembered as expanded). `expanded` and `collapsed`
+/// follow a change of an item's state (for every item a recursive call changed); an item an
+/// expanding handler removes is neither expanded nor announced.
 ///
 /// Costs: expand() reads childCount and child once per child shown (and, depth first, those of
 /// the restored descendants), never hasChildren or text; collapse() reads nothing and is
@@ -65,14 +68,21 @@ namespace wb {
 /// new place shown the subtree is read as for an insert (with its remembered expansion). Both
 /// parents' arrows follow. Only childMoved keeps them: a host model that reports a move as a
 /// removal then an insertion gets the removal's behaviour (the moved item's expansion and
-/// selection are forgotten, a current row inside moves as for a removal), and so does a
-/// childMoved arriving while the view is reading the inserted children of either parent (an
-/// expanding handler moving an item then), which the view handles as a removal then an insertion.
-/// If an expanding handler changes the model while the subtree of inserted children is read,
-/// the parent's shown subtree is read again whole: the selection inside it is dropped and a
-/// current row inside it moves to the parent (at the root: as a reset). itemChanged rebinds
-/// its row. A reset rebuilds from the root (keeping the remembered expansion) and clears the
-/// selection and the current row; setModel also forgets the expansion.
+/// selection are forgotten, a current row inside moves as for a removal).
+/// A row holding focus goes with its item while both places are shown; in the other cases the row
+/// is parked and the view takes the focus, as when an expanding handler moves the item within a
+/// parent whose children are being read.
+/// If an expanding handler changes the model while a parent's children are read, they are read
+/// again whole (at the root: as a reset). The rows shown before stay, with their selection and
+/// current row, unless the handler reordered them, or removed one of them (also to insert it
+/// again with the same id): then the selection under the parent is dropped and a current row
+/// there moves to the parent.
+/// The rows are complete before selectionChanged, currentChanged, expanded and collapsed run
+/// for a change, so their handlers see the model's rows and may change the model; one change
+/// emits selectionChanged and currentChanged at most once each. Only while an expanding handler
+/// runs may the rows under the parent being read be missing. itemChanged rebinds its row.
+/// A reset rebuilds from the root (keeping the remembered expansion) and clears the selection
+/// and the current row; setModel also forgets the expansion.
 ///
 /// Input (besides ItemView's): Right expands a collapsed parent, else moves to the first child;
 /// Left collapses an expanded parent, else moves to the parent (D-pad left and right too). They
@@ -97,7 +107,8 @@ public:
 
     /// Expands the item (recursive: and every descendant with children). An item not shown is
     /// remembered (recursive reads its subtree). From an expanding handler, expanding the item
-    /// being read is ignored.
+    /// being read is ignored. While the view is behind its model (ItemView) and the model's hasItem
+    /// answers none, the item is only remembered: a recursive call opens no descendants.
     void expand(ItemKey key, bool recursive = false);
     /// Collapses the item (recursive: and every expanded descendant, read from the model). The
     /// shown descendants leave the rows and the selection, and a current row among them moves to
@@ -167,10 +178,37 @@ public:
     TreeView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TreeView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     TreeView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    TreeView& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    TreeView& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     TreeView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
     }
+    ///@}
+    /// Gives each row a height of its own, in layout units, by its key (the item's id).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    TreeView& setRowHeights(std::function<float(ItemKey)> height) {
+        ItemView::setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    TreeView& refreshRowHeights() {
+        ItemView::refreshRowHeights();
+        return *this;
+    }
+    /// Measured makes each row as high as its delegate's content needs at the view's width.
+    /// A row without such content has rowHeight(). ItemView's class comment has the rules, under
+    /// "Measured rows". It and setRowHeights exclude each other: the last one set wins. Uniform (the
+    /// default) ends Measured, not setRowHeights.
+    ///@{
+    TreeView& setRowSizing(RowSizing sizing) {
+        ItemView::setRowSizing(sizing);
+        return *this;
+    }
+    RowSizing rowSizing() const { return ItemView::rowSizing(); }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
@@ -237,6 +275,15 @@ protected:
     void itemDoubleClicked(std::size_t index) override;
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    void resyncRows(bool reset) override;
+    /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
+    ///@{
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
+    std::shared_ptr<const void> keysOutliveReset() const override;
+    ///@}
     /// Accessibility: a row is a TreeItem with level depth + 1, expandable when it has children
     /// (read from the model, as a bind does, when not known yet) and expanded; while enabled(),
     /// Expand on a collapsed parent and Collapse on an expanded one, which run expand(key) and
@@ -251,6 +298,7 @@ protected:
     bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;
 
 private:
+    bool readingRows() const override { return rebuilding_; }
     enum class Kids : std::uint8_t { Unknown, No, Yes };
     struct Row {
         ItemKey key;
@@ -268,17 +316,50 @@ private:
     /// Emits expanding(key) with `key` as the announced item (its own children signals do not
     /// disturb a build). False when the view went or the model was replaced.
     bool announce(ItemKey key, const Watch& w);
+    /// What the tries of one read share (a disturbed try is followed by another).
+    struct Reading {
+        std::unordered_set<ItemKey> announced;  ///< emitted expanding: not again for this read
+        std::unordered_set<ItemKey> parents;    ///< those whose children a try read
+        /// The children `parents` had when first read (`found`: in the current try). An item
+        /// that came under one of them later is late.
+        std::unordered_set<ItemKey> known;
+        std::vector<ItemKey> found;
+        int late = 0;                 ///< late items announced
+        std::vector<ItemKey> opened;  ///< the last try's: items to expand
+        std::vector<ItemKey> closed;  ///< and remembered ones too late to announce: to collapse
+    };
+    /// A try of a read in progress, innermost first in reads_.
+    struct ActiveRead {
+        ActiveRead(TreeView& v, ItemKey p, const std::vector<Row>& rows)
+            : view(v), outer(v.reads_), parent(p), out(rows) {
+            v.reads_ = this;
+        }
+        ~ActiveRead() { view.reads_ = outer; }
+        ActiveRead(const ActiveRead&) = delete;
+        ActiveRead& operator=(const ActiveRead&) = delete;
+        TreeView& view;
+        ActiveRead* outer;
+        ItemKey parent;
+        const std::vector<Row>& out;           ///< the rows read so far
+        std::unordered_set<ItemKey> reached;   ///< the keys of the first `mapped` of them
+        std::size_t mapped = 0;
+    };
+    /// Whether a change of parent's children disturbs the reads in progress. Not when the item
+    /// is being announced (a lazy model fills it), nor when no read has reached it yet (such a
+    /// model gives a new folder a first child): the new children are read in their turn.
+    bool disturbs(ItemKey parent);
     /// Appends the rows of parent's children [first, last) (last npos: childCount, read after
     /// announcing the parent when `announceParent`) at `depth`, depth first with the children of
-    /// every expanded child (recursive: every child with children, marked expanded and listed in
-    /// `opened`). parentCount receives the parent's child count when it was read. Restart when
-    /// user code changed the rows or the model elsewhere meanwhile, unless `finalTry` (then the
-    /// read completes as it goes).
+    /// every expanded child (recursive: every child with children, the ones not expanded yet
+    /// listed in reading.opened). parentCount receives the parent's child count when it was read.
+    /// Restart when user code changed the rows or the model elsewhere meanwhile; each such try
+    /// announced an item for the first time in `reading`. Changes no expansion and no row.
     Build build(ItemKey parent, std::size_t first, std::size_t last, std::uint32_t depth, bool recursive,
-                bool announceParent, std::vector<Row>& out, std::vector<ItemKey>& opened, std::size_t* parentCount,
-                bool finalTry, const Watch& w);
-    /// `announceExpanded` false: no expanded signal for `key` (a re-read of an expanded item).
-    void expandImpl(ItemKey key, bool recursive, const Watch& w, bool announceExpanded = true);
+                bool announceParent, std::vector<Row>& out, Reading& reading, std::size_t* parentCount,
+                const Watch& w);
+    /// `reread`: reads the children of an expanded item again (unless a handler collapses it
+    /// meanwhile), going on with that reading. The rows are complete before any signal but expanding.
+    void expandImpl(ItemKey key, bool recursive, const Watch& w, Reading* reread = nullptr);
     void collapseImpl(ItemKey key, bool recursive, const Watch& w);
     /// The end of row's subtree (the first later row at its depth or above).
     std::size_t subtreeEnd(std::size_t row) const;
@@ -288,13 +369,21 @@ private:
     void spliceIn(std::size_t at, std::vector<Row>&& rows);
     /// Removes rows [first, last), dropping their keys from the map (and, with `forget`, from
     /// the expansion set) and the selection. May run user code (ItemView's signals).
-    void spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget);
+    /// `disturbs` false: builds in progress go on (they read these rows' items after this).
+    void spliceOut(std::size_t first, std::size_t last, std::optional<std::size_t> currentTo, bool forget,
+                   bool disturbs = true);
+    /// The rows under a parent whose children are being read, when one of them left it: which one
+    /// is not known from its index (the rows lack the items being read), and it may show again
+    /// elsewhere at once, so all go before that. A key has one row at a time. The reader shows
+    /// the children again. May run user code.
+    void dropChildRows(ItemKey parent);
     void refreshBranch(std::size_t row);
     ViewItem::Branch branchOf(const Row& r) const;
     /// Whether row `index` has children: its cached kids, else the model's hasChildren (user
     /// code), not cached.
     bool rowHasChildren(std::size_t index) const;
-    void rebuild(bool keepExpansion);
+    /// With `keepKeys` the selection, the current row and an open edit stay with their items.
+    void rebuild(bool keepExpansion, Reading* resumed = nullptr, bool keepKeys = false);
     void changed() { ++epoch_; }
     float effectiveIndent() const { return indent_ > kBranchSize ? indent_ : kBranchSize; }
     /// Right (expand, else to the first child) or Left (collapse, else to the parent) on the
@@ -326,7 +415,9 @@ private:
     std::unordered_set<ItemKey> opening_;  ///< items whose expand() is reading their children
     /// Parents whose inserted children's subtrees are being read (kRootItem included).
     std::unordered_set<ItemKey> inserting_;
+    bool rebuilding_ = false;  ///< rebuild is reading every row again: the old ones stand still
     std::unordered_set<ItemKey> vanished_;  ///< opening_ items the model removed meanwhile
+    ActiveRead* reads_ = nullptr;           ///< the tries of reads in progress
     std::optional<ItemKey> announced_;     ///< the item whose expanding is being emitted
     std::uint64_t epoch_ = 0;              ///< bumped by every change of the rows or the model
     /// Drop lookups, memoised by ItemView::rowsGeneration (no user code): the parent and child

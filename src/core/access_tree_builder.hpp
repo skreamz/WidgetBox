@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -20,8 +21,13 @@ public:
     static void populate(Context& c, AccessTree& t);
     // The flush step of Context::update (inside its DispatchGuard).
     static void flush(Context& c, AccessTree& t);
-    // A posted action's run (inside the jobs' DispatchGuard).
-    static void runAction(Context& c, AccessNodeId id, AccessAction action, const AccessArgs& args);
+    // A posted action's run (inside the jobs' DispatchGuard). With a target it runs on the part
+    // that is the target now, wherever id's part went. byShownText: see requestShownTextEdit.
+    static void runAction(Context& c, AccessNodeId id, const AccessPartTarget* target, AccessAction action,
+                          const AccessArgs& args, bool byShownText = false);
+    // Whether Context::requestAccessibilityAction may post the action; binds a part to its item.
+    static bool mayRequest(const AccessTree& t, AccessNodeId id, AccessAction action, std::uint64_t partsChange,
+                           std::shared_ptr<AccessPartTarget>& target);
     // ~Widget (Context::forget): the widget's nodes forget it.
     static void widgetGone(AccessTree& t, const Widget& w);
     // Describes window w into t, with no comparison and no events (dumpAccessibilityTree).
@@ -33,6 +39,22 @@ public:
     static bool partInRange(const Widget& w, std::uint32_t part);
     // Whether id's owner is alive and id.part is in range now (requestAccessibilityAction).
     static bool partAlive(const AccessTree& t, AccessNodeId id);
+    // Whether the part numbers of id's owner still name what the last build described
+    // (Widget::accessibilityPartsChange).
+    static bool partsDescribed(const AccessTree& t, AccessNodeId id);
+    // Binds part id.part of the owner to its item (Widget::accessibilityPartTarget); may be null.
+    static std::shared_ptr<AccessPartTarget> partTarget(const AccessTree& t, AccessNodeId id);
+    // The widget of a node or part, while its node is in the tree; else null.
+    static Widget* ownerOf(const AccessTree& t, AccessNodeId id);
+    // w's Widget::accessibilityPartsChange().
+    static std::uint64_t partsChangeOf(const Widget& w);
+    // AccessBinding: the part of w a target is now, 1-based (0: gone, or past the limit).
+    static std::uint32_t partOf(const Widget& w, const AccessPartTarget& target);
+    // AccessBinding: describes part `part` (1-based, in range) of w afresh into `out`.
+    static void describePartNow(Context& c, const Widget& w, std::uint32_t part, AccessInfo& out);
+    // Posts an action (requestAccessibilityAction, AccessBinding), checked already.
+    static void postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
+                           AccessAction action, AccessArgs args, bool byShownText = false);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
     // another (a Popup after its anchor, a ScreenStack after its top screen): its
     // setAccessibleName override, else its label(), else (only then) the name of a full

@@ -60,8 +60,8 @@ struct EditorOptions {
 ///   inside the topmost Panel there (or the root); double-click (or Enter) adds it centred in
 ///   the selected Panel, else in the root.
 /// - Hierarchy: the scene's tree, its selection the document's (both ways). Drag rows to
-///   reorder them or drop them on a Panel to move them into it. F2 renames the selected node in
-///   the Inspector.
+///   reorder them or drop them on a Panel to move them into it. F2 edits the selected node's
+///   name in its row.
 /// - Canvas: one SceneView per look (the plain one in themes::dark() with the skin's title and
 ///   subtitle text sizes, the skinned one in the skin), sharing the document and its selection.
 /// - Inspector: a PropertyGrid of the selected nodes, with the fields their type uses; with
@@ -168,6 +168,8 @@ private:
     void setClipboard(std::string text);
     std::string clipboard();
     void refreshCommands();
+    /// Takes what is being typed into the scene: a name in the Hierarchy, a value in the Inspector.
+    void commitPending();
     /// Loads `scene` as the document (the Inspector lets go of the old nodes first).
     void loadScene(Scene scene);
 

@@ -87,7 +87,10 @@ void collectIds(const Node& n, std::vector<NodeId>& out) {
 
 Editor::Editor(wb::Window& window, EditorOptions options)
     : window_(window), ctx_(window.context()), options_(std::move(options)) {
-    ctx_.setTheme(wb::themes::editorDark());
+    // The status line, the captions and the hints are grey.
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::editorDark());
+    theme->rule({"Label", "muted"}, {.foreground = theme->tokens().palette.textMuted});
+    ctx_.setTheme(theme);
     doc_.load(sampleScene());
     buildCommands();
     buildChrome();
@@ -132,7 +135,7 @@ wb::Command& Editor::command(std::string_view id) const {
 }
 
 void Editor::buildCommands() {
-    // Every file command first takes the Inspector's typed but uncommitted text into the scene,
+    // Every file command first takes what is typed but uncommitted (commitPending) into the scene,
     // so it is saved, or asked about.
     addCommand("file.new", "&New", "Primary+N").onTriggered([this] {
         confirmDiscard("New", false, [this] { newScene(); });
@@ -141,12 +144,12 @@ void Editor::buildCommands() {
         confirmDiscard("Open", false, [this] { showFileDialog(false); });
     });
     addCommand("file.save", "&Save", "Primary+S").onTriggered([this] {
-        inspector_->commitPending();
+        commitPending();
         if (path_.empty()) showFileDialog(true);
         else saveFile(path_);
     });
     addCommand("file.save-as", "Save &As...", "Primary+Shift+S").onTriggered([this] {
-        inspector_->commitPending();
+        commitPending();
         showFileDialog(true);
     });
     addCommand("file.quit", "&Quit", "Primary+Q").setEnabled(static_cast<bool>(options_.quit)).onTriggered([this] {
@@ -180,8 +183,8 @@ void Editor::buildCommands() {
         doc_.select(std::move(ids));
     });
     addCommand("edit.rename", "Re&name", "F2").onTriggered([this] {
-        dock_->showPanel(*dock_->panel("inspector"));
-        inspector_->focusName();
+        dock_->showPanel(*dock_->panel("hierarchy"));
+        hierarchy_->rename();
     });
 
     addCommand("view.grid", "Show &Grid").setCheckable(true).setChecked(true).onTriggered([this] {
@@ -367,6 +370,7 @@ void Editor::setLook(Look look) {
 
 void Editor::setPlay(bool play) {
     if (play == play_) return;
+    hierarchy_->commitPending();
     play_ = play;
     command("view.play").setChecked(play);
     plainView_->setPlay(play);
@@ -383,6 +387,11 @@ bool Editor::setSkinSource(std::string text) { return skin_->setSource(std::move
 const std::shared_ptr<const wb::Theme>& Editor::skinTheme() const { return skin_->theme(); }
 
 // ---- files ----
+
+void Editor::commitPending() {
+    hierarchy_->commitPending();
+    inspector_->commitPending();
+}
 
 void Editor::loadScene(Scene scene) {
     inspector_->release();
@@ -417,7 +426,7 @@ bool Editor::openFile(std::string path) {
 }
 
 bool Editor::saveFile(std::string path) {
-    inspector_->commitPending();
+    commitPending();
     if (!writeFileBytes(path, writeScene(doc_.scene()))) {
         log(std::format("Could not save {}", path));
         return false;
@@ -442,7 +451,7 @@ void Editor::cancelDrags() {
 
 void Editor::confirmDiscard(std::string action, bool skinToo, std::function<void()> then) {
     if (asking_) return;  // the question is already open
-    inspector_->commitPending();
+    commitPending();
     const bool scene = doc_.modified(), skin = skinToo && skin_->modified();
     if (!scene && !skin) {
         then();

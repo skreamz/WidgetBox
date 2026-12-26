@@ -4,11 +4,15 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
+#include "block_move.hpp"
+#include "list_edit.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/text_field.hpp"
 
 namespace wb {
 
@@ -65,67 +69,133 @@ void TableBody::setModel(std::shared_ptr<ListModel> model) {
     // Disconnected before the old model may go with the last reference.
     inserted_.disconnect();
     removed_.disconnect();
+    moved_.disconnect();
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
     if (model_) {
-        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) { modelInserted(f, n); });
-        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) { modelRemoved(f, n); });
-        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { modelChanged(f, n); });
-        reset_ = model_->reset.connect([this] { modelReset(); });
+        watchModel(*model_);
+        inserted_ = model_->rowsInserted.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Inserted, f, n); });
+        removed_ = model_->rowsRemoved.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Removed, f, n); });
+        moved_ = model_->rowsMoved.connect(
+            [this](std::size_t f, std::size_t n, std::size_t to) { rowsSignalled(ModelSignal::Moved, f, n, to); });
+        changed_ = model_->rowsChanged.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Changed, f, n); });
+        reset_ = model_->reset.connect([this] { rowsSignalled(ModelSignal::Reset); });
+    } else {
+        unwatchModel();
     }
     modelReset();
 }
 
-void TableBody::modelInserted(std::size_t first, std::size_t n) {
-    ++modelGen_;
-    if (n == 0) return;
-    table_->rowsShifted();
-    first = std::min(first, rows_);
-    rows_ += n;
-    if (!sorted_) {
-        itemsInserted(first, n);
+std::optional<std::size_t> TableBody::modelRowCount() const { return model_ ? model_->rowCount() : 0; }
+
+void TableBody::applyRowChange(const RowChange& c, bool more) {
+    if (c.kind == ModelSignal::Reset) {
+        modelReset();
         return;
     }
-    shiftKeys(static_cast<ItemKey>(first), static_cast<std::int64_t>(n));
-    sortRows();
+    // Whether they do move the sort tells.
+    if (sorted_ && (c.kind == ModelSignal::Changed || c.kind == ModelSignal::Moved))
+        keysWillMove(c.first, c.n, c.kind == ModelSignal::Changed);
+    const bool changed = bookRowChange(c);
+    if (!sorted_) {
+        ItemView::applyRowChange(c, more);
+        return;
+    }
+    sortOwed_ = sortOwed_ || changed;
+    // With more to come the rows read now would not be those the keys name: one sort at the end,
+    // even when the last change itself changes nothing.
+    if (sortOwed_ && !more) sortRows();
 }
 
-void TableBody::modelRemoved(std::size_t first, std::size_t n) {
-    ++modelGen_;
-    if (n == 0 || first >= rows_) return;
-    table_->rowsShifted();
-    n = std::min(n, rows_ - first);
-    rows_ -= n;
-    if (!sorted_) {
-        itemsRemoved(first, n);
-        return;
+bool TableBody::bookRowChange(const RowChange& c) {
+    const std::size_t first = std::min(c.first, rows_);
+    std::size_t n = c.n;
+    if (sorted_) completeOrder();
+    // The permutation keeps naming the rows it named, for user code that runs before the sort
+    // has replaced it.
+    switch (c.kind) {
+    case ModelSignal::Inserted:
+        if (n == 0) return false;
+        table_->rowsShifted();
+        if (sorted_) {
+            shiftKeys(static_cast<ItemKey>(first), static_cast<std::int64_t>(n));
+            for (std::size_t& row : order_)
+                if (row >= first) row += n;
+            for (std::size_t i = 0; i < n; ++i) order_.push_back(first + i);
+        }
+        rows_ += n;
+        break;
+    case ModelSignal::Removed:
+        n = std::min(n, rows_ - first);
+        if (n == 0) return false;
+        table_->rowsShifted();
+        if (sorted_) {
+            shiftKeys(static_cast<ItemKey>(first), -static_cast<std::int64_t>(n));
+            std::erase_if(order_, [&](std::size_t row) { return row >= first && row - first < n; });
+            for (std::size_t& row : order_)
+                if (row >= first) row -= n;
+        }
+        rows_ -= n;
+        break;
+    case ModelSignal::Moved: {
+        n = std::min(n, rows_ - first);
+        const std::size_t to = std::min(c.to, rows_ - n);
+        if (n == 0 || to == first) return false;
+        table_->rowsShifted();
+        if (sorted_) {
+            moveKeys(first, n, to);
+            const detail::BlockMove move(first, n, to);
+            for (std::size_t& row : order_) row = static_cast<std::size_t>(move(row));
+        }
+        break;
     }
-    shiftKeys(static_cast<ItemKey>(first), -static_cast<std::int64_t>(n));
-    sortRows();
+    case ModelSignal::Changed:
+    case ModelSignal::Reset: table_->dropFits(); break;
+    }
+    if (sorted_) invertOrder();
+    ++modelGen_;
+    return true;
 }
 
-void TableBody::modelChanged(std::size_t first, std::size_t n) {
-    ++modelGen_;
-    table_->dropFits();
-    if (!sorted_) {
-        itemsChanged(first, n);
-        return;
-    }
-    sortRows();
+void TableBody::completeOrder() {
+    if (order_.size() == rows_) return;
+    order_.resize(rows_);
+    std::iota(order_.begin(), order_.end(), std::size_t{0});
+    invertOrder();
+}
+
+void TableBody::invertOrder() {
+    inverse_.resize(order_.size());
+    for (std::size_t v = 0; v < order_.size(); ++v) inverse_[order_[v]] = v;
 }
 
 void TableBody::modelReset() {
+    // A handler of the signals below may remove the table: it stays until the sort is done.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     ++modelGen_;
     table_->dropFits();
     rows_ = model_ ? model_->rowCount() : 0;
     // Every row may be another: reset as unsorted, then sort the new rows by the same column.
     const bool wasSorted = sorted_;
-    sorted_ = false;
+    sorted_ = sortOwed_ = false;
     order_.clear();
     inverse_.clear();
-    itemsReset(rows_);
-    if (wasSorted) {
+    try {
+        itemsReset(rows_);  // user code
+    } catch (...) {
+        // The sort stays the table's, and later changes keep to it.
+        if (wasSorted && !sorted_ && table_->sortOrder_ != SortOrder::Unsorted && !removalPendingFor(*this)) {
+            sorted_ = true;
+            sortRows();  // user code
+        }
+        throw;
+    }
+    if (wasSorted && !removalPendingFor(*this)) {
         sorted_ = true;
         sortRows();
     }
@@ -144,6 +214,15 @@ void TableBody::sortRows() {
         unsortRows();
         return;
     }
+    completeOrder();
+    if (behindModel()) {
+        // The model's rows are not the ones the keys name. The change the table has not applied
+        // yet, or the reset that replaces it, sorts.
+        sortOwed_ = true;
+        sortStaysOwed();
+        itemsReordered(n);
+        return;
+    }
     // Copies: user code below may change the columns or the model.
     const std::function<bool(std::size_t, std::size_t)> less = t.columns_[column].less;
     const std::size_t modelColumn = t.columns_[column].modelColumn;
@@ -151,7 +230,7 @@ void TableBody::sortRows() {
     const std::shared_ptr<ListModel> m = model_;
     std::vector<std::size_t> order(n);
     for (std::size_t i = 0; i < n; ++i) order[i] = i;
-    {
+    try {
         if (less) {
             if (descending)
                 std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return less(b, a); });
@@ -171,17 +250,27 @@ void TableBody::sortRows() {
         }
         // A model change (or another sort) inside the user code above sorted again already.
         if (modelGen_ != gen || !sorted_) return;
+    } catch (...) {
+        // The changes are booked: the view shows (and describes) the rows in the order they have now,
+        // so a row on screen is the one its key names. The next change sorts them.
+        if (modelGen_ == gen && sorted_) {
+            sortOwed_ = true;
+            sortStaysOwed();
+            itemsReordered(n);  // user code
+        }
+        throw;
     }
     std::vector<std::size_t> inverse(n);
     for (std::size_t v = 0; v < n; ++v) inverse[order[v]] = v;
     order_ = std::move(order);
     inverse_ = std::move(inverse);
+    sortOwed_ = false;
     itemsReordered(n);
 }
 
 void TableBody::unsortRows() {
     ++modelGen_;
-    sorted_ = false;
+    sorted_ = sortOwed_ = false;
     order_.clear();
     inverse_.clear();
     itemsReordered(rows_);
@@ -223,6 +312,139 @@ void TableBody::itemTextInto(std::size_t index, std::string& out) {
     else out.clear();
 }
 
+// ---- Editing in place ----
+
+std::optional<std::size_t> TableBody::shownAt(std::size_t column) const {
+    const TableView& t = *table_;
+    for (std::size_t v = 0; v < t.visible_.size() && v < t.xs_.size(); ++v)
+        if (t.ids_[t.visible_[v]] == column) return v;
+    return std::nullopt;
+}
+
+std::vector<std::size_t> TableBody::shownColumns() const {
+    std::vector<std::size_t> ids;
+    ids.reserve(table_->visible_.size());
+    for (const std::size_t c : table_->visible_) ids.push_back(static_cast<std::size_t>(table_->ids_[c]));
+    return ids;
+}
+
+std::optional<std::size_t> TableBody::editColumnId(std::size_t number) const {
+    const TableView& t = *table_;
+    if (number >= t.columns_.size() || !t.columns_[number].visible) return std::nullopt;
+    return static_cast<std::size_t>(t.ids_[number]);
+}
+
+std::optional<std::size_t> TableBody::editColumnNumber(std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    return i == npos ? std::nullopt : std::optional<std::size_t>{i};
+}
+
+bool TableBody::canEditItem(ItemKey key, std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    if (i == npos || behindModel()) return false;
+    const TableColumn& c = table_->columns_[i];
+    return c.visible && !c.delegate.create && detail::canEditCell(model_, key, c.modelColumn);
+}
+
+std::optional<std::string> TableBody::commitItemEdit(ItemKey key, std::size_t column, std::string text) {
+    const std::size_t i = table_->indexOfId(column);
+    if (i == npos) return detail::kNotEditable;
+    return detail::commitCell(model_, key, table_->columns_[i].modelColumn, std::move(text));
+}
+
+std::optional<std::string> TableBody::modelEditText(ItemKey key, std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    return i == npos ? std::nullopt : detail::cellEditText(model_, key, table_->columns_[i].modelColumn);
+}
+
+std::string TableBody::editText(ItemKey key, std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    if (i == npos) return {};
+    const std::size_t modelColumn = table_->columns_[i].modelColumn;  // user code may change the columns
+    if (std::optional<std::string> text = detail::cellEditText(model_, key, modelColumn)) return *std::move(text);
+    return detail::cellText(model_, key, modelColumn);
+}
+
+std::string TableBody::editorName(ItemKey key, std::size_t column, const std::string&) {
+    const std::size_t i = table_->indexOfId(column);
+    if (i != npos && table_->columns_[i].title.find_first_not_of(" \t\r\n") != std::string::npos)
+        return table_->columns_[i].title;
+    const std::optional<std::size_t> row = indexOfKey(key);
+    return row ? itemText(*row) : std::string();
+}
+
+std::optional<std::pair<float, float>> TableBody::editorSpan(std::size_t column) const {
+    const std::optional<std::size_t> v = shownAt(column);
+    if (!v) return std::nullopt;
+    return std::pair{table_->xs_[*v], table_->ws_[*v]};
+}
+
+Rect TableBody::editorBox(std::size_t index, std::size_t column) const {
+    const std::optional<std::size_t> v = shownAt(column);
+    if (!v) return itemRect(index);
+    const Rect cell = accessibilityCellRect(index, *v);
+    const ViewItem* item = itemAt(index);
+    if (!item) return cell;  // out of view: where exactly the text would be does not matter
+    // As ViewItem paints the cell: inside the row's padding, after the icon.
+    Rect box = cell.inset(item->style().padding);
+    if (*v < item->cells().size() && item->cells()[*v].icon) {
+        box.x += kIconSize + kIconGap;
+        box.w -= kIconSize + kIconGap;
+    }
+    return {box.x, box.y, std::max(0.f, box.w), std::max(0.f, box.h)};
+}
+
+std::optional<std::pair<ItemKey, std::size_t>> TableBody::nextEditable(ItemKey key, std::size_t column,
+                                                                       bool backwards) const {
+    const std::optional<std::size_t> from = indexOfKey(key);
+    const std::vector<std::size_t> columns = shownColumns();
+    const auto at = std::find(columns.begin(), columns.end(), column);
+    if (!from || at == columns.end()) return std::nullopt;
+    const std::uint64_t gen = rowsGeneration();
+    std::size_t row = *from, c = static_cast<std::size_t>(at - columns.begin());
+    // canEditItem is user code: a change of the rows ends the search.
+    while (rowsGeneration() == gen) {
+        if (backwards) {
+            if (c == 0) {
+                if (row == 0) break;
+                --row;
+                c = columns.size();
+            }
+            --c;
+        } else if (++c == columns.size()) {
+            if (++row >= count()) break;
+            c = 0;
+        }
+        const ItemKey k = keyAt(row);
+        if (canEditItem(k, columns[c]) && rowsGeneration() == gen) return std::pair{k, columns[c]};
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> TableBody::editColumn(std::size_t index, std::optional<Vec2> point) const {
+    if (point) {
+        const float x = point->x - itemRect(index).x;
+        for (const std::size_t id : shownColumns())
+            if (const auto span = editorSpan(id); span && x >= span->first && x < span->first + span->second) return id;
+        return std::nullopt;
+    }
+    if (hasItemDelegate() || behindModel() || index >= count()) return std::nullopt;
+    const ItemKey key = keyAt(index);
+    const std::uint64_t gen = rowsGeneration();
+    for (const std::size_t id : shownColumns()) {
+        const bool can = canEditItem(key, id);  // user code
+        if (rowsGeneration() != gen) return std::nullopt;
+        if (can) return id;
+    }
+    return std::nullopt;
+}
+
+void TableBody::endHiddenEdit() {
+    if (!editing()) cancelEditor();
+}
+
+// ---- Accessibility ----
+
 void TableBody::describeAccessibility(AccessInfo& out) const {
     ItemView::describeAccessibility(out);
     out.columnCount = static_cast<int>(std::min<std::size_t>(table_->visible_.size(), 1u << 30));
@@ -242,9 +464,42 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
     out.columnIndex = static_cast<int>(std::min<std::size_t>(cell, 1u << 30));
     const std::shared_ptr<ListModel> m = model_;
     if (!m || cell >= t.visible_.size() || index >= count()) return;
+    if (behindModel()) {
+        // As shown: the model may have another row there.
+        const ViewItem* item = itemAt(index);
+        const bool shown = item && item->cells().size() == t.visible_.size();
+        out.name = shown ? std::string_view(item->cells()[cell].text) : std::string_view{};
+        return;
+    }
     const std::size_t column = t.columns_[t.visible_[cell]].modelColumn;
     const ItemKey key = keyAt(index);
     if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out.name);
+    if (cell >= t.visible_.size()) return;  // the model's text is user code
+    if (enabled()) describeEditable(key, static_cast<std::size_t>(t.ids_[t.visible_[cell]]), out);
+}
+
+bool TableBody::performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,
+                                               const AccessArgs& args) {
+    const std::vector<std::size_t> columns = shownColumns();
+    if (action != AccessAction::SetText || !enabled() || index >= count() || cell >= columns.size()) return false;
+    return setItemText(keyAt(index), columns[cell], args.text);
+}
+
+std::optional<std::size_t> TableBody::accessibilityCellColumn(std::size_t cell) const {
+    const TableView& t = *table_;
+    if (cell >= t.visible_.size()) return std::nullopt;
+    return static_cast<std::size_t>(t.ids_[t.visible_[cell]]);
+}
+
+int TableBody::accessibilityPartOfChild(const Widget& descendant) const {
+    const int part = ItemView::accessibilityPartOfChild(descendant);
+    if (part < 0 || &descendant != editorField()) return part;
+    // The row's part: the cell's follow it.
+    const auto edited = editedCell();
+    const std::optional<std::size_t> v = edited ? shownAt(edited->second) : std::nullopt;
+    return v && *v < static_cast<std::size_t>(std::numeric_limits<int>::max() - part)
+               ? part + 1 + static_cast<int>(*v)
+               : part;
 }
 
 Rect TableBody::accessibilityCellRect(std::size_t index, std::size_t cell) const {
@@ -265,12 +520,12 @@ void TableBody::headerPan(float x) {
     userScroll({x, scrollOffset().y});
 }
 
-void TableBody::placeContent(Rect contentBox) {
+void TableBody::placeColumns(float viewportWidth) {
     // The columns follow the content viewport (narrowed by a scrollbar gutter), which the header
     // shares. TableView::arrange lays them out for it first; this catches a body arranged on its
     // own, and the header, which reads the columns as it paints, repaints with them.
-    if (const float w = contentViewportSize().w; w != table_->viewportW_) {
-        table_->layoutColumns(w);
+    if (viewportWidth != table_->viewportW_) {
+        table_->layoutColumns(viewportWidth);
         table_->header_->invalidatePaint();
     }
     // Column widths changed (a resize, the stretch following the viewport): the rows' cells
@@ -280,6 +535,21 @@ void TableBody::placeContent(Rect contentBox) {
     for (const auto& c : children())
         if (auto* it = dynamic_cast<ViewItem*>(c.get()); it && it->cells().size() == t.ws_.size())
             setItemCellGeometry(*it, t.xs_, t.ws_);
+}
+
+void TableBody::rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) const {
+    if (hasItemDelegate()) {
+        ItemView::rowWidths(out);
+        return;
+    }
+    const TableView& t = *table_;
+    for (std::size_t v = 0; v < t.visible_.size() && v < t.ws_.size(); ++v)
+        if (t.columns_[t.visible_[v]].delegate.create) out.emplace_back(t.ids_[t.visible_[v]], t.ws_[v]);
+}
+
+void TableBody::placeContent(Rect contentBox) {
+    placeColumns(contentViewportSize().w);
+    const TableView& t = *table_;
     ItemView::placeContent(contentBox);
     const float x = scrollOffset().x;
     if (x != lastScrollX_) {
@@ -297,18 +567,15 @@ void TableBody::afterLayout() {
 }
 
 void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
-    // A snapshot of the visible columns: user code below (the model, delegates) may change them.
-    struct Col {
-        std::uint64_t id;
-        std::size_t modelColumn;
-        Align align;
-        float x, w;
-        bool delegated;
-    };
-    std::vector<Col> cols;
+    // A snapshot of the visible columns: user code below (the model, delegates) may change them, or
+    // bind a row itself. The lists are taken for this row and given back after it.
+    BindCells use = std::exchange(bindCells_, {});
+    std::vector<BoundColumn>& cols = use.columns;
+    std::vector<ViewItem::Cell>& cells = use.cells;
+    using Col = BoundColumn;
+    cols.clear();
     {
         const TableView& t = *table_;
-        cols.reserve(t.visible_.size());
         // A row delegate takes precedence: its content replaces the cells, so no cell widget
         // is made (those columns read as text cells).
         for (std::size_t v = 0; v < t.visible_.size() && v < t.xs_.size(); ++v) {
@@ -318,28 +585,31 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
         }
     }
     // A column's current delegate, by id (empty when the column went).
-    auto delegateOf = [this](std::uint64_t id) -> ItemDelegate {
+    auto delegateOf = [this](std::uint64_t id) -> std::shared_ptr<const ItemDelegate> {
         const std::size_t i = table_->indexOfId(id);
-        return i == npos ? ItemDelegate{} : table_->columns_[i].delegate;
+        return i == npos ? nullptr : table_->delegates_[i];
     };
     // This row's widget for a column, if it has one.
     auto widgetOf = [this, &item](std::uint64_t id) { return cellWidget(item, id); };
     const std::shared_ptr<ListModel> m = model_;
     const ItemKey key = item.key();
     const bool hasRow = m && key < m->rowCount();
-    std::vector<ViewItem::Cell> cells;
-    cells.reserve(cols.size());
-    for (const Col& c : cols) {
-        ViewItem::Cell cell;
+    cells.resize(cols.size());
+    for (std::size_t i = 0; i < cols.size(); ++i) {
+        const Col& c = cols[i];
+        ViewItem::Cell& cell = cells[i];  // of another row before: its string keeps its capacity
+        cell.text.clear();
+        cell.icon.reset();
+        cell.widget = nullptr;
         cell.x = c.x;
         cell.w = c.w;
         cell.align = c.align;
         if (c.delegated) {
             Widget* w = widgetOf(c.id);
             if (!w) {
-                const ItemDelegate d = delegateOf(c.id);
-                if (d.create) {
-                    Widget& made = d.create(item);  // user code
+                const std::shared_ptr<const ItemDelegate> d = delegateOf(c.id);
+                if (d && d->create) {
+                    Widget& made = d->create(item);  // user code
                     if (made.parent() != &item)
                         throw std::logic_error("wb::TableColumn::delegate.create must return a child it added to the row");
                     auto [entry, fresh] = cellWidgets_.try_emplace(&item);
@@ -347,6 +617,8 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
                         const ViewItem* key2 = &item;
                         entry->second.gone = item.destroyed.connect([this, key2] { cellWidgets_.erase(key2); });
                     }
+                    // The place of one that user code destroyed.
+                    std::erase_if(entry->second.cells, [](const auto& old) { return !old->widget; });
                     auto cw = std::make_unique<CellWidget>();
                     cw->column = c.id;
                     cw->widget = &made;
@@ -359,10 +631,9 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
             if (w && !w->visible()) w->setVisible(true, Transition::Immediate);  // recycled: no appear
             cell.widget = w;
         } else if (hasRow) {
-            cell.text = m->text(static_cast<std::size_t>(key), c.modelColumn);  // user code
+            m->textInto(static_cast<std::size_t>(key), c.modelColumn, cell.text);  // user code
             cell.icon = m->icon(static_cast<std::size_t>(key), c.modelColumn);
         }
-        cells.push_back(std::move(cell));
     }
     // The widgets of columns not shown wait hidden.
     if (auto found = cellWidgets_.find(&item); found != cellWidgets_.end()) {
@@ -373,24 +644,25 @@ void TableBody::bindItem(ViewItem& item, std::size_t /*index*/) {
         }
         for (Widget* w : hide) w->setVisible(false, Transition::Immediate);  // may run user code (blurred)
     }
-    item.setText(!cells.empty() ? cells.front().text : std::string());
+    showText(item, !cells.empty() ? std::string_view(cells.front().text) : std::string_view{});
     item.setIcon(!cells.empty() ? cells.front().icon : std::nullopt);
-    item.setCells(std::move(cells));
+    showCells(item, cells);
     // The delegates' binds, last.
     for (const Col& c : cols) {
         if (!c.delegated) continue;
         Widget* w = widgetOf(c.id);
         if (!w) continue;
-        const ItemDelegate d = delegateOf(c.id);
-        if (d.bind) d.bind(item, *w);  // user code
+        const std::shared_ptr<const ItemDelegate> d = delegateOf(c.id);
+        if (d && d->bind) d->bind(item, *w);  // user code
     }
+    bindCells_ = std::move(use);
 }
 
 Widget* TableBody::cellWidget(const ViewItem& item, std::uint64_t column) const {
     const auto found = cellWidgets_.find(&item);
     if (found == cellWidgets_.end()) return nullptr;
     for (const auto& cw : found->second.cells)
-        if (cw->column == column) return cw->widget;
+        if (cw->column == column && cw->widget) return cw->widget;
     return nullptr;
 }
 
@@ -401,6 +673,8 @@ bool TableBody::itemsHoldWidgets() const {
 }
 
 void TableBody::columnsRestructured() {
+    accessibilityColumnsChanged();
+    checkEditColumn();
     itemsChanged(0, count());
     invalidateLayout();
 }
@@ -419,6 +693,10 @@ void TableBody::dropCellWidgets() {
 TableView::TableView() {
     header_ = &add<TableHeader>(TableHeader::Passkey{}, *this);
     body_ = &add<TableBody>(TableBody::Passkey{}, *this);
+    body_->editStarted.connect(
+        [this](ItemKey key, std::size_t column, TextField& field) { editStarted.emit(key, column, field); });
+    body_->editEnded.connect(
+        [this](ItemKey key, std::size_t column, bool committed) { editEnded.emit(key, column, committed); });
 }
 
 TableView& TableView::setModel(std::shared_ptr<ListModel> model) {
@@ -435,36 +713,187 @@ void TableView::normalize(TableColumn& c, std::size_t index) const {
 }
 
 TableView& TableView::setColumns(std::vector<TableColumn> columns) {
+    {
+        std::vector<std::string_view> names;
+        for (const TableColumn& c : columns)
+            if (!c.id.empty()) names.push_back(c.id);
+        std::sort(names.begin(), names.end());
+        if (std::adjacent_find(names.begin(), names.end()) != names.end())
+            throw std::invalid_argument("wb::TableView::setColumns: two columns have the same id");
+    }
     body_->dropCellWidgets();
-    // The sorted column goes with the others: model order, announced last.
     const std::size_t wasSorted = sortOrder_ != SortOrder::Unsorted ? indexOfId(sortId_) : npos;
-    if (sortOrder_ != SortOrder::Unsorted) {
+    // The sort stays with the sorted column's id, when the new columns have it.
+    std::size_t keep = npos;
+    if (wasSorted != npos && !columns_[wasSorted].id.empty()) {
+        const auto it = std::find_if(columns.begin(), columns.end(),
+                                     [&](const TableColumn& c) { return c.id == columns_[wasSorted].id; });
+        if (it != columns.end()) keep = static_cast<std::size_t>(it - columns.begin());
+    }
+    // Otherwise the sorted column goes with the others: model order, announced last.
+    if (sortOrder_ != SortOrder::Unsorted && keep == npos) {
         sortId_ = 0;
         sortOrder_ = SortOrder::Unsorted;
+        body_->keepScrollOffset();
         body_->unsortRows();
     }
+    body_->noteEditColumn();
     columns_ = std::move(columns);
     ids_.clear();
+    delegates_.clear();
     fits_.assign(columns_.size(), Fit{});
     for (std::size_t i = 0; i < columns_.size(); ++i) {
         normalize(columns_[i], i);
         ids_.push_back(nextId_++);
+        delegates_.push_back(std::make_shared<const ItemDelegate>(columns_[i].delegate));
     }
+    if (keep != npos) sortId_ = ids_[keep];
     structureChanged();
-    if (wasSorted != npos) {
-        std::optional<Context::DispatchGuard> guard;
-        if (Context* c = context()) guard.emplace(*c);
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    if (keep != npos) {
+        body_->keepScrollOffset();
+        body_->sortRows();  // the new column may order the rows differently (user code)
+    } else if (wasSorted != npos) {
         sortChanged.emit(wasSorted, SortOrder::Unsorted);
     }
+    // An edit needs a Context; without one a handler may have deleted the table.
+    if (guard) body_->endHiddenEdit();  // user code
     return *this;
 }
 
 TableView& TableView::addColumn(TableColumn column) {
+    if (columnIndex(column.id))
+        throw std::invalid_argument("wb::TableView::addColumn: a column already has this id");
     normalize(column, columns_.size());
     columns_.push_back(std::move(column));
     ids_.push_back(nextId_++);
+    delegates_.push_back(std::make_shared<const ItemDelegate>(columns_.back().delegate));
     fits_.emplace_back();
     structureChanged();
+    return *this;
+}
+
+std::optional<std::size_t> TableView::columnIndex(std::string_view id) const {
+    if (id.empty()) return std::nullopt;
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        if (columns_[i].id == id) return i;
+    return std::nullopt;
+}
+
+TableLayoutState TableView::layoutState() const {
+    TableLayoutState s;
+    for (const TableColumn& c : columns_)
+        if (!c.id.empty()) s.columns.push_back({c.id, c.width, c.visible, c.sizing});
+    if (const std::optional<std::size_t> sorted = sortColumn(); sorted && !columns_[*sorted].id.empty()) {
+        s.sortColumn = columns_[*sorted].id;
+        s.sortOrder = sortOrder_;
+    }
+    return s;
+}
+
+TableView& TableView::restoreLayoutState(const TableLayoutState& state) {
+    // Removals user code asks for (the sort's reads, the handlers) wait until the end.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+
+    // The state's first entry for each column, and the new order: the named columns, then the rest.
+    std::vector<const TableColumnState*> entries(columns_.size(), nullptr);
+    std::vector<std::uint64_t> order;
+    order.reserve(columns_.size());
+    for (const TableColumnState& e : state.columns) {
+        const std::optional<std::size_t> i = columnIndex(e.id);
+        if (!i || entries[*i]) continue;
+        entries[*i] = &e;
+        order.push_back(ids_[*i]);
+    }
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        if (!entries[i]) order.push_back(ids_[i]);
+
+    bool anyVisible = false;
+    for (std::size_t i = 0; i < columns_.size(); ++i)
+        anyVisible = anyVisible || (entries[i] ? entries[i]->visible : columns_[i].visible);
+
+    bool restructured = false;
+    std::vector<std::uint64_t> newWidths;
+    for (std::size_t i = 0; i < columns_.size(); ++i) {
+        if (!entries[i]) continue;
+        const TableColumnState& e = *entries[i];
+        TableColumn& c = columns_[i];
+        bool refit = false;
+        bool changed = std::isfinite(e.width) && storeWidth(i, e.width);
+        if (e.sizing && *e.sizing <= ColumnSizing::Stretch && *e.sizing != c.sizing) {
+            c.sizing = *e.sizing;
+            changed = refit = true;
+        }
+        if (changed) newWidths.push_back(ids_[i]);
+        if (anyVisible && c.visible != e.visible) {
+            c.visible = e.visible;
+            restructured = true;
+            refit = refit || c.visible;
+        }
+        // As setColumnSizing and setColumnVisible: a FitContent column is measured afresh.
+        if (refit) {
+            fits_[i].dirty = true;
+            fits_[i].measured.clear();
+        }
+    }
+
+    // The moves, each putting the right column at `to`: the one there goes straight to its own
+    // place when that is enough (one move for one dragged column), else the right one comes.
+    std::vector<std::pair<std::size_t, std::size_t>> moves;
+    for (std::size_t to = 0; to < order.size(); ++to) {
+        if (ids_[to] == order[to]) continue;
+        std::pair<std::size_t, std::size_t> m{indexOfId(order[to]), to};
+        if (ids_[to + 1] == order[to])  // in range: the right column is somewhere after `to`
+            m = {to, static_cast<std::size_t>(std::find(order.begin(), order.end(), ids_[to]) - order.begin())};
+        rotateColumns(m.first, m.second);
+        moves.push_back(m);
+    }
+    restructured = restructured || !moves.empty();
+    if (restructured) structureChanged();
+    else if (!newWidths.empty()) widthsChanged();
+
+    // The sort, last of the changes: it runs user code (`state` is not read after it).
+    const std::uint64_t oldSort = sortOrder_ != SortOrder::Unsorted ? sortId_ : 0;
+    const SortOrder oldOrder = sortOrder_;
+    std::uint64_t newSort = 0;
+    SortOrder newOrder = SortOrder::Unsorted;
+    if (state.sortOrder == SortOrder::Ascending || state.sortOrder == SortOrder::Descending) {
+        if (const std::optional<std::size_t> i = columnIndex(state.sortColumn); i && columns_[*i].sortable) {
+            newSort = ids_[*i];
+            newOrder = state.sortOrder;
+        }
+    }
+    const bool sortChanges = newSort != oldSort || newOrder != oldOrder;
+    if (sortChanges) {
+        sortId_ = newSort;
+        sortOrder_ = newOrder;
+        body_->sorted_ = newSort != 0;
+        body_->keepScrollOffset();
+        body_->sortRows();  // back to model order when unsorted
+        header_->invalidatePaint();
+    }
+    if (guard) body_->endHiddenEdit();  // user code; there is no edit without a Context
+
+    // The signals. Outside a window a handler may delete the table at once: `destroyed` isn't
+    // emitted there, but its connections go with it.
+    const ScopedConnection alive = destroyed.connect([] {});
+    for (const auto& [from, to] : moves) {
+        if (ids_ != order) break;  // user code changed the columns: the steps no longer apply
+        columnMoved.emit(from, to);
+        if (!alive.connected()) return *this;
+    }
+    for (const std::uint64_t id : newWidths) {
+        const std::size_t i = indexOfId(id);
+        if (i == npos) continue;
+        columnResized.emit(i);
+        if (!alive.connected()) return *this;
+    }
+    // User code that changed the sort itself announced its own change.
+    if (!sortChanges || sortId_ != newSort || sortOrder_ != newOrder) return *this;
+    const std::size_t i = indexOfId(newSort != 0 ? newSort : oldSort);
+    if (i != npos) sortChanged.emit(i, newOrder);
     return *this;
 }
 
@@ -510,6 +939,7 @@ TableView& TableView::setColumnVisible(std::size_t index, bool visible) {
         fits_[index].measured.clear();
     }
     structureChanged();
+    body_->endHiddenEdit();  // user code
     return *this;
 }
 
@@ -517,6 +947,15 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
     if (from >= columns_.size()) return *this;
     to = std::min(to, columns_.size() - 1);
     if (from == to) return *this;
+    rotateColumns(from, to);
+    structureChanged();
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    columnMoved.emit(from, to);
+    return *this;
+}
+
+void TableView::rotateColumns(std::size_t from, std::size_t to) {
     auto rotate = [&](auto& v) {
         if (from < to) std::rotate(v.begin() + static_cast<std::ptrdiff_t>(from),
                                    v.begin() + static_cast<std::ptrdiff_t>(from) + 1,
@@ -526,12 +965,8 @@ TableView& TableView::moveColumn(std::size_t from, std::size_t to) {
     };
     rotate(columns_);
     rotate(ids_);
+    rotate(delegates_);
     rotate(fits_);
-    structureChanged();
-    std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
-    columnMoved.emit(from, to);
-    return *this;
 }
 
 float TableView::titleWidth(std::size_t index) const {
@@ -547,8 +982,9 @@ TableView::CellSource TableView::cellSource(std::size_t index) const {
     return {ids_[index], columns_[index].modelColumn, static_cast<bool>(columns_[index].delegate.create)};
 }
 
-std::vector<std::pair<const ViewItem*, ItemKey>> TableView::materialisedRows() const {
-    std::vector<std::pair<const ViewItem*, ItemKey>> rows;
+std::vector<std::pair<const ViewItem*, ItemKey>> TableView::materialisedRows(
+    std::vector<std::pair<const ViewItem*, ItemKey>> rows) const {
+    rows.clear();
     for (const auto& child : body_->children()) {
         const auto* row = dynamic_cast<const ViewItem*>(child.get());
         if (row && row->index() < body_->count() && row->visible()) rows.emplace_back(row, row->key());
@@ -571,7 +1007,7 @@ float TableView::cellWidth(const CellSource& src, const ViewItem* row, const Vie
 }
 
 TableView& TableView::fitColumn(std::size_t index) {
-    if (index >= columns_.size()) return *this;
+    if (index >= columns_.size() || body_->behindModel()) return *this;
     const CellSource src = cellSource(index);
     float w = titleWidth(index);
     // The materialised rows, read by the column (not by cell position, which may be stale right
@@ -627,6 +1063,7 @@ bool TableView::fitsPending() const {
 }
 
 void TableView::refitColumns() {
+    if (body_->behindModel()) return;  // the rows bound once it has caught up are measured
     // What to measure, taken before any user code: a full fit (the title, then the first fitRows
     // model rows or the rows on screen) or, with fitRows 0, the rows on screen not measured yet.
     using RowKey = std::pair<const ViewItem*, ItemKey>;
@@ -642,7 +1079,7 @@ void TableView::refitColumns() {
         std::vector<RowKey> rows;  ///< the rows on screen to measure
         bool complete = true;   ///< false: the model's rows could not be measured yet
     };
-    const std::vector<RowKey> rows = materialisedRows();
+    std::vector<RowKey> rows = materialisedRows(std::exchange(fitRowsKept_, {}));
     std::vector<Job> jobs;
     for (std::size_t i = 0; i < columns_.size(); ++i) {
         const TableColumn& c = columns_[i];
@@ -664,7 +1101,10 @@ void TableView::refitColumns() {
         if (!job.full && job.rows.empty()) continue;
         jobs.push_back(std::move(job));
     }
-    if (jobs.empty()) return;
+    if (jobs.empty()) {
+        fitRowsKept_ = std::move(rows);
+        return;
+    }
     const std::uint64_t gen = body_->modelGen_;
     const std::shared_ptr<ListModel> m = body_->model_;  // kept alive while it is read
     const std::size_t count = m ? body_->rows_ : 0;
@@ -738,6 +1178,7 @@ TableView& TableView::setSort(std::size_t column, SortOrder order) {
     sortId_ = id;
     sortOrder_ = order;
     body_->sorted_ = true;
+    body_->keepScrollOffset();
     body_->sortRows();  // user code: the model or the comparator
     header_->invalidatePaint();
     // User code inside the sort that changed the sort itself announced its own change.
@@ -752,6 +1193,7 @@ void TableView::dropSort() {
     const std::size_t was = indexOfId(sortId_);
     sortId_ = 0;
     sortOrder_ = SortOrder::Unsorted;
+    body_->keepScrollOffset();
     body_->unsortRows();
     header_->invalidatePaint();
     if (was == npos) return;
@@ -811,12 +1253,8 @@ void TableView::layoutColumns(float viewportW) {
     xs_.clear();
     ws_.clear();
     // Each visible column at its base width (FitContent measured, Fixed, Stretch at its min).
-    struct Share {
-        std::size_t v;  ///< into ws_
-        float weight, floor;
-        bool pinned = false;
-    };
-    std::vector<Share> shares;
+    std::vector<Share>& shares = shares_;
+    shares.clear();
     float taken = 0;
     for (std::size_t i = 0; i < columns_.size(); ++i) {
         const TableColumn& c = columns_[i];
@@ -870,6 +1308,7 @@ void TableView::widthsChanged() {
 
 void TableView::structureChanged() {
     layoutColumns(viewportW_);
+    ++header_->columnsChange_;
     body_->columnsRestructured();
     header_->invalidateLayout();
     header_->invalidatePaint();

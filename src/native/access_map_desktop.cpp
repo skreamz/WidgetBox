@@ -1,6 +1,8 @@
 // The pure desktop accessibility mappings (access_map_desktop.hpp).
 #include "access_map_desktop.hpp"
 
+#include "access_map.hpp"
+
 namespace wb::native::detail {
 
 int uiaControlType(AccessRole r) {
@@ -57,6 +59,14 @@ std::string_view uiaLocalizedType(AccessRole r) {
         case AccessRole::Switch: return "toggle switch";
         default: return {};
     }
+}
+
+std::string_view editableValue(const AccessInfo& info) {
+    if (info.editText) return *info.editText;
+    const AccessRole r = info.role;
+    const bool item = r == AccessRole::ListItem || r == AccessRole::TreeItem || r == AccessRole::Row ||
+                      r == AccessRole::Cell;
+    return item && info.value.empty() && info.actions.has(AccessAction::SetText) ? info.name : info.value;
 }
 
 UiaPatterns uiaPatterns(const AccessInfo& info) {
@@ -203,6 +213,10 @@ std::string_view atspiRoleName(const AccessInfo& info) {
     return atspiRoleName(info.role);
 }
 
+bool atspiEditable(const AccessInfo& info) {
+    return shownTextActions(info).has(AccessAction::SetText) && !info.states.readOnly;
+}
+
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     std::array<std::uint32_t, 2> w{0, 0};
     auto set = [&w](unsigned bit, bool on) {
@@ -226,7 +240,7 @@ std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
     set(st::kCollapsed, s.expandable && !s.expanded);
     set(st::kReadOnly, s.readOnly);
     set(st::kModal, s.modal);
-    set(st::kEditable, info.actions.has(AccessAction::SetText) && !s.readOnly);
+    set(st::kEditable, atspiEditable(info));
     set(st::kMultiLine, s.multiline);
     set(st::kSingleLine, !s.multiline && info.role == AccessRole::TextField);
     set(st::kInvalidEntry, s.invalid);
@@ -265,7 +279,7 @@ std::vector<std::string_view> atspiInterfaces(const AccessInfo& info) {
     const bool labelRole = r == AccessRole::Text || r == AccessRole::Status;
     if (editableRole || (labelRole && (!info.value.empty() || !info.name.empty())))
         out.push_back("org.a11y.atspi.Text");
-    if (info.actions.has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
+    if (shownTextActions(info).has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
     return out;
 }
 

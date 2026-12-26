@@ -1,8 +1,10 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1015,4 +1017,53 @@ TEST_CASE("a press on a list row leaves focus where it was") {
     in.pointer(PointerAction::Up, at(5) + wb::Vec2{0, 20}, 0, {}, 0, PointerType::Touch, finger + 1);
     CHECK(field.hasFocus());
     CHECK(blurs == 0);
+}
+
+TEST_CASE("a throwing selectionChanged handler does not lose currentChanged") {
+    Fixture f;
+    bool boom = false;
+    std::function<void()> meanwhile;
+    f.list.selectionChanged.connect([&] {
+        if (!std::exchange(boom, false)) return;
+        if (meanwhile) meanwhile();
+        throw std::runtime_error("app");
+    });
+    f.in.click(row(1));
+    f.currents.clear();
+    boom = true;
+    SUBCASE("a click") {
+        CHECK_THROWS_AS(f.in.pointer(PointerAction::Down, row(4)), std::runtime_error);
+        CHECK(f.currents == Currents{4});
+    }
+    SUBCASE("a key") {
+        CHECK_THROWS_AS(f.in.key(Key::Down), std::runtime_error);
+        CHECK(f.currents == Currents{2});
+    }
+    SUBCASE("a removal that leaves the key the same") {
+        CHECK_THROWS_AS(f.model->remove(1), std::runtime_error);
+        CHECK(f.currents == Currents{1});
+    }
+    SUBCASE("a handler that moved it first") {
+        meanwhile = [&] { f.list.setCurrent(7); };
+        CHECK_THROWS_AS(f.in.pointer(PointerAction::Down, row(4)), std::runtime_error);
+        CHECK(f.currents == Currents{7});  // told by setCurrent, once
+    }
+    SUBCASE("a handler that removed the view") {
+        meanwhile = [&] { f.list.remove(wb::Transition::Immediate); };
+        CHECK_THROWS_AS(f.in.pointer(PointerAction::Down, row(4)), std::runtime_error);
+        CHECK(f.currents.empty());
+        CHECK(f.win.root().children().empty());
+        return;
+    }
+    SUBCASE("a currentChanged handler that throws too") {
+        f.list.currentChanged.connect([](std::optional<ItemKey>) { throw std::logic_error("app"); });
+        CHECK_THROWS_AS(f.in.pointer(PointerAction::Down, row(4)), std::runtime_error);
+        CHECK(f.currents == Currents{4});
+        CHECK_THROWS_AS(f.ctx.update(0), std::logic_error);  // the second error
+    }
+    const Currents told = f.currents;
+    f.ctx.update(0);
+    CHECK(f.currents == told);
+    REQUIRE_FALSE(told.empty());
+    CHECK(f.list.current() == told.back());
 }

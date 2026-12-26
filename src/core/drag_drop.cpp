@@ -752,6 +752,15 @@ void Context::dragRetarget(DragSpot spot, Modifiers mods) {
     }
 }
 
+void Context::askRestingDrag(const Widget& target, const std::function<void(const DragEvent&)>& ask) const {
+    const std::shared_ptr<DragSession> s = drag_;
+    if (!s || s->ending || s->target != &target || s->action == DropAction::Ignore) return;
+    const std::optional<Vec2> local = target.mapFromWindow(s->pos);
+    if (!local) return;
+    ask(DragEvent{*local, s->data, s->source, s->options.allowed,
+                  propose(s->options.allowed, s->mods, appleModifiers_), s->type, s->mods, s->fromOs});
+}
+
 void Context::dragPointer(Window& from, const PointerEvent& e) {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s) return;

@@ -97,6 +97,12 @@ struct AccessInfo {
     /// keeps out.value when it already holds the stamp the widget's accessibilityValueStamp()
     /// gives. A describe that changes a stamped value sets valueRevision back to 0.
     std::uint64_t valueRevision = 0;
+    /// The text a SetText replaces, where that is neither `value` nor, for a row, item or cell
+    /// without a value, its name: a row that shows "Play  (Button)" and is edited as "Play"
+    /// (ListModel::editText). May be empty. UIA and macOS give it as the node's value; it is not in
+    /// `value`, which is spoken after the name. Android and AT-SPI clients can read only the text
+    /// shown, so there such a node does not offer SetText.
+    std::optional<std::string> editText;
     bool operator==(const AccessInfo&) const = default;
 };
 
@@ -136,13 +142,22 @@ struct AccessNode {
     /// layout units (WorldScreen::setAccessibilityProjection); empty without a projection.
     Rect rect;
     std::vector<AccessNodeId> children;  ///< reading order
+    /// The widget's change counter when this was described: another value once one of the widget's
+    /// part numbers may name another part (a row was inserted, a tab moved, a calendar shows another
+    /// month), and always 0 for a widget that keeps none. A
+    /// bridge that queues an action, or keeps a copy of the tree, gives it back with the action
+    /// (Context::requestAccessibilityAction), which is refused when the parts changed since. A new
+    /// counter alone is described again but is no change of the node.
+    std::uint64_t partsChange = 0;
 };
 
 /// What changed since the last flush, handed to AccessibilityBridge::accessibilityEvents.
 /// - TreeChanged: the children of `node` changed (a window's root itself when it is new, and
 ///   node {} when the window's root went: the window closed or its root was hidden).
 /// - NodeChanged: the node's description or rect changed. ValueChanged: only its value or range
-///   changed (at most once every 0.5 s of Context::time() per node; see Context).
+///   changed (at most once every 0.5 s of Context::time() per node; see Context). When only a
+///   widget's AccessNode::partsChange did, and the flush has no other event of its window but
+///   announcements, that widget's node gets a NodeChanged, so a kept copy of the tree is renewed.
 /// - FocusChanged: the window's focused node is now `node` ({}: none).
 /// - Announcement: `text` is to be spoken with `live` (Context::announce, or a live node).
 /// - ScreenChanged: the window's modal state changed (a modal opened or closed); node is the root.

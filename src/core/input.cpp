@@ -108,7 +108,8 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
         gamepads_.erase(it);
         if (activeGamepad_ == e.gamepadId) activeGamepad_.reset();  // silently (activeGamepad)
         std::erase_if(captureSwallow_, [&](const CaptureSwallow& s) {
-            return s.kind != CaptureSwallow::Kind::Key && s.pad == e.gamepadId;
+            return s.kind != CaptureSwallow::Kind::Key && s.kind != CaptureSwallow::Kind::KeyRepeat &&
+                   s.pad == e.gamepadId;
         });
         PadRouter router{*this};
         gamepadState_->release(e.gamepadId, router);  // held directions and triggers go up first

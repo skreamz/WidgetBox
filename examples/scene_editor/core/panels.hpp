@@ -49,7 +49,7 @@ private:
 
 /// The scene's tree in a TreeView whose item keys are node ids. Rebuilt on every document
 /// change, keeping what was expanded; its selection is the document's, both ways. Rows drag to
-/// reorder or, dropped on a Panel, to move into it (Document::reparent).
+/// reorder or, dropped on a Panel, to move into it (Document::reparent), and F2 edits a name.
 class Hierarchy {
 public:
     Hierarchy(Document& document, wb::DockPanel& panel, wb::Menu& contextMenu);
@@ -58,8 +58,13 @@ public:
     wb::TreeView& tree() { return *tree_; }
     /// Expands every Panel (after a load).
     void expandAll();
-    /// Drags are off in Play mode.
+    /// Drags and renames are off in Play mode.
     void setPlay(bool play);
+    /// Edits the name of the current node, if it is selected, else of the first selected one, in
+    /// its row (Document::rename; a refused name keeps the editor open and shows why).
+    void rename();
+    /// Takes a name still being typed, as Enter does; one that is refused is dropped.
+    void commitPending();
 
 private:
     class Model;
@@ -98,8 +103,6 @@ public:
     /// Commits what the grid holds uncommitted (text typed in a field, an edit in progress) to the
     /// nodes, as one undo entry. A focused field loses the keyboard.
     void commitPending();
-    /// Puts the keyboard in the Name field with its text selected; false with nothing selected.
-    bool focusName();
 
 private:
     struct Classes;

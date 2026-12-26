@@ -19,7 +19,7 @@ namespace wb {
 /// @{
 
 /// A virtualized list of a ListModel's column 0 (text and icon), one row per model row. Keys
-/// are the row indices (they shift on insert and remove). typeName "ListView", Role::ListView,
+/// are the row indices (they shift on insert, remove and move). typeName "ListView", Role::ListView,
 /// rows "ListRow". The view keeps its model alive; a model may be shared by several views.
 class ListView : public ItemView {
 public:
@@ -55,10 +55,37 @@ public:
     ListView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     ListView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     ListView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    ListView& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    ListView& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     ListView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
     }
+    ///@}
+    /// Gives each row a height of its own, in layout units, by its key (the row index).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    ListView& setRowHeights(std::function<float(ItemKey)> height) {
+        ItemView::setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    ListView& refreshRowHeights() {
+        ItemView::refreshRowHeights();
+        return *this;
+    }
+    /// Measured makes each row as high as its delegate's content needs at the view's width.
+    /// A row without such content has rowHeight(). ItemView's class comment has the rules, under
+    /// "Measured rows". It and setRowHeights exclude each other: the last one set wins. Uniform (the
+    /// default) ends Measured, not setRowHeights.
+    ///@{
+    ListView& setRowSizing(RowSizing sizing) {
+        ItemView::setRowSizing(sizing);
+        return *this;
+    }
+    RowSizing rowSizing() const { return ItemView::rowSizing(); }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
@@ -119,10 +146,18 @@ protected:
     bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    std::optional<std::size_t> modelRowCount() const override;
+    /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
+    ///@{
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
+    ///@}
 
 private:
     std::shared_ptr<ListModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
 };
 
 /// @}

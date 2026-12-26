@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -194,6 +195,11 @@ protected:
     Rect accessibilityPartRect(int index) const override;
     /// Activate on cell `index` is a click on it.
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    std::uint64_t accessibilityPartsChange() const override;
+    std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int index) override;
+    int accessibilityPartOfTarget(const detail::AccessPartTarget& target) const override;
+    /// @endcond
     /// The day cell that draws the focus ring: the selection's when the page shows it, else the
     /// first selectable day of the visible month, else the first selectable day on the page;
     /// nullopt when no day on the page is selectable (the Calendar's bounds draw it then).

@@ -34,6 +34,7 @@ namespace wb::native::detail {
 //     buildSnapshot is given, each edge rounded (a non-finite edge gives 0, and each edge is
 //     clamped to int).
 //   - children: their virtual ids, in reading order.
+//   - partsChange: the node's AccessNode::partsChange, which goes with an action on it.
 struct AccessSnapshotNode {
     int id = 0, parent = kAndroidHostViewId;
     AccessNodeId node;
@@ -41,6 +42,7 @@ struct AccessSnapshotNode {
     std::array<int, 4> rectPx{};
     std::vector<int> children;
     int selectionStart16 = -1, selectionEnd16 = -1;
+    std::uint64_t partsChange = 0;
 };
 
 // One window's nodes in preorder (nodes[0] is the root, a parent precedes its children and a later
@@ -90,12 +92,13 @@ struct AccessRequest {
     AccessNodeId node;
     AccessAction action = AccessAction::Activate;
     AccessArgs args;
+    std::uint64_t partsChange = 0;  // the snapshot node's
 };
 
 // The request of an AccessibilityNodeProvider.performAction (Android's UI thread) for the node
 // with virtual id `virtualId` in `snap`: nullopt when the snapshot has no such node, the ACTION_*
-// value `action` has no AccessAction, or the node does not list the one it resolves to against its
-// own actions (fromAndroidAction(action, has): SCROLL_FORWARD is Increment on a slider). The
+// value `action` has no AccessAction, or the node does not offer the one it resolves to against its
+// own actions (shownTextActions, fromAndroidAction(action, has): SCROLL_FORWARD is Increment on a slider). The
 // arguments: SET_TEXT's `text`; SET_SELECTION's start `arg0` and end `arg1`, UTF-16 offsets into
 // the snapshot's value, converted to UTF-8 bytes (utf8Offset; a negative one stays -1).
 std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, int virtualId, int action, int arg0,

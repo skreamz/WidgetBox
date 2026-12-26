@@ -1329,7 +1329,8 @@ public:
     /// update. So what an afterLayout() hook invalidates (rows a view binds) shows in the same
     /// update. After the last round, popups whose anchor a layout found out of view auto-close
     /// if it still is (see Popup), so a hook that brings the anchor back keeps its popup open.
-    /// A throwing hook propagates and round 2 does not run.
+    /// A throwing hook (or resized handler) propagates and round 2 does not run; the hooks and
+    /// resized signals after it run in the next update.
     /// Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 
@@ -1392,11 +1393,18 @@ public:
     ///     joined by ". ", when it appears in a window already described or its name or value
     ///     changes.
     /// - requestAccessibilityAction returns false when the node is not in the tree (described on
-    ///   demand counts) or does not list the action. Otherwise the action is posted (post(): the
-    ///   wake hook runs) and runs in the next update() among the posted jobs, inside their
-    ///   DispatchGuard, through Widget::performAccessibilityAction or
+    ///   demand counts) or does not list the action, and for a part whose number may name another
+    ///   one since the last flush described it: a row or cell of an item view whose rows or columns
+    ///   changed, a tab, a table header's section, a calendar's day, a splitter's handle. Otherwise the action is
+    ///   posted (post(): the wake hook runs) and runs in the next update() among the posted jobs,
+    ///   inside their DispatchGuard, through Widget::performAccessibilityAction or
     ///   performAccessibilityPartAction. A widget gone or awaiting removal by then is a no-op, as
-    ///   is any action once the tree is freed.
+    ///   is any action once the tree is freed. An action on such a part follows its row, cell, tab,
+    ///   column, date or pair of panes until then, and is a no-op when it is gone or hidden.
+    /// - The overload with partsChange is for a caller that read the node earlier (a copy of the
+    ///   tree, an element kept from an older one): it gives the AccessNode::partsChange it read, and
+    ///   an action on a part is also refused when the parts changed since, even if they were
+    ///   described again. partsChange does not matter for a widget itself (part 0).
     /// - announce queues an Announcement for the next flush; with no tree it is dropped.
     /// - dumpAccessibilityTree describes the window into a temporary tree when none is active
     ///   (debugging); empty for an unknown window or one without a shown root.
@@ -1407,6 +1415,7 @@ public:
     bool screenReaderActive() const { return screenReaderActive_; }
     AccessTree* accessibilityTree() { return accessTree_.get(); }
     bool requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args = {});
+    bool requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args, std::uint64_t partsChange);
     void announce(std::string text, AccessLive live = AccessLive::Polite);
     std::string dumpAccessibilityTree(WindowId w) const;
     ///@}
@@ -1976,6 +1985,7 @@ private:
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
+    friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     /// @endcond
 
     struct Texture {
@@ -2027,6 +2037,9 @@ private:
     // The drag session (drag_drop.cpp). Input routing calls these.
     struct DragSession;
     struct DragPress;
+    /// Calls ask with the event a drop on `target` would get now, when the drag at rest has it as
+    /// its target.
+    void askRestingDrag(const Widget& target, const std::function<void(const DragEvent&)>& ask) const;
     /// A button-0 press captured by `capturer` (routePointer's Down) and handled by `consumer`
     /// (null: nobody): remembers it when the capturer or an ancestor is a drag source and the
     /// consumer, if any, is that source or one of its ancestors. One slot per Context.
@@ -2154,6 +2167,8 @@ private:
     /// reused so a steady-state update allocates nothing. update() is not re-entrant and runs
     /// layout once.
     std::vector<Window*> layoutRound_;
+    /// Bumped by each update before its layout: the layout rounds of one update share it.
+    std::uint64_t layoutStep_ = 0;
     /// layoutWindows' windows in which a round-1 hook ran, and its round-2 windows (reused too).
     std::vector<Window*> layoutHooked_, layoutAgain_;
     /// Internal (detail::DragEndHook): emitted when a drag session ends by any path except the
@@ -2259,12 +2274,16 @@ private:
     /// What a capture took or cancelled that still swallows its rest: a pad button or key until
     /// its up, a pad axis until it falls below the release level.
     struct CaptureSwallow {
-        enum class Kind : std::uint8_t { Button, Key, Axis } kind;
+        /// KeyRepeat: only the key's repeats, until its up or a new press (swallowRepeats).
+        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat } kind;
         int pad = 0;
         int code = 0;  ///< the GamepadButton, Key or GamepadAxis
         friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
     };
     std::vector<CaptureSwallow> captureSwallow_;
+    /// The repeats of `key`, whose press was used up, go nowhere until it is released: an item
+    /// view's Escape that cancelled an edit does not go on to close what the view is in.
+    void swallowRepeats(Key key);
     /// A key was taken (or its repeat swallowed): the TextInputEvent it produces is swallowed
     /// too. Cleared by that text, the key's up or another key's down.
     bool swallowText_ = false;

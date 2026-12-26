@@ -16,6 +16,7 @@
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "layout_detail.hpp"
@@ -502,7 +503,10 @@ void Window::routeKeyboard(const Event& e) {
     if (navigation && !typing) setFocusVisible(true);
     if (isPopupDismissInput(e)) {
         if (Popup* top = topDismissiblePopup()) {
-            Context::DispatchGuard guard(*ctx_);  // dismissByKey may run user code
+            Context::DispatchGuard guard(*ctx_);  // dismissEditor and dismissByKey may run user code
+            // An item view's open editor inside it is dismissed first (its parent is the view).
+            if (focused_ && detail::within(focused_, *top))
+                if (auto* view = dynamic_cast<ItemView*>(focused_->parent()); view && view->dismissEditor(e)) return;
             // The back input is consumed: Back, then the popup's own Close (top stays alive
             // under the guard; a handler closing it first leaves dismissByKey nothing to do).
             ctx_->emitFeedback(UiFeedback::Back, top);
@@ -598,6 +602,15 @@ bool Window::builtInKey(const KeyEvent& k) {
         if (!focused_ || !focused_->enabled() || ctx_->removalPending(*focused_)) return false;
         if (!k.repeat) focused_->runActivate();
         return true;
+    case Key::F2: {
+        // Here, after the bindings, so an app's Command on F2 wins over the edit.
+        const Modifiers& m = k.mods;
+        if (k.repeat || m.ctrl || m.alt || m.shift || m.super || !focused_ || !focused_->enabled() ||
+            ctx_->removalPending(*focused_))
+            return false;
+        auto* view = dynamic_cast<ItemView*>(focused_);
+        return view && view->editCurrent();
+    }
     case Key::Back:
         if (k.repeat) return false;
         backRequested.emit();

@@ -514,4 +514,28 @@ bool Calendar::performAccessibilityPartAction(int index, AccessAction action, co
     return true;
 }
 
+// The page decides which date a cell is: another month or first weekday, another value.
+std::uint64_t Calendar::accessibilityPartsChange() const {
+    return static_cast<std::uint64_t>((visYear_ * 12 + visMonth_) * kColumns + firstWeekday_);
+}
+
+namespace {
+
+// A valid date as one number, never 0.
+std::uint64_t dateKey(Date d) { return static_cast<std::uint64_t>((d.year * 12 + d.month) * 32 + d.day); }
+
+}  // namespace
+
+std::shared_ptr<detail::AccessPartTarget> Calendar::accessibilityPartTarget(int index) {
+    auto target = std::make_shared<detail::AccessPartTarget>();
+    if (const std::optional<Date> d = cellDate(index)) target->key = dateKey(*d);
+    return target;
+}
+
+int Calendar::accessibilityPartOfTarget(const detail::AccessPartTarget& target) const {
+    for (int i = 0; i < kCells; ++i)
+        if (const std::optional<Date> d = cellDate(i); d && dateKey(*d) == target.key) return i;
+    return -1;
+}
+
 }  // namespace wb

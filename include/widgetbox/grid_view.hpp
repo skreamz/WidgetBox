@@ -29,8 +29,8 @@ class Context;
 /// into max(1, floor((width - padding.left - padding.right + spacing) / (cell.w + spacing)))
 /// columns. With a minimum cell width (setMinCellWidth) the cells widen instead to fill the row
 /// exactly, and a height function (setCellHeightForWidth) can size them from their width;
-/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert and
-/// remove, as a ListView's).
+/// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert,
+/// remove and move, as a ListView's).
 /// typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
 /// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
 /// "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view keeps its model
@@ -156,6 +156,8 @@ public:
     GridView& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     GridView& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     GridView& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    GridView& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    GridView& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     GridView& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
@@ -220,6 +222,15 @@ protected:
     bool contiguousKeys() const override { return true; }
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    std::optional<std::size_t> modelRowCount() const override;
+    void applyRowChange(const RowChange& c, bool more) override;
+    /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
+    ///@{
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
+    ///@}
     bool handleItemKey(const KeyEvent& k) override;
     /// Accessibility: ItemView's, as a Grid of columns() columns: rowCount the grid rows
     /// (ceil(count() / columns())), columnCount columns(); item i is a ListItem at rowIndex
@@ -279,7 +290,7 @@ private:
     void autoScrollStep();
 
     std::shared_ptr<ListModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     Size cell_{96, 112};
     float gap_ = 8;
     float minW_ = 0;

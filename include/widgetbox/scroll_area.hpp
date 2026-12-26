@@ -406,6 +406,11 @@ protected:
     /// A running scroll animation is moved by the same change, so it keeps heading for the same
     /// content (a reflow that keeps the first visible row).
     void setArrangeOffset(Vec2 offset);
+    /// setArrangeOffset for content that moved by `by` under the viewport (rows above the first
+    /// visible one grew): a touch pan and a thumb drag in progress go on from there too.
+    void shiftArrangeOffset(Vec2 offset, Vec2 by);
+    /// Whether a setScrollOffset (or setArrangeOffset) waits for the next arrange.
+    bool offsetPending() const { return pendingOffset_.has_value(); }
     /// For a subclass's arrange that places a reveal, before it calls ScrollArea::arrange: the
     /// reveal's offset. That arrange animates to it (retargeting a running animation) when smooth
     /// scrolling is on and an animation may run (as scrollTo, with the default ScrollAnimation;
@@ -442,8 +447,29 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;
     friend struct detail::ScrollMotionHook;  // whether it moves, and the pan's finger
+    friend class ItemView;  // rows measured while something scrolls (the three below)
     /// @endcond
     friend class Window;  // keyboard avoidance reveals the focused input area through reveal()
+    /// Whether an Auto gutter keeps the vertical bar's room at this viewport size although the
+    /// content fits without it: content that gets shorter in the narrower room would otherwise
+    /// give the room up and take it again in turn. Runs no user code.
+    virtual bool keepsGutterRoom(Size /*viewport*/) const { return false; }
+    /// After an arrange, for content whose length changes as it scrolls: when it did (or
+    /// `changed`), a drag of the vertical thumb goes on from the offset now. What is left to
+    /// scroll each way is spread over what is left of the track, so that a pointer at rest scrolls
+    /// nothing and one at either end of the track is at that end of the content.
+    void rebaseThumbDrag(bool changed);
+    struct Bar;
+    /// The offset for a vertical thumb drag's pointer at `at`, after a rebaseThumbDrag.
+    float rebasedDragOffset(float at, const Bar& b) const;
+    /// The end a live drag of the vertical thumb has reached: -1 the start, 1 the end, else 0.
+    int thumbDragEnd() const;
+    /// Called when a scroll animation has run out (not when something stopped it). Runs no user
+    /// code.
+    virtual void scrollAnimationRanOut() {}
+    /// Bends a running scroll animation toward `target`: it goes on from where it is now, and
+    /// lands there at the time it would have.
+    void bendScrollAnimation(Vec2 target);
     struct Bar {
         Rect track, thumb;
         float range = 0;  ///< content - viewport
@@ -576,6 +602,12 @@ private:
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
     float dragStart_ = 0, dragStartOffset_ = 0;
+    float dragAt_ = 0;  ///< where the pointer was last
+    /// The thumb's lengths before and after the pointer at the Down: that far from the track's
+    /// ends the pointer has the thumb at them.
+    float dragBefore_ = 0, dragAfter_ = 0;
+    float dragRange_ = 0;       ///< what the content scrolled by as of the last rebaseThumbDrag
+    bool dragRebased_ = false;  ///< the drag goes by rebasedDragOffset
     /// Kinetic scrolling: finger samples of the current touch, the fling's state (the timer
     /// steps the fling and the overscroll's spring alike).
     std::unique_ptr<detail::VelocityTracker> samples_;

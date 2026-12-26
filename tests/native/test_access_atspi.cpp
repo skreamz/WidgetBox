@@ -28,8 +28,11 @@
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/list_view.hpp>
 #include <widgetbox/native.hpp>
+#include <widgetbox/table_view.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -1142,6 +1145,261 @@ TEST_CASE("AT-SPI editable text") {
     t.rig.frame();
     t.rig.frame();
     CHECK(secret.text() == "hunter2");
+}
+
+TEST_CASE("AT-SPI editable text of a list's row and a table's cell") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    // Texts that commitEdit writes and announces.
+    struct Names : ListModel {
+        std::string name = "a\xC3\xA9" "b";
+        int commits = 0;
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
+            name = std::move(text);
+            ++commits;
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    const auto names = std::make_shared<Names>();
+    const auto cells = std::make_shared<Names>();
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 80};
+    list.setModel(names);
+    list.setEditable(true);
+    auto& table = at(rig.canvas.add<TableView>(), 0, 100);
+    table.setColumns({{.title = "A", .width = 60}});
+    table.layout().preferred = Size{200, 80};
+    table.setModel(cells);
+    table.setEditable(true);
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    for (const AccessRole role : {AccessRole::ListItem, AccessRole::Cell}) {
+        CAPTURE(static_cast<int>(role));
+        const auto& model = role == AccessRole::Cell ? cells : names;
+        const auto until = [&](int commits) {
+            for (int i = 0; i < kTurns && model->commits < commits; ++i) {
+                rig.frame();
+                if (model->commits < commits) waitTurn();
+            }
+            rig.frame();  // the bridge has the new text
+        };
+        const std::string path = rig.pathWhere([&](const AccessInfo& info) { return info.role == role; });
+        REQUIRE_FALSE(path.empty());
+        REQUIRE(c.boolean(path, kEditableText, "InsertText", [](dbus::Writer& w) { w.i32(2).str("X").i32(1); }));
+        until(1);
+        REQUIRE(model->name == "a\xC3\xA9Xb");
+        REQUIRE(c.boolean(path, kEditableText, "DeleteText", [](dbus::Writer& w) { w.i32(1).i32(3); }));
+        until(2);
+        REQUIRE(model->name == "ab");
+        REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("new"); }));
+        until(3);
+        CHECK(model->name == "new");
+    }
+}
+
+TEST_CASE("AT-SPI: a row edited as another text than it shows is not edited by a client") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    // Shows "Play  (Button)" and edits "Play"; with no kind, shows what it edits.
+    struct Shown : ListModel {
+        std::string name = "Play", kind = "  (Button)";
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name + kind; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t, std::size_t) const override { return name; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
+            name = std::move(text);
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    const auto rows = std::make_shared<Shown>();
+    const auto cells = std::make_shared<Shown>();
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 80};
+    list.setModel(rows);
+    list.setEditable(true);
+    auto& table = at(rig.canvas.add<TableView>(), 0, 100);
+    table.setColumns({{.title = "A", .width = 160}});
+    table.layout().preferred = Size{200, 80};
+    table.setModel(cells);
+    table.setEditable(true);
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    for (const AccessRole role : {AccessRole::ListItem, AccessRole::Cell}) {
+        CAPTURE(static_cast<int>(role));
+        const auto& model = role == AccessRole::Cell ? cells : rows;
+        const std::string path = rig.pathWhere([&](const AccessInfo& info) { return info.role == role; });
+        REQUIRE_FALSE(path.empty());
+        // A client can read the name alone, so whatever it sent would hold the kind too.
+        const auto write = [&](const char* text) {
+            return c.call(path, kEditableText, "SetTextContents", [text](dbus::Writer& w) { w.str(text); });
+        };
+        CHECK_FALSE(write("Play  (Button)x"));
+        CHECK_FALSE(c.call(path, kEditableText, "InsertText", [](dbus::Writer& w) { w.i32(14).str("x").i32(1); }));
+        CHECK_FALSE(c.call(path, kEditableText, "DeleteText", [](dbus::Writer& w) { w.i32(4).i32(-1); }));
+        for (int i = 0; i < 3; ++i) rig.frame();
+        CHECK(model->name == "Play");
+        // The same row, showing what is edited: as any row.
+        model->kind.clear();
+        model->rowsChanged.emit(0, 1);
+        rig.frame();
+        rig.frame();
+        REQUIRE(write("Start"));
+        for (int i = 0; i < kTurns && model->name != "Start"; ++i) {
+            rig.frame();
+            if (model->name != "Start") waitTurn();
+        }
+        CHECK(model->name == "Start");
+    }
+}
+
+TEST_CASE("AT-SPI: a row announces whether it is editable, and its edit text is not its value") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    // Shows name + kind and edits the name.
+    struct Shown : ListModel {
+        std::string name = "Play", kind;
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name + kind; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t, std::size_t) const override { return name; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string) override { return std::nullopt; }
+    };
+    const auto model = std::make_shared<Shown>();
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 80};
+    list.setModel(model);
+    list.setEditable(true);
+    auto& marker = at(rig.canvas.add<StateProbe>(AccessRole::Button, "0"), 0, 120);
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
+    const std::string path = rig.pathWhere([](const AccessInfo& info) { return info.role == AccessRole::ListItem; });
+    REQUIRE_FALSE(path.empty());
+    // The row's "editable" changes and values sent until a rename made after `change` arrives.
+    int step = 0;
+    std::vector<int> editable;
+    std::vector<std::string> values;
+    const auto after = [&](const std::function<void()>& change) {
+        editable.clear();
+        values.clear();
+        change();
+        rig.frame();
+        const std::string name = std::to_string(++step);
+        marker.rename(name);
+        REQUIRE(waitSignal(rig, c, [&](const AtspiEvent& s) {
+            if (s.path == path && s.member == "StateChanged" && s.detail == "editable") editable.push_back(s.detail1);
+            if (s.path == path && s.member == "PropertyChange" && s.detail == "accessible-value") values.push_back(s.text);
+            return isNameChange(s) && s.text == name;
+        }));
+    };
+    const auto show = [&](const char* name, const char* kind) {
+        return [&model, name, kind] {
+            model->name = name;
+            model->kind = kind;
+            model->rowsChanged.emit(0, 1);
+        };
+    };
+    // A first event: what comes after is compared with its snapshot.
+    rig.ctx.announce("ready");
+    REQUIRE(waitSignal(rig, c, [](const AtspiEvent& s) { return s.member == "Announcement"; }));
+    after(show("Play", "  (Button)"));
+    CHECK(editable == std::vector<int>{0});
+    CHECK(values.empty());
+    // The edit text alone: nothing a client can read changed.
+    after(show("Pla", "y  (Button)"));
+    CHECK(editable.empty());
+    CHECK(values.empty());
+    after(show("Play", ""));
+    CHECK(editable == std::vector<int>{1});
+    CHECK(values.empty());
+    after([&] { list.setEditable(false); });
+    CHECK(editable == std::vector<int>{0});
+    after([&] { list.setEditable(true); });
+    CHECK(editable == std::vector<int>{1});
+}
+
+TEST_CASE("AT-SPI: an action on a row is refused once the rows changed") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    const auto others = std::make_shared<StringListModel>(std::vector<std::string>{"x", "y"});
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(names);
+    list.setEditable(true);
+    auto& other = at(rig.canvas.add<ListView>(), 0, 120);
+    other.layout().preferred = Size{200, 100};
+    other.setModel(others);
+    std::vector<ItemKey> activated;
+    list.activated.connect([&](ItemKey k) { activated.push_back(k); });
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    // An action is posted before its call is answered, so it waits for the next poll().
+    const auto write = [&](std::string_view name, const char* text) {
+        const std::string path = rig.pathOf(name);
+        REQUIRE_FALSE(path.empty());
+        REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [&](dbus::Writer& w) { w.str(text); }));
+    };
+    const auto describe = [&] {  // a frame without its poll()
+        rig.ctx.update(0);
+        rig.ctx.render();
+    };
+
+    // An unchanged view: accepted.
+    write("b", "B");
+    rig.frame();
+    CHECK(names->at(1) == "B");
+    rig.frame();
+
+    // A row inserted and described since: refused.
+    write("B", "no");
+    REQUIRE(c.boolean(rig.pathOf("B"), "org.a11y.atspi.Action", "DoAction", [](dbus::Writer& w) { w.i32(0); }));
+    REQUIRE(c.boolean(rig.pathOf("B"), "org.a11y.atspi.Component", "GrabFocus", {}));
+    names->insert(0, "0");
+    describe();
+    rig.frame();
+    rig.frame();
+    CHECK(names->at(1) == "a");
+    CHECK(names->at(2) == "B");
+    CHECK(activated.empty());
+    CHECK_FALSE(list.current());
+
+    // A change in another view: accepted.
+    write("a", "A");
+    others->insert(0, "w");
+    describe();
+    rig.frame();
+    CHECK(names->at(1) == "A");
 }
 
 TEST_CASE("AT-SPI text: a label's name, and nodes without the interfaces") {

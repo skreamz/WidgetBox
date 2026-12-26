@@ -2,7 +2,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -28,17 +30,38 @@ public:
 
     virtual std::size_t rowCount() const = 0;
     virtual std::string text(std::size_t row, std::size_t column) const;
-    /// text(row, column) assigned to `out`. A view's accessibility description reads the rows
-    /// through it on every repaint while a screen reader is active: an override that assigns
-    /// (out.assign) keeps out's capacity, so an unchanged row allocates nothing. Default:
-    /// out = text(row, column).
+    /// text(row, column) assigned to `out`. The views read the rows they show through it, and so
+    /// does a view's accessibility description, on every repaint while a screen reader is active:
+    /// an override that assigns (out.assign) keeps out's capacity, so scrolling and an unchanged
+    /// row allocate nothing. It must answer what text does. Default: out = text(row, column), which
+    /// allocates for a text longer than a short string; a subclass of StringListModel or TreeStore
+    /// gets that too, unless it overrides this.
     virtual void textInto(std::size_t row, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(std::size_t row, std::size_t column) const;
+    /// Whether the user may edit the text of this cell in place (ItemView::setEditable). Default
+    /// false. Views ask it when an edit is about to start, not during layout.
+    virtual bool canEdit(std::size_t row, std::size_t column) const;
+    /// The text an edit of this cell starts from, for a model that shows more than the user may
+    /// change ("Play  (Button)", where the name is "Play"); commitEdit is given the edited one.
+    /// Default: none, which is text(row, column). Views ask it when an edit starts and, for cells
+    /// that canEdit allows, on every repaint while a screen reader is active: each answer longer
+    /// than a short string allocates there, unlike textInto's.
+    virtual std::optional<std::string> editText(std::size_t row, std::size_t column) const;
+    /// The user's new text for a cell. Accept it by storing it, emitting the usual change signal
+    /// (rowsChanged) and returning std::nullopt; refuse it by returning a message for the user,
+    /// changing nothing. Default: refuses with "This item cannot be edited."
+    virtual std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text);
 
     Signal<std::size_t, std::size_t> rowsInserted;  ///< first, count
     Signal<std::size_t, std::size_t> rowsRemoved;   ///< first, count
     Signal<std::size_t, std::size_t> rowsChanged;   ///< first, count
     Signal<> reset;                                 ///< everything may have changed
+    /// first, count, to: the rows [first, first + count) moved as a block, and the first of them
+    /// is now row `to` (counted after they left their old place, as TreeModel::childMoved counts).
+    /// Emitted once, after the move. The views keep the selection, the current row and focus on
+    /// the same data. A model that never emits it reports a move as rowsRemoved and rowsInserted
+    /// (the moved rows are then new rows) or as reset.
+    Signal<std::size_t, std::size_t, std::size_t> rowsMoved;
 };
 
 /// A list of strings (column 0).
@@ -49,7 +72,14 @@ public:
 
     std::size_t rowCount() const override { return rows_.size(); }
     std::string text(std::size_t row, std::size_t column) const override;
+    /// In a subclass this is `out = text(row, column)`, the subclass's own text, so that overriding
+    /// text alone is enough. So text must not call it, and an override of it that adds to the
+    /// stored text must not start from it: read the row with at() or StringListModel::text.
     void textInto(std::size_t row, std::size_t column, std::string& out) const override;
+    /// True for column 0 of every row (a view still has to opt in: ItemView::setEditable).
+    bool canEdit(std::size_t row, std::size_t column) const override;
+    /// set(row, text), which emits rowsChanged. Accepts any text, empty included.
+    std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text) override;
 
     void setRows(std::vector<std::string> rows);  ///< emits reset
     /// Inserts before `row`; a row past the end appends (as remove clamps).
@@ -57,6 +87,27 @@ public:
     /// Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
     /// (count 0 or row past the end) emits nothing.
     void remove(std::size_t row, std::size_t count = 1);
+    /// Moves up to `count` rows from `first`, keeping their order, so that the first of them ends
+    /// at row `to`, counted after they left their old place. `count` is clamped to the rows that
+    /// exist and `to` to the rows left. Emits rowsMoved once, after the move; nothing to move
+    /// (count 0 or first past the end) or `to == first` emits nothing.
+    void move(std::size_t first, std::size_t count, std::size_t to);
+    /// Moves any set of rows together to one place, in list order, as a drop does: `rows` are the
+    /// dragged keys (DraggedItems::keys) and `gap` is DropPosition::index, the row they go before,
+    /// both counted before anything moves. The order of `rows` does not matter; repeats and rows
+    /// that do not exist are ignored; a gap past the end appends. A sorted table's drop index is a
+    /// view index: map it with ItemView::keyOfIndex first.
+    ///
+    /// Emits rowsMoved once per block of neighbours, each after its own move(), and nothing for a
+    /// block that is already in place. If a handler inserts, removes, moves or resets rows meanwhile
+    /// the rows still to move may be others by then, so it stops there; the moves made stand, as
+    /// they do when a handler throws. A handler may also destroy the model.
+    ///
+    /// Each block costs a move of the rows between and an update of every view of the model, and in
+    /// a sorted TableView a sort as well. That is little for the few blocks a user picks. In a list
+    /// of 100 000 rows, thousands of scattered ones can take seconds, and in a sorted table a
+    /// hundred already do. For those, setRows with the new order is faster, but resets the views.
+    void moveRows(std::span<const ItemKey> rows, std::size_t gap);
     /// Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
     void set(std::size_t row, std::string text);
     /// Throws std::out_of_range for a row that does not exist.
@@ -64,6 +115,9 @@ public:
 
 private:
     std::vector<std::string> rows_;
+    /// Counts the changes that give rows new numbers. Shared with a running moveRows, which reads it
+    /// after each step.
+    std::shared_ptr<std::uint64_t> renumbered_ = std::make_shared<std::uint64_t>(0);
 };
 
 /// A hierarchical model. Item keys are stable ids; kRootItem names the invisible root whose
@@ -79,6 +133,14 @@ public:
     /// text(item, column) assigned to `out` (as ListModel::textInto). Default: out = text(...).
     virtual void textInto(ItemKey item, std::size_t column, std::string& out) const;
     virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
+    /// Whether the user may edit this text in place (as ListModel::canEdit). Default false.
+    virtual bool canEdit(ItemKey item, std::size_t column) const;
+    /// The text an edit starts from (as ListModel::editText). Default: none, which is
+    /// text(item, column). Asked on every repaint while a screen reader is active, where a long
+    /// answer allocates.
+    virtual std::optional<std::string> editText(ItemKey item, std::size_t column) const;
+    /// The user's new text (as ListModel::commitEdit, with itemChanged as the change signal).
+    virtual std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text);
     /// Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
     /// model that answers lets a TreeView drop the keys of removed items it never showed from its
     /// expansion set and selection, and a running drag drop them. Cheap, no side effects (it may
@@ -109,7 +171,9 @@ public:
 /// store and may mutate it (remove the item a childMoved reports, add siblings, move again). A
 /// handler that throws leaves the change made (move(): the item at its new place). add() leaves
 /// the store unchanged if it throws before its signal; move() allocates before it changes
-/// anything, so an allocation failure leaves the item where it was.
+/// anything, so an allocation failure leaves the item where it was. moveItems() is a move() per
+/// item, so its handlers see each item arrive; keys stay valid whatever a handler does, so it goes
+/// on after a change (see there).
 /// Handler order: handlers run in connection order, and a handler that mutates the store emits
 /// the nested signals before later handlers see the first one. A view (TreeView) keeps its rows
 /// in step with the signals in the order it receives them, so connect the views to the store
@@ -131,6 +195,19 @@ public:
     /// item left its old place). False when newParent is the item or inside it, or either key is
     /// unknown. Emits childMoved once, after the move (nothing when the item is already there).
     bool move(ItemKey item, ItemKey newParent, std::size_t index);
+    /// Moves any set of items (with their subtrees) together under newParent, in tree order, as a
+    /// drop does: `items` are the dragged keys (DraggedItems::keys) and `index` is
+    /// DropPosition::index, the child of newParent they go before, counted before anything moves
+    /// (past the end appends). The order of `items` does not matter; repeats, unknown keys and
+    /// kRootItem are ignored, and an item inside another listed one stays in it. False, with
+    /// nothing moved, when newParent is unknown, or is a listed item or inside one.
+    ///
+    /// Emits childMoved once per item that changes place, the last item first, each after its own
+    /// move(). A handler may change the store: an item it removed, or that move() would refuse by
+    /// then, is skipped, and the others still go before the item placed last (before the next one
+    /// still there when that is gone). When a handler throws the moves made stand. A handler may
+    /// also destroy the store.
+    bool moveItems(std::span<const ItemKey> items, ItemKey newParent, std::size_t index);
     void setText(ItemKey item, std::string text);
     void setIcon(ItemKey item, std::optional<Icon> icon);
 
@@ -144,8 +221,14 @@ public:
     std::size_t childCount(ItemKey parent) const override;
     ItemKey child(ItemKey parent, std::size_t index) const override;
     std::string text(ItemKey item, std::size_t column) const override;
+    /// In a subclass this is `out = text(item, column)`, as StringListModel::textInto, with the
+    /// same rule: read the stored text with TreeStore::text.
     void textInto(ItemKey item, std::size_t column, std::string& out) const override;
     std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
+    /// True for column 0 of every item (a view still has to opt in: ItemView::setEditable).
+    bool canEdit(ItemKey item, std::size_t column) const override;
+    /// setText(item, text), which emits itemChanged. Accepts any text, empty included.
+    std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text) override;
     /// contains(key) or kRootItem.
     std::optional<bool> hasItem(ItemKey key) const override;
 
@@ -172,6 +255,7 @@ private:
     std::unordered_map<ItemKey, Node> nodes_{{kRootItem, Node{}}};
     ItemKey next_ = 1;
     mutable std::size_t renumbered_ = 0;  ///< nodes re-indexed by indexIn (tests)
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  ///< watched by a running moveItems
 };
 
 /// @}

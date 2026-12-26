@@ -1,6 +1,7 @@
 #pragma once
 // Internal text helpers shared by the text-drawing widgets (not installed).
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -41,6 +42,11 @@ struct TextShape {
 // visible, or a decoration (Style::textShadow, Style::textOutline) is. A widget skips its text
 // only when this is false, so outline-only and shadow-only (hollow) text still draws.
 bool drawsText(const Style& deco, Color fill);
+
+// `in` as a one-line field holds it: CR, LF and tab become spaces, the other control characters (Cc:
+// U+0000..U+001F and U+007F..U+009F) are dropped, and every byte that does not start a valid
+// sequence becomes U+FFFD.
+std::string singleLineText(std::string_view in);
 
 // The one place text decorations are drawn. Draws `run` (shaped as `shape` says) at `origin`:
 // first the shadow of `deco` (at its offset; the blurred and/or outline glyph variant when the

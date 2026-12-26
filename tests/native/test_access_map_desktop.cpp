@@ -328,6 +328,64 @@ TEST_CASE("UIA patterns follow the actions and states") {
     }
 }
 
+TEST_CASE("the editable value of a row or cell without a value is its name") {
+    AccessInfo info;
+    info.name = "shown";
+    for (const AccessRole r : {AccessRole::ListItem, AccessRole::TreeItem, AccessRole::Row, AccessRole::Cell}) {
+        CAPTURE(static_cast<int>(r));
+        info.role = r;
+        info.value.clear();
+        info.actions = {};
+        CHECK(nd::editableValue(info).empty());  // it cannot be edited: no value
+        info.actions.add(AccessAction::SetText);
+        CHECK(nd::editableValue(info) == "shown");
+        info.editText = "edited";  // what a SetText replaces is not what is shown
+        CHECK(nd::editableValue(info) == "edited");
+        info.editText = "";
+        CHECK(nd::editableValue(info).empty());
+        info.editText.reset();
+        info.value = "own";
+        CHECK(nd::editableValue(info) == "own");
+    }
+    // An empty field is empty, whatever its name.
+    info.value.clear();
+    for (const AccessRole r : {AccessRole::TextField, AccessRole::TextArea, AccessRole::SpinButton,
+                               AccessRole::ComboBox, AccessRole::Generic}) {
+        CAPTURE(static_cast<int>(r));
+        info.role = r;
+        CHECK(nd::editableValue(info).empty());
+    }
+}
+
+TEST_CASE("only a client that can read the text a SetText replaces is offered it") {
+    AccessInfo info;
+    info.role = AccessRole::ListItem;
+    info.name = "Play  (Button)";
+    info.actions = actions({AccessAction::Activate, AccessAction::SetText});
+    const auto atspi = [&] {
+        const auto all = nd::atspiInterfaces(info);
+        const bool listed = std::find(all.begin(), all.end(), "org.a11y.atspi.EditableText") != all.end();
+        const bool state = bit(nd::atspiStates(info, true), nd::atspi_state::kEditable);
+        CHECK(listed == state);
+        return listed;
+    };
+    CHECK(atspi());  // edited as shown
+    CHECK(nd::uiaPatterns(info).value);
+    info.editText = "Play";
+    CHECK_FALSE(atspi());
+    CHECK(nd::uiaPatterns(info).value);  // UIA reads it as the value
+    info.editText = "";
+    CHECK_FALSE(atspi());
+    info.editText = info.name;
+    CHECK(atspi());
+    // A widget with a value shows that.
+    info.role = AccessRole::TextField;
+    info.value = "Play";
+    CHECK_FALSE(atspi());
+    info.editText = "Play";
+    CHECK(atspi());
+}
+
 TEST_CASE("AT-SPI states, interfaces and actions") {
     SUBCASE("a disabled focused checked checkbox") {
         AccessInfo i;

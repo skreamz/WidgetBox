@@ -156,8 +156,9 @@ wb_add_app(widgetbox_editor_shell SOURCES editor_shell/main.cpp DESKTOP_ONLY
   BUNDLE_ID org.widgetbox.editorshell DISPLAY_NAME "WidgetBox Editor Shell"
   ICON editor_shell/icon.svg _WB_INTERNAL_WARNINGS)
 
-# The Layer 2b-1 virtualized views: a tree of 2000 files and a list of 100 000 rows with
-# multi-selection and a context menu, at the editor density.
+# The virtualized views as an asset browser: a folder tree, a grid and a table of 100 000 assets
+# (edited in place), a feed with rows measured from their text, and a list of 100 000 rows with
+# multi-selection, a context menu and rows that drag, at the editor density.
 add_executable(widgetbox_data_views data_views/main.cpp)
 target_link_libraries(widgetbox_data_views PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_data_views)

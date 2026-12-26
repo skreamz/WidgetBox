@@ -14,6 +14,7 @@
 #include "animation_detail.hpp"
 #include "layout_detail.hpp"
 #include "overlay.hpp"
+#include "popup_focus.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -810,6 +811,22 @@ void Window::markAutoClose(Popup& p, bool always) {
     auto it = std::find_if(autoClose_.begin(), autoClose_.end(), [&](const AutoClose& e) { return e.popup == &p; });
     if (it == autoClose_.end()) autoClose_.push_back({&p, always});
     else it->always |= always;
+}
+
+Popup* detail::popupHoldingFocus(const Widget& editor) {
+    const Window* w = editor.window();
+    if (!w) return nullptr;
+    Popup* nearest = nullptr;
+    for (Widget* x = w->focusedWidget(); x;) {
+        if (x == &editor) return nearest;
+        if (auto* p = dynamic_cast<Popup*>(x); p && p->isOpen()) {
+            nearest = p;
+            x = p->anchor();
+        } else {
+            x = x->parent();
+        }
+    }
+    return nullptr;
 }
 
 Popup* Window::topDismissiblePopup() const {

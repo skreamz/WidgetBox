@@ -15,6 +15,9 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
   - `Switch`, an on/off switch (`<widgetbox/widgets.hpp>`);
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
+- Table column ids and saved table layouts: `TableColumn::id`, `TableView::layoutState` and `restoreLayoutState` (`<widgetbox/table_view.hpp>`).
+- Moving rows: `StringListModel::move` and `moveRows`, `TreeStore::moveItems` and `ListModel::rowsMoved` (`<widgetbox/item_model.hpp>`).
+- Rows of different heights: `setRowHeights` and `setRowSizing` on `ListView`, `TreeView` and `TableView` (`<widgetbox/item_view.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -246,7 +249,7 @@ wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes)
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
-The `widgetbox_editor_shell` example's Edit > Rename... (F2) is an askText whose validator refuses an empty name and another object's; its inspector's Name field refuses the same names through the property grid's validator ([inspector guide](inspector.md), section 5, "Refusing an edit").
+The `widgetbox_editor_shell` example's Edit > Rename (F2) needs no dialog: it edits the object's row in the Hierarchy ([Editing rows and cells in place](#editing-rows-and-cells-in-place)), and the model refuses an empty name and another object's. Its inspector's Name field refuses the same names through the property grid's validator ([inspector guide](inspector.md), section 5, "Refusing an edit").
 
 ### Buttons: alignment, trailing icons, checkable buttons and groups
 
@@ -504,6 +507,204 @@ chat.setMaxLength(120).setReturnKey(wb::ReturnKey::Send).setReturnAction(wb::Ret
 ```
 
 How each kind reaches Android through SDL is in [WidgetBox on phones](mobile.md) (Keyboard kinds on Android).
+
+### Column ids and saved table layouts
+
+Users move, resize, hide and sort a `TableView`'s columns, so an index doesn't name a column for
+long. Give each column a `TableColumn::id`, unique within the table, and look its index up when
+you need it:
+
+```cpp
+table.setColumns({
+    {.title = "Name", .sizing = wb::ColumnSizing::Stretch, .id = "name"},
+    {.title = "Size", .width = 90, .id = "size"},
+});
+if (auto i = table.columnIndex("size")) table.setColumnVisible(*i, false);
+```
+
+`layoutState()` returns the columns' order, widths, sizing and visibility and the sort as a plain
+`TableLayoutState`. Store it as you like and give it to `restoreLayoutState` in the next run:
+
+- A layout from another version of the app is fine: ids the table no longer has are ignored, and
+  new columns come after the ones the layout names. A layout can't hide every column.
+- Columns without an id are not saved. A restore puts them after the named ones.
+- Store `TableColumnState::sizing` too. It tells a `Stretch` or `FitContent` column the user
+  resized (now `Fixed`) from one left alone; without it, a restored column keeps the sizing your
+  code gave it and the user's width doesn't show.
+- `columnMoved`, `columnResized` and `sortChanged` follow for what changed, once everything is
+  restored.
+
+`setColumns` also uses the ids: the table stays sorted when the sorted column's id is among the
+new columns. Without ids it drops the sort.
+
+### Moving rows
+
+`StringListModel::move(first, count, to)` moves a block of rows. `to` is where the first of them
+ends, counted after the block left its old place, as in `TreeStore::move`:
+
+```cpp
+names->move(1, 2, 5);  // A B C D E F G H -> A D E F G B C H
+```
+
+A drop usually moves several rows, not always neighbours. `StringListModel::moveRows` and
+`TreeStore::moveItems` take the dragged keys and the drop's index as they are:
+
+```cpp
+list.onDropped([names](const wb::DragEvent& e, const wb::DropPosition& at, wb::DropAction) {
+    if (const auto* d = e.data.value<wb::DraggedItems>(wb::kItemsFormat)) names->moveRows(d->keys, at.index);
+});
+tree.onDropped([store](const wb::DragEvent& e, const wb::DropPosition& at, wb::DropAction) {
+    const auto* d = e.data.value<wb::DraggedItems>(wb::kItemsFormat);
+    if (d && at.kind == wb::DropPosition::Kind::Between) store->moveItems(d->keys, at.parent, at.index);
+});
+```
+
+- The rows end up together there, in list or tree order. The index is counted before anything
+  moves, unlike `move`'s.
+- An item inside another moved item goes with it. `moveItems` returns false, and moves nothing, for
+  a target inside one of the items.
+- The cost grows with the number of separate blocks: each is a move of its own, after which every
+  view of the model updates, and a sorted table sorts again. A few blocks cost little. In a
+  list of 100 000 rows, thousands of scattered ones can take seconds, and in a sorted table a
+  hundred already do. There, rearrange the data yourself and emit one `reset`. The views then lose
+  their selection.
+- Each step emits its own `rowsMoved` or `childMoved`. If a handler inserts, removes or moves rows
+  in between, `moveRows` stops there, as the rows left may be others by then. `moveItems` goes on,
+  as its keys still name the same items.
+
+A model of your own moves its rows, then emits `rowsMoved(first, count, to)` once. `ListView`,
+`GridView` and `TableView`, sorted or not, then keep the selection, the current row, a pending
+`scrollToIndex` and a running drag on the same data. In a list the key is the row index, so
+`selectionChanged` and `currentChanged` follow when a selected or current row changed place.
+
+A row widget that holds the focus, such as a `TextField` a delegate made, stays with its row
+through a move, a table sort and a tree move. What was typed stays while the field has the focus.
+Once the focus leaves, the row shows the model's text again, so commit the text in the field's
+`blurred` handler (or on Enter) if you want to keep it. When the row leaves the view (it was
+removed, or moved under a collapsed parent) the view takes the focus. It also does when an
+`expanding` handler moves a tree row to another place under the same parent while the tree is
+reading that parent's children.
+
+Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
+emits it only from `move` and `moveRows`, but other models may emit it at any time.
+
+### Editing rows and cells in place
+
+`setEditable(true)` lets the user rename a row of a `ListView`, `TreeView` or `GridView`, or edit a
+cell of a `TableView`, in a text field over it. F2 edits the current row, Enter commits, Escape cancels, and Tab and Shift+Tab
+commit and go on to the next or previous row. A click elsewhere commits too. An app `Command` bound
+to F2 wins over the edit. Double-click still activates unless you also call
+`setEditOnDoubleClick(true)`.
+
+`StringListModel` and `TreeStore` accept any text. A model of your own decides in two functions:
+
+```cpp
+bool canEdit(std::size_t row, std::size_t column) const override { return column == 0 && !locked(row); }
+
+std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+    if (text.empty()) return "Enter a name.";  // refused: the user sees this
+    names_[row] = std::move(text);
+    rowsChanged.emit(row, 1);
+    return std::nullopt;                        // accepted
+}
+```
+
+When a row shows more than the user may change, `editText` gives the part an edit starts from. It is
+optional: without it, or for a cell it answers `std::nullopt` for, that is the text shown.
+
+```cpp
+std::string text(std::size_t row, std::size_t) const override { return names_[row] + "  (Button)"; }
+std::optional<std::string> editText(std::size_t row, std::size_t) const override { return names_[row]; }
+```
+
+After a refusal on Enter or Tab the field stays open, marked invalid, with the message in a tooltip.
+If the user has already gone elsewhere, a refusal cancels the edit instead.
+
+`beginEdit(key)` starts an edit from code (a Rename menu item, say), and `editStarted` hands you
+the `TextField` to set up:
+
+```cpp
+files.setEditable(true);
+files.editStarted.connect([](wb::ItemKey, std::size_t, wb::TextField& field) {
+    field.setSelection(0, field.text().rfind('.'));  // the name without its extension
+});
+files.editEnded.connect([](wb::ItemKey key, std::size_t, bool committed) { /* ... */ });
+```
+
+- The field stays with its row when rows are inserted, removed, moved or sorted around it. If the
+  row itself goes, or the model is reset, the edit is cancelled.
+- From `commitEdit`, emit the change you made (`rowsChanged`, `itemChanged`). If you emit `reset`
+  instead, Tab goes on to the next item in a tree, whose keys last, but ends in a list or a table.
+- Text the user left unchanged ends the edit as cancelled, and `commitEdit` is not called.
+- Holding Escape on after it cancelled the edit does nothing more: a popup or dialog around the view
+  closes on the next press.
+- While `commitEdit` runs, `beginEdit` returns false. Start a follow-up edit from `editEnded`.
+- A handler of the model's own `rowsInserted`, `rowsRemoved`, `rowsMoved` or `reset` may run before
+  the view has seen the change. There `beginEdit` returns false, and `commitEditor` returns false
+  and commits a moment later, into the right row. In the view's `currentChanged` and
+  `selectionChanged` both work.
+- A context menu over the field keeps the edit open.
+- Rows built by an `ItemDelegate` are not edited this way: put a `TextField` in the delegate.
+
+In a table, F2 edits the first visible column of the current row that `canEdit` allows, and a double
+click (with `setEditOnDoubleClick(true)`) the cell under the pointer. Tab goes on to the row's next
+editable cell, then to the next row. `beginEdit(row, column)` and the table's `editStarted` and
+`editEnded` name a column by its display index, hidden columns included, like the table's other
+signals. Your model's `canEdit` and `commitEdit` get the `modelColumn`:
+
+```cpp
+table.setEditable(true);
+if (auto i = table.columnIndex("name")) table.beginEdit(row, *i);
+```
+
+- The row is always the model's, sorted or not. When a commit sorts the row elsewhere, Tab goes on in
+  the row at its new place; from the row's last editable cell it goes to the row that was next before
+  the commit.
+- The field stays with its column when columns are moved, resized or restored from a saved layout.
+  Hiding the column, or replacing the columns with `setColumns`, cancels the edit.
+- A column with a delegate is not edited this way.
+
+A screen reader reads the field as named by the text its row had when the edit started, or in a
+table by the column's title (else the row's text). When that is blank the field takes the view's
+accessible name, else "Text". To name it yourself, call `setAccessibleName` on the field from
+`editStarted`; the name lasts for that edit. A screen reader can also set the text of an editable
+row or cell without the field, replacing what the field would start from. On Android and Linux it
+cannot where your `editText` differs from the text shown: see [accessibility](accessibility.md).
+
+### Rows of different heights
+
+The rows of a list, tree or table have one height until you give the view a function that answers each row's height, or let it measure them (below). The function answers in layout units. It gets the row's key: the row index in a list, the item's id in a tree, the model row in a table, sorted or not.
+
+```cpp
+list.setRowHeights([notes](wb::ItemKey row) { return notes->hasPreview(row) ? 56.f : 24.f; });
+```
+
+- **When it runs.** Once per row, after the next layout, and the answers are remembered. It runs again for rows the model reports as changed (`rowsChanged`, `itemChanged`), for new rows, and for all rows after a model `reset`. Removing, moving and sorting rows, and collapsing and expanding a tree item, ask for no row whose height is known. When something else changes the heights, such as a font size or a density setting, call `refreshRowHeights()`.
+- **Bad answers.** A height that is not finite, not positive or above 1,000,000 counts as `rowHeight()`.
+- **What stays in place.** When rows above the first visible one change, are added or go, the view scrolls by the same amount in the same update, without an animation, so what the user reads does not move. A view scrolled to the top stays at the top. A sort, a model `reset` and clearing and refilling the model keep the scroll offset instead.
+- **Keys.** PageDown goes to the last row that fits in the view together with the current one, and at least one row on. PageUp does the same upwards.
+- **Keep it simple.** The function should only answer. Every row is asked, not just those on screen, so look a height up rather than measure text in it. If it throws, that row has `rowHeight()` until it changes, and the exception comes out of `Context::update()`.
+
+`setRowHeights({})` makes the rows uniform again. A `GridView` has cells of one size and no such function.
+
+#### Rows measured from their content
+
+When a delegate's content knows its own height, such as a wrapping label, let the view measure it:
+
+```cpp
+list.setDelegate({[](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Label>("").setWrap(true); },
+                  [notes](wb::ViewItem& item, wb::Widget& w) {
+                      static_cast<wb::Label&>(w).setText(notes->body(item.index()));
+                  }});
+list.setRowSizing(wb::RowSizing::Measured);
+```
+
+- **What is measured.** The delegate's content at the row's inner width, plus the row's padding. A table row takes its tallest delegate cell, each at its column's width. Text cells do not count, so give a column whose text must fit a delegate. A row without delegate content has `rowHeight()`.
+- **When.** Once a row is bound, before it shows. The height is remembered until the row's data, its content, the width, the theme, the font or the scale changes. Content that grows later, such as an image that has loaded, resizes its row in the next update.
+- **Estimates.** A row that has never been bound counts with `rowHeight()`, so the thumb of the scroll bar changes while the user scrolls to new rows. A `setRowHeight` near the usual height keeps that small. With one far too low, the list races over the last few units of the thumb's way.
+- **After a `reset`.** The old heights serve as estimates until the rows show again, so a reset with the same data shows the same rows. With other data the offset is kept, and rows not shown yet count with the old heights at first.
+- **What stays in place.** In this order: the row of a `scrollToIndex` that is not finished, the bottom for a view scrolled to the very bottom, and otherwise the first visible row that already showed. A scroll by the user drops a pending `scrollToIndex`, and a scroll up leaves the bottom. Rows appended below do not scroll the view: call `scrollToIndex` with the last row to follow a log or a chat.
+- **`setRowHeights`** and measured rows exclude each other: the last one set wins.
 
 ## 6. Paths and Windows rules
 

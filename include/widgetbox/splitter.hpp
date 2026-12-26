@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -179,6 +180,11 @@ protected:
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    std::uint64_t accessibilityPartsChange() const override { return handlesChange_; }
+    std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int index) override;
+    int accessibilityPartOfTarget(const detail::AccessPartTarget& target) const override;
+    /// @endcond
     void paintContent(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     std::span<const std::string_view> styleParts() const override;
@@ -244,6 +250,9 @@ private:
     std::vector<Desired> desired_;
     std::vector<float> sizes_;          ///< as of the last layout (and drag)
     std::vector<const Widget*> panes_;  ///< the visible panes of the last layout (compared only)
+    /// Those panes' serials: handle i is the one between panes i and i + 1.
+    std::vector<std::uint64_t> paneSerials_;
+    std::uint64_t handlesChange_ = 1;  ///< bumped when a layout has other panes, or another order
     std::vector<float> handles_;        ///< each handle's start, relative to bounds()
     std::optional<Drag> drag_;
     std::size_t hover_ = Widget::npos;   ///< the handle under the pointer, from its last event

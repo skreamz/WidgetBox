@@ -70,7 +70,9 @@ float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l);
 Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing);
 
 // A Column's or Row's arrange of self's visible children inside `inner`, through arrangeCached.
-void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing);
+// `align` places them where they leave space over along the main axis.
+void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing,
+                        MainAlign align = MainAlign::Start);
 
 // The scroll along one axis, from `offset`, that brings [pos, pos + len) inside the view
 // [view, view + viewLen) by `align`, unclamped (the caller clamps it to the content). Nearest:

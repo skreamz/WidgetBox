@@ -80,7 +80,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `TimeField` (a TextField's box in the built-in rules) | `segment` (each of the hours, minutes, seconds and AM/PM) | hover, focus, disabled; on `segment`: focus (the current segment while the field has focus: the selection colour), disabled |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
-| `TextField` | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour), invalid (the built-in themes draw the border in the danger colour) |
+| `TextField` (the tag `item-editor`, `TextField.item-editor`, is the field a list, tree or grid edits a row in and a table a cell, `ItemView::setEditable`: little padding in the built-in rules, so it fits the row) | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour), invalid (the built-in themes draw the border in the danger colour) |
 | `NumberField` (its own type, so it repeats TextField's seven rules: a `TextField` rule does not reach it) | `selection`, `placeholder` (the dash of a mixed field), `prefix` (the label drawn inside the field on the left, such as "X": its foreground, and its right padding as the gap to the value), `fill` (the value's fraction under the text when the range is finite: its background) | hover, focus, disabled, readonly |
 | `ComboBox` (its own type, repeating TextField's seven rules) | `selection`, `placeholder`, `arrow` (the chevron in the reserved right inset: its foreground) | hover, focus, disabled, readonly |
 | `ComboList` (a ComboBox's open list, a ListView on the popup's card; transparent in the built-in rules, its rows are `ListRow`s, never tagged `inactive`) | as `ListView` | |
@@ -163,7 +163,10 @@ For example, `Slider::thumb:disabled` styles the thumb of a disabled slider. Two
 The data view rows are pooled: a view rebinds the same row widget to other rows as it scrolls. So:
 
 - The view owns a row's tag (`inactive`, or none): a tag set on a row by other code is overwritten at the next focus change.
-- Rows have one height per view, derived from the row style's font and padding unless `setRowHeight` fixes it.
+- Rows have one height per view, derived from the row style's font and padding. An app can change that:
+  - `setRowHeight` fixes the height,
+  - `setRowHeights` gives each row its own,
+  - `setRowSizing(RowSizing::Measured)` fits each row to its content.
 - Rows take no `transition`: the built-in rules give them none, so a recycled row never fades from another row's look. Give `ListRow`, `TreeRow`, `TableRow` or `GridCell` a transition only if you accept that fade.
 
 ### Touch selection handles and the edit bar

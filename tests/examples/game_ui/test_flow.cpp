@@ -209,10 +209,12 @@ TEST_CASE("the lobby sorts by ping and filters by name") {
     LobbyScreen& lobby = *f.ui.lobby();
     REQUIRE(lobby.shownCount() == 40);
 
-    const wb::Rect ping = lobby.table().header().sectionRect(4);
+    const std::optional<std::size_t> pingColumn = lobby.table().columnIndex("ping");
+    REQUIRE(pingColumn);
+    const wb::Rect ping = lobby.table().header().sectionRect(*pingColumn);
     REQUIRE(ping.w > 0);
     f.click(ping.center());
-    REQUIRE(lobby.table().sortColumn() == std::optional<std::size_t>{4});
+    REQUIRE(lobby.table().sortColumn() == pingColumn);
     REQUIRE(lobby.table().sortOrder() == wb::SortOrder::Ascending);
     for (std::size_t i = 1; i < lobby.shownCount(); ++i)
         CHECK(lobby.shownRow(i - 1).ping <= lobby.shownRow(i).ping);

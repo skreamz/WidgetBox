@@ -36,6 +36,21 @@ public:
     std::optional<bool> hasItem(wb::ItemKey key) const override {
         return key == wb::kRootItem || doc_.scene().find(key) != nullptr;
     }
+    // A node's name is edited in place, as one undo entry; the root keeps its own.
+    bool canEdit(wb::ItemKey item, std::size_t) const override {
+        const Node* n = doc_.scene().find(item);
+        return n && n->parent;
+    }
+    // The rows show "Play  (Button)"; the name alone is edited.
+    std::optional<std::string> editText(wb::ItemKey item, std::size_t) const override {
+        const Node* n = doc_.scene().find(item);
+        return n ? std::optional(n->name) : std::nullopt;
+    }
+    std::optional<std::string> commitEdit(wb::ItemKey item, std::size_t, std::string text) override {
+        if (std::optional<std::string> problem = Document::nameProblem(text)) return problem;
+        doc_.rename(item, std::move(text));
+        return std::nullopt;
+    }
 
 private:
     Document& doc_;
@@ -49,6 +64,7 @@ Hierarchy::Hierarchy(Document& document, wb::DockPanel& panel, wb::Menu& context
     tree_->setAccessibleName("Hierarchy");
     tree_->setExpandOnDoubleClick(true);
     tree_->setDragEnabled(true).setDropEnabled(true);
+    tree_->setEditable(true);
     tree_->setContextMenu(&contextMenu);
     tree_->layout().stretch = 1;
     tree_->setDropFilter([this](const wb::DragEvent& e, const wb::DropPosition& p) { return dropAction(e, p); });
@@ -66,6 +82,20 @@ void Hierarchy::expandAll() { tree_->expand(doc_.scene().root().id, true); }
 void Hierarchy::setPlay(bool play) {
     play_ = play;
     tree_->setDragEnabled(!play);
+    tree_->setEditable(!play);
+}
+
+void Hierarchy::rename() {
+    const auto& selection = doc_.selection();
+    if (play_ || selection.empty()) return;
+    const std::optional<wb::ItemKey> current = tree_->current();
+    const NodeId id =
+        current && std::ranges::find(selection, *current) != selection.end() ? *current : selection.front();
+    tree_->beginEdit(id);  // its row is shown: the selection's parents are open
+}
+
+void Hierarchy::commitPending() {
+    if (!tree_->commitEditor()) tree_->cancelEditor();
 }
 
 void Hierarchy::sceneChanged() {

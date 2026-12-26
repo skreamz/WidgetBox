@@ -249,3 +249,64 @@ TEST_CASE("randomised operations match a std::set reference") {
         }
     }
 }
+
+TEST_CASE("moveKeys moves a block of keys and closes the gap") {
+    ItemSelection s;
+    s.add(1, 2);
+    s.add(5, 5);
+    s.moveKeys(1, 2, 5);  // A B C D E F G H -> A D E F G B C H
+    CHECK(rangesOf(s) == std::vector<R>{{3, 3}, {5, 6}});
+    s.moveKeys(5, 2, 1);  // and back
+    CHECK(rangesOf(s) == std::vector<R>{{1, 2}, {5, 5}});
+    // The block covers half of a range, moving up.
+    ItemSelection half;
+    half.add(2, 5);
+    half.moveKeys(4, 3, 0);  // E F G A B C D H
+    CHECK(rangesOf(half) == std::vector<R>{{0, 1}, {5, 6}});
+    // A move inside a range, and ones that touch no key, change nothing.
+    ItemSelection whole;
+    whole.add(0, 9);
+    whole.moveKeys(2, 3, 5);
+    CHECK(rangesOf(whole) == std::vector<R>{{0, 9}});
+    whole.moveKeys(20, 3, 12);
+    whole.moveKeys(2, 0, 5);
+    whole.moveKeys(3, 4, 3);
+    CHECK(rangesOf(whole) == std::vector<R>{{0, 9}});
+}
+
+TEST_CASE("moveKeys drops no key at the end of the key space") {
+    ItemSelection s;
+    s.add(kMax - 1, kMax);
+    s.moveKeys(kMax - 1, 9, 0);  // the block is clamped to the two keys that exist
+    CHECK(rangesOf(s) == std::vector<R>{{0, 1}});
+    s.moveKeys(0, 2, kMax);  // and so is the place
+    CHECK(rangesOf(s) == std::vector<R>{{kMax - 1, kMax}});
+    ItemSelection all;
+    all.add(0, kMax);
+    all.moveKeys(3, 10, 100);
+    CHECK(rangesOf(all) == std::vector<R>{{0, kMax}});
+}
+
+TEST_CASE("random moveKeys match a vector of flags") {
+    std::mt19937_64 rng(77);
+    constexpr std::size_t kSpan = 60;
+    std::vector<int> flags(kSpan, 0);
+    ItemSelection s;
+    for (int step = 0; step < 3000; ++step) {
+        const std::size_t k = rng() % kSpan;
+        s.toggle(k);
+        flags[k] = flags[k] ? 0 : 1;
+        const std::size_t first = rng() % kSpan;
+        const std::size_t n = rng() % (kSpan - first + 1);
+        const std::size_t to = rng() % (kSpan - n + 1);
+        s.moveKeys(first, n, to);
+        std::vector<int> block;
+        for (std::size_t i = 0; i < n; ++i) {
+            block.push_back(flags[first]);
+            flags.erase(flags.begin() + static_cast<std::ptrdiff_t>(first));
+        }
+        flags.insert(flags.begin() + static_cast<std::ptrdiff_t>(to), block.begin(), block.end());
+        for (std::size_t i = 1; i < s.ranges().size(); ++i) REQUIRE(s.ranges()[i - 1].last + 1 < s.ranges()[i].first);
+        for (std::size_t i = 0; i < kSpan; ++i) REQUIRE(s.contains(i) == (flags[i] == 1));
+    }
+}

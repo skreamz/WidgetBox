@@ -118,6 +118,22 @@ bool TableHeader::performAccessibilityPartAction(int index, AccessAction action,
     return true;
 }
 
+std::shared_ptr<detail::AccessPartTarget> TableHeader::accessibilityPartTarget(int index) {
+    const TableView& t = *table_;
+    auto target = std::make_shared<detail::AccessPartTarget>();
+    const auto v = static_cast<std::size_t>(index);
+    if (v < t.visible_.size()) target->key = t.ids_[t.visible_[v]];
+    else target->gone = true;
+    return target;
+}
+
+int TableHeader::accessibilityPartOfTarget(const detail::AccessPartTarget& target) const {
+    const TableView& t = *table_;
+    for (std::size_t v = 0; v < t.visible_.size() && !target.gone; ++v)
+        if (t.ids_[t.visible_[v]] == target.key) return static_cast<int>(v);
+    return -1;
+}
+
 std::size_t TableHeader::sectionAt(Vec2 p) const {
     const Rect b = bounds();
     if (!b.contains(p)) return npos;

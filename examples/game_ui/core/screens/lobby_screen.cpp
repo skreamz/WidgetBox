@@ -104,9 +104,9 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
     table_->body().setAccessibleName("Servers");  // the body is the table's accessibility node
     table_->setModel(model_);
     ServerListModel* const m = model_.get();
-    wb::TableColumn players{.title = "Players", .width = 90, .modelColumn = 3};
+    wb::TableColumn players{.title = "Players", .width = 90, .modelColumn = 3, .id = "players"};
     players.less = [m](std::size_t a, std::size_t b) { return m->source(a).players < m->source(b).players; };
-    wb::TableColumn ping{.title = "Ping", .width = 80, .modelColumn = 4};
+    wb::TableColumn ping{.title = "Ping", .width = 80, .modelColumn = 4, .id = "ping"};
     ping.less = [m](std::size_t a, std::size_t b) { return m->source(a).ping < m->source(b).ping; };
     ping.delegate.create = [](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Label>(""); };
     ping.delegate.bind = [m](wb::ViewItem& item, wb::Widget& w) {
@@ -117,9 +117,9 @@ LobbyScreen::LobbyScreen(LobbyModel& lobby) : lobby_(lobby), model_(std::make_sh
         label.setText(std::to_string(ms));
         label.setTag(ms < 60 ? "ping-good" : ms < 120 ? "ping-mid" : "ping-bad");
     };
-    table_->setColumns({{.title = "Server", .width = 220, .modelColumn = 0},
-                        {.title = "Map", .width = 120, .modelColumn = 1},
-                        {.title = "Mode", .width = 120, .modelColumn = 2},
+    table_->setColumns({{.title = "Server", .width = 220, .modelColumn = 0, .id = "server"},
+                        {.title = "Map", .width = 120, .modelColumn = 1, .id = "map"},
+                        {.title = "Mode", .width = 120, .modelColumn = 2, .id = "mode"},
                         std::move(players), std::move(ping)});
     table_->setSelectionMode(wb::SelectionMode::Single);
 

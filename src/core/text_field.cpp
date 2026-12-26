@@ -37,23 +37,6 @@ TextOptions lineOptions(const Style& s) {
     return o;
 }
 
-// CR, LF and tab become spaces, the other control characters (Cc: U+0000..U+001F and
-// U+007F..U+009F) are dropped, and every byte that does not start a valid sequence becomes
-// U+FFFD.
-std::string clean(std::string_view in) {
-    std::string out;
-    out.reserve(in.size());
-    for (std::size_t i = 0; i < in.size();) {
-        const std::size_t start = i;
-        const char32_t cp = detail::decodeUtf8(in, i);
-        if (cp == U'\r' || cp == U'\n' || cp == U'\t') out += ' ';
-        else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F)) continue;
-        else if (cp == 0xFFFD && i - start == 1) out += "\xEF\xBF\xBD";
-        else out.append(in.substr(start, i - start));
-    }
-    return out;
-}
-
 std::vector<CaretStop> codePointStops(std::string_view s) {
     std::vector<CaretStop> out;
     for (std::size_t i = 0; i < s.size();) {
@@ -153,7 +136,7 @@ TextField::~TextField() {
 
 TextField& TextField::setText(std::string text) {
     hideTouchSelection();
-    text_ = clean(text);
+    text_ = detail::singleLineText(text);
     ++textRevision_;
     caret_ = anchor_ = text_.size();
     undo_.clear();
@@ -663,7 +646,7 @@ void TextField::cut() {
 void TextField::paste() {
     Context* c = context();
     if (readOnly_ || !c || !c->platform()) return;
-    const std::string in = clean(c->platform()->clipboardText());
+    const std::string in = detail::singleLineText(c->platform()->clipboardText());
     // Nothing to paste, or the selection itself: no edit (the caret goes after it).
     if (in.empty()) return;
     if (in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
@@ -673,7 +656,7 @@ void TextField::paste() {
 // Shortcut+A then a paste of `text`: one undo step and changed, or no edit when the text is
 // already that (the caret goes to the end). Unlike a paste, empty text clears the field.
 void TextField::replaceAllAsPaste(std::string_view text) {
-    const std::string in = clean(text);
+    const std::string in = detail::singleLineText(text);
     // The gate first: a refused SetText leaves the composition, the selection and the scroll.
     if (!in.empty() && in != text_) {
         std::string probe = in;
@@ -779,7 +762,7 @@ bool TextField::handleEvent(const Event& e) {
         // before. It is an undo step of its own: typing after it starts another run.
         const bool commit = !preedit_.empty() || imeJustEnded_;
         clearPreedit();
-        const std::string in = clean(t->utf8);
+        const std::string in = detail::singleLineText(t->utf8);
         if (!in.empty()) replaceSelection(in, commit ? EditKind::Other : EditKind::Typing);
         return true;
     }
@@ -790,7 +773,7 @@ bool TextField::handleEvent(const Event& e) {
         // A new composition ends the typing run, so its commit is an undo step of its own.
         if (preedit_.empty()) lastEdit_ = EditKind::Idle;
         if (t->utf8.empty()) imeEnded_ = true;  // a commit in the next event is still its own
-        preedit_ = clean(t->utf8);
+        preedit_ = detail::singleLineText(t->utf8);
         // The cursor counts code points; unset or past the end puts the caret at the end.
         preeditCursor_ = preedit_.size();
         if (t->cursor >= 0) {
@@ -1125,7 +1108,7 @@ bool TextField::drop(const DragEvent& e, DropAction action) {
     if (!dropEnabled_ || !enabled() || readOnly_ || detail::textDropAction(e, *this) == DropAction::Ignore) return false;
     const std::optional<std::string_view> t = detail::dragText(e);
     if (!t) return false;
-    std::string in = clean(*t);
+    std::string in = detail::singleLineText(*t);
     if (in.empty()) return false;
     const std::size_t at = stopAtX(e.pos.x);
     if (e.source == this && drag_ && drag_->active) {

@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 
+#include "list_edit.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -40,6 +41,7 @@ GridView& GridView::setModel(std::shared_ptr<ListModel> model) {
     // Disconnected before the old model may go with the last reference.
     inserted_.disconnect();
     removed_.disconnect();
+    moved_.disconnect();
     changed_.disconnect();
     reset_.disconnect();
     model_ = std::move(model);
@@ -48,32 +50,44 @@ GridView& GridView::setModel(std::shared_ptr<ListModel> model) {
         marquee_->before.clear();
     }
     if (model_) {
-        // A marquee's base selection follows the keys as the selection does.
-        inserted_ = model_->rowsInserted.connect([this](std::size_t f, std::size_t n) {
-            if (marquee_) {
-                marquee_->base.shiftInserted(f, n);
-                marquee_->before.shiftInserted(f, n);
-            }
-            itemsInserted(f, n);
-        });
-        removed_ = model_->rowsRemoved.connect([this](std::size_t f, std::size_t n) {
-            if (marquee_) {
-                marquee_->base.shiftRemoved(f, n);
-                marquee_->before.shiftRemoved(f, n);
-            }
-            itemsRemoved(f, n);
-        });
-        changed_ = model_->rowsChanged.connect([this](std::size_t f, std::size_t n) { itemsChanged(f, n); });
-        reset_ = model_->reset.connect([this] {
-            if (marquee_) {
-                marquee_->base.clear();
-                marquee_->before.clear();
-            }
-            itemsReset(model_ ? model_->rowCount() : 0);
-        });
+        watchModel(*model_);
+        inserted_ = model_->rowsInserted.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Inserted, f, n); });
+        removed_ = model_->rowsRemoved.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Removed, f, n); });
+        moved_ = model_->rowsMoved.connect(
+            [this](std::size_t f, std::size_t n, std::size_t to) { rowsSignalled(ModelSignal::Moved, f, n, to); });
+        changed_ = model_->rowsChanged.connect(
+            [this](std::size_t f, std::size_t n) { rowsSignalled(ModelSignal::Changed, f, n); });
+        reset_ = model_->reset.connect([this] { rowsSignalled(ModelSignal::Reset); });
+    } else {
+        unwatchModel();
     }
     itemsReset(model_ ? model_->rowCount() : 0);
     return *this;
+}
+
+std::optional<std::size_t> GridView::modelRowCount() const { return model_ ? model_->rowCount() : 0; }
+
+void GridView::applyRowChange(const RowChange& c, bool more) {
+    // A marquee's base selection follows the keys as the selection does.
+    if (marquee_) {
+        for (ItemSelection* s : {&marquee_->base, &marquee_->before}) {
+            switch (c.kind) {
+            case ModelSignal::Inserted: s->shiftInserted(c.first, c.n); break;
+            case ModelSignal::Removed: s->shiftRemoved(c.first, c.n); break;
+            case ModelSignal::Moved:
+                if (c.first < count()) {
+                    const std::size_t n = std::min(c.n, count() - c.first);
+                    s->moveKeys(c.first, n, std::min(c.to, count() - n));
+                }
+                break;
+            case ModelSignal::Reset: s->clear(); break;
+            case ModelSignal::Changed: break;
+            }
+        }
+    }
+    ItemView::applyRowChange(c, more);
 }
 
 GridView& GridView::setCellSize(Size s) {
@@ -148,7 +162,7 @@ void GridView::bindItem(ViewItem& item, std::size_t index) {
     }
     // Held across the calls: a handler they run may replace the model.
     const std::shared_ptr<ListModel> m = model_;
-    item.setText(m->text(index, 0));
+    bindText(item, [&](std::string& out) { m->textInto(index, 0, out); });
     item.setIcon(m->icon(index, 0));
 }
 
@@ -161,6 +175,25 @@ void GridView::itemTextInto(std::size_t index, std::string& out) {
     const std::shared_ptr<ListModel> m = model_;
     if (m && index < m->rowCount()) m->textInto(index, 0, out);
     else out.clear();
+}
+
+bool GridView::canEditItem(ItemKey key, std::size_t column) const {
+    return column == 0 && detail::canEditCell(model_, key, 0);
+}
+
+std::optional<std::string> GridView::commitItemEdit(ItemKey key, std::size_t column, std::string text) {
+    if (column != 0) return ItemView::commitItemEdit(key, column, std::move(text));
+    return detail::commitCell(model_, key, 0, std::move(text));
+}
+
+std::optional<std::string> GridView::modelEditText(ItemKey key, std::size_t column) const {
+    return column == 0 ? detail::cellEditText(model_, key, 0) : std::nullopt;
+}
+
+std::string GridView::editText(ItemKey key, std::size_t column) const {
+    if (column != 0) return {};
+    if (std::optional<std::string> text = modelEditText(key, 0)) return *std::move(text);
+    return detail::cellText(model_, key, 0);
 }
 
 std::span<const std::string_view> GridView::styleParts() const { return kParts; }

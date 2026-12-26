@@ -762,6 +762,64 @@ TEST_CASE("translated column titles keep the Name column stretching") {
     CHECK(t.column(columnIndex(t, "Nom")).width == doctest::Approx(body - 220));
 }
 
+TEST_CASE("the dialog's columns keep their widths in another order and beside a host's column") {
+    Fixture f;
+    FileDialog& d = f.open();
+    wb::TableView& t = d.table();
+    // A host's own column showing the size once more comes first; the dialog's follow, reversed.
+    std::vector<wb::TableColumn> columns;
+    columns.push_back({.title = "Size again", .width = 60, .modelColumn = 1});
+    for (std::size_t i = t.columnCount(); i-- > 0;) columns.push_back(t.column(i));
+    t.setColumns(std::move(columns));
+    d.setCardSize(wb::Size{900, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const float body = t.body().bounds().w;
+    CHECK(t.column(columnIndex(t, "Size again")).width == doctest::Approx(60));
+    CHECK(t.column(columnIndex(t, "Size")).width == doctest::Approx(80));
+    CHECK(t.column(columnIndex(t, "Modified")).width == doctest::Approx(140));
+    CHECK(t.column(columnIndex(t, "Name")).width == doctest::Approx(body - 280));
+    // A width the user gives Size is remembered as Size's, one given to the host's column is not.
+    t.setColumnWidth(columnIndex(t, "Size again"), 70);
+    t.setColumnWidth(columnIndex(t, "Size"), 90);
+    d.setCardSize(wb::Size{850, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(t.column(columnIndex(t, "Size again")).width == doctest::Approx(70));
+    CHECK(t.column(columnIndex(t, "Size")).width == doctest::Approx(90));
+    CHECK(t.column(columnIndex(t, "Name")).width == doctest::Approx(t.body().bounds().w - 300));
+}
+
+TEST_CASE("a host's own columns without ids are fitted by what they show") {
+    Fixture f;
+    FileDialog& d = f.open();
+    wb::TableView& t = d.table();
+    t.setColumns({{.title = "Date", .width = 50, .modelColumn = 2},
+                  {.title = "Bytes", .width = 50, .modelColumn = 1},
+                  {.title = "File", .width = 50, .modelColumn = 0}});
+    d.setCardSize(wb::Size{900, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(t.column(columnIndex(t, "Bytes")).width == doctest::Approx(80));
+    CHECK(t.column(columnIndex(t, "Date")).width == doctest::Approx(140));
+    CHECK(t.column(columnIndex(t, "File")).width == doctest::Approx(t.body().bounds().w - 220));
+}
+
+TEST_CASE("a host's hidden column does not stand for the shown one of the same kind") {
+    Fixture f;
+    FileDialog& d = f.open();
+    wb::TableView& t = d.table();
+    t.setColumns({{.title = "Path", .width = 50, .visible = false, .modelColumn = 0},
+                  {.title = "File", .width = 50, .modelColumn = 0},
+                  {.title = "Bytes", .width = 50, .modelColumn = 1}});
+    d.setCardSize(wb::Size{900, 500});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(t.column(columnIndex(t, "File")).width == doctest::Approx(t.body().bounds().w - 80));
+    CHECK(t.column(columnIndex(t, "Path")).width == doctest::Approx(50));
+}
+
+
 TEST_CASE("a column comparator copied out of the table is safe after the dialog is gone") {
     Fixture f;
     FileDialog& d = f.open();

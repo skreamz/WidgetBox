@@ -4,12 +4,14 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/list_view.hpp>
 #include <widgetbox/property_grid.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/theme_file.hpp>
+#include <widgetbox/tree_view.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "core/editor.hpp"
@@ -57,6 +59,14 @@ public:
         mouse(wb::PointerAction::Down, from);
         for (int i = 1; i <= 8; ++i) mouse(wb::PointerAction::Move, from + (to - from) * (static_cast<float>(i) / 8));
         mouse(wb::PointerAction::Up, to);
+    }
+    void key(wb::Key k) {
+        for (bool down : {true, false}) ctx_.queueEvent(win_.id(), wb::KeyEvent{.key = k, .down = down});
+        step();
+    }
+    void type(std::string text) {
+        ctx_.queueEvent(win_.id(), wb::TextInputEvent{std::move(text)});
+        step();
     }
     void trigger(std::string_view command) { check(e_.command(command).trigger(), std::format("{} ran", command)); }
     bool consoleHas(std::string_view text) const { return e_.consoleText().find(text) != std::string::npos; }
@@ -119,6 +129,22 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
     t.trigger("edit.redo");
     t.check(nodeRect(*doc.scene().find(id)) == moved, "Redo moved it again");
     t.say("undo redo");
+
+    // Renamed in its Hierarchy row: F2, an empty name refused, a new one, and one Undo.
+    const std::string name = doc.scene().find(id)->name;
+    const std::size_t entries = doc.undo().count();
+    t.key(wb::Key::F2);
+    if (!t.check(e.hierarchy().editing(), "F2 edits the Button's name in the Hierarchy")) return 1;
+    t.key(wb::Key::Backspace);
+    t.key(wb::Key::Enter);
+    t.check(e.hierarchy().editing() && doc.scene().find(id)->name == name, "an empty name is refused");
+    t.type("Start button");
+    t.key(wb::Key::Enter);
+    t.check(!e.hierarchy().editing() && doc.scene().find(id)->name == "Start button", "Enter renamed the Button");
+    t.check(doc.undo().count() == entries + 1, "the rename is one undo entry");
+    t.trigger("edit.undo");
+    t.check(doc.scene().find(id)->name == name, "Undo put the name back");
+    t.say("renamed");
 
     // Its text set in the Inspector.
     wb::PropertyRow* text = e.inspector().rowFor({"text"});

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <widgetbox/accessibility.hpp>
+#include <widgetbox/detail/access_binding.hpp>
 
 namespace wb::native::detail {
 
@@ -58,7 +59,13 @@ std::string_view androidClassName(AccessRole r);
 // other node is its role's.
 std::string_view androidClassName(const AccessInfo& info);
 
-// The ACTION_* bits of a node's actions:
+// The actions a client that can read only the shown text (the value, else the name) is offered, on
+// Android and AT-SPI: info.actions, without SetText where that replaces another text
+// (AccessInfo::editText). Such a client would send back the shown text with its change. A UIA or
+// macOS client reads the text itself (editableValue).
+using wb::detail::shownTextActions;
+
+// The ACTION_* bits of a node's actions (packAndroidNode gives it shownTextActions):
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;
 //   Decrement and ScrollBackward SCROLL_BACKWARD (a SeekBar's increment is a forward scroll);
 //   Expand EXPAND; Collapse COLLAPSE; Dismiss DISMISS; SetText SET_TEXT; SetSelection
@@ -149,6 +156,29 @@ std::optional<AccessAction> iosScrollAction(int direction);
 // dialog: the containers are not elements). Nullopt when none has it or `from` is not found.
 std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, const AccessLookup& lookup);
 std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from, AccessAction a);
+
+// ---- What the elements of macOS and iOS ask (host thread) ----
+// Such an element outlives a tree, and the number of its node may be another row's by the time
+// VoiceOver acts. It holds an AccessBinding, made with it and again when its label or value is read,
+// and asks through these: the action reaches what was read, or is refused.
+
+// The element's default action (iosActivateAction). Gone: what it stood for is, or no longer takes it;
+// nothing was asked. NoAction: it has none.
+enum class ElementPress { Posted, Gone, NoAction };
+ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element);
+// The action at the element or its nearest ancestor that has it (iosActionTarget); whether it was
+// posted. When the element's row is gone and its widget is not, the widget and the widgets above it are
+// asked (a scroll still reaches the list, an escape the dialog around it), never another row, and not
+// for an action that the row had itself.
+bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, AccessAction action);
+// The element's custom actions (iosCustomActionTargets), each bound to what it goes to. When its row is
+// gone: those of the containers that are left, from its widget up.
+struct ElementAction {
+    AccessAction action;
+    std::string name;
+    wb::detail::AccessBinding target;
+};
+std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element);
 
 // The UIAccessibilityCustomActions of a node with actions `a`: Expand "Expand", Collapse
 // "Collapse", ShowMenu "Menu" and Refresh "Refresh", in that order, those it has.

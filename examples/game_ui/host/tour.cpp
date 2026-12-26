@@ -337,8 +337,9 @@ struct Tour::State {
             // at click time (the header's own frame mapped to the window's).
             click(s.ops, [this, &ui]() -> std::optional<wb::Vec2> {
                 if (!ui.lobby()) return std::nullopt;
-                const wb::TableHeader& header = ui.lobby()->table().header();
-                const wb::Rect r = header.sectionRect(4);
+                const wb::TableView& t = ui.lobby()->table();
+                const wb::TableHeader& header = t.header();
+                const wb::Rect r = header.sectionRect(t.columnIndex("ping").value());
                 if (!(r.w > 0)) return std::nullopt;
                 lobbyClick = header.mapRectToWindow(r).center();
                 return lobbyClick;
@@ -346,12 +347,13 @@ struct Tour::State {
             s.ops.push_back(act([this, &ui] {
                 LobbyScreen* l = ui.lobby();
                 if (!l) return std::string("the lobby is gone");
-                bool sorted = l->table().sortColumn() == std::optional<std::size_t>{4} && l->shownCount() > 1;
+                const wb::TableView& t = l->table();
+                const std::size_t ping = t.columnIndex("ping").value();
+                bool sorted = t.sortColumn() == ping && l->shownCount() > 1;
                 for (std::size_t i = 1; sorted && i < l->shownCount(); ++i)
                     if (l->shownRow(i - 1).ping > l->shownRow(i).ping) sorted = false;
                 if (sorted) return std::string();
                 // Why: the window and the geometry the click was aimed with, as laid out now.
-                const wb::TableView& t = l->table();
                 const wb::TableHeader& header = t.header();
                 const std::optional<std::size_t> col = t.sortColumn();
                 std::string why = "the header click did not sort the rows by ping:";
@@ -359,9 +361,9 @@ struct Tour::State {
                 why += " layout=" + sizeText(h.main.layoutSize());
                 why += " table=" + rectText(t.mapRectToWindow(t.bounds()));
                 why += " header=" + rectText(header.mapRectToWindow(header.bounds()));
-                why += " ping=" + rectText(header.mapRectToWindow(header.sectionRect(4)));
+                why += " ping=" + rectText(header.mapRectToWindow(header.sectionRect(ping)));
                 why += " click=" + pointText(lobbyClick);
-                why += " sort=" + (col ? std::to_string(*col) : std::string("none"));
+                why += " sort=" + (col ? t.column(*col).title : std::string("none"));
                 why += " rows=" + std::to_string(l->shownCount());
                 return why;
             }));

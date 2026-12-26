@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "animation_detail.hpp"
+#include "widgetbox/detail/access_binding.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/world_screen.hpp"
 
@@ -34,7 +35,7 @@ AccessEvent event(AccessEvent::Kind kind, WindowId window, AccessNodeId node,
     return AccessEvent{kind, window, node, std::string_view{}, live};
 }
 
-// Everything but value and range is equal.
+// Everything but value, editText and range is equal.
 bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
     return a.role == b.role && a.name == b.name && a.description == b.description &&
            a.states == b.states && a.actions == b.actions && a.live == b.live &&
@@ -51,7 +52,7 @@ bool sameValueText(const AccessInfo& a, const AccessInfo& b) {
 
 // The descriptions are the same (operator== without comparing stamped values' bytes).
 bool sameInfo(const AccessInfo& a, const AccessInfo& b) {
-    return sameButValue(a, b) && a.range == b.range && sameValueText(a, b);
+    return sameButValue(a, b) && a.range == b.range && a.editText == b.editText && sameValueText(a, b);
 }
 
 void appendStates(std::string& out, const AccessStates& s) {
@@ -114,6 +115,7 @@ AccessTree::Slot* AccessTree::find(AccessNodeId id) {
 
 const AccessNode* AccessTree::lookup(AccessNodeId id) const {
     if (const Slot* s = find(id)) return &s->node;
+    if (id.part == 0) return nullptr;  // only parts are described on demand
     for (std::size_t i = 0; i < onDemandCount_; ++i)
         if (onDemand_[i]->id == id) return onDemand_[i].get();
     return nullptr;
@@ -208,6 +210,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.description.clear();
     out.value.clear();
     out.valueRevision = 0;
+    out.editText.reset();
     out.range.reset();
     out.states = AccessStates{};
     out.actions = AccessActions{};
@@ -247,6 +250,8 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
     }
     WindowTree& wt = k.wt;
     const std::uint32_t me = newSlot(wt);
+    // Before the descriptions, which may run user code: a change made by it is not described yet.
+    const std::uint64_t partsChange = x.accessibilityPartsChange();
     x.describeAccessibilityInto(wt.slots[me].node.info);
     // The built parts: [firstPart, firstPart + parts), clipped to [0, limit).
     const int limit = std::max(0, x.accessibilityPartLimit());
@@ -271,6 +276,7 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         s.node.rect = visibleRect(k.win, wt.id, x, x.bounds());
         s.node.children.clear();
         s.widget = &x;
+        s.node.partsChange = partsChange;
     }
     wt.slots[parent].node.children.push_back(id);
     // The parts' slots follow the widget's in order, so part i's slot is firstSlot + (i - first).
@@ -289,6 +295,7 @@ void AccessTreeBuilder::addWidget(Walk& k, Widget& x, std::uint32_t parent, bool
         s.node.window = wt.id;
         s.node.rect = visibleRect(k.win, wt.id, x, x.accessibilityPartRect(i));
         s.node.children.clear();
+        s.node.partsChange = partsChange;
         s.widget = &x;
         const AccessNodeId partId = s.node.id;
         wt.slots[holderSlot].node.children.push_back(partId);
@@ -472,6 +479,8 @@ void AccessTreeBuilder::diff(Context& c, AccessTree& t, WindowTree& wt) {
     const double now = c.time();
     // Events only for a window whose root the bridge already knows.
     const bool known = wt.announced;
+    const std::size_t firstEvent = t.events_.size();
+    std::optional<AccessNodeId> renumbered;  // a widget whose part numbers may name other parts now
     for (std::size_t i = 0; i < wt.count; ++i) {
         Slot& s = wt.slots[i];
         const IndexEntry* e = AccessTree::findIn(wt.prevIndex, s.node.id);
@@ -487,6 +496,7 @@ void AccessTreeBuilder::diff(Context& c, AccessTree& t, WindowTree& wt) {
         s.valueSentAt = p.valueSentAt;
         s.valuePending = p.valuePending;
         if (!known) continue;
+        if (!renumbered && s.node.id.part == 0 && s.node.partsChange != p.node.partsChange) renumbered = s.node.id;
         const AccessInfo& a = s.node.info;
         const AccessInfo& b = p.node.info;
         const bool rectSame = s.node.rect == p.node.rect;
@@ -509,6 +519,11 @@ void AccessTreeBuilder::diff(Context& c, AccessTree& t, WindowTree& wt) {
         }
         if (s.node.children != p.node.children) pushEvent(t, event(Kind::TreeChanged, wt.id, s.node.id));
     }
+    // A copy of the tree is renewed on an event (the rows of a sort may read the same): with none, its
+    // counter would stay behind and every action through it be refused.
+    if (renumbered && std::all_of(t.events_.begin() + static_cast<std::ptrdiff_t>(firstEvent), t.events_.end(),
+                                  [](const AccessEvent& e) { return e.kind == Kind::Announcement; }))
+        pushEvent(t, event(Kind::NodeChanged, wt.id, *renumbered));
     if (known && wt.count == 0) {
         pushEvent(t, event(Kind::TreeChanged, wt.id, AccessNodeId{}));
         wt.announced = false;
@@ -586,6 +601,16 @@ bool AccessTreeBuilder::partAlive(const AccessTree& t, AccessNodeId id) {
     return owner && owner->widget && partInRange(*owner->widget, id.part);
 }
 
+bool AccessTreeBuilder::partsDescribed(const AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    return owner && owner->widget && owner->node.partsChange == owner->widget->accessibilityPartsChange();
+}
+
+std::shared_ptr<AccessPartTarget> AccessTreeBuilder::partTarget(const AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    return owner && owner->widget ? owner->widget->accessibilityPartTarget(static_cast<int>(id.part - 1)) : nullptr;
+}
+
 const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id) {
     const Slot* owner = t.find({id.widget, 0});
     if (!owner || !owner->widget || id.part == 0) return nullptr;
@@ -594,15 +619,19 @@ const AccessNode* AccessTreeBuilder::describePart(AccessTree& t, AccessNodeId id
     if (!partInRange(w, id.part)) return nullptr;
     const int i = static_cast<int>(id.part - 1);
     if (t.onDemandCount_ == t.onDemand_.size()) t.onDemand_.push_back(std::make_unique<AccessNode>());
-    AccessNode& n = *t.onDemand_[t.onDemandCount_];
+    // Taken now, and the owner's fields copied: the description may describe other parts.
+    AccessNode& n = *t.onDemand_[t.onDemandCount_++];
+    const AccessNodeId ownerId = owner->node.id;
+    const WindowId window = owner->node.window;
+    n.id = {};  // found by its id only once it is described
     resetInfo(n.info);
+    n.partsChange = w.accessibilityPartsChange();  // before the description, which may run user code
     w.describeAccessibilityPart(i, n.info);
-    ++t.onDemandCount_;
     n.id = id;
     const int holder = w.accessibilityPartParent(i);
     n.parent = holder >= 0 && holder < i ? AccessNodeId{id.widget, static_cast<std::uint32_t>(holder + 1)}
-                                         : owner->node.id;
-    n.window = owner->node.window;
+                                         : ownerId;
+    n.window = window;
     const Window* in = w.window();
     n.rect = in ? visibleRect(*in, n.window, w, w.accessibilityPartRect(i)) : Rect{};
     n.children.clear();
@@ -618,7 +647,8 @@ void AccessTreeBuilder::widgetGone(AccessTree& t, const Widget& w) {
     }
 }
 
-void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction action, const AccessArgs& args) {
+void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, const AccessPartTarget* target, AccessAction action,
+                                  const AccessArgs& args, bool byShownText) {
     AccessTree* t = c.accessTree_.get();
     if (!t) return;
     const Slot* owner = t->find({id.widget, 0});
@@ -634,13 +664,160 @@ void AccessTreeBuilder::runAction(Context& c, AccessNodeId id, AccessAction acti
     }
     Window* win = w.window();
     if (!win || !win->inModalRegion(w, /*pointer*/ true) || InputBlockHook::blocked(*win)) return;
-    if (id.part == 0) {
-        (void)w.performAccessibilityAction(action, args);
+    AccessNodeId now = id;
+    if (id.part > 0) {
+        if (target) {
+            // An item may have another number now, or none: a no-op then.
+            const int part = w.accessibilityPartOfTarget(*target);
+            if (part < 0) return;
+            now.part = static_cast<std::uint32_t>(part) + 1;
+        }
+        // The part may have gone since the request (the parts shrank): a no-op then.
+        if (!partInRange(w, now.part)) return;
+    }
+    if (byShownText) {
+        AccessInfo info;
+        if (now.part > 0) describePartNow(c, w, now.part, info);
+        else w.describeAccessibilityInto(info);
+        // The description may have run user code: the rules above again.
+        if (shownTextActions(info).has(action)) runAction(c, id, target, action, args);
         return;
     }
-    // The part may have gone since the request (the parts shrank): a no-op then.
-    if (partInRange(w, id.part)) (void)w.performAccessibilityPartAction(static_cast<int>(id.part - 1), action, args);
+    if (now.part == 0) (void)w.performAccessibilityAction(action, args);
+    else (void)w.performAccessibilityPartAction(static_cast<int>(now.part - 1), action, args);
 }
+
+void AccessTreeBuilder::postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
+                                   AccessAction action, AccessArgs args, bool byShownText) {
+    c.post([ctx = &c, id, action, bound = std::move(target), a = std::move(args), byShownText] {
+        runAction(*ctx, id, bound.get(), action, a, byShownText);
+    });
+}
+
+bool AccessTreeBuilder::mayRequest(const AccessTree& t, AccessNodeId id, AccessAction action,
+                                   std::uint64_t partsChange, std::shared_ptr<AccessPartTarget>& target) {
+    const AccessNode* n = t.lookup(id);
+    if (!n || !n->info.actions.has(action)) return false;
+    if (id.part == 0) return true;
+    if (!partAlive(t, id)) return false;
+    // The number is from before a change of the rows or columns: it may name another one now.
+    if (!partsDescribed(t, id)) return false;
+    // Or it was read before a change that is described by now.
+    if (t.find({id.widget, 0})->node.partsChange != partsChange) return false;
+    target = partTarget(t, id);
+    return true;
+}
+
+Widget* AccessTreeBuilder::ownerOf(const AccessTree& t, AccessNodeId id) {
+    const Slot* owner = t.find({id.widget, 0});
+    return owner ? owner->widget : nullptr;
+}
+
+std::uint64_t AccessTreeBuilder::partsChangeOf(const Widget& w) { return w.accessibilityPartsChange(); }
+
+std::uint32_t AccessTreeBuilder::partOf(const Widget& w, const AccessPartTarget& target) {
+    const int part = w.accessibilityPartOfTarget(target);
+    if (part < 0) return 0;
+    const std::uint32_t number = static_cast<std::uint32_t>(part) + 1;
+    return partInRange(w, number) ? number : 0;
+}
+
+void AccessTreeBuilder::describePartNow(Context& c, const Widget& w, std::uint32_t part, AccessInfo& out) {
+    // User code: removals it asks for wait.
+    Context::DispatchGuard guard(c);
+    resetInfo(out);
+    w.describeAccessibilityPart(static_cast<int>(part - 1), out);
+}
+
+// ---- A client that reads only the shown text ----
+
+AccessActions shownTextActions(const AccessInfo& info) {
+    AccessActions a = info.actions;
+    if (info.editText && *info.editText != (info.value.empty() ? info.name : info.value))
+        a.remove(AccessAction::SetText);
+    return a;
+}
+
+bool requestShownTextEdit(Context& c, AccessNodeId id, AccessArgs args, std::uint64_t partsChange) {
+    const AccessTree* const t = c.accessibilityTree();
+    std::shared_ptr<AccessPartTarget> target;
+    if (!t || !AccessTreeBuilder::mayRequest(*t, id, AccessAction::SetText, partsChange, target)) return false;
+    AccessTreeBuilder::postAction(c, id, std::move(target), AccessAction::SetText, std::move(args), true);
+    return true;
+}
+
+// ---- AccessBinding ----
+
+void AccessBinding::bind(Context& c, AccessNodeId id) {
+    AccessTree* t = c.accessibilityTree();
+    const AccessNode* n = t ? t->node(id) : nullptr;
+    const Widget* w = n ? AccessTreeBuilder::ownerOf(*t, id) : nullptr;
+    // The number means what was described only while the parts are as they were then.
+    const bool current = w && (id.part == 0 || n->partsChange == AccessTreeBuilder::partsChangeOf(*w));
+    if (n && !current && bound_ && id == id_ && n->partsChange == partsChange_) return;
+    id_ = id;
+    target_.reset();
+    listed_ = n ? n->info.actions : AccessActions{};
+    bound_ = current;
+    if (!current) return;
+    partsChange_ = n->partsChange;
+    if (id.part > 0) target_ = AccessTreeBuilder::partTarget(*t, id);
+}
+
+std::optional<AccessNodeId> AccessBinding::node(Context& c) const {
+    const AccessTree* t = c.accessibilityTree();
+    const Widget* w = t && bound_ ? AccessTreeBuilder::ownerOf(*t, id_) : nullptr;
+    if (!w) return std::nullopt;
+    if (id_.part == 0) return id_;
+    if (!target_) return AccessTreeBuilder::partInRange(*w, id_.part) ? std::optional(id_) : std::nullopt;
+    const std::uint32_t part = AccessTreeBuilder::partOf(*w, *target_);
+    return part > 0 ? std::optional(AccessNodeId{id_.widget, part}) : std::nullopt;
+}
+
+bool AccessBinding::describe(Context& c, AccessInfo& out) const {
+    const std::optional<AccessNodeId> now = node(c);
+    if (!now) return false;
+    AccessTree* t = c.accessibilityTree();
+    if (now->part == 0) {
+        const AccessNode* n = t->node(*now);
+        if (n) out = n->info;
+        return n != nullptr;
+    }
+    AccessTreeBuilder::describePartNow(c, *AccessTreeBuilder::ownerOf(*t, *now), now->part, out);
+    return true;
+}
+
+std::optional<AccessActions> AccessBinding::actions(Context& c) const {
+    const std::optional<AccessNodeId> now = node(c);
+    if (now && now->part == 0) {
+        const AccessNode* n = c.accessibilityTree()->node(*now);
+        return n ? std::optional(n->info.actions) : std::nullopt;
+    }
+    AccessInfo info;
+    return now && describe(c, info) ? std::optional(info.actions) : std::nullopt;
+}
+
+std::optional<AccessNodeId> AccessBinding::owner(Context& c) const {
+    const AccessTree* t = c.accessibilityTree();
+    if (!t || id_.part == 0 || !AccessTreeBuilder::ownerOf(*t, id_)) return std::nullopt;
+    return AccessNodeId{id_.widget, 0};
+}
+
+bool AccessBinding::request(Context& c, AccessAction action, AccessArgs args) const {
+    const std::shared_ptr<AccessPartTarget> target = target_;
+    if (!target) {
+        const std::optional<AccessNodeId> now = node(c);
+        return now && c.requestAccessibilityAction(*now, action, std::move(args));
+    }
+    const AccessNodeId id = id_;
+    // The node at its number may be another row's, or none yet: described afresh.
+    AccessInfo info;
+    if (!describe(c, info) || !info.actions.has(action)) return false;
+    AccessTreeBuilder::postAction(c, id, target, action, std::move(args));
+    return true;
+}
+
+// ---- The flush ----
 
 void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
     using Kind = AccessEvent::Kind;
@@ -809,12 +986,16 @@ void Context::syncAccessibilityTree() {
 
 bool Context::requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args) {
     if (!accessTree_) return false;
-    const AccessNode* n = accessTree_->lookup(id);
-    if (!n || !n->info.actions.has(action)) return false;
-    if (id.part > 0 && !detail::AccessTreeBuilder::partAlive(*accessTree_, id)) return false;
-    post([this, id, action, a = std::move(args)] {
-        detail::AccessTreeBuilder::runAction(*this, id, action, a);
-    });
+    const AccessTree::Slot* owner = accessTree_->find({id.widget, 0});
+    return requestAccessibilityAction(id, action, std::move(args), owner ? owner->node.partsChange : 0);
+}
+
+bool Context::requestAccessibilityAction(AccessNodeId id, AccessAction action, AccessArgs args,
+                                         std::uint64_t partsChange) {
+    std::shared_ptr<detail::AccessPartTarget> target;
+    if (!accessTree_ || !detail::AccessTreeBuilder::mayRequest(*accessTree_, id, action, partsChange, target))
+        return false;
+    detail::AccessTreeBuilder::postAction(*this, id, std::move(target), action, std::move(args));
     return true;
 }
 

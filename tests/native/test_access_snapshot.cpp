@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -24,7 +25,12 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/dialog.hpp>
+#include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/list_view.hpp>
+#include <widgetbox/menu.hpp>
+#include <widgetbox/tree_view.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -465,6 +471,564 @@ TEST_CASE("the Platform applies the reader state and actions at poll") {
     CHECK(clicks == 1);
     p.setWake(nullptr);
     ctx.setAccessibilityBridge(nullptr);
+}
+
+// A reader's action goes through a snapshot, and is requested by the host later.
+TEST_CASE("a snapshot's action on a row is refused once the rows changed") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    const auto others = std::make_shared<StringListModel>(std::vector<std::string>{"x", "y"});
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(names);
+    list.setEditable(true);
+    auto& other = at(f.canvas.add<ListView>(), 0, 120);
+    other.layout().preferred = Size{200, 100};
+    other.setModel(others);
+    f.activate();
+    f.frame();
+    f.frame();
+    nd::Shared& shared = nd::PlatformAccess::shared(f.platform);
+    // SetText on row `row`, as Android's performAction maps it against the latest snapshot.
+    const auto request = [&](std::uint32_t row, std::string_view text) {
+        const auto s = f.snap();
+        const auto r = nd::androidActionRequest(*s, nodeOf(*s, {list.serial(), row + 1}).id,
+                                                static_cast<int>(nd::android_action::kSetText), -1, -1, text);
+        REQUIRE(r);
+        return *r;
+    };
+    const auto post = [&](const nd::AccessRequest& r) {
+        shared.postAccessAction(r.node, r.action, r.args, r.partsChange);
+    };
+    const auto all = [&] {
+        std::vector<std::string> out;
+        for (std::size_t i = 0; i < names->rowCount(); ++i) out.push_back(names->at(i));
+        return out;
+    };
+    using Names = std::vector<std::string>;
+
+    // An unchanged view: accepted.
+    post(request(1, "B"));
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"a", "B", "c"});
+    f.frame();
+
+    // A row inserted and described since: refused, in the queue or not yet in it.
+    const nd::AccessRequest held = request(1, "no");
+    post(held);
+    names->insert(0, "0");
+    f.frame();
+    REQUIRE(nodeOf(*f.snap(), {list.serial(), 2}).info.name == "a");
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"0", "a", "B", "c"});
+    post(held);
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"0", "a", "B", "c"});
+
+    // The new snapshot's: accepted; so is one while another view changes.
+    post(request(1, "A"));
+    others->insert(0, "w");
+    f.frame();
+    f.platform.poll();
+    f.frame();
+    CHECK(all() == Names{"0", "A", "B", "c"});
+
+    // The view itself takes its actions whatever its rows did.
+    const auto s = f.snap();
+    const nd::AccessSnapshotNode& view = nodeOf(*s, idOf(list));
+    REQUIRE(view.info.actions.has(AccessAction::Focus));
+    shared.postAccessAction(view.node, AccessAction::Focus, {}, view.partsChange);
+    names->insert(0, "-");
+    f.frame();
+    f.platform.poll();
+    f.frame();
+    CHECK(list.hasFocus());
+}
+
+TEST_CASE("Android sets the text of a row only where that is the text it shows") {
+    // Shows name + kind and edits the name.
+    struct Shown : ListModel {
+        std::string name = "Play", kind = "  (Button)";
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name + kind; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t, std::size_t) const override { return name; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
+            name = std::move(text);
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    Rig f;
+    const auto model = std::make_shared<Shown>();
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(model);
+    list.setEditable(true);
+    f.activate();
+    f.frame();
+    f.frame();
+    nd::Shared& shared = nd::PlatformAccess::shared(f.platform);
+    const auto row = [&](const std::shared_ptr<const nd::AccessSnapshot>& s) -> const nd::AccessSnapshotNode& {
+        return nodeOf(*s, {list.serial(), 1});
+    };
+    const auto request = [&](std::string_view text) {
+        const auto s = f.snap();
+        return nd::androidActionRequest(*s, row(s).id, static_cast<int>(nd::android_action::kSetText), -1, -1, text);
+    };
+    const auto offered = [&] {
+        const auto s = f.snap();
+        const auto bits = static_cast<std::uint32_t>(nd::packAndroidNode(row(s))[nd::android_node::kActions]);
+        CHECK((bits & nd::android_action::kClick) != 0);  // the rest stays
+        return (bits & nd::android_action::kSetText) != 0;
+    };
+    const auto show = [&](std::string kind) {
+        model->kind = std::move(kind);
+        model->rowsChanged.emit(0, 1);
+        f.frame();
+    };
+    const auto run = [&] {
+        f.platform.poll();
+        f.frame();
+    };
+
+    // The node's text is "Play  (Button)", and so is all a client can send back changed.
+    CHECK_FALSE(offered());
+    CHECK_FALSE(request("Play  (Button)x"));
+    CHECK(row(f.snap()).info.actions.has(AccessAction::SetText));  // the core's description has both
+    CHECK(row(f.snap()).info.editText == "Play");
+
+    // Shown as it is edited: as any row.
+    show("");
+    CHECK(offered());
+    std::optional<nd::AccessRequest> r = request("Start");
+    REQUIRE(r);
+    shared.postAccessAction(r->node, r->action, r->args, r->partsChange);
+    run();
+    CHECK(model->name == "Start");
+    f.frame();
+
+    // Asked while it did, and the row shows more by the time the host takes it: refused, whether
+    // it waited in the queue or comes from the old snapshot.
+    r = request("Startx");
+    REQUIRE(r);
+    shared.postAccessAction(r->node, r->action, r->args, r->partsChange);
+    show("  (Button)");
+    run();
+    CHECK(model->name == "Start");
+    shared.postAccessAction(r->node, r->action, r->args, r->partsChange);
+    run();
+    CHECK(model->name == "Start");
+    // Another action of that row is taken, and a client that reads the edit text may set it (UIA).
+    int activated = 0;
+    list.activated.connect([&](ItemKey) { ++activated; });
+    shared.postAccessAction(r->node, AccessAction::Activate, {}, r->partsChange);
+    nd::Shared::callWake(shared.queueAccessAction(r->node, AccessAction::SetText, {"Stop", 0, 0}, r->partsChange));
+    run();
+    CHECK(activated == 1);
+    CHECK(model->name == "Stop");
+}
+
+TEST_CASE("a shown text is not saved over a row that came to show more since it was described") {
+    // Shows name + kind and edits the name.
+    struct Shown : ListModel {
+        std::string name = "Play", kind;
+        std::function<void()> inEditText;
+        std::size_t rowCount() const override { return 2; }
+        std::string text(std::size_t row, std::size_t) const override { return row == 0 ? name + kind : "other"; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t row, std::size_t) const override {
+            if (inEditText) inEditText();
+            return row == 0 ? name : "other";
+        }
+        std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+            REQUIRE(row == 0);
+            name = std::move(text);
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    Rig f;
+    const auto model = std::make_shared<Shown>();
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(model);
+    list.setEditable(true);
+    f.activate();
+    f.frame();
+    f.frame();
+    nd::Shared& shared = nd::PlatformAccess::shared(f.platform);
+    const auto post = [&](std::string_view text, bool byShownText) {
+        const auto s = f.snap();
+        const nd::AccessSnapshotNode& row = nodeOf(*s, {list.serial(), 1});
+        nd::Shared::callWake(shared.queueAccessAction(row.node, AccessAction::SetText, {std::string(text), 0, 0},
+                                                      row.partsChange, byShownText));
+    };
+    const auto show = [&](std::string kind) {
+        model->kind = std::move(kind);
+        model->rowsChanged.emit(0, 1);
+    };
+    SUBCASE("before the host takes it") {
+        post("Playx", true);
+        show("  (Button)");
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Play");
+    }
+    SUBCASE("before it runs") {
+        post("Playx", true);
+        f.platform.poll();
+        show("  (Button)");
+        f.frame();
+        CHECK(model->name == "Play");
+    }
+    SUBCASE("by a job that runs before it") {
+        post("Playx", true);
+        f.ctx.post([&] { show("  (Button)"); });
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Play");
+    }
+    SUBCASE("a row that shows what is edited by now takes it") {
+        show("  (Button)");
+        f.frame();
+        show("");
+        f.frame();
+        post("Start", true);
+        model->name = "Pla";  // renamed, still shown as edited
+        model->rowsChanged.emit(0, 1);
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Start");
+    }
+    SUBCASE("a client that reads the edit text may set it") {
+        post("Start", false);
+        show("  (Button)");
+        f.platform.poll();
+        f.frame();
+        CHECK(model->name == "Start");
+    }
+    SUBCASE("the check removes the view") {
+        post("Start", true);
+        f.platform.poll();
+        model->inEditText = [&] {
+            model->inEditText = nullptr;
+            list.remove(Transition::Immediate);
+        };
+        f.frame();
+        f.frame();
+        CHECK(model->name == "Play");
+        CHECK(f.canvas.children().empty());
+    }
+}
+
+TEST_CASE("a snapshot is renewed when only the rows' identity changed") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"same", "same", "same"});
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 100};
+    list.setModel(names);
+    list.setEditable(true);
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto before = f.snap();
+    names->move(0, 1, 2);  // reads the same
+    f.frame();
+    const auto s = f.snap();
+    const nd::AccessSnapshotNode& row = nodeOf(*s, {list.serial(), 2});
+    CHECK(row.partsChange != nodeOf(*before, {list.serial(), 2}).partsChange);
+    nd::PlatformAccess::shared(f.platform).postAccessAction(row.node, AccessAction::SetText, {"new", 0, 0},
+                                                            row.partsChange);
+    f.platform.poll();
+    f.frame();
+    CHECK(names->at(1) == "new");
+    // Nothing changed: the snapshot stays.
+    f.frame();
+    const auto kept = f.snap();
+    list.invalidatePaint();
+    f.frame();
+    CHECK(f.snap() == kept);
+}
+
+// What the elements of macOS and iOS ask, on a list whose rows change.
+TEST_CASE("an element's actions reach the row that was read") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(std::vector<std::string>{"a", "b"});
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 60};
+    list.setModel(names);
+    auto& ok = at(f.canvas.add<Button>("OK"), 0, 100);
+    int clicks = 0, activated = 0;
+    ItemKey key = 0;
+    ok.clicked.connect([&] { ++clicks; });
+    list.activated.connect([&](ItemKey k) {
+        key = k;
+        ++activated;
+    });
+    auto& label = at(f.canvas.add<Label>("text"), 0, 140);
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto bound = [&](AccessNodeId id) {
+        wb::detail::AccessBinding b;
+        b.bind(f.ctx, id);
+        return b;
+    };
+    const auto row = bound({list.serial(), 2}), button = bound(idOf(ok)), text = bound(idOf(label));
+    for (int i = 0; i < 40; ++i) {  // a live list
+        names->insert(0, "new");
+        names->insert(names->rowCount(), "last");
+        if (i % 2 == 0) f.frame();
+    }
+    CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Posted);
+    f.frame();
+    CHECK(activated == 1);
+    CHECK(key == 41);
+    // A scroll of the row reaches the list.
+    list.setScrollOffset({0, 0});
+    f.frame();
+    f.frame();
+    const float before = list.scrollOffset().y;
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));
+    f.frame();
+    f.frame();
+    CHECK(list.scrollOffset().y > before);
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Dismiss));
+    names->remove(41);
+    CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Gone);
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));  // the list is still there
+    CHECK(nd::elementActions(f.ctx, row).empty());
+    f.frame();
+    CHECK(activated == 1);
+    // Widgets.
+    CHECK(nd::pressElement(f.ctx, button) == nd::ElementPress::Posted);
+    f.frame();
+    CHECK(clicks == 1);
+    CHECK(nd::pressElement(f.ctx, text) == nd::ElementPress::NoAction);
+}
+
+TEST_CASE("an element's custom actions stay with what they were listed for") {
+    Rig f;
+    auto store = std::make_shared<TreeStore>();
+    const ItemKey a = store->add(kRootItem, "a"), b = store->add(kRootItem, "b");
+    store->add(a, "a1");
+    store->add(b, "b1");
+    auto& tree = at(f.canvas.add<TreeView>(), 0, 0);
+    tree.layout().preferred = Size{200, 200};
+    tree.setModel(store);
+    f.activate();
+    f.frame();
+    f.frame();
+    wb::detail::AccessBinding row;
+    row.bind(f.ctx, {tree.serial(), 2});
+    const std::vector<nd::ElementAction> actions = nd::elementActions(f.ctx, row);
+    REQUIRE_FALSE(actions.empty());
+    REQUIRE(actions[0].action == AccessAction::Expand);
+    CHECK(actions[0].name == "Expand");
+    tree.expand(a);  // b is the third row now
+    f.frame();
+    CHECK(actions[0].target.request(f.ctx, actions[0].action));
+    f.frame();
+    CHECK(tree.isExpanded(b));
+    // Its own actions now.
+    const std::vector<nd::ElementAction> now = nd::elementActions(f.ctx, row);
+    REQUIRE_FALSE(now.empty());
+    CHECK(now[0].action == AccessAction::Collapse);
+}
+
+namespace {
+
+// A list whose rows can be dismissed themselves.
+struct ClosableRows : ListView {
+protected:
+    void describeAccessibilityPart(int index, AccessInfo& out) const override {
+        ListView::describeAccessibilityPart(index, out);
+        out.actions.add(AccessAction::Dismiss);
+    }
+};
+
+std::vector<std::string> manyNames() { return std::vector<std::string>(40, "name"); }
+
+wb::detail::AccessBinding boundTo(Context& c, AccessNodeId id) {
+    wb::detail::AccessBinding b;
+    b.bind(c, id);
+    REQUIRE(b.node(c) == id);
+    return b;
+}
+
+}  // namespace
+
+TEST_CASE("an element whose row is gone still scrolls its list") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(manyNames());
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 60};
+    list.setModel(names);
+    int activated = 0;
+    list.activated.connect([&](ItemKey) { ++activated; });
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list.serial(), 2});
+    SUBCASE("a reset") { names->setRows(manyNames()); }
+    SUBCASE("a reset, described") {
+        names->setRows(manyNames());
+        f.frame();
+        f.frame();
+    }
+    SUBCASE("the row was dropped") { names->remove(0, 2); }
+    SUBCASE("the row was dropped, described") {
+        names->remove(0, 2);
+        f.frame();
+        f.frame();
+    }
+    CHECK_FALSE(row.node(f.ctx));
+    const float before = list.scrollOffset().y;
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollForward));
+    f.frame();
+    f.frame();
+    const float after = list.scrollOffset().y;
+    CHECK(after > before);
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::ScrollBackward));
+    f.frame();
+    f.frame();
+    CHECK(list.scrollOffset().y < after);
+    // The row's own actions reach nothing: not the row at its number, not the list.
+    CHECK(nd::pressElement(f.ctx, row) == nd::ElementPress::Gone);
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Activate));
+    CHECK_FALSE(row.request(f.ctx, AccessAction::Activate));
+    f.frame();
+    CHECK(activated == 0);
+}
+
+TEST_CASE("an element whose row is gone still escapes from the dialog around its list") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(manyNames());
+    auto& dialog = f.win.overlay().add<Dialog>("Pick");
+    ListView* list = nullptr;
+    bool closable = false;
+    SUBCASE("plain rows") { list = &dialog.add<ListView>(); }
+    SUBCASE("rows with a Dismiss of their own") {
+        list = &dialog.add<ClosableRows>();
+        closable = true;
+    }
+    list->layout().preferred = Size{200, 60};
+    list->setModel(names);
+    dialog.open();
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list->serial(), 2});
+    names->setRows(manyNames());
+    f.frame();
+    f.frame();
+    REQUIRE_FALSE(row.node(f.ctx));
+    // What was asked of the row is not asked of the dialog instead.
+    CHECK(nd::requestElementUp(f.ctx, row, AccessAction::Dismiss) == !closable);
+    f.frame();
+    CHECK(dialog.isOpen() == closable);
+}
+
+TEST_CASE("an element whose row is gone keeps the custom actions of the containers above") {
+    Rig f;
+    auto store = std::make_shared<TreeStore>();
+    const ItemKey a = store->add(kRootItem, "a"), b = store->add(kRootItem, "b");
+    store->add(a, "a1");
+    store->add(b, "b1");
+    auto& menu = f.win.overlay().add<Menu>();
+    menu.addAction("Sort", [] {});
+    auto& tree = at(f.canvas.add<TreeView>(), 0, 0);
+    tree.layout().preferred = Size{200, 200};
+    tree.setAccessibleName("Files");
+    tree.setModel(store);
+    tree.setContextMenu(&menu);
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {tree.serial(), 1});
+    REQUIRE(nd::elementActions(f.ctx, row).size() == 2);  // Expand, and the tree's menu
+    store->remove(a);  // b has its number now, and can be expanded too
+    SUBCASE("before the update") {}
+    SUBCASE("described") {
+        f.frame();
+        f.frame();
+    }
+    const std::vector<nd::ElementAction> now = nd::elementActions(f.ctx, row);
+    REQUIRE(now.size() == 1);
+    CHECK(now[0].action == AccessAction::ShowMenu);
+    CHECK(now[0].name == "Files: Menu");
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Expand));
+    CHECK(now[0].target.request(f.ctx, now[0].action));
+    f.frame();
+    CHECK(menu.isOpen());
+    CHECK_FALSE(tree.isExpanded(b));
+}
+
+TEST_CASE("an element whose row is gone never reaches a row around its list") {
+    Rig f;
+    const auto inner = std::make_shared<StringListModel>(manyNames());
+    auto& outer = at(f.canvas.add<ListView>(), 0, 0);
+    outer.layout().preferred = Size{200, 200};
+    outer.setRowHeight(80);
+    outer.setDelegate({.create = [](ViewItem& item) -> Widget& { return item.add<ListView>(); }, .bind = {}});
+    outer.setModel(std::make_shared<StringListModel>(std::vector<std::string>{"one", "two"}));
+    int activated = 0;
+    outer.activated.connect([&](ItemKey) { ++activated; });
+    f.activate();
+    f.frame();
+    f.frame();
+    ViewItem* item = outer.itemAt(0);
+    REQUIRE(item != nullptr);
+    auto* list = dynamic_cast<ListView*>(item->content());
+    REQUIRE(list != nullptr);
+    list->setModel(inner);
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list->serial(), 1});
+    inner->setRows({});
+    f.frame();
+    f.frame();
+    CHECK_FALSE(nd::requestElementUp(f.ctx, row, AccessAction::Activate));
+    // Made when the row was gone already: nothing is known of its own actions.
+    wb::detail::AccessBinding unread;
+    unread.bind(f.ctx, {list->serial(), 1});
+    CHECK_FALSE(nd::requestElementUp(f.ctx, unread, AccessAction::Activate));
+    f.frame();
+    CHECK(activated == 0);
+}
+
+TEST_CASE("an element whose list is gone reaches nothing") {
+    Rig f;
+    const auto names = std::make_shared<StringListModel>(manyNames());
+    auto& dialog = f.win.overlay().add<Dialog>("Pick");
+    auto& list = dialog.add<ListView>();
+    list.layout().preferred = Size{200, 60};
+    list.setModel(names);
+    dialog.open();
+    f.activate();
+    f.frame();
+    f.frame();
+    const auto row = boundTo(f.ctx, {list.serial(), 2}), whole = boundTo(f.ctx, idOf(list));
+    SUBCASE("removed") { list.remove(Transition::Immediate); }
+    SUBCASE("removed after its row") {
+        names->setRows({});
+        list.remove(Transition::Immediate);
+    }
+    SUBCASE("hidden") { list.setVisible(false); }
+    f.frame();
+    f.frame();
+    for (const auto* element : {&row, &whole}) {
+        CHECK_FALSE(nd::requestElementUp(f.ctx, *element, AccessAction::ScrollForward));
+        CHECK_FALSE(nd::requestElementUp(f.ctx, *element, AccessAction::Dismiss));
+        CHECK(nd::elementActions(f.ctx, *element).empty());
+        CHECK(nd::pressElement(f.ctx, *element) == nd::ElementPress::Gone);
+    }
+    f.frame();
+    CHECK(dialog.isOpen());
 }
 
 TEST_CASE("snapshots are published and read across threads") {

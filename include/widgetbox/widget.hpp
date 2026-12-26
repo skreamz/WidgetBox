@@ -70,6 +70,15 @@ struct AccessOverridesDeleter {
     void operator()(AccessOverrides* o) const noexcept;
 };
 class AccessTreeBuilder;
+// What a queued accessibility action on a part was asked for, whatever number the part has by then
+// (Widget::accessibilityPartTarget).
+struct AccessPartTarget {
+    std::uint64_t key = 0;     ///< a row's key (kept on its data by the view), a tab's or column's id, a date, or
+                               ///< the serial of the pane before a splitter's handle
+    std::uint64_t second = 0;  ///< a cell's column (its lasting name), or the pane after a handle
+    bool cell = false;
+    bool gone = false;  ///< its row went
+};
 }  // namespace detail
 // Accessibility (accessibility.hpp: include it to describe a widget or set its role).
 enum class AccessRole : std::uint8_t;
@@ -95,6 +104,23 @@ enum class Role {
 };
 
 enum class Align { Start, Center, End, Fill };
+
+/// Where a Row, Column or Panel places its children along its own direction when they leave
+/// space over (setMainAlign). Center floors where the group starts to a whole layout unit (never
+/// before the leading edge), the children following at the exact spacing; SpaceBetween floors the
+/// children between the first and the last. What stands at an edge (the first child of Start and
+/// SpaceBetween, the last of End and SpaceBetween) stands exactly there, on a fraction too.
+enum class MainAlign : std::uint8_t {
+    /// Packed at the leading edge, the spare space after them. The default.
+    Start,
+    /// Packed, with half the spare space on each side.
+    Center,
+    /// Packed, the last ending exactly at the trailing edge.
+    End,
+    /// The first at the leading edge, the last ending at the trailing edge, the spare space shared
+    /// among the gaps. One child sits at the leading edge.
+    SpaceBetween
+};
 
 /// Where a reveal puts its target along each axis that scrolls (Widget::scrollIntoView,
 /// ScrollArea::scrollToChild, ItemView::scrollToIndex, TextEdit::revealPosition). The offset is
@@ -1437,6 +1463,20 @@ protected:
         return false;
     }
     ///@}
+    /// @cond WB_INTERNAL
+    /// For parts whose numbers may name another item later (an item view's rows and cells, tabs). An
+    /// action asked for by part number runs in the next update, and must then reach the item it
+    /// was asked for.
+    /// Another value after every change of what the part numbers name. A request made after a change the
+    /// tree has not described yet is refused: its number is from before. Runs no user code.
+    virtual std::uint64_t accessibilityPartsChange() const { return 0; }
+    /// Binds a part to its item, for as long as the caller keeps the result. Null (the default):
+    /// the number stays the part's. Runs no user code.
+    virtual std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int /*index*/) { return nullptr; }
+    /// The part a target of this widget is now, -1 when its item is gone or not shown. Runs no user
+    /// code.
+    virtual int accessibilityPartOfTarget(const detail::AccessPartTarget& /*target*/) const { return -1; }
+    /// @endcond
     /// Whether the parts replace the child widgets in the tree (a view whose rows are drawn by
     /// recycled child widgets): the children are then skipped, except where
     /// accessibilityPartOfChild places them. Default false.

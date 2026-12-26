@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
+#include <stdexcept>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -233,4 +235,42 @@ TEST_CASE("Window::resized fires with the logical size") {
     CHECK(same(s.got[0], win.size()));
     win.resize({640, 480});
     CHECK(s.got.size() == 1);
+}
+
+TEST_CASE("the resized signals after a handler that throws come on the next update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 100}});
+    auto& col = win.root().add<wb::Column>();
+    std::vector<int> got;
+    wb::Label* l[3];
+    bool boom = false;
+    for (int i = 0; i < 3; ++i) {
+        l[i] = &col.add<wb::Label>("x");
+        l[i]->resized.connect([&, i](wb::Size) {
+            got.push_back(i);
+            if (i == 0 && std::exchange(boom, false)) throw std::runtime_error("app");
+        });
+    }
+    ctx.update(0);
+    got.clear();
+    boom = true;
+    win.resize({300, 100});
+    SUBCASE("each once") {
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        CHECK(got == std::vector<int>{0});
+        ctx.update(0);
+        CHECK(got == std::vector<int>{0, 1, 2});
+        ctx.update(0);
+        CHECK(got.size() == 3);
+        // And they are queued again as before.
+        win.resize({250, 100});
+        ctx.update(0);
+        CHECK(got == std::vector<int>{0, 1, 2, 0, 1, 2});
+    }
+    SUBCASE("one destroyed meanwhile") {
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        l[1]->remove(wb::Transition::Immediate);
+        ctx.update(0);
+        CHECK(got == std::vector<int>{0, 2});
+    }
 }

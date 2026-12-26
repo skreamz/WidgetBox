@@ -99,6 +99,7 @@ void TabBar::insertTab(std::size_t index, TabInfo info) {
     index = std::min(index, tabs_.size());
     cancelReorder();
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(index), Tab{std::move(info), nextId_++});
+    ++tabsChange_;
     if (!current_) current_ = index;
     else if (*current_ >= index) ++*current_;
     hoverTab_.reset();
@@ -113,6 +114,7 @@ void TabBar::removeTab(std::size_t index) {
     if (press_ && press_->tab == tabs_[index].id) cancelPress();
     cancelReorder();
     tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(index));
+    ++tabsChange_;
     if (current_) {
         if (*current_ == index) {
             if (tabs_.empty()) current_.reset();
@@ -158,6 +160,7 @@ void TabBar::moveTab(std::size_t from, std::size_t to) {
     Tab moving = std::move(tabs_[from]);
     tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(from));
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(to), std::move(moving));
+    ++tabsChange_;
     if (current_) current_ = indexOfId(cur);
     hoverTab_.reset();
     hoverClose_ = false;
@@ -436,6 +439,18 @@ bool TabBar::performAccessibilityPartAction(int index, AccessAction action, cons
     if (action != AccessAction::Activate || !enabled()) return false;
     userSelect(static_cast<std::size_t>(index));  // user code
     return true;
+}
+
+std::shared_ptr<detail::AccessPartTarget> TabBar::accessibilityPartTarget(int index) {
+    auto target = std::make_shared<detail::AccessPartTarget>();
+    const auto i = static_cast<std::size_t>(index);
+    if (i < tabs_.size()) target->key = tabs_[i].id;  // ids start at 1
+    return target;
+}
+
+int TabBar::accessibilityPartOfTarget(const detail::AccessPartTarget& target) const {
+    const std::size_t i = indexOfId(target.key);
+    return i == npos ? -1 : static_cast<int>(i);
 }
 
 bool TabBar::tryDragOut(const PointerEvent& p) {

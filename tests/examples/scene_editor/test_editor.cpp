@@ -602,19 +602,124 @@ TEST_CASE("a hierarchy drag of several rows moves them together as one undo entr
     CHECK(f.childNames("Menu") == Names{"Play", "Options", "Quit"});
 }
 
-TEST_CASE("F2 renames the selected node through the inspector") {
+TEST_CASE("F2 renames the selected node in its hierarchy row") {
     Fixture f("rename");
     const NodeId play = f.node("Play").id;
-    f.click(f.row(f.editor->hierarchy(), f.treeIndex(play)));
+    const std::size_t entries = f.doc().undo().count();
+    wb::TreeView& tree = f.editor->hierarchy();
+    SUBCASE("from the tree") { f.click(f.row(tree, f.treeIndex(play))); }
+    SUBCASE("from the canvas, with its branch closed before") {
+        tree.collapse(f.node("Menu").id);
+        f.click(f.onCanvas("Play"));
+    }
     f.key(Key::F2);
+    REQUIRE(tree.editing());
     auto* field = dynamic_cast<wb::TextField*>(f.win.focusedWidget());
     REQUIRE(field);
+    CHECK(field->parent() == &tree);
+    CHECK(field->text() == "Play");  // without the type the row shows
+    CHECK(field->selectedText() == "Play");
+    f.type(" ");
+    f.key(Key::Enter);
+    REQUIRE(tree.editing());  // refused
+    CHECK(field->invalidReason() == "A name cannot be empty");
+    CHECK(f.doc().undo().count() == entries);
+    field->selectAll();
     f.type("Start");
     f.key(Key::Enter);
+    CHECK_FALSE(tree.editing());
+    CHECK(tree.hasFocus());
+    CHECK(f.doc().selection() == std::vector<NodeId>{play});
+    CHECK(tree.current() == play);
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().undo().undoLabel() == "Rename 'Play'");
     CHECK(f.doc().scene().find(play)->name == "Start");
     CHECK(f.editor->hierarchy().model()->text(play, 0).find("Start") != std::string::npos);
     f.editor->command("edit.undo").trigger();
     CHECK(f.doc().scene().find(play)->name == "Play");
+}
+
+TEST_CASE("a rename that is cancelled, unchanged or in Play mode leaves the scene alone") {
+    Fixture f("rename-none");
+    const NodeId play = f.node("Play").id;
+    const std::size_t entries = f.doc().undo().count();
+    wb::TreeView& tree = f.editor->hierarchy();
+    f.doc().select({play});
+    f.step();
+    f.key(Key::F2);
+    f.type("Start");
+    f.key(Key::Escape);
+    CHECK_FALSE(tree.editing());
+    f.key(Key::F2);
+    f.key(Key::Enter);
+    CHECK_FALSE(tree.editing());
+    CHECK(f.doc().undo().count() == entries);
+    CHECK(f.doc().scene().find(play)->name == "Play");
+    CHECK_FALSE(tree.beginEdit(f.doc().scene().root().id));  // the root keeps its name
+    // Play takes the name being typed, then nothing is edited until it ends.
+    f.key(Key::F2);
+    f.type("Go");
+    f.key(Key::F5);
+    REQUIRE(f.editor->play());
+    CHECK(f.doc().scene().find(play)->name == "Go");
+    CHECK_FALSE(tree.editing());
+    f.key(Key::F2);
+    CHECK_FALSE(tree.editing());
+    CHECK_FALSE(tree.beginEdit(play));
+}
+
+TEST_CASE("Tab after a new name goes on to the next hierarchy row") {
+    Fixture f("rename-tab");
+    wb::TreeView& tree = f.editor->hierarchy();
+    const NodeId play = f.node("Play").id;
+    const std::size_t next = f.treeIndex(play) + 1;
+    REQUIRE(next < tree.count());
+    const NodeId below = *tree.keyOfIndex(next);
+    const std::string name = f.doc().scene().find(below)->name;
+    f.click(f.row(tree, f.treeIndex(play)));
+    f.key(Key::F2);
+    f.type("Start");
+    f.key(Key::Tab);
+    CHECK(f.doc().scene().find(play)->name == "Start");
+    REQUIRE(tree.editing());
+    auto* field = dynamic_cast<wb::TextField*>(f.win.focusedWidget());
+    REQUIRE(field);
+    CHECK(field->text() == name);
+    f.type("Leave");
+    f.key(Key::Enter);
+    CHECK(f.doc().scene().find(below)->name == "Leave");
+}
+
+TEST_CASE("a screen reader's text for a hierarchy row is the name, and the same name is no edit") {
+    Fixture f("rename-reader");
+    const NodeId play = f.node("Play").id;
+    const std::size_t entries = f.doc().undo().count();
+    wb::TreeModel& model = *f.editor->hierarchy().model();
+    CHECK(model.text(play, 0) == "Play  (Button)");
+    CHECK(model.editText(play, 0) == "Play");
+    CHECK_FALSE(model.commitEdit(play, 0, "Play"));  // accepted
+    CHECK(f.doc().undo().count() == entries);
+    CHECK_FALSE(model.commitEdit(play, 0, "Start"));
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().scene().find(play)->name == "Start");
+}
+
+TEST_CASE("the inspector's Name field renames and refuses what the hierarchy refuses") {
+    Fixture f("rename-inspector");
+    const NodeId play = f.node("Play").id;
+    f.doc().select({play});
+    f.step();
+    auto* field = dynamic_cast<wb::TextField*>(f.editor->inspector().rowFor({"name"})->editor());
+    REQUIRE(field);
+    f.click(centreOf(field->bounds()));
+    field->selectAll();
+    f.type(" ");
+    f.key(Key::Enter);
+    CHECK(f.doc().scene().find(play)->name == "Play");
+    field->selectAll();
+    f.type("Start");
+    f.key(Key::Enter);
+    CHECK(f.doc().scene().find(play)->name == "Start");
 }
 
 TEST_CASE("cut, copy, paste, duplicate and select all edit the scene") {
@@ -896,31 +1001,52 @@ TEST_CASE("undo and redo are off in play mode") {
     CHECK(f.doc().scene().find(added));
 }
 
-TEST_CASE("file commands take the Inspector's uncommitted text first") {
-    Fixture f("pending-edit", true);
-    const NodeId play = f.node("Play").id;
-    const std::string path = f.dir + "/pending.wbscene";
-    REQUIRE(f.editor->saveFile(path));
-    f.doc().select({play});
-    f.step();
-    f.key(Key::F2);
-    REQUIRE(dynamic_cast<wb::TextField*>(f.win.focusedWidget()));
-    f.type("Start");
-    REQUIRE_FALSE(f.doc().modified());  // typed, not committed
+namespace {
 
-    SUBCASE("save writes it") {
-        f.editor->command("file.save").trigger();
-        f.step();
-        CHECK(f.doc().scene().find(play)->name == "Start");
-        CHECK(readFile(path).find("\"Start\"") != std::string::npos);
-        CHECK_FALSE(f.doc().modified());
+// "Start" typed over Play's name and not committed, in the Inspector or in the Hierarchy.
+struct PendingName : Fixture {
+    NodeId play = node("Play").id;
+    std::string path = dir + "/pending.wbscene";
+    explicit PendingName(bool inTree) : Fixture(inTree ? "pending-tree" : "pending-edit", true) {
+        REQUIRE(editor->saveFile(path));
+        doc().select({play});
+        step();
+        if (inTree) {
+            key(Key::F2);
+            REQUIRE(editor->hierarchy().editing());
+        } else {
+            auto* field = dynamic_cast<wb::TextField*>(editor->inspector().rowFor({"name"})->editor());
+            REQUIRE(field);
+            click(centreOf(field->bounds()));
+            field->selectAll();
+        }
+        REQUIRE(dynamic_cast<wb::TextField*>(win.focusedWidget()));
+        type("Start");
+        REQUIRE_FALSE(doc().modified());  // typed, not committed
     }
-    SUBCASE("quit asks about it") {
-        f.editor->command("file.quit").trigger();
-        f.step();
-        CHECK(f.quits == 0);
-        CHECK(f.doc().scene().find(play)->name == "Start");
-        CHECK(f.dialogText().find("unsaved changes") != std::string::npos);
+};
+
+}  // namespace
+
+TEST_CASE("file commands take the uncommitted text of the inspector and the hierarchy first") {
+    for (const bool inTree : {false, true}) {
+        CAPTURE(inTree);
+        {
+            PendingName f(inTree);
+            f.editor->command("file.save").trigger();
+            f.step();
+            CHECK(f.doc().scene().find(f.play)->name == "Start");
+            CHECK(readFile(f.path).find("\"Start\"") != std::string::npos);
+            CHECK_FALSE(f.doc().modified());
+        }
+        {
+            PendingName f(inTree);
+            f.editor->command("file.quit").trigger();
+            f.step();
+            CHECK(f.quits == 0);
+            CHECK(f.doc().scene().find(f.play)->name == "Start");
+            CHECK(f.dialogText().find("unsaved changes") != std::string::npos);
+        }
     }
 }
 

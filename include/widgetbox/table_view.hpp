@@ -78,6 +78,39 @@ struct TableColumn {
     float stretch = 1.f;
     /// The rows a FitContent column measures: 0, the rows on screen; N, the model's first N.
     std::size_t fitRows = 0;
+    /// The column's stable name, for TableView::columnIndex and saved layouts (TableLayoutState):
+    /// unique within the table, or empty (the default) for a column that needs none.
+    std::string id{};
+};
+
+/// One column in a TableLayoutState.
+struct TableColumnState {
+    /// The column's TableColumn::id.
+    std::string id;
+    /// Its stored TableColumn::width (what a Fixed column shows).
+    float width = 0;
+    /// Whether it is shown.
+    bool visible = true;
+    /// Its sizing: a column the user resized is Fixed, whatever the app gave it. Restoring with
+    /// none (a layout stored without it), or with a value that is no ColumnSizing, leaves the
+    /// column's sizing as it is.
+    std::optional<ColumnSizing> sizing{};
+    /// Equal when every field is.
+    bool operator==(const TableColumnState&) const = default;
+};
+
+/// What a user changes about a TableView's columns: their order, widths and visibility, and the
+/// sort. A plain value (TableView::layoutState and restoreLayoutState) for the app to store as
+/// it likes.
+struct TableLayoutState {
+    /// The columns that have an id, in display order.
+    std::vector<TableColumnState> columns;
+    /// The sorted column's id; empty while unsorted, and when that column has no id.
+    std::string sortColumn;
+    /// The sort's order; Unsorted whenever sortColumn is empty.
+    SortOrder sortOrder = SortOrder::Unsorted;
+    /// Equal when every field is.
+    bool operator==(const TableLayoutState&) const = default;
 };
 
 /// The sticky header of a TableView: one section per visible column, drawn by the header itself
@@ -158,6 +191,11 @@ protected:
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    std::uint64_t accessibilityPartsChange() const override { return columnsChange_; }
+    std::shared_ptr<detail::AccessPartTarget> accessibilityPartTarget(int index) override;
+    int accessibilityPartOfTarget(const detail::AccessPartTarget& target) const override;
+    /// @endcond
 
 private:
     friend class TableView;
@@ -196,6 +234,7 @@ private:
     void autoScrollStep();
 
     TableView* table_;
+    std::uint64_t columnsChange_ = 1;  ///< bumped when a section's number may name another column
     struct Resize {
         std::uint64_t column = 0;  ///< the column's id (TableView::ids_)
         PointerType type = PointerType::Mouse;
@@ -279,10 +318,38 @@ public:
     TableBody& setRowHeight(float h) { ItemView::setRowHeight(h); return *this; }
     TableBody& setDelegate(ItemDelegate d) { ItemView::setDelegate(std::move(d)); return *this; }
     TableBody& setVisibleRows(float rows) { ItemView::setVisibleRows(rows); return *this; }
+    TableBody& setEditable(bool on) { ItemView::setEditable(on); return *this; }
+    TableBody& setEditOnDoubleClick(bool on) { ItemView::setEditOnDoubleClick(on); return *this; }
     TableBody& scrollToIndex(std::size_t index, RevealAlign align = RevealAlign::Nearest) {
         ItemView::scrollToIndex(index, align);
         return *this;
     }
+    ///@}
+    /// Gives each row a height of its own, in layout units, by its key (the model row).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    TableBody& setRowHeights(std::function<float(ItemKey)> height) {
+        ItemView::setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    TableBody& refreshRowHeights() {
+        ItemView::refreshRowHeights();
+        return *this;
+    }
+    /// Measured makes each row as high as its delegate's content needs at the view's width. A table
+    /// row takes its tallest delegate cell, each at its column's width; its text cells do not count.
+    /// A row without such content has rowHeight(). ItemView's class comment has the rules, under
+    /// "Measured rows". It and setRowHeights exclude each other: the last one set wins. Uniform (the
+    /// default) ends Measured, not setRowHeights.
+    ///@{
+    TableBody& setRowSizing(RowSizing sizing) {
+        ItemView::setRowSizing(sizing);
+        return *this;
+    }
+    RowSizing rowSizing() const { return ItemView::rowSizing(); }
     ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
@@ -342,17 +409,47 @@ protected:
     void bindItem(ViewItem& item, std::size_t index) override;
     bool keysShiftWithRows() const override { return !sorted_; }
     bool contiguousKeys() const override { return !sorted_; }
+    std::optional<std::size_t> modelRowCount() const override;
+    /// Plain item bookkeeping while unsorted; while sorted the keys shift, and the rows sort again
+    /// at the last change (more == false).
+    void applyRowChange(const RowChange& c, bool more) override;
     /// The first visible column's text.
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
+    /// Editing in place: an edit names its column by the column's id in the table (TableView::ids_),
+    /// and beginEdit and the signals by its display index.
+    ///@{
+    std::optional<std::size_t> editColumnId(std::size_t number) const override;
+    std::optional<std::size_t> editColumnNumber(std::size_t column) const override;
+    bool canEditItem(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
+    std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
+    /// The column's title, else the row's text.
+    std::string editorName(ItemKey key, std::size_t column, const std::string& text) override;
+    Rect editorBox(std::size_t index, std::size_t column) const override;
+    std::optional<std::pair<float, float>> editorSpan(std::size_t column) const override;
+    std::optional<std::pair<ItemKey, std::size_t>> nextEditable(ItemKey key, std::size_t column,
+                                                                bool backwards) const override;
+    std::optional<std::size_t> editColumn(std::size_t index, std::optional<Vec2> point) const override;
+    ///@}
     /// Accessibility: a Table (rowCount, columnCount = the visible columns) whose rows are Rows
     /// (named by the first visible column's text) holding one Cell part per visible column: named
-    /// by the cell's model text, columnIndex its place among the visible columns, rowIndex the row.
+    /// by the cell's model text, columnIndex its place among the visible columns, rowIndex the row,
+    /// with SetText while enabled() when the cell can be edited in place. An open edit's field is
+    /// under its cell.
     void describeAccessibility(AccessInfo& out) const override;
     std::size_t accessibilityCells() const override;
     void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;
     void describeAccessibilityCell(std::size_t index, std::size_t cell, AccessInfo& out) const override;
     Rect accessibilityCellRect(std::size_t index, std::size_t cell) const override;
+    bool performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,
+                                        const AccessArgs& args) override;
+    int accessibilityPartOfChild(const Widget& descendant) const override;
+    /// @cond WB_INTERNAL
+    std::optional<std::size_t> accessibilityCellColumn(std::size_t cell) const override;
+    std::optional<std::size_t> accessibilityColumnCell(std::size_t column) const override { return shownAt(column); }
+    /// @endcond
     Size contentExtent(Size viewport) const override;
     void placeContent(Rect contentBox) override;
     /// ItemView's (binding the rows), then the FitContent columns are measured (user code).
@@ -371,16 +468,25 @@ private:
     void headerPan(float x);
     /// The row's widget for a column id (null when it has none).
     Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
+    /// The place among the visible columns of the column with that id.
+    std::optional<std::size_t> shownAt(std::size_t column) const;
+    /// The visible columns' ids, in display order.
+    std::vector<std::size_t> shownColumns() const;
+    /// Ends the edit of a column that is no longer shown (checkEditColumn; user code).
+    void endHiddenEdit();
     void setModel(std::shared_ptr<ListModel> model);
-    /// The model's handlers: plain item bookkeeping while unsorted; while sorted, the keys shift
-    /// (shiftKeys), the rows sort again and itemsReordered announces.
-    void modelInserted(std::size_t first, std::size_t n);
-    void modelRemoved(std::size_t first, std::size_t n);
-    void modelChanged(std::size_t first, std::size_t n);
+    /// Books a change of the rows: rows_, the fits and, while sorted, the keys (shiftKeys,
+    /// moveKeys) and the permutation. False when it changes nothing. No user code.
+    bool bookRowChange(const RowChange& c);
     void modelReset();
+    /// Gives a permutation that is not one of rows_ rows (a sort that starts) the model's order.
+    void completeOrder();
+    /// inverse_ from order_.
+    void invertOrder();
     /// Sorts the rows by the table's sort (reading the model or the comparator: user code, under
     /// a dispatch scope) and applies the permutation with itemsReordered. Does nothing more when
-    /// a model change inside that user code sorted again already.
+    /// a model change inside that user code sorted again already. While the view is behind its
+    /// model it reads nothing and leaves the sort to the change to come (sortOwed_).
     void sortRows();
     /// Back to model order (itemsReordered); no user code.
     void unsortRows();
@@ -389,15 +495,19 @@ private:
     void columnsRestructured();
     /// Removes every cell widget (the columns were replaced).
     void dropCellWidgets();
+    void placeColumns(float viewportWidth) override;
+    /// The delegate columns shown and their widths (a row delegate's: the row's width).
+    void rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) const override;
 
     TableView* table_;
     std::shared_ptr<ListModel> model_;
-    ScopedConnection inserted_, removed_, changed_, reset_;
+    ScopedConnection inserted_, removed_, moved_, changed_, reset_;
     /// The sort permutation: view index -> model row, and its inverse (both empty: identity).
     std::vector<std::size_t> order_, inverse_;
     bool sorted_ = false;
+    bool sortOwed_ = false;  ///< the rows are to be sorted at the last change of a batch
     std::size_t rows_ = 0;         ///< the model's rows, as of its last signal
-    std::uint64_t modelGen_ = 0;   ///< bumped by every model signal and setModel
+    std::uint64_t modelGen_ = 0;   ///< bumped by every change of the rows, sort and setModel
     float lastScrollX_ = 0;
     /// The delegate widgets of each row, by column id; kept while their column is hidden.
     struct CellWidget {
@@ -410,6 +520,19 @@ private:
         ScopedConnection gone;
     };
     std::unordered_map<const ViewItem*, RowWidgets> cellWidgets_;
+    /// What bindItem works with, kept from one row to the next.
+    struct BoundColumn {
+        std::uint64_t id;
+        std::size_t modelColumn;
+        Align align;
+        float x, w;
+        bool delegated;
+    };
+    struct BindCells {
+        std::vector<BoundColumn> columns;
+        std::vector<ViewItem::Cell> cells;
+    };
+    BindCells bindCells_;
 };
 
 /// A table: a sticky TableHeader above a virtualized TableBody (siblings, placed with
@@ -447,15 +570,23 @@ private:
 /// neither selectionChanged nor currentChanged and keeps the scroll offset. While sorted, every
 /// model change sorts again in full (O(n log n)): inserted rows land in sorted position, and a
 /// reset keeps the sort column (the new rows are sorted). The sort follows its column through
-/// moves and hides; setColumns drops it (model order; sortChanged(the old index, Unsorted)).
-/// Sorting runs in handlers and setSort, never in layout.
+/// moves and hides. setColumns keeps it when the new columns have one with the sorted column's id
+/// (TableColumn::id), and otherwise drops it (model order; sortChanged(the old index, Unsorted)).
+/// Sorting runs in handlers and setSort, never in layout. While the view is behind its model
+/// (ItemView: a handler of the model's signal that runs before the table's), setSort takes the
+/// sort and the rows are sorted once the table has heard the change.
+///
+/// Editing cells in place (setEditable, off by default): ItemView's class comment says how an edit
+/// starts and ends. The model's canEdit and commitEdit get the cell's model row and the column's
+/// modelColumn; beginEdit and the signals here name the column by its display index.
 ///
 /// Signals, emitted from handlers and setters (never from layout): columnResized(column) when a
 /// column's width or sizing changed by setColumnWidth, setColumnSizing, fitColumn, or a header
 /// resize (once, at its release); columnMoved(from, to) by moveColumn or a header section drag
 /// (at its release); sortChanged(column, order) by setSort, setColumns or a header click, after
 /// the rows were sorted, with the sorted column's display index as it is then (Unsorted: the
-/// column that was sorted). The selection API is the body's (body() gives the rest of ItemView).
+/// column that was sorted). restoreLayoutState emits all three, once everything is restored.
+/// The selection API is the body's (body() gives the rest of ItemView).
 class TableView : public Widget {
 public:
     TableView();
@@ -466,13 +597,42 @@ public:
     ListModel* model() const;
 
     /// Replaces the columns (their delegate widgets go). A modelColumn left npos becomes the
-    /// column's index.
+    /// column's index. When the sorted column has an id and the new columns have one with that
+    /// id, the table stays sorted by it: the rows are sorted again with the new column's
+    /// comparator or texts (user code) and no sortChanged is emitted, though the sorted column's
+    /// index may have changed (sortColumn()). Otherwise a sort is dropped. Throws
+    /// std::invalid_argument, changing nothing, when two columns have the same id (empty ids
+    /// aside).
     TableView& setColumns(std::vector<TableColumn> columns);
-    /// Appends a column (modelColumn npos: its index).
+    /// Appends a column (modelColumn npos: its index). Throws std::invalid_argument, changing
+    /// nothing, when a column already has its id (an empty id aside).
     TableView& addColumn(TableColumn column);
     std::size_t columnCount() const { return columns_.size(); }
     /// Throws std::out_of_range past columnCount().
     const TableColumn& column(std::size_t index) const { return columns_.at(index); }
+    /// The display index of the column with that TableColumn::id; none when there is no such
+    /// column, or for an empty id.
+    std::optional<std::size_t> columnIndex(std::string_view id) const;
+    /// The columns' order, widths, sizing and visibility and the sort, to store and give to
+    /// restoreLayoutState later. Columns without an id are left out.
+    TableLayoutState layoutState() const;
+    /// Applies a stored layout, which may come from another version of the app; never throws for
+    /// what it holds:
+    /// - The columns it names come first, in its order, then the table's others (new ones, and
+    ///   those without an id) in the order they had. Ids the table doesn't have are ignored, and
+    ///   the first entry of a repeated id counts.
+    /// - Each named column gets its width (raised to its min width; one that is not finite is
+    ///   ignored), its sizing (TableColumnState::sizing) and its visibility. When that would
+    ///   leave no column visible, no column's visibility changes.
+    /// - The table is sorted by sortColumn in sortOrder; a column it doesn't have or that is not
+    ///   sortable, or Unsorted, leaves it unsorted.
+    ///
+    /// The signals follow for what changed only, after everything was applied: columnMoved(from,
+    /// to) once per step, columnResized once per column whose width or sizing changed, then
+    /// sortChanged. The table already has its final order when the first columnMoved arrives;
+    /// making the same moves in turn on a copy of the old order gives the new one. A handler
+    /// that changes the order itself, or adds a column, ends the steps.
+    TableView& restoreLayoutState(const TableLayoutState& state);
     /// Sets the column's width (clamped to its min width) and makes it Fixed, so the width is
     /// shown, as a header drag or fitColumn does. Emits columnResized when the width or the
     /// sizing changed. Out of range: ignored.
@@ -489,7 +649,8 @@ public:
     /// Sets the column's width to fit its title and the column's cells in the rows materialised
     /// now (the model's text and icon for the row, or the row's widget's measure), plus the
     /// section padding, and makes it Fixed at that width (it fits once). Reads the model (user
-    /// code) for those rows. Emits columnResized when the width or the sizing changed.
+    /// code) for those rows. Emits columnResized when the width or the sizing changed. Ignored
+    /// while the view is behind its model (ItemView).
     TableView& fitColumn(std::size_t index);
     /// Column `column`'s width as laid out (display index): its sizing's width, a Stretch
     /// column's share, the stretched last column's width. 0 for a hidden or missing column.
@@ -579,6 +740,64 @@ public:
     }
     ///@}
 
+    /// Gives each row a height of its own, in layout units, by its key (the
+    /// model row, sorted or not).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    TableView& setRowHeights(std::function<float(ItemKey)> height) {
+        body_->setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    TableView& refreshRowHeights() {
+        body_->refreshRowHeights();
+        return *this;
+    }
+    /// Measured makes each row as high as its delegate's content needs at the view's width. A table
+    /// row takes its tallest delegate cell, each at its column's width; its text cells do not count.
+    /// A row without such content has rowHeight(). ItemView's class comment has the rules, under
+    /// "Measured rows". It and setRowHeights exclude each other: the last one set wins. Uniform (the
+    /// default) ends Measured, not setRowHeights.
+    ///@{
+    TableView& setRowSizing(RowSizing sizing) {
+        body_->setRowSizing(sizing);
+        return *this;
+    }
+    RowSizing rowSizing() const { return body_->rowSizing(); }
+    ///@}
+
+    /// Editing cells in place (see above): whether the user and beginEdit may edit cells (default
+    /// false); turning it off cancels an open edit.
+    ///@{
+    TableView& setEditable(bool on) { body_->setEditable(on); return *this; }
+    bool editable() const { return body_->editable(); }
+    ///@}
+    /// Whether a double click on an editable cell edits it instead of activating its row (default
+    /// false). It needs setEditable(true) too.
+    ///@{
+    TableView& setEditOnDoubleClick(bool on) { body_->setEditOnDoubleClick(on); return *this; }
+    bool editOnDoubleClick() const { return body_->editOnDoubleClick(); }
+    ///@}
+    /// Opens the editor on the cell of model row `key` in column `column` (a display index) and
+    /// scrolls the cell into view, both ways. An edit already open is committed first. False when
+    /// no edit was started: ItemView::beginEdit's reasons, a column that is hidden or missing, or
+    /// one with a delegate.
+    bool beginEdit(ItemKey key, std::size_t column) { return body_->beginEdit(key, column); }
+    /// ItemView::commitEditor: ends the open edit as Enter does.
+    bool commitEditor() { return body_->commitEditor(); }
+    /// ItemView::cancelEditor: ends the open edit as Escape does.
+    void cancelEditor() { body_->cancelEditor(); }
+    /// Whether an edit is open.
+    bool editing() const { return body_->editing(); }
+
+    /// ItemView::editStarted, with the cell's model row and its column's display index.
+    Signal<ItemKey, std::size_t, TextField&> editStarted;
+    /// ItemView::editEnded, with the cell's model row and its column's display index as it is now
+    /// (the last one it had when the column is gone).
+    Signal<ItemKey, std::size_t, bool> editEnded;
+
     Signal<std::size_t> columnResized;
     Signal<std::size_t, std::size_t> columnMoved;
     Signal<std::size_t, SortOrder> sortChanged;
@@ -622,6 +841,8 @@ private:
     void layoutColumns(float viewportW);
     /// Sets a column's width without a signal; returns whether it changed.
     bool storeWidth(std::size_t index, float width);
+    /// Moves a column and what is kept per column; nothing else (both in range).
+    void rotateColumns(std::size_t from, std::size_t to);
     /// After a width change: lay out again, place the rows' cells.
     void widthsChanged();
     /// After a change of the visible set or order.
@@ -631,8 +852,10 @@ private:
     float naturalWidth() const;
     /// Column `index`'s width before any stretch, as naturalWidth counts it.
     float baseWidth(std::size_t index) const;
-    /// The materialised rows (visible, in range) and their keys, in child order.
-    std::vector<std::pair<const ViewItem*, ItemKey>> materialisedRows() const;
+    /// The materialised rows (visible, in range) and their keys, in child order, in the storage of
+    /// `into`.
+    std::vector<std::pair<const ViewItem*, ItemKey>> materialisedRows(
+        std::vector<std::pair<const ViewItem*, ItemKey>> into = {}) const;
     /// A column's snapshot for measuring its cells (user code may change the columns meanwhile).
     struct CellSource {
         std::uint64_t id = 0;
@@ -650,7 +873,7 @@ private:
     float cellWidth(const CellSource& src, const ViewItem* row, const ViewItem& font, ItemKey key) const;
     /// Marks every FitContent column for a full refit and asks the body for an after-layout step.
     void dropFits();
-    /// The model's rows moved (inserted, removed): fitRows columns refit, the others measure the
+    /// The model's rows shifted (inserted, removed, moved): fitRows columns refit, the others measure the
     /// rows on screen again (growing only).
     void rowsShifted();
     /// Whether a visible FitContent column waits for a full refit.
@@ -670,7 +893,10 @@ private:
     void dropSort();
 
     std::vector<TableColumn> columns_;
-    std::vector<std::uint64_t> ids_;  ///< a column's identity, for its delegate widgets
+    std::vector<std::uint64_t> ids_;  ///< a column's identity within the view (TableColumn::id is the app's)
+    /// The columns' delegates, parallel to columns_: held while one runs, since it may change the
+    /// columns, without a copy of its functions for each row.
+    std::vector<std::shared_ptr<const ItemDelegate>> delegates_;
     std::uint64_t nextId_ = 1;
     bool stretch_ = true;
     bool sortingEnabled_ = true;
@@ -688,6 +914,14 @@ private:
     /// The visible columns (indices into columns_) and their laid-out x and widths.
     std::vector<std::size_t> visible_;
     std::vector<float> xs_, ws_;
+    /// What layoutColumns and refitColumns work with, kept from one layout to the next.
+    struct Share {
+        std::size_t v;  ///< into ws_
+        float weight, floor;
+        bool pinned = false;
+    };
+    std::vector<Share> shares_;
+    std::vector<std::pair<const ViewItem*, ItemKey>> fitRowsKept_;
     TableHeader* header_;
     TableBody* body_;
 };

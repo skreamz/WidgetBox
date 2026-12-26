@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -137,6 +141,77 @@ struct CountingTree : wb::TreeModel {
         return "Item " + std::to_string(item);
     }
     void zero() const { childCountCalls = childCalls = hasChildrenCalls = textCalls = 0; }
+};
+
+// A host's own tree. With `split` it reports a move as a removal and an insertion of the same id.
+// Handlers may change it from any of its signals.
+struct NamedTree : wb::TreeModel {
+    std::unordered_map<ItemKey, std::vector<ItemKey>> kids;
+    std::unordered_map<ItemKey, std::string> names;
+    bool split = false;
+
+    std::size_t childCount(ItemKey parent) const override {
+        const auto it = kids.find(parent);
+        return it == kids.end() ? 0 : it->second.size();
+    }
+    ItemKey child(ItemKey parent, std::size_t index) const override { return kids.at(parent).at(index); }
+    std::string text(ItemKey item, std::size_t) const override { return names.at(item); }
+    std::optional<bool> hasItem(ItemKey key) const override {
+        return key == wb::kRootItem || std::ranges::contains(items(), key);
+    }
+    // Every item, depth first.
+    std::vector<ItemKey> items(ItemKey under = wb::kRootItem) const {
+        std::vector<ItemKey> out;
+        for (std::size_t i = 0; i < childCount(under); ++i) {
+            const ItemKey k = child(under, i);
+            out.push_back(k);
+            const std::vector<ItemKey> below = items(k);
+            out.insert(out.end(), below.begin(), below.end());
+        }
+        return out;
+    }
+
+    std::pair<ItemKey, std::size_t> placeOf(ItemKey item) const {
+        for (const auto& [parent, list] : kids)
+            for (std::size_t i = 0; i < list.size(); ++i)
+                if (list[i] == item) return {parent, i};
+        FAIL("no such item");
+        return {};
+    }
+    ItemKey add(ItemKey parent, std::string name, std::size_t index = wb::Widget::npos) {
+        const ItemKey id = names.size() + 1;
+        names[id] = std::move(name);
+        put(id, parent, std::min(index, kids[parent].size()));
+        return id;
+    }
+    void remove(ItemKey item) {
+        const auto [parent, index] = take(item);
+        childrenRemoved.emit(parent, index, 1);
+    }
+    void move(ItemKey item, ItemKey to, std::size_t index) {
+        const auto [parent, old] = take(item);
+        if (split) childrenRemoved.emit(parent, old, 1);
+        if (hasItem(to) != std::optional<bool>(true)) return;  // a handler removed the new parent
+        index = std::min(index, kids[to].size());
+        if (split) {
+            put(item, to, index);
+            return;
+        }
+        kids[to].insert(kids[to].begin() + static_cast<std::ptrdiff_t>(index), item);
+        childMoved.emit(parent, old, to, index);
+    }
+
+private:
+    std::pair<ItemKey, std::size_t> take(ItemKey item) {
+        const auto place = placeOf(item);
+        std::vector<ItemKey>& list = kids[place.first];
+        list.erase(list.begin() + static_cast<std::ptrdiff_t>(place.second));
+        return place;
+    }
+    void put(ItemKey item, ItemKey parent, std::size_t index) {
+        kids[parent].insert(kids[parent].begin() + static_cast<std::ptrdiff_t>(index), item);
+        childrenInserted.emit(parent, index, 1);
+    }
 };
 
 }  // namespace
@@ -1105,4 +1180,623 @@ TEST_CASE("a host model that cannot tell keeps unshown expansion and dragged key
     f.store->remove(f.A3);
     f.ctx.update(0);
     CHECK(f.tree.isExpanded(f.A3));
+}
+
+TEST_CASE("rows stay findable when an expanding handler changes the model") {
+    // How the children of P come to be read while its rows show, and whose expanding handler
+    // makes the change.
+    struct Read {
+        std::string name;
+        bool insert;  // an item with remembered expansion moves into P, else expand(P, true)
+        std::string from;
+    };
+    const Read reads[] = {{"an insert into P", true, "x"}, {"expand(P, true)", false, "P"}, {"expand(P, true)", false, "c"}};
+    using Id = std::function<ItemKey(const std::string&)>;  // an item by its name
+    struct Change {
+        std::string name;
+        std::function<void(NamedTree&, const Id&)> run;
+        std::string newParent = {};  // of b, when it moves to another shown parent
+    };
+    const Change changes[] = {
+        {"b moves above, into Q", [](NamedTree& m, const Id& id) { m.move(id("b"), id("Q"), 0); }, "Q"},
+        {"b moves above, to the top level", [](NamedTree& m, const Id& id) { m.move(id("b"), wb::kRootItem, 0); }},
+        {"b moves below, into Low", [](NamedTree& m, const Id& id) { m.move(id("b"), id("Low"), 0); }, "Low"},
+        {"b moves within P", [](NamedTree& m, const Id& id) { m.move(id("b"), id("P"), 0); }},
+        {"b is removed", [](NamedTree& m, const Id& id) { m.remove(id("b")); }},
+        {"an insert above, into Q", [](NamedTree& m, const Id& id) { m.add(id("Q"), "new", 0); }},
+        {"an insert above, at the top level", [](NamedTree& m, const Id&) { m.add(wb::kRootItem, "new", 0); }},
+        {"a removal above, from Q", [](NamedTree& m, const Id& id) { m.remove(id("q0")); }},
+        {"a removal above, at the top level", [](NamedTree& m, const Id& id) { m.remove(id("Q")); }},
+        {"an item above moves into P", [](NamedTree& m, const Id& id) { m.move(id("q0"), id("P"), 1); }},
+    };
+    for (const Read& read : reads)
+        for (const Change& change : changes)
+            for (const bool split : {false, true}) {
+                CAPTURE(read.name);
+                CAPTURE(read.from);
+                CAPTURE(change.name);
+                CAPTURE(split);
+                wb::Context ctx;
+                wb::Window& win = ctx.createWindow({.size{300, 80}});  // four rows: the rest scroll
+                auto model = std::make_shared<NamedTree>();
+                model->split = split;
+                const Id id = [&](const std::string& name) {
+                    for (const auto& [k, n] : model->names)
+                        if (n == name) return k;
+                    return wb::kRootItem;
+                };
+                model->add(wb::kRootItem, "Top");
+                model->add(model->add(wb::kRootItem, "Q"), "q0");
+                const ItemKey p = model->add(wb::kRootItem, "P");
+                model->add(p, "a");
+                model->add(model->add(p, "b"), "b0");
+                model->add(model->add(p, "c"), "c0");
+                model->add(model->add(wb::kRootItem, "Low"), "l0");
+                const ItemKey x = model->add(model->add(wb::kRootItem, "Shut"), "x");
+                model->add(x, "x0");
+                TreeView& tree = win.root().add<TreeView>();
+                tree.setRowHeight(20);
+                tree.setSelectionMode(SelectionMode::Multi);
+                tree.setModel(model);
+                for (const char* open : {"Q", "P", "b", "c", "Low", "x"}) tree.expand(id(open));
+                ctx.update(0);
+                REQUIRE(tree.count() == 12);
+
+                bool done = false;
+                tree.onExpanding([&](ItemKey k) {
+                    if (k != id(read.from) || done) return;
+                    done = true;
+                    change.run(*model, id);
+                    // Already on its new row while P is still being read.
+                    if (!change.newParent.empty()) CHECK(tree.parentOf(id("b")) == id(change.newParent));
+                });
+                if (read.insert) {
+                    model->move(x, p, wb::Widget::npos);  // hidden until now: its expansion is remembered
+                } else {
+                    tree.expand(p, true);
+                }
+                REQUIRE(done);
+
+                // What the model shows, walked through the expanded items.
+                std::vector<std::pair<ItemKey, std::size_t>> want;
+                const std::function<void(ItemKey, std::size_t)> walk = [&](ItemKey parent, std::size_t depth) {
+                    for (std::size_t i = 0; i < model->childCount(parent); ++i) {
+                        const ItemKey k = model->child(parent, i);
+                        want.emplace_back(k, depth);
+                        if (tree.isExpanded(k)) walk(k, depth + 1);
+                    }
+                };
+                walk(wb::kRootItem, 0);
+                CHECK(tree.isExpanded(p));
+                REQUIRE(tree.count() == want.size());
+                for (std::size_t i = 0; i < want.size(); ++i) {
+                    const auto [k, depth] = want[i];
+                    CAPTURE(model->names.at(k));
+                    CHECK(tree.keyOfIndex(i) == k);
+                    CHECK(tree.depthOf(k) == depth);
+                    CHECK(tree.parentOf(k) == model->placeOf(k).first);
+                    // Its row can be made current, selected and scrolled to by its key.
+                    CHECK(tree.setCurrent(k));
+                    CHECK(tree.currentIndex() == i);
+                    ItemSelection s;
+                    s.add(k, k);
+                    tree.setSelection(s);
+                    if (tree.currentIndex()) tree.scrollToIndex(*tree.currentIndex());
+                    ctx.update(0);
+                    const ViewItem* item = tree.itemAt(i);
+                    REQUIRE(item);
+                    CHECK(item->text() == model->names.at(k));
+                    CHECK(item->isSelected());
+                    CHECK(item->isCurrent());
+                    CHECK(tree.bounds().intersect(item->bounds()).h == doctest::Approx(20));
+                }
+            }
+}
+
+namespace {
+
+// The tree shows exactly what the model has: the walk through the expanded items, each row found
+// by its key. Empty when it does, else what is wrong.
+std::string disagreement(TreeView& tree, const NamedTree& model) {
+    std::vector<std::pair<ItemKey, std::size_t>> want;
+    const std::function<void(ItemKey, std::size_t)> walk = [&](ItemKey parent, std::size_t depth) {
+        for (std::size_t i = 0; i < model.childCount(parent); ++i) {
+            const ItemKey k = model.child(parent, i);
+            want.emplace_back(k, depth);
+            if (tree.isExpanded(k)) walk(k, depth + 1);
+        }
+    };
+    walk(wb::kRootItem, 0);
+    std::string shown, expected, lookups;
+    for (std::size_t i = 0; i < tree.count(); ++i) shown += std::to_string(*tree.keyOfIndex(i)) + " ";
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        const ItemKey k = want[i].first;
+        expected += std::to_string(k) + " ";
+        if (tree.depthOf(k) != want[i].second || tree.parentOf(k) != model.placeOf(k).first)
+            lookups += std::to_string(k) + " ";
+    }
+    if (shown != expected) return "shown " + shown + "/ model " + expected;
+    if (!lookups.empty()) return "in rows " + shown + "not found by key: " + lookups;
+    return {};
+}
+
+// Random changes to a tree and its model, from outside and from the tree's own signals.
+struct TreeStress {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{200, 100}});
+    TreeView& tree = win.root().add<TreeView>();
+    std::shared_ptr<NamedTree> model = std::make_shared<NamedTree>();
+    std::mt19937_64 rng;
+    int budget = 0;   // the changes handlers may still make in this step
+    int depth = 0;    // of handlers making changes
+    int reading = 0;  // of expanding signals: the item's parent may be half read
+    bool quiet = false;
+    // Lazy: half of the added items hold one "loading" item until their expanding replaces it.
+    bool lazy;
+    std::unordered_set<ItemKey> unread;
+    std::string trace, problem;
+
+    TreeStress(std::uint64_t seed, bool split, bool lazyItems = false) : rng(seed), lazy(lazyItems) {
+        model->split = split;
+        for (int i = 0; i < 12; ++i) add(i < 4 ? wb::kRootItem : anItem(), wb::Widget::npos);
+        tree.setRowHeight(20);
+        tree.setSelectionMode(SelectionMode::Multi);
+        tree.setModel(model);
+        tree.onExpanding([this](ItemKey k) {
+            ++reading;
+            if (unread.erase(k) > 0) load(k);
+            handler("expanding");
+            --reading;
+        });
+        tree.onSelectionChanged([this] { handler("selection"); });
+        tree.onCurrentChanged([this](std::optional<ItemKey>) { handler("current"); });
+        tree.onExpanded([this](ItemKey) { handler("expanded"); });
+        tree.onCollapsed([this](ItemKey) { handler("collapsed"); });
+        ctx.update(0);
+    }
+    std::size_t below(std::size_t n) { return static_cast<std::size_t>(rng() % n); }
+    ItemKey anItem() {
+        const std::vector<ItemKey> all = model->items();
+        return all.empty() ? wb::kRootItem : all[below(all.size())];
+    }
+    void add(ItemKey parent, std::size_t at) {
+        const ItemKey k = model->add(parent, "i", at);
+        // A handler of the insertion may have removed it, or opened it already.
+        if (!lazy || below(2) == 0 || model->hasItem(k) != std::optional<bool>(true) || tree.isExpanded(k)) return;
+        unread.insert(k);
+        model->add(k, "loading");
+    }
+    void load(ItemKey k) {
+        trace += " load(" + std::to_string(k) + ")";
+        for (const ItemKey c : model->items(k))
+            if (model->names.at(c) == "loading" && model->placeOf(c).first == k) {
+                model->remove(c);
+                break;
+            }
+        for (std::size_t n = model->items().size() > 24 ? 0 : below(3); n > 0; --n)
+            if (model->hasItem(k) == std::optional<bool>(true)) add(k, wb::Widget::npos);
+    }
+    void check(const char* where) {
+        if (!problem.empty()) return;
+        std::string d = disagreement(tree, *model);
+        for (std::size_t i = 0; i < tree.count(); ++i)
+            if (const ItemKey k = *tree.keyOfIndex(i); tree.isExpanded(k) && unread.contains(k))
+                d += " open but never announced: " + std::to_string(k);
+        if (!d.empty()) problem = std::string(where) + ": " + d + " after" + trace;
+    }
+    void handler(const char* name) {
+        if (quiet) return;
+        trace += std::string(" <") + name;
+        // Outside a read the rows are complete whenever a handler runs.
+        if (reading == 0) check(name);
+        if (budget > 0 && depth < 3 && below(2) == 0) {
+            --budget;
+            ++depth;
+            change();
+            --depth;
+            if (reading == 0) check("a change in a handler");
+        }
+        trace += ">";
+    }
+    void change() {
+        if (below(50) == 0) {
+            trace += " reset";
+            model->reset.emit();
+            return;
+        }
+        const std::size_t size = model->items().size();
+        std::size_t op = below(12);
+        if (size < 6) op = 0;
+        if (size > 24 && op < 2) op = 2;
+        const ItemKey item = anItem();
+        auto note = [&](const std::string& s) { trace += " " + s; };
+        const std::string name = std::to_string(item);
+        if (op < 2) {
+            const ItemKey parent = below(4) == 0 ? wb::kRootItem : item;
+            const std::size_t at = below(model->childCount(parent) + 1);
+            note("add(" + std::to_string(parent) + "," + std::to_string(at) + ")");
+            add(parent, at);
+        } else if (op == 2) {
+            note("remove(" + name + ")");
+            model->remove(item);
+        } else if (op < 7) {
+            const std::vector<ItemKey> inside = model->items(item);
+            const ItemKey to = below(5) == 0 ? wb::kRootItem : anItem();
+            if (to == item || std::ranges::contains(inside, to)) return;
+            const std::size_t at = below(model->childCount(to) + 1);
+            note("move(" + name + "," + std::to_string(to) + "," + std::to_string(at) + ")");
+            model->move(item, to, at);
+        } else if (op < 9) {
+            const bool all = below(3) == 0;
+            note("expand(" + name + (all ? ",all)" : ")"));
+            tree.expand(item, all);
+        } else if (op == 9) {
+            const bool all = below(3) == 0;
+            note("collapse(" + name + (all ? ",all)" : ")"));
+            tree.collapse(item, all);
+        } else if (tree.count() > 0) {
+            const ItemKey k = *tree.keyOfIndex(below(tree.count()));
+            if (op == 10) {
+                note("current(" + std::to_string(k) + ")");
+                tree.setCurrent(k);
+            } else {
+                note("select(" + std::to_string(k) + ")");
+                ItemSelection s = tree.selection();
+                s.toggle(k);
+                tree.setSelection(s);
+            }
+        }
+    }
+    void step() {
+        trace.clear();
+        budget = 6;
+        change();
+        check("the end of the change");
+        // An update drops the keys of removed items that were not shown.
+        quiet = true;
+        ctx.update(0);
+        quiet = false;
+        check("the update");
+        if (!problem.empty()) return;
+        const std::vector<ItemKey> all = model->items();
+        for (const auto& r : tree.selection().ranges())
+            for (ItemKey k = r.first; k <= r.last; ++k)
+                if (!std::ranges::contains(all, k))
+                    problem = "selected but gone: " + std::to_string(k) + " after" + trace;
+        if (const auto c = tree.current(); c && !std::ranges::contains(all, *c))
+            problem = "current but gone: " + std::to_string(*c) + " after" + trace;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a signal handler that changes the model mid-change leaves the tree on the model's rows") {
+    for (const bool insert : {true, false})      // P is read for an insert, or by expand(P, true)
+        for (const bool split : {false, true})   // how the model reports a move
+            for (int change = 0; change < 4; ++change) {
+                CAPTURE(insert);
+                CAPTURE(split);
+                CAPTURE(change);
+                wb::Context ctx;
+                wb::Window& win = ctx.createWindow({.size{300, 300}});
+                auto model = std::make_shared<NamedTree>();
+                const ItemKey q = model->add(wb::kRootItem, "Q");
+                const ItemKey q0 = model->add(q, "q0");
+                const ItemKey p = model->add(wb::kRootItem, "P");
+                model->add(p, "a");
+                const ItemKey b = model->add(p, "b");
+                const ItemKey c = model->add(p, "c");
+                const ItemKey x = model->add(model->add(wb::kRootItem, "Shut"), "x");
+                model->add(x, "x0");
+                TreeView& tree = win.root().add<TreeView>();
+                tree.setModel(model);
+                for (ItemKey k : {q, p, x}) tree.expand(k);
+                if (change == 1) model->remove(q0);  // Q is empty: the handler takes b out again
+                model->split = split;
+                // A childMoved keeps b's selection and current row, so no signal follows it: there
+                // the selection holds c, which leaves the model as well.
+                const ItemKey selected = split ? b : c;
+                ItemSelection s;
+                s.add(selected, selected);
+                tree.setSelection(s);
+                REQUIRE(tree.setCurrent(b));
+
+                bool moved = false, changed = false;
+                std::string seen;
+                tree.onExpanding([&](ItemKey k) {
+                    if (k != (insert ? x : p) || std::exchange(moved, true)) return;
+                    model->move(b, q, 0);
+                    if (!split) model->remove(c);
+                });
+                auto handler = [&] {
+                    if (!moved || std::exchange(changed, true)) return;
+                    if (change == 0) model->add(q, "new", 0);
+                    if (change == 1 && model->hasItem(b) == std::optional<bool>(true)) model->remove(b);
+                    if (change == 2 && model->hasItem(b) == std::optional<bool>(true)) model->move(b, wb::kRootItem, 0);
+                    if (change == 3) {
+                        tree.collapse(p);
+                        tree.expand(p);
+                        model->add(p, "more", 0);
+                    }
+                };
+                tree.onSelectionChanged(handler).onCurrentChanged([&](std::optional<ItemKey>) { handler(); });
+                if (insert) model->move(x, p, 0);
+                else tree.expand(p, true);
+                REQUIRE(moved);
+                REQUIRE(changed);
+                CHECK(disagreement(tree, *model) == "");
+                ctx.update(0);
+                CHECK(disagreement(tree, *model) == "");
+            }
+}
+
+TEST_CASE("random changes from the tree's own signals keep its rows on the model") {
+    for (const bool lazy : {false, true})
+        for (const bool split : {false, true}) {
+            CAPTURE(lazy);
+            CAPTURE(split);
+            TreeStress t(20261225, split, lazy);
+            for (int i = 0; i < 1500 && t.problem.empty(); ++i) t.step();
+            CHECK(t.problem == "");
+        }
+}
+
+namespace {
+
+// A TreeStore filled as it opens: an unread folder holds one "loading" item, which its expanding
+// handler replaces by `wide` folders, or by leaves on the last of `levels` levels.
+struct LazyFolders {
+    int wide;
+    bool noisy = false;  // each load also adds a top-level item
+    std::shared_ptr<wb::TreeStore> store = std::make_shared<wb::TreeStore>();
+    std::unordered_map<ItemKey, int> unread;  // folder -> the levels from it down
+    std::unordered_map<ItemKey, int> announced;
+    int loads = 0;
+    ItemKey root;
+
+    LazyFolders(int width, int levels) : wide(width), root(folder(wb::kRootItem, levels)) {}
+    ItemKey folder(ItemKey parent, int levels) {
+        const ItemKey id = store->add(parent, "folder");
+        store->add(id, "loading");
+        unread[id] = levels;
+        return id;
+    }
+    void expanding(ItemKey k) {
+        ++announced[k];
+        const auto it = unread.find(k);
+        if (it == unread.end()) return;
+        const int levels = it->second;
+        unread.erase(it);
+        ++loads;
+        store->remove(store->child(k, 0));
+        if (noisy) store->add(wb::kRootItem, "note", std::nullopt, 0);
+        for (int i = 0; i < wide; ++i) {
+            if (levels > 1) folder(k, levels - 1);
+            else store->add(k, "leaf");
+        }
+    }
+};
+
+}  // namespace
+
+TEST_CASE("expanding everything loads every folder of a lazy model once") {
+    struct Size {
+        int wide, levels, folders;
+    };
+    for (const Size size : {Size{3, 3, 13}, Size{2, 4, 15}, Size{10, 3, 111}})
+        for (const int kind : {0, 1, 2, 3}) {
+            const bool open = (kind & 1) != 0;   // the root folder is expanded first
+            const bool noisy = (kind & 2) != 0;  // every load makes the tree read again
+            CAPTURE(size.wide);
+            CAPTURE(open);
+            CAPTURE(noisy);
+            wb::Context ctx;
+            wb::Window& win = ctx.createWindow({.size{300, 200}});
+            TreeView& tree = win.root().add<TreeView>();
+            LazyFolders lazy(size.wide, size.levels);
+            lazy.noisy = noisy;
+            tree.setModel(lazy.store);
+            tree.onExpanding([&](ItemKey k) { lazy.expanding(k); });
+            std::unordered_map<ItemKey, int> expanded;
+            tree.onExpanded([&](ItemKey k) { ++expanded[k]; });
+            if (open) {
+                tree.expand(lazy.root);
+                CHECK(lazy.loads == 1);
+                lazy.announced.clear();
+            }
+            tree.expand(lazy.root, true);
+            CHECK(lazy.loads == size.folders);
+            CHECK(lazy.unread.empty());
+            CHECK(lazy.announced.size() == static_cast<std::size_t>(size.folders));
+            CHECK(expanded.size() == static_cast<std::size_t>(size.folders));
+            for (const auto& [k, n] : lazy.announced) {
+                CHECK(n == 1);
+                CHECK(expanded[k] == 1);
+                CHECK(tree.isExpanded(k));
+            }
+            int loading = 0, folders = 0;
+            for (std::size_t i = 0; i < tree.count(); ++i) {
+                const std::string text = lazy.store->text(*tree.keyOfIndex(i), 0);
+                loading += text == "loading";
+                folders += text == "folder";
+            }
+            CHECK(loading == 0);
+            CHECK(folders == size.folders);
+        }
+}
+
+TEST_CASE("an expand of a model whose handlers add items for ever ends") {
+    for (const bool front : {false, true}) {  // where each handler adds two folders to P
+        CAPTURE(front);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        TreeView& tree = win.root().add<TreeView>();
+        auto model = std::make_shared<NamedTree>();
+        const ItemKey p = model->add(wb::kRootItem, "P");
+        std::vector<ItemKey> first;
+        for (int i = 0; i < 8; ++i) {
+            first.push_back(model->add(p, "folder"));
+            model->add(first.back(), "leaf");
+        }
+        tree.setModel(model);
+        std::unordered_map<ItemKey, int> announced;
+        int calls = 0;
+        tree.onExpanding([&](ItemKey k) {
+            ++announced[k];
+            if (++calls > 1000) return;  // it did not end
+            for (int i = 0; i < 2; ++i) model->add(model->add(p, "folder", front ? 0 : wb::Widget::npos), "leaf");
+        });
+        tree.expand(p, true);
+        CHECK(calls < 50);
+        CHECK(disagreement(tree, *model) == "");
+        // The folders there from the start are open; one added later is open only if announced.
+        for (const ItemKey k : first) CHECK(tree.isExpanded(k));
+        std::size_t collapsed = 0;
+        for (const ItemKey k : model->items(p)) {
+            if (tree.isExpanded(k)) CHECK(announced[k] == 1);
+            else if (model->childCount(k) > 0) ++collapsed;
+        }
+        CHECK(collapsed > 0);
+        // A collapsed one opens as usual.
+        ctx.update(0);
+        CHECK(disagreement(tree, *model) == "");
+        for (const ItemKey k : model->items(p))
+            if (!tree.isExpanded(k) && model->childCount(k) > 0) {
+                tree.expand(k);
+                CHECK(announced[k] == 1);
+                CHECK(tree.isExpanded(k));
+                break;
+            }
+    }
+}
+
+TEST_CASE("remembered items that keep arriving during a read end up collapsed, not open unannounced") {
+    for (const bool reset : {false, true}) {  // read by a reset, or by expand(P)
+        CAPTURE(reset);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 400}});
+        TreeView& tree = win.root().add<TreeView>();
+        auto model = std::make_shared<NamedTree>();
+        const ItemKey p = model->add(wb::kRootItem, "P");
+        const ItemKey a = model->add(p, "a");
+        model->add(a, "a0");
+        const ItemKey shut = model->add(wb::kRootItem, "Shut");
+        std::vector<ItemKey> hidden;
+        for (int i = 0; i < 8; ++i) {
+            hidden.push_back(model->add(shut, "h"));
+            model->add(hidden.back(), "h0");
+        }
+        tree.setModel(model);
+        for (const ItemKey k : hidden) tree.expand(k);
+        tree.expand(a);
+        if (reset) tree.expand(p);
+        ctx.update(0);
+        std::unordered_map<ItemKey, int> announced;
+        std::vector<ItemKey> collapsed;
+        std::size_t next = 0;
+        tree.onExpanding([&](ItemKey k) {
+            ++announced[k];
+            if (k != p && next < hidden.size()) model->move(hidden[next++], p, wb::Widget::npos);
+        });
+        tree.onCollapsed([&](ItemKey k) {
+            CHECK(disagreement(tree, *model) == "");
+            collapsed.push_back(k);
+        });
+        if (reset) model->reset.emit();
+        else tree.expand(p);
+        CHECK(disagreement(tree, *model) == "");
+        CHECK(tree.isExpanded(a));
+        std::vector<ItemKey> shutNow;
+        for (const ItemKey k : hidden)
+            if (model->placeOf(k).first == p) {
+                CHECK(tree.isExpanded(k) == (announced[k] > 0));
+                if (!tree.isExpanded(k)) shutNow.push_back(k);
+            }
+        CHECK(!shutNow.empty());
+        CHECK(collapsed == shutNow);
+        ctx.update(0);
+        for (const ItemKey k : shutNow) {
+            REQUIRE(tree.setCurrent(k));
+            const ViewItem* row = tree.itemAt(*tree.currentIndex());
+            REQUIRE(row);
+            CHECK(row->branch() == ViewItem::Branch::Collapsed);
+        }
+    }
+}
+
+TEST_CASE("an item its own expanding handler removes while it is hidden is not expanded") {
+    struct Bare : NamedTree {  // notes the items asked for that it does not have
+        mutable std::vector<ItemKey> asked;
+        mutable bool looking = false;
+        std::size_t childCount(ItemKey parent) const override {
+            if (!looking) {
+                looking = true;
+                if (hasItem(parent) != std::optional<bool>(true)) asked.push_back(parent);
+                looking = false;
+            }
+            return NamedTree::childCount(parent);
+        }
+    };
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& tree = win.root().add<TreeView>();
+    const auto model = std::make_shared<Bare>();
+    const ItemKey top = model->add(wb::kRootItem, "top");
+    const ItemKey mid = model->add(top, "mid");
+    const ItemKey low = model->add(mid, "low");
+    model->add(low, "leaf");
+    tree.setModel(model);
+    ctx.update(0);
+    std::vector<ItemKey> expanding, expanded;
+    std::function<void(ItemKey)> then;
+    tree.onExpanding([&](ItemKey k) {
+        expanding.push_back(k);
+        if (then) then(k);
+    });
+    tree.onExpanded([&](ItemKey k) { expanded.push_back(k); });
+    SUBCASE("by its own handler") {
+        then = [&](ItemKey k) {
+            if (k == mid) model->remove(mid);
+        };
+        tree.expand(mid, true);
+        CHECK(expanding == std::vector<ItemKey>{mid});
+        CHECK(expanded.empty());
+        CHECK_FALSE(tree.isExpanded(mid));
+    }
+    SUBCASE("with the item above it") {
+        then = [&](ItemKey k) {
+            if (k == mid) model->remove(top);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded.empty());
+        CHECK_FALSE(tree.isExpanded(mid));
+    }
+    SUBCASE("by a descendant's handler") {
+        then = [&](ItemKey k) {
+            if (k == low) model->remove(mid);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded.empty());
+        CHECK_FALSE(tree.isExpanded(mid));
+        CHECK_FALSE(tree.isExpanded(low));
+    }
+    SUBCASE("moved instead") {
+        model->split = false;
+        then = [&](ItemKey k) {
+            if (k == mid) model->move(mid, wb::kRootItem, 0);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded == std::vector<ItemKey>{mid, low});
+        CHECK(tree.isExpanded(mid));
+    }
+    SUBCASE("taken out and put back") {
+        model->split = true;
+        then = [&](ItemKey k) {
+            if (k == mid) model->move(mid, top, 0);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded == std::vector<ItemKey>{mid, low});
+    }
+    CHECK(model->asked.empty());
+    ctx.update(0);
 }

@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <optional>
 
+#include "access_map.hpp"
+#include "access_map_desktop.hpp"
 #include "access_text.hpp"
 #include "utf8_decode.hpp"
 
@@ -209,13 +211,14 @@ const char* textMethod(DBusMessage* call, std::string_view member, const TextCal
 
 // SetTextContents is a SetText; InsertText and DeleteText are a SetText of the edited value (not
 // on a password field, whose value the node does not hold; a DeleteText of an empty span posts
-// nothing and answers true). The clipboard is out of reach of the bridge thread (a reader copies
+// nothing and answers true). A node whose SetText replaces a text the client cannot read lists no
+// EditableText (atspiInterfaces). The clipboard is out of reach of the bridge thread (a reader copies
 // through its own): CutText and PasteText answer false, CopyText (no out argument) an empty reply.
 const char* editableTextMethod(DBusMessage* call, std::string_view member, const TextCall& t, dbus::Writer& w) {
     dbus::Reader r(call);
-    const bool canSet = t.info.actions.has(AccessAction::SetText);
+    const bool canSet = shownTextActions(t.info).has(AccessAction::SetText);
     const bool canEdit = canSet && !t.info.states.password;
-    const std::string_view value = t.info.value;
+    const std::string_view value = editableValue(t.info);
     if (member == "SetTextContents") {
         std::string_view text;
         if (!r.readString(text)) return kErrInvalidArgs;

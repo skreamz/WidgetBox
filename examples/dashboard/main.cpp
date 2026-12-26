@@ -643,16 +643,17 @@ void Dashboard::buildCards() {
         return m->rows()[a].cents < m->rows()[b].cents;
     };
     table_->setColumns({
-        {.title = "Time", .less = byId, .sizing = wb::ColumnSizing::FitContent},
-        {.title = "Event", .sizing = wb::ColumnSizing::FitContent},
-        {.title = "Account", .sizing = wb::ColumnSizing::Stretch},
-        {.title = "Region", .sizing = wb::ColumnSizing::Stretch},
-        {.title = "Amount", .align = wb::Align::End, .less = byAmount, .sizing = wb::ColumnSizing::FitContent},
+        {.title = "Time", .less = byId, .sizing = wb::ColumnSizing::FitContent, .id = "time"},
+        {.title = "Event", .sizing = wb::ColumnSizing::FitContent, .id = "event"},
+        {.title = "Account", .sizing = wb::ColumnSizing::Stretch, .id = "account"},
+        {.title = "Region", .sizing = wb::ColumnSizing::Stretch, .id = "region"},
+        {.title = "Amount", .align = wb::Align::End, .less = byAmount, .sizing = wb::ColumnSizing::FitContent,
+         .id = "amount"},
     });
     table_->setScrollbarGutter(wb::ScrollbarGutter::Stable);
     events_->sync(metrics_.events());
     table_->setModel(events_);
-    table_->setSort(0, wb::SortOrder::Descending);
+    table_->setSort(table_->columnIndex("time").value(), wb::SortOrder::Descending);
     table_->body().setAccessibleName("Recent events");  // the body is the table's accessibility node
     // A table has no height of its own (it scrolls): it asks for room for six rows at the
     // current font scale, and fills the card when its row of cards is taller.
@@ -899,7 +900,7 @@ std::string Dashboard::check(std::uint64_t frames) {
         return "the event table shows " + std::to_string(table_->body().count()) + " rows, not " +
                std::to_string(rows);
     if (rows < dashboard::kOpeningEvents) return "the event table lost its opening rows";
-    if (table_->sortColumn() != std::optional<std::size_t>(0) || table_->sortOrder() != wb::SortOrder::Descending)
+    if (table_->sortColumn() != table_->columnIndex("time") || table_->sortOrder() != wb::SortOrder::Descending)
         return "the event table is not sorted by time, newest first";
     for (std::size_t i = 0; i + 1 < rows; ++i) {
         const std::optional<wb::ItemKey> a = table_->body().keyOfIndex(i), b = table_->body().keyOfIndex(i + 1);

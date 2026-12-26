@@ -185,6 +185,7 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
         out.value.clear();
         out.valueRevision = 0;
     }
+    out.editText.reset();
     out.range.reset();
     out.states = AccessStates{};
     out.actions = AccessActions{};
