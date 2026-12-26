@@ -2,6 +2,7 @@
 #include "widgetbox/item_view.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -1405,16 +1406,29 @@ void ItemView::emitChanges(bool selChanged, bool currentMoved) {
     Window* const win = window();
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
+    std::exception_ptr thrown;
     if (selChanged) {
-        selectionChanged.emit();
-        if (gone(win)) return;
+        try {
+            selectionChanged.emit();
+        } catch (...) {
+            thrown = std::current_exception();  // rethrown below: currentChanged is still owed
+        }
     }
-    if (!curChanged) return;
     // A selectionChanged handler may have moved it (and announced it) already.
-    const std::optional<ItemKey> after = current();
-    if (after != now && after == announcedCurrent_) return;
-    announcedCurrent_ = after;
-    currentChanged.emit(after);
+    if (const std::optional<ItemKey> after = current();
+        curChanged && !(selChanged && gone(win)) && (after == now || after != announcedCurrent_)) {
+        announcedCurrent_ = after;
+        if (!thrown) {
+            currentChanged.emit(after);
+            return;
+        }
+        try {
+            currentChanged.emit(after);
+        } catch (...) {
+            if (Context* c = context()) c->deferError(std::current_exception());  // the first one is thrown here
+        }
+    }
+    if (thrown) std::rethrow_exception(thrown);
 }
 
 void ItemView::AnnounceHold::announce() {
