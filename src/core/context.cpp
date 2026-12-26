@@ -933,8 +933,8 @@ void Context::applyFollowedTheme() {
 // anchor back into view keeps its popup open; the others close (their `closed` handlers run in
 // this dispatch scope). The windows those handlers leave layout-dirty get one more round, so
 // what they changed is laid out before the paint; marks made there wait for the next update.
-// A throwing hook propagates: the hooks after it in its round are dropped, round 2 does not run,
-// and the marks wait for the next update's layout.
+// A throwing hook propagates: round 2 does not run, and the hooks after it in its round, like the
+// marks, wait for the next update's layout.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     // Window destruction is deferred by the guard, so every window listed stays alive.
@@ -968,8 +968,19 @@ void Context::layoutWindows() {
             // its children before calling Widget::arrange).
             if (due.size() > 1) std::ranges::stable_sort(due, Widget::treeOrderLess);
             for (Widget* x : due) x->resizeQueued_ = false;
-            for (Widget* x : due)
-                if (!x->dying_ && !removalPending(*x) && x->window_ == w) x->emitResized();
+            std::size_t i = 0;
+            try {
+                for (; i < due.size(); ++i)
+                    if (Widget* x = due[i]; !x->dying_ && !removalPending(*x) && x->window_ == w) x->emitResized();
+            } catch (...) {
+                // Those after it are owed still, before what was queued meanwhile.
+                for (std::size_t k = due.size(); k-- > i + 1;) {
+                    if (due[k]->window_ != w || due[k]->resizeQueued_) continue;
+                    due[k]->resizeQueued_ = true;
+                    w->resizedQueue_.insert(w->resizedQueue_.begin(), due[k]);
+                }
+                throw;
+            }
         }
         for (Window* w : ws) {
             // The two lists trade places, so both keep their capacity.
@@ -977,8 +988,21 @@ void Context::layoutWindows() {
             due.clear();
             due.swap(w->afterLayout_);
             if (first && !due.empty() && std::ranges::find(hooked, w) == hooked.end()) hooked.push_back(w);
-            for (Widget* x : due)
-                if (!x->dying_ && !removalPending(*x)) x->afterLayout();
+            std::size_t i = 0;
+            try {
+                for (; i < due.size(); ++i)
+                    if (Widget* x = due[i]; !x->dying_ && !removalPending(*x)) x->afterLayout();
+            } catch (...) {
+                // Those after it are owed still, before what was asked for meanwhile, in the window
+                // they are in now.
+                for (std::size_t k = due.size(); k-- > i + 1;) {
+                    if (!due[k]->window_) continue;
+                    std::vector<Widget*>& to = due[k]->window_->afterLayout_;
+                    std::erase(to, due[k]);
+                    to.insert(due[k]->window_ == w ? to.begin() : to.end(), due[k]);
+                }
+                throw;
+            }
         }
     };
     checkFonts();

@@ -8,11 +8,14 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
@@ -561,4 +564,107 @@ TEST_CASE("a state set from afterLayout without an invalidation is styled in the
     probe.ask();
     ctx.update(0);
     CHECK(probe.style().background.r == 200);
+}
+
+TEST_CASE("the hooks after one that throws run on the next update") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 200}});
+    wb::Window& other = ctx.createWindow({.size = {200, 200}});
+    auto& col = win.root().add<wb::Column>();
+    Leaf* l[4];
+    for (Leaf*& x : l) x = &col.add<Leaf>();
+    Leaf& far = other.root().add<Leaf>();
+    ctx.update(0);
+    std::vector<int> ran;
+    std::function<void()> first;
+    for (int i = 0; i < 4; ++i) {
+        l[i]->after = [&, i](Leaf&) {
+            ran.push_back(i);
+            if (i == 1 && std::exchange(first, nullptr)) throw std::runtime_error("hook");
+        };
+    }
+    far.after = [&](Leaf&) { ran.push_back(9); };
+    const auto ask = [&] {
+        first = [] {};
+        for (Leaf* x : l) x->ask();
+        far.ask();
+    };
+    SUBCASE("each once, in order") {
+        ask();
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        CHECK(ran == std::vector<int>{0, 1});
+        ctx.update(0);
+        CHECK(ran == std::vector<int>{0, 1, 2, 3, 9});
+        ctx.update(0);
+        CHECK(ran.size() == 5);
+    }
+    SUBCASE("asked again meanwhile") {
+        ask();
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        l[3]->ask();
+        l[0]->ask();
+        ctx.update(0);
+        CHECK(ran == std::vector<int>{0, 1, 2, 3, 0, 9});
+    }
+    SUBCASE("one destroyed meanwhile") {
+        ask();
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        l[2]->remove(wb::Transition::Immediate);
+        ctx.update(0);
+        CHECK(ran == std::vector<int>{0, 1, 3, 9});
+    }
+    SUBCASE("one removed by the hook that throws") {
+        l[1]->after = [&](Leaf&) {
+            ran.push_back(1);
+            if (!std::exchange(first, nullptr)) return;
+            l[2]->remove(wb::Transition::Immediate);
+            throw std::runtime_error("hook");
+        };
+        ask();
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        ctx.update(0);
+        CHECK(ran == std::vector<int>{0, 1, 3, 9});
+    }
+    SUBCASE("one moved to another window by the hook that throws") {
+        l[1]->after = [&](Leaf&) {
+            ran.push_back(1);
+            if (!std::exchange(first, nullptr)) return;
+            l[3]->moveTo(other.root());
+            throw std::runtime_error("hook");
+        };
+        ask();
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        ctx.update(0);
+        CHECK(ran == std::vector<int>{0, 1, 2, 9, 3});
+    }
+}
+
+TEST_CASE("one list that throws while it binds does not leave another showing old rows") {
+    for (const bool swap : {false, true}) {
+        CAPTURE(swap);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size = {300, 200}});
+        auto& row = win.root().add<wb::Row>();
+        const auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>(50, "x"));
+        auto& a = row.add<wb::ListView>();
+        auto& b = row.add<wb::ListView>();
+        for (wb::ListView* v : {&a, &b}) {
+            v->layout().stretch = 1;
+            v->setRowHeight(20);
+        }
+        bool boom = false;
+        a.setDelegate({[](wb::ViewItem& i) -> wb::Widget& { return i.add<Leaf>(); },
+                       [&](wb::ViewItem&, wb::Widget&) {
+                           if (std::exchange(boom, false)) throw std::runtime_error("app");
+                       }});
+        (swap ? b : a).setModel(model);
+        (swap ? a : b).setModel(model);
+        ctx.update(0);
+        boom = true;
+        model->commitEdit(0, 0, "new");
+        CHECK_THROWS_AS(ctx.update(0), std::runtime_error);
+        ctx.update(0);
+        REQUIRE(b.itemAt(0));
+        CHECK(b.itemAt(0)->text() == "new");
+    }
 }
