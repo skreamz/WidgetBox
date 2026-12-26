@@ -32,6 +32,7 @@ class TextField;
 /// @cond WB_INTERNAL
 namespace detail {
 class ItemEditor;
+struct ItemHeights;
 }  // namespace detail
 /// @endcond
 
@@ -196,7 +197,9 @@ struct ItemDelegate {
 /// The base of the virtualized data views (ListView, TreeView, TableBody, GridView): a
 /// ScrollArea whose rows are pooled ViewItem widgets. Only the rows in the viewport plus
 /// kOverscan on each side are materialised; scrolling rebinds them to other rows. All rows have
-/// one height (rowHeight()), unless a subclass places its items otherwise (itemBox: a grid).
+/// one height (rowHeight()), unless the app gives each row its own (ListView, TreeView and
+/// TableView: setRowHeights, see "Rows of different heights") or a subclass places its items
+/// otherwise (itemBox: a grid).
 ///
 /// Binding (user code: the model and the delegate) never runs in measure or arrange. arrange
 /// places the items already bound to rows in range at their itemBox, puts the others outside
@@ -220,7 +223,40 @@ struct ItemDelegate {
 ///
 /// Precision: rows are placed at index * rowHeight() in float layout units, exact for the 100000
 /// rows the views are built for; past about 4 x 10^5 rows of 20 units (2^23 units) positions
-/// lose sub-unit precision (variable and very large row counts are out of scope).
+/// lose sub-unit precision (very large row counts are out of scope). Rows of different heights
+/// are summed in double and placed relative to the view, but the scroll offset is a float, so the
+/// same limit holds for how finely such a list scrolls.
+///
+/// Rows of different heights (setRowHeights of ListView, TreeView and TableView; off by default).
+/// The app's function gives the height of a row, in layout units, for its key.
+/// - It is asked once for every row, after the next layout and before that update paints, and the
+///   answers are remembered. It is asked again for rows whose data changed (rowsChanged,
+///   itemChanged), for rows that are new, and for all of them after a model reset, a model signal
+///   the view missed, refreshRowHeights and another setRowHeights. A removal, a move, a sort and a
+///   tree's collapse and expansion ask for no row whose height is known: heights stay with their
+///   rows. (A tree forgets those of collapsed items when items were removed and the model does not
+///   answer TreeModel::hasItem.) Until a new row's height is known it has rowHeight(), and a
+///   changed row the one it had.
+/// - An answer that is not finite, not positive or above 1,000,000 counts as rowHeight(), and
+///   follows it.
+/// - The first visible row stays where it is when the rows above it change (their heights,
+///   inserts, removals, moves): the offset moves with them in the same update, without an
+///   animation, and scrolled is emitted. When that row is itself removed the next one starts the
+///   view, and when it is moved the next visible one that is not stays in place. A view at the top
+///   (offset 0) stays there. A sort by the user or the app, a reset and setScrollOffset keep the
+///   offset instead.
+/// - PageDown goes to the last row that fits in the view wholly together with the current one, at
+///   least one row on; PageUp does the same upwards. rowHeight() stays the uniform height, which
+///   setVisibleRows counts in.
+/// - scrollToIndex and setScrollOffset asked for before the heights are known are carried out
+///   with the real ones.
+/// - The function is user code, run from afterLayout() only: never in a layout, while the view is
+///   behind its model, or in the middle of a change. It should only answer. If it changes the
+///   model, its answer still goes to the row it was asked for (changes it makes to that row do not
+///   ask again) and the others are asked for as they are then. If it removes the view or calls
+///   setRowHeights, its answer is dropped and it is not called again. If it throws, that row
+///   counts as rowHeight() until it changes, the exception comes out of Context::update(), and the
+///   rows after it are asked for in the next update.
 ///
 /// Model changes (the protected items* calls, made by a subclass's model handlers) keep books
 /// and ask for a layout; rows rebind in the next afterLayout(). The view is a single focusable
@@ -246,8 +282,8 @@ struct ItemDelegate {
 ///   and neither does the tap that stops a fling. A tap whose Down had clicks == 2 activates.
 /// - Keys, while the view itself has focus: Up/Down (and the D-pad) move the current row (from
 ///   no current row: the first), Home/End, PageUp/PageDown by max(1, floor(viewport / row
-///   height) - 1) rows; plain moves select the row, Shift extends from the anchor (Multi),
-///   Primary moves the current row only (Multi). Up/Down are consumed whenever the view has rows.
+///   height) - 1) rows (rows of different heights: see below); plain moves select the row, Shift
+///   extends from the anchor (Multi), Primary moves the current row only (Multi). Up/Down are consumed whenever the view has rows.
 ///   Space selects the current row, Primary+Space toggles it (Multi), Primary+A selects every
 ///   row (Multi). Enter and gamepad A emit activated for the current row. The Menu key and
 ///   Shift+F10 open the context menu at the current row's bottom-left (clamped into the
@@ -498,8 +534,9 @@ public:
     /// A fixed row height (0, the default: derived from the row style). Non-finite or negative
     /// values count as 0.
     ItemView& setRowHeight(float h);
-    /// The effective row height: the fixed one, else the row style's font line height (at least
-    /// kIconSize) plus its vertical padding.
+    /// The effective uniform row height: the fixed one, else the row style's font line height (at
+    /// least kIconSize) plus its vertical padding. With setRowHeights, the height of a row whose
+    /// own is not known or not usable.
     float rowHeight() const;
     /// The rows the view's natural height shows (0, the default: the content's measure, every
     /// row). With rows > 0 its measure is that many rows at the current row height (so it grows
@@ -792,9 +829,45 @@ protected:
         ItemView* view_;
     };
 
+    /// Rows of different heights (see the class comment), for the views that offer them. An empty
+    /// function makes the rows uniform again.
+    ///@{
+    void setRowHeights(std::function<float(ItemKey)> height);
+    /// Asks for every row's height again; nothing while the rows are uniform.
+    void refreshRowHeights();
+    ///@}
+    /// For a subclass that applies the model's changes itself. None runs user code, and all do
+    /// nothing while the rows are uniform.
+    ///@{
+    /// The data of the rows [first, first + n) changed: their heights are asked for again
+    /// (applyRowChange calls it for a Changed).
+    void rowHeightsChanged(std::size_t first, std::size_t n);
+    /// The same for the rows whose keys are in [first, first + n), wherever a sort puts them: the
+    /// view keeps the place of the first visible row that is not one of them.
+    void keyHeightsChanged(ItemKey first, std::uint64_t n);
+    /// The rows [first, first + n) are about to move (an itemsReordered follows): the view keeps
+    /// the place of the first visible row that is not one of them. itemsMoved calls it.
+    void rowsWillMove(std::size_t first, std::size_t n);
+    /// The rows are about to be sorted afresh: the scroll offset stays, not the first visible row.
+    void keepScrollOffset();
+    /// The rows [first, first + n) are about to leave (an itemsRemoved follows) while the model
+    /// keeps their items: their heights are remembered for when they show again.
+    void keepRowHeights(std::size_t first, std::size_t n);
+    /// The data of an item that has no row changed: forgets its remembered height.
+    void forgetKeptHeight(ItemKey key);
+    /// Items were removed from the model: remembered heights are not used until pruneKeptHeights.
+    void doubtKeptHeights();
+    /// Whether the subclass is reading its rows from the model, those shown standing for the old
+    /// ones: their heights are not asked for meanwhile. Default false.
+    virtual bool readingRows() const { return false; }
+    /// Forgets the remembered heights of the items that `has` says are gone (user code: the
+    /// model), or all of them without `has`.
+    void pruneKeptHeights(const std::function<bool(ItemKey)>& has);
+    ///@}
+
     /// The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
     /// height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
-    /// first one), so it resolves no style per call.
+    /// first one), so it resolves no style per call. With setRowHeights the height is the rows' sum.
     virtual Size contentExtent(Size viewport) const;
     /// The content height that shows `rows` rows (setVisibleRows, rows > 0) for a content width,
     /// after a measure (it reads the cached row height). Default rows * rowHeight().
@@ -829,6 +902,8 @@ protected:
     void userScrolled() override { reveal_.reset(); }
     /// setScrollOffset drops a pending scrollToIndex.
     void dropPendingReveals() override { reveal_.reset(); }
+    /// setScrollOffset: that offset stays, not the first visible row (setRowHeights).
+    void offsetRequested() override;
     void afterLayout() override;
     void focusChanged(bool gained) override;
     void focusWithinChanged(bool inside) override;
@@ -970,8 +1045,8 @@ private:
     std::pair<std::size_t, std::size_t> realisedRows() const;
     /// The accessibility parts per row: 1 + accessibilityCells().
     std::size_t partsPerRow() const { return 1 + accessibilityCells(); }
-    /// Where items out of range wait: 1 unit above the viewport.
-    Rect outsideRect() const;
+    /// Where items out of range wait, `h` high (0: the uniform height): 1 unit above the viewport.
+    Rect outsideRect(float h = 0) const;
     /// Binds the missing rows, parks the rest, trims the pool, places the items.
     void bindRows();
     void bindOne(ViewItem& item, std::size_t index);
@@ -1073,6 +1148,38 @@ private:
     /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
     /// and ends the edit of one that has none.
     bool followCheck_ = false;
+
+    // ---- Rows of different heights (item_view_heights.cpp) ----
+    /// Row `index`'s height: its own, or the uniform one of the last layout.
+    float heightOf(std::size_t index) const;
+    /// rh_ is rowHeight() from here on, for the plain rows too.
+    void useRowHeight();
+    /// The row PageDown (or PageUp) goes to from the current one, with rows of different heights.
+    std::size_t pageTarget(bool down) const;
+    /// The row at a window y, with rows of different heights; none above or below them all.
+    std::optional<std::size_t> rowAtHeight(float y, Rect contentBox) const;
+    /// Every change of the heights starts here: takes the first visible row, as of the last
+    /// layout, as what stays in place, unless there is something already.
+    void takeAnchor();
+    /// The first visible row whose number `moves` does not name is what stays in place; the offset
+    /// is when there is none.
+    void passAnchor(const std::function<bool(std::size_t)>& moves);
+    /// Moves the offset the next arrange applies to where the anchor is now.
+    void applyAnchor();
+    /// After that arrange: the anchor has done its work once every height is known.
+    void settleAnchor();
+    /// The books' part of itemsInserted, itemsRemoved, itemsReordered and itemsReset: called where
+    /// count_ changes, with the keys (keyAt) already the new ones. No user code.
+    void heightsInserted(std::size_t first, std::size_t n);
+    void heightsRemoved(std::size_t first, std::size_t n);
+    void heightsReordered();
+    void heightsReset();
+    /// The answer for row i (none: it threw).
+    void answerHeight(std::size_t i, std::optional<float> height);
+    /// From afterLayout: asks for the due heights (user code) and places the rows again, so they
+    /// are bound where they belong in this update.
+    void askHeights();
+    std::shared_ptr<detail::ItemHeights> heights_;  ///< null: uniform rows, and nothing per row
 
     // ---- Following the model (item_view_model.cpp) ----
     using Emissions = std::array<std::shared_ptr<detail::EmissionCounts>, 5>;
@@ -1223,7 +1330,7 @@ private:
     std::vector<ViewItem*> pool_;  ///< every item, bound or parked
     std::size_t count_ = 0;
     float fixedRowHeight_ = 0;
-    float rh_ = 0;  ///< the row height of the last measure or arrange
+    float rh_ = 0;  ///< the uniform row height of the last measure or arrange
     float visibleRows_ = 0;     ///< setVisibleRows (0: the content's measure)
     float measuredWidth_ = 0;   ///< the content width measureContent last sized the rows for
     ItemDelegate delegate_;

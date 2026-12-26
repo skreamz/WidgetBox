@@ -97,6 +97,7 @@ void TableBody::applyRowChange(const RowChange& c, bool more) {
         modelReset();
         return;
     }
+    if (sorted_ && c.kind == ModelSignal::Changed) keyHeightsChanged(c.first, c.n);
     const bool changed = bookRowChange(c);
     if (!sorted_) {
         ItemView::applyRowChange(c, more);
@@ -697,6 +698,7 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
     if (sortOrder_ != SortOrder::Unsorted && keep == npos) {
         sortId_ = 0;
         sortOrder_ = SortOrder::Unsorted;
+        body_->keepScrollOffset();
         body_->unsortRows();
     }
     body_->noteEditColumn();
@@ -711,8 +713,12 @@ TableView& TableView::setColumns(std::vector<TableColumn> columns) {
     structureChanged();
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    if (keep != npos) body_->sortRows();  // the new column may order the rows differently (user code)
-    else if (wasSorted != npos) sortChanged.emit(wasSorted, SortOrder::Unsorted);
+    if (keep != npos) {
+        body_->keepScrollOffset();
+        body_->sortRows();  // the new column may order the rows differently (user code)
+    } else if (wasSorted != npos) {
+        sortChanged.emit(wasSorted, SortOrder::Unsorted);
+    }
     // An edit needs a Context; without one a handler may have deleted the table.
     if (guard) body_->endHiddenEdit();  // user code
     return *this;
@@ -825,6 +831,7 @@ TableView& TableView::restoreLayoutState(const TableLayoutState& state) {
         sortId_ = newSort;
         sortOrder_ = newOrder;
         body_->sorted_ = newSort != 0;
+        body_->keepScrollOffset();
         body_->sortRows();  // back to model order when unsorted
         header_->invalidatePaint();
     }
@@ -1127,6 +1134,7 @@ TableView& TableView::setSort(std::size_t column, SortOrder order) {
     sortId_ = id;
     sortOrder_ = order;
     body_->sorted_ = true;
+    body_->keepScrollOffset();
     body_->sortRows();  // user code: the model or the comparator
     header_->invalidatePaint();
     // User code inside the sort that changed the sort itself announced its own change.
@@ -1141,6 +1149,7 @@ void TableView::dropSort() {
     const std::size_t was = indexOfId(sortId_);
     sortId_ = 0;
     sortOrder_ = SortOrder::Unsorted;
+    body_->keepScrollOffset();
     body_->unsortRows();
     header_->invalidatePaint();
     if (was == npos) return;

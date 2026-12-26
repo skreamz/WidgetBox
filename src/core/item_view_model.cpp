@@ -88,6 +88,7 @@ void ItemView::resyncNow() {
     kept_.clear();
     resync_ = Resync::Nothing;
     countOff_ = false;
+    refreshRowHeights();  // any row may have changed
     resyncRows(std::exchange(resetHeard_, false));  // user code, last
 }
 
@@ -192,7 +193,10 @@ void ItemView::applyRowChange(const RowChange& c, bool /*more*/) {
     case ModelSignal::Removed: itemsRemoved(c.first, c.n); break;
     case ModelSignal::Moved: itemsMoved(c.first, c.n, c.to); break;
     case ModelSignal::Reset: itemsReset(modelRowCount().value_or(0)); break;
-    case ModelSignal::Changed: itemsChanged(c.first, c.n); break;
+    case ModelSignal::Changed:
+        rowHeightsChanged(c.first, c.n);
+        itemsChanged(c.first, c.n);
+        break;
     }
 }
 

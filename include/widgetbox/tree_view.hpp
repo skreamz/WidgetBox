@@ -184,6 +184,20 @@ public:
         return *this;
     }
     ///@}
+    /// Gives each row a height of its own, in layout units, by its key (the item's id).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    TreeView& setRowHeights(std::function<float(ItemKey)> height) {
+        ItemView::setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    TreeView& refreshRowHeights() {
+        ItemView::refreshRowHeights();
+        return *this;
+    }
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
     TreeView& setKeyboardScroll(KeyboardScroll mode) {
@@ -243,6 +257,7 @@ protected:
     float leadingInset(const ViewItem& item) const override;
     Rect branchRect(const ViewItem& item) const override;
     void afterLayout() override;
+    bool readingRows() const override { return rebuilding_; }
     void windowChanged(Window* old) override;
     bool handleItemKey(const KeyEvent& k) override;
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;

@@ -16,6 +16,7 @@
 
 #include "block_move.hpp"
 #include "layout_detail.hpp"
+#include "row_heights.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -440,6 +441,10 @@ Rect ItemView::itemRect(std::size_t index) const { return itemBox(index, content
 std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
     if (!bounds().contains(p) || count_ == 0) return std::nullopt;
     const Rect cb = contentBoxNow();
+    if (heights_) {
+        const std::optional<std::size_t> i = rowAtHeight(p.y, cb);
+        return i && p.x >= cb.x && p.x < cb.x + cb.w ? i : std::nullopt;
+    }
     auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
     last = std::min(std::max(last, first + 1), count_);
     for (std::size_t i = first; i < last; ++i)
@@ -494,14 +499,27 @@ bool ItemView::focusWithin(const ViewItem& item) const {
 bool ItemView::pinned(const ViewItem& item) const { return focusWithin(item) || item.captureWithin(); }
 
 Size ItemView::contentExtent(Size viewport) const {
-    return {std::isfinite(viewport.w) ? std::max(viewport.w, 0.f) : 0.f, static_cast<float>(count_) * rh_};
+    return {std::isfinite(viewport.w) ? std::max(viewport.w, 0.f) : 0.f,
+            heights_ ? static_cast<float>(heights_->index.total()) : static_cast<float>(count_) * rh_};
 }
 
 Rect ItemView::itemBox(std::size_t index, Rect contentBox) const {
+    if (heights_)
+        return {contentBox.x, static_cast<float>(static_cast<double>(contentBox.y) + heights_->index.offset(index)),
+                contentBox.w, heightOf(index)};
     return {contentBox.x, contentBox.y + static_cast<float>(index) * rh_, contentBox.w, rh_};
 }
 
 std::pair<std::size_t, std::size_t> ItemView::visibleRange(Rect contentBox, Rect viewport) const {
+    if (heights_) {
+        const double from = static_cast<double>(viewport.y) - static_cast<double>(contentBox.y);
+        const double to = from + static_cast<double>(viewport.h);
+        if (!std::isfinite(from) || !std::isfinite(to)) return {0, 0};
+        const std::size_t start = heights_->index.indexAt(from);
+        std::size_t end = heights_->index.indexAt(to);
+        if (end < count_ && heights_->index.offset(end) < to) ++end;
+        return {start, std::max(start, end)};
+    }
     if (!(rh_ > 0) || count_ == 0) return {0, 0};
     const double top = (static_cast<double>(viewport.y) - contentBox.y) / rh_;
     const double bottom = (static_cast<double>(viewport.y) + viewport.h - contentBox.y) / rh_;
@@ -520,16 +538,16 @@ std::pair<std::size_t, std::size_t> ItemView::wantedRange(Rect contentBox) const
     return {first - std::min(first, kOverscan), std::min(count_, last + kOverscan)};
 }
 
-Rect ItemView::outsideRect() const {
+Rect ItemView::outsideRect(float h) const {
     const Rect b = bounds();
-    const float h = rh_ > 0 ? rh_ : 1.f;
+    if (!(h > 0)) h = rh_ > 0 ? rh_ : 1.f;
     return {b.x, b.y - h - 1, b.w, h};
 }
 
 float ItemView::visibleRowsExtent(float rows, float /*width*/) const { return rows * rh_; }
 
 Size ItemView::measureContent(Size available) {
-    rh_ = rowHeight();
+    useRowHeight();
     measuredWidth_ = std::isfinite(available.w) ? available.w : 0.f;
     return contentExtent({measuredWidth_, available.h});
 }
@@ -566,7 +584,12 @@ Size ItemView::measure(Size available) {
 }
 
 void ItemView::arrange(Rect r) {
-    if (reveal_) {
+    if (heights_) {
+        useRowHeight();
+        applyAnchor();
+    }
+    // A reveal waits for heights still to be asked for: afterLayout() arranges again.
+    if (reveal_ && !(heights_ && heights_->due > 0)) {
         // Placed in the content viewport (the viewport less a scrollbar gutter's room).
         const Rect v = contentViewportIn(r);
         const bool sized = (!scrollsHorizontally() || v.w > 0) && (!scrollsVertically() || v.h > 0);
@@ -574,7 +597,7 @@ void ItemView::arrange(Rect r) {
         if (sized && reveal_->index < count_) {
             const Reveal rv = *reveal_;
             reveal_.reset();
-            rh_ = rowHeight();
+            useRowHeight();
             const Size ext = contentExtent({v.w, kInf});
             Vec2 off = pendingScrollOffset();
             // Measured from an offset inside the content (a pending FLT_MAX would swallow the
@@ -595,6 +618,7 @@ void ItemView::arrange(Rect r) {
         }
     }
     ScrollArea::arrange(r);
+    if (heights_) settleAnchor();
 }
 
 // Runs inside arrange and on every offset change: places, never binds.
@@ -612,7 +636,7 @@ void ItemView::placeContent(Rect contentBox) {
             if (!it->stale_ || pinned(*it)) ++ready;
             continue;
         }
-        it->arrangeCached(outside);
+        it->arrangeCached(heights_ && hasRow ? outsideRect(heightOf(it->index_)) : outside);
         if (!it->visible()) ++parked;
         else if (!hasRow || !pinned(*it)) toPark = true;  // left the range or lost its row
     }
@@ -620,6 +644,7 @@ void ItemView::placeContent(Rect contentBox) {
     // Only once no emission is running: until then there is nothing to do, and the end of one that
     // does not reach the view asks itself (emissionEnded).
     if (missedSignal() || (behindModel() && unheard(emissions_.size()) == 0)) requestAfterLayout();  // catchUp()
+    if (heights_ && heights_->due > 0 && !behindModel()) requestAfterLayout();  // askHeights()
     // Binding, parking and trimming wait for afterLayout().
     if (ready < needed || toPark || (parked > 0 && pool_.size() > 2 * needed)) requestAfterLayout();
 }
@@ -628,6 +653,8 @@ void ItemView::afterLayout() {
     catchUp();  // user code
     if (interrupted(gen_)) return;
     flushEdit();  // user code
+    if (interrupted(gen_)) return;
+    askHeights();  // user code
     if (interrupted(gen_)) return;
     ScrollArea::afterLayout();  // the scrolled signal before the rows bind (P21)
     if (interrupted(gen_)) return;
@@ -816,6 +843,7 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     first = std::min(first, count_);
     const std::size_t oldCount = count_;
     count_ += n;
+    heightsInserted(first, n);
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
         if (it->index_ >= first) it->index_ += n;
@@ -887,6 +915,7 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
     n = std::min(n, count_ - first);
     const std::size_t oldCount = count_;
     count_ -= n;
+    heightsRemoved(first, n);
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
         if (it->index_ >= first && it->index_ < first + n) {
@@ -969,6 +998,7 @@ void ItemView::itemsChanged(std::size_t first, std::size_t n) {
 
 void ItemView::itemsReset(std::size_t newCount) {
     count_ = newCount;
+    heightsReset();
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
         if (it->index_ >= newCount) {
@@ -1038,6 +1068,9 @@ void ItemView::shiftKeys(ItemKey first, std::int64_t delta) {
     if (reveal_ && reveal_->key && !shift(*reveal_->key)) reveal_->key.reset();
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !it->keyDropped_ && !shift(it->key_)) it->keyDropped_ = true;
+    if (heights_)
+        for (detail::ItemHeights::Row& r : heights_->rows)
+            if (!r.gone && !shift(r.key)) r.gone = true;
     dragKeysShifted(first, delta);
     shiftFollowed(first, n, delta > 0);
     ++partsChange_;  // the subclass books its rows now, and announces them later
@@ -1063,6 +1096,8 @@ void ItemView::moveKeys(ItemKey first, std::uint64_t count, ItemKey to) {
     if (reveal_ && reveal_->key) reveal_->key = move(*reveal_->key);
     for (ViewItem* it : pool_)
         if (it->index_ != npos && !it->keyDropped_) it->key_ = move(it->key_);
+    if (heights_)
+        for (detail::ItemHeights::Row& r : heights_->rows) r.key = move(r.key);
     if (DraggedItems* items = activeDraggedItems())
         for (ItemKey& k : items->keys) k = move(k);
     eachFollowed([&](ItemKey& k, bool&) { k = move(k); });
@@ -1074,6 +1109,7 @@ void ItemView::itemsMoved(std::size_t first, std::size_t n, std::size_t to) {
     n = std::min(n, count_ - first);
     to = std::min(to, count_ - n);
     if (to == first) return;
+    rowsWillMove(first, n);
     moveKeys(first, n, to);
     itemsReordered(count_);
 }
@@ -1118,6 +1154,7 @@ void ItemView::followPinned(std::size_t newCount) {
 void ItemView::itemsReordered(std::size_t newCount) {
     const std::size_t oldCount = count_;
     count_ = newCount;
+    heightsReordered();
     followPinned(newCount);
     for (ViewItem* it : pool_) {
         if (it->index_ == npos) continue;
@@ -1700,8 +1737,8 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     case Key::Down: to = has ? std::min(cur_ + 1, last) : 0; break;
     case Key::Home: to = 0; break;
     case Key::End: to = last; break;
-    case Key::PageUp: to = has ? cur_ - std::min(cur_, page) : 0; break;
-    case Key::PageDown: to = has ? cur_ + std::min(last - cur_, page) : 0; break;
+    case Key::PageUp: to = has && heights_ ? pageTarget(false) : has ? cur_ - std::min(cur_, page) : 0; break;
+    case Key::PageDown: to = has && heights_ ? pageTarget(true) : has ? cur_ + std::min(last - cur_, page) : 0; break;
     default: break;
     }
     if (to) {
@@ -1829,11 +1866,15 @@ std::optional<ItemView::DropHit> ItemView::dropHitAt(Vec2 p) const {
     // is on the row at its height.
     const Rect cb = contentBoxNow();
     std::optional<std::size_t> i;
-    auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
-    last = std::min(std::max(last, first + 1), count_);
-    for (std::size_t j = first; j < last && !i; ++j) {
-        const Rect b = itemBox(j, cb);
-        if (p.y >= b.y && p.y < b.y + b.h) i = j;
+    if (heights_) {
+        i = rowAtHeight(p.y, cb);
+    } else {
+        auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
+        last = std::min(std::max(last, first + 1), count_);
+        for (std::size_t j = first; j < last && !i; ++j) {
+            const Rect b = itemBox(j, cb);
+            if (p.y >= b.y && p.y < b.y + b.h) i = j;
+        }
     }
     if (!i) {
         // Past the last row (above the first one only while the content is shorter: never).

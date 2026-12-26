@@ -325,6 +325,20 @@ public:
         return *this;
     }
     ///@}
+    /// Gives each row a height of its own, in layout units, by its key (the model row).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    TableBody& setRowHeights(std::function<float(ItemKey)> height) {
+        ItemView::setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    TableBody& refreshRowHeights() {
+        ItemView::refreshRowHeights();
+        return *this;
+    }
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
     TableBody& setKeyboardScroll(KeyboardScroll mode) {
@@ -694,6 +708,22 @@ public:
         return *this;
     }
     ///@}
+
+    /// Gives each row a height of its own, in layout units, by its key (the
+    /// model row, sorted or not).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    TableView& setRowHeights(std::function<float(ItemKey)> height) {
+        body_->setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    TableView& refreshRowHeights() {
+        body_->refreshRowHeights();
+        return *this;
+    }
 
     /// Editing cells in place (see above): whether the user and beginEdit may edit cells (default
     /// false); turning it off cancels an open edit.

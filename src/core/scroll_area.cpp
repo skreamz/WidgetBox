@@ -479,6 +479,12 @@ void ScrollArea::setArrangeOffset(Vec2 offset) {
     pendingOffset_ = next;
 }
 
+void ScrollArea::shiftArrangeOffset(Vec2 offset, Vec2 by) {
+    setArrangeOffset(offset);
+    for (Touch& t : touches_) t.startOffset = t.startOffset + by;
+    if (dragAxis_ >= 0) dragStartOffset_ += axisOf(by, dragAxis_);
+}
+
 void ScrollArea::setArrangeReveal(Vec2 offset) { arrangeReveal_ = cleanOffset(offset); }
 
 ScrollArea& ScrollArea::setKeyboardScroll(KeyboardScroll mode) {

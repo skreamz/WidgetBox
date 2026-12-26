@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
@@ -47,6 +48,8 @@ struct IdModel : wb::ListModel {
         rows.clear();
         for (std::size_t i = 0; i < n; ++i) rows.push_back({next++, 0});
     }
+    // The height the views with row heights give the row.
+    static float heightOf(const Row& r) { return static_cast<float>(14 + (r.id * 5 + r.version * 11) % 23); }
     static std::string show(const Row& r) { return std::to_string(r.id) + "." + std::to_string(r.version); }
 
     std::size_t rowCount() const override { return rows.size(); }
@@ -118,8 +121,11 @@ struct OrderFixture {
     std::vector<std::unique_ptr<Seen>> views;
     std::vector<wb::ScopedConnection> connections;
     std::function<void()> handler;  // the app's, for any signal of the model
+    bool heights;  // every view but the grid has row heights
+    int wrongAsks = 0;  // the height function was asked for a row the model does not have
 
-    explicit OrderFixture(std::size_t n) : model(std::make_shared<IdModel>(n)) {
+    explicit OrderFixture(std::size_t n, bool rowHeights = false)
+        : model(std::make_shared<IdModel>(n)), heights(rowHeights) {
         add(column.add<wb::ListView>(), true);
         const auto run = [this] {
             if (handler) handler();
@@ -138,7 +144,17 @@ struct OrderFixture {
         settle();
     }
     template <class View>
+    void giveHeights(View& v) {
+        if (!heights) return;
+        v.setRowHeights([this](ItemKey k) {
+            if (k < model->rows.size()) return IdModel::heightOf(model->rows[static_cast<std::size_t>(k)]);
+            ++wrongAsks;
+            return 1.f;
+        });
+    }
+    template <class View>
     void add(View& v, bool early) {
+        if constexpr (!std::is_same_v<View, wb::GridView>) giveHeights(v);
         v.layout().preferred = wb::Size{390, 180};
         v.setModel(model);
         watch(v, early);
@@ -148,6 +164,7 @@ struct OrderFixture {
         t.layout().preferred = wb::Size{390, 180};
         t.setColumns({{.title = "Row"}});
         t.setModel(model);
+        giveHeights(t);
         if (sorted) t.setSort(0, wb::SortOrder::Descending);
         watch(t.body(), false).ref.sorted = sorted;
     }
@@ -228,6 +245,17 @@ struct OrderFixture {
         case Op::Change: model->rowsChanged.emit(op.first, op.n); break;
         }
     }
+    // Compares every row's height and offset with the model's.
+    void checkHeights(const wb::ItemView& v, const std::vector<ItemKey>& order) {
+        CHECK(wrongAsks == 0);
+        double y = 0;
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            const float h = IdModel::heightOf(model->rows[static_cast<std::size_t>(order[k])]);
+            CHECK(std::abs(v.itemRect(k).h - h) < 0.01f);
+            CHECK(std::abs(static_cast<double>(v.itemRect(k).y - v.itemRect(0).y) - y) < 0.01);
+            y += static_cast<double>(h);
+        }
+    }
     // Compares every view with its reference, then commits an open edit.
     void check() {
         for (std::size_t i = 0; i < views.size(); ++i) {
@@ -261,6 +289,7 @@ struct OrderFixture {
                 const wb::ViewItem* item = s.view->itemAt(k);
                 if (item) CHECK(item->text() == IdModel::show(model->rows[order[k]]));
             }
+            if (heights && !dynamic_cast<const wb::GridView*>(s.view)) checkHeights(*s.view, order);
             CHECK(s.view->editing() == s.ref.edited.has_value());
             if (!s.view->editing()) continue;
             model->committed.clear();
@@ -298,6 +327,35 @@ TEST_CASE("a change made inside another one's signal reaches every view in the m
                     f.handler = nullptr;
                     f.check();
                 }
+}
+
+TEST_CASE("rows keep their heights when a change is made inside another one's signal, or missed") {
+    for (std::size_t o = 0; o < kOuter.size(); ++o)
+        for (std::size_t i = 0; i < kInner.size(); ++i)
+            for (const bool missed : {false, true}) {
+                CAPTURE(o);
+                CAPTURE(i);
+                CAPTURE(missed);
+                OrderFixture f(8, true);
+                f.begin(2, 5, 4, std::nullopt, 0);
+                int depth = 0;
+                f.handler = [&] {
+                    if (missed) throw std::runtime_error("app");
+                    if (depth++ == 0) f.run(kInner[i]);
+                };
+                if (missed) {
+                    CHECK_THROWS_AS(f.run(kOuter[o]), std::runtime_error);
+                    f.handler = nullptr;
+                    if (kOuter[o].kind != Op::Change)
+                        for (const auto& s : f.views)
+                            if (!s->early) s->ref.forgetAll();
+                    f.run(kInner[i]);
+                } else {
+                    f.run(kOuter[o]);
+                    f.handler = nullptr;
+                }
+                f.check();
+            }
 }
 
 TEST_CASE("changes nested twice, and two in a row inside one signal, keep the model's order") {
@@ -439,14 +497,15 @@ namespace {
 
 // Rounds of random changes, some made inside the signals of others (up to three deep), some
 // with a handler that throws or updates.
-void fuzzOrder(std::uint32_t seed, int rounds) {
+void fuzzOrder(std::uint32_t seed, int rounds, bool heights) {
     CAPTURE(seed);
+    CAPTURE(heights);
     std::uint32_t state = seed;
     const auto rnd = [&](std::size_t n) {
         state = state * 1664525u + 1013904223u;
         return n == 0 ? std::size_t{0} : static_cast<std::size_t>(state >> 8) % n;
     };
-    OrderFixture f(8);
+    OrderFixture f(8, heights);
     const auto randomOp = [&]() -> Op {
         const std::size_t n = f.model->rowCount();
         const std::size_t kind = rnd(12);
@@ -519,7 +578,8 @@ TEST_CASE("random nested, missed and ordinary changes leave the views as the mod
     // WB_ORDER_SEEDS=n runs n seeds instead of the fixed one.
     const char* seeds = std::getenv("WB_ORDER_SEEDS");
     const int n = seeds ? std::atoi(seeds) : 1;
-    for (int i = 0; i < n; ++i) fuzzOrder(20261225u + static_cast<std::uint32_t>(i), 120);
+    for (int i = 0; i < n; ++i)
+        for (const bool heights : {false, true}) fuzzOrder(20261225u + static_cast<std::uint32_t>(i), 120, heights);
 }
 
 namespace {

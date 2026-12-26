@@ -85,6 +85,7 @@ TreeView& TreeView::setModel(std::shared_ptr<TreeModel> model) {
 void TreeView::requestPrune() {
     if (!model_) return;
     pruneDue_ = true;
+    doubtKeptHeights();
     if (window()) requestAfterLayout();  // idempotent: asked again even when already due
 }
 
@@ -105,7 +106,11 @@ void TreeView::prune() {
     const Scope scope(*this);
     const Watch w{window(), model_.get()};
     const TreeModel& m = *model_;
-    if (m.hasItem(kRootItem) != std::optional<bool>(true)) return;  // the model cannot tell
+    if (m.hasItem(kRootItem) != std::optional<bool>(true)) {  // the model cannot tell
+        pruneKeptHeights({});
+        return;
+    }
+    pruneKeptHeights([&](ItemKey k) { return m.hasItem(k) != std::optional<bool>(false); });
     std::vector<ItemKey> gone;
     for (const ItemKey k : expanded_)
         if (m.hasItem(k) == std::optional<bool>(false)) gone.push_back(k);
@@ -345,6 +350,7 @@ void TreeView::onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParen
         rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(a), rows_.begin() + static_cast<std::ptrdiff_t>(b));
         validBelow_ = std::min(validBelow_, a);
         if (announced_ != oldParent || announced_ != newParent) changed();
+        keepRowHeights(a, n);
         itemsRemoved(a, n, {}, currentTo);  // may run user code (the signals)
         return;
     }
@@ -362,13 +368,18 @@ void TreeView::onMoved(ItemKey oldParent, std::size_t oldIndex, ItemKey newParen
     rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), moving.begin(), moving.end());
     validBelow_ = std::min(validBelow_, std::min(a, at));
     changed();
+    rowsWillMove(a, n);
     itemsReordered(rows_.size());  // may run user code (the signals)
 }
 
 void TreeView::onChanged(ItemKey key) {
     const auto r = indexOfKey(key);
-    if (!r) return;
+    if (!r) {
+        forgetKeptHeight(key);
+        return;
+    }
     rows_[*r].kids = Kids::Unknown;
+    rowHeightsChanged(*r, 1);
     itemsChanged(*r, 1);
 }
 
@@ -436,6 +447,7 @@ void TreeView::spliceOut(std::size_t first, std::size_t last, std::optional<std:
     rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(first), rows_.begin() + static_cast<std::ptrdiff_t>(last));
     validBelow_ = std::min(validBelow_, first);
     if (disturbs) changed();
+    if (!forget) keepRowHeights(first, last - first);
     if (forget) dragKeysRemoved(keys);  // gone from the model (a collapse keeps them)
     itemsRemoved(first, last - first, keys, currentTo);  // may run user code (the signals)
 }

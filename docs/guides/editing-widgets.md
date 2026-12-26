@@ -17,6 +17,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
 - Table column ids and saved table layouts: `TableColumn::id`, `TableView::layoutState` and `restoreLayoutState` (`<widgetbox/table_view.hpp>`).
 - Moving rows: `StringListModel::move` and `ListModel::rowsMoved` (`<widgetbox/item_model.hpp>`).
+- Rows of different heights: `setRowHeights` on `ListView`, `TreeView` and `TableView` (`<widgetbox/item_view.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -627,6 +628,22 @@ if (auto i = table.columnIndex("name")) table.beginEdit(row, *i);
 
 A screen reader can set the text of an editable row or cell without the field: see
 [accessibility](accessibility.md).
+
+### Rows of different heights
+
+The rows of a list, tree or table have one height until you give the view a function that answers each row's height in layout units. It gets the row's key: the row index in a list, the item's id in a tree, the model row in a table, sorted or not.
+
+```cpp
+list.setRowHeights([notes](wb::ItemKey row) { return notes->hasPreview(row) ? 56.f : 24.f; });
+```
+
+- **When it runs.** Once per row, after the next layout, and the answers are remembered. It runs again for rows the model reports as changed (`rowsChanged`, `itemChanged`), for new rows, and for all rows after a model `reset`. Removing, moving and sorting rows, and collapsing and expanding a tree item, ask for no row whose height is known. When something else changes the heights, such as a font size or a density setting, call `refreshRowHeights()`.
+- **Bad answers.** A height that is not finite, not positive or above 1,000,000 counts as `rowHeight()`.
+- **What stays in place.** When rows above the first visible one change, are added or go, the view scrolls by the same amount in the same update, without an animation, so what the user reads does not move. A view scrolled to the top stays at the top. A sort and a model `reset` keep the scroll offset instead.
+- **Keys.** PageDown goes to the last row that fits in the view together with the current one, and at least one row on. PageUp does the same upwards.
+- **Keep it simple.** The function should only answer. Every row is asked, not just those on screen, so look a height up rather than measure text in it. If it throws, that row has `rowHeight()` until it changes, and the exception comes out of `Context::update()`.
+
+`setRowHeights({})` makes the rows uniform again. A `GridView` has cells of one size and no such function.
 
 ## 6. Paths and Windows rules
 

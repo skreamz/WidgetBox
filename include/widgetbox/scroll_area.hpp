@@ -406,6 +406,11 @@ protected:
     /// A running scroll animation is moved by the same change, so it keeps heading for the same
     /// content (a reflow that keeps the first visible row).
     void setArrangeOffset(Vec2 offset);
+    /// setArrangeOffset for content that moved by `by` under the viewport (rows above the first
+    /// visible one grew): a touch pan and a thumb drag in progress go on from there too.
+    void shiftArrangeOffset(Vec2 offset, Vec2 by);
+    /// Whether a setScrollOffset (or setArrangeOffset) waits for the next arrange.
+    bool offsetPending() const { return pendingOffset_.has_value(); }
     /// For a subclass's arrange that places a reveal, before it calls ScrollArea::arrange: the
     /// reveal's offset. That arrange animates to it (retargeting a running animation) when smooth
     /// scrolling is on and an animation may run (as scrollTo, with the default ScrollAnimation;

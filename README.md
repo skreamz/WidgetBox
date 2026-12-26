@@ -201,7 +201,7 @@ The data views' virtualization core has a list and a tree that stay smooth at 10
 
 - **Models** (`<widgetbox/item_model.hpp>`): abstract `ListModel` and `TreeModel` classes that a host derives from. They are held by `std::shared_ptr`, so a view keeps its model alive and several views can share one. They emit incremental change signals (rows inserted, removed, moved or changed, and reset). Two models are ready-made: `StringListModel`, and `TreeStore` (stable ids). An `ItemKey` names a row: the row index in a list (it shifts on insert, remove and move), the model's id in a tree. `ItemSelection` (`<widgetbox/item_selection.hpp>`) stores keys as ranges, so selecting 100 000 rows is cheap.
 - **ListView** and **TreeView** (`<widgetbox/list_view.hpp>`, `<widgetbox/tree_view.hpp>`, on `ItemView` in `<widgetbox/item_view.hpp>`):
-  - **Rows.** Only the visible rows, plus a small overscan, exist as pooled `ViewItem` widgets, and scrolling rebinds them to other rows. An `ItemDelegate` (`create` once per pooled item, `bind` per row) gives rows any content. All rows have one height (`setRowHeight`, or derived from the row style).
+  - **Rows.** Only the visible rows, plus a small overscan, exist as pooled `ViewItem` widgets, and scrolling rebinds them to other rows. An `ItemDelegate` (`create` once per pooled item, `bind` per row) gives rows any content. All rows have one height (`setRowHeight`, or derived from the row style), unless a function of yours gives each row its own (`setRowHeights`, also on `TableView`).
   - **Selection.** `SelectionMode::NoSelection`, `Single` (default) or `Multi`, with click, Shift-click and Primary-click.
   - **Keyboard.** Up/Down, Home/End and PageUp/PageDown, with Shift and Primary; Primary+A selects all and Space selects; type-ahead.
   - **Gamepad.** The D-pad moves, A activates.
@@ -226,8 +226,8 @@ list.onActivated([&](wb::ItemKey row) { std::printf("open %s\n", names->at(row).
 
 The `widgetbox_data_views` example (an asset browser, see [Tables, thumbnail grids, drag and drop](#tables-thumbnail-grids-drag-and-drop)) keeps a list of 100 000 rows with a context menu bound to commands. Known limits:
 
-- Rows have one height per view; variable row heights are out of scope.
-- Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement.
+- Rows of different heights take a height you give (`setRowHeights`); a view does not measure a row's content.
+- Offsets are floats in layout units, so a list beyond about 400 000 rows of 20 units loses sub-unit row placement, with rows of one height or of many.
 - A tree `reset` keeps the remembered expansion, because its ids are stable; `setModel` forgets it.
 
 ### Tables, thumbnail grids, drag and drop

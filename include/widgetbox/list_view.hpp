@@ -62,6 +62,20 @@ public:
         return *this;
     }
     ///@}
+    /// Gives each row a height of its own, in layout units, by its key (the row index).
+    /// An empty function: uniform rows again (rowHeight()). The function is asked once per row,
+    /// from afterLayout, and again for rows that changed; ItemView's class comment has the rules,
+    /// under "Rows of different heights".
+    ListView& setRowHeights(std::function<float(ItemKey)> height) {
+        ItemView::setRowHeights(std::move(height));
+        return *this;
+    }
+    /// Asks the setRowHeights function for every row again, after something but the rows' data
+    /// changed their heights (a font size, a density setting).
+    ListView& refreshRowHeights() {
+        ItemView::refreshRowHeights();
+        return *this;
+    }
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
     ListView& setKeyboardScroll(KeyboardScroll mode) {
