@@ -142,8 +142,8 @@ TEST_CASE("user code in a bind leaves every row its own text") {
             f.check();
             int reads = 0;
             const auto during = [&](std::function<void()> act) {
-                f.model->hook = [&reads, nth, act = std::move(act)] {
-                    if (++reads == nth) act();
+                f.model->hook = [&reads, nth, run = std::move(act)] {
+                    if (++reads == nth) run();
                 };
                 f.view->setScrollOffset({0, 1500});
             };
