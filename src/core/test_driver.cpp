@@ -7,6 +7,7 @@
 #include <locale>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/tab_bar.hpp"
+#include "widgetbox/table_view.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -130,7 +132,39 @@ std::optional<Vec2> visiblePoint(const Widget& w, Rect part, const std::function
 std::string howToShow(const Widget& view) {
     if (dynamic_cast<const TabBar*>(&view))
         return "choose it from the overflow menu of " + nameOf(view) + ", or call setCurrent";
-    return "scroll " + nameOf(view) + " to it first";
+    const Widget* scrolls = &view;
+    // The header follows its table's scrolling.
+    if (dynamic_cast<const TableHeader*>(&view))
+        while (scrolls->parent() && !dynamic_cast<const TableView*>(scrolls)) scrolls = scrolls->parent();
+    return "scroll " + nameOf(*scrolls) + " to it first";
+}
+
+// Whether a press on w does something of its own, disabled or not. A Button that takes no focus offers
+// no action in its description, but its role says what it is.
+bool actsOnPress(const Widget& w) {
+    if (w.interactive() || w.isFocusable()) return true;
+    AccessInfo info;
+    w.describeAccessibilityInto(info);  // user code
+    if (info.actions.has(AccessAction::Activate)) return true;
+    switch (info.role) {
+    case AccessRole::Button:
+    case AccessRole::Checkbox:
+    case AccessRole::Radio:
+    case AccessRole::Switch:
+    case AccessRole::Slider:
+    case AccessRole::SpinButton:
+    case AccessRole::TextField:
+    case AccessRole::TextArea:
+    case AccessRole::ComboBox:
+    case AccessRole::List:
+    case AccessRole::Tree:
+    case AccessRole::Table:
+    case AccessRole::Grid:
+    case AccessRole::TabList:
+    case AccessRole::MenuItem:
+    case AccessRole::Splitter: return true;
+    default: return false;
+    }
 }
 
 Rect drawnRect(const Widget& w) { return w.mapRectToWindow(w.bounds()); }
@@ -422,46 +456,61 @@ bool TestDriver::settle(const TestTarget& at, bool scrollsOnly) {
     return true;
 }
 
-// What takes input at p inside the part `at`, in place of the part: a button in a row, an open editor.
-// Null when nothing does, or p is not on the part.
-const Widget* TestDriver::controlAt(const TestTarget& at, Vec2 p) const {
-    const Widget& w = widgetOf(at);
-    const Widget* const hit = window().widgetAt(p);
-    if (!hit || !within(hit, w) || !AccessTreeBuilder::partHolds(w, at.partIn(w), *hit)) return nullptr;
-    for (const Widget* x = hit; x != &w; x = x->parent())
-        if (x->interactive() || x->isFocusable()) return x;
-    return nullptr;
-}
+// A found part, looked up once for all the points of a search: finding a widget walks the whole window.
+struct TestDriver::Part {
+    // First, so last to go: a description is user code (actsOnPress), and what it removes stays until
+    // the end. It may change what the number means: a press asks again, with a new Part, before it lands.
+    Context::DispatchGuard guard;
+    const Window& win;
+    const Widget& w;
+    std::uint32_t number;
+    mutable std::unordered_map<const Widget*, bool> acts;  // each widget is described once
 
-// Whether the mouse at p is on the part `at` itself, not on something else its widget has there.
-// `press`: nor on a control in it.
-bool TestDriver::onPart(const TestTarget& at, Vec2 p, bool press) const {
-    const Widget& w = widgetOf(at);
-    const std::optional<Vec2> own = w.mapFromWindow(p);
-    return own && AccessTreeBuilder::partTakesPress(w, at.partIn(w), *own) && !(press && controlAt(at, p));
-}
+    Part(const TestDriver& d, const TestTarget& at)
+        : guard(*d.ctx_), win(d.window()), w(d.widgetOf(at)), number(at.partIn(w)) {}
+
+    // What takes a press at p inside the part, in place of the part: a button in a row, an open editor.
+    // Null when nothing does, or p is not on the part.
+    const Widget* controlAt(Vec2 p) const {
+        const Widget* const hit = win.widgetAt(p);
+        if (!hit || !within(hit, w) || !AccessTreeBuilder::partHolds(w, number, *hit)) return nullptr;
+        for (const Widget* x = hit; x && x != &w; x = x->parent()) {  // a description may move it away
+            const auto [known, added] = acts.try_emplace(x, false);
+            if (added) known->second = actsOnPress(*x);
+            if (known->second) return x;
+        }
+        return nullptr;
+    }
+
+    // Whether the mouse at p is on the part itself, not on something else its widget has there.
+    // `press`: nor on a control in it.
+    bool takes(Vec2 p, bool press) const {
+        const std::optional<Vec2> own = w.mapFromWindow(p);
+        return own && AccessTreeBuilder::partTakesPress(w, number, *own) && !(press && controlAt(p));
+    }
+};
 
 // The middle of the part of the widget that shows; a point as it is. For a part of a widget, a point
 // where `how` reaches the part: a drop and a move with the button down press nothing, so any will do.
 Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how) const {
     if (at.kind_ == TestTarget::Kind::Point) return at.point_;
-    const Widget& w = widgetOf(at);
     const auto any = [](Vec2) { return true; };
-    const bool aimed = at.kind_ == TestTarget::Kind::Part && (how == Aim::Act || how == Aim::Look);
-    const auto good = [&](Vec2 p) { return onPart(at, p, how == Aim::Act); };
-    if (const std::optional<Vec2> p = aimed ? visiblePoint(w, at.boxIn(w), good) : visiblePoint(w, at.boxIn(w), any))
-        return *p;
-    if (aimed) {
+    if (at.kind_ == TestTarget::Kind::Part && (how == Aim::Act || how == Aim::Look)) {
+        const Part part(*this, at);
+        const Widget& w = part.w;
+        const Rect box = at.boxIn(w);
+        if (const auto p = visiblePoint(w, box, [&](Vec2 q) { return part.takes(q, how == Aim::Act); })) return *p;
         // Why not, where it does show.
-        const auto free = [&](Vec2 p) { return onPart(at, p, false); };
-        if (const std::optional<Vec2> p = visiblePoint(w, at.boxIn(w), free))
-            if (const Widget* control = controlAt(at, *p))
+        if (const auto p = visiblePoint(w, box, [&](Vec2 q) { return part.takes(q, false); }))
+            if (const Widget* control = part.controlAt(*p))
                 throw TestDriverError("a press on " + at.name_ + " lands on " + nameOf(*control) +
                                       " in it, wherever it shows");
-        if (visiblePoint(w, at.boxIn(w), any))
+        if (visiblePoint(w, box, any))
             throw TestDriverError(at.name_ + " shows only where a press on it goes to something else of " + nameOf(w) +
                                   ": " + howToShow(w));
     }
+    const Widget& w = widgetOf(at);
+    if (const std::optional<Vec2> p = visiblePoint(w, at.boxIn(w), any)) return *p;
     throw TestDriverError(at.nameIn(w) + " is out of view, and scrolling does not bring it in");
 }
 
@@ -575,11 +624,11 @@ void TestDriver::orCancel(const Held& with, const std::function<void()>& act) {
 // Moves to p and presses `count` times; the last press stays down.
 void TestDriver::pressAt(const TestTarget& at, Vec2 p, const Held& with, int count) {
     mouse(PointerAction::Move, p, with);
-    if (at.kind_ == TestTarget::Kind::Part && !onPart(at, p, true)) {
+    if (at.kind_ == TestTarget::Kind::Part && !Part(*this, at).takes(p, true)) {
         // The mouse there brought something up in it, or moved it: another point, once.
         p = shownPoint(at, Aim::Act);
         mouse(PointerAction::Move, p, with);
-        if (!onPart(at, p, true))
+        if (!Part(*this, at).takes(p, true))
             throw TestDriverError("a press on " + at.name_ + " would miss it: it changes as the mouse comes to it");
     }
     checkReached(at, p);  // the move may have opened, moved or closed something

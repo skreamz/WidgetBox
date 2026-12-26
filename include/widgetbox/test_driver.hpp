@@ -144,9 +144,11 @@ public:
     ///
     /// A click, a press, a double click or the start of a drag on a found row, cell or tab means that
     /// one itself. Where the centre of what shows is a scroll bar, a tab's close button, the edge that
-    /// resizes a column, a tree row's arrow, or an interactive or focusable widget inside it (a button
-    /// in the row, an open editor), the call uses another point of it, and throws when there is none.
-    /// Find the button itself to press it. A Label in the row is part of the row.
+    /// resizes a column, a tree row's arrow, or a widget inside it that a press acts on (a button in the
+    /// row, an open editor), the call uses another point of it, and throws when there is none. Such a
+    /// widget is one that is interactive or focusable, offers AccessAction::Activate, or has the role of
+    /// a control, as a Button that takes no focus. Find the button itself to press it. A Label or an
+    /// Image in the row is part of the row.
     TestTarget find(std::string_view name) const;
     /// The same among the things with this role, none of which steps back.
     TestTarget find(std::string_view name, AccessRole role) const;
@@ -217,6 +219,7 @@ public:
 
 private:
     enum class Aim : std::uint8_t;
+    struct Part;
     struct Held {
         int button = 0;
         Modifiers mods{};
@@ -228,8 +231,6 @@ private:
     Vec2 aim(const TestTarget& at, Aim how);
     Rect targetRect(const TestTarget& at) const;
     bool settle(const TestTarget& at, bool scrollsOnly = false);
-    const Widget* controlAt(const TestTarget& at, Vec2 p) const;
-    bool onPart(const TestTarget& at, Vec2 p, bool press) const;
     Vec2 shownPoint(const TestTarget& at, Aim how) const;
     Widget* checkReached(const TestTarget& at, Vec2 p, Widget* dragged = nullptr) const;
     void checkNotHeld() const;

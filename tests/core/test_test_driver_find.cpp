@@ -746,6 +746,20 @@ TEST_CASE("a found column header sorts by its column") {
     CHECK(refused > 0);
 }
 
+TEST_CASE("a found column header out of view names its table") {
+    Fixture f;
+    auto& table = f.add<wb::TableView>({10, 10, 300, 200});
+    table.setAccessibleName("People");
+    for (int c = 0; c < 8; ++c) table.addColumn({.title = "Column " + std::to_string(c), .width = 60});
+    table.setModel(std::make_shared<People>());
+    f.ctx.update(0);
+    const TestTarget t = f.ui.find("Column 7");
+    CHECK(errorOf([&] { f.ui.click(t); }) == "Column 7 is out of view: scroll People to it first");
+    table.body().setScrollOffset({200, 0});
+    f.ui.click(t);
+    CHECK(table.sortColumn() == std::optional<std::size_t>(7));
+}
+
 TEST_CASE("a found tree item is not its arrow") {
     Fixture f;
     const auto store = std::make_shared<wb::TreeStore>();
@@ -870,6 +884,96 @@ TEST_CASE("a found row with a control in it") {
         f.ui.click(f.ui.find("Song 1"));
         CHECK(deleted == 0);
         CHECK(list.current() == std::optional<ItemKey>(1));
+    }
+    SUBCASE("a control in its middle that takes no focus") {
+        // Offers Activate and has no role that says it is one.
+        struct Offers : wb::Panel {
+            void describeAccessibility(wb::AccessInfo& out) const override {
+                Panel::describeAccessibility(out);
+                out.actions.add(wb::AccessAction::Activate);
+            }
+        };
+        wb::Widget* control = nullptr;
+        const auto with = [&](const std::function<wb::Widget&(wb::Canvas&)>& add) {
+            model->setRows({"Song 1"});
+            list.setDelegate({.create = [&, add](wb::ViewItem& item) -> wb::Widget& {
+                                  auto& row = item.add<wb::Canvas>();
+                                  control = &add(row);
+                                  place(*control, box);
+                                  return row;
+                              },
+                              .bind = {}});
+            list.setModel(model);
+            f.ctx.update(0);
+        };
+        const auto keepsOff = [&] {
+            const TestTarget t = f.ui.find("Song 1");
+            REQUIRE(f.win.widgetAt(list.itemRect(0).center()) == control);
+            f.ui.press(t);
+            const bool pressed = control->state().has(wb::WidgetState::Pressed);
+            f.ui.release();
+            return !pressed && list.current() == std::optional<ItemKey>(0);
+        };
+        const auto button = [&](wb::Canvas& row) -> wb::Widget& {
+            auto& b = row.add<wb::Button>("Delete");
+            b.onClick([&] { ++deleted; });
+            b.setFocusable(false);
+            return b;
+        };
+        SUBCASE("a button") {
+            with(button);
+            CHECK(keepsOff());
+            CHECK(deleted == 0);
+        }
+        SUBCASE("a button all over it") {
+            box = {-20, -20, 340, 100};
+            with(button);
+            CHECK(errorOf([&] { f.ui.click(f.ui.find("Song 1")); }) ==
+                  "a press on Song 1 lands on Delete in it, wherever it shows");
+            CHECK(deleted == 0);
+        }
+        SUBCASE("a checkbox") {
+            with([](wb::Canvas& row) -> wb::Widget& {
+                auto& c = row.add<wb::Checkbox>("Done");
+                c.setFocusable(false);
+                return c;
+            });
+            CHECK(keepsOff());
+        }
+        SUBCASE("a widget of the app's that can be activated") {
+            with([](wb::Canvas& row) -> wb::Widget& {
+                auto& o = row.add<Offers>();
+                o.setHitTestVisible(true);
+                return o;
+            });
+            CHECK(keepsOff());
+        }
+        SUBCASE("a picture and a progress bar are none") {
+            for (const bool picture : {true, false}) {
+                CAPTURE(picture);
+                with([picture](wb::Canvas& row) -> wb::Widget& {
+                    wb::Widget& w = picture ? static_cast<wb::Widget&>(row.add<wb::Image>(wb::TextureId{}, wb::Size{16, 16})) : row.add<wb::ProgressBar>();
+                    w.setHitTestVisible(true);
+                    return w;
+                });
+                const Vec2 middle = list.itemRect(0).center();
+                REQUIRE(f.win.widgetAt(middle) == control);
+                f.ui.press(f.ui.find("Song 1"));
+                CHECK(control->state().has(wb::WidgetState::Pressed));
+                f.ui.release();
+            }
+        }
+        SUBCASE("a control whose description removes the list") {
+            Remover* remover = nullptr;
+            with([&](wb::Canvas& row) -> wb::Widget& {
+                remover = &row.add<Remover>("Delete");
+                remover->setFocusable(false);
+                return *remover;
+            });
+            const TestTarget t = f.ui.find("Song 1");
+            remover->other = &list;
+            CHECK(errorOf([&] { f.ui.click(t); }) == "Song 1 is gone: it was destroyed or removed");
+        }
     }
     SUBCASE("a label in its middle") {
         build(false);
