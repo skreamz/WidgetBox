@@ -455,3 +455,138 @@ TEST_CASE("a handler of a restore may change the columns") {
     CHECK(std::count_if(f.log.begin(), f.log.end(), [](const std::string& l) { return l.starts_with("sort"); }) == 1);
     f.ctx.update(0);
 }
+
+TEST_CASE("a delegate column keeps its widgets through a restore that moves it") {
+    int made = 0, bound = 0;
+    std::vector<TableColumn> columns = abc();
+    columns[1].delegate = {[&](wb::ViewItem& item) -> wb::Widget& {
+                               ++made;
+                               return item.add<wb::Label>("");
+                           },
+                           [&](wb::ViewItem& item, wb::Widget& w) {
+                               ++bound;
+                               static_cast<wb::Label&>(w).setText("cell " + std::to_string(item.key()));
+                           }};
+    Fixture f(std::move(columns));
+    const auto labels = [&] {
+        std::vector<wb::Label*> out;
+        for (std::size_t i = 0; i < 4; ++i) {
+            wb::ViewItem* const item = f.table.body().itemAt(i);
+            REQUIRE(item);
+            REQUIRE(item->children().size() == 1);
+            out.push_back(dynamic_cast<wb::Label*>(item->children().front().get()));
+            REQUIRE(out.back());
+        }
+        return out;
+    };
+    const std::vector<wb::Label*> before = labels();
+    REQUIRE(made == 4);
+    REQUIRE(before[0]->bounds().x >= 100);
+    f.table.restoreLayoutState({{entry("b", 150), entry("c", 60), entry("a", 70)}, "", SortOrder::Unsorted});
+    f.ctx.update(0);
+    CHECK(titles(f.table) == Titles{"b", "c", "a"});
+    CHECK(labels() == before);
+    CHECK(made == 4);
+    const auto inColumn = [&](std::size_t column) {
+        const wb::Rect section = f.table.header().sectionRect(column);
+        const std::vector<wb::Label*> now = labels();
+        for (std::size_t i = 0; i < now.size(); ++i) {
+            CHECK(now[i]->text() == "cell " + std::to_string(i));
+            CHECK(now[i]->bounds().x >= section.x);
+            CHECK(now[i]->bounds().x + now[i]->bounds().w <= section.x + section.w);
+        }
+    };
+    inColumn(0);
+    // Hidden by one, shown at another place by the next.
+    f.table.restoreLayoutState({{entry("b", 150, false), entry("c", 60), entry("a", 70)}, "", SortOrder::Unsorted});
+    f.ctx.update(0);
+    f.table.restoreLayoutState({{entry("a", 70), entry("c", 60), entry("b", 90)}, "", SortOrder::Unsorted});
+    f.ctx.update(0);
+    inColumn(2);
+}
+
+TEST_CASE("a FitContent column keeps its fitted width through a restore that moves it") {
+    struct Wide : Rows {
+        std::string text(std::size_t row, std::size_t column) const override {
+            return column == 1 && row == 2 ? "a much wider text" : Rows::text(row, column);
+        }
+    };
+    Fixture f({col("a", 50), col("b", 120, ColumnSizing::FitContent), col("c", 60)});
+    f.table.setModel(std::make_shared<Wide>());
+    f.ctx.update(0);
+    f.ctx.update(0);
+    const float fitted = f.table.displayedColumnWidth(1);
+    REQUIRE(fitted > 120);
+    TableLayoutState s = f.table.layoutState();
+    std::swap(s.columns[0], s.columns[1]);
+    f.table.restoreLayoutState(s);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(titles(f.table) == Titles{"b", "a", "c"});
+    CHECK(f.table.column(0).sizing == ColumnSizing::FitContent);
+    CHECK(f.table.displayedColumnWidth(0) == fitted);
+    CHECK(f.table.displayedColumnWidth(1) == 50);
+    CHECK(f.table.displayedColumnWidth(2) == 60);
+    // Shown again elsewhere it is fitted afresh, to the same.
+    s.columns[0].visible = false;
+    f.table.restoreLayoutState(s);
+    f.ctx.update(0);
+    s.columns[0].visible = true;
+    std::rotate(s.columns.begin(), s.columns.begin() + 1, s.columns.end());
+    f.table.restoreLayoutState(s);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(titles(f.table) == Titles{"a", "c", "b"});
+    CHECK(f.table.displayedColumnWidth(2) == fitted);
+}
+
+TEST_CASE("a header press stays with its column through a restore") {
+    Fixture f(abc());
+    const TableLayoutState turned{{entry("c"), entry("b"), entry("a")}, "", SortOrder::Unsorted};
+    const auto send = [&](PointerAction a, float x) {
+        const wb::Rect r = f.table.header().sectionRect(0);
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, {x, r.y + r.h * 0.5f}, 0, 0, 0});
+        f.ctx.update(0);
+    };
+    const auto middle = [&](std::size_t column) {
+        const wb::Rect r = f.table.header().sectionRect(column);
+        return r.x + r.w * 0.5f;
+    };
+    send(PointerAction::Down, middle(0));  // "a"
+    SUBCASE("a click where the column is now sorts by it") {
+        f.table.restoreLayoutState(turned);
+        f.ctx.update(0);
+        f.log.clear();
+        send(PointerAction::Up, middle(2));
+        CHECK(f.table.sortColumn() == std::size_t{2});
+        CHECK(f.log.size() == 1);
+        CHECK(f.rows() == kByLetter);
+    }
+    SUBCASE("a release over the column that took its place sorts nothing") {
+        f.table.restoreLayoutState(turned);
+        f.ctx.update(0);
+        f.log.clear();
+        send(PointerAction::Up, middle(0));
+        CHECK_FALSE(f.table.sortColumn());
+        CHECK(f.log.empty());
+    }
+    SUBCASE("a drag moves it from where it is now") {
+        send(PointerAction::Move, middle(0) + 20);
+        f.table.restoreLayoutState({{entry("b"), entry("a"), entry("c")}, "", SortOrder::Unsorted});
+        f.ctx.update(0);
+        f.log.clear();
+        send(PointerAction::Move, middle(0) + 110);
+        send(PointerAction::Up, middle(0) + 110);
+        CHECK(titles(f.table) == Titles{"b", "c", "a"});
+        CHECK(f.log == std::vector<std::string>{"moved 1 2"});
+    }
+    SUBCASE("a column the restore hides") {
+        f.table.restoreLayoutState({{entry("b"), entry("c"), entry("a", 100, false)}, "", SortOrder::Unsorted});
+        f.ctx.update(0);
+        f.log.clear();
+        send(PointerAction::Up, middle(0));
+        CHECK_FALSE(f.table.sortColumn());
+        CHECK(titles(f.table) == Titles{"b", "c", "a"});
+        CHECK(f.log.empty());
+    }
+}
