@@ -58,6 +58,7 @@
 #include <widgetbox/menu.hpp>
 #include <widgetbox/splitter.hpp>
 #include <widgetbox/table_view.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/theme.hpp>
 #include <widgetbox/toolbar.hpp>
@@ -619,78 +620,39 @@ int main() try {
     });
     tree.onCurrentChanged([&](std::optional<wb::ItemKey>) { showStatus(); });
 
-    // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
-    // frames through queued real input: a click on the tree's first row, Right to expand it and
-    // a double click on a child; a click and a Shift-click in the list, ten wheel notches,
+    // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) works the example as a user would, with a
+    // wb::TestDriver, before its headless frames: a click on the tree's first row, Right to expand
+    // it and a double click on a child; a click and a Shift-click in the list, ten wheel notches,
     // Primary+End, the Menu key and a click on Delete in the context menu, a touch pan, and two
     // rows dragged down and up again; the Details view, Save Layout, a click on the Size header
     // (sorts), a drag of the Name edge (widens), a name and a type edited in place, a header
     // dragged to another place and Restore Layout; the Feed, scrolled with the wheel and to the
-    // post of a week ago; the Grid view, a marquee over the first cells, a drag of a cell onto the inspector's field,
-    // Escape in the middle of a second drag, an OS file drop on the field, a tree folder dragged
-    // between two others, and an asset dragged onto the current folder (its count in the status
-    // line goes up). A failed check returns 1.
+    // post of a week ago; the Grid view, a marquee over the first cells, a drag of a cell onto the
+    // inspector's field, Escape in the middle of a second drag, an OS file drop on the field, a
+    // tree folder dragged between two others, and an asset dragged onto the current folder (its
+    // count in the status line goes up). A failed check returns 1, and so does a step a user could
+    // not do (TestDriverError, caught at the end of main).
     if (const char* smoke = SDL_getenv("WIDGETBOX_APP_SMOKE_ITERATIONS"); smoke && *smoke) {
         bool ok = true;
         auto check = [&ok](bool pass, const char* what) {
             if (!pass) std::fprintf(stderr, "data_views smoke: %s\n", what);
             ok = ok && pass;
         };
-        // Queued positions are platform logical units: layout units times the UI zoom.
-        const float s = ctx.userScale();
-        auto pointer = [&](wb::PointerAction a, wb::Vec2 p,
-                           wb::PointerType type = wb::PointerType::Mouse, int clicks = 0,
-                           wb::Modifiers mods = {}, double dt = 0) {
-            wb::PointerEvent e{a, type, {p.x * s, p.y * s}, 0};
-            e.pointerId = type == wb::PointerType::Touch ? 1 : 0;
-            e.clicks = clicks;
-            e.mods = mods;
-            ctx.queueEvent(win.id(), e);
-            ctx.update(dt);
-        };
-        auto click = [&](wb::Vec2 p, wb::Modifiers mods = {}) {
-            pointer(wb::PointerAction::Down, p, wb::PointerType::Mouse, 0, mods);
-            pointer(wb::PointerAction::Up, p, wb::PointerType::Mouse, 0, mods);
-        };
-        // A mouse drag: Down at `from`, three Moves to `to` (the first passes the drag
-        // threshold), and Up there unless `release` is false.
-        auto drag = [&](wb::Vec2 from, wb::Vec2 to, bool release = true) {
-            pointer(wb::PointerAction::Down, from);
-            for (int i = 1; i <= 3; ++i) {
-                const float t = static_cast<float>(i) / 3;
-                pointer(wb::PointerAction::Move, {from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t});
-            }
-            if (release) pointer(wb::PointerAction::Up, to);
-        };
-        auto sendKey = [&](wb::Key k, wb::Modifiers m = {}) {
-            ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
-            ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, m});
-            ctx.update(0);
-        };
-        auto centreOf = [](wb::Rect b) { return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2}; };
-        // The key that makes Primary (wb::primaryIsCmd: Cmd with Apple modifiers, else Ctrl); the
-        // Context sets Modifiers::primary from it.
-        const bool cmd = wb::primaryIsCmd(ctx.appleModifiers());
-        const wb::Modifiers primary{.ctrl = !cmd, .super = cmd};
-        ctx.update(0);
+        wb::TestDriver ui(win);
+        ui.wait(0);
 
         // The tree: a click on the first row ("Project") makes it current, Right expands it,
         // and a double click on its first child ("Module 1", a folder) expands and activates
         // it.
         check(tree.count() == 1, "the tree does not show one top-level row");
-        click(centreOf(tree.itemRect(0)));
+        ui.click(ui.find("Project"));
         check(tree.hasFocus() && tree.currentIndex() == 0u,
               "a click on the tree's first row did not make it current");
-        sendKey(wb::Key::Right);
+        ui.key(wb::Key::Right);
         const std::optional<wb::ItemKey> project = tree.current();
         check(project && tree.isExpanded(*project) && tree.count() == 1u + kModules,
               "Right did not expand the tree's first row");
-        const wb::Vec2 child = centreOf(tree.itemRect(1));
-        pointer(wb::PointerAction::Down, child, wb::PointerType::Mouse, 1);
-        pointer(wb::PointerAction::Up, child);
-        ctx.update(0.05);
-        pointer(wb::PointerAction::Down, child, wb::PointerType::Mouse, 2);
-        pointer(wb::PointerAction::Up, child);
+        ui.doubleClick(ui.find("Module 1"));
         check(lastActivated == "Module 1", "a double click on a tree child did not activate it");
         const std::optional<wb::ItemKey> module1 = tree.current();
         check(module1 && store->text(*module1, 0) == "Module 1" && tree.isExpanded(*module1) &&
@@ -698,8 +660,8 @@ int main() try {
               "a double click on a tree folder did not expand it");
 
         // The list: a click on row 3 and a Shift-click on row 6 select rows 3 to 6.
-        click(centreOf(list.itemRect(3)));
-        click(centreOf(list.itemRect(6)), {.shift = true});
+        ui.click(list.itemRect(3));
+        ui.click(list.itemRect(6), {.mods = {.shift = true}});
         check(list.hasFocus() && list.selection().count() == 4 && list.isSelected(3) &&
                   list.isSelected(6),
               "a click and a Shift-click did not select four list rows");
@@ -707,17 +669,12 @@ int main() try {
               "the status line does not show the selection count");
 
         // Ten wheel notches scroll the list.
-        const wb::Vec2 listCentre = centreOf(list.bounds());
-        for (int i = 0; i < 10; ++i) {
-            const wb::Vec2 at{listCentre.x * s, listCentre.y * s};
-            ctx.queueEvent(win.id(), wb::ScrollEvent{at, {0, -1}});
-            ctx.update(0);
-        }
+        for (int i = 0; i < 10; ++i) ui.wheel(list, {0, -1});
         check(list.scrollOffset().y >= 10 * wb::ScrollArea::kWheelStep - 1,
               "ten wheel notches did not scroll the list");
 
         // Primary+End makes the last row current (keeping the selection) and shows it.
-        sendKey(wb::Key::End, primary);
+        ui.shortcut("Primary+End");
         const std::size_t last = kListRows - 1;
         const wb::Rect lb = list.bounds();
         const wb::Rect lastRect = list.itemRect(last);
@@ -728,9 +685,9 @@ int main() try {
 
         // The Menu key opens the list's context menu at the current row; Delete in it removes
         // the four selected rows.
-        sendKey(wb::Key::Menu);
+        ui.key(wb::Key::Menu);
         check(listMenu.isOpen(), "the Menu key did not open the list's context menu");
-        if (listMenu.isOpen()) click(centreOf(deleteItem.bounds()));
+        ui.click(deleteItem);
         check(!listMenu.isOpen(), "clicking Delete did not close the context menu");
         check(rows->rowCount() == kListRows - 4 && list.count() == kListRows - 4 &&
                   rows->at(3) == "Item 000008",
@@ -738,26 +695,20 @@ int main() try {
         check(list.selection().empty() && status.text().starts_with("0 selected"),
               "the deleted rows stayed selected");
 
-        // A touch pan (Down, Moves, Up) scrolls the list. It sits at its end, so the finger
-        // moves down.
-        ctx.update(0);
+        // A touch pan scrolls the list. It sits at its end, so the finger moves down.
+        ui.wait(0);
         const float before = list.scrollOffset().y;
-        wb::Vec2 at{listCentre.x, lb.y + lb.h / 4};
-        pointer(wb::PointerAction::Down, at, wb::PointerType::Touch, 0, {}, 0.016);
-        for (int i = 0; i < 8; ++i) {
-            at.y += 20;
-            pointer(wb::PointerAction::Move, at, wb::PointerType::Touch, 0, {}, 0.016);
-        }
-        pointer(wb::PointerAction::Up, at, wb::PointerType::Touch, 0, {}, 0.016);
+        const wb::Vec2 finger{lb.x + lb.w / 2, lb.y + lb.h / 4};
+        ui.swipe(finger, wb::Vec2{finger.x, finger.y + 160});
         check(list.scrollOffset().y < before - 100, "a touch pan did not scroll the list");
         check(list.selection().empty(), "a touch pan selected a row");
         list.stopFling();
 
         // Two rows that are not neighbours dragged down close up at the drop place and stay
         // selected; dragged to the top they keep their order.
-        sendKey(wb::Key::Home);
-        click(centreOf(list.itemRect(1)));
-        click(centreOf(list.itemRect(3)), primary);
+        ui.key(wb::Key::Home);
+        ui.click(list.itemRect(1));
+        ui.click(list.itemRect(3), {.mods = {.primary = true}});
         auto listStarts = [&](std::initializer_list<int> items) {
             std::size_t i = 0;
             return std::ranges::all_of(items, [&](int n) {
@@ -772,12 +723,12 @@ int main() try {
         };
         check(listStarts({1, 2, 3, 8, 9, 10, 11}) && list.selection().count() == 2,
               "the list is not as the row drag expects");
-        drag(centreOf(list.itemRect(1)), upperEdge(6));
+        ui.drag(list.itemRect(1), upperEdge(6));
         check(listStarts({1, 3, 9, 10, 2, 8, 11}) && list.selection().count() == 2 && list.isSelected(4) &&
                   list.isSelected(5) && status.text().starts_with("2 selected"),
               "the rows dragged down did not move there and stay selected");
-        ctx.update(0);
-        drag(centreOf(list.itemRect(5)), upperEdge(0));
+        ui.wait(0);
+        ui.drag(list.itemRect(5), upperEdge(0));
         check(listStarts({2, 8, 1, 3, 9, 10, 11}) && list.selection().count() == 2 && list.isSelected(0) &&
                   list.isSelected(1),
               "the rows dragged to the top did not move there and stay selected");
@@ -786,20 +737,20 @@ int main() try {
         // entry, Up or Down to the wanted one, and Enter chooses it.
         auto chooseView = [&](std::size_t index) {
             const std::size_t from = viewChoice.selected().value_or(0);
-            click(centreOf(viewChoice.bounds()));
-            sendKey(wb::Key::Down);
+            ui.click(viewChoice);
+            ui.key(wb::Key::Down);
             for (std::size_t i = from; i != index; index > from ? ++i : --i)
-                sendKey(index > from ? wb::Key::Down : wb::Key::Up);
-            sendKey(wb::Key::Enter);
+                ui.key(index > from ? wb::Key::Down : wb::Key::Up);
+            ui.key(wb::Key::Enter);
         };
 
         // Details: the table replaces the grid.
         chooseView(1);
         check(viewChoice.selected() == 1 && table.visible() && !grid.visible() && table.body().count() == kAssets,
               "choosing Details did not show the table");
-        ctx.update(0);
+        ui.wait(0);
         check(!restoreLayoutCmd.enabled(), "Restore Layout is enabled with no saved layout");
-        click(centreOf(saveLayout.bounds()));
+        ui.click(saveLayout);
         const wb::TableLayoutState startLayout = table.layoutState();
         check(savedLayout == startLayout && restoreLayoutCmd.enabled(), "Save Layout did not keep the layout");
 
@@ -811,7 +762,7 @@ int main() try {
         const std::size_t nameColumn = table.columnIndex("name").value();
         const std::size_t typeColumn = table.columnIndex("type").value();
         const std::size_t sizeColumn = table.columnIndex("size").value();
-        click(centreOf(table.header().sectionRect(sizeColumn)));
+        ui.click(ui.find("Size", wb::AccessRole::ColumnHeader));
         check(table.sortColumn() == sizeColumn && table.sortOrder() == wb::SortOrder::Ascending &&
                   firstRowBytes() == smallest,
               "a click on the Size header did not sort the smallest asset first");
@@ -827,7 +778,7 @@ int main() try {
         const float nameWidth = table.displayedColumnWidth(nameColumn);
         const wb::Rect nameSection = table.header().sectionRect(nameColumn);
         const wb::Vec2 edge{nameSection.x + nameSection.w - 1, nameSection.y + nameSection.h / 2};
-        drag(edge, {edge.x + 60, edge.y});
+        ui.drag(edge, wb::Vec2{edge.x + 60, edge.y});
         const wb::TableColumn& name = table.column(nameColumn);
         check(name.sizing == wb::ColumnSizing::Fixed && name.width > nameWidth + 59 && name.width < nameWidth + 61,
               "a drag of the Name edge did not widen the column by 60");
@@ -835,37 +786,32 @@ int main() try {
         // Editing in place: F2 edits the first row's name; an empty one is refused with its reason.
         // Tab commits a new name and goes on to the type, which takes only the four types. The
         // inspector's details follow.
-        auto type = [&](std::string text) {
-            ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(text)});
-            ctx.update(0);
-        };
         auto editor = [&] {
             return table.editing() ? dynamic_cast<wb::TextField*>(win.focusedWidget()) : nullptr;
         };
         const std::size_t edited = table.body().keyOfIndex(0).value_or(0);
         const std::string oldName = (*assets)[edited].name;
         const std::uint8_t oldType = (*assets)[edited].type;
-        const wb::Rect firstRow = table.body().itemRect(0);
-        click({firstRow.x + 60, firstRow.y + firstRow.h / 2});
-        sendKey(wb::Key::F2);
+        ui.click(ui.find(oldName, wb::AccessRole::Cell));
+        ui.key(wb::Key::F2);
         check(editor() && editor()->selectedText() == oldName, "F2 did not edit the first row's name");
-        sendKey(wb::Key::Backspace);
-        sendKey(wb::Key::Enter);
+        ui.key(wb::Key::Backspace);
+        ui.key(wb::Key::Enter);
         check(editor() && editor()->invalidReason() == "A name cannot be empty" && (*assets)[edited].name == oldName,
               "an empty name was not refused with its reason");
-        type("harbour wall");
-        sendKey(wb::Key::Tab);
+        ui.type("harbour wall");
+        ui.key(wb::Key::Tab);
         check((*assets)[edited].name == "harbour wall" && editor() &&
                   editor()->selectedText() == kTypeNames[oldType],
               "Tab did not take the new name and go on to the type");
-        type("Cloth");
-        sendKey(wb::Key::Enter);
+        ui.type("Cloth");
+        ui.key(wb::Key::Enter);
         check(editor() && !editor()->invalidReason().empty() && (*assets)[edited].type == oldType,
               "an unknown type was not refused");
-        if (editor()) editor()->selectAll();
+        ui.shortcut("Primary+A");
         const std::uint8_t newType = oldType == 1 ? 2 : 1;
-        type(newType == 1 ? "mesh" : "sound");
-        sendKey(wb::Key::Enter);
+        ui.type(newType == 1 ? "mesh" : "sound");
+        ui.key(wb::Key::Enter);
         check(!table.editing() && table.body().hasFocus() && (*assets)[edited].type == newType &&
                   details.text().starts_with(std::string("harbour wall | ") + kTypeNames[newType]),
               "the typed type was not taken and shown in the inspector");
@@ -873,12 +819,13 @@ int main() try {
         // The Type header dragged in front of Name moves the column; Restore Layout brings back the
         // order, the widths and the unsorted rows as they were saved.
         const wb::Rect nameHeader = table.header().sectionRect(nameColumn);
-        drag(centreOf(table.header().sectionRect(typeColumn)), {nameHeader.x + 4, nameHeader.y + nameHeader.h / 2});
-        ctx.update(0);
+        ui.drag(table.header().sectionRect(typeColumn),
+                wb::Vec2{nameHeader.x + 4, nameHeader.y + nameHeader.h / 2});
+        ui.wait(0);
         check(table.columnIndex("type") == 0u && table.columnIndex("name") == 1u && table.sortColumn(),
               "a drag of the Type header did not move the column to the front");
-        click(centreOf(restoreLayout.bounds()));
-        ctx.update(0);
+        ui.click(restoreLayout);
+        ui.wait(0);
         check(table.layoutState() == startLayout && table.columnIndex("name") == 0u && !table.sortColumn() &&
                   table.body().keyOfIndex(0) == 0u &&
                   std::abs(table.displayedColumnWidth(nameColumn) - nameWidth) < 0.5f,
@@ -886,7 +833,7 @@ int main() try {
 
         // The Feed: each post on screen is as high as its text needs.
         chooseView(2);
-        ctx.update(0);
+        ui.wait(0);
         check(feed.visible() && !table.visible() && !grid.visible(), "choosing Feed did not show the posts");
         auto checkPosts = [&](const char* what) {
             const wb::Rect view = feed.bounds();
@@ -907,34 +854,29 @@ int main() try {
         };
         checkPosts("the first posts are not as high as their texts");
         // The wheel scrolls it by its step, over posts that are measured on the way.
-        auto wheel = [&](float notches) {
-            const wb::Vec2 over = centreOf(feed.bounds());
-            ctx.queueEvent(win.id(), wb::ScrollEvent{{over.x * s, over.y * s}, {0, notches}});
-            ctx.update(0);
-        };
-        for (int i = 0; i < 10; ++i) wheel(-1);
+        for (int i = 0; i < 10; ++i) ui.wheel(feed, {0, -1});
         check(std::abs(feed.scrollOffset().y - 10 * wb::ScrollArea::kWheelStep) < 1,
               "ten wheel notches did not scroll the feed");
         // A Week Ago: past a thousand posts that were never measured, the first one a week old
         // lands at the top, and stays there.
-        click(centreOf(weekAgo.bounds()));
+        ui.click(weekAgo);
         auto atTop = [&](float offset) {
             return feed.itemAt(kWeekAgo) && std::abs(feed.itemRect(kWeekAgo).y - feed.bounds().y - offset) < 1;
         };
         const bool landed = atTop(0);
-        ctx.update(0);
+        ui.wait(0);
         check(landed && atTop(0) && posts->text(kWeekAgo, 2) == "7 days ago" &&
                   posts->text(kWeekAgo - 1, 2) == "6 days ago",
               "A Week Ago did not put the first post of that day at the top");
         checkPosts("the posts of a week ago are not as high as their texts");
         // Scrolling back up measures the posts above; what was on screen moves by the wheel's step.
-        wheel(1);
-        wheel(1);
+        ui.wheel(feed, {0, 1});
+        ui.wheel(feed, {0, 1});
         check(atTop(2 * wb::ScrollArea::kWheelStep), "scrolling up from there moved the posts by more than the wheel");
 
         // Grid: the grid replaces the feed.
         chooseView(0);
-        ctx.update(0);
+        ui.wait(0);
         check(viewChoice.selected() == 0 && grid.visible() && !table.visible() && !feed.visible() && grid.columns() >= 3,
               "choosing Grid did not show the grid with three or more columns");
 
@@ -943,38 +885,37 @@ int main() try {
         const std::size_t cols = grid.columns();
         const wb::Rect c1 = grid.itemRect(1), c2 = grid.itemRect(2);
         check(grid.selection().empty(), "the grid has a selection before the marquee");
-        drag({(c1.x + c1.w + c2.x) / 2, c1.y + 10}, centreOf(grid.itemRect(cols)));
+        ui.drag(wb::Vec2{(c1.x + c1.w + c2.x) / 2, c1.y + 10}, grid.itemRect(cols));
         check(grid.selection().count() == 4 && grid.isSelected(0) && grid.isSelected(1) && grid.isSelected(cols) &&
                   grid.isSelected(cols + 1) && !grid.isSelected(2) && !ctx.dragActive(),
               "a marquee over the first cells did not select the four it touches");
 
         // A drag of a selected cell onto the inspector's field drops the four assets on it.
-        const wb::Vec2 fieldCentre = centreOf(field.bounds());
-        drag(centreOf(grid.itemRect(0)), fieldCentre);
+        ui.drag(grid.itemRect(0), field);
         const std::string dropped = (*assets)[0].name + " (+3 more)";
         check(field.text() == dropped && !ctx.dragActive() && grid.selection().count() == 4,
               "dragging the selected cells onto the inspector did not show the first asset's name");
 
         // Escape in the middle of a second drag (of cell 2, over the field) cancels it: the
         // release drops nothing.
-        click(centreOf(grid.itemRect(2)));
+        ui.click(grid.itemRect(2));
         check(grid.selection().count() == 1 && grid.isSelected(2), "a click on cell 2 did not select it alone");
-        drag(centreOf(grid.itemRect(2)), fieldCentre, false);
+        ui.press(grid.itemRect(2));
+        ui.moveTo(field);
         const bool dragging = ctx.dragActive();
-        sendKey(wb::Key::Escape);
-        pointer(wb::PointerAction::Up, fieldCentre);
+        ui.key(wb::Key::Escape);
+        ui.release();
         check(dragging && !ctx.dragActive() && field.text() == dropped, "Escape did not cancel the second drag");
 
         // A file dropped from the OS on the field shows its path.
-        const wb::Vec2 osAt{fieldCentre.x * s, fieldCentre.y * s};
+        const wb::Rect target = field.bounds();
+        const wb::Vec2 osAt = wb::Vec2{target.x + target.w / 2, target.y + target.h / 2} * ctx.userScale();
         const std::string path = "/home/user/textures/brick.png";
         for (const wb::OsDropEvent& e : {wb::OsDropEvent{wb::OsDropAction::Begin, osAt, {}},
                                          wb::OsDropEvent{wb::OsDropAction::Move, osAt, {}},
                                          wb::OsDropEvent{wb::OsDropAction::File, osAt, path},
-                                         wb::OsDropEvent{wb::OsDropAction::Complete, osAt, {}}}) {
-            ctx.queueEvent(win.id(), e);
-            ctx.update(0);
-        }
+                                         wb::OsDropEvent{wb::OsDropAction::Complete, osAt, {}}})
+            ui.send(e);
         check(field.text() == path && !ctx.dragActive(), "an OS file drop on the field did not show its path");
 
         // The tree: "Module 1" (expanded, selected and current) dragged into the top quarter of
@@ -986,7 +927,7 @@ int main() try {
                   tree.keyOfIndex(module4Row) == store->child(*project, 3),
               "the tree is not as the folder drag expects");
         const wb::Rect module4 = tree.itemRect(module4Row);
-        drag(centreOf(tree.itemRect(1)), {module4.x + module4.w / 2, module4.y + module4.h / 8});
+        ui.drag(ui.find("Module 1"), wb::Vec2{module4.x + module4.w / 2, module4.y + module4.h / 8});
         check(project && module1 && store->child(*project, 2) == *module1 &&
                   store->text(store->child(*project, 3), 0) == "Module 4" && tree.isExpanded(*module1) &&
                   tree.isSelected(*module1) && tree.current() == module1 && tree.count() == 1u + kModules + kPackages,
@@ -994,13 +935,10 @@ int main() try {
 
         // The grid's selected asset (cell 2) dragged onto the middle of the current folder's row
         // ("Module 1", which holds no assets itself) moves it there: the status line counts it.
-        std::optional<std::size_t> module1Row;
-        for (std::size_t i = 0; i < tree.count() && !module1Row; ++i)
-            if (module1 && tree.keyOfIndex(i) == *module1) module1Row = i;
-        check(module1Row && grid.selection().count() == 1 && grid.isSelected(2) &&
+        check(grid.selection().count() == 1 && grid.isSelected(2) &&
                   status.text().ends_with("Module 1: 0 assets"),
               "the status line does not count the current folder's assets");
-        if (module1Row) drag(centreOf(grid.itemRect(2)), centreOf(tree.itemRect(*module1Row)));
+        ui.drag(grid.itemRect(2), ui.find("Module 1"));
         check(module1 && (*assets)[2].folder == *module1 && status.text().ends_with("Module 1: 1 asset") &&
                   !ctx.dragActive(),
               "an asset dropped on the current folder did not move into it");
@@ -1009,6 +947,9 @@ int main() try {
     }
 
     return app.run();
+} catch (const wb::TestDriverError& e) {
+    std::fprintf(stderr, "data_views smoke: %s\n", e.what());
+    return 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "data_views: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
                  e.what());

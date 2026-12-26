@@ -1,14 +1,11 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
-#include <optional>
 #include <string>
 #include <string_view>
-#include <utility>
 
-#include <widgetbox/item_model.hpp>
-#include <widgetbox/list_view.hpp>
 #include <widgetbox/property_grid.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/tree_view.hpp>
@@ -22,13 +19,11 @@ namespace scene_editor {
 
 namespace {
 
-wb::Vec2 centreOf(wb::Rect r) { return {r.x + r.w / 2, r.y + r.h / 2}; }
-
-/// Drives the editor through its window: queued input events for what the user does with the
-/// pointer, commands for the menu items (a menu item and its command share one path).
+/// The tour's steps and checks, and the menu items it runs by their commands (a menu item and its
+/// command share one path).
 class Tour {
 public:
-    Tour(Editor& editor, wb::Context& ctx) : e_(editor), ctx_(ctx), win_(editor.window()) {}
+    explicit Tour(Editor& editor) : e_(editor) {}
 
     int failures() const { return failures_; }
 
@@ -44,68 +39,29 @@ public:
         return ok;
     }
 
-    void step(double dt = 1.0 / 60) { ctx_.update(dt); }
-    void mouse(wb::PointerAction a, wb::Vec2 p) {
-        ctx_.queueEvent(win_.id(), wb::PointerEvent{.action = a, .pos = p});
-        step();
-    }
-    void click(wb::Vec2 p) {
-        mouse(wb::PointerAction::Move, p);
-        mouse(wb::PointerAction::Down, p);
-        mouse(wb::PointerAction::Up, p);
-    }
-    void drag(wb::Vec2 from, wb::Vec2 to) {
-        mouse(wb::PointerAction::Move, from);
-        mouse(wb::PointerAction::Down, from);
-        for (int i = 1; i <= 8; ++i) mouse(wb::PointerAction::Move, from + (to - from) * (static_cast<float>(i) / 8));
-        mouse(wb::PointerAction::Up, to);
-    }
-    void key(wb::Key k) {
-        for (bool down : {true, false}) ctx_.queueEvent(win_.id(), wb::KeyEvent{.key = k, .down = down});
-        step();
-    }
-    void type(std::string text) {
-        ctx_.queueEvent(win_.id(), wb::TextInputEvent{std::move(text)});
-        step();
-    }
     void trigger(std::string_view command) { check(e_.command(command).trigger(), std::format("{} ran", command)); }
     bool consoleHas(std::string_view text) const { return e_.consoleText().find(text) != std::string::npos; }
 
-    // The centre of the palette row of `type`, or nothing when it is not shown.
-    std::optional<wb::Vec2> paletteRow(NodeType type) {
-        wb::ListView& list = e_.palette();
-        auto* model = list.model();
-        for (std::size_t i = 0; model && i < model->rowCount(); ++i) {
-            if (model->text(i, 0) != typeName(type)) continue;
-            list.scrollToIndex(i);
-            step();
-            if (wb::ViewItem* item = list.itemAt(i)) return centreOf(item->bounds());
-        }
-        return std::nullopt;
-    }
-
 private:
     Editor& e_;
-    wb::Context& ctx_;
-    wb::Window& win_;
     int failures_ = 0;
 };
 
 }  // namespace
 
-int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
-    Tour t(e, ctx);
+int runTour(Editor& e, std::string tmpDir) try {
+    Tour t(e);
+    wb::TestDriver ui(e.window());
     Document& doc = e.document();
     e.setPlay(false);
     e.setLook(Look::Plain);
-    t.step();
+    ui.wait(0);
     t.say("start");
 
     // A Button dragged from the Palette onto an empty part of the screen.
     const wb::Vec2 dropAt{1000, 300};
-    const auto row = t.paletteRow(NodeType::Button);
-    if (!t.check(row.has_value(), "the Palette shows a Button row")) return 1;
-    t.drag(*row, e.plainView().designToView(dropAt));
+    if (!t.check(ui.exists("Button", wb::AccessRole::ListItem), "the Palette shows a Button row")) return 1;
+    ui.drag(ui.find("Button", wb::AccessRole::ListItem), e.plainView().designToView(dropAt));
     Node* button = doc.selection().size() == 1 ? doc.scene().find(doc.selection().front()) : nullptr;
     if (!t.check(button && button->type == NodeType::Button, "the drop added a Button and selected it")) return 1;
     const NodeId id = button->id;
@@ -117,8 +73,9 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
     t.say(std::format("palette added '{}'", button->name));
 
     // Moved on the canvas by a drag (snapped to the grid).
-    t.drag(centreOf(e.plainView().designToView(placed)),
-           centreOf(e.plainView().designToView(placed)) + wb::Vec2{60, 40} * e.plainView().viewScale());
+    const wb::Rect from = e.plainView().designToView(placed);
+    const wb::Vec2 by = wb::Vec2{60, 40} * e.plainView().viewScale();
+    ui.drag(from, wb::Rect{from.x + by.x, from.y + by.y, from.w, from.h});
     const wb::Rect moved = nodeRect(*doc.scene().find(id));
     t.check(moved.x > placed.x + 40 && moved.y > placed.y + 24, "the drag moved the Button");
     t.check(std::fmod(moved.x, SceneView::kGrid) == 0, "the move snapped to the grid");
@@ -133,13 +90,13 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
     // Renamed in its Hierarchy row: F2, an empty name refused, a new one, and one Undo.
     const std::string name = doc.scene().find(id)->name;
     const std::size_t entries = doc.undo().count();
-    t.key(wb::Key::F2);
+    ui.key(wb::Key::F2);
     if (!t.check(e.hierarchy().editing(), "F2 edits the Button's name in the Hierarchy")) return 1;
-    t.key(wb::Key::Backspace);
-    t.key(wb::Key::Enter);
+    ui.key(wb::Key::Backspace);
+    ui.key(wb::Key::Enter);
     t.check(e.hierarchy().editing() && doc.scene().find(id)->name == name, "an empty name is refused");
-    t.type("Start button");
-    t.key(wb::Key::Enter);
+    ui.type("Start button");
+    ui.key(wb::Key::Enter);
     t.check(!e.hierarchy().editing() && doc.scene().find(id)->name == "Start button", "Enter renamed the Button");
     t.check(doc.undo().count() == entries + 1, "the rename is one undo entry");
     t.trigger("edit.undo");
@@ -150,7 +107,7 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
     wb::PropertyRow* text = e.inspector().rowFor({"text"});
     if (t.check(text != nullptr, "the Inspector shows the Button's text")) {
         text->context().apply(wb::PropertyValue(std::string("Start")));
-        t.step();
+        ui.wait(0);
         t.check(doc.scene().find(id)->text == "Start", "the Inspector set the text");
         auto* widget = dynamic_cast<wb::Button*>(e.plainView().widgetFor(id));
         t.check(widget && widget->text() == "Start", "the canvas shows the new text");
@@ -160,19 +117,19 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
 
     // Both looks side by side, then back.
     t.trigger("look.both");
-    t.step();
+    ui.wait(0);
     t.check(!e.plainView().visibleBounds().empty() && !e.skinnedView().visibleBounds().empty(),
             "Both shows the two canvases");
     t.check(e.skinnedView().widgetFor(id) != nullptr, "the skinned canvas builds the Button too");
     t.trigger("look.plain");
-    t.step();
+    ui.wait(0);
     t.check(e.skinnedView().visibleBounds().empty(), "Plain hides the skinned canvas");
     t.say("looks");
 
     // Play mode: the Button reacts to a click and the Console says so.
     t.trigger("view.play");
-    t.step();
-    t.click(centreOf(e.plainView().designToView(nodeRect(*doc.scene().find(id)))));
+    ui.wait(0);
+    ui.click(ui.find(name));
     t.check(t.consoleHas(std::format("Button '{}' clicked", doc.scene().find(id)->name)), "the click reached the Console");
     t.trigger("view.play");
     t.check(!e.play(), "F5's command left Play mode");
@@ -196,16 +153,19 @@ int runTour(Editor& e, wb::Context& ctx, std::string tmpDir) {
     t.check(e.title().find('*') == std::string::npos, "the title has no unsaved mark after saving");
     t.say("saved");
     t.trigger("file.new");
-    t.step();
+    ui.wait(0);
     t.check(doc.scene().root().children.empty() && e.path().empty(), "New gave an empty, untitled scene");
     t.say("new");
     t.check(e.openFile(path), "the file opened");
-    t.step();
+    ui.wait(0);
     t.check(writeScene(doc.scene()) == saved, "the opened scene is the saved one");
     t.say("opened");
 
     t.say(t.failures() == 0 ? "done" : std::format("failed checks={}", t.failures()));
     return t.failures() == 0 ? 0 : 1;
+} catch (const wb::TestDriverError& error) {  // a step that a user could not do
+    std::fprintf(stderr, "scene-editor-tour-check-failed: %s\n", error.what());
+    return 1;
 }
 
 }  // namespace scene_editor

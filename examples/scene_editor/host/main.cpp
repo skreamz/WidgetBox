@@ -68,7 +68,7 @@ int main(int argc, char** argv) try {
                 tourDir.assign(temp.begin(), temp.end());  // UTF-8, as every path of the editor
             }
             std::filesystem::create_directories(scene_editor::filePath(tourDir));
-            result = scene_editor::runTour(editor, ctx, tourDir);
+            result = scene_editor::runTour(editor, tourDir);
             std::printf("scene-editor-exit code=%d\n", result);
         } else {
             result = app.run();
