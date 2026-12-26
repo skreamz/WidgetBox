@@ -39,6 +39,7 @@ namespace {
 
 using wb::AccessAction;
 using wb::AccessRole;
+using wb::Rect;
 using Kind = wb::AccessEvent::Kind;
 
 wb::AccessNodeId idOf(const wb::Widget& w) { return {w.serial(), 0}; }
@@ -597,6 +598,27 @@ TEST_CASE("TabBar exposes role name value states and actions") {
     f.clickAt(bar.tabRect(2).center());
     CHECK(f.actOn(partOf(bar, 2), AccessAction::Activate));
     CHECK(changes.size() == 2);
+}
+
+TEST_CASE("a tab's accessibility rect ends where the bar's overflow button begins") {
+    Fixture f;
+    auto& bar = f.col.add<wb::TabBar>();
+    for (int i = 0; i < 20; ++i) bar.addTab({.text = "Tab number " + std::to_string(i)});
+    f.activate();
+    const Rect strip = bar.stripRect();
+    REQUIRE(strip.w < bar.bounds().w);
+    bool cut = false;
+    for (int i = 0; i < 20; ++i) {
+        CAPTURE(i);
+        const wb::AccessNode* n = f.tree().node(partOf(bar, i));
+        REQUIRE(n != nullptr);
+        const Rect tab = bar.tabRect(static_cast<std::size_t>(i));
+        const Rect shows = tab.intersect(strip);
+        if (shows.empty()) CHECK(n->rect.empty());
+        else CHECK(n->rect == shows);
+        cut = cut || (!shows.empty() && shows.w < tab.w);
+    }
+    CHECK(cut);
 }
 
 TEST_CASE("TabView exposes role name value states and actions") {

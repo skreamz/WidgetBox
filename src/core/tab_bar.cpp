@@ -432,7 +432,10 @@ void TabBar::describeAccessibilityPart(int index, AccessInfo& out) const {
     if (enabled()) out.actions.add(AccessAction::Activate);
 }
 
-Rect TabBar::accessibilityPartRect(int index) const { return tabRect(static_cast<std::size_t>(index)); }
+// What shows of it: a scrolled tab may run on under the overflow button.
+Rect TabBar::accessibilityPartRect(int index) const {
+    return tabRect(static_cast<std::size_t>(index)).intersect(stripRect());
+}
 
 // Activate selects the tab through userSelect, as a click on it does.
 bool TabBar::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
