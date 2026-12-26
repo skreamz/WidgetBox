@@ -357,6 +357,14 @@ std::string TableBody::editText(ItemKey key, std::size_t column) const {
     return i == npos ? std::string() : detail::cellText(model_, key, table_->columns_[i].modelColumn);
 }
 
+std::string TableBody::editorName(ItemKey key, std::size_t column, const std::string&) {
+    const std::size_t i = table_->indexOfId(column);
+    if (i != npos && table_->columns_[i].title.find_first_not_of(" \t\r\n") != std::string::npos)
+        return table_->columns_[i].title;
+    const std::optional<std::size_t> row = indexOfKey(key);
+    return row ? itemText(*row) : std::string();
+}
+
 std::optional<std::pair<float, float>> TableBody::editorSpan(std::size_t column) const {
     const std::optional<std::size_t> v = shownAt(column);
     if (!v) return std::nullopt;

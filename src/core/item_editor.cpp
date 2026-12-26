@@ -17,6 +17,7 @@
 #include "list_edit.hpp"
 #include "popup_focus.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/popup.hpp"
@@ -29,6 +30,8 @@ using detail::kNotEditable;
 namespace {
 
 float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
+
+bool blank(const std::string& s) { return s.find_first_not_of(" \t\r\n") == std::string::npos; }
 
 }  // namespace
 
@@ -121,6 +124,8 @@ std::optional<std::string> ItemView::commitItemEdit(ItemKey, std::size_t, std::s
 
 std::string ItemView::editText(ItemKey, std::size_t) const { return {}; }
 
+std::string ItemView::editorName(ItemKey, std::size_t, const std::string& text) { return text; }
+
 std::optional<std::size_t> ItemView::editColumn(std::size_t, std::optional<Vec2>) const { return 0; }
 
 Rect ItemView::editorBox(std::size_t index, std::size_t) const {
@@ -204,6 +209,13 @@ bool ItemView::openEdit(ItemKey key, std::size_t column) {
         if (gone(win) || edit_ || !may() || gone(win) || edit_ || behindModel()) return false;
         std::string text = editText(target.key, column);
         if (gone(win) || edit_ || target.gone) return false;
+        std::string name = editorName(target.key, column, text);  // user code
+        if (gone(win) || edit_ || target.gone) return false;
+        if (blank(name)) {
+            AccessInfo view;
+            describeAccessibilityInto(view);
+            name = blank(view.name) ? "Text" : std::move(view.name);  // a screen reader needs a name
+        }
         if (!setCurrent(target.key) || gone(win) || edit_ || target.gone) return false;
         if (behindModel()) return false;  // the key may name another row in the model by now
         const std::optional<std::size_t> index = indexOfKey(target.key);
@@ -219,6 +231,7 @@ bool ItemView::openEdit(ItemKey key, std::size_t column) {
         const auto edit = std::make_shared<Edit>();
         detail::ItemEditor& field = add<detail::ItemEditor>(*this);
         field.setText(std::move(text));
+        field.setLabel(std::move(name));  // a name the app sets from editStarted replaces it
         edit->key = target.key;
         edit->column = column;
         edit->number = *editColumnNumber(column);

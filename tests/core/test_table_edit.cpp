@@ -159,6 +159,45 @@ struct Fixture {
 
 }  // namespace
 
+TEST_CASE("a cell's editor is named after its column") {
+    Fixture f({{"ann", "1", "red"}, {"", "2", "blue"}});
+    auto name = [&] {
+        REQUIRE(f.editor());
+        wb::AccessInfo info;
+        f.editor()->describeAccessibilityInto(info);
+        return info.name;
+    };
+    f.table->setColumns({{.title = "Name"}, {.title = "Age"}, {.title = ""}});
+    f.update();
+    REQUIRE(f.table->beginEdit(0, 0));
+    CHECK(name() == "Name");
+    f.type("typed");
+    CHECK(name() == "Name");
+    f.key(Key::Tab);
+    CHECK(name() == "Age");
+    // No title: the row's text, then the view's name, then a word of the library's.
+    f.key(Key::Tab);
+    CHECK(name() == "typed");
+    REQUIRE(f.table->beginEdit(1, 2));
+    CHECK(name() == "Text");
+    f.table->body().setAccessibleName("People");
+    REQUIRE(f.table->beginEdit(1, 1));
+    CHECK(name() == "Age");
+    REQUIRE(f.table->beginEdit(1, 2));
+    CHECK(name() == "People");
+    // The app's name wins, for that edit only.
+    f.table->editStarted.connect([](ItemKey, std::size_t column, TextField& field) {
+        if (column == 0) field.setAccessibleName("Mine");
+    });
+    REQUIRE(f.table->beginEdit(0, 0));
+    CHECK(name() == "Mine");
+    f.table->setSort(1, SortOrder::Descending);
+    f.update();
+    CHECK(name() == "Mine");
+    f.key(Key::Tab);
+    CHECK(name() == "Age");
+}
+
 TEST_CASE("table editing is off by default") {
     wb::TableView t;
     CHECK_FALSE(t.editable());

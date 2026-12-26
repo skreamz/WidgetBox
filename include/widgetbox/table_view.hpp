@@ -424,6 +424,8 @@ protected:
     bool canEditItem(ItemKey key, std::size_t column) const override;
     std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
     std::string editText(ItemKey key, std::size_t column) const override;
+    /// The column's title, else the row's text.
+    std::string editorName(ItemKey key, std::size_t column, const std::string& text) override;
     Rect editorBox(std::size_t index, std::size_t column) const override;
     std::optional<std::pair<float, float>> editorSpan(std::size_t column) const override;
     std::optional<std::pair<ItemKey, std::size_t>> nextEditable(ItemKey key, std::size_t column,

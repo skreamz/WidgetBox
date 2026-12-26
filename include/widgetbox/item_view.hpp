@@ -447,6 +447,9 @@ enum class RowSizing : std::uint8_t {
 ///   the popup closes and the focus does not return.
 /// - In a dismissible Popup, Escape, Back and gamepad B first cancel the edit, then close the popup.
 /// - The editor is a TextField with the tag "item-editor". Tab never stops at it separately.
+/// - Screen readers read the editor as named by the row's text when the edit started (a table's
+///   cell: its column's title, else the row's text); without one, by the view's accessible name,
+///   else "Text". A name set from editStarted replaces it for that edit.
 ///
 /// Subclassing: the protected interface is for the built-in views (ListView, TreeView, GridView
 /// and TableBody). Subclassing ItemView is possible but not covered by the 1.0 compatibility
@@ -522,7 +525,8 @@ public:
     Signal<const DragEvent&, const DropPosition&, DropAction> dropped;
 
     /// Editing in place (see above). Whether the user and beginEdit may edit rows (default
-    /// false); turning it off cancels an open edit.
+    /// false); turning it off cancels an open edit. The editor has a name for screen readers (see
+    /// above): give the view one too (setAccessibleName), for rows without text.
     ///@{
     ItemView& setEditable(bool on);
     bool editable() const { return editable_; }
@@ -677,6 +681,9 @@ protected:
     virtual std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text);
     /// The text an edit starts from (user code: the model). Default "".
     virtual std::string editText(ItemKey key, std::size_t column) const;
+    /// The editor's name for screen readers, asked when an edit starts with editText's answer in
+    /// `text` (user code: the model). For a blank one the view uses its own name. Default: `text`.
+    virtual std::string editorName(ItemKey key, std::size_t column, const std::string& text);
     /// The box of the text the editor covers, in window layout units at the current offset. The
     /// view widens it by the editor's side padding, so the text stays where it was, and makes it
     /// tall enough for a line, within the row. Runs no user code (asked during layout). Default:

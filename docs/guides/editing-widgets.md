@@ -626,8 +626,11 @@ if (auto i = table.columnIndex("name")) table.beginEdit(row, *i);
   Hiding the column, or replacing the columns with `setColumns`, cancels the edit.
 - A column with a delegate is not edited this way.
 
-A screen reader can set the text of an editable row or cell without the field: see
-[accessibility](accessibility.md).
+A screen reader reads the field as named by the text its row had when the edit started, or in a
+table by the column's title (else the row's text). When that is blank the field takes the view's
+accessible name, else "Text". To name it yourself, call `setAccessibleName` on the field from
+`editStarted`; the name lasts for that edit. A screen reader can also set the text of an editable
+row or cell without the field: see [accessibility](accessibility.md).
 
 ### Rows of different heights
 

@@ -192,6 +192,14 @@ Strings numbered(std::size_t n) {
     return v;
 }
 
+// What a screen reader reads as the widget's name.
+std::string nameOf(const wb::Widget* w) {
+    REQUIRE(w);
+    wb::AccessInfo info;
+    w->describeAccessibilityInto(info);
+    return info.name;
+}
+
 bool near(float a, float b) { return std::abs(a - b) < 0.01f; }
 
 }  // namespace
@@ -1091,6 +1099,76 @@ TEST_CASE("the open editor is in the accessibility tree under its row") {
     f.key(Key::Escape);
     f.update();
     CHECK_FALSE(field());
+}
+
+TEST_CASE_TEMPLATE("the editor is named after its row's text", View, wb::ListView, wb::GridView) {
+    Fixture<View> f;
+    auto model = std::make_shared<EditModel>(Strings{"one", "two", "", "  "});
+    f.view->setModel(model);
+    f.update();
+    REQUIRE(f.view->beginEdit(0));
+    CHECK(nameOf(f.editor()) == "one");
+    f.type("typed");
+    CHECK(nameOf(f.editor()) == "one");  // the typed text is the value
+    model->insert(0, "new");
+    model->set(1, "renamed");
+    f.update();
+    CHECK(nameOf(f.editor()) == "one");
+    // The next edits: Tab's, and one from code.
+    f.key(Key::Tab);
+    CHECK(nameOf(f.editor()) == "two");
+    REQUIRE(f.view->beginEdit(1));
+    CHECK(nameOf(f.editor()) == "typed");
+    // A row without text: the view's name, else a word of the library's.
+    REQUIRE(f.view->beginEdit(3));
+    CHECK(nameOf(f.editor()) == "Text");
+    f.view->setLabel("Labelled");
+    REQUIRE(f.view->beginEdit(4));
+    CHECK(nameOf(f.editor()) == "Labelled");
+    f.view->setAccessibleName("Files");
+    REQUIRE(f.view->beginEdit(3));
+    CHECK(nameOf(f.editor()) == "Files");
+}
+
+TEST_CASE("a tree's editor is named after its item and the item keeps its name") {
+    wb::test::RecordingAccessBridge bridge;  // outlives the context
+    TreeFixture f;
+    f.ctx.setAccessibilityBridge(&bridge);
+    f.ctx.setScreenReaderActive(true);
+    REQUIRE(f.view->beginEdit(f.b));
+    f.type("typed");
+    f.update();
+    CHECK(nameOf(f.editor()) == "b");
+    wb::AccessTree* tree = f.ctx.accessibilityTree();
+    REQUIRE(tree);
+    REQUIRE(tree->focus());
+    const wb::AccessNode* field = tree->node(*tree->focus());
+    REQUIRE(field);
+    CHECK(field->info.name == "b");
+    CHECK(field->info.value == "typed");
+    const wb::AccessNode* item = tree->node(field->parent);
+    REQUIRE(item);
+    CHECK(item->info.role == wb::AccessRole::TreeItem);
+    CHECK(item->info.name == "b");
+}
+
+TEST_CASE("a name the app gives the editor wins, for that edit only") {
+    ListFixture f;
+    bool byLabel = false;
+    SUBCASE("setAccessibleName") {}
+    SUBCASE("setLabel") { byLabel = true; }
+    f.view->editStarted.connect([&](ItemKey k, std::size_t, TextField& field) {
+        if (k != 0) return;
+        if (byLabel) field.setLabel("Mine");
+        else field.setAccessibleName("Mine");
+    });
+    f.edit(0, "typed");
+    f.model->set(1, "TWO");
+    f.model->insert(0, "new");
+    f.update();
+    CHECK(nameOf(f.editor()) == "Mine");
+    f.key(Key::Tab);
+    CHECK(nameOf(f.editor()) == "TWO");
 }
 
 TEST_CASE("the models accept and refuse edits") {
