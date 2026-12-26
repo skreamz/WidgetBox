@@ -241,7 +241,10 @@ void TreeView::onRemoved(ItemKey parent, std::size_t first, std::size_t n) {
     if (n == 0) return;
     requestPrune();
     const Scope scope(*this);
-    if (disturbs(parent)) changed();
+    // An item being opened that is not shown may be among the removed or below them: the reader
+    // starts again and asks the model for it.
+    const auto hidden = [this](ItemKey k) { return rebuilding_ || !indexOfKey(k); };
+    if (disturbs(parent) || std::ranges::any_of(opening_, hidden)) changed();
     if (rebuilding_) return;
     if (inserting_.contains(parent)) {
         dropChildRows(parent);  // read again whole by the inserter

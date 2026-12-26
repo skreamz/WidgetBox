@@ -1723,3 +1723,80 @@ TEST_CASE("remembered items that keep arriving during a read end up collapsed, n
         }
     }
 }
+
+TEST_CASE("an item its own expanding handler removes while it is hidden is not expanded") {
+    struct Bare : NamedTree {  // notes the items asked for that it does not have
+        mutable std::vector<ItemKey> asked;
+        mutable bool looking = false;
+        std::size_t childCount(ItemKey parent) const override {
+            if (!looking) {
+                looking = true;
+                if (hasItem(parent) != std::optional<bool>(true)) asked.push_back(parent);
+                looking = false;
+            }
+            return NamedTree::childCount(parent);
+        }
+    };
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& tree = win.root().add<TreeView>();
+    const auto model = std::make_shared<Bare>();
+    const ItemKey top = model->add(wb::kRootItem, "top");
+    const ItemKey mid = model->add(top, "mid");
+    const ItemKey low = model->add(mid, "low");
+    model->add(low, "leaf");
+    tree.setModel(model);
+    ctx.update(0);
+    std::vector<ItemKey> expanding, expanded;
+    std::function<void(ItemKey)> then;
+    tree.onExpanding([&](ItemKey k) {
+        expanding.push_back(k);
+        if (then) then(k);
+    });
+    tree.onExpanded([&](ItemKey k) { expanded.push_back(k); });
+    SUBCASE("by its own handler") {
+        then = [&](ItemKey k) {
+            if (k == mid) model->remove(mid);
+        };
+        tree.expand(mid, true);
+        CHECK(expanding == std::vector<ItemKey>{mid});
+        CHECK(expanded.empty());
+        CHECK_FALSE(tree.isExpanded(mid));
+    }
+    SUBCASE("with the item above it") {
+        then = [&](ItemKey k) {
+            if (k == mid) model->remove(top);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded.empty());
+        CHECK_FALSE(tree.isExpanded(mid));
+    }
+    SUBCASE("by a descendant's handler") {
+        then = [&](ItemKey k) {
+            if (k == low) model->remove(mid);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded.empty());
+        CHECK_FALSE(tree.isExpanded(mid));
+        CHECK_FALSE(tree.isExpanded(low));
+    }
+    SUBCASE("moved instead") {
+        model->split = false;
+        then = [&](ItemKey k) {
+            if (k == mid) model->move(mid, wb::kRootItem, 0);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded == std::vector<ItemKey>{mid, low});
+        CHECK(tree.isExpanded(mid));
+    }
+    SUBCASE("taken out and put back") {
+        model->split = true;
+        then = [&](ItemKey k) {
+            if (k == mid) model->move(mid, top, 0);
+        };
+        tree.expand(mid, true);
+        CHECK(expanded == std::vector<ItemKey>{mid, low});
+    }
+    CHECK(model->asked.empty());
+    ctx.update(0);
+}
