@@ -11,7 +11,6 @@
 #include <memory>
 #include <optional>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -361,32 +360,14 @@ void ItemView::heightsReordered() {
     const std::vector<ItemHeights::Row> old = std::exchange(h.rows, {});
     const detail::RowHeights was = std::exchange(h.index, {});
     const bool sortOwed = std::exchange(h.sortOwed, false);
-    // Where each key was: a table when the keys are row indices (or near), else a map.
-    ItemKey top = 0;
-    for (const ItemHeights::Row& r : old)
-        if (!r.gone) top = std::max(top, r.key);
-    std::vector<std::size_t> table;
-    std::unordered_map<ItemKey, std::size_t> map;
-    const bool dense = top / 4 <= old.size();
-    if (dense) table.assign(static_cast<std::size_t>(top) + 1, kNone);
-    else map.reserve(old.size());
-    for (std::size_t i = 0; i < old.size(); ++i) {
-        if (old[i].gone) continue;
-        if (dense) table[static_cast<std::size_t>(old[i].key)] = i;
-        else map[old[i].key] = i;
-    }
-    const auto find = [&](ItemKey k) {
-        if (dense) return k <= top ? table[static_cast<std::size_t>(k)] : kNone;
-        const auto it = map.find(k);
-        return it == map.end() ? kNone : it->second;
-    };
+    const detail::KeyPlaces places(old);
     std::vector<std::size_t> now(old.size(), kNone);
     std::vector<float> heights(count_);
     h.rows.resize(count_);
     h.due = 0;
     for (std::size_t i = 0; i < count_; ++i) {
         const ItemKey key = keyAt(i);
-        if (const std::size_t from = find(key); from != kNone) {
+        if (const std::size_t from = places.find(key); from != kNone) {
             now[from] = i;
             h.rows[i] = old[from];
             h.rows[i].named = h.rows[i].named && sortOwed;
@@ -407,14 +388,14 @@ void ItemView::heightsReset() {
     ItemHeights& h = *heights_;
     h.kept.clear();
     h.keptInDoubt = false;
+    if (h.measure) {
+        measuredReset();
+        return;
+    }
     h.index.reset(count_, h.uniform);
     h.rows.assign(count_, ItemHeights::Row{});
-    for (std::size_t i = 0; i < count_; ++i) {
-        h.rows[i].key = keyAt(i);
-        h.rows[i].due = !h.measure;
-    }
-    h.due = h.measure ? 0 : count_;
-    if (h.measure) ++h.measure->changes;
+    for (std::size_t i = 0; i < count_; ++i) h.rows[i].key = keyAt(i);
+    h.due = count_;
 }
 
 void ItemView::rowHeightsChanged(std::size_t first, std::size_t n) {

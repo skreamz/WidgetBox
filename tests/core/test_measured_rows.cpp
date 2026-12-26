@@ -1404,6 +1404,130 @@ TEST_CASE("a table's Auto gutter gives back room that only estimates took") {
     CHECK(f.body().contentViewportSize().w == f.body().bounds().w);
 }
 
+TEST_CASE("a reset with the same data shows the same rows") {
+    SUBCASE("a list") {
+        Rig f(500);
+        // Every row above has been seen: 50 high on average, with an estimate of 24.
+        for (float y = 0; y < 9000; y += 150) f.scroll(y);
+        f.scroll(9100);
+        f.wheel(13);
+        const auto shown = f.shown();
+        const float y = f.y();
+        SUBCASE("a reset") { f.model->reset.emit(); }
+        SUBCASE("two of them") {
+            f.model->reset.emit();
+            f.model->reset.emit();
+        }
+        SUBCASE("rows changed too") {
+            f.model->rowsChanged.emit(0, 500);
+            f.model->reset.emit();
+        }
+        SUBCASE("a wheel turn in the same update") {
+            f.model->reset.emit();
+            f.wheel(20);
+            f.wheel(-20);
+        }
+        f.ctx.update(0);
+        CHECK(f.shown() == shown);
+        CHECK(near(f.y(), y));
+        f.ctx.update(0);
+        CHECK(f.shown() == shown);
+        f.check();
+    }
+    SUBCASE("a sorted table") {
+        TableRig f(500);
+        f.table.setSort(0, wb::SortOrder::Descending);
+        for (float y = 0; y < 9000; y += 100) {
+            f.body().setScrollOffset({0, y});
+            f.ctx.update(0);
+        }
+        const float y = f.body().scrollOffset().y;
+        const std::size_t first = *f.body().indexAt({10, f.body().bounds().y + 1});
+        const float top = f.body().itemRect(first).y;
+        f.model->reset.emit();
+        f.ctx.update(0);
+        CHECK(near(f.body().scrollOffset().y, y));
+        CHECK(near(f.body().itemRect(first).y, top));
+        f.check();
+    }
+    SUBCASE("a tree") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        auto store = std::make_shared<wb::TreeStore>();
+        for (int i = 0; i < 300; ++i) store->add(wb::kRootItem, "x");
+        wb::TreeView& v = win.root().add<wb::TreeView>();
+        v.setRowHeight(24).setModel(store);
+        v.setDelegate({[](wb::ViewItem& it) -> wb::Widget& { return it.add<Block>(); },
+                       [](wb::ViewItem& it, wb::Widget& w) {
+                           const float h = 30.f + static_cast<float>(it.key() % 5) * 9;
+                           static_cast<Block&>(w).height = [h](float) { return h; };
+                           w.invalidateLayout();
+                       }});
+        v.setRowSizing(wb::RowSizing::Measured);
+        for (float y = 0; y < 6000; y += 100) {
+            v.setScrollOffset({0, y});
+            ctx.update(0);
+        }
+        const std::size_t first = *v.indexAt({10, 1});
+        const float top = v.itemRect(first).y;
+        store->reset.emit();
+        ctx.update(0);
+        CHECK(*v.indexAt({10, 1}) == first);
+        CHECK(near(v.itemRect(first).y, top));
+    }
+}
+
+TEST_CASE("the heights kept through a reset are estimates") {
+    Rig f(500);
+    for (float y = 0; y < 5000; y += 150) f.scroll(y);
+    const float total = f.list.contentSize().h;
+    SUBCASE("rows with other data are measured when they show") {
+        for (auto& r : f.model->rows) r.size += 40;
+        f.model->reset.emit();
+        f.ctx.update(0);
+        f.check();
+        f.scroll(0);
+        f.check();
+        // Those not shown again keep the old heights until they are.
+        CHECK(near(f.list.itemRect(20).h + 40, f.model->rows[20].size + (f.list.itemRect(0).h - f.model->rows[0].size)));
+        for (float y = 0; y < 12000; y += 100) {
+            f.scroll(y);
+            f.check();
+        }
+    }
+    SUBCASE("those past the new end go") {
+        f.model->rows.resize(60);
+        f.model->reset.emit();
+        f.ctx.update(0);
+        f.check();
+        CHECK(f.list.contentSize().h < total);
+        CHECK(f.y() == f.end());
+        for (int i = 0; i < 60; ++i) f.model->rows.push_back({f.model->next++, 30});
+        f.model->reset.emit();
+        f.ctx.update(0);
+        CHECK(near(f.list.itemRect(119).h, 24));  // new ones start from the uniform height
+    }
+    SUBCASE("another model starts without them") {
+        f.scroll(0);
+        f.model = std::make_shared<SizeModel>();
+        f.model->insert(0, sizes(400));
+        f.list.setModel(f.model);
+        f.ctx.update(0);
+        CHECK(near(f.list.itemRect(300).h, 24));
+        CHECK(near(f.list.itemRect(50).h, 24));
+        f.check();
+    }
+    SUBCASE("rowHeight() still moves the rows without a height of their own") {
+        f.model->reset.emit();
+        f.ctx.update(0);
+        CHECK(near(f.list.itemRect(490).h, 24));
+        f.list.setRowHeight(31);
+        f.ctx.update(0);
+        CHECK(near(f.list.itemRect(490).h, 31));
+        CHECK_FALSE(near(f.list.itemRect(10).h, 31));
+    }
+}
+
 // ---- A thumb dragged to the ends of its track ----
 
 namespace {
@@ -1866,6 +1990,32 @@ TEST_CASE("random smooth reveals of measured rows land on their row while rows c
             CHECK(f.shown() == rest);
         }
         CHECK(landed > 10);
+    }
+}
+
+TEST_CASE("random resets of measured rows keep the offset and the rows whose data is the same") {
+    for (std::uint32_t seed = 0; seed < seeds(); ++seed) {
+        CAPTURE(seed);
+        Random rnd{20270301u + seed};
+        std::vector<float> cycle;
+        for (int i = 0; i < 17; ++i) cycle.push_back(static_cast<float>(6 + rnd(100)));
+        Rig f(300, cycle);
+        for (int turn = 0; turn < 60; ++turn) {
+            CAPTURE(turn);
+            for (std::size_t i = rnd(6); i > 0; --i) f.wheel(static_cast<float>(rnd(500)) - 200);
+            const std::size_t what = rnd(5), n = f.model->rows.size();
+            if (what == 0) f.model->insert(rnd(n + 1), {static_cast<float>(6 + rnd(100))});
+            if (what == 1 && n > 200) f.model->remove(rnd(n - 20), 1 + rnd(20));
+            if (what == 2) f.model->resize(rnd(n), static_cast<float>(6 + rnd(100)));
+            f.ctx.update(0);
+            const auto shown = f.shown();
+            const float y = f.y();
+            f.model->reset.emit();
+            f.ctx.update(0);
+            CHECK(f.shown() == shown);
+            CHECK(near(f.y(), y));
+            f.check();
+        }
     }
 }
 

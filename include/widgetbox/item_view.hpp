@@ -1249,6 +1249,9 @@ private:
 
     // ---- Rows measured from their content (item_view_measured.cpp) ----
     bool measuresRows() const;
+    /// heightsReset in such a view: the old heights stay as estimates, for the row with the same
+    /// key, or else at the same index, until the rows are measured again.
+    void measuredReset();
     /// Lays out what the rows' cells are placed by, for a content viewport this wide (a table's
     /// columns), before the rows are measured in an arrange. No user code of its own.
     virtual void placeColumns(float /*viewportWidth*/) {}

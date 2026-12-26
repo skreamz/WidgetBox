@@ -1,6 +1,7 @@
 #pragma once
 // The places of rows of different heights (not installed): RowHeights, the index of heights, and
 // ItemHeights, what an ItemView keeps while the app gives it row heights or it measures its rows.
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -137,6 +138,7 @@ struct ItemHeights {
         bool room = false;
         bool roomTried = false;
         Size roomFor;
+        bool otherModel = false;   // the next reset is setModel's: no height stays for it
         std::uint64_t changes = 0, roomChanges = 0;  // changes other than by a new width
     };
     std::unique_ptr<Measure> measure;  // null: the heights are the app's
@@ -159,6 +161,34 @@ struct ItemHeights {
     // for holdOffset, `view` the height of the viewport.
     void reorderAnchor(const std::vector<Row>& old, const RowHeights& was, const std::vector<std::size_t>& now,
                        double offset, double view);
+};
+
+// Where each key of the old rows was: a table when the keys are row indices (or near), else a map.
+class KeyPlaces {
+public:
+    explicit KeyPlaces(const std::vector<ItemHeights::Row>& rows) {
+        for (const ItemHeights::Row& r : rows)
+            if (!r.gone) top_ = std::max(top_, r.key);
+        dense_ = top_ / 4 <= rows.size();
+        if (dense_) table_.assign(static_cast<std::size_t>(top_) + 1, ItemHeights::kNone);
+        else map_.reserve(rows.size());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].gone) continue;
+            if (dense_) table_[static_cast<std::size_t>(rows[i].key)] = i;
+            else map_[rows[i].key] = i;
+        }
+    }
+    std::size_t find(ItemKey k) const {
+        if (dense_) return k <= top_ ? table_[static_cast<std::size_t>(k)] : ItemHeights::kNone;
+        const auto it = map_.find(k);
+        return it == map_.end() ? ItemHeights::kNone : it->second;
+    }
+
+private:
+    ItemKey top_ = 0;
+    bool dense_ = false;
+    std::vector<std::size_t> table_;
+    std::unordered_map<ItemKey, std::size_t> map_;
 };
 
 }  // namespace wb::detail

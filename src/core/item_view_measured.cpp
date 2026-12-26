@@ -62,6 +62,30 @@ void ItemView::rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) cons
     out.emplace_back(0, heights_->measure->rowWidth);
 }
 
+void ItemView::measuredReset() {
+    ItemHeights& h = *heights_;
+    ++h.measure->changes;
+    const bool forget = std::exchange(h.measure->otherModel, false);
+    const std::vector<ItemHeights::Row> old = std::exchange(h.rows, {});
+    // The keys first: a sorted table resets its rows in the model's order, and sorts them next.
+    const detail::KeyPlaces places(old);
+    std::vector<float> heights(count_, h.uniform);
+    h.rows.resize(count_);
+    for (std::size_t i = 0; i < count_; ++i) {
+        ItemHeights::Row& r = h.rows[i];
+        r.key = keyAt(i);
+        r.due = false;
+        if (forget) continue;
+        std::size_t from = places.find(r.key);
+        if (from == kNone && i < old.size()) from = i;
+        if (from == kNone) continue;
+        r.plain = old[from].plain;
+        heights[i] = h.index.height(from);
+    }
+    h.index.assign(std::move(heights));
+    h.due = 0;
+}
+
 // ---- Measuring ----
 
 std::optional<float> ViewItem::contentHeight(float rowWidth) {

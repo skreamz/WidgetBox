@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "block_move.hpp"
+#include "row_heights.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/item_view.hpp"
 
@@ -17,6 +18,7 @@ namespace wb {
 
 void ItemView::watchEmissions(Emissions e) {
     endReveal();  // another model, whose keys name other rows
+    if (measuresRows()) heights_->measure->otherModel = true;
     // Emissions under way do not reach slots connected now, and the view reads the rows as they
     // are: they count as heard.
     for (std::size_t i = 0; i < e.size(); ++i) {
