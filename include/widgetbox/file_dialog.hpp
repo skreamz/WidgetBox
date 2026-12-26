@@ -140,8 +140,13 @@ public:
     /// What the default button does (see "Accepting").
     void acceptCurrent();
 
+    /// The folder's table. Its columns have the ids "name", "size" and "modified", for
+    /// TableView::columnIndex and saved layouts, wherever they are moved and whatever their titles
+    /// say. A column a host adds needs another id (or none): the table refuses a second one.
+    ///@{
     TableView& table() { return *table_; }
     const TableView& table() const { return *table_; }
+    ///@}
     ComboBox& nameField() { return *name_; }
     TextField& pathField() { return *path_; }
     Dropdown& filterBox() { return *filter_; }

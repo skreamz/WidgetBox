@@ -1513,8 +1513,6 @@ Member tabMovesFocus() const (function) of class wb::TextEdit is not documented.
 Member tabSize (variable) of struct wb::code::DocumentInfo is not documented.
 Member tabStop() const (function) of class wb::Splitter is not documented.
 Member tabWidth() const (function) of class wb::TextEdit is not documented.
-Member table() (function) of class wb::FileDialog is not documented.
-Member table() const (function) of class wb::FileDialog is not documented.
 Member tag (variable) of struct wb::code::CodeOptions is not documented.
 Member tapped (variable) of class wb::TapRecognizer is not documented.
 Member target (variable) of struct wb::AnimationTrack is not documented.
