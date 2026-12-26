@@ -2,6 +2,7 @@
 #include "widgetbox/file_dialog.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -39,8 +40,18 @@ constexpr float kRowSpacing = 6;
 constexpr float kMaxPlacesFraction = 0.3f;  // of the splitter's width
 constexpr float kMinName = 100, kMinModified = 80, kMinSize = 48;  // while Name lacks room
 constexpr int kMaxFolderSuffix = 10000;
-// The table's own columns, found by their modelColumn (titles may be translated, columns moved).
+// The table's own columns: the model's columns, and the ids they carry (indexed by them).
 constexpr std::size_t kNameColumn = 0, kSizeColumn = 1, kModifiedColumn = 2;
+constexpr std::array<const char*, 3> kColumnIds{"name", "size", "modified"};
+
+// Where one of them is now (titles may be translated, columns moved): by its id, or, once a
+// host set columns of its own without that id, by what it shows.
+std::optional<std::size_t> findColumn(const TableView& table, std::size_t modelColumn) {
+    if (const auto i = table.columnIndex(kColumnIds[modelColumn])) return i;
+    for (std::size_t i = 0; i < table.columnCount(); ++i)
+        if (table.column(i).modelColumn == modelColumn) return i;
+    return std::nullopt;
+}
 
 bool isFolder(const FileInfo& e) { return e.kind == FileKind::Directory; }
 
@@ -274,6 +285,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
         if (x.modified != y.modified) return x.modified < y.modified;  // unknown first
         return naturalLess(x.name, y.name);
     };
+    for (std::size_t i = 0; i < columns.size(); ++i) columns[i].id = kColumnIds[i];
     table_->setStretchLastColumn(false);
     table_->setColumns(std::move(columns));
     table_->setModel(model_);
@@ -832,23 +844,20 @@ void FileDialog::fitPlaces() {
 
 void FileDialog::columnResized(std::size_t index) {
     if (fitting_ || index >= table_->columnCount()) return;
-    const TableColumn& c = table_->column(index);
-    if (c.modelColumn == kSizeColumn) sizeWanted_ = c.width;
-    else if (c.modelColumn == kModifiedColumn) modifiedWanted_ = c.width;
+    const float width = table_->column(index).width;
+    if (index == findColumn(*table_, kSizeColumn)) sizeWanted_ = width;
+    else if (index == findColumn(*table_, kModifiedColumn)) modifiedWanted_ = width;
 }
 
 void FileDialog::fitNameColumn() {
     const float w = table_->body().bounds().w;
     if (w == fittedWidth_) return;
     fittedWidth_ = w;
-    std::size_t name = npos, size = npos, modified = npos;
-    for (std::size_t i = 0; i < table_->columnCount(); ++i) {
-        const TableColumn& c = table_->column(i);
-        if (!c.visible) continue;
-        if (c.modelColumn == kNameColumn) name = i;
-        else if (c.modelColumn == kSizeColumn) size = i;
-        else if (c.modelColumn == kModifiedColumn) modified = i;
-    }
+    auto shown = [&](std::size_t modelColumn) {
+        const std::optional<std::size_t> i = findColumn(*table_, modelColumn);
+        return i && table_->column(*i).visible ? *i : npos;
+    };
+    const std::size_t name = shown(kNameColumn), size = shown(kSizeColumn), modified = shown(kModifiedColumn);
     if (name == npos) return;
     // The other visible columns (a host's own included) at their widths; Modified, then Size,
     // give way while Name lacks room.
@@ -872,14 +881,10 @@ void FileDialog::fitNameColumn() {
             if (const auto p = alive.lock()) (*p)->fitting_ = false;
         }
     } reset{alive};
-    // columnResized handlers are user code: each width looks its column up again by modelColumn.
+    // columnResized handlers are user code: each width looks its column up again.
     auto setWidth = [&](std::size_t modelColumn, float width) {
         if (!alive.lock()) return;
-        for (std::size_t i = 0; i < table_->columnCount(); ++i)
-            if (table_->column(i).modelColumn == modelColumn) {
-                table_->setColumnWidth(i, width);
-                return;
-            }
+        if (const auto i = findColumn(*table_, modelColumn)) table_->setColumnWidth(*i, width);
     };
     if (size != npos) setWidth(kSizeColumn, sizeW);
     if (modified != npos) setWidth(kModifiedColumn, modifiedW);

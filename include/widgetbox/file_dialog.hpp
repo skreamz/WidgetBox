@@ -209,7 +209,7 @@ private:
     void syncButtons();
     void syncPlaces();
     void placeChosen();
-    /// Fits the Name column (found by its modelColumn, wherever it was moved) to the table's width:
+    /// Fits the Name column (found by its id, wherever it was moved) to the table's width:
     /// the other visible columns keep the widths they want, Modified then Size giving way down to
     /// kMinModified and kMinSize while Name is narrower than kMinName.
     void fitNameColumn();
