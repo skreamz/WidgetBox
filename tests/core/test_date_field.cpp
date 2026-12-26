@@ -13,6 +13,7 @@
 #include "widgetbox/date_time.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/test_driver.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/theme_file.hpp"
@@ -774,4 +775,103 @@ TEST_CASE("DateField and TimeField: accessibility names, values and actions") {
     CHECK(describe(tf).description == "AM/PM");
     tf.setLabel("Alarm");
     CHECK(describe(tf).name == "Alarm");
+}
+
+TEST_CASE("DateField: the text field is read with the DateField's name") {
+    wb::test::RecordingAccessBridge bridge;  // outlives the context
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{500, 500}});
+    wb::Column& col = win.root().add<wb::Column>();
+    auto& title = col.add<wb::Label>("Due date");
+    auto& df = col.add<wb::DateField>(Date{2026, 12, 22});
+    wb::TextField& text = df.textField();
+    const auto name = [&] { return describe(text).name; };
+    REQUIRE(name() == "Date");
+
+    SUBCASE("a label link") {
+        df.setLabeledBy(&title);
+        CHECK(describe(df).name == "Due date");
+        CHECK(name() == "Due date");
+        // The link is the DateField's: the relation is told of it alone.
+        CHECK(describe(df).labeledBy == wb::AccessNodeId{title.serial(), 0});
+        CHECK_FALSE(describe(text).labeledBy.has_value());
+        df.setLabel("Own label");
+        CHECK(name() == "Due date");
+        title.setText("");  // names nothing
+        CHECK(name() == "Own label");
+        title.setText("Due date");
+        df.setLabeledBy(nullptr);
+        CHECK(name() == "Own label");
+    }
+    SUBCASE("setAccessibleName, which wins over the link and the label") {
+        df.setLabel("Own label");
+        df.setLabeledBy(&title);
+        df.setAccessibleName("Deadline");
+        CHECK(name() == "Deadline");
+        df.setAccessibleName("");
+        CHECK(name() == "Due date");
+    }
+    SUBCASE("setLabel") {
+        df.setLabel("Due");
+        CHECK(name() == "Due");
+        df.setLabel("");
+        CHECK(name() == "Date");
+    }
+    SUBCASE("a placeholder names it only when the DateField has no name") {
+        text.setPlaceholder("Any day");
+        CHECK(name() == "Any day");
+        df.setLabeledBy(&title);
+        CHECK(name() == "Due date");
+    }
+    SUBCASE("the text field's own name wins") {
+        auto& other = col.add<wb::Label>("Other");
+        df.setLabeledBy(&title);
+        text.setLabel("Mine");
+        CHECK(name() == "Mine");
+        text.setLabeledBy(&other);
+        CHECK(name() == "Other");
+        CHECK(describe(text).labeledBy == wb::AccessNodeId{other.serial(), 0});
+        text.setAccessibleName("App's");
+        CHECK(name() == "App's");
+    }
+    SUBCASE("a label that reads the text field in turn") {
+        auto& unnamed = col.add<wb::TextField>();
+        df.setLabeledBy(&unnamed);
+        unnamed.setLabeledBy(&text);
+        CHECK(name() == "Date");
+        CHECK(describe(unnamed).name == "Date");
+    }
+    SUBCASE("a reader hears a changed name") {
+        df.setLabeledBy(&title);
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+        const wb::AccessNodeId id{text.serial(), 0};
+        const auto frame = [&] {
+            ctx.update(0);
+            ctx.render();
+        };
+        frame();
+        frame();
+        bridge.clear();
+        REQUIRE(ctx.accessibilityTree()->node(id)->info.name == "Due date");
+        title.setText("Deadline");
+        frame();
+        CHECK(ctx.accessibilityTree()->node(id)->info.name == "Deadline");
+        CHECK(bridge.count(wb::AccessEvent::Kind::NodeChanged, id) == 1);
+        df.setAccessibleName("Last day");  // repaints nothing
+        frame();
+        CHECK(ctx.accessibilityTree()->node(id)->info.name == "Last day");
+        CHECK(bridge.count(wb::AccessEvent::Kind::NodeChanged, id) == 2);
+        ctx.setAccessibilityBridge(nullptr);
+    }
+    SUBCASE("a test driver finds the text field by the label") {
+        df.setLabeledBy(&title);
+        wb::TestDriver ui(win);
+        const wb::TestTarget found = ui.find("Due date");
+        CHECK(found.widget() == &text);
+        ui.click(found);
+        CHECK(text.hasFocus());
+        ui.key(wb::Key::Down);
+        CHECK(df.isOpen());
+    }
 }

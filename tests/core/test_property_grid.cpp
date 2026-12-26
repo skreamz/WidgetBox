@@ -2188,6 +2188,24 @@ TEST_CASE("a refusal and a DateField's own invalid reason on one text field leav
     CHECK(*got == wb::Date{2026, 12, 28});
 }
 
+TEST_CASE("a DateField editor and its text field are read with the row's name") {
+    Fixture f;
+    PropertyValue store(wb::PropertyCustom{std::any(std::optional<wb::Date>(wb::Date{2026, 12, 22}))});
+    PropertyDesc when = stored("when", PropertyType::Custom, store);
+    when.editorFactory = dateFactory();
+    std::vector<PropertyDesc> props{when};
+    f.grid.setProperties(f.set(props));
+    f.ctx.update(0);
+    auto& df = f.editor<wb::DateField>("when");
+    wb::AccessInfo row, editor, text;
+    f.row("when").describeAccessibilityInto(row);
+    df.describeAccessibilityInto(editor);
+    df.textField().describeAccessibilityInto(text);
+    REQUIRE_FALSE(row.name.empty());
+    CHECK(editor.name == row.name);
+    CHECK(text.name == row.name);
+}
+
 TEST_CASE("a refused apply over a DateField showing text that is not a date keeps its own reason") {
     // Paste, Reset to Default and a drop all apply through the editor's context, as here.
     Fixture f;

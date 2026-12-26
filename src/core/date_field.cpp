@@ -11,6 +11,7 @@
 #include <utility>
 #include <variant>
 
+#include "access_tree_builder.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -73,7 +74,7 @@ protected:
 namespace detail {
 
 // A DateField's text field: a TextField (typeName "TextField") that opens the popup on Down, F4
-// and Alt+Down (ComboBox's keys), commits on blur (from afterLayout), is named for its DateField
+// and Alt+Down (ComboBox's keys), commits on blur (from afterLayout), is named after its DateField
 // and exposes the popup as expandable, with Expand and Collapse.
 class DateText final : public TextField {
 public:
@@ -120,8 +121,11 @@ protected:
         out.states.expanded = shown;
         if (enabled() && (shown || !readOnly())) out.actions.add(shown ? AccessAction::Collapse : AccessAction::Expand);
         if (!label().empty()) return;
-        if (f && !f->label().empty()) out.name = f->label();
-        else if (out.name.empty()) out.name = "Date";  // focusable: a screen reader needs a name
+        // The DateField's name, over the placeholder. No out.labeledBy: a label linked to the
+        // DateField is its label, not this field's.
+        if (f) AccessTreeBuilder::nameInto(*f, out.name);
+        if (out.name.empty()) out.name = placeholder();
+        if (out.name.empty()) out.name = "Date";  // focusable: a screen reader needs a name
     }
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
         DateField* f = owner();

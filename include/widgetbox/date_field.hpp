@@ -68,8 +68,10 @@ class DateCalendar;
 /// that still holds: a reason another writer gave the text field since (a PropertyGrid refusal)
 /// stays, and a reason the app gave the DateField itself is neither replaced nor cleared.
 ///
-/// Accessibility: the DateField is a Group named label(); the text field is a TextField named
-/// label() too, else "Date", expandable (expanded while the popup is open), with Expand while
+/// Accessibility: name the DateField as any widget (setLabeledBy, setAccessibleName or
+/// setLabel). It is a Group of that name, and the text field, which takes the focus, a TextField
+/// of the same name, else of its placeholder, else "Date"; a name or label given to textField()
+/// itself wins. The text field is expandable (expanded while the popup is open), with Expand while
 /// closed and Collapse while open, as ComboBox; the button is a Button named "Choose date".
 ///
 /// Lifetime: the popup belongs to the window's overlay, made on the first open. Destroying the

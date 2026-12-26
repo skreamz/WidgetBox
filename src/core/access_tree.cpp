@@ -5,6 +5,7 @@
 #include "access_tree_builder.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -181,22 +182,24 @@ void AccessTreeBuilder::nameInto(const Widget& w, std::string& out) {
         out.assign(w.label());
         return;
     }
-    // A describe may name itself after another widget in turn: a nested call gets its own.
-    static thread_local AccessInfo scratch;
-    static thread_local bool busy = false;
-    if (busy) {
+    // A describe may name itself after another widget in turn: the nested call has a scratch too (a
+    // popup named after a DateField's text field, named after the DateField), one deeper its own.
+    static thread_local std::array<AccessInfo, 2> scratch;
+    static thread_local std::size_t depth = 0;
+    if (depth == scratch.size()) {
         AccessInfo own;
         w.describeAccessibilityInto(own);
         out.assign(own.name);
         return;
     }
-    struct Busy {
-        bool& flag;
-        ~Busy() { flag = false; }
-    } guard{busy};
-    busy = true;
-    w.describeAccessibilityInto(scratch);
-    out.assign(scratch.name);
+    AccessInfo& info = scratch[depth];
+    struct Nested {
+        std::size_t& depth;
+        ~Nested() { --depth; }
+    } guard{depth};
+    ++depth;
+    w.describeAccessibilityInto(info);
+    out.assign(info.name);
 }
 
 bool AccessTreeBuilder::labelNameInto(const Widget& w, std::string& out) {

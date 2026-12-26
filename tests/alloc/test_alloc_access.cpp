@@ -11,6 +11,7 @@
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/date_field.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
@@ -19,6 +20,7 @@
 #include "widgetbox/screen_stack.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -239,6 +241,17 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     auto& bare = col.add<wb::TextEdit>(std::string(4000, 'y'));
     auto& barePop = win.overlay().add<wb::Popup>();
     barePop.add<wb::Label>("Inside too");
+    // DateFields, whose text fields are named after them: by a link, by a name and (one without
+    // either, with a tooltip to describe) by nothing; a popup is named after that last text field.
+    auto& title = col.add<wb::Label>("A label text long enough to be on the heap");
+    auto& linked = col.add<wb::DateField>();
+    linked.setLabeledBy(&title);
+    auto& named = col.add<wb::DateField>();
+    named.setAccessibleName("A date name long enough to be on the heap");
+    auto& unnamed = col.add<wb::DateField>();
+    unnamed.setTooltip("A tooltip long enough to need the heap for its characters");
+    auto& datePop = win.overlay().add<wb::Popup>();
+    datePop.add<wb::Label>("Inside the third");
     CountingBridge bridge;
     ctx.setAccessibilityBridge(&bridge);
     ctx.setScreenReaderActive(true);
@@ -248,6 +261,7 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
         ctx.render();
     };
     frame();
+    datePop.open(unnamed.textField());
     choice.open();
     pop.open(edit);
     barePop.open(bare);
@@ -255,6 +269,7 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     REQUIRE(choice.isOpen());
     REQUIRE(pop.isOpen());
     REQUIRE(barePop.isOpen());
+    REQUIRE(datePop.isOpen());
     wb::Popup* list = nullptr;
     for (const auto& c : win.overlay().children())
         if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->anchor() == &choice) list = p;
@@ -265,6 +280,9 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     CHECK(listNode->info.name == "A dropdown name longer than twenty characters");
     CHECK(tree.node({stack.serial(), 0})->info.name == "Another top screen named by a long label too");
     CHECK(tree.node({pop.serial(), 0})->info.name == "An editor with a long accessible label");
+    CHECK(tree.node({linked.textField().serial(), 0})->info.name == title.text());
+    CHECK(tree.node({named.textField().serial(), 0})->info.name == "A date name long enough to be on the heap");
+    CHECK(tree.node({datePop.serial(), 0})->info.name == "Date");
     const std::size_t before = wb::test::allocations();
     for (int i = 0; i < 60; ++i) frame();
     const std::size_t after = wb::test::allocations();

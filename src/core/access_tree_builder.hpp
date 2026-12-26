@@ -66,7 +66,7 @@ public:
     static void postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
                            AccessAction action, AccessArgs args, bool byShownText = false);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
-    // another (a Popup after its anchor, a ScreenStack after its top screen): its
+    // another (a Popup after its anchor, a DateField's text field after the DateField): its
     // setAccessibleName override, else its label's name (labelNameInto), else its label(), else
     // (only then) the name of a full description into a reused scratch AccessInfo, so a
     // re-describe allocates nothing once the scratch has grown. Host thread.
