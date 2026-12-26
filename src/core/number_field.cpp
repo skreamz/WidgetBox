@@ -547,6 +547,9 @@ DragLabel& DragLabel::setTarget(NumberField* target) {
         refreshCursor();
     }))
                          : ScopedConnection{};
+    // The field is named after this label, unless the app linked it to another.
+    if (old && old->labeledBy() == this) old->setLabeledBy(nullptr);
+    if (target && !target->labeledBy()) target->setLabeledBy(this);
     refreshCursor();
     if (scrubbing && old) old->endScrub(true);
     return *this;

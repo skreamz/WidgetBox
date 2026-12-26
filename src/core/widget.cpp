@@ -1406,6 +1406,7 @@ void Widget::invalidateLayout() {
         window_->hoverDirty_ = true;
     }
     if (auto* c = context()) c->requestRedraw();
+    else tellLabeled();
 }
 
 void Widget::invalidateLayoutTree() {
@@ -1479,6 +1480,7 @@ void Widget::arrangeCached(Rect r) {
 
 void Widget::invalidatePaint() {
     if (auto* c = context()) c->requestRedraw();
+    else tellLabeled();
 }
 
 }  // namespace wb

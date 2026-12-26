@@ -156,6 +156,50 @@ TEST_CASE("the reference HUD allocates nothing with an active reader") {
     ctx.setAccessibilityBridge(nullptr);
 }
 
+// Each control's name is read from its label again on every describe, with reused storage: a
+// Label's text, an accessible name, a label() and a label without a name, whose control keeps
+// its own.
+TEST_CASE("a flush with linked labels and no change allocates nothing") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Linked labels", .size{800, 600}});
+    auto& col = win.root().add<wb::Column>();
+    auto& text = col.add<wb::Label>("A label text long enough to be on the heap");
+    auto& named = col.add<wb::Label>("Named");
+    named.setAccessibleName("An accessible name long enough to be on the heap");
+    auto& labelled = col.add<wb::Label>("Labelled");
+    labelled.setLabel("A widget label long enough to be on the heap");
+    auto& empty = col.add<wb::Label>("");
+    auto& a = col.add<wb::Slider>();
+    auto& b = col.add<wb::Slider>();
+    auto& c = col.add<wb::Slider>();
+    auto& d = col.add<wb::Checkbox>("A text of its own long enough to be on the heap");
+    a.setLabeledBy(&text);
+    b.setLabeledBy(&named);
+    c.setLabeledBy(&labelled);
+    d.setLabeledBy(&empty);
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    const std::size_t events = bridge.events;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 60; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(bridge.events == events);
+    wb::AccessTree& t = *ctx.accessibilityTree();
+    CHECK(t.node({a.serial(), 0})->info.name == text.text());
+    CHECK(t.node({b.serial(), 0})->info.name == "An accessible name long enough to be on the heap");
+    CHECK(t.node({c.serial(), 0})->info.name == "A widget label long enough to be on the heap");
+    CHECK(t.node({d.serial(), 0})->info.name == "A text of its own long enough to be on the heap");
+    ctx.setAccessibilityBridge(nullptr);
+}
+
 TEST_CASE("describing a widget with no overrides allocates nothing") {
     wb::Context ctx;
     auto& win = ctx.createWindow({.size{200, 100}});

@@ -57,10 +57,14 @@ public:
                            AccessAction action, AccessArgs args, bool byShownText = false);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
     // another (a Popup after its anchor, a ScreenStack after its top screen): its
-    // setAccessibleName override, else its label(), else (only then) the name of a full
-    // description into a reused scratch AccessInfo, so a re-describe allocates nothing once the
-    // scratch has grown. Host thread.
+    // setAccessibleName override, else its label's name (labelNameInto), else its label(), else
+    // (only then) the name of a full description into a reused scratch AccessInfo, so a
+    // re-describe allocates nothing once the scratch has grown. Host thread.
     static void nameInto(const Widget& w, std::string& out);
+    // Assigns the name of the widget that labels w (Widget::setLabeledBy) to `out` and gives
+    // true. False, with `out` as it was, when w has no label or the label no name, and inside
+    // another call: a link is followed one step. Allocates nothing once warm. Host thread.
+    static bool labelNameInto(const Widget& w, std::string& out);
 
 private:
     using Slot = AccessTree::Slot;

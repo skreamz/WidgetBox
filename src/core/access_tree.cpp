@@ -41,7 +41,7 @@ bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
            a.states == b.states && a.actions == b.actions && a.live == b.live &&
            a.selectionStart == b.selectionStart && a.selectionEnd == b.selectionEnd &&
            a.rowCount == b.rowCount && a.columnCount == b.columnCount && a.rowIndex == b.rowIndex &&
-           a.columnIndex == b.columnIndex && a.level == b.level;
+           a.columnIndex == b.columnIndex && a.level == b.level && a.labeledBy == b.labeledBy;
 }
 
 // The value text is the same: by the stamp when both have the same nonzero one (TextEdit's
@@ -176,6 +176,7 @@ void AccessTreeBuilder::nameInto(const Widget& w, std::string& out) {
         out.assign(w.accessOverrides_->name);
         return;
     }
+    if (labelNameInto(w, out)) return;
     if (!w.label().empty()) {
         out.assign(w.label());
         return;
@@ -198,6 +199,25 @@ void AccessTreeBuilder::nameInto(const Widget& w, std::string& out) {
     out.assign(scratch.name);
 }
 
+bool AccessTreeBuilder::labelNameInto(const Widget& w, std::string& out) {
+    // Set while a label is read: neither its own link nor one met through its description (a
+    // popup named after its anchor) is followed, so no ring of links recurses.
+    static thread_local bool following = false;
+    const Widget* const label = following ? nullptr : w.labeledBy();
+    if (!label) return false;
+    struct Following {
+        bool& flag;
+        ~Following() { flag = false; }
+    } guard{following};
+    following = true;
+    // Read apart, as an empty name must leave `out`; reused, so a re-describe allocates nothing.
+    static thread_local std::string name;
+    nameInto(*label, name);
+    if (name.empty()) return false;
+    out.assign(name);
+    return true;
+}
+
 bool AccessTreeBuilder::partInRange(const Widget& w, std::uint32_t part) {
     // part is 1-based; the limit is asked now, never cached.
     return part > 0 && part <= static_cast<std::uint32_t>(std::max(0, w.accessibilityPartLimit()));
@@ -217,6 +237,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.live = AccessLive::Off;
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
+    out.labeledBy.reset();
 }
 
 std::uint32_t AccessTreeBuilder::newSlot(WindowTree& wt) {

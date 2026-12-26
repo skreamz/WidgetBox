@@ -333,7 +333,8 @@ public:
     ~DragLabel() override;
 
     /// The field this label scrubs (null: none). Setting it during a scrub ends that scrub,
-    /// committed.
+    /// committed. It also names the field for screen readers (Widget::setLabeledBy(this)), unless
+    /// the field already has a label, and takes that link back from the field it leaves.
     ///@{
     DragLabel& setTarget(NumberField* target);
     NumberField* target() const { return target_; }

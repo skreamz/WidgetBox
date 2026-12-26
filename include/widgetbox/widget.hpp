@@ -496,8 +496,8 @@ public:
     virtual std::string_view typeName() const { return "Widget"; }
     /// The kind of widget, which gives its default accessible role (defaultAccessRole).
     virtual Role role() const { return Role::Generic; }
-    /// The widget's name for screen readers, unless setAccessibleName overrides it. Some widgets
-    /// set it themselves (a Dialog from its title); setLabel repaints.
+    /// The widget's name for screen readers, unless setAccessibleName or a label (setLabeledBy)
+    /// overrides it. Some widgets set it themselves (a Dialog from its title); setLabel repaints.
     ///@{
     std::string_view label() const { return label_; }
     void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
@@ -595,6 +595,19 @@ public:
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
     ///@}
+    /// Names this widget after `label`, usually the Label beside it: its accessible name is then
+    /// the label's (setAccessibleName, label() or text, whichever the label is read by), read at
+    /// each description, so it follows a changed or translated text. It wins over the widget's own
+    /// label() and text; a name set here with setAccessibleName wins over it, and a label with an
+    /// empty name leaves the widget its own. A hidden label, or one in another window, names its
+    /// control all the same. One label may name several widgets. The link is one step: the label's
+    /// own link is not followed, so two widgets may name each other. Null clears it, as does
+    /// destroying the label; moving either widget keeps it. The widget itself as `label` does
+    /// nothing. For names only: a click on the label does not focus this widget. Runs no user code.
+    ///@{
+    void setLabeledBy(Widget* label);
+    Widget* labeledBy() const;
+    ///@}
     /// Marks the widget's value as not acceptable, with `reason` saying why in a sentence for the
     /// user ("Not a date (expected 2026-12-31)"); an empty reason clears the mark. While marked
     /// the widget has WidgetState::Invalid (`:invalid` in theme files: the built-in themes draw
@@ -616,11 +629,13 @@ public:
     ///@}
     /// Forces this widget's window to be described again at the next accessibility flush even
     /// when nothing repaints (a description that depends on state paint does not show). Cheap:
-    /// it sets a flag, and does nothing outside a window. Runs no user code.
+    /// it sets a flag, and does nothing outside a window. The windows of the widgets this one
+    /// labels (setLabeledBy) are described again too. Runs no user code.
     void notifyAccessibilityChanged();
     /// Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
-    /// role). Strings in `out` keep their capacity; out.value is kept as it is when out.valueRevision
-    /// is the nonzero accessibilityValueStamp(). Runs no user code beyond the virtuals.
+    /// role) and the label (setLabeledBy: the name, and out.labeledBy). Strings in `out` keep their
+    /// capacity; out.value is kept as it is when out.valueRevision is the nonzero
+    /// accessibilityValueStamp(). Runs no user code beyond the virtuals.
     void describeAccessibilityInto(AccessInfo& out) const;
 
     /// Drag and drop (drag_drop.hpp: include it to call these). setDragSource makes this widget a
@@ -1429,9 +1444,10 @@ protected:
     /// hand. Default: Activate calls activate() when enabled(), Focus calls focus(), ShowMenu
     /// opens the context menu at the centre (showContextMenuAt), anything else returns false.
     virtual bool performAccessibilityAction(AccessAction action, const AccessArgs& args);
-    /// Whether the app set an accessible name (setAccessibleName), which describeAccessibilityInto
-    /// applies after describeAccessibility: a description that depends on being named (an Image
-    /// is decoration until it has a name) reads it.
+    /// Whether the app named the widget (setAccessibleName, or a label by setLabeledBy, whatever
+    /// that label's name is), which describeAccessibilityInto applies after describeAccessibility:
+    /// a description that depends on being named (an Image is decoration until it has a name)
+    /// reads it.
     bool hasAccessibleNameOverride() const;
     /// Accessibility parts: items of this widget that are not widgets (a list's rows, a tab bar's
     /// tabs). Node part i + 1 is part i. describeAccessibilityPart fills `out`, which arrives
@@ -1688,9 +1704,12 @@ private:
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
     /// The gesture recognisers (allocated on first use; gesture.cpp).
     std::unique_ptr<detail::GestureList, detail::GestureListDeleter> gestures_;
-    /// The accessible name, description and role overrides (allocated on first use;
-    /// accessibility.cpp).
+    /// The accessible name, description and role overrides and the label link (allocated on first
+    /// use; accessibility.cpp).
     std::unique_ptr<detail::AccessOverrides, detail::AccessOverridesDeleter> accessOverrides_;
+    /// This widget's description may have changed with no repaint in its Context: the windows of
+    /// the widgets it labels (setLabeledBy) are described again. Runs no user code.
+    void tellLabeled();
     /// The focus groups that remember this widget (an intrusive list through their FocusNavs, so
     /// remembering allocates nothing): ~Widget clears each one's memory (focus_nav.cpp).
     detail::FocusNav* rememberedBy_ = nullptr;
