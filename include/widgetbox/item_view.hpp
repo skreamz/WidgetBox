@@ -241,10 +241,13 @@ struct ItemDelegate {
 ///   follows it.
 /// - The first visible row stays where it is when the rows above it change (their heights,
 ///   inserts, removals, moves): the offset moves with them in the same update, without an
-///   animation, and scrolled is emitted. When that row is itself removed the next one starts the
-///   view, and when it is moved the next visible one that is not stays in place. A view at the top
-///   (offset 0) stays there. A sort by the user or the app, a reset and setScrollOffset keep the
-///   offset instead.
+///   animation, and scrolled is emitted. itemRect, indexAt and clicks go by the new places as soon
+///   as the model has changed. When that row is removed, a row inserted in its place before the
+///   next layout takes over (a block that is removed and inserted again row for row), else the
+///   next row starts the view. When it is moved, or a sorted table's change moves it among the
+///   other rows, the next visible row that kept its order stays in place. When there is no such
+///   row (the model was cleared and filled again) the offset stays. A view at the top (offset 0)
+///   stays there. A sort by the user or the app, a reset and setScrollOffset keep the offset.
 /// - PageDown goes to the last row that fits in the view wholly together with the current one, at
 ///   least one row on; PageUp does the same upwards. rowHeight() stays the uniform height, which
 ///   setVisibleRows counts in.
@@ -283,14 +286,14 @@ struct ItemDelegate {
 /// - Keys, while the view itself has focus: Up/Down (and the D-pad) move the current row (from
 ///   no current row: the first), Home/End, PageUp/PageDown by max(1, floor(viewport / row
 ///   height) - 1) rows (rows of different heights: see below); plain moves select the row, Shift
-///   extends from the anchor (Multi), Primary moves the current row only (Multi). Up/Down are consumed whenever the view has rows.
-///   Space selects the current row, Primary+Space toggles it (Multi), Primary+A selects every
-///   row (Multi). Enter and gamepad A emit activated for the current row. The Menu key and
-///   Shift+F10 open the context menu at the current row's bottom-left (clamped into the
-///   viewport); with no current row the view declines them (the window opens the menu below
-///   the view). Letters and digits without Ctrl, Alt or Super are type-ahead: keys typed within
-///   kTypeAheadSeconds form a prefix and the next row (wrapping) whose column-0 text starts with
-///   it, ASCII case-insensitively, becomes current and selected; repeating one letter cycles
+///   extends from the anchor (Multi), Primary moves the current row only (Multi). Up/Down are
+///   consumed whenever the view has rows. Space selects the current row, Primary+Space toggles it
+///   (Multi), Primary+A selects every row (Multi). Enter and gamepad A emit activated for the
+///   current row. The Menu key and Shift+F10 open the context menu at the current row's bottom-left
+///   (clamped into the viewport); with no current row the view declines them (the window opens the
+///   menu below the view). Letters and digits without Ctrl, Alt or Super are type-ahead: keys typed
+///   within kTypeAheadSeconds form a prefix and the next row (wrapping) whose column-0 text starts
+///   with it, ASCII case-insensitively, becomes current and selected; repeating one letter cycles
 ///   through its matches (it reads the model's text per row: O(rows) per key at worst). Every
 ///   keyboard move reveals the current row. Other keys go to ScrollArea.
 /// - Model changes: list keys (keysShiftWithRows) shift with inserts and removes, as do the
@@ -836,35 +839,6 @@ protected:
     /// Asks for every row's height again; nothing while the rows are uniform.
     void refreshRowHeights();
     ///@}
-    /// For a subclass that applies the model's changes itself. None runs user code, and all do
-    /// nothing while the rows are uniform.
-    ///@{
-    /// The data of the rows [first, first + n) changed: their heights are asked for again
-    /// (applyRowChange calls it for a Changed).
-    void rowHeightsChanged(std::size_t first, std::size_t n);
-    /// The same for the rows whose keys are in [first, first + n), wherever a sort puts them: the
-    /// view keeps the place of the first visible row that is not one of them.
-    void keyHeightsChanged(ItemKey first, std::uint64_t n);
-    /// The rows [first, first + n) are about to move (an itemsReordered follows): the view keeps
-    /// the place of the first visible row that is not one of them. itemsMoved calls it.
-    void rowsWillMove(std::size_t first, std::size_t n);
-    /// The rows are about to be sorted afresh: the scroll offset stays, not the first visible row.
-    void keepScrollOffset();
-    /// The rows [first, first + n) are about to leave (an itemsRemoved follows) while the model
-    /// keeps their items: their heights are remembered for when they show again.
-    void keepRowHeights(std::size_t first, std::size_t n);
-    /// The data of an item that has no row changed: forgets its remembered height.
-    void forgetKeptHeight(ItemKey key);
-    /// Items were removed from the model: remembered heights are not used until pruneKeptHeights.
-    void doubtKeptHeights();
-    /// Whether the subclass is reading its rows from the model, those shown standing for the old
-    /// ones: their heights are not asked for meanwhile. Default false.
-    virtual bool readingRows() const { return false; }
-    /// Forgets the remembered heights of the items that `has` says are gone (user code: the
-    /// model), or all of them without `has`.
-    void pruneKeptHeights(const std::function<bool(ItemKey)>& has);
-    ///@}
-
     /// The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
     /// height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
     /// first one), so it resolves no style per call. With setRowHeights the height is the rows' sum.
@@ -1020,6 +994,9 @@ private:
     friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
     friend class detail::ItemEditor;    // the editor reports its keys, focus and destruction
     friend class Window;                // editCurrent (F2, once no binding took it)
+    friend class TableBody;             // these three: the books of rows of different heights
+    friend class TableView;
+    friend class TreeView;
     /// @endcond
     /// Whether a touch press of this pointer on a row may still start a row drag
     /// (setDragEnabled): before its first Move past the slop. No side effect. (A mouse or pen
@@ -1150,6 +1127,31 @@ private:
     bool followCheck_ = false;
 
     // ---- Rows of different heights (item_view_heights.cpp) ----
+    // For the views that keep their own rows (the tree and the table). None but the last runs user
+    // code, and all do nothing while the rows are uniform.
+    /// The data of the rows [first, first + n) changed: their heights are asked for again.
+    void rowHeightsChanged(std::size_t first, std::size_t n);
+    /// The rows [first, first + n) are what the itemsReordered that follows moves, if any.
+    void rowsWillMove(std::size_t first, std::size_t n);
+    /// The same for the rows whose keys are in [first, first + n), for a sort that may move them;
+    /// `changed`: their data did, so their heights are asked for again.
+    void keysWillMove(ItemKey first, std::uint64_t n, bool changed);
+    /// The rows are about to be sorted afresh: the scroll offset stays, not the first visible row.
+    void keepScrollOffset();
+    /// The rows [first, first + n) are about to leave (an itemsRemoved follows) while the model
+    /// keeps their items: their heights are remembered for when they show again.
+    void keepRowHeights(std::size_t first, std::size_t n);
+    /// The data of an item that has no row changed: forgets its remembered height.
+    void forgetKeptHeight(ItemKey key);
+    /// Items were removed from the model: remembered heights are not used until pruneKeptHeights.
+    void doubtKeptHeights();
+    /// Whether the view is reading its rows from the model, those shown standing for the old ones:
+    /// their heights are not asked for meanwhile.
+    virtual bool readingRows() const { return false; }
+    /// Forgets the remembered heights of the items that `has` says are gone (user code: the
+    /// model), or all of them without `has`.
+    void pruneKeptHeights(const std::function<bool(ItemKey)>& has);
+
     /// Row `index`'s height: its own, or the uniform one of the last layout.
     float heightOf(std::size_t index) const;
     /// rh_ is rowHeight() from here on, for the plain rows too.
@@ -1161,11 +1163,10 @@ private:
     /// Every change of the heights starts here: takes the first visible row, as of the last
     /// layout, as what stays in place, unless there is something already.
     void takeAnchor();
-    /// The first visible row whose number `moves` does not name is what stays in place; the offset
-    /// is when there is none.
-    void passAnchor(const std::function<bool(std::size_t)>& moves);
     /// Moves the offset the next arrange applies to where the anchor is now.
     void applyAnchor();
+    /// The scroll offset the next arrange will apply for the anchor (there must be one).
+    float anchoredOffset() const;
     /// After that arrange: the anchor has done its work once every height is known.
     void settleAnchor();
     /// The books' part of itemsInserted, itemsRemoved, itemsReordered and itemsReset: called where

@@ -257,7 +257,6 @@ protected:
     float leadingInset(const ViewItem& item) const override;
     Rect branchRect(const ViewItem& item) const override;
     void afterLayout() override;
-    bool readingRows() const override { return rebuilding_; }
     void windowChanged(Window* old) override;
     bool handleItemKey(const KeyEvent& k) override;
     bool handleItemPress(std::size_t index, const PointerEvent& e) override;
@@ -285,6 +284,7 @@ protected:
     bool refusesDrop(const DragEvent& e, const DropPosition& position) const override;
 
 private:
+    bool readingRows() const override { return rebuilding_; }
     enum class Kids : std::uint8_t { Unknown, No, Yes };
     struct Row {
         ItemKey key;

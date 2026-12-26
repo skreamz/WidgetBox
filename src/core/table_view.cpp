@@ -97,7 +97,9 @@ void TableBody::applyRowChange(const RowChange& c, bool more) {
         modelReset();
         return;
     }
-    if (sorted_ && c.kind == ModelSignal::Changed) keyHeightsChanged(c.first, c.n);
+    // Whether they do move the sort tells.
+    if (sorted_ && (c.kind == ModelSignal::Changed || c.kind == ModelSignal::Moved))
+        keysWillMove(c.first, c.n, c.kind == ModelSignal::Changed);
     const bool changed = bookRowChange(c);
     if (!sorted_) {
         ItemView::applyRowChange(c, more);

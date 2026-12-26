@@ -433,6 +433,10 @@ Rect ItemView::contentBoxNow() const {
     const Rect b = contentViewport();  // past a both-edges gutter's leading room
     const Vec2 off = placementOffset();  // a bounce's overscroll included
     const Size c = contentSize();
+    // Rows of different heights have the places the next arrange gives them already: the ones on
+    // screen stay under the pointer while rows above them change.
+    if (heights_ && heights_->anchor)
+        return {b.x - off.x, b.y - (off.y - scrollOffset().y + anchoredOffset()), c.w, c.h};
     return {b.x - off.x, b.y - off.y, c.w, c.h};
 }
 
@@ -623,6 +627,7 @@ void ItemView::arrange(Rect r) {
 
 // Runs inside arrange and on every offset change: places, never binds.
 void ItemView::placeContent(Rect contentBox) {
+    if (heights_ && heights_->anchor) contentBox = contentBoxNow();  // a scroll before the arrange
     range_ = wantedRange(contentBox);
     const Rect outside = outsideRect();
     const std::size_t needed = range_.second - range_.first;

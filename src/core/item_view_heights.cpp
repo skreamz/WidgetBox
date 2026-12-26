@@ -50,6 +50,8 @@ std::pair<ItemHeights::Row, float> newRow(ItemHeights& h, ItemKey key) {
 
 // The anchor for a content offset of `y`.
 void anchorTo(ItemHeights& h, double y) {
+    h.anchor->open = false;
+    h.anchor->before = 0;
     h.anchor->row = kNone;
     h.anchor->into = std::max(y, 0.0);
     if (!(y > 0)) return;
@@ -74,12 +76,12 @@ void ItemView::setRowHeights(std::function<float(ItemKey)> height) {
         double y = a.into;
         if (a.row != kNone) {
             const double uniform = static_cast<double>(rowHeight());
-            y = static_cast<double>(a.row) * uniform + std::min(a.into, uniform);
+            y = static_cast<double>(a.row) * uniform + (a.open ? 0.0 : std::min(a.into, uniform));
         } else if (!held) {
             return;  // the offset is the one it was
         }
         const Vec2 now = pendingScrollOffset();
-        requestOffset({now.x, static_cast<float>(y + static_cast<double>(now.y) - static_cast<double>(a.seen))});
+        requestOffset({now.x, static_cast<float>(y + static_cast<double>(now.y) - a.seen)});
         return;
     }
     // Another object each time: askHeights sees that its function was replaced.
@@ -145,8 +147,13 @@ void ItemView::askHeights() {
             }
             throw;
         }
-        if (heights_ != h || !window() || removalPendingFor(*this)) return;
-        if (const std::size_t row = asked(i); row != kNone) answerHeight(row, height);
+        if (heights_ != h) return;
+        const std::size_t row = asked(i);
+        if (!window() || removalPendingFor(*this)) {
+            if (row != kNone) h->rows[row].asked = false;  // still due
+            return;
+        }
+        if (row != kNone) answerHeight(row, height);
         if (behindModel() || readingRows()) break;
     }
     if (h->due > 0) requestAfterLayout();
@@ -210,35 +217,31 @@ std::size_t ItemView::pageTarget(bool down) const {
 
 void ItemView::takeAnchor() {
     if (!heights_ || heights_->anchor) return;
-    const float y = pendingScrollOffset().y;
-    const double at = static_cast<double>(y);
-    heights_->anchor = ItemHeights::Anchor{kNone, at, y, at};
+    const double at = static_cast<double>(pendingScrollOffset().y);
+    heights_->anchor = ItemHeights::Anchor{kNone, at, at, at};
     if (!offsetPending()) anchorTo(*heights_, at);
 }
 
-void ItemView::passAnchor(const std::function<bool(std::size_t)>& moves) {
-    takeAnchor();
-    ItemHeights& h = *heights_;
-    if (h.anchor->row >= h.rows.size() || !moves(h.anchor->row)) return;
-    const double top = h.anchorOffset();
-    const double bottom = top + static_cast<double>(contentViewportSize().h);
-    std::size_t row = h.anchor->row + 1;
-    while (row < h.rows.size() && h.index.offset(row) < bottom && moves(row)) ++row;
-    const bool found = row < h.rows.size() && h.index.offset(row) < bottom;
-    h.anchor->row = found ? row : kNone;
-    h.anchor->into = found ? top - h.index.offset(row) : top;
+void ItemView::rowsWillMove(std::size_t first, std::size_t n) {
+    if (!heights_) return;
+    for (std::size_t i = first; i < first + n && i < heights_->rows.size(); ++i) heights_->rows[i].named = true;
 }
 
-void ItemView::rowsWillMove(std::size_t first, std::size_t n) {
-    if (heights_) passAnchor([&](std::size_t i) { return i >= first && i - first < n; });
+void ItemView::keysWillMove(ItemKey first, std::uint64_t n, bool changed) {
+    if (!heights_) return;
+    for (std::size_t i = 0; i < heights_->rows.size(); ++i) {
+        ItemHeights::Row& r = heights_->rows[i];
+        if (r.gone || r.key < first || r.key - first >= n) continue;
+        r.named = true;
+        if (changed) heights_->setDue(i);
+    }
+    if (heights_->due > 0) requestAfterLayout();
 }
 
 void ItemView::keepScrollOffset() {
     if (!heights_) return;
     takeAnchor();
-    const double y = heights_->anchorOffset();
-    heights_->anchor->row = kNone;
-    heights_->anchor->into = y;
+    heights_->holdOffset(static_cast<double>(pendingScrollOffset().y));
 }
 
 void ItemView::offsetRequested() {
@@ -252,13 +255,27 @@ void ItemView::applyAnchor() {
     ItemHeights::Anchor& a = *h.anchor;
     const Vec2 now = pendingScrollOffset();
     // Scrolled since: another row may be the first one.
-    if (const double moved = static_cast<double>(now.y) - static_cast<double>(a.seen); moved != 0) {
+    if (const double moved = static_cast<double>(now.y) - a.seen; moved != 0) {
         anchorTo(h, h.anchorOffset() + moved);
         a.at += moved;
+    } else if (a.open) {
+        // Nothing took the place in this update: the row after it starts the view from now on.
+        a.open = false;
+        a.before = 0;
+        a.into = 0;
     }
     const double target = std::max(h.anchorOffset(), 0.0);
     shiftArrangeOffset({now.x, static_cast<float>(target)}, {0, static_cast<float>(target - a.at)});
-    a.at = target;
+    // Unclamped: what ScrollArea::arrange takes off it reads as a move, for anchoredOffset.
+    a.at = a.seen = target;
+}
+
+float ItemView::anchoredOffset() const {
+    const ItemHeights& h = *heights_;
+    const double moved = static_cast<double>(pendingScrollOffset().y) - h.anchor->seen;
+    const float content = static_cast<float>(h.index.total());
+    return std::clamp(static_cast<float>(h.anchorOffset() + moved), 0.f,
+                      std::max(0.f, content - contentViewportSize().h));
 }
 
 void ItemView::settleAnchor() {
@@ -269,7 +286,8 @@ void ItemView::settleAnchor() {
         return;
     }
     // What the arrange made of it; a scroll inside the arrange counts as one after it.
-    h.anchor->seen = std::min(static_cast<float>(h.anchor->at), std::max(0.f, contentSize().h - contentViewportSize().h));
+    h.anchor->seen = static_cast<double>(
+        std::min(static_cast<float>(h.anchor->at), std::max(0.f, contentSize().h - contentViewportSize().h)));
 }
 
 // ---- The books ----
@@ -288,7 +306,16 @@ void ItemView::heightsInserted(std::size_t first, std::size_t n) {
     }
     if (keysShiftWithRows())
         for (std::size_t i = first + n; i < h.rows.size(); ++i) h.rows[i].key = keyAt(i);
-    if (h.anchor->row != kNone && h.anchor->row >= first) h.anchor->row += n;
+    ItemHeights::Anchor& a = *h.anchor;
+    if (a.row == kNone || a.row < first) return;
+    if (a.open && a.row == first && n > a.before) {
+        a.row += a.before;  // it has the removed anchor's place
+        a.open = false;
+        a.before = 0;
+    } else {
+        if (a.open && a.row == first) a.before -= n;
+        a.row += n;
+    }
 }
 
 void ItemView::heightsRemoved(std::size_t first, std::size_t n) {
@@ -301,14 +328,17 @@ void ItemView::heightsRemoved(std::size_t first, std::size_t n) {
     h.index.remove(first, n);
     if (keysShiftWithRows())
         for (std::size_t i = first; i < h.rows.size(); ++i) h.rows[i].key = keyAt(i);
-    std::size_t& row = h.anchor->row;
-    if (row == kNone || row < first) return;
-    if (row >= first + n) {
-        row -= n;
-    } else {
-        row = first;  // the next row starts the view
-        h.anchor->into = 0;
+    ItemHeights::Anchor& held = *h.anchor;
+    if (held.row == kNone || held.row < first) return;
+    if (held.row > first + n || (held.row == first + n && !held.open)) {
+        held.row -= n;
+        return;
     }
+    // The anchor goes, or more of the rows around its place.
+    held.open = true;
+    held.before += held.row - first;
+    held.row = first;
+    if (first >= h.rows.size()) h.holdOffset(static_cast<double>(pendingScrollOffset().y));
 }
 
 void ItemView::heightsReordered() {
@@ -345,22 +375,15 @@ void ItemView::heightsReordered() {
         if (const std::size_t from = find(key); from != kNone) {
             now[from] = i;
             h.rows[i] = old[from];
+            h.rows[i].named = false;
             heights[i] = was.height(from);
         } else {
             std::tie(h.rows[i], heights[i]) = newRow(h, key);
         }
         if (h.rows[i].due) ++h.due;
     }
-    ItemHeights::Anchor& a = *h.anchor;
-    if (a.row != kNone) {
-        // A row that went leaves the view's start to the next one that did not.
-        const double y = was.offset(a.row);
-        std::size_t row = a.row;
-        while (row < now.size() && now[row] == kNone) ++row;
-        if (row >= now.size()) a.into = y;
-        else if (row != a.row) a.into = 0;
-        a.row = row < now.size() ? now[row] : kNone;
-    }
+    h.reorderAnchor(old, was, now, static_cast<double>(pendingScrollOffset().y),
+                    static_cast<double>(contentViewportSize().h));
     h.index.assign(std::move(heights));
 }
 
@@ -381,18 +404,6 @@ void ItemView::rowHeightsChanged(std::size_t first, std::size_t n) {
     first = std::min(first, count_);
     n = std::min(n, count_ - first);
     for (std::size_t i = first; i < first + n; ++i) heights_->setDue(i);
-    if (heights_->due > 0) requestAfterLayout();
-}
-
-void ItemView::keyHeightsChanged(ItemKey first, std::uint64_t n) {
-    if (!heights_) return;
-    const auto named = [&](std::size_t i) {
-        const ItemHeights::Row& r = heights_->rows[i];
-        return !r.gone && r.key >= first && r.key - first < n;
-    };
-    passAnchor(named);
-    for (std::size_t i = 0; i < heights_->rows.size(); ++i)
-        if (named(i)) heights_->setDue(i);
     if (heights_->due > 0) requestAfterLayout();
 }
 

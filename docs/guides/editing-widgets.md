@@ -639,7 +639,7 @@ list.setRowHeights([notes](wb::ItemKey row) { return notes->hasPreview(row) ? 56
 
 - **When it runs.** Once per row, after the next layout, and the answers are remembered. It runs again for rows the model reports as changed (`rowsChanged`, `itemChanged`), for new rows, and for all rows after a model `reset`. Removing, moving and sorting rows, and collapsing and expanding a tree item, ask for no row whose height is known. When something else changes the heights, such as a font size or a density setting, call `refreshRowHeights()`.
 - **Bad answers.** A height that is not finite, not positive or above 1,000,000 counts as `rowHeight()`.
-- **What stays in place.** When rows above the first visible one change, are added or go, the view scrolls by the same amount in the same update, without an animation, so what the user reads does not move. A view scrolled to the top stays at the top. A sort and a model `reset` keep the scroll offset instead.
+- **What stays in place.** When rows above the first visible one change, are added or go, the view scrolls by the same amount in the same update, without an animation, so what the user reads does not move. A view scrolled to the top stays at the top. A sort, a model `reset` and clearing and refilling the model keep the scroll offset instead.
 - **Keys.** PageDown goes to the last row that fits in the view together with the current one, and at least one row on. PageUp does the same upwards.
 - **Keep it simple.** The function should only answer. Every row is asked, not just those on screen, so look a height up rather than measure text in it. If it throws, that row has `rowHeight()` until it changes, and the exception comes out of `Context::update()`.
 

@@ -3,12 +3,50 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstdint>
 #include <utility>
 
 namespace wb::detail {
 
 namespace {
 std::ptrdiff_t at(std::size_t i) { return static_cast<std::ptrdiff_t>(i); }
+
+// Which rows kept their order: those in one of the heaviest chains of rows that are in the same
+// order before and after. A row the change named weighs less than one it did not, however many it
+// named, so what moved is told from what it moved past.
+std::vector<bool> keptOrder(const std::vector<ItemHeights::Row>& rows, const std::vector<std::size_t>& now) {
+    constexpr std::size_t kNone = ItemHeights::kNone;
+    std::vector<bool> kept(rows.size());
+    std::size_t last = 0, count = 0;
+    bool same = true;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        kept[i] = now[i] != kNone;
+        if (!kept[i]) continue;
+        same = same && now[i] >= last;
+        last = now[i];
+        count = std::max(count, now[i] + 1);
+    }
+    if (same) return kept;
+    const auto weight = [&](std::size_t i) { return rows[i].named ? std::uint64_t{1} : std::uint64_t{rows.size()} + 1; };
+    // The heaviest chain that ends at each row, and that starts at it: a tree of prefix maxima
+    // over the new places.
+    std::vector<std::uint64_t> best(count + 1), ends(rows.size());
+    const auto chain = [&](std::size_t place, std::uint64_t own) {
+        std::uint64_t w = 0;
+        for (std::size_t k = place; k > 0; k &= k - 1) w = std::max(w, best[k]);
+        w += own;
+        for (std::size_t k = place + 1; k < best.size(); k += k & (~k + 1)) best[k] = std::max(best[k], w);
+        return w;
+    };
+    std::uint64_t heaviest = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        if (kept[i]) heaviest = std::max(heaviest, ends[i] = chain(now[i], weight(i)));
+    std::fill(best.begin(), best.end(), std::uint64_t{0});
+    for (std::size_t i = rows.size(); i-- > 0;)
+        if (kept[i]) kept[i] = ends[i] + chain(count - 1 - now[i], weight(i)) - weight(i) == heaviest;
+    return kept;
+}
+
 }  // namespace
 
 void RowHeights::reset(std::size_t n, float height) {
@@ -91,8 +129,44 @@ void ItemHeights::setDue(std::size_t i) {
 double ItemHeights::anchorOffset() const {
     if (!anchor) return 0;
     if (anchor->row == kNone) return anchor->into;
+    if (anchor->open) return index.offset(anchor->row);
     const double h = anchor->row < index.size() ? static_cast<double>(index.height(anchor->row)) : 0.0;
     return index.offset(anchor->row) + std::min(anchor->into, h);
+}
+
+void ItemHeights::holdOffset(double offset) {
+    if (!anchor || anchor->row == kNone) return;
+    anchor->at += offset - anchor->seen;
+    anchor->row = kNone;
+    anchor->into = anchor->seen = offset;
+    anchor->open = false;
+    anchor->before = 0;
+}
+
+void ItemHeights::reorderAnchor(const std::vector<Row>& old, const RowHeights& was, const std::vector<std::size_t>& now,
+                                double offset, double view) {
+    if (!anchor || anchor->row == kNone) return;
+    Anchor& a = *anchor;
+    if (a.open) {
+        a.into = 0;  // the row after the place started the view
+        a.open = false;
+        a.before = 0;
+    }
+    const std::vector<bool> stayed = keptOrder(old, now);
+    std::size_t row = a.row;
+    if (!stayed[row]) {
+        const bool gone = now[row] == kNone;
+        const double top = was.offset(row) + std::min(a.into, static_cast<double>(was.height(row)));
+        do ++row;
+        while (row < old.size() && !stayed[row]);
+        // After a row that moved only one that shows takes over; after one that went, the next.
+        if (row >= old.size() || (!gone && was.offset(row) >= top + view)) {
+            holdOffset(offset);
+            return;
+        }
+        a.into = gone ? 0 : top - was.offset(row);
+    }
+    a.row = now[row];
 }
 
 }  // namespace wb::detail

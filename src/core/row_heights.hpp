@@ -56,6 +56,7 @@ struct ItemHeights {
         bool due = true;     // its height is to be asked for; until then it has the one it had
         bool plain = true;   // it has the uniform height (no answer yet, or a bad one)
         bool asked = false;  // the function runs for it now
+        bool named = false;  // the change being applied named it: it may have moved in the order
     };
     std::shared_ptr<const std::function<float(ItemKey)>> ask;
     float uniform = 0;       // the height of the plain rows
@@ -71,12 +72,21 @@ struct ItemHeights {
     bool keptInDoubt = false;
 
     // What stays in place in the view, from the first change after a layout until a layout with
-    // every height known.
+    // every height known. One rule:
+    // - The first visible row stays where it is, whatever happens around it.
+    // - When it is removed, its place is held open until the next arrange: rows inserted there
+    //   take the places of the removed ones, in order, and the one that takes the anchor's is the
+    //   anchor. Until one does the row after the place starts the view.
+    // - When a reorder moves it among the rows that kept their order, the next visible row that
+    //   kept it stays where it is instead.
+    // - When there is no such row, the scroll offset stays.
     struct Anchor {
-        std::size_t row;  // the row that stays (kNone: the offset does)
-        double into;      // the scroll offset from the row's top (kNone: from the content's)
-        float seen;       // the area's scroll offset that stands for; what it moved since is added
-        double at;        // the offset asked of the area last, with what it moved
+        std::size_t row;         // the row that stays (kNone: the offset does)
+        double into;             // the scroll offset from the row's top (kNone: from the content's)
+        double seen;             // the area's scroll offset that stands for; its moves since are added
+        double at;               // the offset asked of the area last, with what it moved
+        bool open = false;       // the anchor was removed: `row` is the one after its place
+        std::size_t before = 0;  // of the rows removed there, how many were above the anchor
     };
     std::optional<Anchor> anchor;
 
@@ -85,6 +95,13 @@ struct ItemHeights {
     void setDue(std::size_t i);
     // Where the anchor is now, without what the area moved since.
     double anchorOffset() const;
+    // The scroll offset is what stays: `offset`, the one the area has.
+    void holdOffset(double offset);
+    // The order changed: old row i is row now[i] (kNone: gone), its height in `was`, its books in
+    // `old`. Passes the anchor on when it has to; `offset` as for holdOffset, `view` the height of
+    // the viewport.
+    void reorderAnchor(const std::vector<Row>& old, const RowHeights& was, const std::vector<std::size_t>& now,
+                       double offset, double view);
 };
 
 }  // namespace wb::detail

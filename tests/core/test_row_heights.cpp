@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
@@ -142,6 +143,13 @@ struct Fixture {
         return std::numeric_limits<float>::quiet_NaN();
     }
 };
+
+// How many seeds the random tests of what stays in place run: WB_ORDER_SEEDS in the environment,
+// as for test_model_order.cpp.
+std::uint32_t anchorSeeds() {
+    const char* s = std::getenv("WB_ORDER_SEEDS");
+    return s ? static_cast<std::uint32_t>(std::max(1, std::atoi(s))) : 3u;
+}
 
 template <class View>
 concept TakesRowHeights = requires(View& v) {
@@ -958,64 +966,559 @@ TEST_CASE("the height function never runs while a view is behind its model") {
 
 // ---- Random changes ----
 
-TEST_CASE("random changes keep the first visible row that did not move in place") {
-    Random rnd{20261227u};
-    Fixture f(60);
-    f.start();
-    for (int round = 0; round < 600; ++round) {
-        CAPTURE(round);
-        std::vector<HeightModel::Row>& rows = f.model->rows;
-        if (rows.size() < 30) {
-            f.model->insert(rnd(rows.size() + 1), {31, 32, 33, 34, 35, 36, 37, 38, 39, 40});
-            f.ctx.update(0);
+namespace {
+
+// Which row stays in place, worked out on a plain list of the rows: what one update's changes do
+// to the view. Removed rows leave holes in the list while the first visible one is among them.
+struct AnchorReference {
+    struct Entry {
+        int id;
+        double shown;  // the height the view has until it asks: the uniform one for a new row
+        bool live = true;
+        bool anchor = false;
+    };
+    static constexpr double kView = 200, kUniform = 24;
+    std::vector<Entry> seq;
+    double into = 0;    // from the anchor row's top to the view's
+    double offset = 0;  // the scroll offset before the changes
+    bool byOffset = false;
+
+    AnchorReference(const std::vector<HeightModel::Row>& rows, double at) : offset(at), byOffset(at <= 0) {
+        double y = 0;
+        for (const auto& r : rows) {
+            const double h = static_cast<double>(r.height);
+            seq.push_back({r.id, h});
+            if (!byOffset && at + 0.01 >= y && at + 0.01 < y + h) {
+                seq.back().anchor = true;
+                into = at - y;
+            }
+            y += h;
         }
-        f.list.setScrollOffset({0, static_cast<float>(rnd(static_cast<std::size_t>(f.list.contentSize().h)))});
-        f.ctx.update(0);
-        const bool top = f.list.scrollOffset().y == 0;
-        std::vector<int> visible;  // from the first one on
-        std::map<int, float> before;
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            const wb::Rect r = f.list.itemRect(i);
-            if (r.y + r.h <= 0 || r.y >= 200) continue;
-            visible.push_back(rows[i].id);
-            before[rows[i].id] = r.y;
+    }
+    // The place in seq right after the i-th live row, or of the i-th live row itself.
+    std::size_t place(std::size_t i, bool itself) const {
+        std::size_t p = 0, live = 0;
+        for (; p < seq.size(); ++p) {
+            if (live == i && (!itself || seq[p].live)) break;
+            if (seq[p].live) ++live;
         }
-        std::vector<int> disturbed;
-        bool firstWent = false;
-        const std::size_t steps = 1 + rnd(3);
-        for (std::size_t s = 0; s < steps; ++s) {
-            const std::size_t n = rows.size(), first = rnd(n), count = 1 + rnd(std::min<std::size_t>(4, n - first));
-            const auto disturb = [&] {
-                for (std::size_t i = first; i < first + count; ++i) disturbed.push_back(rows[i].id);
-            };
-            switch (rnd(4)) {
-            case 0: f.model->insert(first, std::vector<float>(count, static_cast<float>(10 + rnd(60)))); break;
-            case 1:
-                disturb();
-                firstWent = true;  // the next row may start the view instead
-                f.model->remove(first, count);
-                break;
-            case 2:
-                disturb();
-                f.model->move(first, count, rnd(n - count + 1));
-                break;
-            default:
-                if (rows[first].id == visible.front()) break;  // its own height is another test's
-                f.model->setHeight(first, static_cast<float>(10 + rnd(60)));
+        return p;
+    }
+    std::size_t anchorPlace() const {
+        return static_cast<std::size_t>(
+            std::find_if(seq.begin(), seq.end(), [](const Entry& e) { return e.anchor; }) - seq.begin());
+    }
+    void giveUp() {
+        byOffset = true;
+        close();
+        for (Entry& e : seq) e.anchor = false;
+    }
+    void close() {
+        std::erase_if(seq, [](const Entry& e) { return !e.live; });
+    }
+    double top(std::size_t p) const {
+        double y = 0;
+        for (std::size_t k = 0; k < p; ++k) y += seq[k].live ? seq[k].shown : 0;
+        return y;
+    }
+    void insert(std::size_t i, const std::vector<int>& ids) {
+        std::size_t p = place(i, false);
+        for (const int id : ids) {
+            if (p < seq.size() && !seq[p].live) {
+                const bool anchor = seq[p].anchor;
+                seq[p] = {id, kUniform, true, anchor};
+                ++p;
+                if (anchor) close();
+            } else {
+                seq.insert(seq.begin() + static_cast<std::ptrdiff_t>(p++), Entry{id, kUniform});
             }
         }
-        f.ctx.update(0);
-        f.check();
-        const float offset = f.list.scrollOffset().y, end = f.list.contentSize().h - 200;
-        if (top) CHECK(offset == 0);
-        const auto still = std::find_if(visible.begin(), visible.end(), [&](int id) {
-            return std::find(disturbed.begin(), disturbed.end(), id) == disturbed.end();
-        });
-        if (top || still == visible.end() || offset <= 0 || offset >= end - 0.01f) continue;
-        // Once another row stands in, later steps may change what is between the two.
-        if (still != visible.begin() && (firstWent || steps > 1)) continue;
-        CHECK(near(f.topOf(*still), before[*still]));
     }
+    void remove(std::size_t i, std::size_t n) {
+        const std::size_t a = anchorPlace();
+        const std::size_t from = place(i, true), last = place(i + n - 1, true);
+        bool holes = !byOffset && from <= a && last >= a;
+        if (!byOffset && !seq[a].live && last < a) {  // right above the hole
+            holes = true;
+            for (std::size_t k = last + 1; k < a; ++k) holes = holes && !seq[k].live;
+        }
+        for (std::size_t k = from; k <= last; ++k) seq[k].live = false;
+        if (byOffset) {
+            close();
+            return;
+        }
+        // Only the holes up to the anchor's matter, and only those next to it.
+        std::vector<Entry> left;
+        for (std::size_t k = 0; k < seq.size(); ++k)
+            if (seq[k].live || (k <= a && (k < from || k > last || holes))) left.push_back(seq[k]);
+        seq = std::move(left);
+        const std::size_t b = anchorPlace();
+        if (!seq[b].live && std::none_of(seq.begin() + static_cast<std::ptrdiff_t>(b), seq.end(),
+                                         [](const Entry& e) { return e.live; }))
+            giveUp();
+    }
+    void move(std::size_t i, std::size_t n, std::size_t to) {
+        if (to == i) return;
+        if (!byOffset) {
+            std::size_t a = anchorPlace();
+            if (!seq[a].live) {
+                std::size_t next = a;
+                while (!seq[next].live) ++next;
+                seq[next].anchor = true;
+                seq[a].anchor = false;
+                into = 0;
+                close();
+                a = anchorPlace();
+            }
+            const auto moves = [&](std::size_t k) { return k >= i && k < i + n; };
+            if (moves(a)) {
+                const double view = top(a) + std::min(into, seq[a].shown);
+                std::size_t next = a;
+                while (next < seq.size() && moves(next)) ++next;
+                if (next < seq.size() && top(next) < view + kView) {
+                    into = view - top(next);
+                    seq[a].anchor = false;
+                    seq[next].anchor = true;
+                } else {
+                    giveUp();
+                }
+            }
+        }
+        const auto a = seq.begin() + static_cast<std::ptrdiff_t>(i);
+        const std::vector<Entry> block(a, a + static_cast<std::ptrdiff_t>(n));
+        seq.erase(a, a + static_cast<std::ptrdiff_t>(n));
+        seq.insert(seq.begin() + static_cast<std::ptrdiff_t>(to), block.begin(), block.end());
+    }
+    // The offset once every height is known.
+    double expected(const std::vector<HeightModel::Row>& rows) {
+        double total = 0;
+        std::map<int, double> heights;
+        for (const auto& r : rows) total += heights[r.id] = static_cast<double>(r.height);
+        for (Entry& e : seq)
+            if (e.live) e.shown = heights.at(e.id);
+        double y = offset;
+        if (!byOffset) {
+            const std::size_t a = anchorPlace();
+            y = top(a) + (seq[a].live ? std::min(into, seq[a].shown) : 0);
+        }
+        return std::clamp(y, 0.0, std::max(0.0, total - kView));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("random changes keep the first visible row in place, or the one that takes over") {
+    for (std::uint32_t seed = 0; seed < anchorSeeds(); ++seed) {
+        CAPTURE(seed);
+        Random rnd{20261227u + seed};
+        Fixture f(60);
+        f.start();
+        for (int round = 0; round < 300; ++round) {
+            CAPTURE(round);
+            std::vector<HeightModel::Row>& rows = f.model->rows;
+            if (rows.size() < 30) {
+                f.model->insert(rnd(rows.size() + 1), std::vector<float>(30, 31.f));
+                f.ctx.update(0);
+            } else if (rows.size() > 150) {  // far within what a float offset tells apart
+                f.model->remove(60, rows.size() - 60);
+                f.ctx.update(0);
+            }
+            f.list.setScrollOffset({0, static_cast<float>(rnd(static_cast<std::size_t>(f.list.contentSize().h)))});
+            f.ctx.update(0);
+            AnchorReference ref(rows, static_cast<double>(f.list.scrollOffset().y));
+            const std::size_t steps = 1 + rnd(5);
+            std::size_t place = rnd(rows.size());  // most steps are near each other
+            for (std::size_t s = 0; s < steps; ++s) {
+                const std::size_t n = rows.size();
+                if (rnd(3) == 0) {
+                    if (const auto i = f.list.indexAt({10, 5})) place = *i;
+                }
+                const std::size_t first = std::min(place, n - std::min<std::size_t>(n, 1));
+                const std::size_t most = rnd(6) == 0 ? n : 4;
+                const std::size_t count = 1 + rnd(std::min(most, std::max<std::size_t>(n - first, 1)));
+                const std::size_t kind = n == 0 ? 0 : n > 400 ? 2 : rnd(5);
+                if (kind < 2) {
+                    const std::size_t at = std::min(first + rnd(2), n);
+                    std::vector<int> ids;
+                    for (std::size_t k = 0; k < count; ++k) ids.push_back(f.model->next + static_cast<int>(k));
+                    f.model->insert(at, std::vector<float>(count, static_cast<float>(10 + rnd(60))));
+                    ref.insert(at, ids);
+                } else if (kind == 2) {
+                    f.model->remove(first, count);
+                    ref.remove(first, count);
+                } else if (kind == 3) {
+                    const std::size_t to = rnd(n - count + 1);
+                    f.model->move(first, count, to);
+                    ref.move(first, count, to);
+                } else {
+                    f.model->setHeight(first, static_cast<float>(10 + rnd(60)));
+                }
+            }
+            f.ctx.update(0);
+            CHECK(near(f.list.scrollOffset().y, ref.expected(rows)));
+            if (round % 10 == 0 && !rows.empty()) f.check();
+            if (rows.empty()) {
+                f.model->insert(0, std::vector<float>(40, 28.f));
+                f.ctx.update(0);
+            }
+        }
+    }
+}
+
+namespace {
+
+// Rows with a sort key of their own, for a sorted table.
+struct KeyedModel : wb::ListModel {
+    struct Row {
+        int id, key;
+        float height;
+    };
+    std::vector<Row> rows;
+    int next = 0;
+    std::size_t rowCount() const override { return rows.size(); }
+    std::string text(std::size_t row, std::size_t) const override { return std::to_string(1000 + rows.at(row).key); }
+    // The ids as a table sorted ascending shows them.
+    std::vector<int> sorted() const {
+        std::vector<Row> r = rows;
+        std::stable_sort(r.begin(), r.end(), [](const Row& a, const Row& b) { return a.key < b.key; });
+        std::vector<int> ids;
+        for (const Row& x : r) ids.push_back(x.id);
+        return ids;
+    }
+};
+
+struct SortedRig {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 220}});
+    wb::TableView& table = win.root().add<wb::TableView>();
+    std::shared_ptr<KeyedModel> model = std::make_shared<KeyedModel>();
+    explicit SortedRig(int n) {
+        for (int i = 0; i < n; ++i) model->rows.push_back({model->next++, i, i % 2 == 0 ? 30.f : 41.f});
+        table.layout().stretch = 1;
+        table.body().setRowHeight(24);
+        table.setColumns({{.title = "Key"}});
+        table.setModel(model);
+        table.setSort(0, wb::SortOrder::Ascending);
+        table.setRowHeights([this](ItemKey k) { return model->rows.at(static_cast<std::size_t>(k)).height; });
+        ctx.update(0);
+    }
+    void scroll(float y) {
+        table.body().setScrollOffset({0, y});
+        ctx.update(0);
+    }
+    // A row's top from the view's.
+    float topOf(int id) {
+        const wb::TableBody& b = table.body();
+        for (std::size_t i = 0; i < b.count(); ++i)
+            if (model->rows[static_cast<std::size_t>(*b.keyOfIndex(i))].id == id) return b.itemRect(i).y - b.bounds().y;
+        return std::numeric_limits<float>::quiet_NaN();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("random changes of a sorted table keep the first visible row the sort left in place") {
+    for (std::uint32_t seed = 0; seed < anchorSeeds(); ++seed) {
+        CAPTURE(seed);
+        Random rnd{20261229u + seed};
+        SortedRig f(40);
+        std::vector<KeyedModel::Row>& rows = f.model->rows;
+        for (int round = 0; round < 150; ++round) {
+            CAPTURE(round);
+            f.scroll(static_cast<float>(1 + rnd(1000)));
+            const float before = f.table.body().scrollOffset().y;
+            if (before <= 0) continue;
+            const double view = static_cast<double>(f.table.body().contentViewportSize().h);
+            const std::vector<int> old = f.model->sorted();
+            std::map<int, double> shown, was;
+            for (const auto& r : rows) shown[r.id] = static_cast<double>(r.height);
+            double y = 0;
+            for (const int id : old) {
+                was[id] = y;
+                y += shown[id];
+            }
+            const std::size_t n = rows.size(), first = rnd(n);
+            const std::size_t count = rnd(4) == 0 ? n - first : 1 + rnd(std::min<std::size_t>(n - first, 5));
+            std::map<int, bool> named;
+            const std::size_t kind = rnd(6);
+            if (kind == 0 || n < 30) {
+                const std::size_t m = 1 + rnd(8);
+                for (std::size_t i = 0; i < m; ++i)
+                    rows.insert(rows.begin() + static_cast<std::ptrdiff_t>(first + i),
+                                {f.model->next++, static_cast<int>(rnd(60)), static_cast<float>(12 + rnd(40))});
+                f.model->rowsInserted.emit(first, m);
+            } else if (kind == 1) {
+                const std::size_t m = std::min<std::size_t>(count, 8);
+                rows.erase(rows.begin() + static_cast<std::ptrdiff_t>(first),
+                           rows.begin() + static_cast<std::ptrdiff_t>(first + m));
+                f.model->rowsRemoved.emit(first, m);
+            } else {
+                const bool keys = kind < 4;
+                for (std::size_t i = first; i < first + count; ++i) {
+                    named[rows[i].id] = true;
+                    if (rnd(2) == 0) rows[i].height = static_cast<float>(12 + rnd(60));
+                    if (keys && rnd(3) == 0) rows[i].key = static_cast<int>(rnd(60));
+                }
+                f.model->rowsChanged.emit(first, count);
+            }
+            f.ctx.update(0);
+            // The rows in both orders, and the heaviest chains of them that kept their order (a
+            // row the change did not name weighs more than all it did).
+            const std::vector<int> now = f.model->sorted();
+            std::map<int, std::size_t> place;
+            for (std::size_t i = 0; i < now.size(); ++i) place[now[i]] = i;
+            std::vector<int> both;
+            for (const int id : old)
+                if (place.contains(id)) both.push_back(id);
+            const std::size_t m = both.size();
+            const auto weight = [&](std::size_t i) { return named.contains(both[i]) ? std::size_t{1} : std::size_t{1000}; };
+            std::vector<std::size_t> up(m), down(m);
+            std::size_t best = 0;
+            for (std::size_t i = 0; i < m; ++i) {
+                up[i] = weight(i);
+                for (std::size_t k = 0; k < i; ++k)
+                    if (place[both[k]] < place[both[i]]) up[i] = std::max(up[i], up[k] + weight(i));
+                best = std::max(best, up[i]);
+            }
+            for (std::size_t i = m; i-- > 0;) {
+                down[i] = weight(i);
+                for (std::size_t k = i + 1; k < m; ++k)
+                    if (place[both[k]] > place[both[i]]) down[i] = std::max(down[i], down[k] + weight(i));
+            }
+            std::map<int, bool> kept;
+            for (std::size_t i = 0; i < m; ++i)
+                if (up[i] + down[i] - weight(i) == best) kept[both[i]] = true;
+            // The new layout.
+            std::map<int, double> height, top;
+            for (const auto& r : rows) height[r.id] = static_cast<double>(r.height);
+            double total = 0;
+            for (const int id : now) {
+                top[id] = total;
+                total += height[id];
+            }
+            const double at = static_cast<double>(before);
+            std::size_t a = 0;
+            while (at + 0.01 >= was[old[a]] + shown[old[a]]) ++a;
+            double expected = at;
+            if (kept.contains(old[a])) {
+                expected = top[old[a]] + std::min(at - was[old[a]], height[old[a]]);
+            } else {
+                const bool went = !place.contains(old[a]);
+                std::size_t b = a + 1;
+                while (b < old.size() && !kept.contains(old[b])) ++b;
+                if (b < old.size() && went) expected = top[old[b]];
+                else if (b < old.size() && was[old[b]] < at + view) expected = top[old[b]] + at - was[old[b]];
+            }
+            expected = std::clamp(expected, 0.0, std::max(0.0, total - view));
+            CHECK(near(f.table.body().scrollOffset().y, expected));
+        }
+    }
+}
+
+TEST_CASE("clearing and refilling the model keeps the scroll offset") {
+    SUBCASE("list") {
+        Fixture f(60, {24});
+        f.start();
+        f.list.setScrollOffset({0, 480});
+        f.ctx.update(0);
+        SUBCASE("all rows") {
+            f.model->remove(0, 60);
+            f.model->insert(0, std::vector<float>(60, 24.f));
+        }
+        SUBCASE("one by one") {
+            while (!f.model->rows.empty()) f.model->remove(0, 1);
+            for (std::size_t i = 0; i < 60; ++i) f.model->insert(i, {24});
+        }
+        SUBCASE("from above the view to the end") {
+            f.model->remove(15, 45);
+            f.model->insert(15, std::vector<float>(45, 24.f));
+        }
+        SUBCASE("from the first visible row to the end") {
+            f.model->remove(20, 40);
+            f.model->insert(20, std::vector<float>(45, 24.f));
+        }
+        f.ctx.update(0);
+        CHECK(f.list.scrollOffset().y == 480);
+        f.check();
+    }
+    SUBCASE("table") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        auto model = std::make_shared<HeightModel>();
+        model->insert(0, std::vector<float>(60, 24.f));
+        wb::TableView& t = win.root().add<wb::TableView>();
+        t.layout().stretch = 1;
+        t.setColumns({{.title = "Row"}});
+        t.setModel(model);
+        t.setRowHeights([&](ItemKey k) { return model->rows.at(static_cast<std::size_t>(k)).height; });
+        ctx.update(0);
+        t.body().setScrollOffset({0, 600});
+        ctx.update(0);
+        model->remove(0, 60);
+        model->insert(0, std::vector<float>(60, 24.f));
+        ctx.update(0);
+        CHECK(t.body().scrollOffset().y == 600);
+    }
+    SUBCASE("tree") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        auto store = std::make_shared<wb::TreeStore>();
+        const auto fill = [&] {
+            for (int i = 0; i < 60; ++i) store->add(wb::kRootItem, "item");
+        };
+        fill();
+        wb::TreeView& v = win.root().add<wb::TreeView>();
+        v.layout().stretch = 1;
+        v.setModel(store);
+        v.setRowHeights([](ItemKey) { return 24.f; });
+        ctx.update(0);
+        v.setScrollOffset({0, 480});
+        ctx.update(0);
+        while (store->childCount(wb::kRootItem) > 0) store->remove(store->child(wb::kRootItem, 0));
+        fill();
+        ctx.update(0);
+        CHECK(v.scrollOffset().y == 480);
+    }
+}
+
+TEST_CASE("rows inserted where the first visible one was removed take its place") {
+    SUBCASE("list") {
+        Fixture f(60, {24});
+        f.start();
+        f.list.setScrollOffset({0, 490});
+        f.ctx.update(0);
+        SUBCASE("that row") {
+            f.model->remove(20, 1);
+            f.model->insert(20, {24});
+        }
+        SUBCASE("a block around it") {
+            f.model->remove(15, 12);
+            f.model->insert(15, std::vector<float>(12, 24.f));
+        }
+        SUBCASE("a block around it, back one by one") {
+            f.model->remove(15, 12);
+            for (std::size_t i = 15; i < 27; ++i) f.model->insert(i, {24});
+        }
+        f.ctx.update(0);
+        CHECK(f.list.scrollOffset().y == 490);
+        // In a later update the next row has taken over: it is what stays.
+        f.model->remove(20, 1);
+        f.ctx.update(0);
+        CHECK(f.list.scrollOffset().y == 480);
+        f.model->insert(20, {24});
+        f.ctx.update(0);
+        CHECK(f.list.scrollOffset().y == 504);
+    }
+    SUBCASE("tree") {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        auto store = std::make_shared<wb::TreeStore>();
+        for (int i = 0; i < 60; ++i) store->add(wb::kRootItem, "item");
+        wb::TreeView& v = win.root().add<wb::TreeView>();
+        v.layout().stretch = 1;
+        v.setModel(store);
+        v.setRowHeights([](ItemKey) { return 24.f; });
+        ctx.update(0);
+        v.setScrollOffset({0, 490});
+        ctx.update(0);
+        store->remove(store->child(wb::kRootItem, 20));
+        store->add(wb::kRootItem, "new", std::nullopt, 20);
+        ctx.update(0);
+        CHECK(v.scrollOffset().y == 490);
+    }
+}
+
+TEST_CASE("a change of the first visible row of a sorted table keeps it unless the sort moves it") {
+    SortedRig f(80);
+    f.scroll(20 * 35.5f + 5);  // row 20 first, 5 of it out of view
+    REQUIRE(near(f.topOf(20), -5));
+    std::vector<KeyedModel::Row>& rows = f.model->rows;
+    SUBCASE("its height") {
+        rows[20].height = 90;
+        f.model->rowsChanged.emit(20, 1);
+        f.ctx.update(0);
+        CHECK(near(f.topOf(20), -5));
+    }
+    SUBCASE("all rows, ten above higher") {
+        for (std::size_t i = 0; i < 10; ++i) rows[i].height += 30;
+        f.model->rowsChanged.emit(0, 80);
+        f.ctx.update(0);
+        CHECK(near(f.topOf(20), -5));
+    }
+    SUBCASE("all rows, another one goes to the end") {
+        rows[3].key = 900;
+        f.model->rowsChanged.emit(0, 80);
+        f.ctx.update(0);
+        CHECK(near(f.topOf(20), -5));
+    }
+    SUBCASE("it goes to the end: the next one stays") {
+        const float next = f.topOf(21);
+        rows[20].key = 900;
+        SUBCASE("named alone") { f.model->rowsChanged.emit(20, 1); }
+        SUBCASE("named with all") { f.model->rowsChanged.emit(0, 80); }
+        f.ctx.update(0);
+        CHECK(near(f.topOf(21), next));
+    }
+    SUBCASE("it changes places with the one above") {
+        const float next = f.topOf(21);
+        rows[20].key = 18;
+        f.model->rowsChanged.emit(20, 1);
+        f.ctx.update(0);
+        CHECK(near(f.topOf(21), next));
+    }
+}
+
+TEST_CASE("between a change above and the layout, positions name the rows on screen") {
+    Fixture f(60);
+    f.list.setSelectionMode(wb::SelectionMode::Single);
+    f.start();
+    f.list.setScrollOffset({0, 730});
+    f.ctx.update(0);
+    const auto idAt = [&](float y) { return f.model->rows[f.list.indexAt({10, y}).value()].id; };
+    const int id = idAt(50);
+    const float y = f.topOf(id);
+    const auto same = [&] {
+        CHECK(idAt(50) == id);
+        CHECK(near(f.topOf(id), y));
+        const auto place = f.list.dropPlaceAt({10, 50});
+        REQUIRE(place);
+        CHECK(std::abs(place->box.y - y) < 80);
+    };
+    SUBCASE("inserted") { f.model->insert(0, {24, 24, 24}); }
+    SUBCASE("removed") { f.model->remove(2, 5); }
+    SUBCASE("moved") { f.model->move(0, 3, 50); }
+    same();
+    wb::PointerEvent p;
+    p.pos = {10, 50};
+    p.action = wb::PointerAction::Down;
+    f.ctx.queueEvent(f.win.id(), p);
+    p.action = wb::PointerAction::Up;
+    f.ctx.queueEvent(f.win.id(), p);
+    f.ctx.update(0);
+    REQUIRE(f.list.currentIndex());
+    CHECK(f.model->rows[*f.list.currentIndex()].id == id);
+    same();
+}
+
+TEST_CASE("a wheel turn between a change above and the layout moves the rows by the turn") {
+    Fixture f(60);
+    f.start();
+    f.list.setScrollOffset({0, 730});
+    f.ctx.update(0);
+    f.model->insert(0, {24, 24, 24});
+    const float raw = f.list.scrollOffset().y;
+    // The click after the turn, in the same update, is on the row the turn brought there.
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{{10, 10}, {0, -1}});
+    wb::PointerEvent p;
+    p.pos = {10, 50};
+    p.action = wb::PointerAction::Down;
+    f.ctx.queueEvent(f.win.id(), p);
+    p.action = wb::PointerAction::Up;
+    f.ctx.queueEvent(f.win.id(), p);
+    f.ctx.update(0);
+    CHECK(f.list.scrollOffset().y > raw + 72);
+    REQUIRE(f.list.currentIndex());
+    CHECK(f.list.currentIndex() == f.list.indexAt({10, 50}));
 }
 
 TEST_CASE("random changes of a tree keep every item's height") {
