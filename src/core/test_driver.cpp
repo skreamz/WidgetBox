@@ -1054,13 +1054,15 @@ void TestDriver::wait(double seconds) {
     run(seconds, nullptr);
 }
 
-void TestDriver::waitUntil(const std::function<bool()>& condition, double timeoutSeconds) {
+void TestDriver::waitUntil(const std::function<bool()>& condition, double timeoutSeconds, std::string_view what) {
     checkSeconds("waitUntil", timeoutSeconds);
     if (!condition) throw TestDriverError("waitUntil needs a condition");
     if (condition()) return;
     bool holds = false;
     run(timeoutSeconds, [&] { return holds = condition(); });
-    if (!holds) throw TestDriverError("the condition did not hold within " + secondsText(timeoutSeconds));
+    if (holds) return;
+    if (what.empty()) throw TestDriverError("the condition did not hold within " + secondsText(timeoutSeconds));
+    throw TestDriverError("gave up waiting for " + std::string(what) + " after " + secondsText(timeoutSeconds));
 }
 
 void TestDriver::setFrame(std::function<void(double)> frame) {

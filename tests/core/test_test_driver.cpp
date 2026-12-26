@@ -904,6 +904,8 @@ TEST_CASE("test driver time") {
         CHECK(errorOf([&] { f.ui.waitUntil([] { return false; }); }) == "the condition did not hold within 5 s");
         CHECK(frames == 307);
         CHECK(errorOf([&] { f.ui.waitUntil([] { return false; }, 0.25); }) == "the condition did not hold within 0.25 s");
+        CHECK(errorOf([&] { f.ui.waitUntil([] { return false; }, 0.25, "the dialog closing"); }) ==
+              "gave up waiting for the dialog closing after 0.25 s");
         CHECK_THROWS_AS(f.ui.waitUntil(nullptr), TestDriverError);
     }
     SUBCASE("setFrame gets the frames of input too") {

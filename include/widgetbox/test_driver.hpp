@@ -244,8 +244,9 @@ public:
     /// Lets time pass in frames of 1/60 s, the last one shorter if need be. 0 runs one update.
     void wait(double seconds);
     /// Lets time pass until `condition` holds, which is asked first at once and then after each
-    /// frame. Throws when it does not hold within the timeout.
-    void waitUntil(const std::function<bool()>& condition, double timeoutSeconds = 5);
+    /// frame. Throws when it does not hold within the timeout. `what` says for the error what is
+    /// awaited: "the dialog closing" gives "gave up waiting for the dialog closing after 5 s".
+    void waitUntil(const std::function<bool()>& condition, double timeoutSeconds = 5, std::string_view what = {});
     /// Runs every frame through `frame` in place of Context::update, for a game that runs its own
     /// step first. It gets the frame's seconds (0 for input) and must call Context::update itself.
     /// An empty function brings Context::update back. `frame` may call setFrame itself: it takes
