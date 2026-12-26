@@ -106,18 +106,19 @@ enum class Role {
 enum class Align { Start, Center, End, Fill };
 
 /// Where a Row, Column or Panel places its children along its own direction when they leave
-/// space over (setMainAlign). A position that moves lands on a whole layout unit (never before
-/// the leading edge): Center and End floor where the group starts, the children following at the
-/// exact spacing; SpaceBetween floors every child after the first.
+/// space over (setMainAlign). Center floors where the group starts to a whole layout unit (never
+/// before the leading edge), the children following at the exact spacing; SpaceBetween floors the
+/// children between the first and the last. What stands at an edge (the first child of Start and
+/// SpaceBetween, the last of End and SpaceBetween) stands exactly there, on a fraction too.
 enum class MainAlign : std::uint8_t {
     /// Packed at the leading edge, the spare space after them. The default.
     Start,
     /// Packed, with half the spare space on each side.
     Center,
-    /// Packed at the trailing edge.
+    /// Packed, the last ending exactly at the trailing edge.
     End,
-    /// The first at the leading edge, the last at the trailing edge, the spare space shared among
-    /// the gaps. One child sits at the leading edge.
+    /// The first at the leading edge, the last ending at the trailing edge, the spare space shared
+    /// among the gaps. One child sits at the leading edge.
     SpaceBetween
 };
 

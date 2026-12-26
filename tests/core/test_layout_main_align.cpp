@@ -2,11 +2,15 @@
 
 #include <cmath>
 #include <initializer_list>
+#include <limits>
+#include <memory>
 #include <vector>
 
+#include "layout_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -256,30 +260,30 @@ void checkPositions(bool vertical, float pad, float length, float size, float sp
 }  // namespace
 
 TEST_CASE("main align floors positions from a fractional origin") {
-    const float want[4][3] = {{10.5f, 60.5f, 110.5f}, {90, 140, 190}, {170, 220, 270}, {10.5f, 140, 270}};
+    const float want[4][3] = {{10.5f, 60.5f, 110.5f}, {90, 140, 190}, {170.5f, 220.5f, 270.5f}, {10.5f, 140, 270.5f}};
     for (bool vertical : {false, true}) checkPositions(vertical, 10.5f, 300, 40, 10, want);
 }
 
 TEST_CASE("main align floors positions with fractional child sizes") {
-    const float want[4][3] = {{0, 50.3f, 100.6f}, {79, 129.3f, 179.6f}, {159, 209.3f, 259.6f}, {0, 129, 259}};
+    const float want[4][3] = {{0, 50.3f, 100.6f}, {79, 129.3f, 179.6f}, {159.1f, 209.4f, 259.7f}, {0, 129, 259.7f}};
     for (bool vertical : {false, true}) checkPositions(vertical, 0, 300, 40.3f, 10, want);
 }
 
 TEST_CASE("main align never floors before the leading edge") {
     // 0.4 spare: flooring would go left of the padding.
-    const float want[4][3] = {{10.5f, 50.5f, 90.5f}, {10.5f, 50.5f, 90.5f}, {10.5f, 50.5f, 90.5f}, {10.5f, 50.5f, 90.5f}};
+    const float want[4][3] = {{10.5f, 50.5f, 90.5f}, {10.5f, 50.5f, 90.5f}, {10.9f, 50.9f, 90.9f}, {10.5f, 50.5f, 90.9f}};
     for (bool vertical : {false, true}) checkPositions(vertical, 10.5f, 120.4f, 40, 0, want);
 }
 
 TEST_CASE("main align space between never floors a child into the one before it") {
     // 0.8 spare: the second child's floored position would overlap the first.
-    const float want[4][3] = {{0, 40.3f, 80.6f}, {0, 40.3f, 80.6f}, {0, 40.3f, 80.6f}, {0, 40.3f, 81}};
+    const float want[4][3] = {{0, 40.3f, 80.6f}, {0, 40.3f, 80.6f}, {0.8f, 41.1f, 81.4f}, {0, 40.3f, 81.4f}};
     for (bool vertical : {false, true}) checkPositions(vertical, 0, 121.7f, 40.3f, 0, want);
 }
 
 TEST_CASE("main align tolerates rounding error in the spare space") {
     // 40 units spare, computed as 39.99999.
-    const float want[4][3] = {{0, 40.3f, 80.6f}, {20, 60.3f, 100.6f}, {40, 80.3f, 120.6f}, {0, 60, 120}};
+    const float want[4][3] = {{0, 40.3f, 80.6f}, {20, 60.3f, 100.6f}, {40, 80.3f, 120.6f}, {0, 60, 120.6f}};
     for (bool vertical : {false, true}) checkPositions(vertical, 0, 160.9f, 40.3f, 0, want);
 }
 
@@ -299,5 +303,131 @@ TEST_CASE("main align ignores the residue a stretch leaves") {
         row.setMainAlign(mode);
         ctx.update(0);
         for (std::size_t i = 0; i < 3; ++i) CHECK(kids[i]->bounds().x == start[i]);
+    }
+}
+
+namespace {
+
+// A Row, Column or Panel (kind 0, 1, 2) at the origin inside its padding, along its own axis.
+struct Strip {
+    wb::Context ctx;
+    wb::Widget* box = nullptr;
+    bool vertical = false;
+    std::vector<Fixed*> kids;
+
+    // The children are `sizes` long; the box is `outer` long, its padding included.
+    Strip(int kind, float outer, float pad, float spacing, std::initializer_list<float> sizes) : vertical(kind != 0) {
+        auto& w = ctx.createWindow({.size = {2000, 2000}});
+        auto& canvas = w.root().add<wb::Canvas>();
+        const auto fill = [&](auto& b) {
+            b.setSpacing(spacing);
+            for (float s : sizes) kids.push_back(&b.template add<Fixed>(wb::Size{s, s}));
+            box = &b;
+        };
+        if (kind == 0) fill(canvas.add<wb::Row>().setPadding(wb::Insets::all(pad)));
+        else if (kind == 1) fill(canvas.add<wb::Column>().setPadding(wb::Insets::all(pad)));
+        else {
+            auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());  // a Panel's padding is its style's
+            theme->rule({"Panel"}, {.padding = wb::Insets::all(pad)});
+            ctx.setTheme(theme);
+            fill(canvas.add<wb::Panel>());
+        }
+        if (vertical) box->layout().preferred = wb::Size{200, outer};
+        else box->layout().preferred = wb::Size{outer, 200};
+    }
+    void align(wb::MainAlign a) {
+        if (auto* r = dynamic_cast<wb::Row*>(box)) r->setMainAlign(a);
+        else if (auto* c = dynamic_cast<wb::Column*>(box)) c->setMainAlign(a);
+        else static_cast<wb::Panel*>(box)->setMainAlign(a);
+        ctx.update(0);
+    }
+    float at(std::size_t i) const { return vertical ? kids[i]->bounds().y : kids[i]->bounds().x; }
+    float end(std::size_t i) const { return at(i) + (vertical ? kids[i]->bounds().h : kids[i]->bounds().w); }
+};
+
+}  // namespace
+
+TEST_CASE("main align space between ends the last child exactly at the trailing edge") {
+    for (int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        {
+            // A fractional length: 300.75 less 120 and 20 leaves 160.75, half of it 80.375.
+            Strip s(kind, 300.75f, 0, 10, {40, 40, 40});
+            s.align(wb::MainAlign::SpaceBetween);
+            CHECK(s.at(0) == 0);
+            CHECK(s.at(1) == 130);
+            CHECK(s.end(2) == 300.75f);
+        }
+        {
+            // Fractional children and a fractional origin.
+            Strip s(kind, 321, 10.5f, 10, {40.25f, 40.25f, 29.75f});
+            s.align(wb::MainAlign::SpaceBetween);
+            CHECK(s.at(0) == 10.5f);
+            CHECK(s.at(1) == std::floor(s.at(1)));
+            CHECK(s.end(2) == 310.5f);
+        }
+        {
+            // The trailing margin of the last child is kept clear.
+            Strip s(kind, 300.5f, 0, 10, {40, 40.25f});
+            s.kids[1]->layout().margin = wb::Insets::all(5.5f);
+            s.align(wb::MainAlign::SpaceBetween);
+            CHECK(s.at(0) == 0);
+            CHECK(s.end(1) == 295);
+        }
+        {
+            // The last one shown counts, not a hidden one after it.
+            Strip s(kind, 300.5f, 0, 10, {40, 40, 40});
+            s.kids[2]->setVisible(false);
+            s.align(wb::MainAlign::SpaceBetween);
+            CHECK(s.at(0) == 0);
+            CHECK(s.end(1) == 300.5f);
+        }
+    }
+}
+
+TEST_CASE("main align end puts the group exactly at the trailing edge") {
+    for (int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        {
+            Strip s(kind, 300.75f, 0, 10, {40, 40.25f});
+            s.align(wb::MainAlign::End);
+            CHECK(s.at(0) == 210.5f);
+            CHECK(s.at(1) == 260.5f);
+            CHECK(s.end(1) == 300.75f);
+        }
+        {
+            Strip s(kind, 321, 10.5f, 10, {40.25f});
+            s.kids[0]->layout().margin = wb::Insets::all(5.5f);
+            s.align(wb::MainAlign::End);
+            CHECK(s.end(0) == 305);
+        }
+    }
+}
+
+TEST_CASE("main align space between leaves a single child at a fractional leading edge") {
+    for (int kind : {0, 1, 2}) {
+        CAPTURE(kind);
+        Strip s(kind, 300.75f, 10.5f, 10, {40.25f});
+        s.align(wb::MainAlign::SpaceBetween);
+        CHECK(s.at(0) == 10.5f);
+    }
+}
+
+TEST_CASE("main align in an infinite rect is Start") {
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    for (int kind : {0, 1, 2}) {
+        Strip s(kind, 300, 0, 10, {40, 40, 40});
+        for (auto mode : kModes) {
+            CAPTURE(kind);
+            CAPTURE(static_cast<int>(mode));
+            const wb::Rect r = s.vertical ? wb::Rect{0, 0, 200, inf} : wb::Rect{0, 0, inf, 200};
+            s.align(mode);
+            // The widget's own arrange takes an infinite length as none: the children shrink away.
+            s.box->arrange(r);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(s.at(i) == 10.f * static_cast<float>(i));
+            // The shared arrange has no end to align to.
+            wb::detail::arrangeBoxChildren(*s.box, s.vertical, r, 10, mode);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(s.at(i) == 50.f * static_cast<float>(i));
+        }
     }
 }

@@ -452,13 +452,15 @@ The spare space is what is left of the padded inside after the children's sizes,
 the spacing. Hidden children take none. Sizes do not change, only positions. `crossAlign` still
 places each child across.
 
-Moved positions are whole layout units, so text and edges stay sharp:
+The edges are exact, and what floats between them is rounded down to a whole layout unit:
 
-- `Center` and `End` round down where the group starts (never before the leading edge); the
-  children follow at the exact spacing, so a fractional size leaves the next one fractional.
-- `SpaceBetween` keeps the first child at the leading edge and rounds down each later child's
-  position (never into the child before it). With fractional sizes the last child can end less
-  than a unit short of the far edge.
+- `Center` rounds down where the group starts (never before the leading edge); the children
+  follow at the exact spacing, so a fractional size leaves the next one fractional.
+- `End` puts the end of the last child exactly at the far edge, the others before it at the exact
+  spacing. With fractional sizes the positions are fractional.
+- `SpaceBetween` keeps the first child at the leading edge and ends the last one exactly at the
+  far edge, as a stretching `Spacer` between them does. It rounds down the positions of the
+  children between them (never into the child before).
 
 `Start`, and any layout with no spare space, keeps its positions as they are, fractions included.
 Spare space below 0.01 units, which is rounding error, counts as none.

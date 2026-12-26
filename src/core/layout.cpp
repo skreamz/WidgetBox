@@ -233,16 +233,16 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, 
     // The float error of those sums: a residue below it is no free space, and a position that
     // close under a whole unit counts as on it.
     constexpr float kSlack = 0.01f;
-    free = free >= kSlack ? free : 0.f;
+    free = std::isfinite(free) && free >= kSlack ? free : 0.f;
 
-    // Center and End start the whole group on a whole unit (never before the leading edge); the
-    // children then follow at the exact spacing.
+    // Center starts the whole group on a whole unit (never before the leading edge), End where
+    // it ends at the trailing edge; the children then follow at the exact spacing.
     const float origin = vertical ? inner.y : inner.x;
+    const float trailing = origin + (vertical ? inner.h : inner.w);
     float pos = origin;
-    if (free > 0.f && (align == MainAlign::Center || align == MainAlign::End)) {
-        const float share = align == MainAlign::Center ? free * 0.5f : free;
-        pos = std::max(origin, std::floor(origin + share + kSlack));
-    }
+    if (free > 0.f && align == MainAlign::Center) pos = std::max(origin, std::floor(origin + free * 0.5f + kSlack));
+    const bool toEnd = free > 0.f && align == MainAlign::End;
+    if (toEnd) pos = origin + free;
     const bool between = free > 0.f && align == MainAlign::SpaceBetween;
     float previousEnd = origin;  // where the child before stops, with its margin and the gap
     for (std::size_t i = 0; i < items.size(); ++i) {
@@ -251,10 +251,16 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, 
         float crossAvail = std::max(0.f, innerCross - it.crossLead - it.crossTrail);
         float crossStart = (vertical ? inner.x : inner.y) + it.crossLead;
         pos += it.lead;
-        // SpaceBetween: every child after the first takes its share of the free space and is
-        // floored to a whole unit, but not into the child before it.
+        // SpaceBetween: the children between take their share of the free space and are floored
+        // to a whole unit, but not into the child before. Its last child, and End's, is placed
+        // back from the trailing edge, so no rounding is left there.
         float at = pos;
-        if (between && i > 0) {
+        const bool last = i + 1 == items.size();
+        if (toEnd && last) {
+            at = trailing - it.trail - it.size;
+        } else if (between && last && i > 0) {
+            at = std::max(trailing - it.trail - it.size, previousEnd + it.lead);
+        } else if (between && i > 0) {
             const float share = free * static_cast<float>(i) / static_cast<float>(items.size() - 1);
             at = std::max(std::floor(pos + share + kSlack), previousEnd + it.lead);
         }

@@ -96,8 +96,9 @@ examples centre and spread content with pairs of Spacers.
 - It places the space left after stretch children took theirs. With a stretch child that has no
   maximum there is none, so nothing changes.
 - SpaceBetween keeps at least the spacing; with one child it acts as Start. Content that does not
-  fit starts at the leading edge, so its beginning is never cut off. Positions fall on whole
-  layout units, as FlowGrid's do.
+  fit starts at the leading edge, so its beginning is never cut off. Center's
+  group and the children between SpaceBetween's first and last fall on whole layout units, as
+  FlowGrid's do; the last child of End and SpaceBetween ends exactly at the trailing edge.
 - A Dialog's button row and other built-in layouts do not change.
 
 ### 5. Stable table columns
