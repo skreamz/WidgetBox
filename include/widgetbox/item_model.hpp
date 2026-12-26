@@ -72,6 +72,9 @@ public:
 
     std::size_t rowCount() const override { return rows_.size(); }
     std::string text(std::size_t row, std::size_t column) const override;
+    /// In a subclass this is `out = text(row, column)`, the subclass's own text, so that overriding
+    /// text alone is enough. So text must not call it, and an override of it that adds to the
+    /// stored text must not start from it: read the row with at() or StringListModel::text.
     void textInto(std::size_t row, std::size_t column, std::string& out) const override;
     /// True for column 0 of every row (a view still has to opt in: ItemView::setEditable).
     bool canEdit(std::size_t row, std::size_t column) const override;
@@ -218,6 +221,8 @@ public:
     std::size_t childCount(ItemKey parent) const override;
     ItemKey child(ItemKey parent, std::size_t index) const override;
     std::string text(ItemKey item, std::size_t column) const override;
+    /// In a subclass this is `out = text(item, column)`, as StringListModel::textInto, with the
+    /// same rule: read the stored text with TreeStore::text.
     void textInto(ItemKey item, std::size_t column, std::string& out) const override;
     std::optional<Icon> icon(ItemKey item, std::size_t column) const override;
     /// True for column 0 of every item (a view still has to opt in: ItemView::setEditable).

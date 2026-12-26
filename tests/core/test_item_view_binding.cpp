@@ -255,3 +255,40 @@ TEST_CASE("a subclass of a ready-made model shows the text it answers") {
     CHECK(list.itemAt(0)->text() == "a!");
     CHECK(view.itemAt(0)->text() == "b!");
 }
+
+TEST_CASE("a subclass of a ready-made model may answer textInto itself, from the base's text") {
+    struct Loud : wb::StringListModel {
+        using StringListModel::StringListModel;
+        std::string text(std::size_t row, std::size_t column) const override {
+            return StringListModel::text(row, column) + "!";
+        }
+        void textInto(std::size_t row, std::size_t column, std::string& out) const override {
+            if (column == 0 && row < rowCount()) out.assign(at(row));
+            else out.clear();
+            out += '!';
+        }
+    };
+    struct LoudTree : wb::TreeStore {
+        std::string text(wb::ItemKey item, std::size_t column) const override { return TreeStore::text(item, column) + "!"; }
+        void textInto(wb::ItemKey item, std::size_t column, std::string& out) const override {
+            out = TreeStore::text(item, column);
+            out += '!';
+        }
+    };
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& column = win.root().add<wb::Column>();
+    auto& list = column.add<wb::ListView>().setModel(std::make_shared<Loud>(std::vector<std::string>{"a"}));
+    auto tree = std::make_shared<LoudTree>();
+    const wb::ItemKey b = tree->add(wb::kRootItem, "b");
+    auto& view = column.add<wb::TreeView>().setModel(tree);
+    list.layout().preferred = view.layout().preferred = wb::Size{200, 80};
+    ctx.update(0);
+    REQUIRE(list.itemAt(0));
+    REQUIRE(view.itemAt(0));
+    CHECK(list.itemAt(0)->text() == "a!");
+    CHECK(view.itemAt(0)->text() == "b!");
+    std::string out = "old";
+    tree->textInto(b, 1, out);
+    CHECK(out == tree->text(b, 1));
+}

@@ -417,3 +417,41 @@ TEST_CASE("random smooth reveals land on their row in every view while rows come
         }
     }
 }
+
+// Content of a row that runs a hook, once, in its own arrange.
+namespace {
+struct ArrangeHook : wb::Widget {
+    std::function<void()> hook;
+    wb::Size measure(wb::Size) override { return {10, 20}; }
+    void arrange(wb::Rect r) override {
+        Widget::arrange(r);
+        if (const auto h = std::exchange(hook, nullptr)) h();
+    }
+};
+}  // namespace
+
+TEST_CASE("a row's content that scrolls the view while it is arranged wins over the reveal under way") {
+    for (const bool toRow : {false, true}) {
+        CAPTURE(toRow);
+        wb::Context ctx;
+        auto& w = ctx.createWindow({.size{300, 200}});
+        auto& list = w.root().add<wb::ListView>();
+        list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>(200, "x")));
+        list.setRowHeight(20);
+        list.setDelegate({[](wb::ViewItem& i) -> wb::Widget& { return i.add<ArrangeHook>(); },
+                          [](wb::ViewItem&, wb::Widget&) {}});
+        ctx.update(0);
+        auto& content = static_cast<ArrangeHook&>(*list.itemAt(2)->children().front());
+        bool ran = false;
+        content.hook = [&] {
+            ran = true;
+            if (toRow) list.scrollToIndex(150, RevealAlign::Start);
+            else list.setScrollOffset({0, 40});
+        };
+        content.invalidateLayout();
+        list.scrollToIndex(3, RevealAlign::Start);
+        for (int i = 0; i < 3; ++i) ctx.update(0);
+        CHECK(ran);
+        CHECK(list.scrollOffset().y == (toRow ? 3000.f : 40.f));
+    }
+}

@@ -639,7 +639,9 @@ void ItemView::arrange(Rect r) {
     }
     const bool placed = revealKnownRow(r);
     ScrollArea::arrange(r);
-    if (placed) {
+    // Content that scrolls the view in its own arrange has ended this reveal, or asked for another
+    // that has not started.
+    if (placed && reveal_ && reveal_->started) {
         // Only an animation leaves something to follow the row for.
         reveal_->moving = scrollAnimating();
         if (!reveal_->moving) reveal_.reset();
