@@ -754,7 +754,7 @@ Rect AccessTreeBuilder::partRect(const Widget& w, std::uint32_t part) {
     return w.accessibilityPartRect(static_cast<int>(part - 1)).intersect(w.bounds());
 }
 
-bool AccessTreeBuilder::partTakes(const Widget& w, std::uint32_t part, const Widget& hit) {
+bool AccessTreeBuilder::partHolds(const Widget& w, std::uint32_t part, const Widget& hit) {
     const int wanted = static_cast<int>(part - 1);
     for (const Widget* x = &hit; x && x != &w; x = x->parent_) {
         if (!w.accessibilityHidesChildren()) return false;
@@ -769,6 +769,10 @@ bool AccessTreeBuilder::partTakes(const Widget& w, std::uint32_t part, const Wid
         return on == wanted;
     }
     return true;
+}
+
+bool AccessTreeBuilder::partTakesPress(const Widget& w, std::uint32_t part, Vec2 p) {
+    return w.accessibilityPartTakesPress(static_cast<int>(part - 1), p, PointerType::Mouse);
 }
 
 void AccessTreeBuilder::revealPart(const Widget& w, std::uint32_t part) {

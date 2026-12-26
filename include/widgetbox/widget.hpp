@@ -1469,6 +1469,12 @@ protected:
     /// table row holding its cells), or -1 (the default) for the widget itself. It must be below
     /// `index`; a parent part that is not built (outside [first, first + count), or not below
     /// `index`) puts the part under the widget in the tree.
+    /// accessibilityPartTakesPress says whether a press of the primary button, or a touch, at `p` (a
+    /// point of the part's rect, in the same frame) goes to part `index` rather than to something else
+    /// the widget has there: a scroll bar over a row, a tab's close button, the edge that resizes a
+    /// column. Only a TestDriver asks it, to press a part it found; the accessibility tree and its
+    /// rects do not depend on it. It need not look at child widgets, must change nothing and run no
+    /// user code. Default: true.
     ///@{
     virtual int accessibilityPartCount() const { return 0; }
     virtual int accessibilityPartLimit() const { return accessibilityPartCount(); }
@@ -1476,6 +1482,7 @@ protected:
     virtual int accessibilityPartParent(int /*index*/) const { return -1; }
     virtual void describeAccessibilityPart(int /*index*/, AccessInfo& /*out*/) const {}
     virtual Rect accessibilityPartRect(int /*index*/) const { return {}; }
+    virtual bool accessibilityPartTakesPress(int /*index*/, Vec2 /*p*/, PointerType /*type*/) const { return true; }
     virtual bool performAccessibilityPartAction(int /*index*/, AccessAction /*action*/,
                                                 const AccessArgs& /*args*/) {
         return false;

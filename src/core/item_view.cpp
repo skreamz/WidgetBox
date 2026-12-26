@@ -2377,6 +2377,12 @@ Rect ItemView::accessibilityPartRect(int index) const {
     return clipped.empty() ? Rect{} : clipped;
 }
 
+bool ItemView::accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const {
+    if (claimsPointerAt(p, type)) return false;
+    const ViewItem* const item = itemAt(static_cast<std::size_t>(index) / partsPerRow());
+    return !item || item->branch() == ViewItem::Branch::Leaf || !branchRect(*item).contains(p);
+}
+
 bool ItemView::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) {
     const std::size_t per = partsPerRow();
     const std::size_t row = static_cast<std::size_t>(index) / per;

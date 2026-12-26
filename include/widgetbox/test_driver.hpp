@@ -104,8 +104,9 @@ struct TestDrag {
 ///   button) is used where it is after 2 seconds. When the widget is hidden, disabled, empty or
 ///   covered, or a press on it would land on something disabled inside it, the call throws a
 ///   TestDriverError that says so. A point or an area is used as it is. A found row, cell or tab is
-///   treated as a widget is, except that its own view is not scrolled to it: when the view shows none
-///   of it, the call throws.
+///   treated as a widget is, except that its own view is not scrolled to it (when the view shows none
+///   of it, the call throws), and that a press keeps off what is not the row, cell or tab itself:
+///   see find.
 /// - **Input takes no time.** Each event gets an update of 0 seconds. Time passes only in wait and
 ///   waitUntil, and while a target moves, in frames of 1/60 s. A target that ticks, or is inside a
 ///   widget that does (Widget::startTicking), costs a frame or more even when it stays still, as
@@ -140,6 +141,12 @@ public:
     /// opened, a dialog's button and not the dialog of that title. Give the role for the other one.
     /// Else the call throws and lists them.
     /// Throws when nothing has the name, with the names there are, and for an empty name.
+    ///
+    /// A click, a press, a double click or the start of a drag on a found row, cell or tab means that
+    /// one itself. Where the centre of what shows is a scroll bar, a tab's close button, the edge that
+    /// resizes a column, a tree row's arrow, or an interactive or focusable widget inside it (a button
+    /// in the row, an open editor), the call uses another point of it, and throws when there is none.
+    /// Find the button itself to press it. A Label in the row is part of the row.
     TestTarget find(std::string_view name) const;
     /// The same among the things with this role, none of which steps back.
     TestTarget find(std::string_view name, AccessRole role) const;
@@ -221,7 +228,9 @@ private:
     Vec2 aim(const TestTarget& at, Aim how);
     Rect targetRect(const TestTarget& at) const;
     bool settle(const TestTarget& at, bool scrollsOnly = false);
-    Vec2 shownPoint(const TestTarget& at) const;
+    const Widget* controlAt(const TestTarget& at, Vec2 p) const;
+    bool onPart(const TestTarget& at, Vec2 p, bool press) const;
+    Vec2 shownPoint(const TestTarget& at, Aim how) const;
     Widget* checkReached(const TestTarget& at, Vec2 p, Widget* dragged = nullptr) const;
     void checkNotHeld() const;
     void frame(double seconds);

@@ -1032,6 +1032,8 @@ protected:
     int accessibilityPartParent(int index) const override;
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
+    /// Not on a scroll bar (the mouse and the pen), nor on a tree row's arrow.
+    bool accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
     bool accessibilityHidesChildren() const override { return true; }
     /// A bound row's delegate widgets stay reachable: a row delegate's content() under its row

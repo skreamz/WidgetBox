@@ -27,6 +27,7 @@
 #include "widgetbox/splitter.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/tree_view.hpp"
 #include "widgetbox/widgets.hpp"
 #include "widgetbox/world_screen.hpp"
 
@@ -103,6 +104,7 @@ bool has(std::string_view text, std::string_view part) { return text.find(part) 
 struct Halves : wb::Widget {
     std::uint64_t change = 0;
     int parts = 2;
+    bool rightTaken = false;  // something else of the widget lies on "Right"
     std::vector<int> presses{0, 0};
     bool rightOff = false;
     int accessibilityPartCount() const override { return parts; }
@@ -115,12 +117,26 @@ struct Halves : wb::Widget {
         const Rect b = bounds();
         return {b.x + (i == 0 ? 0 : b.w / 2), b.y, b.w / 2, b.h};
     }
+    bool accessibilityPartTakesPress(int i, Vec2, wb::PointerType) const override { return i == 0 || !rightTaken; }
     std::uint64_t accessibilityPartsChange() const override { return change; }
     bool handleEvent(const wb::Event& e) override {
         const auto* p = std::get_if<wb::PointerEvent>(&e);
         if (!p || p->action != wb::PointerAction::Down) return false;
         ++presses[p->pos.x < bounds().center().x ? 0 : 1];
         return true;
+    }
+};
+
+// Puts a row on top of a model when it is described, up to `times` times.
+struct Inserter : wb::Button {
+    using Button::Button;
+    std::shared_ptr<wb::StringListModel> model;
+    mutable int times = 1;
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        Button::describeAccessibility(out);
+        if (times <= 0) return;
+        --times;
+        model->insert(0, "New");
     }
 };
 
@@ -539,6 +555,23 @@ TEST_CASE("a found row follows its data") {
         CHECK(list.current() == std::optional<ItemKey>(3));
         CHECK(model->at(3) == "Song 2");
     }
+    SUBCASE("found while a description changes the rows") {
+        auto& list = f.list({10, 10, 150, 200}, model);
+        auto& inserter = f.add<Inserter>({200, 10, 80, 30}, "Insert");
+        inserter.model = model;
+        inserter.times = 0;
+        f.ctx.update(0);
+        inserter.times = 1;
+        f.ui.click(f.ui.find("Song 2"));
+        REQUIRE(model->at(0) == "New");
+        CHECK(list.current() == std::optional<ItemKey>(3));
+        CHECK(model->at(3) == "Song 2");
+        // One that never stops: no number is sure.
+        inserter.times = 1000;
+        CHECK(errorOf([&] { static_cast<void>(f.ui.find("Song 2")); }) ==
+              "Song 2 cannot be found for certain: describing the window changes the parts of Songs each time");
+        inserter.times = 0;
+    }
     SUBCASE("in a list that a page around it scrolls") {
         auto& page = f.add<wb::ScrollArea>({0, 0, 300, 200});
         auto& column = page.add<wb::Column>();
@@ -576,22 +609,48 @@ TEST_CASE("a found row follows its data") {
         auto& tabs = f.add<wb::TabBar>({10, 10, 200, 30});
         for (int i = 0; i < 12; ++i) tabs.addTab({.text = "Tab number " + std::to_string(i)});
         f.ctx.update(0);
+        const auto tabName = [](std::size_t i) { return "Tab number " + std::to_string(i); };
         // Each tab is clicked, or refused: none of them opens the bar's menu of tabs.
         int clicked = 0;
         for (std::size_t i = 0; i < tabs.count(); ++i) {
             CAPTURE(i);
-            const TestTarget t = f.ui.find("Tab number " + std::to_string(i));
+            const TestTarget t = f.ui.find(tabName(i));
             const std::string error = errorOf([&] { f.ui.click(t); });
             if (error.empty()) {
                 ++clicked;
                 CHECK(tabs.current() == std::optional<std::size_t>(i));
             } else {
-                CHECK(error.ends_with(" is out of view: scroll Tabs to it first"));
+                CHECK(error == tabName(i) + " is out of view: choose it from the overflow menu of Tabs, or call setCurrent");
             }
             tabs.setCurrent(0);
         }
         CHECK(clicked >= 2);
         CHECK(clicked < 12);
+    }
+    SUBCASE("a tab that can be closed is never closed") {
+        const auto tabName = [](std::size_t i) { return "Tab " + std::to_string(i); };
+        auto& tabs = f.add<wb::TabBar>({10, 10, 200, 30});
+        for (std::size_t i = 0; i < 12; ++i) tabs.addTab({.text = tabName(i), .closable = true});
+        int closed = 0, clicked = 0;
+        tabs.onCloseRequested([&](std::size_t) { ++closed; });
+        for (int width = 150; width <= 255; width += 7) {
+            place(tabs, {10, 10, static_cast<float>(width), 30});
+            for (std::size_t from : {std::size_t{5}, std::size_t{11}, std::size_t{0}}) {
+                for (std::size_t i = 0; i < 12; ++i) {
+                    CAPTURE(width);
+                    CAPTURE(from);
+                    CAPTURE(i);
+                    tabs.setCurrent(from);
+                    f.ctx.update(0);
+                    const std::string error = errorOf([&] { f.ui.click(f.ui.find(tabName(i))); });
+                    clicked += error.empty();
+                    if (error.empty()) CHECK(tabs.current() == std::optional<std::size_t>(i));
+                    else CHECK(has(error, ": choose it from the overflow menu of Tabs, or call setCurrent"));
+                }
+            }
+        }
+        CHECK(closed == 0);
+        CHECK(clicked > 90);
     }
     SUBCASE("a splitter's handle") {
         auto& split = f.add<wb::Splitter>({0, 0, 400, 200});
@@ -601,6 +660,246 @@ TEST_CASE("a found row follows its data") {
         const float was = split.sizes()[0];
         f.ui.drag(f.ui.find("Splitter handle 1"), Vec2{300, 100});
         CHECK(split.sizes()[0] > was + 50);
+    }
+}
+
+TEST_CASE("a found row is not its view's scroll bar") {
+    Fixture f;
+    struct Grid : wb::ListModel {
+        std::size_t rowCount() const override { return 100; }
+        std::string text(std::size_t row, std::size_t column) const override {
+            return "r" + std::to_string(row) + "c" + std::to_string(column);
+        }
+    };
+    auto& table = f.add<wb::TableView>({10, 10, 300, 203});
+    for (int c = 0; c < 6; ++c) table.addColumn({.title = "Column " + std::to_string(c), .width = 100});
+    table.setModel(std::make_shared<Grid>());
+    f.ctx.update(0);
+    auto& body = table.body();
+    SUBCASE("a cell on the horizontal bar") {
+        f.ui.click(f.ui.find("r6c0", AccessRole::Cell));
+        CHECK(body.current() == std::optional<ItemKey>(6));
+    }
+    SUBCASE("at every offset") {
+        int clicked = 0, refused = 0;
+        for (int step = 0; step < 24; ++step) {
+            const Vec2 at{static_cast<float>(step * 9), static_cast<float>(step * 5)};
+            for (int row = 0; row < 14; ++row)
+                for (int column = 0; column < 6; ++column) {
+                    const std::string name = "r" + std::to_string(row) + "c" + std::to_string(column);
+                    CAPTURE(step);
+                    CAPTURE(name);
+                    body.setScrollOffset(at);
+                    body.setCurrent(50);
+                    f.ctx.update(0);
+                    const std::string error = f.ui.exists(name, AccessRole::Cell)
+                                                  ? errorOf([&] { f.ui.click(f.ui.find(name, AccessRole::Cell)); })
+                                                  : "not made";
+                    CHECK(body.scrollOffset() == at);
+                    CHECK(body.current() == std::optional<ItemKey>(error.empty() ? row : 50));
+                    ++(error.empty() ? clicked : refused);
+                }
+        }
+        CHECK(clicked > 500);
+        CHECK(refused > 0);
+    }
+    SUBCASE("only the bar's lane shows of it") {
+        const Rect row = body.itemRect(0);
+        // The last row shows 6 units, all in the lane of the bar at the bottom.
+        const float cut = body.bounds().y + body.bounds().h - 6;
+        const auto index = static_cast<std::size_t>((cut - row.y) / row.h) + 1;
+        body.setScrollOffset({0, row.y + static_cast<float>(index) * row.h - cut});
+        f.ctx.update(0);
+        REQUIRE(body.itemRect(index).intersect(body.bounds()).h == doctest::Approx(6));
+        const Vec2 offset = body.scrollOffset();
+        f.ui.click(f.ui.find("r" + std::to_string(index) + "c0", AccessRole::Cell));  // the gap beside the bar
+        CHECK(body.scrollOffset() == offset);
+        CHECK(body.current() == std::optional<ItemKey>(index));
+    }
+}
+
+TEST_CASE("a found column header sorts by its column") {
+    Fixture f;
+    auto& table = f.add<wb::TableView>({10, 10, 300, 200});
+    for (int c = 0; c < 8; ++c) table.addColumn({.title = "Column " + std::to_string(c), .width = 60});
+    table.setModel(std::make_shared<People>());
+    int resized = 0;
+    table.columnResized.connect([&](std::size_t) { ++resized; });
+    f.ctx.update(0);
+    int clicked = 0, refused = 0;
+    for (int step = 0; step < 120; ++step) {
+        const Vec2 at{static_cast<float>(step) * 1.5f, 0};
+        for (std::size_t c = 0; c < 8; ++c) {
+            CAPTURE(at.x);
+            CAPTURE(c);
+            table.setSort(0, wb::SortOrder::Unsorted);
+            table.body().setScrollOffset(at);
+            f.ctx.update(0);
+            const std::string error = errorOf([&] { f.ui.click(f.ui.find("Column " + std::to_string(c))); });
+            if (error.empty()) CHECK(table.sortColumn() == std::optional<std::size_t>(c));
+            else CHECK_FALSE(table.sortColumn());
+            ++(error.empty() ? clicked : refused);
+        }
+    }
+    CHECK(resized == 0);
+    CHECK(clicked > 400);
+    CHECK(refused > 0);
+}
+
+TEST_CASE("a found tree item is not its arrow") {
+    Fixture f;
+    const auto store = std::make_shared<wb::TreeStore>();
+    ItemKey parent = wb::kRootItem;
+    std::vector<ItemKey> keys;
+    for (int i = 0; i < 6; ++i) keys.push_back(parent = store->add(parent, "Level " + std::to_string(i)));
+    auto& tree = f.add<wb::TreeView>({10, 10, 200, 200});
+    tree.setModel(store);
+    for (const ItemKey key : keys) tree.expand(key);
+    f.ctx.update(0);
+    // One width for each place of an arrow under the middle of the row.
+    for (int width = 40; width < 200; width += 4) {
+        CAPTURE(width);
+        place(tree, {10, 10, static_cast<float>(width), 200});
+        f.ctx.update(0);
+        for (std::size_t i = 0; i < 6; ++i) {
+            CAPTURE(i);
+            f.ui.click(f.ui.find("Level " + std::to_string(i)));
+            CHECK(tree.current() == std::optional<ItemKey>(keys[i]));
+            if (i < 5) REQUIRE(tree.isExpanded(keys[i]));
+        }
+    }
+}
+
+TEST_CASE("a part takes a press by the pointer's type") {
+    Fixture f;
+    struct Rows : wb::ListView {
+        using ItemView::accessibilityPartTakesPress;
+    };
+    struct Tabs : wb::TabBar {
+        using TabBar::accessibilityPartTakesPress;
+    };
+    using wb::PointerType;
+    auto& rows = f.add<Rows>({10, 10, 150, 200});
+    rows.setModel(songs(100));
+    auto& tabs = f.add<Tabs>({200, 10, 300, 30});
+    tabs.addTab({.text = "One", .closable = true});
+    f.ctx.update(0);
+    const Rect row = rows.itemRect(2);
+    const Vec2 bar{rows.bounds().x + rows.bounds().w - 4, row.center().y};
+    CHECK(rows.accessibilityPartTakesPress(2, row.center(), PointerType::Mouse));
+    CHECK_FALSE(rows.accessibilityPartTakesPress(2, bar, PointerType::Mouse));
+    CHECK(rows.accessibilityPartTakesPress(2, bar, PointerType::Touch));  // for touch the bar only indicates
+    CHECK(tabs.accessibilityPartTakesPress(0, tabs.tabRect(0).center(), PointerType::Mouse));
+    const Rect tab = tabs.tabRect(0);
+    const auto closes = [&](PointerType t) {
+        for (float x = tab.x; x < tab.x + tab.w; ++x)
+            if (!tabs.accessibilityPartTakesPress(0, {x, tab.center().y}, t)) return true;
+        return false;
+    };
+    CHECK(closes(PointerType::Mouse));
+    CHECK(closes(PointerType::Touch));
+}
+
+TEST_CASE("a found row with a control in it") {
+    Fixture f;
+    const auto model = songs(3);
+    auto& list = f.add<wb::ListView>({10, 10, 300, 200});
+    list.setAccessibleName("Songs");
+    int deleted = 0;
+    Rect box{120, 0, 60, 24};  // in the row, 300 wide
+    const auto build = [&](bool button) {
+        list.setDelegate({.create = [&, button](wb::ViewItem& item) -> wb::Widget& {
+                              auto& row = item.add<wb::Canvas>();
+                              if (button) {
+                                  auto& b = row.add<wb::Button>("Delete");
+                                  place(b, box);
+                                  b.onClick([&] { ++deleted; });
+                              } else {
+                                  place(row.add<wb::Label>("Note"), box);
+                              }
+                              return row;
+                          },
+                          .bind = {}});
+        list.setModel(model);
+        f.ctx.update(0);
+    };
+    SUBCASE("a button in its middle") {
+        build(true);
+        const TestTarget t = f.ui.find("Song 1");
+        const Vec2 middle = list.itemRect(1).center();
+        REQUIRE(dynamic_cast<const wb::Button*>(f.win.widgetAt(middle)) != nullptr);
+        f.ui.click(t);
+        CHECK(deleted == 0);
+        CHECK(list.current() == std::optional<ItemKey>(1));
+        list.setCurrent(0);
+        f.ui.doubleClick(t);
+        f.ui.press(t);
+        f.ui.release();
+        CHECK(deleted == 0);
+        CHECK(list.current() == std::optional<ItemKey>(1));
+        f.ui.hover(t);  // no press: the middle will do
+        CHECK(f.win.widgetAt(middle)->state().has(wb::WidgetState::Hovered));
+    }
+    SUBCASE("a button all over it") {
+        box = {-20, -20, 340, 100};  // over the row's padding too
+        model->setRows({"Song 1"});  // no other row's button reaches into it
+        build(true);
+        CHECK(errorOf([&] { f.ui.click(f.ui.find("Song 1")); }) ==
+              "a press on Song 1 lands on Delete in it, wherever it shows");
+        CHECK(deleted == 0);
+        CHECK_FALSE(list.current());
+    }
+    SUBCASE("a button that the mouse brings up in its middle") {
+        struct Reveals : wb::Canvas {
+            wb::Widget* shows = nullptr;
+            Reveals() { setHitTestVisible(true); }
+            void hoverWithinChanged(bool inside) override { shows->setHitTestVisible(inside); }
+        };
+        list.setDelegate({.create = [&](wb::ViewItem& item) -> wb::Widget& {
+                              auto& row = item.add<Reveals>();
+                              auto& b = row.add<wb::Button>("Delete");
+                              place(b, box);
+                              b.onClick([&] { ++deleted; });
+                              b.setHitTestVisible(false);  // as one faded out
+                              row.shows = &b;
+                              return row;
+                          },
+                          .bind = {}});
+        list.setModel(model);
+        f.ctx.update(0);
+        f.ui.click(f.ui.find("Song 1"));
+        CHECK(deleted == 0);
+        CHECK(list.current() == std::optional<ItemKey>(1));
+    }
+    SUBCASE("a label in its middle") {
+        build(false);
+        f.ui.click(f.ui.find("Song 1"));
+        CHECK(list.current() == std::optional<ItemKey>(1));
+        CHECK(f.ctx.time() == 0);
+    }
+    SUBCASE("an open editor") {
+        auto& table = f.add<wb::TableView>({10, 220, 300, 150});
+        table.addColumn({.title = "Name", .width = 200});
+        struct Editable : People {
+            bool canEdit(std::size_t, std::size_t) const override { return true; }
+        };
+        table.addColumn({.title = "Town", .width = 90});
+        table.setModel(std::make_shared<Editable>());
+        table.setEditable(true);
+        f.ctx.update(0);
+        REQUIRE(table.beginEdit(1, 0));
+        f.ctx.update(0);
+        REQUIRE(table.body().editing());
+        // The row's middle is in the editor: its other cell is pressed, which ends the edit.
+        f.ui.click(f.ui.find("Emmy", AccessRole::Row));
+        CHECK(table.body().current() == std::optional<ItemKey>(1));
+        CHECK_FALSE(table.body().editing());
+        REQUIRE(table.beginEdit(1, 0));
+        f.ctx.update(0);
+        table.body().setCurrent(0);
+        f.ui.click(f.ui.find("Emmy", AccessRole::Cell));  // the cell's edge, around the field
+        CHECK(table.body().current() == std::optional<ItemKey>(1));
+        CHECK_FALSE(table.body().editing());
     }
 }
 
@@ -627,6 +926,17 @@ TEST_CASE("a found part that is only a number") {
         CHECK(errorOf([&] { f.ui.click(t); }) == "Right is disabled");
         f.ui.hover(t);
         f.ui.click(f.ui.find("Left"));
+        CHECK(halves.presses == std::vector<int>{1, 1});
+    }
+    SUBCASE("something else of its widget all over it") {
+        halves.setAccessibleName("Halves");
+        halves.rightTaken = true;
+        const std::string error =
+            "Right shows only where a press on it goes to something else of Halves: scroll Halves to it first";
+        CHECK(errorOf([&] { f.ui.click(t); }) == error);
+        CHECK(errorOf([&] { f.ui.hover(t); }) == error);
+        CHECK(halves.presses == std::vector<int>{0, 1});
+        f.ui.drag(f.ui.find("Left"), t);  // a drop presses nothing
         CHECK(halves.presses == std::vector<int>{1, 1});
     }
     SUBCASE("a widget on it") {

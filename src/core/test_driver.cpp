@@ -18,6 +18,7 @@
 #include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -97,31 +98,39 @@ bool ticks(const Widget& w) {
     return false;
 }
 
-// A point where `part` of w shows, a box in w's own frame, as visibleBounds() is. So the centre may be
-// outside what shows of a rotated widget (or one in a rotated clip): then the middle of the points of
-// a grid that do show. What shows is convex, so that is inside it.
-std::optional<Vec2> visiblePoint(const Widget& w, Rect part) {
+// A point where `part` of w shows, a box in w's own frame, as visibleBounds() is, and that `good`
+// accepts: its centre if possible. That may be outside what shows of a rotated widget (or one in a
+// rotated clip), or be refused: then the middle of the points of a grid that will do, or if that will
+// not, the one nearest to it.
+std::optional<Vec2> visiblePoint(const Widget& w, Rect part, const std::function<bool(Vec2)>& good) {
     const Rect box = part.intersect(w.visibleBounds());
     if (box.empty()) return std::nullopt;
-    if (const Vec2 p = w.mapToWindow(box.center()); w.visibleAt(p)) return p;
+    const auto fits = [&](Vec2 p) { return w.visibleAt(p) && good(p); };
+    if (const Vec2 p = w.mapToWindow(box.center()); fits(p)) return p;
     for (const int n : {8, 64}) {
         Vec2 sum{};
-        std::optional<Vec2> last;
-        int found = 0;
+        std::vector<Vec2> found;
         for (int i = 0; i < n * n; ++i) {
             const Vec2 at{(static_cast<float>(i % n) + 0.5f) / static_cast<float>(n),
                           (static_cast<float>(i / n) + 0.5f) / static_cast<float>(n)};
             const Vec2 p = w.mapToWindow({box.x + at.x * box.w, box.y + at.y * box.h});
-            if (!w.visibleAt(p)) continue;
+            if (!fits(p)) continue;
             sum = sum + p;
-            last = p;
-            ++found;
+            found.push_back(p);
         }
-        if (!last) continue;
-        const Vec2 middle = sum * (1.f / static_cast<float>(found));
-        return w.visibleAt(middle) ? middle : *last;  // rounding, for a sliver
+        if (found.empty()) continue;
+        const Vec2 middle = sum * (1.f / static_cast<float>(found.size()));
+        if (fits(middle)) return middle;
+        return *std::ranges::min_element(found, {}, [&](Vec2 p) { return std::hypot(p.x - middle.x, p.y - middle.y); });
     }
     return std::nullopt;
+}
+
+// What to do about a part that its own view does not show.
+std::string howToShow(const Widget& view) {
+    if (dynamic_cast<const TabBar*>(&view))
+        return "choose it from the overflow menu of " + nameOf(view) + ", or call setCurrent";
+    return "scroll " + nameOf(view) + " to it first";
 }
 
 Rect drawnRect(const Widget& w) { return w.mapRectToWindow(w.bounds()); }
@@ -285,34 +294,43 @@ Window& TestDriver::window() const {
 TestTarget TestDriver::findOne(std::string_view name, std::optional<AccessRole> role) const {
     Window& win = window();
     if (name.empty()) throw TestDriverError("find needs a name, not an empty text");
-    const Described now(*ctx_, win);
-    std::vector<const AccessNode*> found = now.called(name, role);
-    if (found.size() > 1 && std::ranges::count_if(found, [](auto* n) { return !stepsBack(n->info.role); }) == 1)
-        std::erase_if(found, [](auto* n) { return stepsBack(n->info.role); });
-    const std::string with = role ? " with the role " + std::string(accessRoleName(*role)) : "";
-    if (found.size() > 1)
-        throw TestDriverError(std::to_string(found.size()) + " things" + with + " are called " + quoted(name) + ": " +
-                              listed(found));
-    if (found.empty()) {
-        if (const auto others = now.called(name, std::nullopt); !others.empty())
-            throw TestDriverError("nothing" + with + " is called " + quoted(name) + "; what has that name: " +
-                                  listed(others));
-        std::vector<std::string> names;
-        std::set<std::string> seen;
-        for (const AccessNode* n : now.named) addOnce(names, seen, roleAndName(*n));
-        throw TestDriverError("nothing is called " + quoted(name) +
-                              (names.empty() ? ", and nothing here has a name" : "; what is here: " + listed(names)));
-    }
-    const AccessNode& n = *found.front();
-    TestTarget t(*AccessTreeBuilder::ownerOf(now.tree, n.id));
-    t.name_ = n.info.name;
-    if (n.id.part > 0) {
+    std::string owner;
+    // A description is user code: it may give the parts other numbers than those described.
+    for (int tries = 0; tries < 5; ++tries) {
+        const Described now(*ctx_, win);
+        std::vector<const AccessNode*> found = now.called(name, role);
+        if (found.size() > 1 && std::ranges::count_if(found, [](auto* n) { return !stepsBack(n->info.role); }) == 1)
+            std::erase_if(found, [](auto* n) { return stepsBack(n->info.role); });
+        const std::string with = role ? " with the role " + std::string(accessRoleName(*role)) : "";
+        if (found.size() > 1)
+            throw TestDriverError(std::to_string(found.size()) + " things" + with + " are called " + quoted(name) +
+                                  ": " + listed(found));
+        if (found.empty()) {
+            if (const auto others = now.called(name, std::nullopt); !others.empty())
+                throw TestDriverError("nothing" + with + " is called " + quoted(name) + "; what has that name: " +
+                                      listed(others));
+            std::vector<std::string> names;
+            std::set<std::string> seen;
+            for (const AccessNode* n : now.named) addOnce(names, seen, roleAndName(*n));
+            throw TestDriverError("nothing is called " + quoted(name) +
+                                  (names.empty() ? ", and nothing here has a name"
+                                                 : "; what is here: " + listed(names)));
+        }
+        const AccessNode& n = *found.front();
+        Widget& w = *AccessTreeBuilder::ownerOf(now.tree, n.id);
+        TestTarget t(w);
+        if (n.id.part == 0) return t;
+        t.name_ = n.info.name;
+        owner = nameOf(w);
+        if (!AccessTreeBuilder::partsDescribed(now.tree, n.id)) continue;
         t.kind_ = TestTarget::Kind::Part;
         t.part_ = n.id.part;
         t.partsChange_ = n.partsChange;
         t.item_ = AccessTreeBuilder::partTarget(now.tree, n.id);
+        return t;
     }
-    return t;
+    throw TestDriverError(std::string(name) + " cannot be found for certain: describing the window changes the parts " +
+                          "of " + owner + " each time");
 }
 
 TestTarget TestDriver::find(std::string_view name) const { return findOne(name, std::nullopt); }
@@ -404,11 +422,46 @@ bool TestDriver::settle(const TestTarget& at, bool scrollsOnly) {
     return true;
 }
 
-// The middle of the part of the widget that shows; a point as it is.
-Vec2 TestDriver::shownPoint(const TestTarget& at) const {
+// What takes input at p inside the part `at`, in place of the part: a button in a row, an open editor.
+// Null when nothing does, or p is not on the part.
+const Widget* TestDriver::controlAt(const TestTarget& at, Vec2 p) const {
+    const Widget& w = widgetOf(at);
+    const Widget* const hit = window().widgetAt(p);
+    if (!hit || !within(hit, w) || !AccessTreeBuilder::partHolds(w, at.partIn(w), *hit)) return nullptr;
+    for (const Widget* x = hit; x != &w; x = x->parent())
+        if (x->interactive() || x->isFocusable()) return x;
+    return nullptr;
+}
+
+// Whether the mouse at p is on the part `at` itself, not on something else its widget has there.
+// `press`: nor on a control in it.
+bool TestDriver::onPart(const TestTarget& at, Vec2 p, bool press) const {
+    const Widget& w = widgetOf(at);
+    const std::optional<Vec2> own = w.mapFromWindow(p);
+    return own && AccessTreeBuilder::partTakesPress(w, at.partIn(w), *own) && !(press && controlAt(at, p));
+}
+
+// The middle of the part of the widget that shows; a point as it is. For a part of a widget, a point
+// where `how` reaches the part: a drop and a move with the button down press nothing, so any will do.
+Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how) const {
     if (at.kind_ == TestTarget::Kind::Point) return at.point_;
     const Widget& w = widgetOf(at);
-    if (const std::optional<Vec2> p = visiblePoint(w, at.boxIn(w))) return *p;
+    const auto any = [](Vec2) { return true; };
+    const bool aimed = at.kind_ == TestTarget::Kind::Part && (how == Aim::Act || how == Aim::Look);
+    const auto good = [&](Vec2 p) { return onPart(at, p, how == Aim::Act); };
+    if (const std::optional<Vec2> p = aimed ? visiblePoint(w, at.boxIn(w), good) : visiblePoint(w, at.boxIn(w), any))
+        return *p;
+    if (aimed) {
+        // Why not, where it does show.
+        const auto free = [&](Vec2 p) { return onPart(at, p, false); };
+        if (const std::optional<Vec2> p = visiblePoint(w, at.boxIn(w), free))
+            if (const Widget* control = controlAt(at, *p))
+                throw TestDriverError("a press on " + at.name_ + " lands on " + nameOf(*control) +
+                                      " in it, wherever it shows");
+        if (visiblePoint(w, at.boxIn(w), any))
+            throw TestDriverError(at.name_ + " shows only where a press on it goes to something else of " + nameOf(w) +
+                                  ": " + howToShow(w));
+    }
     throw TestDriverError(at.nameIn(w) + " is out of view, and scrolling does not bring it in");
 }
 
@@ -429,7 +482,7 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
         checkShown(w, name, part);
         if (how == Aim::Act) checkEnabled(w, name, part);
         if (!at.boxIn(w).empty()) return;
-        throw TestDriverError(name + (part ? " is out of view: scroll " + nameOf(w) + " to it first" : " has no size"));
+        throw TestDriverError(name + (part ? " is out of view: " + howToShow(w) : " has no size"));
     };
     const bool rests = settle(at);
     check();
@@ -447,7 +500,7 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how) {
         AccessTreeBuilder::describePartNow(*ctx_, w, at.partIn(w), info);
         if (info.states.disabled) throw TestDriverError(at.name_ + " is disabled");
     }
-    const Vec2 p = shownPoint(at);
+    const Vec2 p = shownPoint(at, how);
     if (how == Aim::Act || how == Aim::Look) checkReached(at, p);
     return p;
 }
@@ -461,7 +514,7 @@ Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, Widget* dragged) 
     const Widget& w = widgetOf(at);
     const Widget* const hit = win.widgetAt(p);
     const bool part = at.kind_ == TestTarget::Kind::Part;
-    if (hit && within(hit, w) && (!part || AccessTreeBuilder::partTakes(w, at.partIn(w), *hit))) return nullptr;
+    if (hit && within(hit, w) && (!part || AccessTreeBuilder::partHolds(w, at.partIn(w), *hit))) return nullptr;
     if (const Widget* modal = win.modal(); modal && !within(&w, *modal) && (!hit || within(hit, *modal)))
         throw TestDriverError(at.nameIn(w) + " is behind " + nameOf(*modal) + ", which is modal");
     // The mouse passes through a widget that is not hit-test visible (a Label) to what holds it.
@@ -522,6 +575,13 @@ void TestDriver::orCancel(const Held& with, const std::function<void()>& act) {
 // Moves to p and presses `count` times; the last press stays down.
 void TestDriver::pressAt(const TestTarget& at, Vec2 p, const Held& with, int count) {
     mouse(PointerAction::Move, p, with);
+    if (at.kind_ == TestTarget::Kind::Part && !onPart(at, p, true)) {
+        // The mouse there brought something up in it, or moved it: another point, once.
+        p = shownPoint(at, Aim::Act);
+        mouse(PointerAction::Move, p, with);
+        if (!onPart(at, p, true))
+            throw TestDriverError("a press on " + at.name_ + " would miss it: it changes as the mouse comes to it");
+    }
     checkReached(at, p);  // the move may have opened, moved or closed something
     // A press on a disabled widget goes to nobody, not to the one around it.
     if (at.kind_ != TestTarget::Kind::Point)
@@ -556,7 +616,7 @@ void TestDriver::click(const TestTarget& at, TestClick how) {
     const Vec2 p = aim(at, Aim::Act);
     const Held with{how.button, resolved(how.mods)};
     pressAt(at, p, with, how.count);
-    orCancel(with, [&] { mouse(PointerAction::Up, p, with); });
+    orCancel(with, [&] { mouse(PointerAction::Up, mouse_, with); });
 }
 
 void TestDriver::doubleClick(const TestTarget& at, Modifiers mods) {
@@ -605,7 +665,7 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
                                   (from.widget() ? from.nameIn(widgetOf(from)) : "the start of the drag") +
                                   ", so nothing can be dragged between them");
     }
-    const Vec2 a = shownPoint(from), b = shownPoint(to);
+    const Vec2 a = shownPoint(from, Aim::Act), b = shownPoint(to, Aim::Drop);
     const Widget* const over = checkReached(to, b, window().widgetAt(a));
     const std::uint64_t holder = over ? over->serial() : 0;
     const Held with{how.button, resolved(how.mods)};
