@@ -447,8 +447,19 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;
     friend struct detail::ScrollMotionHook;  // whether it moves, and the pan's finger
+    friend class ItemView;  // rows measured while something scrolls (the three below)
     /// @endcond
     friend class Window;  // keyboard avoidance reveals the focused input area through reveal()
+    /// Whether an Auto gutter keeps the vertical bar's room at this viewport size although the
+    /// content fits without it: content that gets shorter in the narrower room would otherwise
+    /// give the room up and take it again in turn. Runs no user code.
+    virtual bool keepsGutterRoom(Size /*viewport*/) const { return false; }
+    /// The content's length changed under a thumb drag: it goes on from the offset now, so that
+    /// the next Move scrolls by what the pointer moves.
+    void rebaseThumbDrag();
+    /// Bends a running scroll animation toward `target`: it goes on from where it is now, and
+    /// lands there at the time it would have.
+    void bendScrollAnimation(Vec2 target);
     struct Bar {
         Rect track, thumb;
         float range = 0;  ///< content - viewport
@@ -581,6 +592,7 @@ private:
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
     float dragStart_ = 0, dragStartOffset_ = 0;
+    float dragAt_ = 0;  ///< where the pointer was last
     /// Kinetic scrolling: finger samples of the current touch, the fling's state (the timer
     /// steps the fling and the overscroll's spring alike).
     std::unique_ptr<detail::VelocityTracker> samples_;

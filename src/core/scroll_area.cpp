@@ -96,7 +96,7 @@ ScrollArea::Fit ScrollArea::fit(Size view) {
     if (gutter_ != ScrollbarGutter::Auto) return {room, m};
     // Auto: room on each axis that overflows the full viewport, or that overflows once the other
     // axis's room is taken. The second pass, with that room, stands.
-    bool v = vertical_ && m.h > view.h, h = horizontal_ && m.w > view.w;
+    bool v = vertical_ && (m.h > view.h || keepsGutterRoom(view)), h = horizontal_ && m.w > view.w;
     if (h && !v) v = vertical_ && m.h > view.h - kGutterRoom;
     else if (v && !h) h = horizontal_ && m.w > view.w - kGutterRoom;
     if (!v && !h) return {room, m};
@@ -483,6 +483,24 @@ void ScrollArea::shiftArrangeOffset(Vec2 offset, Vec2 by) {
     setArrangeOffset(offset);
     for (Touch& t : touches_) t.startOffset = t.startOffset + by;
     if (dragAxis_ >= 0) dragStartOffset_ += axisOf(by, dragAxis_);
+}
+
+void ScrollArea::rebaseThumbDrag() {
+    if (dragAxis_ != 1) return;
+    dragStart_ = dragAt_;
+    dragStartOffset_ = offset_.y;
+}
+
+void ScrollArea::bendScrollAnimation(Vec2 target) {
+    if (!anim_) return;
+    Anim& a = *anim_;
+    const Vec2 to = cleanOffset(target);
+    if (a.to == to) return;
+    // The start that puts the animation, on its way to the new end, where it is now.
+    const float e = a.elapsed > 0 ? a.ease(a.elapsed / a.seconds) : 0.f;
+    const Vec2 now = pendingScrollOffset();
+    a.to = to;
+    a.from = e < 0.99f ? (now - to * e) * (1 / (1 - e)) : now;
 }
 
 void ScrollArea::setArrangeReveal(Vec2 offset) { arrangeReveal_ = cleanOffset(offset); }
@@ -1006,7 +1024,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 dragAxis_ = axis;
                 dragType_ = p.type;
                 dragId_ = p.pointerId;
-                dragStart_ = at;
+                dragStart_ = dragAt_ = at;
                 dragStartOffset_ = axisOf(offset_, axis);
             } else {
                 const float page = pageAmount(axis);
@@ -1025,6 +1043,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 dragAxis_ = -1;
                 return false;
             }
+            dragAt_ = axisOf(p.pos, dragAxis_);
             Bar b;
             if (!bar(dragAxis_, b)) return true;
             const float travel = dragAxis_ ? b.track.h - b.thumb.h : b.track.w - b.thumb.w;

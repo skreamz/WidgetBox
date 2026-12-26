@@ -17,7 +17,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - dates and times: `Date`, `TimeOfDay` and month and weekday names (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and the `DateField` and `TimeField` entries (`<widgetbox/date_field.hpp>`).
 - Table column ids and saved table layouts: `TableColumn::id`, `TableView::layoutState` and `restoreLayoutState` (`<widgetbox/table_view.hpp>`).
 - Moving rows: `StringListModel::move` and `ListModel::rowsMoved` (`<widgetbox/item_model.hpp>`).
-- Rows of different heights: `setRowHeights` on `ListView`, `TreeView` and `TableView` (`<widgetbox/item_view.hpp>`).
+- Rows of different heights: `setRowHeights` and `setRowSizing` on `ListView`, `TreeView` and `TableView` (`<widgetbox/item_view.hpp>`).
 - File dialogs drawn by WidgetBox (`<widgetbox/file_dialog.hpp>`) over a `FileSystem` adapter (`<widgetbox/file_system.hpp>`), and lexical path helpers (`<widgetbox/path.hpp>`).
 
 All of it lives in `widgetbox::core`. The two exceptions are `wb::sdl3::FileSystem` and `wb::App::fileSystem()`, which call SDL and live in `widgetbox::sdl3`. The `widgetbox_editor_shell` example shows them in its inspector and in File > Open... and Save As.... The property grid that builds inspectors from these widgets, with multi-object editing, arrays, custom editors and undo: see the [inspector guide](inspector.md).
@@ -631,7 +631,7 @@ A screen reader can set the text of an editable row or cell without the field: s
 
 ### Rows of different heights
 
-The rows of a list, tree or table have one height until you give the view a function that answers each row's height in layout units. It gets the row's key: the row index in a list, the item's id in a tree, the model row in a table, sorted or not.
+The rows of a list, tree or table have one height until you give the view a function that answers each row's height, or let it measure them (below). The function answers in layout units. It gets the row's key: the row index in a list, the item's id in a tree, the model row in a table, sorted or not.
 
 ```cpp
 list.setRowHeights([notes](wb::ItemKey row) { return notes->hasPreview(row) ? 56.f : 24.f; });
@@ -644,6 +644,24 @@ list.setRowHeights([notes](wb::ItemKey row) { return notes->hasPreview(row) ? 56
 - **Keep it simple.** The function should only answer. Every row is asked, not just those on screen, so look a height up rather than measure text in it. If it throws, that row has `rowHeight()` until it changes, and the exception comes out of `Context::update()`.
 
 `setRowHeights({})` makes the rows uniform again. A `GridView` has cells of one size and no such function.
+
+#### Rows measured from their content
+
+When a delegate's content knows its own height, such as a wrapping label, let the view measure it:
+
+```cpp
+list.setDelegate({[](wb::ViewItem& item) -> wb::Widget& { return item.add<wb::Label>("").setWrap(true); },
+                  [notes](wb::ViewItem& item, wb::Widget& w) {
+                      static_cast<wb::Label&>(w).setText(notes->body(item.index()));
+                  }});
+list.setRowSizing(wb::RowSizing::Measured);
+```
+
+- **What is measured.** The delegate's content at the row's inner width, plus the row's padding. A table row takes its tallest delegate cell, each at its column's width. Text cells do not count, so give a column whose text must fit a delegate. A row without delegate content has `rowHeight()`.
+- **When.** Once a row is bound, before it shows. The height is remembered until the row's data, its content, the width, the theme, the font or the scale changes. Content that grows later, such as an image that has loaded, resizes its row in the next update.
+- **Estimates.** A row that has never been bound counts with `rowHeight()`, so the thumb of the scroll bar changes while the user scrolls to new rows. A `setRowHeight` near the usual height keeps that small.
+- **What stays in place.** In this order: the row of a `scrollToIndex` that is not finished, the bottom for a view scrolled to the very bottom, and otherwise the first visible row that already showed. A scroll by the user drops a pending `scrollToIndex`, and a scroll up leaves the bottom. Rows appended below do not scroll the view: call `scrollToIndex` with the last row to follow a log or a chat.
+- **`setRowHeights`** and measured rows exclude each other: the last one set wins.
 
 ## 6. Paths and Windows rules
 

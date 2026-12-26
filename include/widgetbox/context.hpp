@@ -1984,6 +1984,7 @@ private:
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
+    friend class ItemView;  // layoutStep_
     /// @endcond
 
     struct Texture {
@@ -2162,6 +2163,8 @@ private:
     /// reused so a steady-state update allocates nothing. update() is not re-entrant and runs
     /// layout once.
     std::vector<Window*> layoutRound_;
+    /// Bumped by each update before its layout: the layout rounds of one update share it.
+    std::uint64_t layoutStep_ = 0;
     /// layoutWindows' windows in which a round-1 hook ran, and its round-2 windows (reused too).
     std::vector<Window*> layoutHooked_, layoutAgain_;
     /// Internal (detail::DragEndHook): emitted when a drag session ends by any path except the

@@ -77,6 +77,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/item_view.cpp
   src/core/item_editor.cpp
   src/core/item_view_heights.cpp
+  src/core/item_view_measured.cpp
   src/core/item_view_model.cpp
   src/core/list_view.cpp
   src/core/tree_view.cpp

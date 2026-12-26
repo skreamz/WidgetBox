@@ -1,6 +1,6 @@
 #pragma once
 // The places of rows of different heights (not installed): RowHeights, the index of heights, and
-// ItemHeights, what an ItemView keeps while the app gives it row heights.
+// ItemHeights, what an ItemView keeps while the app gives it row heights or it measures its rows.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -8,8 +8,10 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "widgetbox/geometry.hpp"
 #include "widgetbox/item_model.hpp"
 
 namespace wb::detail {
@@ -49,6 +51,8 @@ struct ItemHeights {
     // it out of the reach of float offsets.
     static constexpr float kMaxHeight = 1000000;
     static constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
+    // What a float offset may miss a row's edge by.
+    static constexpr double kEdge = 0.01;
 
     struct Row {
         ItemKey key = 0;     // its key now; follows shiftKeys and moveKeys ahead of the rows
@@ -57,8 +61,13 @@ struct ItemHeights {
         bool plain = true;   // it has the uniform height (no answer yet, or a bad one)
         bool asked = false;  // the function runs for it now
         bool named = false;  // the change being applied named it: it may have moved in the order
+        // Of a view that measures its rows:
+        bool failed = false;       // its content threw while it was measured in measuredIn
+        std::uint64_t measuredIn = 0;  // Measure::gen when it was measured; another: an estimate
+        std::uint64_t seen = 0;    // Measure::stamp when it last showed
+        std::uint64_t was = 0;     // Measure::before of the last update it showed before and in
     };
-    std::shared_ptr<const std::function<float(ItemKey)>> ask;
+    std::shared_ptr<const std::function<float(ItemKey)>> ask;  // null in a view that measures
     float uniform = 0;       // the height of the plain rows
     RowHeights index;
     std::vector<Row> rows;   // as many as the index has
@@ -92,8 +101,51 @@ struct ItemHeights {
     };
     std::optional<Anchor> anchor;
 
+    // Of a view that measures its rows (item_view_measured.cpp). Such a view has no due rows: one
+    // not measured yet has an estimate, the height it had last or the uniform one.
+    //
+    // A correction by measuring keeps the view in place by another rule than a change of the
+    // model, for the row that starts the view may have come in just now: the first visible row
+    // that showed before this update stays. The first of these that applies wins:
+    // - a pending scrollToIndex puts its row where it was asked;
+    // - a view that was at the very bottom before the change stays there;
+    // - the row above, or else what Anchor says.
+    struct Measure {
+        // What heights depend on besides the content: (0, the row's width) or, for a table's
+        // cells, each one's column and width.
+        using Widths = std::vector<std::pair<std::uint64_t, float>>;
+        std::uint64_t gen = 1;     // bumped when they or the layout epoch change: measure again
+        Widths widths, scratch;
+        std::uint64_t epoch = 0;
+        float rowWidth = 0;        // the row's width of the last layout
+        bool busy = false;         // a content is being measured
+
+        // The update this is about (Context::layoutStep_), and how the view was before it.
+        std::uint64_t step = 0;
+        std::uint64_t stamp = 1, before = 1;  // rows that showed then have `before` (Row::seen, was)
+        bool bottom = false, bottomNow = false;  // at the very bottom of content that scrolls
+        bool top = true, topNow = true;
+        bool asked = false;        // setScrollOffset or a sort chose the offset since the last arrange,
+        bool askedNow = false;     // or before it in this update: it stays when no row does
+        bool stick = false;        // heights changed at the bottom: the next arrange goes there
+        bool changed = false;      // heights changed since the last arrange
+        std::optional<Anchor> held;  // the row that stays, between two arranges of one update
+
+        // An Auto gutter's room, kept at this viewport size until rows change (keepsGutterRoom).
+        bool room = false;
+        Size roomFor;
+        std::uint64_t changes = 0, roomChanges = 0;  // changes other than by a new width
+    };
+    std::unique_ptr<Measure> measure;  // null: the heights are the app's
+    bool shownBefore(const Row& r) const { return r.seen == measure->before || r.was == measure->before; }
+
+    // Takes the row at a content offset of `y` as the anchor (there must be one).
+    void anchorTo(double y);
+
     // The first due row from i on, or kNone.
     std::size_t nextDue(std::size_t i) const;
+    // The row's data changed: its height is asked for again or, in a view that measures, only an
+    // estimate until it is measured.
     void setDue(std::size_t i);
     // Where the anchor is now, without what the area moved since.
     double anchorOffset() const;

@@ -148,6 +148,9 @@ private:
     void paintTile(Painter& p);
     /// ItemView::tooltipAt: the elided text under p (window units) and its box, as painted.
     std::optional<TooltipSpot> elidedTextAt(Vec2 p) const;
+    /// The row's height that fits its delegate's content (its tallest cell widget), for a row
+    /// `rowWidth` wide; none without one that shows. User code: the content's measure.
+    std::optional<float> contentHeight(float rowWidth);
     /// Whether `text` on one line is wider than `width` (paintText elides it then); memoised.
     bool textElided(std::size_t cell, const std::string& text, float width) const;
 
@@ -194,12 +197,18 @@ struct ItemDelegate {
     std::function<void(ViewItem& item, Widget& content)> bind;
 };
 
+/// Where a view's rows have their heights from (ListView, TreeView and TableView: setRowSizing).
+enum class RowSizing : std::uint8_t {
+    Uniform,   ///< rowHeight(), or the app's answers (setRowHeights)
+    Measured,  ///< each row's delegate content is measured (see ItemView, "Measured rows")
+};
+
 /// The base of the virtualized data views (ListView, TreeView, TableBody, GridView): a
 /// ScrollArea whose rows are pooled ViewItem widgets. Only the rows in the viewport plus
 /// kOverscan on each side are materialised; scrolling rebinds them to other rows. All rows have
 /// one height (rowHeight()), unless the app gives each row its own (ListView, TreeView and
-/// TableView: setRowHeights, see "Rows of different heights") or a subclass places its items
-/// otherwise (itemBox: a grid).
+/// TableView: setRowHeights, see "Rows of different heights"), the view measures them
+/// (setRowSizing, see "Measured rows") or a subclass places its items otherwise (itemBox: a grid).
 ///
 /// Binding (user code: the model and the delegate) never runs in measure or arrange. arrange
 /// places the items already bound to rows in range at their itemBox, puts the others outside
@@ -261,6 +270,29 @@ struct ItemDelegate {
 ///   setRowHeights, its answer is dropped and it is not called again. If it throws, that row
 ///   counts as rowHeight() until it changes, the exception comes out of Context::update(), and the
 ///   rows after it are asked for in the next update.
+///
+/// Measured rows (setRowSizing(RowSizing::Measured) of ListView, TreeView and TableView; off by
+/// default). Each row is as high as its delegate's content, whose measure gets the row's inner
+/// width and an unbounded height, plus the row's padding. A table row without a row delegate takes
+/// its tallest delegate cell, each measured at its column's width; its text cells do not count.
+/// - A row without delegate content, or with a height that is not finite, not positive or above
+///   1,000,000, has rowHeight().
+/// - Only bound rows are measured. A height is remembered, for the row wherever it moves, until its
+///   data, its content, the width, the theme, the font or the scale changes. A row not measured
+///   yet has an estimate, its last height or rowHeight(), so the content size and the scroll bar's
+///   thumb change while the user scrolls to new rows.
+/// - Corrections move no row the user was looking at. The first of these that applies decides:
+///   a pending scrollToIndex, which keeps its target until that row and those that show with it
+///   are measured (a scroll by the user drops it); then the bottom, where a view stays that was at
+///   the very bottom of content taller than itself (a scroll up ends that, and so do rows added
+///   below); then the first visible row that already showed before the update, which stays. Rows
+///   the model changes keep the view in place as described above.
+/// - Heights settle within one Context::update(), which measures a limited number of times. What is
+///   left then (content whose height never settles, rows so much lower than their estimate that
+///   many more fit) waits for the next update, which is asked for.
+/// - The content's measure is run from layouts, as for any widget. It should only measure. If it
+///   throws, its row has rowHeight() until it changes.
+/// - setRowHeights ends the measuring, and the measuring ends setRowHeights.
 ///
 /// Model changes (the protected items* calls, made by a subclass's model handlers) keep books
 /// and ask for a layout; rows rebind in the next afterLayout(). The view is a single focusable
@@ -839,6 +871,10 @@ protected:
     void setRowHeights(std::function<float(ItemKey)> height);
     /// Asks for every row's height again; nothing while the rows are uniform.
     void refreshRowHeights();
+    /// Whether the view measures each row's content (see the class comment). Measured ends
+    /// setRowHeights; Uniform ends Measured only.
+    void setRowSizing(RowSizing sizing);
+    RowSizing rowSizing() const;
     ///@}
     /// The content size for a viewport. Default {viewport.w, count() * h}, where h is the row
     /// height cached by the last measure or arrange (rowHeight() as it was then; 0 before the
@@ -874,10 +910,10 @@ protected:
     void placeContent(Rect contentBox) override;
     bool translatesOnScroll() const override { return false; }
     /// A user scroll (wheel, keys, a pan, autoScroll) drops a pending scrollToIndex.
-    void userScrolled() override { reveal_.reset(); }
+    void userScrolled() override;
     /// setScrollOffset drops a pending scrollToIndex.
     void dropPendingReveals() override { reveal_.reset(); }
-    /// setScrollOffset: that offset stays, not the first visible row (setRowHeights).
+    /// setScrollOffset: that offset stays, not the first visible row (setRowHeights, RowSizing).
     void offsetRequested() override;
     void afterLayout() override;
     void focusChanged(bool gained) override;
@@ -1184,6 +1220,46 @@ private:
     /// From afterLayout: asks for the due heights (user code) and places the rows again, so they
     /// are bound where they belong in this update.
     void askHeights();
+
+    // ---- Rows measured from their content (item_view_measured.cpp) ----
+    bool measuresRows() const;
+    /// Lays out what the rows' cells are placed by, for a content viewport this wide (a table's
+    /// columns), before the rows are measured in an arrange. No user code of its own.
+    virtual void placeColumns(float /*viewportWidth*/) {}
+    /// What the rows' heights depend on besides their contents: by default the row's width.
+    virtual void rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) const;
+    /// Measures every bound row at the width of the layout and books the heights that differ
+    /// (whether any did). User code: the contents' measure.
+    bool measureRows();
+    bool rowMeasured(std::size_t i, std::optional<float> height);
+    /// From arrange, before anything is placed: applies the model's changes to the offset, then
+    /// measures. User code.
+    void measureForArrange(Rect r);
+    /// From afterLayout: measures the rows just bound and binds the ones that brings into view.
+    /// User code.
+    void measureBoundRows();
+    /// Whether every row in range has an item with its content.
+    bool rangeBound() const;
+    /// The first use of the measuring books in an update: how the view was before it.
+    void beginMeasuring();
+    /// Comes before every change of a height that no change of the model makes: takes what stays
+    /// in place.
+    void heightsWillChange();
+    /// Takes the first visible row that showed before this update as what stays.
+    void holdShownRow();
+    /// The offset the next arrange applies: at the bottom, or where the anchor is now.
+    void keepPlace(Rect r);
+    /// The same for a pending scrollToIndex, kept until its row is measured. False without one
+    /// that can be carried out.
+    bool revealRow(Rect r);
+    /// After the arrange: notes where the view is, for the corrections to come.
+    void rowsArranged();
+    void noteShownRows();
+    /// Marks the pending reveal done once the rows around it are measured.
+    void checkReveal();
+    void dropDoneReveal();
+    bool keepsGutterRoom(Size viewport) const override;
+
     std::shared_ptr<detail::ItemHeights> heights_;  ///< null: uniform rows, and nothing per row
 
     // ---- Following the model (item_view_model.cpp) ----
@@ -1349,8 +1425,15 @@ private:
         RevealAlign align = RevealAlign::Nearest;
         bool animate = false;  ///< smooth scrolling may animate it
         std::optional<std::size_t> column{};  ///< of an edit: its cell is revealed, not the whole row
+        // Of a view that measures its rows, which places it again until the heights are known:
+        std::optional<RevealAlign> side{};  ///< Nearest: the end it came to
+        bool started = false;               ///< an arrange placed it, or started the animation
+        bool placed = false;                ///< the last arrange left the row where it was asked
+        bool done = false;                  ///< carried out; only this update still keeps to it
     };
     std::optional<Reveal> reveal_;
+    /// The offset that shows the reveal's row in the viewport v, for a content of size ext.
+    Vec2 revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const;
     /// Records the reveal's key from its index (inserts and removes keep the index).
     void recordRevealKey();
     std::uint64_t gen_ = 0;  ///< bumped by every bookkeeping change and pool reset

@@ -339,6 +339,18 @@ public:
         ItemView::refreshRowHeights();
         return *this;
     }
+    /// Measured makes each row as high as its delegate's content needs at the view's width. A table
+    /// row takes its tallest delegate cell, each at its column's width; its text cells do not count.
+    /// A row without such content has rowHeight(). ItemView's class comment has the rules, under
+    /// "Measured rows". It and setRowHeights exclude each other: the last one set wins. Uniform (the
+    /// default) ends Measured, not setRowHeights.
+    ///@{
+    TableBody& setRowSizing(RowSizing sizing) {
+        ItemView::setRowSizing(sizing);
+        return *this;
+    }
+    RowSizing rowSizing() const { return ItemView::rowSizing(); }
+    ///@}
     /// ScrollArea's setters, returning this type (setKeyboardScroll has no effect on item views).
     ///@{
     TableBody& setKeyboardScroll(KeyboardScroll mode) {
@@ -480,6 +492,9 @@ private:
     void columnsRestructured();
     /// Removes every cell widget (the columns were replaced).
     void dropCellWidgets();
+    void placeColumns(float viewportWidth) override;
+    /// The delegate columns shown and their widths (a row delegate's: the row's width).
+    void rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) const override;
 
     TableView* table_;
     std::shared_ptr<ListModel> model_;
@@ -724,6 +739,18 @@ public:
         body_->refreshRowHeights();
         return *this;
     }
+    /// Measured makes each row as high as its delegate's content needs at the view's width. A table
+    /// row takes its tallest delegate cell, each at its column's width; its text cells do not count.
+    /// A row without such content has rowHeight(). ItemView's class comment has the rules, under
+    /// "Measured rows". It and setRowHeights exclude each other: the last one set wins. Uniform (the
+    /// default) ends Measured, not setRowHeights.
+    ///@{
+    TableView& setRowSizing(RowSizing sizing) {
+        body_->setRowSizing(sizing);
+        return *this;
+    }
+    RowSizing rowSizing() const { return body_->rowSizing(); }
+    ///@}
 
     /// Editing cells in place (see above): whether the user and beginEdit may edit cells (default
     /// false); turning it off cancels an open edit.

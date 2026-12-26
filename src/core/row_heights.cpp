@@ -120,7 +120,24 @@ std::size_t ItemHeights::nextDue(std::size_t i) const {
     return kNone;
 }
 
+void ItemHeights::anchorTo(double y) {
+    anchor->open = false;
+    anchor->before = 0;
+    anchor->row = kNone;
+    anchor->into = std::max(y, 0.0);
+    if (!(y > 0)) return;
+    const std::size_t row = index.indexAt(y + kEdge);
+    if (row >= index.size()) return;
+    anchor->row = row;
+    anchor->into = y - index.offset(row);
+}
+
 void ItemHeights::setDue(std::size_t i) {
+    if (measure) {
+        rows[i].measuredIn = 0;
+        ++measure->changes;
+        return;
+    }
     if (rows[i].due) return;
     rows[i].due = true;
     ++due;

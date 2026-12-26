@@ -704,6 +704,7 @@ void Context::update(double dtSeconds) {
     // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
     // invalidate is laid out now).
     notifyThemeChanged();
+    ++layoutStep_;
     layoutWindows();
     // Keyboard avoidance (keyboard_avoidance.cpp) reads the new layout; a new lift, a reveal or
     // a restored offset gets one more layout pass, at most.

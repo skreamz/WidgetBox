@@ -411,6 +411,7 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
     delegate_ = std::move(d);
     // Every item goes (its content is the old delegate's); the next layout builds new ones.
     pool_.clear();
+    if (measuresRows()) ++heights_->measure->gen;  // the heights were the old content's
     ++gen_;
     for (;;) {
         ViewItem* next = nullptr;
@@ -587,7 +588,31 @@ Size ItemView::measure(Size available) {
     return {std::min(m.w + room.x, available.w), rows + room.y};
 }
 
+Vec2 ItemView::revealOffsetOf(const Reveal& rv, Rect v, Size ext, RevealAlign alignY) const {
+    Vec2 off = pendingScrollOffset();
+    // Measured from an offset inside the content (a pending FLT_MAX would swallow the row's
+    // position in float rounding).
+    off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
+    const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
+    Rect box = itemBox(rv.index, cb);
+    if (rv.column)
+        if (const auto span = editorSpan(*rv.column)) {
+            box.x += span->first;
+            box.w = span->second;
+        }
+    if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
+    if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, alignY);
+    return off;
+}
+
 void ItemView::arrange(Rect r) {
+    if (measuresRows()) measureForArrange(r);  // user code: may end the measuring
+    if (measuresRows()) {
+        if (!revealRow(r)) keepPlace(r);
+        ScrollArea::arrange(r);
+        if (measuresRows()) rowsArranged();
+        return;
+    }
     if (heights_) {
         useRowHeight();
         applyAnchor();
@@ -602,20 +627,7 @@ void ItemView::arrange(Rect r) {
             const Reveal rv = *reveal_;
             reveal_.reset();
             useRowHeight();
-            const Size ext = contentExtent({v.w, kInf});
-            Vec2 off = pendingScrollOffset();
-            // Measured from an offset inside the content (a pending FLT_MAX would swallow the
-            // row's position in float rounding).
-            off = {std::clamp(off.x, 0.f, std::max(0.f, ext.w - v.w)), std::clamp(off.y, 0.f, std::max(0.f, ext.h - v.h))};
-            const Rect cb{v.x - off.x, v.y - off.y, std::max(ext.w, v.w), std::max(ext.h, v.h)};
-            Rect box = itemBox(rv.index, cb);
-            if (rv.column)
-                if (const auto span = editorSpan(*rv.column)) {
-                    box.x += span->first;
-                    box.w = span->second;
-                }
-            if (scrollsHorizontally()) off.x = detail::revealAxis(off.x, v.x, v.w, box.x, box.w, rv.align);
-            if (scrollsVertically()) off.y = detail::revealAxis(off.y, v.y, v.h, box.y, box.h, rv.align);
+            const Vec2 off = revealOffsetOf(rv, v, contentExtent({v.w, kInf}), rv.align);
             // Clamped by ScrollArea::arrange, which animates it under smooth scrolling.
             if (rv.animate) setArrangeReveal(off);
             else setArrangeOffset(off);
@@ -664,6 +676,8 @@ void ItemView::afterLayout() {
     ScrollArea::afterLayout();  // the scrolled signal before the rows bind (P21)
     if (interrupted(gen_)) return;
     bindRows();
+    if (measuresRows()) measureBoundRows();  // user code: the contents' measure()
+    if (!window() || removalPendingFor(*this)) return;
     raiseEditor();
 }
 

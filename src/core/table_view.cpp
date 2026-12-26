@@ -505,12 +505,12 @@ void TableBody::headerPan(float x) {
     userScroll({x, scrollOffset().y});
 }
 
-void TableBody::placeContent(Rect contentBox) {
+void TableBody::placeColumns(float viewportWidth) {
     // The columns follow the content viewport (narrowed by a scrollbar gutter), which the header
     // shares. TableView::arrange lays them out for it first; this catches a body arranged on its
     // own, and the header, which reads the columns as it paints, repaints with them.
-    if (const float w = contentViewportSize().w; w != table_->viewportW_) {
-        table_->layoutColumns(w);
+    if (viewportWidth != table_->viewportW_) {
+        table_->layoutColumns(viewportWidth);
         table_->header_->invalidatePaint();
     }
     // Column widths changed (a resize, the stretch following the viewport): the rows' cells
@@ -520,6 +520,21 @@ void TableBody::placeContent(Rect contentBox) {
     for (const auto& c : children())
         if (auto* it = dynamic_cast<ViewItem*>(c.get()); it && it->cells().size() == t.ws_.size())
             setItemCellGeometry(*it, t.xs_, t.ws_);
+}
+
+void TableBody::rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) const {
+    if (hasItemDelegate()) {
+        ItemView::rowWidths(out);
+        return;
+    }
+    const TableView& t = *table_;
+    for (std::size_t v = 0; v < t.visible_.size() && v < t.ws_.size(); ++v)
+        if (t.columns_[t.visible_[v]].delegate.create) out.emplace_back(t.ids_[t.visible_[v]], t.ws_[v]);
+}
+
+void TableBody::placeContent(Rect contentBox) {
+    placeColumns(contentViewportSize().w);
+    const TableView& t = *table_;
     ItemView::placeContent(contentBox);
     const float x = scrollOffset().x;
     if (x != lastScrollX_) {
