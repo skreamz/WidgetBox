@@ -910,3 +910,24 @@ TEST_CASE("a NumberField asks for a numeric keypad when its values cannot be neg
     REQUIRE(f.platform.textInputOptions.size() == 3);
     CHECK(f.platform.textInputOptions.back()->kind == wb::TextInputKind::Text);
 }
+
+TEST_CASE("a double click on a NumberField follows the click count") {
+    Fixture f;
+    f.nf.setValue(42);
+    f.ctx.update(0);
+    const auto press = [&](int clicks) {
+        const wb::Vec2 p{f.nf.bounds().x + 8 + 8.4f + 1, f.at().y};
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0, 0, clicks});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p});
+        f.ctx.update(0);
+    };
+    press(1);  // takes focus and selects all, for typing over
+    CHECK(f.nf.selectedText() == "42");
+    press(2);  // the word under it: the number again, not a caret in it
+    CHECK(f.nf.selectedText() == "42");
+    press(1);
+    press(1);
+    CHECK(f.nf.selectedText().empty());
+    CHECK(f.nf.caret() == 1);
+    CHECK(f.nf.value() == 42);
+}

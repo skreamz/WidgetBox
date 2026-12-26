@@ -1000,17 +1000,12 @@ bool TextField::handlePointer(const PointerEvent& p) {
             }
             return false;
         }
-        const double now = context()->time();
-        const Vec2 d = p.pos - lastPressPos_;
-        if (lastPressTime_ && now - *lastPressTime_ <= kDoubleClickSeconds &&
-            std::hypot(d.x, d.y) <= kDoubleClickDistance) {
-            lastPressTime_.reset();
+        // Every second press of a run: the third is a click again. 0 is an event nobody counted.
+        if (p.clicks > 0 && p.clicks % 2 == 0) {
             dragging_ = false;
             selectWordAt(stopAtX(p.pos.x));
             return true;
         }
-        lastPressTime_ = now;
-        lastPressPos_ = p.pos;
         if (!password_ && anchor_ != caret_ && detail::TextDragState::canArm(p) && !isDragSource() &&
             overSelection(p.pos.x)) {
             dragState().arm(p);

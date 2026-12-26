@@ -485,6 +485,70 @@ TEST_CASE("double-click selects a word") {
     CHECK(f.tf.selectedText().empty());
 }
 
+TEST_CASE("a TextField's double click is the event's click count") {
+    Fixture f("hello big world");
+    const wb::Vec2 onBig{kContentX + kCell * 7 + 1, f.midY()};
+    const auto press = [&](int clicks, PointerType t = PointerType::Mouse) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, t, onBig, 0, 0, clicks});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, t, onBig});
+        f.ctx.update(0);
+    };
+    SUBCASE("two single clicks at one instant select nothing") {
+        for (const PointerType t : {PointerType::Mouse, PointerType::Pen}) {
+            press(1, t);
+            press(1, t);
+            CHECK(f.tf.hasFocus());
+            CHECK(f.tf.selectedText().empty());
+            CHECK(f.tf.caret() == 7);
+        }
+    }
+    SUBCASE("uncounted presses follow the Context's interval") {
+        press(0);
+        f.ctx.update(0.45);
+        press(0);
+        CHECK(f.tf.selectedText() == "big");
+        f.ctx.setDoubleClickInterval(0.2);
+        f.ctx.update(1);
+        press(0);
+        f.ctx.update(0.3);
+        press(0);
+        CHECK(f.tf.selectedText().empty());
+    }
+    SUBCASE("a platform's count is kept, however slow") {
+        press(1);
+        f.ctx.update(2);
+        press(2);
+        CHECK(f.tf.selectedText() == "big");
+    }
+    SUBCASE("a third click places the caret and a fourth selects the word again") {
+        for (const int clicks : {1, 2, 3, 4}) {
+            press(clicks);
+            CHECK(f.tf.selectedText() == (clicks % 2 == 0 ? "big" : ""));
+        }
+    }
+    SUBCASE("a pen's double click") {
+        press(1, PointerType::Pen);
+        press(2, PointerType::Pen);
+        CHECK(f.tf.selectedText() == "big");
+    }
+    SUBCASE("a touch double tap places the caret") {
+        press(1);  // focused
+        press(1, PointerType::Touch);
+        press(2, PointerType::Touch);
+        CHECK(f.tf.selectedText().empty());
+        CHECK(f.tf.caret() == 7);
+    }
+    SUBCASE("a drag that begins with a double click keeps the word") {
+        press(1);
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, onBig, 0, 0, 2});
+        f.ptr(PointerAction::Move, {kContentX + kCell * 14, onBig.y});
+        CHECK(f.tf.selectedText() == "big");
+        CHECK_FALSE(f.ctx.dragActive());
+        f.ptr(PointerAction::Up, {kContentX + kCell * 14, onBig.y});
+        CHECK(f.tf.selectedText() == "big");
+    }
+}
+
 TEST_CASE("Tab focus selects all and a click does not") {
     Fixture f("hello");
     f.other.focus();

@@ -331,6 +331,22 @@ TEST_CASE("double-click edits only when asked") {
     CHECK(f.activations == std::vector<ItemKey>{1});
 }
 
+TEST_CASE("clicks in the editor a double click opened") {
+    ListFixture f({"one two", "three"});
+    f.view->setEditOnDoubleClick(true);
+    const wb::Rect r = f.view->itemRect(0);
+    const wb::Vec2 p{r.x + 20, r.y + r.h / 2};
+    f.doubleClick(p);
+    REQUIRE(f.editor());
+    CHECK(f.editor()->selectedText() == "one two");
+    f.click(p, 3);  // goes on counting from the row's clicks: a caret
+    REQUIRE(f.editor());
+    CHECK(f.editor()->selectedText().empty());
+    f.doubleClick(p);
+    REQUIRE(f.editor());
+    CHECK(f.editor()->selectedText() == "one");
+}
+
 TEST_CASE("a double click that edits a tree item does not toggle it") {
     TreeFixture f;
     f.view->setEditOnDoubleClick(true);

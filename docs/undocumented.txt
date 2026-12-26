@@ -741,8 +741,6 @@ Member kDefaultSeconds (variable) of class wb::Counter is not documented.
 Member kDefaultSize (variable) of class wb::DockFrame is not documented.
 Member kDefaultTickStep (variable) of class wb::Compass is not documented.
 Member kDividerZone (variable) of class wb::PropertyGrid is not documented.
-Member kDoubleClickDistance (variable) of class wb::TextField is not documented.
-Member kDoubleClickSeconds (variable) of class wb::TextField is not documented.
 Member kDragOutDistance (variable) of class wb::TabBar is not documented.
 Member kEdgeFraction (variable) of class wb::DockSpace is not documented.
 Member kEdgeZone (variable) of class wb::TableHeader is not documented.
