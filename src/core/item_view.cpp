@@ -663,6 +663,7 @@ void ItemView::placeContent(Rect contentBox) {
         else if (!hasRow || !pinned(*it)) toPark = true;  // left the range or lost its row
     }
     placeEditor();
+    if (dropAccepted_) requestAfterLayout();  // renewDropLine()
     // Only once no emission is running: until then there is nothing to do, and the end of one that
     // does not reach the view asks itself (emissionEnded).
     if (missedSignal() || (behindModel() && unheard(emissions_.size()) == 0)) requestAfterLayout();  // catchUp()
@@ -684,6 +685,7 @@ void ItemView::afterLayout() {
     if (measuresRows()) measureBoundRows();  // user code: the contents' measure()
     if (!window() || removalPendingFor(*this)) return;
     raiseEditor();
+    renewDropLine();
 }
 
 bool ItemView::interrupted(std::uint64_t gen) const {
@@ -1863,12 +1865,13 @@ ItemView& ItemView::setDragEnabled(bool on) {
 
 ItemView& ItemView::setDropEnabled(bool on) {
     dropEnabled_ = on;
-    if (!on) setIndicator(std::nullopt);
+    if (!on) endDropLine();
     return *this;
 }
 
 ItemView& ItemView::setDropOnItems(bool on) {
     dropOnItems_ = on;
+    if (dropAccepted_) requestAfterLayout();  // a drag at rest may be over another place now
     return *this;
 }
 
@@ -1896,6 +1899,23 @@ void ItemView::setIndicator(std::optional<DropPlace> place) {
     if (place && indicator_ && samePlace(*place, *indicator_)) return;
     indicator_ = place;
     invalidatePaint();
+}
+
+void ItemView::endDropLine() {
+    dropAccepted_ = false;
+    setIndicator(std::nullopt);
+}
+
+void ItemView::renewDropLine() {
+    if (!dropAccepted_) return;
+    const Context* c = context();
+    if (!c) return;
+    // As the drop reads it: the place and the refusal, not the filter.
+    c->askRestingDrag(*this, [this](const DragEvent& e) {
+        std::optional<DropPlace> place = dropPlaceAt(e.pos);
+        if (place && refusesDrop(e, place->position)) place.reset();
+        setIndicator(place);
+    });
 }
 
 std::optional<ItemView::DropHit> ItemView::dropHitAt(Vec2 p) const {
@@ -1963,7 +1983,7 @@ std::optional<ItemView::DropPlace> ItemView::dropPlaceAt(Vec2 p) const {
 
 DropAction ItemView::dragOver(const DragEvent& e) {
     if (!dropEnabled_) {
-        setIndicator(std::nullopt);
+        endDropLine();
         const bool was = handlerTarget_;
         const DropAction a = Widget::dragOver(e);  // the DropHandler's over
         handlerTarget_ = allowsAction(e.allowed, a);
@@ -1986,21 +2006,22 @@ DropAction ItemView::dragOver(const DragEvent& e) {
         }
     }
     if (!dropEnabled_ || !allowsAction(e.allowed, act)) {
-        setIndicator(std::nullopt);
+        endDropLine();
         return DropAction::Ignore;
     }
+    dropAccepted_ = true;
     setIndicator(place);
     return act;
 }
 
 void ItemView::dragLeave() {
-    setIndicator(std::nullopt);
+    endDropLine();
     // The DropHandler hears leave only when its over made this view the target.
     if (std::exchange(handlerTarget_, false)) Widget::dragLeave();
 }
 
 bool ItemView::drop(const DragEvent& e, DropAction action) {
-    setIndicator(std::nullopt);
+    endDropLine();
     if (std::exchange(handlerTarget_, false)) return Widget::drop(e, action);
     if (!dropEnabled_) return false;
     // Read again at the release (no user code): the session re-asks only when the pointer or

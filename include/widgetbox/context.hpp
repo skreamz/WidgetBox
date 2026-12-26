@@ -1984,7 +1984,7 @@ private:
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
-    friend class ItemView;  // layoutStep_
+    friend class ItemView;  // layoutStep_ and askRestingDrag
     /// @endcond
 
     struct Texture {
@@ -2036,6 +2036,9 @@ private:
     // The drag session (drag_drop.cpp). Input routing calls these.
     struct DragSession;
     struct DragPress;
+    /// Calls ask with the event a drop on `target` would get now, when the drag at rest has it as
+    /// its target.
+    void askRestingDrag(const Widget& target, const std::function<void(const DragEvent&)>& ask) const;
     /// A button-0 press captured by `capturer` (routePointer's Down) and handled by `consumer`
     /// (null: nobody): remembers it when the capturer or an ancestor is a drag source and the
     /// consumer, if any, is that source or one of its ancestors. One slot per Context.

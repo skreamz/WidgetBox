@@ -1,5 +1,9 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -1158,4 +1162,260 @@ TEST_CASE("a drag-enabled list inside an outer scroll area: a quick swipe pans t
     CHECK(started == Keys{3});
     CHECK(outer.scrollOffset().y == 0);
     f.ptr(A::Up, q + wb::Vec2{0, 20}, PointerType::Touch, 2);
+}
+
+// ---- A drag at rest while the rows change ----
+
+namespace {
+
+// Text rows whose height is in their data (a delegate's content, or the app's function).
+struct TallModel : wb::ListModel {
+    std::vector<float> rows;
+    std::size_t rowCount() const override { return rows.size(); }
+    std::string text(std::size_t row, std::size_t) const override { return std::to_string(row); }
+    void insert(std::size_t at, std::size_t n, float h) {
+        rows.insert(rows.begin() + static_cast<std::ptrdiff_t>(at), n, h);
+        rowsInserted.emit(at, n);
+    }
+    void remove(std::size_t at, std::size_t n) {
+        const auto a = rows.begin() + static_cast<std::ptrdiff_t>(at);
+        rows.erase(a, a + static_cast<std::ptrdiff_t>(n));
+        rowsRemoved.emit(at, n);
+    }
+    void grow(std::size_t at, float h) {
+        rows[at] = h;
+        rowsChanged.emit(at, 1);
+    }
+};
+
+struct Tall : wb::Widget {
+    float h = 20;
+    wb::Size measure(wb::Size) override { return {10, h}; }
+};
+
+enum class Mode : std::uint8_t { Uniform, Heights, Measured, Grid };
+constexpr std::array kModes{Mode::Uniform, Mode::Heights, Mode::Measured, Mode::Grid};
+
+// A 400 x 300 window filled by a list (or a grid) whose rows drag onto itself.
+struct RestFixture : Base {
+    std::shared_ptr<TallModel> model = std::make_shared<TallModel>();
+    wb::ItemView* view = nullptr;
+    std::vector<std::size_t> drops;
+
+    RestFixture(Mode mode, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) model->rows.push_back(15.f + static_cast<float>(i * 13 % 50));
+        if (mode == Mode::Grid) {
+            view = &win.root().add<wb::GridView>().setCellSize({60, 40}).setModel(model);
+        } else {
+            auto& list = win.root().add<wb::ListView>();
+            list.setModel(model);
+            if (mode == Mode::Heights)
+                list.setRowHeights([m = model](ItemKey k) { return m->rows.at(static_cast<std::size_t>(k)); });
+            if (mode == Mode::Measured) {
+                list.setRowSizing(wb::RowSizing::Measured);
+                list.setDelegate({[](wb::ViewItem& i) -> wb::Widget& { return i.add<Tall>(); },
+                                  [m = model](wb::ViewItem& i, wb::Widget& w) {
+                                      static_cast<Tall&>(w).h = m->rows.at(i.index());
+                                      w.invalidateLayout();
+                                  }});
+            }
+            view = &list;
+        }
+        view->setRowHeight(24).setDragEnabled(true).setDropEnabled(true);
+        view->onDropped([this](const wb::DragEvent&, const DropPosition& p, DropAction) { drops.push_back(p.index); });
+        ctx.update(0);
+        ctx.update(0);
+    }
+    // Presses the middle of a row that shows and drags it to p.
+    void drag(wb::Vec2 p) {
+        wb::Vec2 from{30, 100};
+        while (!view->indexAt(from)) from.y += 3;  // not in a grid's spacing
+        ptr(A::Down, from);
+        ptr(A::Move, from + wb::Vec2{0, 8});
+        REQUIRE(ctx.dragActive());
+        ptr(A::Move, p);
+    }
+    // The line is where the row under p says, and a release there drops at the line.
+    void checkDrop(wb::Vec2 p) {
+        const std::optional<DropPosition> shown = view->dropIndicator();
+        drops.clear();
+        ptr(A::Up, p);
+        REQUIRE(shown);
+        REQUIRE(drops.size() == 1);
+        CHECK(drops[0] == shown->index);
+    }
+    // The place in a list for a pointer at p.
+    std::size_t placeAt(wb::Vec2 p) const {
+        const std::optional<std::size_t> i = view->indexAt(p);
+        if (!i) return view->count();
+        const wb::Rect r = view->itemRect(*i);
+        return p.y < r.y + r.h * 0.5f ? *i : *i + 1;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the drop line follows the rows under a drag at rest") {
+    for (const Mode mode : kModes) {
+        CAPTURE(static_cast<int>(mode));
+        RestFixture f(mode, 200);
+        f.view->setScrollOffset({0, 900});
+        f.ctx.update(0);
+        const wb::Vec2 p{40, 150};
+        f.drag(p);
+        REQUIRE(f.view->dropIndicator());
+        const std::size_t before = f.view->dropIndicator()->index;
+        SUBCASE("rows inserted above") { f.model->insert(1, 7, 33); }
+        SUBCASE("rows removed above") { f.model->remove(1, 7); }
+        SUBCASE("rows inserted where the line is") { f.model->insert(before, 3, 41); }
+        SUBCASE("rows removed around the line") { f.model->remove(before - 2, 5); }
+        SUBCASE("rows that show grow") {
+            for (std::size_t i = before - 3; i < before + 1; ++i) f.model->grow(i, 90);
+        }
+        SUBCASE("few rows left") { f.model->remove(3, 190); }
+        SUBCASE("the wheel scrolls") {
+            f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{p, {0, 2}});
+        }
+        SUBCASE("the row height changes") { f.view->setRowHeight(37); }
+        f.ctx.update(0);
+        REQUIRE(f.view->dropIndicator());
+        if (mode != Mode::Grid) CHECK(f.view->dropIndicator()->index == f.placeAt(p));
+        f.checkDrop(p);
+    }
+}
+
+TEST_CASE("the drop line follows the rows a drag scrolls in") {
+    for (const Mode mode : {Mode::Uniform, Mode::Heights, Mode::Measured}) {
+        CAPTURE(static_cast<int>(mode));
+        RestFixture f(mode, 400);
+        f.view->scrollToIndex(300, wb::RevealAlign::Start);
+        f.ctx.update(0);
+        f.ctx.update(0);
+        const wb::Vec2 p{40, 12};  // at the top: scrolls up, into rows not measured yet
+        const std::size_t from = f.placeAt(p);
+        f.drag(p);
+        for (int i = 0; i < 80; ++i) {
+            f.ctx.update(0.016);
+            REQUIRE(f.view->dropIndicator());
+            CHECK(f.view->dropIndicator()->index == f.placeAt(p));
+        }
+        CHECK(f.placeAt(p) + 5 < from);
+        CHECK(f.placeAt(p) > 0);
+        f.checkDrop(p);
+    }
+}
+
+TEST_CASE("the drop line goes when a change makes its place refused") {
+    TreeFixture f;
+    f.tree.setSelection(range(f.a, f.a));
+    f.ctx.update(0);
+    const wb::Rect a = f.tree.itemRect(0), c = f.tree.itemRect(4);
+    f.ptr(A::Down, {a.x + 60, a.y + 10});
+    f.ptr(A::Move, {a.x + 60, a.y + 18});
+    REQUIRE(f.ctx.dragActive());
+    const wb::Vec2 p{c.x + 60, c.y + 2};
+    f.ptr(A::Move, p);
+    REQUIRE(f.tree.dropIndicator());
+    // Two more children of the dragged item: the pointer is over them now.
+    const ItemKey more = f.store->add(f.a, "a3");
+    f.store->add(f.a, "a4");
+    f.ctx.update(0);
+    CHECK_FALSE(f.tree.dropIndicator());
+    int drops = 0;
+    f.tree.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++drops; });
+    SUBCASE("a release there drops nothing") {
+        f.ptr(A::Up, p);
+        CHECK(drops == 0);
+    }
+    SUBCASE("it is back once the place is a good one again") {
+        f.store->remove(more);
+        f.store->remove(f.a2);
+        f.ctx.update(0);
+        REQUIRE(f.tree.dropIndicator());
+        const DropPosition shown = *f.tree.dropIndicator();
+        std::optional<DropPosition> got;
+        f.tree.onDropped([&](const wb::DragEvent&, const DropPosition& at, DropAction) { got = at; });
+        f.ptr(A::Up, p);
+        REQUIRE(got);
+        CHECK(same(got, shown.kind, shown.parent, shown.index, shown.item));
+    }
+    SUBCASE("it does not come back after the drag") {
+        f.key(wb::Key::Escape);
+        REQUIRE_FALSE(f.ctx.dragActive());
+        f.store->remove(more);
+        f.store->remove(f.a2);
+        f.ctx.update(0);
+        CHECK_FALSE(f.tree.dropIndicator());
+    }
+}
+
+TEST_CASE("no drop line shows without an accepted drag, whatever the rows do") {
+    RestFixture f(Mode::Heights, 200);
+    const wb::Vec2 p{40, 150};
+    bool take = true;
+    f.view->setDropFilter([&](const wb::DragEvent&, const DropPosition&) { return take ? DropAction::Move : DropAction::Ignore; });
+    f.drag(p);
+    REQUIRE(f.view->dropIndicator());
+    SUBCASE("refused by the filter") {
+        take = false;
+        f.ptr(A::Move, p + wb::Vec2{1, 0});
+    }
+    SUBCASE("cancelled") { f.key(wb::Key::Escape); }
+    SUBCASE("drops turned off") { f.view->setDropEnabled(false); }
+    SUBCASE("the pointer left") { f.ptr(A::Move, {40, 700}); }
+    SUBCASE("dropped") { f.ptr(A::Up, p); }
+    CHECK_FALSE(f.view->dropIndicator());
+    f.model->insert(0, 5, 60);
+    f.ctx.update(0);
+    f.view->setScrollOffset({0, 90});
+    f.ctx.update(0);
+    CHECK_FALSE(f.view->dropIndicator());
+}
+
+TEST_CASE("setDropOnItems moves the line of a drag at rest") {
+    RestFixture f(Mode::Uniform, 50);
+    f.drag({40, 24 * 5 + 11});
+    REQUIRE(f.view->dropIndicator());
+    CHECK(f.view->dropIndicator()->kind == Kind::Between);
+    f.view->setDropOnItems(true);
+    f.ctx.update(0);
+    REQUIRE(f.view->dropIndicator());
+    CHECK(f.view->dropIndicator()->kind == Kind::OnItem);
+}
+
+TEST_CASE("random changes under a drag at rest never part the line from the drop") {
+    const char* const env = std::getenv("WB_ORDER_SEEDS");
+    const int seeds = env ? std::max(1, std::atoi(env)) : 1;
+    for (int seed = 0; seed < seeds; ++seed) {
+        CAPTURE(seed);
+        std::uint32_t state = 20270202u + static_cast<std::uint32_t>(seed);
+        const auto rnd = [&](std::size_t n) {
+            state = state * 1664525u + 1013904223u;
+            return static_cast<std::size_t>(state >> 8) % n;
+        };
+        for (const Mode mode : kModes) {
+            CAPTURE(static_cast<int>(mode));
+            for (int round = 0; round < 6; ++round) {
+                CAPTURE(round);
+                RestFixture f(mode, 60 + rnd(200));
+                f.view->setScrollOffset({0, static_cast<float>(rnd(3000))});
+                f.ctx.update(0);
+                const wb::Vec2 p{static_cast<float>(20 + rnd(200)), static_cast<float>(2 + rnd(296))};
+                f.drag(p);
+                for (int i = 0; i < 12; ++i) {
+                    const std::size_t n = f.model->rows.size(), what = rnd(6);
+                    const float h = 10.f + static_cast<float>(rnd(90));
+                    if (what == 0) f.model->insert(rnd(n + 1), 1 + rnd(6), h);
+                    if (what == 1 && n > 40) f.model->remove(rnd(n - 6), 1 + rnd(6));
+                    if (what == 2) f.model->grow(rnd(n), h);
+                    if (what == 3)
+                        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{p, {0, static_cast<float>(rnd(5)) - 2}});
+                    f.ctx.update(static_cast<double>(rnd(3)) * 0.016);
+                    REQUIRE(f.view->dropIndicator());
+                    if (mode != Mode::Grid) CHECK(f.view->dropIndicator()->index == f.placeAt(p));
+                }
+                f.checkDrop(p);
+            }
+        }
+    }
 }

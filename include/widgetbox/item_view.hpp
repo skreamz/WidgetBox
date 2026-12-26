@@ -1414,7 +1414,13 @@ private:
     /// The last dragOver made this view the target through its DropHandler (drops disabled):
     /// only then do dragLeave and drop go to the handler.
     bool handlerTarget_ = false;
+    /// The last dragOver took the drag, and it has not left since: the indicator follows the rows.
+    bool dropAccepted_ = false;
     void setIndicator(std::optional<DropPlace> place);
+    void endDropLine();
+    /// From afterLayout: a drag at rest over rows that moved shows where it would drop now, and
+    /// nothing while that place is refused. Runs no user code.
+    void renewDropLine();
     /// The keys a drag from row `pressed` carries, in view order. Runs no user code.
     std::vector<ItemKey> draggedKeys(std::size_t pressed) const;
     /// Starts a drag of the selection from row `index` for pointer p (user code: itemText,
