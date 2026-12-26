@@ -320,7 +320,7 @@ void randomChanges(Base& f, ItemView& view, IdModel& model, bool sorted) {
         } else if (op == 7) {
             // A run of rows, so moves cut ranges.
             ItemSelection s = view.selection();
-            const std::size_t last = std::min(row + rng() % 6, size - 1);
+            const std::size_t last = std::min<std::size_t>(row + rng() % 6, size - 1);
             const bool add = rng() % 2 == 0;
             for (std::size_t i = row; i <= last; ++i) {
                 if (add) selected.insert(model.ids[i]);
