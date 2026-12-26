@@ -15,6 +15,7 @@ std::string ListModel::text(std::size_t, std::size_t) const { return {}; }
 void ListModel::textInto(std::size_t row, std::size_t column, std::string& out) const { out = text(row, column); }
 std::optional<Icon> ListModel::icon(std::size_t, std::size_t) const { return std::nullopt; }
 bool ListModel::canEdit(std::size_t, std::size_t) const { return false; }
+std::optional<std::string> ListModel::editText(std::size_t, std::size_t) const { return std::nullopt; }
 std::optional<std::string> ListModel::commitEdit(std::size_t, std::size_t, std::string) { return kNotEditable; }
 
 StringListModel::StringListModel(std::vector<std::string> rows) : rows_(std::move(rows)) {}
@@ -132,6 +133,7 @@ std::string TreeModel::text(ItemKey, std::size_t) const { return {}; }
 void TreeModel::textInto(ItemKey item, std::size_t column, std::string& out) const { out = text(item, column); }
 std::optional<Icon> TreeModel::icon(ItemKey, std::size_t) const { return std::nullopt; }
 bool TreeModel::canEdit(ItemKey, std::size_t) const { return false; }
+std::optional<std::string> TreeModel::editText(ItemKey, std::size_t) const { return std::nullopt; }
 std::optional<std::string> TreeModel::commitEdit(ItemKey, std::size_t, std::string) { return kNotEditable; }
 
 void TreeStore::attach(ItemKey item, ItemKey parent, std::size_t index) {

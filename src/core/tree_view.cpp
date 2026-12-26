@@ -840,10 +840,19 @@ std::optional<std::string> TreeView::commitItemEdit(ItemKey key, std::size_t col
     return m->commitEdit(key, 0, std::move(text));
 }
 
+std::optional<std::string> TreeView::modelEditText(ItemKey key, std::size_t column) const {
+    const std::shared_ptr<TreeModel> m = model_;
+    return m && column == 0 && key != kRootItem ? m->editText(key, 0) : std::nullopt;
+}
+
 std::string TreeView::editText(ItemKey key, std::size_t column) const {
     const std::shared_ptr<TreeModel> m = model_;
-    return m && column == 0 && key != kRootItem ? m->text(key, 0) : std::string();
+    if (!m || column != 0 || key == kRootItem) return {};
+    if (std::optional<std::string> text = m->editText(key, 0)) return *std::move(text);
+    return m->text(key, 0);
 }
+
+std::shared_ptr<const void> TreeView::keysOutliveReset() const { return model_; }
 
 float TreeView::leadingInset(const ViewItem& item) const {
     return static_cast<float>(item.depth() + 1) * effectiveIndent();

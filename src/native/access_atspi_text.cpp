@@ -209,13 +209,14 @@ const char* textMethod(DBusMessage* call, std::string_view member, const TextCal
 }
 
 // SetTextContents is a SetText; InsertText and DeleteText are a SetText of the edited value (not
-// on a password field, whose value the node does not hold; a DeleteText of an empty span posts
-// nothing and answers true). The clipboard is out of reach of the bridge thread (a reader copies
+// on a password field, whose value the node does not hold, nor on a node with an editText: it has
+// no Text interface, so a client counts in its name, which is another text; a DeleteText of an
+// empty span posts nothing and answers true). The clipboard is out of reach of the bridge thread (a reader copies
 // through its own): CutText and PasteText answer false, CopyText (no out argument) an empty reply.
 const char* editableTextMethod(DBusMessage* call, std::string_view member, const TextCall& t, dbus::Writer& w) {
     dbus::Reader r(call);
     const bool canSet = t.info.actions.has(AccessAction::SetText);
-    const bool canEdit = canSet && !t.info.states.password;
+    const bool canEdit = canSet && !t.info.states.password && !t.info.editText;
     const std::string_view value = editableValue(t.info);
     if (member == "SetTextContents") {
         std::string_view text;

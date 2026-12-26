@@ -280,6 +280,8 @@ protected:
     bool canEditItem(ItemKey key, std::size_t column) const override;
     std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
     std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
+    std::shared_ptr<const void> keysOutliveReset() const override;
     ///@}
     /// Accessibility: a row is a TreeItem with level depth + 1, expandable when it has children
     /// (read from the model, as a bind does, when not known yet) and expanded; while enabled(),

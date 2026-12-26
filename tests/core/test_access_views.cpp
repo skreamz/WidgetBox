@@ -1509,3 +1509,93 @@ TEST_CASE("the text of a SetText on a row or cell is one line") {
     field.setText("one\r\ntwo\tthree\x01");
     CHECK(field.text() == f.model->rows[1][1]);
 }
+
+// ---- The text a SetText replaces ----
+
+namespace {
+
+// Shows "name  (kind)"; `name` is what is edited. An empty one shows as "(unnamed)".
+struct ShownNames : wb::ListModel {
+    std::vector<std::string> names{"Play", ""};
+    std::vector<std::string> kinds{"  (Button)", "(unnamed)"};
+    bool editable = true;
+    mutable int asked = 0;
+    std::size_t rowCount() const override { return names.size(); }
+    std::string text(std::size_t row, std::size_t) const override { return names.at(row) + kinds.at(row); }
+    bool canEdit(std::size_t, std::size_t) const override { return editable; }
+    std::optional<std::string> editText(std::size_t row, std::size_t) const override {
+        ++asked;
+        return names.at(row);
+    }
+    std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+        names.at(row) = std::move(text);
+        rowsChanged.emit(row, 1);
+        return std::nullopt;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a row or cell tells the text a SetText replaces when it shows another") {
+    Fixture f;
+    const auto model = std::make_shared<ShownNames>();
+    auto& list = f.win.root().add<wb::ListView>();
+    auto& table = f.win.root().add<wb::TableView>();
+    for (wb::Widget* w : std::initializer_list<wb::Widget*>{&list, &table}) w->layout().preferred = wb::Size{300, 80};
+    table.setColumns({{.title = "A", .width = 100}});
+    list.setModel(model);
+    table.setModel(model);
+    f.activate();
+    const auto ids = [&](std::uint32_t row) {
+        return std::vector<AccessNodeId>{idOf(list, row + 1), idOf(table.body(), row * 2 + 2)};
+    };
+    for (const AccessNodeId id : ids(0)) CHECK_FALSE(f.node(id).info.editText);  // not editable: not asked
+    CHECK(model->asked == 0);
+    list.setEditable(true);
+    table.setEditable(true);
+    list.notifyAccessibilityChanged();
+    table.body().notifyAccessibilityChanged();
+    f.frame();
+    for (const AccessNodeId id : ids(0)) {
+        const wb::AccessInfo& info = f.node(id).info;
+        CHECK(info.name == "Play  (Button)");
+        CHECK(info.value.empty());  // it would be spoken after the name
+        CHECK(info.editText == "Play");
+    }
+    for (const AccessNodeId id : ids(1)) {
+        CHECK(f.node(id).info.name == "(unnamed)");
+        CHECK(f.node(id).info.editText == "");
+    }
+    // A SetText replaces that text whole.
+    REQUIRE(f.act(ids(0)[0], AccessAction::SetText, "Start"));
+    f.frame();
+    CHECK(model->names[0] == "Start");
+    for (const AccessNodeId id : ids(0)) {
+        CHECK(f.node(id).info.name == "Start  (Button)");
+        CHECK(f.node(id).info.editText == "Start");
+    }
+    // Shown as it is edited: nothing to tell.
+    model->kinds[0].clear();
+    model->rowsChanged.emit(0, 1);
+    f.frame();
+    for (const AccessNodeId id : ids(0)) CHECK_FALSE(f.node(id).info.editText);
+}
+
+TEST_CASE("a change of the text a SetText replaces alone is a change of the value") {
+    Fixture f;
+    const auto model = std::make_shared<ShownNames>();
+    auto& list = f.win.root().add<wb::ListView>();
+    list.layout().preferred = wb::Size{300, 80};
+    list.setModel(model);
+    list.setEditable(true);
+    f.activate();
+    f.bridge.events.clear();
+    model->names[0] = "Pla";
+    model->kinds[0] = "y  (Button)";
+    model->rowsChanged.emit(0, 1);
+    f.frame();
+    CHECK(f.node(idOf(list, 1)).info.editText == "Pla");
+    CHECK(std::ranges::count_if(f.bridge.events, [&](const auto& e) {
+              return e.kind == wb::AccessEvent::Kind::ValueChanged && e.node == idOf(list, 1);
+          }) == 1);
+}

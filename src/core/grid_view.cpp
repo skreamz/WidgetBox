@@ -186,8 +186,14 @@ std::optional<std::string> GridView::commitItemEdit(ItemKey key, std::size_t col
     return detail::commitCell(model_, key, 0, std::move(text));
 }
 
+std::optional<std::string> GridView::modelEditText(ItemKey key, std::size_t column) const {
+    return column == 0 ? detail::cellEditText(model_, key, 0) : std::nullopt;
+}
+
 std::string GridView::editText(ItemKey key, std::size_t column) const {
-    return column == 0 ? detail::cellText(model_, key, 0) : std::string();
+    if (column != 0) return {};
+    if (std::optional<std::string> text = modelEditText(key, 0)) return *std::move(text);
+    return detail::cellText(model_, key, 0);
 }
 
 std::span<const std::string_view> GridView::styleParts() const { return kParts; }

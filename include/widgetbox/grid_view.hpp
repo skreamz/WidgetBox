@@ -229,6 +229,7 @@ protected:
     bool canEditItem(ItemKey key, std::size_t column) const override;
     std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
     std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
     ///@}
     bool handleItemKey(const KeyEvent& k) override;
     /// Accessibility: ItemView's, as a Grid of columns() columns: rowCount the grid rows

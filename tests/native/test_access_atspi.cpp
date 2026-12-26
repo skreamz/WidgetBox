@@ -1207,6 +1207,71 @@ TEST_CASE("AT-SPI editable text of a list's row and a table's cell") {
     }
 }
 
+TEST_CASE("AT-SPI: a row edited as another text than it shows takes a whole text, and no edit by position") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    // Shows "Play  (Button)" and edits "Play".
+    struct Shown : ListModel {
+        std::string name = "Play";
+        std::size_t rowCount() const override { return 1; }
+        std::string text(std::size_t, std::size_t) const override { return name + "  (Button)"; }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t, std::size_t) const override { return name; }
+        std::optional<std::string> commitEdit(std::size_t, std::size_t, std::string text) override {
+            name = std::move(text);
+            rowsChanged.emit(0, 1);
+            return std::nullopt;
+        }
+    };
+    const auto rows = std::make_shared<Shown>();
+    const auto cells = std::make_shared<Shown>();
+    auto& list = at(rig.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 80};
+    list.setModel(rows);
+    list.setEditable(true);
+    auto& table = at(rig.canvas.add<TableView>(), 0, 100);
+    table.setColumns({{.title = "A", .width = 160}});
+    table.layout().preferred = Size{200, 80};
+    table.setModel(cells);
+    table.setEditable(true);
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    for (const AccessRole role : {AccessRole::ListItem, AccessRole::Cell}) {
+        CAPTURE(static_cast<int>(role));
+        const auto& model = role == AccessRole::Cell ? cells : rows;
+        const std::string path = rig.pathWhere([&](const AccessInfo& info) { return info.role == role; });
+        REQUIRE_FALSE(path.empty());
+        // The only text a client has of it, and counts in, is its name.
+        for (const bool insert : {true, false}) {
+            dbus::Message reply = c.call(path, kEditableText, insert ? "InsertText" : "DeleteText",
+                                         [insert](dbus::Writer& w) {
+                                             if (insert)
+                                                 w.i32(14).str("x").i32(1);
+                                             else
+                                                 w.i32(4).i32(-1);
+                                         });
+            REQUIRE(reply);
+            dbus::Reader r(reply.get());
+            bool done = true;
+            CHECK((r.readBool(done) && !done));
+            for (int i = 0; i < 3; ++i) rig.frame();
+            CHECK(model->name == "Play");
+        }
+        REQUIRE(c.boolean(path, kEditableText, "SetTextContents", [](dbus::Writer& w) { w.str("Start"); }));
+        for (int i = 0; i < kTurns && model->name != "Start"; ++i) {
+            rig.frame();
+            if (model->name != "Start") waitTurn();
+        }
+        CHECK(model->name == "Start");
+    }
+}
+
 TEST_CASE("AT-SPI: an action on a row is refused once the rows changed") {
     if (!haveBus()) return;
     AtspiBusGuard guard(dbus::sessionAddress());

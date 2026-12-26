@@ -1156,7 +1156,7 @@ private:
                      [node](dbus::Writer& w) { w.dbl(node->info.range->now); });
             } else {
                 emit(path, kIfEventObject, "PropertyChange", "accessible-value", 0, "s",
-                     [node](dbus::Writer& w) { w.str(node->info.value); });
+                     [node](dbus::Writer& w) { w.str(editableValue(node->info)); });
             }
             emitTextEvents(e.window, path, *node);
             break;

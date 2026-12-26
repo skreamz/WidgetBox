@@ -2313,9 +2313,16 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
     if (!enabled()) return;
     out.actions.add(AccessAction::Activate);
     out.actions.add(AccessAction::Focus);
-    if (accessibilityCells() == 0 && mayEdit(key, 0)) out.actions.add(AccessAction::SetText);
+    if (accessibilityCells() == 0) describeEditable(key, 0, out);
     // No ScrollForward: TalkBack's and VoiceOver's scroll gestures then reach the view, which
     // pages (a row's scroll would only reveal that row, and the list would never page).
+}
+
+void ItemView::describeEditable(ItemKey key, std::size_t column, AccessInfo& out) const {
+    if (!mayEdit(key, column)) return;
+    out.actions.add(AccessAction::SetText);
+    if (std::optional<std::string> text = modelEditText(key, column); text && *text != out.name)
+        out.editText = std::move(text);
 }
 
 bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) {

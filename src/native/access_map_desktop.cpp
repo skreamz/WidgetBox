@@ -60,6 +60,7 @@ std::string_view uiaLocalizedType(AccessRole r) {
 }
 
 std::string_view editableValue(const AccessInfo& info) {
+    if (info.editText) return *info.editText;
     const AccessRole r = info.role;
     const bool item = r == AccessRole::ListItem || r == AccessRole::TreeItem || r == AccessRole::Row ||
                       r == AccessRole::Cell;

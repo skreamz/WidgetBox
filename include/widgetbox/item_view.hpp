@@ -423,6 +423,9 @@ enum class RowSizing : std::uint8_t {
 ///   moves, sorts, and rows inserted or removed above it. A change of the row keeps what the user
 ///   typed. When the row leaves the view (removed, a collapsed parent) or the model is reset or
 ///   replaced, the edit is cancelled.
+/// - An edit starts from the text the row shows, or from the model's editText where that differs.
+/// - When commitEdit resets a TreeModel, Tab still goes on to the next item, whose key lasts. In a
+///   list or table a reset may make every row another, so Tab ends there: emit rowsChanged.
 /// - In a table the user edits one cell. F2 takes the first visible column of the current row that
 ///   can be edited, a double click the cell under the pointer. Tab goes to the row's next visible
 ///   editable cell, then to the rows after it. The cell is scrolled into view sideways too. The
@@ -680,10 +683,19 @@ protected:
     /// Gives the model the user's text: std::nullopt when it took it, else its message (user
     /// code). It must keep the model alive while it runs. Default: refuses.
     virtual std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text);
-    /// The text an edit starts from (user code: the model). Default "".
+    /// The text an edit starts from (user code: the model). Default "". The built-in views give
+    /// modelEditText, else the text shown.
     virtual std::string editText(ItemKey key, std::size_t column) const;
+    /// The model's own text for an edit (ListModel::editText), none where the text shown is edited
+    /// (user code). An accessibility description asks too, for cells that canEditItem. Default none.
+    virtual std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const;
+    /// For a view whose keys are lasting ids: its model, null without one. Tab then goes on to the
+    /// next item although commitEdit reset that model. Runs no user code. Default null: after a
+    /// reset a key may name another row.
+    virtual std::shared_ptr<const void> keysOutliveReset() const { return nullptr; }
     /// The editor's name for screen readers, asked when an edit starts with editText's answer in
-    /// `text` (user code: the model). For a blank one the view uses its own name. Default: `text`.
+    /// `text` (user code: the model). For a blank one the view uses its own name. Default: the
+    /// row's text, which is `text` unless modelEditText gives another.
     virtual std::string editorName(ItemKey key, std::size_t column, const std::string& text);
     /// The box of the text the editor covers, in window layout units at the current offset. The
     /// view widens it by the editor's side padding, so the text stays where it was, and makes it
@@ -718,6 +730,9 @@ protected:
     bool setItemText(ItemKey key, std::size_t column, const std::string& text);
     /// Whether an edit of the cell could start now (user code: canEditItem).
     bool mayEdit(ItemKey key, std::size_t column) const;
+    /// For an accessibility description that has the shown text in out.name: when an edit could
+    /// start, offers SetText, and sets out.editText where that replaces another text (user code).
+    void describeEditable(ItemKey key, std::size_t column, AccessInfo& out) const;
     ///@}
     /// Whether the rows look active (false tags every row "inactive"). Default: focus is on the
     /// view or inside it. Asked when a row is created and when focus enters or leaves the view;

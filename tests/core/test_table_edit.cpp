@@ -656,3 +656,34 @@ TEST_CASE("random changes never send a cell edit to another cell") {
         CHECK_FALSE(f.table->editing());
     }
 }
+
+TEST_CASE("a cell's edit starts from the model's editText") {
+    // Column 1 shows a unit that is no part of the text to edit.
+    struct Units : wb::ListModel {
+        std::vector<std::string> sizes{"10", "20"};
+        std::size_t rowCount() const override { return sizes.size(); }
+        std::string text(std::size_t row, std::size_t column) const override {
+            return column == 1 ? sizes.at(row) + " kB" : "asset";
+        }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+        std::optional<std::string> editText(std::size_t row, std::size_t column) const override {
+            return column == 1 ? std::optional(sizes.at(row)) : std::nullopt;
+        }
+        std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+            sizes.at(row) = std::move(text);
+            rowsChanged.emit(row, 1);
+            return std::nullopt;
+        }
+    };
+    Fixture f;
+    const auto units = std::make_shared<Units>();
+    f.table->setModel(units);
+    f.table->moveColumn(1, 0);  // by the model's column, wherever it is shown
+    f.update();
+    REQUIRE(f.table->beginEdit(1, 0));
+    f.type("25");
+    f.key(Key::Enter);
+    CHECK(units->sizes == std::vector<std::string>{"10", "25"});
+    REQUIRE(f.table->beginEdit(0, 1));  // none given: the shown text
+    CHECK(f.started == std::vector<Started>{{1, 0, "20"}, {0, 1, "asset"}});
+}

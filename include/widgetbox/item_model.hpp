@@ -39,6 +39,11 @@ public:
     /// Whether the user may edit the text of this cell in place (ItemView::setEditable). Default
     /// false. Views ask it when an edit is about to start, not during layout.
     virtual bool canEdit(std::size_t row, std::size_t column) const;
+    /// The text an edit of this cell starts from, for a model that shows more than the user may
+    /// change ("Play  (Button)", where the name is "Play"); commitEdit is given the edited one.
+    /// Default: none, which is text(row, column). Views ask it when an edit starts and, for cells
+    /// that canEdit allows, when a screen reader reads them.
+    virtual std::optional<std::string> editText(std::size_t row, std::size_t column) const;
     /// The user's new text for a cell. Accept it by storing it, emitting the usual change signal
     /// (rowsChanged) and returning std::nullopt; refuse it by returning a message for the user,
     /// changing nothing. Default: refuses with "This item cannot be edited."
@@ -91,6 +96,11 @@ public:
     /// block that is already in place. If a handler inserts, removes, moves or resets rows meanwhile
     /// the rows still to move may be others by then, so it stops there; the moves made stand, as
     /// they do when a handler throws. A handler may also destroy the model.
+    ///
+    /// Each block costs a move of the rows between and an update of every view of the model, and in
+    /// a sorted TableView a sort as well. That is little for the few blocks a user picks. In a list
+    /// of 100 000 rows, thousands of scattered ones can take seconds, and in a sorted table a
+    /// hundred already do. For those, setRows with the new order is faster, but resets the views.
     void moveRows(std::span<const ItemKey> rows, std::size_t gap);
     /// Throws std::out_of_range for a row that does not exist (there is nothing to clamp to).
     void set(std::size_t row, std::string text);
@@ -119,6 +129,9 @@ public:
     virtual std::optional<Icon> icon(ItemKey item, std::size_t column) const;
     /// Whether the user may edit this text in place (as ListModel::canEdit). Default false.
     virtual bool canEdit(ItemKey item, std::size_t column) const;
+    /// The text an edit starts from (as ListModel::editText). Default: none, which is
+    /// text(item, column).
+    virtual std::optional<std::string> editText(ItemKey item, std::size_t column) const;
     /// The user's new text (as ListModel::commitEdit, with itemChanged as the change signal).
     virtual std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text);
     /// Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a

@@ -339,6 +339,11 @@ TEST_CASE("the editable value of a row or cell without a value is its name") {
         CHECK(nd::editableValue(info).empty());  // it cannot be edited: no value
         info.actions.add(AccessAction::SetText);
         CHECK(nd::editableValue(info) == "shown");
+        info.editText = "edited";  // what a SetText replaces is not what is shown
+        CHECK(nd::editableValue(info) == "edited");
+        info.editText = "";
+        CHECK(nd::editableValue(info).empty());
+        info.editText.reset();
         info.value = "own";
         CHECK(nd::editableValue(info) == "own");
     }

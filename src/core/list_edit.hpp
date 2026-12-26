@@ -29,4 +29,10 @@ inline std::string cellText(std::shared_ptr<ListModel> model, ItemKey row, std::
     return model && row < model->rowCount() ? model->text(static_cast<std::size_t>(row), column) : std::string();
 }
 
+// The cell's ListModel::editText.
+inline std::optional<std::string> cellEditText(std::shared_ptr<ListModel> model, ItemKey row, std::size_t column) {
+    if (!model || row >= model->rowCount()) return std::nullopt;
+    return model->editText(static_cast<std::size_t>(row), column);
+}
+
 }  // namespace wb::detail

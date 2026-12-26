@@ -1696,3 +1696,124 @@ TEST_CASE("a menu over the editor that is removed instead of closed lets the edi
     CHECK(f.model->all() == Strings{"a", "typed", "c"});
     CHECK(f.ended.size() == 1);
 }
+
+// ---- The text an edit starts from ----
+
+namespace {
+
+// Shows "name  (kind)" and edits the name alone.
+struct Kinds : wb::ListModel {
+    std::vector<std::string> names{"Play", "Quit", "Back"};
+    std::size_t rowCount() const override { return names.size(); }
+    std::string text(std::size_t row, std::size_t) const override { return names.at(row) + "  (Button)"; }
+    bool canEdit(std::size_t, std::size_t) const override { return true; }
+    std::optional<std::string> editText(std::size_t row, std::size_t) const override { return names.at(row); }
+    std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+        names.at(row) = std::move(text);
+        rowsChanged.emit(row, 1);
+        return std::nullopt;
+    }
+};
+// As Kinds, as a tree with stable ids 1, 2, 3 (with `flip`, shown backwards); every edit resets it.
+struct KindTree : wb::TreeModel {
+    std::vector<std::string> names{"Play", "Quit", "Back"};
+    std::vector<ItemKey> order{1, 2, 3};
+    std::function<void()> inCommit;
+    std::size_t childCount(ItemKey parent) const override { return parent == wb::kRootItem ? order.size() : 0; }
+    ItemKey child(ItemKey, std::size_t i) const override { return order.at(i); }
+    std::string text(ItemKey item, std::size_t) const override { return names.at(item - 1) + "  (Button)"; }
+    bool canEdit(ItemKey, std::size_t) const override { return true; }
+    std::optional<std::string> editText(ItemKey item, std::size_t) const override { return names.at(item - 1); }
+    std::optional<std::string> commitEdit(ItemKey item, std::size_t, std::string text) override {
+        names.at(item - 1) = std::move(text);
+        if (inCommit) inCommit();
+        reset.emit();
+        return std::nullopt;
+    }
+};
+
+template <class View>
+void editsTheName(const std::shared_ptr<Kinds>& model) {
+    Fixture<View> f;
+    f.view->setModel(model);
+    f.update();
+    REQUIRE(f.view->beginEdit(1));
+    CHECK(f.editor()->text() == "Quit");
+    CHECK(f.editor()->selectedText() == "Quit");
+    CHECK(f.editor()->label() == "Quit  (Button)");  // named as the row reads
+    f.key(Key::Enter);  // left as it was
+    CHECK(f.ended == std::vector<Ended>{{1, 0, false}});
+    REQUIRE(f.view->beginEdit(1));
+    f.type("Exit");
+    f.key(Key::Enter);
+    CHECK(model->names == Strings{"Play", "Exit", "Back"});
+}
+
+}  // namespace
+
+TEST_CASE("an edit starts from the model's editText") {
+    SUBCASE("a list") { editsTheName<wb::ListView>(std::make_shared<Kinds>()); }
+    SUBCASE("a grid") { editsTheName<wb::GridView>(std::make_shared<Kinds>()); }
+    SUBCASE("a tree") {
+        Fixture<wb::TreeView> f;
+        auto model = std::make_shared<KindTree>();
+        f.view->setModel(model);
+        f.update();
+        REQUIRE(f.view->beginEdit(2));
+        CHECK(f.editor()->text() == "Quit");
+        CHECK(f.editor()->label() == "Quit  (Button)");
+        f.type("Exit");
+        f.key(Key::Enter);
+        CHECK(model->names == Strings{"Play", "Exit", "Back"});
+    }
+}
+
+TEST_CASE("Tab goes on to the next item of a tree that commitEdit resets") {
+    Fixture<wb::TreeView> f;
+    auto model = std::make_shared<KindTree>();
+    f.view->setModel(model);
+    f.update();
+    REQUIRE(f.view->beginEdit(1));
+    f.type("Start");
+    SUBCASE("the item that was next") {
+        SUBCASE("in its place") {}
+        SUBCASE("elsewhere by now") {
+            model->inCommit = [&] { model->order = {3, 2, 1}; };
+        }
+        f.key(Key::Tab);
+        CHECK(f.ended == std::vector<Ended>{{1, 0, true}});
+        REQUIRE(f.view->editing());
+        CHECK(f.editor()->text() == "Quit");
+        CHECK(f.editor()->hasFocus());
+        CHECK(f.view->current() == ItemKey{2});
+        f.type("Exit");
+        f.key(Key::Tab, kShift);  // back to where it came from, or on in the new order
+        CHECK(model->names == Strings{"Start", "Exit", "Back"});
+        REQUIRE(f.view->editing());
+        CHECK(f.editor()->text() == (model->order.front() == 1 ? "Start" : "Back"));
+    }
+    SUBCASE("gone") {
+        model->inCommit = [&] { model->order = {1, 3}; };
+        f.key(Key::Tab);
+        CHECK_FALSE(f.view->editing());
+        CHECK(f.view->hasFocus());
+    }
+    SUBCASE("another model's item of the same id is not it") {
+        auto other = std::make_shared<KindTree>();
+        model->inCommit = [&] { f.view->setModel(other); };
+        f.key(Key::Tab);
+        CHECK_FALSE(f.view->editing());
+        CHECK(f.view->hasFocus());
+        CHECK(other->names == Strings{"Play", "Quit", "Back"});
+    }
+}
+
+TEST_CASE("Tab ends the edit when commitEdit resets a list, whose rows may all be others") {
+    ListFixture f({"a", "b"});
+    f.model->inCommit = [&] { f.model->reset.emit(); };
+    f.edit(0, "A");
+    f.key(Key::Tab);
+    CHECK(f.model->at(0) == "A");
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.view->hasFocus());
+}

@@ -152,6 +152,7 @@ protected:
     bool canEditItem(ItemKey key, std::size_t column) const override;
     std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
     std::string editText(ItemKey key, std::size_t column) const override;
+    std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;
     ///@}
 
 private:

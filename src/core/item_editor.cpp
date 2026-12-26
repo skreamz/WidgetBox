@@ -124,7 +124,13 @@ std::optional<std::string> ItemView::commitItemEdit(ItemKey, std::size_t, std::s
 
 std::string ItemView::editText(ItemKey, std::size_t) const { return {}; }
 
-std::string ItemView::editorName(ItemKey, std::size_t, const std::string& text) { return text; }
+std::optional<std::string> ItemView::modelEditText(ItemKey, std::size_t) const { return std::nullopt; }
+
+std::string ItemView::editorName(ItemKey key, std::size_t column, const std::string& text) {
+    if (!modelEditText(key, column)) return text;
+    const std::optional<std::size_t> row = indexOfKey(key);
+    return row && *row < count_ ? itemText(*row) : std::string();
+}
 
 std::optional<std::size_t> ItemView::editColumn(std::size_t, std::optional<Vec2>) const { return 0; }
 
@@ -413,7 +419,14 @@ void ItemView::tabFromEditor(bool backwards) {
     if (edit_ != edit || removalPendingFor(*this)) return;
     FollowedKey target(*this, next ? next->first : ItemKey{});
     target.gone = !next;
+    const std::shared_ptr<const void> ids = keysOutliveReset();
     if (!tryCommit(false)) return;
+    if (next && ids && keysOutliveReset() == ids) {
+        // A reset during the commit marked it gone, but the key names the same item still, if the
+        // view has it (openEdit looks).
+        target.key = next->first;
+        target.gone = false;
+    }
     // A handler that opened another edit or moved the focus wins.
     if (edit_ || removalPendingFor(*this) || !field->hasFocus()) return;
     if (!target.gone && openEdit(target.key, next->second)) return;

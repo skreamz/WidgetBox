@@ -35,7 +35,7 @@ AccessEvent event(AccessEvent::Kind kind, WindowId window, AccessNodeId node,
     return AccessEvent{kind, window, node, std::string_view{}, live};
 }
 
-// Everything but value and range is equal.
+// Everything but value, editText and range is equal.
 bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
     return a.role == b.role && a.name == b.name && a.description == b.description &&
            a.states == b.states && a.actions == b.actions && a.live == b.live &&
@@ -52,7 +52,7 @@ bool sameValueText(const AccessInfo& a, const AccessInfo& b) {
 
 // The descriptions are the same (operator== without comparing stamped values' bytes).
 bool sameInfo(const AccessInfo& a, const AccessInfo& b) {
-    return sameButValue(a, b) && a.range == b.range && sameValueText(a, b);
+    return sameButValue(a, b) && a.range == b.range && a.editText == b.editText && sameValueText(a, b);
 }
 
 void appendStates(std::string& out, const AccessStates& s) {
@@ -209,6 +209,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.description.clear();
     out.value.clear();
     out.valueRevision = 0;
+    out.editText.reset();
     out.range.reset();
     out.states = AccessStates{};
     out.actions = AccessActions{};

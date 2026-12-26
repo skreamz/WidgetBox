@@ -72,8 +72,14 @@ std::optional<std::string> ListView::commitItemEdit(ItemKey key, std::size_t col
     return detail::commitCell(model_, key, 0, std::move(text));
 }
 
+std::optional<std::string> ListView::modelEditText(ItemKey key, std::size_t column) const {
+    return column == 0 ? detail::cellEditText(model_, key, 0) : std::nullopt;
+}
+
 std::string ListView::editText(ItemKey key, std::size_t column) const {
-    return column == 0 ? detail::cellText(model_, key, 0) : std::string();
+    if (column != 0) return {};
+    if (std::optional<std::string> text = modelEditText(key, 0)) return *std::move(text);
+    return detail::cellText(model_, key, 0);
 }
 
 }  // namespace wb

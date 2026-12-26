@@ -352,9 +352,17 @@ std::optional<std::string> TableBody::commitItemEdit(ItemKey key, std::size_t co
     return detail::commitCell(model_, key, table_->columns_[i].modelColumn, std::move(text));
 }
 
+std::optional<std::string> TableBody::modelEditText(ItemKey key, std::size_t column) const {
+    const std::size_t i = table_->indexOfId(column);
+    return i == npos ? std::nullopt : detail::cellEditText(model_, key, table_->columns_[i].modelColumn);
+}
+
 std::string TableBody::editText(ItemKey key, std::size_t column) const {
     const std::size_t i = table_->indexOfId(column);
-    return i == npos ? std::string() : detail::cellText(model_, key, table_->columns_[i].modelColumn);
+    if (i == npos) return {};
+    const std::size_t modelColumn = table_->columns_[i].modelColumn;  // user code may change the columns
+    if (std::optional<std::string> text = detail::cellEditText(model_, key, modelColumn)) return *std::move(text);
+    return detail::cellText(model_, key, modelColumn);
 }
 
 std::string TableBody::editorName(ItemKey key, std::size_t column, const std::string&) {
@@ -467,8 +475,7 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
     const ItemKey key = keyAt(index);
     if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out.name);
     if (cell >= t.visible_.size()) return;  // the model's text is user code
-    if (enabled() && mayEdit(key, static_cast<std::size_t>(t.ids_[t.visible_[cell]])))
-        out.actions.add(AccessAction::SetText);
+    if (enabled()) describeEditable(key, static_cast<std::size_t>(t.ids_[t.visible_[cell]]), out);
 }
 
 bool TableBody::performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,

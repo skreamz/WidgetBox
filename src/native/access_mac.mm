@@ -1183,7 +1183,7 @@ public:
               if ([element wbNameChanged:n->info.name]) {
                 NSAccessibilityPostNotification(element, NSAccessibilityTitleChangedNotification);
                 // An editable row's or cell's name is its value too.
-                if (n->info.value.empty() && !editableValue(n->info).empty())
+                if (n->info.editText || (n->info.value.empty() && !editableValue(n->info).empty()))
                   NSAccessibilityPostNotification(element, NSAccessibilityValueChangedNotification);
               }
               BOOL toggled = NO, unfolded = NO;
