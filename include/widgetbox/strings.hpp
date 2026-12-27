@@ -249,6 +249,21 @@ enum class StringId : std::uint16_t {
     TableDescending,         ///< `table.descending`
     ProgressBusy,            ///< `progress.busy`
     ValuePercent,            ///< `value.percent`
+    CalendarName,            ///< `calendar.name`
+    CalendarPreviousMonth,   ///< `calendar.previous_month`
+    CalendarNextMonth,       ///< `calendar.next_month`
+    CalendarTitle,           ///< `calendar.title`
+    CalendarDay,             ///< `calendar.day`
+    DateName,                ///< `date.name`
+    DateChoose,              ///< `date.choose`
+    DateErrorNotADate,       ///< `date.error.not_a_date`
+    DateErrorTooEarly,       ///< `date.error.too_early`
+    DateErrorTooLate,        ///< `date.error.too_late`
+    TimeName,                ///< `time.name`
+    TimeHours,               ///< `time.hours`
+    TimeMinutes,             ///< `time.minutes`
+    TimeSeconds,             ///< `time.seconds`
+    TimeAmPm,                ///< `time.am_pm`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

@@ -17,7 +17,7 @@
 #include "animation_detail.hpp"
 #include "dialog_detail.hpp"
 #include "layout_detail.hpp"
-#include "number_detail.hpp"
+#include "number_text.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
@@ -785,6 +785,7 @@ public:
 
     std::function<void()> check;  ///< checks text() and records it in checked
     std::string checked;          ///< the text check() last saw
+    std::string checkedPoint;     ///< the region's decimal separator then: it decides what the text means
     std::function<void()> reword;  ///< says again what is wrong, when the words are the library's
     bool blocked = false;         ///< the text is invalid: Enter does nothing
 
@@ -802,11 +803,19 @@ public:
 protected:
     void afterLayout() override {
         NumberField::afterLayout();
-        if (check && text() != checked) check();
+        checkAgain();
     }
     void stringsChanged() override {
         NumberField::stringsChanged();
-        if (reword) reword();
+        if (!checkAgain() && reword) reword();
+    }
+
+private:
+    // Whether the text, or what it means, was new.
+    bool checkAgain() {
+        if (!check || (text() == checked && checkedPoint == detail::regionOf(*this).decimalSeparator)) return false;
+        check();
+        return true;
     }
 };
 
@@ -827,9 +836,10 @@ private:
 };
 
 // What is wrong with an entry that is not a number (no value) or lies outside the range.
-std::string numberMessage(const Strings& strings, const std::optional<double>& value, double lo, double hi) {
+std::string numberMessage(const Strings& strings, const std::optional<double>& value, double lo, double hi,
+                          std::string_view point) {
     if (!value) return strings.get(StringId::DialogNotANumber);
-    const std::string min = detail::formatDecimal(lo, 9), max = detail::formatDecimal(hi, 9);
+    const std::string min = detail::showDecimal(lo, 9, point), max = detail::showDecimal(hi, 9, point);
     const bool hasLo = std::isfinite(lo), hasHi = std::isfinite(hi);
     const StringId id = hasLo && hasHi ? StringId::DialogNumberRange
                         : hasLo        ? StringId::DialogNumberAtLeast
@@ -895,13 +905,15 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
     field.check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
         const std::string& t = field.text();
         field.checked = t;
+        field.checkedPoint = detail::regionOf(field).decimalSeparator;
         field.reword = nullptr;
         std::optional<std::string> message;
-        if (t != detail::formatDecimal(field.value(), field.decimals())) {
-            const std::optional<double> v = detail::evaluateExpression(t);
+        if (detail::NumberText::entry(field)) {
+            const std::optional<double> v = detail::NumberText::evaluate(field, t);
             if (!v || *v < field.minimum() || *v > field.maximum()) {
                 const auto say = [&field, v] {
-                    return numberMessage(detail::stringsOf(field), v, field.minimum(), field.maximum());
+                    return numberMessage(detail::stringsOf(field), v, field.minimum(), field.maximum(),
+                                         detail::regionOf(field).decimalSeparator);
                 };
                 message = say();
                 field.reword = [&field, &error, say] {
@@ -924,7 +936,7 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
         std::optional<double> v;
         if (r == Dialog::Accepted && state->valid) {
             // A typed entry is applied as the field would commit it (rounded and clamped).
-            if (field.text() != detail::formatDecimal(field.value(), field.decimals())) field.setText(field.text());
+            if (detail::NumberText::entry(field)) field.setText(field.text());
             v = field.value();
         }
         if (onDone) onDone(v);

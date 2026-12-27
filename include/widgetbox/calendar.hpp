@@ -27,7 +27,8 @@ class Button;
 /// "day", "today" and "outside".
 ///
 /// Layout, top to bottom inside the padding: the header (part "header": the visible month's name
-/// from dateNames().months and the year, centred, between a previous and a next month button),
+/// from dateNames().months and the year, in the order of the text StringId::CalendarTitle,
+/// centred, between a previous and a next month button),
 /// a row of weekday names (part "weekday": dateNames().weekdaysShort, starting at
 /// firstWeekday()), then always 6 rows of 7 days, so the size does not change between months.
 /// The first cell is the visible month's first day, or the days before it back to the first
@@ -40,7 +41,7 @@ class Button;
 /// the visible month draws it instead (else the first selectable day on the page, else the
 /// Calendar's own bounds, with the day part's ring). The previous
 /// and next buttons are child Buttons with typeName "CalendarButton" (accessible names
-/// "Previous month" and "Next month"); they change the visible month only, take no focus when
+/// "Previous month" and "Next month" in English); they change the visible month only, take no focus when
 /// clicked, and are disabled where the month they would show is past the range or the years 1
 /// to 9999.
 ///
@@ -64,9 +65,11 @@ class Button;
 /// button, Enter clicks that button instead (the Calendar is not one of the controls a Dialog
 /// leaves Enter to), while Space still emits dateActivated. Signals may destroy the Calendar.
 ///
-/// Accessibility: a Grid (name label(), else "Calendar"; value the selected date's full name;
+/// Accessibility (the texts are Context::strings()'s, here in English): a Grid (name label(), else
+/// "Calendar"; value the selected date's full name;
 /// description the header's month and year; 6 rows, 7 columns) with one Cell part per day, named
-/// with its full date from dateNames() ("Tuesday 22 December 2026" in English), selectable,
+/// with its full date from dateNames() ("Tuesday 22 December 2026"; a month in monthsInDate's
+/// form), selectable,
 /// selected for the selection, disabled outside the range. Activate on a cell is a click on it.
 class Calendar : public Widget {
 public:
@@ -97,11 +100,12 @@ public:
     std::optional<Date> maximum() const { return max_; }
     /// Whether `d` is valid and inside the range: a day the user can select.
     bool selectable(Date d) const;
-    /// The weekday of the grid's first column, 0 (Monday, the default) to 6 (Sunday); a value
-    /// outside 0 to 6 is ignored.
+    /// The weekday of the grid's first column, 0 (Monday) to 6 (Sunday); a value outside 0 to 6
+    /// is ignored. Without a call it is the region's (Context::region(), Monday by default); the
+    /// one set here wins over every region.
     Calendar& setFirstWeekday(int weekday);
     /// The weekday of the grid's first column, 0 = Monday.
-    int firstWeekday() const { return firstWeekday_; }
+    int firstWeekday() const;
     /// Shows the month `month` (1 to 12) of `year` (1 to 9999), leaving the selection; values
     /// outside those are ignored.
     Calendar& setVisibleMonth(int year, int month);
@@ -235,7 +239,7 @@ private:
 
     Date date_{};
     std::optional<Date> min_, max_;
-    int firstWeekday_ = 0;
+    std::optional<int> firstWeekday_;  ///< the app's; without one the region's
     int visYear_ = 1970, visMonth_ = 1;
     Button* prev_ = nullptr;
     Button* next_ = nullptr;

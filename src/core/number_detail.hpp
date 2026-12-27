@@ -125,6 +125,14 @@ inline DD pow10(int n) {
 
 inline bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
+// How many bytes of s at i are a decimal point: a '.', a ',' or `point`, the region's own (one
+// character of any length; empty: none). 0 where none stands.
+inline std::size_t pointAt(std::string_view s, std::size_t i, std::string_view point) {
+    if (i >= s.size()) return 0;
+    if (s[i] == '.' || s[i] == ',') return 1;
+    return !point.empty() && s.substr(i).starts_with(point) ? point.size() : 0;
+}
+
 // Where parseDecimal's exponent saturates (10^15).
 inline constexpr long long kExponentLimit = 1000000000000000LL;
 
@@ -236,8 +244,9 @@ inline std::optional<double> decimalToDouble(bool negative, std::string_view int
 // ',' is a decimal point, so "0,5" is 0.5 in any locale. Correctly rounded when the significant
 // digits fit 2^53 and the decimal exponent is within +-22 (one exact multiply or divide);
 // otherwise at most 1 ulp off. nullopt for anything else, or a result that is not finite ("1e400",
-// "nan", "inf"). A result below the smallest subnormal is 0; -0 is 0.
-inline std::optional<double> parseDecimal(std::string_view s) {
+// "nan", "inf"). A result below the smallest subnormal is 0; -0 is 0. `point` is one more decimal
+// point: the region's, for text that a person typed (never for a file or a property's text).
+inline std::optional<double> parseDecimal(std::string_view s, std::string_view point = {}) {
     auto space = [](char c) { return c == ' ' || c == '\t'; };
     while (!s.empty() && space(s.front())) s.remove_prefix(1);
     while (!s.empty() && space(s.back())) s.remove_suffix(1);
@@ -248,8 +257,8 @@ inline std::optional<double> parseDecimal(std::string_view s) {
     while (i < s.size() && num::isDigit(s[i])) ++i;
     const std::string_view intDigits = s.substr(intStart, i - intStart);
     std::string_view fracDigits;
-    if (i < s.size() && (s[i] == '.' || s[i] == ',')) {
-        const std::size_t fracStart = ++i;
+    if (const std::size_t n = num::pointAt(s, i, point); n > 0) {
+        const std::size_t fracStart = i += n;
         while (i < s.size() && num::isDigit(s[i])) ++i;
         fracDigits = s.substr(fracStart, i - fracStart);
     }
@@ -323,6 +332,15 @@ inline std::string formatDecimal(double v, int maxDecimals, bool trimZeros = tru
     return out;
 }
 
+// formatDecimal's text as a person reads it: with `point`, the region's decimal separator.
+inline std::string withPoint(std::string number, std::string_view point) {
+    if (const std::size_t at = number.find('.'); at != std::string::npos && point != ".") number.replace(at, 1, point);
+    return number;
+}
+inline std::string showDecimal(double v, int maxDecimals, std::string_view point) {
+    return withPoint(formatDecimal(v, maxDecimals), point);
+}
+
 namespace num {
 
 // Recursive descent over the expression grammar of evaluateExpression.
@@ -330,6 +348,7 @@ struct ExpressionParser {
     std::string_view s;
     std::size_t i = 0;
     int depth = 0;
+    std::string_view point{};  // parseDecimal's
 
     void skipSpaces() {
         while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
@@ -395,7 +414,7 @@ struct ExpressionParser {
         // when digits follow it ("1e" leaves the "e" unparsed, which fails the whole).
         const std::size_t start = i;
         while (i < s.size() && isDigit(s[i])) ++i;
-        if (i < s.size() && (s[i] == '.' || s[i] == ',')) ++i;
+        i += pointAt(s, i, point);
         while (i < s.size() && isDigit(s[i])) ++i;
         if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
             std::size_t j = i + 1;
@@ -406,7 +425,7 @@ struct ExpressionParser {
             }
         }
         if (i == start) return std::nullopt;
-        return parseDecimal(s.substr(start, i - start));
+        return parseDecimal(s.substr(start, i - start), point);
     }
 };
 
@@ -416,9 +435,9 @@ struct ExpressionParser {
 // precedence (left to right), one optional unary + or - per operand ("-(1.5)" and "2*-3" are
 // accepted, "--5" and "+-5" are not), parentheses and spaces. nullopt for anything else, for
 // nesting deeper than kMaxExpressionDepth parentheses (refused before recursing further), for a
-// division by zero and for a non-finite intermediate or result.
-inline std::optional<double> evaluateExpression(std::string_view s) {
-    num::ExpressionParser p{s};
+// division by zero and for a non-finite intermediate or result. `point` as for parseDecimal.
+inline std::optional<double> evaluateExpression(std::string_view s, std::string_view point = {}) {
+    num::ExpressionParser p{.s = s, .point = point};
     const std::optional<double> v = p.sum();
     p.skipSpaces();
     if (!v || p.i != s.size()) return std::nullopt;

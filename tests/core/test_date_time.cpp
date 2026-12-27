@@ -255,6 +255,24 @@ TEST_CASE("Date: names follow setDateNames") {
     CHECK_FALSE(wb::Date::parse("3 Oct 2026", "D MMM YYYY"));
 }
 
+TEST_CASE("Date: a month beside a day has a name of its own") {
+    NamesGuard guard;
+    wb::DateNames n;
+    n.months[4] = "Maj";
+    n.monthsInDate[4] = "Maja";
+    n.months[5] = "Czerwiec";  // no other form given
+    wb::setDateNames(n);
+    CHECK(ymd(2026, 5, 24).format("D MMMM YYYY") == "24 Maja 2026");
+    CHECK(ymd(2026, 5, 24).format("MMMM DD") == "Maja 24");
+    CHECK(ymd(2026, 5, 24).format("MMMM YYYY") == "Maj 2026");
+    CHECK(ymd(2026, 5, 24).format("D MMM YYYY") == "24 May 2026");
+    CHECK(ymd(2026, 6, 24).format("D MMMM YYYY") == "24 Czerwiec 2026");
+    CHECK(wb::Date::parse("24 maja 2026", "D MMMM YYYY") == ymd(2026, 5, 24));
+    CHECK(wb::Date::parse("24 maj 2026", "D MMMM YYYY") == ymd(2026, 5, 24));
+    CHECK(wb::Date::parse("24 czerwiec 2026", "D MMMM YYYY") == ymd(2026, 6, 24));
+    CHECK_FALSE(wb::Date::parse("24 Maja 2026", "D MMM YYYY").has_value());
+}
+
 TEST_CASE("Date: today is valid") {
     const wb::Date d = wb::Date::today();
     CHECK(d.valid());

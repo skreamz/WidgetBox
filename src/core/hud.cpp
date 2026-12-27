@@ -248,6 +248,22 @@ void Counter::reserveText() {
                   decimalSeparator_.size() + kMaxDecimals + 8);
 }
 
+void Counter::followRegion() {
+    const Region& r = detail::regionOf(*this);
+    const bool group = !groupSet_ && groupSeparator_ != r.groupSeparator;
+    const bool decimal = !decimalSet_ && decimalSeparator_ != r.decimalSeparator;
+    if (!group && !decimal) return;
+    if (group) groupSeparator_ = r.groupSeparator;
+    if (decimal) decimalSeparator_ = r.decimalSeparator;
+    reserveText();
+    format();
+}
+
+void Counter::stringsChanged() {
+    Widget::stringsChanged();
+    followRegion();
+}
+
 Counter::Parts Counter::split(double x, std::int64_t rounded, bool counting) const {
     const int places = time_ == CounterTime::Off ? decimals_ : time_ == CounterTime::MinSecMillis ? 3 : 0;
     // Whole numbers (and every double from 2^53, which has no fraction) come from the int64, so an
@@ -436,6 +452,7 @@ Counter& Counter::setGrouping(bool on) {
 }
 
 Counter& Counter::setGroupSeparator(std::string s) {
+    groupSet_ = true;
     groupSeparator_ = std::move(s);
     reserveText();
     format();
@@ -444,6 +461,7 @@ Counter& Counter::setGroupSeparator(std::string s) {
 }
 
 Counter& Counter::setDecimalSeparator(std::string s) {
+    decimalSet_ = true;
     decimalSeparator_ = std::move(s);
     reserveText();
     format();
@@ -511,6 +529,7 @@ bool Counter::tick(float dt) {
 
 Size Counter::measure(Size) {
     if (!context()) return {0, 0};
+    followRegion();  // made before it was in a window
     const Style& s = style();
     const TextOptions o;
     float digitW = 0, h = 0;

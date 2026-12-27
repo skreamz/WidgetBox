@@ -309,7 +309,9 @@ struct InputOptions {
     /// accepts it. It runs on the initial text and after every change; while it refuses, OK is
     /// disabled and the message shows under the field. askNumber calls it only for text that is
     /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
-    /// or the shown value as displayed, e.g. "0.123"), not the parsed value. It must not throw.
+    /// or the shown value as displayed, e.g. "0.123"), not the parsed value: its decimals stand
+    /// after a '.', a ',' or Context::region()'s separator. A change of that separator runs it
+    /// again. It must not throw.
     std::function<std::optional<std::string>(std::string_view)> validate{};
     /// The accept button's text. Empty (the default): the built-in "OK" (StringId::DialogOk), which
     /// follows Context::strings.
@@ -348,7 +350,8 @@ Dialog& askText(Window& w, std::string title, std::string label, std::string ini
 /// evaluate (NumberField's expressions: "4*5" is 20) or evaluates outside the range; Enter on such
 /// text does nothing, with any modifiers (the field keeps it, unclamped). Escape cancels at once,
 /// even with a typed entry. What is wrong with the number is said in the language of
-/// Context::strings (StringId::DialogNotANumber and the DialogNumber ids). The answer is the
+/// Context::strings (StringId::DialogNotANumber and the DialogNumber ids), with the decimal
+/// separator of Context::region(). The answer is the
 /// evaluated text, or `initial` (clamped) exactly when the text is still the shown value. options.maxLength and options.validate apply; options.filter does not.
 Dialog& askNumber(Window& w, std::string title, std::string label, double initial, double min, double max,
                   std::function<void(std::optional<double>)> done, InputOptions options = {});

@@ -175,10 +175,12 @@ public:
     Counter& setEasing(Easing e);
     /// groupSeparator() between every three digits of the integer part. Default off.
     Counter& setGrouping(bool on);
-    /// The text between digit groups (default ","). Empty turns grouping off, like
+    /// The text between digit groups. Without a call it is the region's (Context::region(), ","
+    /// by default); the text set here wins over every region. Empty turns grouping off, like
     /// setGrouping(false). Relayouts.
     Counter& setGroupSeparator(std::string s);
-    /// The text before the decimals and a time's milliseconds (default "."). Relayouts.
+    /// The text before the decimals and a time's milliseconds. Without a call it is the region's
+    /// (Context::region(), "." by default); the text set here wins over every region. Relayouts.
     Counter& setDecimalSeparator(std::string s);
     /// The digits after the decimal separator, clamped to [0, kMaxDecimals]. Default 0. Not used
     /// by a time format. Relayouts.
@@ -214,8 +216,13 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     bool tick(float dt) override;
+    /// Takes the region's separators, where the app set none. A subclass that overrides it calls
+    /// Counter::stringsChanged().
+    void stringsChanged() override;
 
 private:
+    /// Takes the region's separators, where the app set none, and writes the text again.
+    void followRegion();
     /// A value split for display: its sign, whole units (seconds for a time) and the digits after
     /// the decimal separator.
     struct Parts {
@@ -251,6 +258,7 @@ private:
     Easing easing_{Ease::OutCubic};
     Tween progress_{};  ///< 0 to 1, eased
     bool grouping_ = false;
+    bool groupSet_ = false, decimalSet_ = false;  ///< the app's separators, not the region's
     int decimals_ = 0;
     CounterTime time_ = CounterTime::Off;
     int reserveDigits_ = 1;

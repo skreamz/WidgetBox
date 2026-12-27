@@ -12,6 +12,8 @@
 #include <variant>
 
 #include "access_tree_builder.hpp"
+#include "named_button.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -40,9 +42,9 @@ std::string twoDigits(int v) {
 
 // The calendar button: a flat button with a calendar glyph (typeName "DateFieldButton"), out of
 // the Tab order, that leaves focus where it is when clicked.
-class DateButton final : public Button {
+class DateButton final : public detail::NamedButton {
 public:
-    DateButton() : Button(std::string()) { setAccessibleName("Choose date"); }
+    DateButton() : NamedButton(StringId::DateChoose) {}
     std::string_view typeName() const override { return "DateFieldButton"; }
     bool focusable() const override { return false; }
     Size measure(Size) override { return {DateField::kButtonWidth, DateField::kButtonWidth}; }
@@ -80,6 +82,7 @@ class DateText final : public TextField {
 public:
     explicit DateText(std::string text) : TextField(std::move(text)) {}
 
+    bool beingComposed() const { return composing(); }
     void setDateFilter(std::function<bool(char32_t)> f) { setBaseInputFilter(std::move(f)); }
 
     bool handleEvent(const Event& e) override {
@@ -95,7 +98,10 @@ public:
                 }
             }
         }
-        return TextField::handleEvent(e);
+        const bool wasComposing = composing();
+        const bool used = TextField::handleEvent(e);
+        if (wasComposing && !composing()) requestAfterLayout();  // the owner may have waited for its end
+        return used;
     }
 
 protected:
@@ -106,6 +112,7 @@ protected:
     }
     void afterLayout() override {
         TextField::afterLayout();
+        if (DateField* f = owner(); f && f->followOwed_) f->followRegion();
         if (!std::exchange(blurOwed_, false) || hasFocus()) return;
         std::optional<Context::DispatchGuard> guard;
         if (Context* c = context()) guard.emplace(*c);
@@ -134,7 +141,7 @@ protected:
             AccessTreeBuilder::nameInto(*f, out.name);
         }
         if (out.name.empty()) out.name = placeholder();
-        if (out.name.empty()) out.name = "Date";  // focusable: a screen reader needs a name
+        if (out.name.empty()) out.name = stringsOf(*this).get(StringId::DateName);  // focusable: it needs one
     }
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
         DateField* f = owner();
@@ -224,6 +231,7 @@ DateField::DateField(std::optional<Date> date) {
     // Both are children: they die with the DateField, so `this` outlives their signals.
     button_->onClick([this] { open(); });
     text_->submitted.connect([this](const std::string&) { commitText(); });
+    shown_ = text_->text();
     rebuildFilter();
 }
 
@@ -251,33 +259,84 @@ Date DateField::clampToRange(Date d) const {
     return d;
 }
 
-void DateField::setInvalid(std::string reason) {
-    // Each reason is cleared only where it is still the one this DateField wrote: another
-    // writer's (a PropertyGrid refusal on the text field, the app's on the DateField) stays.
-    const auto clearOwn = [](Widget& w, const std::string& mine) {
-        if (!mine.empty() && w.invalidReason() == mine) w.setInvalidReason({});
-    };
-    if (reason.empty()) {
-        clearOwn(*text_, textReason_);
-        clearOwn(*this, selfReason_);
+std::string DateField::reasonText(Problem problem) const {
+    const Strings& strings = detail::stringsOf(*this);
+    const auto say = [&](StringId id, Date d) { return strings.format(id, {{"date", d.format(format_)}}); };
+    switch (problem) {
+    case Problem::Nothing: return {};
+    // An example in the format, with a day past 12 so day and month cannot be confused.
+    case Problem::NotADate: return say(StringId::DateErrorNotADate, Date{Date::today().year, 12, 31});
+    case Problem::TooEarly: return say(StringId::DateErrorTooEarly, min_.value_or(Date{}));
+    case Problem::TooLate: return say(StringId::DateErrorTooLate, max_.value_or(Date{}));
+    }
+    return {};
+}
+
+namespace {
+// Whether w's reason is still the one a DateField wrote: another writer's (a PropertyGrid refusal
+// on the text field, the app's) stays, also when it says the same.
+bool ownsReason(const Widget& w, const std::string& mine) {
+    using Own = detail::OwnText;
+    return !mine.empty() && !Own::isAppSet(w, Own::Reason) && w.invalidReason() == mine;
+}
+void putReason(Widget& w, std::string& mine, const std::string& reason) {
+    detail::OwnText::reclaim(w, detail::OwnText::Reason);
+    detail::OwnText::reason(w, reason);
+    mine = reason;
+}
+}  // namespace
+
+void DateField::setInvalid(Problem problem) {
+    problem_ = problem;
+    const std::string reason = reasonText(problem);
+    if (problem == Problem::Nothing) {
+        if (ownsReason(*text_, textReason_)) putReason(*text_, textReason_, reason);
+        if (ownsReason(*this, selfReason_)) putReason(*this, selfReason_, reason);
         textReason_.clear();
         selfReason_.clear();
         return;
     }
     // The text field shows the newest word on its text; the DateField keeps the app's reason.
-    text_->setInvalidReason(reason);
-    textReason_ = reason;
-    if (invalidReason().empty() || invalidReason() == selfReason_) {
-        Widget::setInvalidReason(reason);
-        selfReason_ = std::move(reason);
+    putReason(*text_, textReason_, reason);
+    if (invalidReason().empty() || ownsReason(*this, selfReason_)) putReason(*this, selfReason_, reason);
+}
+
+void DateField::syncFormat() {
+    const std::string& want = detail::regionOf(*this).dateFormat;
+    if (formatSet_ || format_ == want) return;
+    format_ = want;
+    rebuildFilter();
+}
+
+void DateField::followRegion() {
+    detail::noteTable(textsFrom_, *this);
+    followOwed_ = text_->beingComposed();
+    if (followOwed_) return;
+    syncFormat();
+    rebuildFilter();  // the names may be new
+    if (text_->text() == shown_) {
+        std::string want = date_ ? date_->format(format_) : std::string();
+        if (want != shown_) {
+            const bool all = !shown_.empty() && text_->selectedText() == shown_;
+            text_->setText(std::move(want));
+            shown_ = text_->text();
+            if (all) text_->selectAll();
+        }
+        setInvalid(Problem::Nothing);  // new names may have made the old text one that did not read
     }
+    if (problem_ == Problem::Nothing) return;
+    const std::string reason = reasonText(problem_);
+    if (ownsReason(*text_, textReason_)) putReason(*text_, textReason_, reason);
+    if (ownsReason(*this, selfReason_)) putReason(*this, selfReason_, reason);
 }
 
 void DateField::show(std::optional<Date> d) {
     date_ = d;
+    syncFormat();
     std::string want = d ? d->format(format_) : std::string();
     if (text_->text() != want) text_->setText(std::move(want));
-    setInvalid({});
+    shown_ = text_->text();
+    setInvalid(Problem::Nothing);
 }
 
 DateField& DateField::setDate(std::optional<Date> d) {
@@ -288,6 +347,7 @@ DateField& DateField::setDate(std::optional<Date> d) {
 }
 
 DateField& DateField::setFormat(std::string pattern) {
+    formatSet_ = true;
     format_ = std::move(pattern);
     rebuildFilter();
     show(date_);
@@ -333,7 +393,7 @@ void DateField::rebuildFilter() {
     }
     if (names) {
         const DateNames& n = dateNames();
-        for (const auto* list : {&n.months, &n.monthsShort})
+        for (const auto* list : {&n.months, &n.monthsInDate, &n.monthsShort})
             for (const std::string& name : *list)
                 for (const char c : name) {
                     const auto u = static_cast<unsigned char>(c);
@@ -354,16 +414,15 @@ void DateField::commitText() {
     if (!t.empty()) {
         const std::optional<Date> d = Date::parse(t, format_);
         if (!d) {
-            // An example in the format, with a day past 12 so day and month cannot be confused.
-            setInvalid("Not a date (expected " + Date{Date::today().year, 12, 31}.format(format_) + ")");
+            setInvalid(Problem::NotADate);
             return;
         }
         if (min_ && *d < *min_) {
-            setInvalid("Before the earliest date " + min_->format(format_));
+            setInvalid(Problem::TooEarly);
             return;
         }
         if (max_ && *d > *max_) {
-            setInvalid("After the latest date " + max_->format(format_));
+            setInvalid(Problem::TooLate);
             return;
         }
         next = d;
@@ -433,6 +492,17 @@ void DateField::arrange(Rect r) {
     const float fieldW = positiveOr0(r.w - kGap - kButtonWidth);
     text_->arrange({r.x, r.y, fieldW, r.h});
     button_->arrange({r.x + fieldW + kGap, r.y, kButtonWidth, r.h});
+    if (detail::textOutdated(textsFrom_, *this)) requestAfterLayout();  // made before it was in a window
+}
+
+void DateField::stringsChanged() {
+    Widget::stringsChanged();
+    followRegion();
+}
+
+void DateField::afterLayout() {
+    Widget::afterLayout();
+    if (detail::textOutdated(textsFrom_, *this)) followRegion();
 }
 
 void DateField::describeAccessibility(AccessInfo& out) const {
@@ -789,14 +859,15 @@ void TimeField::paintContent(Painter& p) {
 void TimeField::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.role = AccessRole::SpinButton;
-    if (out.name.empty()) out.name = "Time";  // focusable: a screen reader needs a name
+    const Strings& strings = detail::stringsOf(*this);
+    if (out.name.empty()) out.name = strings.get(StringId::TimeName);  // focusable: it needs one
     out.value = text();
     if (out.description.empty()) {
         switch (segAt(current_)) {
-        case Seg::Hour: out.description = "Hours"; break;
-        case Seg::Minute: out.description = "Minutes"; break;
-        case Seg::Second: out.description = "Seconds"; break;
-        case Seg::AmPm: out.description = "AM/PM"; break;
+        case Seg::Hour: out.description = strings.get(StringId::TimeHours); break;
+        case Seg::Minute: out.description = strings.get(StringId::TimeMinutes); break;
+        case Seg::Second: out.description = strings.get(StringId::TimeSeconds); break;
+        case Seg::AmPm: out.description = strings.get(StringId::TimeAmPm); break;
         }
     }
     if (enabled()) {

@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "popup_focus.hpp"
-#include "number_detail.hpp"
+#include "number_text.hpp"
 #include "property_grid_internal.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
@@ -301,7 +301,7 @@ public:
     explicit PropertyNumberField(const PropertyEditorContext& ctx) : ctx_(ctx) {}
     // Whether its session runs, or its text is not the value's.
     bool pending() const {
-        return editing() || composing() || text() != (mixed() ? std::string() : formatDecimal(value(), decimals()));
+        return editing() || composing() || detail::NumberText::entry(*this);
     }
     bool handleEvent(const Event& e) override {
         if (auto* k = std::get_if<KeyEvent>(&e);

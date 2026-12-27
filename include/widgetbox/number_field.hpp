@@ -19,12 +19,21 @@
 
 namespace wb {
 
+/// @cond WB_INTERNAL
+namespace detail {
+struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp)
+}  // namespace detail
+/// @endcond
+
 /// @addtogroup editor
 /// @{
 
 /// A TextField showing a number (typeName "NumberField", Role::TextField), scrubbed by dragging
-/// it or a DragLabel, Unity-style. Numbers are parsed, evaluated and formatted locale-free: a ','
-/// is a decimal point in any locale, and nothing depends on the C locale.
+/// it or a DragLabel, Unity-style. Nothing depends on the C locale. The text shows the decimal
+/// separator of Context::region(); typed text may use it, a '.' or a ',', each a decimal point in
+/// every region. No group separators are shown. A region that changes while the field shows
+/// rewrites the text and nothing else: value() stays, no signal is emitted, and a typed entry, a
+/// composition and the selection are kept.
 ///
 /// Value: a double, always finite and inside [minimum(), maximum()] (default unbounded).
 /// setInteger(true) rounds every value to an integer (halves away from zero) and clamps the range
@@ -102,7 +111,8 @@ namespace wb {
 ///   success, applies it as setValue; otherwise it is ignored.
 ///
 /// Input rules: typing is limited to the characters the expression reader takes (digits, '.',
-/// ',', + - * /, parentheses, spaces, and e or E for an exponent). Any other typed character is
+/// ',', the region's decimal separator, + - * /, parentheses, spaces, and e or E for an
+/// exponent). Any other typed character is
 /// refused, and a paste keeps only those characters; either way `rejected` fires. The app's own
 /// setInputFilter narrows this (a character must pass both), and setMaxLength and setValidator
 /// apply to typed and pasted text as on any TextField. The range is still enforced when the entry
@@ -237,7 +247,11 @@ public:
 protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
+    void arrange(Rect r) override;
     void afterLayout() override;
+    /// Shows the value with the region's decimal separator. A subclass that overrides it calls
+    /// NumberField::stringsChanged().
+    void stringsChanged() override;
     std::span<const std::string_view> styleParts() const override;
     Insets reservedInsets() const override;
     bool focusOnPress() const override { return readOnly(); }  // read-only: a press selects, as on a TextField
@@ -254,6 +268,7 @@ protected:
 
 private:
     friend class DragLabel;
+    friend struct detail::NumberText;
 
     /// The field's own press (not focused when it began).
     struct Press {
@@ -275,6 +290,10 @@ private:
     /// Shows the formatted value unless a typed entry differs from what was shown.
     void updateShown();
     void applyPlaceholder();
+    /// Whether the text was written with another decimal separator than the region's.
+    bool regionOutdated() const;
+    /// Writes the text with the region's separator, unless it is an entry or being composed.
+    void followRegion();
     /// Opens a session that sets the value to v (already normalized): editBegun, valueChanged,
     /// editEnded(true). Clears mixed. With `step` (stepBy), UiFeedback::Step is emitted once the
     /// value is set, before valueChanged.
@@ -307,6 +326,8 @@ private:
     bool mixed_ = false;
     /// What the field last put in its text: a different text is a typed entry.
     std::string shown_;
+    /// The decimal separator in shown_.
+    std::string shownPoint_ = ".";
 
     bool scrubbing_ = false;
     double scrubStart_ = 0;

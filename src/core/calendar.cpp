@@ -11,6 +11,10 @@
 #include <utility>
 #include <variant>
 
+#include "access_format.hpp"
+#include "date_names.hpp"
+#include "named_button.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -30,22 +34,33 @@ constexpr float kStroke = 1.5f;
 
 float positiveOr0(float v) { return v > 0 ? v : 0.f; }  // NaN gives 0
 
-// "Tuesday 22 December 2026", with dateNames().
-std::string fullName(Date d) {
+// "Tuesday 22 December 2026", with dateNames(), as the strings order it.
+void fullNameInto(std::string& out, const Strings& strings, Date d) {
+    out.clear();
     const DateNames& n = dateNames();
     const int wd = d.weekday();
-    if (wd < 0 || d.month < 1 || d.month > 12) return {};
-    return n.weekdays[static_cast<std::size_t>(wd)] + " " + std::to_string(d.day) + " " +
-           n.months[static_cast<std::size_t>(d.month - 1)] + " " + std::to_string(d.year);
+    if (wd < 0 || d.month < 1 || d.month > 12) return;
+    const detail::WholeNumber day(d.day), year(d.year);
+    detail::StringsInto::format(out, strings, StringId::CalendarDay,
+                                {{"weekday", n.weekdays[static_cast<std::size_t>(wd)]},
+                                 {"day", day.text()},
+                                 {"month", detail::monthName(n, d.month, true)},
+                                 {"year", year.text()}});
+}
+
+// "December 2026": a month (1 to 12) that stands alone.
+void titleInto(std::string& out, const Strings& strings, int year, int month) {
+    const detail::WholeNumber number(year);
+    detail::StringsInto::format(out, strings, StringId::CalendarTitle,
+                                {{"month", detail::monthName(dateNames(), month, false)}, {"year", number.text()}});
 }
 
 // The previous or next month button: a chevron, flat (typeName "CalendarButton"), that leaves
 // focus where it is when clicked.
-class CalendarButton final : public Button {
+class CalendarButton final : public detail::NamedButton {
 public:
-    explicit CalendarButton(bool next) : Button(std::string()), next_(next) {
-        setAccessibleName(next ? "Next month" : "Previous month");
-    }
+    explicit CalendarButton(bool next)
+        : NamedButton(next ? StringId::CalendarNextMonth : StringId::CalendarPreviousMonth), next_(next) {}
     std::string_view typeName() const override { return "CalendarButton"; }
     Size measure(Size) override { return {Calendar::kNavSize, Calendar::kNavSize}; }
 
@@ -123,11 +138,14 @@ Calendar& Calendar::setRange(std::optional<Date> min, std::optional<Date> max) {
 }
 
 Calendar& Calendar::setFirstWeekday(int weekday) {
-    if (weekday < 0 || weekday > 6 || weekday == firstWeekday_) return *this;
-    firstWeekday_ = weekday;
-    invalidatePaint();
+    if (weekday < 0 || weekday > 6) return *this;
+    const bool changed = weekday != firstWeekday();
+    firstWeekday_ = weekday;  // also when equal: the region no longer decides
+    if (changed) invalidatePaint();
     return *this;
 }
+
+int Calendar::firstWeekday() const { return firstWeekday_.value_or(detail::regionOf(*this).firstWeekday); }
 
 Calendar& Calendar::setVisibleMonth(int year, int month) {
     if (year < 1 || year > 9999 || month < 1 || month > 12) return *this;
@@ -158,7 +176,7 @@ void Calendar::syncButtons() {
 
 int Calendar::leadDays() const {
     const int wd = Date{visYear_, visMonth_, 1}.weekday();
-    return (wd - firstWeekday_ + kColumns) % kColumns;
+    return (wd - firstWeekday() + kColumns) % kColumns;
 }
 
 std::optional<Date> Calendar::cellDate(int index) const {
@@ -317,7 +335,7 @@ bool Calendar::handleEvent(const Event& e) {
     if (!k || !k->down) return false;
     if (k->mods.ctrl || k->mods.alt || k->mods.super) return false;
     const bool shift = k->mods.shift;
-    const int intoWeek = (date_.weekday() - firstWeekday_ + kColumns) % kColumns;
+    const int intoWeek = (date_.weekday() - firstWeekday() + kColumns) % kColumns;
     Date target = date_;
     switch (k->key) {
     case Key::Left: target = date_.addDays(-1); break;
@@ -389,13 +407,15 @@ void Calendar::paintContent(Painter& p) {
     title.w = positiveOr0(title.w - 2 * kNavSize);
     if (title.w > 0 && visMonth_ >= 1 && visMonth_ <= 12) {
         opts.maxWidth = title.w;
-        const std::string text = names.months[static_cast<std::size_t>(visMonth_ - 1)] + " " + std::to_string(visYear_);
+        std::string text;
+        titleInto(text, detail::stringsOf(*this), visYear_, visMonth_);
         detail::paintText(p, *this, hs, text, title, hs.foreground, opts, Align::Center);
     }
 
     // The weekday names, from the first weekday.
     const Style& ws = partStyle(1);
     const Rect c0 = cellRect(0);
+    const int first = firstWeekday();
     for (int col = 0; col < kColumns; ++col) {
         const Rect wr{c0.x + static_cast<float>(col) * c0.w, hr.y + hr.h, c0.w, weekdayH_};
         {
@@ -405,7 +425,7 @@ void Calendar::paintContent(Painter& p) {
         const Rect in = wr.inset(ws.padding);
         if (in.w <= 0) continue;
         opts.maxWidth = in.w;
-        detail::paintText(p, *this, ws, names.weekdaysShort[static_cast<std::size_t>((firstWeekday_ + col) % kColumns)],
+        detail::paintText(p, *this, ws, names.weekdaysShort[static_cast<std::size_t>((first + col) % kColumns)],
                           in, ws.foreground, opts, Align::Center);
     }
 
@@ -474,10 +494,11 @@ std::optional<int> Calendar::focusCell() const {
 void Calendar::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.role = AccessRole::Grid;
-    if (out.name.empty()) out.name = "Calendar";  // focusable: a screen reader needs a name
-    out.value = fullName(date_);
+    const Strings& strings = detail::stringsOf(*this);
+    if (out.name.empty()) out.name = strings.get(StringId::CalendarName);  // focusable: a screen reader needs a name
+    fullNameInto(out.value, strings, date_);
     if (out.description.empty() && visMonth_ >= 1 && visMonth_ <= 12)
-        out.description = dateNames().months[static_cast<std::size_t>(visMonth_ - 1)] + " " + std::to_string(visYear_);
+        titleInto(out.description, strings, visYear_, visMonth_);
     out.rowCount = kRows;
     out.columnCount = kColumns;
 }
@@ -497,7 +518,7 @@ void Calendar::describeAccessibilityPart(int index, AccessInfo& out) const {
         out.states.disabled = true;
         return;
     }
-    out.name = fullName(*d);
+    fullNameInto(out.name, detail::stringsOf(*this), *d);
     out.states.selected = *d == date_;
     out.states.disabled = !enabled() || !selectable(*d);
     if (!out.states.disabled) out.actions.add(AccessAction::Activate);
@@ -516,7 +537,7 @@ bool Calendar::performAccessibilityPartAction(int index, AccessAction action, co
 
 // The page decides which date a cell is: another month or first weekday, another value.
 std::uint64_t Calendar::accessibilityPartsChange() const {
-    return static_cast<std::uint64_t>((visYear_ * 12 + visMonth_) * kColumns + firstWeekday_);
+    return static_cast<std::uint64_t>((visYear_ * 12 + visMonth_) * kColumns + firstWeekday());
 }
 
 namespace {

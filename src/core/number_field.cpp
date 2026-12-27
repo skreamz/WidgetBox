@@ -1,4 +1,4 @@
-// NumberField: a TextField holding a locale-free number, scrubbed by dragging; DragLabel.
+// NumberField: a TextField holding a number, scrubbed by dragging; DragLabel.
 #include "widgetbox/number_field.hpp"
 
 #include <algorithm>
@@ -11,10 +11,13 @@
 
 #include "hold_hook.hpp"
 #include "number_detail.hpp"
+#include "number_text.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -37,8 +40,8 @@ bool startsScrub(Vec2 start, Vec2 now, bool touch) {
     return dx > kDragThreshold && (!touch || dx > dy);
 }
 
-// The characters detail::evaluateExpression can read: digits, a decimal point or comma, the
-// operators and signs, parentheses, spaces and tabs, and an exponent's e or E.
+// The characters detail::evaluateExpression can read in any region: digits, a decimal point or
+// comma, the operators and signs, parentheses, spaces and tabs, and an exponent's e or E.
 bool expressionCharacter(char32_t c) {
     if (c >= U'0' && c <= U'9') return true;
     switch (c) {
@@ -61,7 +64,11 @@ bool expressionCharacter(char32_t c) {
 }  // namespace
 
 NumberField::NumberField(double value) {
-    setBaseInputFilter(expressionCharacter);
+    setBaseInputFilter([this](char32_t c) {
+        if (expressionCharacter(c)) return true;
+        std::size_t i = 0;
+        return c == detail::decodeUtf8(detail::regionOf(*this).decimalSeparator, i);
+    });
     setAutocorrect(false);  // no word suggestions for numbers (setAutocorrect(true) turns them on)
     value_ = normalize(std::isnan(value) ? 0.0 : value);
     showValue();
@@ -98,23 +105,57 @@ double NumberField::normalize(double v) const {
     return v;
 }
 
-std::string NumberField::formatted() const { return mixed_ ? std::string{} : detail::formatDecimal(value_, decimals()); }
+std::string NumberField::formatted() const {
+    return mixed_ ? std::string{} : detail::showDecimal(value_, decimals(), shownPoint_);
+}
 
 void NumberField::showValue() {
+    shownPoint_ = detail::regionOf(*this).decimalSeparator;
     shown_ = formatted();
     if (text() != shown_) TextField::setText(shown_);
     invalidatePaint();
 }
 
 void NumberField::updateShown() {
-    const bool entry = text() != shown_;
+    const bool entry = detail::NumberText::entry(*this);
+    shownPoint_ = detail::regionOf(*this).decimalSeparator;
     shown_ = formatted();
     if (!entry && text() != shown_) TextField::setText(shown_);
     invalidatePaint();
 }
 
+bool NumberField::regionOutdated() const { return shownPoint_ != detail::regionOf(*this).decimalSeparator; }
+
+void NumberField::followRegion() {
+    // Another text would end a composition: focusChanged() asks again.
+    if (!regionOutdated() || composing()) return;
+    const std::size_t from = anchor(), to = caret();
+    const std::size_t point = shown_.find(shownPoint_), length = shownPoint_.size();
+    const bool entry = detail::NumberText::entry(*this);
+    updateShown();
+    if (entry || point == std::string::npos) return;
+    // The selection stays on its digits.
+    const auto moved = [&](std::size_t at) { return at > point ? at - length + shownPoint_.size() : at; };
+    TextField::setSelection(moved(from), moved(to));
+}
+
+void NumberField::stringsChanged() {
+    TextField::stringsChanged();
+    followRegion();
+}
+
+void NumberField::arrange(Rect r) {
+    TextField::arrange(r);
+    if (regionOutdated() && !composing()) requestAfterLayout();  // made before it was in a window
+}
+
 void NumberField::applyPlaceholder() {
-    TextField::setPlaceholder(mixed_ ? std::string(kMixedPlaceholder) : placeholder_);
+    using Own = detail::OwnText;
+    // The dash shows over the app's text too, which stays the app's.
+    const bool app = Own::isAppSet(*this, Own::Placeholder);
+    Own::reclaim(*this, Own::Placeholder);
+    Own::placeholder(static_cast<TextField&>(*this), mixed_ ? std::string(kMixedPlaceholder) : placeholder_);
+    if (app) Own::appSet(*this, Own::Placeholder);
 }
 
 NumberField& NumberField::setValue(double v) {
@@ -190,11 +231,12 @@ NumberField& NumberField::setMixed(bool on) {
 }
 
 NumberField& NumberField::setText(std::string text) {
-    if (const std::optional<double> v = detail::evaluateExpression(text)) setValue(*v);
+    if (const std::optional<double> v = detail::NumberText::evaluate(*this, text)) setValue(*v);
     return *this;
 }
 
 NumberField& NumberField::setPlaceholder(std::string text) {
+    detail::OwnText::appSet(*this, detail::OwnText::Placeholder);
     placeholder_ = std::move(text);
     applyPlaceholder();
     return *this;
@@ -251,7 +293,7 @@ void NumberField::commitEntry() {
         showValue();
         return;
     }
-    const std::optional<double> r = detail::evaluateExpression(entry);
+    const std::optional<double> r = detail::NumberText::evaluate(*this, entry);
     if (!r) {
         showValue();  // reverts, with no signal but the refused commit's Error
         if (Context* c = context()) c->emitFeedback(UiFeedback::Error, this);
@@ -335,6 +377,7 @@ void NumberField::deferEnd() {
 
 void NumberField::afterLayout() {
     TextField::afterLayout();
+    followRegion();
     // A throwing handler below must not strand what is still owed: ask again.
     struct Again {
         NumberField& f;
@@ -481,6 +524,7 @@ void NumberField::focusChanged(bool gained) {
         commitOwed_ = true;
         requestAfterLayout();
     }
+    if (!gained && regionOutdated()) requestAfterLayout();  // a composition kept the old text
 }
 
 PlatformBackend::Cursor NumberField::cursor() const {

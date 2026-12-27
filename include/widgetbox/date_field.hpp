@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -22,6 +23,7 @@ namespace wb {
 class Button;
 class Calendar;
 class Popup;
+class Strings;
 class TextField;
 namespace detail {
 class DateText;
@@ -42,7 +44,8 @@ class DateCalendar;
 /// - Typing goes through the text field's edit gate, with a filter (TextField's base filter: an
 ///   app's setInputFilter on textField() can only narrow it) that keeps the digits, the
 ///   pattern's other characters and, for a pattern with MMM or MMMM, the characters of the month
-///   names in either ASCII case (dateNames() as it is at construction and at setFormat).
+///   names in either ASCII case (dateNames() as it is at construction, at setFormat and at a
+///   change of the strings or the region).
 /// - Enter (after the field's `submitted`) and focus leaving the text field (from afterLayout()
 ///   in the same update; focus changes run no user code) commit the text: empty text commits
 ///   nullopt; text that Date::parse reads with format() and that lies in the range commits that
@@ -58,21 +61,28 @@ class DateCalendar;
 ///   Calendar, the text field's accessibility Collapse, or a press outside the popup closes it
 ///   and commits nothing.
 ///
+/// The format is Context::region()'s until setFormat, which wins over every region. When the strings
+/// or the region change while the field shows, the text is written again from date(); a typed
+/// entry and a composition are kept. The date stays and no signal is emitted.
+///
 /// Invalid text: the text field and the DateField both get the reason as
 /// Widget::setInvalidReason, so both have WidgetState::Invalid (`:invalid` in theme files; the
 /// built-in themes draw the field's border in the danger colour) and the text field's
-/// accessibility description gives the reason in English: "Not a date (expected 2026-12-31)"
+/// accessibility description gives the reason, in the language of Context::strings() (it follows
+/// a change of it), in English: "Not a date (expected 2026-12-31)"
 /// (December 31 of this year as format() writes it), "Before the earliest date 2026-01-01" or
 /// "After the latest date 2026-12-31" (dates in format()). The next commit that succeeds, and
 /// setDate, setFormat and setRange, clear it. They clear only a reason the DateField set and
 /// that still holds: a reason another writer gave the text field since (a PropertyGrid refusal)
-/// stays, and a reason the app gave the DateField itself is neither replaced nor cleared.
+/// stays, and a reason the app gave the DateField itself is neither replaced nor cleared,
+/// also when it says the same.
 ///
 /// Accessibility: name the DateField as any widget (setLabeledBy, setAccessibleName or
 /// setLabel). It is a Group of that name, and the text field, which takes the focus, a TextField
-/// of the same name, else of its placeholder, else "Date"; a name or label given to textField()
+/// of the same name, else of its placeholder, else "Date" (Context::strings()); a name or label given to textField()
 /// itself wins. The text field is expandable (expanded while the popup is open), with Expand while
-/// closed and Collapse while open, as ComboBox; the button is a Button named "Choose date".
+/// closed and Collapse while open, as ComboBox; the button is a Button named "Choose date"
+/// (Context::strings()).
 ///
 /// Lifetime: the popup belongs to the window's overlay, made on the first open. Destroying the
 /// DateField removes it; moving the DateField to another window drops it (the next open makes a
@@ -84,7 +94,8 @@ public:
     /// The space between the text field and the button.
     static constexpr float kGap = 4;
 
-    /// Starts with `date` (nullopt: empty) in the format "YYYY-MM-DD".
+    /// Starts with `date` (nullopt: empty) in the format "YYYY-MM-DD", or the region's once it is
+    /// in a window and laid out.
     explicit DateField(std::optional<Date> date = std::nullopt);
     ~DateField() override;
 
@@ -93,11 +104,11 @@ public:
     DateField& setDate(std::optional<Date> d);
     /// The last committed (or set) date; nullopt while empty.
     std::optional<Date> date() const { return date_; }
-    /// The Date::format and Date::parse pattern the field shows and reads (default
-    /// "YYYY-MM-DD"). Rewrites the text from date(), clears the invalid state and rebuilds the
+    /// The Date::format and Date::parse pattern the field shows and reads, over
+    /// the region's (Region::dateFormat, "YYYY-MM-DD" by default) from then on. Rewrites the text from date(), clears the invalid state and rebuilds the
     /// typing filter. Emits nothing.
     DateField& setFormat(std::string pattern);
-    /// The pattern.
+    /// The pattern in use: setFormat's, or the region's as of the last update.
     const std::string& format() const { return format_; }
     /// The earliest and latest dates a commit accepts (nullopt: no limit), as Calendar::setRange:
     /// an invalid bound counts as none, and a minimum later than the maximum is swapped with it.
@@ -160,8 +171,14 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     /// Drops a popup left in another window.
     void windowChanged(Window* old) override;
+    /// Writes the text and the invalid reason again. A subclass that overrides it calls
+    /// DateField::stringsChanged().
+    void stringsChanged() override;
+    void afterLayout() override;
 
 private:
+    /// What is wrong with the typed text.
+    enum class Problem : std::uint8_t { Nothing, NotADate, TooEarly, TooLate };
     /// @cond WB_INTERNAL
     friend class detail::DateText;
     friend class detail::DateCalendar;
@@ -172,9 +189,15 @@ private:
     void pick(Date d);
     /// Shows `d` (already checked) in the text field and clears the invalid state.
     void show(std::optional<Date> d);
-    /// Marks the text field and the DateField invalid with `reason` (Widget::setInvalidReason);
-    /// empty: clears the reasons this DateField set, where they still hold.
-    void setInvalid(std::string reason);
+    /// Marks the text field and the DateField invalid (Widget::setInvalidReason); Nothing clears the
+    /// reasons this DateField set, where they still hold.
+    void setInvalid(Problem problem);
+    std::string reasonText(Problem problem) const;
+    /// Takes the region's format, unless the app set one.
+    void syncFormat();
+    /// Takes the strings' language, the date names and the region's format as they are now. While a
+    /// composition runs it waits: another text would end it.
+    void followRegion();
     /// Clamps `d` into the range.
     Date clampToRange(Date d) const;
     void rebuildFilter();
@@ -182,6 +205,11 @@ private:
 
     std::optional<Date> date_;
     std::string format_ = "YYYY-MM-DD";
+    bool formatSet_ = false;   ///< format_ is the app's, not the region's
+    std::string shown_;        ///< what show() last put in the text field: another text is an entry
+    bool followOwed_ = false;  ///< followRegion() waits for a composition's end
+    std::shared_ptr<const Strings> textsFrom_;  ///< the table followRegion() last read
+    Problem problem_ = Problem::Nothing;
     std::optional<Date> min_, max_;
     std::string textReason_;  ///< the invalid reason this DateField last gave its text field
     std::string selfReason_;  ///< the invalid reason this DateField last gave itself
@@ -218,7 +246,8 @@ private:
 ///   segment, the first letter of the AM or PM name (ASCII case ignored) picks that half.
 /// The keys with Ctrl, Alt or Super are left alone.
 ///
-/// Accessibility: one SpinButton node (name label(), else "Time"; value text(); description
+/// Accessibility (in the language of Context::strings(); here in English): one SpinButton node
+/// (name label(), else "Time"; value text(); description
 /// the current segment, "Hours", "Minutes", "Seconds" or "AM/PM"). Increment and Decrement step
 /// the current segment, as Up and Down.
 class TimeField : public Widget {

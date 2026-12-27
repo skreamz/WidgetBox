@@ -351,7 +351,7 @@ void Slider::describeAccessibility(AccessInfo& out) const {
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
     out.range = AccessRange{min_, max_, value_, step_};
     // The slider draws no text: the value as a NumberField shows it by default.
-    out.value = detail::formatDecimal(static_cast<double>(value_), 3);
+    out.value = detail::showDecimal(static_cast<double>(value_), 3, detail::regionOf(*this).decimalSeparator);
     if (enabled()) {
         out.actions.add(AccessAction::Increment);
         out.actions.add(AccessAction::Decrement);

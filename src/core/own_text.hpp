@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "widgetbox/context.hpp"
+#include "widgetbox/region.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/strings.hpp"
 #include "widgetbox/widget.hpp"
@@ -39,6 +40,14 @@ inline const Strings& englishStrings() {
 inline const Strings& stringsOf(const Widget& w) {
     const Context* c = w.context();
     return c ? c->strings() : englishStrings();
+}
+
+// How w writes numbers and dates for a person: as its Context's region, or the default outside a
+// window. Never for text that is saved or read back by code.
+inline const Region& regionOf(const Widget& w) {
+    static const Region standard;
+    const Context* c = w.context();
+    return c ? c->region() : standard;
 }
 
 // For a text that a widget keeps: `madeFrom`, a member beside it, is the table it was made from

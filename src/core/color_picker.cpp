@@ -11,7 +11,7 @@
 
 #include "access_format.hpp"
 #include "hold_hook.hpp"
-#include "number_detail.hpp"
+#include "number_text.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -105,12 +105,6 @@ struct ScopedFlag {
     ScopedFlag(const ScopedFlag&) = delete;
     ScopedFlag& operator=(const ScopedFlag&) = delete;
 };
-
-// The text a NumberField shows for its value (no field of the picker is mixed).
-std::string shownText(const NumberField& nf) { return detail::formatDecimal(nf.value(), nf.decimals()); }
-bool hasEntry(const NumberField& nf) { return nf.text() != shownText(nf); }
-// Drops a typed entry: the field shows its value again, so its blur has nothing to commit.
-void clearEntry(NumberField& nf) { nf.TextField::setText(shownText(nf)); }
 
 // A fraction in [0, 1] as whole percent (accessibility values).
 int percentOf(float f) { return static_cast<int>(std::lround(finite01(f) * 100.f)); }
@@ -930,12 +924,12 @@ void ColorPicker::flushEntries() {
     hexCommitOwed_ = false;
     for (int i = 0; i < 5; ++i) {
         NumberField& nf = channelField(i);
-        if (!hasEntry(nf)) continue;
+        if (!detail::NumberText::entry(nf)) continue;
         // As the field's own commit would: evaluate, normalise through setValue (which keeps the
         // entry text, P14), then show the value, so its blur has nothing left to commit.
         const double before = nf.value();
-        if (const std::optional<double> v = detail::evaluateExpression(nf.text())) nf.setValue(*v);
-        clearEntry(nf);
+        if (const std::optional<double> v = detail::NumberText::evaluate(nf, nf.text())) nf.setValue(*v);
+        detail::NumberText::dropEntry(nf);
         if (nf.value() == before) continue;
         const ScopedFlag oneShot{oneShot_};
         editBegun.emit();
@@ -949,7 +943,7 @@ void ColorPicker::discardEntries() {
     hexCommitOwed_ = false;
     showHex();
     for (int i = 0; i < 5; ++i)
-        if (NumberField& nf = channelField(i); hasEntry(nf)) clearEntry(nf);
+        if (NumberField& nf = channelField(i); detail::NumberText::entry(nf)) detail::NumberText::dropEntry(nf);
 }
 
 void ColorPicker::afterLayout() {

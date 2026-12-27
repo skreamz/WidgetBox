@@ -119,8 +119,8 @@ std::string_view trim(std::string_view s) {
 }
 
 // A size as shown: bytes below 1024, else one decimal of the largest binary unit that fits,
-// computed with integers (locale-free).
-std::string formatSize(std::uint64_t size, const Strings& strings) {
+// computed with integers (locale-free). `point` is the region's decimal separator.
+std::string formatSize(std::uint64_t size, const Strings& strings, std::string_view point) {
     if (size < 1024) return strings.format(StringId::FileSizeBytes, {{"size", std::to_string(size)}});
     static constexpr StringId kUnits[] = {StringId::FileSizeKilobytes, StringId::FileSizeMegabytes,
                                           StringId::FileSizeGigabytes, StringId::FileSizeTerabytes,
@@ -134,7 +134,7 @@ std::string formatSize(std::uint64_t size, const Strings& strings) {
     // Tenths of the unit, rounded half up: the whole part times 10 plus the rounded remainder.
     const std::uint64_t whole = size / unit, rest = size % unit;
     std::uint64_t tenths = whole * 10 + (rest / (unit / 1024) * 10 + 512) / 1024;
-    const std::string number = std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+    const std::string number = std::to_string(tenths / 10).append(point) + std::to_string(tenths % 10);
     return strings.format(kUnits[u], {{"size", number}});
 }
 
@@ -207,7 +207,7 @@ public:
         const FileInfo& e = rows[row];
         switch (column) {
         case 0: return e.name;
-        case 1: return isFolder(e) ? std::string{} : formatSize(e.size, strings_ ? *strings_ : englishStrings());
+        case 1: return isFolder(e) ? std::string{} : formatSize(e.size, strings_ ? *strings_ : englishStrings(), point_);
         case 2: return e.modified ? fs_->formatTime(*e.modified) : std::string{};
         default: return {};
         }
@@ -226,10 +226,11 @@ public:
         reset.emit();
     }
 
-    // The table is held: the model may outlive the dialog.
-    void setStrings(std::shared_ptr<const Strings> strings) {
-        if (strings == strings_) return;
+    // The table is held, the separator copied: the model may outlive the dialog.
+    void setTexts(std::shared_ptr<const Strings> strings, std::string_view point) {
+        if (strings == strings_ && point == point_) return;
         strings_ = std::move(strings);
+        point_ = point;
         if (!rows.empty()) rowsChanged.emit(0, rows.size());
     }
 
@@ -238,6 +239,7 @@ public:
 private:
     std::shared_ptr<FileSystem> fs_;
     std::shared_ptr<const Strings> strings_;  // null: English
+    std::string point_ = ".";
     std::optional<Icon> folderIcon_, fileIcon_;
 };
 
@@ -393,7 +395,8 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
         table_->setOwnTitle(ownColumns_[kNameColumn], strings.get(StringId::FileColumnName));
         table_->setOwnTitle(ownColumns_[kSizeColumn], strings.get(StringId::FileColumnSize));
         table_->setOwnTitle(ownColumns_[kModifiedColumn], strings.get(StringId::FileColumnModified));
-        model_->setStrings(context() ? context()->sharedStrings() : nullptr);
+        model_->setTexts(context() ? context()->sharedStrings() : nullptr,
+                         detail::regionOf(*this).decimalSeparator);
     });
     table_->setSelectionMode(mode == FileDialogMode::OpenMultiple ? SelectionMode::Multi : SelectionMode::Single);
     table_->onSelectionChanged(guarded([](FileDialog& d) { d.selectionToName(); }));
