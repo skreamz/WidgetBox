@@ -160,16 +160,16 @@ protected:
 
 private:
     DateField* owner() const { return dynamic_cast<DateField*>(parent()); }
-    std::string textForm() const override {
+    std::string internalTextForm() const override {
         const DateField* f = owner();
         return f ? f->format_ : std::string();
     }
-    std::string textFormNow() const override {
+    std::string internalTextFormNow() const override {
         const DateField* f = owner();
         if (!f) return {};
         return f->formatSet_ ? f->format_ : regionOf(*f).dateFormat;
     }
-    void setTextForm(const std::string& form) override {
+    void internalSetTextForm(const std::string& form) override {
         DateField* f = owner();
         if (!f || f->formatSet_ || form == f->format_) return;
         f->readIn(form);
@@ -337,7 +337,7 @@ void DateField::followRegion() {
     followOwed_ = text_->beingComposed();
     if (followOwed_) return;
     // An entry is read in the format it was typed in: 05/03 must not turn from March to May. One that
-    // replaces it whole has the region's (DateText::setTextForm).
+    // replaces it whole has the region's (DateText::internalSetTextForm).
     const bool entry = text_->text() != shown_;
     const std::string& now = detail::regionOf(*this).dateFormat;
     if (!entry) syncFormat();

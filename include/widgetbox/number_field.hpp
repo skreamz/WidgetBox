@@ -296,9 +296,9 @@ private:
     /// Writes the text with the region's separator, unless it is an entry or being composed.
     void followRegion();
     /// @cond WB_INTERNAL
-    std::string textForm() const override;
-    std::string textFormNow() const override;
-    void setTextForm(const std::string& form) override;
+    std::string internalTextForm() const override;
+    std::string internalTextFormNow() const override;
+    void internalSetTextForm(const std::string& form) override;
     /// @endcond
     /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
     void takePoint(bool entry);

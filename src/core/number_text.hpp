@@ -21,7 +21,7 @@ struct NumberText {
     // The value of its text. An entry may have the decimal separator of the region it was typed in.
     static std::optional<double> evaluate(const NumberField& f) {
         const std::string_view point = regionOf(f).decimalSeparator;
-        const std::string typed = f.textForm();
+        const std::string typed = f.internalTextForm();
         if (typed == point) return evaluateExpression(f.text(), point);
         std::string text = f.text();
         for (std::size_t at = 0; (at = text.find(typed, at)) != std::string::npos; ++at)

@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1318,6 +1319,60 @@ TEST_CASE("a date typed over an old entry is read in the new format") {
         CHECK(df.format() == "DD/MM/YYYY");
         f.key(Key::Enter);
         CHECK(df.date() == kMarch);
+    }
+    SUBCASE("an app's check that throws leaves the entry and its format") {
+        entry("05/03/2027", monthFirst);
+        const auto fails = [](auto&&) -> bool { throw std::runtime_error("check"); };
+        SUBCASE("typed, the validator") {
+            text.setValidator(fails);
+            CHECK_THROWS_WITH(f.type(typed), "check");
+        }
+        SUBCASE("typed, the filter") {
+            text.setInputFilter(fails);
+            CHECK_THROWS_WITH(f.type(typed), "check");
+        }
+        SUBCASE("set by a screen reader") {
+            text.setValidator(fails);
+            CHECK_THROWS_WITH(f.setText(text, typed), "check");
+        }
+        CHECK(df.format() == "DD/MM/YYYY");
+        text.setValidator({});
+        text.setInputFilter({});
+        CHECK(text.text() == "05/03/2027");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMarch);
+    }
+    SUBCASE("a drop that an app's check throws on leaves the format") {
+        entry("05/", monthFirst);
+        const wb::Vec2 at = text.bounds().center();
+        text.setValidator([](std::string_view) -> bool { throw std::runtime_error("check"); });
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Backspace, true, false, {}});
+        for (const auto a : {wb::OsDropAction::Begin, wb::OsDropAction::Move})
+            f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{a, at, {}});
+        f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Text, at, typed});
+        f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Complete, at, {}});
+        CHECK_THROWS_WITH(f.ctx.update(0), "check");
+        CHECK(text.text().empty());
+        CHECK(df.format() == "DD/MM/YYYY");  // until the next layout, as after any deletion
+        text.setValidator({});
+        f.frame();
+        CHECK(df.format() == "MM/DD/YYYY");
+    }
+    SUBCASE("a composition given up before the change says nothing about later text") {
+        const auto run = [&](const std::string& before, bool heard) {
+            f.retype(text, before);
+            text.selectAll();
+            f.compose("0");
+            f.compose("");
+            f.ctx.setRegion(monthFirst);
+            if (heard) f.frame();
+            f.type(typed);
+            isMarch();
+        };
+        SUBCASE("in an empty field") { run("", false); }
+        SUBCASE("in an empty field, a frame later") { run("", true); }
+        SUBCASE("over an entry") { run("05/", false); }
+        SUBCASE("over an entry, a frame later") { run("05/", true); }
     }
     SUBCASE("a part replaced is still the old entry") {
         entry("05/03/2027", monthFirst);

@@ -300,7 +300,8 @@ Widget& PropertyGrid::makeFooter(const Node& n, std::size_t index) {
         const Strings& strings = detail::stringsOf(*this);
         Button& b = area_->insert<Button>(index, strings.plural(StringId::PropertyShowMore, kArrayPage, {}));
         b.onClick([this, alive = alive_, p = n.path] {
-            if (*alive && !lost(this, alive)) showMoreElements(p);
+            // A copy: an owed commit's code may delete the button, and this function with it.
+            if (*alive && !lost(this, alive)) showMoreElements(Path(p));
         });
         b.layout().crossAlign = Align::Start;
         w = &b;
