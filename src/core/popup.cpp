@@ -89,7 +89,7 @@ public:
         }
         showRich(true);
         rich_->setRichText(copyRichText(r));
-        enterChildMode(r.plainText());
+        enterChildMode(rich_->text());
     }
     // A content widget the window just attached (it retired the one before): `name` is the
     // tooltip's label.
@@ -123,6 +123,9 @@ public:
     }
 
 protected:
+    void stringsChanged() override {
+        if (childMode_ && rich_ && rich_->visible()) setLabel(rich_->text());  // its prompts have names
+    }
     void paintContent(Painter& p) override {
         if (childMode_) return;
         paintText(p, *this, text_, bounds().inset(style().padding), style().foreground,

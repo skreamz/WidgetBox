@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "layout_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/backend.hpp"
@@ -46,15 +47,15 @@ bool before(Rect end, Rect other) {
     return end.x < other.x;
 }
 
-std::string_view labelOf(EditBar::Item i) {
+StringId labelOf(EditBar::Item i) {
     switch (i) {
-    case EditBar::Item::Cut: return "Cut";
-    case EditBar::Item::Copy: return "Copy";
-    case EditBar::Item::Paste: return "Paste";
-    case EditBar::Item::SelectAll: return "Select All";
-    case EditBar::Item::More: return "More";
+    case EditBar::Item::Cut: return StringId::EditCut;
+    case EditBar::Item::Copy: return StringId::EditCopy;
+    case EditBar::Item::Paste: return StringId::EditPaste;
+    case EditBar::Item::SelectAll: return StringId::EditSelectAll;
+    case EditBar::Item::More: break;
     }
-    return {};
+    return StringId::EditMore;
 }
 
 }  // namespace
@@ -211,15 +212,19 @@ std::span<const std::string_view> EditBar::styleParts() const {
     return kParts;
 }
 
+std::string_view EditBar::itemLabel(std::size_t i) const { return stringsOf(*this).get(labelOf(items_[i])); }
+
+std::span<const std::string_view> EditBar::itemLabels() const {
+    for (std::size_t i = 0; i < count_; ++i) labels_[i] = itemLabel(i);
+    return {labels_.data(), count_};
+}
+
 void EditBar::setItems(std::span<const Item> items) {
     const std::size_t n = std::min(items.size(), kMaxItems);
     if (n == count_ && std::equal(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(n), items_.begin()))
         return;
     count_ = n;
-    for (std::size_t i = 0; i < n; ++i) {
-        items_[i] = items[i];
-        labels_[i] = labelOf(items[i]);
-    }
+    std::copy_n(items.begin(), n, items_.begin());
     hot_ = pressed_ = pressItem_ = npos;
     invalidateLayout();
     invalidatePaint();
@@ -231,7 +236,7 @@ Size EditBar::measure(Size) {
     const Insets ip = is.padding;
     float w = pad.left + pad.right, h = 0;
     for (std::size_t i = 0; i < count_; ++i) {
-        const Size t = detail::measureText(*this, is, labels_[i], TextOptions{});
+        const Size t = detail::measureText(*this, is, itemLabel(i), TextOptions{});
         w += t.w + ip.left + ip.right;
         h = std::max(h, t.h + ip.top + ip.bottom);
     }
@@ -247,7 +252,7 @@ void EditBar::arrange(Rect r) {
     const float itemH = std::max(0.f, r.h - pad.top - pad.bottom);
     float x = r.x + pad.left;
     for (std::size_t i = 0; i < count_; ++i) {
-        const float w = detail::measureText(*this, is, labels_[i], TextOptions{}).w + ip.left + ip.right;
+        const float w = detail::measureText(*this, is, itemLabel(i), TextOptions{}).w + ip.left + ip.right;
         rects_[i] = {x, r.y + pad.top, w, itemH};
         x += w + kSeparatorWidth;
     }
@@ -273,7 +278,7 @@ void EditBar::paintContent(Painter& p) {
         if (lit) st = &litOwned.emplace(resolvePartIn(theme(), restState | (i == pressed_ ? WidgetState::Pressed : WidgetState::Hovered), 0));
         const Rect box = rects_[i];
         detail::paintSkinOrFill(p, *this, 1, box, *st, st->radius);
-        paintText(p, *this, *st, labels_[i], box, st->foreground, TextOptions{}, Align::Center);
+        paintText(p, *this, *st, itemLabel(i), box, st->foreground, TextOptions{}, Align::Center);
         if (i + 1 < count_) {
             const Rect line{box.x + box.w, box.y, kSeparatorWidth, box.h};
             detail::paintSkinOrFill(p, *this, 2, line, sep, 0);
@@ -483,7 +488,7 @@ void TouchSelection::fillBar() {
 void TouchSelection::placeBar() {
     if (!bar_) return;
     Window* win = host_.hostWidget().window();
-    if (!barWanted_ || dragging() || mode_ == Mode::Off || !win || bar_->itemLabels().empty() || scrollMoving()) {
+    if (!barWanted_ || dragging() || mode_ == Mode::Off || !win || bar_->items().empty() || scrollMoving()) {
         if (bar_->isOpen()) bar_->close();
         return;
     }

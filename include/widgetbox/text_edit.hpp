@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -100,6 +101,10 @@ struct TextEditStats {
 /// and focuses it; Escape closes the bar (focus returns to the TextEdit). A press on the bar's
 /// background is consumed (it never reaches the text). Editing the find text searches after
 /// TextEdit::kFindDebounceSeconds; a toggle searches at once.
+///
+/// The texts are the library's (Context::strings) and follow a change of them. One that the app
+/// sets itself (the placeholder of findField(), a button's tooltip) stays as the app set it; the
+/// status is written again whenever the search or the selection changes.
 class TextFindBar : public Widget {
 public:
     /// Only TextEdit can make one, so only TextEdit can build its find bar.
@@ -133,6 +138,8 @@ public:
 protected:
     /// Accessibility: a Toolbar named "Find" (unless it has a label).
     void describeAccessibility(AccessInfo& out) const override;
+    void stringsChanged() override;
+    void afterLayout() override;
 
 private:
     friend class TextEdit;
@@ -143,6 +150,10 @@ private:
     SearchOptions options() const;
     /// Whether the status row fits at the end of the find row at this content width.
     bool navInline(float contentWidth);
+    /// Words the fields and buttons from Context::strings, but not what the app worded itself.
+    void refreshTexts();
+    /// Whether they were worded from other strings, or for other modifiers.
+    bool textsOutdated() const;
 
     TextEdit& owner_;
     Row* findRow_ = nullptr;
@@ -153,6 +164,11 @@ private:
     Label* status_ = nullptr;
     Button* toggles_[3] = {nullptr, nullptr, nullptr};  ///< case, whole word, regex
     bool replaceShown_ = false;
+    enum ButtonIndex : std::size_t { Close, Previous, Next, Replace, ReplaceAll, ButtonCount };
+    std::array<Button*, ButtonCount> buttons_{};  ///< null for one that was removed
+    std::array<ScopedConnection, ButtonCount> buttonGone_;
+    std::shared_ptr<const Strings> textsFrom_;  ///< the strings the texts were made from
+    bool textsApple_ = false;                   ///< and the modifiers
 };
 
 /// A multi-line text editor over a TextDocument (typeName "TextEdit", Role::TextEdit). It is a

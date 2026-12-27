@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -70,27 +71,29 @@ void ToolButton::commandRemoved() {
 }
 
 void ToolButton::refreshTooltip() {
-    // A tooltip that is not the one last built from the command was set by the user.
-    if (userTooltip_ || tooltip() != autoTooltip_) {
-        userTooltip_ = true;
-        return;
-    }
-    if (!command_) return;
+    if (!command_ || detail::OwnText::isAppSet(*this, detail::OwnText::Tooltip)) return;
+    const Strings& strings = detail::stringsOf(*this);
     tooltipApple_ = appleOf(*this);
+    detail::noteTable(tooltipFrom_, *this);
     std::string t = command_->plainLabel();
-    if (const auto& s = command_->shortcut()) t += " (" + s->text(tooltipApple_) + ")";
-    autoTooltip_ = t;
-    Widget::setTooltip(std::move(t));
+    if (const auto& s = command_->shortcut())
+        t = strings.format(StringId::ToolbarTip, {{"name", t}, {"shortcut", s->text(tooltipApple_, strings)}});
+    detail::OwnText::tooltip(*this, std::move(t));
 }
 
+bool ToolButton::tooltipOutdated() const {
+    return command_ && !detail::OwnText::isAppSet(*this, detail::OwnText::Tooltip) &&
+           (appleOf(*this) != tooltipApple_ || detail::textOutdated(tooltipFrom_, *this));
+}
+
+void ToolButton::stringsChanged() { refreshTooltip(); }
+
 ToolButton& ToolButton::setTooltip(std::string text) {
-    userTooltip_ = true;
     Widget::setTooltip(std::move(text));
     return *this;
 }
 
 ToolButton& ToolButton::setTooltip(RichText text) {
-    userTooltip_ = true;
     Widget::setTooltip(std::move(text));
     return *this;
 }
@@ -123,15 +126,15 @@ Size ToolButton::measure(Size) {
 }
 
 // The tooltip's shortcut text depends on the context's appleModifiers(), which has no change
-// signal and is unknown while the button is built: a layout that finds it changed rebuilds the
-// tooltip right after the layout (arrange runs no code that could change the tree).
+// signal, and both it and the strings are unknown while the button is built: a layout that finds
+// one changed rebuilds the tooltip right after the layout (arrange runs no code that could change the tree).
 void ToolButton::arrange(Rect r) {
     Widget::arrange(r);
-    if (!userTooltip_ && command_ && appleOf(*this) != tooltipApple_) requestAfterLayout();
+    if (tooltipOutdated()) requestAfterLayout();
 }
 
 void ToolButton::afterLayout() {
-    if (command_ && appleOf(*this) != tooltipApple_) refreshTooltip();
+    if (tooltipOutdated()) refreshTooltip();
 }
 
 void ToolButton::activate() {
@@ -190,7 +193,13 @@ namespace {
 constexpr float kChevronSize = 16;  // the measured content (the toolbar makes it a square)
 }  // namespace
 
-ToolbarOverflow::ToolbarOverflow(Passkey) { Widget::setTooltip("More"); }
+ToolbarOverflow::ToolbarOverflow(Passkey) {
+    detail::OwnText::tooltip(*this, detail::englishStrings().get(StringId::ToolbarMore));
+}
+
+void ToolbarOverflow::stringsChanged() {
+    detail::OwnText::tooltip(*this, detail::stringsOf(*this).get(StringId::ToolbarMore));
+}
 
 Toolbar* ToolbarOverflow::toolbar() const { return dynamic_cast<Toolbar*>(parent()); }
 
@@ -438,6 +447,7 @@ void Toolbar::afterLayout() {
     if (removalPendingFor(*this)) return;
     if (!overflow_) {
         overflow_ = &add<ToolbarOverflow>(ToolbarOverflow::Passkey{});
+        overflow_->stringsChanged();  // in the Context's language from the start
         overflowGone_ = overflow_->destroyed.connect([this] {
             overflow_ = nullptr;
             overflowGone_.disconnect();

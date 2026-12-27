@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,6 +12,8 @@
 #include "widgetbox/widget.hpp"
 
 namespace wb {
+
+class Strings;
 
 /// @addtogroup game
 /// @{
@@ -27,8 +30,9 @@ namespace wb {
 ///   and palette.text content (text in the widget's font, shapes drawn by the Painter). Nothing
 ///   without a button.
 /// - KeyboardMouse: the theme's icon for the key, else a keycap (a rounded rect with the
-///   shortcut's display text). Nothing without a key.
+///   shortcut's display text, its names from Context::strings). Nothing without a key.
 /// - Touch: the theme's icon for (Touch, button), else nothing.
+/// A built-in glyph's word ("Menu", "Options") and the spoken names are from Context::strings too.
 /// Theme icons are stretched over a square and tinted by the style's markTint (they are marks).
 ///
 /// The names are positions: A is the south button in every family (a PlayStation prompt for A
@@ -100,6 +104,7 @@ private:
     mutable std::string keyText_;  ///< the keycap's text, for keyTextFor_ and keyTextApple_
     mutable int keyTextApple_ = -1;
     mutable Shortcut keyTextFor_;  ///< the shortcut keyText_ was built from
+    mutable std::shared_ptr<const Strings> keyTextFrom_;  ///< and the texts it was built with
 };
 
 /// @}

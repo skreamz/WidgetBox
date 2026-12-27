@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -35,6 +36,14 @@ std::string problem(std::string_view line) {
 }
 
 bool has(const std::string& text, std::string_view part) { return text.find(part) != std::string::npos; }
+
+// Every id but these, in order: what is still English after they were set.
+std::vector<StringId> allBut(const std::vector<StringId>& set) {
+    std::vector<StringId> out;
+    for (const StringId id : Strings::all())
+        if (std::ranges::find(set, id) == set.end()) out.push_back(id);
+    return out;
+}
 
 }  // namespace
 
@@ -77,7 +86,8 @@ TEST_CASE("strings file: texts, forms, escapes and comments") {
     CHECK(r.strings.get(StringId::EditCut) == "Wytnij");
     CHECK(r.strings.get(StringId::EditCopy) == "a \"b\" \\ \n \U0001F600\u00e9");
     CHECK(r.strings.get(StringId::EditPaste).empty());
-    CHECK(r.strings.missing() == std::vector{StringId::EditSelectAll});
+    CHECK(r.strings.missing() == allBut({StringId::EditCut, StringId::EditCopy, StringId::EditPaste,
+                                           StringId::FindResults}));
     CHECK(r.strings.plural(StringId::FindResults, 1, {}) == "1 wynik");
     CHECK(r.strings.plural(StringId::FindResults, 22, {}) == "22 wyniki");
     CHECK(r.strings.plural(StringId::FindResults, 5, {}) == "5 wynik\u00f3w");
@@ -110,8 +120,7 @@ TEST_CASE("strings file: reports each bad line") {
     CHECK(has(r.diagnostics[6].message, "line 1"));
     CHECK(r.strings.get(StringId::EditCut) == "D\u00e9couper");
     CHECK(r.strings.get(StringId::EditPaste) == "Coller");
-    CHECK(r.strings.missing() ==
-          std::vector{StringId::EditCopy, StringId::EditSelectAll, StringId::FindResults});
+    CHECK(r.strings.missing() == allBut({StringId::EditCut, StringId::EditPaste}));
     CHECK(wb::StringsDiagnostic{"a", 0, "b"}.format() == "a: error: b");
 }
 

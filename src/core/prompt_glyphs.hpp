@@ -10,7 +10,9 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/shortcut.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -26,7 +28,9 @@ struct PromptGlyph {
 };
 
 // The glyph for `button` in a gamepad family (KeyboardMouse and Touch count as Gamepad).
-PromptGlyph promptGlyph(InputFamily family, GamepadButton button);
+// Its text is from `strings` where it is a word ("Menu"), and good as long as that table is; what
+// is a sign printed on the button ("LB", "R2", "PS", "+") is the same in every language.
+PromptGlyph promptGlyph(const Strings& strings, InputFamily family, GamepadButton button);
 
 // Draws the glyph's plate (circle or pill) and rim, and its content, in `box`.
 // `text` is called for a Text glyph with the content box and the text colour.
@@ -46,8 +50,9 @@ struct PromptShown {
     PromptGlyph glyph{};              // Glyph
     InputFamily family = InputFamily::Gamepad;
 };
-PromptShown resolvePrompt(const Theme& theme, InputFamily family, const std::optional<GamepadButton>& button,
-                          const std::optional<Shortcut>& key);
+// The glyph's text is from `strings` (see promptGlyph): resolve it again for each use.
+PromptShown resolvePrompt(const Theme& theme, const Strings& strings, InputFamily family,
+                          const std::optional<GamepadButton>& button, const std::optional<Shortcut>& key);
 
 // The icon's width at height `h`: h for a theme icon or a round glyph; a pill glyph or a keycap
 // (whose text is `keyText`) fits its text in `font` plus padding, at least h. 0 for Nothing.
@@ -59,8 +64,11 @@ void paintPromptIcon(Painter& p, const Widget& w, const Style& font, const Promp
                      Rect box);
 
 // The name of `button` as `family` shows it ("A", "Cross", "D-pad Up"); KeyboardMouse and Touch
-// name it as the generic gamepad does. Assigned to `out` (which keeps its capacity).
-void promptButtonName(InputFamily family, GamepadButton button, std::string& out);
+// name it as the generic gamepad does. In the language of `strings`. Assigned to `out` (which keeps its capacity).
+void promptButtonName(const Strings& strings, InputFamily family, GamepadButton button, std::string& out);
+
+// RichText::plainText with the prompts' names from `strings`.
+std::string plainText(const RichText& text, const Strings& strings);
 
 template <class DrawText>
 void paintPromptGlyph(Painter& p, const ThemeTokens& tk, Rect box, const PromptGlyph& g, DrawText&& drawText) {

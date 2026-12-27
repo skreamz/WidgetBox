@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -34,6 +35,14 @@ std::string forms(std::string_view language, std::initializer_list<std::uint64_t
 }
 
 bool isKeyByte(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.'; }
+
+// Every id but these, in order: what is still English after they were set.
+std::vector<StringId> allBut(const std::vector<StringId>& set) {
+    std::vector<StringId> out;
+    for (const StringId id : Strings::all())
+        if (std::ranges::find(set, id) == set.end()) out.push_back(id);
+    return out;
+}
 
 }  // namespace
 
@@ -75,7 +84,7 @@ TEST_CASE("strings: a new Strings is English and set replaces one text") {
     CHECK_FALSE(s.set(StringId::EditCut, "Cut"));  // the English text counts as set
     CHECK(s.get(StringId::EditSelectAll) == "Tout s\u00e9lectionner");
     CHECK(s.get(StringId::EditCopy) == "Copy");
-    CHECK(s.missing() == std::vector{StringId::EditCopy, StringId::EditPaste, StringId::FindResults});
+    CHECK(s.missing() == allBut({StringId::EditSelectAll, StringId::EditCut}));
 
     const Strings copy = s;
     CHECK_FALSE(s.set(StringId::EditSelectAll, ""));  // empty is allowed

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -12,6 +13,8 @@
 #include "widgetbox/widgets.hpp"
 
 namespace wb {
+
+class Strings;
 
 /// @addtogroup editor
 /// @{
@@ -32,9 +35,9 @@ class Toolbar;
 /// monochrome; the text sits right of it with a gap of 4. The pair is centred in the content box.
 ///
 /// The tooltip is the command's plainLabel(), plus the shortcut text in parentheses when it has
-/// a shortcut ("Save (Ctrl+S)", Shortcut::text with the context's appleModifiers()). It follows
-/// the command until the user sets a tooltip (through this class or Widget::setTooltip), which
-/// then wins.
+/// a shortcut ("Save (Ctrl+S)", Shortcut::text with the context's appleModifiers() and strings()).
+/// It follows the command and the strings until the user sets a tooltip (through this class or
+/// Widget::setTooltip), which then wins, also when it says the same.
 ///
 /// In a Toolbar, only the toolbar's current item is a Tab stop (Widget::skipsTab).
 class ToolButton : public Widget {
@@ -75,6 +78,7 @@ protected:
     void focusChanged(bool gained) override;
     bool skipsTab() const override;
     void afterLayout() override;
+    void stringsChanged() override;
 
 private:
     friend class Toolbar;
@@ -84,6 +88,8 @@ private:
     void commandRemoved();
     /// Rebuilds the command's tooltip, unless the user set one.
     void refreshTooltip();
+    /// Whether the command's tooltip was built for other modifiers or in other texts.
+    bool tooltipOutdated() const;
     /// The icon's size, sanitised (0 without an icon).
     Size iconSize() const;
     /// Whether the text is shown.
@@ -95,14 +101,13 @@ private:
     std::optional<Icon> icon_;
     bool showText_ = false;
     bool current_ = false;      ///< the toolbar's Tab stop: the button focused last
-    bool userTooltip_ = false;  ///< the user set the tooltip
     bool tooltipApple_ = false; ///< the appleModifiers() the command's tooltip was built with
-    std::string autoTooltip_;   ///< the tooltip last built from the command
+    std::shared_ptr<const Strings> tooltipFrom_;  ///< and the texts it was built with
 };
 
 /// The button a Toolbar shows at the end of its line when its items do not all fit; it opens
 /// the toolbar's overflow menu. Created only by the Toolbar. typeName "ToolbarOverflow",
-/// Role::ToolButton, focusable, tooltip "More"; styled by the ToolButton rules' twins
+/// Role::ToolButton, focusable, tooltip "More" (from Context::strings); styled by the ToolButton rules' twins
 /// ("ToolbarOverflow", base, hover, pressed, disabled). It draws a chevron (two arrowheads
 /// pointing along the toolbar) in the foreground colour. A click, or Enter, Space, gamepad A or
 /// Down (Right in a vertical toolbar) while it has focus, opens the menu (from the keyboard: on
@@ -146,8 +151,10 @@ protected:
     void activate() override;
     void paintContent(Painter& p) override;
     bool skipsTab() const override;
+    void stringsChanged() override;
 
 private:
+    friend class Toolbar;
     /// The Toolbar it is a direct child of, or null.
     Toolbar* toolbar() const;
 };

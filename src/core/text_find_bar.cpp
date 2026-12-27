@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "own_text.hpp"
 #include "text_edit_detail.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -105,18 +106,24 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     findRow_->setSpacing(kGap);
     auto& find = findRow_->add<detail::FindField>();
     find_ = &find;
-    find.setPlaceholder("Find");
     find.setInputKind(TextInputKind::Search);  // a phone shows its search keyboard; Replace stays Text
     find.layout().stretch = 1;
-    const char* const toggleText[3] = {"Aa", "W", ".*"};
-    const char* const toggleTip[3] = {"Match case (Alt+C)", "Whole word (Alt+W)", "Regular expression (Alt+R)"};
     for (int i = 0; i < 3; ++i) {
-        auto& t = findRow_->add<detail::FindToggle>(toggleText[i]);
-        t.setTooltip(toggleTip[i]);
+        auto& t = findRow_->add<detail::FindToggle>(i == 2 ? ".*" : "");
         t.onClick([&d] { d.applyBarPattern(); });
         toggles_[i] = &t;
     }
-    findRow_->add<Button>("\u00D7").setTooltip("Close (Escape)").onClick([this] { owner_.closeFind(); });
+    // The other buttons, forgotten when the app takes one out. refreshTexts() words them all.
+    const auto button = [this](Row& row, ButtonIndex i, std::string text) -> Button& {
+        Button& b = row.add<Button>(std::move(text));
+        buttons_[i] = &b;
+        buttonGone_[i] = b.destroyed.connect([this, i] {
+            buttons_[i] = nullptr;
+            buttonGone_[i].disconnect();
+        });
+        return b;
+    };
+    button(*findRow_, Close, "\u00D7").onClick([this] { owner_.closeFind(); });
 
     navRow_ = &add<Row>();
     navRow_->setSpacing(kGap);
@@ -124,29 +131,21 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     status_->layout().stretch = 1;
     status_->layout().minSize.w = kStatusMinWidth;
     status_->layout().crossAlign = Align::Center;
-    navRow_->add<Button>("\u2191")
-        .setTooltip("Previous match (Shift+Enter)")
-        .onClick(act([](TextEdit::Impl& e) { e.findStep(false); }));
-    navRow_->add<Button>("\u2193")
-        .setTooltip("Next match (Enter)")
-        .onClick(act([](TextEdit::Impl& e) { e.findStep(true); }));
+    button(*navRow_, Previous, "\u2191").onClick(act([](TextEdit::Impl& e) { e.findStep(false); }));
+    button(*navRow_, Next, "\u2193").onClick(act([](TextEdit::Impl& e) { e.findStep(true); }));
 
     replaceRow_ = &add<Row>();
     replaceRow_->setSpacing(kGap);
     auto& replace = replaceRow_->add<detail::FindField>();
     replace_ = &replace;
-    replace.setPlaceholder("Replace");
     replace.layout().stretch = 1;
-    replaceRow_->add<Button>("Replace")
-        .setTooltip("Replace (Enter)")
-        .onClick(act([this](TextEdit::Impl& e) { e.replaceCurrent(replace_->text()); }));
-    replaceRow_->add<Button>("Replace All")
-        .setTooltip("Replace all (Ctrl+Alt+Enter)")
-        .onClick(act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); }));
+    button(*replaceRow_, Replace, {}).onClick(act([this](TextEdit::Impl& e) { e.replaceCurrent(replace_->text()); }));
+    button(*replaceRow_, ReplaceAll, {}).onClick(act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); }));
     replaceRow_->setVisible(false, Transition::Immediate);
+    refreshTexts();
 
     find.onChange([&d](const std::string&) {
-        d.find.note.clear();
+        d.find.replaced.reset();
         Context* c = d.self.context();
         if (!c) return;
         // Debounced: the pattern is applied once the edits pause.
@@ -192,10 +191,57 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
 
 TextFindBar::~TextFindBar() = default;
 
+namespace {
+bool appleOf(const Widget& w) {
+    const Context* c = w.context();
+    return c && c->appleModifiers();
+}
+}  // namespace
+
+// The editor's Context is used: this bar is in none yet while it is built.
+void TextFindBar::refreshTexts() {
+    using Own = detail::OwnText;
+    const Strings& strings = detail::stringsOf(owner_);
+    detail::noteTable(textsFrom_, owner_);
+    textsApple_ = appleOf(owner_);
+    const auto tip = [&](Widget* w, StringId id, const Shortcut& key) {
+        if (w) Own::tooltip(*w, strings.format(id, {{"shortcut", key.text(textsApple_, strings)}}));
+    };
+    Own::placeholder(*find_, strings.get(StringId::FindPlaceholder));
+    Own::placeholder(*replace_, strings.get(StringId::FindReplacePlaceholder));
+    Own::text(*toggles_[0], strings.get(StringId::FindMatchCase));
+    Own::text(*toggles_[1], strings.get(StringId::FindWholeWord));
+    if (Button* b = buttons_[Replace]) Own::text(*b, strings.get(StringId::FindReplace));
+    if (Button* b = buttons_[ReplaceAll]) Own::text(*b, strings.get(StringId::FindReplaceAll));
+    tip(toggles_[0], StringId::FindMatchCaseTip, {.key = Key::C, .alt = true});
+    tip(toggles_[1], StringId::FindWholeWordTip, {.key = Key::W, .alt = true});
+    tip(toggles_[2], StringId::FindRegexTip, {.key = Key::R, .alt = true});
+    tip(buttons_[Close], StringId::FindCloseTip, {.key = Key::Escape});
+    tip(buttons_[Previous], StringId::FindPreviousTip, {.key = Key::Enter, .shift = true});
+    tip(buttons_[Next], StringId::FindNextTip, {.key = Key::Enter});
+    tip(buttons_[Replace], StringId::FindReplaceTip, {.key = Key::Enter});
+    tip(buttons_[ReplaceAll], StringId::FindReplaceAllTip, {.key = Key::Enter, .primary = true, .alt = true});
+}
+
+bool TextFindBar::textsOutdated() const {
+    return detail::textOutdated(textsFrom_, owner_) || appleOf(owner_) != textsApple_;
+}
+
+void TextFindBar::stringsChanged() {
+    refreshTexts();
+    if (!detail::OwnText::isAppSet(*status_, detail::OwnText::Text)) owner_.impl_->refreshStatus();
+}
+
+// A layout found the texts outdated: the bar was built before its editor was in a window, or
+// appleModifiers() (which has no signal) changed.
+void TextFindBar::afterLayout() {
+    if (textsOutdated()) stringsChanged();
+}
+
 void TextFindBar::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.role = AccessRole::Toolbar;
-    if (out.name.empty()) out.name = "Find";
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::FindName);
 }
 
 void TextFindBar::showReplace(bool on) {
@@ -241,6 +287,7 @@ Size TextFindBar::measure(Size available) {
 
 void TextFindBar::arrange(Rect r) {
     Widget::arrange(r);
+    if (textsOutdated()) requestAfterLayout();  // no texts change during a layout
     const Rect box = r.inset(style().padding);
     const Size a = findRow_->measureCached({kInf, kInf});
     const Size n = navRow_->measureCached({kInf, kInf});
@@ -357,7 +404,7 @@ void TextEdit::Impl::findRestart() {
 
 void TextEdit::Impl::setPattern(std::string text, SearchOptions options) {
     find.pattern = SearchPattern(text, options);
-    find.note.clear();
+    find.replaced.reset();
     findRestart();
 }
 
@@ -592,7 +639,7 @@ bool TextEdit::Impl::findStep(bool forward) {
     flushFind();
     const SearchPattern& p = find.pattern;
     if (!p.valid() || p.empty()) return false;
-    find.note.clear();
+    find.replaced.reset();
     find.offList.reset();
     const TextRange sel = sels[primary].range();
     std::vector<TextRange>& ms = find.matches;
@@ -659,7 +706,7 @@ bool TextEdit::Impl::replaceCurrent(std::string_view replacement) {
     if (find.debounceTimer != TimerId::Invalid) applyBarPattern();
     const SearchPattern& p = find.pattern;
     if (!p.valid() || p.empty()) return false;
-    find.note.clear();
+    find.replaced.reset();
     const TextRange r = sels[primary].range();
     bool current = !r.empty() && r.start.line == r.end.line;
     if (current && find.active) {
@@ -725,7 +772,7 @@ std::size_t TextEdit::Impl::replaceAll(std::string_view replacement) {
         if (!edit(std::move(edits), EditMerge::Never, false) && rejectedPending) count = 0;  // refused
         rejectedPending = rejectedPending || owed;
     }
-    find.note = "Replaced " + std::to_string(count) + (all.complete ? "" : " (search stopped early)");
+    find.replaced = Find::Replaced{count, all.complete};
     findRestart();
     return count;
 }
@@ -735,22 +782,27 @@ void TextEdit::Impl::refreshStatus() {
     const SearchPattern& p = find.pattern;
     std::string text;
     bool error = false;
-    if (!find.note.empty()) {
-        text = find.note;
+    const Strings& strings = detail::stringsOf(self);
+    if (find.replaced) {
+        text = strings.plural(find.replaced->complete ? StringId::FindReplaced : StringId::FindReplacedStopped,
+                              find.replaced->count, {});
     } else if (!p.valid()) {
-        text = p.error();
+        text = detail::searchErrorText(p, strings);
         error = true;
     } else if (find.active && !p.empty()) {
         const std::size_t n = find.matches.size();
         const bool done = searchDone();
         const std::string count = std::to_string(n) + (done ? "" : "+");
-        if (const auto cur = currentMatch()) text = std::to_string(*cur + 1) + " of " + count;
-        else if (find.offList && *find.offList == sels[primary].range()) text = "? of " + count;
-        else if (n == 0 && done) text = "No results";
-        else text = count + (n == 1 && done ? " result" : " results");
+        if (const auto cur = currentMatch())
+            text = strings.format(StringId::FindPosition, {{"current", std::to_string(*cur + 1)}, {"count", count}});
+        else if (find.offList && *find.offList == sels[primary].range())
+            text = strings.format(StringId::FindPositionUnknown, {{"count", count}});
+        else if (n == 0 && done) text = strings.get(StringId::FindNoResults);
+        else text = strings.plural(done ? StringId::FindResults : StringId::FindResultsSoFar, n, {{"count", count}});
     }
     Label& status = *find.bar->status_;
-    status.setText(std::move(text));
+    detail::OwnText::reclaim(status, detail::OwnText::Text);  // the bar writes it, over what an app set
+    detail::OwnText::text(status, std::move(text));
     const std::string tag = error ? "find-error" : "";
     if (status.tag() != tag) status.setTag(tag);
 }
@@ -810,7 +862,7 @@ TextEdit& TextEdit::closeFind() {
     }
     d.find.active = false;
     d.cancelFindTimers();
-    d.find.note.clear();
+    d.find.replaced.reset();
     d.findRestart();
     invalidateLayout();
     return *this;

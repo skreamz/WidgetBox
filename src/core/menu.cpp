@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "menu_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
@@ -145,6 +146,17 @@ void MenuItem::setMarkup(const std::string& markup) {
     invalidatePaint();
 }
 
+MenuItem& detail::OwnMenuItem::add(Menu& menu, StringId text, std::function<void()> fn,
+                                   std::optional<Shortcut> shown) {
+    MenuItem& item = menu.addAction(stringsOf(menu).get(text), std::move(fn), shown);
+    item.ownText_ = text;
+    return item;
+}
+
+void MenuItem::stringsChanged() {
+    if (ownText_) setMarkup(detail::stringsOf(*this).get(*ownText_));
+}
+
 void MenuItem::syncCommand() {
     Command* c = command_;
     if (!c) return;
@@ -190,7 +202,7 @@ void MenuItem::setEnabledInMenu(bool on) {
 std::string MenuItem::shortcutText() const {
     if (!shown_) return {};
     const Context* c = context();
-    return shown_->text(c && c->appleModifiers());
+    return shown_->text(c && c->appleModifiers(), detail::stringsOf(*this));
 }
 
 Menu* MenuItem::menu() const {
@@ -806,7 +818,7 @@ void Menu::describeAccessibility(AccessInfo& out) const {
         for (const auto& c : parent->list_->children())
             if (const auto* it = dynamic_cast<const MenuItem*>(c.get()); it && it->submenu() == this) out.name = it->text();
     }
-    if (out.name.empty()) out.name = "Menu";
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::MenuName);
 }
 
 void Menu::openChanged() {

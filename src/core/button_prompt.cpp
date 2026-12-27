@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -117,15 +118,17 @@ void ButtonPrompt::refresh() {
 }
 
 ButtonPrompt::Shown ButtonPrompt::resolve() const {
-    Shown s{detail::resolvePrompt(theme(), shownFamily(), button_, key_)};
+    Shown s{detail::resolvePrompt(theme(), detail::stringsOf(*this), shownFamily(), button_, key_)};
     if (s.kind == Shown::Kind::Keycap) refreshKeyText();
     return s;
 }
 
 void ButtonPrompt::refreshKeyText() const {
     const bool apple = context() && context()->appleModifiers();
-    if (keyTextApple_ != static_cast<int>(apple) || keyTextFor_ != *key_) {
-        keyText_ = key_->text(apple);
+    if (keyTextApple_ != static_cast<int>(apple) || keyTextFor_ != *key_ ||
+        detail::textOutdated(keyTextFrom_, *this)) {
+        keyText_ = key_->text(apple, detail::stringsOf(*this));
+        detail::noteTable(keyTextFrom_, *this);
         keyTextApple_ = static_cast<int>(apple);
         keyTextFor_ = *key_;
     }
@@ -155,7 +158,7 @@ void ButtonPrompt::accessibleNameInto(std::string& out) const {
             return;
         }
         [[fallthrough]];
-    case Shown::Kind::Glyph: detail::promptButtonName(s.family, *button_, out); return;
+    case Shown::Kind::Glyph: detail::promptButtonName(detail::stringsOf(*this), s.family, *button_, out); return;
     }
 }
 

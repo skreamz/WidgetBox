@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "input_gate.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "text_drag.hpp"
 #include "text_segment.hpp"
@@ -257,6 +258,7 @@ TextInputOptions TextField::textInputOptions() const {
 }
 
 TextField& TextField::setPlaceholder(std::string text) {
+    detail::OwnText::appSet(*this, detail::OwnText::Placeholder);
     placeholder_ = std::move(text);
     invalidatePaint();
     return *this;

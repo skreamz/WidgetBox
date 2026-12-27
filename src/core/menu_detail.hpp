@@ -1,10 +1,19 @@
 #pragma once
 // Internal helpers shared by Menu and MenuBar (not installed).
 #include <cstddef>
+#include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "widgetbox/event.hpp"
+#include "widgetbox/shortcut.hpp"
+#include "widgetbox/strings.hpp"
+
+namespace wb {
+class Menu;
+class MenuItem;
+}  // namespace wb
 
 namespace wb::detail {
 
@@ -17,6 +26,15 @@ struct MenuMarkup {
     char32_t mnemonic = 0;                       // as written (0 for none)
 };
 MenuMarkup parseMenuMarkup(std::string_view markup);
+
+// Menu items whose labels are the library's own.
+struct OwnMenuItem {
+    // Menu::addAction with a text of the library, whose markup gives the mnemonic. The item follows
+    // Context::strings, also while its menu is open. An app cannot change an item's label, so this
+    // one never holds the app's text.
+    static MenuItem& add(Menu& menu, StringId text, std::function<void()> fn,
+                         std::optional<Shortcut> shown = std::nullopt);
+};
 
 // ASCII lower case; other characters unchanged.
 char32_t lowerAscii(char32_t c);

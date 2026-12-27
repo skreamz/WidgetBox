@@ -15,6 +15,8 @@
 
 #include "animation_detail.hpp"
 #include "focus_nav.hpp"
+#include "own_text.hpp"
+#include "prompt_glyphs.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -560,7 +562,16 @@ Widget& Widget::setContextMenu(Menu* m) {
     return *this;
 }
 
+const std::string& Widget::tooltip() const {
+    if (const RichText* r = richTooltip(); r && detail::textOutdated(tooltipExtras_->madeFrom, *this)) {
+        tooltip_ = detail::plainText(*r, detail::stringsOf(*this));
+        detail::noteTable(tooltipExtras_->madeFrom, *this);
+    }
+    return tooltip_;
+}
+
 Widget& Widget::setTooltip(std::string text) {
+    detail::OwnText::appSet(*this, detail::OwnText::Tooltip);
     if (text == tooltip_ && !richTooltip()) return *this;
     tooltip_ = std::move(text);
     if (tooltipExtras_) tooltipExtras_->rich.reset();
@@ -570,9 +581,11 @@ Widget& Widget::setTooltip(std::string text) {
 
 Widget& Widget::setTooltip(RichText text) {
     if (text.items.empty()) return setTooltip(std::string{});
+    detail::OwnText::appSet(*this, detail::OwnText::Tooltip);
     if (const RichText* r = richTooltip(); r && *r == text) return *this;
     if (!tooltipExtras_) tooltipExtras_ = std::make_unique<TooltipExtras>();
-    tooltip_ = text.plainText();
+    tooltip_ = detail::plainText(text, detail::stringsOf(*this));
+    detail::noteTable(tooltipExtras_->madeFrom, *this);
     tooltipExtras_->rich = std::move(text);
     ownTooltipChanged();
     return *this;

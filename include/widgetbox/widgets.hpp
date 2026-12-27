@@ -76,8 +76,9 @@ public:
     /// Relayouts and repaints when the text changes; does nothing when it equals text() (unless
     /// rich text is set, which it clears).
     Label& setText(std::string t);
-    /// The text: with rich text set, its RichText::plainText() (what screen readers read).
-    const std::string& text() const { return text_; }
+    /// The text: with rich text set, its RichText::plainText() (what screen readers read), with the
+    /// prompts' names from Context::strings.
+    const std::string& text() const;
     /// Shows `text` instead of plain text (see the class doc); text() becomes its plainText().
     /// setText clears it. Relayouts and repaints; does nothing when it equals richText().
     Label& setRichText(RichText text);
@@ -143,7 +144,7 @@ protected:
 private:
     struct Rich;
     TextOptions textOptions(float width, bool bounded) const;
-    std::string text_;
+    mutable std::string text_;  ///< with rich text, what text() made last
     bool wrap_ = false;
     bool elide_ = false;
     Align textAlign_ = Align::Start;

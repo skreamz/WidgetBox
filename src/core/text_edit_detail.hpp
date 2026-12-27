@@ -1177,8 +1177,13 @@ struct TextEdit::Impl {
         // While replaceAll applies its edit: the per-change upkeep is skipped (all is searched
         // again after it).
         bool bulk = false;
-        // Shown in the status instead of the count until the next find action ("Replaced 3").
-        std::string note;
+        // What Replace All did, shown in the status instead of the count until the next find
+        // action ("Replaced 3").
+        struct Replaced {
+            std::size_t count = 0;
+            bool complete = true;  // false: the search stopped early
+        };
+        std::optional<Replaced> replaced;
         TimerId searchTimer = TimerId::Invalid, debounceTimer = TimerId::Invalid;
     };
     Find find;

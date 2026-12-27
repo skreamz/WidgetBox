@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "gamepad_state.hpp"
+#include "own_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 
@@ -28,8 +29,16 @@ BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
 BindingButton& BindingButton::setCapturingText(std::string text) {
     if (capturingText_ == text) return *this;
     capturingText_ = std::move(text);
-    if (capturing_) setText(capturingText_);
+    if (capturing_) setText(*capturingText_);
     return *this;
+}
+
+const std::string& BindingButton::capturingText() const {
+    return capturingText_ ? *capturingText_ : detail::stringsOf(*this).get(StringId::BindingCapturing);
+}
+
+void BindingButton::stringsChanged() {
+    if (capturing_) detail::OwnText::text(*this, capturingText());
 }
 
 void BindingButton::windowChanged(Window* /*old*/) { followFamily(); }
@@ -77,7 +86,8 @@ void BindingButton::activate() {
     if (capturing_ || !c) return;
     capturing_ = true;
     prompt_->setVisible(false);
-    setText(capturingText_);
+    detail::OwnText::reclaim(*this, detail::OwnText::Text);  // finish() sets it empty
+    detail::OwnText::text(*this, capturingText());
     c->captureNextInput(*this, options_, [this](const CapturedInput& r) { finish(r); });
 }
 

@@ -8,6 +8,8 @@
 
 namespace wb {
 
+class Strings;
+
 /// @addtogroup input
 /// @{
 
@@ -32,8 +34,13 @@ struct Shortcut {
     static std::optional<Shortcut> parse(std::string_view text);
 
     /// Display text. Off Apple: "Ctrl+Alt+Shift+Super+Key". On Apple: the symbols for Ctrl,
-    /// Option, Shift and Cmd in that order, then the key, with no separators.
+    /// Option, Shift and Cmd in that order, then the key, with no separators. Always English, and
+    /// off Apple parse() reads it back.
     std::string text(bool apple) const;
+    /// The same with the names of the modifiers and keys from strings (such as "Strg+S"), as menus,
+    /// tooltips and prompts show it. Letters, digits, F1 to F12, punctuation and Apple's symbols stay
+    /// as they are. To be shown only: parse() does not read it.
+    std::string text(bool apple, const Strings& strings) const;
 
     /// True when the event's key and modifiers match exactly. The caller checks e.down.
     bool matches(const KeyEvent& e, bool apple) const;

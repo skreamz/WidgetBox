@@ -34,6 +34,7 @@ namespace wb {
 /// @{
 
 class Context;
+class Strings;
 class Window;
 class Painter;
 class Menu;
@@ -49,6 +50,7 @@ struct DragHooksDeleter {
     void operator()(DragHooks* h) const noexcept;
 };
 struct AnimatorCore;
+struct OwnText;
 struct SkinClocks;
 struct WidgetVisual;
 struct WidgetVisualDeleter {
@@ -526,7 +528,7 @@ public:
     ///@{
     Widget& setTooltip(std::string text);
     Widget& setTooltip(RichText text);
-    const std::string& tooltip() const { return tooltip_; }
+    const std::string& tooltip() const;
     ///@}
     /// The rich text set by setTooltip(RichText), or null when the tooltip is plain (or none).
     const RichText* richTooltip() const;
@@ -1540,6 +1542,7 @@ private:
     /// @cond WB_INTERNAL
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    friend struct detail::OwnText;       // appTexts_
     /// @endcond
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
@@ -1697,11 +1700,17 @@ private:
     WidgetStates styleState() const;
     std::string tag_;
     std::string label_;
-    std::string tooltip_;
+    /// The tooltip's text. A rich text's is made again when it is read after a change of
+    /// Context::strings (its prompts have names).
+    mutable std::string tooltip_;
+    /// Which texts of this widget the app set (detail::OwnText::Part bits): the library's own texts
+    /// never replace those.
+    std::uint8_t appTexts_ = 0;
     /// setTooltip(RichText) and setTooltipContent (allocated on first use; widget.cpp).
     struct TooltipExtras {
         std::optional<RichText> rich;
         std::function<std::unique_ptr<Widget>()> content;
+        std::shared_ptr<const Strings> madeFrom;  ///< the texts that tooltip_ was made with, for `rich`
     };
     std::unique_ptr<TooltipExtras> tooltipExtras_;
     /// Whether this widget has a tooltip of any kind (text, rich or content).

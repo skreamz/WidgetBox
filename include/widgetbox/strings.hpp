@@ -22,11 +22,94 @@ namespace wb {
 /// One of the library's own texts. Strings::key gives its name in a strings file. The numbers are
 /// not stable between versions; the keys are.
 enum class StringId : std::uint16_t {
-    EditCut,        ///< `edit.cut`
-    EditCopy,       ///< `edit.copy`
-    EditPaste,      ///< `edit.paste`
-    EditSelectAll,  ///< `edit.select_all`
-    FindResults,    ///< `find.results`, a counted text
+    EditCut,                  ///< `edit.cut`
+    EditCopy,                 ///< `edit.copy`
+    EditPaste,                ///< `edit.paste`
+    EditSelectAll,            ///< `edit.select_all`
+    EditMore,                 ///< `edit.more`
+    EditMenuUndo,             ///< `edit_menu.undo`
+    EditMenuRedo,             ///< `edit_menu.redo`
+    EditMenuCut,              ///< `edit_menu.cut`
+    EditMenuCopy,             ///< `edit_menu.copy`
+    EditMenuPaste,            ///< `edit_menu.paste`
+    EditMenuSelectAll,        ///< `edit_menu.select_all`
+    EditMenuFind,             ///< `edit_menu.find`
+    FindName,                 ///< `find.name`
+    FindPlaceholder,          ///< `find.placeholder`
+    FindMatchCase,            ///< `find.match_case`
+    FindMatchCaseTip,         ///< `find.match_case_tip`
+    FindWholeWord,            ///< `find.whole_word`
+    FindWholeWordTip,         ///< `find.whole_word_tip`
+    FindRegexTip,             ///< `find.regex_tip`
+    FindCloseTip,             ///< `find.close_tip`
+    FindPreviousTip,          ///< `find.previous_tip`
+    FindNextTip,              ///< `find.next_tip`
+    FindReplacePlaceholder,   ///< `find.replace_placeholder`
+    FindReplace,              ///< `find.replace`
+    FindReplaceTip,           ///< `find.replace_tip`
+    FindReplaceAll,           ///< `find.replace_all`
+    FindReplaceAllTip,        ///< `find.replace_all_tip`
+    FindResults,              ///< `find.results`, a counted text
+    FindResultsSoFar,         ///< `find.results_so_far`, a counted text
+    FindNoResults,            ///< `find.no_results`
+    FindPosition,             ///< `find.position`
+    FindPositionUnknown,      ///< `find.position_unknown`
+    FindReplaced,             ///< `find.replaced`, a counted text
+    FindReplacedStopped,      ///< `find.replaced_stopped`, a counted text
+    FindErrorParenthesis,     ///< `find.error.parenthesis`
+    FindErrorNothingToRepeat, ///< `find.error.nothing_to_repeat`
+    FindErrorRepeatTooLarge,  ///< `find.error.repeat_too_large`
+    FindErrorRepeatRange,     ///< `find.error.repeat_range`
+    FindErrorTooDeep,         ///< `find.error.too_deep`
+    FindErrorBackslash,       ///< `find.error.backslash`
+    FindErrorEscape,          ///< `find.error.escape`
+    FindErrorClass,           ///< `find.error.class`
+    FindErrorRange,           ///< `find.error.range`
+    FindErrorTooComplex,      ///< `find.error.too_complex`
+    KeyCtrl,                  ///< `key.ctrl`
+    KeyAlt,                   ///< `key.alt`
+    KeyShift,                 ///< `key.shift`
+    KeySuper,                 ///< `key.super`
+    KeyEnter,                 ///< `key.enter`
+    KeyEscape,                ///< `key.escape`
+    KeyTab,                   ///< `key.tab`
+    KeySpace,                 ///< `key.space`
+    KeyBackspace,             ///< `key.backspace`
+    KeyDelete,                ///< `key.delete`
+    KeyInsert,                ///< `key.insert`
+    KeyHome,                  ///< `key.home`
+    KeyEnd,                   ///< `key.end`
+    KeyPageUp,                ///< `key.page_up`
+    KeyPageDown,              ///< `key.page_down`
+    KeyLeft,                  ///< `key.left`
+    KeyRight,                 ///< `key.right`
+    KeyUp,                    ///< `key.up`
+    KeyDown,                  ///< `key.down`
+    KeyMenu,                  ///< `key.menu`
+    KeyBack,                  ///< `key.back`
+    KeyUnknown,               ///< `key.unknown`
+    MenuName,                 ///< `menu.name`
+    PromptXboxMenu,           ///< `prompt.xbox.menu`
+    PromptXboxView,           ///< `prompt.xbox.view`
+    PromptXboxGuide,          ///< `prompt.xbox.guide`
+    PromptXboxShare,          ///< `prompt.xbox.share`
+    PromptPlayStationOptions, ///< `prompt.playstation.options`
+    PromptPlayStationShare,   ///< `prompt.playstation.share`
+    PromptPlayStationMic,     ///< `prompt.playstation.mic`
+    PromptNintendoHome,       ///< `prompt.nintendo.home`
+    PromptNintendoCapture,    ///< `prompt.nintendo.capture`
+    PromptTouchpad,           ///< `prompt.touchpad`
+    PromptCross,              ///< `prompt.cross`
+    PromptCircle,             ///< `prompt.circle`
+    PromptSquare,             ///< `prompt.square`
+    PromptTriangle,           ///< `prompt.triangle`
+    PromptDpadUp,             ///< `prompt.dpad_up`
+    PromptDpadDown,           ///< `prompt.dpad_down`
+    PromptDpadLeft,           ///< `prompt.dpad_left`
+    PromptDpadRight,          ///< `prompt.dpad_right`
+    BindingCapturing,         ///< `binding.capturing`
+    ToolbarMore,              ///< `toolbar.more`
+    ToolbarTip,               ///< `toolbar.tip`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

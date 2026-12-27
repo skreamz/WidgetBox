@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -74,6 +75,7 @@ Button& Button::onClick(std::function<void()> fn) {
 }
 
 Button& Button::setText(std::string t) {
+    detail::OwnText::appSet(*this, detail::OwnText::Text);
     if (t == text_) return *this;
     text_ = std::move(t);
     invalidateLayout();
@@ -327,7 +329,7 @@ void Image::paintContent(Painter& p) {
 
 void Label::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
-    if (out.name.empty()) out.name = text_;
+    if (out.name.empty()) out.name = text();
 }
 
 void Button::describeAccessibility(AccessInfo& out) const {
