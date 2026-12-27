@@ -970,6 +970,35 @@ TEST_CASE("a removed row's handler may change a property grid's filter, in no wi
     CHECK(grid.rowFor({"size"}) != nullptr);
 }
 
+TEST_CASE("a removed row's handler may delete its property grid") {
+    GridFixture f({{.tags = {"a"}}});
+    SUBCASE("in no window") {
+        auto grid = std::make_unique<wb::PropertyGrid>();
+        f.fill(*grid);
+        int gone = 0;
+        grid->rowFor({"notes"})->destroyed.connect([&] {
+            ++gone;
+            grid.reset();
+        });
+        grid->setFilterText("size");
+        CHECK(gone == 1);
+        CHECK(grid == nullptr);
+    }
+    SUBCASE("in a window") {
+        f.addGrid();
+        f.frame();
+        wb::PropertyGrid* grid = f.grid;
+        bool deleted = false;
+        grid->destroyed.connect([&] { deleted = true; });
+        grid->rowFor({"notes"})->destroyed.connect([&] {
+            if (!deleted) grid->remove(wb::Transition::Immediate);
+        });
+        grid->setFilterText("size");
+        f.frame();
+        CHECK(deleted);
+    }
+}
+
 TEST_CASE("a language change passes over a swatch row that an app removed") {
     Fixture f;
     auto& picker = f.col.add<wb::ColorPicker>();

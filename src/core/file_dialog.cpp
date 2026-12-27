@@ -20,12 +20,14 @@
 #include "own_text.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/date_time.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/path.hpp"
+#include "widgetbox/region.hpp"
 #include "widgetbox/splitter.hpp"
 #include "widgetbox/strings.hpp"
 #include "widgetbox/table_view.hpp"
@@ -138,6 +140,17 @@ std::string formatSize(std::uint64_t size, const Strings& strings, std::string_v
     return strings.format(kUnits[u], {{"size", number}});
 }
 
+// FileSystem::formatTime's text with its date as `dateFormat` writes it. Only its documented form
+// "YYYY-MM-DD HH:MM" is touched: any other text is an app's own.
+std::string timeInRegion(std::string text, std::string_view dateFormat) {
+    constexpr std::size_t kDate = 10;
+    if (dateFormat == "YYYY-MM-DD" || text.size() != kDate + 6 || text[kDate] != ' ') return text;
+    const std::string_view all = text;
+    const std::optional<Date> date = Date::fromIso(all.substr(0, kDate));
+    if (!date || !TimeOfDay::fromIso(all.substr(kDate + 1))) return text;
+    return date->format(dateFormat).append(all.substr(kDate));
+}
+
 // Whether `name` can be the name of a new entry in a folder: one name, that reads back as it is
 // written and is no device or stream on Windows.
 bool isEntryName(const std::string& name, PathStyle style) {
@@ -208,7 +221,7 @@ public:
         switch (column) {
         case 0: return e.name;
         case 1: return isFolder(e) ? std::string{} : formatSize(e.size, strings_ ? *strings_ : englishStrings(), point_);
-        case 2: return e.modified ? fs_->formatTime(*e.modified) : std::string{};
+        case 2: return e.modified ? timeInRegion(fs_->formatTime(*e.modified), dateFormat_) : std::string{};
         default: return {};
         }
     }
@@ -226,11 +239,12 @@ public:
         reset.emit();
     }
 
-    // The table is held, the separator copied: the model may outlive the dialog.
-    void setTexts(std::shared_ptr<const Strings> strings, std::string_view point) {
-        if (strings == strings_ && point == point_) return;
+    // The table is held, the region's parts copied: the model may outlive the dialog.
+    void setTexts(std::shared_ptr<const Strings> strings, const Region& region) {
+        if (strings == strings_ && region.decimalSeparator == point_ && region.dateFormat == dateFormat_) return;
         strings_ = std::move(strings);
-        point_ = point;
+        point_ = region.decimalSeparator;
+        dateFormat_ = region.dateFormat;
         if (!rows.empty()) rowsChanged.emit(0, rows.size());
     }
 
@@ -239,7 +253,7 @@ public:
 private:
     std::shared_ptr<FileSystem> fs_;
     std::shared_ptr<const Strings> strings_;  // null: English
-    std::string point_ = ".";
+    std::string point_ = Region{}.decimalSeparator, dateFormat_ = Region{}.dateFormat;
     std::optional<Icon> folderIcon_, fileIcon_;
 };
 
@@ -396,7 +410,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
         table_->setOwnTitle(ownColumns_[kSizeColumn], strings.get(StringId::FileColumnSize));
         table_->setOwnTitle(ownColumns_[kModifiedColumn], strings.get(StringId::FileColumnModified));
         model_->setTexts(context() ? context()->sharedStrings() : nullptr,
-                         detail::regionOf(*this).decimalSeparator);
+                         detail::regionOf(*this));
     });
     table_->setSelectionMode(mode == FileDialogMode::OpenMultiple ? SelectionMode::Multi : SelectionMode::Single);
     table_->onSelectionChanged(guarded([](FileDialog& d) { d.selectionToName(); }));

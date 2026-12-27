@@ -44,9 +44,10 @@ class FileListModel;
 /// New Folder in Save and SelectFolder modes, and a "Show hidden" Checkbox); a horizontal Splitter
 /// of the places ListView (FileSystem::places(), 160 wide, or the width the user dragged it to, but
 /// at most 30 % of the splitter) and the TableView of the folder (Name, stretched to the table's
-/// width wherever it is moved; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime;
-/// while Name would be narrower than 100, Modified gives way down to 80 and then Size down to 48,
-/// and they get their widths back when there is room); a row with "Name:"
+/// width wherever it is moved; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime,
+/// where a text of its default form "YYYY-MM-DD HH:MM" shows the date in Region::dateFormat, and
+/// any other is shown as it is; while Name would be narrower than 100, Modified gives way down to
+/// 80 and then Size down to 48, and they get their widths back when there is room); a row with "Name:"
 /// and the name ComboBox, completing from the listed names, and the filter Dropdown (shown when
 /// FileDialogOptions::filters is not empty); a status Label tagged "file-error" (errorText());
 /// then the Open (Save, Select Folder) default button and Cancel. For screen readers the path

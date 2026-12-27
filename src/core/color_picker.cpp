@@ -928,7 +928,7 @@ void ColorPicker::flushEntries() {
         // As the field's own commit would: evaluate, normalise through setValue (which keeps the
         // entry text, P14), then show the value, so its blur has nothing left to commit.
         const double before = nf.value();
-        if (const std::optional<double> v = detail::NumberText::evaluate(nf, nf.text())) nf.setValue(*v);
+        if (const std::optional<double> v = detail::NumberText::evaluate(nf)) nf.setValue(*v);
         detail::NumberText::dropEntry(nf);
         if (nf.value() == before) continue;
         const ScopedFlag oneShot{oneShot_};

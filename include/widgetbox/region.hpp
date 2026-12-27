@@ -14,10 +14,13 @@ namespace wb {
 ///
 /// setRegion keeps the default of a field whose value can't be used, as each field says.
 struct Region {
-    /// Between the whole part and the decimals: one character (one code point, of any length in
-    /// UTF-8), but not a digit 0 to 9, "-" or a control character.
+    /// Between the whole part and the decimals: one punctuation character (one code point, of any
+    /// length in UTF-8) such as ".", ",", an apostrophe or the Arabic U+066B. Not one that a typed
+    /// sum uses in another way: a digit, a letter, + - * / ( or ), and no control character or
+    /// white space but U+00A0, U+202F and U+2009.
     std::string decimalSeparator = ".";
-    /// Between groups of three digits, with the same rule: "," or "." or a space such as U+202F.
+    /// Between groups of three digits, with the same rule, or a plain space: "," or "." or
+    /// U+202F.
     /// When it ends up equal to decimalSeparator, it becomes "." (or "," when decimalSeparator is
     /// "."), so an app that only sets a decimal comma gets "1.234,5".
     std::string groupSeparator = ",";

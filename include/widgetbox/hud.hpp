@@ -177,7 +177,9 @@ public:
     Counter& setGrouping(bool on);
     /// The text between digit groups. Without a call it is the region's (Context::region(), ","
     /// by default); the text set here wins over every region. Empty turns grouping off, like
-    /// setGrouping(false). Relayouts.
+    /// setGrouping(false). Where one of the two separators is set here and the region's other one
+    /// is the same, the region's becomes "." (or "," when the set one is "."), as in Region.
+    /// Relayouts.
     Counter& setGroupSeparator(std::string s);
     /// The text before the decimals and a time's milliseconds. Without a call it is the region's
     /// (Context::region(), "." by default); the text set here wins over every region. Relayouts.
@@ -221,7 +223,8 @@ protected:
     void stringsChanged() override;
 
 private:
-    /// Takes the region's separators, where the app set none, and writes the text again.
+    /// Takes the region's separators, where the app set none, and writes the text again when they
+    /// changed.
     void followRegion();
     /// A value split for display: its sign, whole units (seconds for a time) and the digits after
     /// the decimal separator.

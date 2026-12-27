@@ -343,7 +343,7 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 - Enter or focus leaving the field commits the text: an empty text commits nullopt, text that parses and lies in the range commits that date (rewritten as the format writes it), and `dateChanged` fires when the date changed.
 - Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected 2026-12-31)" (an example in the field's format), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
 - Down, Alt+Down, F4 (ComboBox's keys) or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus; a read-only text field never opens it. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape, F4, Alt+Up, Alt+Down or a press outside closes it and commits nothing. Focus goes back to the text field. Screen readers see the text field as expandable, with `Expand` and `Collapse`.
-- When the strings or the region change while it shows, the date is written again and stays the same; typed text is kept. The reason for a refused text follows too, unless the app set one.
+- When the strings or the region change while it shows, the date is written again and stays the same; typed text is kept, and is read in the format it was typed in. The reason for a refused text follows too, unless the app set one.
 - The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
@@ -754,7 +754,7 @@ A file dialog browses a `wb::FileSystem`, held by `std::shared_ptr`. The dialog 
 | `stat(path)` | A `FileInfo` (name, kind, size, modified time in Unix seconds when known, hidden), or `nullopt` when nothing is there. |
 | `listDirectory(path, done)` | Calls `done(DirectoryListing)` exactly once, on the UI thread, either before it returns or later. A folder that cannot be listed answers `ok = false` with a message, which the dialog shows, and a `FileError` code when it knows the reason: the dialog then shows its own translated text where `Context::strings` has one. |
 | `makeDirectory(path)` | Creates the folder and its missing parents. True when it is a folder afterwards. Default: false (New Folder then shows "Cannot create folder"). |
-| `formatTime(seconds)` | The Modified column's text. Default: UTC `YYYY-MM-DD HH:MM`. |
+| `formatTime(seconds)` | The Modified column's text. Default: UTC `YYYY-MM-DD HH:MM`. The dialog writes the date of a text in this form as the region does (`Region::dateFormat`), and shows any other text as it is. |
 | `showSystemPicker(options, done)` | The hand-off to a system picker, below. Default: false. |
 
 ### The listDirectory contract

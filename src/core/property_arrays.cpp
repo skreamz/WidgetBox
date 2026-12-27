@@ -137,7 +137,7 @@ bool PropertyGrid::readSizes(PropertyRow& row) {
             } catch (...) {
                 error = detail::propertyError(std::current_exception());
             }
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
             if (!*token || c.desc_ != d) return true;  // gone, or replaced by user code
         }
     }
@@ -191,7 +191,7 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
                 } catch (...) {
                     error = detail::propertyError(std::current_exception());
                 }
-                if (lost(alive) || generation_ != gen) return false;
+                if (lost(this, alive) || generation_ != gen) return false;
             }
         // A failed read builds from no sizes, so the next successful one rebuilds.
         if (error) sizes.clear();
@@ -219,12 +219,12 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
             } catch (...) {
                 error = detail::propertyError(std::current_exception());
             }
-            if (lost(alive) || generation_ != gen) return false;
+            if (lost(this, alive) || generation_ != gen) return false;
             if (error) break;
         }
         const std::size_t at = out.size();
         if (!collect(elems[k], path, depth + 1, rereadKids, out, gen)) {
-            if (lost(alive) || generation_ != gen) return false;
+            if (lost(this, alive) || generation_ != gen) return false;
         }
         if (out.size() > at) {
             out[at].element = k;
@@ -264,7 +264,7 @@ void PropertyGrid::buildArrayBar(PropertyRow& row) {
     Button& plus = bar.add<Button>("+");
     plus.layout().crossAlign = Align::Center;
     plus.onClick([this, alive = alive_, path = row.path()] {
-        if (!*alive || lost(alive)) return;
+        if (!*alive || lost(this, alive)) return;
         structuralEdit(path, Structural{Kind::Insert, true, 0, 0});
     });
     row.plus_ = &plus;
@@ -299,7 +299,7 @@ Widget& PropertyGrid::makeFooter(const Node& n, std::size_t index) {
         const Strings& strings = detail::stringsOf(*this);
         Button& b = area_->insert<Button>(index, strings.plural(StringId::PropertyShowMore, kArrayPage, {}));
         b.onClick([this, alive = alive_, p = n.path] {
-            if (*alive && !lost(alive)) showMoreElements(p);
+            if (*alive && !lost(this, alive)) showMoreElements(p);
         });
         b.layout().crossAlign = Align::Start;
         w = &b;
@@ -337,7 +337,7 @@ bool PropertyGrid::rebuildResizedArrays() {
     if (stale.empty()) return true;
     for (const Path& p : stale) invalidateBranch(p);
     reconcile(false, false);
-    return !lost(alive);
+    return !lost(this, alive);
 }
 
 void PropertyGrid::clearFreshSizes() {
@@ -458,7 +458,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
     if (a->size)
         for (std::size_t o = 0; o < n; ++o) {
             sizes[o] = a->size(o);
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
         }
     if (!op.append) {
         if (!allSame(sizes)) return false;
@@ -484,23 +484,23 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
 
     if (set->beginEdit) {
         set->beginEdit(edit);  // a throw: nothing changed, it propagates
-        if (lost(alive)) return false;
+        if (lost(this, alive)) return false;
     }
     editBegun.emit(edit);
-    if (lost(alive)) return false;
+    if (lost(this, alive)) return false;
     // A failure ends the edit uncommitted: the objects restored where they can be (from the
     // snapshots taken so far), endEdit(false), editEnded(false), the rows rebuilt; then `error`
     // propagates. Removal of the grid on the way stops it (no further hook).
     std::vector<std::any> before;
     const auto fail = [&](const std::exception_ptr& error) {
-        if (lost(alive)) std::rethrow_exception(error);
+        if (lost(this, alive)) std::rethrow_exception(error);
         for (std::size_t r = 0; r < before.size(); ++r) {
             try {
                 a->restore(r, before[r]);
             } catch (...) {
                 // The first error is the one reported.
             }
-            if (lost(alive)) std::rethrow_exception(error);
+            if (lost(this, alive)) std::rethrow_exception(error);
         }
         if (set->endEdit) {
             try {
@@ -508,10 +508,10 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             } catch (...) {
                 // The first error is the one reported.
             }
-            if (lost(alive)) std::rethrow_exception(error);
+            if (lost(this, alive)) std::rethrow_exception(error);
         }
         editEnded.emit(edit, false);
-        if (lost(alive)) std::rethrow_exception(error);
+        if (lost(this, alive)) std::rethrow_exception(error);
         structuralOpen_ = false;
         invalidateBranch(arrayPath);
         reconcile(false, true);
@@ -529,7 +529,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
                 before.clear();  // nothing to restore
                 fail(std::current_exception());
             }
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
             before.push_back(std::move(snapshot));
         }
     }
@@ -552,7 +552,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
         } catch (...) {
             fail(std::current_exception());
         }
-        if (lost(alive)) {
+        if (lost(this, alive)) {
             pushRemoved();
             return true;
         }
@@ -569,7 +569,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             } catch (...) {
                 fail(std::current_exception());
             }
-            if (lost(alive)) {
+            if (lost(this, alive)) {
                 pushRemoved();
                 return true;
             }
@@ -603,8 +603,8 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             }
         }
     }
-    if (!lost(alive)) editEnded.emit(edit, true);
-    if (!lost(alive)) {
+    if (!lost(this, alive)) editEnded.emit(edit, true);
+    if (!lost(this, alive)) {
         structuralOpen_ = false;
         invalidateBranch(arrayPath);
         reconcile(false, true);  // every shown row is refreshed
@@ -620,7 +620,7 @@ void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<
     const auto run = [this, alive, &before](Path p, Structural op) {
         return [this, alive, before, path = std::move(p), op] {
             if (before) before();
-            if (!*alive || lost(alive)) return;
+            if (!*alive || lost(this, alive)) return;
             structuralEdit(path, op);
         };
     };

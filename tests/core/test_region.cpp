@@ -374,6 +374,31 @@ TEST_CASE("a scrub and an unfinished entry go on over a region change") {
         CHECK(nf.text() == "2.5");
         CHECK(nf.value() == 2.5);
     }
+    SUBCASE("an entry with its own separator") {
+        const auto arabic = [&](const std::string& text) {
+            nf.setValue(1.5);
+            f.set(kArabic);
+            f.retype(nf, text);
+            f.set(kComma);
+        };
+        arabic("2" + kArabicPoint + "5");
+        CHECK(nf.text() == "2" + kArabicPoint + "5");
+        f.key(Key::Enter);
+        CHECK(nf.value() == 2.5);
+        CHECK(nf.text() == "2,5");
+        // Edited further, over a second change, and with a value set before that is heard.
+        arabic("(1" + kArabicPoint + "5");
+        f.type("+0,5)*2");
+        f.ctx.setRegion({.decimalSeparator = "'"});
+        nf.setValue(7);
+        f.frame();
+        f.key(Key::Enter);
+        CHECK(nf.value() == 4);
+        CHECK(nf.text() == "4");
+        // With the next entry it is over.
+        f.retype(nf, "2" + kArabicPoint + "5");
+        CHECK(nf.text() == "25");
+    }
     SUBCASE("an empty entry and a mixed field") {
         f.retype(nf, "");
         f.set(kComma);
@@ -393,9 +418,14 @@ TEST_CASE("a scrub and an unfinished entry go on over a region change") {
         f.set(kComma);
         CHECK(nf.text() == "1.5");  // untouched: another text would end the composition
         f.compose("");              // given up
+        CHECK(nf.hasFocus());
+        CHECK(nf.text() == "1,5");
+        f.compose("4");
+        f.set(kArabic);
+        CHECK(nf.text() == "1,5");
         f.other.focus();
         f.frame();
-        CHECK(nf.text() == "1,5");
+        CHECK(nf.text() == "1" + kArabicPoint + "5");
         CHECK(nf.value() == 1.5);
         CHECK(f.signals == 0);
         nf.focus();
@@ -608,13 +638,26 @@ TEST_CASE("numbers in dialogs and sizes follow the region") {
         nf.selectAll();
         f.type("2,25");
         CHECK(error().empty());
-        // Text that only the last region reads is judged anew.
+        // Text that only the last region reads was right when it was typed, and stays so.
         f.set(kArabic);
         nf.selectAll();
         f.type("2" + kArabicPoint + "25");
         CHECK(error().empty());
+        std::optional<double> answer;
+        d.finished.connect([&](int) { answer = nf.value(); });
         f.set(kComma);
-        CHECK(error() == "Enter a number");
+        CHECK(error().empty());
+        CHECK(nf.text() == "2" + kArabicPoint + "25");
+        nf.selectAll();
+        f.key(Key::Right);
+        f.key(Key::Backspace);
+        f.key(Key::Backspace);
+        f.type("6");
+        CHECK(error() == "Enter a number from 0,5 to 2,5");
+        f.key(Key::Backspace);
+        f.type("2");
+        f.key(Key::Enter);
+        CHECK(answer == 2.2);
     }
     SUBCASE("an app's check sees the text shown, and its message stays") {
         Texts seen;
@@ -669,6 +712,59 @@ TEST_CASE("numbers in dialogs and sizes follow the region") {
     }
 }
 
+TEST_CASE("a file dialog writes the date of a file as the region does") {
+    struct Files : wb::MemoryFileSystem {
+        std::string formatTime(std::int64_t t) const override {
+            switch (t) {
+            case 1: return "yesterday 10:00";
+            case 2: return "2023-11-14 22:13:20";
+            case 3: return "2023-13-14 22:13";
+            case 4: return "2023-11-14 25:13";
+            case 5: return "2023-11-14T22:13";
+            default: return MemoryFileSystem::formatTime(t);
+            }
+        }
+    };
+    Fixture f;
+    std::set<std::string> shaped;
+    f.ctx.setFontProvider(std::make_unique<SpyFont>(&shaped));
+    auto fs = std::make_shared<Files>();
+    fs->addFile("/home/new.txt", 1, 1700000000).addFile("/home/old.txt", 1, 1675000000);  // 2023-01-29
+    for (int i = 1; i <= 5; ++i) fs->addFile("/home/own" + std::to_string(i), 1, i);
+    fs->addFile("/home/none", 1);
+    wb::FileDialog* d = wb::openFileDialog(f.win, fs, {.startDirectory = "/home"}, [](const wb::FileDialogResult&) {});
+    REQUIRE(d != nullptr);
+    f.frame();
+    const auto time = [&](std::string_view name) {
+        const wb::ListModel& m = *d->table().model();
+        for (std::size_t i = 0; i < m.rowCount(); ++i)
+            if (m.text(i, 0) == name) return m.text(i, 2);
+        return std::string("no such row");
+    };
+    CHECK(time("new.txt") == "2023-11-14 22:13");
+    shaped.clear();
+    f.set({.dateFormat = "DD/MM/YYYY"});
+    f.ctx.paintWindow(f.win);
+    CHECK(time("new.txt") == "14/11/2023 22:13");
+    CHECK(shaped.contains("14/11/2023 22:13"));
+    // An app's own text is shown as it is.
+    CHECK(time("own1") == "yesterday 10:00");
+    CHECK(time("own2") == "2023-11-14 22:13:20");
+    CHECK(time("own3") == "2023-13-14 22:13");
+    CHECK(time("own4") == "2023-11-14 25:13");
+    CHECK(time("own5") == "2023-11-14T22:13");
+    CHECK(time("none").empty());
+    // Sorted by time, not by the text: "29/01/2023" is the older.
+    d->table().setSort(2, wb::SortOrder::Descending);
+    REQUIRE(d->entries().size() == 8);
+    CHECK(d->entries()[0].name == "new.txt");
+    CHECK(d->entries()[1].name == "old.txt");
+    d->table().setSort(2, wb::SortOrder::Ascending);
+    CHECK(d->entries()[7].name == "new.txt");
+    f.set(Region{});
+    CHECK(time("new.txt") == "2023-11-14 22:13");
+}
+
 TEST_CASE("a counter follows the region until told otherwise") {
     Fixture f;
     auto& c = f.col.add<wb::Counter>();
@@ -700,7 +796,7 @@ TEST_CASE("a counter follows the region until told otherwise") {
     SUBCASE("its own separators win, each by itself") {
         c.setGrouping(true).setDecimalSeparator(".");  // the default, but the app's
         f.set(kGerman);
-        CHECK(c.displayedText() == "1.234.567.50");
+        CHECK(c.displayedText() == "1,234,567.50");  // never one mark for both
         c.setGroupSeparator(" ");
         f.set(kArabic);
         CHECK(c.displayedText() == "1 234 567.50");
@@ -714,6 +810,26 @@ TEST_CASE("a counter follows the region until told otherwise") {
         after.setGroupSeparator("");
         f.set(kArabic);
         CHECK(after.displayedText() == "1000d5");
+    }
+    SUBCASE("its own separator is not used twice") {
+        c.setGrouping(true).setGroupSeparator(".");
+        CHECK(c.displayedText() == "1.234.567,50");
+        c.setGrouping(false);  // no groups, no clash
+        CHECK(c.displayedText() == "1234567.50");
+        c.setGrouping(true);
+        f.set({.decimalSeparator = "'"});
+        CHECK(c.displayedText() == "1.234.567'50");
+        f.set(Region{});
+        CHECK(c.displayedText() == "1.234.567,50");
+        c.setDecimalSeparator(".");  // both the app's: as it says
+        CHECK(c.displayedText() == "1.234.567.50");
+        auto& time = f.col.add<wb::Counter>();
+        time.setGrouping(true).setGroupSeparator(".").setTimeFormat(wb::CounterTime::MinSecMillis);
+        time.setNumberImmediate(61.5);
+        f.frame();
+        CHECK(time.displayedText() == "1:01.500");
+        time.setTimeFormat(wb::CounterTime::Off).setDecimals(1);
+        CHECK(time.displayedText() == "61,5");
     }
     SUBCASE("a count goes on") {
         c.setDecimals(1).setNumberImmediate(0);
@@ -820,13 +936,86 @@ TEST_CASE("dates follow the region") {
         CHECK(df.textField().hasFocus());
         CHECK(df.date() == kDay);
         CHECK(df.invalidReason().empty());
-        df.textField().selectAll();
-        f.type("05.03.2027");
+        CHECK(df.format() == "YYYY-MM-DD");
+        f.type("3-05");  // the characters it was typed with still pass, and it is read as it was typed
+        CHECK(df.textField().text() == "2027-03-05");
         f.key(Key::Enter);
         CHECK(df.date() == Date{2027, 3, 5});
         // Shown again, it is no entry any more.
+        CHECK(df.textField().text() == "05.03.2027");
+        CHECK(df.format() == "DD.MM.YYYY");
         f.set(Region{});
         CHECK(df.textField().text() == "2027-03-05");
+    }
+    SUBCASE("an entry is read in the format it was typed in") {
+        const Region dayFirst{.dateFormat = "DD/MM/YYYY"}, monthFirst{.dateFormat = "MM/DD/YYYY"};
+        constexpr Date kMarch{2027, 3, 5};
+        auto& df = f.col.add<wb::DateField>(kDay);
+        auto& other = f.col.add<wb::Button>("other");
+        f.set(dayFirst);
+        wb::TextField& text = df.textField();
+        const auto change = [&] {
+            f.retype(text, "05/03/2027");
+            f.ctx.setRegion(monthFirst);
+        };
+        SUBCASE("Enter") {
+            change();
+            f.frame();
+            CHECK(text.text() == "05/03/2027");
+            f.key(Key::Enter);
+            CHECK(df.date() == kMarch);
+            CHECK(text.text() == "03/05/2027");
+        }
+        SUBCASE("focus leaves in the frame of the change") {
+            change();
+            other.focus();
+            f.frame();
+            CHECK(df.date() == kMarch);
+            CHECK(text.text() == "03/05/2027");
+        }
+        SUBCASE("Escape is not the field's, and the entry goes on") {
+            change();
+            f.frame();
+            f.key(Key::Escape);
+            CHECK(text.text() == "05/03/2027");
+            CHECK(df.format() == "DD/MM/YYYY");
+            df.setDate(df.date());  // the app drops it
+            CHECK(text.text() == "12/22/2026");
+            CHECK(df.format() == "MM/DD/YYYY");
+        }
+        SUBCASE("edited further") {
+            change();
+            f.frame();
+            f.key(Key::Backspace);
+            f.type("8");
+            f.key(Key::Enter);
+            CHECK(df.date() == Date{2028, 3, 5});
+            CHECK(text.text() == "03/05/2028");
+        }
+        SUBCASE("deleted, a new one is read in the new format") {
+            SUBCASE("in an empty field") { df.setDate(std::nullopt); }
+            SUBCASE("in one with a date") {}
+            change();
+            f.frame();
+            CHECK(df.format() == "DD/MM/YYYY");
+            text.selectAll();
+            f.key(Key::Backspace);
+            CHECK(df.format() == "MM/DD/YYYY");
+            f.type("03/05/2027");
+            f.key(Key::Enter);
+            CHECK(df.date() == kMarch);
+        }
+        SUBCASE("refused, then put right") {
+            change();
+            f.frame();
+            f.key(Key::Backspace);
+            f.key(Key::Enter);
+            CHECK(df.invalidReason() == "Not a date (expected 31/12/" + std::to_string(Date::today().year) + ")");
+            f.type("7");
+            f.key(Key::Enter);
+            CHECK(df.date() == kMarch);
+            CHECK(df.invalidReason().empty());
+        }
     }
     SUBCASE("text being composed") {
         auto& df = f.col.add<wb::DateField>(kDay);
@@ -850,12 +1039,17 @@ TEST_CASE("dates follow the region") {
         f.compose("0");
         f.set(kGerman);
         CHECK(df.format() == "YYYY-MM-DD");
-        f.type("0");
+        f.compose("");  // given up: nothing was typed
+        CHECK(df.format() == "DD.MM.YYYY");
+        f.compose("2");
+        f.set(Region{});
+        f.type("0");  // the input method's result: an entry in the format it was begun in
         CHECK(df.format() == "DD.MM.YYYY");
         CHECK(df.textField().text() == "0");
         f.type("5.03.2027");
         f.key(Key::Enter);
         CHECK(df.date() == Date{2027, 3, 5});
+        CHECK(df.textField().text() == "2027-03-05");
     }
     SUBCASE("a commit before the change is heard") {
         auto& df = f.col.add<wb::DateField>(kDay);
@@ -963,7 +1157,7 @@ TEST_CASE("date texts can be reordered") {
         wb::TextField& text = df.textField();
         const std::string year = std::to_string(Date::today().year);
         const auto refuse = [&](const std::string& typed, const std::string& english, const std::string& translated,
-                                const std::string& regional) {
+                                const std::string& shown) {
             f.set(Region{});
             f.set(Strings{});
             f.retype(text, typed);
@@ -975,15 +1169,25 @@ TEST_CASE("date texts can be reordered") {
             CHECK(text.invalidReason() == translated);
             CHECK(df.invalidReason() == translated);
             f.set(kGerman);
-            CHECK(text.invalidReason() == regional);
-            CHECK(df.invalidReason() == regional);
+            // The text is still an entry in the format it was typed in, so its dates are too.
+            CHECK(text.invalidReason() == translated);
+            CHECK(df.invalidReason() == translated);
             CHECK(text.text() == typed);
             CHECK(df.date() == Date{2026, 5, 24});
+            f.set(Strings{});
+            CHECK(text.invalidReason() == english);
+            // The same text typed in the region.
+            df.setDate(df.date());
+            f.retype(text, shown);
+            f.key(Key::Enter);
+            f.set(s);
+            CHECK(text.text() == shown);
+            CHECK(df.invalidReason().contains(".2026"));
         };
         refuse("2026-", "Not a date (expected " + year + "-12-31)", year + "-12-31 oczekiwane",
-               "31.12." + year + " oczekiwane");
-        refuse("2026-01-01", "Before the earliest date 2026-01-02", "Przed 2026-01-02", "Przed 02.01.2026");
-        refuse("2026-12-01", "After the latest date 2026-11-30", "Po 2026-11-30", "Po 30.11.2026");
+               "2026.");
+        refuse("2026-01-01", "Before the earliest date 2026-01-02", "Przed 2026-01-02", "01.01.2026");
+        refuse("2026-12-01", "After the latest date 2026-11-30", "Po 2026-11-30", "01.12.2026");
 
         // The app's reason stays, also when it says what the library's does.
         df.setInvalidReason(df.invalidReason());
@@ -992,6 +1196,7 @@ TEST_CASE("date texts can be reordered") {
         CHECK(df.invalidReason() == "Po 30.11.2026");
         CHECK(text.invalidReason() == "Po 30.11.2026");
         // A new refusal rules the text field again.
+        f.key(Key::Backspace);
         f.key(Key::Enter);
         CHECK(text.invalidReason() == "Not a date (expected 31.12." + year + ")");
         CHECK(df.invalidReason() == "Po 30.11.2026");

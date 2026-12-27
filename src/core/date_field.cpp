@@ -98,9 +98,9 @@ public:
                 }
             }
         }
-        const bool wasComposing = composing();
         const bool used = TextField::handleEvent(e);
-        if (wasComposing && !composing()) requestAfterLayout();  // the owner may have waited for its end
+        // The owner waits for the end of a composition or an entry, and this may have been it.
+        if (const DateField* f = owner(); f && f->followOwed_) requestAfterLayout();
         return used;
     }
 
@@ -312,9 +312,12 @@ void DateField::followRegion() {
     detail::noteTable(textsFrom_, *this);
     followOwed_ = text_->beingComposed();
     if (followOwed_) return;
-    syncFormat();
+    // An entry is read in the format it was typed in: 05/03 must not turn from March to May.
+    const bool entry = text_->text() != shown_;
+    if (!entry || text_->text().empty()) syncFormat();
+    followOwed_ = !formatSet_ && format_ != detail::regionOf(*this).dateFormat;
     rebuildFilter();  // the names may be new
-    if (text_->text() == shown_) {
+    if (!entry) {
         std::string want = date_ ? date_->format(format_) : std::string();
         if (want != shown_) {
             const bool all = !shown_.empty() && text_->selectedText() == shown_;

@@ -645,7 +645,9 @@ PropertyGrid::~PropertyGrid() {
     }
 }
 
-bool PropertyGrid::lost(const std::shared_ptr<bool>& alive) const { return !*alive || removalPendingFor(*this); }
+bool PropertyGrid::lost(const PropertyGrid* grid, const std::shared_ptr<bool>& alive) {
+    return !*alive || grid->removalPendingFor(*grid);
+}
 
 const PropertySet& PropertyGrid::properties() const {
     static const PropertySet kEmpty{};
@@ -748,7 +750,7 @@ void PropertyGrid::armTimer() {
         if (!*alive) return;
         timer_ = TimerId::Invalid;
         armTimer();  // first: a throwing refresh keeps the timer
-        if (!lost(alive)) refresh();
+        if (!lost(this, alive)) refresh();
     });
 }
 
@@ -854,7 +856,7 @@ void PropertyGrid::setCategoryExpanded(const std::string& categoryName, bool on)
 bool PropertyGrid::commitOpenEdit() {
     const std::shared_ptr<bool> alive = alive_;
     if (openEdit_) openEdit_->commit();
-    return !lost(alive);
+    return !lost(this, alive);
 }
 
 bool PropertyGrid::flushOwedCommits(const PropertyEditorContext* except) {
@@ -866,7 +868,7 @@ bool PropertyGrid::flushOwedCommits(const PropertyEditorContext* except) {
         if (!*token || c->orphaned_ || !c->flush_) continue;
         const std::function<void()> flush = c->flush_;  // stays alive while it runs
         flush();
-        if (lost(alive)) return false;
+        if (lost(this, alive)) return false;
     }
     return true;
 }
@@ -959,7 +961,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                 } catch (...) {
                     error = detail::propertyError(std::current_exception());
                 }
-                if (lost(alive) || generation_ != gen) return false;
+                if (lost(this, alive) || generation_ != gen) return false;
                 if (filtering) filterKids_[path] = KidsRead{kids, {}, {}, error};
             }
             out[mark].kids = kids;
@@ -970,7 +972,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                     const std::size_t before = out.size();
                     const std::shared_ptr<const PropertyDesc> kd(kids, &k);
                     if (!collect(kd, path, depth + 1, rereadKids, out, gen)) {
-                        if (lost(alive) || generation_ != gen) return false;
+                        if (lost(this, alive) || generation_ != gen) return false;
                     }
                     if (out.size() > before) kidMatch = true;
                 }
@@ -1014,7 +1016,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         const auto top = [&](const PropertyDesc& d) {
             const std::shared_ptr<const PropertyDesc> p(set, &d);
             collect(p, {}, 0, rereadKids, nodes, gen);
-            return !lost(alive) && generation_ == gen;
+            return !lost(this, alive) && generation_ == gen;
         };
         if (!categoriesShown_) {
             for (const PropertyDesc& d : set->properties)
@@ -1161,7 +1163,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         if (*token) dropRow(*row);
     for (const auto& part : oldParts)
         if (part) part->remove(Transition::Immediate);
-    if (lost(alive) || generation_ != gen) return false;
+    if (lost(this, alive) || generation_ != gen) return false;
     // Each element row's array row (painting asks for it every frame).
     for (const auto& [p, row] : rows_) {
         row->arrayRow_ = nullptr;
@@ -1185,7 +1187,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         if (i < created.size()) {
             std::exception_ptr e = buildEditor(*row);
             if (e && !createError) createError = std::move(e);
-            if (lost(alive) || generation_ != gen) {
+            if (lost(this, alive) || generation_ != gen) {
                 done = false;
                 break;
             }
@@ -1342,7 +1344,7 @@ bool PropertyGrid::readValues(PropertyRow& row) {
             } catch (...) {
                 if (!error) error = detail::propertyError(std::current_exception());
             }
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
             if (!*token || c.desc_ != d) return true;  // gone, or a getter replaced the set
         }
     }
@@ -1400,12 +1402,12 @@ bool PropertyGrid::showValues(PropertyRow& row) {
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_.get()); dl && dl->target() == old) dl->setTarget(nullptr);
         old->remove(Transition::Immediate);
         if (std::exception_ptr e = buildEditor(row, row.factory_)) std::rethrow_exception(e);
-        if (lost(alive) || !*token || c.orphaned_) return !lost(alive);
+        if (lost(this, alive) || !*token || c.orphaned_) return !lost(this, alive);
         if (!row.editor_) return true;
         // Focus moves to the new editor (focus handlers are user code).
         if (hadFocus) {
             if (Widget* target = firstFocusable(*row.editor_)) target->focus();
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
             if (!*token || c.orphaned_ || !row.editor_) return true;
         }
     }
@@ -1416,7 +1418,7 @@ bool PropertyGrid::showValues(PropertyRow& row) {
     const std::shared_ptr<bool> alive = alive_;
     const std::shared_ptr<const PropertyEditorFactory> f = row.factory_;  // stays alive while it runs
     f->refresh(*row.editor_, c);
-    return !lost(alive);
+    return !lost(this, alive);
 }
 
 bool PropertyGrid::refreshRow(PropertyRow& row) {
@@ -1429,7 +1431,7 @@ bool PropertyGrid::refreshRow(PropertyRow& row) {
 
 bool PropertyGrid::refreshAll() {
     const std::shared_ptr<bool> alive = alive_;
-    if (lost(alive)) return false;
+    if (lost(this, alive)) return false;
     // Sizes read by this pass serve it only.
     struct FreshSizes {
         PropertyGrid* grid;
@@ -1495,7 +1497,7 @@ void PropertyGrid::fillRowItems(Menu& m, PropertyRow& row, bool valueLabels, con
     // still there.
     const auto rowNow = [this, alive, path, before]() -> PropertyRow* {
         if (before) before();
-        if (!*alive || lost(alive)) return nullptr;
+        if (!*alive || lost(this, alive)) return nullptr;
         return rowFor(path);
     };
 

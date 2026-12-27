@@ -796,7 +796,8 @@ private:
     struct Node;
 
     /// A dispatch scope's view of whether user code removed the grid or replaced the set.
-    bool lost(const std::shared_ptr<bool>& alive) const;
+    /// Static: in no window the grid may be gone already, and no member may be called on it.
+    static bool lost(const PropertyGrid* grid, const std::shared_ptr<bool>& alive);
     /// The name column's width for rows `width` wide.
     float nameWidth(float width) const;
     /// Drag of the divider: the new fraction (clamped); emits nameFractionChanged on a change.

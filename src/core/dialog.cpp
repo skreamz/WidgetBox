@@ -909,7 +909,7 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
         field.reword = nullptr;
         std::optional<std::string> message;
         if (detail::NumberText::entry(field)) {
-            const std::optional<double> v = detail::NumberText::evaluate(field, t);
+            const std::optional<double> v = detail::NumberText::evaluate(field);
             if (!v || *v < field.minimum() || *v > field.maximum()) {
                 const auto say = [&field, v] {
                     return numberMessage(detail::stringsOf(field), v, field.minimum(), field.maximum(),
@@ -936,7 +936,8 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
         std::optional<double> v;
         if (r == Dialog::Accepted && state->valid) {
             // A typed entry is applied as the field would commit it (rounded and clamped).
-            if (detail::NumberText::entry(field)) field.setText(field.text());
+            if (detail::NumberText::entry(field))
+                if (const std::optional<double> typed = detail::NumberText::evaluate(field)) field.setValue(*typed);
             v = field.value();
         }
         if (onDone) onDone(v);

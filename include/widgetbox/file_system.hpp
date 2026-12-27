@@ -134,7 +134,8 @@ public:
         return false;
     }
     /// A modification time as shown to the user. Default: UTC "YYYY-MM-DD HH:MM", computed with
-    /// integer arithmetic (times before 1970 included).
+    /// integer arithmetic (times before 1970 included). The file dialog writes the date of a text
+    /// in this form as Context::region() does.
     virtual std::string formatTime(std::int64_t unixSeconds) const;
     /// The hand-off point for a system file picker (Android's Storage Access Framework, the iOS
     /// document picker, a native desktop dialog): return true when the host's picker takes the

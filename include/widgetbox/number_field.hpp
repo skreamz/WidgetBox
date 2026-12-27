@@ -33,7 +33,7 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// separator of Context::region(); typed text may use it, a '.' or a ',', each a decimal point in
 /// every region. No group separators are shown. A region that changes while the field shows
 /// rewrites the text and nothing else: value() stays, no signal is emitted, and a typed entry, a
-/// composition and the selection are kept.
+/// composition and the selection are kept (an entry also reads the separator it was typed with).
 ///
 /// Value: a double, always finite and inside [minimum(), maximum()] (default unbounded).
 /// setInteger(true) rounds every value to an integer (halves away from zero) and clamps the range
@@ -294,6 +294,8 @@ private:
     bool regionOutdated() const;
     /// Writes the text with the region's separator, unless it is an entry or being composed.
     void followRegion();
+    /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
+    void takePoint(bool entry);
     /// Opens a session that sets the value to v (already normalized): editBegun, valueChanged,
     /// editEnded(true). Clears mixed. With `step` (stepBy), UiFeedback::Step is emitted once the
     /// value is set, before valueChanged.
@@ -328,6 +330,8 @@ private:
     std::string shown_;
     /// The decimal separator in shown_.
     std::string shownPoint_ = ".";
+    /// The separator of an earlier region in a typed entry, which still reads it; else empty.
+    std::string entryPoint_;
 
     bool scrubbing_ = false;
     double scrubStart_ = 0;

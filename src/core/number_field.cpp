@@ -67,7 +67,9 @@ NumberField::NumberField(double value) {
     setBaseInputFilter([this](char32_t c) {
         if (expressionCharacter(c)) return true;
         std::size_t i = 0;
-        return c == detail::decodeUtf8(detail::regionOf(*this).decimalSeparator, i);
+        if (c == detail::decodeUtf8(detail::regionOf(*this).decimalSeparator, i)) return true;
+        i = 0;
+        return !entryPoint_.empty() && c == detail::decodeUtf8(entryPoint_, i);
     });
     setAutocorrect(false);  // no word suggestions for numbers (setAutocorrect(true) turns them on)
     value_ = normalize(std::isnan(value) ? 0.0 : value);
@@ -109,8 +111,15 @@ std::string NumberField::formatted() const {
     return mixed_ ? std::string{} : detail::showDecimal(value_, decimals(), shownPoint_);
 }
 
-void NumberField::showValue() {
+void NumberField::takePoint(bool entry) {
+    if (!entry) entryPoint_.clear();
+    else if (shownPoint_ != "." && shownPoint_ != "," && regionOutdated() && text().contains(shownPoint_))
+        entryPoint_ = shownPoint_;  // those two are read in every region
     shownPoint_ = detail::regionOf(*this).decimalSeparator;
+}
+
+void NumberField::showValue() {
+    takePoint(false);
     shown_ = formatted();
     if (text() != shown_) TextField::setText(shown_);
     invalidatePaint();
@@ -118,7 +127,7 @@ void NumberField::showValue() {
 
 void NumberField::updateShown() {
     const bool entry = detail::NumberText::entry(*this);
-    shownPoint_ = detail::regionOf(*this).decimalSeparator;
+    takePoint(entry);
     shown_ = formatted();
     if (!entry && text() != shown_) TextField::setText(shown_);
     invalidatePaint();
@@ -127,7 +136,7 @@ void NumberField::updateShown() {
 bool NumberField::regionOutdated() const { return shownPoint_ != detail::regionOf(*this).decimalSeparator; }
 
 void NumberField::followRegion() {
-    // Another text would end a composition: focusChanged() asks again.
+    // Another text would end a composition: handleEvent() and focusChanged() ask again.
     if (!regionOutdated() || composing()) return;
     const std::size_t from = anchor(), to = caret();
     const std::size_t point = shown_.find(shownPoint_), length = shownPoint_.size();
@@ -231,7 +240,8 @@ NumberField& NumberField::setMixed(bool on) {
 }
 
 NumberField& NumberField::setText(std::string text) {
-    if (const std::optional<double> v = detail::NumberText::evaluate(*this, text)) setValue(*v);
+    if (const std::optional<double> v = detail::evaluateExpression(text, detail::regionOf(*this).decimalSeparator))
+        setValue(*v);
     return *this;
 }
 
@@ -287,13 +297,12 @@ void NumberField::endKeySession(bool commit) {
 }
 
 void NumberField::commitEntry() {
-    const std::string entry = text();
-    if (entry == shown_) return;
+    if (!detail::NumberText::entry(*this)) return;
     if (readOnly()) {  // an entry typed before the field became read-only is dropped
         showValue();
         return;
     }
-    const std::optional<double> r = detail::NumberText::evaluate(*this, entry);
+    const std::optional<double> r = detail::NumberText::evaluate(*this);
     if (!r) {
         showValue();  // reverts, with no signal but the refused commit's Error
         if (Context* c = context()) c->emitFeedback(UiFeedback::Error, this);
@@ -396,6 +405,12 @@ void NumberField::afterLayout() {
 // --- Input ------------------------------------------------------------------------------------
 
 bool NumberField::handleEvent(const Event& e) {
+    const auto toTextField = [&] {
+        const bool wasComposing = composing();
+        const bool used = TextField::handleEvent(e);
+        if (wasComposing && !composing() && regionOutdated()) requestAfterLayout();  // it kept the old text
+        return used;
+    };
     if (auto* p = std::get_if<PointerEvent>(&e)) {
         // A key session a throwing handler left open ends at the next release, committed.
         if (p->action == PointerAction::Up && keySessionStranded()) endKeySession(true);
@@ -411,13 +426,13 @@ bool NumberField::handleEvent(const Event& e) {
             detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
             return p->type != PointerType::Touch;  // a touch Down is never consumed
         }
-        return TextField::handleEvent(e);
+        return toTextField();
     }
     if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && hasFocus() && !composing()) {
         if (dismissTouchSelection(*k)) return true;  // also for a key handled here
         if (handleKey(*k)) return true;
     }
-    return TextField::handleEvent(e);
+    return toTextField();
 }
 
 bool NumberField::handleKey(const KeyEvent& k) {

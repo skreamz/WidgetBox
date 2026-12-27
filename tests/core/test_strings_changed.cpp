@@ -281,9 +281,17 @@ TEST_CASE("region values are checked") {
     const wb::Region french{
         .decimalSeparator = ",", .groupSeparator = "\u202f", .firstWeekday = 6, .dateFormat = "DD/MM/YYYY"};
     CHECK(f.region(french) == french);
-    CHECK(f.region({.groupSeparator = "'"}).groupSeparator == "'");
+    for (const char* good : {"'", ".", "\u2019", "\u066b", "\u00a0", "\u202f", "\u2009"}) {
+        CAPTURE(good);
+        CHECK(f.region({.decimalSeparator = good}).decimalSeparator == good);
+        CHECK(f.region({.decimalSeparator = "\u00b7", .groupSeparator = good}).groupSeparator == good);
+    }
+    // A plain space stands between groups only: a typed sum has spaces of its own.
+    CHECK(f.region({.groupSeparator = " "}).groupSeparator == " ");
+    CHECK(f.region({.decimalSeparator = " "}).decimalSeparator == ".");
 
-    for (const std::string& bad : std::vector<std::string>{"", "5", "-", "::", ",,", "\t", "\n", "\x7f", "\u0085",
+    for (const std::string& bad : std::vector<std::string>{"", "5", "-", "::", ",,", "+", "*", "/", "(", ")", "e", "E", "x", "\u00e9",
+                                                           "\u0434", "\u0665", "\u2003", "\u3000", "\u2028", "\t", "\n", "\x7f", "\u0085",
                                                            "\xff", "\xe2\x80", std::string(1, '\0')}) {
         CAPTURE(bad);
         CHECK(f.region({.decimalSeparator = bad, .firstWeekday = 2}) == wb::Region{.firstWeekday = 2});

@@ -16,6 +16,7 @@
 #include "fnv.hpp"
 #include "gesture_arena.hpp"
 #include "overlay.hpp"
+#include "text_segment.hpp"
 #include "widgetbox/date_time.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/drag_drop.hpp"
@@ -883,16 +884,21 @@ void Context::notifyThemeChanged() {
 }
 
 namespace {
-// One code point that can stand in a number without being read as part of it.
-bool isSeparator(std::string_view s) {
+// One code point that can stand in a typed sum without being read as another part of it.
+bool isSeparator(std::string_view s, bool group) {
     if (s.empty()) return false;
     std::size_t i = 0;
     const char32_t c = detail::decodeUtf8(s, i);
     if (i != s.size()) return false;
     // A wrong byte reads as U+FFFD of one byte; the real U+FFFD has three.
     if (c == 0xFFFD && i == 1) return false;
-    const bool control = c < 0x20 || (c >= 0x7F && c < 0xA0);
-    return !control && !(c >= U'0' && c <= U'9') && c != U'-';
+    if (c == U' ') return group;  // a sum has spaces of its own; groups are never typed
+    if (c < 0x20 || (c >= 0x7F && c < 0xA0) || std::u32string_view(U"+-*/()").contains(c)) return false;
+    switch (detail::charClass(c)) {
+    case 0: return c == 0xA0 || c == 0x202F || c == 0x2009;  // the spaces that group numbers
+    case 1: return c == U'_' || c == 0x066B || c == 0x066C;  // Arabic marks, among the letters
+    default: return c != 0x2028 && c != 0x2029;              // punctuation, but no line separator
+    }
 }
 
 // Whether Date::parse reads back what the pattern writes. One date has a single-digit day and
@@ -905,8 +911,8 @@ bool isDateFormat(std::string_view pattern) {
 
 Region checkedRegion(Region r) {
     Region standard;
-    if (!isSeparator(r.decimalSeparator)) r.decimalSeparator = standard.decimalSeparator;
-    if (!isSeparator(r.groupSeparator)) r.groupSeparator = standard.groupSeparator;
+    if (!isSeparator(r.decimalSeparator, false)) r.decimalSeparator = standard.decimalSeparator;
+    if (!isSeparator(r.groupSeparator, true)) r.groupSeparator = standard.groupSeparator;
     if (r.groupSeparator == r.decimalSeparator) r.groupSeparator = r.decimalSeparator == "." ? "," : ".";
     if (r.firstWeekday < 0 || r.firstWeekday > 6) r.firstWeekday = standard.firstWeekday;
     if (!isDateFormat(r.dateFormat)) r.dateFormat = std::move(standard.dateFormat);

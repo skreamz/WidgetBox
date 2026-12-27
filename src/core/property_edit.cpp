@@ -52,7 +52,7 @@ bool PropertyEditorContext::readOnly() const {
 
 bool PropertyEditorContext::lost(const std::shared_ptr<bool>& self) const {
     if (!*self || !*gridAlive_) return true;
-    if (grid_->lost(gridAlive_)) {
+    if (PropertyGrid::lost(grid_, gridAlive_)) {
         // Removed from a hook of this edit: its teardown runs no further hook.
         if (open_) grid_->removedByHook_ = true;
         return true;
@@ -331,7 +331,7 @@ void PropertyEditorContext::finish(End how) {
     const std::shared_ptr<const PropertySet> set = grid_->set_;
     // Only the grid's removal (or this context's destruction) stops the hooks: a row dropped by
     // a re-entrant setProperties still restores every object and ends its edit once.
-    const auto removed = [&] { return !*self || !*gridAlive_ || grid_->lost(gridAlive_); };
+    const auto removed = [&] { return !*self || !*gridAlive_ || PropertyGrid::lost(grid_, gridAlive_); };
     if (how == End::Cancel && ran && d->set) {
         for (std::size_t o = 0; o < before.size(); ++o) {
             if (std::holds_alternative<std::monostate>(before[o])) continue;
@@ -494,7 +494,7 @@ void PropertyGrid::historyChanged() {
     const std::shared_ptr<bool> alive = alive_;
     const Scope scope(*this);
     openEdit_->endForHistory();
-    if (lost(alive)) return;
+    if (lost(this, alive)) return;
     try {
         refreshAll();
     } catch (...) {
@@ -507,7 +507,7 @@ void PropertyGrid::endEditForHistory() {
 }
 
 void PropertyGrid::refreshForHistory(const Path& path, const Structural* op, bool remap) noexcept {
-    if (inTeardownHook_ || lost(alive_)) return;
+    if (inTeardownHook_ || lost(this, alive_)) return;
     // The stored expansion follows the elements whether or not the array is shown, but only while
     // the grid shows the objects the entry changed.
     if (op && remap) remapStructural(path, *op);

@@ -250,11 +250,18 @@ void Counter::reserveText() {
 
 void Counter::followRegion() {
     const Region& r = detail::regionOf(*this);
-    const bool group = !groupSet_ && groupSeparator_ != r.groupSeparator;
-    const bool decimal = !decimalSet_ && decimalSeparator_ != r.decimalSeparator;
-    if (!group && !decimal) return;
-    if (group) groupSeparator_ = r.groupSeparator;
-    if (decimal) decimalSeparator_ = r.decimalSeparator;
+    std::string_view group = groupSet_ ? groupSeparator_ : r.groupSeparator;
+    std::string_view decimal = decimalSet_ ? decimalSeparator_ : r.decimalSeparator;
+    // One mark never stands for both, by the region's own rule; what the app set wins.
+    if (group == decimal && grouping_ && time_ == CounterTime::Off) {
+        const std::string_view other = group == "." ? "," : ".";
+        if (!groupSet_) group = other;
+        else if (!decimalSet_) decimal = other;
+    }
+    if (group == groupSeparator_ && decimal == decimalSeparator_) return;
+    // Only the region's is assigned: one that the app set is its own view.
+    if (!groupSet_) groupSeparator_ = group;
+    if (!decimalSet_) decimalSeparator_ = decimal;
     reserveText();
     format();
 }
@@ -446,6 +453,7 @@ Counter& Counter::setEasing(Easing e) {
 Counter& Counter::setGrouping(bool on) {
     if (on == grouping_) return *this;
     grouping_ = on;
+    followRegion();
     format();
     invalidateLayout();
     return *this;
@@ -454,6 +462,7 @@ Counter& Counter::setGrouping(bool on) {
 Counter& Counter::setGroupSeparator(std::string s) {
     groupSet_ = true;
     groupSeparator_ = std::move(s);
+    followRegion();
     reserveText();
     format();
     invalidateLayout();
@@ -463,6 +472,7 @@ Counter& Counter::setGroupSeparator(std::string s) {
 Counter& Counter::setDecimalSeparator(std::string s) {
     decimalSet_ = true;
     decimalSeparator_ = std::move(s);
+    followRegion();
     reserveText();
     format();
     invalidateLayout();
@@ -482,6 +492,7 @@ Counter& Counter::setDecimals(int n) {
 Counter& Counter::setTimeFormat(CounterTime t) {
     if (t == time_) return *this;
     time_ = t;
+    followRegion();
     targetParts_ = split(target_, value_, false);
     refresh(!progress_.done(), true);
     invalidateLayout();

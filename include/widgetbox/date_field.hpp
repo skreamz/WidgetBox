@@ -63,7 +63,9 @@ class DateCalendar;
 ///
 /// The format is Context::region()'s until setFormat, which wins over every region. When the strings
 /// or the region change while the field shows, the text is written again from date(); a typed
-/// entry and a composition are kept. The date stays and no signal is emitted.
+/// entry and a composition are kept. The date stays and no signal is emitted. An entry is read,
+/// and its error's dates written, in the format it was typed in; the region's new format applies
+/// once the entry is committed, dropped or deleted.
 ///
 /// Invalid text: the text field and the DateField both get the reason as
 /// Widget::setInvalidReason, so both have WidgetState::Invalid (`:invalid` in theme files; the
@@ -104,11 +106,12 @@ public:
     DateField& setDate(std::optional<Date> d);
     /// The last committed (or set) date; nullopt while empty.
     std::optional<Date> date() const { return date_; }
-    /// The Date::format and Date::parse pattern the field shows and reads, over
-    /// the region's (Region::dateFormat, "YYYY-MM-DD" by default) from then on. Rewrites the text from date(), clears the invalid state and rebuilds the
-    /// typing filter. Emits nothing.
+    /// The Date::format and Date::parse pattern the field shows and reads, over the region's
+    /// (Region::dateFormat, "YYYY-MM-DD" by default) from then on. Rewrites the text from date(),
+    /// clears the invalid state and rebuilds the typing filter. Emits nothing.
     DateField& setFormat(std::string pattern);
-    /// The pattern in use: setFormat's, or the region's as of the last update.
+    /// The pattern in use: setFormat's, or the region's as of the last update; while the text is a
+    /// typed entry, the one it was typed in.
     const std::string& format() const { return format_; }
     /// The earliest and latest dates a commit accepts (nullopt: no limit), as Calendar::setRange:
     /// an invalid bound counts as none, and a minimum later than the maximum is swapped with it.
@@ -195,8 +198,8 @@ private:
     std::string reasonText(Problem problem) const;
     /// Takes the region's format, unless the app set one.
     void syncFormat();
-    /// Takes the strings' language, the date names and the region's format as they are now. While a
-    /// composition runs it waits: another text would end it.
+    /// Takes the strings' language, the date names and the region's format as they are now. It
+    /// waits for the end of a composition, and with the format for that of an entry.
     void followRegion();
     /// Clamps `d` into the range.
     Date clampToRange(Date d) const;
@@ -207,7 +210,7 @@ private:
     std::string format_ = "YYYY-MM-DD";
     bool formatSet_ = false;   ///< format_ is the app's, not the region's
     std::string shown_;        ///< what show() last put in the text field: another text is an entry
-    bool followOwed_ = false;  ///< followRegion() waits for a composition's end
+    bool followOwed_ = false;  ///< followRegion() waits for the end of a composition or an entry
     std::shared_ptr<const Strings> textsFrom_;  ///< the table followRegion() last read
     Problem problem_ = Problem::Nothing;
     std::optional<Date> min_, max_;
