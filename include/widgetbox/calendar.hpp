@@ -245,8 +245,9 @@ private:
     Button* next_ = nullptr;
     float headerH_ = 0, weekdayH_ = 0;  ///< set by arrange
     int hoverCell_ = -1;
-    int pressCell_ = -1;
-    /// Set by a primary release: the cell it clicked (pressed and released on it), or -1 for a
+    /// The day pressed, not its cell: another first weekday or month moves the days under the pointer.
+    std::optional<Date> pressed_;
+    /// Set by a primary release: the cell it clicked (pressed and released on its day), or -1 for a
     /// release elsewhere. activate() reads and clears it; a Down, a key or an action clears it.
     std::optional<int> click_;
     struct StyleCache {

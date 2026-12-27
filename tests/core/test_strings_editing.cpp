@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -484,6 +486,115 @@ TEST_CASE("the find bar is translated while open") {
     }
 }
 
+TEST_CASE("the find bar works on without a row that the app took out") {
+    EditorFixture f("one two one");
+    f.te.openFind(true);
+    f.ctx.update(0);
+    f.find("one");
+    const auto rows = [&] { return f.bar().children().size(); };
+    REQUIRE(rows() == 3);
+    const auto take = [&](std::size_t i) { f.bar().children()[i]->remove(wb::Transition::Immediate); };
+    bool replaces = true;
+    std::size_t left = 2;
+    SUBCASE("the find row") { take(0); }
+    SUBCASE("the row of the status") { take(1); }
+    SUBCASE("the replace row") {
+        take(2);
+        replaces = false;
+    }
+    SUBCASE("the find row and the replace row") {
+        take(2);
+        take(0);
+        replaces = false;
+        left = 1;
+    }
+    SUBCASE("all of them") {
+        take(2);
+        take(1);
+        take(0);
+        replaces = false;
+        left = 0;
+    }
+    f.ctx.update(0);
+    REQUIRE(rows() == left);
+    CHECK(f.bar().replaceShown() == replaces);
+    // What is left lies inside the bar.
+    const wb::Rect box = f.bar().bounds();
+    for (const auto& row : f.bar().children()) {
+        CHECK(row->bounds().w > 0);
+        CHECK(row->bounds().x >= box.x);
+        CHECK(row->bounds().x + row->bounds().w <= box.x + box.w + 0.01f);
+        CHECK(row->bounds().y + row->bounds().h <= box.y + box.h + 0.01f);
+    }
+    f.set(german());
+    f.te.setReadOnly(true);  // hides the replace row
+    f.ctx.update(0);
+    f.te.setReadOnly(false);
+    f.te.closeFind();
+    f.te.openFind(true);
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.bar().replaceShown() == replaces);
+    f.te.focus();
+    f.key(Key::H, {.ctrl = true, .primary = true});
+    f.key(Key::F3);
+    f.te.setSearch("two", {});
+    f.settle();
+    CHECK(f.te.searchMatches().size() == 1);
+}
+
+TEST_CASE("the find bar's marks are whole in a narrow editor") {
+    EditorFixture f("one two one");
+    f.te.layout().stretch = 0;
+    f.te.layout().crossAlign = wb::Align::Start;
+    f.te.layout().preferred = wb::Size{330, 200};
+    Strings s;
+    for (const StringId id : Strings::all()) {
+        const std::string text(Strings::english(id));
+        if (Strings::key(id).starts_with("find.") && text.find('{') == std::string::npos) put(s, id, text + text);
+    }
+    f.te.openFind(true);
+    f.set(std::move(s));
+    REQUIRE(f.te.bounds().w == doctest::Approx(330));
+    constexpr float kNone = std::numeric_limits<float>::infinity();
+    int marks = 0;
+    for (wb::Button* b : all<wb::Button>(f.bar())) {
+        CAPTURE(b->text());
+        const bool cut = b->measure({kNone, kNone}).w > b->bounds().w + 0.01f;
+        if (b->text() == "\u00d7" || b->text() == "\u2191" || b->text() == "\u2193") {
+            ++marks;
+            CHECK_FALSE(cut);
+        }
+        // Words may be cut: the tooltip says them.
+        if (cut) CHECK_FALSE(b->tooltip().empty());
+        CHECK(b->bounds().x + b->bounds().w <= f.bar().bounds().x + f.bar().bounds().w);
+    }
+    CHECK(marks == 3);
+}
+
+TEST_CASE("a tooltip of the find bar whose content sets other strings while it is worded again") {
+    EditorFixture f("a");
+    f.te.openFind(true);
+    f.ctx.update(0);
+    wb::Button* toggle = nullptr;
+    for (wb::Button* b : all<wb::Button>(f.bar()))
+        if (b->text() == "Aa") toggle = b;
+    REQUIRE(toggle);
+    int made = 0;
+    static_cast<wb::Widget*>(toggle)->setTooltipContent([&] {
+        if (++made == 2) f.ctx.setStrings(german());
+        return std::make_unique<wb::Label>("content");
+    });
+    f.win.showTooltip(*toggle);
+    f.ctx.update(0);
+    REQUIRE(made == 1);
+    f.set(marked());
+    REQUIRE(made >= 2);
+    f.ctx.update(0);
+    CHECK(hasButton(f.bar(), "Alle ersetzen", "Alle ersetzen (Strg+Alt+Enter)"));
+    CHECK(hasButton(f.bar(), "\u00d7", "Schlie\u00dfen (Esc)"));
+}
+
 TEST_CASE("a find bar made before its editor is in a window is translated") {
     Fixture f;
     f.set(german());
@@ -514,16 +625,15 @@ TEST_CASE("the find bar's tooltips follow the Apple modifiers") {
 }
 
 TEST_CASE("the note of a replacement that stopped early is translated") {
-    // About 29 steps a byte: the step budget runs out in the middle of the text.
-    std::string text;
-    for (int i = 0; i < 5000; ++i) text += std::string(200, 'a') + "!\n";
-    EditorFixture f(text);
+    // A plain search takes a step a byte, the cheapest there is: one long line, out of
+    // view, spends the budget.
+    EditorFixture f("a\na\n" + std::string(100, '\n') + std::string(wb::SearchPattern::kStepBudget, '-') + "\na");
     f.te.openFind(true);
-    f.te.setSearch("(?:a|b|c|d)+!", {.regex = true});
-    const std::string n = std::to_string(f.te.replaceAll("x"));
-    CHECK(f.status() == "Replaced " + n + " (search stopped early)");
+    f.te.setSearch("a", {.caseSensitive = true});
+    REQUIRE(f.te.replaceAll("x") == 2);
+    CHECK(f.status() == "Replaced 2 (search stopped early)");
     f.set(german());
-    CHECK(f.status() == n + " ersetzt (Suche abgebrochen)");
+    CHECK(f.status() == "2 ersetzt (Suche abgebrochen)");
 }
 
 TEST_CASE("the find bar's counts past the limit are translated") {

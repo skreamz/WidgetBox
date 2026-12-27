@@ -634,7 +634,14 @@ std::optional<double> Context::timeUntilNextTimer() const {
 void Context::update(double dtSeconds) {
     if (tearingDown_ || draining_) return;
     discardPreparedFrame();
-    struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
+    struct Reset {
+        Context& c;
+        ~Reset() {
+            c.draining_ = false;
+            // A render() in this update may have taken the request that the rest of it needs.
+            if (c.updateUnfinished_) c.requestRedraw();
+        }
+    } reset{*this};
     draining_ = true;
     updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;

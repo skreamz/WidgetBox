@@ -115,14 +115,15 @@ public:
     TextFindBar(Passkey, TextEdit& owner);
     ~TextFindBar() override;
 
-    /// The fields and the status. An app that removes one of these children must not ask for it again;
-    /// the bar works on without it.
+    /// The fields and the status. An app that removes one of these children, or the row that holds it,
+    /// must not ask for it again; the bar works on without it.
     ///@{
     TextField& findField() const { return *find_; }
     TextField& replaceField() const { return *replace_; }
     Label& status() const { return *status_; }
     ///@}
-    bool replaceShown() const { return replaceShown_; }
+    /// Whether the replace row shows; false once an app removed it.
+    bool replaceShown() const { return replaceShown_ && replaceRow_; }
 
     /// The rows; the status and Previous/Next end the find row when the available width allows.
     Size measure(Size available) override;
@@ -170,8 +171,9 @@ private:
     bool replaceShown_ = false;
     enum ButtonIndex : std::size_t { Close, Previous, Next, Replace, ReplaceAll, ButtonCount };
     std::array<Button*, ButtonCount> buttons_{};
-    /// Makes find_, replace_, status_, toggles_ and buttons_ null when the app removes their widget.
-    std::array<ScopedConnection, ButtonCount + 6> partGone_;
+    /// Makes the rows, find_, replace_, status_, toggles_ and buttons_ null when the app removes
+    /// their widget.
+    std::array<ScopedConnection, ButtonCount + 9> partGone_;
     std::shared_ptr<const Strings> textsFrom_;  ///< the strings the texts were made from
     bool textsApple_ = false;                   ///< and the modifiers
 };

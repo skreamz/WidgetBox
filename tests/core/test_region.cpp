@@ -1585,6 +1585,109 @@ TEST_CASE("date texts can be reordered") {
     }
 }
 
+TEST_CASE("a date that nobody touched outlives another context's date names") {
+    Names restore;
+    Fixture f;
+    wb::DateNames croatian;
+    croatian.monthsInDate[9] = "listopada";
+    croatian.months[9] = "listopad";
+    wb::DateNames polish = Names::polish();
+    polish.months[10] = "listopad";
+    polish.monthsInDate[10] = "listopada";
+    Date day{2026, 3, 5};
+    std::string shown = "5 March 2026";
+    wb::DateNames theirs = polish;
+    theirs.months[2] = "marzec";
+    SUBCASE("a name that is gone") {}
+    SUBCASE("a name of another month") {
+        wb::setDateNames(croatian);
+        day = {2026, 10, 5};
+        shown = "5 listopada 2026";
+    }
+    auto& df = f.col.add<wb::DateField>(day);
+    df.setFormat("D MMMM YYYY");
+    auto& other = f.col.add<wb::Button>("other");
+    int signals = 0;
+    df.onDateChanged([&](std::optional<Date>) { ++signals; });
+    f.frame();
+    REQUIRE(df.textField().text() == shown);
+    df.textField().focus();
+    f.frame();
+
+    wb::Context second;
+    wb::setDateNames(theirs);
+    second.setStrings({});
+    second.update(0);
+    const auto unchanged = [&] {
+        CHECK(df.date() == day);
+        CHECK(df.textField().text() == shown);
+        CHECK(df.invalidReason().empty());
+        CHECK(df.textField().invalidReason().empty());
+        CHECK(signals == 0);
+    };
+    f.key(Key::Enter);
+    unchanged();
+    other.focus();
+    f.frame();
+    unchanged();
+    df.open();
+    f.frame();
+    REQUIRE(df.isOpen());
+    CHECK(df.calendar()->date() == day);
+    unchanged();
+    df.close();
+    f.frame();
+
+    // An entry is read as ever, and the old text typed back is none.
+    f.retype(df.textField(), "2026");
+    f.key(Key::Enter);
+    CHECK_FALSE(df.invalidReason().empty());
+    f.retype(df.textField(), shown);
+    f.key(Key::Enter);
+    unchanged();
+}
+
+TEST_CASE("a day pressed in a calendar is the day chosen, whatever moves under the pointer") {
+    Fixture f;
+    constexpr Date kDay{2026, 12, 22}, kPressed{2026, 12, 9};  // a Tuesday and a Wednesday
+    auto& cal = f.col.add<wb::Calendar>(kDay);
+    f.frame();
+    int signals = 0;
+    cal.onDateChanged([&](Date) { ++signals; });
+    cal.onDateActivated([&](Date) { ++signals; });
+    const auto placeOf = [&](Date d) {
+        for (int i = 0; i < wb::Calendar::kCells; ++i)
+            if (cal.cellDate(i) == d) return cal.cellRect(i).center();
+        FAIL("the day is not on the page");
+        return wb::Vec2{};
+    };
+    const wb::Vec2 at = placeOf(kPressed);
+    f.pointer(PointerAction::Down, at);
+    SUBCASE("the region's first weekday") { f.set({.firstWeekday = 6}); }
+    SUBCASE("the app's first weekday") { cal.setFirstWeekday(3); }
+    SUBCASE("the month") { cal.setVisibleMonth(2027, 1); }
+    SUBCASE("released on the day where it is now") {
+        f.set({.firstWeekday = 6});
+        const wb::Vec2 now = placeOf(kPressed);
+        REQUIRE(now.x != at.x);
+        f.pointer(PointerAction::Move, now);
+        f.pointer(PointerAction::Up, now);
+        CHECK(cal.date() == kPressed);
+        CHECK(signals == 1);
+        return;
+    }
+    f.pointer(PointerAction::Up, at);
+    CHECK(cal.date() == kDay);
+    CHECK(signals == 0);
+    // The next press is one like any other.
+    cal.setVisibleMonth(2026, 12);
+    const wb::Vec2 now = placeOf(kPressed);
+    f.pointer(PointerAction::Down, now);
+    f.pointer(PointerAction::Up, now);
+    CHECK(cal.date() == kPressed);
+    CHECK(signals == 1);
+}
+
 TEST_CASE("setDateNames is picked up by setStrings") {
     Names restore;
     Fixture f;
@@ -1617,10 +1720,12 @@ TEST_CASE("setDateNames is picked up by setStrings") {
         check();
     }
     SUBCASE("after a commit in between") {
-        // The old text does not read with the new names.
+        // The old text does not read with the new names, but it is no entry.
         df.textField().focus();
         f.key(Key::Enter);
-        REQUIRE_FALSE(df.invalidReason().empty());
+        CHECK(df.invalidReason().empty());
+        CHECK(df.textField().text() == "24 May 2026");
+        CHECK(df.date() == Date{2026, 5, 24});
         f.set(Strings{});
         check();
         CHECK(df.invalidReason().empty());

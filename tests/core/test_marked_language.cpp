@@ -347,15 +347,16 @@ MARKED_CASE(finding, "the find bar") {
 }
 
 MARKED_CASE(findingStopped, "a replacement that stopped early") {
-    std::string text;
-    for (int i = 0; i < 5000; ++i) text += std::string(200, '1') + "!\n";
+    // A plain search takes a step a byte, the cheapest there is: one long line, out of
+    // view, spends the budget.
     auto& edit = s.col.add<wb::TextEdit>();
-    edit.setText(text);
+    edit.setText("1\n1\n" + std::string(100, '\n') + std::string(wb::SearchPattern::kStepBudget, '-') + "\n1");
     edit.layout().preferred = wb::Size{400, 100};
     s.frame();
     edit.openFind(true);
-    edit.setSearch("(?:1|2|3|4)+!", {.regex = true});
-    edit.replaceAll("2");
+    edit.setSearch("1", {.caseSensitive = true});
+    REQUIRE(edit.replaceAll("2") == 2);
+    edit.setText("1");  // the note stays, and the check has no long text to read
     s.check("replaced");
 }
 

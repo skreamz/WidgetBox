@@ -754,13 +754,17 @@ Label& addError(Dialog& d) {
     return error;
 }
 
-// Shows `message` (nullopt: valid) on the field, the error line and the OK button.
-void showError(AskState& state, TextField& field, Label& error, Button& ok, std::optional<std::string> message) {
+// Shows `message` (nullopt: valid) on the field, the error line and the OK button. `reworded`: the
+// text was judged before, so what an app put in place of the message since then stays.
+void showError(AskState& state, TextField& field, Label& error, Button& ok, std::optional<std::string> message,
+               bool reworded = false) {
     state.valid = !message;
     ok.setEnabled(state.valid);
     using Own = detail::OwnText;
-    Own::reclaim(field, Own::Reason);  // over what an app set
-    Own::reclaim(error, Own::Text);
+    if (!reworded) {
+        Own::reclaim(field, Own::Reason);
+        Own::reclaim(error, Own::Text);
+    }
     Own::reason(field, message.value_or(std::string{}));
     Own::text(error, std::move(message).value_or(std::string{}));
 }
@@ -792,6 +796,20 @@ void openOrDrop(Window& w, Dialog& d, Widget& field) {
     });
 }
 
+// askText's field: asks the app's check again in another language, for a message that shows.
+class AskTextField final : public TextField {
+public:
+    using TextField::TextField;
+
+    std::function<void()> recheck;
+
+protected:
+    void stringsChanged() override {
+        TextField::stringsChanged();
+        if (recheck) recheck();
+    }
+};
+
 // askNumber's field: Escape always reaches the dialog (one Escape cancels, a typed entry
 // included), Enter does nothing while the text is invalid (no commit clamps it), and a text
 // change the field makes itself (a blur's commit or revert, with no `changed`) is checked again.
@@ -799,11 +817,11 @@ class AskNumberField final : public NumberField {
 public:
     using NumberField::NumberField;
 
-    std::function<void()> check;  ///< checks text() and records it in checked
-    std::string checked;          ///< the text check() last saw
-    std::string checkedPoint;     ///< the region's decimal separator then: it decides what the text means
-    std::function<void()> reword;  ///< says again what is wrong, when the words are the library's
-    bool blocked = false;         ///< the text is invalid: Enter does nothing
+    std::function<void(bool reworded)> check;  ///< checks text() and records it in checked
+    std::string checked;                       ///< the text check() last saw
+    std::string checkedPoint;                  ///< the region's decimal separator then: it decides what the text means
+    std::function<void()> reword;              ///< says again what is wrong, when the words are the library's
+    bool blocked = false;                      ///< the text is invalid: Enter does nothing
 
     bool handleEvent(const Event& e) override {
         if (const auto* k = std::get_if<KeyEvent>(&e); k && k->down && !composing()) {
@@ -823,14 +841,16 @@ protected:
     }
     void stringsChanged() override {
         NumberField::stringsChanged();
-        if (!checkAgain() && reword) reword();
+        if (checkAgain()) return;
+        if (reword) reword();
+        else if (blocked) check(true);  // the app's words, which only its check can say again
     }
 
 private:
     // Whether the text, or what it means, was new.
     bool checkAgain() {
         if (!check || (text() == checked && checkedPoint == detail::regionOf(*this).decimalSeparator)) return false;
-        check();
+        check(false);
         return true;
     }
 };
@@ -877,7 +897,7 @@ Dialog& askText(Window& w, std::string title, std::string label, std::string ini
                 std::function<void(std::optional<std::string>)> done, InputOptions options) {
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
     addPrompt(d, label);
-    TextField& field = d.add<TextField>(std::move(initial));
+    AskTextField& field = d.add<AskTextField>(std::move(initial));
     field.setLabel(std::move(label));
     field.setMaxLength(options.maxLength);
     if (options.filter) field.setInputFilter(std::move(options.filter));
@@ -885,11 +905,14 @@ Dialog& askText(Window& w, std::string title, std::string label, std::string ini
     Label& error = addError(d);
     Button& ok = addAnswerButtons(d, options);
     auto state = std::make_shared<AskState>();
-    auto check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
-        showError(*state, field, error, ok, validate ? validate(field.text()) : std::nullopt);
+    auto check = [state, &field, &error, &ok, validate = std::move(options.validate)](bool reworded) {
+        showError(*state, field, error, ok, validate ? validate(field.text()) : std::nullopt, reworded);
     };
-    check();
-    field.onChange([check](const std::string&) { check(); });
+    check(false);
+    field.onChange([check](const std::string&) { check(false); });
+    field.recheck = [state, check] {
+        if (!state->valid) check(true);
+    };
     // The field consumes Enter (Dialog leaves it to the field): it accepts here, while valid.
     field.onSubmit([state, &d](const std::string&) {
         if (state->valid) d.accept();
@@ -918,7 +941,7 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
     auto state = std::make_shared<AskState>();
     // The shown value is always acceptable (its text may round past a bound: max 99.9999 shows
     // "100"); a typed entry must evaluate inside the range, then pass validate.
-    field.check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
+    field.check = [state, &field, &error, &ok, validate = std::move(options.validate)](bool reworded) {
         const std::string& t = field.text();
         field.checked = t;
         field.checkedPoint = detail::regionOf(field).decimalSeparator;
@@ -940,10 +963,10 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
         }
         if (!message && validate) message = validate(t);
         field.blocked = message.has_value();
-        showError(*state, field, error, ok, std::move(message));
+        showError(*state, field, error, ok, std::move(message), reworded);
     };
-    field.check();
-    field.onChange([&field](const std::string&) { field.check(); });
+    field.check(false);
+    field.onChange([&field](const std::string&) { field.check(false); });
     // Enter commits the entry first (NumberField), then submits.
     field.onSubmit([state, &d](const std::string&) {
         if (state->valid) d.accept();

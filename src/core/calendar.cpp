@@ -262,8 +262,8 @@ void Calendar::hoverWithinChanged(bool inside) {
 
 void Calendar::captureDropped(PointerType, std::uint64_t) {
     click_.reset();
-    if (pressCell_ < 0) return;
-    pressCell_ = -1;
+    if (!pressed_) return;
+    pressed_.reset();
     invalidatePaint();
 }
 
@@ -303,7 +303,7 @@ bool Calendar::handleEvent(const Event& e) {
             click_.reset();
             if (pe->button != 0) return false;
             if (pe->type != PointerType::Touch) setHoverCell(cellAt(pe->pos).value_or(-1));
-            pressCell_ = cellAt(pe->pos).value_or(-1);
+            pressed_ = cellDate(cellAt(pe->pos).value_or(-1));
             invalidatePaint();
             return true;
         case PointerAction::Up: {
@@ -313,17 +313,17 @@ bool Calendar::handleEvent(const Event& e) {
             // Calendar is a click on no day (activate() then does nothing). A release off it is
             // no click: the router does not activate, so nothing is left pending for a later
             // activation (gamepad A, which reaches activate() without an event here).
-            if (cell >= 0 && cell == pressCell_) click_ = cell;
+            if (pressed_ && cellDate(cell) == pressed_) click_ = cell;
             else if (visibleAt(pe->pos)) click_ = -1;
             else click_.reset();
-            pressCell_ = -1;
+            pressed_.reset();
             invalidatePaint();
             return true;
         }
         case PointerAction::Cancel:
             click_.reset();
-            if (pressCell_ >= 0) {
-                pressCell_ = -1;
+            if (pressed_) {
+                pressed_.reset();
                 invalidatePaint();
             }
             return false;
@@ -446,7 +446,7 @@ void Calendar::paintContent(Painter& p) {
         // A disabled day takes no hover or press look: nothing would happen.
         if (!st.has(WidgetState::Disabled)) {
             if (hover == i) st |= WidgetState::Hovered;
-            if (pressCell_ == i) st |= WidgetState::Pressed;
+            if (pressed_ == d) st |= WidgetState::Pressed;
         }
         if (*d == date_) st |= WidgetState::Checked;
         const Style& s = cellStyle(part - 2, st);

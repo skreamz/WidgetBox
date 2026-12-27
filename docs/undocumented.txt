@@ -1264,7 +1264,6 @@ Member repeat (variable) of struct wb::GamepadEvent is not documented.
 Member repeat (variable) of struct wb::KeyEvent is not documented.
 Member repeat(int count) (function) of class wb::AnimationBuilder is not documented.
 Member repeated (variable) of class wb::TouchButton is not documented.
-Member replaceShown() const (function) of class wb::TextFindBar is not documented.
 Member requestTimeoutSeconds (variable) of struct wb::code::LspServerConfig is not documented.
 Member requests (variable) of struct wb::code::CodeEditor::Stats is not documented.
 Member reset (variable) of class wb::TreeModel is not documented.

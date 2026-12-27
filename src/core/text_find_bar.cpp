@@ -119,7 +119,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
         if (replace_) e.replaceAll(replace_->text());
     };
 
-    findRow_ = &add<Row>();
+    keep(findRow_, add<Row>());
     findRow_->setSpacing(kGap);
     auto& find = findRow_->add<detail::FindField>();
     keep(find_, find);
@@ -134,11 +134,12 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     const auto button = [this, &keep](Row& row, ButtonIndex i, std::string text) -> Button& {
         Button& b = row.add<Button>(std::move(text));
         keep(buttons_[i], b);
+        if (i <= Next) b.layout().minContent = true;  // a mark that is cut says nothing
         return b;
     };
     button(*findRow_, Close, "\u00D7").onClick([this] { owner_.closeFind(); });
 
-    navRow_ = &add<Row>();
+    keep(navRow_, add<Row>());
     navRow_->setSpacing(kGap);
     keep(status_, navRow_->add<Label>(""));
     status_->layout().stretch = 1;
@@ -147,7 +148,7 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     button(*navRow_, Previous, "\u2191").onClick(act([](TextEdit::Impl& e) { e.findStep(false); }));
     button(*navRow_, Next, "\u2193").onClick(act([](TextEdit::Impl& e) { e.findStep(true); }));
 
-    replaceRow_ = &add<Row>();
+    keep(replaceRow_, add<Row>());
     replaceRow_->setSpacing(kGap);
     auto& replace = replaceRow_->add<detail::FindField>();
     keep(replace_, replace);
@@ -213,8 +214,10 @@ bool appleOf(const Widget& w) {
 // The editor's Context is used: this bar is in none yet while it is built.
 void TextFindBar::refreshTexts() {
     using Own = detail::OwnText;
-    const Strings& strings = detail::stringsOf(owner_);
     detail::noteTable(textsFrom_, owner_);
+    // Held: a tooltip that shows is built again in here, and its content may set another table.
+    const std::shared_ptr<const Strings> held = textsFrom_;
+    const Strings& strings = held ? *held : detail::englishStrings();
     textsApple_ = appleOf(owner_);
     const auto tip = [&](Widget* w, StringId id, const Shortcut& key) {
         if (w) Own::tooltip(*w, strings.format(id, {{"shortcut", key.text(textsApple_, strings)}}));
@@ -257,14 +260,15 @@ void TextFindBar::describeAccessibility(AccessInfo& out) const {
 }
 
 void TextFindBar::showReplace(bool on) {
+    on = on && replaceRow_;
     if (on == replaceShown_) return;
     // Hiding the row that holds the focus would leave nothing focused.
-    if (!on && focusWithin(*replaceRow_)) {
+    if (!on && replaceRow_ && focusWithin(*replaceRow_)) {
         if (find_) find_->focus();
         else owner_.focus();
     }
     replaceShown_ = on;
-    replaceRow_->setVisible(on, Transition::Immediate);
+    if (replaceRow_) replaceRow_->setVisible(on, Transition::Immediate);
     invalidateLayout();
 }
 
@@ -287,21 +291,25 @@ SearchOptions TextFindBar::options() const {
     return {.caseSensitive = on(0, now.caseSensitive), .wholeWord = on(1, now.wholeWord), .regex = on(2, now.regex)};
 }
 
+namespace {
+// The size of a row that the app may have removed.
+Size sizeOf(Row* row) { return row ? row->measureCached({kInf, kInf}) : Size{}; }
+}  // namespace
+
 bool TextFindBar::navInline(float contentWidth) {
-    const Size a = findRow_->measureCached({kInf, kInf});
-    const Size n = navRow_->measureCached({kInf, kInf});
-    return a.w + kGap + n.w <= contentWidth;
+    if (!findRow_ || !navRow_) return true;  // one line holds what is left
+    return sizeOf(findRow_).w + kGap + sizeOf(navRow_).w <= contentWidth;
 }
 
 Size TextFindBar::measure(Size available) {
     const Insets pad = style().padding;
-    const Size a = findRow_->measureCached({kInf, kInf});
-    const Size n = navRow_->measureCached({kInf, kInf});
+    const Size a = sizeOf(findRow_), n = sizeOf(navRow_);
+    const float gap = findRow_ && navRow_ ? kGap : 0.f;
     const bool inl = navInline(available.w - pad.left - pad.right);
-    float w = inl ? a.w + kGap + n.w : std::max(a.w, n.w);
+    float w = inl ? a.w + gap + n.w : std::max(a.w, n.w);
     float h = inl ? std::max(a.h, n.h) : a.h + kGap + n.h;
-    if (replaceShown_) {
-        const Size r = replaceRow_->measureCached({kInf, kInf});
+    if (replaceShown()) {
+        const Size r = sizeOf(replaceRow_);
         w = std::max(w, r.w);
         h += kGap + r.h;
     }
@@ -312,19 +320,20 @@ void TextFindBar::arrange(Rect r) {
     Widget::arrange(r);
     if (textsOutdated()) requestAfterLayout();  // no texts change during a layout
     const Rect box = r.inset(style().padding);
-    const Size a = findRow_->measureCached({kInf, kInf});
-    const Size n = navRow_->measureCached({kInf, kInf});
+    const Size a = sizeOf(findRow_), n = sizeOf(navRow_);
+    const float gap = findRow_ && navRow_ ? kGap : 0.f;
     const bool inl = navInline(box.w);
     const float row1 = inl ? std::max(a.h, n.h) : a.h;
     if (inl) {
-        findRow_->arrangeCached({box.x, box.y, std::max(0.f, box.w - kGap - n.w), row1});
-        navRow_->arrangeCached({box.x + box.w - n.w, box.y, n.w, row1});
+        const float navW = std::min(n.w, box.w);  // less only where it is alone
+        if (findRow_) findRow_->arrangeCached({box.x, box.y, std::max(0.f, box.w - gap - navW), row1});
+        if (navRow_) navRow_->arrangeCached({box.x + box.w - navW, box.y, navW, row1});
     } else {
         findRow_->arrangeCached({box.x, box.y, box.w, row1});
     }
     float y = box.y + row1 + kGap;
-    if (replaceShown_) {
-        const Size rs = replaceRow_->measureCached({kInf, kInf});
+    if (replaceShown()) {
+        const Size rs = sizeOf(replaceRow_);
         replaceRow_->arrangeCached({box.x, y, box.w, rs.h});
         y += rs.h + kGap;
     }

@@ -317,7 +317,10 @@ struct InputOptions {
     /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
     /// or the shown value as displayed, e.g. "0.123"), not the parsed value: its decimals stand
     /// after a '.', a ',', Context::region()'s separator or, when that changed since, the separator
-    /// the text was typed with. A change of the region's separator runs it again. It must not throw.
+    /// the text was typed with. A change of the region's separator runs it again.
+    /// While its message shows, a change of Context::strings or Context::region runs it again
+    /// for the message in the new language (in Widget::stringsChanged, before the signal
+    /// Context::stringsChanged): change your own texts before you call setStrings. It must not throw.
     std::function<std::optional<std::string>(std::string_view)> validate{};
     /// The accept button's text. Empty (the default): the built-in "OK" (StringId::DialogOk), which
     /// follows Context::strings.

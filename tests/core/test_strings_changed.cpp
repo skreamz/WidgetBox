@@ -291,7 +291,7 @@ TEST_CASE("region values are checked") {
     CHECK(f.region({.decimalSeparator = " "}).decimalSeparator == ".");
 
     for (const std::string& bad : std::vector<std::string>{"", "5", "-", "::", ",,", "+", "*", "/", "(", ")", "e", "E", "x", "\u00e9",
-                                                           "\u0434", "\u0665", "\u2003", "\u3000", "\u2028", "\t", "\n", "\x7f", "\u0085",
+                                                           "\u0434", "\u0665", "\u2003", "\u3000", "\u2028", "\t", "\n", "\x7f", "\xc2\x85",
                                                            "\xff", "\xe2\x80", std::string(1, '\0')}) {
         CAPTURE(bad);
         CHECK(f.region({.decimalSeparator = bad, .firstWeekday = 2}) == wb::Region{.firstWeekday = 2});
@@ -433,6 +433,28 @@ TEST_CASE("a throwing stringsChanged keeps the app awake for the widgets after i
     CHECK(f.keeper.kept == "Couper");
     CHECK(f.keeper.bounds().w == 60);
     CHECK(f.spokenName() == "Couper");
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a frame rendered inside an update that then throws does not let the app sleep") {
+    AwakeFixture f;
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    const int measured = f.w.measured;
+    f.ctx.post([&] {
+        f.w.invalidateLayout();
+        f.ctx.render();
+        throw std::runtime_error("job");
+    });
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    REQUIRE(f.w.measured == measured);
+    CHECK(f.ctx.needsRedraw());  // the layout is still owed
+    f.ctx.render();
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    CHECK(f.w.measured > measured);
+    f.ctx.render();
     CHECK_FALSE(f.ctx.needsRedraw());
 }
 

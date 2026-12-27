@@ -357,20 +357,16 @@ TEST_CASE("number messages are whole sentences") {
     check(-kNone, 8, "9", "Enter a number of at most 8", "H\u00f6chstens 8");
     check(1, 8, "4*", "Enter a number", "Eine Zahl eingeben");
 
-    // The app's message stays, and its check does not run again.
-    int calls = 0;
+    // The app's message stays, also when it is the English one.
     wb::Dialog& d = wb::askNumber(f.win, "T", "L", 5, 0, 9, {}, {.validate = [&](std::string_view) {
-        ++calls;
         return std::optional<std::string>("Enter a number");
     }});
     f.ctx.update(0);
-    const int before = calls;
     f.use(marked());
     CHECK(errorShown(d) == "Enter a number");
-    CHECK(calls == before);
     d.reject();
 
-    // Nor are words the app put in place of the library's.
+    // So do words the app put in place of the library's.
     f.use(Strings());
     wb::Dialog& own = wb::askNumber(f.win, "T", "L", 5, 0, 9, {});
     f.ctx.update(0);
@@ -382,6 +378,60 @@ TEST_CASE("number messages are whole sentences") {
     CHECK(errorShown(own) == "Eine Zahl bis 9, ab 0");
     f.type("4*");  // what the user types is judged anew
     CHECK(field.invalidReason() == "Eine Zahl eingeben");
+}
+
+TEST_CASE("the app's own check of an answer is asked again in another language") {
+    Fixture f;
+    std::string refusal = "Not this";  // as the app's own table has it
+    std::string bad = "7";
+    int calls = 0, sounds = 0;
+    const auto validate = [&](std::string_view text) {
+        ++calls;
+        return text == bad ? std::optional<std::string>(refusal) : std::nullopt;
+    };
+    const wb::ScopedConnection heard = f.ctx.feedback.connect([&](wb::UiFeedback, wb::Widget*) { ++sounds; });
+    for (const bool number : {false, true}) {
+        CAPTURE(number);
+        refusal = "Not this";
+        f.use(Strings());
+        wb::Dialog& d = number ? wb::askNumber(f.win, "T", "L", 5, 0, 9, {}, {.validate = validate})
+                               : wb::askText(f.win, "T", "L", "5", {}, {.validate = validate});
+        f.ctx.update(0);
+        wb::TextField& field = *all<wb::TextField>(d).at(0);
+        const auto change = [&](std::string text) {
+            refusal = std::move(text);
+            calls = sounds = 0;
+            f.use(german());
+            CHECK(sounds == 0);
+        };
+
+        // A text that was fine is not judged again: no error comes up by itself.
+        bad = "5";
+        change("Dies nicht");
+        CHECK(calls == 0);
+        CHECK(errorShown(d).empty());
+        CHECK(button(d, "Gut")->enabled());
+
+        bad = "7";
+        f.type("7");
+        REQUIRE(errorShown(d) == "Dies nicht");
+        button(d, "Abbrechen")->focus();
+        change("Pas cela");
+        CHECK(calls == 1);
+        CHECK(errorShown(d) == "Pas cela");
+        CHECK(field.invalidReason() == "Pas cela");
+        CHECK(field.text() == "7");
+        CHECK_FALSE(button(d, "Gut")->enabled());
+        CHECK(button(d, "Abbrechen")->hasFocus());
+
+        // A reason that the app gave the field in its place stays.
+        field.setInvalidReason("mine");
+        change("Non questo");
+        CHECK(field.invalidReason() == "mine");
+        CHECK(errorShown(d) == "Non questo");
+        d.reject();
+        f.ctx.update(0);
+    }
 }
 
 TEST_CASE("a dialog worded before it is in a window is worded again after its first layout") {

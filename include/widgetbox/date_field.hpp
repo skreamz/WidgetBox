@@ -50,7 +50,8 @@ class DateCalendar;
 ///   in the same update; focus changes run no user code) commit the text: empty text commits
 ///   nullopt; text that Date::parse reads with format() and that lies in the range commits that
 ///   date, and the text is rewritten as format() writes it ("5 march 2027" becomes "5 March
-///   2027"). Other text commits nothing and leaves the field invalid (below).
+///   2027"). Other text commits nothing and leaves the field invalid (below). Text that is still
+///   as the field wrote it is no entry: it is not read again, and date() stays.
 /// - The popup: Down, Alt+Down or F4 in the text field (ComboBox's keys), a click on the button
 ///   or the text field's accessibility Expand opens it below the text field; never while the
 ///   text field is read-only (setReadOnly on textField(): the keys bubble then). Opening

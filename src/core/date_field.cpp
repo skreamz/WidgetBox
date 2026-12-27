@@ -352,7 +352,7 @@ void DateField::followRegion() {
             shown_ = text_->text();
             if (all) text_->selectAll();
         }
-        setInvalid(Problem::Nothing);  // new names may have made the old text one that did not read
+        setInvalid(Problem::Nothing);  // of an entry that was typed back since
     }
     if (problem_ == Problem::Nothing) return;
     const std::string reason = reasonText(problem_);
@@ -440,6 +440,12 @@ void DateField::rebuildFilter() {
 
 void DateField::commitText() {
     const std::string& t = text_->text();
+    // No entry: this is how date_ was written. Read again it may be another date, or none, since the
+    // month names are the process's and another Context may have set others.
+    if (t == shown_) {
+        setInvalid(Problem::Nothing);  // an entry that was wrong, typed back
+        return;
+    }
     std::optional<Date> next;
     if (!t.empty()) {
         const std::optional<Date> d = Date::parse(t, format_);
