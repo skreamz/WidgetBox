@@ -8,4 +8,6 @@ void sample(Label& label, const Box& b) {
     label.setText('"', "lower");  // "Behind the code"
     label.setText("Save; or [not] \"now\"\n");
     label.setText("Name");
+    label.setText("OK");
+    if (label.broken()) throw std::logic_error("Thrown; again"); else label.setText("After a throw");
 }

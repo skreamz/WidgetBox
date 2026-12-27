@@ -17,6 +17,12 @@ file | code/lsp_servers.cpp | - | names of language servers and of their setting
 file | code/lsp_sync.cpp | - | words of the language server protocol
 file | sdl3/gpu_core.cpp | - | errors of the renderer, for developers
 
+# --- the public headers ---
+text | include/widgetbox/app.hpp | WidgetBox | the title of a window that the app gives none; a name
+text | include/widgetbox/code/code_font.hpp | JetBrains Mono | a font's name
+line | include/widgetbox/date_time.hpp | ^ +(std::array<std::string, [0-9]+> (months|monthsShort|weekdays|weekdaysShort|amPm)\{)?"[A-Z] | DateNames, which the app sets by setDateNames
+text | include/widgetbox/dock.hpp | Drop panels here | kEmptyText, the English of StringId::DockEmpty; the stack shows the id's text
+
 # --- names of widget types and parts, which themes use ---
 line | * | typeName\(\) | a widget's type name, or a comparison with one
 line | * | (kHeaderParts|kKeyParts|kOverlayParts|kParts|kViewParts)\{|parts\[i\] == | names of a widget's parts
@@ -29,7 +35,7 @@ line | * | [.>]resolve\(" | a widget's type name
 match | core/accessibility.cpp | [A-Za-z]+ | accessRoleName, for dumps and tests
 match | core/access_tree.cpp | readOnly| value=." | AccessTree::dump, for tests
 match | core/input_capture.cpp | [A-Za-z]+ | gamepadButtonName, which bindings are saved with
-match | core/shortcut.cpp | [A-Za-z ]+ | key names as Shortcut::parse reads them
+line | core/shortcut.cpp | \{Key::[A-Za-z0-9]+, " | the table of key names, as Shortcut::parse reads them
 match | native/access_map.cpp | android\.(widget|view)\.[A-Za-z]+ | Android's names of control classes
 match | native/access_map_desktop.cpp | AX[A-Za-z]+|org\.a11y\.atspi\.[A-Za-z]+ | macOS's names of roles, and AT-SPI's of interfaces
 line | native/access_map_desktop.cpp | return "[a-z ]+"; | AT-SPI's own role names, which programs compare; atspiLocalizedRole has the translated ones
@@ -44,10 +50,24 @@ match | native/android.cpp | [a-z][A-Za-z0-9]+|\(.*\)[^ ]*|(org|java|android)[./
 match | native/native.cpp | UICTContentSizeCategory[A-Z][A-Za-z]* | iOS's names of text sizes
 match | native/settings_win32.cpp | Software.*|TextScaleFactor | a registry key and its value
 match | sdl3/app_detail.hpp | (Portrait|Landscape)[A-Za-z ]+ | SDL's names of orientations
-text | sdl3/app.cpp | Android | the platform's name, as SDL gives it
-text | sdl3/platform.cpp | Android | the platform's name, as SDL gives it
+match | sdl3/app.cpp | Android|iOS | the platform's name, as SDL gives it
+match | sdl3/platform.cpp | Android|iOS | the platform's name, as SDL gives it
 match | sdl3/file_picker_android.cpp | setNextDocumentTitle|\(.*\)V | a Java method and its signature
 text | sdl3/file_system.cpp | Library/Caches | a folder's name on iOS
+
+match | * | YYYY(-MM-DD)?|MMMM?|MM|DD|HH | parts of a date or time pattern
+text | * | 0123456789ABCDEF | hex digits
+text | code/lexer_lua.cpp | _VERSION | a word of Lua
+match | core/image_decode.cpp | .x89PNG.*|IDAT | bytes of a PNG file
+text | native/access_atspi.cpp | AT_SPI_BUS_ADDRESS | an environment variable
+text | native/dbus_loader.cpp | DBUS_SESSION_BUS_ADDRESS | an environment variable
+match | native/access_map_desktop.cpp | TW|CN | country codes of a locale
+text | native/android.cpp | SDK_INT | a Java field
+match | sdl3/app.cpp | WIDGETBOX_APP_[A-Z0-9_]+ | environment variables
+text | sdl3/platform.cpp | POSIX | the C library's name for no language
+
+# --- shown, and the same in every language ---
+match | core/prompt_glyphs.cpp | [LR][BTS]|Z[LR]|PS | printed on the pad's button
 
 # --- shown in the app's language by a code beside them ---
 text | core/file_system.cpp | No such folder:  | comes with FileError::NotFound, which the file dialog translates

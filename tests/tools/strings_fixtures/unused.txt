@@ -1,2 +1,2 @@
-file | core/sample.cpp | - | an example
+match | * | .* | an example
 text | core/sample.cpp | Gone | an example

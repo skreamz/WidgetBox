@@ -101,6 +101,9 @@ add_test(NAME widgetbox_no_hard_coded_texts_accepts_ok COMMAND ${CMAKE_COMMAND}
 # RED cases of the lint, as above.
 foreach(_wb_case IN ITEMS
     "hard_coded|src/core/sample.cpp:10: \"Name\""
+    "capitals|src/core/sample.cpp:11: \"OK\""
+    "after_throw|src/core/sample.cpp:12: \"After a throw\""
+    "header|include/widgetbox/detail/sample.hpp:3: \"Untitled\""
     "unused|allow list, line 2: allows nothing, take it out: text . core/sample.cpp . Gone"
     "no_reason|allow list, line 2: expected ")
   string(REPLACE "|" ";" _wb_case "${_wb_case}")

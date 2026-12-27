@@ -2,21 +2,23 @@ cmake_minimum_required(VERSION 3.30)
 # Lint: no text that a user reads or hears is written into the sources. Such a text belongs in the
 # table of src/core/strings.cpp, where an app can translate it (Context::setStrings).
 #   -DROOT=<source dir> -DALLOW=<allow list>
-# Looks at the string literals in src/core, src/code, src/sdl3 and src/native. One that reads like a
-# text (a letter and a blank, or a capital followed by a small letter) must be in the allow list.
-# Not looked at: strings.cpp itself, comments, preprocessor lines, and statements that throw, assert
-# or log, which speak to developers.
+# Looks at the string literals in src/core, src/code, src/sdl3, src/native and include/widgetbox. One
+# that reads like a text (a letter and a blank, or a capital followed by another letter) must be in the
+# allow list. Not looked at: strings.cpp itself, comments, preprocessor lines, and statements that
+# throw, assert or log (up to their ';'), which speak to developers.
 #
 # The allow list has one entry per line, "<kind> | <file> | <what> | <reason>", and '#' comments:
 #   text  the literal <what>, as it stands in the source
 #   match literals that the regular expression <what> matches as a whole
 #   line  literals on a line of code where the regular expression <what> matches somewhere
 #   file  every literal of the file (<what> is '-')
-# <file> is relative to src, or '*' for every file. An entry that allows nothing fails too, so the list
+# <file> is relative to src, or starts with include/widgetbox/, or is '*' for every file. An entry that allows nothing fails too, so the list
 # never holds more than it needs.
 #
-# A text of one small word ("busy") is not found here: the marked language tests catch those
-# (tests/core/test_marked_language.cpp).
+# What the scan can't see: a text of one lower-case word ("busy") or of a single letter, one that is put
+# together from such pieces, one in a macro, and one in what the allow list lets pass. Those are left to
+# the marked language tests (tests/core/test_marked_language.cpp), which see what a widget shows and
+# speaks in the states that they put it in.
 foreach(_need IN ITEMS ROOT ALLOW)
   if(NOT DEFINED ${_need} OR NOT EXISTS "${${_need}}")
     message(FATAL_ERROR "check_strings: -D${_need}=<path> missing or not there: '${${_need}}'")
@@ -83,17 +85,21 @@ foreach(_dir IN ITEMS core code sdl3 native)
   file(GLOB _found "${ROOT}/src/${_dir}/*.cpp" "${ROOT}/src/${_dir}/*.hpp" "${ROOT}/src/${_dir}/*.mm")
   list(APPEND _sources ${_found})
 endforeach()
+file(GLOB_RECURSE _found "${ROOT}/include/widgetbox/*.hpp")
+list(APPEND _sources ${_found})
 list(REMOVE_ITEM _sources "${ROOT}/src/core/strings.cpp")
 list(SORT _sources)
 if(NOT _sources)
-  message(FATAL_ERROR "check_strings: no sources under ${ROOT}/src")
+  message(FATAL_ERROR "check_strings: no sources under ${ROOT}")
 endif()
 
-# A string literal, a comment to the end of the line, or a character literal (which may hold a '"').
-set(_token "\"([^\"${_slash}]|${_slash}.)*\"|//.*|'(${_slash}[^']*|[^'${_slash}])'")
-set(_developers "(^|[^A-Za-z_])(throw|assert|static_assert|fprintf|logError|logThemeDiagnostic|SDL_Log[A-Za-z]*|__android_log_print|NSLog)([^A-Za-z_]|$)")
+# What a line is read as: string literals, a comment to its end, character literals (which may hold a
+# '"' or a ';'), names, and the ends of statements.
+set(_token "\"([^\"${_slash}]|${_slash}.)*\"|//.*|'(${_slash}[^']*|[^'${_slash}])'|[A-Za-z_][A-Za-z_0-9]*|${_semicolon}")
+set(_developers "throw|assert|static_assert|fprintf|logError|logThemeDiagnostic|SDL_Log[A-Za-z]*|__android_log_print|NSLog")
 foreach(_source IN LISTS _sources)
-  file(RELATIVE_PATH _name "${ROOT}/src" "${_source}")
+  file(RELATIVE_PATH _path "${ROOT}" "${_source}")
+  string(REGEX REPLACE "^src/" "" _name "${_path}")
   set(_mine "")
   foreach(_i RANGE ${_last})
     if(_file_${_i} STREQUAL "*" OR _file_${_i} STREQUAL _name)
@@ -115,24 +121,19 @@ foreach(_source IN LISTS _sources)
       continue()
     endif()
     string(REGEX MATCHALL "${_token}" _tokens "${_line}")
-    string(REGEX REPLACE "${_token}" "" _code "${_line}")
-    if(_code MATCHES "${_developers}")
-      set(_skip TRUE)
-    endif()
-    if(_skip)
-      if(_code MATCHES "${_semicolon}")
-        set(_skip FALSE)
-      endif()
-      continue()
-    endif()
     foreach(_literal IN LISTS _tokens)
-      if(NOT _literal MATCHES "^\"(.*)\"$")
+      if(_literal STREQUAL _semicolon)
+        set(_skip FALSE)
+      elseif(_literal MATCHES "^(${_developers})$")
+        set(_skip TRUE)
+      endif()
+      if(_skip OR NOT _literal MATCHES "^\"(.*)\"$")
         continue()
       endif()
       set(_literal "${CMAKE_MATCH_1}")
-      # An escape such as \n is no letter.
-      string(REGEX REPLACE "${_slash}[a-z]" "" _plain "${_literal}")
-      if(NOT _plain MATCHES "[A-Za-z].* | .*[A-Za-z]|[A-Z][a-z]")
+      # An escape such as \n or \xEF is no letter.
+      string(REGEX REPLACE "${_slash}(x[0-9A-Fa-f]+|[a-z])" "" _plain "${_literal}")
+      if(NOT _plain MATCHES "[A-Za-z].* | .*[A-Za-z]|[A-Z][A-Za-z]")
         continue()
       endif()
       as_written("${_literal}" _shown)
@@ -149,7 +150,7 @@ foreach(_source IN LISTS _sources)
         endif()
       endforeach()
       if(NOT _allowed)
-        string(APPEND _problems "  src/${_name}:${_number}: \"${_shown}\"\n")
+        string(APPEND _problems "  ${_path}:${_number}: \"${_shown}\"\n")
       endif()
     endforeach()
   endforeach()

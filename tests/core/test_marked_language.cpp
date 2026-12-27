@@ -807,7 +807,7 @@ constexpr NotShown kNotShown[] = {
     {"access.description_invalid", "read by the iOS bridge: tests/native/test_access_map.cpp"},
     {"access.name_and_description", "read by the Android bridge: tests/native/test_access_map.cpp"},
     {"access.type.", "read by the Windows bridge: tests/native/test_access_map_desktop.cpp"},
-    {"access.role.", "read by the Linux bridge: tests/native/test_access_map_desktop.cpp"},
+    {"access.role.", "read by the Linux bridge: tests/native/test_access_map_desktop.cpp and test_access_atspi.cpp"},
     {"access.linux_action.", "read by the Linux bridge: tests/native/test_access_map_desktop.cpp"},
     {"code.", "widgetbox::code: tests/code/test_marked_language_code.cpp"},
     {"code_menu.", "widgetbox::code: tests/code/test_marked_language_code.cpp"},
@@ -857,6 +857,14 @@ TEST_CASE("marked language: what counts as a mark") {
     CHECK(read("Cut").bare == Texts{"Cut"});
     CHECK(read(cut + ": Copy").bare == Texts{"Copy"});
     CHECK(read("S" + cut).bare == Texts{"S"});
+    // What fills a placeholder brings marks of its own.
+    const wb::Strings marked = wb::test::marked::strings();
+    const auto tip = [&](std::string_view shortcut) {
+        return read(marked.format(StringId::ToolbarTip, {{"name", app("Delete")}, {"shortcut", shortcut}}));
+    };
+    CHECK(tip("Ctrl+Del").bare == Texts{"Ctrl", "Del"});
+    CHECK(tip(marked.get(StringId::KeyCtrl) + "+" + marked.get(StringId::KeyDelete)).bare.empty());
+    CHECK(tip("").ids == std::set{StringId::ToolbarTip});
     CHECK(read("12 KB").bare == Texts{"KB"});
     // A shortcut's key, and nothing longer.
     CHECK(read(cut + "+X").bare.empty());

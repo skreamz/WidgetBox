@@ -3,6 +3,7 @@
 // is in tests/core/test_marked_language.cpp.
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>

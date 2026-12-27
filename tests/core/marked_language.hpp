@@ -4,7 +4,8 @@
 // (tests/core/test_marked_language.cpp, tests/code/test_marked_language_code.cpp).
 //
 // Every text of the library is put between two marks, U+27E6 and U+27E7, and made longer. The app's
-// texts have marks of their own (app()). A scenario shows widgets and calls Stage::check() in each
+// texts have marks of their own (app()). What fills a placeholder stands outside the marks, so it
+// must bring its own. A scenario shows widgets and calls Stage::check() in each
 // state. That reads what was drawn, from the draw list itself, and what a screen reader has, from
 // the nodes of the accessibility tree. A letter outside a mark is a text that Strings does not know:
 // the test fails and names the widget and the text.
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -69,10 +71,24 @@ inline std::string utf8(char32_t c) {  // three bytes, as the marks and tags are
 
 inline Strings strings() {
     const auto mark = [](StringId id, std::string_view english) {
-        std::string out = utf8(kOpen) + utf8(kFirstTag + static_cast<char32_t>(id));
-        out += english;
+        const std::string open = utf8(kOpen), close = utf8(kClose);
+        std::string out = open + utf8(kFirstTag + static_cast<char32_t>(id));
+        for (std::size_t i = 0; i < english.size(); ++i) {
+            const char c = english[i];
+            const bool doubled = i + 1 < english.size() && english[i + 1] == c;
+            if ((c == '{' || c == '}') && doubled) {  // a brace of the text
+                out += c;
+                out += english[++i];
+            } else if (c == '{') {  // a placeholder
+                out += close + c;
+            } else if (c == '}') {
+                out += c + open;
+            } else {
+                out += c;
+            }
+        }
         out.append(english.size() / 3 + 1, '~');  // longer, as most languages are
-        return out + utf8(kClose);
+        return out + close;
     };
     Strings s;
     for (const StringId id : Strings::all()) {
