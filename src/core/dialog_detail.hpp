@@ -20,6 +20,11 @@ struct DialogTexts {
     static void title(Dialog& d, StringId id);
     // A button of the app's text, or, when that is empty, of the library's.
     static Button& button(Dialog& d, std::string text, StringId own, int result, bool isDefault = false);
+    // A default card size that depends on the texts, for d's arrange, before Dialog::arrange. It
+    // holds until setCardSize or a resize by the user gives another.
+    static void startOwnSize(Dialog& d, Size size);
+    static bool hasOwnSize(const Dialog& d) { return d.ownSize_; }
+    static void fitOwnSize(Dialog& d, Size size);
     // Opens a showMessage or question dialog that `done` answers.
     static Dialog& openMessage(Window& w, Dialog& d, std::function<void(int)> done);
 };

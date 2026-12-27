@@ -684,6 +684,158 @@ TEST_CASE("the file dialog is translated while open") {
     }
 }
 
+namespace {
+
+// The texts of the file dialog's bar as long as a language may have them.
+Strings longBar() {
+    Strings s;
+    s.setLanguage("fr");
+    put(s, StringId::FileBack, "Dossier pr\u00e9c\u00e9dent");
+    put(s, StringId::FileForward, "Dossier suivant");
+    put(s, StringId::FileUp, "Dossier parent");
+    put(s, StringId::FileRefresh, "Actualiser");
+    put(s, StringId::FileNewFolder, "Nouveau dossier");
+    put(s, StringId::FileShowHidden, "Fichiers masqu\u00e9s");
+    return s;
+}
+
+// The parts of the bar whose text is cut, by their text.
+Names cutParts(FileDialog& d) {
+    Names out;
+    constexpr float inf = std::numeric_limits<float>::infinity();
+    for (const auto& c : d.pathField().parent()->children()) {
+        if (c.get() == &d.pathField() || !(c->measure({inf, inf}).w > c->bounds().w + 0.5f)) continue;
+        if (const auto* b = dynamic_cast<const wb::Button*>(c.get())) out.push_back(b->text());
+        else if (const auto* box = dynamic_cast<const wb::Checkbox*>(c.get())) out.push_back(box->text());
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("the file dialog is as wide as its bar needs") {
+    FileFixture f;
+    f.win.resize({1400, 700});
+    for (const FileDialogMode mode : {FileDialogMode::Open, FileDialogMode::OpenMultiple, FileDialogMode::Save,
+                                      FileDialogMode::SelectFolder}) {
+        CAPTURE(static_cast<int>(mode));
+        f.use({});
+        FileDialog& d = f.open({.mode = mode});
+        const float width = d.cardRect().w;
+        const bool folders = mode == FileDialogMode::Save || mode == FileDialogMode::SelectFolder;
+        if (!folders) CHECK(width == doctest::Approx(720));
+        const float path = d.pathField().bounds().w;
+        CHECK(cutParts(d).empty());
+        f.use(longBar());  // while it is open
+        CHECK(d.cardRect().w > width + 1);
+        CHECK(d.cardRect().h == doctest::Approx(480));
+        CHECK(cutParts(d).empty());
+        CHECK(d.pathField().bounds().w >= 139.5f);
+        CHECK(d.cardRect().x + d.cardRect().w / 2 == doctest::Approx(700));
+        REQUIRE(d.cardSize().has_value());
+        CHECK(d.cardSize()->w == doctest::Approx(d.cardRect().w));
+        f.use({});
+        CHECK(d.cardRect().w == doctest::Approx(width));
+        CHECK(d.pathField().bounds().w == doctest::Approx(path));
+        d.reject();
+        f.ctx.update(0);
+    }
+}
+
+TEST_CASE("a file dialog that the app or the user sized keeps its size in another language") {
+    FileFixture f;
+    f.win.resize({1400, 700});
+    FileDialog& d = f.open();
+
+    SUBCASE("the app, also with the default size") {
+        d.setCardSize(wb::Size{720, 480});
+        f.use(longBar());
+        CHECK(d.cardRect().w == doctest::Approx(720));
+        CHECK_FALSE(cutParts(d).empty());
+    }
+    SUBCASE("the app, back to the content's size") {
+        d.setCardSize(std::nullopt);
+        f.use(longBar());
+        CHECK_FALSE(d.cardSize().has_value());
+    }
+    const wb::Rect card = d.cardRect();
+    const wb::Vec2 corner{card.x + card.w - 2, card.y + card.h - 2};
+    const auto pointer = [&](wb::PointerAction a, wb::Vec2 at) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{.action = a, .pos = at, .button = 0});
+        f.ctx.update(0);
+    };
+    SUBCASE("the user") {
+        pointer(wb::PointerAction::Move, corner);
+        pointer(wb::PointerAction::Down, corner);
+        pointer(wb::PointerAction::Move, {corner.x - 30, corner.y});
+        pointer(wb::PointerAction::Up, {corner.x - 30, corner.y});
+        CHECK(d.cardRect().w == doctest::Approx(690));
+        f.use(longBar());
+        CHECK(d.cardRect().w == doctest::Approx(690));
+    }
+    SUBCASE("a resize given up with Escape sizes nothing") {
+        pointer(wb::PointerAction::Move, corner);
+        pointer(wb::PointerAction::Down, corner);
+        pointer(wb::PointerAction::Move, {corner.x - 30, corner.y});
+        f.press(wb::Key::Escape);
+        pointer(wb::PointerAction::Up, {corner.x - 30, corner.y});
+        REQUIRE(d.isOpen());
+        CHECK(d.cardRect().w == doctest::Approx(720));
+        f.use(longBar());
+        CHECK(cutParts(d).empty());
+    }
+    SUBCASE("a card the user moved to the side grows inside the window") {
+        const wb::Vec2 title{card.x + 100, card.y + 6};
+        pointer(wb::PointerAction::Move, title);
+        pointer(wb::PointerAction::Down, title);
+        pointer(wb::PointerAction::Move, {title.x + 340, title.y});
+        pointer(wb::PointerAction::Up, {title.x + 340, title.y});
+        REQUIRE(d.cardRect().x + d.cardRect().w == doctest::Approx(1400));
+        f.use(longBar());
+        CHECK(d.cardRect().w > 721);
+        CHECK(d.cardRect().x + d.cardRect().w <= 1400.5f);
+    }
+}
+
+TEST_CASE("a cut text of the file dialog's bar has a tooltip") {
+    FileFixture f;
+    f.win.resize({500, 400});
+    f.use(longBar());
+    FileDialog& d = f.open({.mode = FileDialogMode::Save});
+    CHECK(d.cardRect().w == doctest::Approx(450));
+    const Names cut = cutParts(d);
+    REQUIRE_FALSE(cut.empty());
+    wb::Button* back = button(d, "Dossier pr\u00e9c\u00e9dent");
+    wb::Button* refresh = button(d, "Actualiser");
+    REQUIRE(back != nullptr);
+    REQUIRE(refresh != nullptr);
+    CHECK(back->tooltip() == "Dossier pr\u00e9c\u00e9dent");
+    wb::Checkbox* hidden = all<wb::Checkbox>(d).at(0);
+    CHECK(hidden->tooltip() == "Fichiers masqu\u00e9s");
+    // A screen reader hears it once.
+    for (const wb::Widget* w : {static_cast<const wb::Widget*>(back), static_cast<const wb::Widget*>(hidden)}) {
+        wb::AccessInfo info;
+        w->describeAccessibilityInto(info);
+        CHECK_FALSE(info.name.empty());
+        CHECK(info.description.empty());
+    }
+
+    // The app's own tooltip stays, and an uncut text has none.
+    refresh->setTooltip("mine");
+    f.win.resize({1400, 700});
+    f.ctx.update(0);
+    CHECK(cutParts(d).empty());
+    CHECK(back->tooltip().empty());
+    CHECK(hidden->tooltip().empty());
+    CHECK(refresh->tooltip() == "mine");
+    f.win.resize({500, 400});
+    f.ctx.update(0);
+    CHECK(back->tooltip() == "Dossier pr\u00e9c\u00e9dent");
+    CHECK(refresh->tooltip() == "mine");
+    f.use({});
+    CHECK(back->tooltip() == (cutParts(d).empty() ? "" : "Back"));
+}
+
 TEST_CASE("a new folder gets a translated name") {
     FileFixture f;
     // Makes two folders; whether both names are there afterwards.

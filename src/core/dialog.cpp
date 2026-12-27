@@ -124,6 +124,19 @@ Button& detail::DialogTexts::button(Dialog& d, std::string text, StringId own, i
     return b;
 }
 
+void detail::DialogTexts::startOwnSize(Dialog& d, Size size) {
+    d.setCardSize(size);
+    d.ownSize_ = true;
+}
+
+void detail::DialogTexts::fitOwnSize(Dialog& d, Size size) {
+    if (!d.ownSize_ || d.size_ == size) return;
+    // A card that the user moved keeps its corner: when it grows, afterLayout() pulls it back
+    // inside, as if the window had become smaller.
+    if (d.pos_ && d.size_ && size.w > d.size_->w) d.placedIn_.w = kInf;
+    d.size_ = size;
+}
+
 std::span<const std::string_view> Dialog::styleParts() const {
     static constexpr std::string_view kParts[] = {"card", "title", "grip"};
     return kParts;
@@ -167,6 +180,7 @@ Dialog& Dialog::setResizable(bool on) {
 }
 
 Dialog& Dialog::setCardSize(std::optional<Size> size) {
+    ownSize_ = false;  // also when it is the size the dialog has
     if (size == size_) return *this;
     size_ = size;
     invalidateLayout();
@@ -378,7 +392,7 @@ bool Dialog::handleEvent(const Event& e) {
         if (!gesture_ && p->action == PointerAction::Down && p->button == 0 && holdsCapture(*p)) {
             const unsigned edges = resizable_ ? edgesAt(p->pos, p->type) : 0u;
             if (edges != 0 || (movable_ && onTitleBand(p->pos))) {
-                gesture_ = Gesture{p->type, p->pointerId, p->pos, card_, edges, pos_, size_};
+                gesture_ = Gesture{p->type, p->pointerId, p->pos, card_, edges, pos_, size_, ownSize_};
                 gesture_->active = edges != 0;  // a move waits for kDragThreshold
                 refreshCursor();
             }
@@ -501,6 +515,7 @@ void Dialog::dragTo(Vec2 pos) {
             n.h = std::clamp(bottom - s.y, lo.h, std::max(lo.h, hi.h));
         }
         size_ = Size{n.w, n.h};
+        ownSize_ = false;
     }
     pos_ = Vec2{n.x, n.y};
     placedIn_ = {b.w, b.h};
@@ -513,6 +528,7 @@ bool Dialog::cancelPointerGesture() {
     gesture_->cancelled = true;
     pos_ = gesture_->savedPos;
     size_ = gesture_->savedSize;
+    ownSize_ = gesture_->savedOwnSize;
     invalidateLayout();
     invalidatePaint();
     refreshCursor();

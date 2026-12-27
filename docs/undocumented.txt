@@ -230,7 +230,6 @@ Member cancelled (variable) of struct wb::DragResult is not documented.
 Member capacity() const (function) of class wb::TextCache is not documented.
 Member capacity() const (function) of class wb::TransientLayer is not documented.
 Member captureStderr (variable) of struct wb::ProcessSpec is not documented.
-Member cardSize() const (function) of class wb::Dialog is not documented.
 Member caret (variable) of struct wb::TextSelection is not documented.
 Member caret() const (function) of class wb::TextEdit is not documented.
 Member caret() const (function) of class wb::TextField is not documented.

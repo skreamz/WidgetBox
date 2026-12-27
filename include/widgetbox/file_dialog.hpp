@@ -38,7 +38,11 @@ class FileListModel;
 /// A file open, save or folder dialog drawn by WidgetBox over a FileSystem (file_system.hpp).
 /// It is a Dialog (typeName stays "Dialog"; it sets no tag, so hosts can tag it), movable and
 /// resizable, with a default card size of {720, 480} (clamped to 90 % of the window as any
-/// Dialog's). Most hosts call openFileDialog() below.
+/// Dialog's). Where the navigation row needs more, in a language with longer words or in a larger
+/// font, the default is as wide as that row needs, with its path field at its preferred width, and
+/// follows its texts while the dialog is open; a size set with setCardSize, or by the user, stays.
+/// A button of the row, or "Show hidden", whose text is cut all the same (a narrow window) has the
+/// text as its tooltip, unless the app gave it one. Most hosts call openFileDialog() below.
 ///
 /// Contents, top to bottom: a navigation row (Back, Forward, Up, the editable path field, Refresh,
 /// New Folder in Save and SelectFolder modes, and a "Show hidden" Checkbox); a horizontal Splitter
@@ -231,6 +235,10 @@ private:
     /// the other visible columns keep the widths they want, Modified then Size giving way down to
     /// kMinModified and kMinSize while Name is narrower than kMinName.
     void fitNameColumn();
+    /// The card width at which no text of the navigation row is cut.
+    float barWidth() const;
+    /// Gives the parts of the navigation row whose text is cut a tooltip with that text.
+    void syncBarTooltips();
     /// Keeps the places pane at most kMaxPlacesFraction of the splitter's width.
     void fitPlaces();
     /// A column was resized by the user (or the host): Size and Modified remember their width.

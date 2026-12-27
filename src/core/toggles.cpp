@@ -226,6 +226,8 @@ void Radio::paintIndicator(Painter& p, Rect box, const Style& part) {
 void detail::Toggle::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (out.name.empty()) out.name = text_;
+    // The library's tooltip for a cut text says nothing more to a screen reader.
+    if (out.description == text_ && !OwnText::isAppSet(*this, OwnText::Tooltip)) out.description.clear();
     out.states.checkable = true;
 }
 

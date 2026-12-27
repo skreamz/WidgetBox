@@ -172,6 +172,8 @@ public:
     /// Sets the card's explicit size (nullopt: sized by its content, the default), clamped when
     /// laid out as Layout describes. A resize by the user sets it too.
     Dialog& setCardSize(std::optional<Size> size);
+    /// The explicit size, before that clamp. A FileDialog starts with a default one, which follows
+    /// its texts until setCardSize or the user gives another.
     std::optional<Size> cardSize() const { return size_; }
     /// Centres the card again (forgets where the user moved it); keeps the explicit size
     /// (setCardSize(std::nullopt) returns to sizing by content).
@@ -262,12 +264,14 @@ private:
         unsigned edges;        ///< 0: a move
         std::optional<Vec2> savedPos;   ///< the placement and size before the press (Escape)
         std::optional<Size> savedSize;
+        bool savedOwnSize;
         bool active = false;   ///< a move passed kDragThreshold (a resize is active at once)
         bool cancelled = false;  ///< Escape: the rest of the gesture is ignored
     };
 
     bool movable_ = false, resizable_ = false;
     std::optional<Size> size_;   ///< the explicit card size
+    bool ownSize_ = false;       ///< size_ is the library's: neither the app nor the user gave one
     std::optional<Vec2> pos_;    ///< the placed card's top-left, relative to bounds()' origin
     Size placedIn_{};            ///< the bounds' size pos_ was last clamped in
     std::optional<Gesture> gesture_;

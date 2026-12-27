@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "dialog_detail.hpp"
+#include "layout_detail.hpp"
 #include "own_text.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
@@ -42,6 +44,7 @@ constexpr Size kDefaultCard{720, 480};
 constexpr float kPlacesWidth = 160;
 constexpr float kNameWidth = 240, kSizeWidth = 80, kModifiedWidth = 140;
 constexpr float kRowSpacing = 6;
+constexpr Size kNoLimit{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
 constexpr float kMaxPlacesFraction = 0.3f;  // of the splitter's width
 constexpr float kMinName = 100, kMinModified = 80, kMinSize = 48;  // while Name lacks room
 constexpr int kMaxFolderSuffix = 10000;
@@ -307,7 +310,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     if (options_.title.empty()) detail::DialogTexts::title(*this, titleId(mode));
     setMovable(true);
     setResizable(true);
-    setCardSize(kDefaultCard);
+    detail::DialogTexts::startOwnSize(*this, kDefaultCard);
     finished.connect([this](int result) { onDialogFinished(result); });
 
     // The navigation row.
@@ -950,12 +953,29 @@ bool FileDialog::handleEvent(const Event& e) {
 }
 
 void FileDialog::arrange(Rect r) {
+    if (detail::DialogTexts::hasOwnSize(*this))
+        detail::DialogTexts::fitOwnSize(*this, {std::max(kDefaultCard.w, barWidth()), kDefaultCard.h});
     Dialog::arrange(r);
     // No user code here: the first listing (a dialog opened through Dialog::open), the places
-    // pane's and the Name column's fit wait for afterLayout().
-    if ((isOpen() && !listedSinceOpen_) || table_->body().bounds().w != fittedWidth_ ||
-        split_->bounds().w != splitWidth_ || placesOwed_)
-        requestAfterLayout();
+    // pane's and the Name column's fit and the bar's tooltips wait for afterLayout().
+    requestAfterLayout();
+}
+
+float FileDialog::barWidth() const {
+    const Insets pad = detail::cleanInsets(partStyle(0).padding);
+    return std::ceil(detail::preferredSize(*path_->parent(), kNoLimit).w + pad.left + pad.right);
+}
+
+void FileDialog::syncBarTooltips() {
+    const auto sync = [](auto& w) {
+        // Half a unit: the rounding of a layout cuts nothing.
+        const bool cut = w.visible() && detail::preferredSize(w, kNoLimit).w > w.bounds().w + 0.5f;
+        detail::OwnText::tooltip(w, cut ? w.text() : std::string{});
+    };
+    for (const auto& c : path_->parent()->children()) {
+        if (auto* b = dynamic_cast<Button*>(c.get())) sync(*b);
+        else if (auto* box = dynamic_cast<Checkbox*>(c.get())) sync(*box);
+    }
 }
 
 void FileDialog::afterLayout() {
@@ -970,6 +990,7 @@ void FileDialog::afterLayout() {
     }
     fitPlaces();
     fitNameColumn();
+    syncBarTooltips();
 }
 
 void FileDialog::fitPlaces() {

@@ -749,6 +749,83 @@ TEST_CASE("rebinding Undo and Redo to a second stack keeps the bind-time prefix"
     CHECK(redo.label() == "Redo");
 }
 
+TEST_CASE("a binding's labels can be set in another language") {
+    wb::Context ctx;
+    auto& undo = ctx.commands().add("undo", "&Undo");
+    auto& redo = ctx.commands().add("redo", "&Redo");
+    int value = 0;
+    auto s = std::make_unique<wb::UndoStack>();
+    pushAdd(*s, value, 1, "Move");
+    auto b = wb::bindUndoCommands(*s, undo, redo);
+    int changes = 0;
+    wb::ScopedConnection counted = undo.changed.connect([&] { ++changes; });
+
+    b.setLabels("&Annuler", "&R\u00e9tablir");
+    CHECK(changes == 1);  // at once
+    CHECK(undo.label() == "&Annuler Move");
+    CHECK(undo.enabled());
+    CHECK(redo.label() == "&R\u00e9tablir");
+    CHECK_FALSE(redo.enabled());
+    b.setLabels("&Annuler", "&R\u00e9tablir");
+    CHECK(changes == 1);
+
+    SUBCASE("later changes of the stack keep them") {
+        s->undo();
+        CHECK(undo.label() == "&Annuler");
+        CHECK(redo.label() == "&R\u00e9tablir Move");
+        s->redo();
+        CHECK(undo.label() == "&Annuler Move");
+    }
+    SUBCASE("the commands have them when the binding ends") {
+        b = {};
+        CHECK(undo.label() == "&Annuler");
+        CHECK(redo.label() == "&R\u00e9tablir");
+        CHECK_FALSE(undo.enabled());
+        // An empty or moved-from binding does nothing.
+        b.setLabels("x", "y");
+        CHECK(undo.label() == "&Annuler");
+        CHECK(redo.label() == "&R\u00e9tablir");
+    }
+    SUBCASE("a newer binding carries them on, and the older one can't change them") {
+        wb::UndoStack other;
+        pushAdd(other, value, 1, "Turn");
+        auto newer = wb::bindUndoCommands(other, undo, redo);
+        CHECK(undo.label() == "&Annuler Turn");
+        b.setLabels("x", "y");
+        CHECK(undo.label() == "&Annuler Turn");
+        CHECK(redo.label() == "&R\u00e9tablir");
+        newer.setLabels("&Undo", "&Redo");
+        CHECK(undo.label() == "&Undo Turn");
+        CHECK(redo.label() == "&Redo");
+    }
+    SUBCASE("after the stack is gone they are the labels alone") {
+        s.reset();
+        CHECK(undo.label() == "&Annuler");
+        b.setLabels("&Undo", "&Redo");
+        CHECK(undo.label() == "&Undo");
+        CHECK(redo.label() == "&Redo");
+        CHECK_FALSE(undo.enabled());
+    }
+    SUBCASE("a command that is gone leaves the other") {
+        ctx.commands().remove("undo");
+        b.setLabels("&Undo", "&Redo");
+        CHECK(redo.label() == "&Redo");
+    }
+    SUBCASE("a handler that throws at the first does not keep the second") {
+        wb::ScopedConnection thrower = undo.changed.connect([] { throw std::runtime_error("no"); });
+        CHECK_THROWS_AS(b.setLabels("&Undo", "&Redo"), std::runtime_error);
+        CHECK(undo.label() == "&Undo Move");
+        CHECK(redo.label() == "&Redo");
+    }
+    SUBCASE("a handler may end the binding") {
+        wb::ScopedConnection ender = undo.changed.connect([&] { b = {}; });
+        b.setLabels("&Undo", "&Redo");
+        CHECK(undo.label() == "&Undo");
+        CHECK(redo.label() == "&Redo");
+        CHECK_FALSE(undo.enabled());
+    }
+}
+
 TEST_CASE("destroying the active binding restores the labels and disables both commands") {
     wb::Context ctx;
     auto& undo = ctx.commands().add("undo", "&Undo");
