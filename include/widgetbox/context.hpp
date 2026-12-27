@@ -28,9 +28,11 @@
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/input_capture.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/region.hpp"
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/skin.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/text_scale.hpp"
 #include "widgetbox/theme.hpp"
@@ -1307,7 +1309,8 @@ public:
     /// styles (state transitions; then, inside a DispatchGuard, the enter and leave triggers the
     /// state changes queued and the restarts of theme-started animations whose widgets
     /// re-resolved their style), the theme-change notification (Widget::themeChanged, then
-    /// themeChanged; see themeChanged), layout, the appear triggers of what became visible (so the first
+    /// themeChanged; see themeChanged), the same for the strings and the region (see
+    /// stringsChanged), layout, the appear triggers of what became visible (so the first
     /// paint shows their first values; a host setter that throws there propagates and drops that
     /// update's remaining appear starts, while queued enter, leave and restart starts stay queued
     /// after a throw), the hover refresh, a stored deferred-flush error is
@@ -1621,6 +1624,32 @@ public:
     /// recursively. A throwing Widget::themeChanged() propagates from update(); the widgets not
     /// yet called, then this signal, follow in the next update.
     Signal<> themeChanged;
+
+    /// The library's own texts, English by default (see Strings). Puts a new table in place:
+    /// strings() gives it at once, every window lays out again and is redrawn, and the next
+    /// update() tells every widget (see stringsChanged), also when the texts are the same.
+    void setStrings(Strings s);
+    /// The texts the built-in widgets show and speak. The reference is good until the next
+    /// setStrings. UI thread only.
+    const Strings& strings() const { return *strings_; }
+    /// The same table, never changed again: a holder keeps the old one when setStrings puts
+    /// another in place. Call it on the UI thread; what it returned can be read on any thread.
+    std::shared_ptr<const Strings> sharedStrings() const { return strings_; }
+    /// How the built-in widgets write numbers and dates. A field that can't be used keeps its
+    /// default (see Region). region() gives the result at once; the rest is as for setStrings,
+    /// except that setting the same region again does nothing.
+    ///@{
+    void setRegion(Region r);
+    const Region& region() const { return region_; }
+    ///@}
+    /// Emitted by update() after setStrings or setRegion, once however many of them came before
+    /// it. Before it, still in that update, Widget::stringsChanged() runs once on every widget in
+    /// every window, parents first. Both run right after the theme-change step (see
+    /// themeChanged) and before layout, so what they invalidate is laid out in the same update.
+    /// Both run inside a DispatchGuard. A change made by a handler is heard in the next update,
+    /// never recursively. A throwing Widget::stringsChanged() propagates from update(); the
+    /// widgets not yet called, then this signal, follow in the next update.
+    Signal<> stringsChanged;
 
     /// Defaults to MonoTestFont. A null provider restores the default. Invalidates every window's
     /// layout and requests a redraw. The provider may call back into this Context (textures) from
@@ -2234,6 +2263,20 @@ private:
     std::uint64_t themeFontsGeneration_ = 0;
     /// notifyThemeChanged's widget list (kept for its capacity).
     std::vector<Widget*> themeWalk_;
+    /// Never null; the table it points to is never changed.
+    std::shared_ptr<const Strings> strings_ = std::make_shared<const Strings>();
+    Region region_{};
+    /// setStrings and setRegion: lays out and redraws, and owes every widget a call.
+    void stringsOrRegionChanged();
+    /// The strings step of update(): Widget::stringsChanged() on every widget owed one, then
+    /// stringsChanged. As notifyThemeChanged.
+    void notifyStringsChanged();
+    /// The strings or the region changed: every widget in a window is owed a call at the next step.
+    bool stringsChangePending_ = false;
+    /// Some widget has stringsChangeDue_ set, and the signal is owed.
+    bool stringsNoticePending_ = false;
+    /// notifyStringsChanged's widget list (kept for its capacity).
+    std::vector<Widget*> stringsWalk_;
     /// While following: the theme for systemAppearance() (applied at once, or with the
     /// following's transition), or nothing when it is Unknown.
     void applyAppearance(bool transition);

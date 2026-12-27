@@ -4,6 +4,10 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_keyboard.h>
@@ -14,6 +18,14 @@
 #include "widgetbox/geometry.hpp"
 
 namespace wb::sdl3::detail {
+
+// A language and its country (empty when there is none), as SDL_Locale has them.
+struct LanguageAndCountry {
+  std::string_view language, country;
+};
+
+// Tags such as "fr-CA" for preferredLanguages, in order, each once.
+std::vector<std::string> languageTags(std::span<const LanguageAndCountry> locales);
 
 // v rounded to the nearest int, clamped to int's range first so a huge (or infinite) value
 // never overflows lround or the cast; NaN is 0.

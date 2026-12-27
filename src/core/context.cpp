@@ -16,6 +16,8 @@
 #include "fnv.hpp"
 #include "gesture_arena.hpp"
 #include "overlay.hpp"
+#include "widgetbox/date_time.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
@@ -704,6 +706,7 @@ void Context::update(double dtSeconds) {
     // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
     // invalidate is laid out now).
     notifyThemeChanged();
+    notifyStringsChanged();
     ++layoutStep_;
     layoutWindows();
     // Keyboard avoidance (keyboard_avoidance.cpp) reads the new layout; a new lift, a reveal or
@@ -870,6 +873,102 @@ void Context::notifyThemeChanged() {
         }
     }
     if (fontSignal) fontFactorChanged.emit();
+}
+
+namespace {
+// One code point that can stand in a number without being read as part of it.
+bool isSeparator(std::string_view s) {
+    if (s.empty()) return false;
+    std::size_t i = 0;
+    const char32_t c = detail::decodeUtf8(s, i);
+    if (i != s.size()) return false;
+    // A wrong byte reads as U+FFFD of one byte; the real U+FFFD has three.
+    if (c == 0xFFFD && i == 1) return false;
+    const bool control = c < 0x20 || (c >= 0x7F && c < 0xA0);
+    return !control && !(c >= U'0' && c <= U'9') && c != U'-';
+}
+
+// Whether Date::parse reads back what the pattern writes. One date has a single-digit day and
+// month, the other two digits each: where fields run together, one of them fails.
+bool isDateFormat(std::string_view pattern) {
+    for (const Date d : {Date{2001, 2, 3}, Date{2013, 11, 28}})
+        if (Date::parse(d.format(pattern), pattern) != d) return false;
+    return true;
+}
+
+Region checkedRegion(Region r) {
+    Region standard;
+    if (!isSeparator(r.decimalSeparator)) r.decimalSeparator = standard.decimalSeparator;
+    if (!isSeparator(r.groupSeparator)) r.groupSeparator = standard.groupSeparator;
+    if (r.groupSeparator == r.decimalSeparator) r.groupSeparator = r.decimalSeparator == "." ? "," : ".";
+    if (r.firstWeekday < 0 || r.firstWeekday > 6) r.firstWeekday = standard.firstWeekday;
+    if (!isDateFormat(r.dateFormat)) r.dateFormat = std::move(standard.dateFormat);
+    return r;
+}
+}  // namespace
+
+void Context::setStrings(Strings s) {
+    // A new table: whoever holds the old one keeps it unchanged.
+    strings_ = std::make_shared<const Strings>(std::move(s));
+    stringsOrRegionChanged();
+}
+
+void Context::setRegion(Region r) {
+    r = checkedRegion(std::move(r));
+    if (r == region_) return;
+    region_ = std::move(r);
+    stringsOrRegionChanged();
+}
+
+void Context::stringsOrRegionChanged() {
+    discardPreparedFrame();
+    for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    stringsChangePending_ = true;
+    requestRedraw();
+}
+
+// As notifyThemeChanged, with flags of its own: a widget can be owed both calls.
+void Context::notifyStringsChanged() {
+    if (stringsChangePending_) {
+        // Every widget in a window now is owed a call (one added later is not).
+        stringsChangePending_ = false;
+        auto mark = [](auto& self, Widget& w) -> void {
+            w.stringsChangeDue_ = true;
+            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
+        };
+        for (Window* w : windowPtrs_) {
+            mark(mark, *w->rootPtr_);
+            mark(mark, *w->overlayPtr_);
+        }
+        stringsNoticePending_ = true;
+    }
+    if (!stringsNoticePending_) return;
+    // Cleared first: a change a call makes from here on is heard in the next update.
+    stringsNoticePending_ = false;
+    DispatchGuard guard(*this);
+    // Listed first, as in notifyThemeChanged.
+    std::vector<Widget*>& walk = stringsWalk_;
+    walk.clear();
+    auto due = [](const Widget& x) { return x.stringsChangeDue_; };
+    for (Window* w : windowPtrs_) {
+        collectTree(*w->rootPtr_, walk, due);
+        collectTree(*w->overlayPtr_, walk, due);
+    }
+    for (std::size_t i = 0; i < walk.size(); ++i) {
+        Widget* x = walk[i];
+        x->stringsChangeDue_ = false;
+        if (x->dying_ || removalPending(*x)) continue;
+        try {
+            x->stringsChanged();
+        } catch (...) {
+            // The rest (still flagged), then the signal, run in the next update.
+            stringsNoticePending_ = true;
+            walk.clear();
+            throw;
+        }
+    }
+    walk.clear();
+    stringsChanged.emit();
 }
 
 void Context::setSystemAppearance(Appearance a) {

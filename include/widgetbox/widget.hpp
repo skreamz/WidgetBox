@@ -1221,6 +1221,15 @@ protected:
     /// it throws, the exception propagates from update() and the widgets not yet called, then the
     /// signal, are called in the next update.
     virtual void themeChanged() {}
+    /// Called in Context::update() after Context::setStrings or setRegion, on every widget in
+    /// every window, hidden ones too: parents before children, once per update, before
+    /// Context::stringsChanged. Override it to rebuild texts made from Context::strings() or
+    /// Context::region() and invalidate what depends on them; that is laid out in the same update.
+    /// Every window lays out and is redrawn anyway, so a widget that reads them in measure() and
+    /// paint() and keeps nothing needs no override. A widget outside a window is not called, nor
+    /// is one that joins later: it reads the texts when it needs them, or in its first measure().
+    /// Dispatch scope, removals and a call that throws are as for themeChanged().
+    virtual void stringsChanged() {}
     /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
     /// live mouse or pen capture (its window's, else another window's of the Context: one mouse;
     /// wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen
@@ -1735,6 +1744,8 @@ private:
     bool resizeQueued_ = false;
     /// Owed a themeChanged() call at the next theme-change step (Context::notifyThemeChanged).
     bool themeChangeDue_ = false;
+    /// Owed a stringsChanged() call at the next strings step (Context::notifyStringsChanged).
+    bool stringsChangeDue_ = false;
     /// Marks this subtree owed a themeChanged() call, when it is in a window; with `signal`, the
     /// Context's themeChanged signal is owed too.
     void markThemeChanged(bool signal = true);

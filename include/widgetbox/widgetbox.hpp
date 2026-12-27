@@ -50,6 +50,7 @@
 #include "widgetbox/property.hpp"
 #include "widgetbox/property_class.hpp"
 #include "widgetbox/property_grid.hpp"
+#include "widgetbox/region.hpp"
 #include "widgetbox/rich_text.hpp"
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/screen_stack.hpp"
