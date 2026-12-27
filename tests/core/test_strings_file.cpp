@@ -132,6 +132,29 @@ TEST_CASE("strings file: other mistakes in a line") {
         CHECK(has(problem("edit.cut = \"" + std::string(bad) + "\""), "escape"));
 }
 
+TEST_CASE("strings file: braces in a text without placeholders") {
+    const wb::StringsParseResult r = wb::parseStrings("edit.cut = \"A {{x}} B\"\nedit.copy = \"A {x} B\"\n");
+    REQUIRE(r.diagnostics.size() == 1);
+    CHECK(r.diagnostics[0].line == 2);
+    CHECK(r.strings.get(StringId::EditCut) == "A {x} B");
+    CHECK(r.strings.format(StringId::EditCut, {}) == "A {x} B");
+}
+
+TEST_CASE("strings file: what is in a comment does not matter") {
+    using namespace std::string_view_literals;  // keeps the NULs
+    const wb::StringsParseResult r = wb::parseStrings(
+        "# \xFF \0\n"
+        "edit.cut = \"a # b \\\" # c\" # \xFF \0 \"\n"
+        "edit.copy = \"d\"# \xFF\n"sv);
+    for (const wb::StringsDiagnostic& d : r.diagnostics) MESSAGE(d.format());
+    CHECK(r.diagnostics.empty());
+    CHECK(r.strings.get(StringId::EditCut) == "a # b \" # c");
+    CHECK(r.strings.get(StringId::EditCopy) == "d");
+    CHECK(has(problem("edit.cut = \"\xFF\" # c"), "UTF-8"));
+    CHECK(has(problem("edit.cut = \"a # \xFF"), "UTF-8"));  // no closing quote, so no comment either
+    CHECK(problem("edit.cut = \"a\" y # c") == "unexpected 'y' after the text");
+}
+
 TEST_CASE("strings file: the same form or language twice") {
     const wb::StringsParseResult r = wb::parseStrings(
         "language = \"fr\"\n"
@@ -182,5 +205,13 @@ TEST_CASE("strings file: hostile files are safe") {
         const wb::StringsParseResult prefix = wb::parseStrings(std::string_view(file).substr(0, n));
         CHECK(prefix.diagnostics.size() <= 1);
         if (n == file.size()) CHECK(prefix.diagnostics.empty());
+        // Every line that ends before the cut has loaded; the line that is cut never loads in part.
+        const auto complete = [&](std::string_view line) { return n >= file.find(line) + line.size(); };
+        CAPTURE(n);
+        const std::string& cut = prefix.strings.get(StringId::EditCut);
+        CHECK(prefix.strings.language() == (complete("language = \"pl\"") ? "pl" : "en"));
+        CHECK(cut == (complete("\\\" \U0001F600\"") ? "\U0001F600 \\ \" \U0001F600" : "Cut"));
+        CHECK(prefix.strings.get(StringId::FindResults, PluralForm::Few) ==
+              (complete("}}\"") ? "{{ {count} }}" : "{count} results"));
     }
 }

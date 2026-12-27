@@ -133,6 +133,67 @@ TEST_CASE("strings: format fills placeholders once") {
     CHECK(s.format(StringId::EditCut, {}) == "Cut");
 }
 
+TEST_CASE("strings: braces of a text without placeholders are ready to show") {
+    Strings s;
+    CHECK_FALSE(s.set(StringId::EditCut, "A {{x}} B {{{{"));
+    CHECK(s.get(StringId::EditCut) == "A {x} B {{");
+    CHECK(s.format(StringId::EditCut, {}) == "A {x} B {{");  // not undoubled again
+    CHECK(s.format(StringId::EditCut, {{"x", "y"}}) == "A {x} B {{");
+    CHECK(s.plural(StringId::EditCut, 1, {{"x", "y"}}) == "A {x} B {{");
+    CHECK(s.set(StringId::EditCut, "A {x} B"));  // a lone brace is still refused
+    CHECK(s.get(StringId::EditCut) == "A {x} B {{");
+
+    // With placeholders the text stays raw until it is filled in.
+    CHECK_FALSE(s.set(StringId::FindResults, "{{{count}}}"));
+    CHECK(s.get(StringId::FindResults) == "{{{count}}}");
+    CHECK(s.plural(StringId::FindResults, 2, {}) == "{2}");
+}
+
+TEST_CASE("strings: a counted text is missing while a count would show English") {
+    const auto missing = [](const Strings& s) {
+        for (const StringId id : s.missing())
+            if (id == StringId::FindResults) return true;
+        return false;
+    };
+    const auto set = [](Strings& s, PluralForm form) { CHECK_FALSE(s.set(StringId::FindResults, form, "x")); };
+
+    Strings polish;
+    polish.setLanguage("pl");
+    set(polish, PluralForm::One);
+    CHECK(polish.plural(StringId::FindResults, 5, {}) == "5 results");
+    CHECK(missing(polish));
+    set(polish, PluralForm::Few);
+    CHECK(missing(polish));
+    set(polish, PluralForm::Many);
+    CHECK_FALSE(missing(polish));  // whole numbers never use Other
+
+    Strings other;
+    other.setLanguage("pl");
+    set(other, PluralForm::Other);
+    CHECK_FALSE(missing(other));  // Other stands in for every form
+
+    // Spanish uses Many from a million, Breton too.
+    Strings spanish;
+    spanish.setLanguage("es");
+    set(spanish, PluralForm::One);
+    set(spanish, PluralForm::Many);
+    CHECK(missing(spanish));
+    Strings breton;
+    breton.setLanguage("br");
+    for (const PluralForm form : {PluralForm::One, PluralForm::Two, PluralForm::Few}) set(breton, form);
+    CHECK(missing(breton));
+
+    // The app's own rule is tried out in the same way.
+    Strings own;
+    own.setPluralRule([](std::uint64_t n) { return n == 7 ? PluralForm::Few : PluralForm::One; });
+    set(own, PluralForm::One);
+    CHECK(missing(own));
+    set(own, PluralForm::Few);
+    CHECK_FALSE(missing(own));
+    own.setPluralRule([](std::uint64_t) { return static_cast<PluralForm>(200); });  // shown as Other
+    CHECK(missing(own));
+}
+
 TEST_CASE("strings: a count picks its form") {
     Strings s;
     CHECK(s.plural(StringId::FindResults, 0, {}) == "0 results");

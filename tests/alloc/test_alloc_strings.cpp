@@ -12,6 +12,7 @@ TEST_CASE("strings: reading a text allocates nothing") {
     const wb::Strings english;
     wb::Strings set;
     REQUIRE_FALSE(set.set(StringId::EditCut, "a text that is too long for the small string buffer"));
+    REQUIRE_FALSE(set.set(StringId::EditCopy, "{{braces}} in a text that is too long for the small string buffer"));
     std::size_t bytes = english.get(StringId::EditCut).size();  // the first read builds the English
 
     const std::size_t before = wb::test::allocations();

@@ -27,6 +27,18 @@ std::string_view trimLeft(std::string_view s) {
     return s;
 }
 
+// The line without a comment at its end. A '#' inside the quotes is part of the text.
+std::string_view withoutComment(std::string_view line) {
+    bool inText = false;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '"') inText = !inText;
+        else if (line[i] == '\\' && inText) ++i;  // an escaped quote does not end the text
+        else if (line[i] == '#' && !inText) line = line.substr(0, i);
+    }
+    while (!line.empty() && isBlank(line.back())) line.remove_suffix(1);
+    return line;
+}
+
 bool isUtf8(std::string_view s) {
     for (std::size_t i = 0; i < s.size();) {
         const std::size_t start = i;
@@ -84,12 +96,12 @@ struct Reader {
 
     // What is wrong with a line; nullopt when it was fine or empty.
     std::optional<std::string> readLine(std::string_view line, int number) {
-        line = trimLeft(line);
-        if (line.empty() || line[0] == '#') return std::nullopt;
+        line = withoutComment(trimLeft(line));  // first, so that nothing in a comment is an error
+        if (line.empty()) return std::nullopt;
         if (line.find('\0') != std::string_view::npos) return "a NUL character";
         if (!isUtf8(line)) return "invalid UTF-8";
 
-        const std::size_t keyEnd = std::min(line.find_first_of(" \t=\"#"), line.size());
+        const std::size_t keyEnd = std::min(line.find_first_of(" \t=\""), line.size());
         const std::string_view key = line.substr(0, keyEnd);
         line = trimLeft(line.substr(keyEnd));
         if (key.empty() || line.empty() || line[0] != '=') return "expected key = \"text\"";
@@ -100,7 +112,7 @@ struct Reader {
         std::string text;
         if (std::optional<std::string> error = readText(line, text)) return error;
         line = trimLeft(line);
-        if (!line.empty() && line[0] != '#') return "unexpected '" + detail::clip(line) + "' after the text";
+        if (!line.empty()) return "unexpected '" + detail::clip(line) + "' after the text";
         return assign(key, std::move(text), number);
     }
 

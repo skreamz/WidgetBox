@@ -38,6 +38,12 @@ static_assert([] {
     return true;
 }(), "the table has a row for each StringId, in the same order");
 
+// Such a text is shown as it stands (see Strings::store), so its English must have no doubled braces.
+static_assert(std::ranges::all_of(kTable, [](const Row& r) {
+    return !r.placeholders.empty() || (r.english.find_first_of("{}") == std::string_view::npos &&
+                                       r.one.find_first_of("{}") == std::string_view::npos);
+}), "the English of a text without placeholders holds no braces");
+
 constexpr auto kIds = [] {
     std::array<StringId, kTable.size()> ids{};
     for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = kTable[i].id;
@@ -102,7 +108,8 @@ std::optional<std::string> check(const Row& r, std::string_view text) {
     return std::nullopt;
 }
 
-// Fills in a text that passed check(). The arguments are not looked at again.
+// Fills in a text that passed check(), and makes its doubled braces single. The arguments are not
+// looked at again.
 std::string fill(std::string_view text, std::initializer_list<StringArg> args, const StringArg* last = nullptr) {
     std::string out;
     out.reserve(text.size());
@@ -166,24 +173,31 @@ std::optional<std::string> Strings::store(StringId id, PluralForm form, std::str
     const Row& r = row(id);
     if (r.key.empty()) return "not a string id";
     if (std::optional<std::string> error = check(r, text)) return error;
+    // Without placeholders there is nothing to fill in later: get() can give the text to show.
+    if (r.placeholders.empty()) text = fill(text, {});
     const auto it = std::ranges::lower_bound(set_, std::pair(id, form), {}, &Entry::place);
     if (it != set_.end() && it->place() == std::pair(id, form)) it->text = std::move(text);
     else set_.insert(it, Entry{id, form, std::move(text)});
     return std::nullopt;
 }
 
-std::string Strings::format(StringId id, std::initializer_list<StringArg> args) const { return fill(get(id), args); }
+std::string Strings::format(StringId id, std::initializer_list<StringArg> args) const {
+    return row(id).placeholders.empty() ? get(id) : fill(get(id), args);
+}
 
 std::string Strings::plural(StringId id, std::uint64_t count, std::initializer_list<StringArg> args) const {
     const std::string digits = std::to_string(count);
     const StringArg own{"count", digits};
-    const auto group = static_cast<detail::PluralGroup>(ruleGroup_);
-    const PluralForm form = rule_ ? rule_(count) : detail::pluralFormFor(group, count);
-    const std::string* text = findSet(id, form);
+    const std::string* text = findSet(id, formFor(count));
     if (!text) text = findSet(id, PluralForm::Other);
     // English needs its own rule: French counts 0 as One, and "0 result" is wrong.
     if (!text) text = &englishString(id, detail::pluralFormFor(detail::PluralGroup::One, count));
-    return fill(*text, args, &own);
+    return row(id).placeholders.empty() ? *text : fill(*text, args, &own);
+}
+
+PluralForm Strings::formFor(std::uint64_t count) const {
+    if (rule_) return rule_(count);
+    return detail::pluralFormFor(static_cast<detail::PluralGroup>(ruleGroup_), count);
 }
 
 void Strings::setLanguage(std::string_view tag) {
@@ -195,11 +209,21 @@ void Strings::setLanguage(std::string_view tag) {
 void Strings::setPluralRule(std::function<PluralForm(std::uint64_t)> rule) { rule_ = std::move(rule); }
 
 std::vector<StringId> Strings::missing() const {
+    // The forms whole numbers use. Every CLDR rule shows all of its forms in these samples.
+    std::vector<PluralForm> used;
+    const auto sample = [&](std::uint64_t count) {
+        const PluralForm form = formFor(count);
+        if (std::ranges::find(used, form) == used.end()) used.push_back(form);
+    };
+    for (std::uint64_t n = 0; n <= 200; ++n) sample(n);
+    for (const std::uint64_t n : {1000u, 100000u, 1000000u}) sample(n);
+
     std::vector<StringId> out;
-    auto it = set_.begin();
     for (const StringId id : kIds) {
-        if (it == set_.end() || it->id != id) out.push_back(id);
-        while (it != set_.end() && it->id == id) ++it;
+        if (findSet(id, PluralForm::Other)) continue;  // stands in for every form
+        const bool complete = detail::isCounted(id) &&
+                              std::ranges::all_of(used, [&](PluralForm form) { return findSet(id, form) != nullptr; });
+        if (!complete) out.push_back(id);
     }
     return out;
 }

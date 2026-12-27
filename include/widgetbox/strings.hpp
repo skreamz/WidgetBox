@@ -52,17 +52,18 @@ struct StringArg {
 /// The library's own texts in one language. A value: it starts as English, and what is not set
 /// stays English.
 ///
-/// In a text `{name}` is a placeholder, and `{{` and `}}` are braces. Each text has its own
-/// placeholders; a translation can move, repeat or leave them out.
+/// In a text given to set() `{name}` is a placeholder, and `{{` and `}}` are braces. Each text has
+/// its own placeholders, many have none; a translation can move, repeat or leave them out.
 ///
 /// A counted text ("1 result", "5 results") has a text for each PluralForm its language uses.
 /// The language picks the form by CLDR's rules for whole numbers.
 class Strings {
 public:
-    /// The text as it was set, or the English, with its placeholders and doubled braces still in
-    /// it; format() fills them in. The Other form of a counted text. The reference is good until
-    /// this object is changed or destroyed. Reading allocates nothing after the first call in the
-    /// process.
+    /// The text that was set, or the English; the Other form of a counted text. A text whose id has
+    /// no placeholders is ready to show, its doubled braces made single. One with placeholders still
+    /// has them, and its doubled braces: format() or plural() fills it in. The reference is good
+    /// until this object is changed or destroyed. Reading allocates nothing after the first call in
+    /// the process.
     const std::string& get(StringId id) const;
     /// One form of a counted text; Other when that form was not set. English when neither was.
     const std::string& get(StringId id, PluralForm form) const;
@@ -88,11 +89,15 @@ public:
     /// The tag as it was given; "en" at the start.
     const std::string& language() const { return language_; }
     /// The app's own plural rule, until the next setLanguage. An empty function goes back to the
-    /// language's rule.
+    /// language's rule. plural() and missing() call it, on whichever thread they are called, and a
+    /// copy of this object shares what the rule refers to: it must be safe to call from every
+    /// thread that has one, also at the same time.
     void setPluralRule(std::function<PluralForm(std::uint64_t)> rule);
 
-    /// The texts that were never set and so are still English. A counted text is missing when none
-    /// of its forms was set.
+    /// The texts that are still English. A counted text is one of them when some whole number would
+    /// show its English: its Other form was not set, nor every form the plural rule uses. The rule
+    /// is asked about 0 to 200, 1000, 100000 and 1000000, which is enough for every language's
+    /// rule; a form that an app's own rule uses only for other numbers is not noticed.
     std::vector<StringId> missing() const;
 
     /// Every id, in order.
@@ -114,6 +119,7 @@ private:
         std::string text;
         std::pair<StringId, PluralForm> place() const { return {id, form}; }
     };
+    PluralForm formFor(std::uint64_t count) const;
     const std::string* findSet(StringId id, PluralForm form) const;
     std::optional<std::string> store(StringId id, PluralForm form, std::string text);
 
