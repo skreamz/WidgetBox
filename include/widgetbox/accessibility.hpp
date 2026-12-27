@@ -5,7 +5,8 @@
 /// data and logic, no OS calls. A widget describes itself through Widget::describeAccessibility
 /// (and, for a view whose items are not widgets, its accessibility parts); the app can override
 /// the name, description and role with Widget::setAccessibleName, setAccessibleDescription and
-/// setAccessibleRole, and hide a subtree with setAccessibilityHidden.
+/// setAccessibleRole, name a control after its label with setLabeledBy, and hide a subtree with
+/// setAccessibilityHidden.
 
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/geometry.hpp"
+#include "widgetbox/signal.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -39,9 +41,12 @@ enum class AccessRole : std::uint8_t {
 /// What a screen reader can ask a node to do. Refresh (batch 9, appended) reloads a node's
 /// content, as a pull to refresh does (ScrollArea::setPullToRefresh): AT-SPI's "refresh" action,
 /// a custom action named "Refresh" on Android, macOS and iOS; UIA has no pattern for it.
+/// Edit (batch 10, appended) opens the in-place editor of an item view's row or cell
+/// (ItemView::beginEdit), where SetText gives the text without one: AT-SPI's "edit" action, a
+/// custom action named "Edit" on Android, macOS and iOS; UIA has no pattern for it either.
 enum class AccessAction : std::uint8_t {
     Activate, Increment, Decrement, ScrollForward, ScrollBackward, Expand, Collapse, SetText,
-    SetSelection, Focus, ShowMenu, Dismiss, Refresh
+    SetSelection, Focus, ShowMenu, Dismiss, Refresh, Edit
 };
 
 /// How a change of a node's name or value is announced.
@@ -80,6 +85,14 @@ struct AccessArgs {
     int selectionStart = 0, selectionEnd = 0;
 };
 
+/// A node: a widget (its serial) and a part. part 0 is the widget itself; part i + 1 is the
+/// widget's accessibility part i.
+struct AccessNodeId {
+    std::uint64_t widget = 0;
+    std::uint32_t part = 0;
+    auto operator<=>(const AccessNodeId&) const = default;
+};
+
 /// One node's description. value: the spoken value text. Selection offsets are UTF-8 byte offsets
 /// into value; bridges convert. Collection fields are -1 when unknown or not applicable.
 struct AccessInfo {
@@ -103,15 +116,12 @@ struct AccessInfo {
     /// `value`, which is spoken after the name. Android and AT-SPI clients can read only the text
     /// shown, so there such a node does not offer SetText.
     std::optional<std::string> editText;
+    /// The widget whose name `name` is (Widget::setLabeledBy), part 0, set by
+    /// Widget::describeAccessibilityInto. Unset when the name is not the label's: the app set one
+    /// with setAccessibleName, or the label's is empty (Widget::labeledBy still gives the label).
+    /// It may have no node: a hidden label, or one in no window or in another one.
+    std::optional<AccessNodeId> labeledBy;
     bool operator==(const AccessInfo&) const = default;
-};
-
-/// A node: a widget (its serial) and a part. part 0 is the widget itself; part i + 1 is the
-/// widget's accessibility part i.
-struct AccessNodeId {
-    std::uint64_t widget = 0;
-    std::uint32_t part = 0;
-    auto operator<=>(const AccessNodeId&) const = default;
 };
 
 /// The accessibility role a widget of wb::Role r has by default (Widget::describeAccessibility).
@@ -122,12 +132,20 @@ std::string_view accessRoleName(AccessRole r);
 
 namespace detail {
 // A widget's app-set overrides (Widget::setAccessibleName, ...) and its invalid reason
-// (Widget::setInvalidReason), allocated on the first set. An empty name or description is not
-// an override.
+// (Widget::setInvalidReason), and both ends of the label link (Widget::setLabeledBy), allocated
+// on the first set. An empty name or description is not an override.
 struct AccessOverrides {
     std::string name, description;
     std::optional<AccessRole> role;
     std::string invalidReason;
+    // The control's end. The label is alive while labelGone is connected: also a label deleted
+    // without a teardown, which emits no `destroyed`, takes its signal and so the connection along.
+    Widget* label = nullptr;
+    ScopedConnection labelGone;     // label->destroyed: forget it
+    ScopedConnection labelChanged;  // the label's `changed`
+    // The label's end, made by the first link to it: it changed where the controls' windows may
+    // not hear of it (Widget::tellLabeled).
+    std::unique_ptr<Signal<>> changed;
 };
 }  // namespace detail
 

@@ -202,6 +202,8 @@ protected:
     int accessibilityPartCount() const override;
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
+    /// Not on the tab's close button.
+    bool accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
     /// @cond WB_INTERNAL
     std::uint64_t accessibilityPartsChange() const override { return tabsChange_; }

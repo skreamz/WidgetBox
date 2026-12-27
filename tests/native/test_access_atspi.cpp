@@ -55,6 +55,7 @@ namespace dbus = wb::native::detail::dbus;
 // The values access_atspi.cpp writes out.
 static_assert(ATSPI_ROLE_APPLICATION == 75);
 static_assert(ATSPI_LAYER_WIDGET == 3);
+static_assert(ATSPI_RELATION_LABELLED_BY == 2);
 static_assert(ATSPI_COORD_TYPE_WINDOW == 1 && ATSPI_COORD_TYPE_PARENT == 2);
 #endif
 
@@ -497,6 +498,79 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     }
     CHECK_FALSE(c.call(okPath, "org.freedesktop.DBus.Peer", "Nope"));
     CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
+}
+
+TEST_CASE("AT-SPI relation set") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    // The label follows its control in the tree.
+    auto& slider = rig.canvas.add<Slider>(0.0f, 10.0f, 5.0f);
+    auto& label = at(rig.canvas.add<Label>("Volume"), 0, 40);
+    slider.setLabeledBy(&label);
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    REQUIRE(rig.ctx.accessibilityTree() != nullptr);
+
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+
+    struct Relation {
+        std::uint32_t type = 0;
+        std::vector<std::pair<std::string, std::string>> targets;
+    };
+    const auto relations = [&c](const std::string& path) {
+        std::vector<Relation> out;
+        dbus::Message reply = c.call(path, kAccessible, "GetRelationSet");
+        REQUIRE(reply);
+        CHECK(sv(dbus::api()->message_get_signature(reply.get())) == "a(ua(so))");
+        dbus::Reader r(reply.get());
+        REQUIRE(r.enterArray());
+        while (!r.atEnd()) {
+            Relation& rel = out.emplace_back();
+            REQUIRE(r.enterStruct());
+            REQUIRE(r.readU32(rel.type));
+            REQUIRE(r.enterArray());
+            while (!r.atEnd()) {
+                std::string_view name, p;
+                REQUIRE(r.enterStruct());
+                REQUIRE(r.readString(name));
+                REQUIRE(r.readObjectPath(p));
+                r.leave();
+                rel.targets.emplace_back(std::string(name), std::string(p));
+            }
+            r.leave();
+            r.leave();
+        }
+        return out;
+    };
+    const auto pathOfRole = [&rig](AccessRole role) {
+        return rig.pathWhere([role](const AccessInfo& info) { return info.role == role; });
+    };
+    const std::string sliderPath = pathOfRole(AccessRole::Slider), labelPath = pathOfRole(AccessRole::Text);
+    REQUIRE_FALSE(sliderPath.empty());
+    REQUIRE_FALSE(labelPath.empty());
+
+    // One relation, LABELLED_BY (2), to the label.
+    const std::vector<Relation> set = relations(sliderPath);
+    REQUIRE(set.size() == 1);
+    CHECK(set[0].type == 2u);
+    REQUIRE(set[0].targets.size() == 1);
+    CHECK(set[0].targets[0].first == c.dest);
+    CHECK(set[0].targets[0].second == labelPath);
+    // None for a node without a label, the window and the application.
+    CHECK(relations(labelPath).empty());
+    CHECK(relations(rig.rootPath()).empty());
+    CHECK(relations(kAppPath).empty());
+
+    // A label without a node names the slider with no relation.
+    label.setAccessibilityHidden(true);
+    rig.frame();
+    CHECK(c.strProperty(sliderPath, kAccessible, "Name") == "Volume");
+    CHECK(relations(sliderPath).empty());
 }
 
 TEST_CASE("AT-SPI: no reader, no tree") {

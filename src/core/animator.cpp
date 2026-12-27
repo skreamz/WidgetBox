@@ -1109,6 +1109,39 @@ bool overlayExit(const Widget& w) {
     return disappearNamesWidget(w.theme(), w.typeName(), w.tag(), w.state());
 }
 
+bool AnimatorCore::mayMove(const Widget& w) const {
+    if (!(timeScale > 0)) return false;
+    for (const auto& p : slots) {
+        const Instance& in = *p;
+        if (in.state != State::Running || in.paused || in.frozen || !(ownerScale(in) > 0)) continue;
+        for (const Run& r : in.runs) {
+            const Widget* const t = in.targets[r.target];
+            if (!r.live || !t || in.elapsed < in.delay + static_cast<double>(r.offset)) continue;
+            switch (r.property) {
+            case AnimProperty::TranslateX:
+            case AnimProperty::TranslateY:
+            case AnimProperty::ScaleX:
+            case AnimProperty::ScaleY:
+            case AnimProperty::Rotate:
+            case AnimProperty::OriginX:
+            case AnimProperty::OriginY:
+                if (t == &w || t->isAncestorOf(w)) return true;
+                break;
+            case AnimProperty::Custom:
+                if (t->window() == w.window() && std::isfinite(total(in))) return true;
+                break;
+            default: break;
+            }
+        }
+    }
+    return false;
+}
+
+bool mayMove(const Widget& w) {
+    const Context* c = w.context();
+    return c && c->animator().core().mayMove(w);
+}
+
 // How far w's exit has played, 0 to 1, against its length capped by kMaxExitSeconds (a Dialog's
 // scrim fades by it). 0 when w is not exiting (or not in a Context), 1 once its instance ended.
 float exitProgress(const Widget& w) {

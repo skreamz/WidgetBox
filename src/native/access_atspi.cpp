@@ -144,9 +144,10 @@ constexpr const char* kSocketInterface = "org.a11y.atspi.Socket";
 constexpr int kCallTimeoutMs = 5000;
 
 // atspi-constants.h's values (test_access_atspi.cpp checks them against it when installed).
-constexpr std::uint32_t kRoleApplication = 75;  // ATSPI_ROLE_APPLICATION
-constexpr std::uint32_t kLayerWidget = 3;       // ATSPI_LAYER_WIDGET
-constexpr std::uint32_t kCoordParent = 2;       // ATSPI_COORD_TYPE_PARENT
+constexpr std::uint32_t kRoleApplication = 75;    // ATSPI_ROLE_APPLICATION
+constexpr std::uint32_t kLayerWidget = 3;         // ATSPI_LAYER_WIDGET
+constexpr std::uint32_t kRelationLabelledBy = 2;  // ATSPI_RELATION_LABELLED_BY
+constexpr std::uint32_t kCoordParent = 2;         // ATSPI_COORD_TYPE_PARENT
 
 std::string nodePath(WindowId w, int v) {
     std::string p(kNodePrefix);
@@ -798,7 +799,13 @@ private:
         } else if (member == "GetIndexInParent") {
             w.i32(indexInParent(t));
         } else if (member == "GetRelationSet") {
-            w.beginArray("(ua(so))").end();
+            w.beginArray("(ua(so))");
+            if (t.node && t.node->labeledBy >= 0) {
+                w.beginStruct().u32(kRelationLabelledBy).beginArray("(so)");
+                writeRef(w, pathOfNode(t, t.node->labeledBy));
+                w.end().end();
+            }
+            w.end();
         } else if (member == "GetRole") {
             w.u32(t.app ? kRoleApplication : atspiRole(info));
         } else if (member == "GetRoleName" || member == "GetLocalizedRoleName") {

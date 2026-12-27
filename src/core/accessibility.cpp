@@ -1,8 +1,10 @@
 #include "widgetbox/accessibility.hpp"
 
 #include <memory>
+#include <string>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -127,7 +129,10 @@ void Widget::setAccessibleName(std::string name) {
 }
 
 bool Widget::hasAccessibleNameOverride() const {
-    return accessOverrides_ && !accessOverrides_->name.empty();
+    if (!accessOverrides_) return false;
+    if (!accessOverrides_->name.empty()) return true;
+    static thread_local std::string name;  // reused: asked at each description
+    return detail::AccessTreeBuilder::labelNameInto(*this, name);
 }
 
 void Widget::setAccessibleDescription(std::string description) {
@@ -164,6 +169,34 @@ void Widget::setAccessibleRole(std::optional<AccessRole> r) {
     notifyAccessibilityChanged();
 }
 
+void Widget::setLabeledBy(Widget* label) {
+    if (label == this || label == labeledBy()) return;
+    if (!accessOverrides_) accessOverrides_.reset(new detail::AccessOverrides);
+    detail::AccessOverrides& o = *accessOverrides_;
+    o.label = label;
+    o.labelGone = {};
+    o.labelChanged = {};
+    if (label) {
+        if (!label->accessOverrides_) label->accessOverrides_.reset(new detail::AccessOverrides);
+        std::unique_ptr<Signal<>>& changed = label->accessOverrides_->changed;
+        if (!changed) changed = std::make_unique<Signal<>>();
+        o.labelGone = label->destroyed.connect([this] { setLabeledBy(nullptr); });
+        // The flag only, never notifyAccessibilityChanged: two widgets may label each other.
+        o.labelChanged = changed->connect([this] {
+            if (window_) window_->accessibilityChanged_ = true;
+        });
+    }
+    notifyAccessibilityChanged();
+}
+
+Widget* Widget::labeledBy() const {
+    return accessOverrides_ && accessOverrides_->labelGone.connected() ? accessOverrides_->label : nullptr;
+}
+
+void Widget::tellLabeled() {
+    if (accessOverrides_ && accessOverrides_->changed) accessOverrides_->changed->emit();
+}
+
 void Widget::setAccessibilityHidden(bool h) {
     if (accessHidden_ == h) return;
     accessHidden_ = h;
@@ -172,6 +205,7 @@ void Widget::setAccessibilityHidden(bool h) {
 
 void Widget::notifyAccessibilityChanged() {
     if (window_) window_->accessibilityChanged_ = true;
+    tellLabeled();  // in another window, or this one in none
 }
 
 void Widget::describeAccessibilityInto(AccessInfo& out) const {
@@ -192,11 +226,14 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
     out.live = AccessLive::Off;
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
+    out.labeledBy.reset();
     describeAccessibility(out);
     // Set here, so no describeAccessibility override can drop it.
     if (state().has(WidgetState::Invalid) || !invalidReason().empty()) out.states.invalid = true;
     if (const auto* o = accessOverrides_.get()) {
         if (!o->name.empty()) out.name = o->name;
+        else if (detail::AccessTreeBuilder::labelNameInto(*this, out.name))
+            out.labeledBy = AccessNodeId{labeledBy()->serial(), 0};
         // The invalid reason replaces the widget's own description; the app's still wins.
         if (!o->description.empty()) out.description = o->description;
         else if (!o->invalidReason.empty()) out.description = o->invalidReason;

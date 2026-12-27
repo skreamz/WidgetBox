@@ -632,3 +632,21 @@ TEST_CASE("an itemChosen handler may replace the items and re-open the list") {
     f.key(Key::Enter);
     CHECK(f.cb.text() == "y");
 }
+
+TEST_CASE("a double click on a ComboBox's text follows the click count") {
+    Fixture f;
+    f.cb.setText("hello");
+    f.ctx.update(0);
+    const auto press = [&](int clicks) {
+        const wb::Vec2 p{f.cb.bounds().x + f.cb.style().padding.left + 10, f.cb.bounds().center().y};
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0, 0, clicks});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p});
+        f.ctx.update(0);
+    };
+    press(1);
+    press(1);
+    CHECK(f.cb.hasFocus());
+    CHECK(f.cb.selectedText().empty());
+    press(2);
+    CHECK(f.cb.selectedText() == "hello");
+}

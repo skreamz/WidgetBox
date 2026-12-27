@@ -12,13 +12,13 @@
 #include "core/scene_view.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/skin.hpp"
+#include "widgetbox/test_driver.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
 using namespace scene_editor;
 using wb::Key;
-using wb::PointerAction;
 
 namespace {
 
@@ -38,6 +38,7 @@ struct View {
     Document doc;
     SceneView* view = nullptr;
     std::vector<std::string> activity;
+    wb::TestDriver ui{win};
 
     View() {
         ctx.setAppleModifiers(false);
@@ -47,22 +48,6 @@ struct View {
         step();
     }
     void step() { ctx.update(1.0 / 60); }
-    void send(const wb::Event& e) {
-        ctx.queueEvent(win.id(), e);
-        step();
-    }
-    void mouse(PointerAction a, wb::Vec2 p, wb::Modifiers mods = {}) {
-        send(wb::PointerEvent{.action = a, .pos = p, .mods = mods});
-    }
-    void click(wb::Vec2 p, wb::Modifiers mods = {}) {
-        mouse(PointerAction::Move, p);
-        mouse(PointerAction::Down, p, mods);
-        mouse(PointerAction::Up, p, mods);
-    }
-    void key(Key k, wb::Modifiers mods = {}) {
-        send(wb::KeyEvent{.key = k, .down = true, .mods = mods});
-        send(wb::KeyEvent{.key = k, .down = false, .mods = mods});
-    }
     Node& node(const std::string& name) {
         Node* n = named(doc.scene().root(), name);
         REQUIRE(n);
@@ -163,19 +148,19 @@ TEST_CASE("SceneView edit mode: a press selects and the scene widget does not re
     REQUIRE(play);
     int clicks = 0;
     play->clicked.connect([&] { ++clicks; });
-    v.click(v.centre("Play"));
+    v.ui.click(v.centre("Play"));
     CHECK(clicks == 0);
     CHECK(v.doc.selection() == std::vector<NodeId>{v.node("Play").id});
     CHECK(v.activity.empty());
     CHECK(v.doc.undo().count() == 0);  // a click without a drag edits nothing
 
     // Primary adds and toggles.
-    v.click(v.centre("Options"), {.ctrl = true});
+    v.ui.click(v.centre("Options"), {.mods = {.primary = true}});
     CHECK(v.doc.selection() == std::vector<NodeId>{v.node("Play").id, v.node("Options").id});
-    v.click(v.centre("Play"), {.ctrl = true});
+    v.ui.click(v.centre("Play"), {.mods = {.primary = true}});
     CHECK(v.doc.selection() == std::vector<NodeId>{v.node("Options").id});
     // A press on empty space clears it.
-    v.click({500, 590});
+    v.ui.click(wb::Vec2{500, 590});
     CHECK(v.doc.selection().empty());
 }
 
@@ -187,7 +172,7 @@ TEST_CASE("SceneView play mode: the scene widgets react and report activity") {
     REQUIRE(play);
     int clicks = 0;
     play->clicked.connect([&] { ++clicks; });
-    v.click(v.centre("Play"));
+    v.ui.click(v.centre("Play"));
     CHECK(clicks == 1);
     REQUIRE(v.activity.size() == 1);
     CHECK(v.activity[0] == "Button 'Play' clicked");
@@ -195,12 +180,12 @@ TEST_CASE("SceneView play mode: the scene widgets react and report activity") {
 
     // A press at a quarter of the slider's track.
     const wb::Rect sr = v.view->designToView(nodeRect(v.node("Volume")));
-    v.click({sr.x + sr.w / 4, sr.y + sr.h / 2});
+    v.ui.click(wb::Vec2{sr.x + sr.w / 4, sr.y + sr.h / 2});
     REQUIRE(v.activity.size() == 2);
     CHECK(v.activity[1].starts_with("Slider 'Volume' 0."));
     CHECK(v.activity[1].size() == std::string("Slider 'Volume' 0.25").size());
 
-    v.click(v.centre("Fullscreen"));
+    v.ui.click(v.centre("Fullscreen"));
     REQUIRE(v.activity.size() == 3);
     CHECK(v.activity[2] == "Checkbox 'Fullscreen' off");
     CHECK(v.doc.undo().count() == 0);
@@ -211,15 +196,14 @@ TEST_CASE("SceneView edit mode: a drag moves the node live and one undo restores
     v.view->setGrid(false);
     const NodeId id = v.node("Play").id;
     const wb::Vec2 from = v.centre("Play");
-    v.mouse(PointerAction::Move, from);
-    v.mouse(PointerAction::Down, from);
-    v.mouse(PointerAction::Move, from + wb::Vec2{40, 0});
-    v.mouse(PointerAction::Move, from + wb::Vec2{78.125f, 15.625f});
+    v.ui.press(from);
+    v.ui.moveTo(from + wb::Vec2{40, 0});
+    v.ui.moveTo(from + wb::Vec2{78.125f, 15.625f});
     // Live: the node and its widget have moved, nothing is pushed yet.
     CHECK(v.doc.undo().count() == 0);
     CHECK(v.node("Play").offset.x == doctest::Approx(100));
     checkRect(drawnRect(*v.view->widgetFor(id)), v.view->designToView(nodeRect(v.node("Play"))));
-    v.mouse(PointerAction::Up, from + wb::Vec2{78.125f, 15.625f});
+    v.ui.release();
     CHECK(v.doc.undo().count() == 1);
     CHECK(v.node("Play").offset.x == doctest::Approx(100));
     CHECK(v.node("Play").offset.y == doctest::Approx(44));
@@ -233,17 +217,16 @@ TEST_CASE("SceneView edit mode: a drag moves the node live and one undo restores
 TEST_CASE("SceneView edit mode: a drag snaps to the grid, and Escape cancels a drag") {
     View v;
     const wb::Vec2 from = v.centre("Play");
-    v.mouse(PointerAction::Move, from);
-    v.mouse(PointerAction::Down, from);
-    v.mouse(PointerAction::Move, from + wb::Vec2{5, 0});  // 6.4 design units: the edge snaps
+    v.ui.press(from);
+    v.ui.moveTo(from + wb::Vec2{5, 0});  // 6.4 design units: the edge snaps
     // The Play button's left edge is at 520 in design space; +6.4 snaps to 528. The drag was
     // horizontal, so the top edge (316, off the grid) stays.
     CHECK(nodeRect(v.node("Play")).x == doctest::Approx(528));
     CHECK(nodeRect(v.node("Play")).y == doctest::Approx(316));
-    v.key(Key::Escape);
+    v.ui.key(Key::Escape);
     CHECK(v.node("Play").offset == wb::Vec2{0, 24});
-    v.mouse(PointerAction::Move, from + wb::Vec2{60, 0});
-    v.mouse(PointerAction::Up, from + wb::Vec2{60, 0});
+    v.ui.moveTo(from + wb::Vec2{60, 0});
+    v.ui.release();
     CHECK(v.node("Play").offset == wb::Vec2{0, 24});
     CHECK(v.doc.undo().count() == 0);
 }
@@ -257,10 +240,9 @@ TEST_CASE("SceneView edit mode: dragging a handle resizes the selected node") {
     const wb::Rect before = nodeRect(v.node("Menu"));
     const wb::Rect r = v.view->designToView(before);
     const wb::Vec2 e{r.x + r.w, r.y + r.h / 2};
-    v.mouse(PointerAction::Move, e);
-    v.mouse(PointerAction::Down, e);
-    v.mouse(PointerAction::Move, e + wb::Vec2{-1000, 0});
-    v.mouse(PointerAction::Up, e + wb::Vec2{-1000, 0});
+    v.ui.press(e);
+    v.ui.moveTo(e + wb::Vec2{-1000, 0});
+    v.ui.release();
     CHECK(v.doc.undo().count() == 1);
     const wb::Rect after = nodeRect(v.node("Menu"));
     CHECK(after.x == doctest::Approx(before.x));
@@ -270,15 +252,15 @@ TEST_CASE("SceneView edit mode: dragging a handle resizes the selected node") {
 
 TEST_CASE("SceneView edit mode: arrows nudge the selection and Delete removes it") {
     View v;
-    v.click(v.centre("Quit"));
+    v.ui.click(v.centre("Quit"));
     const NodeId id = v.node("Quit").id;
     REQUIRE(v.doc.selection() == std::vector<NodeId>{id});
-    v.key(Key::Right);
+    v.ui.key(Key::Right);
     CHECK(v.node("Quit").offset == wb::Vec2{1, 160});
-    v.key(Key::Down, {.shift = true});
+    v.ui.shortcut("Shift+Down");
     CHECK(v.node("Quit").offset == wb::Vec2{1, 168});
     CHECK(v.doc.undo().count() == 2);
-    v.key(Key::Delete);
+    v.ui.key(Key::Delete);
     CHECK(v.doc.scene().find(id) == nullptr);
     CHECK(v.view->widgetFor(id) == nullptr);
     v.doc.undo().undo();
@@ -326,10 +308,9 @@ TEST_CASE("SceneView edit mode: a grid-snapped drag of several nodes keeps their
     v.step();
     const wb::Vec2 from = v.centre("Icon");
     const wb::Vec2 to = from + wb::Vec2{5 * 0.78125f, 0};  // 5 design units
-    v.mouse(PointerAction::Move, from);
-    v.mouse(PointerAction::Down, from);
-    v.mouse(PointerAction::Move, to);
-    v.mouse(PointerAction::Up, to);
+    v.ui.press(from);
+    v.ui.moveTo(to);
+    v.ui.release();
     // The icon's left edge snaps from 3 + 5 to 8; the box moves by the same 5 units.
     CHECK(v.node("Icon").offset.x == doctest::Approx(8));
     CHECK(v.node("Box").offset.x == doctest::Approx(15));
@@ -351,12 +332,12 @@ bool isSceneWidget(View& v, const wb::Widget* w) {
 
 TEST_CASE("SceneView edit mode: keyboard focus never enters the scene widgets") {
     View v;
-    v.click({500, 590});  // empty space: focuses the view
+    v.ui.click(wb::Vec2{500, 590});  // empty space: focuses the view
     CHECK(v.win.focusedWidget() == v.view);
     for (int i = 0; i < 12; ++i) {
-        v.key(Key::Tab);
+        v.ui.key(Key::Tab);
         CHECK_FALSE(isSceneWidget(v, v.win.focusedWidget()));
-        v.key(Key::Down);
+        v.ui.key(Key::Down);
         CHECK_FALSE(isSceneWidget(v, v.win.focusedWidget()));
     }
 
@@ -365,7 +346,7 @@ TEST_CASE("SceneView edit mode: keyboard focus never enters the scene widgets") 
     v.step();
     bool reached = false;
     for (int i = 0; i < 12 && !reached; ++i) {
-        v.key(Key::Tab);
+        v.ui.key(Key::Tab);
         reached = isSceneWidget(v, v.win.focusedWidget());
     }
     CHECK(reached);
@@ -383,24 +364,24 @@ TEST_CASE("SceneView play mode: a TextField reports its text once, on Enter or f
     v.step();
     auto* field = dynamic_cast<wb::TextField*>(v.view->widgetFor(v.node("PlayerName").id));
     REQUIRE(field);
-    v.click(v.centre("PlayerName"));
+    v.ui.click(v.centre("PlayerName"));
     REQUIRE(v.win.focusedWidget() == field);
-    v.send(wb::TextInputEvent{"X"});
-    v.send(wb::TextInputEvent{"Y"});
+    v.ui.type("X");
+    v.ui.type("Y");
     CHECK(v.activity.empty());
-    v.key(Key::Enter);
+    v.ui.key(Key::Enter);
     REQUIRE(v.activity.size() == 1);
     CHECK(v.activity[0] == "TextField 'PlayerName' " + field->text());
     CHECK(field->text().find("XY") != std::string::npos);
 
-    v.send(wb::TextInputEvent{"Z"});
+    v.ui.type("Z");
     CHECK(v.activity.size() == 1);
-    v.click(v.centre("Play"));  // focus leaves the field
+    v.ui.click(v.centre("Play"));  // focus leaves the field
     REQUIRE(v.activity.size() == 3);
     CHECK(v.activity[1] == "TextField 'PlayerName' " + field->text());
     CHECK(v.activity[2] == "Button 'Play' clicked");
     // Focus coming back and leaving without an edit reports nothing.
-    v.click(v.centre("PlayerName"));
-    v.click(v.centre("Play"));
+    v.ui.click(v.centre("PlayerName"));
+    v.ui.click(v.centre("Play"));
     CHECK(v.activity.size() == 4);
 }

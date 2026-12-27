@@ -108,6 +108,11 @@ Rect TableHeader::accessibilityPartRect(int index) const {
     return clipped.empty() ? Rect{} : clipped;
 }
 
+bool TableHeader::accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const {
+    const auto v = static_cast<std::size_t>(index);
+    return v < table_->visible_.size() && sectionAt(p) == table_->visible_[v] && edgeAt(p, type) == npos;
+}
+
 bool TableHeader::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
     TableView& t = *table_;
     const auto v = static_cast<std::size_t>(index);

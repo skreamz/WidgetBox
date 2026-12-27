@@ -5,6 +5,7 @@
 #include "access_tree_builder.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -41,7 +42,7 @@ bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
            a.states == b.states && a.actions == b.actions && a.live == b.live &&
            a.selectionStart == b.selectionStart && a.selectionEnd == b.selectionEnd &&
            a.rowCount == b.rowCount && a.columnCount == b.columnCount && a.rowIndex == b.rowIndex &&
-           a.columnIndex == b.columnIndex && a.level == b.level;
+           a.columnIndex == b.columnIndex && a.level == b.level && a.labeledBy == b.labeledBy;
 }
 
 // The value text is the same: by the stamp when both have the same nonzero one (TextEdit's
@@ -176,26 +177,48 @@ void AccessTreeBuilder::nameInto(const Widget& w, std::string& out) {
         out.assign(w.accessOverrides_->name);
         return;
     }
+    if (labelNameInto(w, out)) return;
     if (!w.label().empty()) {
         out.assign(w.label());
         return;
     }
-    // A describe may name itself after another widget in turn: a nested call gets its own.
-    static thread_local AccessInfo scratch;
-    static thread_local bool busy = false;
-    if (busy) {
+    // A describe may name itself after another widget in turn: the nested call has a scratch too (a
+    // popup named after a DateField's text field, named after the DateField), one deeper its own.
+    static thread_local std::array<AccessInfo, 2> scratch;
+    static thread_local std::size_t depth = 0;
+    if (depth == scratch.size()) {
         AccessInfo own;
         w.describeAccessibilityInto(own);
         out.assign(own.name);
         return;
     }
-    struct Busy {
+    AccessInfo& info = scratch[depth];
+    struct Nested {
+        std::size_t& depth;
+        ~Nested() { --depth; }
+    } guard{depth};
+    ++depth;
+    w.describeAccessibilityInto(info);
+    out.assign(info.name);
+}
+
+bool AccessTreeBuilder::labelNameInto(const Widget& w, std::string& out) {
+    // Set while a label is read: neither its own link nor one met through its description (a
+    // popup named after its anchor) is followed, so no ring of links recurses.
+    static thread_local bool following = false;
+    const Widget* const label = following ? nullptr : w.labeledBy();
+    if (!label) return false;
+    struct Following {
         bool& flag;
-        ~Busy() { flag = false; }
-    } guard{busy};
-    busy = true;
-    w.describeAccessibilityInto(scratch);
-    out.assign(scratch.name);
+        ~Following() { flag = false; }
+    } guard{following};
+    following = true;
+    // Read apart, as an empty name must leave `out`; reused, so a re-describe allocates nothing.
+    static thread_local std::string name;
+    nameInto(*label, name);
+    if (name.empty()) return false;
+    out.assign(name);
+    return true;
 }
 
 bool AccessTreeBuilder::partInRange(const Widget& w, std::uint32_t part) {
@@ -217,6 +240,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.live = AccessLive::Off;
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
+    out.labeledBy.reset();
 }
 
 std::uint32_t AccessTreeBuilder::newSlot(WindowTree& wt) {
@@ -727,6 +751,44 @@ void AccessTreeBuilder::describePartNow(Context& c, const Widget& w, std::uint32
     Context::DispatchGuard guard(c);
     resetInfo(out);
     w.describeAccessibilityPart(static_cast<int>(part - 1), out);
+}
+
+Rect AccessTreeBuilder::partRect(const Widget& w, std::uint32_t part) {
+    return w.accessibilityPartRect(static_cast<int>(part - 1)).intersect(w.bounds());
+}
+
+bool AccessTreeBuilder::partHolds(const Widget& w, std::uint32_t part, const Widget& hit) {
+    const int wanted = static_cast<int>(part - 1);
+    for (const Widget* x = &hit; x && x != &w; x = x->parent_) {
+        if (!w.accessibilityHidesChildren()) return false;
+        int on = w.accessibilityPartOfChild(*x);
+        if (on < 0) continue;
+        // A cell is on its row too.
+        while (on > wanted) {
+            const int holder = w.accessibilityPartParent(on);
+            if (holder >= on) break;
+            on = holder;
+        }
+        return on == wanted;
+    }
+    return true;
+}
+
+bool AccessTreeBuilder::partTakesPress(const Widget& w, std::uint32_t part, Vec2 p, PointerType type) {
+    return w.accessibilityPartTakesPress(static_cast<int>(part - 1), p, type);
+}
+
+void AccessTreeBuilder::revealPart(const Widget& w, std::uint32_t part) {
+    // As Widget::scrollIntoView: found again for each ancestor, as the one inside it may have moved it.
+    for (Widget* p = w.parent_; p; p = p->parent_) {
+        Rect r = partRect(w, part);
+        for (const Widget* q = &w; q != p; q = q->parent_) {
+            if (q != &w && q->clipsChildren()) r = r.intersect(q->childClipRect());
+            if (q->visual_ && !q->renderTransform().isIdentity())
+                r = q->renderTransform().matrix(q->bounds_).mapBounds(r);
+        }
+        p->revealRect(r, RevealAlign::Nearest);
+    }
 }
 
 // ---- A client that reads only the shown text ----

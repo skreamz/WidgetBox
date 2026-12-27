@@ -24,6 +24,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/shortcut.hpp"
+#include "widgetbox/test_driver.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/toolbar.hpp"
@@ -32,7 +33,6 @@
 
 using namespace scene_editor;
 using wb::Key;
-using wb::PointerAction;
 
 namespace {
 
@@ -95,6 +95,7 @@ struct Fixture {
     std::unique_ptr<Editor> editor;
     std::vector<std::string> titles;
     int quits = 0;
+    wb::TestDriver ui{win};
 
     // `withQuit`: File > Quit is enabled and counts in `quits`.
     explicit Fixture(const std::string& name, bool withQuit = false) {
@@ -122,29 +123,6 @@ struct Fixture {
 
     Document& doc() { return editor->document(); }
     void step(double dt = 1.0 / 60) { ctx.update(dt); }
-    void send(const wb::Event& e) {
-        ctx.queueEvent(win.id(), e);
-        step();
-    }
-    void mouse(PointerAction a, wb::Vec2 p, int clicks = 0, wb::Modifiers mods = {}) {
-        send(wb::PointerEvent{.action = a, .pos = p, .clicks = clicks, .mods = mods});
-    }
-    void click(wb::Vec2 p) {
-        mouse(PointerAction::Move, p);
-        mouse(PointerAction::Down, p);
-        mouse(PointerAction::Up, p);
-    }
-    void drag(wb::Vec2 from, wb::Vec2 to) {
-        mouse(PointerAction::Move, from);
-        mouse(PointerAction::Down, from);
-        for (int i = 1; i <= 8; ++i) mouse(PointerAction::Move, from + (to - from) * (static_cast<float>(i) / 8));
-        mouse(PointerAction::Up, to);
-    }
-    void key(Key k, wb::Modifiers mods = {}) {
-        send(wb::KeyEvent{.key = k, .down = true, .mods = mods});
-        send(wb::KeyEvent{.key = k, .down = false, .mods = mods});
-    }
-    void type(std::string text) { send(wb::TextInputEvent{std::move(text)}); }
     Node& node(std::string_view name) {
         Node* n = named(doc().scene().root(), name);
         REQUIRE(n);
@@ -154,36 +132,25 @@ struct Fixture {
     wb::Vec2 onCanvas(std::string_view name) {
         return centreOf(editor->plainView().designToView(nodeRect(node(name))));
     }
-    // The centre of a row of an item view (realised: in its viewport).
-    wb::Vec2 row(wb::ItemView& view, std::size_t index) {
-        view.scrollToIndex(index);
-        step();
-        wb::ViewItem* item = view.itemAt(index);
-        REQUIRE(item);
-        return centreOf(item->bounds());
+    // The hierarchy's row of a node, which must show whole: a Rect is used as it is, not scrolled to.
+    wb::Rect row(NodeId id) {
+        const wb::Rect r = editor->hierarchy().itemRect(treeIndex(id));
+        const wb::Rect shown = editor->hierarchy().visibleBounds();
+        REQUIRE(r.h > 0);
+        REQUIRE(r.y >= shown.y);
+        REQUIRE(r.y + r.h <= shown.y + shown.h);
+        return r;
     }
-    // A point of an item view's row at `fraction` of its height (0.15: the top quarter, a drop
-    // before the row; 0.85: the bottom quarter, a drop after it).
-    wb::Vec2 rowAt(wb::ItemView& view, std::size_t index, float fraction) {
-        view.scrollToIndex(index);
-        step();
-        wb::ViewItem* item = view.itemAt(index);
-        REQUIRE(item);
-        const wb::Rect b = item->bounds();
-        return {b.x + b.w / 2, b.y + b.h * fraction};
+    // A point of that row at `fraction` of its height (0.15: the top quarter, a drop before the
+    // row; 0.85: the bottom quarter, a drop after it).
+    wb::Vec2 rowAt(NodeId id, float fraction) {
+        const wb::Rect r = row(id);
+        return {r.x + r.w / 2, r.y + r.h * fraction};
     }
     std::vector<std::string> childNames(std::string_view parent) {
         std::vector<std::string> out;
         for (const auto& c : node(parent).children) out.push_back(c->name);
         return out;
-    }
-    std::size_t paletteIndex(std::string_view type) {
-        auto* model = dynamic_cast<wb::ListModel*>(editor->palette().model());
-        REQUIRE(model);
-        for (std::size_t i = 0; i < model->rowCount(); ++i)
-            if (model->text(i, 0) == type) return i;
-        FAIL("no palette row ", type);
-        return 0;
     }
     std::size_t treeIndex(NodeId id) {
         wb::TreeView& tree = editor->hierarchy();
@@ -205,13 +172,8 @@ struct Fixture {
     }
     // Clicks the button labelled `label` of the one open dialog.
     void answer(std::string_view label) {
-        auto open = dialogs();
-        REQUIRE(open.size() == 1);
-        wb::Button* button = nullptr;
-        for (wb::Button* b : widgetsIn<wb::Button>(*open.front()))
-            if (b->text() == label) button = b;
-        REQUIRE(button);
-        button->clicked.emit();
+        REQUIRE(dialogs().size() == 1);
+        ui.click(ui.find(label));
         step();
         step();
     }
@@ -276,7 +238,7 @@ TEST_CASE("the editor builds its menus, toolbar and every panel") {
 
 TEST_CASE("the tour passes") {
     Fixture f("tour");
-    CHECK(runTour(*f.editor, f.ctx, f.dir) == 0);
+    CHECK(runTour(*f.editor, f.dir) == 0);
 }
 
 TEST_CASE("the title marks unsaved changes until the scene is saved") {
@@ -297,7 +259,7 @@ TEST_CASE("the title marks unsaved changes until the scene is saved") {
     CHECK(f.editor->title() == "menu.wbscene — WidgetBox Scene Editor");
     // Primary+S saves to the same file again.
     f.editor->addNode(NodeType::Label);
-    f.key(Key::S, {.ctrl = true});
+    f.ui.shortcut("Primary+S");
     CHECK(f.editor->title() == "menu.wbscene — WidgetBox Scene Editor");
     CHECK(readFile(path) == writeScene(f.doc().scene()));
 }
@@ -337,14 +299,14 @@ TEST_CASE("a skin broken while typing keeps the last good theme until it is fixe
     f.step();
     edit.focus();
     edit.selectAll();
-    f.type("@base dark;\nButton {");
+    f.ui.type("@base dark;\nButton {");
     f.step(0.1);
     CHECK_FALSE(f.consoleHas("line 2"));  // not parsed yet: 0.3 s after the last edit
     f.step(0.25);
     CHECK(f.consoleHas("line 2"));
     CHECK(f.editor->skinTheme() == good);
     // Fixed: parsed again 0.3 s after the last key, and applied.
-    f.type(" color: #FF0000 }");
+    f.ui.type(" color: #FF0000 }");
     f.step(0.35);
     CHECK(f.editor->skinTheme() != good);
     CHECK(f.editor->skinTheme()->resolve("Button", "", wb::WidgetState::Normal).foreground == wb::Color{0xFF, 0, 0, 0xFF});
@@ -364,7 +326,7 @@ TEST_CASE("Primary+S in the Skin panel saves the skin file, not the scene") {
     f.step();
     REQUIRE(f.editor->setSkinSource("@base dark;\nLabel { color: #00FF00 }\n"));
     f.editor->skinEditor().focus();
-    f.key(Key::S, {.ctrl = true});
+    f.ui.shortcut("Primary+S");
     // Saved with the file's own line endings: CRLF in a Windows checkout.
     CHECK(withoutCr(readFile(f.skinPath)) == "@base dark;\nLabel { color: #00FF00 }\n");
     CHECK(f.editor->path().empty());
@@ -473,12 +435,7 @@ TEST_CASE("the palette adds nodes centred in the selected panel or at a drop poi
     f.doc().select({menu.id});
     f.step();
     // A double click on the Checkbox row.
-    const wb::Vec2 p = f.row(f.editor->palette(), f.paletteIndex("Checkbox"));
-    f.mouse(PointerAction::Move, p);
-    f.mouse(PointerAction::Down, p, 1);
-    f.mouse(PointerAction::Up, p);
-    f.mouse(PointerAction::Down, p, 2);
-    f.mouse(PointerAction::Up, p);
+    f.ui.doubleClick(f.ui.find("Checkbox", wb::AccessRole::ListItem));
     REQUIRE(f.doc().selection().size() == 1);
     Node* added = f.doc().scene().find(f.doc().selection().front());
     REQUIRE(added);
@@ -488,9 +445,7 @@ TEST_CASE("the palette adds nodes centred in the selected panel or at a drop poi
     CHECK(centreOf(nodeRect(*added)).y == doctest::Approx(centreOf(nodeRect(menu)).y));
 
     // A drag of the Slider row onto the canvas, over the Menu panel.
-    const wb::Vec2 from = f.row(f.editor->palette(), f.paletteIndex("Slider"));
-    const wb::Vec2 to = f.editor->plainView().designToView(wb::Vec2{640, 420});
-    f.drag(from, to);
+    f.ui.drag(f.ui.find("Slider", wb::AccessRole::ListItem), f.editor->plainView().designToView(wb::Vec2{640, 420}));
     REQUIRE(f.doc().selection().size() == 1);
     added = f.doc().scene().find(f.doc().selection().front());
     REQUIRE(added);
@@ -501,7 +456,7 @@ TEST_CASE("the palette adds nodes centred in the selected panel or at a drop poi
     CHECK(f.doc().undo().undoLabel() == "Add Slider");
 
     // Outside every panel: into the root.
-    f.drag(f.row(f.editor->palette(), f.paletteIndex("Label")), f.editor->plainView().designToView(wb::Vec2{200, 300}));
+    f.ui.drag(f.ui.find("Label", wb::AccessRole::ListItem), f.editor->plainView().designToView(wb::Vec2{200, 300}));
     added = f.doc().scene().find(f.doc().selection().front());
     REQUIRE(added);
     CHECK(added->type == NodeType::Label);
@@ -510,17 +465,17 @@ TEST_CASE("the palette adds nodes centred in the selected panel or at a drop poi
 
 TEST_CASE("the selection follows between the hierarchy and the canvas") {
     Fixture f("selection");
-    f.click(f.onCanvas("Title"));
+    f.ui.click(f.onCanvas("Title"));
     const NodeId title = f.node("Title").id;
     CHECK(f.doc().selection() == std::vector<NodeId>{title});
     CHECK(f.editor->hierarchy().isSelected(title));
     // A click on a hierarchy row selects its node.
     const NodeId quit = f.node("Quit").id;
-    f.click(f.row(f.editor->hierarchy(), f.treeIndex(quit)));
+    f.ui.click(f.row(quit));
     CHECK(f.doc().selection() == std::vector<NodeId>{quit});
     CHECK_FALSE(f.editor->hierarchy().isSelected(title));
     // The root row selects nothing.
-    f.click(f.row(f.editor->hierarchy(), 0));
+    f.ui.click(f.row(f.doc().scene().root().id));
     CHECK(f.doc().selection().empty());
     CHECK(f.editor->hierarchy().selection().empty());
 }
@@ -529,8 +484,8 @@ TEST_CASE("a hierarchy drag moves a node into a panel and reorders siblings") {
     Fixture f("hierarchy-drag");
     const NodeId title = f.node("Title").id;
     const NodeId menu = f.node("Menu").id;
-    f.click(f.row(f.editor->hierarchy(), f.treeIndex(title)));
-    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(title)), f.row(f.editor->hierarchy(), f.treeIndex(menu)));
+    f.ui.click(f.row(title));
+    f.ui.drag(f.row(title), f.row(menu));
     CHECK(f.node("Title").parent == &f.node("Menu"));
     CHECK(f.doc().undo().undoLabel() == "Move in Hierarchy");
     CHECK(f.editor->hierarchy().parentOf(title) == menu);
@@ -547,17 +502,15 @@ TEST_CASE("a hierarchy drag between rows reorders siblings downward and upward")
     const std::size_t entries = f.doc().undo().count();
     // Play dropped after Options (the bottom quarter of its row): downward, past one sibling.
     const NodeId play = f.node("Play").id;
-    f.click(f.row(f.editor->hierarchy(), f.treeIndex(play)));
-    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(play)),
-           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Options").id), 0.85f));
+    f.ui.click(f.row(play));
+    f.ui.drag(f.row(play), f.rowAt(f.node("Options").id, 0.85f));
     CHECK(f.childNames("Menu") == Names{"Options", "Play", "Quit"});
     CHECK(f.doc().undo().count() == entries + 1);
     CHECK(f.doc().undo().undoLabel() == "Move in Hierarchy");
     // Quit dropped before Options (the top quarter of its row): upward, to the first place.
     const NodeId quit = f.node("Quit").id;
-    f.click(f.row(f.editor->hierarchy(), f.treeIndex(quit)));
-    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(quit)),
-           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Options").id), 0.15f));
+    f.ui.click(f.row(quit));
+    f.ui.drag(f.row(quit), f.rowAt(f.node("Options").id, 0.15f));
     CHECK(f.childNames("Menu") == Names{"Quit", "Options", "Play"});
     CHECK(f.doc().undo().count() == entries + 2);
     // The rows follow the document.
@@ -576,19 +529,15 @@ TEST_CASE("a hierarchy drag of several rows moves them together as one undo entr
     const NodeId play = f.node("Play").id, options = f.node("Options").id;
     const std::size_t entries = f.doc().undo().count();
     // Play and Options selected (Primary+click adds), dropped after Quit.
-    f.click(f.row(f.editor->hierarchy(), f.treeIndex(play)));
-    const wb::Vec2 o = f.row(f.editor->hierarchy(), f.treeIndex(options));
-    f.mouse(PointerAction::Down, o, 0, {.ctrl = true});
-    f.mouse(PointerAction::Up, o, 0, {.ctrl = true});
+    f.ui.click(f.row(play));
+    f.ui.click(f.row(options), {.mods = {.primary = true}});
     REQUIRE(f.doc().selection().size() == 2);
-    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(play)),
-           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Quit").id), 0.85f));
+    f.ui.drag(f.row(play), f.rowAt(f.node("Quit").id, 0.85f));
     CHECK(f.childNames("Menu") == Names{"Quit", "Play", "Options"});
     CHECK(f.doc().undo().count() == entries + 1);
     CHECK(f.doc().undo().undoLabel() == "Move in Hierarchy");
     // Both dropped before Play's old first place in the root: out of the panel, in order.
-    f.drag(f.row(f.editor->hierarchy(), f.treeIndex(play)),
-           f.rowAt(f.editor->hierarchy(), f.treeIndex(f.node("Menu").id), 0.15f));
+    f.ui.drag(f.row(play), f.rowAt(f.node("Menu").id, 0.15f));
     const auto& top = f.doc().scene().root().children;
     REQUIRE(top.size() == 13);
     CHECK(top[2]->name == "Play");
@@ -607,26 +556,26 @@ TEST_CASE("F2 renames the selected node in its hierarchy row") {
     const NodeId play = f.node("Play").id;
     const std::size_t entries = f.doc().undo().count();
     wb::TreeView& tree = f.editor->hierarchy();
-    SUBCASE("from the tree") { f.click(f.row(tree, f.treeIndex(play))); }
+    SUBCASE("from the tree") { f.ui.click(f.row(play)); }
     SUBCASE("from the canvas, with its branch closed before") {
         tree.collapse(f.node("Menu").id);
-        f.click(f.onCanvas("Play"));
+        f.ui.click(f.onCanvas("Play"));
     }
-    f.key(Key::F2);
+    f.ui.key(Key::F2);
     REQUIRE(tree.editing());
     auto* field = dynamic_cast<wb::TextField*>(f.win.focusedWidget());
     REQUIRE(field);
     CHECK(field->parent() == &tree);
     CHECK(field->text() == "Play");  // without the type the row shows
     CHECK(field->selectedText() == "Play");
-    f.type(" ");
-    f.key(Key::Enter);
+    f.ui.type(" ");
+    f.ui.key(Key::Enter);
     REQUIRE(tree.editing());  // refused
     CHECK(field->invalidReason() == "A name cannot be empty");
     CHECK(f.doc().undo().count() == entries);
     field->selectAll();
-    f.type("Start");
-    f.key(Key::Enter);
+    f.ui.type("Start");
+    f.ui.key(Key::Enter);
     CHECK_FALSE(tree.editing());
     CHECK(tree.hasFocus());
     CHECK(f.doc().selection() == std::vector<NodeId>{play});
@@ -646,24 +595,24 @@ TEST_CASE("a rename that is cancelled, unchanged or in Play mode leaves the scen
     wb::TreeView& tree = f.editor->hierarchy();
     f.doc().select({play});
     f.step();
-    f.key(Key::F2);
-    f.type("Start");
-    f.key(Key::Escape);
+    f.ui.key(Key::F2);
+    f.ui.type("Start");
+    f.ui.key(Key::Escape);
     CHECK_FALSE(tree.editing());
-    f.key(Key::F2);
-    f.key(Key::Enter);
+    f.ui.key(Key::F2);
+    f.ui.key(Key::Enter);
     CHECK_FALSE(tree.editing());
     CHECK(f.doc().undo().count() == entries);
     CHECK(f.doc().scene().find(play)->name == "Play");
     CHECK_FALSE(tree.beginEdit(f.doc().scene().root().id));  // the root keeps its name
     // Play takes the name being typed, then nothing is edited until it ends.
-    f.key(Key::F2);
-    f.type("Go");
-    f.key(Key::F5);
+    f.ui.key(Key::F2);
+    f.ui.type("Go");
+    f.ui.key(Key::F5);
     REQUIRE(f.editor->play());
     CHECK(f.doc().scene().find(play)->name == "Go");
     CHECK_FALSE(tree.editing());
-    f.key(Key::F2);
+    f.ui.key(Key::F2);
     CHECK_FALSE(tree.editing());
     CHECK_FALSE(tree.beginEdit(play));
 }
@@ -676,17 +625,17 @@ TEST_CASE("Tab after a new name goes on to the next hierarchy row") {
     REQUIRE(next < tree.count());
     const NodeId below = *tree.keyOfIndex(next);
     const std::string name = f.doc().scene().find(below)->name;
-    f.click(f.row(tree, f.treeIndex(play)));
-    f.key(Key::F2);
-    f.type("Start");
-    f.key(Key::Tab);
+    f.ui.click(f.row(play));
+    f.ui.key(Key::F2);
+    f.ui.type("Start");
+    f.ui.key(Key::Tab);
     CHECK(f.doc().scene().find(play)->name == "Start");
     REQUIRE(tree.editing());
     auto* field = dynamic_cast<wb::TextField*>(f.win.focusedWidget());
     REQUIRE(field);
     CHECK(field->text() == name);
-    f.type("Leave");
-    f.key(Key::Enter);
+    f.ui.type("Leave");
+    f.ui.key(Key::Enter);
     CHECK(f.doc().scene().find(below)->name == "Leave");
 }
 
@@ -711,14 +660,14 @@ TEST_CASE("the inspector's Name field renames and refuses what the hierarchy ref
     f.step();
     auto* field = dynamic_cast<wb::TextField*>(f.editor->inspector().rowFor({"name"})->editor());
     REQUIRE(field);
-    f.click(centreOf(field->bounds()));
+    f.ui.click(*field);
     field->selectAll();
-    f.type(" ");
-    f.key(Key::Enter);
+    f.ui.type(" ");
+    f.ui.key(Key::Enter);
     CHECK(f.doc().scene().find(play)->name == "Play");
     field->selectAll();
-    f.type("Start");
-    f.key(Key::Enter);
+    f.ui.type("Start");
+    f.ui.key(Key::Enter);
     CHECK(f.doc().scene().find(play)->name == "Start");
 }
 
@@ -750,7 +699,7 @@ TEST_CASE("Look Both shows two canvases that share the selection") {
     CHECK(f.editor->skinnedView().visibleBounds().w > 0);
     const NodeId play = f.node("Play").id;
     const wb::Rect r = f.editor->skinnedView().designToView(nodeRect(f.node("Play")));
-    f.click(centreOf(r));
+    f.ui.click(r);
     CHECK(f.doc().selection() == std::vector<NodeId>{play});
     f.editor->command("look.skinned").trigger();
     f.step();
@@ -774,14 +723,14 @@ TEST_CASE("both looks size the title and subtitle text alike") {
 
 TEST_CASE("play mode reports activity to the console and locks editing") {
     Fixture f("play");
-    f.key(Key::F5);
+    f.ui.key(Key::F5);
     CHECK(f.editor->play());
     CHECK(f.editor->command("view.play").checked());
     CHECK_FALSE(f.editor->command("edit.delete").enabled());
     CHECK(f.editor->inspector().readOnly());
     CHECK_FALSE(f.editor->palette().enabled());
     CHECK(f.editor->addNode(NodeType::Button) == 0);
-    f.click(f.onCanvas("Play"));
+    f.ui.click(f.onCanvas("Play"));
     CHECK(f.consoleHas("Button 'Play' clicked"));
     f.editor->command("view.play").trigger();
     CHECK_FALSE(f.editor->play());
@@ -795,14 +744,7 @@ TEST_CASE("new asks before discarding unsaved changes") {
     f.step();
     // The question is open and the scene is still there.
     CHECK(f.doc().scene().root().children.size() == 12);
-    auto dialogs = widgetsIn<wb::Dialog>(f.win.overlay());
-    REQUIRE(dialogs.size() == 1);
-    wb::Button* discard = nullptr;
-    for (wb::Button* b : widgetsIn<wb::Button>(*dialogs.front()))
-        if (b->text() == "Discard") discard = b;
-    REQUIRE(discard);
-    discard->clicked.emit();
-    f.step();
+    f.answer("Discard");
     CHECK(f.doc().scene().root().children.empty());
     CHECK(f.editor->title() == "Untitled — WidgetBox Scene Editor");
 }
@@ -947,31 +889,30 @@ TEST_CASE("a document command during a canvas drag cancels the drag first") {
     const wb::Vec2 offset = play.offset, size = play.size;
     const wb::Vec2 from = f.onCanvas("Play");
     f.doc().select({id});
-    f.mouse(PointerAction::Move, from);
-    f.mouse(PointerAction::Down, from);
-    f.mouse(PointerAction::Move, from + wb::Vec2{60, 30});
+    f.ui.press(from);
+    f.ui.moveTo(from + wb::Vec2{60, 30});
     REQUIRE(f.editor->plainView().dragging());
     REQUIRE(f.doc().scene().find(id)->offset != offset);
     const std::size_t entries = f.doc().undo().count();
 
     SUBCASE("duplicate") {
-        f.key(Key::D, {.ctrl = true});
+        f.ui.shortcut("Primary+D");
         CHECK_FALSE(f.editor->plainView().dragging());
         CHECK(f.doc().scene().find(id)->offset == offset);
         CHECK(f.doc().scene().find(id)->size == size);
         CHECK(f.doc().undo().count() == entries + 1);
-        f.mouse(PointerAction::Move, from + wb::Vec2{90, 40});
-        f.mouse(PointerAction::Up, from + wb::Vec2{90, 40});
+        f.ui.moveTo(from + wb::Vec2{90, 40});
+        f.ui.release();
         CHECK(f.doc().undo().count() == entries + 1);  // the release records nothing
         f.editor->command("edit.undo").trigger();
         CHECK(f.doc().scene().find(id)->offset == offset);
     }
     SUBCASE("undo") {
-        f.key(Key::Z, {.ctrl = true});
+        f.ui.shortcut("Primary+Z");
         CHECK_FALSE(f.editor->plainView().dragging());
         CHECK(f.doc().scene().find(id)->offset == offset);
         CHECK(f.node("Title").offset == titleOffset);
-        f.mouse(PointerAction::Up, from + wb::Vec2{60, 30});
+        f.ui.release();
         CHECK(f.doc().scene().find(id)->offset == offset);
         CHECK_FALSE(f.doc().modified());
     }
@@ -984,20 +925,20 @@ TEST_CASE("undo and redo are off in play mode") {
     f.editor->command("edit.redo").trigger();
     REQUIRE(f.doc().scene().find(added));
     f.editor->command("edit.undo").trigger();
-    f.key(Key::F5);
+    f.ui.key(Key::F5);
     REQUIRE(f.editor->play());
     for (const char* cmd : {"edit.undo", "edit.redo", "edit.redo-alt"}) {
         CAPTURE(cmd);
         f.editor->command(cmd).update();
         CHECK_FALSE(f.editor->command(cmd).enabled());
     }
-    f.key(Key::Y, {.ctrl = true});
-    f.key(Key::Z, {.shift = true, .ctrl = true});
+    f.ui.shortcut("Primary+Y");
+    f.ui.shortcut("Primary+Shift+Z");
     CHECK_FALSE(f.doc().scene().find(added));
-    f.key(Key::F5);
+    f.ui.key(Key::F5);
     REQUIRE_FALSE(f.editor->play());
     CHECK(f.editor->command("edit.redo").enabled());
-    f.key(Key::Y, {.ctrl = true});
+    f.ui.shortcut("Primary+Y");
     CHECK(f.doc().scene().find(added));
 }
 
@@ -1012,16 +953,16 @@ struct PendingName : Fixture {
         doc().select({play});
         step();
         if (inTree) {
-            key(Key::F2);
+            ui.key(Key::F2);
             REQUIRE(editor->hierarchy().editing());
         } else {
             auto* field = dynamic_cast<wb::TextField*>(editor->inspector().rowFor({"name"})->editor());
             REQUIRE(field);
-            click(centreOf(field->bounds()));
+            ui.click(*field);
             field->selectAll();
         }
         REQUIRE(dynamic_cast<wb::TextField*>(win.focusedWidget()));
-        type("Start");
+        ui.type("Start");
         REQUIRE_FALSE(doc().modified());  // typed, not committed
     }
 };
@@ -1075,22 +1016,17 @@ TEST_CASE("a hierarchy drag shows no drop inside the dragged node's own subtree"
     tree.expand(inner);
     f.step();
     const std::string before = writeScene(f.doc().scene());
-    const wb::Vec2 from = f.row(tree, f.treeIndex(menu));
-    f.mouse(PointerAction::Move, from);
-    f.mouse(PointerAction::Down, from);
+    f.ui.press(f.row(menu));
     for (const auto& [target, fraction] : {std::pair{inner, 0.5f}, std::pair{f.node("Options").id, 0.85f}}) {
         CAPTURE(target);
-        const wb::Vec2 to = f.rowAt(tree, f.treeIndex(target), fraction);
-        for (int i = 1; i <= 8; ++i) f.mouse(PointerAction::Move, from + (to - from) * (static_cast<float>(i) / 8));
+        f.ui.moveTo(f.rowAt(target, fraction));
         CHECK_FALSE(tree.dropIndicator().has_value());
     }
     // A drop outside the subtree still shows.
-    const wb::Vec2 title = f.rowAt(tree, f.treeIndex(f.node("Title").id), 0.85f);
-    f.mouse(PointerAction::Move, title);
-    f.mouse(PointerAction::Move, title + wb::Vec2{0, 1});
+    f.ui.moveTo(f.rowAt(f.node("Title").id, 0.85f));
     CHECK(tree.dropIndicator().has_value());
-    f.mouse(PointerAction::Move, f.rowAt(tree, f.treeIndex(inner), 0.5f));
-    f.mouse(PointerAction::Up, f.rowAt(tree, f.treeIndex(inner), 0.5f));
+    f.ui.moveTo(f.rowAt(inner, 0.5f));
+    f.ui.release();
     CHECK(writeScene(f.doc().scene()) == before);
     CHECK(f.childNames("Menu") == Names{"Play", "Options", "Quit", "Panel 1"});
 }

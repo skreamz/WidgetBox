@@ -25,6 +25,7 @@
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/signal.hpp>
 #include <widgetbox/table_view.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/theme_file.hpp>
 #include <widgetbox/widgets.hpp>
 
@@ -71,8 +72,6 @@ struct Options {
 
 enum class Page : std::uint8_t { Library, Album, NowPlaying };
 inline constexpr std::array<std::string_view, 3> kPageNames{"Library", "Album", "Now Playing"};
-
-inline wb::Vec2 centreOf(wb::Rect r) { return {r.x + r.w * 0.5f, r.y + r.h * 0.5f}; }
 
 // The album grid's cells: each album's title under its cover.
 class AlbumsModel final : public wb::ListModel {
@@ -147,7 +146,7 @@ struct Transport {
     wb::Counter *elapsed = nullptr, *total = nullptr;  // m:ss
 };
 
-// One step of the --exit run: it acts (queued input, a resize) and checks what the previous
+// One step of the --exit run: it acts (input, a resize) and checks what the previous
 // steps left; it returns why it failed, or nothing.
 struct Step {
     std::string name;
@@ -170,8 +169,8 @@ public:
 
     // A --frames run, after each drawn frame: advances playback a fixed step per frame up to f.
     void frame(std::uint64_t f);
-    // The --exit run's steps, and what it checks at the end.
-    std::vector<Step> script();
+    // The --exit run's steps, which keep the driver, and what it checks at the end.
+    std::vector<Step> script(wb::TestDriver& ui);
     // After each step: remembers the playback and the frames advanced, for the replay check.
     void snapshot() { snap_ = {playback_, advanced_}; }
     std::string checkEnd() const;
@@ -218,23 +217,14 @@ private:
     float volumeFactor() const;
 
     // The --exit run.
-    void pointer(wb::PointerAction a, wb::Vec2 p, wb::PointerType type, double dt = 0);
-    void click(wb::Vec2 p);
-    void click(const wb::Widget& w) { click(centreOf(w.bounds())); }
-    void clickSlider(const wb::Slider& s, float fraction);
-    void settle();
-    void longPress(wb::Vec2 p);
-    void swipe(float dx);
     void resizeWindow(wb::Size s);
-    const wb::ViewItem* itemAt(const wb::ItemView& view, std::size_t index) const;
-    wb::MenuItem* menuItem(std::string_view text) const;
     std::string checkOpening() const;
     std::string checkLayout() const;
     std::string checkFit() const;
     // Changes the font scale both ways an app can, and checks that the columns and cells follow.
     std::string checkFontScale();
-    std::vector<Step> narrowTour();
-    std::vector<Step> wideTour();
+    std::vector<Step> narrowTour(wb::TestDriver& ui);
+    std::vector<Step> wideTour(wb::TestDriver& ui);
     Transport& visibleTransport() { return mode_ == LayoutMode::Wide ? wide_t_ : narrow_t_; }
 
     wb::App& app_;

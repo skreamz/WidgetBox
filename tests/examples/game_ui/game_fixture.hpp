@@ -1,12 +1,9 @@
 #pragma once
 // The shared fixture of the game UI's behaviour tests: a Context with one 960 x 600 window, a
-// GameWorld and the GameUi over it with the game's theme, a connected Xbox pad, and helpers that
-// inject input through the same queues the platform uses. GameFixture(PhoneTextScale) starts the
-// Context as a phone platform would, before the GameUi exists: following the system text size
+// GameWorld and the GameUi over it with the game's theme, a connected Xbox pad, and a
+// wb::TestDriver that plays it, whose frames are the game's own. GameFixture(PhoneTextScale) starts
+// the Context as a phone platform would, before the GameUi exists: following the system text size
 // (textScaleDefaults() on Android and iOS) at the given scale.
-#include <cmath>
-#include <cstddef>
-#include <cstdint>
 #include <string>
 
 #include <doctest/doctest.h>
@@ -15,11 +12,17 @@
 #include "core/screens/chat_panel.hpp"
 #include "core/screens/hud_screen.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/test_driver.hpp"
 #include "widgetbox/theme_file.hpp"
 
 namespace game::test {
 
 inline const std::string kThemePath = WB_EXAMPLES_DIR "/game_ui/assets/game_ui.wbtheme";
+
+// What a test waits after input that changes the screen: the screens' transitions (0.3 s at most)
+// and what the theme plays as one appears (0.53 s at most, the main menu's staggered buttons) end
+// within it.
+inline constexpr double kTransitions = 0.6;
 
 struct PhoneTextScale {
     float scale = 1;
@@ -32,6 +35,8 @@ struct GameFixture {
     GameWorld world;
     std::string themeText = wb::readFileBytes(kThemePath).value_or("");
     GameUi ui{ctx, win, world, GameUiOptions{.themeText = themeText}};
+    // Input that changes the screen is followed by a wait(kTransitions).
+    wb::TestDriver driver{win};
 
     GameFixture() { start(); }
     explicit GameFixture(PhoneTextScale p) : phoneText(followSystemText(ctx, p.scale)) { start(); }
@@ -42,50 +47,24 @@ struct GameFixture {
         return true;
     }
     void start() {
-        ctx.queueGamepadDevice({.gamepadId = 0, .connected = true, .type = wb::GamepadType::Xbox, .name = "Test pad"});
+        // A frame of the game: its own step, then the UI's update.
+        driver.setFrame([this](double dt) {
+            ui.update(static_cast<float>(dt));
+            ctx.update(dt);
+        });
+        driver.connectPad(wb::GamepadType::Xbox);
         ctx.setInputFamily(wb::InputFamily::Xbox);
-        run(0.5);
+        driver.wait(kTransitions);
     }
 
-    void step(double dt) {
-        ui.update(static_cast<float>(dt));
-        ctx.update(dt);
-    }
-    // Frames at 60 Hz for `seconds`.
-    void run(double seconds) {
-        const int frames = static_cast<int>(std::lround(seconds * 60));
-        for (int i = 0; i < frames; ++i) step(1.0 / 60);
-    }
-    void send(const wb::Event& e) {
-        ctx.queueEvent(win.id(), e);
-        step(0);
-    }
-    void pad(wb::GamepadButton b, bool down) { send(wb::GamepadEvent{b, down, 0}); }
-    void press(wb::GamepadButton b) {
-        pad(b, true);
-        pad(b, false);
-        run(0.5);
-    }
-    void keyDown(wb::Key k) { send(wb::KeyEvent{k, true}); }
-    void keyUp(wb::Key k) { send(wb::KeyEvent{k, false}); }
-    void key(wb::Key k) {
-        keyDown(k);
-        keyUp(k);
-        run(0.5);
-    }
-    void axis(wb::GamepadAxis a, float v, int id = 0) { send(wb::GamepadAxisEvent{a, v, id}); }
-    void mouse(wb::PointerAction a, wb::Vec2 p, wb::PointerType t = wb::PointerType::Mouse, std::uint64_t id = 0) {
-        send(wb::PointerEvent{a, t, p, 0, id});
-    }
-    void typeText(const char* text) { send(wb::TextInputEvent{text}); }
-
+    // Plays the loading screen out.
     void load() {
-        for (int i = 0; i < 120 && ui.top() != ScreenId::Hud; ++i) step(1.0 / 60);
-        run(0.5);
+        driver.waitUntil([this] { return ui.top() == ScreenId::Hud; }, 2, "the HUD after the loading screen");
+        driver.wait(kTransitions);
     }
     void toHud() {
         ui.play();
-        run(0.1);
+        driver.wait(0.1);
         load();
         REQUIRE(ui.top() == ScreenId::Hud);
         REQUIRE(ui.hud());

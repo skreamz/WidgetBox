@@ -21,23 +21,29 @@ wb::Column& page(wb::TabView& tabs, const char* title) {
     return col;
 }
 
-// A Panel.setting-row holding a label and, added by the caller, its control.
-wb::Panel& settingRow(wb::Widget& parent, const char* label, wb::Row*& line) {
+// A Panel.setting-row holding a label and, added to `line` by the caller, its control, which the
+// label names for screen readers.
+struct SettingRow {
+    wb::Panel& panel;
+    wb::Row& line;
+    wb::Label& label;
+};
+
+SettingRow settingRow(wb::Widget& parent, const char* label) {
     auto& row = parent.add<wb::Panel>();
     row.setTag("setting-row");
-    line = &row.add<wb::Row>();
-    line->setSpacing(16);
-    auto& text = line->add<wb::Label>(label);
+    auto& line = row.add<wb::Row>();
+    line.setSpacing(16);
+    auto& text = line.add<wb::Label>(label);
     text.setTag("setting-label");
     text.layout().minSize = {180, 0};
-    return row;
+    return {row, line, text};
 }
 
 wb::Slider& sliderRow(wb::Widget& parent, const char* label, float lo, float hi, float value, float step) {
-    wb::Row* line = nullptr;
-    settingRow(parent, label, line);
-    auto& s = line->add<wb::Slider>(lo, hi, value);
-    s.setAccessibleName(label);  // the row's label is a sibling: name the control for screen readers
+    const SettingRow row = settingRow(parent, label);
+    auto& s = row.line.add<wb::Slider>(lo, hi, value);
+    s.setLabeledBy(&row.label);
     s.setStep(step);
     s.layout().stretch = 1;
     s.layout().minSize = {220, 0};
@@ -46,12 +52,11 @@ wb::Slider& sliderRow(wb::Widget& parent, const char* label, float lo, float hi,
 
 // An on/off setting: a Switch (it applies at once).
 wb::Switch& switchRow(wb::Widget& parent, const char* label, bool value, wb::Panel** rowOut = nullptr) {
-    wb::Row* line = nullptr;
-    wb::Panel& row = settingRow(parent, label, line);
-    if (rowOut) *rowOut = &row;
-    auto& sw = line->add<wb::Switch>("");
+    const SettingRow row = settingRow(parent, label);
+    if (rowOut) *rowOut = &row.panel;
+    auto& sw = row.line.add<wb::Switch>("");
     sw.setChecked(value);
-    sw.setAccessibleName(label);
+    sw.setLabeledBy(&row.label);
     return sw;
 }
 
@@ -73,11 +78,10 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
 
     auto& video = page(*tabs_, "Video");
     {
-        wb::Row* line = nullptr;
-        settingRow(video, "Scale preset", line);
-        preset_ = &line->add<wb::Dropdown>(std::vector<std::string>{"Desktop", "TV", "Handheld", "Phone"});
+        const SettingRow row = settingRow(video, "Scale preset");
+        preset_ = &row.line.add<wb::Dropdown>(std::vector<std::string>{"Desktop", "TV", "Handheld", "Phone"});
         preset_->setSelected(static_cast<std::size_t>(settings.preset));
-        preset_->setAccessibleName("Scale preset");
+        preset_->setLabeledBy(&row.label);
         preset_->onChange([&ctx, &settings](std::size_t index) {
             if (index >= kPresets.size()) return;
             settings.preset = static_cast<int>(index);
@@ -120,10 +124,9 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
     // A row per command: the BindingButton rebinds its pad button; the key is shown, not edited.
     for (wb::Command* command : bindings_) {
         const std::string label = command->plainLabel();
-        wb::Row* line = nullptr;
-        settingRow(controls, label.c_str(), line);
-        auto& button = line->add<wb::BindingButton>(command->gamepadButton());
-        button.setAccessibleName(label);
+        const SettingRow row = settingRow(controls, label.c_str());
+        auto& button = row.line.add<wb::BindingButton>(command->gamepadButton());
+        button.setLabeledBy(&row.label);
         button.layout().minSize = {140, 0};
         button.setCaptureOptions({.backCancels = false, .timeoutSeconds = kCaptureSeconds});
         button.setCapturingText("Press a button (wait to cancel)");
@@ -134,9 +137,9 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
             command->changed.connect([&button, command] { button.setBinding(command->gamepadButton()); }));
         bindingButtons_.push_back(&button);
         if (command->shortcut()) {
-            line->add<wb::ButtonPrompt>(*command->shortcut());
+            row.line.add<wb::ButtonPrompt>(*command->shortcut());
         } else {
-            line->add<wb::Label>("Left click");  // fire's key is the mouse button (HudScreen)
+            row.line.add<wb::Label>("Left click");  // fire's key is the mouse button (HudScreen)
         }
     }
 

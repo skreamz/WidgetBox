@@ -190,6 +190,8 @@ protected:
     int accessibilityPartCount() const override;
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
     Rect accessibilityPartRect(int index) const override;
+    /// Not where a press resizes a column.
+    bool accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const override;
     bool performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) override;
     /// @cond WB_INTERNAL
     std::uint64_t accessibilityPartsChange() const override { return columnsChange_; }
@@ -436,8 +438,8 @@ protected:
     /// Accessibility: a Table (rowCount, columnCount = the visible columns) whose rows are Rows
     /// (named by the first visible column's text) holding one Cell part per visible column: named
     /// by the cell's model text, columnIndex its place among the visible columns, rowIndex the row,
-    /// with SetText while enabled() when the cell can be edited in place. An open edit's field is
-    /// under its cell.
+    /// with SetText and Edit while enabled() when the cell can be edited in place. An open edit's
+    /// field is under its cell.
     void describeAccessibility(AccessInfo& out) const override;
     std::size_t accessibilityCells() const override;
     void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override;

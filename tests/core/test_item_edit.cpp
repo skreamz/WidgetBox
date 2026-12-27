@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -16,15 +17,19 @@
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/combo_box.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/access_binding.hpp"
 #include "widgetbox/grid_view.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/table_view.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/tree_view.hpp"
@@ -324,6 +329,22 @@ TEST_CASE("double-click edits only when asked") {
     f.doubleClick(f.row(1));
     CHECK_FALSE(f.view->editing());
     CHECK(f.activations == std::vector<ItemKey>{1});
+}
+
+TEST_CASE("clicks in the editor a double click opened") {
+    ListFixture f({"one two", "three"});
+    f.view->setEditOnDoubleClick(true);
+    const wb::Rect r = f.view->itemRect(0);
+    const wb::Vec2 p{r.x + 20, r.y + r.h / 2};
+    f.doubleClick(p);
+    REQUIRE(f.editor());
+    CHECK(f.editor()->selectedText() == "one two");
+    f.click(p, 3);  // goes on counting from the row's clicks: a caret
+    REQUIRE(f.editor());
+    CHECK(f.editor()->selectedText().empty());
+    f.doubleClick(p);
+    REQUIRE(f.editor());
+    CHECK(f.editor()->selectedText() == "one");
 }
 
 TEST_CASE("a double click that edits a tree item does not toggle it") {
@@ -1905,5 +1926,378 @@ TEST_CASE("the repeats of the Escape that cancelled an edit go nowhere until it 
         press(f, Key::Escape, false, false);
         press(f, Key::Escape, true, false);
         CHECK(f.panel.keys == std::vector<Key>{Key::Escape});
+    }
+}
+
+// ---- A screen reader's Edit ----
+
+namespace {
+
+using wb::AccessAction;
+using wb::AccessNodeId;
+
+// A fixture read by a screen reader. The row under test is its view's row 1.
+template <class F>
+struct Read {
+    wb::test::RecordingAccessBridge bridge;  // outlives the context
+    F f;
+
+    Read() {
+        f.ctx.setAccessibilityBridge(&bridge);
+        f.ctx.setScreenReaderActive(true);
+        f.update();
+        f.update();
+    }
+    const wb::AccessNode& node(AccessNodeId id) {
+        const wb::AccessNode* n = f.ctx.accessibilityTree()->node(id);
+        REQUIRE(n);
+        return *n;
+    }
+    // The part Edit is asked of, for row `row`.
+    AccessNodeId id(std::size_t row) const { return f.editId(row); }
+    bool offers(std::size_t row, AccessAction a = AccessAction::Edit) { return node(id(row)).info.actions.has(a); }
+    // A request as a bridge makes it: the node is read first. The next update runs it.
+    bool ask(std::size_t row, AccessAction a = AccessAction::Edit) {
+        node(id(row));
+        return f.ctx.requestAccessibilityAction(id(row), a);
+    }
+};
+
+struct ReadList : ListFixture {
+    static constexpr std::size_t kColumn = 0;
+    bool can = true;
+    ReadList() : ListFixture({"one", "two", "three"}) {
+        model->can = [this](std::size_t) { return can; };
+    }
+    wb::Widget& parts() { return *view; }
+    AccessNodeId editId(std::size_t row) const { return {view->serial(), static_cast<std::uint32_t>(row + 1)}; }
+    void insertAbove() { model->insert(0, "new"); }
+    void removeRow() { model->remove(1); }
+    std::string openText() const { return "two"; }
+};
+
+struct ReadGrid : Fixture<wb::GridView> {
+    static constexpr std::size_t kColumn = 0;
+    std::shared_ptr<EditModel> model = std::make_shared<EditModel>(Strings{"one", "two", "three"});
+    bool can = true;
+    ReadGrid() {
+        model->can = [this](std::size_t) { return can; };
+        view->setModel(model);
+    }
+    wb::Widget& parts() { return *view; }
+    AccessNodeId editId(std::size_t row) const { return {view->serial(), static_cast<std::uint32_t>(row + 1)}; }
+    void insertAbove() { model->insert(0, "new"); }
+    void removeRow() { model->remove(1); }
+    std::string openText() const { return "two"; }
+};
+
+struct ReadTree : Fixture<wb::TreeView> {
+    static constexpr std::size_t kColumn = 0;
+    struct Store : wb::TreeStore {
+        bool can = true;
+        bool canEdit(ItemKey item, std::size_t column) const override { return can && TreeStore::canEdit(item, column); }
+    };
+    std::shared_ptr<Store> model = std::make_shared<Store>();
+    bool& can = model->can;
+    ItemKey one = model->add(wb::kRootItem, "one"), two = model->add(wb::kRootItem, "two");
+    ReadTree() { view->setModel(model); }
+    wb::Widget& parts() { return *view; }
+    AccessNodeId editId(std::size_t row) const { return {view->serial(), static_cast<std::uint32_t>(row + 1)}; }
+    void insertAbove() { model->add(wb::kRootItem, "new", std::nullopt, 0); }
+    void removeRow() { model->remove(two); }
+    std::string openText() const { return "two"; }
+};
+
+// A table of two columns: Edit is asked of the second one's cell.
+struct ReadTable {
+    static constexpr std::size_t kColumn = 1;
+    struct Cells : wb::ListModel {
+        std::vector<std::string> names{"one", "two", "three"};
+        std::vector<std::string> notes{"one!", "two!", "three!"};
+        bool can = true;
+        std::size_t rowCount() const override { return names.size(); }
+        std::string text(std::size_t row, std::size_t column) const override {
+            return column == 1 ? notes.at(row) : names.at(row);
+        }
+        bool canEdit(std::size_t, std::size_t column) const override { return can && column == 1; }
+        std::optional<std::string> commitEdit(std::size_t row, std::size_t, std::string text) override {
+            notes.at(row) = std::move(text);
+            rowsChanged.emit(row, 1);
+            return std::nullopt;
+        }
+    };
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::TableView* view = &win.root().add<wb::TableView>();
+    std::shared_ptr<Cells> model = std::make_shared<Cells>();
+    bool& can = model->can;
+    std::vector<std::pair<ItemKey, std::size_t>> started;
+    std::vector<Ended> ended;
+    ReadTable() {
+        view->setColumns({{.title = "A", .width = 80}, {.title = "B", .width = 80}});
+        view->setModel(model);
+        view->setEditable(true);
+        view->editStarted.connect([this](ItemKey k, std::size_t c, TextField&) { started.emplace_back(k, c); });
+        view->editEnded.connect([this](ItemKey k, std::size_t c, bool ok) { ended.emplace_back(k, c, ok); });
+    }
+    void update() { ctx.update(0); }
+    wb::Widget& parts() { return view->body(); }
+    // Three parts a row: the row, then its cells.
+    AccessNodeId editId(std::size_t row) const {
+        return {view->body().serial(), static_cast<std::uint32_t>(row * 3 + 2 + kColumn)};
+    }
+    void insertAbove() {
+        model->names.insert(model->names.begin(), "new");
+        model->notes.insert(model->notes.begin(), "new!");
+        model->rowsInserted.emit(0, 1);
+    }
+    void removeRow() {
+        model->names.erase(model->names.begin() + 1);
+        model->notes.erase(model->notes.begin() + 1);
+        model->rowsRemoved.emit(1, 1);
+    }
+    std::string openText() const { return "two!"; }
+    TextField* editor() const {
+        for (const auto& c : view->body().children())
+            if (auto* t = dynamic_cast<TextField*>(c.get())) return t;
+        return nullptr;
+    }
+};
+
+}  // namespace
+
+TEST_CASE_TEMPLATE("Edit is offered where SetText is", F, ReadList, ReadGrid, ReadTree, ReadTable) {
+    Read<F> r;
+    F& f = r.f;
+    const auto offered = [&] {
+        f.parts().notifyAccessibilityChanged();
+        f.update();
+        CHECK(r.offers(1) == r.offers(1, AccessAction::SetText));
+        return r.offers(1);
+    };
+    CHECK(offered());
+    f.can = false;
+    CHECK_FALSE(offered());
+    CHECK_FALSE(r.ask(1));
+    f.can = true;
+    CHECK(offered());
+    f.view->setEditable(false);
+    CHECK_FALSE(offered());
+    f.view->setEditable(true);
+    CHECK(offered());
+    f.view->setEnabled(false);
+    CHECK_FALSE(offered());
+}
+
+TEST_CASE("Edit is offered on a table's cells, not on its rows or a cell that cannot be edited") {
+    Read<ReadTable> r;
+    const std::uint64_t body = r.f.view->body().serial();
+    CHECK_FALSE(r.node({body, 4}).info.actions.has(AccessAction::Edit));  // row 1
+    CHECK_FALSE(r.node({body, 5}).info.actions.has(AccessAction::Edit));  // its first cell
+    CHECK(r.node({body, 6}).info.actions.has(AccessAction::Edit));
+}
+
+TEST_CASE("Edit opens the table cell it was asked of when columns were moved and hidden") {
+    Read<ReadTable> r;
+    ReadTable& f = r.f;
+    // Shown: C, then B, with D hidden between them. Only B can be edited.
+    f.view->setColumns({{.title = "A", .width = 60},
+                        {.title = "B", .width = 60, .modelColumn = 1},
+                        {.title = "C", .width = 60, .modelColumn = 0},
+                        {.title = "D", .width = 60, .modelColumn = 0}});
+    f.view->moveColumn(1, 3);
+    f.view->setColumnVisible(0, false);
+    f.view->setColumnVisible(2, false);
+    f.update();
+    f.update();
+    const AccessNodeId cell{f.view->body().serial(), 1 * 3 + 2 + 1};  // row 1, its second shown cell
+    REQUIRE(r.node(cell).info.name == "two!");
+    REQUIRE(f.ctx.requestAccessibilityAction(cell, AccessAction::Edit));
+    f.update();
+    REQUIRE(f.editor());
+    CHECK(f.editor()->text() == "two!");
+    CHECK(f.started == std::vector<std::pair<ItemKey, std::size_t>>{{1, 3}});
+    CHECK(r.node({f.editor()->serial(), 0}).parent == cell);
+}
+
+TEST_CASE("Edit follows its table column until the update") {
+    Read<ReadTable> r;
+    ReadTable& f = r.f;
+    REQUIRE(r.ask(1));
+    bool opens = true;
+    std::size_t column = 1;  // where the asked column stands at the update
+    AccessNodeId cell = r.id(1);
+    SUBCASE("the columns moved") {
+        f.view->moveColumn(1, 0);
+        column = 0;
+        cell.part -= 1;  // the row's first cell now
+    }
+    SUBCASE("another column hidden") {
+        f.view->setColumnVisible(0, false);
+        cell = {cell.widget, 1 * 2 + 2};  // two parts a row now
+    }
+    SUBCASE("its own column hidden") {
+        f.view->setColumnVisible(1, false);
+        opens = false;
+    }
+    SUBCASE("the columns replaced") {
+        f.view->setColumns({{.title = "A", .width = 80}, {.title = "B", .width = 80}});
+        opens = false;
+    }
+    f.update();
+    f.update();
+    CHECK(f.view->editing() == opens);
+    CHECK(f.ended.empty());
+    if (!opens) {
+        CHECK(f.editor() == nullptr);
+        CHECK(f.started.empty());
+        return;
+    }
+    REQUIRE(f.editor());
+    CHECK(f.editor()->text() == "two!");
+    CHECK(f.started == std::vector<std::pair<ItemKey, std::size_t>>{{1, column}});
+    CHECK(r.node({f.editor()->serial(), 0}).parent == cell);
+}
+
+TEST_CASE_TEMPLATE("Edit commits the open edit first", F, ReadList, ReadGrid, ReadTree, ReadTable) {
+    Read<F> r;
+    F& f = r.f;
+    std::size_t open = 0;
+    SUBCASE("of another row") { open = 0; }
+    SUBCASE("of the same one, which opens again") { open = 1; }
+    REQUIRE(r.ask(open));
+    f.update();
+    REQUIRE(f.editor());
+    const ItemKey first = f.started.at(0).first;
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"new"});
+    f.update();
+    REQUIRE(f.editor()->text() == "new");
+    REQUIRE(f.ended.empty());
+
+    REQUIRE(r.ask(1));
+    f.update();
+    f.update();
+    CHECK(f.ended == std::vector<Ended>{{first, F::kColumn, true}});
+    REQUIRE(f.started.size() == 2);
+    CHECK((f.started[1].first == first) == (open == 1));
+    CHECK(f.started[1].second == F::kColumn);
+    REQUIRE(f.view->editing());
+    REQUIRE(f.editor());
+    CHECK(f.editor()->hasFocus());
+    CHECK(f.editor()->text() == (open == 1 ? "new" : f.openText()));
+    CHECK(r.node(r.id(open)).info.name == "new");
+}
+
+TEST_CASE_TEMPLATE("Edit survives a handler of editStarted that removes the view", F, ReadList, ReadGrid, ReadTree,
+                   ReadTable) {
+    Read<F> r;
+    F& f = r.f;
+    const AccessNodeId id = r.id(1);
+    bool gone = false;
+    const wb::ScopedConnection watch = f.view->destroyed.connect([&] { gone = true; });
+    f.view->editStarted.connect([&](ItemKey, std::size_t, TextField&) { f.view->remove(wb::Transition::Immediate); });
+    REQUIRE(r.ask(1));
+    f.update();
+    f.update();
+    CHECK(gone);
+    CHECK(f.started.size() == 1);
+    CHECK_FALSE(f.ctx.requestAccessibilityAction(id, AccessAction::Edit));
+}
+
+TEST_CASE("Edit is offered on a row whose edited text is not the shown one") {
+    Read<ReadList> r;
+    r.f.view->setModel(std::make_shared<Kinds>());
+    r.f.update();
+    r.f.update();
+    CHECK(r.node(r.id(1)).info.editText == "Quit");
+    REQUIRE(r.offers(1));
+    // A client that can read only the shown text is not offered SetText there, but Edit.
+    const wb::AccessActions shown = wb::detail::shownTextActions(r.node(r.id(1)).info);
+    CHECK_FALSE(shown.has(AccessAction::SetText));
+    CHECK(shown.has(AccessAction::Edit));
+    REQUIRE(r.ask(1));
+    r.f.update();
+    REQUIRE(r.f.editor());
+    CHECK(r.f.editor()->text() == "Quit");
+}
+
+TEST_CASE_TEMPLATE("Edit opens the editor", F, ReadList, ReadGrid, ReadTree, ReadTable) {
+    Read<F> r;
+    F& f = r.f;
+    REQUIRE(r.ask(1));
+    CHECK_FALSE(f.view->editing());  // the next update runs it
+    f.update();
+    REQUIRE(f.view->editing());
+    REQUIRE(f.editor());
+    CHECK(f.editor()->hasFocus());
+    CHECK(f.editor()->text() == f.openText());
+    REQUIRE(f.started.size() == 1);
+    CHECK(f.started[0].second == F::kColumn);
+    // The reader follows the focus into the editor, under the row or cell.
+    const std::optional<AccessNodeId> focus = f.ctx.accessibilityTree()->focus();
+    REQUIRE(focus);
+    CHECK(*focus == AccessNodeId{f.editor()->serial(), 0});
+    CHECK(r.node(*focus).parent == r.id(1));
+    f.update();
+    CHECK(f.view->editing());
+    CHECK(f.started.size() == 1);
+    CHECK(f.ended.empty());
+}
+
+TEST_CASE_TEMPLATE("Edit is refused for a row that changed", F, ReadList, ReadGrid, ReadTree, ReadTable) {
+    Read<F> r;
+    F& f = r.f;
+    SUBCASE("read before an insert above it") {
+        const std::uint64_t before = r.node(r.id(1)).partsChange;
+        f.insertAbove();
+        f.update();
+        f.update();
+        r.node(r.id(1));
+        CHECK_FALSE(f.ctx.requestAccessibilityAction(r.id(1), AccessAction::Edit, {}, before));
+        f.update();
+        CHECK_FALSE(f.view->editing());
+        CHECK(f.started.empty());
+    }
+    SUBCASE("removed before the update") {
+        REQUIRE(r.ask(1));
+        f.removeRow();
+        f.update();
+        f.update();
+        CHECK_FALSE(f.view->editing());
+        CHECK(f.started.empty());
+    }
+    SUBCASE("moved down before the update: the asked row opens") {
+        REQUIRE(r.ask(1));
+        f.insertAbove();
+        f.update();
+        f.update();
+        REQUIRE(f.view->editing());
+        REQUIRE(f.editor());
+        CHECK(f.editor()->text() == f.openText());
+        CHECK(f.started.size() == 1);
+        CHECK(r.node({f.editor()->serial(), 0}).parent == r.id(2));
+    }
+}
+
+TEST_CASE("Edit leaves Activate alone") {
+    Read<ReadList> r;
+    REQUIRE(r.ask(1, AccessAction::Activate));
+    r.f.update();
+    CHECK(r.f.activations == std::vector<ItemKey>{1});
+    CHECK_FALSE(r.f.view->editing());
+    REQUIRE(r.ask(1));
+    r.f.update();
+    CHECK(r.f.view->editing());
+    CHECK(r.f.activations.size() == 1);
+
+    // Activating these edits already.
+    wb::TextField text;
+    wb::ComboBox combo;
+    wb::NumberField number;
+    for (const wb::Widget* w : std::initializer_list<const wb::Widget*>{&text, &combo, &number}) {
+        wb::AccessInfo info;
+        w->describeAccessibilityInto(info);
+        CHECK(info.actions.has(AccessAction::SetText));
+        CHECK_FALSE(info.actions.has(AccessAction::Edit));
     }
 }

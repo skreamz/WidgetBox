@@ -35,6 +35,8 @@ namespace wb::native::detail {
 //     clamped to int).
 //   - children: their virtual ids, in reading order.
 //   - partsChange: the node's AccessNode::partsChange, which goes with an action on it.
+//   - labeledBy: the virtual id of the label that names it (info.labeledBy), -1 when it has none, or
+//     the label is not in this snapshot (hidden, or in another window) or is its root.
 struct AccessSnapshotNode {
     int id = 0, parent = kAndroidHostViewId;
     AccessNodeId node;
@@ -43,6 +45,7 @@ struct AccessSnapshotNode {
     std::vector<int> children;
     int selectionStart16 = -1, selectionEnd16 = -1;
     std::uint64_t partsChange = 0;
+    int labeledBy = -1;
 };
 
 // One window's nodes in preorder (nodes[0] is the root, a parent precedes its children and a later
@@ -108,11 +111,12 @@ std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, in
 
 // The packed node of WidgetBoxNative.a11yNode: an int[] with these indices (mirrored by
 // WidgetBoxAccessibility.N_*). rect: rectPx; selection: selectionStart16 / selectionEnd16; live:
-// the AccessLive's value (0 off, 1 polite, 2 assertive).
+// the AccessLive's value (0 off, 1 polite, 2 assertive); labeledBy: the label's virtual id, -1 none.
 namespace android_node {
 inline constexpr int kParent = 0, kRole = 1, kFlags = 2, kActions = 3, kLeft = 4, kTop = 5, kRight = 6,
                      kBottom = 7, kRowCount = 8, kColumnCount = 9, kRowIndex = 10, kColumnIndex = 11,
-                     kSelectionStart = 12, kSelectionEnd = 13, kLive = 14, kSize = 15;
+                     kSelectionStart = 12, kSelectionEnd = 13, kLive = 14, kLabeledBy = 15,
+                     kSize = 16;
 }  // namespace android_node
 
 // The bits of its flags (mirrored by WidgetBoxAccessibility.F_*): AccessStates' flags in their
@@ -140,6 +144,7 @@ struct AndroidNodeFields {
     int rowCount = -1, columnCount = -1, rowIndex = -1, columnIndex = -1;
     int selectionStart16 = -1, selectionEnd16 = -1;
     AccessLive live = AccessLive::Off;
+    int labeledBy = -1;
 };
 
 // The node packed as android_node lays it out (its own parent, as the snapshot has it).

@@ -8,6 +8,7 @@
 
 using namespace game;
 using game::test::GameFixture;
+using game::test::kTransitions;
 using wb::GamepadButton;
 using wb::Key;
 
@@ -39,19 +40,22 @@ TEST_CASE("enter sends and closes") {
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
     const std::size_t lines = chat.lineCount();
-    f.key(Key::T);
+    f.driver.key(Key::T);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     CHECK(chat.field().hasFocus());
     CHECK_FALSE(f.ui.gameInputActive());
-    f.typeText("hello");
-    f.key(Key::Enter);
+    f.driver.type("hello");
+    f.driver.key(Key::Enter);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(chat.lineCount() == lines + 1);
     CHECK(lastLine(chat) == "You: hello");
     CHECK(f.ui.gameInputActive());
     CHECK(f.win.focusedWidget() == nullptr);
     // The pad's Y opens it too.
-    f.press(GamepadButton::Y);
+    f.driver.pad(GamepadButton::Y);
+    f.driver.wait(kTransitions);
     CHECK(chat.isOpen());
 }
 
@@ -59,7 +63,8 @@ TEST_CASE("the chat field stops at 120 characters, asks for Send and closes the 
     GameFixture f;
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
-    f.key(Key::T);
+    f.driver.key(Key::T);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     wb::TextField& field = chat.field();
     CHECK(field.maxLength() == ChatPanel::kMaxLength);
@@ -68,14 +73,15 @@ TEST_CASE("the chat field stops at 120 characters, asks for Send and closes the 
     int rejected = 0;
     auto conn = field.rejected.connect([&] { ++rejected; });
     const std::string full(ChatPanel::kMaxLength, 'a');
-    f.typeText(full.c_str());
+    f.driver.type(full);
     CHECK(field.text() == full);
     CHECK(rejected == 0);
     // The 121st character is refused, and a longer paste would be cut the same way.
-    f.typeText("b");
+    f.driver.type("b");
     CHECK(field.text() == full);
     CHECK(rejected == 1);
-    f.key(Key::Enter);
+    f.driver.key(Key::Enter);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(lastLine(chat) == "You: " + full);
     CHECK(f.win.focusedWidget() == nullptr);
@@ -86,41 +92,47 @@ TEST_CASE("escape closes without sending") {
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
     const std::size_t lines = chat.lineCount();
-    f.press(GamepadButton::Y);
+    f.driver.pad(GamepadButton::Y);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
-    f.typeText("wasd");
-    f.key(Key::Escape);
+    f.driver.type("wasd");
+    f.driver.key(Key::Escape);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(chat.lineCount() == lines);
     CHECK(f.ui.top() == ScreenId::Hud);  // Escape closed the chat; it did not pause
     CHECK(f.ui.gameInputActive());
     // B closes too, and the field starts empty next time.
-    f.press(GamepadButton::Y);
+    f.driver.pad(GamepadButton::Y);
+    f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     CHECK(chat.field().text().empty());
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     CHECK_FALSE(chat.isOpen());
     CHECK(f.ui.top() == ScreenId::Hud);
 }
 
 TEST_CASE("bots post every 4 seconds of game time only in game") {
     GameFixture f;
-    f.run(10);  // the main menu: no game, no chat
+    f.driver.wait(10);  // the main menu: no game, no chat
     CHECK(f.ui.chat() == nullptr);
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
     const std::size_t start = chat.lineCount();
     CHECK(start == 0);
-    f.run(8.05);
+    f.driver.wait(8.05);
     CHECK(chat.lineCount() == 2);
     // Paused: game time stops for the bots too.
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Pause);
-    f.run(8);
+    f.driver.wait(8);
     CHECK(chat.lineCount() == 2);
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Hud);
-    f.run(4);
+    f.driver.wait(4);
     CHECK(chat.lineCount() == 3);
 }
 

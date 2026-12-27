@@ -16,8 +16,8 @@
 #include "core/screens/lobby_screen.hpp"
 #include "core/screens/main_menu.hpp"
 #include "core/screens/pause_menu.hpp"
+#include "game_fixture.hpp"
 #include "widgetbox/backend.hpp"
-#include "widgetbox/theme_file.hpp"
 
 namespace wb::detail {
 // How many Widget::measureCached misses have run (src/core/widget.cpp; tests/core/test_support.hpp
@@ -26,11 +26,10 @@ std::uint64_t measureCalls();
 }  // namespace wb::detail
 
 using namespace game;
+using game::test::kTransitions;
 using wb::GamepadButton;
 
 namespace {
-
-const std::string kThemePath = WB_EXAMPLES_DIR "/game_ui/assets/game_ui.wbtheme";
 
 bool within(const wb::Widget* w, const wb::Widget& ancestor) {
     for (; w; w = w->parent())
@@ -44,65 +43,14 @@ std::size_t subtreeSize(const wb::Widget& w) {
     return n;
 }
 
-struct Fixture {
-    wb::Context ctx;
-    wb::Window& win = ctx.createWindow({.size{960, 600}});
-    GameWorld world;
-    std::string themeText = wb::readFileBytes(kThemePath).value_or("");
-    GameUi ui{ctx, win, world, GameUiOptions{.themeText = themeText}};
+struct Fixture : game::test::GameFixture {
     std::vector<ScreenId> seen;
     wb::ScopedConnection seenConn = ui.screenChanged.connect([this](ScreenId id) { seen.push_back(id); });
 
-    Fixture() {
-        ctx.queueGamepadDevice({.gamepadId = 0, .connected = true, .type = wb::GamepadType::Xbox, .name = "Test pad"});
-        ctx.setInputFamily(wb::InputFamily::Xbox);
-        run(0.5);
-    }
-
-    void step(double dt) {
-        ui.update(static_cast<float>(dt));
-        ctx.update(dt);
-    }
-    // Frames at 60 Hz for `seconds`.
-    void run(double seconds) {
-        const int frames = static_cast<int>(std::lround(seconds * 60));
-        for (int i = 0; i < frames; ++i) step(1.0 / 60);
-    }
-    void press(GamepadButton b) {
-        ctx.queueEvent(win.id(), wb::GamepadEvent{b, true, 0});
-        step(0);
-        ctx.queueEvent(win.id(), wb::GamepadEvent{b, false, 0});
-        run(0.5);
-    }
-    void key(wb::Key k) {
-        ctx.queueEvent(win.id(), wb::KeyEvent{k, true});
-        step(0);
-        ctx.queueEvent(win.id(), wb::KeyEvent{k, false});
-        run(0.5);
-    }
-    void click(wb::Vec2 p) {
-        using A = wb::PointerAction;
-        ctx.queueEvent(win.id(), wb::PointerEvent{A::Move, wb::PointerType::Mouse, p, 0, 0});
-        step(0);
-        ctx.queueEvent(win.id(), wb::PointerEvent{A::Down, wb::PointerType::Mouse, p, 0, 0, 0});
-        step(0);
-        ctx.queueEvent(win.id(), wb::PointerEvent{A::Up, wb::PointerType::Mouse, p, 0, 0, 0});
-        run(0.1);
-    }
     // Presses `b` until `w` has focus (at most `limit` times).
     bool pressUntil(GamepadButton b, const wb::Widget& w, int limit = 8) {
-        for (int i = 0; i < limit && !w.hasFocus(); ++i) press(b);
+        for (int i = 0; i < limit && !w.hasFocus(); ++i) driver.pad(b);
         return w.hasFocus();
-    }
-    // Plays the loading screen out.
-    void load() {
-        for (int i = 0; i < 120 && ui.top() != ScreenId::Hud; ++i) step(1.0 / 60);
-        run(0.5);
-    }
-    void toHud() {
-        ui.play();
-        run(0.1);
-        load();
     }
 };
 
@@ -113,9 +61,10 @@ TEST_CASE("the pad walks main to lobby to hud") {
     REQUIRE(f.ui.top() == ScreenId::MainMenu);
     REQUIRE(f.ui.mainMenu());
     CHECK(f.ui.mainMenu()->play().hasFocus());
-    f.press(GamepadButton::DPadDown);
+    f.driver.pad(GamepadButton::DPadDown);
     CHECK(f.ui.mainMenu()->lobby().hasFocus());
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Lobby);
     LobbyScreen& lobby = *f.ui.lobby();
     CHECK(within(f.win.focusedWidget(), lobby));
@@ -123,12 +72,13 @@ TEST_CASE("the pad walks main to lobby to hud") {
     // table downwards).
     CHECK(lobby.filter().hasFocus());
     CHECK(lobby.filter().textInputOptions().kind == wb::TextInputKind::Search);  // a search keyboard
-    f.press(GamepadButton::DPadDown);
+    f.driver.pad(GamepadButton::DPadDown);
     CHECK(within(f.win.focusedWidget(), lobby.table()));
-    f.press(GamepadButton::DPadRight);
+    f.driver.pad(GamepadButton::DPadRight);
     CHECK(within(f.win.focusedWidget(), *lobby.join().parent()));
     CHECK(f.pressUntil(GamepadButton::DPadUp, lobby.join(), 3));
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Loading);
     f.load();
     CHECK(f.ui.top() == ScreenId::Hud);
@@ -138,12 +88,14 @@ TEST_CASE("the pad walks main to lobby to hud") {
 TEST_CASE("back from settings restores the focused button") {
     Fixture f;
     MainMenu& menu = *f.ui.mainMenu();
-    f.press(GamepadButton::DPadDown);
-    f.press(GamepadButton::DPadDown);
+    f.driver.pad(GamepadButton::DPadDown);
+    f.driver.pad(GamepadButton::DPadDown);
     REQUIRE(menu.settings().hasFocus());
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Settings);
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::MainMenu);
     CHECK(menu.settings().hasFocus());
 }
@@ -153,36 +105,40 @@ TEST_CASE("pause opens over the hud and resume restores it") {
     f.toHud();
     REQUIRE(f.ui.top() == ScreenId::Hud);
     CHECK(f.ui.gameInputActive());
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Pause);
     CHECK_FALSE(f.ui.gameInputActive());
     const wb::Vec3 before = f.world.enemies()[0].pos;
-    f.run(1.0);  // 60 updates
+    f.driver.wait(1.0);  // 60 updates
     CHECK(f.world.enemies()[0].pos.x == before.x);
     CHECK(f.world.enemies()[0].pos.z == before.z);
     CHECK(f.ui.pause()->resume().hasFocus());
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Hud);
     // Ticking again.
-    f.run(0.5);
+    f.driver.wait(0.5);
     CHECK((f.world.enemies()[0].pos.x != before.x || f.world.enemies()[0].pos.z != before.z));
     // Escape does the same, and B resumes from the pause menu.
-    f.key(wb::Key::Escape);
+    f.driver.key(wb::Key::Escape);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Pause);
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Hud);
 }
 
 TEST_CASE("a pause push relayouts only the pause screen") {
     Fixture f;
     f.toHud();
-    f.run(1.0);
+    f.driver.wait(1.0);
     REQUIRE(f.ui.hud());
     const std::uint64_t hudBase = f.ui.hud()->layoutPasses();
     CHECK(hudBase > 0);  // the counter counts
     const std::uint64_t base = wb::detail::measureCalls();
     f.ui.openPause();
-    f.step(0);
+    f.driver.wait(0);
     // The HUD below (now full of widgets) is neither measured nor arranged by the push.
     CHECK(f.ui.hud()->layoutPasses() - hudBase == 0);
     const std::size_t pauseWidgets = subtreeSize(*f.ui.pause());
@@ -197,32 +153,31 @@ TEST_CASE("a pause push relayouts only the pause screen") {
     CHECK(afterPush < subtreeSize(*f.ui.hud()));
     // The fade is render-transform and opacity only: it measures nothing, except once when the
     // screen below is hidden at its end.
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(wb::detail::measureCalls() - base <= afterPush + 1);
 }
 
 TEST_CASE("the lobby sorts by ping and filters by name") {
     Fixture f;
     f.ui.openLobby();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Lobby);
     LobbyScreen& lobby = *f.ui.lobby();
     REQUIRE(lobby.shownCount() == 40);
 
     const std::optional<std::size_t> pingColumn = lobby.table().columnIndex("ping");
     REQUIRE(pingColumn);
-    const wb::Rect ping = lobby.table().header().sectionRect(*pingColumn);
-    REQUIRE(ping.w > 0);
-    f.click(ping.center());
+    REQUIRE(lobby.table().header().sectionRect(*pingColumn).w > 0);
+    f.driver.click(f.driver.find("Ping", wb::AccessRole::ColumnHeader));
     REQUIRE(lobby.table().sortColumn() == pingColumn);
     REQUIRE(lobby.table().sortOrder() == wb::SortOrder::Ascending);
     for (std::size_t i = 1; i < lobby.shownCount(); ++i)
         CHECK(lobby.shownRow(i - 1).ping <= lobby.shownRow(i).ping);
 
     lobby.filter().focus();
-    f.step(0);
-    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"eu"});
-    f.run(0.2);
+    f.driver.wait(0);
+    f.driver.type("eu");
+    f.driver.wait(0.2);
     CHECK(lobby.filter().text() == "eu");
     REQUIRE(lobby.shownCount() > 0);
     REQUIRE(lobby.shownCount() < 40);
@@ -249,7 +204,7 @@ void collectTags(const wb::Widget& w, std::vector<std::string>& out) {
 TEST_CASE("ping cells are tagged by value") {
     Fixture f;
     f.ui.openLobby();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     std::vector<std::string> tags;
     collectTags(f.ui.lobby()->table().body(), tags);
     const auto count = [&](const char* t) { return std::count(tags.begin(), tags.end(), std::string(t)); };
@@ -270,28 +225,30 @@ TEST_CASE("ping cells are tagged by value") {
 TEST_CASE("refreshing the lobby plays the rows-in animation") {
     Fixture f;
     f.ui.openLobby();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     LobbyScreen& lobby = *f.ui.lobby();
     CHECK(lobby.table().body().opacity() == doctest::Approx(1.f));
     lobby.refreshRows();
-    f.step(0);
-    f.step(0.05);
+    f.driver.wait(0);
+    f.driver.wait(0.05);
     CHECK(lobby.table().body().opacity() < 1.f);
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(lobby.table().body().opacity() == doctest::Approx(1.f));
 }
 
 TEST_CASE("quit to menu resets the world") {
     Fixture f;
     f.toHud();
-    f.run(2.0);
+    f.driver.wait(2.0);
     const wb::Vec3 moved = f.world.enemies()[0].pos;
     GameWorld fresh;
     CHECK((moved.x != fresh.enemies()[0].pos.x || moved.z != fresh.enemies()[0].pos.z));
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Pause);
     f.pressUntil(GamepadButton::DPadDown, f.ui.pause()->quitToMenu(), 4);
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::MainMenu);
     CHECK(f.ui.hud() == nullptr);
     CHECK(f.ui.pause() == nullptr);
@@ -306,7 +263,8 @@ TEST_CASE("main quit sets finished") {
     Fixture f;
     CHECK_FALSE(f.ui.finished());
     f.ui.mainMenu()->quit().focus();
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.finished());
     CHECK(f.ui.exitCode() == 0);
 }
@@ -314,10 +272,10 @@ TEST_CASE("main quit sets finished") {
 TEST_CASE("the world does not tick off the hud") {
     Fixture f;
     const wb::Vec3 before = f.world.enemies()[0].pos;
-    f.run(1.0);  // main menu
+    f.driver.wait(1.0);  // main menu
     CHECK(f.world.enemies()[0].pos.x == before.x);
     f.ui.play();
-    f.run(0.5);
+    f.driver.wait(0.5);
     REQUIRE(f.ui.top() == ScreenId::Loading);
     CHECK(f.world.enemies()[0].pos.x == before.x);
 }
@@ -325,7 +283,7 @@ TEST_CASE("the world does not tick off the hud") {
 TEST_CASE("a dt spike after resume is clamped") {
     Fixture f;
     f.ui.play();
-    f.run(0.1);
+    f.driver.wait(0.1);
     REQUIRE(f.ui.top() == ScreenId::Loading);
     const float at = f.ui.loading()->progress();
     f.ui.update(5.f);
@@ -337,7 +295,7 @@ TEST_CASE("a dt spike after resume is clamped") {
 TEST_CASE("settings apply the preset live and keep the ui scale") {
     Fixture f;
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Settings);
     SettingsScreen& s = *f.ui.settingsScreen();
     s.uiScale().setValue(1.25f);
@@ -349,16 +307,19 @@ TEST_CASE("settings apply the preset live and keep the ui scale") {
     CHECK(s.uiScale().value() == doctest::Approx(1.25f));
     CHECK(f.ctx.userScale() == doctest::Approx(1.25f * wb::presets::tv().scale));
     // Reopening shows the stored values.
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.settingsScreen()->preset().selected() == 1u);
     CHECK(f.ui.settingsScreen()->uiScale().value() == doctest::Approx(1.25f));
     // LB and RB switch the tabs.
     wb::TabView& tabs = f.ui.settingsScreen()->tabs();
-    f.press(GamepadButton::RightShoulder);
+    f.driver.pad(GamepadButton::RightShoulder);
+    f.driver.wait(kTransitions);
     CHECK(tabs.current() == std::optional<std::size_t>{1});
-    f.press(GamepadButton::LeftShoulder);
+    f.driver.pad(GamepadButton::LeftShoulder);
+    f.driver.wait(kTransitions);
     CHECK(tabs.current() == std::optional<std::size_t>{0});
     CHECK_FALSE(f.ui.settingsScreen()->fullscreenAvailable());
 }
@@ -396,7 +357,7 @@ TEST_CASE("the Fullscreen setting switches the window and follows its real state
     Fixture f;
     f.ctx.setPlatform(&platform);
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Settings);
     SettingsScreen& s = *f.ui.settingsScreen();
     CHECK(s.fullscreenAvailable());
@@ -413,9 +374,10 @@ TEST_CASE("the Fullscreen setting switches the window and follows its real state
     CHECK(platform.fullscreenRequests == std::vector<bool>{true});
     // Reopened, the screen shows the window's state.
     f.win.applyState(wb::WindowState::Fullscreen);
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.settingsScreen()->fullscreen().checked());
 }
 
@@ -425,7 +387,7 @@ TEST_CASE("the Fullscreen setting shows the window again when the system refuses
     Fixture f;
     f.ctx.setPlatform(&platform);
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Settings);
     SettingsScreen& s = *f.ui.settingsScreen();
     s.fullscreen().setChecked(true);
@@ -437,10 +399,10 @@ TEST_CASE("the Fullscreen setting shows the window again when the system refuses
 TEST_CASE("the pause menu blurs the scene around a translucent card") {
     Fixture f;
     f.toHud();
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(kTransitions);  // the card's pop-in too
     REQUIRE(f.ui.pause());
     PauseMenu& pause = *f.ui.pause();
-    f.run(0.5);  // the card's pop-in has finished
     // The card is a smaller panel centred over the scrim, and lets the scene through.
     const wb::Rect card = pause.card().windowTransform().mapBounds(pause.card().bounds());
     const wb::Size win = f.win.layoutSize();
@@ -494,26 +456,29 @@ TEST_CASE("the menu screens get their theme panels") {
     Fixture f;
     // The pause menu: Panel.pause's BackdropBlur.
     f.toHud();
-    f.press(GamepadButton::Start);
+    f.driver.pad(GamepadButton::Start);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.pause());
     CHECK(f.ui.pause()->typeName() == "Panel");
     CHECK(f.ui.pause()->style().effects.backdrop.has_value());
     // Settings (from the pause menu) and, back on the main menu, the lobby: Panel.panel's skin.
     f.ui.openSettings();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.settingsScreen());
     CHECK(f.ui.settingsScreen()->style().skin.has_value());
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     f.ui.quitToMenu();
-    f.run(0.6);
+    f.driver.wait(0.6);
     f.ui.openLobby();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.lobby());
     CHECK(f.ui.lobby()->style().skin.has_value());
     // The loading screen too.
-    f.press(GamepadButton::B);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
     f.ui.play();
-    f.step(1.0 / 60);
+    f.driver.wait(1.0 / 60);
     REQUIRE(f.ui.loading());
     CHECK(f.ui.loading()->style().skin.has_value());
 }
@@ -526,7 +491,7 @@ TEST_CASE("under pause the hud stays painted and frozen while the menu fades in"
     HudScreen& hud = *f.ui.hud();
     CHECK(hud.effectiveTimeScale() == 1.f);
     f.ui.openPause();
-    f.step(1.0 / 60);
+    f.driver.wait(1.0 / 60);
     REQUIRE(f.ui.top() == ScreenId::Pause);
     PauseMenu& pause = *f.ui.pause();
     // The menu's fade runs, over a HUD that is shown and laid out but frozen.
@@ -538,12 +503,13 @@ TEST_CASE("under pause the hud stays painted and frozen while the menu fades in"
     // The focus is the menu's, not the HUD's, and the HUD is no longer the modal.
     CHECK(within(f.win.focusedWidget(), pause));
     CHECK(f.win.modal() != static_cast<wb::Widget*>(&hud));
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(pause.opacity() == doctest::Approx(1.f));
     CHECK(hud.visible());
     CHECK(hud.effectiveTimeScale() == 0.f);
     // Resume: the HUD runs again and is the modal again.
-    f.press(GamepadButton::A);
+    f.driver.pad(GamepadButton::A);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Hud);
     CHECK(hud.effectiveTimeScale() == 1.f);
     CHECK(f.win.modal() == static_cast<wb::Widget*>(&hud));
@@ -554,7 +520,7 @@ TEST_CASE("the hud replaces the loading screen on the stack") {
     Fixture f;
     CHECK(f.ui.stack().depth() == 1);
     f.ui.play();
-    f.run(0.1);
+    f.driver.wait(0.1);
     REQUIRE(f.ui.top() == ScreenId::Loading);
     CHECK(f.ui.stack().depth() == 2);
     f.load();
@@ -563,10 +529,10 @@ TEST_CASE("the hud replaces the loading screen on the stack") {
     CHECK(f.ui.stack().depth() == 2);  // main and the HUD
     // Pause and quit: straight back to the menu.
     f.ui.openPause();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.stack().depth() == 3);
     f.ui.quitToMenu();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::MainMenu);
     CHECK(f.ui.stack().depth() == 1);
 }
@@ -574,7 +540,7 @@ TEST_CASE("the hud replaces the loading screen on the stack") {
 TEST_CASE("a pull down on the lobby list refreshes it once") {
     Fixture f;
     f.ui.openLobby();
-    f.run(0.5);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Lobby);
     LobbyScreen& lobby = *f.ui.lobby();
     wb::ItemView& list = lobby.table().body();
@@ -585,15 +551,8 @@ TEST_CASE("a pull down on the lobby list refreshes it once") {
     const int pingBefore = lobby.shownRow(0).ping;
     const wb::Rect r = list.mapRectToWindow(list.bounds());
     const wb::Vec2 start{r.x + r.w * 0.5f, r.y + 20};
-    const auto touch = [&](wb::PointerAction a, wb::Vec2 p) {
-        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, 7});
-        f.step(1.0 / 60);
-    };
-    touch(wb::PointerAction::Down, start);
-    for (float dy = 20; dy <= 120; dy += 20) touch(wb::PointerAction::Move, {start.x, start.y + dy});
-    f.run(0.2);  // the finger rests: no fling
-    touch(wb::PointerAction::Up, {start.x, start.y + 120});
-    f.run(0.5);
+    f.driver.swipe(start, wb::Vec2{start.x, start.y + 120}, 0.5);
+    f.driver.wait(0.5);
     CHECK(refreshes == 1);
     CHECK_FALSE(list.refreshing());  // the rebuilt list ended it
     CHECK(lobby.shownRow(0).ping != pingBefore);
@@ -607,10 +566,11 @@ TEST_CASE("a keyboard walk of the main menu gives focus moves, an activation and
     std::vector<std::pair<wb::UiFeedback, const wb::Widget*>> heard;
     wb::ScopedConnection listen =
         f.ctx.feedback.connect([&](wb::UiFeedback fb, wb::Widget* w) { heard.emplace_back(fb, w); });
-    f.key(wb::Key::Down);
-    f.key(wb::Key::Down);
+    f.driver.key(wb::Key::Down);
+    f.driver.key(wb::Key::Down);
     REQUIRE(menu.settings().hasFocus());
-    f.key(wb::Key::Enter);
+    f.driver.key(wb::Key::Enter);
+    f.driver.wait(kTransitions);
     REQUIRE(f.ui.top() == ScreenId::Settings);
     using wb::UiFeedback;
     const std::vector<std::pair<UiFeedback, const wb::Widget*>> want{

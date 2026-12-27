@@ -92,9 +92,9 @@ Widget* firstFocusable(Widget& w) {
 }
 
 // A row's editor speaks the row's name: an editor that is a node (not Generic) and names nothing
-// itself is named `name`; a Generic one (a Row of fields) names its unnamed child nodes, `name`
-// alone when there is one, else `name` and the component label ("Position X"; past the labels,
-// the 1-based index).
+// itself is named `name`; a Generic one (a Row of fields) names its child nodes that have no name,
+// or only a DragLabel's: `name` alone when there is one, else `name` and the component label
+// ("Position X"; past the labels, the 1-based index).
 void nameEditor(Widget& editor, const std::string& name, const std::array<std::string, 4>& components) {
     AccessInfo info;
     editor.describeAccessibilityInto(info);
@@ -105,6 +105,12 @@ void nameEditor(Widget& editor, const std::string& name, const std::array<std::s
     std::vector<Widget*> unnamed;
     for (const auto& c : editor.children()) {
         c->describeAccessibilityInto(info);
+        // A DragLabel beside the field ("X") names it only within the row: described without it.
+        if (Widget* drag = info.labeledBy ? dynamic_cast<DragLabel*>(c->labeledBy()) : nullptr) {
+            c->setLabeledBy(nullptr);
+            c->describeAccessibilityInto(info);
+            c->setLabeledBy(drag);
+        }
         if (info.role != AccessRole::Generic && info.name.empty()) unnamed.push_back(c.get());
     }
     for (std::size_t i = 0; i < unnamed.size(); ++i) {

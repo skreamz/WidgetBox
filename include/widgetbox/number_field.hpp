@@ -64,7 +64,8 @@ namespace wb {
 ///   horizontal travel since the press in layout units, accumulated move by move with the
 ///   multiplier of each (10 with Shift, 0.1 with Alt), rounded, snapped and clamped; each change
 ///   emits valueChanged. The release ends it with editEnded(true). A release without scrubbing
-///   focuses the field and selects all (typing).
+///   focuses the field and selects all (typing), and a double click leaves all selected. In the
+///   focused or read-only field a double click selects the word under it, as on a TextField.
 /// - speed: dragSpeed() when set (> 0), else step * 0.25 with a step, else (max - min) / 400 for
 ///   a finite range (as set), else max(|start|, 1) * 0.01, per layout unit.
 /// - Escape (cancelPointerGesture) restores the start value (valueChanged(start) when it
@@ -260,6 +261,7 @@ private:
         std::uint64_t id;
         Vec2 start;
         float lastX;
+        int clicks;  ///< the Down's PointerEvent::clicks
         bool scrubbing = false;
         bool cancelled = false;  ///< Escape: the rest of the press does nothing
     };
@@ -333,10 +335,12 @@ public:
     ~DragLabel() override;
 
     /// The field this label scrubs (null: none). Setting it during a scrub ends that scrub,
-    /// committed.
+    /// committed. It also names the field for screen readers (Widget::setLabeledBy(this)), unless
+    /// the field has a label at this call (one that goes later is not replaced), and takes that
+    /// link back from the field it leaves.
     ///@{
     DragLabel& setTarget(NumberField* target);
-    NumberField* target() const { return target_; }
+    NumberField* target() const { return targetGone_.connected() ? target_ : nullptr; }
     ///@}
     /// Label's setters, returning this type for fluent chains.
     ///@{
@@ -372,6 +376,8 @@ private:
         bool cancelled = false;
     };
 
+    /// Read through target(): alive only while targetGone_ is connected. A field deleted without
+    /// a teardown (in no window) emits no `destroyed`, but its signal takes the connection along.
     NumberField* target_ = nullptr;
     ScopedConnection targetGone_;
     std::optional<Press> press_;

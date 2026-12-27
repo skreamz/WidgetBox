@@ -212,6 +212,77 @@ TEST_CASE("a snapshot holds the window's nodes with pixel rects") {
     CHECK(s->nodes.size() == 4);
 }
 
+TEST_CASE("snapshot resolves the label") {
+    Rig r;
+    // The label follows the slider in the tree; a second control has the same one.
+    auto& slider = at(r.canvas.add<Slider>(0.0f, 10.0f, 5.0f), 0, 0);
+    auto& label = at(r.canvas.add<Label>("Volume"), 0, 40);
+    auto& box = at(r.canvas.add<Checkbox>("Loud"), 0, 80);
+    Window& other = r.ctx.createWindow({.title = "Other", .size{200, 100}});
+    auto& away = other.root().add<Label>("Elsewhere");
+    slider.setLabeledBy(&label);
+    box.setLabeledBy(&label);
+    r.activate();
+    r.frame();
+
+    // What the bridges read of a control: its label's id in the snapshot, and Android's packed one.
+    const auto labelOf = [&r](const Widget& w) {
+        const auto s = r.snap();
+        const nd::AccessSnapshotNode& n = nodeOf(*s, idOf(w));
+        const auto packed = nd::androidNode(*s, n.id);
+        REQUIRE(packed);
+        CHECK(nd::unpackAndroidNode(*packed).labeledBy == n.labeledBy);
+        return n.labeledBy;
+    };
+    const auto nameOf = [&r](const Widget& w) { return nodeOf(*r.snap(), idOf(w)).info.name; };
+    const int labelId = nodeOf(*r.snap(), idOf(label)).id;
+    CHECK(labelOf(slider) == labelId);
+    CHECK(labelOf(box) == labelId);
+    CHECK(labelOf(label) == -1);
+    CHECK(r.snap()->nodes.front().labeledBy == -1);
+
+    // Hidden from screen readers, or not shown: the name stays, the relation goes.
+    label.setAccessibilityHidden(true);
+    r.frame();
+    CHECK(nameOf(slider) == "Volume");
+    CHECK(labelOf(slider) == -1);
+    label.setAccessibilityHidden(false);
+    r.frame();
+    CHECK(labelOf(slider) == nodeOf(*r.snap(), idOf(label)).id);
+    label.setVisible(false);
+    r.frame();
+    CHECK(nameOf(slider) == "Volume");
+    CHECK(labelOf(slider) == -1);
+    label.setVisible(true);
+
+    // In another window, which has a snapshot of its own.
+    slider.setLabeledBy(&away);
+    r.frame();
+    const auto there = r.out->snapshot(other.id());
+    REQUIRE(there);
+    nodeOf(*there, idOf(away));
+    CHECK(nameOf(slider) == "Elsewhere");
+    CHECK(labelOf(slider) == -1);
+
+    // The snapshot's root, which Android shows as the host view.
+    r.win.root().setLabel("Everything");
+    slider.setLabeledBy(&r.win.root());
+    r.frame();
+    REQUIRE(r.snap()->nodes.front().node == idOf(r.win.root()));
+    REQUIRE(nodeOf(*r.snap(), idOf(slider)).info.labeledBy == idOf(r.win.root()));
+    CHECK(nameOf(slider) == "Everything");
+    CHECK(labelOf(slider) == -1);
+
+    // The app's own name is not the label's.
+    slider.setLabeledBy(&label);
+    slider.setAccessibleName("Loudness");
+    r.frame();
+    CHECK(labelOf(slider) == -1);
+    slider.setAccessibleName("");
+    r.frame();
+    CHECK(labelOf(slider) == nodeOf(*r.snap(), idOf(label)).id);
+}
+
 TEST_CASE("a snapshot hit test returns the innermost node") {
     Rig r;
     auto& panel = at(r.canvas.add<Probe>(AccessRole::Group, "Panel", Size{200, 100}), 10, 20);
@@ -1238,6 +1309,7 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     n.rectPx = {-5, 10, 300, 2000000000};
     n.selectionStart16 = 4;
     n.selectionEnd16 = 1;
+    n.labeledBy = 9;
 
     const std::vector<int> packed = nd::packAndroidNode(n);
     REQUIRE(packed.size() == static_cast<std::size_t>(nd::android_node::kSize));
@@ -1263,6 +1335,10 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     CHECK(f.selectionStart16 == 4);
     CHECK(f.selectionEnd16 == 1);
     CHECK(f.live == AccessLive::Assertive);
+    // WidgetBoxAccessibility.N_LABELED_BY's index.
+    CHECK(nd::android_node::kLabeledBy == 15);
+    CHECK(packed[nd::android_node::kLabeledBy] == 9);
+    CHECK(f.labeledBy == 9);
 
     // Every state flag on its own survives, and none leaks into another.
     bool AccessStates::*const flags[] = {&AccessStates::disabled, &AccessStates::focusable, &AccessStates::focused,
@@ -1293,6 +1369,7 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     CHECK(sf.actions == aa::kScrollForward);
     CHECK(sf.live == AccessLive::Off);
     CHECK(sf.selectionStart16 == -1);
+    CHECK(sf.labeledBy == -1);
     // A short array unpacks to the defaults (the JNI side never makes one; Java checks the size).
     CHECK(nd::unpackAndroidNode(std::vector<int>{1, 2}).parent == nd::kAndroidHostViewId);
 }

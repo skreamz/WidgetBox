@@ -2377,6 +2377,12 @@ Rect ItemView::accessibilityPartRect(int index) const {
     return clipped.empty() ? Rect{} : clipped;
 }
 
+bool ItemView::accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const {
+    if (claimsPointerAt(p, type)) return false;
+    const ViewItem* const item = itemAt(static_cast<std::size_t>(index) / partsPerRow());
+    return !item || item->branch() == ViewItem::Branch::Leaf || !branchRect(*item).contains(p);
+}
+
 bool ItemView::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) {
     const std::size_t per = partsPerRow();
     const std::size_t row = static_cast<std::size_t>(index) / per;
@@ -2450,6 +2456,7 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
 void ItemView::describeEditable(ItemKey key, std::size_t column, AccessInfo& out) const {
     if (!mayEdit(key, column)) return;
     out.actions.add(AccessAction::SetText);
+    out.actions.add(AccessAction::Edit);
     if (std::optional<std::string> text = modelEditText(key, column); text && *text != out.name)
         out.editText = std::move(text);
 }
@@ -2464,6 +2471,7 @@ bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction act
         return true;
     case AccessAction::Focus: return setCurrent(keyAt(index));
     case AccessAction::SetText: return accessibilityCells() == 0 && setItemText(keyAt(index), 0, args.text);
+    case AccessAction::Edit: return accessibilityCells() == 0 && !keysBehind() && beginEdit(keyAt(index), 0);
     default: return false;
     }
 }

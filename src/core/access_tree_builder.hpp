@@ -52,15 +52,33 @@ public:
     static std::uint32_t partOf(const Widget& w, const AccessPartTarget& target);
     // AccessBinding: describes part `part` (1-based, in range) of w afresh into `out`.
     static void describePartNow(Context& c, const Widget& w, std::uint32_t part, AccessInfo& out);
+    // TestDriver: what shows of part `part` (1-based, in range) inside w's bounds(), in w's frame.
+    static Rect partRect(const Widget& w, std::uint32_t part);
+    // TestDriver: whether `hit` (w or inside it) lies on part `part` of w: it is w itself, or in a
+    // child that belongs to the part or to one that the part holds (a widget in the row or its cell).
+    // False for a child of another part, or of w alone.
+    static bool partHolds(const Widget& w, std::uint32_t part, const Widget& hit);
+    // TestDriver: Widget::accessibilityPartTakesPress of part `part` (1-based, in range).
+    static bool partTakesPress(const Widget& w, std::uint32_t part, Vec2 p, PointerType type);
+    // TestDriver: Widget::scrollIntoView for a part. It scrolls what is around w, not w itself.
+    static void revealPart(const Widget& w, std::uint32_t part);
     // Posts an action (requestAccessibilityAction, AccessBinding), checked already.
     static void postAction(Context& c, AccessNodeId id, std::shared_ptr<AccessPartTarget> target,
                            AccessAction action, AccessArgs args, bool byShownText = false);
     // Assigns w's accessible name to `out` (keeping out's capacity), for a widget named after
-    // another (a Popup after its anchor, a ScreenStack after its top screen): its
-    // setAccessibleName override, else its label(), else (only then) the name of a full
-    // description into a reused scratch AccessInfo, so a re-describe allocates nothing once the
-    // scratch has grown. Host thread.
+    // another (a Popup after its anchor, a DateField's text field after the DateField): its
+    // setAccessibleName override, else its label's name (labelNameInto), else its label(), else
+    // (only then) the name of a full description into a reused scratch AccessInfo, so a
+    // re-describe allocates nothing once the scratch has grown. That holds for a call and one nested
+    // in its description; from the third level on, each uses a local AccessInfo, which may allocate.
+    // Host thread.
     static void nameInto(const Widget& w, std::string& out);
+    // Assigns the name of the widget that labels w (Widget::setLabeledBy) to `out` and gives
+    // true. False, with `out` as it was, when w has no label or the label no name, and inside
+    // another call: a link is followed one step. Allocates nothing once warm. Host thread.
+    static bool labelNameInto(const Widget& w, std::string& out);
+    // Whether w gets a root: not a Preview, not a world screen.
+    static bool isOsWindow(const Window& w);
 
 private:
     using Slot = AccessTree::Slot;
@@ -88,8 +106,6 @@ private:
     static void describeWindow(Context& c, WindowTree& wt, Window& win);
     // Describes world screen window x under wt's root (slot 0).
     static void addWorld(WindowTree& wt, Window& x);
-    // Whether w gets a root: not a Preview, not a world screen.
-    static bool isOsWindow(const Window& w);
     // The OS window whose tree world screen window x hangs under: its projection's host when
     // that is an OS window of c, else c's first OS window; null when x is not a world screen's
     // window, or c has no OS window (x then keeps its own root).

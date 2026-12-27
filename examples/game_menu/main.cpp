@@ -45,6 +45,7 @@
 #include <widgetbox/screen_stack.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/tab_bar.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/touch_controls.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_GAME_MENU_VULKAN
@@ -273,57 +274,50 @@ bool within(const wb::Widget* w, const wb::Widget& ancestor) {
     return false;
 }
 
-// Drives the menu as a player would, through queued pad and touch events, and checks what each
-// step did. Returns why it failed, or "" (and `focusRing`, what the stack looked like with the
+// Drives the menu as a player would, with the pad and by touch, and checks what each step
+// did. Returns why it failed, or "" (and `focusRing`, what the stack looked like with the
 // touch demo on top, for the success line).
 std::string drive(wb::Context& ctx, wb::Window& win, GameMenu& m, std::string& focusRing) {
-    // Past every transition (the Slide takes 0.3 s).
-    const auto settle = [&ctx] {
-        ctx.update(0);
-        ctx.update(0.5);
-        ctx.update(0);
-    };
-    const auto press = [&](wb::GamepadButton b) {
-        ctx.queueEvent(win.id(), wb::GamepadEvent{b, true, 0});
-        ctx.update(0);
-        ctx.queueEvent(win.id(), wb::GamepadEvent{b, false, 0});
-        settle();
-    };
-    ctx.queueGamepadDevice({.gamepadId = 0, .connected = true, .type = wb::GamepadType::Xbox, .name = "Smoke pad"});
+    constexpr double kSlide = 0.5;  // past a screen's transition (0.3 s)
+    wb::TestDriver ui(win);
+    ui.connectPad(wb::GamepadType::Xbox);
     ctx.setInputFamily(wb::InputFamily::Xbox);
-    settle();
+    ui.wait(kSlide);
     if (m.stack().depth() != 1 || m.stack().top() != &m.mainScreen()) return "the main menu is not the only screen";
     if (!m.playButton().hasFocus()) {
         // Nothing focused yet: the first D-pad press focuses the first item.
-        press(wb::GamepadButton::DPadDown);
+        ui.pad(wb::GamepadButton::DPadDown);
         if (!m.playButton().hasFocus()) return "the first item did not take focus";
     }
-    press(wb::GamepadButton::DPadDown);
+    ui.pad(wb::GamepadButton::DPadDown);
     if (!m.settingsButton().hasFocus()) return "D-pad down did not move focus to Settings";
-    press(wb::GamepadButton::A);
+    ui.pad(wb::GamepadButton::A);
+    ui.wait(kSlide);
     if (m.stack().depth() != 2 || !m.settingsScreen() || m.stack().top() != m.settingsScreen())
         return "A on Settings did not push the settings";
     if (!within(win.focusedWidget(), *m.settingsScreen())) return "focus is not inside the settings";
     wb::TabView& tabs = *m.settingsTabs();
-    press(wb::GamepadButton::RightShoulder);
+    ui.pad(wb::GamepadButton::RightShoulder);
     if (tabs.current() != std::optional<std::size_t>{1}) return "RB did not switch to the second tab";
-    press(wb::GamepadButton::LeftShoulder);
+    ui.pad(wb::GamepadButton::LeftShoulder);
     if (tabs.current() != std::optional<std::size_t>{0}) return "LB did not switch back to the first tab";
     m.presetButton(1)->focus();
-    press(wb::GamepadButton::A);
+    ui.pad(wb::GamepadButton::A);
     if (ctx.scalePreset().name != wb::presets::tv().name) return "the TV preset did not apply";
     if (!(win.safeRect().x > 0)) return "the TV preset left no overscan margin";
     m.presetButton(0)->focus();
-    press(wb::GamepadButton::A);
+    ui.pad(wb::GamepadButton::A);
     if (ctx.scalePreset().name != wb::presets::desktop().name) return "the Desktop preset did not apply";
-    press(wb::GamepadButton::B);
+    ui.pad(wb::GamepadButton::B);
+    ui.wait(kSlide);
     if (m.stack().depth() != 1 || m.stack().top() != &m.mainScreen()) return "B did not pop back to the main menu";
     if (!m.settingsButton().hasFocus()) return "focus did not return to Settings after B";
 
     // The touch demo: nothing on it is focusable, so the stack itself holds focus.
-    press(wb::GamepadButton::DPadUp);
+    ui.pad(wb::GamepadButton::DPadUp);
     if (!m.playButton().hasFocus()) return "D-pad up did not move focus to the touch demo item";
-    press(wb::GamepadButton::A);
+    ui.pad(wb::GamepadButton::A);
+    ui.wait(kSlide);
     if (!m.touchDemo() || m.stack().top() != m.touchDemo()) return "A did not push the touch demo";
     if (!m.controls().visible()) return "the touch controls do not show on the touch demo";
     // Does the focused stack draw a focus ring around the whole screen? Paint with and without
@@ -331,10 +325,10 @@ std::string drive(wb::Context& ctx, wb::Window& win, GameMenu& m, std::string& f
     const bool stackFocused = win.focusedWidget() == &m.stack();
     const std::size_t withFocus = ctx.paintWindow(win).vertices.size();
     win.clearFocus();
-    ctx.update(0);
+    ui.wait(0);
     const std::size_t withoutFocus = ctx.paintWindow(win).vertices.size();
     if (stackFocused) m.stack().focus();
-    ctx.update(0);
+    ui.wait(0);
     focusRing = std::string("stack focused ") + (stackFocused ? "yes" : "no") + ", focus visible " +
                 (win.focusVisible() ? "yes" : "no") + ", ring colour alpha " +
                 std::to_string(m.stack().style().focusRing.color.a) + ", focus adds " +
@@ -342,35 +336,29 @@ std::string drive(wb::Context& ctx, wb::Window& win, GameMenu& m, std::string& f
                 " vertices";
     // Ruling R10: the stack holds focus only for back input and draws no ring.
     if (withFocus != withoutFocus) return "the focused screen stack drew a focus ring";
+    // The stick is looked at while the finger holds it, so the touch is sent in its parts.
     using A = wb::PointerAction;
     constexpr auto T = wb::PointerType::Touch;
     const wb::Vec2 c = m.stick().mapRectToWindow(m.stick().bounds()).center();
-    ctx.queueEvent(win.id(), wb::PointerEvent{A::Down, T, c, 0, 1});
-    ctx.update(0);
-    ctx.queueEvent(win.id(), wb::PointerEvent{A::Move, T, {c.x + 60, c.y}, 0, 1});
-    ctx.update(1.0 / 60);
+    ui.send(wb::PointerEvent{A::Down, T, c, 0, 1});
+    ui.send(wb::PointerEvent{A::Move, T, {c.x + 60, c.y}, 0, 1});
+    ui.wait(1.0 / 60);
     if (!(m.stick().value().x > 0.5f)) return "the stick did not follow the finger";
     if (!m.stickLabel() || m.stickLabel()->text() == "Stick: 0.00, 0.00") return "the demo did not show the stick";
-    ctx.queueEvent(win.id(), wb::PointerEvent{A::Up, T, {c.x + 60, c.y}, 0, 1});
-    ctx.update(0);
+    ui.send(wb::PointerEvent{A::Up, T, {c.x + 60, c.y}, 0, 1});
     ctx.setInputFamily(wb::InputFamily::Xbox);
-    press(wb::GamepadButton::B);
+    ui.pad(wb::GamepadButton::B);
+    ui.wait(kSlide);
     if (m.stack().top() != &m.mainScreen() || !m.playButton().hasFocus())
         return "B did not return from the touch demo to its item";
     if (m.controls().visible()) return "the touch controls still show with a pad in use";
 
     // Touch on the main menu: the controls show, and the stick moves focus through the virtual pad.
     ctx.setInputFamily(wb::InputFamily::Touch);
-    settle();
+    ui.wait(kSlide);
     if (!m.controls().visible()) return "the touch controls do not show in the Touch family";
     const wb::Vec2 s = m.stick().mapRectToWindow(m.stick().bounds()).center();
-    ctx.queueEvent(win.id(), wb::PointerEvent{A::Down, T, s, 0, 1});
-    ctx.update(0);
-    ctx.queueEvent(win.id(), wb::PointerEvent{A::Move, T, {s.x, s.y + 60}, 0, 1});
-    ctx.update(1.0 / 60);
-    ctx.update(1.0 / 60);
-    ctx.queueEvent(win.id(), wb::PointerEvent{A::Up, T, {s.x, s.y + 60}, 0, 1});
-    ctx.update(0);
+    ui.swipe(m.stick(), wb::Vec2{s.x, s.y + 60});
     if (!m.settingsButton().hasFocus()) return "the virtual stick did not move focus down";
     return "";
 }
@@ -591,6 +579,9 @@ extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
 int main(int argc, char* argv[]) try {
     const Options o = parseOptions(argc, argv);
     return o.vulkan ? runVulkan(o) : runApp(o);
+} catch (const wb::TestDriverError& e) {  // something a player could not do
+    std::fprintf(stderr, "game_menu smoke: %s\n", e.what());
+    return 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "game_menu: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
     return 1;

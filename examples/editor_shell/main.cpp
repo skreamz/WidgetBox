@@ -140,6 +140,7 @@
 #include <widgetbox/splitter.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/tab_bar.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/timer.hpp>
@@ -364,8 +365,6 @@ wb::PropertyEditorFactory switchEditor() {
     f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
         auto& sw = parent.add<wb::Switch>("");
         sw.layout().crossAlign = wb::Align::Start;
-        const std::string& label = ctx.desc().label;
-        sw.setAccessibleName(label.empty() ? wb::nicifyPropertyName(ctx.desc().id) : label);
         sw.onToggle([&ctx](bool on) { ctx.apply(wb::PropertyValue(on)); });
         return sw;
     };
@@ -395,8 +394,6 @@ wb::PropertyEditorFactory dateEditor() {
     wb::PropertyEditorFactory f;
     f.create = [](wb::Widget& parent, wb::PropertyEditorContext& ctx) -> wb::Widget& {
         auto& field = parent.add<wb::DateField>();
-        const std::string& label = ctx.desc().label;
-        field.setAccessibleName(label.empty() ? wb::nicifyPropertyName(ctx.desc().id) : label);
         field.onDateChanged([&ctx](std::optional<wb::Date> d) {
             ctx.apply(wb::PropertyValue(wb::PropertyCustom{std::any(d)}));
         });
@@ -1141,8 +1138,8 @@ int main(int, char*[]) try {
         }, "Quit", "Cancel", wb::ConfirmDefault::No);
     });
 
-    // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) drives the example before its headless
-    // frames, through queued input events where the wiring matters: Alt+V with the text field
+    // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) works the example as a user would, with a
+    // wb::TestDriver, before its headless frames, where the wiring matters: Alt+V with the text field
     // focused, a right press on the field, a drag of a dock splitter handle and a click on the
     // Save tool button; then New twice, Undo, Redo, the toolbar toggle and a theme through the
     // commands. Then docking by real input: Console's tab onto the Scene stack's centre,
@@ -1178,7 +1175,8 @@ int main(int, char*[]) try {
     // pointer resting on Engine.spawn (its hover card); and the inspector's Description: a second
     // line and Primary+Enter (one undo entry), a click on the Hierarchy, then Primary+Z through
     // the shell's undo stack. Last Quit (the confirmation dialog stays open for the frames). A
-    // failed check returns 1. With WB_SHELL_LSP (the LSP smoke test, the fake language server)
+    // failed check returns 1, and so does a step a user could not do (TestDriverError, caught at
+    // the end of main). With WB_SHELL_LSP (the LSP smoke test, the fake language server)
     // Script runs the language server's steps instead of the Engine API's (see there), and the
     // client must have stopped cleanly after the frames.
     //
@@ -1193,38 +1191,9 @@ int main(int, char*[]) try {
             if (!pass) std::fprintf(stderr, "editor_shell smoke: %s\n", what);
             ok = ok && pass;
         };
-        // Queued positions are platform logical units: layout units times the UI zoom. A Down
-        // counts as a single click unless `clicks` says otherwise (the queued events share one
-        // instant, so the window would count nearby presses as double clicks).
-        auto pointer = [&](wb::PointerAction a, wb::Vec2 p, int button, int clicks = 0,
-                           wb::Modifiers mods = {}) {
-            const float z = ctx.userScale();
-            wb::PointerEvent e{a, wb::PointerType::Mouse, {p.x * z, p.y * z}, button};
-            e.clicks = a == wb::PointerAction::Down ? (clicks > 0 ? clicks : 1) : 0;
-            e.mods = mods;
-            ctx.queueEvent(win.id(), e);
-            ctx.update(0);
-        };
-        auto press = [&](wb::Vec2 p, int button) {
-            pointer(wb::PointerAction::Down, p, button);
-            pointer(wb::PointerAction::Up, p, button);
-        };
-        auto sendKey = [&](wb::Key k, wb::Modifiers m) {
-            ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
-            ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, m});
-            ctx.update(0);
-        };
-        auto centre = [](wb::Rect b) { return wb::Vec2{b.x + b.w / 2, b.y + b.h / 2}; };
-        auto centreOf = [&centre](const wb::Widget& w) { return centre(w.bounds()); };
+        wb::TestDriver ui(win);
         auto stackOf = [](const wb::DockPanel& p) {
             return dynamic_cast<wb::DockStack*>(p.parent());
-        };
-        // A stack's content: its bounds below its tab bar.
-        auto content = [](const wb::DockStack& s) {
-            const wb::Rect b = s.bounds();
-            const wb::Rect tb = s.bar().bounds();
-            const float top = tb.y + tb.h;
-            return wb::Rect{b.x, top, b.w, b.y + b.h - top};
         };
         // A point on the empty part of a stack's tab strip (after its last tab).
         auto stripSpot = [](const wb::DockStack& s) {
@@ -1233,50 +1202,25 @@ int main(int, char*[]) try {
             const float right = last.x + last.w;
             return wb::Vec2{right + (strip.x + strip.w - right) / 2, strip.y + strip.h / 2};
         };
-        // Presses p's tab and drags it 40 below its bar: a dock drag starts.
-        auto startTabDrag = [&](const wb::DockPanel& p) {
-            wb::DockStack* s = stackOf(p);
-            if (!s) return false;
-            const wb::Vec2 c = centre(s->bar().tabRect(s->indexOfPage(p)));
-            pointer(wb::PointerAction::Down, c, 0);
-            pointer(wb::PointerAction::Move, {c.x, c.y + 40}, 0);
-            return ctx.dragActive();
-        };
-        auto dropAt = [&](wb::Vec2 p) {
-            pointer(wb::PointerAction::Move, p, 0);
-            pointer(wb::PointerAction::Up, p, 0);
-        };
-        // Double-clicks p's tab: two presses, the second counted as a double click.
-        auto doubleClickTab = [&](const wb::DockPanel& p) {
-            wb::DockStack* s = stackOf(p);
-            if (!s) return false;
-            const wb::Vec2 tab = centre(s->bar().tabRect(s->indexOfPage(p)));
-            pointer(wb::PointerAction::Down, tab, 0, 1);
-            pointer(wb::PointerAction::Up, tab, 0);
-            pointer(wb::PointerAction::Down, tab, 0, 2);
-            pointer(wb::PointerAction::Up, tab, 0);
-            ctx.update(0);
-            return true;
-        };
-        ctx.update(0);
+        ui.wait(0);
 
         // Alt+V with the text field focused opens View from the keyboard (mnemonics are off in
         // Apple modifier mode, so there it must not open); Escape closes it and focus returns.
         field.focus();
-        sendKey(wb::Key::V, {.alt = true});
+        ui.key(wb::Key::V, {.alt = true});
         if (ctx.appleModifiers())
             check(!viewMenu.isOpen(), "Alt+V opened the View menu in Apple modifier mode");
         else
             check(viewMenu.isOpen(),
                   "Alt+V with the text field focused did not open the View menu");
-        sendKey(wb::Key::Escape, {});
+        ui.key(wb::Key::Escape);
         check(!viewMenu.isOpen() && field.hasFocus(),
               "Escape did not close View back to the field");
 
         // A right press on the field opens its context menu.
-        press(centreOf(field), 2);
+        ui.rightClick(field);
         check(fieldMenu.isOpen(), "a right press on the text field did not open its context menu");
-        sendKey(wb::Key::Escape, {});
+        ui.key(wb::Key::Escape);
         check(!fieldMenu.isOpen(), "Escape did not close the context menu");
 
         // Dragging the dock splitter handle right of the Hierarchy 40 to the right widens it,
@@ -1288,10 +1232,8 @@ int main(int, char*[]) try {
             const wb::Rect hb = hs->bounds();
             const float before = hb.w;
             const wb::Vec2 handle{hb.x + hb.w + split.handleThickness() / 2, hb.y + hb.h / 2};
-            pointer(wb::PointerAction::Down, handle, 0);
-            pointer(wb::PointerAction::Move, {handle.x + 40, handle.y}, 0);
-            pointer(wb::PointerAction::Up, {handle.x + 40, handle.y}, 0);
-            ctx.update(0);
+            ui.drag(handle, wb::Vec2{handle.x + 40, handle.y});
+            ui.wait(0);
             check(hs->bounds().w > before + 30,
                   "dragging the dock splitter handle did not resize the panes");
             check(space.saveLayout() != weightsBefore,
@@ -1311,10 +1253,10 @@ int main(int, char*[]) try {
               "Redo did not restore the object");
 
         // A click on the Save tool button saves (a toast) and marks the history clean.
-        ctx.update(0);
+        ui.wait(0);
         check(!saveButton.visibleBounds().empty(),
               "the Save tool button does not fit its narrow panel");
-        press(centreOf(saveButton), 0);
+        ui.click(saveButton);
         check(history.isClean(), "clicking the Save tool button did not save");
 
         toolbarCmd.trigger();
@@ -1330,111 +1272,106 @@ int main(int, char*[]) try {
             check(!light->checked() && &ctx.theme() == editorDarkTheme.get(),
                   "the theme radio group did not switch back to Editor Dark");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // Console's tab onto the Scene stack's centre (off its markers): tabbed there.
-        if (wb::DockStack* ss = stackOf(scene); ss && startTabDrag(console)) {
-            const wb::Vec2 c = centre(content(*ss));
-            dropAt({c.x + 30, c.y + 30});
-            check(stackOf(console) == stackOf(scene) && stackOf(scene)->currentPanel() == &console,
-                  "dropping Console on the Scene stack's centre did not tab it there");
-        } else {
-            check(false, "dragging Console's tab did not start a dock drag");
-        }
-        ctx.update(0);
+        ui.press(ui.find("Console"));
+        const wb::Rect sceneArea = scene.bounds();
+        ui.moveTo(wb::Vec2{sceneArea.x + sceneArea.w / 2 + 30, sceneArea.y + sceneArea.h / 2 + 30});
+        check(ctx.dragActive(), "dragging Console's tab did not start a dock drag");
+        ui.release();
+        check(stackOf(console) && stackOf(console) == stackOf(scene) && stackOf(scene)->currentPanel() == &console,
+              "dropping Console on the Scene stack's centre did not tab it there");
 
         // Inspector onto the Project stack's left zone: split beside it.
-        if (wb::DockStack* ps = stackOf(project); ps && startTabDrag(inspector)) {
-            const wb::Rect c = content(*ps);
-            dropAt({c.x + c.w * 0.1f, c.y + c.h * 0.6f});
-            ctx.update(0);
-            wb::DockStack* is = stackOf(inspector);
-            ps = stackOf(project);
+        ui.press(ui.find("Inspector"));
+        const wb::Rect projectArea = project.bounds();
+        ui.moveTo(wb::Vec2{projectArea.x + projectArea.w * 0.1f, projectArea.y + projectArea.h * 0.6f});
+        check(ctx.dragActive(), "dragging Inspector's tab did not start a dock drag");
+        ui.release();
+        ui.wait(0);
+        {
+            const wb::DockStack* is = stackOf(inspector);
+            const wb::DockStack* ps = stackOf(project);
             check(is && ps && is != ps && is->parent() == ps->parent() &&
                       is->bounds().x + is->bounds().w <= ps->bounds().x + 1,
                   "dropping Inspector on the Project stack's left zone did not split it there");
-        } else {
-            check(false, "dragging Inspector's tab did not start a dock drag");
         }
-        ctx.update(0);
 
         // Game out over the menu bar: no target there, so it floats in a frame.
-        if (startTabDrag(game)) {
-            dropAt(centreOf(bar));
-            ctx.update(0);
-            check(game.isFloating() && space.frames().size() == 1,
-                  "dropping Game over the menu bar did not float it");
-        } else {
-            check(false, "dragging Game's tab did not start a dock drag");
-        }
-        ctx.update(0);
+        ui.press(ui.find("Game"));
+        ui.moveTo(bar);
+        check(ctx.dragActive(), "dragging Game's tab did not start a dock drag");
+        ui.release();
+        ui.wait(0);
+        check(game.isFloating() && space.frames().size() == 1,
+              "dropping Game over the menu bar did not float it");
 
         // The frame's empty tab strip moves it.
         if (space.frames().size() == 1 && stackOf(game)) {
             wb::DockFrame& frame = *space.frames().front();
             const wb::Rect before = frame.frameRect();
             const wb::Vec2 grab = stripSpot(*stackOf(game));
-            pointer(wb::PointerAction::Down, grab, 0);
-            pointer(wb::PointerAction::Move, {grab.x + 40, grab.y + 60}, 0);
-            pointer(wb::PointerAction::Move, {grab.x + 80, grab.y + 200}, 0);
-            pointer(wb::PointerAction::Up, {grab.x + 80, grab.y + 200}, 0);
-            ctx.update(0);
+            ui.drag(grab, wb::Vec2{grab.x + 80, grab.y + 200});
+            ui.wait(0);
             const wb::Rect after = frame.frameRect();
             check(space.frames().size() == 1 && after.x == before.x + 80 &&
                       after.y == before.y + 200,
                   "dragging the frame's strip did not move it");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // Game's tab back onto the Scene stack's bar: docked there, the frame gone.
-        if (wb::DockStack* ss = stackOf(scene); ss && game.isFloating() && startTabDrag(game)) {
+        if (const wb::DockStack* ss = stackOf(scene)) {
             const wb::Vec2 target = stripSpot(*ss);
+            ui.press(ui.find("Game"));
+            ui.moveTo(target);
+            check(game.isFloating() && ctx.dragActive(),
+                  "dragging Game's tab out of its frame did not start a dock drag");
             const wb::Rect fr =
                 space.frames().empty() ? wb::Rect{} : space.frames().front()->frameRect();
             check(!fr.contains(target), "the frame covers the Scene stack's tab bar");
-            dropAt(target);
-            ctx.update(0);
+            ui.release();
+            ui.wait(0);
             check(stackOf(game) == stackOf(scene) && !game.isFloating() && space.frames().empty(),
                   "dropping Game on the Scene stack's bar did not dock it back");
         } else {
-            check(false, "dragging Game's tab out of its frame did not start a dock drag");
+            check(false, "Scene is in no dock stack");
         }
-        ctx.update(0);
 
         // A double click on a tab maximises its panel; another restores the layout.
-        if (doubleClickTab(scene))
-            check(space.maximized() == &scene && !stackOf(hierarchy),
-                  "a double click on the Scene tab did not maximise it");
-        if (doubleClickTab(scene))
-            check(space.maximized() == nullptr && stackOf(hierarchy) != nullptr,
-                  "a second double click on the Scene tab did not restore the layout");
-        ctx.update(0);
+        ui.doubleClick(ui.find("Scene"));
+        ui.wait(0);
+        check(space.maximized() == &scene && !stackOf(hierarchy),
+              "a double click on the Scene tab did not maximise it");
+        ui.doubleClick(ui.find("Scene"));
+        ui.wait(0);
+        check(space.maximized() == nullptr && stackOf(hierarchy) != nullptr,
+              "a second double click on the Scene tab did not restore the layout");
 
         // Escape in the middle of a drag of the current Scene tab (a press on another tab would
         // select it) cancels it: the layout stays as it was.
         {
             const std::string before = space.saveLayout();
-            if (wb::DockStack* hs = stackOf(hierarchy); hs && startTabDrag(scene)) {
-                pointer(wb::PointerAction::Move, centre(content(*hs)), 0);
-                sendKey(wb::Key::Escape, {});
-                check(!ctx.dragActive(), "Escape did not end the dock drag");
-                pointer(wb::PointerAction::Up, centre(content(*hs)), 0);
-                ctx.update(0);
-                check(space.saveLayout() == before && !scene.isFloating(),
-                      "Escape in the middle of a dock drag changed the layout");
-            } else {
-                check(false, "dragging Scene's tab did not start a dock drag");
-            }
+            ui.press(ui.find("Scene"));
+            ui.moveTo(hierarchy);
+            check(ctx.dragActive(), "dragging Scene's tab did not start a dock drag");
+            ui.key(wb::Key::Escape);
+            check(!ctx.dragActive(), "Escape did not end the dock drag");
+            ui.release();
+            ui.wait(0);
+            check(space.saveLayout() == before && !scene.isFloating(),
+                  "Escape in the middle of a dock drag changed the layout");
         }
 
         // The Window menu: unchecking Hierarchy closes it, checking it shows it again; Scene
         // cannot be closed.
         if (wb::Command* hc = reg.find("window.hierarchy"); hc && reg.find("window.scene")) {
             hc->trigger();
-            ctx.update(0);
+            ui.wait(0);
             check(!hierarchy.isOpen() && !hc->checked(), "Window > Hierarchy did not close it");
             hc->trigger();
-            ctx.update(0);
+            ui.wait(0);
             check(hierarchy.isOpen() && hc->checked(), "Window > Hierarchy did not show it again");
             check(!reg.find("window.scene")->enabled(),
                   "Window > Scene is enabled although Scene cannot close");
@@ -1446,11 +1383,11 @@ int main(int, char*[]) try {
         saveLayoutCmd.trigger();
         const std::string saved = savedLayout;
         resetLayoutCmd.trigger();
-        ctx.update(0);
+        ui.wait(0);
         check(space.saveLayout() == defaultLayout && space.saveLayout() != saved,
               "Reset Layout did not restore the starting layout");
         loadLayoutCmd.trigger();
-        ctx.update(0);
+        ui.wait(0);
         check(!saved.empty() && space.saveLayout() == saved,
               "Load Layout did not restore the saved layout");
 
@@ -1466,7 +1403,7 @@ int main(int, char*[]) try {
             // Frames until every window shows (at most a few).
             auto showWindows = [&] {
                 for (int i = 0; i < 4; ++i) app.iterate(false);
-                ctx.update(0);
+                ui.wait(0);
             };
             // How many windows other than the main one are open (preview windows included).
             auto otherWindows = [&] {
@@ -1487,15 +1424,10 @@ int main(int, char*[]) try {
                 const float k = ctx.userScale() * plat->windowScale(w.id());
                 return wb::Vec2{o->x + p.x * k, o->y + p.y * k};
             };
-            // Queues a mouse event in window w at the desktop point d.
-            auto pointerAt = [&](wb::Window& w, wb::PointerAction a, wb::Vec2 d) {
+            auto fromDesktop = [&](const wb::Window& w, wb::Vec2 d) {
                 const wb::Vec2 o = plat->windowOrigin(w.id()).value_or(wb::Vec2{});
-                const float s = plat->windowScale(w.id());
-                wb::PointerEvent e{a, wb::PointerType::Mouse, {(d.x - o.x) / s, (d.y - o.y) / s},
-                                   0};
-                e.clicks = a == wb::PointerAction::Down ? 1 : 0;
-                ctx.queueEvent(w.id(), e);
-                ctx.update(0);
+                const float k = ctx.userScale() * plat->windowScale(w.id());
+                return wb::Vec2{(d.x - o.x) / k, (d.y - o.y) / k};
             };
             auto overlayHas = [](wb::Window& w, std::string_view type) {
                 for (const auto& c : w.overlay().children())
@@ -1504,28 +1436,27 @@ int main(int, char*[]) try {
             };
             // A point right of the main window, outside every window.
             const wb::Vec2 outside{win.size().w / ctx.userScale() + 300, 200};
-            // Inspector's tab dragged out of the main window: an OS window takes it.
+            // Inspector's tab dragged out of the main window: an OS window takes it. False when no
+            // dock drag starts.
             auto tearOff = [&] {
-                if (!startTabDrag(inspector)) return false;
-                pointer(wb::PointerAction::Move, outside, 0);
+                ui.press(ui.find("Inspector"));
+                ui.moveTo(outside);
+                const bool started = ctx.dragActive();
                 check(previewShown(),
                       "a tear-off drag outside the window showed no preview window");
-                pointer(wb::PointerAction::Up, outside, 0);
-                ctx.update(0);
-                return true;
+                ui.release();
+                ui.wait(0);
+                return started;
             };
             showWindows();
             check(plat->windowOrigin(win.id()).has_value(),
                   "the main window reports no position under offscreen");
 
-            if (tearOff()) {
-                check(space.floatWindows().size() == 1 && otherWindows() == 1 &&
-                          inspector.window() == space.floatWindows().front() &&
-                          inspector.window() != &win,
-                      "dragging Inspector out of the main window did not tear it off");
-            } else {
-                check(false, "dragging Inspector's tab did not start a dock drag");
-            }
+            check(tearOff(), "dragging Inspector's tab did not start a dock drag");
+            check(space.floatWindows().size() == 1 && otherWindows() == 1 &&
+                      inspector.window() == space.floatWindows().front() &&
+                      inspector.window() != &win,
+                  "dragging Inspector out of the main window did not tear it off");
             showWindows();
 
             // Its tab, from its window, onto the Scene stack: re-docked, the window gone.
@@ -1536,7 +1467,7 @@ int main(int, char*[]) try {
                 // A point of the Scene stack's content that the float window does not cover.
                 const float fs = plat->windowScale(fw->id());
                 const wb::Rect fr{fo->x, fo->y, fw->size().w * fs, fw->size().h * fs};
-                const wb::Rect sc = content(*stackOf(scene));
+                const wb::Rect sc = scene.bounds();
                 std::optional<wb::Vec2> target;
                 for (float fy : {0.5f, 0.2f, 0.8f})
                     for (float fx : {0.5f, 0.2f, 0.8f}) {
@@ -1544,26 +1475,23 @@ int main(int, char*[]) try {
                         if (!target && d && !fr.contains(*d)) target = d;
                     }
                 check(target.has_value(), "the torn-off window covers the whole Scene stack");
-                wb::DockStack& is = *stackOf(inspector);
-                const auto tab =
-                    toDesktop(*fw, centre(is.bar().tabRect(is.indexOfPage(inspector))));
-                if (target && tab) {
-                    pointerAt(*fw, wb::PointerAction::Down, *tab);
-                    pointerAt(*fw, wb::PointerAction::Move, {tab->x, tab->y + 40});
+                if (target) {
+                    wb::TestDriver torn(*fw);  // the drag's events go to the window it started in
+                    torn.press(torn.find("Inspector"));
+                    torn.moveTo(fromDesktop(*fw, *target));
                     check(ctx.dragActive(),
                           "dragging Inspector's tab in its window started no drag");
-                    pointerAt(*fw, wb::PointerAction::Move, *target);
                     check(overlayHas(win, "DockDropOverlay"),
                           "dragging Inspector over the Scene stack showed no drop preview there");
-                    pointerAt(*fw, wb::PointerAction::Up, *target);
-                    ctx.update(0);
-                    ctx.update(0);
+                    torn.release();
+                    ui.wait(0);
+                    ui.wait(0);
                     check(inspector.window() == &win && space.floatWindows().empty() &&
                               otherWindows() == 0,
                           "dropping Inspector on the Scene stack from its window did not dock it");
                 }
             }
-            ctx.update(0);
+            ui.wait(0);
 
             // Torn off again; Save Layout; closing its window closes Inspector (ClosePanels);
             // Load Layout brings the window back with Inspector.
@@ -1575,62 +1503,57 @@ int main(int, char*[]) try {
                 wb::Window* w =
                     space.floatWindows().empty() ? nullptr : space.floatWindows().front();
                 check(w && w->requestClose(), "the torn-off window has no close handler");
-                ctx.update(0);
-                ctx.update(0);
+                ui.wait(0);
+                ui.wait(0);
                 check(!inspector.isOpen() && space.floatWindows().empty() && otherWindows() == 0,
                       "closing the torn-off window did not close Inspector");
                 loadLayoutCmd.trigger();
-                ctx.update(0);
+                ui.wait(0);
                 check(inspector.isOpen() && space.floatWindows().size() == 1 &&
                           inspector.window() == space.floatWindows().front(),
                       "Load Layout did not bring back Inspector's OS window");
             } else {
                 check(false, "dragging Inspector's tab did not start a second tear-off");
             }
-            ctx.update(0);
+            ui.wait(0);
 
             // Window > Dock To... for the active panel, then a click on the Project stack.
             inspector.activate();
-            ctx.update(0);
+            ui.wait(0);
             wb::Command* dockTo = reg.find("window.dock-to");
             check(dockTo != nullptr, "the Window menu has no Dock To...");
             if (dockTo && stackOf(project)) {
                 dockTo->trigger();
                 check(ctx.dragSticky(), "Dock To... did not start the pick mode");
-                const wb::Vec2 c = centre(content(*stackOf(project)));
-                pointer(wb::PointerAction::Move, c, 0);
-                press(c, 0);
-                ctx.update(0);
-                ctx.update(0);
+                ui.click(project);
+                ui.wait(0);
+                ui.wait(0);
                 check(!ctx.dragActive() && inspector.window() == &win &&
                           stackOf(inspector) == stackOf(project) && space.floatWindows().empty() &&
                           otherWindows() == 0,
                       "Dock To... and a click on the Project stack did not dock Inspector there");
             }
-            ctx.update(0);
+            ui.wait(0);
 
             // Escape in the middle of a tear-off drag: no window is left but the main one.
             {
                 const std::string before = space.saveLayout();
-                if (startTabDrag(inspector)) {
-                    pointer(wb::PointerAction::Move, outside, 0);
-                    sendKey(wb::Key::Escape, {});
-                    pointer(wb::PointerAction::Up, outside, 0);
-                    ctx.update(0);
-                    ctx.update(0);
-                    check(!ctx.dragActive() && otherWindows() == 0 &&
-                              space.saveLayout() == before,
-                          "Escape in the middle of a tear-off drag left a window or changed the "
-                          "layout");
-                } else {
-                    check(false, "dragging Inspector's tab did not start a third dock drag");
-                }
+                ui.press(ui.find("Inspector"));
+                ui.moveTo(outside);
+                check(ctx.dragActive(), "dragging Inspector's tab did not start a third dock drag");
+                ui.key(wb::Key::Escape);
+                ui.release();
+                ui.wait(0);
+                ui.wait(0);
+                check(!ctx.dragActive() && otherWindows() == 0 && space.saveLayout() == before,
+                      "Escape in the middle of a tear-off drag left a window or changed the "
+                      "layout");
             }
         }
 
         // The toolbar's overflow menu from the keyboard: focus its button, Enter opens the
         // menu on its first item (Undo), Enter triggers it.
-        ctx.update(0);
+        ui.wait(0);
         wb::ToolbarOverflow* more = toolbar.overflowButton();
         check(more && more->visible() && !toolbar.overflowItems().empty(),
               "the toolbar in its narrow panel shows no overflow button");
@@ -1638,10 +1561,10 @@ int main(int, char*[]) try {
             int undone = 0;
             wb::ScopedConnection watch = undoCmd.triggered.connect([&undone] { ++undone; });
             more->focus();
-            sendKey(wb::Key::Enter, {});
+            ui.key(wb::Key::Enter);
             wb::Menu* menu = toolbar.overflowMenu();
             check(menu && menu->isOpen(), "Enter on the overflow button did not open its menu");
-            sendKey(wb::Key::Enter, {});
+            ui.key(wb::Key::Enter);
             check(undone == 1 && !(menu && menu->isOpen()),
                   "Enter in the overflow menu did not trigger Undo");
         }
@@ -1649,63 +1572,15 @@ int main(int, char*[]) try {
         // The inspector and the file dialogs, with the Inspector back on the right.
         resetLayoutCmd.trigger();
         inspector.activate();
-        ctx.update(0);
-        ctx.update(0);
-        auto type = [&](std::string text) {
-            ctx.queueEvent(win.id(), wb::TextInputEvent{std::move(text)});
-            ctx.update(0);
-        };
+        ui.wait(0);
+        ui.wait(0);
         // The file dialog that is open (null when none).
         auto openDialog = [&]() -> wb::FileDialog* {
             for (const auto& c : win.overlay().children())
                 if (auto* d = dynamic_cast<wb::FileDialog*>(c.get()); d && d->isOpen()) return d;
             return nullptr;
         };
-        // The centre of the shown entry named `name` in d's table.
-        auto entryAt = [](wb::FileDialog& d, std::string_view name) -> std::optional<wb::Vec2> {
-            const auto& e = d.entries();
-            for (std::size_t i = 0; i < e.size(); ++i)
-                if (e[i].name == name) {
-                    const wb::Rect r = d.table().body().itemRect(i);
-                    return wb::Vec2{r.x + r.w / 2, r.y + r.h / 2};
-                }
-            return std::nullopt;
-        };
-        auto doubleClick = [&](wb::Vec2 p) {
-            pointer(wb::PointerAction::Down, p, 0, 1);
-            pointer(wb::PointerAction::Up, p, 0);
-            pointer(wb::PointerAction::Down, p, 0, 2);
-            pointer(wb::PointerAction::Up, p, 0);
-            ctx.update(0);
-        };
-        // The key that makes Primary (wb::primaryIsCmd: Cmd with Apple modifiers, else Ctrl); the
-        // Context sets Modifiers::primary from it.
-        const bool cmd = wb::primaryIsCmd(ctx.appleModifiers());
-        const wb::Modifiers primaryMods{.ctrl = !cmd, .super = cmd};
-        // The centre of the Hierarchy row of `item` (none when it has no row).
-        auto treeRow = [&](wb::ItemKey item) -> std::optional<wb::Vec2> {
-            for (std::size_t i = 0; i < tree.count(); ++i)
-                if (tree.keyOfIndex(i) == item) return centre(tree.itemRect(i));
-            return std::nullopt;
-        };
-        auto clickTreeRow = [&](wb::ItemKey item, wb::Modifiers mods) {
-            const std::optional<wb::Vec2> at = treeRow(item);
-            if (!at) return false;
-            pointer(wb::PointerAction::Down, *at, 0, 1, mods);
-            pointer(wb::PointerAction::Up, *at, 0, 0, mods);
-            ctx.update(0);
-            return true;
-        };
         using Path = std::vector<std::string>;
-        // The grid's shown row of `path`, scrolled into view (null when it is not shown).
-        auto shownRow = [&](const Path& path) -> wb::PropertyRow* {
-            wb::PropertyRow* r = grid.rowFor(path);
-            if (!r) return nullptr;
-            grid.scrollArea().scrollToChild(*r);
-            ctx.update(0);
-            ctx.update(0);
-            return grid.rowFor(path);
-        };
         // The text field of a "string" row.
         auto textOf = [](const wb::PropertyRow* r) -> std::string {
             const auto* tf = r ? dynamic_cast<const wb::TextField*>(r->editor()) : nullptr;
@@ -1715,30 +1590,30 @@ int main(int, char*[]) try {
               "the inspector is not shown empty after Reset Layout");
 
         // A click on Player in the Hierarchy inspects it.
-        check(clickTreeRow(player, {}) && grid.properties().objects == 1 &&
+        ui.click(ui.find("Player"));
+        check(grid.properties().objects == 1 &&
                   textOf(grid.rowFor(Path{"name"})) == "Player",
               "a click on Player did not show it in the inspector");
 
         // Dragging the Rotation label 40 to the right raises the rotation as one undo entry,
         // "Edit Rotation"; Primary+Z restores the object and the field.
         {
-            wb::PropertyRow* r = shownRow({"rotation"});
+            wb::PropertyRow* r = grid.rowFor(Path{"rotation"});
             wb::Label* label = r ? r->nameLabel() : nullptr;
             auto* editor = r ? dynamic_cast<wb::NumberField*>(r->editor()) : nullptr;
             const float before = playerObject.rotation;
             const std::size_t entries = history.index();
             if (label && editor) {
-                const wb::Vec2 at = centreOf(*label);
-                pointer(wb::PointerAction::Down, at, 0);
-                pointer(wb::PointerAction::Move, {at.x + 20, at.y}, 0);
-                pointer(wb::PointerAction::Move, {at.x + 40, at.y}, 0);
-                pointer(wb::PointerAction::Up, {at.x + 40, at.y}, 0);
+                ui.press(*label);  // scrolled into view, so its place is read after it
+                const wb::Rect at = label->bounds();
+                ui.moveTo(wb::Vec2{at.x + at.w / 2 + 40, at.y + at.h / 2});
+                ui.release();
             }
             check(label && editor && dynamic_cast<wb::DragLabel*>(label) &&
                       playerObject.rotation > before && history.index() == entries + 1 &&
                       history.undoLabel() == "Edit Rotation",
                   "dragging the Rotation label did not raise the rotation as one undo entry");
-            sendKey(wb::Key::Z, primaryMods);
+            ui.shortcut("Primary+Z");
             check(editor && playerObject.rotation == before && editor->value() == before &&
                       history.index() == entries,
                   "Primary+Z did not restore the rotation in the object and its field");
@@ -1746,13 +1621,13 @@ int main(int, char*[]) try {
 
         // A typed name and Enter rename Player, and its Hierarchy item.
         {
-            wb::PropertyRow* r = shownRow({"name"});
+            wb::PropertyRow* r = grid.rowFor(Path{"name"});
             auto* editor = r ? dynamic_cast<wb::TextField*>(r->editor()) : nullptr;
             if (editor) {
-                press(centreOf(*editor), 0);
-                editor->selectAll();
-                type("Hero");
-                sendKey(wb::Key::Enter, {});
+                ui.click(*editor);
+                ui.shortcut("Primary+A");
+                ui.type("Hero");
+                ui.key(wb::Key::Enter);
             }
             check(editor && playerObject.name == "Hero" && store->text(player, 0) == "Hero" &&
                       history.undoLabel() == "Edit Name",
@@ -1762,18 +1637,18 @@ int main(int, char*[]) try {
         // The naming rule in the Name field: another object's name is refused (nothing is set,
         // the field says why); Escape ends the refused edit and the field shows Hero again.
         {
-            wb::PropertyRow* r = shownRow({"name"});
+            wb::PropertyRow* r = grid.rowFor(Path{"name"});
             auto* editor = r ? dynamic_cast<wb::TextField*>(r->editor()) : nullptr;
             if (editor) {
-                press(centreOf(*editor), 0);
-                editor->selectAll();
-                type("Main Camera");
-                sendKey(wb::Key::Enter, {});
+                ui.click(*editor);
+                ui.shortcut("Primary+A");
+                ui.type("Main Camera");
+                ui.key(wb::Key::Enter);
             }
             check(editor && playerObject.name == "Hero" &&
                       editor->invalidReason() == "Another object is named Main Camera",
                   "Main Camera typed into Hero's Name was not refused with its reason");
-            sendKey(wb::Key::Escape, {});
+            ui.key(wb::Key::Escape);
             check(editor && editor->invalidReason().empty() && editor->text() == "Hero" && playerObject.name == "Hero",
                   "Escape did not end the refused Name edit");
         }
@@ -1781,10 +1656,10 @@ int main(int, char*[]) try {
         // Active is a Switch (the "switch" editor): a press turns Player off as one undo entry,
         // "Edit Active"; Undo turns it on again, in the object and the Switch.
         {
-            wb::PropertyRow* r = shownRow({"active"});
+            wb::PropertyRow* r = grid.rowFor(Path{"active"});
             auto* sw = r ? dynamic_cast<wb::Switch*>(r->editor()) : nullptr;
             check(sw && sw->checked(), "Active does not show a Switch that is on");
-            if (sw) press(centreOf(*sw), 0);
+            if (sw) ui.click(*sw);
             check(sw && !playerObject.active && !sw->checked() && history.undoLabel() == "Edit Active",
                   "a press on the Active Switch did not turn Player off as one undo entry");
             undoCmd.trigger();
@@ -1795,14 +1670,14 @@ int main(int, char*[]) try {
         // Shown from is a DateField (the "date" editor): empty ("Always"), then a typed date and
         // Enter set it as one undo entry; Undo empties it again.
         {
-            wb::PropertyRow* r = shownRow({"showFrom"});
+            wb::PropertyRow* r = grid.rowFor(Path{"showFrom"});
             auto* dateField = r ? dynamic_cast<wb::DateField*>(r->editor()) : nullptr;
             check(dateField && !dateField->date() && dateField->textField().placeholder() == "Always",
                   "Shown from does not show an empty DateField");
             if (dateField) {
-                press(centreOf(dateField->textField()), 0);
-                type("2027-12-01");
-                sendKey(wb::Key::Enter, {});
+                ui.click(dateField->textField());
+                ui.type("2027-12-01");
+                ui.key(wb::Key::Enter);
             }
             check(dateField && playerObject.showFrom == wb::Date{2027, 12, 1} &&
                       dateField->date() == playerObject.showFrom && history.undoLabel() == "Edit Shown from",
@@ -1829,23 +1704,23 @@ int main(int, char*[]) try {
                 return editor && editor->hasFocus() && editor->invalidReason() == reason && named("Hero") &&
                        history.index() == entries;
             };
-            sendKey(wb::Key::F2, {});
+            ui.key(wb::Key::F2);
             check(editor && editor->hasFocus() && editor->text() == "Hero" && editor->selectedText() == "Hero",
                   "F2 did not open an editor over Hero's row with the name selected");
-            type("Main Camera");
-            sendKey(wb::Key::Enter, {});
+            ui.type("Main Camera");
+            ui.key(wb::Key::Enter);
             check(refused("Another object is named Main Camera"),
                   "Rename did not refuse another object's name with its reason");
-            if (editor) editor->selectAll();
-            sendKey(wb::Key::Backspace, {});
-            sendKey(wb::Key::Enter, {});
+            ui.shortcut("Primary+A");
+            ui.key(wb::Key::Backspace);
+            ui.key(wb::Key::Enter);
             check(refused("A name cannot be empty"), "Rename did not refuse an empty name with its reason");
-            type("Hero 2");
-            sendKey(wb::Key::Enter, {});
+            ui.type("Hero 2");
+            ui.key(wb::Key::Enter);
             check(!tree.editing() && tree.hasFocus() && named("Hero 2") && history.index() == entries + 1 &&
                       history.undoLabel() == "Rename Hero",
                   "Rename did not rename Hero as one undo entry");
-            sendKey(wb::Key::Z, primaryMods);
+            ui.shortcut("Primary+Z");
             check(named("Hero") && history.index() == entries, "Undo did not bring the name Hero back");
             // A screen reader's SetText may give the name it already has: no undo entry.
             const std::size_t recorded = history.count();
@@ -1855,33 +1730,34 @@ int main(int, char*[]) try {
 
             // Edit > Rename with the Hierarchy closed shows it and starts the edit; Escape ends it.
             space.closePanel(hierarchy);
-            ctx.update(0);
-            press(centreOf(*bar.children()[1]), 0);
+            ui.wait(0);
+            ui.click(ui.find("Edit"));
             check(!hierarchy.isOpen() && editMenu.isOpen() && renameItem.enabled(),
                   "Edit does not offer Rename with the Hierarchy closed");
-            press(centreOf(renameItem), 0);
-            ctx.update(0);
+            ui.click(renameItem);
+            ui.wait(0);
             check(hierarchy.isOpen() && editor && editor->hasFocus() && editor->text() == "Hero",
                   "Edit > Rename did not show the Hierarchy and edit Hero's name");
-            sendKey(wb::Key::Escape, {});
+            ui.key(wb::Key::Escape);
             check(!tree.editing() && tree.hasFocus() && named("Hero") && history.index() == entries,
                   "Escape did not end the rename and keep the name");
         }
 
         // Primary+click on Main Camera inspects both; Position X differs (the dash), Z agrees.
         {
-            check(clickTreeRow(mainCamera.key, primaryMods) && grid.properties().objects == 2,
+            ui.click(ui.find("Main Camera"), {.mods = {.primary = true}});
+            check(grid.properties().objects == 2,
                   "Primary+click on Main Camera did not add it to the inspected objects");
-            wb::PropertyRow* r = shownRow({"position"});
+            wb::PropertyRow* r = grid.rowFor(Path{"position"});
             const std::vector<wb::NumberField*> xyz =
                 r && r->editor() ? r->editor()->findChildren<wb::NumberField>() : std::vector<wb::NumberField*>{};
             check(xyz.size() == 3 && xyz[0]->mixed() && !xyz[2]->mixed(),
                   "Position X of Main Camera and Player does not show the mixed dash");
             // 5 typed into X and Enter: both X are 5, each Y stays its own.
             if (xyz.size() == 3) {
-                press(centreOf(*xyz[0]), 0);
-                type("5");
-                sendKey(wb::Key::Enter, {});
+                ui.click(*xyz[0]);
+                ui.type("5");
+                ui.key(wb::Key::Enter);
             }
             check(mainCamera.position.x == 5 && playerObject.position.x == 5 &&
                       mainCamera.position.y == 1 && playerObject.position.y == 0.5f &&
@@ -1891,9 +1767,9 @@ int main(int, char*[]) try {
 
         // Tags' "+" appends an element to both objects' tags.
         {
-            wb::PropertyRow* r = shownRow({"tags"});
+            wb::PropertyRow* r = grid.rowFor(Path{"tags"});
             wb::Button* plus = r ? buttonIn(*r, "+") : nullptr;
-            if (plus) press(centreOf(*plus), 0);
+            if (plus) ui.click(*plus);
             check(plus && mainCamera.tags.size() == 3 && playerObject.tags.size() == 3 &&
                       history.undoLabel() == "Add Tags Element",
                   "a click on Tags' + did not add a third element to both objects");
@@ -1901,21 +1777,18 @@ int main(int, char*[]) try {
             // moves it first.
             if (r) {
                 r->focus();
-                sendKey(wb::Key::Right, {});
+                ui.key(wb::Key::Right);
             }
             check(r && r->expanded() && grid.rowFor(Path{"tags", "2"}),
                   "Right on the focused Tags row did not expand its elements");
-            wb::PropertyRow* last = shownRow({"tags", "2"});
+            wb::PropertyRow* last = grid.rowFor(Path{"tags", "2"});
             wb::PropertyRow* first = grid.rowFor(Path{"tags", "0"});
+            if (last) ui.hover(*last);  // scrolls it into view
             const std::optional<wb::Rect> grip = last ? last->grip() : std::nullopt;
             if (grip && first) {
-                const wb::Vec2 at = centre(*grip);
                 const wb::Rect to = first->bounds();
-                pointer(wb::PointerAction::Down, at, 0);
-                pointer(wb::PointerAction::Move, {at.x, at.y + 8}, 0);
-                pointer(wb::PointerAction::Move, {at.x, to.y + to.h * 0.25f}, 0);
-                pointer(wb::PointerAction::Up, {at.x, to.y + to.h * 0.25f}, 0);
-                ctx.update(0);
+                ui.drag(*grip, wb::Vec2{grip->x + grip->w / 2, to.y + to.h * 0.25f});
+                ui.wait(0);
             }
             check(grip && first &&
                       mainCamera.tags == std::vector<std::string>{"", "camera", "main"} &&
@@ -1927,42 +1800,42 @@ int main(int, char*[]) try {
         // Tint's popup: a press in the colour area's top-right corner gives every object full
         // saturation and value; Escape closes it and restores each object's tint.
         {
-            wb::PropertyRow* r = shownRow({"tint"});
+            wb::PropertyRow* r = grid.rowFor(Path{"tint"});
             auto* tint = r ? dynamic_cast<wb::ColorButton*>(r->editor()) : nullptr;
             const wb::ColorF cameraBefore = mainCamera.tint, playerBefore = playerObject.tint;
             const std::size_t entries = history.index();
-            if (tint) press(centreOf(*tint), 0);
-            ctx.update(0);
+            if (tint) ui.click(*tint);
+            ui.wait(0);
             wb::ColorPicker* picker = tint ? tint->picker() : nullptr;
             check(tint && tint->isOpen() && picker, "a click on Tint did not open its picker");
             if (tint && tint->isOpen() && picker) {
                 const wb::Rect a = picker->areaRect();
-                press({a.x + a.w - 0.25f, a.y + 0.25f}, 0);
+                ui.click(wb::Vec2{a.x + a.w - 0.25f, a.y + 0.25f});
                 const wb::Hsv cam = wb::toHsv(mainCamera.tint), pl = wb::toHsv(playerObject.tint);
                 check(cam.s > 0.99f && cam.v > 0.99f && pl.s > 0.99f && pl.v > 0.99f,
                       "a press in the colour area's top-right did not give both tints s 1 and v 1");
-                sendKey(wb::Key::Escape, {});
+                ui.key(wb::Key::Escape);
                 check(!tint->isOpen() && mainCamera.tint == cameraBefore &&
                           playerObject.tint == playerBefore && history.index() == entries,
                       "Escape in the Tint popup did not restore each object's tint");
             }
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // Mesh's "..." opens the file dialog (Meshes filter); a double click on a .mesh file
         // sets every object's mesh.
         {
-            wb::PropertyRow* r = shownRow({"mesh"});
+            wb::PropertyRow* r = grid.rowFor(Path{"mesh"});
             wb::Button* browse = r ? buttonIn(*r, "…") : nullptr;
-            if (browse) press(centreOf(*browse), 0);
-            ctx.update(0);
+            if (browse) ui.click(*browse);
+            ui.wait(0);
             if (wb::FileDialog* d = openDialog()) {
                 if (d->directory() != "/project/meshes")
-                    if (const auto folder = entryAt(*d, "meshes")) doubleClick(*folder);
+                    ui.doubleClick(ui.find("meshes"));
                 check(d->directory() == "/project/meshes",
                       "Mesh's file dialog did not reach the meshes folder");
-                if (const auto file = entryAt(*d, "rock.mesh")) doubleClick(*file);
-                ctx.update(0);
+                ui.doubleClick(ui.find("rock.mesh"));
+                ui.wait(0);
                 check(!openDialog() && mainCamera.mesh == "/project/meshes/rock.mesh" &&
                           playerObject.mesh == "/project/meshes/rock.mesh",
                       "a double click on rock.mesh did not set both meshes");
@@ -1970,24 +1843,21 @@ int main(int, char*[]) try {
                 check(false, "a click on Mesh's ... button showed no file dialog");
             }
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // An asset dragged from the Project list onto Mesh sets its path ("Drop on Mesh").
         project.activate();
-        ctx.update(0);
-        ctx.update(0);
+        ui.wait(0);
+        ui.wait(0);
         {
-            wb::PropertyRow* r = shownRow({"mesh"});
-            const wb::Rect from = assets.itemRect(0);  // meshes/crate.mesh
-            if (r && r->nameLabel() && !from.empty()) {
-                const wb::Vec2 at = centre(from);
-                const wb::Vec2 to = centreOf(*r->nameLabel());
-                pointer(wb::PointerAction::Down, at, 0);
-                pointer(wb::PointerAction::Move, {at.x + 10, at.y + 4}, 0);
+            wb::PropertyRow* r = grid.rowFor(Path{"mesh"});
+            if (r && r->nameLabel()) {
+                ui.hover(*r->nameLabel());  // scrolls it into view: a move with the button down does not
+                ui.press(ui.find("meshes/crate.mesh"));
+                ui.moveTo(*r->nameLabel());
                 check(ctx.dragActive(), "dragging an asset in the Project list started no drag");
-                pointer(wb::PointerAction::Move, to, 0);
-                pointer(wb::PointerAction::Up, to, 0);
-                ctx.update(0);
+                ui.release();
+                ui.wait(0);
             }
             check(r && mainCamera.mesh == kAssets[0] && playerObject.mesh == kAssets[0] &&
                       history.undoLabel() == "Drop on Mesh",
@@ -2001,10 +1871,10 @@ int main(int, char*[]) try {
                                ? nullptr
                                : dynamic_cast<wb::TextField*>(grid.children().front().get());
             if (search) {
-                press(centreOf(*search), 0);
-                type("light");
+                ui.click(*search);
+                ui.type("light");
             }
-            ctx.update(0);
+            ui.wait(0);
             std::vector<Path> shown;
             for (wb::PropertyRow* r : grid.findChildren<wb::PropertyRow>())
                 if (grid.rowFor(r->path()) == r) shown.push_back(r->path());
@@ -2013,10 +1883,10 @@ int main(int, char*[]) try {
                       !grid.category("Transform") && !grid.category("Rendering"),
                   "searching for light did not show only the Light rows and their category");
             if (search) {
-                sendKey(wb::Key::A, primaryMods);
-                sendKey(wb::Key::Backspace, {});
+                ui.shortcut("Primary+A");
+                ui.key(wb::Key::Backspace);
             }
-            ctx.update(0);
+            ui.wait(0);
             check(grid.filterText().empty() && grid.rowFor(Path{"name"}) && grid.category("Transform"),
                   "clearing the search did not bring the rows back");
         }
@@ -2024,15 +1894,11 @@ int main(int, char*[]) try {
         // A click on the Transform header collapses it; it stays collapsed for another object.
         {
             wb::PropertyCategory* transform = grid.category("Transform");
-            if (transform) {
-                grid.scrollArea().scrollToChild(*transform);
-                ctx.update(0);
-                ctx.update(0);
-                press(centreOf(*transform), 0);
-            }
+            if (transform) ui.click(*transform);
             check(transform && !transform->expanded() && !grid.rowFor(Path{"rotation"}),
                   "a click on the Transform header did not collapse it");
-            check(clickTreeRow(sun.key, {}) && grid.properties().objects == 1 &&
+            ui.click(ui.find("Directional Light"));
+            check(grid.properties().objects == 1 &&
                       textOf(grid.rowFor(Path{"name"})) == "Directional Light",
                   "a click on Directional Light did not inspect it alone");
             wb::PropertyCategory* again = grid.category("Transform");
@@ -2040,35 +1906,35 @@ int main(int, char*[]) try {
                       grid.rowFor(Path{"light"}),
                   "the Transform category did not stay collapsed for another object");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // File > Open...: a double click on a folder enters it, one on a file opens it.
         openCmd.trigger();
-        ctx.update(0);
+        ui.wait(0);
         if (wb::FileDialog* d = openDialog()) {
-            if (const auto folder = entryAt(*d, "scenes")) doubleClick(*folder);
+            ui.doubleClick(ui.find("scenes"));
             check(d->directory() == "/project/scenes",
                   "a double click on the scenes folder did not enter it");
-            if (const auto file = entryAt(*d, "main.scene")) doubleClick(*file);
-            ctx.update(0);
+            ui.doubleClick(ui.find("main.scene"));
+            ui.wait(0);
             check(!openDialog() && lastFileResult && lastFileResult->accepted &&
                       lastToast.find("/project/scenes/main.scene") != std::string::npos,
                   "a double click on main.scene did not open it with a toast naming it");
         } else {
             check(false, "File > Open... showed no file dialog");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // Save As...: a typed name and Enter save it with the .scene extension.
         lastFileResult.reset();
         saveAsCmd.trigger();
-        ctx.update(0);
+        ui.wait(0);
         if (wb::FileDialog* d = openDialog()) {
-            press(centreOf(d->nameField()), 0);
-            d->nameField().selectAll();
-            type("level3");
-            sendKey(wb::Key::Enter, {});
-            ctx.update(0);
+            ui.click(d->nameField());
+            ui.shortcut("Primary+A");
+            ui.type("level3");
+            ui.key(wb::Key::Enter);
+            ui.wait(0);
             check(!openDialog() && lastFileResult && lastFileResult->accepted &&
                       lastFileResult->paths.size() == 1 &&
                       lastFileResult->paths.front().ends_with(".scene") &&
@@ -2077,99 +1943,91 @@ int main(int, char*[]) try {
         } else {
             check(false, "File > Save As... showed no file dialog");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // Open... and Escape: cancelled.
         lastFileResult.reset();
         openCmd.trigger();
-        ctx.update(0);
+        ui.wait(0);
         check(openDialog() != nullptr, "File > Open... showed no file dialog a second time");
-        sendKey(wb::Key::Escape, {});
-        ctx.update(0);
+        ui.key(wb::Key::Escape);
+        ui.wait(0);
         check(!openDialog() && lastFileResult && !lastFileResult->accepted,
               "Escape in the file dialog did not cancel it");
-        ctx.update(0);
+        ui.wait(0);
 
         // Open... again: dragging the card's bottom-right corner makes it larger.
         openCmd.trigger();
-        ctx.update(0);
+        ui.wait(0);
         if (wb::FileDialog* d = openDialog()) {
             const wb::Rect before = d->cardRect();
             const wb::Vec2 corner{before.x + before.w - 2, before.y + before.h - 2};
-            pointer(wb::PointerAction::Move, corner, 0);
-            pointer(wb::PointerAction::Down, corner, 0);
-            pointer(wb::PointerAction::Move, {corner.x + 30, corner.y + 20}, 0);
-            pointer(wb::PointerAction::Move, {corner.x + 60, corner.y + 40}, 0);
-            pointer(wb::PointerAction::Up, {corner.x + 60, corner.y + 40}, 0);
-            ctx.update(0);
+            ui.drag(corner, wb::Vec2{corner.x + 60, corner.y + 40});
+            ui.wait(0);
             const wb::Rect after = d->cardRect();
             check(after.w > before.w + 30 && after.h > before.h + 20,
                   "dragging the file dialog's corner did not resize its card");
-            sendKey(wb::Key::Escape, {});
-            ctx.update(0);
+            ui.key(wb::Key::Escape);
+            ui.wait(0);
             check(!openDialog(), "Escape did not close the resized file dialog");
         } else {
             check(false, "File > Open... showed no file dialog a third time");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // Notes by real input: its tab clicked, a click into it, "hello", Enter, "world" and
         // Primary+Z (the typing run after Enter is one undo step), "world" again, Alt+click past
         // the end of the first line (a second caret) and "!" (typed at both carets), then
         // Primary+F, "world" and Enter (the match is selected) and Escape (the bar closes, focus
         // stays in Notes).
+        //
+        // Whether a click on p's tab shows p, in the stack it was in.
         auto clickTab = [&](const wb::DockPanel& p) {
-            wb::DockStack* s = stackOf(p);
-            if (!s) return false;
-            press(centre(s->bar().tabRect(s->indexOfPage(p))), 0);
-            ctx.update(0);
-            ctx.update(0);
-            return stackOf(p) == s && s->currentPanel() == &p;
+            const wb::DockStack* s = stackOf(p);
+            ui.click(ui.find(p.title(), wb::AccessRole::Tab));
+            ui.wait(0);
+            return s && stackOf(p) == s && s->currentPanel() == &p;
         };
         auto primaryText = [](const wb::TextEdit& te) {
             return te.document().text(te.selections()[te.primary()].range());
         };
         check(clickTab(notes) && !notesEdit.visibleBounds().empty(),
               "a click on the Notes tab did not show Notes");
-        press(centreOf(notesEdit), 0);
+        ui.click(notesEdit);
         check(notesEdit.hasFocus(), "a click into Notes did not focus it");
-        type("hello");
-        sendKey(wb::Key::Enter, {});
-        type("world");
+        ui.type("hello\nworld");
         check(notesEdit.text() == "hello\nworld", "typing hello, Enter, world into Notes failed");
         const std::size_t shellUndoIndex = history.index();
-        sendKey(wb::Key::Z, primaryMods);
+        ui.shortcut("Primary+Z");
         check(notesEdit.text() == "hello\n",
               "Primary+Z in Notes did not undo the typing run after Enter alone");
         check(history.index() == shellUndoIndex,
               "Primary+Z in Notes also reached the shell's Undo command");
-        type("world");
-        ctx.update(0);
+        ui.type("world");
+        ui.wait(0);
         if (const std::optional<wb::Rect> end = notesEdit.rectAt({0, 5})) {
-            const wb::Vec2 at{end->x + 40, end->y + end->h / 2};
-            pointer(wb::PointerAction::Down, at, 0, 1, {.alt = true});
-            pointer(wb::PointerAction::Up, at, 0, 0, {.alt = true});
+            ui.click(wb::Vec2{end->x + 40, end->y + end->h / 2}, {.mods = {.alt = true}});
         } else {
             check(false, "Notes rectAt({0, 5}) is not in view for the Alt+click");
         }
         check(notesEdit.selections().size() == 2,
               "Alt+click past the end of Notes' first line did not add a second caret");
-        type("!");
+        ui.type("!");
         check(notesEdit.text() == "hello!\nworld!", "typing ! at two carets did not type two");
-        sendKey(wb::Key::F, primaryMods);
+        ui.shortcut("Primary+F");
         wb::TextFindBar* findBar = notesEdit.findBar();
         check(notesEdit.findOpen() && findBar && findBar->findField().hasFocus(),
               "Primary+F in Notes did not open its find bar with the find field focused");
-        type("world");
-        sendKey(wb::Key::Enter, {});
+        ui.type("world");
+        ui.key(wb::Key::Enter);
         check(primaryText(notesEdit) == "world" &&
                   notesEdit.selections()[notesEdit.primary()].range().start ==
                       wb::TextPosition{1, 0},
               "Enter in the find field did not select the match world");
-        sendKey(wb::Key::Escape, {});
+        ui.key(wb::Key::Escape);
         check(!notesEdit.findOpen() && notesEdit.hasFocus(),
               "Escape did not close the find bar back to Notes");
-        ctx.update(0);
+        ui.wait(0);
 
         // Notes' hooks by real input: Primary+A and an outline typed over the text (taller than
         // the panel, so its content height shows hidden lines), Primary+Home, then 0.35 s (the
@@ -2178,13 +2036,13 @@ int main(int, char*[]) try {
         // content is shorter), a click on line 3 and Primary+Shift+] (unfolded), the pointer
         // resting on line 2's TODO for 0.6 s (the tooltip "Task marker"), a right press there
         // (the menu has Copy) and Escape.
-        sendKey(wb::Key::A, primaryMods);
+        ui.shortcut("Primary+A");
         std::string outline = "Notes\nTODO: tidy the scene\nTasks\n    light the level\n    place the player\nDone";
         for (int i = 1; i <= 60; ++i) outline += "\nLog entry " + std::to_string(i);
-        type(outline);
-        sendKey(wb::Key::Home, primaryMods);
-        ctx.update(0.35);
-        ctx.update(0);
+        ui.send(wb::TextInputEvent{outline});  // at once, as pasted: typed, each Enter would indent too
+        ui.shortcut("Primary+Home");
+        ui.wait(0.35);
+        ui.wait(0);
         check(notesEdit.foldRegions().size() == 1 && notesEdit.foldRegions()[0].startLine == 2 &&
                   notesEdit.foldRegions()[0].endLine == 4,
               "Notes did not refresh its indentation folds 0.3 s after the edit");
@@ -2198,7 +2056,7 @@ int main(int, char*[]) try {
         {
             const wb::Rect row = notesRow(1);
             const float gutterLeft = row.x - notesEdit.gutterWidth();
-            press({gutterLeft + 6, row.y + row.h / 2}, 0);  // the bookmarks column, 12 wide
+            ui.click(wb::Vec2{gutterLeft + 6, row.y + row.h / 2});  // the bookmarks column, 12 wide
             const wb::GutterMarker* mark = notesEdit.gutterMarker("bookmarks", 1);
             check(!row.empty() && mark && mark->cls == "bookmark",
                   "a press on the bookmarks gutter of line 2 did not add a bookmark");
@@ -2206,50 +2064,32 @@ int main(int, char*[]) try {
         {
             const float before = notesEdit.contentSize().h;
             const wb::Rect row = notesRow(2);
-            press({row.x - notesEdit.lineHeight() / 2, row.y + row.h / 2}, 0);  // the folding column
-            ctx.update(0);
+            ui.click(wb::Vec2{row.x - notesEdit.lineHeight() / 2, row.y + row.h / 2});  // the folding column
+            ui.wait(0);
             check(!row.empty() && notesEdit.isFolded(2) && notesEdit.isLineHidden(3) &&
                       notesEdit.contentSize().h < before,
                   "a press on line 3's fold arrow did not hide its lines");
             const wb::Rect shown = notesRow(2);
-            press({shown.x + 8, shown.y + shown.h / 2}, 0);
-            wb::Modifiers unfoldMods = primaryMods;
-            unfoldMods.shift = true;
-            sendKey(wb::Key::RightBracket, unfoldMods);
-            ctx.update(0);
+            ui.click(wb::Vec2{shown.x + 8, shown.y + shown.h / 2});
+            ui.key(wb::Key::RightBracket, {.shift = true, .primary = true});
+            ui.wait(0);
             check(!notesEdit.isFolded(2) && !notesEdit.isLineHidden(3) &&
                       std::abs(notesEdit.contentSize().h - before) < 0.5f,
                   "Primary+Shift+] on line 3 did not unfold it");
         }
         {
-            auto shownTip = [&]() -> const wb::Widget* {
-                for (const auto& c : win.overlay().children())
-                    if (c->typeName() == "Tooltip")
-                        if (const auto* p = dynamic_cast<const wb::Popup*>(c.get()); p && p->isOpen())
-                            return p;
-                return nullptr;
-            };
-            const std::optional<wb::Rect> todo = notesEdit.rectAt({1, 1});
-            const wb::Vec2 at = todo ? centre(*todo) : wb::Vec2{};
-            pointer(wb::PointerAction::Move, at, 0);
-            ctx.update(0.6);
-            ctx.update(0);
-            const wb::Widget* tip = shownTip();
-            check(todo && tip && tip->label() == "Task marker",
+            const wb::Rect todo = notesEdit.rectAt({1, 1}).value_or(wb::Rect{});
+            ui.hover(todo);
+            ui.wait(0.6);
+            check(!todo.empty() && ui.exists("Task marker", wb::AccessRole::Tooltip),
                   "resting on a TODO in Notes did not show the tooltip Task marker");
-            press(at, 2);
-            wb::Menu* menu = nullptr;
-            for (wb::Menu* m : win.overlay().findChildren<wb::Menu>())
-                if (m->isOpen()) menu = m;
-            bool hasCopy = false;
-            if (menu)
-                for (const wb::MenuItem* item : menu->findChildren<wb::MenuItem>())
-                    hasCopy = hasCopy || item->text() == "Copy";
-            check(menu && hasCopy, "a right press on Notes' text did not open its menu with Copy");
-            sendKey(wb::Key::Escape, {});
-            check(!(menu && menu->isOpen()), "Escape did not close Notes' context menu");
+            ui.rightClick(todo);
+            check(ui.exists("Copy", wb::AccessRole::MenuItem),
+                  "a right press on Notes' text did not open its menu with Copy");
+            ui.key(wb::Key::Escape);
+            check(!ui.exists("Copy", wb::AccessRole::MenuItem), "Escape did not close Notes' context menu");
         }
-        ctx.update(0);
+        ui.wait(0);
 
 #if WB_HAVE_CODE
         // Script by real input (Layer 2f-1), each character typed as its own event: its tab
@@ -2260,9 +2100,6 @@ int main(int, char*[]) try {
         // line moves up) and Primary+/ (it is commented out). Then F12 on Engine.find and the
         // pointer resting on Engine.spawn. With a language server (WB_SHELL_LSP) the run below
         // takes its place, since the server's own answers (priority 10) join EngineApiService's.
-        auto typeChars = [&](std::string_view text) {
-            for (const char c : text) type(std::string(1, c));
-        };
 #if WB_SHELL_HAS_LSP
         const bool scriptHasLsp = scriptLsp != nullptr;
 #else
@@ -2275,68 +2112,66 @@ int main(int, char*[]) try {
             check(clickTab(script) && !scriptEdit.visibleBounds().empty(),
                   "a click on the Script tab did not show Script");
             if (const std::optional<wb::Rect> end = scriptEdit.rectAt({2, 0})) {
-                press({end->x + 40, end->y + end->h / 2}, 0);
+                ui.click(wb::Vec2{end->x + 40, end->y + end->h / 2});
             } else {
                 check(false, "Script rectAt({2, 0}) is not in view");
             }
             check(scriptEdit.hasFocus() && scriptEdit.caret() == wb::TextPosition{2, 0},
                   "a click past line 3's end in Script did not put the caret there");
-            typeChars("Engine.sp");
+            ui.type("Engine.sp");
             const std::vector<std::string> labels = scriptCode.completionLabels();
             check(scriptCode.completionOpen() && labels == std::vector<std::string>{"spawn"},
                   "typing Engine.sp in Script did not show spawn in the completion list");
-            sendKey(wb::Key::Enter, {});
+            ui.key(wb::Key::Enter);
             check(scriptEdit.document().lineText(2) == "Engine.spawn(name, x, y)" &&
                       primaryText(scriptEdit) == "name",
                   "Enter on spawn did not insert its snippet with the name argument selected");
-            typeChars("\"hero\"");
-            sendKey(wb::Key::Tab, {});
-            typeChars("1");
-            sendKey(wb::Key::Tab, {});
-            typeChars("2");
-            sendKey(wb::Key::Tab, {});
+            ui.type("\"hero\"");
+            ui.key(wb::Key::Tab);
+            ui.type("1");
+            ui.key(wb::Key::Tab);
+            ui.type("2");
+            ui.key(wb::Key::Tab);
             check(scriptEdit.document().lineText(2) == "Engine.spawn(\"hero\", 1, 2)" &&
                       scriptEdit.caret() == wb::TextPosition{2, scriptEdit.document().lineLength(2)},
                   "the snippet's stops did not take \"hero\", 1 and 2 (Tab to each, then to its end)");
-            sendKey(wb::Key::Enter, {});
-            typeChars("Engine.bogus()");
+            ui.key(wb::Key::Enter);
+            ui.type("Engine.bogus()");
             check(scriptEdit.document().lineText(3) == "Engine.bogus()",
                   "typing Engine.bogus() on a new line in Script failed");
             // The service publishes 0.3 s after the last edit: poll the frames, no fixed wait.
-            const wb::GutterMarker* warning = nullptr;
-            for (double t = 0; t < 5 && !warning; t += 0.05) {
-                ctx.update(0.05);
-                warning = scriptEdit.gutterMarker("diagnostics", 3);
-            }
+            ui.waitUntil([&] { return scriptEdit.gutterMarker("diagnostics", 3) != nullptr; }, 5,
+                         "Script's gutter marker on Engine.bogus()");
+            const wb::GutterMarker* warning = scriptEdit.gutterMarker("diagnostics", 3);
             check(warning && warning->cls == "warning" && warning->tooltip == "unknown Engine member",
                   "Script's gutter did not mark Engine.bogus() with an unknown-member warning");
-            sendKey(wb::Key::Up, {.alt = true});
+            ui.key(wb::Key::Up, {.alt = true});
             check(scriptEdit.document().lineText(2) == "Engine.bogus()" &&
                       scriptEdit.document().lineText(3) == "Engine.spawn(\"hero\", 1, 2)",
                   "Alt+Up in Script did not move the line up");
-            sendKey(wb::Key::Slash, primaryMods);
+            ui.shortcut("Primary+/");
             check(scriptEdit.document().lineText(2) == "-- Engine.bogus()",
                   "Primary+/ in Script did not comment the line out");
             // F12 on Engine.find (line 6) selects find in the Engine table's line; the pointer
             // resting on Engine.spawn (line 4) shows its signature in the hover card.
             const std::size_t findAt = scriptEdit.document().lineText(5).find("find");
             scriptEdit.setSelection({{5, findAt + 1}, {5, findAt + 1}});
-            sendKey(wb::Key::F12, {});
+            ui.key(wb::Key::F12);
             const std::string declared = scriptEdit.document().lineText(1);
             check(primaryText(scriptEdit) == "find" && scriptEdit.caret().line == 1 &&
                       scriptEdit.selections()[scriptEdit.primary()].range().start.column ==
                           declared.find("find ="),
                   "F12 on Engine.find did not select find in the Engine table's line");
             if (const std::optional<wb::Rect> spawnAt = scriptEdit.rectAt({3, 9})) {
-                pointer(wb::PointerAction::Move, centre(*spawnAt), 0);
-                ctx.update(0.6);
-                ctx.update(0);
+                ui.hover(*spawnAt);
+                ui.wait(0.6);
+                ui.wait(0);
             }
             check(scriptCode.hoverOpen(), "resting on Engine.spawn in Script did not show its hover card");
-            pointer(wb::PointerAction::Move, centreOf(scene), 0);
-            sendKey(wb::Key::Escape, {});
+            ui.hover(tree);
+            ui.key(wb::Key::Escape);
         }
-        ctx.update(0);
+        ui.wait(0);
 #endif
 
 #if WB_SHELL_HAS_LSP
@@ -2345,22 +2180,19 @@ int main(int, char*[]) try {
         // squiggle appears), Enter and "al", Primary+Space (the list shows the server's alpha),
         // Escape; then Restart Language Server: the old client leaves the CodeEditor and goes, the
         // new one reaches Running, and the CodeEditor holds exactly one LSP service (one "bad
-        // word" warning). The server answers from its own process, so these steps run the loop
-        // in real time until their condition holds, each at most a generous hang guard. At exit
-        // the client is shut down (after app.run(), below).
+        // word" warning). The server answers from its own process, so here a frame takes as long as
+        // it says (setFrame) and each waitUntil gives the server that much real time, a generous
+        // hang guard. At exit the client is shut down (after app.run(), below).
         if (scriptLsp) {
             using wb::code::LspState;
-            auto waitFor = [&ctx](const auto& done, double seconds) {
-                const std::uint64_t until = SDL_GetTicks() + static_cast<std::uint64_t>(seconds * 1000);
-                while (!done() && SDL_GetTicks() < until) {
-                    ctx.update(0.01);
-                    SDL_Delay(5);
-                }
-                return done();
-            };
+            ui.setFrame([&ctx](double seconds) {
+                SDL_Delay(static_cast<Uint32>(std::ceil(seconds * 1000)));
+                ctx.update(seconds);
+            });
             auto running = [&] {
-                return waitFor([&] { return scriptLsp->state() != LspState::Starting; }, 60) &&
-                       scriptLsp->state() == LspState::Running;
+                ui.waitUntil([&] { return scriptLsp->state() != LspState::Starting; }, 60,
+                             "the Script language server to start");
+                return scriptLsp->state() == LspState::Running;
             };
             // The server's warnings on "bad" (one per occurrence and LSP service).
             auto badWords = [&] {
@@ -2377,49 +2209,44 @@ int main(int, char*[]) try {
             check(clickTab(script) && !scriptEdit.visibleBounds().empty(),
                   "a click on the Script tab did not show Script");
             if (const std::optional<wb::Rect> line = scriptEdit.rectAt({2, 0})) {
-                press({line->x + 40, line->y + line->h / 2}, 0);
+                ui.click(wb::Vec2{line->x + 40, line->y + line->h / 2});
             } else {
                 check(false, "Script rectAt({2, 0}) is not in view");
             }
-            sendKey(wb::Key::End, primaryMods);
+            ui.shortcut("Primary+End");
             const std::size_t last = scriptEdit.document().lineCount() - 1;
             check(scriptEdit.hasFocus() && scriptEdit.caret() == wb::TextPosition{last, 0},
                   "Primary+End in Script did not put the caret at its end");
-            typeChars("bad");
-            check(waitFor([&] { return badWords() == 1; }, 30),
-                  "typing bad in Script did not show the language server's warning");
+            ui.type("bad");
+            ui.waitUntil([&] { return badWords() == 1; }, 30, "the language server's warning on bad typed in Script");
             const std::vector<wb::code::Diagnostic> at = scriptCode.diagnosticsAt({last, 1});
             check(at.size() == 1 && at[0].range == wb::TextRange{{last, 0}, {last, 3}},
                   "the language server's warning is not on the typed bad");
-            sendKey(wb::Key::Enter, {});
-            typeChars("al");
+            ui.key(wb::Key::Enter);
+            ui.type("al");
             check(scriptEdit.document().lineText(last + 1) == "al", "typing al on a new line in Script failed");
-            sendKey(wb::Key::Space, primaryMods);
+            ui.shortcut("Primary+Space");
             auto showsAlpha = [&] {
                 const std::vector<std::string> labels = scriptCode.completionLabels();
                 return std::find(labels.begin(), labels.end(), "alpha") != labels.end();
             };
-            check(waitFor(showsAlpha, 30), "Primary+Space after al did not list the language server's alpha");
-            sendKey(wb::Key::Escape, {});
+            ui.waitUntil(showsAlpha, 30, "the language server's alpha in the list Primary+Space opens after al");
+            ui.key(wb::Key::Escape);
             check(!scriptCode.completionOpen(), "Escape did not close Script's completion list");
 
             const std::weak_ptr<wb::code::LspClient> old = scriptLsp;
             restartLspCmd->trigger();
-            check(waitFor([&] { return old.expired(); }, 10),
-                  "Restart Language Server did not release the old client");
+            ui.waitUntil([&] { return old.expired(); }, 10, "Restart Language Server to release the old client");
             check(scriptLsp && running(), "the restarted Script language server did not reach Running");
-            check(waitFor([&] { return badWords() >= 1; }, 30),
-                  "the restarted language server did not publish its warning");
-            for (int i = 0; i < 20; ++i) {  // a second LSP service would publish its own
-                ctx.update(0.01);
-                SDL_Delay(5);
-            }
+            ui.waitUntil([&] { return badWords() >= 1; }, 30, "the restarted language server's warning");
+            ui.wait(0.2);  // a second LSP service would publish its own
             check(badWords() == 1,
                   "after Restart Language Server the CodeEditor does not hold exactly one LSP service");
             check(lspStatus->text() == "Language server: running",
                   "the status line does not show the restarted language server running");
+            ui.setFrame({});
         }
-        ctx.update(0);
+        ui.wait(0);
 #endif
 
         // The inspector's Description (a "text" editor) by real input: a click into it,
@@ -2428,44 +2255,45 @@ int main(int, char*[]) try {
         // Primary+Z undoes inside its text, P15), then Primary+Z reaches the shell's undo stack
         // and restores the description.
         {
-            wb::PropertyRow* r = shownRow({"description"});
+            wb::PropertyRow* r = grid.rowFor(Path{"description"});
             auto* editor = r ? dynamic_cast<wb::TextEdit*>(r->editor()) : nullptr;
             const std::string before = sun.description;
             const std::size_t entries = history.index();
             if (editor) {
-                press(centreOf(*editor), 0);
-                sendKey(wb::Key::End, primaryMods);
-                sendKey(wb::Key::Enter, {});
-                type("Casts the shadows");
-                sendKey(wb::Key::Enter, primaryMods);
+                ui.click(*editor);
+                ui.shortcut("Primary+End");
+                ui.key(wb::Key::Enter);
+                ui.type("Casts the shadows");
+                ui.shortcut("Primary+Enter");
             }
             check(editor && sun.description == before + "\nCasts the shadows" &&
                       history.index() == entries + 1 && history.undoLabel() == "Edit Description",
                   "a second line and Primary+Enter in Description did not set it as one undo entry");
-            check(clickTreeRow(sun.key, {}) && tree.hasFocus(),
+            ui.click(ui.find("Directional Light"));
+            check(tree.hasFocus(),
                   "a click on the Hierarchy did not move focus out of the Description editor");
-            sendKey(wb::Key::Z, primaryMods);
+            ui.shortcut("Primary+Z");
             check(sun.description == before && history.index() == entries,
                   "Primary+Z after leaving Description did not restore it through the undo stack");
         }
-        ctx.update(0);
+        ui.wait(0);
 
         // The Console by real input: its tab clicked, a click into it, Primary+End and Primary+C
         // with an empty selection: the clipboard holds the newest message and its line break.
         check(clickTab(console) && !log.visibleBounds().empty(),
               "a click on the Console tab did not show the Console");
-        press(centreOf(log), 0);
+        ui.click(log);
         check(log.hasFocus(), "a click into the Console did not focus it");
-        sendKey(wb::Key::End, primaryMods);
+        ui.shortcut("Primary+End");
         check(log.caret().line + 1 == log.document().lineCount() && log.selections().size() == 1 &&
                   log.selections().front().empty(),
               "Primary+End in the Console did not put the caret on its last line");
         const std::string newest = status.text();
-        sendKey(wb::Key::C, primaryMods);
+        ui.shortcut("Primary+C");
         const std::string copied = ctx.platform() ? ctx.platform()->clipboardText() : std::string();
         check(!newest.empty() && copied == newest + "\n",
               "Primary+C in the Console did not copy its last line with its line break");
-        ctx.update(0);
+        ui.wait(0);
 
         quitCmd.trigger();
         if (!ok) return 1;
@@ -2482,6 +2310,9 @@ int main(int, char*[]) try {
     }
 #endif
     return runResult;
+} catch (const wb::TestDriverError& e) {
+    std::fprintf(stderr, "editor_shell smoke: %s\n", e.what());
+    return 1;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "editor_shell: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n",
                  e.what());

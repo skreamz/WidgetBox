@@ -143,6 +143,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/dock_frame.cpp
   src/core/dock_space.cpp
   src/core/dialog.cpp
+  src/core/test_driver.cpp
   src/core/toast.cpp
   src/core/backend.cpp
   src/core/path.cpp

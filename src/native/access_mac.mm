@@ -868,6 +868,17 @@ void unwrapClass(Class cls) {
   return [self wbElementFor:l node:parent];
 }
 
+// The label that names this element (setLabeledBy), nil when it has no element here: hidden, in
+// another window, or the root.
+- (id)accessibilityTitleUIElement {
+  const wb::native::detail::mac::Live l = [self wbLive];
+  if (!l.node || !l.node->info.labeledBy) return nil;
+  const wb::AccessNodeId label = *l.node->info.labeledBy;
+  const wb::AccessNode* root = l.tree->root(_window);
+  if (!root || label == root->id || !wb::native::detail::mac::within(*l.tree, label, root->id)) return nil;
+  return [self wbElementFor:l node:label];
+}
+
 - (id)accessibilityWindow {
   const wb::native::detail::mac::Live l = [self wbLive];
   return l.node ? l.host.window : nil;
@@ -1052,18 +1063,29 @@ void unwrapClass(Class cls) {
   return [self wbRequest:wb::AccessAction::Dismiss];
 }
 
-// Refresh has no AppKit action: a custom action named "Refresh" (VoiceOver's actions menu).
+// Refresh and Edit have no AppKit action: custom actions named "Refresh" and "Edit" (VoiceOver's
+// actions menu).
 - (NSArray<NSAccessibilityCustomAction*>*)accessibilityCustomActions {
   wb::Context* ctx = wb::native::detail::mac::liveContext(_owner, _window);
   const std::optional<wb::AccessActions> actions = ctx ? _binding.actions(*ctx) : std::nullopt;
-  if (!actions || !actions->has(wb::AccessAction::Refresh)) return nil;
+  if (!actions) return nil;
+  struct Custom {
+    wb::AccessAction action;
+    NSString* name;
+  };
+  const Custom all[] = {{wb::AccessAction::Refresh, @"Refresh"}, {wb::AccessAction::Edit, @"Edit"}};
+  NSMutableArray<NSAccessibilityCustomAction*>* out = [NSMutableArray array];
   __weak WBMacAccessElement* weakSelf = self;
-  return @[ [[NSAccessibilityCustomAction alloc] initWithName:@"Refresh"
-                                                      handler:^BOOL {
-                                                        WBMacAccessElement* element = weakSelf;
-                                                        return element ? [element wbRequest:wb::AccessAction::Refresh]
-                                                                       : NO;
-                                                      }] ];
+  for (const Custom& c : all) {
+    if (!actions->has(c.action)) continue;
+    const wb::AccessAction action = c.action;
+    [out addObject:[[NSAccessibilityCustomAction alloc] initWithName:c.name
+                                                             handler:^BOOL {
+                                                               WBMacAccessElement* element = weakSelf;
+                                                               return element ? [element wbRequest:action] : NO;
+                                                             }]];
+  }
+  return out.count > 0 ? out : nil;
 }
 
 - (void)setAccessibilityFocused:(BOOL)focused {

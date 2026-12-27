@@ -508,6 +508,24 @@ TEST_CASE("AT-SPI states, interfaces and actions") {
         const auto ifaces = nd::atspiInterfaces(info);
         CHECK(std::ranges::find(ifaces, std::string_view{"org.a11y.atspi.Action"}) != ifaces.end());
     }
+    SUBCASE("Edit is AT-SPI's \"edit\", after refresh") {
+        const auto got = nd::atspiActions(actions({AccessAction::Edit, AccessAction::Refresh}));
+        REQUIRE(got.size() == 2);
+        CHECK(got[0].name == "refresh");
+        CHECK(got[1].name == "edit");
+        CHECK(got[1].action == AccessAction::Edit);
+        AccessInfo info;
+        info.actions = actions({AccessAction::Edit});
+        const auto ifaces = nd::atspiInterfaces(info);
+        CHECK(std::ranges::find(ifaces, std::string_view{"org.a11y.atspi.Action"}) != ifaces.end());
+    }
+    SUBCASE("UIA has no pattern for Edit") {
+        AccessInfo info;
+        info.role = AccessRole::ListItem;
+        const nd::UiaPatterns without = nd::uiaPatterns(info);
+        info.actions = actions({AccessAction::Edit});
+        CHECK(nd::uiaPatterns(info) == without);
+    }
 }
 
 #ifdef WB_HAVE_ATSPI_CONSTANTS

@@ -437,6 +437,48 @@ TEST_CASE("UIA: names, control types and patterns of a dialog") {
     CHECK(slider.value() == doctest::Approx(6.0f));
 }
 
+TEST_CASE("UIA: LabeledBy is the label's provider") {
+    Rig r;
+    auto& slider = r.canvas.add<Slider>(0.0f, 10.0f, 5.0f);
+    auto& label = at(r.canvas.add<Label>("Volume"), 0, 40);
+    slider.setLabeledBy(&label);
+    r.activate();
+
+    auto root = r.root();
+    REQUIRE(root);
+    auto sl = r.child(root.p);
+    REQUIRE(sl);
+    auto text = r.child(sl.p, NavigateDirection_NextSibling);
+    REQUIRE(text);
+    {
+        VARIANT by = prop(sl.p, UIA_LabeledByPropertyId);
+        REQUIRE(by.vt == VT_UNKNOWN);
+        REQUIRE(by.punkVal != nullptr);
+        VARIANT name = prop(by.punkVal, UIA_NamePropertyId);
+        CHECK(bstrText(name) == L"Volume");
+        VariantClear(&name);
+        // The label's node, by its id.
+        VARIANT got = prop(by.punkVal, UIA_AutomationIdPropertyId), want = prop(text.p, UIA_AutomationIdPropertyId);
+        CHECK(bstrText(got) == bstrText(want));
+        VariantClear(&got);
+        VariantClear(&want);
+        // The variant holds the only reference.
+        by.punkVal->AddRef();
+        CHECK(by.punkVal->Release() == 1u);
+        VariantClear(&by);
+    }
+    // Empty for a node without a label, and for the slider once its label has no node.
+    CHECK(prop(text.p, UIA_LabeledByPropertyId).vt == VT_EMPTY);
+    CHECK(prop(root.p, UIA_LabeledByPropertyId).vt == VT_EMPTY);
+    label.setAccessibilityHidden(true);
+    r.frame();
+    r.frame();
+    CHECK(prop(sl.p, UIA_LabeledByPropertyId).vt == VT_EMPTY);
+    VARIANT name = prop(sl.p, UIA_NamePropertyId);
+    CHECK(bstrText(name) == L"Volume");
+    VariantClear(&name);
+}
+
 TEST_CASE("UIA: bounding rectangles are screen pixels at scale") {
     Rig r;
     r.win.setDpiScale(2.0f);

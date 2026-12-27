@@ -41,6 +41,8 @@ inline constexpr std::uint32_t kSetText = 0x200000;
 // "Refresh" whose id is this bit (unused by the legacy ACTION_* bits, and no resource id, so it
 // meets no standard action's id). WidgetBoxAccessibility.java adds it from this bit.
 inline constexpr std::uint32_t kRefresh = 0x40000000;
+// Edit, likewise: a custom action labelled "Edit".
+inline constexpr std::uint32_t kEdit = 0x20000000;
 }  // namespace android_action
 
 // View.NO_ID and AccessibilityNodeProvider.HOST_VIEW_ID: never a virtual id.
@@ -69,8 +71,9 @@ using wb::detail::shownTextActions;
 //   Activate CLICK; ShowMenu LONG_CLICK; Focus FOCUS; Increment and ScrollForward SCROLL_FORWARD;
 //   Decrement and ScrollBackward SCROLL_BACKWARD (a SeekBar's increment is a forward scroll);
 //   Expand EXPAND; Collapse COLLAPSE; Dismiss DISMISS; SetText SET_TEXT; SetSelection
-//   SET_SELECTION; Refresh android_action::kRefresh (a custom action). ACCESSIBILITY_FOCUS and CLEAR_ACCESSIBILITY_FOCUS are not included: the
-//   provider (Java) adds and handles them itself.
+//   SET_SELECTION; Refresh android_action::kRefresh and Edit android_action::kEdit (custom
+//   actions). ACCESSIBILITY_FOCUS and CLEAR_ACCESSIBILITY_FOCUS are not included: the provider
+//   (Java) adds and handles them itself.
 std::uint32_t androidActions(const AccessActions& a);
 
 // The AccessAction of an ACTION_* value, nullopt for one without (ACCESSIBILITY_FOCUS, COPY, ...).
@@ -181,7 +184,7 @@ struct ElementAction {
 std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element);
 
 // The UIAccessibilityCustomActions of a node with actions `a`: Expand "Expand", Collapse
-// "Collapse", ShowMenu "Menu" and Refresh "Refresh", in that order, those it has.
+// "Collapse", ShowMenu "Menu", Refresh "Refresh" and Edit "Edit", in that order, those it has.
 struct IosCustomAction {
     AccessAction action;
     std::string_view name;

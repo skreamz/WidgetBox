@@ -11,6 +11,7 @@
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/date_field.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
@@ -19,6 +20,7 @@
 #include "widgetbox/screen_stack.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_edit.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -156,6 +158,50 @@ TEST_CASE("the reference HUD allocates nothing with an active reader") {
     ctx.setAccessibilityBridge(nullptr);
 }
 
+// Each control's name is read from its label again on every describe, with reused storage: a
+// Label's text, an accessible name, a label() and a label without a name, whose control keeps
+// its own.
+TEST_CASE("a flush with linked labels and no change allocates nothing") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Linked labels", .size{800, 600}});
+    auto& col = win.root().add<wb::Column>();
+    auto& text = col.add<wb::Label>("A label text long enough to be on the heap");
+    auto& named = col.add<wb::Label>("Named");
+    named.setAccessibleName("An accessible name long enough to be on the heap");
+    auto& labelled = col.add<wb::Label>("Labelled");
+    labelled.setLabel("A widget label long enough to be on the heap");
+    auto& empty = col.add<wb::Label>("");
+    auto& a = col.add<wb::Slider>();
+    auto& b = col.add<wb::Slider>();
+    auto& c = col.add<wb::Slider>();
+    auto& d = col.add<wb::Checkbox>("A text of its own long enough to be on the heap");
+    a.setLabeledBy(&text);
+    b.setLabeledBy(&named);
+    c.setLabeledBy(&labelled);
+    d.setLabeledBy(&empty);
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    const std::size_t events = bridge.events;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 60; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(bridge.events == events);
+    wb::AccessTree& t = *ctx.accessibilityTree();
+    CHECK(t.node({a.serial(), 0})->info.name == text.text());
+    CHECK(t.node({b.serial(), 0})->info.name == "An accessible name long enough to be on the heap");
+    CHECK(t.node({c.serial(), 0})->info.name == "A widget label long enough to be on the heap");
+    CHECK(t.node({d.serial(), 0})->info.name == "A text of its own long enough to be on the heap");
+    ctx.setAccessibilityBridge(nullptr);
+}
+
 TEST_CASE("describing a widget with no overrides allocates nothing") {
     wb::Context ctx;
     auto& win = ctx.createWindow({.size{200, 100}});
@@ -195,6 +241,17 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     auto& bare = col.add<wb::TextEdit>(std::string(4000, 'y'));
     auto& barePop = win.overlay().add<wb::Popup>();
     barePop.add<wb::Label>("Inside too");
+    // DateFields, whose text fields are named after them: by a link, by a name and (one without
+    // either, with a tooltip to describe) by nothing; a popup is named after that last text field.
+    auto& title = col.add<wb::Label>("A label text long enough to be on the heap");
+    auto& linked = col.add<wb::DateField>();
+    linked.setLabeledBy(&title);
+    auto& named = col.add<wb::DateField>();
+    named.setAccessibleName("A date name long enough to be on the heap");
+    auto& unnamed = col.add<wb::DateField>();
+    unnamed.setTooltip("A tooltip long enough to need the heap for its characters");
+    auto& datePop = win.overlay().add<wb::Popup>();
+    datePop.add<wb::Label>("Inside the third");
     CountingBridge bridge;
     ctx.setAccessibilityBridge(&bridge);
     ctx.setScreenReaderActive(true);
@@ -204,6 +261,7 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
         ctx.render();
     };
     frame();
+    datePop.open(unnamed.textField());
     choice.open();
     pop.open(edit);
     barePop.open(bare);
@@ -211,6 +269,7 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     REQUIRE(choice.isOpen());
     REQUIRE(pop.isOpen());
     REQUIRE(barePop.isOpen());
+    REQUIRE(datePop.isOpen());
     wb::Popup* list = nullptr;
     for (const auto& c : win.overlay().children())
         if (auto* p = dynamic_cast<wb::Popup*>(c.get()); p && p->anchor() == &choice) list = p;
@@ -221,6 +280,9 @@ TEST_CASE("derived accessibility names allocate nothing on a repaint") {
     CHECK(listNode->info.name == "A dropdown name longer than twenty characters");
     CHECK(tree.node({stack.serial(), 0})->info.name == "Another top screen named by a long label too");
     CHECK(tree.node({pop.serial(), 0})->info.name == "An editor with a long accessible label");
+    CHECK(tree.node({linked.textField().serial(), 0})->info.name == title.text());
+    CHECK(tree.node({named.textField().serial(), 0})->info.name == "A date name long enough to be on the heap");
+    CHECK(tree.node({datePop.serial(), 0})->info.name == "Date");
     const std::size_t before = wb::test::allocations();
     for (int i = 0; i < 60; ++i) frame();
     const std::size_t after = wb::test::allocations();

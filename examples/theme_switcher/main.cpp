@@ -99,8 +99,7 @@ wb::Panel& addSample(wb::Widget& samples, const char* name, const wb::ImageAsset
     auto& valueLabel = fields.add<wb::DragLabel>("Value");
     auto& number = fields.add<wb::NumberField>(0.5);
     number.setRange(0, 1).setDecimals(2).setTooltip("NumberField");
-    valueLabel.setTarget(&number);
-    number.setAccessibleName("Value");
+    valueLabel.setTarget(&number);  // names it for screen readers too
     auto& quality = fields.add<wb::ComboBox>(std::vector<std::string>{"Low", "Medium", "High"}, "Medium");
     quality.setTooltip("ComboBox").layout().stretch = 1;
     quality.setAccessibleName("Quality");

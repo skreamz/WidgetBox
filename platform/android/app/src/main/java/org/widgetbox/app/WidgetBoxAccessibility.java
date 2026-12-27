@@ -48,7 +48,8 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
     static final int N_SELECTION_START = 12;
     static final int N_SELECTION_END = 13;
     static final int N_LIVE = 14;
-    static final int N_SIZE = 15;
+    static final int N_LABELED_BY = 15;
+    static final int N_SIZE = 16;
 
     // Its flags (android_flag).
     static final int F_DISABLED = 1;
@@ -120,6 +121,9 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         int[] children = WidgetBoxNative.a11yChildren(ptr, virtualViewId);
         if (children != null)
             for (int c : children) info.addChild(mHost, c);
+
+        // The label that names it (Widget::setLabeledBy), another virtual view.
+        if (n[N_LABELED_BY] != HOST_VIEW_ID) info.setLabeledBy(mHost, n[N_LABELED_BY]);
 
         // Texts: an editable field's text is its value, and its name the hint; an image's name is
         // its content description; any other node's text is its name, and its value the state
@@ -201,15 +205,18 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         return info;
     }
 
-    // Refresh (android_action::kRefresh): no standard action has it, so it is a custom one whose
-    // id is that bit; performAction hands the id to the native side like any other.
+    // Refresh and Edit (android_action::kRefresh and kEdit): no standard action has them, so each is
+    // a custom one whose id is that bit; performAction hands the id to the native side like any other.
     static final int ACTION_REFRESH = 0x40000000;
     private static final AccessibilityAction REFRESH = new AccessibilityAction(ACTION_REFRESH, "Refresh");
+    static final int ACTION_EDIT = 0x20000000;
+    private static final AccessibilityAction EDIT = new AccessibilityAction(ACTION_EDIT, "Edit");
 
     // The AccessibilityAction of an ACTION_* bit the native side gives (androidActions).
     private static AccessibilityAction standardAction(int bit) {
         switch (bit) {
             case ACTION_REFRESH: return REFRESH;
+            case ACTION_EDIT: return EDIT;
             case AccessibilityNodeInfo.ACTION_FOCUS: return AccessibilityAction.ACTION_FOCUS;
             case AccessibilityNodeInfo.ACTION_CLICK: return AccessibilityAction.ACTION_CLICK;
             case AccessibilityNodeInfo.ACTION_LONG_CLICK: return AccessibilityAction.ACTION_LONG_CLICK;

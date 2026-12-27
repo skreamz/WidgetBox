@@ -1,5 +1,6 @@
-// The inventory's --exit runs (see main.cpp's header): queued input at even steps of the frames,
-// resizes, and the checks after each step and at the end. State checks only, never pixels.
+// The inventory's --exit runs (see main.cpp's header): a wb::TestDriver plays at even steps of the
+// frames, the window is resized, and each step and the end are checked. State checks only, never
+// pixels.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -13,66 +14,21 @@
 #include <widgetbox/context.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/sdl3.hpp>
+#include <widgetbox/test_driver.hpp>
 #include <widgetbox/theme.hpp>
 
 #include "screen.hpp"
 
 namespace inventory::gui {
 
-// --- Input ---------------------------------------------------------------------------------
+namespace {
 
-void Screen::pointer(wb::PointerAction a, wb::Vec2 p, int button, double dt) {
-    // Queued positions are platform logical units: layout units times the UI zoom.
-    const float s = ctx_.userScale();
-    ctx_.queueEvent(win_.id(), wb::PointerEvent{.action = a, .pos = {p.x * s, p.y * s}, .button = button});
-    ctx_.update(dt);
-}
+// Context time only (the effects follow the frames): for the sort list to open and close and a
+// tooltip to fade, and for the window's tooltips (hover and focus) to show.
+constexpr double kSettle = 0.3;
+constexpr double kTooltipWait = wb::Window::kTooltipDelay + 0.05;
 
-void Screen::click(wb::Vec2 p, int button) {
-    pointer(wb::PointerAction::Down, p, button);
-    pointer(wb::PointerAction::Up, p, button);
-}
-
-void Screen::drag(const wb::Widget& from, const wb::Widget& to) {
-    const wb::Vec2 a = centreOf(from.bounds()), b = centreOf(to.bounds());
-    pointer(wb::PointerAction::Down, a, 0, 0.016);
-    constexpr int kSteps = 10;
-    for (int i = 1; i <= kSteps; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(kSteps);
-        pointer(wb::PointerAction::Move, {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}, 0, 0.016);
-    }
-    pointer(wb::PointerAction::Up, b, 0, 0.016);
-    settle();
-}
-
-void Screen::key(wb::Key k, wb::Modifiers mods) {
-    ctx_.queueEvent(win_.id(), wb::KeyEvent{k, true, false, mods});
-    ctx_.update(0);
-    ctx_.queueEvent(win_.id(), wb::KeyEvent{k, false, false, mods});
-    ctx_.update(0);
-}
-
-void Screen::pad(wb::GamepadButton b) {
-    ctx_.queueEvent(win_.id(), wb::GamepadEvent{b, true, 0});
-    ctx_.update(0);
-    ctx_.queueEvent(win_.id(), wb::GamepadEvent{b, false, 0});
-    ctx_.update(0);
-}
-
-void Screen::type(std::string text) {
-    ctx_.queueEvent(win_.id(), wb::TextInputEvent{std::move(text)});
-    ctx_.update(0);
-}
-
-void Screen::settle() {
-    // Context time only (the effects follow the frames): lets popups and transitions finish.
-    ctx_.update(0.3);
-}
-
-void Screen::waitForTooltip() {
-    // The window's tooltips (hover and focus) show after Window::kTooltipDelay.
-    ctx_.update(wb::Window::kTooltipDelay + 0.05);
-}
+}  // namespace
 
 void Screen::resizeWindow(wb::Size s) { win_.setWindowSize(s); }
 
@@ -292,12 +248,12 @@ std::string Screen::checkFit() const {
 
 // --- The runs ------------------------------------------------------------------------------
 
-std::vector<Step> Screen::tour() {
+std::vector<Step> Screen::tour(wb::TestDriver& ui) {
     std::vector<Step> s;
-    s.push_back({"drag to the main hand", [this] {
+    s.push_back({"drag to the main hand", [this, &ui] {
                      const std::size_t cell = cellOf(kTooltipItem);
                      const Item* worn = inv_.equipped(Slot::MainHand);
-                     drag(*bag_[cell], *equip_[static_cast<std::size_t>(Slot::MainHand)]);
+                     ui.drag(*bag_[cell], *equip_[static_cast<std::size_t>(Slot::MainHand)]);
                      const Item* now = inv_.equipped(Slot::MainHand);
                      if (!now || now->name != kTooltipItem) return std::string("the sword did not reach the main hand");
                      if (inv_.itemAt(Loc::bag(cell)) != worn) return std::string("the worn sword did not swap into its cell");
@@ -307,10 +263,10 @@ std::vector<Step> Screen::tour() {
                      if (std::string why = checkSheet(); !why.empty()) return why;
                      return checkSlots();
                  }});
-    s.push_back({"drag the helm to the bag", [this] {
+    s.push_back({"drag the helm to the bag", [this, &ui] {
                      const Item* helm = inv_.equipped(Slot::Head);
                      const std::size_t free = *inv_.firstFreeCell();
-                     drag(*equip_[static_cast<std::size_t>(Slot::Head)], *bag_[free]);
+                     ui.drag(*equip_[static_cast<std::size_t>(Slot::Head)], *bag_[free]);
                      if (inv_.equipped(Slot::Head) || inv_.itemAt(Loc::bag(free)) != helm)
                          return std::string("the helm did not move to the free cell");
                      if (equip_[static_cast<std::size_t>(Slot::Head)]->icon().texture() != art_.glyph(Slot::Head))
@@ -318,11 +274,11 @@ std::vector<Step> Screen::tour() {
                      if (std::string why = checkSheet(); !why.empty()) return why;
                      return checkSlots();
                  }});
-    s.push_back({"drag to the bin", [this] {
+    s.push_back({"drag to the bin", [this, &ui] {
                      const std::size_t cell = cellOf("Copper Signet");
                      const std::size_t before = inv_.itemTotal();
                      const std::int64_t gold = gold_;
-                     drag(*bag_[cell], *bin_);
+                     ui.drag(*bag_[cell], *bin_);
                      if (inv_.itemAt(Loc::bag(cell))) return std::string("the ring is still in the bag");
                      if (inv_.itemTotal() + 1 != before || salvaged_ != 1) return std::string("the salvage lost count");
                      if (gold_ != gold + catalogue()[itemIndex("Copper Signet")].value)
@@ -330,69 +286,69 @@ std::vector<Step> Screen::tour() {
                      if (!dissolve_) return std::string("the bin does not dissolve the item");
                      return checkSheet();
                  }});
-    s.push_back({"keyboard", [this] {
-                     click(*bag_[0]);
+    s.push_back({"keyboard", [this, &ui] {
+                     ui.click(*bag_[0]);
                      if (focus_ != bag_[0]) return std::string("a click did not focus the cell");
                      if (inv_.itemAt(Loc::bag(0))->name != "Hollowmere Staff")
                          return std::string("a single click acted on the item");
-                     key(wb::Key::Right);
-                     key(wb::Key::Down);
+                     ui.key(wb::Key::Right);
+                     ui.key(wb::Key::Down);
                      const std::size_t below = 1 + static_cast<std::size_t>(grid_->columns());
                      if (focus_ != bag_[below]) return std::string("Right and Down did not move along the bag");
-                     waitForTooltip();
+                     ui.wait(kTooltipWait);
                      if (std::string why = checkTip(*bag_[below]); !why.empty())
                          return "the tooltip did not follow the keyboard: " + why;
                      const Item* ring = inv_.itemAt(Loc::bag(below));
                      if (!ring || ring->kind != Kind::Ring) return std::string("the cell below is not the ring");
-                     key(wb::Key::Enter);
+                     ui.key(wb::Key::Enter);
                      if (inv_.equipped(Slot::Ring2) != ring || inv_.itemAt(Loc::bag(below)))
                          return std::string("Enter did not wear the ring in the free ring slot");
                      return checkSlots();
                  }});
-    s.push_back({"gamepad", [this] {
+    s.push_back({"gamepad", [this, &ui] {
                      if (dissolve_) return std::string("the bin's dissolve did not end");
                      if (bin_->icon().texture() != art_.id("inv/bin")) return std::string("the bin did not go back to its brazier");
-                     pad(wb::GamepadButton::DPadLeft);
+                     ui.pad(wb::GamepadButton::DPadLeft);
                      const std::size_t cell = static_cast<std::size_t>(grid_->columns());
                      if (focus_ != bag_[cell]) return std::string("D-pad left did not move to the next cell");
                      if (ctx_.inputFamily() == wb::InputFamily::KeyboardMouse || prompts_[0]->shownFamily() != ctx_.inputFamily())
                          return std::string("the prompts did not switch to the pad");
-                     waitForTooltip();
+                     ui.wait(kTooltipWait);
                      if (std::string why = checkTip(*bag_[cell]); !why.empty()) return "the pad's card: " + why;
                      const Item* shiv = inv_.itemAt(Loc::bag(cell));
                      const Item* sword = inv_.equipped(Slot::MainHand);
-                     pad(wb::GamepadButton::A);
+                     ui.pad(wb::GamepadButton::A);
                      if (inv_.equipped(Slot::MainHand) != shiv || inv_.itemAt(Loc::bag(cell)) != sword)
                          return std::string("A did not equip the dagger");
                      // The open card now shows the sword that came back to the cell (refreshTooltip).
                      if (std::string why = checkTip(*bag_[cell]); !why.empty()) return "after A, the card: " + why;
                      if (primary_->label() != "Equip") return std::string("the prompt does not read Equip");
-                     pad(wb::GamepadButton::A);
+                     ui.pad(wb::GamepadButton::A);
                      if (inv_.equipped(Slot::MainHand) != sword) return std::string("A did not equip the sword back");
                      const std::int64_t gold = gold_;
-                     pad(wb::GamepadButton::X);
+                     ui.pad(wb::GamepadButton::X);
                      if (inv_.itemAt(Loc::bag(cell)) || gold_ != gold + shiv->value)
                          return std::string("X did not salvage the dagger");
                      return checkSlots();
                  }});
-    s.push_back({"category tabs", [this] {
-                     click(centreOf(tabs_->tabRect(1)));
+    s.push_back({"category tabs", [this, &ui] {
+                     ui.click(ui.find("Weapons", wb::AccessRole::Tab));
                      if (category_ != Category::Weapons) return std::string("a click on Weapons did not filter");
                      if (std::string why = checkSlots(); !why.empty()) return why;
-                     pad(wb::GamepadButton::RightShoulder);
+                     ui.pad(wb::GamepadButton::RightShoulder);
                      if (category_ != Category::Armour || tabs_->current() != std::optional<std::size_t>(2))
                          return std::string("RB did not move to Armour");
                      if (std::string why = checkSlots(); !why.empty()) return why;
-                     pad(wb::GamepadButton::LeftShoulder);
-                     pad(wb::GamepadButton::LeftShoulder);
+                     ui.pad(wb::GamepadButton::LeftShoulder);
+                     ui.pad(wb::GamepadButton::LeftShoulder);
                      if (category_ != Category::All) return std::string("LB did not go back to All");
                      return checkLayout();
                  }});
-    s.push_back({"search", [this] {
-                     click(*search_);
+    s.push_back({"search", [this, &ui] {
+                     ui.click(*search_);
                      if (search_->textInputOptions().kind != wb::TextInputKind::Search)
                          return std::string("the search field does not ask for a search keyboard");
-                     type("ring");
+                     ui.type("ring");
                      if (query_ != "ring") return "the search reads '" + query_ + "'";
                      std::size_t hits = 0;
                      for (std::size_t i = 0; i < kBagSlots; ++i)
@@ -401,58 +357,57 @@ std::vector<Step> Screen::tour() {
                      if (matchCount_->text().rfind(std::to_string(hits) + " of ", 0) != 0)
                          return "the match count reads '" + matchCount_->text() + "'";
                      if (std::string why = checkSlots(); !why.empty()) return why;
-                     for (int i = 0; i < 4; ++i) key(wb::Key::Backspace);
+                     for (int i = 0; i < 4; ++i) ui.key(wb::Key::Backspace);
                      if (!query_.empty()) return std::string("Backspace did not clear the search");
                      return checkSlots();
                  }});
-    s.push_back({"sort", [this] {
-                     click(*bag_[0]);
+    s.push_back({"sort", [this, &ui] {
+                     ui.click(*bag_[0]);
                      const std::size_t total = inv_.itemTotal();
-                     pad(wb::GamepadButton::Y);
+                     ui.pad(wb::GamepadButton::Y);
                      if (!inv_.sortedBy(SortKey::Rarity) || sort_->selected() != std::optional<std::size_t>(0))
                          return std::string("Y did not sort by rarity");
-                     click(*sort_);
-                     settle();
-                     key(wb::Key::Down);  // into the open list, at the selected entry
-                     key(wb::Key::Down);
-                     key(wb::Key::Down);
-                     key(wb::Key::Enter);
-                     settle();
+                     ui.click(*sort_);
+                     ui.wait(kSettle);
+                     ui.key(wb::Key::Down);  // into the open list, at the selected entry
+                     ui.key(wb::Key::Down);
+                     ui.key(wb::Key::Down);
+                     ui.key(wb::Key::Enter);
+                     ui.wait(kSettle);
                      if (!inv_.sortedBy(SortKey::Name) || sort_->selected() != std::optional<std::size_t>(2))
                          return std::string("the sort list did not sort by name");
                      if (inv_.itemTotal() != total) return std::string("sorting lost items");
                      return checkSlots();
                  }});
-    s.push_back({"use a potion", [this] {
+    s.push_back({"use a potion", [this, &ui] {
                      const std::size_t cell = cellOf("Draught of Mending");
                      const int count = inv_.at(Loc::bag(cell))->count, health = vitals_.health;
                      const int maxHealth = derive(hero(), inv_.equippedStats()).maxHealth;
-                     click(centreOf(bag_[cell]->bounds()), 2);
+                     ui.rightClick(*bag_[cell]);
                      if (inv_.at(Loc::bag(cell))->count != count - 1) return std::string("a right click did not use the potion");
                      if (vitals_.health != std::min(health + 180, maxHealth)) return std::string("the potion did not heal");
                      return checkSheet();
                  }});
-    s.push_back({"double click a potion", [this] {
+    s.push_back({"double click a potion", [this, &ui] {
                      // The second click of a double click uses one; neither click acts on its own.
                      const std::size_t cell = cellOf("Draught of Mending");
                      const int count = inv_.at(Loc::bag(cell))->count;
-                     click(*bag_[cell]);
-                     click(*bag_[cell]);
+                     ui.doubleClick(*bag_[cell]);
                      if (inv_.at(Loc::bag(cell))->count != count - 1)
                          return std::string("a double click did not use exactly one potion");
                      return checkSheet();
                  }});
-    s.push_back({"hover tooltip", [this] {
+    s.push_back({"hover tooltip", [this, &ui] {
                      const std::size_t cell = cellOf("Scaleguard Cuirass");
-                     pointer(wb::PointerAction::Move, centreOf(bag_[cell]->bounds()));
-                     waitForTooltip();
+                     ui.hover(*bag_[cell]);
+                     ui.wait(kTooltipWait);
                      if (std::string why = checkTip(*bag_[cell]); !why.empty()) return why;
                      const wb::Label* armour = tipLines_[0].delta;
                      if (!armour || armour->text() != "+26")
                          return "the armour change reads " + (armour ? armour->text() : std::string());
                      if (std::string why = checkFit(); !why.empty()) return why;
-                     pointer(wb::PointerAction::Move, centreOf(heroName_->bounds()));
-                     settle();
+                     ui.hover(*heroName_);
+                     ui.wait(kSettle);
                      if (tipOpen()) return std::string("the tooltip stayed open off the slot");
                      resizeWindow({1000, 720});
                      return std::string();
@@ -470,20 +425,20 @@ std::vector<Step> Screen::tour() {
     return s;
 }
 
-std::vector<Step> Screen::padRun() {
+std::vector<Step> Screen::padRun(wb::TestDriver& ui) {
     std::vector<Step> s;
-    s.push_back({"pad navigation", [this] {
+    s.push_back({"pad navigation", [this, &ui] {
                      const std::size_t from = cellOf("Wyrmtooth Cleaver");
-                     pad(wb::GamepadButton::DPadRight);
+                     ui.pad(wb::GamepadButton::DPadRight);
                      if (focus_ != bag_[from + 1]) return std::string("D-pad right did not move the cursor");
-                     waitForTooltip();
+                     ui.wait(kTooltipWait);
                      if (std::string why = checkTip(*bag_[from + 1]); !why.empty()) return why;
                      const Item* ring = inv_.itemAt(Loc::bag(from + 1));
-                     pad(wb::GamepadButton::A);
+                     ui.pad(wb::GamepadButton::A);
                      if (inv_.equipped(Slot::Ring2) != ring) return std::string("A did not wear the ring");
-                     pad(wb::GamepadButton::RightShoulder);
+                     ui.pad(wb::GamepadButton::RightShoulder);
                      if (category_ != Category::Weapons) return std::string("RB did not filter to weapons");
-                     pad(wb::GamepadButton::Y);
+                     ui.pad(wb::GamepadButton::Y);
                      if (!inv_.sortedBy(SortKey::Rarity)) return std::string("Y did not sort");
                      if (std::string why = checkSlots(); !why.empty()) return why;
                      return checkLayout();
@@ -491,7 +446,7 @@ std::vector<Step> Screen::padRun() {
     return s;
 }
 
-std::vector<Step> Screen::script() {
+std::vector<Step> Screen::script(wb::TestDriver& ui) {
     std::vector<Step> s;
     s.push_back({"opening", [this] {
                      if (std::string why = checkOpening(); !why.empty()) return why;
@@ -512,9 +467,9 @@ std::vector<Step> Screen::script() {
         return s;
     }
     if (opts_.pad) {
-        for (Step& st : padRun()) s.push_back(std::move(st));
+        for (Step& st : padRun(ui)) s.push_back(std::move(st));
     } else if (!opts_.tooltip) {
-        for (Step& st : tour()) s.push_back(std::move(st));
+        for (Step& st : tour(ui)) s.push_back(std::move(st));
         return s;
     }
     // --tooltip and --pad: the card also fits a compact window.

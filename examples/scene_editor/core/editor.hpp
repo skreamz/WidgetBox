@@ -213,7 +213,8 @@ private:
 /// Button dragged from the Palette onto the canvas, moved, undone and redone, its text set in
 /// the Inspector, the looks, Play mode and a click, a broken and a fixed skin, and a save, New
 /// and open that round-trip the file (written in `tmpDir`). Prints each step to stdout and each
-/// failed check to stderr; 0 when every check passed.
-int runTour(Editor& editor, wb::Context& ctx, std::string tmpDir);
+/// failed check to stderr, and what a user could not do (a TestDriverError, which ends the tour);
+/// 0 when every check passed.
+int runTour(Editor& editor, std::string tmpDir);
 
 }  // namespace scene_editor

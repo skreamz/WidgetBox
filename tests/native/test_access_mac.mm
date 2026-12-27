@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
@@ -353,6 +354,78 @@ TEST_CASE("macOS: press, increment and values") {
   CHECK_FALSE([sl isAccessibilitySelectorAllowed:@selector(accessibilityPerformShowMenu)]);
   CHECK_FALSE([sl accessibilityPerformShowMenu]);
   CHECK_FALSE([ok accessibilityPerformCancel]);
+}
+
+TEST_CASE("macOS: Refresh and Edit are custom actions, in that order") {
+  struct Actor : Probe {
+    using Probe::Probe;
+    std::vector<wb::AccessAction> done;
+
+  protected:
+    bool performAccessibilityAction(wb::AccessAction action, const wb::AccessArgs&) override {
+      done.push_back(action);
+      return true;
+    }
+  };
+  Rig r;
+  auto& both = r.canvas.add<Actor>(wb::AccessRole::Group, "Both", wb::Size{40, 10});
+  both.accessActions.add(wb::AccessAction::Edit);
+  both.accessActions.add(wb::AccessAction::Refresh);
+  auto& edit = at(r.canvas.add<Actor>(wb::AccessRole::Group, "Edit only", wb::Size{40, 10}), 0, 40);
+  edit.accessActions.add(wb::AccessAction::Edit);
+  auto& none = at(r.canvas.add<Actor>(wb::AccessRole::Group, "None", wb::Size{40, 10}), 0, 80);
+  none.accessActions.add(wb::AccessAction::Focus);
+  r.activate();
+
+  REQUIRE(r.elements().count == 3);
+  NSArray<NSAccessibilityCustomAction*>* two = [r.element(0) accessibilityCustomActions];
+  REQUIRE(two.count == 2);
+  CHECK([two[0].name isEqualToString:@"Refresh"]);
+  CHECK([two[1].name isEqualToString:@"Edit"]);
+  NSArray<NSAccessibilityCustomAction*>* one = [r.element(1) accessibilityCustomActions];
+  REQUIRE(one.count == 1);
+  CHECK([one[0].name isEqualToString:@"Edit"]);
+  CHECK(([r.element(2) accessibilityCustomActions] == nil));
+
+  // Each runs its own action, at the next update.
+  CHECK(two[1].handler());
+  CHECK(two[0].handler());
+  CHECK(both.done.empty());
+  r.frame();
+  CHECK((both.done == std::vector<wb::AccessAction>{wb::AccessAction::Edit, wb::AccessAction::Refresh}));
+  CHECK(edit.done.empty());
+}
+
+TEST_CASE("macOS: the title element is the label's") {
+  Rig r;
+  auto& slider = r.canvas.add<wb::Slider>(0.0f, 10.0f, 5.0f);
+  auto& label = at(r.canvas.add<wb::Label>("Volume"), 0, 40);
+  wb::Window& other = r.ctx.createWindow({.title = "Other", .size{200, 100}});
+  auto& away = other.root().add<wb::Label>("Elsewhere");
+  slider.setLabeledBy(&label);
+  r.activate();
+
+  REQUIRE(r.elements().count == 2);
+  NSAccessibilityElement* sl = r.element(0);
+  NSAccessibilityElement* text = r.element(1);
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Volume"]);
+  CHECK(([sl accessibilityTitleUIElement] == text));
+  CHECK(([text accessibilityTitleUIElement] == nil));
+
+  // A label with no node, in another window, or that is the window's root: the name only.
+  label.setAccessibilityHidden(true);
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Volume"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
+  slider.setLabeledBy(&away);
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Elsewhere"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
+  r.win.root().setLabel("Everything");
+  slider.setLabeledBy(&r.win.root());
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Everything"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
 }
 
 TEST_CASE("macOS: checked and expanded state changes reach the elements") {

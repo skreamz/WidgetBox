@@ -16,7 +16,8 @@
 //   - A text node (uiaPatterns(info).text) has the TextPattern: UiaTextRange objects over the
 //     node's value, whose endpoints are UTF-8 byte offsets (access_text's units do the stepping).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard. Nor has
-// Refresh (UIA has no custom actions); a pull to refresh is a touch gesture there.
+// Refresh (UIA has no custom actions); a pull to refresh is a touch gesture there. Nor has Edit: a
+// row or cell is edited through the ValuePattern (SetText).
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -643,6 +644,13 @@ public:
         case UIA_IsDialogPropertyId: setBool(ret, info.role == AccessRole::Dialog); break;
         case UIA_LiveSettingPropertyId: setInt(ret, uiaLiveSetting(info.live)); break;
         case UIA_AutomationIdPropertyId: setString(ret, "wb-" + std::to_string(n.id)); break;
+        case UIA_LabeledByPropertyId:
+            if (n.labeledBy >= 0)
+                if (IRawElementProviderSimple* label = simpleOf(providerFor(*f.snap, n.labeledBy))) {
+                    ret->vt = VT_UNKNOWN;
+                    ret->punkVal = label;  // the variant takes providerFor's reference
+                }
+            break;
         default: break;
         }
         return S_OK;

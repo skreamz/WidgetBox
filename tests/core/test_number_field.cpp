@@ -910,3 +910,72 @@ TEST_CASE("a NumberField asks for a numeric keypad when its values cannot be neg
     REQUIRE(f.platform.textInputOptions.size() == 3);
     CHECK(f.platform.textInputOptions.back()->kind == wb::TextInputKind::Text);
 }
+
+TEST_CASE("a double click on a NumberField follows the click count") {
+    Fixture f;
+    f.nf.setValue(42);
+    f.ctx.update(0);
+    const auto press = [&](int clicks) {
+        const wb::Vec2 p{f.nf.bounds().x + 8 + 8.4f + 1, f.at().y};
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0, 0, clicks});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p});
+        f.ctx.update(0);
+    };
+    press(1);  // takes focus and selects all, for typing over
+    CHECK(f.nf.selectedText() == "42");
+    press(2);  // the word under it: the number again, not a caret in it
+    CHECK(f.nf.selectedText() == "42");
+    press(1);
+    press(1);
+    CHECK(f.nf.selectedText().empty());
+    CHECK(f.nf.caret() == 1);
+    CHECK(f.nf.value() == 42);
+}
+
+TEST_CASE("a double click on a NumberField without focus keeps the whole number selected") {
+    for (const double v : {-12.5, 1234.5}) {
+        CAPTURE(v);
+        Fixture f;
+        f.nf.setValue(v);
+        f.ctx.update(0);
+        const std::string all = f.nf.text(), word = v < 0 ? "12" : "1234";
+        // On the second character. 0: the window counts.
+        const wb::Vec2 at{f.nf.bounds().x + 8 + 8.4f + 1, f.at().y};
+        const auto press = [&](int clicks, wb::Vec2 p) {
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, p, 0, 0, clicks});
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, p});
+            f.ctx.update(0);
+        };
+        SUBCASE("without focus") {
+            press(0, at);
+            press(0, at);
+            CHECK(f.nf.selectedText() == all);
+            press(0, at);  // a third press places the caret, a fourth selects the word
+            CHECK(f.nf.selectedText().empty());
+            press(0, at);
+            CHECK(f.nf.selectedText() == word);
+        }
+        SUBCASE("a drag with its second press keeps it") {
+            press(1, at);
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, at, 0, 0, 2});
+            const wb::Vec2 away = at + wb::Vec2{20, 0};
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, away});
+            f.ctx.update(0);
+            CHECK(f.nf.selectedText() == all);
+            CHECK(f.nf.value() == v);
+        }
+        SUBCASE("with focus") {
+            press(1, at);
+            f.ctx.update(1);
+            press(1, at);
+            CHECK(f.nf.selectedText().empty());
+            press(2, at);
+            CHECK(f.nf.selectedText() == word);
+        }
+        SUBCASE("the second press far from the first") {
+            press(1, at);
+            press(2, at + wb::Vec2{12, 0});
+            CHECK(f.nf.selectedText().empty());
+        }
+    }
+}
