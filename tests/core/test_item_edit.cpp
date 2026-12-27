@@ -1995,7 +1995,7 @@ struct ReadTree : Fixture<wb::TreeView> {
     static constexpr std::size_t kColumn = 0;
     struct Store : wb::TreeStore {
         bool can = true;
-        bool canEdit(ItemKey item, std::size_t column) const override { return can && TreeStore::canEdit(item, column); }
+        bool canEdit(ItemKey item, std::size_t col) const override { return can && TreeStore::canEdit(item, col); }
     };
     std::shared_ptr<Store> model = std::make_shared<Store>();
     bool& can = model->can;
