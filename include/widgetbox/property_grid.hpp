@@ -23,6 +23,7 @@
 #include "widgetbox/backend.hpp"
 #include "widgetbox/property.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -47,9 +48,19 @@ class UndoCommand;
 class UndoStack;
 enum class TimerId : std::uint64_t;
 namespace detail {
+class OwnTextList;
 class PropertyEditorAccess;
 class PropertyUndoCommand;
+struct PropertyElementDesc;
 struct PropertyElementDrag;
+/// @cond WB_INTERNAL
+/// Why a row shows no value, worded when it is shown (propertyErrorText).
+struct PropertyError {
+    StringId text;
+    std::string what{};  ///< an exception's own message
+    bool operator==(const PropertyError&) const = default;
+};
+/// @endcond
 }  // namespace detail
 
 /// How an editor talks to its row: the values of the row's property and the edit transaction.
@@ -187,7 +198,7 @@ private:
     std::shared_ptr<const PropertyDesc> desc_;
     /// The cached values (one per object), the read error and whether they differ.
     std::vector<PropertyValue> values_;
-    std::optional<std::string> error_;
+    std::optional<detail::PropertyError> error_;
     bool mixed_ = false;
     /// The refused value's message, while shown.
     std::optional<std::string> refusal_;
@@ -345,6 +356,8 @@ private:
     Label* name_ = nullptr;
     Widget* editor_ = nullptr;
     Label* note_ = nullptr;   ///< "No editor for '<key>'", or the depth limit's ellipsis
+    std::function<std::string(const Strings&)> noteText_;  ///< words note_ (empty: the ellipsis)
+    std::unique_ptr<detail::OwnTextList> editorNames_;     ///< the names given to the editor's parts
     Label* error_ = nullptr;  ///< "Error: <what>"
     Label* refusal_ = nullptr;  ///< a refused edit's message, under the value column
     std::string markedReason_;  ///< the refusal message last given the editor as invalid reason
@@ -358,7 +371,7 @@ private:
     std::vector<std::size_t> builtSizes_;
     /// sizes_ were read by the running refresh or build (the other one reads them no more).
     bool sizesFresh_ = false;
-    std::vector<std::shared_ptr<const PropertyDesc>> elems_;
+    std::vector<std::shared_ptr<detail::PropertyElementDesc>> elems_;
     /// An array element's index.
     std::optional<std::size_t> elementIndex_;
     /// An element row's array row (its parent row, an Array), set by each reconcile.
@@ -367,7 +380,7 @@ private:
     /// Object rows: the children read when the row was expanded (or searched).
     std::shared_ptr<const std::vector<PropertyDesc>> kids_;
     bool kidsRead_ = false;
-    std::optional<std::string> kidsError_;
+    std::optional<detail::PropertyError> kidsError_;
     bool shownExpanded_ = false;
     /// The value acceptDrop answered for the drag over the row, and the tag the row had before
     /// the drop highlight replaced it.
@@ -435,6 +448,8 @@ private:
 
 /// The inspector (typeName "PropertyGrid", Role::PropertyGrid): a search TextField (placeholder
 /// "Search", TextInputKind::Search; setSearchVisible, default shown) above a ScrollArea of category headers and rows.
+/// The library's texts quoted here and the menus' are the English of Context::strings; they follow
+/// it while the grid shows. An undo entry keeps the name it was made with.
 ///
 /// Rows: setProperties(set) shows set.properties. Categories (meta.category) are listed in the
 /// order they first appear, the properties without one above every header; setCategoriesShown(
@@ -752,6 +767,8 @@ public:
 protected:
     void afterLayout() override;
     void windowChanged(Window* old) override;
+    void stringsChanged() override;
+    /// The names here are the English of Context::strings.
     /// Accessibility: a Group named label(), else "Properties"; its scrolling area is named
     /// "Properties" too, and each row's editor is named after the row (a vector's fields after
     /// the row and their component labels) unless the editor names itself.
@@ -885,6 +902,11 @@ private:
     void showArrayCount(PropertyRow& row);
     /// Shows the row's read error, or its children's: true when one shows (no user code).
     bool showError(PropertyRow& row);
+    /// The library's own texts in the grid, its rows and footers, from Context::strings (no user
+    /// code). The rows shown under a filter stay until the next change of the rows.
+    void refreshTexts();
+    void refreshRowTexts(PropertyRow& row);
+    void refreshFooterText(const Path& path);
     /// Rebuilds the element rows of the shown arrays whose sizes changed since they were built.
     /// False when the grid went away.
     bool rebuildResizedArrays();
@@ -916,6 +938,7 @@ private:
     std::shared_ptr<FileSystem> fs_;
     TextField* search_ = nullptr;
     ScrollArea* area_ = nullptr;
+    std::shared_ptr<const Strings> textsFrom_;  ///< the strings the shown texts were made from
     std::map<Path, PropertyRow*> rows_;
     std::map<std::string, PropertyCategory*, std::less<>> categories_;
     std::set<Path> expanded_;
@@ -934,8 +957,8 @@ private:
     struct KidsRead {
         std::shared_ptr<const std::vector<PropertyDesc>> kids;
         std::vector<std::size_t> sizes;
-        std::vector<std::shared_ptr<const PropertyDesc>> elems;
-        std::optional<std::string> error;
+        std::vector<std::shared_ptr<detail::PropertyElementDesc>> elems;
+        std::optional<detail::PropertyError> error;
     };
     std::size_t searchVisited_ = 0;
     std::map<Path, KidsRead> filterKids_;

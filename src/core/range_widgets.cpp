@@ -4,8 +4,10 @@
 #include <optional>
 #include <string>
 
+#include "access_format.hpp"
 #include "hold_hook.hpp"
 #include "number_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -370,12 +372,11 @@ bool Slider::performAccessibilityAction(AccessAction action, const AccessArgs& a
 void ProgressBar::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (indeterminate_) {
-        out.value = "busy";
+        out.value = detail::stringsOf(*this).get(StringId::ProgressBusy);
         return;
     }
     out.range = AccessRange{0, 1, value_, 0};
-    out.value = std::to_string(static_cast<int>(std::lround(value_ * 100.f)));
-    out.value += '%';
+    detail::percentText(out.value, detail::stringsOf(*this), static_cast<int>(std::lround(value_ * 100.f)));
 }
 
 }  // namespace wb

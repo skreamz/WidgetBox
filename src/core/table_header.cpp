@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "hold_hook.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -93,8 +94,9 @@ void TableHeader::describeAccessibilityPart(int index, AccessInfo& out) const {
     out.columnIndex = index;
     out.states.disabled = !enabled();
     if (t.sortColumn() == column) {
-        if (t.sortOrder() == SortOrder::Ascending) out.value = "ascending";
-        else if (t.sortOrder() == SortOrder::Descending) out.value = "descending";
+        if (t.sortOrder() == SortOrder::Ascending) out.value = detail::stringsOf(*this).get(StringId::TableAscending);
+        else if (t.sortOrder() == SortOrder::Descending)
+            out.value = detail::stringsOf(*this).get(StringId::TableDescending);
     }
     if (enabled() && t.sortingEnabled() && c.sortable) out.actions.add(AccessAction::Activate);
 }

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,6 +14,7 @@
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -35,6 +37,7 @@ class ColorArea;
 class ColorStrip;
 class ColorPopup;
 class ColorPreview;
+class OwnTextList;
 }  // namespace detail
 
 /// Hue, saturation and value: h in [0, 360), s and v in [0, 1].
@@ -104,6 +107,7 @@ public:
     static constexpr float kAreaWidth = 200, kAreaHeight = 150, kStripHeight = 14;
 
     ColorPicker();
+    ~ColorPicker() override;
 
     /// Non-finite components count as 0; components are clamped to [0, 1] (without HDR) or to
     /// [0, 2^10] (with it), alpha to [0, 1]. Keeps the hue for greys. Emits nothing, and discards
@@ -175,7 +179,9 @@ public:
     Signal<bool> editEnded;
 
 protected:
-    /// Accessibility: a Group named by its label. Its fields are named "Hex", "Color model",
+    void stringsChanged() override;
+    /// Accessibility: a Group named by its label. The names and values here are the English of
+    /// Context::strings. Its fields are named "Hex", "Color model",
     /// "Red", "Green", "Blue" (in HSV mode "Hue", "Saturation", "Value"), "Alpha" and
     /// "Intensity". Its controls describe themselves:
     /// - the area: a Slider "Saturation and value", valued "S NN%, V NN%", ranged over the value
@@ -231,6 +237,12 @@ private:
     void channelChanged(int index, double v);
     void setMode(int mode);
     void configureFields();
+    /// The letter and the spoken name of channel field 0 to 3 in the current mode.
+    StringId letterOf(std::size_t field) const;
+    StringId nameOf(std::size_t field) const;
+    /// The library's own texts in the controls, from Context::strings; an app's stay.
+    void refreshTexts();
+    void refreshSwatchTexts();
     void syncControls(const Widget* source);
     void showHex();
     void commitHex();
@@ -276,6 +288,8 @@ private:
     Row* intensityRow_ = nullptr;
     NumberField* intensityField_ = nullptr;
     Row* swatchRow_ = nullptr;
+    std::unique_ptr<detail::OwnTextList> ownTexts_;
+    std::shared_ptr<const Strings> textsFrom_;  ///< the strings they were made from
 };
 
 /// A swatch button (typeName "ColorButton", Role::Button, focusable) that edits a colour in a

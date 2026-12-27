@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "menu_detail.hpp"
 #include "property_grid_internal.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
@@ -127,14 +128,14 @@ bool PropertyGrid::readSizes(PropertyRow& row) {
     const std::shared_ptr<const PropertyDesc> d = c.desc_;  // size() stays alive while it runs
     const std::size_t n = c.objectCount();
     std::vector<std::size_t> sizes(n, 0);
-    std::optional<std::string> error;
+    std::optional<detail::PropertyError> error;
     if (row.expandable() && d->array && d->array->size) {
         const std::shared_ptr<const PropertyArray> a = d->array;
         for (std::size_t o = 0; o < n && !error; ++o) {
             try {
                 sizes[o] = a->size(o);
             } catch (...) {
-                error = detail::propertyErrorText(std::current_exception());
+                error = detail::propertyError(std::current_exception());
             }
             if (lost(alive)) return false;
             if (!*token || c.desc_ != d) return true;  // gone, or replaced by user code
@@ -155,8 +156,8 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
     const bool filtering = !filter_.empty();
     const std::shared_ptr<const PropertyArray> a = desc->array;  // stays alive while its calls run
     std::vector<std::size_t> sizes;
-    std::vector<std::shared_ptr<const PropertyDesc>> elems;
-    std::optional<std::string> error;
+    std::vector<std::shared_ptr<detail::PropertyElementDesc>> elems;
+    std::optional<detail::PropertyError> error;
     bool cached = false;
     auto it = rows_.find(path);
     const PropertyRow* existing =
@@ -188,7 +189,7 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
                 try {
                     sizes[o] = a->size(o);
                 } catch (...) {
-                    error = detail::propertyErrorText(std::current_exception());
+                    error = detail::propertyError(std::current_exception());
                 }
                 if (lost(alive) || generation_ != gen) return false;
             }
@@ -211,12 +212,12 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
         if (k >= elems.size()) {
             if (filtering && searchVisited_ >= kSearchNodeLimit) break;
             try {
-                PropertyDesc e = a->element(k);
-                e.id = std::to_string(k);
-                if (e.label.empty()) e.label = "Element " + std::to_string(k);
-                elems.push_back(std::make_shared<const PropertyDesc>(std::move(e)));
+                auto e = std::make_shared<detail::PropertyElementDesc>(a->element(k), k);
+                e->id = std::to_string(k);
+                e->refreshLabel(detail::stringsOf(*this));
+                elems.push_back(std::move(e));
             } catch (...) {
-                error = detail::propertyErrorText(std::current_exception());
+                error = detail::propertyError(std::current_exception());
             }
             if (lost(alive) || generation_ != gen) return false;
             if (error) break;
@@ -274,13 +275,11 @@ void PropertyGrid::buildArrayBar(PropertyRow& row) {
 void PropertyGrid::showArrayCount(PropertyRow& row) {
     if (!row.count_) return;
     const std::vector<std::size_t>& s = row.sizes_;
-    std::string text;
-    if (s.empty()) text = "0 elements";
-    else if (!allSame(s)) text = "\u2014 elements";
-    else if (s[0] == 1) text = "1 element";
-    else text = std::to_string(s[0]) + " elements";
+    const Strings& strings = detail::stringsOf(*this);
+    std::string text = !s.empty() && !allSame(s) ? strings.get(StringId::PropertyElementsMixed)
+                                                 : strings.plural(StringId::PropertyElements, s.empty() ? 0 : s[0], {});
     if (row.count_->text() != text) {
-        row.count_->setText(std::move(text));
+        detail::OwnText::ruledText(*row.count_, std::move(text));
         row.invalidateLayout();
     }
     if (row.plus_) {
@@ -293,11 +292,12 @@ void PropertyGrid::showArrayCount(PropertyRow& row) {
 Widget& PropertyGrid::makeFooter(const Node& n, std::size_t index) {
     Widget* w = nullptr;
     if (n.footer == Node::Footer::Differ) {
-        Label& l = area_->insert<Label>(index, "Arrays differ in size");
+        Label& l = area_->insert<Label>(index, detail::stringsOf(*this).get(StringId::PropertyArraysDiffer));
         l.setTag("property-note");
         w = &l;
     } else {
-        Button& b = area_->insert<Button>(index, "Show " + std::to_string(kArrayPage) + " more");
+        const Strings& strings = detail::stringsOf(*this);
+        Button& b = area_->insert<Button>(index, strings.plural(StringId::PropertyShowMore, kArrayPage, {}));
         b.onClick([this, alive = alive_, p = n.path] {
             if (*alive && !lost(alive)) showMoreElements(p);
         });
@@ -306,6 +306,16 @@ Widget& PropertyGrid::makeFooter(const Node& n, std::size_t index) {
     }
     w->layout().margin.left = kIndent * static_cast<float>(n.depth + 1);
     return *w;
+}
+
+void PropertyGrid::refreshFooterText(const Path& path) {
+    const Strings& strings = detail::stringsOf(*this);
+    const auto it = footers_.find(path);
+    if (it == footers_.end()) return;
+    if (auto* note = dynamic_cast<Label*>(it->second.widget))
+        detail::OwnText::text(*note, strings.get(StringId::PropertyArraysDiffer));
+    else if (auto* more = dynamic_cast<Button*>(it->second.widget))
+        detail::OwnText::text(*more, strings.plural(StringId::PropertyShowMore, kArrayPage, {}));
 }
 
 void PropertyGrid::showMoreElements(const Path& path) {
@@ -457,9 +467,10 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
                                     : op.index >= size || (op.kind == Kind::Move && op.to >= size))
             return false;
     }
-    std::string label = labelOf(*d);
-    label = (op.kind == Kind::Insert ? "Add " : op.kind == Kind::Remove ? "Remove " : "Move ") + label + " Element";
-    const PropertyEdit edit{op.kind, arrayPath, std::move(label)};
+    const StringId undoName = op.kind == Kind::Insert   ? StringId::PropertyUndoAdd
+                              : op.kind == Kind::Remove ? StringId::PropertyUndoRemove
+                                                        : StringId::PropertyUndoMove;
+    const PropertyEdit edit{op.kind, arrayPath, detail::propertyEditLabel(*this, undoName, labelOf(*d))};
 
     // One structural edit runs at a time.
     structuralOpen_ = true;
@@ -613,6 +624,7 @@ void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<
             structuralEdit(path, op);
         };
     };
+    using Own = detail::OwnMenuItem;
     bool separated = false;
     const auto separate = [&] {
         if (!std::exchange(separated, true)) m.addSeparator();
@@ -625,24 +637,26 @@ void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<
         const Path& p = array->path();
         if (a.insert) {
             separate();
-            m.addAction("Insert Element Above", run(p, Structural{Kind::Insert, false, i, 0})).setEnabled(editable);
+            Own::add(m, StringId::PropertyMenuInsertAbove, run(p, Structural{Kind::Insert, false, i, 0}))
+                .setEnabled(editable);
         }
         if (a.remove) {
             separate();
-            m.addAction("Remove Element", run(p, Structural{Kind::Remove, false, i, 0})).setEnabled(editable);
+            Own::add(m, StringId::PropertyMenuRemove, run(p, Structural{Kind::Remove, false, i, 0}))
+                .setEnabled(editable);
         }
         if (a.move) {
             separate();
-            m.addAction("Move Up", run(p, Structural{Kind::Move, false, i, i > 0 ? i - 1 : 0}))
+            Own::add(m, StringId::PropertyMenuMoveUp, run(p, Structural{Kind::Move, false, i, i > 0 ? i - 1 : 0}))
                 .setEnabled(editable && i > 0);
-            m.addAction("Move Down", run(p, Structural{Kind::Move, false, i, i + 1}))
+            Own::add(m, StringId::PropertyMenuMoveDown, run(p, Structural{Kind::Move, false, i, i + 1}))
                 .setEnabled(editable && i + 1 < size);
         }
     }
     const PropertyDesc& d = row.desc();
     if (d.type == PropertyType::Array && row.expandable() && d.array && d.array->insert) {
         separate();
-        m.addAction("Add Element", run(row.path(), Structural{Kind::Insert, true, 0, 0}))
+        Own::add(m, StringId::PropertyMenuAdd, run(row.path(), Structural{Kind::Insert, true, 0, 0}))
             .setEnabled(structureEditable(row));
     }
 }

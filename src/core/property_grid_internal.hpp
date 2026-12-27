@@ -12,9 +12,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include "own_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/undo.hpp"
@@ -33,6 +35,8 @@ void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem);
 // Makes a "text" editor read-only or editable with its row (no-op for other editors). Runs no
 // user code.
 void propertyEditorReadOnlyChanged(Widget& editor, bool readOnly);
+// Words a built-in editor's own text again (the flags Button's "(none)"). Runs no user code.
+void propertyEditorStringsChanged(Widget& editor);
 
 // What an element grip's drag carries under kPropertyElementFormat: the grid (an identity only,
 // never dereferenced), the array's path and the element's index.
@@ -106,16 +110,37 @@ inline std::size_t propertyValueIndex(PropertyType t) {
 // Object and Array: rows with children.
 inline bool propertyBranchType(PropertyType t) { return t == PropertyType::Object || t == PropertyType::Array; }
 
-// "Error: <what>" of an exception.
-inline std::string propertyErrorText(const std::exception_ptr& e) {
+// An exception as a row's error.
+inline PropertyError propertyError(const std::exception_ptr& e) {
     try {
         std::rethrow_exception(e);
     } catch (const std::exception& x) {
-        return std::string("Error: ") + x.what();
+        return {StringId::PropertyErrorMessage, x.what()};
     } catch (...) {
-        return "Error: unknown exception";
+        return {StringId::PropertyErrorUnknown};
     }
 }
+// "Error: <what>".
+inline std::string propertyErrorText(const PropertyError& e, const Strings& strings) {
+    return strings.format(e.text, {{"message", e.what}});
+}
+
+// The name of an edit of the property that the app calls `label` ("Edit Rotation"). The undo entry
+// keeps it, also when the language changes.
+inline std::string propertyEditLabel(const Widget& w, StringId id, const std::string& label) {
+    return stringsOf(w).format(id, {{"property", label}});
+}
+
+// An array element's descriptor. One without a label gets the library's.
+struct PropertyElementDesc : PropertyDesc {
+    PropertyElementDesc(PropertyDesc d, std::size_t i)
+        : PropertyDesc(std::move(d)), index(i), ownLabel(label.empty()) {}
+    void refreshLabel(const Strings& strings) {
+        if (ownLabel) label = strings.format(StringId::PropertyElement, {{"index", std::to_string(index)}});
+    }
+    std::size_t index;
+    bool ownLabel;
+};
 
 }  // namespace wb::detail
 
@@ -134,10 +159,10 @@ struct PropertyGrid::Node {
     std::shared_ptr<const std::vector<PropertyDesc>> kids;
     // Array rows: each object's size and the elements read, when expanded or searched.
     std::vector<std::size_t> sizes;
-    std::vector<std::shared_ptr<const PropertyDesc>> elems;
+    std::vector<std::shared_ptr<detail::PropertyElementDesc>> elems;
     bool sizesFresh = false;  // `sizes` were read by this build
     bool kidsRead = false;
-    std::optional<std::string> kidsError;
+    std::optional<detail::PropertyError> kidsError;
     // An array element's index.
     std::optional<std::size_t> element;
 };

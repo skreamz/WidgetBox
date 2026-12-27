@@ -12,6 +12,8 @@
 #include <utility>
 
 #include "hold_hook.hpp"
+#include "menu_detail.hpp"
+#include "own_text.hpp"
 #include "property_grid_internal.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -47,7 +49,6 @@ void setTextDrops(Widget& w, bool on) {
 }
 constexpr auto valueIndex = detail::propertyValueIndex;
 constexpr auto branchType = detail::propertyBranchType;
-constexpr auto errorText = detail::propertyErrorText;
 
 bool hasTextForm(PropertyType t) {
     return t != PropertyType::Object && t != PropertyType::Array && t != PropertyType::Custom;
@@ -94,12 +95,19 @@ Widget* firstFocusable(Widget& w) {
 // A row's editor speaks the row's name: an editor that is a node (not Generic) and names nothing
 // itself is named `name`; a Generic one (a Row of fields) names its child nodes that have no name,
 // or only a DragLabel's: `name` alone when there is one, else `name` and the component label
-// ("Position X"; past the labels, the 1-based index).
-void nameEditor(Widget& editor, const std::string& name, const std::array<std::string, 4>& components) {
+// ("Position X"; past the labels, the 1-based index). `names` lists them, so that they follow the
+// row's name: an element's changes with the language.
+void nameEditor(detail::OwnTextList& names, Widget& editor, const Label& rowName,
+                const std::array<std::string, 4>& components) {
+    const auto give = [&names, &rowName](Widget& w, const std::string& part) {
+        const auto apply = [&w, &rowName, part](const Strings&) { detail::OwnText::name(w, rowName.text() + part); };
+        apply(detail::stringsOf(rowName));
+        names.add(w, apply);
+    };
     AccessInfo info;
     editor.describeAccessibilityInto(info);
     if (info.role != AccessRole::Generic) {
-        if (info.name.empty()) editor.setAccessibleName(name);
+        if (info.name.empty()) give(editor, {});
         return;
     }
     std::vector<Widget*> unnamed;
@@ -115,11 +123,11 @@ void nameEditor(Widget& editor, const std::string& name, const std::array<std::s
     }
     for (std::size_t i = 0; i < unnamed.size(); ++i) {
         if (unnamed.size() == 1) {
-            unnamed[i]->setAccessibleName(name);
+            give(*unnamed[i], {});
             continue;
         }
         const std::string part = i < components.size() && !components[i].empty() ? components[i] : std::to_string(i + 1);
-        unnamed[i]->setAccessibleName(name + " " + part);
+        give(*unnamed[i], " " + part);
     }
 }
 
@@ -452,7 +460,7 @@ bool PropertyRow::drop(const DragEvent& e, DropAction) {
     std::optional<PropertyValue> v = std::move(dropValue_);
     clearDrop();
     if (!v || ctx_.readOnly()) return false;
-    ctx_.applyWith(*v, "Drop on " + ctx_.label());
+    ctx_.applyWith(*v, detail::propertyEditLabel(*this, StringId::PropertyUndoDrop, ctx_.label()));
     return true;
 }
 
@@ -555,16 +563,46 @@ std::span<const std::string_view> PropertyCategory::styleParts() const { return 
 
 PropertyGrid::PropertyGrid() : editors_(detail::builtinPropertyEditors()) {
     search_ = &add<TextField>();
-    search_->setPlaceholder("Search");
     search_->setInputKind(TextInputKind::Search);  // a phone shows its search keyboard
     search_->onChange([this](const std::string& text) { setFilterText(text); });
     area_ = &add<ScrollArea>();
-    area_->setAccessibleName("Properties");
+    refreshTexts();
 }
+
+void PropertyGrid::refreshTexts() {
+    using Own = detail::OwnText;
+    detail::noteTable(textsFrom_, *this);
+    const Strings& strings = detail::stringsOf(*this);
+    Own::placeholder(*search_, strings.get(StringId::PropertySearch));
+    Own::name(*area_, strings.get(StringId::PropertyName));
+    // The elements first: the rows are named after them.
+    for (const auto& [path, read] : filterKids_)
+        for (const auto& e : read.elems) e->refreshLabel(strings);
+    for (const auto& [path, row] : rows_)
+        for (const auto& e : row->elems_) e->refreshLabel(strings);
+    for (const auto& [path, row] : rows_) refreshRowTexts(*row);
+    for (const auto& [path, footer] : footers_) refreshFooterText(path);
+}
+
+void PropertyGrid::refreshRowTexts(PropertyRow& row) {
+    using Own = detail::OwnText;
+    const Strings& strings = detail::stringsOf(*this);
+    Own::text(*row.name_, labelOf(row.desc()));
+    if (row.editorNames_) row.editorNames_->refresh(strings);
+    if (row.editor_) detail::propertyEditorStringsChanged(*row.editor_);
+    if (row.bar_) showArrayCount(row);
+    if (row.note_ && row.noteText_) Own::ruledText(*row.note_, row.noteText_(strings));
+    const std::optional<detail::PropertyError>& error = row.ctx_.error_ ? row.ctx_.error_ : row.kidsError_;
+    if (row.error_ && error) Own::ruledText(*row.error_, detail::propertyErrorText(*error, strings));
+    row.invalidateLayout();
+}
+
+// Nothing here closes an editor or ends an edit: the text typed, the filter and the expanded rows stay.
+void PropertyGrid::stringsChanged() { refreshTexts(); }
 
 void PropertyGrid::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
-    if (out.name.empty()) out.name = "Properties";
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::PropertyName);
 }
 
 PropertyGrid::~PropertyGrid() {
@@ -874,7 +912,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
         const bool open = expanded_.contains(path);
         if (open || filtering) {
             std::shared_ptr<const std::vector<PropertyDesc>> kids;
-            std::optional<std::string> error;
+            std::optional<detail::PropertyError> error;
             auto it = rows_.find(path);
             PropertyRow* existing = it != rows_.end() && it->second->desc().type == PropertyType::Object
                                         ? it->second
@@ -891,7 +929,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
                 try {
                     kids = std::make_shared<const std::vector<PropertyDesc>>(keep->children());
                 } catch (...) {
-                    error = errorText(std::current_exception());
+                    error = detail::propertyError(std::current_exception());
                 }
                 if (lost(alive) || generation_ != gen) return false;
                 if (filtering) filterKids_[path] = KidsRead{kids, {}, {}, error};
@@ -1036,7 +1074,7 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
             if (row->editor_ && dropsBefore != static_cast<bool>(n.desc->meta.acceptDrop))
                 setTextDrops(*row->editor_, dropsBefore);
             row->ctx_.desc_ = n.desc;
-            row->name_->setText(labelOf(*n.desc));
+            detail::OwnText::ruledText(*row->name_, labelOf(*n.desc));
             row->Widget::setTooltip(n.desc->meta.tooltip);
             // setProperties and rebuild show the values again: a refusal shown ends.
             if (refreshReused && row->ctx_.refusal_) row->ctx_.setRefusal(std::nullopt);
@@ -1125,13 +1163,15 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
         return nullptr;
     }
     const std::shared_ptr<const PropertyEditorFactory> f = factory ? std::move(factory) : factoryOf(d);
-    const auto note = [&](std::string text, const char* tag) {
+    const auto note = [&](std::function<std::string(const Strings&)> text, const char* tag) {
         if (!row.note_) row.note_ = &row.add<Label>("");
-        row.note_->setText(std::move(text));
+        row.noteText_ = std::move(text);
+        detail::OwnText::ruledText(*row.note_, row.noteText_(detail::stringsOf(*this)));
         row.note_->setTag(tag);
     };
     if (!f || !f->create) {
-        note("No editor for '" + key + "'", "property-note");
+        note([key](const Strings& s) { return s.format(StringId::PropertyNoEditor, {{"editor", key}}); },
+             "property-note");
         return nullptr;
     }
     // Set first: a factory that throws is not run again until its key's factory changes.
@@ -1142,7 +1182,8 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
     } catch (...) {
         std::exception_ptr error = std::current_exception();
         if (!*row.ctx_.alive_) return error;
-        note(errorText(error), "property-error");
+        note([e2 = detail::propertyError(error)](const Strings& s) { return detail::propertyErrorText(e2, s); },
+             "property-error");
         return error;
     }
     // Every editor built (a key's, a descriptor's own, a built-in built again) goes through here.
@@ -1150,7 +1191,8 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
     if (d.meta.acceptDrop) setTextDrops(*e, false);
     if (auto* nf = dynamic_cast<NumberField*>(e))
         if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
-    nameEditor(*e, row.name_->text(), d.meta.componentLabels);
+    row.editorNames_ = std::make_unique<detail::OwnTextList>();
+    nameEditor(*row.editorNames_, *e, *row.name_, d.meta.componentLabels);
     if (row.ctx_.refusal_) showRefusal(row);
     return nullptr;
 }
@@ -1167,6 +1209,7 @@ void markInvalid(Widget& w, const std::string& message, const std::string& previ
         if (now.empty() || now == previous) w.setInvalidReason(message);
     } else if (!previous.empty() && now == previous) {
         w.setInvalidReason({});
+        detail::OwnText::reclaim(w, detail::OwnText::Reason);  // nobody's now: the field may give its own
     }
 }
 
@@ -1238,15 +1281,15 @@ bool PropertyGrid::readValues(PropertyRow& row) {
     const std::size_t n = c.objectCount();
     const std::size_t want = valueIndex(d->type);
     std::vector<PropertyValue> values(n);
-    std::optional<std::string> error;
+    std::optional<detail::PropertyError> error;
     if (want != std::variant_npos && d->get) {
         for (std::size_t o = 0; o < n; ++o) {
             try {
                 PropertyValue v = d->get(o);
                 if (v.index() == want) values[o] = std::move(v);
-                else if (!error) error = "Error: the getter answered a value of another type";
+                else if (!error) error = detail::PropertyError{StringId::PropertyErrorWrongType};
             } catch (...) {
-                if (!error) error = errorText(std::current_exception());
+                if (!error) error = detail::propertyError(std::current_exception());
             }
             if (lost(alive)) return false;
             if (!*token || c.desc_ != d) return true;  // gone, or a getter replaced the set
@@ -1262,14 +1305,14 @@ bool PropertyGrid::readValues(PropertyRow& row) {
 }
 
 bool PropertyGrid::showError(PropertyRow& row) {
-    const std::optional<std::string>& error = row.ctx_.error_ ? row.ctx_.error_ : row.kidsError_;
+    const std::optional<detail::PropertyError>& error = row.ctx_.error_ ? row.ctx_.error_ : row.kidsError_;
     if (error) {
         if (!row.error_) {
             row.error_ = &row.add<Label>("");
             row.error_->setTag("property-error");
             row.error_->setElide(true);
         }
-        row.error_->setText(*error);
+        detail::OwnText::ruledText(*row.error_, detail::propertyErrorText(*error, detail::stringsOf(*this)));
         row.error_->setVisible(true, Transition::Immediate);  // a re-show of an internal part
         for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
             if (w) w->setVisible(false, Transition::Immediate);
@@ -1381,8 +1424,8 @@ void PropertyGrid::fillMenu(Widget& target) {
     menu_->clear();
     PropertyRow* row = rowOf(&target);
     if (!row) {
-        menu_->addAction("Copy", [] {}).setEnabled(false);
-        menu_->addAction("Paste", [] {}).setEnabled(false);
+        detail::OwnMenuItem::add(*menu_, StringId::PropertyMenuCopy, [] {}).setEnabled(false);
+        detail::OwnMenuItem::add(*menu_, StringId::PropertyMenuPaste, [] {}).setEnabled(false);
         return;
     }
     fillRowItems(*menu_, *row, false, {});
@@ -1404,7 +1447,8 @@ void PropertyGrid::fillRowItems(Menu& m, PropertyRow& row, bool valueLabels, con
     };
 
     const bool copyable = text && platform && !c.error_ && !c.mixed() && c.objectCount() > 0;
-    m.addAction(valueLabels ? "Copy Value" : "Copy", [this, rowNow] {
+    using Own = detail::OwnMenuItem;
+    Own::add(m, valueLabels ? StringId::PropertyMenuCopyValue : StringId::PropertyMenuCopy, [this, rowNow] {
          PropertyRow* r = rowNow();
          PlatformBackend* pf = r && context() ? context()->platform() : nullptr;
          if (!r || !pf) return;
@@ -1423,20 +1467,23 @@ void PropertyGrid::fillRowItems(Menu& m, PropertyRow& row, bool valueLabels, con
     };
     bool pasteable = false;
     if (text && platform && !c.readOnly() && !c.error_) pasteable = parsed(c, platform->clipboardText()).has_value();
-    m.addAction(valueLabels ? "Paste Value" : "Paste", [this, rowNow, parsed] {
+    Own::add(m, valueLabels ? StringId::PropertyMenuPasteValue : StringId::PropertyMenuPaste, [this, rowNow, parsed] {
          PropertyRow* r = rowNow();
          PlatformBackend* pf = r && context() ? context()->platform() : nullptr;
          if (!r || !pf) return;
          const std::optional<PropertyValue> v = parsed(r->ctx_, pf->clipboardText());
-         if (v) r->ctx_.applyWith(*v, "Paste " + labelOf(r->desc()));
+         if (v) {
+             const std::string label = labelOf(r->desc());
+             r->ctx_.applyWith(*v, detail::propertyEditLabel(*this, StringId::PropertyUndoPaste, label));
+         }
      }).setEnabled(pasteable);
 
     if (d.meta.defaultValue) {
-        m.addAction("Reset to Default", [this, rowNow] {
+        Own::add(m, StringId::PropertyMenuReset, [this, rowNow] {
              PropertyRow* r = rowNow();
              if (!r || !r->desc().meta.defaultValue) return;
              const PropertyValue v = *r->desc().meta.defaultValue;
-             r->ctx_.applyWith(v, "Reset " + labelOf(r->desc()));
+             r->ctx_.applyWith(v, detail::propertyEditLabel(*this, StringId::PropertyUndoReset, labelOf(r->desc())));
          }).setEnabled(!c.readOnly());
     }
     fillArrayMenu(m, row, before);
@@ -1464,11 +1511,13 @@ void PropertyGrid::arrange(Rect r) {
         y += h + kSearchGap;
     }
     area_->arrangeCached({r.x, y, r.w, std::max(0.f, r.y + r.h - y)});
-    if (!menu_ || (refreshInterval_ > 0 && timer_ == TimerId::Invalid)) requestAfterLayout();
+    if (!menu_ || (refreshInterval_ > 0 && timer_ == TimerId::Invalid) || detail::textOutdated(textsFrom_, *this))
+        requestAfterLayout();
 }
 
 void PropertyGrid::afterLayout() {
     ensureMenu();
+    if (detail::textOutdated(textsFrom_, *this)) refreshTexts();  // filled before it was in a window
     if (refreshInterval_ > 0 && timer_ == TimerId::Invalid) armTimer();
 }
 

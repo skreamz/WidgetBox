@@ -570,6 +570,12 @@ const std::string& Widget::tooltip() const {
     return tooltip_;
 }
 
+void Widget::setLabel(std::string l) {
+    detail::OwnText::appSet(*this, detail::OwnText::SpokenLabel);
+    label_ = std::move(l);
+    invalidatePaint();
+}
+
 Widget& Widget::setTooltip(std::string text) {
     detail::OwnText::appSet(*this, detail::OwnText::Tooltip);
     if (text == tooltip_ && !richTooltip()) return *this;

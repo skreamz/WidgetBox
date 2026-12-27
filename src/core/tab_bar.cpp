@@ -8,6 +8,7 @@
 #include <optional>
 #include <type_traits>
 
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -414,7 +415,7 @@ void TabBar::userSelect(std::size_t index, bool byKey) {
 void TabBar::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing: the tabs activate
-    if (out.name.empty()) out.name = "Tabs";  // focusable: a screen reader needs a name
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::TabsName);  // focusable: it needs a name
 }
 
 int TabBar::accessibilityPartCount() const { return static_cast<int>(tabs_.size()); }

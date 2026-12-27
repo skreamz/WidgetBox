@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -233,9 +234,10 @@ public:
     /// Degrees between ticks, clamped to [1, 90] (default 15); NaN is ignored.
     Compass& setTickStep(float degrees);
     float tickStep() const { return step_; }
-    /// The labels at 0, 45, ... 315 degrees (default N, NE, E, SE, S, SW, W, NW).
+    /// The labels at 0, 45, ... 315 degrees (default N, NE, E, SE, S, SW, W, NW, in the language of
+    /// Context::strings until setLabels is called).
     Compass& setLabels(std::array<std::string, 8> labels);
-    const std::array<std::string, 8>& labels() const { return labels_; }
+    const std::array<std::string, 8>& labels() const;
 
     /// Markers, with the Minimap's id rules: ids start at 1 and are never reused; setMarker,
     /// setMarkerBearing and removeMarker return false for an unknown id.
@@ -260,6 +262,7 @@ public:
     Role role() const override { return Role::Generic; }
 
 protected:
+    void stringsChanged() override;
     /// AccessRole Text, named by label(), else "Compass"; value "heading N degrees", as Minimap.
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
@@ -277,7 +280,10 @@ private:
     float heading_ = 0;
     float fov_ = kDefaultFieldOfView;
     float step_ = kDefaultTickStep;
-    std::array<std::string, 8> labels_;
+    /// The app's, or the library's letters, made again when read after a change of Context::strings.
+    mutable std::array<std::string, 8> labels_;
+    mutable std::shared_ptr<const Strings> labelsFrom_;  ///< the strings the letters were made from
+    bool labelsSet_ = false;                             ///< labels_ are the app's
     std::uint32_t nextId_ = 1;
     std::vector<Entry> markers_;  ///< in insertion order, so ids ascend
 };

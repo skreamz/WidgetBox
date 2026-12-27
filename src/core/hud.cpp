@@ -10,6 +10,8 @@
 #include <string_view>
 #include <utility>
 
+#include "access_format.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -607,10 +609,7 @@ void ValueBar::describeAccessibility(AccessInfo& out) const {
     const double span = static_cast<double>(max_) - static_cast<double>(min_);
     const double f = span > 0 ? (static_cast<double>(value_) - min_) / span : 0;
     const int pct = static_cast<int>(std::lround(std::clamp(std::isnan(f) ? 0.0 : f, 0.0, 1.0) * 100));
-    char text[8];
-    const std::to_chars_result r = std::to_chars(text, text + sizeof text - 1, pct);
-    *r.ptr = '%';
-    out.value.assign(text, r.ptr + 1);
+    detail::percentText(out.value, detail::stringsOf(*this), pct);
 }
 
 void Counter::describeAccessibility(AccessInfo& out) const {

@@ -57,7 +57,7 @@ inline void noteTable(std::shared_ptr<const Strings>& madeFrom, const Widget& w)
 // The widget's public setters mark a text as the app's (appSet), and from then on the functions
 // here leave it alone, whatever it says.
 struct OwnText {
-    enum Part : std::uint8_t { Tooltip = 1, Text = 2, Placeholder = 4, Name = 8, Reason = 16 };
+    enum Part : std::uint8_t { Tooltip = 1, Text = 2, Placeholder = 4, Name = 8, Reason = 16, SpokenLabel = 32 };
 
     // For the public setters: the app's text now, also when it equals the one before.
     static void appSet(Widget& w, Part p) { w.appTexts_ = static_cast<std::uint8_t>(w.appTexts_ | p); }
@@ -72,6 +72,10 @@ struct OwnText {
     static void name(Widget& w, std::string s) {
         put(w, Name, [&] { w.setAccessibleName(std::move(s)); });
     }
+    // Its label(), the name it gives itself.
+    static void label(Widget& w, std::string s) {
+        put(w, SpokenLabel, [&] { w.setLabel(std::move(s)); });
+    }
     // Its invalid reason. One set for something new is reclaimed first.
     static void reason(Widget& w, std::string s) {
         put(w, Reason, [&] { w.setInvalidReason(std::move(s)); });
@@ -80,6 +84,12 @@ struct OwnText {
     template <class W>
     static void text(W& w, std::string s) {
         put(w, Text, [&] { w.setText(std::move(s)); });
+    }
+    // The text of a label or button that its owner rules (a count, an error): over what an app set.
+    template <class W>
+    static void ruledText(W& w, std::string s) {
+        reclaim(w, Text);
+        text(w, std::move(s));
     }
     template <class W>
     static void placeholder(W& w, std::string s) {
@@ -114,6 +124,9 @@ public:
     }
     void name(Widget& w, StringId id) {
         add(w, [&w, id](const Strings& s) { OwnText::name(w, s.get(id)); });
+    }
+    void label(Widget& w, StringId id) {
+        add(w, [&w, id](const Strings& s) { OwnText::label(w, s.get(id)); });
     }
     void refresh(const Strings& strings) const {
         for (const auto& e : entries_)

@@ -16,6 +16,12 @@
 
 namespace wb {
 
+/// @cond WB_INTERNAL
+namespace detail {
+struct StringsInto;
+}
+/// @endcond
+
 /// @addtogroup languages
 /// @{
 
@@ -161,6 +167,88 @@ enum class StringId : std::uint16_t {
     FileReplaceAccept,         ///< `file.replace.accept`
     ItemNotEditable,           ///< `item.not_editable`
     ItemEditorName,            ///< `item.editor_name`
+    PropertyName,            ///< `property.name`
+    PropertySearch,          ///< `property.search`
+    PropertyNone,            ///< `property.none`
+    PropertyElement,         ///< `property.element`
+    PropertyElements,        ///< `property.elements`, a counted text
+    PropertyElementsMixed,   ///< `property.elements_mixed`
+    PropertyArraysDiffer,    ///< `property.arrays_differ`
+    PropertyShowMore,        ///< `property.show_more`, a counted text
+    PropertyNoEditor,        ///< `property.no_editor`
+    PropertyErrorMessage,    ///< `property.error.message`
+    PropertyErrorUnknown,    ///< `property.error.unknown`
+    PropertyErrorWrongType,  ///< `property.error.wrong_type`
+    PropertyMenuCopy,        ///< `property_menu.copy`
+    PropertyMenuPaste,       ///< `property_menu.paste`
+    PropertyMenuCopyValue,   ///< `property_menu.copy_value`
+    PropertyMenuPasteValue,  ///< `property_menu.paste_value`
+    PropertyMenuReset,       ///< `property_menu.reset`
+    PropertyMenuInsertAbove, ///< `property_menu.insert_above`
+    PropertyMenuRemove,      ///< `property_menu.remove`
+    PropertyMenuMoveUp,      ///< `property_menu.move_up`
+    PropertyMenuMoveDown,    ///< `property_menu.move_down`
+    PropertyMenuAdd,         ///< `property_menu.add`
+    PropertyUndoEdit,        ///< `property_undo.edit`
+    PropertyUndoDrop,        ///< `property_undo.drop`
+    PropertyUndoPaste,       ///< `property_undo.paste`
+    PropertyUndoReset,       ///< `property_undo.reset`
+    PropertyUndoAdd,         ///< `property_undo.add`
+    PropertyUndoRemove,      ///< `property_undo.remove`
+    PropertyUndoMove,        ///< `property_undo.move`
+    DockEmpty,               ///< `dock.empty`
+    DockMenuMaximize,        ///< `dock_menu.maximize`
+    DockMenuRestore,         ///< `dock_menu.restore`
+    DockMenuFloat,           ///< `dock_menu.float`
+    DockMenuDockBack,        ///< `dock_menu.dock_back`
+    DockMenuDockTo,          ///< `dock_menu.dock_to`
+    DockMenuClose,           ///< `dock_menu.close`
+    ColorPickerName,         ///< `color.picker_name`
+    ColorAreaName,           ///< `color.area_name`
+    ColorAreaValue,          ///< `color.area_value`
+    ColorHueDegrees,         ///< `color.hue_degrees`, a counted text
+    ColorHex,                ///< `color.hex`
+    ColorModel,              ///< `color.model`
+    ColorModelRgb,           ///< `color.model_rgb`
+    ColorModelHsv,           ///< `color.model_hsv`
+    ColorRed,                ///< `color.red`
+    ColorGreen,              ///< `color.green`
+    ColorBlue,               ///< `color.blue`
+    ColorHue,                ///< `color.hue`
+    ColorSaturation,         ///< `color.saturation`
+    ColorValue,              ///< `color.value`
+    ColorAlpha,              ///< `color.alpha`
+    ColorIntensity,          ///< `color.intensity`
+    ColorLetterRed,          ///< `color.letter.red`
+    ColorLetterGreen,        ///< `color.letter.green`
+    ColorLetterBlue,         ///< `color.letter.blue`
+    ColorLetterHue,          ///< `color.letter.hue`
+    ColorLetterSaturation,   ///< `color.letter.saturation`
+    ColorLetterValue,        ///< `color.letter.value`
+    ColorLetterAlpha,        ///< `color.letter.alpha`
+    ColorIntensityLabel,     ///< `color.intensity_label`
+    ColorSwatch,             ///< `color.swatch`
+    ColorOriginal,           ///< `color.original`
+    ColorCurrent,            ///< `color.current`
+    CompassName,             ///< `compass.name`
+    CompassHeading,          ///< `compass.heading`, a counted text
+    CompassNorth,            ///< `compass.north`
+    CompassNorthEast,        ///< `compass.north_east`
+    CompassEast,             ///< `compass.east`
+    CompassSouthEast,        ///< `compass.south_east`
+    CompassSouth,            ///< `compass.south`
+    CompassSouthWest,        ///< `compass.south_west`
+    CompassWest,             ///< `compass.west`
+    CompassNorthWest,        ///< `compass.north_west`
+    MapName,                 ///< `map.name`
+    StickName,               ///< `stick.name`
+    ScreensName,             ///< `screens.name`
+    TabsName,                ///< `tabs.name`
+    SplitterHandle,          ///< `splitter.handle`
+    TableAscending,          ///< `table.ascending`
+    TableDescending,         ///< `table.descending`
+    ProgressBusy,            ///< `progress.busy`
+    ValuePercent,            ///< `value.percent`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.
@@ -247,6 +335,9 @@ public:
     static std::string_view note(StringId id);
 
 private:
+    /// @cond WB_INTERNAL
+    friend struct detail::StringsInto;
+    /// @endcond
     struct Entry {
         StringId id;
         PluralForm form;
@@ -255,6 +346,7 @@ private:
     };
     PluralForm formFor(std::uint64_t count) const;
     const std::string* findSet(StringId id, PluralForm form) const;
+    const std::string& pluralText(StringId id, std::uint64_t count) const;
     std::optional<std::string> store(StringId id, PluralForm form, std::string text);
 
     std::vector<Entry> set_;  // only what was set, sorted by id and form

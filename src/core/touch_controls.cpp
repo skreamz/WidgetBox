@@ -10,6 +10,7 @@
 
 #include "hold_hook.hpp"
 #include "layout_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "touch_detail.hpp"
 #include "widget_text.hpp"
@@ -699,7 +700,7 @@ void TouchControls::windowChanged(Window* /*old*/) {
 void VirtualStick::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.role = AccessRole::Group;
-    if (out.name.empty()) out.name.assign("Movement stick");
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::StickName);
     out.actions = AccessActions{};  // unmapped: see the header
 }
 

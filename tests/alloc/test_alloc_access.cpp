@@ -1,6 +1,7 @@
 #include <cstddef>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -10,17 +11,24 @@
 #include "reference_hud.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/date_field.hpp"
+#include "widgetbox/hud.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
+#include "widgetbox/minimap.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/screen_stack.hpp"
+#include "widgetbox/splitter.hpp"
+#include "widgetbox/strings.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/touch_controls.hpp"
 #include "widgetbox/tree_view.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -424,4 +432,51 @@ TEST_CASE("a property grid's rows add no allocation on an unchanged repaint") {
     frame();
     CHECK(bridge.events == events);  // nothing changed
     ctx.setAccessibilityBridge(nullptr);
+}
+
+// The spoken words of the library in a table that an app set: read and filled in without
+// allocating, as the English ones are.
+TEST_CASE("describing an unchanged tree allocates nothing in a translated language") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{800, 900}});
+    auto& col = win.root().add<wb::Column>();
+    auto& row = col.add<wb::Row>();
+    row.add<wb::Compass>().setHeading(275);
+    row.add<wb::Minimap>().setView({}, 33);
+    row.add<wb::VirtualStick>();
+    col.add<wb::ProgressBar>().setValue(0.5f);
+    col.add<wb::ValueBar>().setValueImmediate(0.25f);
+    auto& split = col.add<wb::Splitter>();
+    split.layout().preferred = wb::Size{300, 60};
+    split.add<wb::Panel>();
+    split.add<wb::Panel>();
+    col.add<wb::TabBar>().addTab({.text = "One"});
+    auto& table = col.add<wb::TableView>();
+    table.layout().preferred = wb::Size{300, 60};
+    table.setColumns({{.title = "Name"}});
+    table.setSort(0, wb::SortOrder::Ascending);
+    auto& picker = col.add<wb::ColorPicker>();
+    picker.setColor({1, 0.5f, 0, 1});
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    const auto measure = [&] {
+        const auto frame = [&] {
+            ctx.requestRedraw();
+            ctx.update(1.0 / 60);
+            ctx.render();
+        };
+        for (int i = 0; i < 90; ++i) frame();  // past the throttled value changes
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < 60; ++i) frame();
+        return wb::test::allocations() - before;
+    };
+    const std::size_t english = measure();
+    wb::Strings strings;
+    for (const wb::StringId id : wb::Strings::all())
+        CHECK_FALSE(
+            strings.set(id, "A translation long enough to be on the heap: " + std::string(wb::Strings::english(id))));
+    ctx.setStrings(std::move(strings));
+    CHECK(measure() == english);
+    CHECK(english == 0);
 }

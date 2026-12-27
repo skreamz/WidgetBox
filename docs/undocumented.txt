@@ -742,7 +742,6 @@ Member kDividerZone (variable) of class wb::PropertyGrid is not documented.
 Member kDragOutDistance (variable) of class wb::TabBar is not documented.
 Member kEdgeFraction (variable) of class wb::DockSpace is not documented.
 Member kEdgeZone (variable) of class wb::TableHeader is not documented.
-Member kEmptyText (variable) of class wb::DockStack is not documented.
 Member kFilesFormat (variable) of namespace wb is not documented.
 Member kFindBarMargin (variable) of class wb::TextEdit is not documented.
 Member kFindBarWidth (variable) of class wb::TextEdit is not documented.

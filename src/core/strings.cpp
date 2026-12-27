@@ -273,6 +273,163 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "Shown over a row or cell in a list whose new text was refused."},
     {StringId::ItemEditorName, "item.editor_name", "Text", "", "",
      "Read by a screen reader for the field over a row or cell that nothing else names."},
+    {StringId::PropertyName, "property.name", "Properties", "", "",
+     "The property grid and its scrolling part, read by a screen reader."},
+    {StringId::PropertySearch, "property.search", "Search", "", "",
+     "Property grid: shown in the empty search field."},
+    {StringId::PropertyNone, "property.none", "(none)", "", "",
+     "Property grid: no option of a set of options is chosen."},
+    {StringId::PropertyElement, "property.element", "Element {index}", "", "index",
+     "Property grid: name of a list's element that has no name; {index} counts from 0."},
+    {StringId::PropertyElements, "property.elements", "{count} elements", "{count} element", "count",
+     "Property grid: how many elements a list has."},
+    {StringId::PropertyElementsMixed, "property.elements_mixed", "\u2014 elements", "", "",
+     "Property grid: several objects are chosen, and their lists have different numbers of elements."},
+    {StringId::PropertyArraysDiffer, "property.arrays_differ", "Arrays differ in size", "", "",
+     "Property grid: under such a list, in place of its elements."},
+    {StringId::PropertyShowMore, "property.show_more", "Show {count} more", "Show {count} more", "count",
+     "Property grid: button under a long list that shows this many more elements."},
+    {StringId::PropertyNoEditor, "property.no_editor", "No editor for '{editor}'", "", "editor",
+     "Property grid: the app has no field for this kind of value; {editor} is the kind's name in the app."},
+    {StringId::PropertyErrorMessage, "property.error.message", "Error: {message}", "", "message",
+     "Property grid: a value could not be read; {message} comes from the app."},
+    {StringId::PropertyErrorUnknown, "property.error.unknown", "Error: unknown exception", "", "",
+     "Property grid: a value could not be read, and the app does not say why."},
+    {StringId::PropertyErrorWrongType, "property.error.wrong_type",
+     "Error: the getter answered a value of another type", "", "",
+     "Property grid: the app gave a value of the wrong kind, a mistake in the app."},
+    {StringId::PropertyMenuCopy, "property_menu.copy", "Copy", "", "",
+     "Property grid's row menu. '&' may mark the item's letter."},
+    {StringId::PropertyMenuPaste, "property_menu.paste", "Paste", "", "",
+     "Property grid's row menu. '&' may mark the item's letter."},
+    {StringId::PropertyMenuCopyValue, "property_menu.copy_value", "Copy Value", "", "",
+     "Property grid's row menu over a long text: copies all of it. '&' may mark the item's letter."},
+    {StringId::PropertyMenuPasteValue, "property_menu.paste_value", "Paste Value", "", "",
+     "Property grid's row menu over a long text: replaces all of it. '&' may mark the item's letter."},
+    {StringId::PropertyMenuReset, "property_menu.reset", "Reset to Default", "", "",
+     "Property grid's row menu. '&' may mark the item's letter."},
+    {StringId::PropertyMenuInsertAbove, "property_menu.insert_above", "Insert Element Above", "", "",
+     "Property grid's row menu on an element of a list. '&' may mark the item's letter."},
+    {StringId::PropertyMenuRemove, "property_menu.remove", "Remove Element", "", "",
+     "Property grid's row menu on an element of a list. '&' may mark the item's letter."},
+    {StringId::PropertyMenuMoveUp, "property_menu.move_up", "Move Up", "", "",
+     "Property grid's row menu on an element of a list. '&' may mark the item's letter."},
+    {StringId::PropertyMenuMoveDown, "property_menu.move_down", "Move Down", "", "",
+     "Property grid's row menu on an element of a list. '&' may mark the item's letter."},
+    {StringId::PropertyMenuAdd, "property_menu.add", "Add Element", "", "",
+     "Property grid's row menu on a list: adds one at its end. '&' may mark the item's letter."},
+    {StringId::PropertyUndoEdit, "property_undo.edit", "Edit {property}", "", "property",
+     "Undo name of a change in the property grid, as in Edit Color. {property} is the app's name for it."},
+    {StringId::PropertyUndoDrop, "property_undo.drop", "Drop on {property}", "", "property",
+     "Undo name of a change in the property grid, as in Drop on Texture. {property} is the app's name for it."},
+    {StringId::PropertyUndoPaste, "property_undo.paste", "Paste {property}", "", "property",
+     "Undo name of a change in the property grid, as in Paste Color. {property} is the app's name for it."},
+    {StringId::PropertyUndoReset, "property_undo.reset", "Reset {property}", "", "property",
+     "Undo name of a change in the property grid, as in Reset Color. {property} is the app's name for it."},
+    {StringId::PropertyUndoAdd, "property_undo.add", "Add {property} Element", "", "property",
+     "Undo name of a change in the property grid, as in Add Tags Element. {property} is the app's name for it."},
+    {StringId::PropertyUndoRemove, "property_undo.remove", "Remove {property} Element", "", "property",
+     "Undo name of a change in the property grid, as in Remove Tags Element. {property} is the app's name for it."},
+    {StringId::PropertyUndoMove, "property_undo.move", "Move {property} Element", "", "property",
+     "Undo name of a change in the property grid, as in Move Tags Element. {property} is the app's name for it."},
+    {StringId::DockEmpty, "dock.empty", "Drop panels here", "", "",
+     "Shown in the empty main area of a window with docked panels."},
+    {StringId::DockMenuMaximize, "dock_menu.maximize", "Maximize", "", "",
+     "Menu of a docked panel's tab. '&' may mark the item's letter."},
+    {StringId::DockMenuRestore, "dock_menu.restore", "Restore", "", "",
+     "Menu of a docked panel's tab: undoes Maximize. '&' may mark the item's letter."},
+    {StringId::DockMenuFloat, "dock_menu.float", "Float", "", "",
+     "Menu of a docked panel's tab: takes the panel out into a window of its own. '&' may mark the item's letter."},
+    {StringId::DockMenuDockBack, "dock_menu.dock_back", "Dock Back", "", "",
+     "Menu of a docked panel's tab: undoes Float. '&' may mark the item's letter."},
+    {StringId::DockMenuDockTo, "dock_menu.dock_to", "Dock To...", "", "",
+     "Menu of a docked panel's tab: asks for the panel's new place. '&' may mark the item's letter."},
+    {StringId::DockMenuClose, "dock_menu.close", "Close", "", "",
+     "Menu of a docked panel's tab. '&' may mark the item's letter."},
+    {StringId::ColorPickerName, "color.picker_name", "Color picker", "", "",
+     "Color picker: read by a screen reader for the window that picks a color."},
+    {StringId::ColorAreaName, "color.area_name", "Saturation and value", "", "",
+     "Color picker: read by a screen reader for the square that sets both; value is the brightness."},
+    {StringId::ColorAreaValue, "color.area_value", "S {s}%, V {v}%", "", "s v",
+     "Color picker: read by a screen reader for what the square is set to; {s} is the saturation, {v} the brightness."},
+    {StringId::ColorHueDegrees, "color.hue_degrees", "{degrees} degrees", "{degrees} degrees", "degrees",
+     "Color picker: read by a screen reader for the hue strip's position, 0 to 360."},
+    {StringId::ColorHex, "color.hex", "Hex", "", "",
+     "Color picker: read by a screen reader for the field with the color's code, as in #FF8800."},
+    {StringId::ColorModel, "color.model", "Color model", "", "",
+     "Color picker: read by a screen reader for the choice between RGB and HSV."},
+    {StringId::ColorModelRgb, "color.model_rgb", "RGB", "", "", "Color picker: the choice of red, green and blue."},
+    {StringId::ColorModelHsv, "color.model_hsv", "HSV", "", "",
+     "Color picker: the choice of hue, saturation and value."},
+    {StringId::ColorRed, "color.red", "Red", "", "", "Color picker: read by a screen reader for a field."},
+    {StringId::ColorGreen, "color.green", "Green", "", "", "Color picker: read by a screen reader for a field."},
+    {StringId::ColorBlue, "color.blue", "Blue", "", "", "Color picker: read by a screen reader for a field."},
+    {StringId::ColorHue, "color.hue", "Hue", "", "",
+     "Color picker: read by a screen reader for a field and a strip."},
+    {StringId::ColorSaturation, "color.saturation", "Saturation", "", "",
+     "Color picker: read by a screen reader for a field."},
+    {StringId::ColorValue, "color.value", "Value", "", "",
+     "Color picker: read by a screen reader for a field: the brightness."},
+    {StringId::ColorAlpha, "color.alpha", "Alpha", "", "",
+     "Color picker: read by a screen reader for a field and a strip: how opaque the color is."},
+    {StringId::ColorIntensity, "color.intensity", "Intensity", "", "",
+     "Color picker: read by a screen reader for a field: how much brighter than white."},
+    {StringId::ColorLetterRed, "color.letter.red", "R", "", "",
+     "Color picker: stands before the red field. One or two letters."},
+    {StringId::ColorLetterGreen, "color.letter.green", "G", "", "",
+     "Color picker: stands before the green field. One or two letters."},
+    {StringId::ColorLetterBlue, "color.letter.blue", "B", "", "",
+     "Color picker: stands before the blue field. One or two letters."},
+    {StringId::ColorLetterHue, "color.letter.hue", "H", "", "",
+     "Color picker: stands before the hue field. One or two letters."},
+    {StringId::ColorLetterSaturation, "color.letter.saturation", "S", "", "",
+     "Color picker: stands before the saturation field. One or two letters."},
+    {StringId::ColorLetterValue, "color.letter.value", "V", "", "",
+     "Color picker: stands before the value (brightness) field. One or two letters."},
+    {StringId::ColorLetterAlpha, "color.letter.alpha", "A", "", "",
+     "Color picker: stands before the alpha (opacity) field. One or two letters."},
+    {StringId::ColorIntensityLabel, "color.intensity_label", "Intensity", "", "",
+     "Color picker: stands before the field that says how much brighter than white the color is."},
+    {StringId::ColorSwatch, "color.swatch", "Swatch", "", "",
+     "Color picker: read by a screen reader for a button with a color to choose."},
+    {StringId::ColorOriginal, "color.original", "Original", "", "",
+     "Color picker: read by a screen reader for the button with the color before the change."},
+    {StringId::ColorCurrent, "color.current", "Current", "", "",
+     "Color picker: read by a screen reader for the box with the color chosen now."},
+    {StringId::CompassName, "compass.name", "Compass", "", "", "A game's compass, read by a screen reader."},
+    {StringId::CompassHeading, "compass.heading", "heading {degrees} degrees", "heading {degrees} degrees", "degrees",
+     "Read by a screen reader for a game's compass and map: where the player looks, 0 to 359, north is 0."},
+    {StringId::CompassNorth, "compass.north", "N", "", "",
+     "Shown on a game's compass for north. One to three letters."},
+    {StringId::CompassNorthEast, "compass.north_east", "NE", "", "",
+     "Shown on a game's compass for north-east. One to three letters."},
+    {StringId::CompassEast, "compass.east", "E", "", "", "Shown on a game's compass for east. One to three letters."},
+    {StringId::CompassSouthEast, "compass.south_east", "SE", "", "",
+     "Shown on a game's compass for south-east. One to three letters."},
+    {StringId::CompassSouth, "compass.south", "S", "", "",
+     "Shown on a game's compass for south. One to three letters."},
+    {StringId::CompassSouthWest, "compass.south_west", "SW", "", "",
+     "Shown on a game's compass for south-west. One to three letters."},
+    {StringId::CompassWest, "compass.west", "W", "", "", "Shown on a game's compass for west. One to three letters."},
+    {StringId::CompassNorthWest, "compass.north_west", "NW", "", "",
+     "Shown on a game's compass for north-west. One to three letters."},
+    {StringId::MapName, "map.name", "Map", "", "", "A game's small map, read by a screen reader."},
+    {StringId::StickName, "stick.name", "Movement stick", "", "",
+     "The stick on a touch screen that moves the player, read by a screen reader."},
+    {StringId::ScreensName, "screens.name", "Screens", "", "",
+     "A game's menu screens, read by a screen reader when the screen itself has no name."},
+    {StringId::TabsName, "tabs.name", "Tabs", "", "",
+     "A row of tabs that the app gave no name, read by a screen reader."},
+    {StringId::SplitterHandle, "splitter.handle", "Splitter handle {n}", "", "n",
+     "The bar between two areas that changes their sizes, read by a screen reader; {n} counts from 1."},
+    {StringId::TableAscending, "table.ascending", "ascending", "", "",
+     "Read by a screen reader for a table's column: its rows are sorted by it, smallest first."},
+    {StringId::TableDescending, "table.descending", "descending", "", "",
+     "Read by a screen reader for a table's column: its rows are sorted by it, largest first."},
+    {StringId::ProgressBusy, "progress.busy", "busy", "", "",
+     "Read by a screen reader for a progress bar that does not know how far it is."},
+    {StringId::ValuePercent, "value.percent", "{number}%", "", "number",
+     "Read by a screen reader for a bar, a slider or a splitter; {number} is a whole number."},
 }};
 
 // Every row is there, in the order of the ids.
@@ -354,8 +511,9 @@ std::optional<std::string> check(const Row& r, std::string_view text) {
 
 // Fills in a text that passed check(), and makes its doubled braces single. The arguments are not
 // looked at again.
-std::string fill(std::string_view text, std::initializer_list<StringArg> args, const StringArg* last = nullptr) {
-    std::string out;
+void fillInto(std::string& out, std::string_view text, std::initializer_list<StringArg> args,
+              const StringArg* last = nullptr) {
+    out.clear();
     out.reserve(text.size());
     for (std::size_t i = 0; i < text.size(); ++i) {
         const char c = text[i];
@@ -375,6 +533,11 @@ std::string fill(std::string_view text, std::initializer_list<StringArg> args, c
         out += arg ? arg->text : text.substr(i, end - i + 1);
         i = end;
     }
+}
+
+std::string fill(std::string_view text, std::initializer_list<StringArg> args, const StringArg* last = nullptr) {
+    std::string out;
+    fillInto(out, text, args, last);
     return out;
 }
 
@@ -432,11 +595,25 @@ std::string Strings::format(StringId id, std::initializer_list<StringArg> args) 
 std::string Strings::plural(StringId id, std::uint64_t count, std::initializer_list<StringArg> args) const {
     const std::string digits = std::to_string(count);
     const StringArg own{"count", digits};
-    const std::string* text = findSet(id, formFor(count));
-    if (!text) text = findSet(id, PluralForm::Other);
+    const std::string& text = pluralText(id, count);
+    return row(id).placeholders.empty() ? text : fill(text, args, &own);
+}
+
+const std::string& Strings::pluralText(StringId id, std::uint64_t count) const {
+    if (const std::string* text = findSet(id, formFor(count))) return *text;
+    if (const std::string* text = findSet(id, PluralForm::Other)) return *text;
     // English needs its own rule: French counts 0 as One, and "0 result" is wrong.
-    if (!text) text = &englishString(id, detail::pluralFormFor(detail::PluralGroup::One, count));
-    return row(id).placeholders.empty() ? *text : fill(*text, args, &own);
+    return englishString(id, detail::pluralFormFor(detail::PluralGroup::One, count));
+}
+
+void detail::StringsInto::format(std::string& out, const Strings& s, StringId id,
+                                 std::initializer_list<StringArg> args) {
+    fillInto(out, s.get(id), args);
+}
+
+void detail::StringsInto::plural(std::string& out, const Strings& s, StringId id, std::uint64_t count,
+                                 std::initializer_list<StringArg> args) {
+    fillInto(out, s.pluralText(id, count), args);
 }
 
 PluralForm Strings::formFor(std::uint64_t count) const {

@@ -9,8 +9,10 @@
 #include <string>
 #include <utility>
 
+#include "access_format.hpp"
 #include "hold_hook.hpp"
 #include "number_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -110,12 +112,8 @@ bool hasEntry(const NumberField& nf) { return nf.text() != shownText(nf); }
 // Drops a typed entry: the field shows its value again, so its blur has nothing to commit.
 void clearEntry(NumberField& nf) { nf.TextField::setText(shownText(nf)); }
 
-// "NN%" for a fraction in [0, 1] (accessibility values).
-std::string percentText(float f) {
-    std::string out = std::to_string(static_cast<int>(std::lround(finite01(f) * 100.f)));
-    out += '%';
-    return out;
-}
+// A fraction in [0, 1] as whole percent (accessibility values).
+int percentOf(float f) { return static_cast<int>(std::lround(finite01(f) * 100.f)); }
 
 // A colour's accessible value: its hex, with alpha when it is below 1.
 std::string hexValue(ColorF c) { return formatHexColor(c, c.a < 1); }
@@ -338,13 +336,11 @@ protected:
         ColorControl::describeAccessibility(out);
         out.actions.remove(AccessAction::Activate);  // activate() does nothing
         out.role = AccessRole::Slider;
-        if (out.name.empty()) out.name = "Saturation and value";
+        if (out.name.empty()) out.name = stringsOf(*this).get(StringId::ColorAreaName);
         const Hsv h = picker().hsv_;
         out.range = AccessRange{0, 1, h.v, 0.01};
-        out.value = "S ";
-        out.value += percentText(h.s);
-        out.value += ", V ";
-        out.value += percentText(h.v);
+        const WholeNumber s(percentOf(h.s)), v(percentOf(h.v));
+        StringsInto::format(out.value, stringsOf(*this), StringId::ColorAreaValue, {{"s", s.text()}, {"v", v.text()}});
         if (enabled()) {
             out.actions.add(AccessAction::Increment);
             out.actions.add(AccessAction::Decrement);
@@ -420,14 +416,13 @@ protected:
         out.role = AccessRole::Slider;
         const ColorPicker& pk = picker();
         if (alpha_) {
-            if (out.name.empty()) out.name = "Alpha";
+            if (out.name.empty()) out.name = stringsOf(*this).get(StringId::ColorAlpha);
             out.range = AccessRange{0, 1, pk.color_.a, 0.01};
-            out.value = percentText(pk.color_.a);
+            percentText(out.value, stringsOf(*this), percentOf(pk.color_.a));
         } else {
-            if (out.name.empty()) out.name = "Hue";
+            if (out.name.empty()) out.name = stringsOf(*this).get(StringId::ColorHue);
             out.range = AccessRange{0, 360, pk.hsv_.h, 1};
-            out.value = std::to_string(static_cast<int>(std::lround(pk.hsv_.h)));
-            out.value += " degrees";
+            degreesText(out.value, stringsOf(*this), StringId::ColorHueDegrees, std::lround(pk.hsv_.h));
         }
         if (enabled()) {
             out.actions.add(AccessAction::Increment);
@@ -511,11 +506,11 @@ private:
     bool alpha_;
 };
 
-// A host swatch: a Button that draws its colour (accessibility label "Swatch").
+// A host swatch: a Button that draws its colour (accessibility label "Swatch", which the picker gives
+// it: ColorPicker::refreshSwatchTexts).
 class SwatchButton final : public Button {
 public:
     explicit SwatchButton(ColorF c) : Button(""), color_(c) {
-        setLabel("Swatch");
         layout().preferred = Size{20, 20};
     }
     ColorF color() const { return color_; }
@@ -540,9 +535,7 @@ private:
 // Button valued by its colour's hex; Activate on the old one is that click's edit.
 class ColorPreview final : public Widget {
 public:
-    ColorPreview(ColorPicker& p, bool original) : picker_(&p), original_(original) {
-        setLabel(original ? "Original" : "Current");
-    }
+    ColorPreview(ColorPicker& p, bool original) : picker_(&p), original_(original) {}
 
     void describeAccessibility(AccessInfo& out) const override {
         Widget::describeAccessibility(out);
@@ -571,7 +564,7 @@ public:
     // Dismissible, so a screen reader lists it: it needs a name.
     void describeAccessibility(AccessInfo& out) const override {
         Popup::describeAccessibility(out);
-        if (out.name.empty()) out.name = "Color picker";
+        if (out.name.empty()) out.name = stringsOf(*this).get(StringId::ColorPickerName);
     }
 
     // Enter commits, except on a Button (a swatch) or a Dropdown (the mode), which it activates.
@@ -598,7 +591,8 @@ protected:
 
 // --- ColorPicker ---------------------------------------------------------------------------------
 
-ColorPicker::ColorPicker() {
+ColorPicker::ColorPicker() : ownTexts_(std::make_unique<detail::OwnTextList>()) {
+    detail::OwnTextList& texts = *ownTexts_;  // worded at the end
     root_ = &add<Column>();
     root_->setSpacing(kSpacing);
     area_ = &root_->add<detail::ColorArea>(*this);
@@ -613,8 +607,10 @@ ColorPicker::ColorPicker() {
     originalBox_->layout().preferred = Size{24, 24};
     currentBox_ = &previews.add<detail::ColorPreview>(*this, false);
     currentBox_->layout().preferred = Size{24, 24};
+    texts.label(*originalBox_, StringId::ColorOriginal);
+    texts.label(*currentBox_, StringId::ColorCurrent);
     hex_ = &top.add<TextField>();
-    hex_->setAccessibleName("Hex");
+    texts.name(*hex_, StringId::ColorHex);
     hex_->layout().preferred.w = 96;
     hex_->layout().stretch = 1;
     hex_->onSubmit([this](const std::string&) { commitHex(); });
@@ -623,23 +619,29 @@ ColorPicker::ColorPicker() {
         hexCommitOwed_ = true;  // a blur may come from a removal: the commit waits for afterLayout()
         requestAfterLayout();
     });
-    modeBox_ = &top.add<Dropdown>(std::vector<std::string>{"RGB", "HSV"});
+    modeBox_ = &top.add<Dropdown>(std::vector<std::string>{std::string(Strings::english(StringId::ColorModelRgb)),
+                                                           std::string(Strings::english(StringId::ColorModelHsv))});
     modeBox_->setSelected(0);
-    modeBox_->setAccessibleName("Color model");
+    texts.add(*modeBox_, [box = modeBox_](const Strings& s) {
+        box->setOwnItem(0, s.get(StringId::ColorModelRgb));
+        box->setOwnItem(1, s.get(StringId::ColorModelHsv));
+    });
+    texts.name(*modeBox_, StringId::ColorModel);
     modeBox_->onChange([this](std::size_t i) { setMode(static_cast<int>(i)); });
 
     auto& channels = root_->add<Row>();
     channels.setSpacing(4);
-    static constexpr std::array<const char*, 4> kLetters{"R", "G", "B", "A"};
     for (std::size_t i = 0; i < fields_.size(); ++i) {
-        labels_[i] = &channels.add<DragLabel>(kLetters[i]);
+        labels_[i] = &channels.add<DragLabel>("");
         labels_[i]->layout().crossAlign = Align::Center;
         auto& nf = channels.add<NumberField>();
         labels_[i]->setTarget(&nf);
         nf.layout().preferred.w = 48;
         nf.layout().stretch = 1;
         fields_[i] = &nf;
-        if (i == 3) nf.setAccessibleName("Alpha");  // 0-2: configureFields, by mode
+        // The spoken names; the letters are what the labels show. Of the first three, by mode.
+        texts.add(*labels_[i], [this, i](const Strings& s) { detail::OwnText::text(*labels_[i], s.get(letterOf(i))); });
+        texts.add(nf, [this, &nf, i](const Strings& s) { detail::OwnText::name(nf, s.get(nameOf(i))); });
         const int index = static_cast<int>(i);
         nf.onEditBegun([this] { editBegun.emit(); })
             .onValueChanged([this, index](double v) { channelChanged(index, v); })
@@ -648,11 +650,12 @@ ColorPicker::ColorPicker() {
 
     intensityRow_ = &root_->add<Row>();
     intensityRow_->setSpacing(4);
-    auto& il = intensityRow_->add<DragLabel>("Intensity");
+    auto& il = intensityRow_->add<DragLabel>("");
+    texts.text(il, StringId::ColorIntensityLabel);
     il.layout().crossAlign = Align::Center;
     intensityField_ = &intensityRow_->add<NumberField>();
     intensityField_->layout().stretch = 1;
-    intensityField_->setAccessibleName("Intensity");
+    texts.name(*intensityField_, StringId::ColorIntensity);
     il.setTarget(intensityField_);
     intensityField_->setRange(-kMaxIntensity, kMaxIntensity).setDecimals(2);
     intensityField_->onEditBegun([this] { editBegun.emit(); })
@@ -665,8 +668,41 @@ ColorPicker::ColorPicker() {
     swatchRow_->setVisible(false, Transition::Immediate);
 
     configureFields();
+    refreshTexts();
     syncControls(nullptr);
 }
+
+ColorPicker::~ColorPicker() = default;
+
+StringId ColorPicker::letterOf(std::size_t field) const {
+    static constexpr std::array<StringId, 3> kRgb{StringId::ColorLetterRed, StringId::ColorLetterGreen,
+                                                  StringId::ColorLetterBlue};
+    static constexpr std::array<StringId, 3> kHsv{StringId::ColorLetterHue, StringId::ColorLetterSaturation,
+                                                  StringId::ColorLetterValue};
+    return field == 3 ? StringId::ColorLetterAlpha : mode_ == 0 ? kRgb[field] : kHsv[field];
+}
+
+StringId ColorPicker::nameOf(std::size_t field) const {
+    static constexpr std::array<StringId, 3> kRgb{StringId::ColorRed, StringId::ColorGreen, StringId::ColorBlue};
+    static constexpr std::array<StringId, 3> kHsv{StringId::ColorHue, StringId::ColorSaturation, StringId::ColorValue};
+    return field == 3 ? StringId::ColorAlpha : mode_ == 0 ? kRgb[field] : kHsv[field];
+}
+
+void ColorPicker::refreshTexts() {
+    detail::noteTable(textsFrom_, *this);
+    ownTexts_->refresh(detail::stringsOf(*this));
+    refreshSwatchTexts();
+}
+
+// Apart from ownTexts_, which would keep an entry for every swatch there ever was.
+void ColorPicker::refreshSwatchTexts() {
+    const Strings& strings = detail::stringsOf(*this);
+    for (const auto& c : swatchRow_->children())
+        if (dynamic_cast<detail::SwatchButton*>(c.get()))
+            detail::OwnText::label(*c, strings.get(StringId::ColorSwatch));
+}
+
+void ColorPicker::stringsChanged() { refreshTexts(); }
 
 Rect ColorPicker::areaRect() const { return area_->bounds(); }
 Rect ColorPicker::hueRect() const { return hueStrip_->bounds(); }
@@ -808,15 +844,8 @@ void ColorPicker::channelChanged(int index, double v) {
 }
 
 void ColorPicker::configureFields() {
-    static constexpr std::array<const char*, 3> kRgb{"R", "G", "B"};
-    static constexpr std::array<const char*, 3> kHsv{"H", "S", "V"};
-    // The spoken names: the letters are what the labels show.
-    static constexpr std::array<const char*, 3> kRgbNames{"Red", "Green", "Blue"};
-    static constexpr std::array<const char*, 3> kHsvNames{"Hue", "Saturation", "Value"};
     for (std::size_t i = 0; i < 3; ++i) {
         NumberField& nf = *fields_[i];
-        labels_[i]->setText(mode_ == 0 ? kRgb[i] : kHsv[i]);
-        nf.setAccessibleName(mode_ == 0 ? kRgbNames[i] : kHsvNames[i]);
         if (mode_ == 0) {
             nf.setInteger(true).setRange(0, 255);
         } else {
@@ -830,6 +859,12 @@ void ColorPicker::setMode(int mode) {
     if (mode != 0 && mode != 1) return;
     mode_ = mode;
     configureFields();
+    // The fields mean something else now, so a name an app gave them ends.
+    for (std::size_t i = 0; i < 3; ++i) {
+        detail::OwnText::reclaim(*labels_[i], detail::OwnText::Text);
+        detail::OwnText::reclaim(*fields_[i], detail::OwnText::Name);
+    }
+    refreshTexts();
     syncControls(nullptr);
 }
 
@@ -917,6 +952,7 @@ void ColorPicker::discardEntries() {
 }
 
 void ColorPicker::afterLayout() {
+    if (detail::textOutdated(textsFrom_, *this)) refreshTexts();  // built before it was in a window
     if (std::exchange(hexCommitOwed_, false) && !hex_->hasFocus()) commitHex();
 }
 
@@ -962,6 +998,7 @@ ColorPicker& ColorPicker::setSwatches(std::vector<ColorF> swatches) {
             edit(fromColor(next), nullptr);
         });
     }
+    refreshSwatchTexts();
     swatchRow_->setVisible(!swatches_.empty(), Transition::Immediate);
     return *this;
 }
@@ -971,6 +1008,7 @@ Size ColorPicker::measure(Size available) { return root_->measureCached(availabl
 void ColorPicker::arrange(Rect r) {
     Widget::arrange(r);
     root_->arrangeCached(r);
+    if (detail::textOutdated(textsFrom_, *this)) requestAfterLayout();
 }
 
 bool ColorPicker::handleEvent(const Event& e) {
@@ -1068,6 +1106,7 @@ void ColorButton::buildPopup(Window& win) {
     auto& scroll = p.add<ScrollArea>();
     scroll.setDirections(true, true);
     picker_ = &scroll.add<ColorPicker>();
+    picker_->refreshTexts();  // in the Context's language from the start
     popup_ = &p;
     popupGone_ = p.destroyed.connect([this] {
         popup_ = nullptr;

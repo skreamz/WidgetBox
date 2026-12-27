@@ -70,7 +70,7 @@ void PropertyEditorContext::begin() {
         detached_ = false;
         closedInBegin_ = false;
     }
-    beginWith("Edit " + label());
+    beginWith(detail::propertyEditLabel(*grid_, StringId::PropertyUndoEdit, label()));
 }
 
 bool PropertyEditorContext::beginWith(std::string label) {
@@ -208,7 +208,7 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
     if (!open_) {
         // The value of a session whose edit ended while it began is dropped; the next one begins anew.
         if (std::exchange(closedInBegin_, false)) return;
-        if (!beginWith("Edit " + label())) {
+        if (!beginWith(detail::propertyEditLabel(*grid_, StringId::PropertyUndoEdit, label()))) {
             if (!lost(self)) closedInBegin_ = false;
             return;
         }
@@ -267,7 +267,9 @@ void PropertyEditorContext::cancel() {
     if (open_) finish(End::Cancel);
 }
 
-void PropertyEditorContext::apply(const PropertyValue& v) { applyWith(v, "Edit " + label()); }
+void PropertyEditorContext::apply(const PropertyValue& v) {
+    applyWith(v, detail::propertyEditLabel(*grid_, StringId::PropertyUndoEdit, label()));
+}
 
 void PropertyEditorContext::applyWith(const PropertyValue& v, std::string label) {
     if (readOnly()) return;
@@ -294,7 +296,7 @@ void PropertyEditorContext::applyEach(
     detached_ = false;
     const std::shared_ptr<bool> self = alive_;
     const Scope scope(*grid_);
-    if (!beginWith("Edit " + label())) return;
+    if (!beginWith(detail::propertyEditLabel(*grid_, StringId::PropertyUndoEdit, label()))) return;
     previewEach(fn);
     if (lost(self)) return;
     if (open_) finish(commitEnd());

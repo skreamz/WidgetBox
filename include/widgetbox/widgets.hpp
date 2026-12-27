@@ -757,6 +757,10 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::DropdownItem;
     /// @endcond
+    friend class ColorPicker;  // its modes' names follow the language (setOwnItem)
+    /// Sets entry `index`'s text, also in an open list, unless the app called setItems. The
+    /// selection stays.
+    void setOwnItem(std::size_t index, const std::string& text);
     /// An item was chosen (by its activation).
     void choose(std::size_t index);
     void buildList(Window& win);

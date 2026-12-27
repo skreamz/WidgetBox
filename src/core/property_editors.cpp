@@ -474,10 +474,16 @@ public:
     void show() {
         const PropertyValue v = ctx_.value();
         const auto* n = std::get_if<std::int64_t>(&v);
-        if (ctx_.mixed()) setText(kMixedPlaceholder);
+        none_ = n && !ctx_.mixed() && *n == 0;
+        if (none_) refreshText();
+        else if (ctx_.mixed()) setText(kMixedPlaceholder);
         else if (!n) setText("");
         else setText(namesOf(*n));
         syncBoxes();
+    }
+    // The one text of the library here.
+    void refreshText() {
+        if (none_) OwnText::ruledText(static_cast<Button&>(*this), stringsOf(*this).get(StringId::PropertyNone));
     }
 
 protected:
@@ -493,9 +499,8 @@ protected:
     }
 
 private:
-    // The set items' names joined by ", ", bits no item names as one number after them.
+    // The set items' names joined by ", ", bits no item names as one number after them; v is not 0.
     std::string namesOf(std::int64_t v) const {
-        if (v == 0) return "(none)";
         std::string out;
         std::int64_t rest = v;
         for (const EnumItem& i : items_) {
@@ -565,6 +570,7 @@ private:
 
     PropertyEditorContext& ctx_;
     std::vector<EnumItem> items_;
+    bool none_ = false;  // the text is "(none)"
     Popup* popup_ = nullptr;
     std::vector<Checkbox*> boxes_;
     ScopedConnection popupGone_;
@@ -859,6 +865,10 @@ bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx) {
 
 void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem) {
     if (auto* p = dynamic_cast<PropertyPathEditor*>(&editor)) p->setBrowsable(hasFileSystem);
+}
+
+void propertyEditorStringsChanged(Widget& editor) {
+    if (auto* b = dynamic_cast<PropertyFlagsButton*>(&editor)) b->refreshText();
 }
 
 void propertyEditorReadOnlyChanged(Widget& editor, bool readOnly) {

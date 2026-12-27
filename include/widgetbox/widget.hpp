@@ -502,7 +502,7 @@ public:
     /// overrides it. Some widgets set it themselves (a Dialog from its title); setLabel repaints.
     ///@{
     std::string_view label() const { return label_; }
-    void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
+    void setLabel(std::string l);
     ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant

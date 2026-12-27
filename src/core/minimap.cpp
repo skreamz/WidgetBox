@@ -8,6 +8,7 @@
 #include <string>
 
 #include "convex.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/detail/render_plan.hpp"
 #include "widgetbox/painter.hpp"
@@ -315,8 +316,8 @@ void Minimap::paintContent(Painter& p) {
 
 void Minimap::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
-    if (out.name.empty()) out.name.assign("Map");
-    detail::headingText(out.value, heading_);
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::MapName);
+    detail::headingText(out.value, detail::stringsOf(*this), heading_);
 }
 
 }  // namespace wb
