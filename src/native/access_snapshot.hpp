@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <widgetbox/accessibility.hpp>
+#include <widgetbox/strings.hpp>
 
 #include "access_map.hpp"
 #include "access_source.hpp"
@@ -48,6 +49,9 @@ struct AccessSnapshotNode {
     int labeledBy = -1;
 };
 
+// The library's texts in English, one table for the process.
+const std::shared_ptr<const Strings>& englishTable();
+
 // One window's nodes in preorder (nodes[0] is the root, a parent precedes its children and a later
 // sibling's subtree follows an earlier one's). focus: the virtual id of the window's focused node,
 // -1 when it has none.
@@ -61,15 +65,19 @@ struct AccessSnapshot {
     int hitTest(int xPx, int yPx) const;
     // {virtual id, index into nodes}, sorted by id (find).
     std::vector<std::pair<int, std::uint32_t>> index;
+    // The texts its nodes were described with, for what the bridge itself says (action and role
+    // names). Never null, and never changed, so any thread can read them; another thread must not
+    // ask the Context.
+    std::shared_ptr<const Strings> strings = englishTable();
 };
 
 // Builds window w's snapshot from the tree (host thread, during AccessibilityBridge::
 // accessibilityEvents). `dpiScale` is the window's pixels per window unit (its dpiScale() times
 // the Context's userScale()). `ids` is the window's id map: every node in the snapshot gets its
 // id, and the ids of nodes no longer in the window are forgotten. A window with no root gives an
-// empty snapshot (and forgets every id).
+// empty snapshot (and forgets every id). `strings` is the Context's sharedStrings().
 std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w, float dpiScale,
-                                                    AccessIdMap& ids);
+                                                    AccessIdMap& ids, std::shared_ptr<const Strings> strings);
 
 // {left, top, right, bottom} pixels of a rect in window units at `scale` pixels per unit.
 std::array<int, 4> pixelRect(Rect r, float scale);

@@ -37,6 +37,7 @@
 #include "access_map.hpp"
 #include "access_snapshot.hpp"
 #include "access_source.hpp"
+#include "marked_strings.hpp"
 #include "native_detail.hpp"
 
 using namespace wb;
@@ -1464,4 +1465,94 @@ TEST_CASE("events naming a window root name the host view") {
     events = r.out->takeEvents();
     REQUIRE(events.size() == 1);
     CHECK(events[0].id == nd::kAndroidHostViewId);
+}
+
+TEST_CASE("a snapshot keeps the texts it was built with") {
+    CHECK(nd::AccessSnapshot{}.strings != nullptr);
+    Rig r;
+    at(r.canvas.add<Button>("OK"), 0, 0);
+    r.activate();
+    r.frame();
+    const std::shared_ptr<const nd::AccessSnapshot> english = r.snap();
+    CHECK(english->strings == r.ctx.sharedStrings());
+    CHECK(english->strings->get(StringId::AccessActionEdit) == "Edit");
+
+    r.ctx.setStrings(markedStrings());
+    // Until the flush the published one stands, whole and in English.
+    CHECK(r.snap() == english);
+    r.frame();
+    const std::shared_ptr<const nd::AccessSnapshot> marked = r.snap();
+    REQUIRE(marked != english);
+    CHECK(marked->strings == r.ctx.sharedStrings());
+    CHECK(marked->strings->get(StringId::AccessActionEdit) == "<Edit>");
+    CHECK(english->strings->get(StringId::AccessActionEdit) == "Edit");
+}
+
+TEST_CASE("a new language alone tells a running reader to ask again") {
+    using K = AccessEvent::Kind;
+    Rig r;
+    // Nothing in this window says a text of the library: every node stays equal.
+    at(r.canvas.add<Probe>(AccessRole::Cell, "A1", Size{40, 10}), 0, 0);
+    int notified = 0;
+    r.out->setNotify([&] { ++notified; });
+    r.activate();
+    r.frame();
+    (void)r.out->takeEvents();
+    const std::shared_ptr<const nd::AccessSnapshot> before = r.snap();
+    notified = 0;
+
+    r.ctx.setStrings(markedStrings());
+    r.frame();
+    CHECK(notified == 1);
+    const std::vector<nd::SnapshotEvent> events = r.out->takeEvents();
+    REQUIRE(events.size() == 1);
+    // On Android the content change of the host view, which drops what the reader kept of it; on the
+    // others a change of the window's structure or layout.
+    CHECK(events[0].kind == K::TreeChanged);
+    CHECK(events[0].id == nd::kAndroidHostViewId);
+    const std::shared_ptr<const nd::AccessSnapshot> after = r.snap();
+    REQUIRE(after->nodes.size() == before->nodes.size());
+    for (std::size_t i = 0; i < after->nodes.size(); ++i) {
+        CHECK(after->nodes[i].id == before->nodes[i].id);
+        CHECK(after->nodes[i].info == before->nodes[i].info);
+    }
+
+    // Once: a still frame says nothing.
+    r.frame();
+    CHECK(notified == 1);
+    CHECK(r.out->takeEvents().empty());
+}
+
+namespace {
+
+// A row with a menu.
+struct MenuProbe : Widget {
+    Size measure(Size) override { return {40, 10}; }
+
+protected:
+    void describeAccessibility(AccessInfo& out) const override {
+        out.role = AccessRole::ListItem;
+        out.name = "Row";
+        out.actions.add(AccessAction::ShowMenu);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an element's custom actions are named in the app's language now") {
+    Rig r;
+    auto& list = at(r.canvas.add<Probe>(AccessRole::List, "Files", Size{100, 100}), 0, 0);
+    auto& row = list.add<MenuProbe>();
+    r.activate();
+    r.frame();
+    wb::detail::AccessBinding element;
+    element.bind(r.ctx, idOf(row));
+    std::vector<nd::ElementAction> actions = nd::elementActions(r.ctx, element);
+    REQUIRE(actions.size() == 1);
+    CHECK(actions[0].name == "Menu");
+    r.ctx.setStrings(markedStrings());
+    r.frame();
+    actions = nd::elementActions(r.ctx, element);
+    REQUIRE(actions.size() == 1);
+    CHECK(actions[0].name == "<Menu>");
 }

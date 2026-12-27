@@ -12,7 +12,8 @@
 //     A live node's Announcement (a new live node, or its name or value changing) is
 //     LiveRegionChanged on the node; Context::announce's is a notification. A NodeChanged raises
 //     only the properties that changed since the last flush's snapshot (Name, the value,
-//     ToggleState, ExpandCollapseState, SelectionItem.IsSelected).
+//     ToggleState, ExpandCollapseState, SelectionItem.IsSelected). A new table of texts raises
+//     LocalizedControlType for the nodes that have one of ours (uiaLocalizedType).
 //   - A text node (uiaPatterns(info).text) has the TextPattern: UiaTextRange objects over the
 //     node's value, whose endpoints are UTF-8 byte offsets (access_text's units do the stepping).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard. Nor has
@@ -630,7 +631,7 @@ public:
         case UIA_NamePropertyId: setString(ret, info.name); break;
         case UIA_ControlTypePropertyId: setInt(ret, uiaControlType(info.role)); break;
         case UIA_LocalizedControlTypePropertyId:
-            if (const std::string_view t = uiaLocalizedType(info.role); !t.empty()) setString(ret, t);
+            if (const std::string_view t = uiaLocalizedType(info.role, *f.snap->strings); !t.empty()) setString(ret, t);
             break;
         case UIA_HelpTextPropertyId:
             if (!info.description.empty()) setString(ret, info.description);
@@ -1243,6 +1244,13 @@ private:
             textSeen_.clear();
             return;
         }
+        for (const auto& entry : before) {
+            const auto it = windows_.find(entry.first);
+            const std::shared_ptr<const AccessSnapshot> snap = snapshot(entry.first);
+            if (it == windows_.end() || !snap) continue;
+            const std::shared_ptr<UiaWindow> w = it->second;  // held: a raised event may detach it
+            raiseTypeNames(w, *snap, entry.second.get());
+        }
         for (const SnapshotEvent& e : events) {
             const auto it = windows_.find(e.window);
             if (it == windows_.end()) continue;
@@ -1267,6 +1275,29 @@ private:
         uiaEventApiForTesting().raisePropertyChangedEvent(p, prop, &before, &after);
         VariantClear(&before);
         VariantClear(&after);
+    }
+    // LocalizedControlType of the nodes whose name for it reads differently in a new table (`prev`: the
+    // snapshot before, null when none).
+    static void raiseTypeNames(const std::shared_ptr<UiaWindow>& w, const AccessSnapshot& snap,
+                               const AccessSnapshot* prev) {
+        if (!prev || prev->strings == snap.strings) return;
+        for (const AccessSnapshotNode& node : snap.nodes) {
+            const AccessSnapshotNode* old = prev->find(node.id);
+            if (!old || old->node != node.node || old->info.role != node.info.role) continue;
+            const std::string_view was = uiaLocalizedType(old->info.role, *prev->strings);
+            const std::string_view now = uiaLocalizedType(node.info.role, *snap.strings);
+            if (was == now) continue;
+            IRawElementProviderFragment* frag = UiaNode::providerFor(w, snap, node.id);
+            if (!frag) continue;
+            IRawElementProviderSimple* p = static_cast<UiaNode*>(frag)->simple();
+            VARIANT before, after;
+            VariantInit(&before);
+            VariantInit(&after);
+            setString(&before, was);
+            setString(&after, now);
+            raiseProperty(p, UIA_LocalizedControlTypePropertyId, before, after);
+            p->Release();
+        }
     }
     // The value property's change of a node with the Value or RangeValue pattern (old: its last
     // value; null when unknown, an empty before).

@@ -48,6 +48,11 @@
 // the window's pixels for both the window and the screen coordinate types: the window's screen
 // origin needs X11 calls, and Wayland has none. The parent type is relative to the parent's rect.
 //
+// Texts of its own: GetLocalizedRoleName and an action's GetLocalizedName are in the language of the
+// snapshot's strings, and Locale and GetLocale name it (atspiLocale). GetRoleName, GetName and
+// GetActions keep AT-SPI's own names, which clients compare. A new language comes as a TreeChanged of
+// each window's root, so as a ChildrenChanged.
+//
 // Signals come from the notify hook on the host thread: each flush's events, with the snapshot
 // published for their window, are queued for the thread (only while it is on the a11y bus), which
 // emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form. A NodeChanged
@@ -95,6 +100,7 @@
 #include <vector>
 
 #include <widgetbox/accessibility.hpp>
+#include <widgetbox/strings.hpp>
 
 #include "access_atspi_text.hpp"
 #include "access_map.hpp"
@@ -148,6 +154,7 @@ constexpr std::uint32_t kRoleApplication = 75;    // ATSPI_ROLE_APPLICATION
 constexpr std::uint32_t kLayerWidget = 3;         // ATSPI_LAYER_WIDGET
 constexpr std::uint32_t kRelationLabelledBy = 2;  // ATSPI_RELATION_LABELLED_BY
 constexpr std::uint32_t kCoordParent = 2;         // ATSPI_COORD_TYPE_PARENT
+constexpr std::uint32_t kLocaleMessages = 0;      // ATSPI_LOCALE_TYPE_MESSAGES
 
 std::string nodePath(WindowId w, int v) {
     std::string p(kNodePrefix);
@@ -666,6 +673,15 @@ private:
         const std::shared_ptr<const AccessSnapshot> snap = snapshot(all.front());
         return snap && !snap->nodes.empty() ? snap->nodes.front().info.name : std::string();
     }
+    // The texts an answer about t is in: its window's snapshot's; for the application, or a window
+    // without one, the first snapshot's, else English.
+    std::shared_ptr<const Strings> stringsOf(const Target& t) const {
+        if (t.snap) return t.snap->strings;
+        const std::vector<WindowId> published = windows();
+        for (const WindowId w : published)
+            if (const std::shared_ptr<const AccessSnapshot> snap = snapshot(w)) return snap->strings;
+        return englishTable();
+    }
     // A window before its root (/0 with no node) answers as an empty window.
     static AccessInfo infoOf(const Target& t) {
         if (t.node) return t.node->info;
@@ -701,7 +717,7 @@ private:
                 writeParent(w, t);
                 w.end();
             } else if (name == "ChildCount") w.beginVariant("i").i32(static_cast<std::int32_t>(childPaths(t).size())).end();
-            else if (name == "Locale") text("");
+            else if (name == "Locale") text(atspiLocale(stringsOf(t)->language()));
             else if (name == "AccessibleId") text(t.node ? "wb-" + std::to_string(t.node->id) : std::string());
             return;
         }
@@ -727,7 +743,7 @@ private:
             else if (name == "MaximumValue") number(r.max);
             else if (name == "CurrentValue") number(r.now);
             else if (name == "MinimumIncrement") number(r.step);
-            else if (name == "Text") text(iosValueText(info));
+            else if (name == "Text") text(iosValueText(info, *stringsOf(t)));
         }
     }
     // Properties.Get, GetAll and Set. Returns an error name, or null with `w` filled.
@@ -808,8 +824,11 @@ private:
             w.end();
         } else if (member == "GetRole") {
             w.u32(t.app ? kRoleApplication : atspiRole(info));
-        } else if (member == "GetRoleName" || member == "GetLocalizedRoleName") {
+        } else if (member == "GetRoleName") {
             w.str(t.app ? std::string_view("application") : atspiRoleName(info));
+        } else if (member == "GetLocalizedRoleName") {
+            const std::shared_ptr<const Strings> strings = stringsOf(t);
+            w.str(t.app ? strings->get(StringId::AccessRoleApplication) : atspiLocalizedRoleName(info, *strings));
         } else if (member == "GetState") {
             const std::array<std::uint32_t, 2> states =
                 t.node ? atspiStates(info, !emptyRect(t.node->rectPx)) : std::array<std::uint32_t, 2>{};
@@ -836,12 +855,13 @@ private:
         return nullptr;
     }
 
-    const char* application(DBusMessage* call, std::string_view member, dbus::Writer& w) {
+    const char* application(DBusMessage* call, const Target& t, std::string_view member, dbus::Writer& w) {
         if (member != "GetLocale") return kErrUnknownMethod;
         dbus::Reader r(call);
         std::uint32_t lctype = 0;
         if (!r.readU32(lctype)) return kErrInvalidArgs;
-        w.str("");
+        // Only the texts' language is known: numbers and dates follow the app's Region, no locale.
+        w.str(lctype == kLocaleMessages ? atspiLocale(stringsOf(t)->language()) : std::string());
         return nullptr;
     }
 
@@ -924,8 +944,11 @@ private:
         const AtspiActionEntry* entry =
             index >= 0 && static_cast<std::size_t>(index) < actions.size() ? &actions[static_cast<std::size_t>(index)]
                                                                            : nullptr;
-        if (member == "GetName" || member == "GetLocalizedName") {
+        if (member == "GetName") {
             w.str(entry ? entry->name : std::string_view());
+        } else if (member == "GetLocalizedName") {
+            const std::shared_ptr<const Strings> strings = stringsOf(t);
+            w.str(entry ? std::string_view(strings->get(entry->localized)) : std::string_view());
         } else if (member == "GetDescription" || member == "GetKeyBinding") {
             w.str("");
         } else if (member == "DoAction") {
@@ -980,7 +1003,7 @@ private:
             else if (iface == kIfAccessible)
                 error = accessible(m, *t, member, w);
             else if (iface == kIfApplication && t->app)
-                error = application(m, member, w);
+                error = application(m, *t, member, w);
             else if (iface == kIfComponent && !t->app)
                 error = component(m, *t, member, w);
             else if (iface == kIfAction && !t->app)

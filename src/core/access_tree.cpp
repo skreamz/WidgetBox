@@ -590,6 +590,7 @@ std::optional<AccessNodeId> AccessTreeBuilder::focusOf(Context& c, const WindowT
 
 void AccessTreeBuilder::populate(Context& c, AccessTree& t) {
     t.generation_ = c.redrawGeneration_;
+    t.strings_ = c.sharedStrings();
     for (Window* w : c.windows()) {
         // A world screen's window hangs under its host's tree.
         if (w->kind() == WindowKind::Preview || hostOf(c, *w)) continue;
@@ -896,6 +897,8 @@ void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
     t.lateAnnounced_.clear();
     const bool redraw = c.redrawGeneration_ != t.generation_;
     t.generation_ = c.redrawGeneration_;
+    const bool newStrings = t.strings_.get() != &c.strings();
+    if (newStrings) t.strings_ = c.sharedStrings();
     for (WindowTree& wt : t.trees_) wt.seen = false;
     t.windowIds_.clear();
     std::optional<AccessNodeId> moved;
@@ -937,6 +940,14 @@ void AccessTreeBuilder::flush(Context& c, AccessTree& t) {
             }
         } else if (wt.pendingValues > 0) {
             deliverValues(c, t, wt);
+        }
+        // Another table: the bridge has texts of its own from it, which no node shows.
+        if (newStrings && known && wt.announced && wt.count > 0) {
+            const AccessEvent all = event(Kind::TreeChanged, wt.id, wt.slots[0].node.id);
+            if (std::none_of(t.events_.begin(), t.events_.end(), [&all](const AccessEvent& e) {
+                    return e.kind == all.kind && e.window == all.window && e.node == all.node;
+                }))
+                pushEvent(t, all);
         }
         if (!wt.announced && wt.count > 0) {
             pushEvent(t, event(Kind::TreeChanged, wt.id, wt.slots[0].node.id));

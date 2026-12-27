@@ -20,11 +20,14 @@
 #include <widgetbox/widgets.hpp>
 
 #include "access_map.hpp"
+#include "marked_strings.hpp"
 
 using namespace wb;
 namespace nd = wb::native::detail;
 
 namespace {
+
+const Strings kEnglish;
 
 constexpr int kRoleCount = static_cast<int>(AccessRole::Switch) + 1;
 constexpr int kActionCount = static_cast<int>(AccessAction::Dismiss) + 1;
@@ -373,40 +376,40 @@ TEST_CASE("a non-finite range becomes float-safe") {
 
 TEST_CASE("iOS hint text is the description, with \", invalid\" for an invalid node") {
     AccessInfo info;
-    CHECK(nd::iosHintText(info).empty());
+    CHECK(nd::iosHintText(info, kEnglish).empty());
     info.description = "Not a date";
-    CHECK(nd::iosHintText(info) == "Not a date");
+    CHECK(nd::iosHintText(info, kEnglish) == "Not a date");
     info.states.invalid = true;
-    CHECK(nd::iosHintText(info) == "Not a date, invalid");
+    CHECK(nd::iosHintText(info, kEnglish) == "Not a date, invalid");
     info.description.clear();
-    CHECK(nd::iosHintText(info) == "invalid");
+    CHECK(nd::iosHintText(info, kEnglish) == "invalid");
 }
 
 TEST_CASE("iOS value text falls back to a range's percentage") {
     constexpr double inf = std::numeric_limits<double>::infinity();
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();
     AccessInfo info;
-    CHECK(nd::iosValueText(info).empty());  // no value, no range
+    CHECK(nd::iosValueText(info, kEnglish).empty());  // no value, no range
     info.range = AccessRange{0, 200, 50, 0};
-    CHECK(nd::iosValueText(info) == "25%");
+    CHECK(nd::iosValueText(info, kEnglish) == "25%");
     info.range = AccessRange{-10, 10, 10, 0};
-    CHECK(nd::iosValueText(info) == "100%");
+    CHECK(nd::iosValueText(info, kEnglish) == "100%");
     info.range = AccessRange{0, 3, 1, 0};
-    CHECK(nd::iosValueText(info) == "33%");  // rounded
+    CHECK(nd::iosValueText(info, kEnglish) == "33%");  // rounded
     info.range = AccessRange{5, 5, 5, 0};
-    CHECK(nd::iosValueText(info) == "0%");  // an empty range
+    CHECK(nd::iosValueText(info, kEnglish) == "0%");  // an empty range
     // Non-finite ranges are made float-safe first.
     info.range = AccessRange{-inf, inf, 0, 0};
-    CHECK(nd::iosValueText(info) == "50%");
+    CHECK(nd::iosValueText(info, kEnglish) == "50%");
     info.range = AccessRange{nan, nan, nan, nan};
-    CHECK(nd::iosValueText(info) == "0%");
+    CHECK(nd::iosValueText(info, kEnglish) == "0%");
     info.range = AccessRange{0, 100, inf, 0};
-    CHECK(nd::iosValueText(info) == "100%");
+    CHECK(nd::iosValueText(info, kEnglish) == "100%");
     info.range = AccessRange{10, 0, 20, 0};  // out of order: min == max
-    CHECK(nd::iosValueText(info) == "0%");
+    CHECK(nd::iosValueText(info, kEnglish) == "0%");
     // A value text wins over the range.
     info.value = "Seven of ten";
-    CHECK(nd::iosValueText(info) == "Seven of ten");
+    CHECK(nd::iosValueText(info, kEnglish) == "Seven of ten");
 }
 
 // ---- iOS (access_ios.mm's pure half) ----
@@ -545,7 +548,7 @@ TEST_CASE("iOS actions: activate, scroll, escape and custom actions") {
     c.add(AccessAction::Activate);
     c.add(AccessAction::Collapse);
     c.add(AccessAction::Expand);
-    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(c);
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(c, kEnglish);
     REQUIRE(custom.size() == 3);
     CHECK(custom[0].action == AccessAction::Expand);
     CHECK(custom[0].name == "Expand");
@@ -553,7 +556,7 @@ TEST_CASE("iOS actions: activate, scroll, escape and custom actions") {
     CHECK(custom[1].name == "Collapse");
     CHECK(custom[2].action == AccessAction::ShowMenu);
     CHECK(custom[2].name == "Menu");
-    CHECK(nd::iosCustomActions(AccessActions{}).empty());
+    CHECK(nd::iosCustomActions(AccessActions{}, kEnglish).empty());
 }
 
 TEST_CASE("iOS element rects are layout units times the user scale") {
@@ -631,16 +634,16 @@ TEST_CASE("iOS custom actions reach the collapsed containers above an element") 
     t.add(nid(6, 2), nid(6, 1), AccessRole::Cell, "C");
 
     using T = nd::IosCustomActionTarget;
-    CHECK(nd::iosCustomActionTargets(nid(2, 1), t.lookup()) ==
+    CHECK(nd::iosCustomActionTargets(nid(2, 1), t.lookup(), kEnglish) ==
           std::vector<T>{{AccessAction::ShowMenu, nid(2), "Files: Menu"}});
-    CHECK(nd::iosCustomActionTargets(nid(5), t.lookup()) ==
+    CHECK(nd::iosCustomActionTargets(nid(5), t.lookup(), kEnglish) ==
           std::vector<T>{{AccessAction::ShowMenu, nid(5), "Menu"},
                          {AccessAction::Expand, nid(4), "Advanced: Expand"},
                          {AccessAction::ShowMenu, nid(3), "Menu"}});
-    CHECK(nd::iosCustomActionTargets(nid(6, 1), t.lookup()) ==
+    CHECK(nd::iosCustomActionTargets(nid(6, 1), t.lookup(), kEnglish) ==
           std::vector<T>{{AccessAction::Collapse, nid(6, 1), "Collapse"}});
-    CHECK(nd::iosCustomActionTargets(nid(6, 2), t.lookup()).empty());
-    CHECK(nd::iosCustomActionTargets(nid(42), t.lookup()).empty());
+    CHECK(nd::iosCustomActionTargets(nid(6, 2), t.lookup(), kEnglish).empty());
+    CHECK(nd::iosCustomActionTargets(nid(42), t.lookup(), kEnglish).empty());
 }
 
 TEST_CASE("an adjusted node's next value change is spoken once") {
@@ -702,7 +705,7 @@ TEST_CASE("Refresh is a custom action on Android and iOS") {
     // iOS: after Expand, Collapse and Menu.
     AccessActions c = refresh;
     c.add(AccessAction::ShowMenu);
-    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(c);
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(c, kEnglish);
     REQUIRE(custom.size() == 2);
     CHECK(custom[0].action == AccessAction::ShowMenu);
     CHECK(custom[1].action == AccessAction::Refresh);
@@ -724,7 +727,7 @@ TEST_CASE("Edit is a custom action on Android and iOS") {
     both.add(AccessAction::Refresh);
     CHECK(nd::androidActions(both) == (aa::kEdit | aa::kRefresh));
     // iOS: after Refresh.
-    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(both);
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(both, kEnglish);
     REQUIRE(custom.size() == 2);
     CHECK(custom[0].action == AccessAction::Refresh);
     CHECK(custom[1].action == AccessAction::Edit);
@@ -741,4 +744,85 @@ TEST_CASE("Edit stays offered where SetText replaces a text the client cannot re
     row.actions.add(AccessAction::Edit);
     CHECK(nd::shownTextActions(row) == only(AccessAction::Edit));
     CHECK(nd::androidActions(nd::shownTextActions(row)) == aa::kEdit);
+}
+
+TEST_CASE("the bridges' own texts are in the app's language: iOS") {
+    const Strings marked = markedStrings();
+    AccessActions a;
+    for (const AccessAction x : {AccessAction::Expand, AccessAction::Collapse, AccessAction::ShowMenu,
+                                 AccessAction::Refresh, AccessAction::Edit})
+        a.add(x);
+    const std::vector<nd::IosCustomAction> custom = nd::iosCustomActions(a, marked);
+    REQUIRE(custom.size() == 5);
+    CHECK(custom[0].name == "<Expand>");
+    CHECK(custom[1].name == "<Collapse>");
+    CHECK(custom[2].name == "<Menu>");
+    CHECK(custom[3].name == "<Refresh>");
+    CHECK(custom[4].name == "<Edit>");
+
+    // A container's action: the whole phrase is one text, so a language can turn it around. Braces in
+    // the app's name mean nothing.
+    FakeTree t;
+    t.add(nid(1), {}, AccessRole::Window, "Main");
+    t.add(nid(2), nid(1), AccessRole::List, "{action}").info.actions.add(AccessAction::ShowMenu);
+    t.add(nid(2, 1), nid(2), AccessRole::ListItem, "Row 0");
+    using T = nd::IosCustomActionTarget;
+    CHECK(nd::iosCustomActionTargets(nid(2, 1), t.lookup(), marked) ==
+          std::vector<T>{{AccessAction::ShowMenu, nid(2), "<{action}: <Menu>>"}});
+    Strings turned;
+    REQUIRE_FALSE(turned.set(StringId::AccessActionOf, "{action} ({name})"));
+    CHECK(nd::iosCustomActionTargets(nid(2, 1), t.lookup(), turned) ==
+          std::vector<T>{{AccessAction::ShowMenu, nid(2), "Menu ({action})"}});
+
+    AccessInfo info;
+    info.states.invalid = true;
+    CHECK(nd::iosHintText(info, marked) == "<invalid>");
+    info.description = "Not a date";  // the core's text, in its language already
+    CHECK(nd::iosHintText(info, marked) == "<Not a date, invalid>");
+    info.states.invalid = false;
+    CHECK(nd::iosHintText(info, marked) == "Not a date");
+    info.range = AccessRange{0, 200, 50, 0};
+    CHECK(nd::iosValueText(info, marked) == "<25%>");
+    info.value = "Seven of ten";
+    CHECK(nd::iosValueText(info, marked) == "Seven of ten");
+}
+
+TEST_CASE("the bridges' own texts are in the app's language: Android") {
+    namespace aa = nd::android_action;
+    const Strings marked = markedStrings();
+    const auto label = [](std::uint32_t action, const Strings& s) {
+        const std::string* text = nd::androidActionLabel(static_cast<int>(action), s);
+        return text ? *text : std::string("(none)");
+    };
+    CHECK(label(aa::kRefresh, kEnglish) == "Refresh");
+    CHECK(label(aa::kEdit, kEnglish) == "Edit");
+    CHECK(label(aa::kRefresh, marked) == "<Refresh>");
+    CHECK(label(aa::kEdit, marked) == "<Edit>");
+    // Android has names of its own for the rest.
+    CHECK(label(aa::kClick, marked) == "(none)");
+    CHECK(label(aa::kDismiss, marked) == "(none)");
+    // A text set to nothing is a label all the same: the action stays.
+    Strings empty;
+    REQUIRE_FALSE(empty.set(StringId::AccessActionEdit, ""));
+    CHECK(label(aa::kEdit, empty).empty());
+
+    // The hint: as the Java side put it together before.
+    for (const AccessRole r : {AccessRole::TextField, AccessRole::TextArea, AccessRole::SpinButton}) {
+        AccessInfo f;
+        f.role = r;
+        CHECK(nd::androidHintText(f, kEnglish).empty());
+        f.description = "Your city";
+        CHECK(nd::androidHintText(f, kEnglish) == "Your city");
+        f.name = "City";
+        CHECK(nd::androidHintText(f, kEnglish) == "City, Your city");
+        CHECK(nd::androidHintText(f, marked) == "<City, Your city>");
+        f.description.clear();
+        CHECK(nd::androidHintText(f, marked) == "City");
+    }
+    AccessInfo b;
+    b.role = AccessRole::Button;
+    b.name = "Go";
+    CHECK(nd::androidHintText(b, marked).empty());
+    b.description = "Starts the race";
+    CHECK(nd::androidHintText(b, marked) == "Starts the race");
 }

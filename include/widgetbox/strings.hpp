@@ -264,6 +264,69 @@ enum class StringId : std::uint16_t {
     TimeMinutes,             ///< `time.minutes`
     TimeSeconds,             ///< `time.seconds`
     TimeAmPm,                ///< `time.am_pm`
+    AccessActionExpand,              ///< `access.action.expand`
+    AccessActionCollapse,            ///< `access.action.collapse`
+    AccessActionMenu,                ///< `access.action.menu`
+    AccessActionRefresh,             ///< `access.action.refresh`
+    AccessActionEdit,                ///< `access.action.edit`
+    AccessActionOf,                  ///< `access.action_of`
+    AccessInvalid,                   ///< `access.invalid`
+    AccessDescriptionInvalid,        ///< `access.description_invalid`
+    AccessNameAndDescription,        ///< `access.name_and_description`
+    AccessTypeCell,                  ///< `access.type.cell`
+    AccessTypeSplitter,              ///< `access.type.splitter`
+    AccessTypeStatus,                ///< `access.type.status`
+    AccessTypeAlert,                 ///< `access.type.alert`
+    AccessTypeSwitch,                ///< `access.type.switch`
+    AccessRoleApplication,           ///< `access.role.application`
+    AccessRolePanel,                 ///< `access.role.panel`
+    AccessRoleLabel,                 ///< `access.role.label`
+    AccessRolePushButton,            ///< `access.role.push_button`
+    AccessRoleToggleButton,          ///< `access.role.toggle_button`
+    AccessRoleCheckBox,              ///< `access.role.check_box`
+    AccessRoleRadioButton,           ///< `access.role.radio_button`
+    AccessRoleSlider,                ///< `access.role.slider`
+    AccessRoleSpinButton,            ///< `access.role.spin_button`
+    AccessRoleProgressBar,           ///< `access.role.progress_bar`
+    AccessRoleEntry,                 ///< `access.role.entry`
+    AccessRolePasswordText,          ///< `access.role.password_text`
+    AccessRoleText,                  ///< `access.role.text`
+    AccessRoleComboBox,              ///< `access.role.combo_box`
+    AccessRoleList,                  ///< `access.role.list`
+    AccessRoleListItem,              ///< `access.role.list_item`
+    AccessRoleTree,                  ///< `access.role.tree`
+    AccessRoleTreeItem,              ///< `access.role.tree_item`
+    AccessRoleTable,                 ///< `access.role.table`
+    AccessRoleTableRow,              ///< `access.role.table_row`
+    AccessRoleTableCell,             ///< `access.role.table_cell`
+    AccessRoleColumnHeader,          ///< `access.role.column_header`
+    AccessRolePageTabList,           ///< `access.role.page_tab_list`
+    AccessRolePageTab,               ///< `access.role.page_tab`
+    AccessRoleMenu,                  ///< `access.role.menu`
+    AccessRoleMenuBar,               ///< `access.role.menu_bar`
+    AccessRoleMenuItem,              ///< `access.role.menu_item`
+    AccessRoleToolBar,               ///< `access.role.tool_bar`
+    AccessRoleSeparator,             ///< `access.role.separator`
+    AccessRoleImage,                 ///< `access.role.image`
+    AccessRoleDialog,                ///< `access.role.dialog`
+    AccessRoleAlert,                 ///< `access.role.alert`
+    AccessRoleStatusBar,             ///< `access.role.status_bar`
+    AccessRoleScrollPane,            ///< `access.role.scroll_pane`
+    AccessRoleSplitPane,             ///< `access.role.split_pane`
+    AccessRoleFrame,                 ///< `access.role.frame`
+    AccessRoleToolTip,               ///< `access.role.tool_tip`
+    AccessLinuxActionClick,          ///< `access.linux_action.click`
+    AccessLinuxActionFocus,          ///< `access.linux_action.focus`
+    AccessLinuxActionIncrement,      ///< `access.linux_action.increment`
+    AccessLinuxActionDecrement,      ///< `access.linux_action.decrement`
+    AccessLinuxActionExpand,         ///< `access.linux_action.expand`
+    AccessLinuxActionCollapse,       ///< `access.linux_action.collapse`
+    AccessLinuxActionShowMenu,       ///< `access.linux_action.show_menu`
+    AccessLinuxActionScrollForward,  ///< `access.linux_action.scroll_forward`
+    AccessLinuxActionScrollBackward, ///< `access.linux_action.scroll_backward`
+    AccessLinuxActionDismiss,        ///< `access.linux_action.dismiss`
+    AccessLinuxActionRefresh,        ///< `access.linux_action.refresh`
+    AccessLinuxActionEdit,           ///< `access.linux_action.edit`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

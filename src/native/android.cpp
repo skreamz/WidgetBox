@@ -276,14 +276,17 @@ jintArray JNICALL a11yNode(JNIEnv* env, jclass, jlong ptr, jint id) {
   });
 }
 
-// {name, description, value, class name (androidClassName)}, null when no such virtual view.
+// {name, description, value, class name (androidClassName), hint (androidHintText)}, null when no such
+// virtual view.
 jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
   return withSnapshot<jobjectArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jobjectArray {
     const AccessSnapshotNode* n = snap.find(id);
     if (!n || !androidNode(snap, id)) return nullptr;
     jclass stringClass = env->FindClass("java/lang/String");
     if (failed(env) || !stringClass) return nullptr;
-    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info)};
+    const std::string hint = androidHintText(n->info, *snap.strings);
+    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info),
+                                      hint};
     jobjectArray a = env->NewObjectArray(static_cast<jsize>(std::size(texts)), stringClass, nullptr);
     env->DeleteLocalRef(stringClass);
     if (failed(env) || !a) return nullptr;
@@ -301,6 +304,14 @@ jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
       }
     }
     return a;
+  });
+}
+
+// The label of a custom action (androidActionLabel) in the snapshot's language, null for any other.
+jstring JNICALL a11yActionLabel(JNIEnv* env, jclass, jlong ptr, jint action) {
+  return withSnapshot<jstring>(ptr, nullptr, [env, action](Shared&, const AccessSnapshot& snap) -> jstring {
+    const std::string* label = androidActionLabel(action, *snap.strings);
+    return label ? toJava(env, *label) : nullptr;
   });
 }
 
@@ -482,6 +493,7 @@ public:
           {"release", "(J)V", reinterpret_cast<void*>(&release)},
           {"a11yNode", "(JI)[I", reinterpret_cast<void*>(&a11yNode)},
           {"a11yText", "(JI)[Ljava/lang/String;", reinterpret_cast<void*>(&a11yText)},
+          {"a11yActionLabel", "(JI)Ljava/lang/String;", reinterpret_cast<void*>(&a11yActionLabel)},
           {"a11yChildren", "(JI)[I", reinterpret_cast<void*>(&a11yChildren)},
           {"a11yRange", "(JI)[F", reinterpret_cast<void*>(&a11yRange)},
           {"a11yHit", "(JII)I", reinterpret_cast<void*>(&a11yHit)},

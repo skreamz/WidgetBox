@@ -1392,7 +1392,8 @@ public:
     ///   - NodeChanged, or ValueChanged when only value or range changed. A node's ValueChanged
     ///     is sent at most once every 0.5 s of time(): a change inside that window is held and
     ///     sent when it ends; while one is held a one-shot timer wakes the host to send it.
-    ///   - TreeChanged for a node whose child list changed (and a window's root when it is new);
+    ///   - TreeChanged for a node whose child list changed (and a window's root when it is new, or
+    ///     after setStrings);
     ///     FocusChanged when a window's focused node changed; ScreenChanged when its modal state
     ///     changed.
     ///   - A live node (info.live != Off) also produces an Announcement, its name and value

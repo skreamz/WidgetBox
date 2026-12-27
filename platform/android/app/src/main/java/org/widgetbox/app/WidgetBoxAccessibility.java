@@ -75,11 +75,11 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
     static final int E_ANNOUNCEMENT = 4;
     static final int E_SCREEN = 5;
 
-    // The texts of WidgetBoxNative.a11yText.
+    // The texts of WidgetBoxNative.a11yText (1, the description alone, is not used: the hint has it).
     private static final int T_NAME = 0;
-    private static final int T_DESCRIPTION = 1;
     private static final int T_VALUE = 2;
     private static final int T_CLASS = 3;
+    private static final int T_HINT = 4;
 
     private final View mHost;
     private final AccessibilityManager mManager;
@@ -110,7 +110,7 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         if (ptr == 0) return null;
         final int[] n = WidgetBoxNative.a11yNode(ptr, virtualViewId);
         final String[] t = WidgetBoxNative.a11yText(ptr, virtualViewId);
-        if (n == null || n.length < N_SIZE || t == null || t.length < 4) return null;
+        if (n == null || n.length < N_SIZE || t == null || t.length < 5) return null;
         final int flags = n[N_FLAGS];
 
         AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(mHost, virtualViewId);
@@ -127,13 +127,12 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
 
         // Texts: an editable field's text is its value, and its name the hint; an image's name is
         // its content description; any other node's text is its name, and its value the state
-        // description (API 30+). The description is the hint where the hint is free.
-        final String name = t[T_NAME], description = t[T_DESCRIPTION], value = t[T_VALUE];
+        // description (API 30+). The description is the hint where the hint is free, and follows the
+        // name in an editable field's (the native side joins them, in the app's language).
+        final String name = t[T_NAME], value = t[T_VALUE], hint = t[T_HINT];
+        if (!hint.isEmpty()) info.setHintText(hint);
         if ((flags & F_EDITABLE_TEXT) != 0) {
             info.setText(value);
-            String hint = name;
-            if (!description.isEmpty()) hint = hint.isEmpty() ? description : hint + ", " + description;
-            if (!hint.isEmpty()) info.setHintText(hint);
             info.setEditable((flags & F_READ_ONLY) == 0);
             info.setMultiLine((flags & F_MULTILINE) != 0);
             if (n[N_SELECTION_START] >= 0 && n[N_SELECTION_END] >= 0)
@@ -141,7 +140,6 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         } else {
             if ((flags & F_IMAGE) != 0) info.setContentDescription(name);
             else if (!name.isEmpty()) info.setText(name);
-            if (!description.isEmpty()) info.setHintText(description);
             if (!value.isEmpty() && Build.VERSION.SDK_INT >= 30) Api30.setStateDescription(info, value);
         }
         info.setPassword((flags & F_PASSWORD) != 0);
@@ -189,7 +187,8 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         final int actions = n[N_ACTIONS];
         for (int bit = 1; bit != 0; bit <<= 1)
             if ((actions & bit) != 0) {
-                AccessibilityAction a = standardAction(bit);
+                AccessibilityAction a = bit == ACTION_REFRESH || bit == ACTION_EDIT
+                        ? customAction(ptr, bit) : standardAction(bit);
                 if (a != null) info.addAction(a);
             }
         info.setClickable((actions & AccessibilityNodeInfo.ACTION_CLICK) != 0);
@@ -207,16 +206,18 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
 
     // Refresh and Edit (android_action::kRefresh and kEdit): no standard action has them, so each is
     // a custom one whose id is that bit; performAction hands the id to the native side like any other.
+    // The label is read each time: the app can change its language while it runs. Null when there is
+    // none (the snapshot went meanwhile): the node is then built without the action.
     static final int ACTION_REFRESH = 0x40000000;
-    private static final AccessibilityAction REFRESH = new AccessibilityAction(ACTION_REFRESH, "Refresh");
     static final int ACTION_EDIT = 0x20000000;
-    private static final AccessibilityAction EDIT = new AccessibilityAction(ACTION_EDIT, "Edit");
+    private static AccessibilityAction customAction(long ptr, int bit) {
+        final String label = WidgetBoxNative.a11yActionLabel(ptr, bit);
+        return label != null ? new AccessibilityAction(bit, label) : null;
+    }
 
     // The AccessibilityAction of an ACTION_* bit the native side gives (androidActions).
     private static AccessibilityAction standardAction(int bit) {
         switch (bit) {
-            case ACTION_REFRESH: return REFRESH;
-            case ACTION_EDIT: return EDIT;
             case AccessibilityNodeInfo.ACTION_FOCUS: return AccessibilityAction.ACTION_FOCUS;
             case AccessibilityNodeInfo.ACTION_CLICK: return AccessibilityAction.ACTION_CLICK;
             case AccessibilityNodeInfo.ACTION_LONG_CLICK: return AccessibilityAction.ACTION_LONG_CLICK;

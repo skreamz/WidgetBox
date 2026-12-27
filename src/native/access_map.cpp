@@ -146,6 +146,23 @@ IosTraits iosTraits(const AccessInfo& info) {
     return t;
 }
 
+const std::string* androidActionLabel(int action, const Strings& strings) {
+    switch (static_cast<std::uint32_t>(action)) {
+        case aa::kRefresh: return &strings.get(StringId::AccessActionRefresh);
+        case aa::kEdit: return &strings.get(StringId::AccessActionEdit);
+        default: return nullptr;
+    }
+}
+
+std::string androidHintText(const AccessInfo& info, const Strings& strings) {
+    using R = AccessRole;
+    const bool editableText = info.role == R::TextField || info.role == R::TextArea || info.role == R::SpinButton;
+    if (!editableText || info.name.empty()) return info.description;
+    if (info.description.empty()) return info.name;
+    return strings.format(StringId::AccessNameAndDescription,
+                          {{"name", info.name}, {"description", info.description}});
+}
+
 // ---- iOS ----
 
 bool iosIsCollapsedContainer(const AccessNode& n) {
@@ -195,18 +212,20 @@ std::optional<AccessAction> iosActivateAction(const AccessActions& a) {
     return std::nullopt;
 }
 
-std::string iosValueText(const AccessInfo& info) {
+std::string iosValueText(const AccessInfo& info, const Strings& strings) {
     if (!info.value.empty() || !info.range) return info.value;
     const AccessRange r = floatSafeRange(*info.range);
     const double span = r.max - r.min;  // finite: both are within float
     const double f = span > 0 ? (r.now - r.min) / span : 0;
     const long pct = std::lround(std::clamp(f, 0.0, 1.0) * 100);
-    return std::to_string(pct) + "%";
+    const std::string digits = std::to_string(pct);
+    return strings.format(StringId::ValuePercent, {{"number", digits}});
 }
 
-std::string iosHintText(const AccessInfo& info) {
+std::string iosHintText(const AccessInfo& info, const Strings& strings) {
     if (!info.states.invalid) return info.description;
-    return info.description.empty() ? std::string("invalid") : info.description + ", invalid";
+    if (info.description.empty()) return strings.get(StringId::AccessInvalid);
+    return strings.format(StringId::AccessDescriptionInvalid, {{"description", info.description}});
 }
 
 std::optional<AccessAction> iosScrollAction(int direction) {
@@ -238,16 +257,20 @@ std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from,
     return iosActionTarget(from, a, [&tree](AccessNodeId n) { return tree.node(n); });
 }
 
-std::vector<IosCustomAction> iosCustomActions(const AccessActions& a) {
+std::vector<IosCustomAction> iosCustomActions(const AccessActions& a, const Strings& strings) {
     std::vector<IosCustomAction> out;
-    constexpr IosCustomAction kCustom[] = {
-        {AccessAction::Expand, "Expand"},
-        {AccessAction::Collapse, "Collapse"},
-        {AccessAction::ShowMenu, "Menu"},
-        {AccessAction::Refresh, "Refresh"},
-        {AccessAction::Edit, "Edit"}};
-    for (const IosCustomAction& c : kCustom)
-        if (a.has(c.action)) out.push_back(c);
+    struct Custom {
+        AccessAction action;
+        StringId name;
+    };
+    constexpr Custom kCustom[] = {
+        {AccessAction::Expand, StringId::AccessActionExpand},
+        {AccessAction::Collapse, StringId::AccessActionCollapse},
+        {AccessAction::ShowMenu, StringId::AccessActionMenu},
+        {AccessAction::Refresh, StringId::AccessActionRefresh},
+        {AccessAction::Edit, StringId::AccessActionEdit}};
+    for (const Custom& c : kCustom)
+        if (a.has(c.action)) out.push_back({c.action, strings.get(c.name)});
     return out;
 }
 
@@ -263,7 +286,8 @@ Rect iosPointRect(Rect layout, float userScale) {
 namespace {
 
 // Appends the custom actions of the collapsed containers from `from` up to the root.
-void appendContainerActions(std::vector<IosCustomActionTarget>& out, AccessNodeId from, const AccessLookup& lookup) {
+void appendContainerActions(std::vector<IosCustomActionTarget>& out, AccessNodeId from, const AccessLookup& lookup,
+                            const Strings& strings) {
     // Bounded: a malformed lookup whose parents loop ends the walk.
     constexpr int kMaxDepth = 1 << 16;
     for (int depth = 0; depth < kMaxDepth && from != AccessNodeId{}; ++depth) {
@@ -271,8 +295,11 @@ void appendContainerActions(std::vector<IosCustomActionTarget>& out, AccessNodeI
         if (!n) break;
         from = n->parent;
         if (!iosIsCollapsedContainer(*n)) continue;  // an element of its own: its actions are there
-        for (const IosCustomAction& c : iosCustomActions(n->info.actions)) {
-            std::string name = n->info.name.empty() ? std::string(c.name) : n->info.name + ": " + std::string(c.name);
+        const std::vector<IosCustomAction> custom = iosCustomActions(n->info.actions, strings);
+        for (const IosCustomAction& c : custom) {
+            std::string name(c.name);
+            if (!n->info.name.empty())
+                name = strings.format(StringId::AccessActionOf, {{"name", n->info.name}, {"action", c.name}});
             out.push_back({c.action, n->id, std::move(name)});
         }
     }
@@ -280,18 +307,20 @@ void appendContainerActions(std::vector<IosCustomActionTarget>& out, AccessNodeI
 
 }  // namespace
 
-std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup) {
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup,
+                                                          const Strings& strings) {
     std::vector<IosCustomActionTarget> out;
     const AccessNode* n = lookup(node);
     if (!n) return out;
-    for (const IosCustomAction& c : iosCustomActions(n->info.actions))
-        out.push_back({c.action, n->id, std::string(c.name)});
-    appendContainerActions(out, n->parent, lookup);
+    const std::vector<IosCustomAction> custom = iosCustomActions(n->info.actions, strings);
+    for (const IosCustomAction& c : custom) out.push_back({c.action, n->id, std::string(c.name)});
+    appendContainerActions(out, n->parent, lookup, strings);
     return out;
 }
 
-std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node) {
-    return iosCustomActionTargets(node, [&tree](AccessNodeId n) { return tree.node(n); });
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node,
+                                                          const Strings& strings) {
+    return iosCustomActionTargets(node, [&tree](AccessNodeId n) { return tree.node(n); }, strings);
 }
 
 ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element) {
@@ -346,9 +375,9 @@ std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBi
     AccessTree* tree = c.accessibilityTree();
     if (!tree) return out;
     std::vector<IosCustomActionTarget> targets;
-    if (from) targets = iosCustomActionTargets(*tree, *from);
+    if (from) targets = iosCustomActionTargets(*tree, *from, c.strings());
     else if (const std::optional<AccessNodeId> owner = element.owner(c))
-        appendContainerActions(targets, *owner, widgetsOf(*tree));
+        appendContainerActions(targets, *owner, widgetsOf(*tree), c.strings());
     for (IosCustomActionTarget& t : targets)
         out.push_back({t.action, std::move(t.name), bindingAt(c, element, from, t.target)});
     return out;

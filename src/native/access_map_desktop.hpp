@@ -6,10 +6,12 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
 #include <widgetbox/accessibility.hpp>
+#include <widgetbox/strings.hpp>
 
 namespace wb::native::detail {
 
@@ -35,8 +37,9 @@ inline constexpr int kButton = 50000, kCheckBox = 50002, kComboBox = 50003, kEdi
 int uiaControlType(AccessRole r);
 // The LocalizedControlType text for the roles UIA has no type for, else empty:
 // Cell "cell", Splitter "splitter", Status "status", Alert "alert", Switch "toggle switch" (a
-// Button with the Toggle pattern, as the Windows ToggleSwitch reports).
-std::string_view uiaLocalizedType(AccessRole r);
+// Button with the Toggle pattern, as the Windows ToggleSwitch reports); each from `strings`
+// (AccessTypeCell...). A view into `strings`.
+std::string_view uiaLocalizedType(AccessRole r, const Strings& strings);
 
 struct UiaPatterns {
     bool invoke = false, toggle = false, value = false, rangeValue = false, expandCollapse = false,
@@ -64,6 +67,12 @@ std::string_view atspiRoleName(AccessRole r);
 // AccessRole's.
 std::uint32_t atspiRole(const AccessInfo& info);
 std::string_view atspiRoleName(const AccessInfo& info);
+// GetLocalizedRoleName: the same, in the language of `strings` (AccessRolePanel...).
+const std::string& atspiLocalizedRoleName(const AccessInfo& info, const Strings& strings);
+// Strings::language() as the Locale AT-SPI reports, a POSIX name: "pt-BR" is "pt_BR", "sr-Latn-RS"
+// "sr_RS@latin". Empty (unknown) for "en", which is what stands there when nothing was set, and for
+// what is no language tag. An app whose texts are English on purpose says "en-US" or "en-GB".
+std::string atspiLocale(std::string_view language);
 
 // AtspiStateType values (the bit positions of GetState).
 namespace atspi_state {
@@ -86,7 +95,8 @@ std::vector<std::string_view> atspiInterfaces(const AccessInfo& info);
 
 struct AtspiActionEntry {
     AccessAction action;
-    std::string_view name;
+    std::string_view name;  // GetName: never translated
+    StringId localized;     // GetLocalizedName's text
 };
 // The node's actions in this order and these names: Activate "click", Focus "focus", Increment
 // "increment", Decrement "decrement", Expand "expand", Collapse "collapse", ShowMenu "showmenu",

@@ -44,6 +44,7 @@
 #include "access_atspi_text.hpp"
 #include "access_map_desktop.hpp"
 #include "dbus_loader.hpp"
+#include "marked_strings.hpp"
 #include "native_detail.hpp"
 
 using namespace wb;
@@ -56,6 +57,7 @@ namespace dbus = wb::native::detail::dbus;
 static_assert(ATSPI_ROLE_APPLICATION == 75);
 static_assert(ATSPI_LAYER_WIDGET == 3);
 static_assert(ATSPI_RELATION_LABELLED_BY == 2);
+static_assert(ATSPI_LOCALE_TYPE_MESSAGES == 0 && ATSPI_LOCALE_TYPE_NUMERIC == 4);
 static_assert(ATSPI_COORD_TYPE_WINDOW == 1 && ATSPI_COORD_TYPE_PARENT == 2);
 #endif
 
@@ -356,6 +358,73 @@ TEST_CASE("AT-SPI text: a change is the span between the common prefix and suffi
 }
 
 TEST_SUITE("dbus") {
+
+TEST_CASE("AT-SPI: localized names and the locale are in the app's language") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    constexpr const char* kAction = "org.a11y.atspi.Action";
+    constexpr const char* kApplication = "org.a11y.atspi.Application";
+    Rig rig;
+    rig.canvas.add<Button>("OK");
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    const std::string okPath = rig.pathOf("OK"), root = rig.rootPath();
+    REQUIRE_FALSE(okPath.empty());
+    // A string answered to a call with one int32 or uint32.
+    const auto first = [&](std::string_view path, const char* iface, const char* member, bool isSigned, int n) {
+        dbus::Message reply = c.call(path, iface, member, [&](dbus::Writer& w) {
+            if (isSigned) w.i32(n);
+            else w.u32(static_cast<std::uint32_t>(n));
+        });
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        std::string_view v;
+        REQUIRE(r.readString(v));
+        return std::string(v);
+    };
+
+    // Nothing set: AT-SPI's own names and no locale.
+    CHECK(c.str(okPath, kAccessible, "GetLocalizedRoleName") == "push button");
+    CHECK(c.str(kAppPath, kAccessible, "GetLocalizedRoleName") == "application");
+    CHECK(first(okPath, kAction, "GetLocalizedName", true, 0) == "click");
+    CHECK(c.strProperty(okPath, kAccessible, "Locale").empty());
+    CHECK(c.strProperty(kAppPath, kAccessible, "Locale").empty());
+    CHECK(first(kAppPath, kApplication, "GetLocale", false, 0).empty());
+
+    // The bridge has emitted for this window before: from here on it knows the root.
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object',member='ChildrenChanged'"));
+    c.conn->flush();
+    rig.canvas.add<Button>("More");
+    REQUIRE(waitSignal(rig, c, [](const AtspiEvent& e) { return e.member == "ChildrenChanged"; }));
+
+    // A new language while the client is there: it is told, though no node reads differently.
+    Strings s = markedStrings();
+    s.setLanguage("pt-BR");
+    rig.ctx.setStrings(std::move(s));
+    const auto told = waitSignal(rig, c, [&](const AtspiEvent& e) {
+        return e.member == "ChildrenChanged" && e.path == root;
+    });
+    REQUIRE(told);
+    CHECK(rig.pathOf("OK") == okPath);
+    CHECK(c.str(okPath, kAccessible, "GetLocalizedRoleName") == "<push button>");
+    CHECK(c.str(root, kAccessible, "GetLocalizedRoleName") == "<frame>");
+    CHECK(c.str(kAppPath, kAccessible, "GetLocalizedRoleName") == "<application>");
+    CHECK(first(okPath, kAction, "GetLocalizedName", true, 0) == "<click>");
+    CHECK(first(okPath, kAction, "GetLocalizedName", true, 99).empty());
+    CHECK(c.strProperty(okPath, kAccessible, "Locale") == "pt_BR");
+    CHECK(c.strProperty(kAppPath, kAccessible, "Locale") == "pt_BR");
+    CHECK(first(kAppPath, kApplication, "GetLocale", false, 0) == "pt_BR");
+    CHECK(first(kAppPath, kApplication, "GetLocale", false, 4).empty());  // how numbers are written
+    // What clients compare stays.
+    CHECK(c.str(okPath, kAccessible, "GetRoleName") == "push button");
+    CHECK(c.str(kAppPath, kAccessible, "GetRoleName") == "application");
+    CHECK(first(okPath, kAction, "GetName", true, 0) == "click");
+}
 
 TEST_CASE("AT-SPI: a client walks the dialog") {
     if (!haveBus()) return;

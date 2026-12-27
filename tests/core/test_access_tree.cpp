@@ -456,6 +456,42 @@ TEST_CASE("a label text change emits one NodeChanged") {
     CHECK(f.tree().node(idOf(l))->info.name == "World");
 }
 
+TEST_CASE("new texts of the library tell the bridge once for each window, also when no node changed") {
+    Fixture f;
+    auto& l = place(f.canvas, {10, 10, 110, 30}, f.canvas.add<wb::Label>("Hello"));
+    wb::Window& second = f.ctx.createWindow({.title = "Second", .size{200, 100}});
+    f.settleActive();
+    // Also when the texts are the same: the app put another table in place.
+    f.ctx.setStrings(wb::Strings{});
+    f.frame();
+    CHECK(f.bridge.calls == 1);
+    REQUIRE(f.bridge.events.size() == 2);
+    for (const auto& e : f.bridge.events) CHECK(e.kind == Kind::TreeChanged);
+    CHECK(f.bridge.events[0].node == f.rootNode().id);
+    CHECK(f.bridge.events[1].window == second.id());
+    f.frame();
+    CHECK(f.bridge.calls == 1);
+
+    // One for the root when its children changed too.
+    f.bridge.clear();
+    f.ctx.setStrings(wb::Strings{});
+    f.canvas.add<wb::Label>("More");
+    f.win.root().add<wb::Label>("At the top");
+    f.frame();
+    int roots = 0;
+    for (const auto& e : f.bridge.events) roots += e.kind == Kind::TreeChanged && e.node == f.rootNode().id;
+    CHECK(roots == 1);
+
+    // A region says nothing the bridge says.
+    f.bridge.clear();
+    wb::Region german;
+    german.decimalSeparator = ",";
+    f.ctx.setRegion(german);
+    f.frame();
+    CHECK(f.bridge.events.empty());
+    CHECK(f.inTree(l));
+}
+
 TEST_CASE("a value-only change emits ValueChanged") {
     Fixture f;
     auto& v = place(f.canvas, {10, 10, 50, 20}, f.canvas.add<ValueProbe>());
