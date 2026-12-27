@@ -142,7 +142,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     for (std::size_t i = 0; i < std::size(kStateFlags); ++i)
         if (n.info.states.*kStateFlags[i]) flags |= 1u << i;
     const AccessRole r = n.info.role;
-    if (r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton) flags |= af::kEditableText;
+    if (androidEditableText(r)) flags |= af::kEditableText;
     if (r == AccessRole::Image) flags |= af::kImage;
     if (r == AccessRole::ColumnHeader) flags |= af::kHeader;
     if (n.info.range) flags |= af::kRange;

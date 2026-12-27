@@ -493,7 +493,6 @@ public:
           {"release", "(J)V", reinterpret_cast<void*>(&release)},
           {"a11yNode", "(JI)[I", reinterpret_cast<void*>(&a11yNode)},
           {"a11yText", "(JI)[Ljava/lang/String;", reinterpret_cast<void*>(&a11yText)},
-          {"a11yActionLabel", "(JI)Ljava/lang/String;", reinterpret_cast<void*>(&a11yActionLabel)},
           {"a11yChildren", "(JI)[I", reinterpret_cast<void*>(&a11yChildren)},
           {"a11yRange", "(JI)[F", reinterpret_cast<void*>(&a11yRange)},
           {"a11yHit", "(JII)I", reinterpret_cast<void*>(&a11yHit)},
@@ -501,7 +500,23 @@ public:
           {"a11yAction", "(JIILjava/lang/String;II)Z", reinterpret_cast<void*>(&a11yAction)},
           {"onA11yState", "(JZ)V", reinterpret_cast<void*>(&onA11yState)},
       };
-      if (env->RegisterNatives(cls_, kNatives, static_cast<jint>(std::size(kNatives))) != JNI_OK || failed(env)) return;
+      const jint rc = env->RegisterNatives(cls_, kNatives, static_cast<jint>(std::size(kNatives)));
+      // A method the class does not declare leaves a NoSuchMethodError pending: clear it either way.
+      if (failed(env) || rc != JNI_OK) {
+        __android_log_print(ANDROID_LOG_ERROR, "WidgetBox",
+                            "wb::native: WidgetBoxNative lacks a native method, so the Android bridge is off; the "
+                            "app's copies of WidgetBox's Java files are probably older than the library");
+        return;
+      }
+      // Newer methods, each optional: an app's older copy of the Java files does not declare them, and
+      // must not lose the bridge for it. Without a11yActionLabel the action labels stay English.
+      static const JNINativeMethod kOptional[] = {
+          {"a11yActionLabel", "(JI)Ljava/lang/String;", reinterpret_cast<void*>(&a11yActionLabel)},
+      };
+      for (const JNINativeMethod& method : kOptional) {
+        env->RegisterNatives(cls_, &method, 1);
+        failed(env);
+      }
       registered_ = true;
     }
     {

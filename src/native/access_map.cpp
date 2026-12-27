@@ -154,10 +154,13 @@ const std::string* androidActionLabel(int action, const Strings& strings) {
     }
 }
 
-std::string androidHintText(const AccessInfo& info, const Strings& strings) {
+bool androidEditableText(AccessRole role) {
     using R = AccessRole;
-    const bool editableText = info.role == R::TextField || info.role == R::TextArea || info.role == R::SpinButton;
-    if (!editableText || info.name.empty()) return info.description;
+    return role == R::TextField || role == R::TextArea || role == R::SpinButton;
+}
+
+std::string androidHintText(const AccessInfo& info, const Strings& strings) {
+    if (!androidEditableText(info.role) || info.name.empty()) return info.description;
     if (info.description.empty()) return info.name;
     return strings.format(StringId::AccessNameAndDescription,
                           {{"name", info.name}, {"description", info.description}});

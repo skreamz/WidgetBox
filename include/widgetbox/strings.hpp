@@ -391,7 +391,8 @@ public:
     /// The app's own plural rule, until the next setLanguage. An empty function goes back to the
     /// language's rule. plural() and missing() call it, on whichever thread they are called, and a
     /// copy of this object shares what the rule refers to: it must be safe to call from every
-    /// thread that has one, also at the same time.
+    /// thread that has one, also at the same time. The last copy also destroys the rule, and that may
+    /// be on another thread than the one that set it (a screen reader's bridge keeps a copy).
     void setPluralRule(std::function<PluralForm(std::uint64_t)> rule);
 
     /// The texts that are still English. A counted text is one of them when some whole number would

@@ -80,9 +80,12 @@ std::uint32_t androidActions(const AccessActions& a);
 // `strings`.
 const std::string* androidActionLabel(int action, const Strings& strings);
 
-// AccessibilityNodeInfo.setHintText's text: the description; for a node with editable text (a
-// TextField, TextArea or SpinButton, whose text is its value) the name, with the description after
-// it. Empty: no hint.
+// Whether the role is editable text on Android (android_flag::kEditableText): the node's text is
+// its value.
+bool androidEditableText(AccessRole role);
+
+// AccessibilityNodeInfo.setHintText's text: the description; for a node with editable text
+// (androidEditableText) the name, with the description after it. Empty: no hint.
 std::string androidHintText(const AccessInfo& info, const Strings& strings);
 
 // The AccessAction of an ACTION_* value, nullopt for one without (ACCESSIBILITY_FOCUS, COPY, ...).
