@@ -1,6 +1,6 @@
 # Gap batch 11b, text: design
 
-Date: 2026-12-27. Status: waiting for the user's approval. Follows batch 11 (languages, done) and
+Date: 2026-12-27. Status: approved by the user 2026-12-27. Follows batch 11 (languages, done) and
 comes before 11c (mirrored layout). It covers the first half of gap 34: right-to-left text, line
 breaking and colour emoji.
 
