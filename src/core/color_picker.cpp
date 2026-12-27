@@ -696,6 +696,7 @@ void ColorPicker::refreshTexts() {
 
 // Apart from ownTexts_, which would keep an entry for every swatch there ever was.
 void ColorPicker::refreshSwatchTexts() {
+    if (!swatchRow_) return;
     const Strings& strings = detail::stringsOf(*this);
     for (const auto& c : swatchRow_->children())
         if (dynamic_cast<detail::SwatchButton*>(c.get()))
@@ -987,6 +988,7 @@ ColorPicker& ColorPicker::setOriginal(ColorF c) {
 
 ColorPicker& ColorPicker::setSwatches(std::vector<ColorF> swatches) {
     swatches_ = std::move(swatches);
+    if (!swatchRow_) return *this;
     std::vector<Widget*> old;
     for (const auto& c : swatchRow_->children()) old.push_back(c.get());
     for (Widget* w : old) w->remove(Transition::Immediate);

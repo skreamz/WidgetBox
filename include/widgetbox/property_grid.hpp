@@ -22,6 +22,7 @@
 
 #include "widgetbox/backend.hpp"
 #include "widgetbox/property.hpp"
+#include "widgetbox/detail/part_ptr.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/strings.hpp"
 #include "widgetbox/widget.hpp"
@@ -353,18 +354,19 @@ private:
     std::size_t depth_;
     PropertyEditorContext ctx_;
     std::string editorKey_;
-    Label* name_ = nullptr;
-    Widget* editor_ = nullptr;
-    Label* note_ = nullptr;   ///< "No editor for '<key>'", or the depth limit's ellipsis
+    // The parts: null once the app removed one.
+    detail::PartPtr<Label> name_;
+    detail::PartPtr<Widget> editor_;
+    detail::PartPtr<Label> note_;  ///< "No editor for '<key>'", or the depth limit's ellipsis
     std::function<std::string(const Strings&)> noteText_;  ///< words note_ (empty: the ellipsis)
     std::unique_ptr<detail::OwnTextList> editorNames_;     ///< the names given to the editor's parts
-    Label* error_ = nullptr;  ///< "Error: <what>"
-    Label* refusal_ = nullptr;  ///< a refused edit's message, under the value column
+    detail::PartPtr<Label> error_;  ///< "Error: <what>"
+    detail::PartPtr<Label> refusal_;  ///< a refused edit's message, under the value column
     std::string markedReason_;  ///< the refusal message last given the editor as invalid reason
     /// Array rows: the count ("N elements") and the "+" button, in a Row.
-    Widget* bar_ = nullptr;
-    Label* count_ = nullptr;
-    Button* plus_ = nullptr;
+    detail::PartPtr<Widget> bar_;
+    detail::PartPtr<Label> count_;
+    detail::PartPtr<Button> plus_;
     /// Array rows: each object's size as last read for the count, and the sizes and elements the
     /// element rows were built from (when expanded or searched).
     std::vector<std::size_t> sizes_;
@@ -403,6 +405,7 @@ private:
         Vec2 start;
     };
     std::optional<GripPress> gripPress_;
+    ScopedConnection gone_;  ///< tells the grid that the row is gone (PropertyGrid::forget)
 };
 
 /// A category header in a PropertyGrid (built only by the grid): the arrow (part "arrow") and the
@@ -444,6 +447,7 @@ private:
     PropertyGrid* grid_;
     std::string name_;
     bool shownExpanded_ = true;
+    ScopedConnection gone_;  ///< as PropertyRow's
 };
 
 /// The inspector (typeName "PropertyGrid", Role::PropertyGrid): a search TextField (placeholder
@@ -558,7 +562,9 @@ private:
 /// (4096) properties per change of the filter: past it, top-level properties still match by
 /// label, but nothing below them is explored (it counts as not matching). It reads
 /// each object's children() at most once while the filter is non-empty (setProperties and rebuild
-/// read them again).
+/// read them again). A language change matches the library's own labels ("Element <index>") again.
+/// While an edit is open or a row holds typed text it leaves the rows as they are, until the next
+/// change of the filter or of the rows.
 ///
 /// refresh() re-reads every shown row's values and updates their editors, except an editor being
 /// edited (its edit is open, its session runs, or a text field or "text" editor holds typed text
@@ -903,8 +909,15 @@ private:
     /// Shows the row's read error, or its children's: true when one shows (no user code).
     bool showError(PropertyRow& row);
     /// The library's own texts in the grid, its rows and footers, from Context::strings (no user
-    /// code). The rows shown under a filter stay until the next change of the rows.
+    /// code).
     void refreshTexts();
+    /// refreshTexts, then the filter's matches again (user code), as the elements' labels are among
+    /// those texts; not while an edit or typed text is pending.
+    void followStrings();
+    bool entryPending() const;
+    /// Drops a destroyed row or header from the maps.
+    void forget(const PropertyRow& row);
+    void forget(const PropertyCategory& c);
     void refreshRowTexts(PropertyRow& row);
     void refreshFooterText(const Path& path);
     /// Rebuilds the element rows of the shown arrays whose sizes changed since they were built.
@@ -936,8 +949,8 @@ private:
     std::shared_ptr<const PropertySet> set_;
     std::map<std::string, std::shared_ptr<const PropertyEditorFactory>, std::less<>> editors_;
     std::shared_ptr<FileSystem> fs_;
-    TextField* search_ = nullptr;
-    ScrollArea* area_ = nullptr;
+    detail::PartPtr<TextField> search_;
+    detail::PartPtr<ScrollArea> area_;
     std::shared_ptr<const Strings> textsFrom_;  ///< the strings the shown texts were made from
     std::map<Path, PropertyRow*> rows_;
     std::map<std::string, PropertyCategory*, std::less<>> categories_;
@@ -968,6 +981,7 @@ private:
     struct FooterWidget {
         Widget* widget;
         int kind;
+        ScopedConnection gone;
     };
     std::map<Path, FooterWidget> footers_;
     bool structuralOpen_ = false;

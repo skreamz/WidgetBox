@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "widgetbox/color.hpp"
+#include "widgetbox/detail/part_ptr.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/signal.hpp"
@@ -69,7 +70,8 @@ std::string formatHexColor(ColorF c, bool withAlpha);
 ///   the old one (accessibility label "Original"; the new one is "Current") restores it;
 /// - a hex TextField, a mode Dropdown ("RGB", "HSV") and a row of NumberFields with DragLabels
 ///   for their letters (the fields carry no prefix): R, G and B as integers 0 to 255, or H 0 to
-///   360, S and V 0 to 100 (one decimal); A 0 to 100 while alpha is enabled;
+///   360, S and V 0 to 100 (one decimal); A 0 to 100 while alpha is enabled. Switching the colour
+///   model gives the first three fields the library's names and letters again, over an app's;
 /// - an "Intensity" NumberField in stops [-10, 10] while HDR is on (setHdr);
 /// - the host's swatches (setSwatches): Buttons (accessibility label "Swatch") that apply a
 ///   colour.
@@ -287,7 +289,7 @@ private:
     std::array<NumberField*, 4> fields_{};
     Row* intensityRow_ = nullptr;
     NumberField* intensityField_ = nullptr;
-    Row* swatchRow_ = nullptr;
+    detail::PartPtr<Row> swatchRow_;  ///< null once the app removed it
     std::unique_ptr<detail::OwnTextList> ownTexts_;
     std::shared_ptr<const Strings> textsFrom_;  ///< the strings they were made from
 };

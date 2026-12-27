@@ -35,6 +35,8 @@ void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem);
 // Makes a "text" editor read-only or editable with its row (no-op for other editors). Runs no
 // user code.
 void propertyEditorReadOnlyChanged(Widget& editor, bool readOnly);
+// Whether a built-in editor's session runs, or it holds text typed and not applied yet.
+bool propertyEditorPending(const Widget& editor);
 // Words a built-in editor's own text again (the flags Button's "(none)"). Runs no user code.
 void propertyEditorStringsChanged(Widget& editor);
 

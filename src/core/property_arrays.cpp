@@ -75,7 +75,7 @@ void PropertyRow::clearInsertLine() { grid_->clearInsertLine(*this); }
 void PropertyGrid::showInsertLine(const PropertyRow& target, bool above) {
     // Below a row: below its last shown descendant (where the element lands).
     const PropertyRow* at = &target;
-    if (!above) {
+    if (!above && area_) {
         const auto& kids = area_->children();
         auto it = std::find_if(kids.begin(), kids.end(), [&](const auto& c) { return c.get() == &target; });
         for (it = it == kids.end() ? it : std::next(it); it != kids.end(); ++it) {

@@ -26,6 +26,7 @@
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dock.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/layout.hpp"
@@ -144,6 +145,20 @@ struct Fixture {
     }
     std::string name(const wb::Widget& w, std::uint32_t part = 0) { return node(w, part).name; }
     std::string value(const wb::Widget& w, std::uint32_t part = 0) { return node(w, part).value; }
+    void pointer(PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Mouse, p, 0, 1, 1, {}});
+        frame();
+    }
+    void choose(std::string_view text) {
+        for (const wb::MenuItem* i : all<wb::MenuItem>(openMenu()))
+            if (i->text() == text) {
+                REQUIRE(i->enabled());
+                const wb::Rect r = i->bounds();
+                click({r.x + r.w * 0.5f, r.y + r.h * 0.5f});
+                return;
+            }
+        FAIL("no such item: " << text);
+    }
     // Whether the bridge was told that w, or its part, changed.
     bool heard(const wb::Widget& w, std::uint32_t part = 0) const {
         const wb::AccessNodeId id{w.serial(), part};
@@ -165,6 +180,7 @@ struct Fixture {
 // Objects for the grid: a size, options, a list of names, a list of numbers and values that fail.
 struct Thing {
     double size = 1;
+    std::string notes = "menu";
     std::int64_t options = 0;
     std::vector<std::string> tags{};
     std::vector<double> marks{};
@@ -202,7 +218,10 @@ struct GridFixture : Fixture {
             auto& v = things.at(o).*member;
             v.erase(v.begin() + static_cast<std::ptrdiff_t>(at));
         };
-        a->move = [](std::size_t, std::size_t, std::size_t) {};
+        a->move = [this, member](std::size_t o, std::size_t from, std::size_t to) {
+            auto& v = things.at(o).*member;
+            std::swap(v.at(from), v.at(to));  // neighbours only, as the menu moves
+        };
         a->save = [this, member](std::size_t o) { return std::any(things.at(o).*member); };
         a->restore = [this, member](std::size_t o, const std::any& v) {
             things.at(o).*member = std::any_cast<const std::vector<T>&>(v);
@@ -242,6 +261,17 @@ struct GridFixture : Fixture {
         wrong.type = PropertyType::String;
         wrong.get = [](std::size_t) { return PropertyValue(true); };
         set.properties.push_back(std::move(wrong));
+        PropertyDesc notes;
+        notes.id = "notes";
+        notes.type = PropertyType::String;
+        notes.editor = "text";
+        notes.get = [this](std::size_t o) { return PropertyValue(things.at(o).notes); };
+        notes.set = [this](std::size_t o, const PropertyValue& v) { things.at(o).notes = std::get<std::string>(v); };
+        notes.meta.acceptDrop = [](const wb::DragEvent& e) -> std::optional<PropertyValue> {
+            if (const auto t = e.data.text("test/note")) return PropertyValue(std::string(*t));
+            return std::nullopt;
+        };
+        set.properties.push_back(std::move(notes));
         PropertyDesc odd;
         odd.id = "odd";
         odd.type = PropertyType::Custom;
@@ -778,4 +808,297 @@ TEST_CASE("spoken states are translated") {
     f.set(polish);
     CHECK(f.value(compass) == "kurs 33 stopnie");
     CHECK(f.value(map) == "kurs 90 stopni");
+}
+
+TEST_CASE("a language change matches a property grid's filtered rows again") {
+    GridFixture f({{.tags = {"a", "b"}}});
+    f.addGrid();
+    wb::PropertyGrid& g = *f.grid;
+    Strings german;
+    put(german, StringId::PropertyElement, "Eintrag {index}");
+    g.setFilterText("eintrag");
+    f.frame();
+    CHECK(g.rowFor({"tags"}) == nullptr);
+    f.set(german);
+    CHECK(g.filterText() == "eintrag");
+    REQUIRE(g.rowFor({"tags", "1"}) != nullptr);
+    CHECK(f.name(*g.rowFor({"tags", "1"})) == "Eintrag 1");
+    f.set(Strings{});
+    CHECK(g.rowFor({"tags"}) == nullptr);
+
+    // Filtered before it is in a window with another language.
+    f.set(german);
+    struct Holder : wb::Column {
+        explicit Holder(const std::function<void(wb::PropertyGrid&)>& fill) { fill(add<wb::PropertyGrid>()); }
+    };
+    auto& holder = f.col.add<Holder>([&](wb::PropertyGrid& late) {
+        f.fill(late);
+        late.setFilterText("eintrag");
+    });
+    f.frame();
+    f.frame();
+    CHECK(all<wb::PropertyGrid>(holder).front()->rowFor({"tags", "0"}) != nullptr);
+}
+
+TEST_CASE("a pending edit or typed text keeps a property grid's filtered rows over a language change") {
+    GridFixture f({{.tags = {"a", "b"}, .marks = {1, 2}}});
+    f.addGrid();
+    wb::PropertyGrid& g = *f.grid;
+    g.setFilterText("element");
+    f.frame();
+    Strings german;
+    put(german, StringId::PropertyElement, "Eintrag {index}");
+
+    SUBCASE("text typed in a string's field") {
+        auto* field = dynamic_cast<wb::TextField*>(g.rowFor({"tags", "0"})->editor());
+        REQUIRE(field != nullptr);
+        field->focus();
+        f.type("x");
+        const std::string typed = field->text();
+        REQUIRE(typed != "a");
+        f.set(german);
+        REQUIRE(g.rowFor({"tags", "0"}) != nullptr);
+        CHECK(g.rowFor({"tags", "0"})->editor() == field);
+        CHECK(field->hasFocus());
+        CHECK(field->text() == typed);
+        CHECK(f.things[0].tags[0] == "a");
+        CHECK(f.name(*g.rowFor({"tags", "0"})) == "Eintrag 0");
+        f.key(wb::Key::Enter);
+        CHECK(f.things[0].tags[0] == typed);
+    }
+    SUBCASE("text typed in a number field") {
+        auto* field = dynamic_cast<wb::NumberField*>(g.rowFor({"marks", "0"})->editor());
+        REQUIRE(field != nullptr);
+        field->focus();
+        f.type("7");
+        const std::string typed = field->text();
+        f.set(german);
+        REQUIRE(g.rowFor({"marks", "0"}) != nullptr);
+        CHECK(field->text() == typed);
+        CHECK(field->hasFocus());
+        f.key(wb::Key::Escape);
+    }
+    SUBCASE("an edit begun by code") {
+        wb::PropertyEditorContext& c = g.rowFor({"marks", "0"})->context();
+        c.begin();
+        c.preview(PropertyValue(5.0));
+        f.set(german);
+        REQUIRE(g.rowFor({"marks", "0"}) != nullptr);
+        CHECK(g.editing());
+        CHECK(f.undo.count() == 0);
+        c.commit();
+        CHECK(f.undo.count() == 1);
+    }
+    // The next change of the filter or the rows matches again.
+    g.setFilterText("elemen");
+    f.frame();
+    CHECK(g.rowFor({"tags"}) == nullptr);
+}
+
+TEST_CASE("a language change passes over the parts an app removed from a property grid") {
+    GridFixture f({{.tags = {"a", "b"}, .marks = std::vector<double>(150)},
+                   {.tags = {"a"}, .marks = std::vector<double>(150)}});
+    f.broken = "bad";
+    f.addGrid();
+    wb::PropertyGrid& g = *f.grid;
+    g.rowFor({"tags"})->setExpanded(true);
+    g.rowFor({"marks"})->setExpanded(true);
+    f.frame();
+    const auto removeText = [&](std::string_view text) {
+        for (wb::Widget* w : all<wb::Widget>(g)) {
+            const auto* l = dynamic_cast<wb::Label*>(w);
+            const auto* b = dynamic_cast<wb::Button*>(w);
+            if ((l && l->text() == text) || (b && b->text() == text)) {
+                w->remove(wb::Transition::Immediate);
+                return;
+            }
+        }
+        FAIL("nothing shows " << text);
+    };
+    SUBCASE("a row's name, editor, count, error and note") {
+        g.rowFor({"size"})->nameLabel()->remove(wb::Transition::Immediate);
+        g.rowFor({"options"})->editor()->remove(wb::Transition::Immediate);
+        removeText("150 elements");
+        removeText("+");
+        removeText("Error: bad");
+        removeText("No editor for 'curve'");
+    }
+    SUBCASE("a row, a list's row and the notes under lists") {
+        g.rowFor({"size"})->remove(wb::Transition::Immediate);
+        g.rowFor({"tags"})->remove(wb::Transition::Immediate);
+        removeText("Arrays differ in size");
+        removeText("Show 100 more");
+        CHECK(g.rowFor({"size"}) == nullptr);
+    }
+    SUBCASE("the search field") { all<wb::TextField>(g).front()->remove(wb::Transition::Immediate); }
+    SUBCASE("the scrolling area") {
+        g.scrollArea().remove(wb::Transition::Immediate);
+        CHECK(g.rowFor({"size"}) == nullptr);
+    }
+    f.set(marked());
+    CHECK(f.name(g) == "<Properties>");
+    g.setFilterText("t");
+    f.set(marked("["));
+    g.refresh();
+    g.setFilterText("");
+    f.frame();
+    CHECK(f.name(g) == "[Properties>");
+}
+
+TEST_CASE("a language change passes over a swatch row that an app removed") {
+    Fixture f;
+    auto& picker = f.col.add<wb::ColorPicker>();
+    picker.setSwatches({{1, 0, 0, 1}});
+    f.frame();
+    for (wb::Widget* w : all<wb::Widget>(picker))
+        if (w->label() == "Swatch") {
+            w->parent()->remove(wb::Transition::Immediate);
+            break;
+        }
+    f.set(marked());
+    CHECK(all<wb::DragLabel>(picker)[0]->text() == "<R>");
+    picker.setSwatches({{0, 1, 0, 1}, {0, 0, 1, 1}});
+    f.frame();
+    CHECK(picker.swatches().size() == 2);
+}
+
+TEST_CASE("a flags property speaks its flags, and an app's text on its button stays") {
+    GridFixture f({Thing{}});
+    f.addGrid();
+    wb::PropertyGrid& g = *f.grid;
+    const wb::PropertyRow& row = *g.rowFor({"options"});
+    auto* button = dynamic_cast<wb::Button*>(row.editor());
+    REQUIRE(button != nullptr);
+    const auto choose = [&](std::int64_t v) {
+        g.rowFor({"options"})->context().apply(PropertyValue(v));
+        f.frame();
+    };
+    CHECK(f.name(*button) == "Options");
+    CHECK(f.value(*button) == "(none)");
+    CHECK(f.value(row) == "(none)");
+    f.bridge.clear();
+    f.set(marked());
+    CHECK(f.value(*button) == "<(none)>");
+    CHECK(f.value(row) == "<(none)>");
+    CHECK(f.heard(*button));
+    CHECK(f.heard(row));
+    f.ctx.update(1);  // past the pause between two values spoken
+    f.bridge.clear();
+    choose(3);
+    f.ctx.update(1);
+    CHECK(f.value(*button) == "Loud, Fast");
+    CHECK(f.value(row) == "Loud, Fast");
+    CHECK(f.heard(*button));
+    CHECK(f.heard(row));
+    choose(0);
+    CHECK(f.value(row) == "<(none)>");
+
+    button->setText("(none)");  // the app's, though it is the library's English
+    f.set(marked("["));
+    CHECK(button->text() == "(none)");
+    choose(1);
+    choose(0);  // the editor shows a value: its own text again
+    CHECK(button->text() == "[(none)>");
+}
+
+TEST_CASE("the text editor's value items and the names of a paste, a drop and a move are translated") {
+    GridFixture f({{.tags = {"a", "b"}}});
+    auto& source = f.col.add<wb::Panel>();
+    source.layout().minSize = {0, 30};
+    source.setDragSource([](wb::DragData& data, wb::DragOptions&) {
+        data.setText("test/note", "dropped");
+        return true;
+    });
+    f.addGrid();
+    wb::PropertyGrid& g = *f.grid;
+    g.rowFor({"tags"})->setExpanded(true);
+    f.frame();
+    const auto textMenu = [&] {
+        const wb::Rect b = g.rowFor({"notes"})->editor()->bounds();
+        f.click({b.x + b.w * 0.5f, b.y + b.h * 0.5f}, 2);
+        const Texts texts = f.menuTexts();
+        return Texts(texts.end() - 2, texts.end());
+    };
+    CHECK(textMenu() == Texts{"Copy Value", "Paste Value"});
+    f.set(marked());
+    const Texts now = f.menuTexts();
+    CHECK(Texts(now.end() - 2, now.end()) == Texts{"<Copy Value>", "<Paste Value>"});
+    f.choose("<Copy Value>");
+    CHECK(f.platform.clipboard == "menu");
+    f.platform.clipboard = "pasted";
+    CHECK(textMenu() == Texts{"<Copy Value>", "<Paste Value>"});
+    f.choose("<Paste Value>");
+    CHECK(f.things[0].notes == "pasted");
+    CHECK(f.undo.undoLabel() == "<Paste Notes>");
+
+    const wb::Vec2 from{source.bounds().x + 20, source.bounds().y + 15};
+    const wb::Rect to = g.rowFor({"notes"})->editor()->bounds();
+    const wb::Vec2 over{to.x + to.w * 0.5f, to.y + to.h * 0.5f};
+    f.pointer(PointerAction::Down, from);
+    f.pointer(PointerAction::Move, {from.x + 10, from.y});
+    f.pointer(PointerAction::Move, over);
+    f.pointer(PointerAction::Up, over);
+    CHECK(f.things[0].notes == "dropped");
+    CHECK(f.undo.undoLabel() == "<Drop on Notes>");
+
+    f.rowMenu({"tags", "0"});
+    f.choose("<Move Down>");
+    CHECK(f.things[0].tags == Texts{"b", "a"});
+    CHECK(f.undo.undoLabel() == "<Move Tags Element>");
+}
+
+TEST_CASE("a colour drag goes on over a language change") {
+    Fixture f;
+    auto& picker = f.col.add<wb::ColorPicker>();
+    picker.setColor({0.5f, 0.25f, 0.25f, 1});
+    std::string session;
+    picker.onEditBegun([&] { session += 'B'; }).onEditEnded([&](bool c) { session += c ? 'E' : 'e'; });
+    f.frame();
+    const wb::Rect a = picker.areaRect();
+    f.pointer(PointerAction::Down, {a.x + a.w * 0.5f, a.y + a.h * 0.5f});
+    f.pointer(PointerAction::Move, {a.x + a.w * 0.75f, a.y + a.h * 0.25f});
+    const wb::ColorF held = picker.color();
+    f.set(marked());
+    CHECK(all<wb::DragLabel>(picker)[0]->text() == "<R>");
+    CHECK(picker.color() == held);
+    CHECK(picker.editing());
+    CHECK(session == "B");
+    const wb::Rect now = picker.areaRect();
+    f.pointer(PointerAction::Move, {now.x + now.w + 30, now.y - 30});
+    CHECK_FALSE(picker.color() == held);
+    f.pointer(PointerAction::Up, {now.x + now.w + 30, now.y - 30});
+    CHECK(session == "BE");
+    CHECK_FALSE(picker.editing());
+}
+
+TEST_CASE("a number scrub goes on over a language change as one undo step") {
+    GridFixture f({{.tags = {"a"}, .marks = {1, 2}}});
+    f.addGrid();
+    wb::PropertyGrid& g = *f.grid;
+    g.setFilterText("element");  // the new language matches no row: the scrubbed one must stay
+    f.frame();
+    const wb::Rect l = g.rowFor({"marks", "0"})->nameLabel()->bounds();
+    const wb::Vec2 at{l.x + 4, l.y + l.h * 0.5f};
+    f.pointer(PointerAction::Down, at);
+    f.pointer(PointerAction::Move, {at.x + 10, at.y});
+    f.pointer(PointerAction::Move, {at.x + 20, at.y});
+    const double held = f.things[0].marks[0];
+    REQUIRE(held > 1);
+    REQUIRE(g.editing());
+    Strings german;
+    put(german, StringId::PropertyElement, "Eintrag {index}");
+    put(german, StringId::PropertyUndoEdit, "{property} \u00e4ndern");
+    f.set(german);
+    CHECK(g.editing());
+    CHECK(f.things[0].marks[0] == held);
+    REQUIRE(g.rowFor({"marks", "0"}) != nullptr);
+    CHECK(f.name(*g.rowFor({"marks", "0"})) == "Eintrag 0");
+    f.pointer(PointerAction::Move, {at.x + 40, at.y});
+    CHECK(f.things[0].marks[0] > held);
+    f.pointer(PointerAction::Up, {at.x + 40, at.y});
+    CHECK_FALSE(g.editing());
+    CHECK(f.undo.count() == 1);
+    CHECK(f.undo.undoLabel() == "Edit Element 0");  // begun in English
+    f.undo.undo();
+    CHECK(f.things[0].marks[0] == 1);
 }

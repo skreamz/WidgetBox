@@ -97,11 +97,11 @@ Widget* firstFocusable(Widget& w) {
 // or only a DragLabel's: `name` alone when there is one, else `name` and the component label
 // ("Position X"; past the labels, the 1-based index). `names` lists them, so that they follow the
 // row's name: an element's changes with the language.
-void nameEditor(detail::OwnTextList& names, Widget& editor, const Label& rowName,
+void nameEditor(detail::OwnTextList& names, Widget& editor, const std::function<std::string()>& rowName,
                 const std::array<std::string, 4>& components) {
     const auto give = [&names, &rowName](Widget& w, const std::string& part) {
-        const auto apply = [&w, &rowName, part](const Strings&) { detail::OwnText::name(w, rowName.text() + part); };
-        apply(detail::stringsOf(rowName));
+        const auto apply = [&w, rowName, part](const Strings&) { detail::OwnText::name(w, rowName() + part); };
+        apply(detail::stringsOf(w));
         names.add(w, apply);
     };
     AccessInfo info;
@@ -224,7 +224,7 @@ Size PropertyRow::measure(Size available) {
     const float w = std::isfinite(available.w) ? std::max(0.f, available.w) : 0.f;
     const float nameW = grid_->nameWidth(w);
     const float inf = std::numeric_limits<float>::infinity();
-    float h = name_->measureCached({std::max(0.f, nameW - nameStart() - kNameGap), inf}).h;
+    float h = name_ ? name_->measureCached({std::max(0.f, nameW - nameStart() - kNameGap), inf}).h : 0.f;
     const float valueW = std::max(0.f, w - nameW - s.padding.right);
     if (Widget* v = valueWidget(); v && v->visible()) h = std::max(h, v->measureCached({valueW, inf}).h);
     if (refusal_ && refusal_->visible()) h += refusal_->measureCached({valueW, inf}).h;  // under the line
@@ -248,8 +248,8 @@ void PropertyRow::arrange(Rect r) {
         c.arrangeCached({x, top + (h - ch) * 0.5f, std::max(0.f, cw), ch});
     };
     const float x0 = nameStart();
-    place(*name_, r.x + x0, std::max(0.f, nameW - x0 - kNameGap));
-    for (Widget* c : {editor_, bar_, static_cast<Widget*>(note_), static_cast<Widget*>(error_)})
+    if (name_) place(*name_, r.x + x0, std::max(0.f, nameW - x0 - kNameGap));
+    for (Widget* c : {editor_.get(), bar_.get(), static_cast<Widget*>(note_), static_cast<Widget*>(error_)})
         if (c && c->visible()) place(*c, r.x + nameW, valueW);
     if (noteH > 0) refusal_->arrangeCached({r.x + nameW, top + h, valueW, noteH});
 }
@@ -339,7 +339,7 @@ bool PropertyRow::handleEvent(const Event& e) {
                           detail::PropertyElementDrag{grid_, array->path(), *elementIndex_});
             DragOptions options;
             options.allowed = static_cast<std::uint8_t>(DropAction::Move);
-            options.label = name_->text();
+            options.label = name_ ? name_->text() : grid_->labelOf(ctx_.desc());
             startDrag(*p, std::move(data), std::move(options));
             return true;
         }
@@ -573,8 +573,8 @@ void PropertyGrid::refreshTexts() {
     using Own = detail::OwnText;
     detail::noteTable(textsFrom_, *this);
     const Strings& strings = detail::stringsOf(*this);
-    Own::placeholder(*search_, strings.get(StringId::PropertySearch));
-    Own::name(*area_, strings.get(StringId::PropertyName));
+    if (search_) Own::placeholder(*search_, strings.get(StringId::PropertySearch));
+    if (area_) Own::name(*area_, strings.get(StringId::PropertyName));
     // The elements first: the rows are named after them.
     for (const auto& [path, read] : filterKids_)
         for (const auto& e : read.elems) e->refreshLabel(strings);
@@ -587,7 +587,7 @@ void PropertyGrid::refreshTexts() {
 void PropertyGrid::refreshRowTexts(PropertyRow& row) {
     using Own = detail::OwnText;
     const Strings& strings = detail::stringsOf(*this);
-    Own::text(*row.name_, labelOf(row.desc()));
+    if (row.name_) Own::text(*row.name_, labelOf(row.desc()));
     if (row.editorNames_) row.editorNames_->refresh(strings);
     if (row.editor_) detail::propertyEditorStringsChanged(*row.editor_);
     if (row.bar_) showArrayCount(row);
@@ -598,7 +598,34 @@ void PropertyGrid::refreshRowTexts(PropertyRow& row) {
 }
 
 // Nothing here closes an editor or ends an edit: the text typed, the filter and the expanded rows stay.
-void PropertyGrid::stringsChanged() { refreshTexts(); }
+void PropertyGrid::followStrings() {
+    refreshTexts();
+    if (filter_.empty() || inTeardownHook_ || entryPending()) return;
+    const Scope scope(*this);
+    reconcile(false, false);
+}
+
+bool PropertyGrid::entryPending() const {
+    if (openEdit_ || structuralOpen_) return true;
+    return std::any_of(rows_.begin(), rows_.end(), [](const auto& r) {
+        return r.second->editor_ && detail::propertyEditorPending(*r.second->editor_);
+    });
+}
+
+void PropertyGrid::stringsChanged() { followStrings(); }
+
+void PropertyGrid::forget(const PropertyRow& row) {
+    auto it = rows_.find(row.path());
+    if (it == rows_.end() || it->second != &row) return;  // dropped already, or replaced
+    rows_.erase(it);
+    if (row.desc().type != PropertyType::Array) return;
+    for (const auto& [path, r] : rows_)
+        if (r->arrayRow_ == &row) r->arrayRow_ = nullptr;
+}
+
+void PropertyGrid::forget(const PropertyCategory& c) {
+    if (auto it = categories_.find(c.name()); it != categories_.end() && it->second == &c) categories_.erase(it);
+}
 
 void PropertyGrid::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
@@ -750,7 +777,7 @@ PropertyGrid& PropertyGrid::setCategoriesShown(bool on) {
 
 PropertyGrid& PropertyGrid::setSearchVisible(bool on) {
     if (inTeardownHook_) return *this;
-    search_->setVisible(on, Transition::Immediate);
+    if (search_) search_->setVisible(on, Transition::Immediate);
     invalidateLayout();
     return *this;
 }
@@ -761,7 +788,7 @@ PropertyGrid& PropertyGrid::setFilterText(std::string text) {
     if (!flushOwedCommits(nullptr) || text == filter_) return *this;
     filter_ = std::move(text);
     if (filter_.empty()) filterKids_.clear();  // the search session ends
-    if (search_->text() != filter_) search_->setText(filter_);
+    if (search_ && search_->text() != filter_) search_->setText(filter_);
     reconcile(false, false);
     return *this;
 }
@@ -965,6 +992,7 @@ bool PropertyGrid::collect(const std::shared_ptr<const PropertyDesc>& desc, cons
 }
 
 bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
+    if (!area_) return true;  // the app removed it: nowhere to show rows
     const std::shared_ptr<bool> alive = alive_;
     // Sizes read by this pass serve it only.
     struct FreshSizes {
@@ -1048,7 +1076,10 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
             } else {
                 w = &makeFooter(n, index++);
             }
-            newFooters.emplace(n.path, FooterWidget{w, kind});
+            // The connection goes with the entry, so with the grid.
+            newFooters.emplace(n.path, FooterWidget{w, kind, w->destroyed.connect([this, path = n.path, w] {
+                if (auto it = footers_.find(path); it != footers_.end() && it->second.widget == w) footers_.erase(it);
+            })});
             continue;
         }
         if (!n.desc) {
@@ -1058,6 +1089,9 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
                 place(*c);
             } else {
                 c = &area_->insert<PropertyCategory>(index++, PropertyCategory::Passkey{}, *this, n.category);
+                c->gone_ = c->destroyed.connect([this, c, alive] {
+                    if (*alive) forget(*c);
+                });
             }
             c->shownExpanded_ = n.shownExpanded;
             c->invalidatePaint();
@@ -1074,13 +1108,16 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
             if (row->editor_ && dropsBefore != static_cast<bool>(n.desc->meta.acceptDrop))
                 setTextDrops(*row->editor_, dropsBefore);
             row->ctx_.desc_ = n.desc;
-            detail::OwnText::ruledText(*row->name_, labelOf(*n.desc));
+            if (row->name_) detail::OwnText::ruledText(*row->name_, labelOf(*n.desc));
             row->Widget::setTooltip(n.desc->meta.tooltip);
             // setProperties and rebuild show the values again: a refusal shown ends.
             if (refreshReused && row->ctx_.refusal_) row->ctx_.setRefusal(std::nullopt);
             reused.push_back(row);
         } else {
             row = &area_->insert<PropertyRow>(index++, PropertyRow::Passkey{}, *this, n.path, n.desc, n.depth);
+            row->gone_ = row->destroyed.connect([this, row, alive] {
+                if (*alive) forget(*row);
+            });
             created.push_back(row);
         }
         row->kids_ = n.kids;
@@ -1102,14 +1139,19 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         }
         newRows.emplace(n.path, row);
     }
-    for (const auto& [path, row] : rows_)
-        if (auto it = newRows.find(path); it == newRows.end() || it->second != row) dropRow(*row);  // gone or replaced
-    for (const auto& [name, c] : categories_)
-        if (!newCats.contains(name)) c->remove(Transition::Immediate);
-    for (const auto& [p, f] : footers_)
-        if (auto it = newFooters.find(p); it == newFooters.end() || it->second.widget != f.widget)
+    // The maps hold the new widgets first: in no window a removal destroys at once, and tells them.
+    rows_.swap(newRows);
+    categories_.swap(newCats);
+    footers_.swap(newFooters);
+    for (const auto& [path, row] : newRows)
+        if (auto it = rows_.find(path); it == rows_.end() || it->second != row) dropRow(*row);  // gone or replaced
+    for (const auto& [name, c] : newCats)
+        if (!categories_.contains(name)) c->remove(Transition::Immediate);
+    for (auto& [p, f] : newFooters) {
+        f.gone.disconnect();
+        if (auto it = footers_.find(p); it == footers_.end() || it->second.widget != f.widget)
             f.widget->remove(Transition::Immediate);
-    rows_ = std::move(newRows);
+    }
     // Each element row's array row (painting asks for it every frame).
     for (const auto& [p, row] : rows_) {
         row->arrayRow_ = nullptr;
@@ -1117,8 +1159,6 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
         auto it = rows_.find(Path(p.begin(), p.end() - 1));
         if (it != rows_.end() && it->second->desc().type == PropertyType::Array) row->arrayRow_ = it->second;
     }
-    categories_ = std::move(newCats);
-    footers_ = std::move(newFooters);
     ensureMenu();
 
     // The new rows' editors and values, then the reused rows' (user code). A factory's error
@@ -1190,9 +1230,10 @@ std::exception_ptr PropertyGrid::buildEditor(PropertyRow& row, std::shared_ptr<c
     row.editor_ = e;
     if (d.meta.acceptDrop) setTextDrops(*e, false);
     if (auto* nf = dynamic_cast<NumberField*>(e))
-        if (auto* dl = dynamic_cast<DragLabel*>(row.name_)) dl->setTarget(nf);
+        if (auto* dl = dynamic_cast<DragLabel*>(row.name_.get())) dl->setTarget(nf);
     row.editorNames_ = std::make_unique<detail::OwnTextList>();
-    nameEditor(*row.editorNames_, *e, *row.name_, d.meta.componentLabels);
+    const auto rowName = [this, &row] { return row.name_ ? row.name_->text() : labelOf(row.desc()); };
+    nameEditor(*row.editorNames_, *e, rowName, d.meta.componentLabels);
     if (row.ctx_.refusal_) showRefusal(row);
     return nullptr;
 }
@@ -1314,7 +1355,7 @@ bool PropertyGrid::showError(PropertyRow& row) {
         }
         detail::OwnText::ruledText(*row.error_, detail::propertyErrorText(*error, detail::stringsOf(*this)));
         row.error_->setVisible(true, Transition::Immediate);  // a re-show of an internal part
-        for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
+        for (Widget* w : {row.editor_.get(), row.bar_.get(), static_cast<Widget*>(row.note_)})
             if (w) w->setVisible(false, Transition::Immediate);
         row.invalidateLayout();
         return true;
@@ -1323,7 +1364,7 @@ bool PropertyGrid::showError(PropertyRow& row) {
         row.error_->setVisible(false, Transition::Immediate);
         row.invalidateLayout();
     }
-    for (Widget* w : {row.editor_, row.bar_, static_cast<Widget*>(row.note_)})
+    for (Widget* w : {row.editor_.get(), row.bar_.get(), static_cast<Widget*>(row.note_)})
         if (w) w->setVisible(true, Transition::Immediate);
     if (row.bar_) showArrayCount(row);
     return false;
@@ -1340,12 +1381,13 @@ bool PropertyGrid::showValues(PropertyRow& row) {
         const std::shared_ptr<bool> token = c.alive_;
         // What was refused goes with the old editor: the new one shows the values.
         c.setRefusal(std::nullopt);
-        Widget* old = std::exchange(row.editor_, nullptr);
+        Widget* old = row.editor_;
+        row.editor_ = nullptr;
         bool hadFocus = false;
         if (Window* win = window())
             for (Widget* w = win->focusedWidget(); w && !hadFocus; w = w->parent()) hadFocus = w == old;
         c.flush_ = nullptr;
-        if (auto* dl = dynamic_cast<DragLabel*>(row.name_); dl && dl->target() == old) dl->setTarget(nullptr);
+        if (auto* dl = dynamic_cast<DragLabel*>(row.name_.get()); dl && dl->target() == old) dl->setTarget(nullptr);
         old->remove(Transition::Immediate);
         if (std::exception_ptr e = buildEditor(row, row.factory_)) std::rethrow_exception(e);
         if (lost(alive) || !*token || c.orphaned_) return !lost(alive);
@@ -1388,6 +1430,7 @@ bool PropertyGrid::refreshAll() {
     } freshSizes{this, alive};
     std::vector<std::pair<PropertyRow*, std::shared_ptr<bool>>> shown;
     shown.reserve(rows_.size());
+    if (!area_) return true;
     for (const auto& c : area_->children())
         if (auto* r = dynamic_cast<PropertyRow*>(c.get()); r && !r->ctx_.orphaned_)
             shown.emplace_back(r, r->ctx_.alive_);
@@ -1494,10 +1537,11 @@ void PropertyGrid::fillRowItems(Menu& m, PropertyRow& row, bool valueLabels, con
 Size PropertyGrid::measure(Size available) {
     const float inf = std::numeric_limits<float>::infinity();
     Size out{0, 0};
-    if (search_->visible()) {
+    if (search_ && search_->visible()) {
         const Size s = search_->measureCached({available.w, inf});
         out = {s.w, s.h + kSearchGap};
     }
+    if (!area_) return out;
     const Size a = area_->measureCached({available.w, std::max(0.f, available.h - out.h)});
     return {std::max(out.w, a.w), out.h + a.h};
 }
@@ -1505,19 +1549,19 @@ Size PropertyGrid::measure(Size available) {
 void PropertyGrid::arrange(Rect r) {
     Widget::arrange(r);
     float y = r.y;
-    if (search_->visible()) {
+    if (search_ && search_->visible()) {
         const float h = search_->measureCached({r.w, std::numeric_limits<float>::infinity()}).h;
         search_->arrangeCached({r.x, y, r.w, h});
         y += h + kSearchGap;
     }
-    area_->arrangeCached({r.x, y, r.w, std::max(0.f, r.y + r.h - y)});
+    if (area_) area_->arrangeCached({r.x, y, r.w, std::max(0.f, r.y + r.h - y)});
     if (!menu_ || (refreshInterval_ > 0 && timer_ == TimerId::Invalid) || detail::textOutdated(textsFrom_, *this))
         requestAfterLayout();
 }
 
 void PropertyGrid::afterLayout() {
     ensureMenu();
-    if (detail::textOutdated(textsFrom_, *this)) refreshTexts();  // filled before it was in a window
+    if (detail::textOutdated(textsFrom_, *this)) followStrings();  // filled before it was in a window
     if (refreshInterval_ > 0 && timer_ == TimerId::Invalid) armTimer();
 }
 
