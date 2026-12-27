@@ -110,6 +110,57 @@ enum class StringId : std::uint16_t {
     BindingCapturing,         ///< `binding.capturing`
     ToolbarMore,              ///< `toolbar.more`
     ToolbarTip,               ///< `toolbar.tip`
+    DialogOk,                  ///< `dialog.ok`
+    DialogCancel,              ///< `dialog.cancel`
+    DialogNotANumber,          ///< `dialog.not_a_number`
+    DialogNumberRange,         ///< `dialog.number_range`
+    DialogNumberAtLeast,       ///< `dialog.number_at_least`
+    DialogNumberAtMost,        ///< `dialog.number_at_most`
+    FileOpenTitle,             ///< `file.open_title`
+    FileOpen,                  ///< `file.open`
+    FileSaveTitle,             ///< `file.save_title`
+    FileSave,                  ///< `file.save`
+    FileSelectFolderTitle,     ///< `file.select_folder_title`
+    FileSelectFolder,          ///< `file.select_folder`
+    FileBack,                  ///< `file.back`
+    FileForward,               ///< `file.forward`
+    FileUp,                    ///< `file.up`
+    FileRefresh,               ///< `file.refresh`
+    FileNewFolder,             ///< `file.new_folder`
+    FileNewFolderName,         ///< `file.new_folder_name`
+    FileNewFolderNameNumbered, ///< `file.new_folder_name_numbered`
+    FileShowHidden,            ///< `file.show_hidden`
+    FileLocationName,          ///< `file.location_name`
+    FilePlacesName,            ///< `file.places_name`
+    FileListName,              ///< `file.list_name`
+    FileNameLabel,             ///< `file.name_label`
+    FileNameName,              ///< `file.name_name`
+    FileTypeName,              ///< `file.type_name`
+    FileColumnName,            ///< `file.column.name`
+    FileColumnSize,            ///< `file.column.size`
+    FileColumnModified,        ///< `file.column.modified`
+    FilePlaceHome,             ///< `file.place.home`
+    FilePlaceDesktop,          ///< `file.place.desktop`
+    FilePlaceDocuments,        ///< `file.place.documents`
+    FilePlaceDownloads,        ///< `file.place.downloads`
+    FilePlaceCache,            ///< `file.place.cache`
+    FileSizeBytes,             ///< `file.size.bytes`
+    FileSizeKilobytes,         ///< `file.size.kilobytes`
+    FileSizeMegabytes,         ///< `file.size.megabytes`
+    FileSizeGigabytes,         ///< `file.size.gigabytes`
+    FileSizeTerabytes,         ///< `file.size.terabytes`
+    FileSizePetabytes,         ///< `file.size.petabytes`
+    FileSizeExabytes,          ///< `file.size.exabytes`
+    FileErrorNoFolder,         ///< `file.error.no_folder`
+    FileErrorNoAccess,         ///< `file.error.no_access`
+    FileErrorCannotList,       ///< `file.error.cannot_list`
+    FileErrorNoFile,           ///< `file.error.no_file`
+    FileErrorCreateFolder,     ///< `file.error.create_folder`
+    FileReplaceTitle,          ///< `file.replace.title`
+    FileReplaceQuestion,       ///< `file.replace.question`
+    FileReplaceAccept,         ///< `file.replace.accept`
+    ItemNotEditable,           ///< `item.not_editable`
+    ItemEditorName,            ///< `item.editor_name`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

@@ -950,7 +950,7 @@ private:
 };
 
 /// The phone places that start places() on Android and iOS: {"Documents", documentsDir} then
-/// {"Cache", cacheDir}, each skipped when null or empty, with trailing '/' removed (a lone "/"
+/// {"Cache", cacheDir}, with their PlaceKind, each skipped when null or empty, with trailing '/' removed (a lone "/"
 /// is kept). Pure.
 std::vector<FilePlace> phonePlaces(const char* documentsDir, const char* cacheDir);
 

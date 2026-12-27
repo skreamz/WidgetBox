@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -58,6 +59,7 @@ namespace detail {
 std::span<const std::string_view> Toggle::styleParts() const { return kParts; }
 
 void Toggle::setTextImpl(std::string t) {
+    OwnText::appSet(*this, OwnText::Text);
     text_ = std::move(t);
     invalidateLayout();
     invalidatePaint();

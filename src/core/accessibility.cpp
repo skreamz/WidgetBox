@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "access_tree_builder.hpp"
+#include "own_text.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -119,6 +120,7 @@ void AccessOverridesDeleter::operator()(AccessOverrides* o) const noexcept { del
 // The Widget members (widget.hpp), kept here with the model they describe.
 
 void Widget::setAccessibleName(std::string name) {
+    detail::OwnText::appSet(*this, detail::OwnText::Name);
     if (!accessOverrides_) {
         if (name.empty()) return;
         accessOverrides_.reset(new detail::AccessOverrides);

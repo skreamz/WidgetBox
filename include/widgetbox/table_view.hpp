@@ -839,6 +839,10 @@ protected:
 private:
     friend class TableHeader;
     friend class TableBody;
+    friend class FileDialog;  // its columns' titles follow the language (setOwnTitle)
+    /// Sets the title of the column with that id in ids_, as long as no setColumns replaced it: the
+    /// app's titles come through setColumns and addColumn, which give new ids. Emits nothing.
+    void setOwnTitle(std::uint64_t id, const std::string& title);
     /// Lays the visible columns out for a viewport width (no user code).
     void layoutColumns(float viewportW);
     /// Sets a column's width without a signal; returns whether it changed.

@@ -16,6 +16,8 @@
 #include <variant>
 #include <vector>
 
+#include "dialog_detail.hpp"
+#include "own_text.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
@@ -25,6 +27,7 @@
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/path.hpp"
 #include "widgetbox/splitter.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
@@ -59,21 +62,49 @@ std::optional<std::size_t> findColumn(const TableView& table, std::size_t modelC
 
 bool isFolder(const FileInfo& e) { return e.kind == FileKind::Directory; }
 
-std::string titleFor(const FileDialogOptions& o) {
-    if (!o.title.empty()) return o.title;
-    switch (o.mode) {
-    case FileDialogMode::Save: return "Save";
-    case FileDialogMode::SelectFolder: return "Select Folder";
-    default: return "Open";
+StringId titleId(FileDialogMode m) {
+    switch (m) {
+    case FileDialogMode::Save: return StringId::FileSaveTitle;
+    case FileDialogMode::SelectFolder: return StringId::FileSelectFolderTitle;
+    default: return StringId::FileOpenTitle;
     }
 }
 
-std::string acceptText(FileDialogMode m) {
+StringId acceptId(FileDialogMode m) {
     switch (m) {
-    case FileDialogMode::Save: return "Save";
-    case FileDialogMode::SelectFolder: return "Select Folder";
-    default: return "Open";
+    case FileDialogMode::Save: return StringId::FileSave;
+    case FileDialogMode::SelectFolder: return StringId::FileSelectFolder;
+    default: return StringId::FileOpen;
     }
+}
+
+// Whether the strings say something else than the English for `id`.
+bool translated(const Strings& strings, StringId id) { return strings.get(id) != Strings::english(id); }
+
+// A place's label: the file system's own word, unless the folder's name is translated.
+std::string placeText(const Strings& strings, const FilePlace& place) {
+    StringId id{};
+    switch (place.kind) {
+    case PlaceKind::Home: id = StringId::FilePlaceHome; break;
+    case PlaceKind::Desktop: id = StringId::FilePlaceDesktop; break;
+    case PlaceKind::Documents: id = StringId::FilePlaceDocuments; break;
+    case PlaceKind::Downloads: id = StringId::FilePlaceDownloads; break;
+    case PlaceKind::Cache: id = StringId::FilePlaceCache; break;
+    default: return place.label;
+    }
+    return place.label.empty() || translated(strings, id) ? strings.get(id) : place.label;
+}
+
+// Why `path` could not be listed. A message without a code is a host's own. With a code, the
+// message (English, and more exact) shows as long as that reason has no translation.
+std::string listingErrorText(const Strings& strings, FileError code, const std::string& message,
+                             const std::string& path) {
+    if (code == FileError::NoError && !message.empty()) return message;
+    const StringId id = code == FileError::NotFound   ? StringId::FileErrorNoFolder
+                        : code == FileError::NoAccess ? StringId::FileErrorNoAccess
+                                                      : StringId::FileErrorCannotList;
+    if (!message.empty() && !translated(strings, id)) return message;
+    return strings.format(id, {{"path", path}});
 }
 
 std::shared_ptr<FileSystem> requireFs(std::shared_ptr<FileSystem> fs) {
@@ -89,9 +120,11 @@ std::string_view trim(std::string_view s) {
 
 // A size as shown: bytes below 1024, else one decimal of the largest binary unit that fits,
 // computed with integers (locale-free).
-std::string formatSize(std::uint64_t size) {
-    if (size < 1024) return std::to_string(size) + " B";
-    static constexpr const char* kUnits[] = {"KB", "MB", "GB", "TB", "PB", "EB"};
+std::string formatSize(std::uint64_t size, const Strings& strings) {
+    if (size < 1024) return strings.format(StringId::FileSizeBytes, {{"size", std::to_string(size)}});
+    static constexpr StringId kUnits[] = {StringId::FileSizeKilobytes, StringId::FileSizeMegabytes,
+                                          StringId::FileSizeGigabytes, StringId::FileSizeTerabytes,
+                                          StringId::FileSizePetabytes, StringId::FileSizeExabytes};
     std::uint64_t unit = 1024;
     std::size_t u = 0;
     while (u + 1 < std::size(kUnits) && size / unit >= 1024) {
@@ -101,8 +134,43 @@ std::string formatSize(std::uint64_t size) {
     // Tenths of the unit, rounded half up: the whole part times 10 plus the rounded remainder.
     const std::uint64_t whole = size / unit, rest = size % unit;
     std::uint64_t tenths = whole * 10 + (rest / (unit / 1024) * 10 + 512) / 1024;
-    return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " " + kUnits[u];
+    const std::string number = std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+    return strings.format(kUnits[u], {{"size", number}});
 }
+
+// Whether `name` can be the name of a new entry in a folder: one name, that reads back as it is
+// written and is no device or stream on Windows.
+bool isEntryName(const std::string& name, PathStyle style) {
+    constexpr std::size_t kMaxName = 255;  // bytes; the common file systems' limit
+    if (name.empty() || name.size() > kMaxName) return false;
+    const bool windows = style == PathStyle::Windows;
+    for (const char c : name)
+        if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f ||
+            (windows && std::string_view("<>\"|?*").find(c) != std::string_view::npos))
+            return false;
+    const std::string folder = windows ? "C:\\d" : "/d";
+    const std::string path = joinPath(folder, name, style);
+    return fileName(path, style) == name && parentPath(path, style) == folder && isPathWithin(folder, path, style);
+}
+
+// The names of new folders: the plain one, then numbered from 2. The English ones when a
+// translation gives no usable name or does not count.
+class FolderNames {
+public:
+    FolderNames(std::shared_ptr<const Strings> strings, PathStyle style) : strings_(std::move(strings)) {
+        const std::string second = name(2);
+        if (!isEntryName(name(1), style) || !isEntryName(second, style) || second == name(3) || second == name(1))
+            strings_ = nullptr;
+    }
+    std::string name(int number) const {
+        const Strings& s = strings_ ? *strings_ : detail::englishStrings();
+        if (number == 1) return std::string(trim(s.get(StringId::FileNewFolderName)));
+        return std::string(trim(s.format(StringId::FileNewFolderNameNumbered, {{"number", std::to_string(number)}})));
+    }
+
+private:
+    std::shared_ptr<const Strings> strings_;
+};
 
 // A name inside double quotes, a '"' in it doubled.
 std::string quoted(const std::string& name) {
@@ -139,7 +207,7 @@ public:
         const FileInfo& e = rows[row];
         switch (column) {
         case 0: return e.name;
-        case 1: return isFolder(e) ? std::string{} : formatSize(e.size);
+        case 1: return isFolder(e) ? std::string{} : formatSize(e.size, strings_ ? *strings_ : englishStrings());
         case 2: return e.modified ? fs_->formatTime(*e.modified) : std::string{};
         default: return {};
         }
@@ -158,10 +226,18 @@ public:
         reset.emit();
     }
 
+    // The table is held: the model may outlive the dialog.
+    void setStrings(std::shared_ptr<const Strings> strings) {
+        if (strings == strings_) return;
+        strings_ = std::move(strings);
+        if (!rows.empty()) rowsChanged.emit(0, rows.size());
+    }
+
     std::vector<FileInfo> rows;
 
 private:
     std::shared_ptr<FileSystem> fs_;
+    std::shared_ptr<const Strings> strings_;  // null: English
     std::optional<Icon> folderIcon_, fileIcon_;
 };
 
@@ -183,11 +259,13 @@ std::string withSaveExtension(std::string path, const FileDialogOptions& options
 void askReplace(Window& w, const std::string& path, PathStyle style, std::function<void(bool)> answered) {
     const std::string name(fileName(path, style));
     const auto fn = std::make_shared<std::function<void(bool)>>(std::move(answered));
-    const Dialog* d = &showMessage(w, "Replace File", "\"" + name + "\" already exists. Do you want to replace it?",
-                                  {{"Replace", Dialog::Accepted}, {"Cancel", Dialog::Rejected}},
-                                  [fn](int result) {
-                                      if (const auto f = std::exchange(*fn, nullptr)) f(result == Dialog::Accepted);
-                                  });
+    const Dialog* d = &showOwnMessage(
+        w, StringId::FileReplaceTitle,
+        [name](const Strings& s) { return s.format(StringId::FileReplaceQuestion, {{"name", name}}); },
+        {{StringId::FileReplaceAccept, Dialog::Accepted}, {StringId::DialogCancel, Dialog::Rejected}},
+        [fn](int result) {
+            if (const auto f = std::exchange(*fn, nullptr)) f(result == Dialog::Accepted);
+        });
     if (d->isOpen()) return;
     if (const auto f = std::exchange(*fn, nullptr)) f(false);  // a hidden overlay: it would never answer
 }
@@ -195,7 +273,7 @@ void askReplace(Window& w, const std::string& path, PathStyle style, std::functi
 }  // namespace detail
 
 FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options)
-    : Dialog(titleFor(options)),
+    : Dialog(options.title),
       fs_(requireFs(std::move(fs))),
       options_(std::move(options)),
       placesWanted_(kPlacesWidth),
@@ -209,6 +287,8 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     placeList_ = fs_->places();
     model_ = std::make_shared<detail::FileListModel>(fs_, options_.folderIcon, options_.fileIcon);
 
+    detail::OwnTextList& texts = detail::DialogTexts::of(*this);
+    if (options_.title.empty()) detail::DialogTexts::title(*this, titleId(mode));
     setMovable(true);
     setResizable(true);
     setCardSize(kDefaultCard);
@@ -217,21 +297,31 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     // The navigation row.
     auto& nav = add<Row>();
     nav.setSpacing(kRowSpacing);
-    backButton_ = &nav.add<Button>("Back");
+    backButton_ = &nav.add<Button>(std::string{});
+    texts.text(*backButton_, StringId::FileBack);
     backButton_->onClick(guarded([](FileDialog& d) { d.back(); }));
-    forwardButton_ = &nav.add<Button>("Forward");
+    forwardButton_ = &nav.add<Button>(std::string{});
+    texts.text(*forwardButton_, StringId::FileForward);
     forwardButton_->onClick(guarded([](FileDialog& d) { d.forward(); }));
-    upButton_ = &nav.add<Button>("Up");
+    upButton_ = &nav.add<Button>(std::string{});
+    texts.text(*upButton_, StringId::FileUp);
     upButton_->onClick(guarded([](FileDialog& d) { d.up(); }));
     path_ = &nav.add<TextField>();
-    path_->setAccessibleName("Location");
+    texts.name(*path_, StringId::FileLocationName);
     path_->layout().stretch = 1;
     path_->onSubmit(guarded([](FileDialog& d, const std::string&) { d.submitPath(); }));
-    nav.add<Button>("Refresh").onClick(guarded([](FileDialog& d) {
+    auto& refresh = nav.add<Button>(std::string{});
+    texts.text(refresh, StringId::FileRefresh);
+    refresh.onClick(guarded([](FileDialog& d) {
         if (!d.directory_.empty()) d.request({d.directory_, Step::Stay, {}});
     }));
-    if (makesFolders) nav.add<Button>("New Folder").onClick(guarded([](FileDialog& d) { d.makeFolder(); }));
-    hidden_ = &nav.add<Checkbox>("Show hidden", showHidden_);
+    if (makesFolders) {
+        auto& newFolder = nav.add<Button>(std::string{});
+        texts.text(newFolder, StringId::FileNewFolder);
+        newFolder.onClick(guarded([](FileDialog& d) { d.makeFolder(); }));
+    }
+    hidden_ = &nav.add<Checkbox>(std::string{}, showHidden_);
+    texts.text(*hidden_, StringId::FileShowHidden);
     hidden_->onToggle(guarded([](FileDialog& d, bool on) {
         d.showHidden_ = on;
         d.refill();
@@ -247,16 +337,24 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     split.layout().preferred.h = 0;  // takes the room the other rows leave
     places_ = &split.add<ListView>();
     places_->layout().preferred.w = kPlacesWidth;
-    places_->setAccessibleName("Places");
+    texts.name(*places_, StringId::FilePlacesName);
     std::vector<std::string> labels;
-    for (const FilePlace& p : placeList_) labels.push_back(p.label);
+    for (const FilePlace& p : placeList_) labels.push_back(placeText(detail::englishStrings(), p));
     placesModel_ = std::make_shared<StringListModel>(std::move(labels));
     places_->setModel(placesModel_);
+    texts.add(*places_, [this](const Strings& strings) {
+        // Row by row: the selection stays.
+        for (std::size_t i = 0; i < placeList_.size() && i < placesModel_->rowCount(); ++i) {
+            if (placeList_[i].kind == PlaceKind::Custom) continue;
+            if (std::string text = placeText(strings, placeList_[i]); text != placesModel_->at(i))
+                placesModel_->set(i, std::move(text));
+        }
+    });
     places_->onSelectionChanged(guarded([](FileDialog& d) { d.placeChosen(); }));
 
     table_ = &split.add<TableView>();
     table_->layout().stretch = 1;
-    table_->body().setAccessibleName("Files");  // the body is the table's node
+    texts.name(table_->body(), StringId::FileListName);  // the body is the table's node
     const std::shared_ptr<detail::FileListModel> m = model_;
     // Copies of the comparators (TableView::column) may outlive the dialog: they hold it weakly
     // and sort ascending once it is gone.
@@ -265,14 +363,12 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
         return p && (*p)->table_->sortOrder() == SortOrder::Descending;
     };
     std::vector<TableColumn> columns(3);
-    columns[0].title = "Name";
     columns[0].width = kNameWidth;
     columns[0].less = [m, descending](std::size_t a, std::size_t b) {
         const FileInfo &x = m->rows[a], &y = m->rows[b];
         if (const int f = folderOrder(x, y, descending())) return f < 0;
         return naturalLess(x.name, y.name);
     };
-    columns[1].title = "Size";
     columns[1].width = kSizeWidth;
     columns[1].align = Align::End;
     columns[1].less = [m, descending](std::size_t a, std::size_t b) {
@@ -281,7 +377,6 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
         if (x.size != y.size) return x.size < y.size;
         return naturalLess(x.name, y.name);
     };
-    columns[2].title = "Modified";
     columns[2].width = kModifiedWidth;
     columns[2].less = [m, descending](std::size_t a, std::size_t b) {
         const FileInfo &x = m->rows[a], &y = m->rows[b];
@@ -292,7 +387,14 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     for (std::size_t i = 0; i < columns.size(); ++i) columns[i].id = kColumnIds[i];
     table_->setStretchLastColumn(false);
     table_->setColumns(std::move(columns));
+    std::copy(table_->ids_.begin(), table_->ids_.end(), ownColumns_.begin());
     table_->setModel(model_);
+    texts.add(*table_, [this](const Strings& strings) {
+        table_->setOwnTitle(ownColumns_[kNameColumn], strings.get(StringId::FileColumnName));
+        table_->setOwnTitle(ownColumns_[kSizeColumn], strings.get(StringId::FileColumnSize));
+        table_->setOwnTitle(ownColumns_[kModifiedColumn], strings.get(StringId::FileColumnModified));
+        model_->setStrings(context() ? context()->sharedStrings() : nullptr);
+    });
     table_->setSelectionMode(mode == FileDialogMode::OpenMultiple ? SelectionMode::Multi : SelectionMode::Single);
     table_->onSelectionChanged(guarded([](FileDialog& d) { d.selectionToName(); }));
     table_->onColumnResized(guarded([](FileDialog& d, std::size_t index) { d.columnResized(index); }));
@@ -301,15 +403,17 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     // The name and the filter.
     auto& bottom = add<Row>();
     bottom.setSpacing(kRowSpacing);
-    bottom.add<Label>("Name:").layout().crossAlign = Align::Center;
+    auto& nameLabel = bottom.add<Label>(std::string{});
+    nameLabel.layout().crossAlign = Align::Center;
+    texts.text(nameLabel, StringId::FileNameLabel);
     name_ = &bottom.add<ComboBox>(std::vector<std::string>{}, options_.defaultName);
-    name_->setAccessibleName("Name");
+    texts.name(*name_, StringId::FileNameName);
     name_->layout().stretch = 1;
     name_->onSubmit(guarded([](FileDialog& d, const std::string&) { d.acceptCurrent(); }));
     std::vector<std::string> filterNames;
     for (const FileFilter& f : options_.filters) filterNames.push_back(f.name);
     filter_ = &bottom.add<Dropdown>(std::move(filterNames));
-    filter_->setAccessibleName("File type");
+    texts.name(*filter_, StringId::FileTypeName);
     filter_->setSelected(options_.filters.empty() ? std::nullopt : std::optional<std::size_t>(filterIndex_));
     filter_->setVisible(!options_.filters.empty(), Transition::Immediate);
     filter_->onChange(guarded([](FileDialog& d, std::size_t index) {
@@ -320,16 +424,25 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     status_ = &add<Label>(std::string{});
     status_->setTag("file-error");
     status_->setElide(true);
+    texts.add(*status_, [this](const Strings& strings) {
+        if (!makeError_) return;
+        error_ = makeError_(strings);
+        detail::OwnText::text(*status_, error_);
+    });
 
     // The buttons, in Dialog's button row (addButton appends to it).
     auto& buttons = add<Row>();
     buttons.setTag("dialog-buttons");
     buttons.setSpacing(8);
     buttons.layout().crossAlign = Align::End;
-    Button& accept = buttons.add<Button>(acceptText(mode));
+    Button& accept = buttons.add<Button>(std::string{});
+    texts.text(accept, acceptId(mode));
     accept.setTag("primary");
     accept.onClick(guarded([](FileDialog& d) { d.acceptCurrent(); }));
-    buttons.add<Button>("Cancel").onClick(guarded([](FileDialog& d) { d.reject(); }));
+    auto& cancel = buttons.add<Button>(std::string{});
+    texts.text(cancel, StringId::DialogCancel);
+    cancel.onClick(guarded([](FileDialog& d) { d.reject(); }));
+    detail::DialogTexts::refresh(*this);  // in English; in the window's language when it opens
 
     syncButtons();
 }
@@ -412,7 +525,8 @@ void FileDialog::listed(std::uint64_t generation, DirectoryListing listing) {
     pending_.reset();
     loading_ = false;
     if (!listing.ok) {
-        setError(listing.error.empty() ? "Cannot list " + r.path : std::move(listing.error));
+        setError([code = listing.code, message = std::move(listing.error), path = std::move(r.path)](
+                     const Strings& strings) { return listingErrorText(strings, code, message, path); });
         syncButtons();
         syncPlaces();  // a place whose listing failed does not stay selected
         return;
@@ -485,10 +599,13 @@ const std::vector<FileInfo>& FileDialog::entries() const {
     return viewCache_;
 }
 
-void FileDialog::setError(std::string text) {
+void FileDialog::setError(std::function<std::string(const Strings&)> make) {
+    makeError_ = std::move(make);
+    std::string text = makeError_ ? makeError_(detail::stringsOf(*this)) : std::string();
     if (text == error_) return;
     error_ = std::move(text);
-    status_->setText(error_);
+    detail::OwnText::reclaim(*status_, detail::OwnText::Text);  // over what an app set
+    detail::OwnText::text(*status_, error_);
 }
 
 void FileDialog::syncButtons() {
@@ -703,7 +820,7 @@ void FileDialog::acceptCurrent() {
             return;
         }
         if (!info || isFolder(*info)) {
-            setError("No such file: " + n);
+            setError([n](const Strings& s) { return s.format(StringId::FileErrorNoFile, {{"name", n}}); });
             return;
         }
         paths.push_back(path);
@@ -756,9 +873,11 @@ void FileDialog::makeFolder() {
     const PathStyle ps = style();
     const std::weak_ptr<FileDialog*> alive = alive_;
     const std::shared_ptr<FileSystem> fs = fs_;
+    const FolderNames names(context()->sharedStrings(), ps);
+    const auto cannotCreate = [](const Strings& s) { return s.get(StringId::FileErrorCreateFolder); };
     std::string name, path;
     for (int i = 1; i <= kMaxFolderSuffix; ++i) {
-        std::string candidate = i == 1 ? std::string("New Folder") : "New Folder " + std::to_string(i);
+        std::string candidate = names.name(i);
         const std::string p = joinPath(directory_, candidate, ps);
         const bool listed = std::any_of(all_.begin(), all_.end(), [&](const FileInfo& e) {
             return pathsEqual(joinPath(directory_, e.name, ps), p, ps);
@@ -772,13 +891,13 @@ void FileDialog::makeFolder() {
         break;
     }
     if (name.empty()) {
-        setError("Cannot create folder");
+        setError(cannotCreate);
         return;
     }
     const bool made = fs->makeDirectory(path);  // user code
     if (!alive.lock()) return;
     if (!made) {
-        setError("Cannot create folder");
+        setError(cannotCreate);
         return;
     }
     setError({});

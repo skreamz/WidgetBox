@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -26,6 +27,7 @@ class Label;
 class ListView;
 class Splitter;
 class StringListModel;
+class Strings;
 class TableView;
 class TextField;
 class Window;
@@ -110,6 +112,15 @@ class FileListModel;
 /// New Folder (Save and SelectFolder modes) makes "New Folder" (or "New Folder 2", 3, ...: the
 /// first name not taken) in the folder shown with FileSystem::makeDirectory, lists the folder
 /// again and selects it; a refusal shows "Cannot create folder" in the status label.
+///
+/// Language: every text above is the English one. The dialog shows and speaks those of
+/// Context::strings (the StringIds named File..., and DialogCancel), also when they change while it
+/// is open; the folder, the selection and what was typed stay. A title in
+/// FileDialogOptions::title, the filters' names, column titles given to table().setColumns or
+/// addColumn, and other texts the app sets on the dialog's parts stay the app's. A place's
+/// PlaceKind and a listing's FileError say which built-in text stands for them. A translated name
+/// for a new folder that would not name a folder there (empty, with a separator, a name Windows
+/// reserves, ...) gives way to the English one.
 class FileDialog : public Dialog {
 public:
     /// Builds the dialog (hidden, as any Dialog). `fs` must not be null (std::invalid_argument).
@@ -210,7 +221,8 @@ private:
     void listed(std::uint64_t generation, DirectoryListing listing);
     /// Rebuilds the rows from the listing (hidden entries, the filter, the mode).
     void refill();
-    void setError(std::string text);
+    /// Shows what `make` gives for the current strings (none: no error), also when they change.
+    void setError(std::function<std::string(const Strings&)> make);
     void syncButtons();
     void syncPlaces();
     void placeChosen();
@@ -250,6 +262,7 @@ private:
     std::vector<FilePlace> placeList_;
     std::string directory_;
     std::string error_;
+    std::function<std::string(const Strings&)> makeError_;  ///< error_'s text in a language
     std::vector<FileInfo> all_;     ///< the folder's entries, as listed (the model holds the rows shown)
     mutable std::vector<FileInfo> viewCache_;  ///< entries()
     std::vector<std::string> backStack_, forwardStack_;
@@ -281,6 +294,7 @@ private:
     ComboBox* name_ = nullptr;
     Dropdown* filter_ = nullptr;
     Label* status_ = nullptr;
+    std::array<std::uint64_t, 3> ownColumns_{};  ///< the table's ids of the columns made here
     /// Expires with the dialog: listings, the children's handlers and the overwrite question hold
     /// it weakly.
     std::shared_ptr<FileDialog*> alive_;

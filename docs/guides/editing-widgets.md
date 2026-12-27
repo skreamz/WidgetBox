@@ -232,7 +232,7 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
 ```
 
 - **showMessage** shows a wrapping text and one button per `{text, result}` pair. The last button is the default: it takes focus and Enter clicks it. `done` gets the clicked button's result, or `Dialog::Rejected` for Escape, Back or gamepad B.
-- **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default, unless the last argument is `ConfirmDefault::No`: then the no button takes focus and Enter presses it, for a destructive question such as "Discard unsaved changes?". `done` gets true for yes, false for anything else.
+- **confirm** is `showMessage` with a no and a yes button (by default the built-in "Cancel" and "OK"). The yes button is the default, unless the last argument is `ConfirmDefault::No`: then the no button takes focus and Enter presses it, for a destructive question such as "Discard unsaved changes?". `done` gets true for yes, false for anything else.
 
 ```cpp
 wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes) discard(); },
@@ -245,7 +245,8 @@ wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes)
   - askChoice: no row is selected (always, for an empty list).
 
   For askText and askNumber the message shows in red under the field, on a line that is kept one line tall while empty so the field doesn't move (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
-- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
+- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons; an empty one is the built-in "OK" or "Cancel" (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
+- **Language.** The built-in button texts and askNumber's messages come from `Context::strings` and follow a change while the dialog is open. Texts you pass stay as they are.
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
@@ -748,9 +749,9 @@ A file dialog browses a `wb::FileSystem`, held by `std::shared_ptr`. The dialog 
 | Member | Contract |
 |---|---|
 | `pathStyle()` | How paths are written (default `Posix`). |
-| `places()` | Labelled locations for the dialog's side list (home, desktop, documents, downloads, then the roots). Default: none. |
+| `places()` | Labelled locations for the dialog's side list (home, desktop, documents, downloads, then the roots). Default: none. A `PlaceKind` other than `Custom` lets the dialog show the folder's name in the user's language. |
 | `stat(path)` | A `FileInfo` (name, kind, size, modified time in Unix seconds when known, hidden), or `nullopt` when nothing is there. |
-| `listDirectory(path, done)` | Calls `done(DirectoryListing)` exactly once, on the UI thread, either before it returns or later. A folder that cannot be listed answers `ok = false` with a message, which the dialog shows. |
+| `listDirectory(path, done)` | Calls `done(DirectoryListing)` exactly once, on the UI thread, either before it returns or later. A folder that cannot be listed answers `ok = false` with a message, which the dialog shows, and a `FileError` code when it knows the reason: the dialog then shows its own translated text where `Context::strings` has one. |
 | `makeDirectory(path)` | Creates the folder and its missing parents. True when it is a folder afterwards. Default: false (New Folder then shows "Cannot create folder"). |
 | `formatTime(seconds)` | The Modified column's text. Default: UTC `YYYY-MM-DD HH:MM`. |
 | `showSystemPicker(options, done)` | The hand-off to a system picker, below. Default: false. |
@@ -830,6 +831,8 @@ wb::openFileDialog(win, app.fileSystem(),
 - `directory`: the folder shown last.
 
 Cancel, Escape and closing the dialog answer `accepted = false`.
+
+**Language.** The dialog's own texts, a new folder's name included, come from `Context::strings` and follow a change while it is open. Your title, filter names and column titles stay as you set them.
 
 **The dialog.** It is a movable, resizable `Dialog` with a default card of 720 x 480 units, shrunk to 90 % of a smaller window. It holds:
 
