@@ -327,6 +327,10 @@ enum class StringId : std::uint16_t {
     AccessLinuxActionDismiss,        ///< `access.linux_action.dismiss`
     AccessLinuxActionRefresh,        ///< `access.linux_action.refresh`
     AccessLinuxActionEdit,           ///< `access.linux_action.edit`
+    CodeMenuGoToDefinition,          ///< `code_menu.go_to_definition`
+    CodeCompletionsName,             ///< `code.completions_name`
+    CodeHoverName,                   ///< `code.hover_name`
+    CodeSignatureName,               ///< `code.signature_name`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

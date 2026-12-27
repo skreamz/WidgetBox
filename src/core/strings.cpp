@@ -592,6 +592,16 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "Linux, read by a screen reader: the name of an action of a control, which loads a list's content again."},
     {StringId::AccessLinuxActionEdit, "access.linux_action.edit", "edit", "", "",
      "Linux, read by a screen reader: the name of an action of a control, which starts editing a row or a cell."},
+    {StringId::CodeMenuGoToDefinition, "code_menu.go_to_definition", "Go to Definition", "", "",
+     "Code editor's menu: jumps to where the name under the cursor is defined. '&' may stand before the letter "
+     "that picks the item."},
+    {StringId::CodeCompletionsName, "code.completions_name", "Completions", "", "",
+     "Code editor: read by a screen reader for the list of words that can finish the one being typed."},
+    {StringId::CodeHoverName, "code.hover_name", "Hover", "", "",
+     "Code editor: read by a screen reader for the card about the code under the pointer: its type, its "
+     "documentation and its errors."},
+    {StringId::CodeSignatureName, "code.signature_name", "Signature", "", "",
+     "Code editor: read by a screen reader for the hint that shows the parameters of the function being called."},
 }};
 
 // Every row is there, in the order of the ids.

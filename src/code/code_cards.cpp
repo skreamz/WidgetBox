@@ -21,7 +21,9 @@
 #include "lex_scan.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
+#include "widgetbox/detail/own_menu_item.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/strings.hpp"
 
 namespace wb::code {
 
@@ -110,6 +112,15 @@ bool minimise(TextReplace& e, const std::string& old) {
 
 }  // namespace
 
+void detail::NamedPopup::describeAccessibility(AccessInfo& out) const {
+    // Popup's own description would ask the anchor for its name.
+    Widget::describeAccessibility(out);
+    if (isOpen() && dismissible()) out.actions.add(AccessAction::Dismiss);
+    if (!out.name.empty()) return;  // the app's label
+    if (const Context* ctx = context()) out.name.assign(ctx->strings().get(name_));
+    else out.name.assign(Strings::english(name_));
+}
+
 // ---- connections and hooks ----------------------------------------------------------------------
 
 void CodeEditor::Impl::connectCards() {
@@ -131,7 +142,7 @@ void CodeEditor::Impl::connectCards() {
         sync();
         if (!*a || !te || !anyService(FeatureDefinition)) return;  // false when the editor went
         // The item may run after the editor went (a menu kept open): it checks first.
-        menu.addAction("Go to Definition", [this, a, at] {
+        wb::detail::OwnMenuItem::add(menu, StringId::CodeMenuGoToDefinition, [this, a, at] {
             if (*a && te) self.goToDefinition(at);
         });
     });
@@ -570,7 +581,6 @@ bool CodeEditor::Impl::ensureHoverCard() {
     card.setTag("code-hover");
     card.setDismissible(false);
     card.setAccessibleRole(AccessRole::Tooltip);  // read with its Labels; not a dialog
-    card.setAccessibleName("Hover");              // not the anchor's: that describes the document
     card.layout().maxSize = Size{kCardMaxWidth, kCardMaxHeight};
     // Taller content scrolls inside the capped card (the wheel over it, or its scrollbar).
     auto& area = card.add<ScrollArea>();
@@ -772,9 +782,8 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
         old->remove(Transition::Immediate);
     }
     if (sig.popup) return true;
-    Popup& popup = w->overlay().add<Popup>();
+    Popup& popup = w->overlay().add<detail::NamedPopup>(StringId::CodeSignatureName);
     popup.setTag("code-signature");
-    popup.setAccessibleName("Signature");  // not the anchor's: that describes the document
     popup.setDismissible(false);
     popup.setAccessibleRole(AccessRole::Tooltip);
     auto& row = popup.add<FlowRow>();

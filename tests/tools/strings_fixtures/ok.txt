@@ -1,0 +1,3 @@
+# A comment.
+text | core/sample.cpp | Save; or [not] \"now\"\n | an example
+match | * | Na[m]e | an example

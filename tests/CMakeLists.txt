@@ -37,6 +37,9 @@ target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doct
 target_compile_definitions(widgetbox_core_tests PRIVATE WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp" WB_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+# The headers, which name every widget class.
+set_property(SOURCE core/test_marked_language.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  WB_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/include/widgetbox")
 # The internal headers (src/core/*_detail.hpp) are reachable for white-box tests.
 target_include_directories(widgetbox_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
   "${PROJECT_SOURCE_DIR}/src/core")
@@ -85,6 +88,29 @@ foreach(_wb_case IN ITEMS
     -DWORKFLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/ci_filter_fixtures/${_wb_name}.yml -DEXPECT_ALL_JOBS=OFF
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_ci_filter.cmake)
   set_tests_properties(widgetbox_ci_workflow_filter_rejects_${_wb_name} PROPERTIES
+    PASS_REGULAR_EXPRESSION "${_wb_re}")
+endforeach()
+# Lint: a text that a user reads or hears comes from Strings, not from a literal in the sources.
+add_test(NAME widgetbox_no_hard_coded_texts COMMAND ${CMAKE_COMMAND}
+  -DROOT=${PROJECT_SOURCE_DIR} -DALLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/check_strings_allow.txt
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_strings.cmake)
+add_test(NAME widgetbox_no_hard_coded_texts_accepts_ok COMMAND ${CMAKE_COMMAND}
+  -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/tools/strings_fixtures
+  -DALLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/strings_fixtures/ok.txt
+  -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_strings.cmake)
+# RED cases of the lint, as above.
+foreach(_wb_case IN ITEMS
+    "hard_coded|src/core/sample.cpp:10: \"Name\""
+    "unused|allow list, line 2: allows nothing, take it out: text . core/sample.cpp . Gone"
+    "no_reason|allow list, line 2: expected ")
+  string(REPLACE "|" ";" _wb_case "${_wb_case}")
+  list(GET _wb_case 0 _wb_name)
+  list(GET _wb_case 1 _wb_re)
+  add_test(NAME widgetbox_no_hard_coded_texts_rejects_${_wb_name} COMMAND ${CMAKE_COMMAND}
+    -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/tools/strings_fixtures
+    -DALLOW=${CMAKE_CURRENT_SOURCE_DIR}/tools/strings_fixtures/${_wb_name}.txt
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_strings.cmake)
+  set_tests_properties(widgetbox_no_hard_coded_texts_rejects_${_wb_name} PROPERTIES
     PASS_REGULAR_EXPRESSION "${_wb_re}")
 endforeach()
 
