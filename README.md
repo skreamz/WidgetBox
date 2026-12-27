@@ -300,7 +300,7 @@ space.addPanel("console", "Console", {"scene", wb::DockSide::Bottom, 0.3f}).add<
 std::string saved = space.saveLayout();  // later: space.restoreLayout(saved);
 ```
 
-The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console, and a Notes panel), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), and a toolbar in a narrow panel showing its overflow menu.
+The `widgetbox_editor_shell` example is a docked editor: Unity's default panels (Hierarchy with a tree, Scene and Game, Inspector, Project and Console, and a Notes panel), a Window menu with a checkable item per panel, Save, Load and Reset Layout in the View menu (saved to `layout.wbdock` in the app's preferences folder), a Language menu there (English and French), and a toolbar in a narrow panel showing its overflow menu.
 
 ### Tear-off into OS windows
 
@@ -723,13 +723,17 @@ Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), 
 
 `wb::TestDriver` (`<widgetbox/test_driver.hpp>`, in `widgetbox::core`) works a window in your own tests as a user does: it finds things by the name a screen reader uses, clicks, drags, types, taps and presses gamepad buttons, and says what was in the way when it can't. It needs no window on a screen, no GPU and no particular test framework. See [Testing your UI](docs/guides/testing.md).
 
+## Languages
+
+WidgetBox's own texts (dialogs, the file dialog, menus, the find bar, the property grid, key names, what screen readers say) are English until an app translates them: `wb::parseStrings` reads a strings file and `Context::setStrings` puts it in place, also while the app runs, with plural forms by Unicode's CLDR rules. `Context::setRegion` sets the decimal and group separators, the first day of the week and the date format. The library ships no translations; `docs/strings-template.strings` has every text with a note for the translator, and the editor shell's View > Language shows a complete French one. Right-to-left text and mirrored layouts are not done yet. See [Languages](docs/guides/languages.md).
+
 ## Packaging
 
 `wb_add_app` takes `ICON` (one PNG or SVG, turned into the Android adaptive icon, the iOS app icon set and the desktop window icon and Windows resource), `BUILD_NUMBER`, `ORIENTATIONS`, `PERMISSIONS`, `ANDROID_SOFT_INPUT`, `ANDROID_CONFIG_CHANGES`, the Android signing key and the iOS team and profile. A desktop configure of a source build generates each app's Android Gradle project and the targets `<app>_apk_debug`, `<app>_apk` and `<app>_aab`; the Xcode generator adds `<app>_xcarchive` and `<app>_ipa`. A nightly workflow builds the store packages (signed with a throwaway key, for inspection only). See [Packaging an app](docs/guides/packaging.md).
 
 ## Examples and guides
 
-The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [layout](docs/guides/layout.md), [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [testing your UI](docs/guides/testing.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
+The hello world and the game UI have icons and are packaged by the nightly store jobs; the editor shell has an icon and is desktop-only through `wb_add_app`'s `DESKTOP_ONLY` (an Android or iOS build of it is an error). The guides: [layout](docs/guides/layout.md), [phones](docs/guides/mobile.md), [gestures](docs/guides/gestures.md), [accessibility](docs/guides/accessibility.md), [testing your UI](docs/guides/testing.md), [languages](docs/guides/languages.md), [theming](docs/guides/theming.md) and [packaging](docs/guides/packaging.md).
 
 ## SDL3 backend
 

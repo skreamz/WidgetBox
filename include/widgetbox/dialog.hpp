@@ -217,7 +217,9 @@ protected:
 private:
     friend class Window;  // modalLost
     friend class Widget;  // modalLost (a cross-window moveTo)
+    /// @cond WB_INTERNAL
     friend struct detail::DialogTexts;
+    /// @endcond
     /// Words the library's own texts again; textsOutdated() is whether they were made before the
     /// dialog was in a window.
     void refreshOwnTexts();

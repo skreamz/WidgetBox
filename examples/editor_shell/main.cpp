@@ -5,9 +5,12 @@
 //   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an
 //   UndoStack; Rename on F2: the selected object's name is edited in place in the Hierarchy, whose
 //   model refuses an empty name and another object's), View (a checkable Show Toolbar, Save Layout,
-//   Load Layout, Reset Layout and a radio group of four themes) and Window (a checkable item per
+//   Load Layout, Reset Layout, a radio group of four themes and Language) and Window (a checkable item per
 //   panel: checked shows it, unchecked closes it; and Dock To... for the active panel: move into
 //   any window and click a dock target).
+// - View > Language shows WidgetBox's own texts (dialogs, the find bar, the inspector's menus) in
+//   English or French, from assets/fr.strings, with French numbers, dates and month names. The
+//   shell's own menus stay English: docs/guides/languages.md says how an app translates its own.
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
 //   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
 //   at its end, also reached with the arrow keys).
@@ -137,7 +140,10 @@
 #include <widgetbox/property.hpp>
 #include <widgetbox/property_class.hpp>
 #include <widgetbox/property_grid.hpp>
+#include <widgetbox/region.hpp>
+#include <widgetbox/sdl3.hpp>
 #include <widgetbox/splitter.hpp>
+#include <widgetbox/strings.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/test_driver.hpp>
@@ -519,6 +525,18 @@ wb::PropertyClass<SceneObject> sceneObjectClass(
     return obj;
 }
 
+// The names that dates and the calendar use in French.
+wb::DateNames frenchDateNames() {
+    wb::DateNames names;
+    names.months = {"janvier", "f\u00e9vrier", "mars", "avril", "mai", "juin",
+                    "juillet", "ao\u00fbt", "septembre", "octobre", "novembre", "d\u00e9cembre"};
+    names.monthsShort = {"janv.", "f\u00e9vr.", "mars", "avr.", "mai", "juin",
+                         "juil.", "ao\u00fbt", "sept.", "oct.", "nov.", "d\u00e9c."};
+    names.weekdays = {"lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"};
+    names.weekdaysShort = {"lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."};
+    return names;
+}
+
 }  // namespace
 
 int main(int, char*[]) try {
@@ -586,6 +604,36 @@ int main(int, char*[]) try {
     }
     themeCmds[2]->setChecked(true);  // editor dark, set above
 
+    // WidgetBox's own texts, numbers and dates in another language, while the shell runs. The date
+    // names come first: setStrings makes the widgets that show take them.
+    wb::Command& englishCmd = reg.add("view.language.en", "&English");
+    wb::Command& frenchCmd = reg.add("view.language.fr", "&Fran\u00e7ais");
+    englishCmd.setGroup("language");
+    frenchCmd.setGroup("language");
+    englishCmd.setChecked(true);
+    englishCmd.onTriggered([&ctx] {
+        wb::setDateNames({});
+        ctx.setRegion({});
+        ctx.setStrings({});
+    });
+    frenchCmd.onTriggered([&ctx, &win, &englishCmd] {
+        const std::optional<std::string> file = wb::sdl3::readFile("fr.strings");
+        if (!file) {
+            wb::notify(win, "fr.strings could not be read.", {.kind = wb::ToastKind::Error});
+            englishCmd.trigger();
+            return;
+        }
+        wb::StringsParseResult french = wb::parseStrings(*file, "fr.strings");
+        for (const wb::StringsDiagnostic& d : french.diagnostics)
+            std::fprintf(stderr, "%s\n", d.format().c_str());
+        wb::setDateNames(frenchDateNames());
+        ctx.setRegion({.decimalSeparator = ",",
+                       .groupSeparator = "\u202f",  // a narrow space that no line breaks at
+                       .firstWeekday = 0,           // Monday
+                       .dateFormat = "DD/MM/YYYY"});
+        ctx.setStrings(std::move(french.strings));
+    });
+
     const wb::UndoBinding undoBinding = wb::bindUndoCommands(history, undoCmd, redoCmd);
 
     // The page: menu bar, the toolbar row, the dock space, a status line.
@@ -613,6 +661,10 @@ int main(int, char*[]) try {
     viewMenu.addCommand(resetLayoutCmd);
     viewMenu.addSeparator();
     for (wb::Command* c : themeCmds) viewMenu.addCommand(*c);
+    viewMenu.addSeparator();
+    wb::Menu& languageMenu = viewMenu.addSubmenu("Lan&guage");
+    languageMenu.addCommand(englishCmd);
+    languageMenu.addCommand(frenchCmd);
     wb::Menu& windowMenu = bar.addMenu("&Window");
 
     // The toolbar in a narrow panel: what does not fit goes to its overflow menu.
@@ -1163,7 +1215,8 @@ int main(int, char*[]) try {
     // and onto a file, Save As... with a typed name, Open... cancelled with Escape, and the
     // dialog resized by its corner (the dialogs and Mesh's browse over the in-memory file
     // system). Then the TextEdits by real input: Notes' tab clicked, text typed, Enter, Primary+Z,
-    // a second caret by Alt+click, the find bar (Primary+F, a typed pattern, Enter, Escape); the
+    // a second caret by Alt+click, the find bar (Primary+F, a typed pattern, Enter, Escape), then
+    // View > Language: French with the bar open, and English again; the
     // Console's tab clicked, Primary+End and Primary+C with nothing selected (the clipboard of the
     // offscreen platform holds the newest message and its line break). Between them, Notes'
     // hooks: an outline typed, a bookmark by a press on its gutter, a fold arrow pressed and
@@ -2028,6 +2081,47 @@ int main(int, char*[]) try {
         check(!notesEdit.findOpen() && notesEdit.hasFocus(),
               "Escape did not close the find bar back to Notes");
         ui.wait(0);
+
+        // View > Language > Francais by the mouse, with Notes' find bar open: the bar changes where
+        // it stands, the shell's own menu does not, and numbers get a decimal comma. Then English
+        // again the same way.
+        {
+            auto chooseLanguage = [&](std::string_view name) {
+                ui.click(ui.find("View", wb::AccessRole::MenuItem));
+                ui.click(ui.find("Language", wb::AccessRole::MenuItem));
+                ui.click(ui.find(name, wb::AccessRole::MenuItem));
+                ui.wait(0);
+            };
+            // The sun's light has an intensity of 1.5.
+            const auto intensity = [&] {
+                const wb::PropertyRow* r = grid.rowFor(Path{"light", "intensity"});
+                const auto* number = r ? dynamic_cast<const wb::NumberField*>(r->editor()) : nullptr;
+                return number ? number->text() : std::string("<no number field>");
+            };
+            if (wb::PropertyRow* lightRow = grid.rowFor(Path{"light"})) lightRow->setExpanded(true);
+            ui.wait(0);
+            notesEdit.focus();
+            ui.shortcut("Primary+F");
+            check(ui.exists("Find", wb::AccessRole::Toolbar) && intensity() == "1.5",
+                  "the find bar and Intensity are not in English at the start");
+            chooseLanguage("Fran\u00e7ais");
+            findBar = notesEdit.findBar();
+            check(frenchCmd.checked() && ctx.strings().language() == "fr" && ctx.strings().missing().empty(),
+                  "View > Language > Francais did not load every text of fr.strings");
+            check(ui.exists("Rechercher", wb::AccessRole::Toolbar) && !ui.exists("Find", wb::AccessRole::Toolbar) &&
+                      findBar && findBar->findField().placeholder() == "Rechercher",
+                  "the open find bar did not change to French");
+            check(intensity() == "1,5", "Intensity did not get a decimal comma");
+            check(wb::Date{2026, 8, 4}.format("D MMMM YYYY") == "4 ao\u00fbt 2026", "the month names are not French");
+            chooseLanguage("English");
+            check(englishCmd.checked() && ui.exists("Find", wb::AccessRole::Toolbar) && intensity() == "1.5" &&
+                      wb::Date{2026, 8, 4}.format("D MMMM YYYY") == "4 August 2026",
+                  "View > Language > English did not bring English back");
+            notesEdit.closeFind();
+            notesEdit.focus();
+            if (wb::PropertyRow* lightRow = grid.rowFor(Path{"light"})) lightRow->setExpanded(false);
+            ui.wait(0);
+        }
 
         // Notes' hooks by real input: Primary+A and an outline typed over the text (taller than
         // the panel, so its content height shows hidden lines), Primary+Home, then 0.35 s (the

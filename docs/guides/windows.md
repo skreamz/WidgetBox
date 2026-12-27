@@ -107,6 +107,9 @@ wb::openFileDialog(app.window(), app.fileSystem(), {.title = "Open Scene", .filt
   it never answers, they all do). This is the way out of a dialog that never answers, such as a
   desktop portal that crashed. On Windows and macOS the parent gets no keys while the dialog is
   open, so nothing changes there.
+- **Language:** the system's dialog is in the system's language, whatever `Context::setStrings` was
+  given. The WidgetBox dialog, and WidgetBox's own question below, follow the app's
+  ([languages guide](languages.md)).
 - **Saving:** the system asks before replacing a file, so `confirmOverwrite = false` can't turn
   that off. When WidgetBox adds the missing `defaultExtension` and that names an existing file,
   WidgetBox asks before answering.

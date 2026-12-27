@@ -365,7 +365,9 @@ class Strings {
 public:
     /// The text that was set, or the English; the Other form of a counted text. A text whose id has
     /// no placeholders is ready to show, its doubled braces made single. One with placeholders still
-    /// has them, and its doubled braces: format() or plural() fills it in. The reference is good
+    /// has them, and its doubled braces: format() or plural() fills it in. Don't pass a text that
+    /// shows a brace back to set(), which reads a single one as a placeholder or a mistake: double
+    /// it again. The reference is good
     /// until this object is changed or destroyed. Reading allocates nothing after the first call in
     /// the process.
     const std::string& get(StringId id) const;

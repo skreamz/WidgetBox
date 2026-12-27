@@ -151,10 +151,11 @@ target_compile_definitions(widgetbox_hud_demo PRIVATE
 # collapsible categories, and one undo entry per gesture (the smoke run browses an in-memory
 # file system, never the user's folders). Layer 2f-1: a Script panel, a Lua TextEdit with
 # widgetbox::code's CodeEditor and a host language service for the game's Engine API. Layer 2f-2:
-# with WB_SHELL_LSP set, Script also talks to that language server (an LspClient).
+# with WB_SHELL_LSP set, Script also talks to that language server (an LspClient). View > Language
+# reads assets/fr.strings, WidgetBox's own texts in French.
 wb_add_app(widgetbox_editor_shell SOURCES editor_shell/main.cpp DESKTOP_ONLY
   BUNDLE_ID org.widgetbox.editorshell DISPLAY_NAME "WidgetBox Editor Shell"
-  ICON editor_shell/icon.svg _WB_INTERNAL_WARNINGS)
+  ICON editor_shell/icon.svg ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/editor_shell/assets _WB_INTERNAL_WARNINGS)
 
 # The virtualized views as an asset browser: a folder tree, a grid and a table of 100 000 assets
 # (edited in place), a feed with rows measured from their text, and a list of 100 000 rows with

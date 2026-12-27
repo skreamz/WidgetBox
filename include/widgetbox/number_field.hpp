@@ -269,7 +269,9 @@ protected:
 
 private:
     friend class DragLabel;
+    /// @cond WB_INTERNAL
     friend struct detail::NumberText;
+    /// @endcond
 
     /// The field's own press (not focused when it began).
     struct Press {
