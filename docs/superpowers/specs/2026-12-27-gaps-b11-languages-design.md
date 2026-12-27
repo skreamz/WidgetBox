@@ -1,6 +1,6 @@
 # Gap batch 11, languages: design
 
-Date: 2026-12-27. Status: waiting for the user's approval. Part of the v1.0 gap programme
+Date: 2026-12-27. Status: approved by the user 2026-12-27. Part of the v1.0 gap programme
 (docs/superpowers/notes/2026-12-20-v1-gap-audit.md): gap 17 (built-in text can't be translated) and
 gap 34 (right-to-left text and layout, CJK line breaking, colour emoji).
 
