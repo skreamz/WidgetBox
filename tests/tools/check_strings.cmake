@@ -12,8 +12,8 @@ cmake_minimum_required(VERSION 3.30)
 #   match literals that the regular expression <what> matches as a whole
 #   line  literals on a line of code where the regular expression <what> matches somewhere
 #   file  every literal of the file (<what> is '-')
-# <file> is relative to src, or starts with include/widgetbox/, or is '*' for every file. An entry that allows nothing fails too, so the list
-# never holds more than it needs.
+# <file> is relative to src, or starts with include/widgetbox/, or is '*' for every file. An entry that
+# allows nothing fails too, so the list never holds more than it needs.
 #
 # What the scan can't see: a text of one lower-case word ("busy") or of a single letter, one that is put
 # together from such pieces, one in a macro, and one in what the allow list lets pass. Those are left to
@@ -90,7 +90,7 @@ list(APPEND _sources ${_found})
 list(REMOVE_ITEM _sources "${ROOT}/src/core/strings.cpp")
 list(SORT _sources)
 if(NOT _sources)
-  message(FATAL_ERROR "check_strings: no sources under ${ROOT}")
+  message(FATAL_ERROR "check_strings: no sources under ${ROOT} (CMake finds no file below a path with [ or ] in it)")
 endif()
 
 # What a line is read as: string literals, a comment to its end, character literals (which may hold a

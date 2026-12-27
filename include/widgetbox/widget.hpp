@@ -1230,6 +1230,7 @@ protected:
     /// Every window lays out and is redrawn anyway, so a widget that reads them in measure() and
     /// paint() and keeps nothing needs no override. A widget outside a window is not called, nor
     /// is one that joins later: it reads the texts when it needs them, or in its first measure().
+    /// An override calls its base class's: many widgets keep their own texts right in it.
     /// Dispatch scope, removals and a call that throws are as for themeChanged().
     virtual void stringsChanged() {}
     /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest

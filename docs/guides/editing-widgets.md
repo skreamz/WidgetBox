@@ -246,7 +246,7 @@ wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes)
 
   For askText and askNumber the message shows in red under the field, on a line that is kept one line tall while empty so the field doesn't move (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
 - **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons; an empty one is the built-in "OK" or "Cancel" (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
-- **Language.** The built-in button texts and askNumber's messages come from `Context::strings` and follow a change while the dialog is open ([languages guide](languages.md)). Texts you pass stay as they are.
+- **Language.** The built-in button texts and askNumber's messages come from `Context::strings` and follow a change while the dialog is open ([languages guide](languages.md)). Texts you pass stay as they are, but a message of `validate` that shows is asked for again: change your own texts before you call `setStrings`.
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
@@ -835,7 +835,7 @@ Cancel, Escape and closing the dialog answer `accepted = false`.
 
 **Language.** The dialog's own texts, a new folder's name included, come from `Context::strings` and follow a change while it is open. Your title, filter names and column titles stay as you set them.
 
-**The dialog.** It is a movable, resizable `Dialog` with a default card of 720 x 480 units, shrunk to 90 % of a smaller window. It holds:
+**The dialog.** It is a movable, resizable `Dialog` with a default card of 720 x 480 units, wider where the texts of the navigation row need it, and shrunk to 90 % of a smaller window. It holds:
 
 - a navigation row: Back, Forward, Up, an editable path field, Refresh, New Folder (in the Save and SelectFolder modes) and "Show hidden";
 - the places list;

@@ -120,7 +120,7 @@ context.setRegion({.decimalSeparator = ",",
 ```
 
 - Number fields, counters, file sizes, calendars and date fields follow the region, and so does what a slider tells a screen reader. What you set on a widget yourself, such as `DateField::setFormat`, wins.
-- A user can still type `1.5` or `1,5`. Text copied from a field is what the field shows, so `1,5`. Saved files and the property grid's Copy Value keep the `.`.
+- A user can still type `1.5` or `1,5`. Text copied from a field is what the field shows, so `1,5`. Saved files and the property grid's Copy and Copy Value keep the `.`.
 - **The names of months and days are for the whole process,** not for one `Context`, and they are not in the strings file. Call `setDateNames` first, then `setRegion` and `setStrings`: widgets that already show take the names then.
 - Some languages write a month in another form beside a day (Polish "maj", but "24 maja"). Those forms go in `DateNames::monthsInDate`.
 - To go back to the defaults, call `wb::setDateNames({})`, `context.setRegion({})` and then `setStrings`. The names alone refresh nothing, and neither does a region that is the one already set; `setStrings` does.

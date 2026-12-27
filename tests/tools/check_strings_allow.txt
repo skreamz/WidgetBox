@@ -20,7 +20,7 @@ file | sdl3/gpu_core.cpp | - | errors of the renderer, for developers
 # --- the public headers ---
 text | include/widgetbox/app.hpp | WidgetBox | the title of a window that the app gives none; a name
 text | include/widgetbox/code/code_font.hpp | JetBrains Mono | a font's name
-line | include/widgetbox/date_time.hpp | ^ +(std::array<std::string, [0-9]+> (months|monthsShort|weekdays|weekdaysShort|amPm)\{)?"[A-Z] | DateNames, which the app sets by setDateNames
+match | include/widgetbox/date_time.hpp | Jan(uary)?|Feb(ruary)?|Mar(ch)?|Apr(il)?|May|June?|July?|Aug(ust)?|Sep(tember)?|Oct(ober)?|Nov(ember)?|Dec(ember)?|Mon(day)?|Tue(sday)?|Wed(nesday)?|Thu(rsday)?|Fri(day)?|Sat(urday)?|Sun(day)?|AM|PM | the tables of DateNames, which the app sets by setDateNames
 text | include/widgetbox/dock.hpp | Drop panels here | kEmptyText, the English of StringId::DockEmpty; the stack shows the id's text
 
 # --- names of widget types and parts, which themes use ---
@@ -38,8 +38,8 @@ match | core/input_capture.cpp | [A-Za-z]+ | gamepadButtonName, which bindings a
 line | core/shortcut.cpp | \{Key::[A-Za-z0-9]+, " | the table of key names, as Shortcut::parse reads them
 match | native/access_map.cpp | android\.(widget|view)\.[A-Za-z]+ | Android's names of control classes
 match | native/access_map_desktop.cpp | AX[A-Za-z]+|org\.a11y\.atspi\.[A-Za-z]+ | macOS's names of roles, and AT-SPI's of interfaces
-line | native/access_map_desktop.cpp | return "[a-z ]+"; | AT-SPI's own role names, which programs compare; atspiLocalizedRole has the translated ones
-line | native/access_map_desktop.cpp | "scroll (forward|backward)" | AT-SPI's own action names, which programs compare; atspiLocalizedAction has the translated ones
+line | native/access_map_desktop.cpp | return "[a-z ]+"; | AT-SPI's own role names, which programs compare; atspiLocalizedRoleName has the translated ones
+line | native/access_map_desktop.cpp | "scroll (forward|backward)" | AT-SPI's own action names, which programs compare; the `localized` field of atspiActions has the translated ones
 match | native/access_atspi.cpp | (org\.|type=|member=).*|[A-Z][A-Za-z]+ | names of D-Bus and AT-SPI: interfaces, members and match rules
 match | native/access_atspi_text.cpp | org\..*|[A-Z][A-Za-z]+ | names of D-Bus and AT-SPI
 match | native/access_atspi_text.hpp | org\..* | names of AT-SPI
