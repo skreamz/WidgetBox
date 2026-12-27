@@ -28,11 +28,17 @@ void showFrench(wb::Context& context, std::string_view file) {
     context.setStrings(std::move(french.strings));
 }
 
-// "fr", "en" or whatever else the app has a file for; English when nothing fits.
+// "fr" or whatever else the app has a file for. English needs no file: it is there when the user
+// prefers it, and when nothing fits.
 std::string chooseLanguage(const std::vector<std::string>& preferred, const std::vector<std::string>& available) {
-    for (const std::string& tag : preferred)
+    const auto fits = [](const std::string& tag, const std::string& language) {
+        return tag == language || tag.starts_with(language + "-");
+    };
+    for (const std::string& tag : preferred) {
         for (const std::string& language : available)
-            if (tag == language || tag.starts_with(language + "-")) return language;
+            if (fits(tag, language)) return language;
+        if (fits(tag, "en")) return "en";
+    }
     return "en";
 }
 
@@ -253,6 +259,11 @@ TEST_CASE("the languages guide chooses a language") {
     CHECK(chooseLanguage({"de", "fr"}, {"en", "fr"}) == "fr");
     CHECK(chooseLanguage({"frr"}, {"en", "fr"}) == "en");  // North Frisian
     CHECK(chooseLanguage({}, {"en", "fr"}) == "en");
+    // The app has no file for English, and needs none.
+    CHECK(chooseLanguage({"en-US", "fr"}, {"fr"}) == "en");
+    CHECK(chooseLanguage({"en", "fr"}, {"fr"}) == "en");
+    CHECK(chooseLanguage({"fr-FR", "en-US"}, {"fr"}) == "fr");
+    CHECK(chooseLanguage({"en-GB", "fr"}, {"fr", "en-GB"}) == "en-GB");
 }
 
 TEST_CASE("the languages guide changes the app's own texts") {
@@ -281,10 +292,7 @@ TEST_CASE("the languages guide changes the app's own texts") {
     history.push("Edit Color", [] {}, [] {});
     CHECK(undoCommand.label() == "&Undo Edit Color");
 
-    binding = {};
-    undoCommand.setLabel("&Annuler");
-    redoCommand.setLabel("&R\u00e9tablir");
-    binding = wb::bindUndoCommands(history, undoCommand, redoCommand);
+    binding.setLabels("&Annuler", "&R\u00e9tablir");
 
     CHECK(undoCommand.label() == "&Annuler Edit Color");
     CHECK(undoCommand.enabled());
@@ -313,10 +321,14 @@ TEST_CASE("the editor shell's French has every text, and its placeholders") {
         REQUIRE(at != std::string::npos);
         CHECK(at > last);
         last = at;
-        const std::string text = french.strings.get(id);
-        for (const std::string& name : placeholders(std::string(wb::Strings::english(id))))
-            CHECK(text.find(name) != std::string::npos);
-        CHECK(text.find('\'') == std::string::npos);  // French writes U+2019
+        // Every form that the file has, each with the English one's placeholders.
+        for (std::size_t line = at; line != std::string::npos; line = file.find("\n" + key + ".", line + 1)) {
+            const std::string text = file.substr(line + 1, file.find('\n', line + 1) - line - 1);
+            INFO(text);
+            for (const std::string& name : placeholders(std::string(wb::Strings::english(id))))
+                CHECK(text.find(name) != std::string::npos);
+            CHECK(text.find('\'') == std::string::npos);  // French writes U+2019
+        }
     }
 }
 

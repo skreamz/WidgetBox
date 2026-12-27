@@ -22,7 +22,7 @@ find.results.other = "{count} résultats"
 
 - `language` says which language it is, as `"fr"` or `"pt-BR"`. It picks the plural rule.
 - A `#` starts a comment.
-- Keep a text short where its note asks for it. The bar of the file dialog, for one, cuts off words that don't fit.
+- Keep a text short where its note asks for it. The file dialog gets wider for the words of its bar; in a small window they are cut, and a tooltip shows the whole of them.
 - In some menu texts `&` stands before the letter that picks the item. Give each item of a menu another letter.
 
 Four things are written with a backslash inside a text:
@@ -87,7 +87,7 @@ find.results.few = "{count} wyniki"
 find.results.many = "{count} wyników"
 ```
 
-The forms are `zero`, `one`, `two`, `few`, `many` and `other`. They are names, not numbers: French uses `one` for 0 and 1. WidgetBox knows the rules of Unicode's CLDR for whole numbers and picks the form by the `language` of the file. A form that you leave out takes the text of `other`. The key without a form (`find.results`) sets `other` too.
+The forms are `zero`, `one`, `two`, `few`, `many` and `other`. They are names, not numbers: French uses `one` for 0 and 1. WidgetBox knows the rules of Unicode's CLDR for whole numbers and picks the form by the `language` of the file. A form that you leave out takes the text of `other`, or the English when there is no `other`. The key without a form (`find.results`) sets `other` too.
 
 For a language that is not in CLDR, or a rule of your own, give a function. Do it after the file is read, because `language` sets the rule too:
 
@@ -120,10 +120,10 @@ context.setRegion({.decimalSeparator = ",",
 ```
 
 - Number fields, counters, file sizes, calendars and date fields follow the region, and so does what a slider tells a screen reader. What you set on a widget yourself, such as `DateField::setFormat`, wins.
-- A user can still type `1.5` or `1,5`. A value that is copied or saved keeps the `.`.
+- A user can still type `1.5` or `1,5`. Text copied from a field is what the field shows, so `1,5`. Saved files and the property grid's Copy Value keep the `.`.
 - **The names of months and days are for the whole process,** not for one `Context`, and they are not in the strings file. Call `setDateNames` first, then `setRegion` and `setStrings`: widgets that already show take the names then.
 - Some languages write a month in another form beside a day (Polish "maj", but "24 maja"). Those forms go in `DateNames::monthsInDate`.
-- To go back to the defaults, call `wb::setDateNames({})` and `context.setRegion({})`.
+- To go back to the defaults, call `wb::setDateNames({})`, `context.setRegion({})` and then `setStrings`. The names alone refresh nothing, and neither does a region that is the one already set; `setStrings` does.
 
 There are no currencies, time zones or calendars other than the Gregorian one.
 
@@ -132,11 +132,17 @@ There are no currencies, time zones or calendars other than the Gregorian one.
 Your app decides; the library never switches by itself. `wb::sdl3::preferredLanguages()` gives the user's languages, best first, as tags such as `"fr-CA"` or `"fr"`. Take the first one that you have:
 
 ```cpp
-// "fr", "en" or whatever else the app has a file for; English when nothing fits.
+// "fr" or whatever else the app has a file for. English needs no file: it is there when the user
+// prefers it, and when nothing fits.
 std::string chooseLanguage(const std::vector<std::string>& preferred, const std::vector<std::string>& available) {
-    for (const std::string& tag : preferred)
+    const auto fits = [](const std::string& tag, const std::string& language) {
+        return tag == language || tag.starts_with(language + "-");
+    };
+    for (const std::string& tag : preferred) {
         for (const std::string& language : available)
-            if (tag == language || tag.starts_with(language + "-")) return language;
+            if (fits(tag, language)) return language;
+        if (fits(tag, "en")) return "en";
+    }
     return "en";
 }
 ```
@@ -145,7 +151,7 @@ Call it with `wb::sdl3::preferredLanguages()` once, when the app starts: asking 
 
 ## 7. Your own texts
 
-**A text that you set is never replaced.** A button that you called "Cancel" stays "Cancel", also when a French file is loaded. So leave out what the library can say itself: `wb::confirm` without texts for its buttons shows the translated ones.
+**A text that you set on a widget is never replaced.** A button that you called "Cancel" stays "Cancel", also when a French file is loaded. One text from elsewhere is: when your item model refuses an edit with exactly "This item cannot be edited.", which is the default, the user sees the translated text. So leave out what the library can say itself: `wb::confirm` without texts for its buttons shows the translated ones.
 
 Your app's texts are yours to translate, with a table of your own or the system you already use. `stringsChanged` tells you when. In a widget, override it:
 
@@ -178,13 +184,10 @@ wb::ScopedConnection connection = context.stringsChanged.connect([&] {
 
 Both also run after a change of region.
 
-**Undo names** keep the language they were made in. The property grid calls an edit "Edit Color", and after a switch to French the menu still says so for that edit; new edits get French names. WidgetBox keeps only the finished name. The words "Undo" and "Redo" before the name are your commands' own labels, as they were when you called `bindUndoCommands`. To translate them, let go of the binding, set the labels and bind again:
+**Undo names** keep the language they were made in. The property grid calls an edit "Edit Color", and after a switch to French the menu still says so for that edit; new edits get French names. WidgetBox keeps only the finished name. The words "Undo" and "Redo" before the name are your commands' own labels, as they were when you called `bindUndoCommands`. Give the binding the new ones:
 
 ```cpp
-binding = {};
-undoCommand.setLabel("&Annuler");
-redoCommand.setLabel("&Rétablir");
-binding = wb::bindUndoCommands(history, undoCommand, redoCommand);
+binding.setLabels("&Annuler", "&Rétablir");
 ```
 
 ## 8. When WidgetBox gets new texts
