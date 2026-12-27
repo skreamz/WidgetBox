@@ -230,7 +230,6 @@ Member cancelled (variable) of struct wb::DragResult is not documented.
 Member capacity() const (function) of class wb::TextCache is not documented.
 Member capacity() const (function) of class wb::TransientLayer is not documented.
 Member captureStderr (variable) of struct wb::ProcessSpec is not documented.
-Member cardSize() const (function) of class wb::Dialog is not documented.
 Member caret (variable) of struct wb::TextSelection is not documented.
 Member caret() const (function) of class wb::TextEdit is not documented.
 Member caret() const (function) of class wb::TextField is not documented.
@@ -480,7 +479,6 @@ Member entries (variable) of struct wb::DirectoryListing is not documented.
 Member environment (variable) of struct wb::ProcessSpec is not documented.
 Member environment (variable) of struct wb::code::LspServerConfig is not documented.
 Member error (variable) of struct wb::DirectoryListing is not documented.
-Member error() const (function) of class wb::SearchPattern is not documented.
 Member event (variable) of struct wb::sdl3::Translated is not documented.
 Member expandable (variable) of struct wb::AccessStates is not documented.
 Member expanded (variable) of class wb::TreeView is not documented.
@@ -516,7 +514,6 @@ Member filters (variable) of struct wb::FileDialogOptions is not documented.
 Member find(std::string_view id) const (function) of class wb::CommandRegistry is not documented.
 Member find(std::string_view key) const (function) of class wb::code::Json is not documented.
 Member findDockPanel(const DockLayout &layout, std::string_view id) (function) of namespace wb is not documented.
-Member findField() const (function) of class wb::TextFindBar is not documented.
 Member findItemsMapped (variable) of struct wb::TextEditStats is not documented.
 Member findOpen() const (function) of class wb::TextEdit is not documented.
 Member findPrevious() (function) of class wb::TextEdit is not documented.
@@ -744,7 +741,6 @@ Member kDividerZone (variable) of class wb::PropertyGrid is not documented.
 Member kDragOutDistance (variable) of class wb::TabBar is not documented.
 Member kEdgeFraction (variable) of class wb::DockSpace is not documented.
 Member kEdgeZone (variable) of class wb::TableHeader is not documented.
-Member kEmptyText (variable) of class wb::DockStack is not documented.
 Member kFilesFormat (variable) of namespace wb is not documented.
 Member kFindBarMargin (variable) of class wb::TextEdit is not documented.
 Member kFindBarWidth (variable) of class wb::TextEdit is not documented.
@@ -1268,8 +1264,6 @@ Member repeat (variable) of struct wb::GamepadEvent is not documented.
 Member repeat (variable) of struct wb::KeyEvent is not documented.
 Member repeat(int count) (function) of class wb::AnimationBuilder is not documented.
 Member repeated (variable) of class wb::TouchButton is not documented.
-Member replaceField() const (function) of class wb::TextFindBar is not documented.
-Member replaceShown() const (function) of class wb::TextFindBar is not documented.
 Member requestTimeoutSeconds (variable) of struct wb::code::LspServerConfig is not documented.
 Member requests (variable) of struct wb::code::CodeEditor::Stats is not documented.
 Member reset (variable) of class wb::TreeModel is not documented.
@@ -1316,7 +1310,6 @@ Member scenes (variable) of struct wb::vulkan::PrepareInfo is not documented.
 Member scope() const (function) of class wb::Command is not documented.
 Member scrim (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
 Member scroll(Vec2 delta) (function) of class wb::WorldScreen is not documented.
-Member scrollArea() (function) of class wb::PropertyGrid is not documented.
 Member scrollsHorizontally() const (function) of class wb::ScrollArea is not documented.
 Member scrollsVertically() const (function) of class wb::ScrollArea is not documented.
 Member scrubBy(float dxLayout, Modifiers mods) (function) of class wb::NumberField is not documented.
@@ -1483,7 +1476,6 @@ Member stats() const (function) of class wb::code::LspClient is not documented.
 Member stats() const (function) of class wb::sdl3::Renderer is not documented.
 Member stats() const (function) of class wb::vulkan::Presenter is not documented.
 Member status (variable) of struct wb::IoResult is not documented.
-Member status() const (function) of class wb::TextFindBar is not documented.
 Member stencilFormat (variable) of struct wb::vulkan::TargetDesc is not documented.
 Member step (variable) of struct wb::AccessRange is not documented.
 Member step() const (function) of class wb::NumberField is not documented.

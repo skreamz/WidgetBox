@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "widgetbox/detail/own_menu_item.hpp"
 #include "widgetbox/event.hpp"
 
 namespace wb::detail {

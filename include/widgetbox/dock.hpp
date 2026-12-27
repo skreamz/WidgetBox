@@ -241,6 +241,7 @@ public:
         return *this;
     }
 
+    /// The English of what an empty stack shows. It shows StringId::DockEmpty of Context::strings.
     static constexpr std::string_view kEmptyText = "Drop panels here";
 
     std::string_view typeName() const override { return "DockStack"; }

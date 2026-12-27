@@ -29,6 +29,7 @@
 #include <widgetbox/widgets.hpp>
 
 #include "access_map_desktop.hpp"
+#include "marked_strings.hpp"
 #include "native_detail.hpp"
 
 #import <AppKit/AppKit.h>
@@ -394,6 +395,24 @@ TEST_CASE("macOS: Refresh and Edit are custom actions, in that order") {
   r.frame();
   CHECK((both.done == std::vector<wb::AccessAction>{wb::AccessAction::Edit, wb::AccessAction::Refresh}));
   CHECK(edit.done.empty());
+}
+
+TEST_CASE("macOS: the custom actions are named in the app's language") {
+  Rig r;
+  auto& both = r.canvas.add<Probe>(wb::AccessRole::Group, "Both", wb::Size{40, 10});
+  both.accessActions.add(wb::AccessAction::Edit);
+  both.accessActions.add(wb::AccessAction::Refresh);
+  r.activate();
+  REQUIRE(r.elements().count == 1);
+  NSAccessibilityElement* element = r.element(0);
+  r.ctx.setStrings(markedStrings());
+  r.frame();
+  // The same element, asked again.
+  CHECK((r.element(0) == element));
+  NSArray<NSAccessibilityCustomAction*>* named = [element accessibilityCustomActions];
+  REQUIRE(named.count == 2);
+  CHECK([named[0].name isEqualToString:@"<Refresh>"]);
+  CHECK([named[1].name isEqualToString:@"<Edit>"]);
 }
 
 TEST_CASE("macOS: the title element is the label's") {

@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "access_tree_builder.hpp"
+#include "own_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
 
@@ -506,7 +507,7 @@ void ScreenStack::describeAccessibility(AccessInfo& out) const {
     // Named by its top screen (a screen named with setAccessibleName or label()), else "Screens".
     if (out.name.empty() && !screens_.empty() && screens_.back().widget)
         detail::AccessTreeBuilder::nameInto(*screens_.back().widget, out.name);
-    if (out.name.empty()) out.name = "Screens";
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::ScreensName);
 }
 
 // Back's own test and pop (handleEvent).

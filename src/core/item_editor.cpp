@@ -15,6 +15,7 @@
 #include <variant>
 
 #include "list_edit.hpp"
+#include "own_text.hpp"
 #include "popup_focus.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -57,9 +58,13 @@ public:
 
     // Shows why the model refused the text, until the next change of it.
     void refuse(std::string message) {
-        if (message.empty()) message = kNotEditable;
+        // A model has no Context: its default refusal comes in English, and is known by that.
+        ownRefusal_ = message.empty() || message == kNotEditable;
+        if (ownRefusal_) message = stringsOf(*this).get(StringId::ItemNotEditable);
         refused_ = true;
-        setInvalidReason(message);
+        shownRefusal_ = message;
+        OwnText::reclaim(*this, OwnText::Reason);
+        OwnText::reason(*this, message);
         if (Window* w = window()) w->showTooltip(*this, std::move(message));
     }
 
@@ -98,6 +103,25 @@ public:
 
 protected:
     bool skipsTab() const override { return true; }  // the view and its editor are one stop
+    void describeAccessibility(AccessInfo& out) const override {
+        TextField::describeAccessibility(out);
+        if (out.name.empty()) out.name = stringsOf(*this).get(StringId::ItemEditorName);
+    }
+    void stringsChanged() override {
+        TextField::stringsChanged();
+        if (!refused_ || !ownRefusal_) return;
+        std::string message = stringsOf(*this).get(StringId::ItemNotEditable);
+        const std::string before = std::exchange(shownRefusal_, message);
+        OwnText::reason(*this, message);  // unless the app gave another since (UiFeedback::Error)
+        // The refusal's own tooltip only: the app may show another one here.
+        Window* const w = window();
+        if (!w || w->tooltipAnchor() != this) return;
+        for (const auto& c : w->overlay().children())
+            if (c->role() == Role::Tooltip && c->visible() && c->label() == before) {
+                w->showTooltip(*this, std::move(message));
+                return;
+            }
+    }
     void focusChanged(bool gained) override {
         TextField::focusChanged(gained);
         if (view_) view_->editorFocusChanged(gained);
@@ -112,6 +136,8 @@ private:
 
     ItemView* view_;
     bool refused_ = false;
+    bool ownRefusal_ = false;  // in the library's words
+    std::string shownRefusal_;  // what the refusal's tooltip was given
 };
 
 }  // namespace detail
@@ -220,7 +246,8 @@ bool ItemView::openEdit(ItemKey key, std::size_t column) {
         if (blank(name)) {
             AccessInfo view;
             describeAccessibilityInto(view);
-            name = blank(view.name) ? "Text" : std::move(view.name);  // a screen reader needs a name
+            // A screen reader needs a name: with none here the field gives a word of the library's.
+            name = blank(view.name) ? std::string() : std::move(view.name);
         }
         if (!setCurrent(target.key) || gone(win) || edit_ || target.gone) return false;
         if (behindModel()) return false;  // the key may name another row in the model by now

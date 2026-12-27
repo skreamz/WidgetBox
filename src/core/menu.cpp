@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "menu_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
@@ -145,6 +146,22 @@ void MenuItem::setMarkup(const std::string& markup) {
     invalidatePaint();
 }
 
+MenuItem& detail::OwnMenuItem::add(Menu& menu, StringId text, std::function<void()> fn,
+                                   std::optional<Shortcut> shown) {
+    MenuItem& item = menu.addAction(stringsOf(menu).get(text), std::move(fn), shown);
+    item.ownText_ = text;
+    noteTable(item.ownTextFrom_, menu);
+    return item;
+}
+
+void MenuItem::refreshOwnText() {
+    if (!ownText_ || !detail::textOutdated(ownTextFrom_, *this)) return;
+    setMarkup(detail::stringsOf(*this).get(*ownText_));
+    detail::noteTable(ownTextFrom_, *this);
+}
+
+void MenuItem::stringsChanged() { refreshOwnText(); }
+
 void MenuItem::syncCommand() {
     Command* c = command_;
     if (!c) return;
@@ -190,7 +207,7 @@ void MenuItem::setEnabledInMenu(bool on) {
 std::string MenuItem::shortcutText() const {
     if (!shown_) return {};
     const Context* c = context();
-    return shown_->text(c && c->appleModifiers());
+    return shown_->text(c && c->appleModifiers(), detail::stringsOf(*this));
 }
 
 Menu* MenuItem::menu() const {
@@ -447,6 +464,10 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
         for (const auto& w : cmds)
             if (auto c = w.lock()) c->update();
     }
+    // A menu filled before it was in a window has English texts, and nothing told it since.
+    if (list_)
+        for (const auto& c : list_->children())
+            if (auto* it = dynamic_cast<MenuItem*>(c.get())) it->refreshOwnText();
     // The chain root remembers where focus was, unless it is already inside the chain.
     if (Window* win = window(); win && !owner()) {
         Widget* f = win->focusedWidget();
@@ -806,7 +827,7 @@ void Menu::describeAccessibility(AccessInfo& out) const {
         for (const auto& c : parent->list_->children())
             if (const auto* it = dynamic_cast<const MenuItem*>(c.get()); it && it->submenu() == this) out.name = it->text();
     }
-    if (out.name.empty()) out.name = "Menu";
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::MenuName);
 }
 
 void Menu::openChanged() {

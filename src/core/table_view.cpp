@@ -924,6 +924,15 @@ TableView& TableView::setColumnWidth(std::size_t index, float width) {
     return *this;
 }
 
+void TableView::setOwnTitle(std::uint64_t id, const std::string& title) {
+    const std::size_t i = indexOfId(id);
+    if (i == npos || columns_[i].title == title) return;
+    columns_[i].title = title;
+    fits_[i].dirty = true;  // a FitContent column is as wide as its title at least
+    fits_[i].measured.clear();
+    widthsChanged();
+}
+
 TableView& TableView::setColumnSizing(std::size_t index, ColumnSizing sizing) {
     if (index >= columns_.size() || columns_[index].sizing == sizing) return *this;
     columns_[index].sizing = sizing;

@@ -1,0 +1,2 @@
+match | * | .* | an example
+text | core/sample.cpp | Name |

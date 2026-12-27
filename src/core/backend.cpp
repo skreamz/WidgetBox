@@ -371,10 +371,13 @@ void Context::render() {
             if (!usePrepared) paintFrame(outputs);
             // Cleared before the call so a renderer that invalidates something asks for another frame.
             // A prepared frame keeps the requests made since it was painted.
-            needsRedraw_ = usePrepared && redrawGeneration_ != preparedGeneration_;
+            // A notice still owed keeps it too: a host that sleeps must run the update that tells it.
+            // So does an update that an exception left before its end (not one that is running now).
+            needsRedraw_ = (usePrepared && redrawGeneration_ != preparedGeneration_) || noticeOwed() ||
+                           (updateUnfinished_ && !draining_);
             if (renderer_) renderer_->render(outputs);
         } else {
-            needsRedraw_ = false;
+            needsRedraw_ = false;  // resume() asks again
         }
         outputs.clear();  // the draw lists are valid only during the renderer call
     }

@@ -6,6 +6,7 @@
 #include <variant>
 #include <vector>
 
+#include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -37,6 +38,7 @@ Size itemSize(Size s) {
 struct Label::Rich {
     RichText text;
     bool hasPrompts = false;
+    std::shared_ptr<const Strings> madeFrom;  // the texts that Label::text_ was made with
     std::vector<TextRun> runs;
     std::vector<std::size_t> itemOfRun;
     struct Prompt {
@@ -122,8 +124,8 @@ struct Label::Rich {
                 key = std::get<Shortcut>(p->input);
                 family = InputFamily::KeyboardMouse;  // as ButtonPrompt(Shortcut) pins it
             }
-            pr.shown = detail::resolvePrompt(l.theme(), family, button, key);
-            if (key) pr.keyText = key->text(ctx.appleModifiers());
+            pr.shown = detail::resolvePrompt(l.theme(), ctx.strings(), family, button, key);
+            if (key) pr.keyText = key->text(ctx.appleModifiers(), ctx.strings());
             else pr.keyText.clear();
             pr.height = std::max(0.0f, ctx.fonts().metricsFor(r.font, r.size, scale).ascent);
             promptFont = st;
@@ -138,7 +140,17 @@ Label::Label(std::string text) : text_(std::move(text)) {}
 
 Label::~Label() = default;
 
+// A prompt is read as its name, so a rich text's plain text follows the Context's strings.
+const std::string& Label::text() const {
+    if (rich_ && rich_->hasPrompts && detail::textOutdated(rich_->madeFrom, *this)) {
+        text_ = detail::plainText(rich_->text, detail::stringsOf(*this));
+        detail::noteTable(rich_->madeFrom, *this);
+    }
+    return text_;
+}
+
 Label& Label::setText(std::string t) {
+    detail::OwnText::appSet(*this, detail::OwnText::Text);
     if (t == text_ && !rich_) return *this;
     rich_.reset();
     text_ = std::move(t);
@@ -148,13 +160,15 @@ Label& Label::setText(std::string t) {
 }
 
 Label& Label::setRichText(RichText text) {
+    detail::OwnText::appSet(*this, detail::OwnText::Text);
     if (rich_ && rich_->text == text) return *this;
     if (!rich_) rich_ = std::make_unique<Rich>();
     rich_->text = std::move(text);
     rich_->hasPrompts = std::ranges::any_of(rich_->text.items, [](const RichText::Item& i) {
         return std::holds_alternative<InlinePrompt>(i);
     });
-    text_ = rich_->text.plainText();
+    text_ = detail::plainText(rich_->text, detail::stringsOf(*this));
+    detail::noteTable(rich_->madeFrom, *this);
     rich_->follow(*this);
     invalidateLayout();
     invalidatePaint();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -49,10 +50,11 @@ public:
     const InputCaptureOptions& captureOptions() const { return options_; }
     ///@}
     /// The text shown while capturing; a change shows at once when it is capturing. Say how to
-    /// cancel when captureOptions() changes it (backCancels off, a timeout).
+    /// cancel when captureOptions() changes it (backCancels off, a timeout). Until it is set it is
+    /// the library's own, from Context::strings, and follows a change of them.
     ///@{
     BindingButton& setCapturingText(std::string text);
-    const std::string& capturingText() const { return capturingText_; }
+    const std::string& capturingText() const;
     ///@}
     /// Whether a capture it started is running.
     bool capturing() const { return capturing_; }
@@ -71,6 +73,7 @@ protected:
     /// Named by label(), else the prompt's accessible name, else text().
     void describeAccessibility(AccessInfo& out) const override;
     void windowChanged(Window* old) override;
+    void stringsChanged() override;
 
 private:
     void followFamily();
@@ -80,7 +83,9 @@ private:
     ButtonPrompt* prompt_ = nullptr;
     std::optional<GamepadButton> binding_;
     InputCaptureOptions options_;
-    std::string capturingText_ = "Press a button\u2026";
+    mutable std::string capturingText_;  ///< the app's or, made from capturingFrom_, the library's
+    mutable std::shared_ptr<const Strings> capturingFrom_;
+    bool appCapturingText_ = false;      ///< the app set capturingText_
     bool capturing_ = false;
     const Context* followed_ = nullptr;       ///< the Context familyConn_ listens to
     ScopedConnection familyConn_, activeConn_;

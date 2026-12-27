@@ -4,12 +4,14 @@
 #include <utility>
 
 #include "gamepad_state.hpp"
+#include "own_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
 
-BindingButton::BindingButton(std::optional<GamepadButton> binding) : Button({}), binding_(binding) {
+BindingButton::BindingButton(std::optional<GamepadButton> binding)
+    : Button({}), binding_(binding), capturingText_(detail::englishStrings().get(StringId::BindingCapturing)) {
     prompt_ = &add<ButtonPrompt>(binding.value_or(GamepadButton::A));
     if (!binding) prompt_->setButton(std::nullopt);
     prompt_->setFamily(InputFamily::Gamepad);  // a pad glyph until a Context says which
@@ -26,10 +28,25 @@ BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
 }
 
 BindingButton& BindingButton::setCapturingText(std::string text) {
-    if (capturingText_ == text) return *this;
+    if (appCapturingText_ && capturingText_ == text) return *this;
+    appCapturingText_ = true;
     capturingText_ = std::move(text);
     if (capturing_) setText(capturingText_);
     return *this;
+}
+
+// A copy, for a caller may keep the reference: the next setStrings frees the table.
+const std::string& BindingButton::capturingText() const {
+    if (!appCapturingText_ && detail::textOutdated(capturingFrom_, *this)) {
+        capturingText_ = detail::stringsOf(*this).get(StringId::BindingCapturing);
+        detail::noteTable(capturingFrom_, *this);
+    }
+    return capturingText_;
+}
+
+void BindingButton::stringsChanged() {
+    const std::string& text = capturingText();  // also for who keeps the reference
+    if (capturing_) detail::OwnText::text(*this, text);
 }
 
 void BindingButton::windowChanged(Window* /*old*/) { followFamily(); }
@@ -77,7 +94,8 @@ void BindingButton::activate() {
     if (capturing_ || !c) return;
     capturing_ = true;
     prompt_->setVisible(false);
-    setText(capturingText_);
+    detail::OwnText::reclaim(*this, detail::OwnText::Text);  // finish() sets it empty
+    detail::OwnText::text(*this, capturingText());
     c->captureNextInput(*this, options_, [this](const CapturedInput& r) { finish(r); });
 }
 

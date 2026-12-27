@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "popup_focus.hpp"
+#include "number_text.hpp"
 #include "property_grid_internal.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
@@ -99,6 +100,7 @@ public:
 
     // Whether the user is typing: text that differs from the value shown, focused or owed by a blur.
     bool typing() const { return (hasFocus() || commitOwed_) && text() != shown_; }
+    bool pending() const { return typing() || composing(); }
 
     bool handleEvent(const Event& e) override {
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing()) {
@@ -181,6 +183,7 @@ public:
     // Whether the user is typing: text that differs from the value shown, with focus inside this
     // editor (its find bar too) or owed by a blur (also while a popup anchored here holds focus).
     bool typing() const { return (focusInside_ || commitOwed_) && text() != shown_; }
+    bool pending() const { return typing() || composing(); }
 
     bool handleEvent(const Event& e) override {
         // Escape from the find bar is the TextEdit's (it closes the bar).
@@ -296,6 +299,10 @@ PropertyEditorFactory boolEditor() {
 class PropertyNumberField final : public NumberField {
 public:
     explicit PropertyNumberField(const PropertyEditorContext& ctx) : ctx_(ctx) {}
+    // Whether its session runs, or its text is not the value's.
+    bool pending() const {
+        return editing() || composing() || detail::NumberText::entry(*this);
+    }
     bool handleEvent(const Event& e) override {
         if (auto* k = std::get_if<KeyEvent>(&e);
             k && k->down && k->key == Key::Escape && !composing() && !editing() && ctx_.refusal()) {
@@ -379,6 +386,7 @@ public:
         owed_ = false;
     }
     bool typing() const { return (hasFocus() || owed_) && text() != shown_; }
+    bool pending() const { return typing() || composing(); }
 
     bool handleEvent(const Event& e) override {
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && k->key == Key::Escape && !composing() &&
@@ -474,13 +482,24 @@ public:
     void show() {
         const PropertyValue v = ctx_.value();
         const auto* n = std::get_if<std::int64_t>(&v);
-        if (ctx_.mixed()) setText(kMixedPlaceholder);
+        none_ = n && !ctx_.mixed() && *n == 0;
+        if (none_) OwnText::ruledText(static_cast<Button&>(*this), noneText());
+        else if (ctx_.mixed()) setText(kMixedPlaceholder);
         else if (!n) setText("");
         else setText(namesOf(*n));
         syncBoxes();
     }
+    // The one text of the library here, in a new language; an app's text stays until the next show().
+    void refreshText() {
+        if (none_) OwnText::text(static_cast<Button&>(*this), noneText());
+    }
 
 protected:
+    // The button is named after its row, so what it shows is its value; not a mixed row's dash.
+    void describeAccessibility(AccessInfo& out) const override {
+        Button::describeAccessibility(out);
+        if (!ctx_.mixed()) out.value = text();
+    }
     // Moves the (closed) popup into the new window's overlay.
     void windowChanged(Window* /*old*/) override {
         Window* win = window();
@@ -493,9 +512,9 @@ protected:
     }
 
 private:
-    // The set items' names joined by ", ", bits no item names as one number after them.
+    const std::string& noneText() const { return stringsOf(*this).get(StringId::PropertyNone); }
+    // The set items' names joined by ", ", bits no item names as one number after them; v is not 0.
     std::string namesOf(std::int64_t v) const {
-        if (v == 0) return "(none)";
         std::string out;
         std::int64_t rest = v;
         for (const EnumItem& i : items_) {
@@ -565,6 +584,7 @@ private:
 
     PropertyEditorContext& ctx_;
     std::vector<EnumItem> items_;
+    bool none_ = false;  // the text is "(none)"
     Popup* popup_ = nullptr;
     std::vector<Checkbox*> boxes_;
     ScopedConnection popupGone_;
@@ -859,6 +879,21 @@ bool propertyEditorFits(Widget& editor, const PropertyEditorContext& ctx) {
 
 void propertyEditorFileSystemChanged(Widget& editor, bool hasFileSystem) {
     if (auto* p = dynamic_cast<PropertyPathEditor*>(&editor)) p->setBrowsable(hasFileSystem);
+}
+
+bool propertyEditorPending(const Widget& editor) {
+    if (auto* nf = dynamic_cast<const PropertyNumberField*>(&editor)) return nf->pending();
+    if (auto* tf = dynamic_cast<const PropertyTextField*>(&editor)) return tf->pending();
+    if (auto* cb = dynamic_cast<const PropertyComboBox*>(&editor)) return cb->pending();
+    if (auto* te = dynamic_cast<const PropertyTextEditor*>(&editor)) return te->pending();
+    if (auto* c = dynamic_cast<const ColorButton*>(&editor)) return c->editing();
+    // A Row of fields (vector, path).
+    const auto& parts = editor.children();
+    return std::any_of(parts.begin(), parts.end(), [](const auto& c) { return propertyEditorPending(*c); });
+}
+
+void propertyEditorStringsChanged(Widget& editor) {
+    if (auto* b = dynamic_cast<PropertyFlagsButton*>(&editor)) b->refreshText();
 }
 
 void propertyEditorReadOnlyChanged(Widget& editor, bool readOnly) {

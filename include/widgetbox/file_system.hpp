@@ -35,17 +35,41 @@ struct FileInfo {
     bool hidden = false;
 };
 
+/// Why a folder could not be listed, for a dialog that says so in the user's language.
+enum class FileError : std::uint8_t {
+    NoError,   ///< Listed, or the reason is only in DirectoryListing::error.
+    NotFound,  ///< There is no such folder.
+    NoAccess,  ///< The user may not read it. sdl3::FileSystem on Windows answers Other for this.
+    Other      ///< Something else went wrong.
+};
+
 /// The answer to FileSystem::listDirectory: the entries when `ok`, else an error message.
 struct DirectoryListing {
     bool ok = false;
     std::string error{};
     std::vector<FileInfo> entries{};
+    /// The reason when not `ok`. With one, a file dialog whose Context::strings has a translation of
+    /// it shows that in place of `error`; with NoError it shows `error` as it is.
+    FileError code = FileError::NoError;
+};
+
+/// Which of the well-known folders a FilePlace is.
+enum class PlaceKind : std::uint8_t {
+    Custom,     ///< Any other: its label is shown as it is.
+    Home,       ///< The user's own folder.
+    Desktop,    ///< The desktop's folder.
+    Documents,  ///< The documents folder.
+    Downloads,  ///< The downloads folder.
+    Cache       ///< The app's folder for temporary files.
 };
 
 /// A labelled location a file dialog offers (home, desktop, a drive, ...).
 struct FilePlace {
     std::string label;
     std::string path;
+    /// For any kind but Custom, a file dialog whose Context::strings has a translation of the
+    /// folder's name shows that in place of `label`.
+    PlaceKind kind = PlaceKind::Custom;
 };
 
 /// A named set of file name patterns ("*" and "?", see matchesFilePattern). No patterns: all files.
@@ -98,7 +122,8 @@ public:
     virtual std::optional<FileInfo> stat(std::string_view path) = 0;
     /// Lists the folder at `path`. Calls `done` exactly once, on the UI thread, either before it
     /// returns or later (a host lists on a worker and answers through Context::post); callers
-    /// handle both. A folder that cannot be listed answers ok = false with a message.
+    /// handle both. A folder that cannot be listed answers ok = false with a message, and a
+    /// FileError when it knows the reason.
     virtual void listDirectory(std::string_view path, std::function<void(DirectoryListing)> done) = 0;
     /// Creates the folder at `path` and any missing parent folders. True when `path` is a folder
     /// afterwards (also when it already was one); false when `path` or one of its parents is an
@@ -109,7 +134,8 @@ public:
         return false;
     }
     /// A modification time as shown to the user. Default: UTC "YYYY-MM-DD HH:MM", computed with
-    /// integer arithmetic (times before 1970 included).
+    /// integer arithmetic (times before 1970 included). The file dialog writes the date of a text
+    /// in this form as Context::region() does.
     virtual std::string formatTime(std::int64_t unixSeconds) const;
     /// The hand-off point for a system file picker (Android's Storage Access Framework, the iOS
     /// document picker, a native desktop dialog): return true when the host's picker takes the
@@ -152,7 +178,7 @@ public:
     /// Removes a file, or a folder with everything under it. False when nothing is there, and
     /// for the root.
     bool remove(std::string_view path);
-    /// Listing `path` fails with `message`; an empty message clears it.
+    /// Listing `path` fails with `message` (and FileError::NoError); an empty message clears it.
     MemoryFileSystem& setListError(std::string_view path, std::string message);
     /// With a Context, every listing answers through ctx->post (on a later Context::update), so
     /// the asynchronous path is exercised without threads; with null, listings answer before
@@ -167,7 +193,8 @@ public:
 
     std::vector<FilePlace> places() override;
     std::optional<FileInfo> stat(std::string_view path) override;
-    /// A missing folder, or a file, fails with "No such folder: <path>" (the path as given).
+    /// A missing folder, or a file, fails with "No such folder: <path>" (the path as given) and
+    /// FileError::NotFound.
     void listDirectory(std::string_view path, std::function<void(DirectoryListing)> done) override;
     /// As FileSystem::makeDirectory: missing parents are created; nothing is created when the
     /// path or a parent is a file.

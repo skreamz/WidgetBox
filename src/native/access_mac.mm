@@ -824,7 +824,7 @@ void unwrapClass(Class cls) {
   if (info.states.checkable) return @(info.states.mixed ? 2 : info.states.checked ? 1 : 0);
   // A range node's: its number (the text is the value description).
   if (info.range) return @(wb::native::detail::floatSafeRange(*info.range).now);
-  std::string text = wb::native::detail::iosValueText(info);
+  std::string text = wb::native::detail::iosValueText(info, l.ctx->strings());
   if (text.empty()) text = wb::native::detail::editableValue(info);
   // An empty text to edit is a value, under a name that is not empty ("(unnamed)").
   return text.empty() && !info.editText ? nil : nsString(text);
@@ -1063,23 +1063,24 @@ void unwrapClass(Class cls) {
   return [self wbRequest:wb::AccessAction::Dismiss];
 }
 
-// Refresh and Edit have no AppKit action: custom actions named "Refresh" and "Edit" (VoiceOver's
-// actions menu).
+// Refresh and Edit have no AppKit action: custom actions named "Refresh" and "Edit" in the app's
+// language (VoiceOver's actions menu).
 - (NSArray<NSAccessibilityCustomAction*>*)accessibilityCustomActions {
   wb::Context* ctx = wb::native::detail::mac::liveContext(_owner, _window);
   const std::optional<wb::AccessActions> actions = ctx ? _binding.actions(*ctx) : std::nullopt;
   if (!actions) return nil;
   struct Custom {
     wb::AccessAction action;
-    NSString* name;
+    wb::StringId name;
   };
-  const Custom all[] = {{wb::AccessAction::Refresh, @"Refresh"}, {wb::AccessAction::Edit, @"Edit"}};
+  const Custom all[] = {{wb::AccessAction::Refresh, wb::StringId::AccessActionRefresh},
+                        {wb::AccessAction::Edit, wb::StringId::AccessActionEdit}};
   NSMutableArray<NSAccessibilityCustomAction*>* out = [NSMutableArray array];
   __weak WBMacAccessElement* weakSelf = self;
   for (const Custom& c : all) {
     if (!actions->has(c.action)) continue;
     const wb::AccessAction action = c.action;
-    [out addObject:[[NSAccessibilityCustomAction alloc] initWithName:c.name
+    [out addObject:[[NSAccessibilityCustomAction alloc] initWithName:nsString(ctx->strings().get(c.name))
                                                              handler:^BOOL {
                                                                WBMacAccessElement* element = weakSelf;
                                                                return element ? [element wbRequest:action] : NO;

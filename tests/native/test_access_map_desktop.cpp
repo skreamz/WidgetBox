@@ -15,11 +15,14 @@
 #include <widgetbox/accessibility.hpp>
 
 #include "access_map_desktop.hpp"
+#include "marked_strings.hpp"
 
 using namespace wb;
 namespace nd = wb::native::detail;
 
 namespace {
+
+const Strings kEnglish;
 
 constexpr int kRoleCount = static_cast<int>(AccessRole::Switch) + 1;
 
@@ -96,7 +99,7 @@ TEST_CASE("every role has a UIA type, an AT-SPI role and a macOS role") {
         CAPTURE(i);
         REQUIRE(static_cast<int>(row.role) == i);
         CHECK(nd::uiaControlType(row.role) == row.uia);
-        CHECK(nd::uiaLocalizedType(row.role) == row.uiaLocal);
+        CHECK(nd::uiaLocalizedType(row.role, kEnglish) == row.uiaLocal);
         CHECK(nd::atspiRole(row.role) == row.atspi);
         CHECK(nd::atspiRoleName(row.role) == row.atspiName);
         // A ListItem without children (nodeOf) is a leaf.
@@ -127,7 +130,7 @@ TEST_CASE("a Switch is a switch where the platform has one, and a toggle elsewhe
     // UIA: a Button with the Toggle pattern (no Invoke) and the "toggle switch" localized type,
     // as the Windows ToggleSwitch reports.
     CHECK(nd::uiaControlType(n.info.role) == 50000);
-    CHECK(nd::uiaLocalizedType(n.info.role) == "toggle switch");
+    CHECK(nd::uiaLocalizedType(n.info.role, kEnglish) == "toggle switch");
     const nd::UiaPatterns p = nd::uiaPatterns(n.info);
     CHECK(p.toggle);
     CHECK_FALSE(p.invoke);
@@ -141,7 +144,7 @@ TEST_CASE("a Switch is a switch where the platform has one, and a toggle elsewhe
     AccessNode b = nodeOf(AccessRole::Button);
     b.info.states.checkable = true;
     CHECK(nd::macRole(b) != nd::macRole(n));
-    CHECK(nd::uiaLocalizedType(b.info.role) != nd::uiaLocalizedType(n.info.role));
+    CHECK(nd::uiaLocalizedType(b.info.role, kEnglish) != nd::uiaLocalizedType(n.info.role, kEnglish));
 }
 
 TEST_CASE("a checkable Button is a toggle button where the platform has one") {
@@ -586,3 +589,63 @@ TEST_CASE("AT-SPI values match atspi-constants.h") {
     CHECK(st::kReadOnly == ATSPI_STATE_READ_ONLY);
 }
 #endif
+
+TEST_CASE("UIA's localized types are in the app's language, the control types are not") {
+    const Strings marked = markedStrings();
+    for (const Row& row : kRows) {
+        CAPTURE(row.atspiName);
+        const std::string want = row.uiaLocal.empty() ? std::string() : "<" + std::string(row.uiaLocal) + ">";
+        CHECK(nd::uiaLocalizedType(row.role, marked) == want);
+    }
+}
+
+TEST_CASE("AT-SPI's localized names are in the app's language, its own names are not") {
+    const Strings marked = markedStrings();
+    const auto check = [&marked](const AccessInfo& info) {
+        const std::string own(nd::atspiRoleName(info));
+        CAPTURE(own);
+        CHECK(nd::atspiLocalizedRoleName(info, kEnglish) == own);
+        CHECK(nd::atspiLocalizedRoleName(info, marked) == "<" + own + ">");
+    };
+    for (const Row& row : kRows) check(nodeOf(row.role).info);
+    AccessInfo password = nodeOf(AccessRole::TextField).info;
+    password.states.password = true;
+    check(password);
+    AccessInfo toggle = nodeOf(AccessRole::Button).info;
+    toggle.states.checkable = true;
+    check(toggle);
+
+    AccessActions all;
+    for (int i = 0; i <= static_cast<int>(AccessAction::Edit); ++i) all.add(static_cast<AccessAction>(i));
+    const std::vector<nd::AtspiActionEntry> entries = nd::atspiActions(all);
+    CHECK(entries.size() == 12);
+    for (const nd::AtspiActionEntry& e : entries) {
+        CAPTURE(e.name);
+        CHECK(kEnglish.get(e.localized) == e.name);
+        CHECK(marked.get(e.localized) == "<" + std::string(e.name) + ">");
+    }
+}
+
+TEST_CASE("AT-SPI's locale is the language's tag as a POSIX name") {
+    const auto locale = [](std::string_view tag) { return nd::atspiLocale(tag); };
+    CHECK(nd::atspiLocale(kEnglish.language()).empty());  // nothing set: as before
+    CHECK(locale("pl") == "pl");
+    CHECK(locale("pt-BR") == "pt_BR");
+    CHECK(locale("PT_br") == "pt_BR");
+    CHECK(locale("en-US") == "en_US");
+    CHECK(locale("es-419") == "es_419");
+    CHECK(locale("pl_PL.UTF-8") == "pl_PL");
+    CHECK(locale("sr-Latn-RS") == "sr_RS@latin");
+    CHECK(locale("sr-Cyrl") == "sr@cyrillic");
+    CHECK(locale("zh-Hant") == "zh_TW");
+    CHECK(locale("zh-Hans") == "zh_CN");
+    CHECK(locale("zh-Hant-HK") == "zh_HK");
+    CHECK(locale("ca-ES-valencia") == "ca_ES");
+    CHECK(locale("de-DE-u-co-phonebk") == "de_DE");
+    // No tag: unknown.
+    for (const std::string_view bad : {"", "-", "_DE", "x", "C", "12", "\xC3\xA9t\xC3\xA9", "abcdefghij", ".UTF-8"}) {
+        CAPTURE(bad);
+        CHECK(locale(bad).empty());
+    }
+    CHECK(locale("de-") == "de");
+}

@@ -1,0 +1,928 @@
+# WidgetBox's own texts. To translate one, remove the '#' in front of its key and change the
+# text in quotes. What stays commented out is shown in English.
+#
+# {name} is a placeholder: keep it as it is, anywhere in the text. {{ and }} are braces.
+# In a text, \" is a quote, \\ a backslash, \n a new line and \u{1F600} a character by its code.
+#
+# A text with .one and .other depends on a number. Give it the forms your language has, out of
+# .zero, .one, .two, .few, .many and .other; .other is used for a form that is not there.
+
+# The language of this file, such as "fr" or "pt-BR". It decides which numbers use which form.
+#language = "en"
+
+# Button of the bar over touch-selected text: moves the text to the clipboard. Keep it short.
+#edit.cut = "Cut"
+
+# Button of the bar over touch-selected text: copies the text. Keep it short.
+#edit.copy = "Copy"
+
+# Button of the bar over touch-selected text: inserts the clipboard's text. Keep it short.
+#edit.paste = "Paste"
+
+# Button of the bar over touch-selected text: selects the whole text. Keep it short.
+#edit.select_all = "Select All"
+
+# Button of the bar over touch-selected text: opens the text's menu. Keep it short.
+#edit.more = "More"
+
+# Text editor's menu. '&' stands before the letter that picks the item; '&&' is an ampersand.
+#edit_menu.undo = "&Undo"
+
+# Text editor's menu, with '&' before the item's letter.
+#edit_menu.redo = "&Redo"
+
+# Text editor's menu, with '&' before the item's letter.
+#edit_menu.cut = "Cu&t"
+
+# Text editor's menu, with '&' before the item's letter.
+#edit_menu.copy = "&Copy"
+
+# Text editor's menu, with '&' before the item's letter.
+#edit_menu.paste = "&Paste"
+
+# Text editor's menu, with '&' before the item's letter.
+#edit_menu.select_all = "Select &All"
+
+# Text editor's menu, with '&' before the item's letter: opens the find bar.
+#edit_menu.find = "&Find..."
+
+# The find bar's name, read by a screen reader.
+#find.name = "Find"
+
+# Find bar: shown in the empty field for the text to find.
+#find.placeholder = "Find"
+
+# Find bar: the button for matching upper and lower case. Two or three letters.
+#find.match_case = "Aa"
+
+# Find bar: tooltip of the button for matching upper and lower case.
+#find.match_case_tip = "Match case ({shortcut})"
+
+# Find bar: the button for finding whole words only. One or two letters.
+#find.whole_word = "W"
+
+# Find bar: tooltip of the button for finding whole words only.
+#find.whole_word_tip = "Whole word ({shortcut})"
+
+# Find bar: tooltip of the button that reads the text to find as a regular expression.
+#find.regex_tip = "Regular expression ({shortcut})"
+
+# Find bar: tooltip of the close button. {shortcut} can stand for the key's name, here "Esc".
+#find.close_tip = "Close (Escape)"
+
+# Find bar: tooltip of the button that goes to the match before.
+#find.previous_tip = "Previous match ({shortcut})"
+
+# Find bar: tooltip of the button that goes to the match after.
+#find.next_tip = "Next match ({shortcut})"
+
+# Find bar: shown in the empty field for the new text.
+#find.replace_placeholder = "Replace"
+
+# Find bar: button that replaces the current match.
+#find.replace = "Replace"
+
+# Find bar: tooltip of the button that replaces the current match.
+#find.replace_tip = "Replace ({shortcut})"
+
+# Find bar: button that replaces every match.
+#find.replace_all = "Replace All"
+
+# Find bar: tooltip of the button that replaces every match.
+#find.replace_all_tip = "Replace all ({shortcut})"
+
+# Find bar: how many matches were found.
+#find.results.one = "{count} result"
+#find.results.other = "{count} results"
+
+# Find bar: at least this many matches; {count} ends in '+', as in 20000+.
+#find.results_so_far.one = "{count} results"
+#find.results_so_far.other = "{count} results"
+
+# Find bar: nothing was found.
+#find.no_results = "No results"
+
+# Find bar: which match is selected, as in 2 of 5. {count} can end in '+'.
+#find.position = "{current} of {count}"
+
+# Find bar: a match is selected, but not which one is known.
+#find.position_unknown = "? of {count}"
+
+# Find bar: how many matches were replaced.
+#find.replaced.one = "Replaced {count}"
+#find.replaced.other = "Replaced {count}"
+
+# Find bar: how many matches were replaced before the search gave up on a long text.
+#find.replaced_stopped.one = "Replaced {count} (search stopped early)"
+#find.replaced_stopped.other = "Replaced {count} (search stopped early)"
+
+# Find bar, a mistake in a regular expression. {position} counts bytes from 0.
+#find.error.parenthesis = "Unbalanced parenthesis at {position}"
+
+# Find bar, a mistake in a regular expression: a '*' or '+' with nothing before it.
+#find.error.nothing_to_repeat = "Nothing to repeat at {position}"
+
+# Find bar, a mistake in a regular expression, as in a{99999}.
+#find.error.repeat_too_large = "Repeat count too large at {position}"
+
+# Find bar, a mistake in a regular expression, as in a{5,2}.
+#find.error.repeat_range = "Invalid repeat range at {position}"
+
+# Find bar, a mistake in a regular expression: too many groups inside each other.
+#find.error.too_deep = "Pattern nested too deeply at {position}"
+
+# Find bar, a mistake in a regular expression: it ends in a backslash.
+#find.error.backslash = "Trailing backslash at {position}"
+
+# Find bar, a mistake in a regular expression: an unknown letter after a backslash.
+#find.error.escape = "Invalid escape at {position}"
+
+# Find bar, a mistake in a regular expression: a '[' without its ']'.
+#find.error.class = "Unterminated character class at {position}"
+
+# Find bar, a mistake in a regular expression, as in [z-a].
+#find.error.range = "Invalid range at {position}"
+
+# Find bar: the regular expression is too long to run.
+#find.error.too_complex = "Pattern too complex"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.ctrl = "Ctrl"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.alt = "Alt"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.shift = "Shift"
+
+# Name of a modifier in a shortcut: the Windows or Super key.
+#key.super = "Super"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.enter = "Enter"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.escape = "Esc"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.tab = "Tab"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.space = "Space"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.backspace = "Backspace"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.delete = "Del"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.insert = "Ins"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.home = "Home"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.end = "End"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.page_up = "PgUp"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.page_down = "PgDn"
+
+# Name of an arrow key in a shortcut.
+#key.left = "Left"
+
+# Name of an arrow key in a shortcut.
+#key.right = "Right"
+
+# Name of an arrow key in a shortcut.
+#key.up = "Up"
+
+# Name of an arrow key in a shortcut.
+#key.down = "Down"
+
+# Name of the context menu key in a shortcut.
+#key.menu = "Menu"
+
+# Name of a phone's Back button in a shortcut.
+#key.back = "Back"
+
+# Shown in a shortcut for a key without a name.
+#key.unknown = "Unknown"
+
+# Read by a screen reader for a menu that nothing else names.
+#menu.name = "Menu"
+
+# Name of a button printed on an Xbox controller, in button hints. Keep it short.
+#prompt.xbox.menu = "Menu"
+
+# Name of a button printed on an Xbox controller, in button hints. Keep it short.
+#prompt.xbox.view = "View"
+
+# The middle button of an Xbox or unknown controller, in button hints. Keep it short.
+#prompt.xbox.guide = "Guide"
+
+# Name of a button printed on an Xbox controller, in button hints. Keep it short.
+#prompt.xbox.share = "Share"
+
+# Name of a button printed on a PlayStation controller, in button hints. Keep it short.
+#prompt.playstation.options = "Options"
+
+# Name of a button printed on a PlayStation controller, in button hints. Keep it short.
+#prompt.playstation.share = "Share"
+
+# The microphone button of a PlayStation controller, in button hints. Keep it short.
+#prompt.playstation.mic = "Mic"
+
+# Name of a button printed on a Nintendo controller, in button hints. Keep it short.
+#prompt.nintendo.home = "Home"
+
+# The screenshot button of a Nintendo controller, in button hints. Keep it short.
+#prompt.nintendo.capture = "Capture"
+
+# A controller's touchpad, in button hints. Keep it short.
+#prompt.touchpad = "Pad"
+
+# Read by a screen reader for a PlayStation controller's button.
+#prompt.cross = "Cross"
+
+# Read by a screen reader for a PlayStation controller's button.
+#prompt.circle = "Circle"
+
+# Read by a screen reader for a PlayStation controller's button.
+#prompt.square = "Square"
+
+# Read by a screen reader for a PlayStation controller's button.
+#prompt.triangle = "Triangle"
+
+# Read by a screen reader for a controller's direction pad.
+#prompt.dpad_up = "D-pad Up"
+
+# Read by a screen reader for a controller's direction pad.
+#prompt.dpad_down = "D-pad Down"
+
+# Read by a screen reader for a controller's direction pad.
+#prompt.dpad_left = "D-pad Left"
+
+# Read by a screen reader for a controller's direction pad.
+#prompt.dpad_right = "D-pad Right"
+
+# A button that waits for a controller's button, on a page for changing controls.
+#binding.capturing = "Press a button…"
+
+# Tooltip and spoken name of the button for the toolbar's items that have no room.
+#toolbar.more = "More"
+
+# Tooltip of a toolbar button: the app's name for it and its shortcut, as in Save (Ctrl+S).
+#toolbar.tip = "{name} ({shortcut})"
+
+# Button that accepts a message, a question or an input dialog.
+#dialog.ok = "OK"
+
+# Button that closes a question, an input dialog or the file dialog without doing anything.
+#dialog.cancel = "Cancel"
+
+# Under the field of a dialog that asks for a number: the text is not one.
+#dialog.not_a_number = "Enter a number"
+
+# Under the field of a dialog that asks for a number: it is outside the range.
+#dialog.number_range = "Enter a number from {min} to {max}"
+
+# Under the field of a dialog that asks for a number: it is too small.
+#dialog.number_at_least = "Enter a number of at least {min}"
+
+# Under the field of a dialog that asks for a number: it is too large.
+#dialog.number_at_most = "Enter a number of at most {max}"
+
+# The file dialog's title when it opens files.
+#file.open_title = "Open"
+
+# File dialog: button that opens the chosen files.
+#file.open = "Open"
+
+# The file dialog's title when it saves a file.
+#file.save_title = "Save"
+
+# File dialog: button that saves under the name given.
+#file.save = "Save"
+
+# The file dialog's title when it asks for a folder.
+#file.select_folder_title = "Select Folder"
+
+# File dialog: button that takes the chosen folder.
+#file.select_folder = "Select Folder"
+
+# File dialog: button that goes to the folder shown before. Keep it short.
+#file.back = "Back"
+
+# File dialog: button that undoes Back. Keep it short.
+#file.forward = "Forward"
+
+# File dialog: button that goes to the folder holding this one. Keep it short.
+#file.up = "Up"
+
+# File dialog: button that lists the folder again. Keep it short.
+#file.refresh = "Refresh"
+
+# File dialog: button that makes a folder. Keep it short.
+#file.new_folder = "New Folder"
+
+# Name on disk of a folder made in the file dialog. A text that can't be a folder's name is not used.
+#file.new_folder_name = "New Folder"
+
+# Name on disk of a new folder when the plain name is taken; {number} counts from 2 and must be there.
+#file.new_folder_name_numbered = "New Folder {number}"
+
+# File dialog: checkbox that shows hidden files. Keep it short.
+#file.show_hidden = "Show hidden"
+
+# File dialog: the field with the folder's path, read by a screen reader.
+#file.location_name = "Location"
+
+# File dialog: the list of common folders, read by a screen reader.
+#file.places_name = "Places"
+
+# File dialog: the table of files and folders, read by a screen reader.
+#file.list_name = "Files"
+
+# File dialog: stands before the field for the file's name.
+#file.name_label = "Name:"
+
+# File dialog: the field for the file's name, read by a screen reader.
+#file.name_name = "Name"
+
+# File dialog: the choice of which files are listed, read by a screen reader.
+#file.type_name = "File type"
+
+# File dialog: title of the column with the names.
+#file.column.name = "Name"
+
+# File dialog: title of the column with the files' sizes.
+#file.column.size = "Size"
+
+# File dialog: title of the column that says when a file was last changed.
+#file.column.modified = "Modified"
+
+# File dialog: the user's own folder, in the list of common folders.
+#file.place.home = "Home"
+
+# File dialog: the desktop's folder, in the list of common folders.
+#file.place.desktop = "Desktop"
+
+# File dialog: the documents folder, in the list of common folders.
+#file.place.documents = "Documents"
+
+# File dialog: the downloads folder, in the list of common folders.
+#file.place.downloads = "Downloads"
+
+# File dialog: the app's folder for temporary files, in the list of common folders.
+#file.place.cache = "Cache"
+
+# File dialog: a file's size in bytes. Keep it short.
+#file.size.bytes = "{size} B"
+
+# File dialog: a file's size in units of 1024 bytes. Keep it short.
+#file.size.kilobytes = "{size} KB"
+
+# File dialog: a file's size in units of 1024 KB. Keep it short.
+#file.size.megabytes = "{size} MB"
+
+# File dialog: a file's size in units of 1024 MB. Keep it short.
+#file.size.gigabytes = "{size} GB"
+
+# File dialog: a file's size in units of 1024 GB. Keep it short.
+#file.size.terabytes = "{size} TB"
+
+# File dialog: a file's size in units of 1024 TB. Keep it short.
+#file.size.petabytes = "{size} PB"
+
+# File dialog: a file's size in units of 1024 PB. Keep it short.
+#file.size.exabytes = "{size} EB"
+
+# File dialog: the folder to show is not there.
+#file.error.no_folder = "No such folder: {path}"
+
+# File dialog: the user may not see what is in the folder.
+#file.error.no_access = "No access to the folder: {path}"
+
+# File dialog: the folder could not be read for another reason.
+#file.error.cannot_list = "Cannot list {path}"
+
+# File dialog: the file to open is not there.
+#file.error.no_file = "No such file: {name}"
+
+# File dialog: making a new folder failed.
+#file.error.create_folder = "Cannot create folder"
+
+# Title of the question before a file is overwritten.
+#file.replace.title = "Replace File"
+
+# The question before a file is overwritten; {name} is the file's name.
+#file.replace.question = "\"{name}\" already exists. Do you want to replace it?"
+
+# Button that overwrites the file.
+#file.replace.accept = "Replace"
+
+# Shown over a row or cell in a list whose new text was refused.
+#item.not_editable = "This item cannot be edited."
+
+# Read by a screen reader for the field over a row or cell that nothing else names.
+#item.editor_name = "Text"
+
+# The property grid and its scrolling part, read by a screen reader.
+#property.name = "Properties"
+
+# Property grid: shown in the empty search field.
+#property.search = "Search"
+
+# Property grid: no option of a set of options is chosen.
+#property.none = "(none)"
+
+# Property grid: name of a list's element that has no name; {index} counts from 0.
+#property.element = "Element {index}"
+
+# Property grid: how many elements a list has.
+#property.elements.one = "{count} element"
+#property.elements.other = "{count} elements"
+
+# Property grid: several objects are chosen, and their lists have different numbers of elements.
+#property.elements_mixed = "— elements"
+
+# Property grid: under such a list, in place of its elements.
+#property.arrays_differ = "Arrays differ in size"
+
+# Property grid: button under a long list that shows this many more elements.
+#property.show_more.one = "Show {count} more"
+#property.show_more.other = "Show {count} more"
+
+# Property grid: the app has no field for this kind of value; {editor} is the kind's name in the app.
+#property.no_editor = "No editor for '{editor}'"
+
+# Property grid: a value could not be read; {message} comes from the app.
+#property.error.message = "Error: {message}"
+
+# Property grid: a value could not be read, and the app does not say why.
+#property.error.unknown = "Error: unknown exception"
+
+# Property grid: the app gave a value of the wrong kind, a mistake in the app.
+#property.error.wrong_type = "Error: the getter answered a value of another type"
+
+# Property grid's row menu. '&' may mark the item's letter.
+#property_menu.copy = "Copy"
+
+# Property grid's row menu. '&' may mark the item's letter.
+#property_menu.paste = "Paste"
+
+# Property grid's row menu over a long text: copies all of it. '&' may mark the item's letter.
+#property_menu.copy_value = "Copy Value"
+
+# Property grid's row menu over a long text: replaces all of it. '&' may mark the item's letter.
+#property_menu.paste_value = "Paste Value"
+
+# Property grid's row menu. '&' may mark the item's letter.
+#property_menu.reset = "Reset to Default"
+
+# Property grid's row menu on an element of a list. '&' may mark the item's letter.
+#property_menu.insert_above = "Insert Element Above"
+
+# Property grid's row menu on an element of a list. '&' may mark the item's letter.
+#property_menu.remove = "Remove Element"
+
+# Property grid's row menu on an element of a list. '&' may mark the item's letter.
+#property_menu.move_up = "Move Up"
+
+# Property grid's row menu on an element of a list. '&' may mark the item's letter.
+#property_menu.move_down = "Move Down"
+
+# Property grid's row menu on a list: adds one at its end. '&' may mark the item's letter.
+#property_menu.add = "Add Element"
+
+# Undo name of a change in the property grid, as in Edit Color. {property} is the app's name for it.
+#property_undo.edit = "Edit {property}"
+
+# Undo name of a change in the property grid, as in Drop on Texture. {property} is the app's name for it.
+#property_undo.drop = "Drop on {property}"
+
+# Undo name of a change in the property grid, as in Paste Color. {property} is the app's name for it.
+#property_undo.paste = "Paste {property}"
+
+# Undo name of a change in the property grid, as in Reset Color. {property} is the app's name for it.
+#property_undo.reset = "Reset {property}"
+
+# Undo name of a change in the property grid, as in Add Tags Element. {property} is the app's name for it.
+#property_undo.add = "Add {property} Element"
+
+# Undo name of a change in the property grid, as in Remove Tags Element. {property} is the app's name for it.
+#property_undo.remove = "Remove {property} Element"
+
+# Undo name of a change in the property grid, as in Move Tags Element. {property} is the app's name for it.
+#property_undo.move = "Move {property} Element"
+
+# Shown in the empty main area of a window with docked panels.
+#dock.empty = "Drop panels here"
+
+# Menu of a docked panel's tab. '&' may mark the item's letter.
+#dock_menu.maximize = "Maximize"
+
+# Menu of a docked panel's tab: undoes Maximize. '&' may mark the item's letter.
+#dock_menu.restore = "Restore"
+
+# Menu of a docked panel's tab: takes the panel out into a window of its own. '&' may mark the item's letter.
+#dock_menu.float = "Float"
+
+# Menu of a docked panel's tab: undoes Float. '&' may mark the item's letter.
+#dock_menu.dock_back = "Dock Back"
+
+# Menu of a docked panel's tab: asks for the panel's new place. '&' may mark the item's letter.
+#dock_menu.dock_to = "Dock To..."
+
+# Menu of a docked panel's tab. '&' may mark the item's letter.
+#dock_menu.close = "Close"
+
+# Color picker: read by a screen reader for the window that picks a color.
+#color.picker_name = "Color picker"
+
+# Color picker: read by a screen reader for the square that sets both; value is the brightness.
+#color.area_name = "Saturation and value"
+
+# Color picker: read by a screen reader for what the square is set to; {s} is the saturation, {v} the brightness.
+#color.area_value = "S {s}%, V {v}%"
+
+# Color picker: read by a screen reader for the hue strip's position, 0 to 360.
+#color.hue_degrees.one = "{degrees} degrees"
+#color.hue_degrees.other = "{degrees} degrees"
+
+# Color picker: read by a screen reader for the field with the color's code, as in #FF8800.
+#color.hex = "Hex"
+
+# Color picker: read by a screen reader for the choice between RGB and HSV.
+#color.model = "Color model"
+
+# Color picker: the choice of red, green and blue.
+#color.model_rgb = "RGB"
+
+# Color picker: the choice of hue, saturation and value.
+#color.model_hsv = "HSV"
+
+# Color picker: read by a screen reader for a field.
+#color.red = "Red"
+
+# Color picker: read by a screen reader for a field.
+#color.green = "Green"
+
+# Color picker: read by a screen reader for a field.
+#color.blue = "Blue"
+
+# Color picker: read by a screen reader for a field and a strip.
+#color.hue = "Hue"
+
+# Color picker: read by a screen reader for a field.
+#color.saturation = "Saturation"
+
+# Color picker: read by a screen reader for a field: the brightness.
+#color.value = "Value"
+
+# Color picker: read by a screen reader for a field and a strip: how opaque the color is.
+#color.alpha = "Alpha"
+
+# Color picker: read by a screen reader for a field: how much brighter than white.
+#color.intensity = "Intensity"
+
+# Color picker: stands before the red field. One or two letters.
+#color.letter.red = "R"
+
+# Color picker: stands before the green field. One or two letters.
+#color.letter.green = "G"
+
+# Color picker: stands before the blue field. One or two letters.
+#color.letter.blue = "B"
+
+# Color picker: stands before the hue field. One or two letters.
+#color.letter.hue = "H"
+
+# Color picker: stands before the saturation field. One or two letters.
+#color.letter.saturation = "S"
+
+# Color picker: stands before the value (brightness) field. One or two letters.
+#color.letter.value = "V"
+
+# Color picker: stands before the alpha (opacity) field. One or two letters.
+#color.letter.alpha = "A"
+
+# Color picker: stands before the field that says how much brighter than white the color is.
+#color.intensity_label = "Intensity"
+
+# Color picker: read by a screen reader for a button with a color to choose.
+#color.swatch = "Swatch"
+
+# Color picker: read by a screen reader for the button with the color before the change.
+#color.original = "Original"
+
+# Color picker: read by a screen reader for the box with the color chosen now.
+#color.current = "Current"
+
+# A game's compass, read by a screen reader.
+#compass.name = "Compass"
+
+# Read by a screen reader for a game's compass and map: where the player looks, 0 to 359, north is 0.
+#compass.heading.one = "heading {degrees} degrees"
+#compass.heading.other = "heading {degrees} degrees"
+
+# Shown on a game's compass for north. One to three letters.
+#compass.north = "N"
+
+# Shown on a game's compass for north-east. One to three letters.
+#compass.north_east = "NE"
+
+# Shown on a game's compass for east. One to three letters.
+#compass.east = "E"
+
+# Shown on a game's compass for south-east. One to three letters.
+#compass.south_east = "SE"
+
+# Shown on a game's compass for south. One to three letters.
+#compass.south = "S"
+
+# Shown on a game's compass for south-west. One to three letters.
+#compass.south_west = "SW"
+
+# Shown on a game's compass for west. One to three letters.
+#compass.west = "W"
+
+# Shown on a game's compass for north-west. One to three letters.
+#compass.north_west = "NW"
+
+# A game's small map, read by a screen reader.
+#map.name = "Map"
+
+# The stick on a touch screen that moves the player, read by a screen reader.
+#stick.name = "Movement stick"
+
+# A game's menu screens, read by a screen reader when the screen itself has no name.
+#screens.name = "Screens"
+
+# A row of tabs that the app gave no name, read by a screen reader.
+#tabs.name = "Tabs"
+
+# The bar between two areas that changes their sizes, read by a screen reader; {n} counts from 1.
+#splitter.handle = "Splitter handle {n}"
+
+# Read by a screen reader for a table's column: its rows are sorted by it, smallest first.
+#table.ascending = "ascending"
+
+# Read by a screen reader for a table's column: its rows are sorted by it, largest first.
+#table.descending = "descending"
+
+# Read by a screen reader for a progress bar that does not know how far it is.
+#progress.busy = "busy"
+
+# Read by a screen reader for a bar, a slider or a splitter; {number} is a whole number.
+#value.percent = "{number}%"
+
+# Read by a screen reader for a calendar without a name of its own.
+#calendar.name = "Calendar"
+
+# Calendar: read by a screen reader for the button that shows the month before.
+#calendar.previous_month = "Previous month"
+
+# Calendar: read by a screen reader for the button that shows the month after.
+#calendar.next_month = "Next month"
+
+# Calendar: the title over the days; {month} is the month's full name, as it stands alone.
+#calendar.title = "{month} {year}"
+
+# Calendar: read by a screen reader for a day; {month} is the month's full name, as it stands in a date.
+#calendar.day = "{weekday} {day} {month} {year}"
+
+# Read by a screen reader for a date field without a name of its own.
+#date.name = "Date"
+
+# Date field: read by a screen reader for the button that opens the calendar.
+#date.choose = "Choose date"
+
+# Date field: why the typed text is refused; {date} is an example of how to write one.
+#date.error.not_a_date = "Not a date (expected {date})"
+
+# Date field: why the typed date is refused; {date} is the first one allowed.
+#date.error.too_early = "Before the earliest date {date}"
+
+# Date field: why the typed date is refused; {date} is the last one allowed.
+#date.error.too_late = "After the latest date {date}"
+
+# Read by a screen reader for a time field without a name of its own.
+#time.name = "Time"
+
+# Time field: read by a screen reader for the part being set.
+#time.hours = "Hours"
+
+# Time field: read by a screen reader for the part being set.
+#time.minutes = "Minutes"
+
+# Time field: read by a screen reader for the part being set.
+#time.seconds = "Seconds"
+
+# Time field: read by a screen reader for the part being set, the half of the day.
+#time.am_pm = "AM/PM"
+
+# Read by a screen reader as the name of an action, in its list of what a control can do: opens it to show what is inside.
+#access.action.expand = "Expand"
+
+# Read by a screen reader as the name of an action, in its list of what a control can do: closes it to hide what is inside.
+#access.action.collapse = "Collapse"
+
+# Read by a screen reader as the name of an action, in its list of what a control can do: opens its menu.
+#access.action.menu = "Menu"
+
+# Read by a screen reader as the name of an action, in its list of what a control can do: loads a list's content again.
+#access.action.refresh = "Refresh"
+
+# Read by a screen reader as the name of an action, in its list of what a control can do: starts editing a row or a cell.
+#access.action.edit = "Edit"
+
+# Read by a screen reader for an action of what a control is in, as in "Files: Menu"; {name} is what it belongs to.
+#access.action_of = "{name}: {action}"
+
+# Read by a screen reader for a field whose value can't be accepted, when no reason is known.
+#access.invalid = "invalid"
+
+# Read by a screen reader for a field whose value can't be accepted; {description} is its description or the reason.
+#access.description_invalid = "{description}, invalid"
+
+# Android, read by a screen reader for a text field: its name, then its description.
+#access.name_and_description = "{name}, {description}"
+
+# Windows, read by a screen reader: what kind of control it is, a cell of a table.
+#access.type.cell = "cell"
+
+# Windows, read by a screen reader: what kind of control it is, the bar between two panes.
+#access.type.splitter = "splitter"
+
+# Windows, read by a screen reader: what kind of control it is, a line that says how things stand.
+#access.type.status = "status"
+
+# Windows, read by a screen reader: what kind of control it is, an urgent message.
+#access.type.alert = "alert"
+
+# Windows, read by a screen reader: what kind of control it is, an on/off switch.
+#access.type.switch = "toggle switch"
+
+# Linux, read by a screen reader: what kind of control it is, the app itself.
+#access.role.application = "application"
+
+# Linux, read by a screen reader: what kind of control it is, a group of controls.
+#access.role.panel = "panel"
+
+# Linux, read by a screen reader: what kind of control it is, a text.
+#access.role.label = "label"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.push_button = "push button"
+
+# Linux, read by a screen reader: what kind of control it is, a button or switch that stays on or off.
+#access.role.toggle_button = "toggle button"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.check_box = "check box"
+
+# Linux, read by a screen reader: what kind of control it is, one of a group of choices.
+#access.role.radio_button = "radio button"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.slider = "slider"
+
+# Linux, read by a screen reader: what kind of control it is, a number field with buttons for up and down.
+#access.role.spin_button = "spin button"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.progress_bar = "progress bar"
+
+# Linux, read by a screen reader: what kind of control it is, a text field of one line.
+#access.role.entry = "entry"
+
+# Linux, read by a screen reader: what kind of control it is, a text field for a password.
+#access.role.password_text = "password text"
+
+# Linux, read by a screen reader: what kind of control it is, a text field of many lines.
+#access.role.text = "text"
+
+# Linux, read by a screen reader: what kind of control it is, a field that opens a list of choices.
+#access.role.combo_box = "combo box"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.list = "list"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.list_item = "list item"
+
+# Linux, read by a screen reader: what kind of control it is, a list whose items hold others.
+#access.role.tree = "tree"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.tree_item = "tree item"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.table = "table"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.table_row = "table row"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.table_cell = "table cell"
+
+# Linux, read by a screen reader: what kind of control it is, the title of a table's column.
+#access.role.column_header = "column header"
+
+# Linux, read by a screen reader: what kind of control it is, the row of tabs.
+#access.role.page_tab_list = "page tab list"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.page_tab = "page tab"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.menu = "menu"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.menu_bar = "menu bar"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.menu_item = "menu item"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.tool_bar = "tool bar"
+
+# Linux, read by a screen reader: what kind of control it is, a line between two groups.
+#access.role.separator = "separator"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.image = "image"
+
+# Linux, read by a screen reader: what kind of control it is, a window that asks something.
+#access.role.dialog = "dialog"
+
+# Linux, read by a screen reader: what kind of control it is, an urgent message.
+#access.role.alert = "alert"
+
+# Linux, read by a screen reader: what kind of control it is.
+#access.role.status_bar = "status bar"
+
+# Linux, read by a screen reader: what kind of control it is, an area that scrolls.
+#access.role.scroll_pane = "scroll pane"
+
+# Linux, read by a screen reader: what kind of control it is, the bar between two panes.
+#access.role.split_pane = "split pane"
+
+# Linux, read by a screen reader: what kind of control it is, a window.
+#access.role.frame = "frame"
+
+# Linux, read by a screen reader: what kind of control it is, the small text shown beside the pointer.
+#access.role.tool_tip = "tool tip"
+
+# Linux, read by a screen reader: the name of an action of a control, which presses it.
+#access.linux_action.click = "click"
+
+# Linux, read by a screen reader: the name of an action of a control, which moves the keyboard focus to it.
+#access.linux_action.focus = "focus"
+
+# Linux, read by a screen reader: the name of an action of a control, which makes its value larger.
+#access.linux_action.increment = "increment"
+
+# Linux, read by a screen reader: the name of an action of a control, which makes its value smaller.
+#access.linux_action.decrement = "decrement"
+
+# Linux, read by a screen reader: the name of an action of a control, which opens it to show what is inside.
+#access.linux_action.expand = "expand"
+
+# Linux, read by a screen reader: the name of an action of a control, which closes it to hide what is inside.
+#access.linux_action.collapse = "collapse"
+
+# Linux, read by a screen reader: the name of an action of a control, which opens its menu.
+#access.linux_action.show_menu = "showmenu"
+
+# Linux, read by a screen reader: the name of an action of a control, which shows what comes after.
+#access.linux_action.scroll_forward = "scroll forward"
+
+# Linux, read by a screen reader: the name of an action of a control, which shows what comes before.
+#access.linux_action.scroll_backward = "scroll backward"
+
+# Linux, read by a screen reader: the name of an action of a control, which closes it, as Escape does.
+#access.linux_action.dismiss = "dismiss"
+
+# Linux, read by a screen reader: the name of an action of a control, which loads a list's content again.
+#access.linux_action.refresh = "refresh"
+
+# Linux, read by a screen reader: the name of an action of a control, which starts editing a row or a cell.
+#access.linux_action.edit = "edit"
+
+# Code editor's menu: jumps to where the name under the cursor is defined. '&' may stand before the letter that picks the item.
+#code_menu.go_to_definition = "Go to Definition"
+
+# Code editor: read by a screen reader for the list of words that can finish the one being typed.
+#code.completions_name = "Completions"
+
+# Code editor: read by a screen reader for the card about the code under the pointer: its type, its documentation and its errors.
+#code.hover_name = "Hover"
+
+# Code editor: read by a screen reader for the hint that shows the parameters of the function being called.
+#code.signature_name = "Signature"

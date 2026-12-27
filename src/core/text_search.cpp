@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 
+#include "own_text.hpp"
 #include "text_segment.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 
@@ -56,8 +57,6 @@ bool wordBoundary(std::string_view s, std::size_t pos) { return wordBefore(s, po
 
 // Whole-word edge: a match edge may not lie inside a word (between two word characters).
 bool wholeWordEdge(std::string_view s, std::size_t pos) { return !(wordBefore(s, pos) && wordAfter(s, pos)); }
-
-std::string at(std::string message, std::size_t pos) { return message + " at " + std::to_string(pos); }
 
 // ---- regex tree ----
 
@@ -226,15 +225,18 @@ public:
 
     std::vector<Node> nodes;
     std::vector<CharClass> classes;
-    std::string error;
+    SearchError error = SearchError::NoError;
+    std::size_t errorAt = 0;  // the byte the error is about
     std::size_t groups = 0;  // capture groups counted (all, including those past 9)
 
-    // Returns the root node index; check `error`.
+    bool failed() const { return error != SearchError::NoError; }
+
+    // Returns the root node index; check failed().
     std::size_t parse() {
         const std::size_t root = parseAlt();
-        if (!error.empty()) return root;
+        if (failed()) return root;
         if (i_ < p_.size()) {  // only a ')' stops parseAlt early
-            fail(at("Unbalanced parenthesis", i_));
+            fail(SearchError::UnbalancedParenthesis, i_);
         }
         return root;
     }
@@ -245,8 +247,10 @@ private:
     std::size_t i_ = 0;
     std::size_t depth_ = 0;
 
-    void fail(std::string message) {
-        if (error.empty()) error = std::move(message);
+    void fail(SearchError e, std::size_t pos) {
+        if (failed()) return;
+        error = e;
+        errorAt = pos;
     }
 
     std::size_t add(Node n) {
@@ -266,11 +270,11 @@ private:
     std::size_t parseAlt() {
         std::vector<std::size_t> branches;
         branches.push_back(parseConcat());
-        while (error.empty() && i_ < p_.size() && p_[i_] == '|') {
+        while (!failed() && i_ < p_.size() && p_[i_] == '|') {
             ++i_;
             branches.push_back(parseConcat());
         }
-        if (!error.empty() || branches.size() == 1) return branches.front();
+        if (failed() || branches.size() == 1) return branches.front();
         Node n;
         n.kind = NodeKind::Alt;
         n.size = 0;
@@ -286,9 +290,9 @@ private:
     std::size_t parseConcat() {
         Node n;
         n.kind = NodeKind::Concat;
-        while (error.empty() && i_ < p_.size() && p_[i_] != '|' && p_[i_] != ')') {
+        while (!failed() && i_ < p_.size() && p_[i_] != '|' && p_[i_] != ')') {
             const std::size_t c = parseRepeat();
-            if (!error.empty()) break;
+            if (failed()) break;
             n.size = satAdd(n.size, nodes[c].size);
             n.nesting = std::max(n.nesting, nodes[c].nesting);
             n.children.push_back(c);
@@ -329,23 +333,23 @@ private:
             std::size_t lo = 0, hi = 0;
             const std::size_t save = i_;
             if (p_[i_] != '{' || parseCount(lo, hi)) {
-                fail(at("Nothing to repeat", save));
+                fail(SearchError::NothingToRepeat, save);
                 return 0;
             }
         }
         std::size_t atom = parseAtom();
-        while (error.empty() && i_ < p_.size() && isQuantifierStart(p_[i_])) {
+        while (!failed() && i_ < p_.size() && isQuantifierStart(p_[i_])) {
             const std::size_t qpos = i_;
             std::size_t lo = 0, hi = 0;
             const char q = p_[i_];
             if (q == '{') {
                 if (!parseCount(lo, hi)) break;  // a literal '{', parsed by the next atom
                 if (lo > SearchPattern::kMaxRepeat || (hi != kUnset && hi > SearchPattern::kMaxRepeat)) {
-                    fail(at("Repeat count too large", qpos));
+                    fail(SearchError::RepeatTooLarge, qpos);
                     return 0;
                 }
                 if (hi < lo) {
-                    fail(at("Invalid repeat range", qpos));
+                    fail(SearchError::InvalidRepeatRange, qpos);
                     return 0;
                 }
             } else {
@@ -364,7 +368,7 @@ private:
             const Node& c = nodes[atom];
             n.nesting = c.nesting + 1;
             if (n.nesting > SearchPattern::kMaxNesting) {
-                fail(at("Pattern nested too deeply", qpos));
+                fail(SearchError::NestedTooDeeply, qpos);
                 return 0;
             }
             // Size: lo copies, then (hi - lo) optional copies (a split each) or one loop.
@@ -418,7 +422,7 @@ private:
         const std::size_t start = i_;
         ++i_;
         if (i_ >= p_.size()) {
-            fail(at("Trailing backslash", start));
+            fail(SearchError::TrailingBackslash, start);
             return false;
         }
         const char c = p_[i_++];
@@ -448,7 +452,7 @@ private:
             }
             break;
         }
-        fail(at("Invalid escape", start));
+        fail(SearchError::InvalidEscape, start);
         return false;
     }
 
@@ -465,7 +469,7 @@ private:
         bool first = true;
         while (true) {
             if (i_ >= p_.size()) {
-                fail(at("Unterminated character class", start));
+                fail(SearchError::UnterminatedClass, start);
                 return 0;
             }
             if (p_[i_] == ']' && !first) {
@@ -499,7 +503,7 @@ private:
                 hi = decodeAt();
             }
             if (set || hiSet || hi < lo) {
-                fail(at("Invalid range", itemPos));
+                fail(SearchError::InvalidRange, itemPos);
                 return 0;
             }
             cls.ranges.push_back({lo, hi});
@@ -522,14 +526,14 @@ private:
                 if (groups < kGroups) capture = groups;
             }
             if (++depth_ > SearchPattern::kMaxNesting) {
-                fail(at("Pattern nested too deeply", open));
+                fail(SearchError::NestedTooDeeply, open);
                 return 0;
             }
             const std::size_t inner = parseAlt();
             --depth_;
-            if (!error.empty()) return 0;
+            if (failed()) return 0;
             if (i_ >= p_.size() || p_[i_] != ')') {
-                fail(at("Unbalanced parenthesis", open));
+                fail(SearchError::UnbalancedParenthesis, open);
                 return 0;
             }
             ++i_;
@@ -540,7 +544,7 @@ private:
             n.size = satAdd(nodes[inner].size, capture ? 2 : 0);
             n.nesting = nodes[inner].nesting + 1;
             if (n.nesting > SearchPattern::kMaxNesting) {
-                fail(at("Pattern nested too deeply", open));
+                fail(SearchError::NestedTooDeeply, open);
                 return 0;
             }
             return add(std::move(n));
@@ -658,6 +662,26 @@ private:
 
 } // namespace
 
+std::string detail::searchErrorText(const SearchPattern& p, const Strings& strings) {
+    const auto text = [&](StringId id) {
+        return strings.format(id, {{"position", std::to_string(p.errorPosition())}});
+    };
+    switch (p.errorCode()) {
+    case SearchError::NoError: break;
+    case SearchError::UnbalancedParenthesis: return text(StringId::FindErrorParenthesis);
+    case SearchError::NothingToRepeat: return text(StringId::FindErrorNothingToRepeat);
+    case SearchError::RepeatTooLarge: return text(StringId::FindErrorRepeatTooLarge);
+    case SearchError::InvalidRepeatRange: return text(StringId::FindErrorRepeatRange);
+    case SearchError::NestedTooDeeply: return text(StringId::FindErrorTooDeep);
+    case SearchError::TrailingBackslash: return text(StringId::FindErrorBackslash);
+    case SearchError::InvalidEscape: return text(StringId::FindErrorEscape);
+    case SearchError::UnterminatedClass: return text(StringId::FindErrorClass);
+    case SearchError::InvalidRange: return text(StringId::FindErrorRange);
+    case SearchError::TooComplex: return strings.get(StringId::FindErrorTooComplex);
+    }
+    return {};
+}
+
 SearchPattern::SearchPattern(std::string_view pattern, SearchOptions options)
     : pattern_(pattern), options_(options) {
     if (pattern_.empty()) return;
@@ -690,14 +714,17 @@ SearchPattern::SearchPattern(std::string_view pattern, SearchOptions options)
     c->regex = true;
     Parser parser(pattern_, c->fold);
     const std::size_t root = parser.parse();
-    if (!parser.error.empty()) {
-        error_ = std::move(parser.error);
+    if (parser.failed()) {
+        errorCode_ = parser.error;
+        errorPosition_ = parser.errorAt;
+        error_ = detail::searchErrorText(*this, detail::englishStrings());
         return;
     }
     // Save 0, [edge], body, [edge], Save 1, Match.
     const std::size_t overhead = 3 + (options.wholeWord ? 2 : 0);
     if (satAdd(parser.nodes[root].size, overhead) > kMaxProgram) {
-        error_ = "Pattern too complex";
+        errorCode_ = SearchError::TooComplex;
+        error_ = detail::searchErrorText(*this, detail::englishStrings());
         return;
     }
     c->classes = std::move(parser.classes);

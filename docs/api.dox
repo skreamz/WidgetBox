@@ -31,6 +31,10 @@
 /// @defgroup accessibility Accessibility
 /// How widgets describe themselves to screen readers.
 
+/// @defgroup languages Languages
+/// The library's own texts by id, with plural forms, the strings files that translate them, and the
+/// region's numbers and dates; docs/guides/languages.md explains them.
+
 /// @defgroup app App and backends
 /// The Context, the standalone App, the platform and renderer interfaces, the SDL3 and Vulkan
 /// backends, draw data and the Painter.

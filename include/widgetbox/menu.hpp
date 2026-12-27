@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -15,6 +16,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -27,6 +29,9 @@ class Menu;
 class MenuBar;
 class MenuBarItem;
 class ScrollArea;
+namespace detail {
+struct OwnMenuItem;
+}
 
 /// One entry of a Menu: a Command, a plain action, or a submenu. Built only by Menu (addCommand,
 /// addAction, addSubmenu). typeName "MenuItem", Role::MenuItem, focusable, parts "check",
@@ -69,7 +74,8 @@ public:
     Command* command() const { return command_; }
     /// Null unless this item opens a submenu (and once that submenu is destroyed).
     Menu* submenu() const { return submenu_; }
-    /// The shortcut as displayed (Shortcut::text with the context's appleModifiers()), or empty.
+    /// The shortcut as displayed (Shortcut::text with the context's appleModifiers() and strings()),
+    /// or empty.
     std::string shortcutText() const;
     /// The mnemonic character as written in the label (0 for none).
     char32_t mnemonic() const { return mnemonic_; }
@@ -89,12 +95,18 @@ protected:
     void activate() override;
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
+    void stringsChanged() override;
 
 private:
     friend class Menu;
+    /// @cond WB_INTERNAL
+    friend struct detail::OwnMenuItem;  // ownText_
+    /// @endcond
     /// The Menu whose list holds this item (null when it was moved elsewhere).
     Menu* menu() const;
     void setMarkup(const std::string& markup);
+    /// Words an item of the library again when Context::strings are not those of its label.
+    void refreshOwnText();
     /// Reads the command's state (label, shortcut, enabled, checked, icon).
     void syncCommand();
     void commandRemoved();
@@ -105,6 +117,8 @@ private:
     std::size_t mnemonicAt_ = std::string::npos;  ///< byte offset of the mnemonic in text_
     std::size_t mnemonicLen_ = 0;
     char32_t mnemonic_ = 0;
+    std::optional<StringId> ownText_;  ///< the label is this text of the library
+    std::shared_ptr<const Strings> ownTextFrom_;  ///< the strings it was made from
     Command* command_ = nullptr;
     ScopedConnection changedConn_, removedConn_;
     std::function<void()> action_;

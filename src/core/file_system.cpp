@@ -185,6 +185,7 @@ void MemoryFileSystem::listDirectory(std::string_view path, std::function<void(D
         listing.error = it->second;
     } else if (!node || node->kind != FileKind::Directory) {
         listing.error = "No such folder: " + std::string(path);
+        listing.code = FileError::NotFound;
     } else {
         listing.ok = true;
         listing.entries.reserve(node->children.size());

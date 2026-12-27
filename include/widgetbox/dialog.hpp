@@ -20,7 +20,12 @@ namespace wb {
 /// @addtogroup editor
 /// @{
 
+class Strings;
 class Window;
+namespace detail {
+struct DialogTexts;
+class OwnTextList;
+}
 
 /// A modal dialog: an overlay child that fills its window (layout anchors 0 to 1) with a scrim
 /// (its own background) and draws a centred card (part "card") with a title (part "title") at
@@ -167,6 +172,8 @@ public:
     /// Sets the card's explicit size (nullopt: sized by its content, the default), clamped when
     /// laid out as Layout describes. A resize by the user sets it too.
     Dialog& setCardSize(std::optional<Size> size);
+    /// The explicit size, before that clamp. A FileDialog starts with a default one, which follows
+    /// its texts until setCardSize or the user gives another.
     std::optional<Size> cardSize() const { return size_; }
     /// Centres the card again (forgets where the user moved it); keeps the explicit size
     /// (setCardSize(std::nullopt) returns to sizing by content).
@@ -202,6 +209,8 @@ protected:
     Rect childClipRect() const override { return cardRect(); }
     bool skipsTab() const override { return true; }
     void windowChanged(Window* old) override;
+    /// The built-in texts of the dialogs below and of a FileDialog follow Context::strings.
+    void stringsChanged() override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
     bool cancelPointerGesture() override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
@@ -210,8 +219,13 @@ protected:
 private:
     friend class Window;  // modalLost
     friend class Widget;  // modalLost (a cross-window moveTo)
-    friend Dialog& showMessage(Window&, std::string, std::string, std::vector<std::pair<std::string, int>>,
-                               std::function<void(int)>);
+    /// @cond WB_INTERNAL
+    friend struct detail::DialogTexts;
+    /// @endcond
+    /// Words the library's own texts again; textsOutdated() is whether they were made before the
+    /// dialog was in a window.
+    void refreshOwnTexts();
+    bool textsOutdated() const;
     /// The title's size (its part padding included), or {0, 0} without a title.
     Size titleSize() const;
     void setReturnFocus(Widget* w);
@@ -250,12 +264,14 @@ private:
         unsigned edges;        ///< 0: a move
         std::optional<Vec2> savedPos;   ///< the placement and size before the press (Escape)
         std::optional<Size> savedSize;
+        bool savedOwnSize;
         bool active = false;   ///< a move passed kDragThreshold (a resize is active at once)
         bool cancelled = false;  ///< Escape: the rest of the gesture is ignored
     };
 
     bool movable_ = false, resizable_ = false;
     std::optional<Size> size_;   ///< the explicit card size
+    bool ownSize_ = false;       ///< size_ is the library's: neither the app nor the user gave one
     std::optional<Vec2> pos_;    ///< the placed card's top-left, relative to bounds()' origin
     Size placedIn_{};            ///< the bounds' size pos_ was last clamped in
     std::optional<Gesture> gesture_;
@@ -271,6 +287,8 @@ private:
     bool open_ = false;  ///< opened and not yet closed or lost (finished is owed)
     /// Expires with the dialog: the buttons' click handlers hold it weakly.
     std::shared_ptr<Dialog*> alive_ = std::make_shared<Dialog*>(this);
+    std::unique_ptr<detail::OwnTextList> ownTexts_;  ///< null when every text is the app's
+    std::shared_ptr<const Strings> textsFrom_;       ///< what ownTexts_ was worded with last
 };
 
 /// Builds a dialog in w's overlay with `title`, a wrapping Label holding `text` and one button
@@ -279,8 +297,10 @@ private:
 /// no-op (a hidden overlay, a window being torn down), the dialog is removed on the next update()
 /// instead: the returned reference stays valid until then.
 Dialog& showMessage(Window& w, std::string title, std::string text,
-                    std::vector<std::pair<std::string, int>> buttons = {{"OK", Dialog::Accepted}},
-                    std::function<void(int)> done = {});
+                    std::vector<std::pair<std::string, int>> buttons, std::function<void(int)> done = {});
+/// The same with one button, the built-in "OK" (StringId::DialogOk), which answers
+/// Dialog::Accepted and follows Context::strings.
+Dialog& showMessage(Window& w, std::string title, std::string text);
 
 /// Options for askText and askNumber. Every member has a default, so designated initialisers may
 /// name any subset (`{.maxLength = 64, .okText = "Rename"}`).
@@ -295,12 +315,18 @@ struct InputOptions {
     /// accepts it. It runs on the initial text and after every change; while it refuses, OK is
     /// disabled and the message shows under the field. askNumber calls it only for text that is
     /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
-    /// or the shown value as displayed, e.g. "0.123"), not the parsed value. It must not throw.
+    /// or the shown value as displayed, e.g. "0.123"), not the parsed value: its decimals stand
+    /// after a '.', a ',', Context::region()'s separator or, when that changed since, the separator
+    /// the text was typed with. A change of the region's separator runs it again.
+    /// While its message shows, a change of Context::strings or Context::region runs it again
+    /// for the message in the new language (in Widget::stringsChanged, before the signal
+    /// Context::stringsChanged): change your own texts before you call setStrings. It must not throw.
     std::function<std::optional<std::string>(std::string_view)> validate{};
-    /// The accept button's text.
-    std::string okText = "OK";
-    /// The cancel button's text.
-    std::string cancelText = "Cancel";
+    /// The accept button's text. Empty (the default): the built-in "OK" (StringId::DialogOk), which
+    /// follows Context::strings.
+    std::string okText{};
+    /// The cancel button's text. Empty (the default): the built-in "Cancel" (StringId::DialogCancel).
+    std::string cancelText{};
 };
 
 /// Input dialogs, in showMessage's style: each builds a Dialog in w's overlay, opens it and
@@ -332,8 +358,10 @@ Dialog& askText(Window& w, std::string title, std::string label, std::string ini
 /// NaN leaves that side unbounded, as NumberField::setRange). The text is invalid when it does not
 /// evaluate (NumberField's expressions: "4*5" is 20) or evaluates outside the range; Enter on such
 /// text does nothing, with any modifiers (the field keeps it, unclamped). Escape cancels at once,
-/// even with a typed entry. The answer is the evaluated text, or `initial` (clamped) exactly when the text is still
-/// the shown value. options.maxLength and options.validate apply; options.filter does not.
+/// even with a typed entry. What is wrong with the number is said in the language of
+/// Context::strings (StringId::DialogNotANumber and the DialogNumber ids), with the decimal
+/// separator of Context::region(). The answer is the
+/// evaluated text, or `initial` (clamped) exactly when the text is still the shown value. options.maxLength and options.validate apply; options.filter does not.
 Dialog& askNumber(Window& w, std::string title, std::string label, double initial, double min, double max,
                   std::function<void(std::optional<double>)> done, InputOptions options = {});
 /// A single-selection ListView of `items` with the row `initial` selected and current (none when
@@ -353,11 +381,12 @@ enum class ConfirmDefault : std::uint8_t { Yes, No };
 /// A question with two answers: showMessage's look with the buttons {noText, yesText} in that
 /// order, the yes button the default (it takes focus, Enter clicks it), or the no button with
 /// ConfirmDefault::No (for a destructive question: "Discard unsaved changes?" with Cancel as the
-/// default). `done` (may be empty) runs at most once, with true for the yes button and false for
-/// the no button, Escape, Back, gamepad B, or the dialog hidden or removed while open. Lifetime
-/// as showMessage (and askText).
+/// default). An empty yesText or noText (the default) shows the built-in "OK" or "Cancel", in the
+/// language of Context::strings. `done` (may be empty) runs at most once, with true for the yes
+/// button and false for the no button, Escape, Back, gamepad B, or the dialog hidden or removed
+/// while open. Lifetime as showMessage (and askText).
 Dialog& confirm(Window& w, std::string title, std::string text, std::function<void(bool)> done,
-                std::string yesText = "OK", std::string noText = "Cancel", ConfirmDefault def = ConfirmDefault::Yes);
+                std::string yesText = {}, std::string noText = {}, ConfirmDefault def = ConfirmDefault::Yes);
 
 /// @}
 

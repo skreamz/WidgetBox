@@ -103,6 +103,7 @@ public final class WidgetBoxNative {
     // it at its next poll), and the screen reader state.
     static native int[] a11yNode(long ptr, int virtualId);
     static native String[] a11yText(long ptr, int virtualId);
+    static native String a11yActionLabel(long ptr, int action);
     static native int[] a11yChildren(long ptr, int virtualId);
     static native float[] a11yRange(long ptr, int virtualId);
     static native int a11yHit(long ptr, int xPx, int yPx);

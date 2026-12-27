@@ -194,6 +194,14 @@ public:
     UndoBinding& operator=(UndoBinding&&) noexcept = default;
     ~UndoBinding() = default;
 
+    /// The words before an entry's name ("&Undo" in "&Undo Typing"), for an app that changes its
+    /// language: both commands show them at once, and through later changes of the stack; they
+    /// take the place of the bind-time labels, so the commands have them when the binding ends,
+    /// and a later binding carries them on. A command that is gone, or that a newer binding owns,
+    /// is left alone; an empty binding does nothing. When a `changed` handler throws, both labels
+    /// are set all the same and the first error is rethrown.
+    void setLabels(std::string undo, std::string redo);
+
 private:
     friend UndoBinding bindUndoCommands(UndoStack&, Command&, Command&);
     struct State;
@@ -203,9 +211,9 @@ private:
 
 /// Undo/Redo are enabled only while canUndo()/canRedo() and not inMacro(). Their labels are
 /// prefix + " " + undoLabel() (just the prefix when that is empty) with '&' escaped as "&&",
-/// the prefix being the command's label when first bound ("Undo"/"Redo" by convention). A
-/// rebinding carries that prefix forward from the binding it replaces, so prefixes never
-/// stack. Triggering a command calls the stack's undo()/redo(). The stack must outlive the
+/// the prefix being the command's label when first bound ("Undo"/"Redo" by convention), or what
+/// UndoBinding::setLabels gave. A rebinding carries that prefix forward from the binding it
+/// replaces, so prefixes never stack. Triggering a command calls the stack's undo()/redo(). The stack must outlive the
 /// binding or be destroyed first (then the binding does nothing).
 [[nodiscard]] UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo);
 

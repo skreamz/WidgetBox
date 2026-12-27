@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "own_text.hpp"
 #include "text_edit_detail.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -101,52 +102,64 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
     // Every action runs as input of the editor: selectionChanged and edited follow it.
     auto act = [&d](auto f) { return [&d, f] { d.barAction([&d, f] { f(d); }); }; };
 
-    findRow_ = &add<Row>();
+    // Keeps a part in its member until the app takes it out.
+    auto keep = [this, parts = std::size_t{0}](auto*& member, auto& part) mutable {
+        member = &part;
+        ScopedConnection& gone = partGone_[parts++];
+        gone = part.destroyed.connect([&member, &gone] {
+            member = nullptr;
+            gone.disconnect();
+        });
+    };
+    // Without a field for it, nothing says what to put in place of a match.
+    const auto replaceMatch = [this](TextEdit::Impl& e) {
+        if (replace_) e.replaceCurrent(replace_->text());
+    };
+    const auto replaceEvery = [this](TextEdit::Impl& e) {
+        if (replace_) e.replaceAll(replace_->text());
+    };
+
+    keep(findRow_, add<Row>());
     findRow_->setSpacing(kGap);
     auto& find = findRow_->add<detail::FindField>();
-    find_ = &find;
-    find.setPlaceholder("Find");
+    keep(find_, find);
     find.setInputKind(TextInputKind::Search);  // a phone shows its search keyboard; Replace stays Text
     find.layout().stretch = 1;
-    const char* const toggleText[3] = {"Aa", "W", ".*"};
-    const char* const toggleTip[3] = {"Match case (Alt+C)", "Whole word (Alt+W)", "Regular expression (Alt+R)"};
     for (int i = 0; i < 3; ++i) {
-        auto& t = findRow_->add<detail::FindToggle>(toggleText[i]);
-        t.setTooltip(toggleTip[i]);
+        auto& t = findRow_->add<detail::FindToggle>(i == 2 ? ".*" : "");
         t.onClick([&d] { d.applyBarPattern(); });
-        toggles_[i] = &t;
+        keep(toggles_[i], t);
     }
-    findRow_->add<Button>("\u00D7").setTooltip("Close (Escape)").onClick([this] { owner_.closeFind(); });
+    // The other buttons. refreshTexts() words them all.
+    const auto button = [this, &keep](Row& row, ButtonIndex i, std::string text) -> Button& {
+        Button& b = row.add<Button>(std::move(text));
+        keep(buttons_[i], b);
+        if (i <= Next) b.layout().minContent = true;  // a mark that is cut says nothing
+        return b;
+    };
+    button(*findRow_, Close, "\u00D7").onClick([this] { owner_.closeFind(); });
 
-    navRow_ = &add<Row>();
+    keep(navRow_, add<Row>());
     navRow_->setSpacing(kGap);
-    status_ = &navRow_->add<Label>("");
+    keep(status_, navRow_->add<Label>(""));
     status_->layout().stretch = 1;
     status_->layout().minSize.w = kStatusMinWidth;
     status_->layout().crossAlign = Align::Center;
-    navRow_->add<Button>("\u2191")
-        .setTooltip("Previous match (Shift+Enter)")
-        .onClick(act([](TextEdit::Impl& e) { e.findStep(false); }));
-    navRow_->add<Button>("\u2193")
-        .setTooltip("Next match (Enter)")
-        .onClick(act([](TextEdit::Impl& e) { e.findStep(true); }));
+    button(*navRow_, Previous, "\u2191").onClick(act([](TextEdit::Impl& e) { e.findStep(false); }));
+    button(*navRow_, Next, "\u2193").onClick(act([](TextEdit::Impl& e) { e.findStep(true); }));
 
-    replaceRow_ = &add<Row>();
+    keep(replaceRow_, add<Row>());
     replaceRow_->setSpacing(kGap);
     auto& replace = replaceRow_->add<detail::FindField>();
-    replace_ = &replace;
-    replace.setPlaceholder("Replace");
+    keep(replace_, replace);
     replace.layout().stretch = 1;
-    replaceRow_->add<Button>("Replace")
-        .setTooltip("Replace (Enter)")
-        .onClick(act([this](TextEdit::Impl& e) { e.replaceCurrent(replace_->text()); }));
-    replaceRow_->add<Button>("Replace All")
-        .setTooltip("Replace all (Ctrl+Alt+Enter)")
-        .onClick(act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); }));
+    button(*replaceRow_, Replace, {}).onClick(act(replaceMatch));
+    button(*replaceRow_, ReplaceAll, {}).onClick(act(replaceEvery));
     replaceRow_->setVisible(false, Transition::Immediate);
+    refreshTexts();
 
     find.onChange([&d](const std::string&) {
-        d.find.note.clear();
+        d.find.replaced.reset();
         Context* c = d.self.context();
         if (!c) return;
         // Debounced: the pattern is applied once the edits pause.
@@ -159,13 +172,12 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
         });
     });
     find.onSubmit([act](const std::string&) { act([](TextEdit::Impl& e) { e.findStep(true); })(); });
-    replace.onSubmit(
-        [this, act](const std::string&) { act([this](TextEdit::Impl& e) { e.replaceCurrent(replace_->text()); })(); });
+    replace.onSubmit([act, replaceMatch](const std::string&) { act(replaceMatch)(); });
     // P16: what TextField would take for itself (Enter with modifiers submits there).
-    find.keys = [this, act](const KeyEvent& k) {
+    find.keys = [act, replaceEvery](const KeyEvent& k) {
         const bool primaryAlt = k.mods.primary && k.mods.alt;
         if (k.key == Key::Enter && primaryAlt) {
-            act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); })();
+            act(replaceEvery)();
             return true;
         }
         if ((k.key == Key::Enter && k.mods.shift && !k.mods.ctrl && !k.mods.super && !k.mods.alt) ||
@@ -176,9 +188,9 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
         }
         return false;
     };
-    replace.keys = [this, act](const KeyEvent& k) {
+    replace.keys = [act, replaceEvery](const KeyEvent& k) {
         if (k.key == Key::Enter && k.mods.primary && k.mods.alt) {
-            act([this](TextEdit::Impl& e) { e.replaceAll(replace_->text()); })();
+            act(replaceEvery)();
             return true;
         }
         if (k.key == Key::F3 && !k.mods.ctrl && !k.mods.super && !k.mods.alt) {
@@ -192,47 +204,112 @@ TextFindBar::TextFindBar(Passkey, TextEdit& owner) : owner_(owner) {
 
 TextFindBar::~TextFindBar() = default;
 
+namespace {
+bool appleOf(const Widget& w) {
+    const Context* c = w.context();
+    return c && c->appleModifiers();
+}
+}  // namespace
+
+// The editor's Context is used: this bar is in none yet while it is built.
+void TextFindBar::refreshTexts() {
+    using Own = detail::OwnText;
+    detail::noteTable(textsFrom_, owner_);
+    // Held: a tooltip that shows is built again in here, and its content may set another table.
+    const std::shared_ptr<const Strings> held = textsFrom_;
+    const Strings& strings = held ? *held : detail::englishStrings();
+    textsApple_ = appleOf(owner_);
+    const auto tip = [&](Widget* w, StringId id, const Shortcut& key) {
+        if (w) Own::tooltip(*w, strings.format(id, {{"shortcut", key.text(textsApple_, strings)}}));
+    };
+    if (find_) Own::placeholder(*find_, strings.get(StringId::FindPlaceholder));
+    if (replace_) Own::placeholder(*replace_, strings.get(StringId::FindReplacePlaceholder));
+    if (Button* b = toggles_[0]) Own::text(*b, strings.get(StringId::FindMatchCase));
+    if (Button* b = toggles_[1]) Own::text(*b, strings.get(StringId::FindWholeWord));
+    if (Button* b = buttons_[Replace]) Own::text(*b, strings.get(StringId::FindReplace));
+    if (Button* b = buttons_[ReplaceAll]) Own::text(*b, strings.get(StringId::FindReplaceAll));
+    tip(toggles_[0], StringId::FindMatchCaseTip, {.key = Key::C, .alt = true});
+    tip(toggles_[1], StringId::FindWholeWordTip, {.key = Key::W, .alt = true});
+    tip(toggles_[2], StringId::FindRegexTip, {.key = Key::R, .alt = true});
+    tip(buttons_[Close], StringId::FindCloseTip, {.key = Key::Escape});
+    tip(buttons_[Previous], StringId::FindPreviousTip, {.key = Key::Enter, .shift = true});
+    tip(buttons_[Next], StringId::FindNextTip, {.key = Key::Enter});
+    tip(buttons_[Replace], StringId::FindReplaceTip, {.key = Key::Enter});
+    tip(buttons_[ReplaceAll], StringId::FindReplaceAllTip, {.key = Key::Enter, .primary = true, .alt = true});
+}
+
+bool TextFindBar::textsOutdated() const {
+    return detail::textOutdated(textsFrom_, owner_) || appleOf(owner_) != textsApple_;
+}
+
+void TextFindBar::stringsChanged() {
+    refreshTexts();
+    if (status_ && !detail::OwnText::isAppSet(*status_, detail::OwnText::Text)) owner_.impl_->refreshStatus();
+}
+
+// A layout found the texts outdated: the bar was built before its editor was in a window, or
+// appleModifiers() (which has no signal) changed.
+void TextFindBar::afterLayout() {
+    if (textsOutdated()) stringsChanged();
+}
+
 void TextFindBar::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.role = AccessRole::Toolbar;
-    if (out.name.empty()) out.name = "Find";
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::FindName);
 }
 
 void TextFindBar::showReplace(bool on) {
+    on = on && replaceRow_;
     if (on == replaceShown_) return;
     // Hiding the row that holds the focus would leave nothing focused.
-    if (!on && focusWithin(*replaceRow_)) find_->focus();
+    if (!on && replaceRow_ && focusWithin(*replaceRow_)) {
+        if (find_) find_->focus();
+        else owner_.focus();
+    }
     replaceShown_ = on;
-    replaceRow_->setVisible(on, Transition::Immediate);
+    if (replaceRow_) replaceRow_->setVisible(on, Transition::Immediate);
     invalidateLayout();
 }
 
 void TextFindBar::showOptions(SearchOptions o) {
-    static_cast<detail::FindToggle*>(toggles_[0])->setOn(o.caseSensitive);
-    static_cast<detail::FindToggle*>(toggles_[1])->setOn(o.wholeWord);
-    static_cast<detail::FindToggle*>(toggles_[2])->setOn(o.regex);
+    const auto show = [&](int i, bool on) {
+        if (Button* t = toggles_[i]) static_cast<detail::FindToggle*>(t)->setOn(on);
+    };
+    show(0, o.caseSensitive);
+    show(1, o.wholeWord);
+    show(2, o.regex);
 }
 
 SearchOptions TextFindBar::options() const {
-    auto on = [&](int i) { return static_cast<const detail::FindToggle*>(toggles_[i])->on(); };
-    return {.caseSensitive = on(0), .wholeWord = on(1), .regex = on(2)};
+    // An option whose toggle was removed stays as the search has it.
+    const SearchOptions now = owner_.searchOptions();
+    const auto on = [&](int i, bool other) {
+        const Button* t = toggles_[i];
+        return t ? static_cast<const detail::FindToggle*>(t)->on() : other;
+    };
+    return {.caseSensitive = on(0, now.caseSensitive), .wholeWord = on(1, now.wholeWord), .regex = on(2, now.regex)};
 }
 
+namespace {
+// The size of a row that the app may have removed.
+Size sizeOf(Row* row) { return row ? row->measureCached({kInf, kInf}) : Size{}; }
+}  // namespace
+
 bool TextFindBar::navInline(float contentWidth) {
-    const Size a = findRow_->measureCached({kInf, kInf});
-    const Size n = navRow_->measureCached({kInf, kInf});
-    return a.w + kGap + n.w <= contentWidth;
+    if (!findRow_ || !navRow_) return true;  // one line holds what is left
+    return sizeOf(findRow_).w + kGap + sizeOf(navRow_).w <= contentWidth;
 }
 
 Size TextFindBar::measure(Size available) {
     const Insets pad = style().padding;
-    const Size a = findRow_->measureCached({kInf, kInf});
-    const Size n = navRow_->measureCached({kInf, kInf});
+    const Size a = sizeOf(findRow_), n = sizeOf(navRow_);
+    const float gap = findRow_ && navRow_ ? kGap : 0.f;
     const bool inl = navInline(available.w - pad.left - pad.right);
-    float w = inl ? a.w + kGap + n.w : std::max(a.w, n.w);
+    float w = inl ? a.w + gap + n.w : std::max(a.w, n.w);
     float h = inl ? std::max(a.h, n.h) : a.h + kGap + n.h;
-    if (replaceShown_) {
-        const Size r = replaceRow_->measureCached({kInf, kInf});
+    if (replaceShown()) {
+        const Size r = sizeOf(replaceRow_);
         w = std::max(w, r.w);
         h += kGap + r.h;
     }
@@ -241,20 +318,22 @@ Size TextFindBar::measure(Size available) {
 
 void TextFindBar::arrange(Rect r) {
     Widget::arrange(r);
+    if (textsOutdated()) requestAfterLayout();  // no texts change during a layout
     const Rect box = r.inset(style().padding);
-    const Size a = findRow_->measureCached({kInf, kInf});
-    const Size n = navRow_->measureCached({kInf, kInf});
+    const Size a = sizeOf(findRow_), n = sizeOf(navRow_);
+    const float gap = findRow_ && navRow_ ? kGap : 0.f;
     const bool inl = navInline(box.w);
     const float row1 = inl ? std::max(a.h, n.h) : a.h;
     if (inl) {
-        findRow_->arrangeCached({box.x, box.y, std::max(0.f, box.w - kGap - n.w), row1});
-        navRow_->arrangeCached({box.x + box.w - n.w, box.y, n.w, row1});
+        const float navW = std::min(n.w, box.w);  // less only where it is alone
+        if (findRow_) findRow_->arrangeCached({box.x, box.y, std::max(0.f, box.w - gap - navW), row1});
+        if (navRow_) navRow_->arrangeCached({box.x + box.w - navW, box.y, navW, row1});
     } else {
         findRow_->arrangeCached({box.x, box.y, box.w, row1});
     }
     float y = box.y + row1 + kGap;
-    if (replaceShown_) {
-        const Size rs = replaceRow_->measureCached({kInf, kInf});
+    if (replaceShown()) {
+        const Size rs = sizeOf(replaceRow_);
         replaceRow_->arrangeCached({box.x, y, box.w, rs.h});
         y += rs.h + kGap;
     }
@@ -269,25 +348,27 @@ bool TextFindBar::handleEvent(const Event& e) {
     TextEdit::Impl& d = *owner_.impl_;
     const bool primary = k->mods.primary && !k->mods.alt;
     const bool altOnly = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
+    const auto toField = [](TextField* f) {
+        if (!f) return;
+        f->selectAll();
+        f->focus();
+    };
     switch (k->key) {
     case Key::Escape:
         owner_.closeFind();
         return true;
     case Key::F:
         if (!primary) return false;
-        find_->selectAll();
-        find_->focus();
+        toField(find_);
         return true;
     case Key::H:
         if (!primary) return false;
         if (d.readOnly) {
-            find_->selectAll();
-            find_->focus();
+            toField(find_);
             return true;
         }
         showReplace(true);
-        replace_->selectAll();
-        replace_->focus();
+        toField(replace_);
         return true;
     case Key::C:
     case Key::W:
@@ -295,6 +376,7 @@ bool TextFindBar::handleEvent(const Event& e) {
         if (!altOnly) return false;
         const int i = k->key == Key::C ? 0 : k->key == Key::W ? 1 : 2;
         auto* t = static_cast<detail::FindToggle*>(toggles_[i]);
+        if (!t) return false;
         t->setOn(!t->on());
         d.applyBarPattern();
         return true;
@@ -305,7 +387,7 @@ bool TextFindBar::handleEvent(const Event& e) {
         return true;
     case Key::Enter:
         if (!(k->mods.primary && k->mods.alt)) return false;
-        d.barAction([this, &d] { d.replaceAll(replace_->text()); });
+        if (replace_) d.barAction([this, &d] { d.replaceAll(replace_->text()); });
         return true;
     default: return false;
     }
@@ -357,14 +439,16 @@ void TextEdit::Impl::findRestart() {
 
 void TextEdit::Impl::setPattern(std::string text, SearchOptions options) {
     find.pattern = SearchPattern(text, options);
-    find.note.clear();
+    find.replaced.reset();
     findRestart();
 }
 
 void TextEdit::Impl::applyBarPattern() {
     if (Context* c = self.context()) c->cancelTimer(std::exchange(find.debounceTimer, TimerId::Invalid));
     find.debounceTimer = TimerId::Invalid;
-    if (find.bar) setPattern(find.bar->find_->text(), find.bar->options());
+    if (!find.bar) return;
+    const TextField* field = find.bar->find_;  // null when the app removed it: the pattern stays
+    setPattern(field ? field->text() : find.pattern.pattern(), find.bar->options());
 }
 
 namespace {
@@ -592,7 +676,7 @@ bool TextEdit::Impl::findStep(bool forward) {
     flushFind();
     const SearchPattern& p = find.pattern;
     if (!p.valid() || p.empty()) return false;
-    find.note.clear();
+    find.replaced.reset();
     find.offList.reset();
     const TextRange sel = sels[primary].range();
     std::vector<TextRange>& ms = find.matches;
@@ -659,7 +743,7 @@ bool TextEdit::Impl::replaceCurrent(std::string_view replacement) {
     if (find.debounceTimer != TimerId::Invalid) applyBarPattern();
     const SearchPattern& p = find.pattern;
     if (!p.valid() || p.empty()) return false;
-    find.note.clear();
+    find.replaced.reset();
     const TextRange r = sels[primary].range();
     bool current = !r.empty() && r.start.line == r.end.line;
     if (current && find.active) {
@@ -725,32 +809,37 @@ std::size_t TextEdit::Impl::replaceAll(std::string_view replacement) {
         if (!edit(std::move(edits), EditMerge::Never, false) && rejectedPending) count = 0;  // refused
         rejectedPending = rejectedPending || owed;
     }
-    find.note = "Replaced " + std::to_string(count) + (all.complete ? "" : " (search stopped early)");
+    find.replaced = Find::Replaced{count, all.complete};
     findRestart();
     return count;
 }
 
 void TextEdit::Impl::refreshStatus() {
-    if (!find.bar) return;
+    if (!find.bar || !find.bar->status_) return;
     const SearchPattern& p = find.pattern;
     std::string text;
     bool error = false;
-    if (!find.note.empty()) {
-        text = find.note;
+    const Strings& strings = detail::stringsOf(self);
+    if (find.replaced) {
+        text = strings.plural(find.replaced->complete ? StringId::FindReplaced : StringId::FindReplacedStopped,
+                              find.replaced->count, {});
     } else if (!p.valid()) {
-        text = p.error();
+        text = detail::searchErrorText(p, strings);
         error = true;
     } else if (find.active && !p.empty()) {
         const std::size_t n = find.matches.size();
         const bool done = searchDone();
         const std::string count = std::to_string(n) + (done ? "" : "+");
-        if (const auto cur = currentMatch()) text = std::to_string(*cur + 1) + " of " + count;
-        else if (find.offList && *find.offList == sels[primary].range()) text = "? of " + count;
-        else if (n == 0 && done) text = "No results";
-        else text = count + (n == 1 && done ? " result" : " results");
+        if (const auto cur = currentMatch())
+            text = strings.format(StringId::FindPosition, {{"current", std::to_string(*cur + 1)}, {"count", count}});
+        else if (find.offList && *find.offList == sels[primary].range())
+            text = strings.format(StringId::FindPositionUnknown, {{"count", count}});
+        else if (n == 0 && done) text = strings.get(StringId::FindNoResults);
+        else text = strings.plural(done ? StringId::FindResults : StringId::FindResultsSoFar, n, {{"count", count}});
     }
     Label& status = *find.bar->status_;
-    status.setText(std::move(text));
+    detail::OwnText::reclaim(status, detail::OwnText::Text);  // the bar writes it, over what an app set
+    detail::OwnText::text(status, std::move(text));
     const std::string tag = error ? "find-error" : "";
     if (status.tag() != tag) status.setTag(tag);
 }
@@ -778,22 +867,24 @@ TextEdit& TextEdit::openFind(bool withReplace) {
     }
     TextFindBar& bar = *d.find.bar;
     if (fresh) {
-        bar.find_->setText(d.find.pattern.pattern());
+        if (bar.find_) bar.find_->setText(d.find.pattern.pattern());
         bar.showOptions(d.find.pattern.options());
     }
     bar.setVisible(true);
     bar.showReplace(withReplace && !d.readOnly);
     // A selection on one line is the text to find.
     const TextRange r = d.sels[d.primary].range();
-    if (!r.empty() && r.start.line == r.end.line && r.end.column - r.start.column <= kSeedMaxBytes) {
+    if (bar.find_ && !r.empty() && r.start.line == r.end.line && r.end.column - r.start.column <= kSeedMaxBytes) {
         std::string seed = d.doc->text(r);
         if (bar.options().regex) seed = escapeRegex(seed);
         bar.find_->setText(std::move(seed));
     }
     d.find.active = true;
     d.applyBarPattern();
-    bar.find_->selectAll();
-    bar.find_->focus();
+    if (bar.find_) {
+        bar.find_->selectAll();
+        bar.find_->focus();
+    }
     invalidateLayout();
     return *this;
 }
@@ -810,7 +901,7 @@ TextEdit& TextEdit::closeFind() {
     }
     d.find.active = false;
     d.cancelFindTimers();
-    d.find.note.clear();
+    d.find.replaced.reset();
     d.findRestart();
     invalidateLayout();
     return *this;
@@ -826,7 +917,7 @@ TextEdit& TextEdit::setSearch(std::string pattern, SearchOptions options) {
     if (TextFindBar* bar = d.find.bar) {
         if (Context* c = context()) c->cancelTimer(std::exchange(d.find.debounceTimer, TimerId::Invalid));
         d.find.debounceTimer = TimerId::Invalid;
-        bar->find_->setText(pattern);
+        if (bar->find_) bar->find_->setText(pattern);
         bar->showOptions(options);
     }
     d.setPattern(std::move(pattern), options);

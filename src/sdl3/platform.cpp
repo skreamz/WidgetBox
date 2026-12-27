@@ -5,10 +5,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "platform_math.hpp"
@@ -118,6 +120,31 @@ Appearance appearanceFromSdl(SDL_SystemTheme theme) {
     case SDL_SYSTEM_THEME_DARK: return Appearance::Dark;
     default: return Appearance::Unknown;
   }
+}
+
+std::vector<std::string> detail::languageTags(std::span<const LanguageAndCountry> locales) {
+  std::vector<std::string> tags;
+  for (const LanguageAndCountry& l : locales) {
+    // "C" and "POSIX" are the C library's names for no language.
+    if (l.language.empty() || l.language == "C" || l.language == "POSIX") continue;
+    std::string tag(l.language);
+    if (!l.country.empty()) tag.append("-").append(l.country);
+    std::replace(tag.begin(), tag.end(), '_', '-');  // a script can come with either part
+    if (std::find(tags.begin(), tags.end(), tag) == tags.end()) tags.push_back(std::move(tag));
+  }
+  return tags;
+}
+
+std::vector<std::string> preferredLanguages() {
+  int count = 0;
+  const std::unique_ptr<SDL_Locale*, decltype(&SDL_free)> locales(SDL_GetPreferredLocales(&count), &SDL_free);
+  if (!locales) return {};
+  std::vector<detail::LanguageAndCountry> list;
+  for (int i = 0; i < count; ++i) {
+    const SDL_Locale* l = locales.get()[i];
+    list.push_back({l->language ? l->language : "", l->country ? l->country : ""});
+  }
+  return detail::languageTags(list);
 }
 
 Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float toLogical) {

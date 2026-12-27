@@ -1,5 +1,7 @@
 #include "widgetbox/date_time.hpp"
 
+#include "date_names.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -132,6 +134,26 @@ std::pair<Token, std::size_t> tokenAt(std::string_view pattern) {
     return {Token::Literal, 1};
 }
 
+// Whether the pattern writes a day, so that a full month name stands inside a date.
+bool hasDay(std::string_view pattern) {
+    for (std::size_t i = 0; i < pattern.size();) {
+        const auto [token, length] = tokenAt(pattern.substr(i));
+        if (token == Token::Day1 || token == Token::Day2) return true;
+        i += length;
+    }
+    return false;
+}
+
+// Reads a full month name in either of its forms, the longest that matches.
+std::optional<int> readMonth(std::string_view text, std::size_t& pos, const DateNames& n) {
+    std::size_t aloneEnd = pos, inDateEnd = pos;
+    const std::optional<int> alone = readName(text, aloneEnd, n.months);
+    const std::optional<int> inDate = readName(text, inDateEnd, n.monthsInDate);
+    const bool second = inDateEnd > aloneEnd;
+    pos = second ? inDateEnd : aloneEnd;
+    return second ? inDate : alone;
+}
+
 // Converts std::tm to local time, false on failure.
 bool localNow(std::tm& out) {
     const std::time_t t = std::time(nullptr);
@@ -197,6 +219,11 @@ int Date::daysUntil(Date other) const {
     return static_cast<int>(dayNumber(other) - dayNumber(*this));
 }
 
+const std::string& detail::monthName(const DateNames& n, int month, bool inDate) {
+    const auto i = static_cast<std::size_t>(month - 1);
+    return inDate && !n.monthsInDate[i].empty() ? n.monthsInDate[i] : n.months[i];
+}
+
 std::string Date::toIso() const {
     return format("YYYY-MM-DD");
 }
@@ -217,7 +244,7 @@ std::string Date::format(std::string_view pattern) const {
         switch (token) {
             case Token::Year: appendNumber(out, std::max(year, 0), 4); break;
             case Token::MonthName:
-                if (monthOk) out += n.months[monthIndex];
+                if (monthOk) out += detail::monthName(n, month, hasDay(pattern));
                 break;
             case Token::MonthShort:
                 if (monthOk) out += n.monthsShort[monthIndex];
@@ -247,7 +274,7 @@ std::optional<Date> Date::parse(std::string_view text, std::string_view pattern)
             std::optional<int> value;
             switch (token) {
                 case Token::Year: value = readNumber(text, pos, 4, 4); break;
-                case Token::MonthName: value = readName(text, pos, n.months); break;
+                case Token::MonthName: value = readMonth(text, pos, n); break;
                 case Token::MonthShort: value = readName(text, pos, n.monthsShort); break;
                 case Token::Month2:
                 case Token::Day2: value = readNumber(text, pos, 2, 2); break;

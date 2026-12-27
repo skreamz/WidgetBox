@@ -594,6 +594,38 @@ TEST_CASE("the same spot keeps the tooltip while the pointer moves inside it") {
     CHECK_FALSE(shown(f.win));
 }
 
+TEST_CASE("a tooltipAt tooltip is asked again after the strings change") {
+    // Answers with the library's own text for Cut.
+    struct Translated : wb::Canvas {
+        Translated() { setHitTestVisible(true); }
+        std::optional<wb::TooltipSpot> tooltipAt(wb::Vec2) const override {
+            return wb::TooltipSpot{context()->strings().get(wb::StringId::EditCut), bounds()};
+        }
+    };
+    SpotFixture f;
+    auto& w = place(f.outer.add<Translated>(), 20, 100, 220, 130);
+    f.ctx.update(0);
+    const wb::Vec2 c = w.bounds().center();
+    wb::Strings french;
+    REQUIRE_FALSE(french.set(wb::StringId::EditCut, "Couper"));
+    f.moveTo(c);
+    SUBCASE("shown") {
+        f.ctx.update(wb::Window::kTooltipDelay);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "Cut");
+    }
+    SUBCASE("waiting") { f.ctx.update(0.3); }
+    f.ctx.setStrings(french);
+    f.ctx.update(0);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));  // the old text does not come up
+    f.moveTo(c + wb::Vec2{1, 0});
+    f.ctx.update(wb::Window::kTooltipDelay);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Couper");
+}
+
 TEST_CASE("an empty answer stops the walk and an absent one falls back to tooltip()") {
     SpotFixture f;
     f.outer.setTooltip("parent");

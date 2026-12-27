@@ -12,9 +12,11 @@
 #include <variant>
 #include <vector>
 
+#include "access_format.hpp"
 #include "hold_hook.hpp"
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/painter.hpp"
@@ -509,11 +511,11 @@ void Splitter::describeAccessibilityPart(int index, AccessInfo& out) const {
     const float total = mainLength();
     const float at = handles_[h];
     out.role = AccessRole::Slider;
-    out.name = "Splitter handle ";
-    out.name += std::to_string(index + 1);
+    const Strings& strings = detail::stringsOf(*this);
+    const detail::WholeNumber number(static_cast<long long>(index) + 1);
+    detail::StringsInto::format(out.name, strings, StringId::SplitterHandle, {{"n", number.text()}});
     out.range = AccessRange{0, total, at, kKeyStep};
-    out.value = std::to_string(total > 0 ? static_cast<int>(std::lround(at / total * 100.f)) : 0);
-    out.value += '%';
+    detail::percentText(out.value, strings, total > 0 ? static_cast<int>(std::lround(at / total * 100.f)) : 0);
     out.states.disabled = !enabled();
     out.states.focused = hasFocus() && currentHandle() == h;
     if (enabled()) {

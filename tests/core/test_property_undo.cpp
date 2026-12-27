@@ -827,3 +827,134 @@ TEST_CASE("the element edits take braced lists of ids") {
     CHECK(f.things[0].tags == std::vector<std::string>{"b", "new"});
     CHECK_FALSE(f.grid.insertElement({"speed"}, 0));
 }
+
+namespace {
+
+// A grid in no window: a row that goes is deleted at once, and its context with it, for no window
+// keeps them until the call is over.
+struct LooseGrid : Fixture {
+    std::unique_ptr<wb::PropertyGrid> loose = std::make_unique<wb::PropertyGrid>();
+    std::vector<bool> ended;  // the grid's own signal
+    wb::PropertyEditorContext* edit = nullptr;
+
+    LooseGrid() : Fixture({Thing{.speed = 1, .tags = {"a"}}, Thing{.speed = 2, .tags = {"b"}}}) {
+        loose->setUndoStack(&stack);
+        loose->onEditEnded([this](const PropertyEdit&, bool c) { ended.push_back(c); });
+        loose->setEditor("hook", {.create = [this](wb::Widget& parent, wb::PropertyEditorContext& c) -> wb::Widget& {
+            edit = &c;
+            return parent.add<wb::Button>("hook");
+        }});
+        PropertySet set = setFor(things);
+        set.properties[0].editor = "hook";
+        loose->setProperties(std::move(set));
+        REQUIRE(edit != nullptr);
+    }
+    void lose(bool deleted) {
+        if (deleted) loose.reset();
+        else loose->setProperties({});
+    }
+    std::pair<double, double> speeds() const { return {things[0].speed, things[1].speed}; }
+};
+
+}  // namespace
+
+TEST_CASE("an edit's own code may delete its property grid or replace its properties, in no window") {
+    using wb::PropertyEditorContext;
+    constexpr std::pair kBefore{1.0, 2.0}, kSet{5.0, 5.0};
+    for (const bool deleted : {false, true}) {
+        CAPTURE(deleted);
+        SUBCASE("endEdit") {
+            using Run = std::function<void(PropertyEditorContext&)>;
+            const auto check = [&](bool committed, bool throws, const Run& run) {
+                CAPTURE(committed);
+                CAPTURE(throws);
+                LooseGrid g;
+                g.onEnd = [&](const PropertyEdit&, bool) {
+                    g.lose(deleted);
+                    if (throws) throw std::runtime_error("end");
+                };
+                if (throws) CHECK_THROWS_WITH(run(*g.edit), "end");
+                else run(*g.edit);
+                CHECK(g.speeds() == (committed ? kSet : kBefore));
+                CHECK(g.ends == std::vector<bool>{committed});
+                // The grid that is left ends the edit as it does in a window.
+                CHECK(g.ended == (deleted ? std::vector<bool>{} : std::vector<bool>{committed}));
+                CHECK(g.stack.canUndo() == (committed && !deleted));
+                g.stack.undo();
+                CHECK(g.speeds() == (committed && deleted ? kSet : kBefore));
+            };
+            for (const bool throws : {false, true}) {
+                check(true, throws, [](PropertyEditorContext& c) {
+                    c.preview(5.0);
+                    c.commit();
+                });
+                check(true, throws, [](PropertyEditorContext& c) { c.apply(5.0); });
+                check(false, throws, [](PropertyEditorContext& c) {
+                    c.preview(5.0);
+                    c.cancel();
+                });
+            }
+        }
+        SUBCASE("editEnded") {
+            LooseGrid g;
+            g.loose->onEditEnded([&](const PropertyEdit&, bool) { g.lose(deleted); });
+            g.edit->apply(5.0);
+            CHECK(g.speeds() == kSet);
+            CHECK(g.ended == std::vector<bool>{true});
+        }
+        SUBCASE("a cancel's setter") {
+            LooseGrid g;
+            g.edit->preview(5.0);
+            g.onSet = [&](std::size_t o) {
+                if (o == 0) g.lose(deleted);
+            };
+            g.edit->cancel();
+            // Only the grid's end cuts a cancel short.
+            CHECK(g.speeds() == (deleted ? std::pair{1.0, 5.0} : kBefore));
+            CHECK(g.ends == (deleted ? std::vector<bool>{} : std::vector<bool>{false}));
+            CHECK(g.ended == (deleted ? std::vector<bool>{} : std::vector<bool>{false}));
+        }
+        SUBCASE("a value's function") {
+            LooseGrid g;
+            int asked = 0;
+            g.edit->previewEach([&](const PropertyValue& v, std::size_t) {
+                ++asked;
+                const PropertyValue now = v;
+                g.lose(deleted);
+                return now;
+            });
+            CHECK(asked == 1);
+            CHECK(g.sets == 0);
+        }
+        SUBCASE("a setter that throws") {
+            LooseGrid g;
+            g.onSet = [&](std::size_t) {
+                g.lose(deleted);
+                throw std::runtime_error("set");
+            };
+            CHECK_THROWS_WITH(g.edit->apply(5.0), "set");
+            CHECK(g.speeds() == kBefore);
+        }
+        SUBCASE("an array edit's endEdit") {
+            for (const bool button : {false, true}) {
+                CAPTURE(button);
+                LooseGrid g;
+                g.onEnd = [&](const PropertyEdit&, bool) { g.lose(deleted); };
+                if (button) {
+                    wb::Button* plus = nullptr;
+                    for (wb::Button* b : all<wb::Button>(*g.loose))
+                        if (b->text() == "+") plus = b;
+                    REQUIRE(plus != nullptr);
+                    plus->clicked.emit();
+                } else {
+                    CHECK(g.loose->insertElement({"tags"}, 0));
+                }
+                CHECK(g.things[0].tags.size() == 2);
+                CHECK(g.things[1].tags.size() == 2);
+                CHECK(g.ends == std::vector<bool>{true});
+                CHECK(g.stack.canUndo() == !deleted);
+                CHECK(g.ended == (deleted ? std::vector<bool>{} : std::vector<bool>{true}));
+            }
+        }
+    }
+}

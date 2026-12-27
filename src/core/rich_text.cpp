@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <utility>
 
+#include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "widgetbox/input_capture.hpp"
 
@@ -315,17 +316,19 @@ RichText RichText::parse(std::string_view markup) {
     return out;
 }
 
-std::string RichText::plainText() const {
+std::string RichText::plainText() const { return detail::plainText(*this, detail::englishStrings()); }
+
+std::string detail::plainText(const RichText& text, const Strings& strings) {
     std::string out, name;
-    for (const Item& item : items) {
+    for (const RichText::Item& item : text.items) {
         if (const auto* s = std::get_if<RichSpan>(&item)) {
             out += s->text;
         } else if (const auto* p = std::get_if<InlinePrompt>(&item)) {
             if (const auto* b = std::get_if<GamepadButton>(&p->input)) {
-                detail::promptButtonName(InputFamily::Gamepad, *b, name);
+                detail::promptButtonName(strings, InputFamily::Gamepad, *b, name);
                 out += name;
             } else {
-                out += std::get<Shortcut>(p->input).text(false);
+                out += std::get<Shortcut>(p->input).text(false, strings);
             }
         }
     }

@@ -14,6 +14,7 @@
 
 #include "dock_detail.hpp"
 #include "hold_hook.hpp"
+#include "menu_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/splitter.hpp"
@@ -1256,10 +1257,11 @@ void DockSpace::fillTabMenu(Menu& menu, Widget& target, Vec2 point) {
     }
     const std::string id = p->id();
     const bool floating = p->isFloating();
-    m->addAction(maximized() == p ? "Restore" : "Maximize", [this, id] {
+    using Own = detail::OwnMenuItem;
+    Own::add(*m, maximized() == p ? StringId::DockMenuRestore : StringId::DockMenuMaximize, [this, id] {
          if (DockPanel* q = panel(id)) setMaximized(maximized() == q ? nullptr : q);
      }).setEnabled(!floating);
-    m->addAction("Float", [this, id] {
+    Own::add(*m, StringId::DockMenuFloat, [this, id] {
          DockPanel* q = panel(id);
          auto* st = q ? dynamic_cast<DockStack*>(q->parent()) : nullptr;
          if (!q || !st) return;
@@ -1270,13 +1272,13 @@ void DockSpace::fillTabMenu(Menu& menu, Widget& target, Vec2 point) {
          }
          floatPanel(*q, r);
      }).setEnabled(p->floatable() && !floating);
-    m->addAction("Dock Back", [this, id] {
+    Own::add(*m, StringId::DockMenuDockBack, [this, id] {
          if (DockPanel* q = panel(id)) dockBack(*q);
      }).setEnabled(floating);
-    m->addAction("Dock To...", [this, id] {
+    Own::add(*m, StringId::DockMenuDockTo, [this, id] {
         if (DockPanel* q = panel(id)) beginDockTo(*q);
     });
-    m->addAction("Close", [this, id] {
+    Own::add(*m, StringId::DockMenuClose, [this, id] {
          if (DockPanel* q = panel(id)) closePanel(*q);
      }).setEnabled(p->closable());
 }

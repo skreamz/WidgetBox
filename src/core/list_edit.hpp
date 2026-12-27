@@ -13,6 +13,7 @@
 namespace wb::detail {
 
 // The refusal of an item that cannot be edited, or that a model refuses with an empty message.
+// The view takes this exact text for the library's own and shows StringId::ItemNotEditable.
 inline constexpr const char* kNotEditable = "This item cannot be edited.";
 
 inline bool canEditCell(std::shared_ptr<ListModel> model, ItemKey row, std::size_t column) {

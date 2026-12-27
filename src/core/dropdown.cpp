@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -51,6 +52,10 @@ class DropdownItem final : public Widget {
 public:
     DropdownItem(std::string text, std::size_t index) : text_(std::move(text)), index_(index) {}
     void setChosen(bool on) { setCheckedState(on); }
+    void setText(const std::string& text) {
+        text_ = text;
+        invalidateLayout();
+    }
     std::size_t index() const { return index_; }
 
     Size measure(Size) override {
@@ -171,6 +176,7 @@ Dropdown::~Dropdown() {
 }
 
 Dropdown& Dropdown::setItems(std::vector<std::string> items) {
+    detail::OwnText::appSet(*this, detail::OwnText::Text);
     // Closing runs focus handlers, which may remove this Dropdown: the removal waits for this
     // scope (also when called outside dispatch).
     std::optional<Context::DispatchGuard> guard;
@@ -181,6 +187,16 @@ Dropdown& Dropdown::setItems(std::vector<std::string> items) {
     measured_.valid = false;
     invalidateLayout();
     return *this;
+}
+
+void Dropdown::setOwnItem(std::size_t index, const std::string& text) {
+    if (detail::OwnText::isAppSet(*this, detail::OwnText::Text) || index >= items_.size() || items_[index] == text)
+        return;
+    items_[index] = text;
+    if (auto* item = dynamic_cast<detail::DropdownItem*>(listItem(index)); item && item->index() == index)
+        item->setText(text);
+    measured_.valid = false;
+    invalidateLayout();
 }
 
 Dropdown& Dropdown::setSelected(std::optional<std::size_t> index) {

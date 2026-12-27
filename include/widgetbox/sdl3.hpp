@@ -50,6 +50,12 @@ Insets safeInsetsFromRect(int windowW, int windowH, const SDL_Rect& safe, float 
 /// ctx.setSystemAppearance(appearanceFromSdl(SDL_GetSystemTheme())) once at startup.
 Appearance appearanceFromSdl(SDL_SystemTheme theme);
 
+/// The user's languages from the system (SDL_GetPreferredLocales), best first, as tags such as
+/// "fr-CA" or "fr"; empty when the system does not tell. For choosing which texts to give
+/// Context::setStrings (Strings::setLanguage takes such a tag): the library never switches by
+/// itself. The call can be slow, so ask once, and again on SDL_EVENT_LOCALE_CHANGED. UI thread only.
+std::vector<std::string> preferredLanguages();
+
 /// Reads a whole file through SDL_IOFromFile: a plain path on the desktop, and on Android and
 /// iOS also an APK asset or bundle resource by relative path. nullopt when it cannot be read,
 /// when SDL_GetIOSize does not know its size or it is larger than maxBytes, or when it is not a
@@ -944,7 +950,7 @@ private:
 };
 
 /// The phone places that start places() on Android and iOS: {"Documents", documentsDir} then
-/// {"Cache", cacheDir}, each skipped when null or empty, with trailing '/' removed (a lone "/"
+/// {"Cache", cacheDir}, with their PlaceKind, each skipped when null or empty, with trailing '/' removed (a lone "/"
 /// is kept). Pure.
 std::vector<FilePlace> phonePlaces(const char* documentsDir, const char* cacheDir);
 

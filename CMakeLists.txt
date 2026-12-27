@@ -65,6 +65,9 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/text_layout.cpp
   src/core/text_cache.cpp
   src/core/shortcut.cpp
+  src/core/plural_rules.cpp
+  src/core/strings.cpp
+  src/core/strings_file.cpp
   src/core/command.cpp
   src/core/undo.cpp
   src/core/item_model.cpp

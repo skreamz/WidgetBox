@@ -276,14 +276,17 @@ jintArray JNICALL a11yNode(JNIEnv* env, jclass, jlong ptr, jint id) {
   });
 }
 
-// {name, description, value, class name (androidClassName)}, null when no such virtual view.
+// {name, description, value, class name (androidClassName), hint (androidHintText)}, null when no such
+// virtual view.
 jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
   return withSnapshot<jobjectArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jobjectArray {
     const AccessSnapshotNode* n = snap.find(id);
     if (!n || !androidNode(snap, id)) return nullptr;
     jclass stringClass = env->FindClass("java/lang/String");
     if (failed(env) || !stringClass) return nullptr;
-    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info)};
+    const std::string hint = androidHintText(n->info, *snap.strings);
+    const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info),
+                                      hint};
     jobjectArray a = env->NewObjectArray(static_cast<jsize>(std::size(texts)), stringClass, nullptr);
     env->DeleteLocalRef(stringClass);
     if (failed(env) || !a) return nullptr;
@@ -301,6 +304,14 @@ jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
       }
     }
     return a;
+  });
+}
+
+// The label of a custom action (androidActionLabel) in the snapshot's language, null for any other.
+jstring JNICALL a11yActionLabel(JNIEnv* env, jclass, jlong ptr, jint action) {
+  return withSnapshot<jstring>(ptr, nullptr, [env, action](Shared&, const AccessSnapshot& snap) -> jstring {
+    const std::string* label = androidActionLabel(action, *snap.strings);
+    return label ? toJava(env, *label) : nullptr;
   });
 }
 
@@ -489,7 +500,23 @@ public:
           {"a11yAction", "(JIILjava/lang/String;II)Z", reinterpret_cast<void*>(&a11yAction)},
           {"onA11yState", "(JZ)V", reinterpret_cast<void*>(&onA11yState)},
       };
-      if (env->RegisterNatives(cls_, kNatives, static_cast<jint>(std::size(kNatives))) != JNI_OK || failed(env)) return;
+      const jint rc = env->RegisterNatives(cls_, kNatives, static_cast<jint>(std::size(kNatives)));
+      // A method the class does not declare leaves a NoSuchMethodError pending: clear it either way.
+      if (failed(env) || rc != JNI_OK) {
+        __android_log_print(ANDROID_LOG_ERROR, "WidgetBox",
+                            "wb::native: WidgetBoxNative lacks a native method, so the Android bridge is off; the "
+                            "app's copies of WidgetBox's Java files are probably older than the library");
+        return;
+      }
+      // Newer methods, each optional: an app's older copy of the Java files does not declare them, and
+      // must not lose the bridge for it. Without a11yActionLabel the action labels stay English.
+      static const JNINativeMethod kOptional[] = {
+          {"a11yActionLabel", "(JI)Ljava/lang/String;", reinterpret_cast<void*>(&a11yActionLabel)},
+      };
+      for (const JNINativeMethod& method : kOptional) {
+        env->RegisterNatives(cls_, &method, 1);
+        failed(env);
+      }
       registered_ = true;
     }
     {

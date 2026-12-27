@@ -16,6 +16,9 @@
 #include "fnv.hpp"
 #include "gesture_arena.hpp"
 #include "overlay.hpp"
+#include "text_segment.hpp"
+#include "widgetbox/date_time.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
@@ -631,8 +634,16 @@ std::optional<double> Context::timeUntilNextTimer() const {
 void Context::update(double dtSeconds) {
     if (tearingDown_ || draining_) return;
     discardPreparedFrame();
-    struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
+    struct Reset {
+        Context& c;
+        ~Reset() {
+            c.draining_ = false;
+            // A render() in this update may have taken the request that the rest of it needs.
+            if (c.updateUnfinished_) c.requestRedraw();
+        }
+    } reset{*this};
     draining_ = true;
+    updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
     routeEvents();
     checkCaptureTimeout();
@@ -704,6 +715,7 @@ void Context::update(double dtSeconds) {
     // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
     // invalidate is laid out now).
     notifyThemeChanged();
+    notifyStringsChanged();
     ++layoutStep_;
     layoutWindows();
     // Keyboard avoidance (keyboard_avoidance.cpp) reads the new layout; a new lift, a reveal or
@@ -742,6 +754,7 @@ void Context::update(double dtSeconds) {
     }
     // A bridge or reader turned off during the bridge's call frees the tree now.
     if (accessTree_ && !(accessBridge_ && screenReaderActive_)) syncAccessibilityTree();
+    updateUnfinished_ = false;
 }
 
 void Context::updateStyles(float dt) {
@@ -791,6 +804,21 @@ void collectTree(Widget& w, std::vector<Widget*>& out, const Want& want) {
 }
 }  // namespace
 
+void Context::markEveryWidget(bool Widget::* due) {
+    for (Window* w : windowPtrs_) {
+        w->rootPtr_->markTree(due);
+        w->overlayPtr_->markTree(due);
+    }
+}
+
+bool Context::noticeOwed() const {
+    return themeChangePending_ || themeWidgetsPending_ || themeSignalPending_ || fontFactorSignalPending_ ||
+           stringsChangePending_ || stringsNoticePending_ ||
+           // Changed by a handler after the theme step compared them.
+           fonts_->fontsGeneration() != themeFontsGeneration_ || fontFactor() != notifiedFontFactor_ ||
+           fixedFontFactor() != notifiedFixedFontFactor_;
+}
+
 void Context::notifyThemeChanged() {
     const std::uint64_t generation = fonts_->fontsGeneration();
     if (generation != themeFontsGeneration_) {
@@ -800,14 +828,10 @@ void Context::notifyThemeChanged() {
     if (themeChangePending_) {
         // Every widget in a window now is owed a call (one added later is not).
         themeChangePending_ = false;
-        auto mark = [](auto& self, Widget& w) -> void {
-            w.themeChangeDue_ = true;
-            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
-        };
-        for (Window* w : windowPtrs_) {
-            mark(mark, *w->rootPtr_);
-            mark(mark, *w->overlayPtr_);
-        }
+        markEveryWidget(&Widget::themeChangeDue_);
+        // Laid out in this update also when the change came from a handler, after which the last
+        // update laid out. Otherwise the layout is due already, so this adds no pass.
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
         themeWidgetsPending_ = themeSignalPending_ = true;
     }
     // A new font factor (any of the three paths, however many changes since the last update):
@@ -819,14 +843,8 @@ void Context::notifyThemeChanged() {
     if (fontChanged || fixedFactor != notifiedFixedFontFactor_) {
         notifiedFontFactor_ = factor;
         notifiedFixedFontFactor_ = fixedFactor;
-        auto mark = [](auto& self, Widget& w) -> void {
-            w.themeChangeDue_ = true;
-            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
-        };
-        for (Window* w : windowPtrs_) {
-            mark(mark, *w->rootPtr_);
-            mark(mark, *w->overlayPtr_);
-        }
+        markEveryWidget(&Widget::themeChangeDue_);
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();  // as above
         themeWidgetsPending_ = true;
         if (fontChanged) fontFactorSignalPending_ = true;
     }
@@ -870,6 +888,104 @@ void Context::notifyThemeChanged() {
         }
     }
     if (fontSignal) fontFactorChanged.emit();
+}
+
+namespace {
+// One code point that can stand in a typed sum without being read as another part of it.
+bool isSeparator(std::string_view s, bool group) {
+    if (s.empty()) return false;
+    std::size_t i = 0;
+    const char32_t c = detail::decodeUtf8(s, i);
+    if (i != s.size()) return false;
+    // A wrong byte reads as U+FFFD of one byte; the real U+FFFD has three.
+    if (c == 0xFFFD && i == 1) return false;
+    if (c == U' ') return group;  // a sum has spaces of its own; groups are never typed
+    if (c < 0x20 || (c >= 0x7F && c < 0xA0) || std::u32string_view(U"+-*/()").contains(c)) return false;
+    switch (detail::charClass(c)) {
+    case 0: return c == 0xA0 || c == 0x202F || c == 0x2009;  // the spaces that group numbers
+    case 1: return c == U'_' || c == 0x066B || c == 0x066C;  // Arabic marks, among the letters
+    default: return c != 0x2028 && c != 0x2029;              // punctuation, but no line separator
+    }
+}
+
+// Whether Date::parse reads back what the pattern writes. One date has a single-digit day and
+// month, the other two digits each: where fields run together, one of them fails.
+bool isDateFormat(std::string_view pattern) {
+    for (const Date d : {Date{2001, 2, 3}, Date{2013, 11, 28}})
+        if (Date::parse(d.format(pattern), pattern) != d) return false;
+    return true;
+}
+
+Region checkedRegion(Region r) {
+    Region standard;
+    if (!isSeparator(r.decimalSeparator, false)) r.decimalSeparator = standard.decimalSeparator;
+    if (!isSeparator(r.groupSeparator, true)) r.groupSeparator = standard.groupSeparator;
+    if (r.groupSeparator == r.decimalSeparator) r.groupSeparator = r.decimalSeparator == "." ? "," : ".";
+    if (r.firstWeekday < 0 || r.firstWeekday > 6) r.firstWeekday = standard.firstWeekday;
+    if (!isDateFormat(r.dateFormat)) r.dateFormat = std::move(standard.dateFormat);
+    return r;
+}
+}  // namespace
+
+void Context::setStrings(Strings s) {
+    // A new table: whoever holds the old one keeps it unchanged.
+    strings_ = std::make_shared<const Strings>(std::move(s));
+    stringsOrRegionChanged();
+}
+
+void Context::setRegion(Region r) {
+    r = checkedRegion(std::move(r));
+    if (r == region_) return;
+    region_ = std::move(r);
+    stringsOrRegionChanged();
+}
+
+void Context::stringsOrRegionChanged() {
+    discardPreparedFrame();
+    for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    stringsChangePending_ = true;
+    requestRedraw();
+}
+
+// As notifyThemeChanged, with flags of its own: a widget can be owed both calls.
+void Context::notifyStringsChanged() {
+    if (stringsChangePending_) {
+        // Every widget in a window now is owed a call (one added later is not).
+        stringsChangePending_ = false;
+        markEveryWidget(&Widget::stringsChangeDue_);
+        for (Window* w : windowPtrs_) {
+            w->bumpLayoutEpoch();  // as in notifyThemeChanged
+            w->dropTooltipSpot();  // its text is a copy in the old language
+        }
+        stringsNoticePending_ = true;
+    }
+    if (!stringsNoticePending_) return;
+    // Cleared first: a change a call makes from here on is heard in the next update.
+    stringsNoticePending_ = false;
+    DispatchGuard guard(*this);
+    // Listed first, as in notifyThemeChanged.
+    std::vector<Widget*>& walk = stringsWalk_;
+    walk.clear();
+    auto due = [](const Widget& x) { return x.stringsChangeDue_; };
+    for (Window* w : windowPtrs_) {
+        collectTree(*w->rootPtr_, walk, due);
+        collectTree(*w->overlayPtr_, walk, due);
+    }
+    for (std::size_t i = 0; i < walk.size(); ++i) {
+        Widget* x = walk[i];
+        x->stringsChangeDue_ = false;
+        if (x->dying_ || removalPending(*x)) continue;
+        try {
+            x->stringsChanged();
+        } catch (...) {
+            // The rest (still flagged), then the signal, run in the next update.
+            stringsNoticePending_ = true;
+            walk.clear();
+            throw;
+        }
+    }
+    walk.clear();
+    stringsChanged.emit();
 }
 
 void Context::setSystemAppearance(Appearance a) {

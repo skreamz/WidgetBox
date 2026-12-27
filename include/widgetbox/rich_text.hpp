@@ -78,7 +78,8 @@ struct RichText {
     static RichText parse(std::string_view markup);
     /// What a screen reader reads (Label::text() while rich text is set): the spans' text, with
     /// each prompt read as its name in the generic gamepad family ("A", "LB", "D-pad Up"; a
-    /// Shortcut as its display text off Apple, "Ctrl+S"). Images read as nothing.
+    /// Shortcut as its display text off Apple, "Ctrl+S"). Images read as nothing. The names are
+    /// English here; a Label and a tooltip read them from Context::strings.
     std::string plainText() const;
     /// Equal when the items are.
     friend bool operator==(const RichText&, const RichText&) = default;

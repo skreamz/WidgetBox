@@ -26,6 +26,22 @@ struct SearchOptions {
     bool caseSensitive = false, wholeWord = false, regex = false;
 };
 
+/// What is wrong with a SearchPattern, for an app that words the message itself
+/// (SearchPattern::error() is English).
+enum class SearchError : std::uint8_t {
+    NoError,                ///< The pattern is valid.
+    UnbalancedParenthesis,  ///< A `(` without its `)`, or the other way round.
+    NothingToRepeat,        ///< `*`, `+`, `?` or `{n}` with nothing before it.
+    RepeatTooLarge,         ///< A repeat count above SearchPattern::kMaxRepeat.
+    InvalidRepeatRange,     ///< `{n,m}` with m less than n.
+    NestedTooDeeply,        ///< Groups and repeats deeper than SearchPattern::kMaxNesting.
+    TrailingBackslash,      ///< The pattern ends in a lone backslash.
+    InvalidEscape,          ///< An unknown character after a backslash, or bad hex digits.
+    UnterminatedClass,      ///< A `[` without its `]`.
+    InvalidRange,           ///< A range in `[...]` that runs backwards or has a class at an end.
+    TooComplex              ///< More than SearchPattern::kMaxProgram instructions.
+};
+
 /// One match in a line. Offsets are bytes in the line's UTF-8. groups[0] is the whole match
 /// (begin, end); groups[k] is capture group k; bit k of groupMask is set when group k took part.
 struct LineMatch {
@@ -95,7 +111,14 @@ public:
     SearchPattern(std::string_view pattern, SearchOptions options);
 
     bool valid() const { return error_.empty(); }
+    /// What is wrong with the pattern, in English (empty when valid). errorCode() and
+    /// errorPosition() say the same without words.
     const std::string& error() const { return error_; }
+    /// What is wrong with the pattern; SearchError::NoError when it is valid.
+    SearchError errorCode() const { return errorCode_; }
+    /// The byte offset in pattern() that the error is about; 0 when it is about all of it
+    /// (SearchError::TooComplex), and for a valid pattern.
+    std::size_t errorPosition() const { return errorPosition_; }
     /// An empty pattern is valid and finds nothing.
     bool empty() const { return pattern_.empty(); }
     const std::string& pattern() const { return pattern_; }
@@ -133,6 +156,8 @@ private:
     SearchOptions options_{};
     std::string error_;
     std::shared_ptr<const Compiled> compiled_;
+    SearchError errorCode_ = SearchError::NoError;
+    std::size_t errorPosition_ = 0;
 };
 
 /// What findAll searches and how far it goes.

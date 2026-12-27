@@ -1,6 +1,10 @@
 // The pure desktop accessibility mappings (access_map_desktop.hpp).
 #include "access_map_desktop.hpp"
 
+#include <algorithm>
+#include <cstddef>
+#include <utility>
+
 #include "access_map.hpp"
 
 namespace wb::native::detail {
@@ -50,13 +54,13 @@ int uiaControlType(AccessRole r) {
     return uia::kCustom;
 }
 
-std::string_view uiaLocalizedType(AccessRole r) {
+std::string_view uiaLocalizedType(AccessRole r, const Strings& strings) {
     switch (r) {
-        case AccessRole::Cell: return "cell";
-        case AccessRole::Splitter: return "splitter";
-        case AccessRole::Status: return "status";
-        case AccessRole::Alert: return "alert";
-        case AccessRole::Switch: return "toggle switch";
+        case AccessRole::Cell: return strings.get(StringId::AccessTypeCell);
+        case AccessRole::Splitter: return strings.get(StringId::AccessTypeSplitter);
+        case AccessRole::Status: return strings.get(StringId::AccessTypeStatus);
+        case AccessRole::Alert: return strings.get(StringId::AccessTypeAlert);
+        case AccessRole::Switch: return strings.get(StringId::AccessTypeSwitch);
         default: return {};
     }
 }
@@ -213,6 +217,98 @@ std::string_view atspiRoleName(const AccessInfo& info) {
     return atspiRoleName(info.role);
 }
 
+namespace {
+
+// The text beside atspiRoleName's.
+StringId atspiRoleText(AccessRole r) {
+    switch (r) {
+        case AccessRole::Generic: return StringId::AccessRolePanel;
+        case AccessRole::Group: return StringId::AccessRolePanel;
+        case AccessRole::Text: return StringId::AccessRoleLabel;
+        case AccessRole::Button: return StringId::AccessRolePushButton;
+        case AccessRole::Checkbox: return StringId::AccessRoleCheckBox;
+        case AccessRole::Radio: return StringId::AccessRoleRadioButton;
+        case AccessRole::Slider: return StringId::AccessRoleSlider;
+        case AccessRole::SpinButton: return StringId::AccessRoleSpinButton;
+        case AccessRole::ProgressBar: return StringId::AccessRoleProgressBar;
+        case AccessRole::TextField: return StringId::AccessRoleEntry;
+        case AccessRole::TextArea: return StringId::AccessRoleText;
+        case AccessRole::ComboBox: return StringId::AccessRoleComboBox;
+        case AccessRole::List: return StringId::AccessRoleList;
+        case AccessRole::ListItem: return StringId::AccessRoleListItem;
+        case AccessRole::Tree: return StringId::AccessRoleTree;
+        case AccessRole::TreeItem: return StringId::AccessRoleTreeItem;
+        case AccessRole::Table: return StringId::AccessRoleTable;
+        case AccessRole::Row: return StringId::AccessRoleTableRow;
+        case AccessRole::Cell: return StringId::AccessRoleTableCell;
+        case AccessRole::ColumnHeader: return StringId::AccessRoleColumnHeader;
+        case AccessRole::Grid: return StringId::AccessRoleTable;
+        case AccessRole::TabList: return StringId::AccessRolePageTabList;
+        case AccessRole::Tab: return StringId::AccessRolePageTab;
+        case AccessRole::TabPanel: return StringId::AccessRolePanel;
+        case AccessRole::Menu: return StringId::AccessRoleMenu;
+        case AccessRole::MenuBar: return StringId::AccessRoleMenuBar;
+        case AccessRole::MenuItem: return StringId::AccessRoleMenuItem;
+        case AccessRole::Toolbar: return StringId::AccessRoleToolBar;
+        case AccessRole::Separator: return StringId::AccessRoleSeparator;
+        case AccessRole::Image: return StringId::AccessRoleImage;
+        case AccessRole::Dialog: return StringId::AccessRoleDialog;
+        case AccessRole::Alert: return StringId::AccessRoleAlert;
+        case AccessRole::Status: return StringId::AccessRoleStatusBar;
+        case AccessRole::ScrollArea: return StringId::AccessRoleScrollPane;
+        case AccessRole::Splitter: return StringId::AccessRoleSplitPane;
+        case AccessRole::Window: return StringId::AccessRoleFrame;
+        case AccessRole::Tooltip: return StringId::AccessRoleToolTip;
+        case AccessRole::Switch: return StringId::AccessRoleToggleButton;
+    }
+    return StringId::AccessRolePanel;
+}
+
+}  // namespace
+
+const std::string& atspiLocalizedRoleName(const AccessInfo& info, const Strings& strings) {
+    if (info.role == AccessRole::TextField && info.states.password)
+        return strings.get(StringId::AccessRolePasswordText);
+    if (info.role == AccessRole::Button && info.states.checkable) return strings.get(StringId::AccessRoleToggleButton);
+    return strings.get(atspiRoleText(info.role));
+}
+
+std::string atspiLocale(std::string_view language) {
+    if (language == "en") return {};  // nothing set
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+    const auto isLetter = [&lower](char c) { return lower(c) >= 'a' && lower(c) <= 'z'; };
+    const auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    std::string name, region, script;
+    std::string_view rest = language.substr(0, language.find_first_of(".@"));  // "pl_PL.UTF-8"
+    while (!rest.empty()) {
+        const std::size_t end = std::min(rest.find_first_of("-_"), rest.size());
+        std::string part(rest.substr(0, end));
+        rest.remove_prefix(std::min(end + 1, rest.size()));
+        for (char& c : part) c = lower(c);
+        const bool letters = std::all_of(part.begin(), part.end(), isLetter);
+        if (name.empty()) {
+            if (!letters || part.size() < 2 || part.size() > 8) return {};
+            name = std::move(part);
+        } else if (part.size() < 2) {
+            break;  // an extension or private use: the rest is no part of a locale
+        } else if (region.empty() && ((letters && part.size() == 2) ||
+                                      (part.size() == 3 && std::all_of(part.begin(), part.end(), isDigit)))) {
+            for (char& c : part)
+                if (isLetter(c)) c = static_cast<char>(c - 'a' + 'A');
+            region = std::move(part);
+        } else if (script.empty() && region.empty() && letters && part.size() == 4) {
+            script = std::move(part);
+        }
+    }
+    // Chinese has its script in the region.
+    if (region.empty() && name == "zh" && script == "hant") region = "TW";
+    if (region.empty() && name == "zh" && script == "hans") region = "CN";
+    if (!region.empty()) name += "_" + region;
+    if (script == "latn") name += "@latin";
+    if (script == "cyrl") name += "@cyrillic";
+    return name;
+}
+
 bool atspiEditable(const AccessInfo& info) {
     return shownTextActions(info).has(AccessAction::SetText) && !info.states.readOnly;
 }
@@ -250,18 +346,18 @@ std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing) {
 
 std::vector<AtspiActionEntry> atspiActions(const AccessActions& a) {
     static constexpr AtspiActionEntry kAll[] = {
-        {AccessAction::Activate, "click"},
-        {AccessAction::Focus, "focus"},
-        {AccessAction::Increment, "increment"},
-        {AccessAction::Decrement, "decrement"},
-        {AccessAction::Expand, "expand"},
-        {AccessAction::Collapse, "collapse"},
-        {AccessAction::ShowMenu, "showmenu"},
-        {AccessAction::ScrollForward, "scroll forward"},
-        {AccessAction::ScrollBackward, "scroll backward"},
-        {AccessAction::Dismiss, "dismiss"},
-        {AccessAction::Refresh, "refresh"},
-        {AccessAction::Edit, "edit"},
+        {AccessAction::Activate, "click", StringId::AccessLinuxActionClick},
+        {AccessAction::Focus, "focus", StringId::AccessLinuxActionFocus},
+        {AccessAction::Increment, "increment", StringId::AccessLinuxActionIncrement},
+        {AccessAction::Decrement, "decrement", StringId::AccessLinuxActionDecrement},
+        {AccessAction::Expand, "expand", StringId::AccessLinuxActionExpand},
+        {AccessAction::Collapse, "collapse", StringId::AccessLinuxActionCollapse},
+        {AccessAction::ShowMenu, "showmenu", StringId::AccessLinuxActionShowMenu},
+        {AccessAction::ScrollForward, "scroll forward", StringId::AccessLinuxActionScrollForward},
+        {AccessAction::ScrollBackward, "scroll backward", StringId::AccessLinuxActionScrollBackward},
+        {AccessAction::Dismiss, "dismiss", StringId::AccessLinuxActionDismiss},
+        {AccessAction::Refresh, "refresh", StringId::AccessLinuxActionRefresh},
+        {AccessAction::Edit, "edit", StringId::AccessLinuxActionEdit},
     };
     std::vector<AtspiActionEntry> out;
     for (const AtspiActionEntry& e : kAll)

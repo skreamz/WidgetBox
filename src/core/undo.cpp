@@ -388,6 +388,29 @@ struct UndoBinding::State {
     }
 };
 
+void UndoBinding::setLabels(std::string undo, std::string redo) {
+    const std::shared_ptr<State> st = state_;  // a `changed` handler may end this binding
+    if (!st) return;
+    // Both before a handler runs: one may change the stack, or bind the commands again.
+    if (st->owned(st->undo)) st->undoPrefix = std::move(undo);
+    if (st->owned(st->redo)) st->redoPrefix = std::move(redo);
+    std::exception_ptr error;
+    const auto show = [&](const std::weak_ptr<Command>& command, const std::string& prefix, bool isUndo) {
+        const auto c = st->owned(command);
+        if (!c) return;
+        try {
+            // Without its stack a command shows the words alone.
+            if (!st->live()) c->setLabel(prefix);
+            else c->setLabel(State::label(prefix, isUndo ? st->stack->undoLabel() : st->stack->redoLabel()));
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
+    };
+    show(st->undo, st->undoPrefix, true);
+    show(st->redo, st->redoPrefix, false);
+    if (error) std::rethrow_exception(error);
+}
+
 UndoBinding bindUndoCommands(UndoStack& s, Command& undo, Command& redo) {
     using Access = detail::UndoBindingAccess;
     UndoBinding b;

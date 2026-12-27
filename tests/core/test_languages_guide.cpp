@@ -1,0 +1,356 @@
+// The code of docs/guides/languages.md, so that what the guide shows compiles and works: the last case
+// checks that every C++ block of the guide is here word for word. Also the files beside it, the
+// template (docs/strings-template.strings) and the editor shell's French.
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <doctest/doctest.h>
+
+#include <widgetbox/test_driver.hpp>
+#include <widgetbox/widgetbox.hpp>
+
+namespace {
+
+void showFrench(wb::Context& context, std::string_view file) {
+    wb::StringsParseResult french = wb::parseStrings(file, "fr.strings");
+    for (const wb::StringsDiagnostic& problem : french.diagnostics)
+        std::fprintf(stderr, "%s\n", problem.format().c_str());
+    context.setStrings(std::move(french.strings));
+}
+
+// "fr" or whatever else the app has a file for. English needs no file: it is there when the user
+// prefers it, and when nothing fits.
+std::string chooseLanguage(const std::vector<std::string>& preferred, const std::vector<std::string>& available) {
+    const auto fits = [](const std::string& tag, const std::string& language) {
+        return tag == language || tag.starts_with(language + "-");
+    };
+    for (const std::string& tag : preferred) {
+        for (const std::string& language : available)
+            if (fits(tag, language)) return language;
+        if (fits(tag, "en")) return "en";
+    }
+    return "en";
+}
+
+class SaveBar : public wb::Row {
+public:
+    explicit SaveBar(wb::Context& ctx) : ctx_(ctx), save_(add<wb::Button>("")) { showTexts(); }
+
+protected:
+    void stringsChanged() override { showTexts(); }
+
+private:
+    // Here the app's table is one line; the language is the one of the library's texts.
+    void showTexts() { save_.setText(ctx_.strings().language() == "fr" ? "Enregistrer" : "Save"); }
+
+    wb::Context& ctx_;
+    wb::Button& save_;
+};
+
+const std::string kRoot = std::string(WB_EXAMPLES_DIR) + "/..";
+
+// The file without the CRs that a checkout on Windows may add.
+std::string readText(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE_MESSAGE(in.good(), path);
+    std::string s{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::erase(s, '\r');
+    return s;
+}
+
+std::string indented(const std::string& text, std::size_t spaces) {
+    std::string out;
+    bool start = true;
+    for (const char c : text) {
+        if (start && c != '\n') out.append(spaces, ' ');
+        out += c;
+        start = c == '\n';
+    }
+    return out;
+}
+
+// The guide's blocks in the language `kind`, the word after the opening fence; "" for none.
+std::vector<std::string> blocksOf(const std::string& guide, const std::string& kind) {
+    std::vector<std::string> out;
+    std::istringstream lines(guide);
+    std::string line, block, opened;
+    bool inside = false;
+    while (std::getline(lines, line)) {
+        if (!line.starts_with("```")) {
+            if (inside) block += line + "\n";
+        } else if (inside) {
+            if (opened == kind) out.push_back(block);
+            inside = false;
+        } else {
+            opened = line.substr(3);
+            block.clear();
+            inside = true;
+        }
+    }
+    CHECK_FALSE(inside);
+    return out;
+}
+
+// The text with each \u and four hex digits made the character it stands for: this file writes them
+// so for every compiler, the guide writes the letters.
+std::string unescaped(const std::string& text) {
+    std::string out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text.compare(i, 2, "\\u") != 0 || i + 6 > text.size() ||
+            text.find_first_not_of("0123456789abcdefABCDEF", i + 2) < i + 6) {
+            out += text[i];
+            continue;
+        }
+        const unsigned code = static_cast<unsigned>(std::stoul(text.substr(i + 2, 4), nullptr, 16));
+        const auto add = [&out](unsigned byte) { out += static_cast<char>(static_cast<unsigned char>(byte)); };
+        if (code < 0x80) {
+            add(code);
+        } else if (code < 0x800) {
+            add(0xC0 | (code >> 6));
+            add(0x80 | (code & 0x3F));
+        } else {
+            add(0xE0 | (code >> 12));
+            add(0x80 | ((code >> 6) & 0x3F));
+            add(0x80 | (code & 0x3F));
+        }
+        i += 5;
+    }
+    return out;
+}
+
+// The names in braces that a text has, `{{` and `}}` aside, in any order.
+std::vector<std::string> placeholders(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '{') continue;
+        if (i + 1 < text.size() && text[i + 1] == '{') {
+            ++i;
+            continue;
+        }
+        const std::size_t end = text.find('}', i);
+        REQUIRE(end != std::string::npos);
+        out.push_back(text.substr(i, end + 1 - i));
+        i = end;
+    }
+    return out;
+}
+
+struct DateNamesGuard {
+    wb::DateNames before = wb::dateNames();
+    ~DateNamesGuard() { wb::setDateNames(before); }
+};
+
+struct Fixture {
+    wb::Context context;
+    wb::Window& window = context.createWindow({.size = {600, 400}});
+    wb::Column& page = window.root().add<wb::Column>();
+    wb::TestDriver ui{window};
+};
+
+}  // namespace
+
+TEST_CASE("the languages guide's strings files load, and show while a dialog is open") {
+    // The blocks of no language are the strings files.
+    const std::vector<std::string> files = blocksOf(readText(kRoot + "/docs/guides/languages.md"), "");
+    REQUIRE(files.size() == 2);
+    for (const std::string& file : files) {
+        const wb::StringsParseResult r = wb::parseStrings(file);
+        for (const wb::StringsDiagnostic& d : r.diagnostics) FAIL_CHECK(d.format());
+    }
+
+    Fixture f;
+    wb::Context& context = f.context;
+    wb::confirm(f.window, "Title", "Question", [](bool) {});
+    f.ui.wait(0);
+    CHECK(f.ui.exists("Cancel"));
+    showFrench(context, files[0]);
+    f.ui.wait(0);
+    CHECK(f.ui.exists("Annuler"));
+    CHECK_FALSE(f.ui.exists("Cancel"));
+    CHECK(context.strings().plural(wb::StringId::FindResults, 0, {}) == "0 r\u00e9sultat");
+    CHECK(context.strings().plural(wb::StringId::FindResults, 2, {}) == "2 r\u00e9sultats");
+    CHECK(context.strings().format(wb::StringId::FileReplaceQuestion, {{"name", "a.txt"}}) ==
+          "\u00ab\u00a0a.txt\u00a0\u00bb existe d\u00e9j\u00e0. Voulez-vous le remplacer\u202f?");
+
+    context.setStrings({});
+
+    f.ui.wait(0);
+    CHECK(f.ui.exists("Cancel"));
+
+    showFrench(context, files[1]);
+    CHECK(context.strings().plural(wb::StringId::FindResults, 1, {}) == "1 wynik");
+    CHECK(context.strings().plural(wb::StringId::FindResults, 3, {}) == "3 wyniki");
+    CHECK(context.strings().plural(wb::StringId::FindResults, 5, {}) == "5 wynik\u00f3w");
+}
+
+TEST_CASE("the languages guide sets one text") {
+    wb::Context context;
+
+    wb::Strings strings = context.strings();
+    if (const std::optional<std::string> error = strings.set(wb::StringId::DialogOk, "D\u2019accord"))
+        std::fprintf(stderr, "%s\n", error->c_str());
+    context.setStrings(std::move(strings));
+
+    CHECK(context.strings().get(wb::StringId::DialogOk) == "D\u2019accord");
+}
+
+TEST_CASE("the languages guide gives a plural rule") {
+    wb::Strings strings;
+    strings.set(wb::StringId::FindResults, wb::PluralForm::Zero, "nothing");
+    strings.setPluralRule([](std::uint64_t count) {
+        return count == 0 ? wb::PluralForm::Zero : count == 1 ? wb::PluralForm::One : wb::PluralForm::Other;
+    });
+    CHECK(strings.plural(wb::StringId::FindResults, 0, {}) == "nothing");
+    CHECK(strings.plural(wb::StringId::FindResults, 1, {}) == "1 result");
+}
+
+TEST_CASE("the languages guide shows numbers and dates of a region") {
+    const DateNamesGuard guard;
+    Fixture f;
+    wb::Context& context = f.context;
+    auto& number = f.page.add<wb::NumberField>();
+    number.setDecimals(1);
+    number.setValue(1.5);
+    auto& date = f.page.add<wb::DateField>();
+    date.setDate(wb::Date{2026, 8, 24});
+    f.ui.wait(0);
+    CHECK(number.text() == "1.5");
+    CHECK(date.textField().text() == "2026-08-24");
+
+    wb::DateNames names;
+    names.months = {"janvier", "f\u00e9vrier", "mars", "avril", "mai", "juin",
+                    "juillet", "ao\u00fbt", "septembre", "octobre", "novembre", "d\u00e9cembre"};
+    names.monthsShort = {"janv.", "f\u00e9vr.", "mars", "avr.", "mai", "juin",
+                         "juil.", "ao\u00fbt", "sept.", "oct.", "nov.", "d\u00e9c."};
+    names.weekdays = {"lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"};
+    names.weekdaysShort = {"lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."};
+    wb::setDateNames(names);
+
+    context.setRegion({.decimalSeparator = ",",
+                       .groupSeparator = "\u202f",  // a narrow space
+                       .firstWeekday = 0,           // 0 is Monday, 6 is Sunday
+                       .dateFormat = "DD/MM/YYYY"});
+
+    f.ui.wait(0);
+    CHECK(number.text() == "1,5");
+    CHECK(date.textField().text() == "24/08/2026");
+    CHECK(wb::Date{2026, 8, 24}.format("D MMMM YYYY") == "24 ao\u00fbt 2026");
+
+    wb::setDateNames({});
+    context.setRegion({});
+    f.ui.wait(0);
+    CHECK(number.text() == "1.5");
+    CHECK(date.textField().text() == "2026-08-24");
+    CHECK(wb::Date{2026, 8, 24}.format("D MMMM YYYY") == "24 August 2026");
+}
+
+TEST_CASE("the languages guide chooses a language") {
+    CHECK(chooseLanguage({"fr-CA", "en"}, {"en", "fr"}) == "fr");
+    CHECK(chooseLanguage({"de", "fr"}, {"en", "fr"}) == "fr");
+    CHECK(chooseLanguage({"frr"}, {"en", "fr"}) == "en");  // North Frisian
+    CHECK(chooseLanguage({}, {"en", "fr"}) == "en");
+    // The app has no file for English, and needs none.
+    CHECK(chooseLanguage({"en-US", "fr"}, {"fr"}) == "en");
+    CHECK(chooseLanguage({"en", "fr"}, {"fr"}) == "en");
+    CHECK(chooseLanguage({"fr-FR", "en-US"}, {"fr"}) == "fr");
+    CHECK(chooseLanguage({"en-GB", "fr"}, {"fr", "en-GB"}) == "en-GB");
+}
+
+TEST_CASE("the languages guide changes the app's own texts") {
+    Fixture f;
+    wb::Context& context = f.context;
+    wb::Command& openCommand = context.commands().add("open", "&Open...");
+    wb::Command& undoCommand = context.commands().add("undo", "&Undo");
+    wb::Command& redoCommand = context.commands().add("redo", "&Redo");
+    f.page.add<SaveBar>(context);
+    f.page.add<wb::Button>("Cancel");
+
+    wb::ScopedConnection connection = context.stringsChanged.connect([&] {
+        openCommand.setLabel(context.strings().language() == "fr" ? "&Ouvrir..." : "&Open...");
+    });
+
+    f.ui.wait(0);
+    CHECK(f.ui.exists("Save"));
+    showFrench(context, "language = \"fr\"\ndialog.cancel = \"Annuler\"\n");
+    f.ui.wait(0);
+    CHECK(f.ui.exists("Enregistrer"));
+    CHECK(f.ui.exists("Cancel"));  // the app's own text
+    CHECK(openCommand.label() == "&Ouvrir...");
+
+    wb::UndoStack history;
+    wb::UndoBinding binding = wb::bindUndoCommands(history, undoCommand, redoCommand);
+    history.push("Edit Color", [] {}, [] {});
+    CHECK(undoCommand.label() == "&Undo Edit Color");
+
+    binding.setLabels("&Annuler", "&R\u00e9tablir");
+
+    CHECK(undoCommand.label() == "&Annuler Edit Color");
+    CHECK(undoCommand.enabled());
+    history.undo();
+    CHECK(redoCommand.label() == "&R\u00e9tablir Edit Color");
+}
+
+TEST_CASE("the editor shell's French has every text, and its placeholders") {
+    const std::string file = readText(std::string(WB_EXAMPLES_DIR) + "/editor_shell/assets/fr.strings");
+
+    wb::StringsParseResult french = wb::parseStrings(file, "fr.strings");
+    CHECK(french.diagnostics.empty());
+    for (const wb::StringId id : french.strings.missing())
+        MESSAGE("not translated: ", std::string(wb::Strings::key(id)));
+
+    CHECK(french.strings.missing().empty());
+    CHECK(french.strings.language() == "fr");
+    for (const wb::StringsDiagnostic& d : french.diagnostics) FAIL_CHECK(d.format());
+    std::size_t last = 0;
+    for (const wb::StringId id : wb::Strings::all()) {
+        const std::string key(wb::Strings::key(id));
+        INFO(key);
+        // In the template's order, so that the two can be read side by side.
+        std::size_t at = file.find("\n" + key + " = ");
+        if (at == std::string::npos) at = file.find("\n" + key + ".one = ");
+        REQUIRE(at != std::string::npos);
+        CHECK(at > last);
+        last = at;
+        // Every form that the file has, each with the English one's placeholders.
+        for (std::size_t line = at; line != std::string::npos; line = file.find("\n" + key + ".", line + 1)) {
+            const std::string text = file.substr(line + 1, file.find('\n', line + 1) - line - 1);
+            INFO(text);
+            for (const std::string& name : placeholders(std::string(wb::Strings::english(id))))
+                CHECK(text.find(name) != std::string::npos);
+            CHECK(text.find('\'') == std::string::npos);  // French writes U+2019
+        }
+    }
+}
+
+TEST_CASE("the strings template in docs is the library's") {
+    const std::string wanted = wb::stringsTemplate();
+    const std::string shipped = kRoot + "/docs/strings-template.strings";
+    if (std::filesystem::exists(shipped) && readText(shipped) == wanted) return;
+    const std::string made = std::string(WB_TEST_TMP_DIR) + "/strings-template.strings";
+    std::ofstream(made, std::ios::binary) << wanted;
+    FAIL_CHECK("docs/strings-template.strings is not what stringsTemplate() gives now. This test wrote the new one; ",
+               "to take it over, run this in the source folder:\ncmake -E copy \"", made,
+               "\" docs/strings-template.strings");
+}
+
+TEST_CASE("the languages guide's code is the code compiled here") {
+    const std::string code = unescaped(readText(kRoot + "/tests/core/test_languages_guide.cpp"));
+    const std::vector<std::string> blocks = blocksOf(readText(kRoot + "/docs/guides/languages.md"), "cpp");
+    for (const std::string& written : blocks) {
+        const std::string block = unescaped(written);
+        INFO(block);
+        CHECK((code.find("\n" + block) != std::string::npos ||
+               code.find("\n" + indented(block, 4)) != std::string::npos));
+    }
+    CHECK(blocks.size() == 10);
+}

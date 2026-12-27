@@ -55,14 +55,15 @@ struct Date {
     /// The date as text by `pattern`. Tokens, matched longest first: YYYY (the four-digit year),
     /// MMMM (the month's full name), MMM (its short name), MM (two-digit month), M (month without
     /// a leading zero), DD (two-digit day) and D (day without a leading zero). Names come from
-    /// dateNames(). Every other character, including a single Y, is copied as it is. An invalid
-    /// date's fields are written as they are, a negative one as 0, with no name for a month
-    /// outside 1 to 12.
+    /// dateNames(): with a day in the pattern, MMMM is DateNames::monthsInDate's name if it has
+    /// one. Every other character, including a single Y, is copied as it is. An invalid date's
+    /// fields are written as they are, a negative one as 0, with no name for a month outside 1 to
+    /// 12.
     std::string format(std::string_view pattern) const;
     /// The date from `text` laid out by `pattern`, with format's tokens; the whole text must
     /// match. YYYY takes exactly four digits, MM and DD exactly two, M and D one or two. MMMM and
-    /// MMM take a full or short name from dateNames(), ignoring ASCII case (the longest that
-    /// matches). Every other pattern character must appear in the text as it is. nullopt when
+    /// MMM take a full (months or monthsInDate) or short name from dateNames(), ignoring ASCII
+    /// case (the longest that matches). Every other pattern character must appear in the text as it is. nullopt when
     /// the text does not match, has text left over, the pattern lacks the year, month or day or
     /// gives one of them twice (as "MMMM MM" or "D DD"), or the date is invalid.
     static std::optional<Date> parse(std::string_view text, std::string_view pattern);
@@ -136,13 +137,19 @@ struct DateNames {
     /// The 12-hour clock's names, AM first: TimeOfDay::format and parse's A token, and
     /// TimeField's AM/PM segment (unless TimeField::setAmPmNames overrides them).
     std::array<std::string, 2> amPm{"AM", "PM"};
+    /// Full month names as they stand in a date with a day, January first, for a language that
+    /// has a form of its own there (Polish "maj", but "24 maja"). An empty one, the default, uses
+    /// `months`. Date::format writes them for MMMM in a pattern with a day, the date widgets in a
+    /// spoken day, and Date::parse reads both.
+    std::array<std::string, 12> monthsInDate{};
 };
 
 /// The process-wide month and weekday names (English until setDateNames). UI thread only.
 const DateNames& dateNames();
-/// Replaces the process-wide names. UI thread only, with no locking: call it before other threads
-/// format dates, or not at all from them. A reference from dateNames() stays valid, and sees the
-/// new names.
+/// Replaces the process-wide names. Widgets that already show take them at the next
+/// Context::setStrings, or setRegion with another region, so call this before it. UI thread only,
+/// with no locking: call it before other threads format dates, or not at all from them. A
+/// reference from dateNames() stays valid, and sees the new names.
 void setDateNames(DateNames names);
 
 /// @}

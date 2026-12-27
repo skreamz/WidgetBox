@@ -19,6 +19,7 @@
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
+#include "widgetbox/strings.hpp"
 
 namespace wb::code {
 
@@ -616,10 +617,8 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
     if (comp.popup && comp.popup->window() != w) removeCompletionPopup();  // the TextEdit moved
     if (comp.popup) return true;
     if (!comp.model) comp.model = std::make_shared<CompletionModel>(*this);
-    Popup& popup = w->overlay().add<Popup>();
+    Popup& popup = w->overlay().add<detail::NamedPopup>(StringId::CodeCompletionsName);
     popup.setTag("code-completion");
-    // Named here: the anchor's name would describe the whole document on each re-describe.
-    popup.setAccessibleName("Completions");
     popup.setDismissible(true);
     popup.setPassThrough(te);
     auto& list = popup.add<CompletionList>();

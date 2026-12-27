@@ -7,15 +7,19 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <span>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
 
 #include "alloc_counter.hpp"
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/touch_controls.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -212,4 +216,45 @@ TEST_CASE("painting a bar of eight prompts allocates nothing") {
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
     CHECK(vertices == first);  // the same bar every frame
+}
+
+// The words of the prompts and their spoken names are read from Context::strings each time.
+TEST_CASE("painting and describing translated prompts allocates nothing") {
+    struct QuietBridge : wb::AccessibilityBridge {
+        void accessibilityEvents(wb::AccessTree&, std::span<const wb::AccessEvent>) override {}
+    } bridge;
+    for (const bool translated : {false, true}) {
+        CAPTURE(translated);
+        wb::Context ctx;
+        ctx.setAppleModifiers(false);
+        if (translated) {
+            wb::Strings s;
+            for (const wb::StringId id :
+                 {wb::StringId::PromptXboxMenu, wb::StringId::PromptCross, wb::StringId::PromptDpadUp,
+                  wb::StringId::KeyCtrl})
+                REQUIRE_FALSE(s.set(id, "a name that is too long for the small string buffer"));
+            ctx.setStrings(std::move(s));
+        }
+        auto& win = ctx.createWindow({.size{1600, 200}});
+        auto& bar = win.root().add<wb::Row>();
+        bar.add<wb::ButtonPrompt>(wb::GamepadButton::Start).setFamily(wb::InputFamily::Xbox);
+        bar.add<wb::ButtonPrompt>(wb::GamepadButton::A).setFamily(wb::InputFamily::PlayStation);
+        bar.add<wb::ButtonPrompt>(wb::GamepadButton::DPadUp).setFamily(wb::InputFamily::Xbox);
+        bar.add<wb::ButtonPrompt>(wb::Shortcut{.key = wb::Key::S, .primary = true});
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+        std::size_t vertices = 0;
+        const auto step = [&] {
+            ctx.requestRedraw();
+            ctx.update(1.0 / 60);
+            vertices += ctx.paintWindow(win).vertices.size();
+        };
+        for (int i = 0; i < 30; ++i) step();
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < kFrames; ++i) step();
+        const std::size_t after = wb::test::allocations();
+        CHECK(after - before == 0);
+        CHECK(vertices > 0);
+        ctx.setAccessibilityBridge(nullptr);
+    }
 }

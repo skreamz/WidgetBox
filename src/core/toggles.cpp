@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -58,6 +59,7 @@ namespace detail {
 std::span<const std::string_view> Toggle::styleParts() const { return kParts; }
 
 void Toggle::setTextImpl(std::string t) {
+    OwnText::appSet(*this, OwnText::Text);
     text_ = std::move(t);
     invalidateLayout();
     invalidatePaint();
@@ -224,6 +226,8 @@ void Radio::paintIndicator(Painter& p, Rect box, const Style& part) {
 void detail::Toggle::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     if (out.name.empty()) out.name = text_;
+    // The library's tooltip for a cut text says nothing more to a screen reader.
+    if (out.description == text_ && !OwnText::isAppSet(*this, OwnText::Tooltip)) out.description.clear();
     out.states.checkable = true;
 }
 

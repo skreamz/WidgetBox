@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "dock_detail.hpp"
+#include "own_text.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -286,7 +287,8 @@ void DockStack::paintContent(Painter& p) {
     const float top = bar().visible() ? bar().bounds().y + bar().bounds().h : b.y;
     const Rect box{b.x, top, b.w, std::max(0.f, b.y + b.h - top)};
     const Style& s = partStyle(0);
-    detail::paintText(p, *this, s, kEmptyText, box, s.foreground, {}, Align::Center);
+    const std::string& text = detail::stringsOf(*this).get(StringId::DockEmpty);
+    detail::paintText(p, *this, s, text, box, s.foreground, {}, Align::Center);
 }
 
 void DockStack::childDetached(Widget& child) {

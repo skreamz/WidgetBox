@@ -10,6 +10,8 @@
 #include <string_view>
 #include <utility>
 
+#include "access_format.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -246,6 +248,29 @@ void Counter::reserveText() {
                   decimalSeparator_.size() + kMaxDecimals + 8);
 }
 
+void Counter::followRegion() {
+    const Region& r = detail::regionOf(*this);
+    std::string_view group = groupSet_ ? groupSeparator_ : r.groupSeparator;
+    std::string_view decimal = decimalSet_ ? decimalSeparator_ : r.decimalSeparator;
+    // One mark never stands for both, by the region's own rule; what the app set wins.
+    if (group == decimal && grouping_ && time_ == CounterTime::Off) {
+        const std::string_view other = group == "." ? "," : ".";
+        if (!groupSet_) group = other;
+        else if (!decimalSet_) decimal = other;
+    }
+    if (group == groupSeparator_ && decimal == decimalSeparator_) return;
+    // Only the region's is assigned: one that the app set is its own view.
+    if (!groupSet_) groupSeparator_ = group;
+    if (!decimalSet_) decimalSeparator_ = decimal;
+    reserveText();
+    format();
+}
+
+void Counter::stringsChanged() {
+    Widget::stringsChanged();
+    followRegion();
+}
+
 Counter::Parts Counter::split(double x, std::int64_t rounded, bool counting) const {
     const int places = time_ == CounterTime::Off ? decimals_ : time_ == CounterTime::MinSecMillis ? 3 : 0;
     // Whole numbers (and every double from 2^53, which has no fraction) come from the int64, so an
@@ -428,13 +453,16 @@ Counter& Counter::setEasing(Easing e) {
 Counter& Counter::setGrouping(bool on) {
     if (on == grouping_) return *this;
     grouping_ = on;
+    followRegion();
     format();
     invalidateLayout();
     return *this;
 }
 
 Counter& Counter::setGroupSeparator(std::string s) {
+    groupSet_ = true;
     groupSeparator_ = std::move(s);
+    followRegion();
     reserveText();
     format();
     invalidateLayout();
@@ -442,7 +470,9 @@ Counter& Counter::setGroupSeparator(std::string s) {
 }
 
 Counter& Counter::setDecimalSeparator(std::string s) {
+    decimalSet_ = true;
     decimalSeparator_ = std::move(s);
+    followRegion();
     reserveText();
     format();
     invalidateLayout();
@@ -462,6 +492,7 @@ Counter& Counter::setDecimals(int n) {
 Counter& Counter::setTimeFormat(CounterTime t) {
     if (t == time_) return *this;
     time_ = t;
+    followRegion();
     targetParts_ = split(target_, value_, false);
     refresh(!progress_.done(), true);
     invalidateLayout();
@@ -509,6 +540,7 @@ bool Counter::tick(float dt) {
 
 Size Counter::measure(Size) {
     if (!context()) return {0, 0};
+    followRegion();  // made before it was in a window
     const Style& s = style();
     const TextOptions o;
     float digitW = 0, h = 0;
@@ -607,10 +639,7 @@ void ValueBar::describeAccessibility(AccessInfo& out) const {
     const double span = static_cast<double>(max_) - static_cast<double>(min_);
     const double f = span > 0 ? (static_cast<double>(value_) - min_) / span : 0;
     const int pct = static_cast<int>(std::lround(std::clamp(std::isnan(f) ? 0.0 : f, 0.0, 1.0) * 100));
-    char text[8];
-    const std::to_chars_result r = std::to_chars(text, text + sizeof text - 1, pct);
-    *r.ptr = '%';
-    out.value.assign(text, r.ptr + 1);
+    detail::percentText(out.value, detail::stringsOf(*this), pct);
 }
 
 void Counter::describeAccessibility(AccessInfo& out) const {

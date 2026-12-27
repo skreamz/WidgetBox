@@ -196,21 +196,23 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 
 - (NSString*)accessibilityValue {
   [self wbBind];
+  wb::Context* ctx = [self wbContext];
   const wb::AccessNode* n = [self wbNode];
-  if (!n) return nil;
+  if (!ctx || !n) return nil;
   // A switch with the toggle trait and no value text: "1" while on, "0" while off.
   if (n->info.value.empty() && hasToggleTrait() && wb::native::detail::iosTraits(n->info).toggleButton)
     return n->info.states.checked ? @"1" : @"0";
   // The value text, else a range-only node's percentage.
-  const std::string text = wb::native::detail::iosValueText(n->info);
+  const std::string text = wb::native::detail::iosValueText(n->info, ctx->strings());
   return text.empty() ? nil : nsString(text);
 }
 
 - (NSString*)accessibilityHint {
+  wb::Context* ctx = [self wbContext];
   const wb::AccessNode* n = [self wbNode];
-  if (!n) return nil;
+  if (!ctx || !n) return nil;
   // The description, and ", invalid" for a node that holds a value it cannot accept.
-  const std::string text = wb::native::detail::iosHintText(n->info);
+  const std::string text = wb::native::detail::iosHintText(n->info, ctx->strings());
   return text.empty() ? nil : nsString(text);
 }
 
@@ -338,7 +340,7 @@ public:
     // is not re-spoken for the element VoiceOver is already on.
     for (const AccessNodeId& node : plan.speakValues)
       if (const AccessNode* n = tree.node(node)) {
-        const std::string text = iosValueText(n->info);
+        const std::string text = iosValueText(n->info, ctx.strings());
         if (!text.empty()) UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, nsString(text));
       }
   }

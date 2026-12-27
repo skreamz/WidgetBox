@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "menu_detail.hpp"
 #include "property_grid_internal.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
@@ -74,7 +75,7 @@ void PropertyRow::clearInsertLine() { grid_->clearInsertLine(*this); }
 void PropertyGrid::showInsertLine(const PropertyRow& target, bool above) {
     // Below a row: below its last shown descendant (where the element lands).
     const PropertyRow* at = &target;
-    if (!above) {
+    if (!above && area_) {
         const auto& kids = area_->children();
         auto it = std::find_if(kids.begin(), kids.end(), [&](const auto& c) { return c.get() == &target; });
         for (it = it == kids.end() ? it : std::next(it); it != kids.end(); ++it) {
@@ -127,16 +128,16 @@ bool PropertyGrid::readSizes(PropertyRow& row) {
     const std::shared_ptr<const PropertyDesc> d = c.desc_;  // size() stays alive while it runs
     const std::size_t n = c.objectCount();
     std::vector<std::size_t> sizes(n, 0);
-    std::optional<std::string> error;
+    std::optional<detail::PropertyError> error;
     if (row.expandable() && d->array && d->array->size) {
         const std::shared_ptr<const PropertyArray> a = d->array;
         for (std::size_t o = 0; o < n && !error; ++o) {
             try {
                 sizes[o] = a->size(o);
             } catch (...) {
-                error = detail::propertyErrorText(std::current_exception());
+                error = detail::propertyError(std::current_exception());
             }
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
             if (!*token || c.desc_ != d) return true;  // gone, or replaced by user code
         }
     }
@@ -155,8 +156,8 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
     const bool filtering = !filter_.empty();
     const std::shared_ptr<const PropertyArray> a = desc->array;  // stays alive while its calls run
     std::vector<std::size_t> sizes;
-    std::vector<std::shared_ptr<const PropertyDesc>> elems;
-    std::optional<std::string> error;
+    std::vector<std::shared_ptr<detail::PropertyElementDesc>> elems;
+    std::optional<detail::PropertyError> error;
     bool cached = false;
     auto it = rows_.find(path);
     const PropertyRow* existing =
@@ -188,9 +189,9 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
                 try {
                     sizes[o] = a->size(o);
                 } catch (...) {
-                    error = detail::propertyErrorText(std::current_exception());
+                    error = detail::propertyError(std::current_exception());
                 }
-                if (lost(alive) || generation_ != gen) return false;
+                if (lost(this, alive) || generation_ != gen) return false;
             }
         // A failed read builds from no sizes, so the next successful one rebuilds.
         if (error) sizes.clear();
@@ -211,19 +212,19 @@ bool PropertyGrid::collectArray(const std::shared_ptr<const PropertyDesc>& desc,
         if (k >= elems.size()) {
             if (filtering && searchVisited_ >= kSearchNodeLimit) break;
             try {
-                PropertyDesc e = a->element(k);
-                e.id = std::to_string(k);
-                if (e.label.empty()) e.label = "Element " + std::to_string(k);
-                elems.push_back(std::make_shared<const PropertyDesc>(std::move(e)));
+                auto e = std::make_shared<detail::PropertyElementDesc>(a->element(k), k);
+                e->id = std::to_string(k);
+                e->refreshLabel(detail::stringsOf(*this));
+                elems.push_back(std::move(e));
             } catch (...) {
-                error = detail::propertyErrorText(std::current_exception());
+                error = detail::propertyError(std::current_exception());
             }
-            if (lost(alive) || generation_ != gen) return false;
+            if (lost(this, alive) || generation_ != gen) return false;
             if (error) break;
         }
         const std::size_t at = out.size();
         if (!collect(elems[k], path, depth + 1, rereadKids, out, gen)) {
-            if (lost(alive) || generation_ != gen) return false;
+            if (lost(this, alive) || generation_ != gen) return false;
         }
         if (out.size() > at) {
             out[at].element = k;
@@ -263,8 +264,9 @@ void PropertyGrid::buildArrayBar(PropertyRow& row) {
     Button& plus = bar.add<Button>("+");
     plus.layout().crossAlign = Align::Center;
     plus.onClick([this, alive = alive_, path = row.path()] {
-        if (!*alive || lost(alive)) return;
-        structuralEdit(path, Structural{Kind::Insert, true, 0, 0});
+        if (!*alive || lost(this, alive)) return;
+        // A copy: the edit's hooks may delete the button, and this function with it.
+        structuralEdit(Path(path), Structural{Kind::Insert, true, 0, 0});
     });
     row.plus_ = &plus;
     row.bar_ = &bar;
@@ -274,13 +276,11 @@ void PropertyGrid::buildArrayBar(PropertyRow& row) {
 void PropertyGrid::showArrayCount(PropertyRow& row) {
     if (!row.count_) return;
     const std::vector<std::size_t>& s = row.sizes_;
-    std::string text;
-    if (s.empty()) text = "0 elements";
-    else if (!allSame(s)) text = "\u2014 elements";
-    else if (s[0] == 1) text = "1 element";
-    else text = std::to_string(s[0]) + " elements";
+    const Strings& strings = detail::stringsOf(*this);
+    std::string text = !s.empty() && !allSame(s) ? strings.get(StringId::PropertyElementsMixed)
+                                                 : strings.plural(StringId::PropertyElements, s.empty() ? 0 : s[0], {});
     if (row.count_->text() != text) {
-        row.count_->setText(std::move(text));
+        detail::OwnText::ruledText(*row.count_, std::move(text));
         row.invalidateLayout();
     }
     if (row.plus_) {
@@ -293,19 +293,31 @@ void PropertyGrid::showArrayCount(PropertyRow& row) {
 Widget& PropertyGrid::makeFooter(const Node& n, std::size_t index) {
     Widget* w = nullptr;
     if (n.footer == Node::Footer::Differ) {
-        Label& l = area_->insert<Label>(index, "Arrays differ in size");
+        Label& l = area_->insert<Label>(index, detail::stringsOf(*this).get(StringId::PropertyArraysDiffer));
         l.setTag("property-note");
         w = &l;
     } else {
-        Button& b = area_->insert<Button>(index, "Show " + std::to_string(kArrayPage) + " more");
+        const Strings& strings = detail::stringsOf(*this);
+        Button& b = area_->insert<Button>(index, strings.plural(StringId::PropertyShowMore, kArrayPage, {}));
         b.onClick([this, alive = alive_, p = n.path] {
-            if (*alive && !lost(alive)) showMoreElements(p);
+            // A copy: an owed commit's code may delete the button, and this function with it.
+            if (*alive && !lost(this, alive)) showMoreElements(Path(p));
         });
         b.layout().crossAlign = Align::Start;
         w = &b;
     }
     w->layout().margin.left = kIndent * static_cast<float>(n.depth + 1);
     return *w;
+}
+
+void PropertyGrid::refreshFooterText(const Path& path) {
+    const Strings& strings = detail::stringsOf(*this);
+    const auto it = footers_.find(path);
+    if (it == footers_.end()) return;
+    if (auto* note = dynamic_cast<Label*>(it->second.widget))
+        detail::OwnText::text(*note, strings.get(StringId::PropertyArraysDiffer));
+    else if (auto* more = dynamic_cast<Button*>(it->second.widget))
+        detail::OwnText::text(*more, strings.plural(StringId::PropertyShowMore, kArrayPage, {}));
 }
 
 void PropertyGrid::showMoreElements(const Path& path) {
@@ -327,7 +339,7 @@ bool PropertyGrid::rebuildResizedArrays() {
     if (stale.empty()) return true;
     for (const Path& p : stale) invalidateBranch(p);
     reconcile(false, false);
-    return !lost(alive);
+    return !lost(this, alive);
 }
 
 void PropertyGrid::clearFreshSizes() {
@@ -448,7 +460,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
     if (a->size)
         for (std::size_t o = 0; o < n; ++o) {
             sizes[o] = a->size(o);
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
         }
     if (!op.append) {
         if (!allSame(sizes)) return false;
@@ -457,9 +469,10 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
                                     : op.index >= size || (op.kind == Kind::Move && op.to >= size))
             return false;
     }
-    std::string label = labelOf(*d);
-    label = (op.kind == Kind::Insert ? "Add " : op.kind == Kind::Remove ? "Remove " : "Move ") + label + " Element";
-    const PropertyEdit edit{op.kind, arrayPath, std::move(label)};
+    const StringId undoName = op.kind == Kind::Insert   ? StringId::PropertyUndoAdd
+                              : op.kind == Kind::Remove ? StringId::PropertyUndoRemove
+                                                        : StringId::PropertyUndoMove;
+    const PropertyEdit edit{op.kind, arrayPath, detail::propertyEditLabel(*this, undoName, labelOf(*d))};
 
     // One structural edit runs at a time.
     structuralOpen_ = true;
@@ -473,23 +486,23 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
 
     if (set->beginEdit) {
         set->beginEdit(edit);  // a throw: nothing changed, it propagates
-        if (lost(alive)) return false;
+        if (lost(this, alive)) return false;
     }
     editBegun.emit(edit);
-    if (lost(alive)) return false;
+    if (lost(this, alive)) return false;
     // A failure ends the edit uncommitted: the objects restored where they can be (from the
     // snapshots taken so far), endEdit(false), editEnded(false), the rows rebuilt; then `error`
     // propagates. Removal of the grid on the way stops it (no further hook).
     std::vector<std::any> before;
     const auto fail = [&](const std::exception_ptr& error) {
-        if (lost(alive)) std::rethrow_exception(error);
+        if (lost(this, alive)) std::rethrow_exception(error);
         for (std::size_t r = 0; r < before.size(); ++r) {
             try {
                 a->restore(r, before[r]);
             } catch (...) {
                 // The first error is the one reported.
             }
-            if (lost(alive)) std::rethrow_exception(error);
+            if (lost(this, alive)) std::rethrow_exception(error);
         }
         if (set->endEdit) {
             try {
@@ -497,10 +510,10 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             } catch (...) {
                 // The first error is the one reported.
             }
-            if (lost(alive)) std::rethrow_exception(error);
+            if (lost(this, alive)) std::rethrow_exception(error);
         }
         editEnded.emit(edit, false);
-        if (lost(alive)) std::rethrow_exception(error);
+        if (lost(this, alive)) std::rethrow_exception(error);
         structuralOpen_ = false;
         invalidateBranch(arrayPath);
         reconcile(false, true);
@@ -518,7 +531,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
                 before.clear();  // nothing to restore
                 fail(std::current_exception());
             }
-            if (lost(alive)) return false;
+            if (lost(this, alive)) return false;
             before.push_back(std::move(snapshot));
         }
     }
@@ -541,7 +554,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
         } catch (...) {
             fail(std::current_exception());
         }
-        if (lost(alive)) {
+        if (lost(this, alive)) {
             pushRemoved();
             return true;
         }
@@ -558,7 +571,7 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             } catch (...) {
                 fail(std::current_exception());
             }
-            if (lost(alive)) {
+            if (lost(this, alive)) {
                 pushRemoved();
                 return true;
             }
@@ -592,8 +605,8 @@ bool PropertyGrid::structuralEdit(const Path& arrayPath, Structural op) {
             }
         }
     }
-    if (!lost(alive)) editEnded.emit(edit, true);
-    if (!lost(alive)) {
+    if (!lost(this, alive)) editEnded.emit(edit, true);
+    if (!lost(this, alive)) {
         structuralOpen_ = false;
         invalidateBranch(arrayPath);
         reconcile(false, true);  // every shown row is refreshed
@@ -609,10 +622,11 @@ void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<
     const auto run = [this, alive, &before](Path p, Structural op) {
         return [this, alive, before, path = std::move(p), op] {
             if (before) before();
-            if (!*alive || lost(alive)) return;
-            structuralEdit(path, op);
+            if (!*alive || lost(this, alive)) return;
+            structuralEdit(Path(path), op);  // a copy: the edit's hooks may delete this function
         };
     };
+    using Own = detail::OwnMenuItem;
     bool separated = false;
     const auto separate = [&] {
         if (!std::exchange(separated, true)) m.addSeparator();
@@ -625,24 +639,26 @@ void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<
         const Path& p = array->path();
         if (a.insert) {
             separate();
-            m.addAction("Insert Element Above", run(p, Structural{Kind::Insert, false, i, 0})).setEnabled(editable);
+            Own::add(m, StringId::PropertyMenuInsertAbove, run(p, Structural{Kind::Insert, false, i, 0}))
+                .setEnabled(editable);
         }
         if (a.remove) {
             separate();
-            m.addAction("Remove Element", run(p, Structural{Kind::Remove, false, i, 0})).setEnabled(editable);
+            Own::add(m, StringId::PropertyMenuRemove, run(p, Structural{Kind::Remove, false, i, 0}))
+                .setEnabled(editable);
         }
         if (a.move) {
             separate();
-            m.addAction("Move Up", run(p, Structural{Kind::Move, false, i, i > 0 ? i - 1 : 0}))
+            Own::add(m, StringId::PropertyMenuMoveUp, run(p, Structural{Kind::Move, false, i, i > 0 ? i - 1 : 0}))
                 .setEnabled(editable && i > 0);
-            m.addAction("Move Down", run(p, Structural{Kind::Move, false, i, i + 1}))
+            Own::add(m, StringId::PropertyMenuMoveDown, run(p, Structural{Kind::Move, false, i, i + 1}))
                 .setEnabled(editable && i + 1 < size);
         }
     }
     const PropertyDesc& d = row.desc();
     if (d.type == PropertyType::Array && row.expandable() && d.array && d.array->insert) {
         separate();
-        m.addAction("Add Element", run(row.path(), Structural{Kind::Insert, true, 0, 0}))
+        Own::add(m, StringId::PropertyMenuAdd, run(row.path(), Structural{Kind::Insert, true, 0, 0}))
             .setEnabled(structureEditable(row));
     }
 }

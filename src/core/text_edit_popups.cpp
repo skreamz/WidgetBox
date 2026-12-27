@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "hold_hook.hpp"
+#include "menu_detail.hpp"
 #include "text_edit_detail.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/menu.hpp"
@@ -269,25 +270,26 @@ void TextEdit::Impl::menuOpening(Widget& target) {
     // Opened by code for another target: it offers nothing that would act on the document.
     if (&target != &self) return;
     const bool any = doc->lineCount() > 1 || doc->lineLength(0) > 0;
-    const auto primaryKey = [](Key k, bool shift = false) { return Shortcut{.key = k, .primary = true, .shift = shift}; };
+    // An item in the library's words, showing (not binding) Primary and a key; `f` runs as input.
+    const auto add = [&](StringId label, Key k, auto f, bool shift = false) -> MenuItem& {
+        return detail::OwnMenuItem::add(m, label, [this, f] { menuAction(f); },
+                                        Shortcut{.key = k, .primary = true, .shift = shift});
+    };
     if (!readOnly) {
-        m.addAction("&Undo", [this] { menuAction([this] { undoRedo(false); }); }, primaryKey(Key::Z))
-            .setEnabled(doc->canUndo());
-        m.addAction("&Redo", [this] { menuAction([this] { undoRedo(true); }); }, primaryKey(Key::Z, true))
-            .setEnabled(doc->canRedo());
+        add(StringId::EditMenuUndo, Key::Z, [this] { undoRedo(false); }).setEnabled(doc->canUndo());
+        add(StringId::EditMenuRedo, Key::Z, [this] { undoRedo(true); }, true).setEnabled(doc->canRedo());
         m.addSeparator();
-        m.addAction("Cu&t", [this] { menuAction([this] { cut(); }); }, primaryKey(Key::X)).setEnabled(any);
+        add(StringId::EditMenuCut, Key::X, [this] { cut(); }).setEnabled(any);
     }
-    m.addAction("&Copy", [this] { menuAction([this] { self.copy(); }); }, primaryKey(Key::C)).setEnabled(any);
+    add(StringId::EditMenuCopy, Key::C, [this] { self.copy(); }).setEnabled(any);
     if (!readOnly) {
         bool clip = false;
         if (PlatformBackend* pl = c->platform()) clip = pl->hasClipboardText();  // no iOS paste prompt
-        m.addAction("&Paste", [this] { menuAction([this] { paste(); }); }, primaryKey(Key::V)).setEnabled(clip);
+        add(StringId::EditMenuPaste, Key::V, [this] { paste(); }).setEnabled(clip);
     }
     m.addSeparator();
-    m.addAction("Select &All", [this] { menuAction([this] { self.selectAll(); }); }, primaryKey(Key::A))
-        .setEnabled(any);
-    m.addAction("&Find...", [this] { menuAction([this] { self.openFind(false); }); }, primaryKey(Key::F));
+    add(StringId::EditMenuSelectAll, Key::A, [this] { self.selectAll(); }).setEnabled(any);
+    add(StringId::EditMenuFind, Key::F, [this] { self.openFind(false); });
     self.contextMenuOpening.emit(m, sels[primary].caret);
 }
 

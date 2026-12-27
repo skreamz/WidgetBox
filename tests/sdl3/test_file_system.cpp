@@ -10,6 +10,10 @@
 #include <thread>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/stat.h>  // chmod
+#endif
+
 #include <widgetbox/app.hpp>
 #include <widgetbox/file_system.hpp>
 #include <widgetbox/context.hpp>
@@ -201,6 +205,44 @@ TEST_CASE("listing a file or a missing folder fails with SDL's message") {
   const auto missing = listNow(fs, tmp / "nope");
   CHECK_FALSE(missing.ok);
   CHECK_FALSE(missing.error.empty());
+}
+
+TEST_CASE("a listing that fails says why by code") {
+  TempFolder tmp;
+  REQUIRE(SDL_SaveFile((tmp / "plain.txt").c_str(), "a", 1));
+  sdl3::FileSystem fs;
+  CHECK(listNow(fs, tmp / "plain.txt").code == wb::FileError::NotFound);
+  CHECK(listNow(fs, tmp / "nope").code == wb::FileError::NotFound);
+  CHECK(listNow(fs, "").code == wb::FileError::Other);
+  CHECK(listNow(fs, tmp.path()).code == wb::FileError::NoError);
+#ifndef _WIN32
+  const std::string locked = tmp / "locked";
+  REQUIRE(SDL_CreateDirectory(locked.c_str()));
+  REQUIRE(chmod(locked.c_str(), 0) == 0);
+  const auto answer = listNow(fs, locked);
+  CHECK(chmod(locked.c_str(), 0700) == 0);
+  if (!answer.ok) {  // root may list it all the same
+    CHECK(answer.code == wb::FileError::NoAccess);
+    CHECK_FALSE(answer.error.empty());
+  }
+#endif
+}
+
+TEST_CASE("places say which folder they are") {
+  const auto phone = sdl3::phonePlaces("/d", "/c");
+  REQUIRE(phone.size() == 2);
+  CHECK(phone[0].kind == wb::PlaceKind::Documents);
+  CHECK(phone[1].kind == wb::PlaceKind::Cache);
+  for (const auto& p : sdl3::FileSystem().places()) {
+    CAPTURE(p.label);
+    const wb::PlaceKind expected = p.label == "Home"        ? wb::PlaceKind::Home
+                                   : p.label == "Desktop"   ? wb::PlaceKind::Desktop
+                                   : p.label == "Documents" ? wb::PlaceKind::Documents
+                                   : p.label == "Downloads" ? wb::PlaceKind::Downloads
+                                   : p.label == "Cache"     ? wb::PlaceKind::Cache
+                                                            : wb::PlaceKind::Custom;
+    CHECK(p.kind == expected);
+  }
 }
 
 TEST_CASE("makeDirectory creates a folder") {

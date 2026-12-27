@@ -36,6 +36,7 @@
 #include "access_map_desktop.hpp"
 #include "access_snapshot.hpp"
 #include "access_source.hpp"
+#include "marked_strings.hpp"
 #include "native_detail.hpp"
 
 using namespace wb;
@@ -610,6 +611,35 @@ TEST_CASE("UIA: events go to the raise calls while clients listen") {
     r.ctx.announce("Quiet");
     r.frame();
     CHECK(EventLog::calls.empty());
+}
+
+TEST_CASE("UIA: a new language renames the localized control types and is told") {
+    Rig r;
+    at(r.canvas.add<Probe>("Saved", AccessLive::Off), 0, 0);
+    EventLog log;
+    r.activate();
+    auto root = r.root();
+    auto node = r.child(root.p);
+    REQUIRE(node);
+    VARIANT v = prop(node.p, UIA_LocalizedControlTypePropertyId);
+    CHECK(bstrText(v) == L"status");
+    VariantClear(&v);
+
+    EventLog::calls.clear();
+    r.ctx.setStrings(markedStrings());
+    r.frame();
+    v = prop(node.p, UIA_LocalizedControlTypePropertyId);
+    CHECK(bstrText(v) == L"<status>");
+    VariantClear(&v);
+    v = prop(node.p, UIA_ControlTypePropertyId);
+    CHECK(v.lVal == UIA_TextControlTypeId);
+    VariantClear(&v);
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_LocalizedControlTypePropertyId) == 1);
+    const EventLog::Call* renamed = EventLog::last(EventLog::Call::Property, UIA_LocalizedControlTypePropertyId);
+    REQUIRE(renamed != nullptr);
+    CHECK(renamed->text == L"<status>");
+    CHECK(EventLog::count(EventLog::Call::Structure, StructureChangeType_ChildrenInvalidated) == 1);
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
 }
 
 TEST_CASE("UIA: a live node that appears is announced once") {

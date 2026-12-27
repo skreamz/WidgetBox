@@ -34,6 +34,7 @@ namespace wb {
 /// @{
 
 class Context;
+class Strings;
 class Window;
 class Painter;
 class Menu;
@@ -49,6 +50,7 @@ struct DragHooksDeleter {
     void operator()(DragHooks* h) const noexcept;
 };
 struct AnimatorCore;
+struct OwnText;
 struct SkinClocks;
 struct WidgetVisual;
 struct WidgetVisualDeleter {
@@ -500,7 +502,7 @@ public:
     /// overrides it. Some widgets set it themselves (a Dialog from its title); setLabel repaints.
     ///@{
     std::string_view label() const { return label_; }
-    void setLabel(std::string l) { label_ = std::move(l); invalidatePaint(); }
+    void setLabel(std::string l);
     ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
@@ -526,7 +528,7 @@ public:
     ///@{
     Widget& setTooltip(std::string text);
     Widget& setTooltip(RichText text);
-    const std::string& tooltip() const { return tooltip_; }
+    const std::string& tooltip() const;
     ///@}
     /// The rich text set by setTooltip(RichText), or null when the tooltip is plain (or none).
     const RichText* richTooltip() const;
@@ -1221,6 +1223,16 @@ protected:
     /// it throws, the exception propagates from update() and the widgets not yet called, then the
     /// signal, are called in the next update.
     virtual void themeChanged() {}
+    /// Called in Context::update() after Context::setStrings or setRegion, on every widget in
+    /// every window, hidden ones too: parents before children, once per update, before
+    /// Context::stringsChanged. Override it to rebuild texts made from Context::strings() or
+    /// Context::region() and invalidate what depends on them; that is laid out in the same update.
+    /// Every window lays out and is redrawn anyway, so a widget that reads them in measure() and
+    /// paint() and keeps nothing needs no override. A widget outside a window is not called, nor
+    /// is one that joins later: it reads the texts when it needs them, or in its first measure().
+    /// An override calls its base class's: many widgets keep their own texts right in it.
+    /// Dispatch scope, removals and a call that throws are as for themeChanged().
+    virtual void stringsChanged() {}
     /// Sets the platform cursor to cursor() again when this widget owns it: it holds the newest
     /// live mouse or pen capture (its window's, else another window's of the Context: one mouse;
     /// wherever the pointer is), or, with no such capture anywhere, it is its window's mouse or pen
@@ -1531,6 +1543,7 @@ private:
     /// @cond WB_INTERNAL
     friend struct detail::AnimatorCore;  // tracks, ticks and the visual block's owners
     friend struct detail::SkinClocks;    // the skin paint helpers' frame clocks (skin_paint.cpp)
+    friend struct detail::OwnText;       // appTexts_
     /// @endcond
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
@@ -1688,11 +1701,17 @@ private:
     WidgetStates styleState() const;
     std::string tag_;
     std::string label_;
-    std::string tooltip_;
+    /// The tooltip's text. A rich text's is made again when it is read after a change of
+    /// Context::strings (its prompts have names).
+    mutable std::string tooltip_;
+    /// Which texts of this widget the app set (detail::OwnText::Part bits): the library's own texts
+    /// never replace those.
+    std::uint8_t appTexts_ = 0;
     /// setTooltip(RichText) and setTooltipContent (allocated on first use; widget.cpp).
     struct TooltipExtras {
         std::optional<RichText> rich;
         std::function<std::unique_ptr<Widget>()> content;
+        std::shared_ptr<const Strings> madeFrom;  ///< the texts that tooltip_ was made with, for `rich`
     };
     std::unique_ptr<TooltipExtras> tooltipExtras_;
     /// Whether this widget has a tooltip of any kind (text, rich or content).
@@ -1735,6 +1754,10 @@ private:
     bool resizeQueued_ = false;
     /// Owed a themeChanged() call at the next theme-change step (Context::notifyThemeChanged).
     bool themeChangeDue_ = false;
+    /// Owed a stringsChanged() call at the next strings step (Context::notifyStringsChanged).
+    bool stringsChangeDue_ = false;
+    /// Sets `due` (one of the two above) on this widget and every descendant.
+    void markTree(bool Widget::* due);
     /// Marks this subtree owed a themeChanged() call, when it is in a window; with `signal`, the
     /// Context's themeChanged signal is owed too.
     void markThemeChanged(bool signal = true);

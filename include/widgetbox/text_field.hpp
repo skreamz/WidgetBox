@@ -366,10 +366,21 @@ protected:
     ///@}
 
 private:
+    /// @cond WB_INTERNAL
+    /// How the text is read (a DateField's format, a NumberField's decimal separator), for a
+    /// subclass whose text is read as the region writes it. Text keeps the form it was typed in, and
+    /// so does each undo step; text that replaces all of it is read in the form of now.
+    virtual std::string internalTextForm() const { return {}; }
+    virtual std::string internalTextFormNow() const { return {}; }
+    /// Reads the text, and filters what is typed, in `form` from now on. No user code; the text stays.
+    virtual void internalSetTextForm(const std::string& form) { (void)form; }
+    /// @endcond
+    struct FormChange;  ///< the form of an edit not accepted yet, text_field.cpp
     struct TouchHost;  ///< the touch selection's host (detail::TouchSelectionHost), text_field.cpp
     struct Snapshot {
         std::string text;
         std::size_t anchor, caret;
+        std::string form;  ///< internalTextForm() of the text
     };
     enum class EditKind { Idle, Typing, Other };
 
@@ -415,8 +426,9 @@ private:
     /// blink.
     void moveCaret(std::size_t to, bool extend);
     /// Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
-    /// changed. Returns false when nothing changed. A user edit: the gate runs first.
-    bool replaceSelection(std::string_view insert, EditKind kind);
+    /// changed. Returns false when nothing changed. A user edit: the gate runs first. `composed`: an
+    /// input method's result, whose form is that of the composition's start.
+    bool replaceSelection(std::string_view insert, EditKind kind, bool composed = false);
     /// The edit gate (filter, max length, validator) for replacing [a, b) with `insert`, which a
     /// trim cuts down.
     detail::GateResult gate(std::size_t a, std::size_t b, std::string& insert) const;
@@ -424,7 +436,9 @@ private:
     detail::GateResult gateEdits(std::vector<detail::GateEdit>& edits) const;
     /// Rebuilds gateFilter_ from baseFilter_ and filter_.
     void combineFilters();
-    void pushUndo(EditKind kind);
+    /// `form`: the text's, when it has changed for the edit already.
+    void pushUndo(EditKind kind, std::string form);
+    void pushUndo(EditKind kind) { pushUndo(kind, internalTextForm()); }
     void restore(const Snapshot& s);
     void undo();
     void redo();
@@ -514,6 +528,10 @@ private:
     /// The IME composition in progress (empty: none), and the caret in it as a byte offset.
     std::string preedit_;
     std::size_t preeditCursor_ = 0;
+    /// The form its result has when it replaces the whole text: the one of the composition's start.
+    std::string preeditForm_;
+    /// internalTextFormNow() when it ended. Another one now: what comes next is new text, not its result.
+    std::string preeditEndForm_;
     /// displayStops()' cache while composing, keyed on the display string itself.
     struct DisplayCache {
         const FontProvider* provider = nullptr;

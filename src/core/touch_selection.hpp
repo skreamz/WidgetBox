@@ -123,7 +123,8 @@ public:
     explicit EditBar(TouchSelection& owner);
 
     std::string_view typeName() const override { return "EditBar"; }
-    std::span<const std::string_view> itemLabels() const { return {labels_.data(), count_}; }
+    // The labels as they show now (Context::strings), good until the strings change.
+    std::span<const std::string_view> itemLabels() const;
     std::span<const Item> items() const { return {items_.data(), count_}; }
     // Item i's box, window layout units (valid once placed).
     Rect itemRect(std::size_t i) const { return i < count_ ? rects_[i] : Rect{}; }
@@ -144,10 +145,11 @@ private:
     // Replaces the items (no-op when unchanged).
     void setItems(std::span<const Item> items);
     std::size_t itemAt(Vec2 p) const;
+    std::string_view itemLabel(std::size_t i) const;  // read at each use: the table goes with setStrings
 
     TouchSelection* owner_;
     std::array<Item, kMaxItems> items_{};
-    std::array<std::string_view, kMaxItems> labels_{};
+    mutable std::array<std::string_view, kMaxItems> labels_{};  // itemLabels()'s answer
     std::array<Rect, kMaxItems> rects_{};
     std::size_t count_ = 0;
     static constexpr std::size_t npos = kMaxItems;

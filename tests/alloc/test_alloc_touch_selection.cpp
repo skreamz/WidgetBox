@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include <doctest/doctest.h>
 
@@ -16,6 +17,7 @@
 #include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
@@ -268,4 +270,31 @@ TEST_CASE("touches on widgets that want no hold arm nothing and allocate nothing
     CHECK(armed == 0);
     CHECK_FALSE(ctx.timeUntilNextTimer().has_value());
     CHECK(sink > 0);
+}
+
+// The edit bar reads its labels from Context::strings at each paint.
+TEST_CASE("a translated edit bar painted unchanged allocates nothing") {
+    for (const bool translated : {false, true}) {
+        CAPTURE(translated);
+        Rig rig;
+        if (translated) {
+            wb::Strings s;
+            for (const wb::StringId id : {wb::StringId::EditCut, wb::StringId::EditCopy, wb::StringId::EditPaste})
+                REQUIRE_FALSE(s.set(id, "a label that is too long for the small string buffer"));
+            rig.ctx.setStrings(std::move(s));
+        }
+        rig.hold(Rig::fieldCell(10));
+        rig.touch(A::Up, Rig::fieldCell(10));
+        REQUIRE(openBar(rig.win));
+        const auto step = [&] {
+            rig.ctx.requestRedraw();
+            rig.frame();
+        };
+        for (int i = 0; i < 120; ++i) step();  // the caret's blink included
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < 120; ++i) step();
+        const std::size_t after = wb::test::allocations();
+        CHECK(after - before == 0);
+        CHECK(openBar(rig.win));
+    }
 }

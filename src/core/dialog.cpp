@@ -15,8 +15,10 @@
 #include <vector>
 
 #include "animation_detail.hpp"
+#include "dialog_detail.hpp"
 #include "layout_detail.hpp"
-#include "number_detail.hpp"
+#include "number_text.hpp"
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
@@ -88,12 +90,60 @@ Dialog::Dialog(std::string title) : title_(std::move(title)) {
 
 Dialog::~Dialog() = default;
 
+bool Dialog::textsOutdated() const { return ownTexts_ && detail::textOutdated(textsFrom_, *this); }
+
+void Dialog::refreshOwnTexts() {
+    if (!ownTexts_) return;
+    detail::noteTable(textsFrom_, *this);
+    // Held: a model's signal in here may run user code that sets another table.
+    const std::shared_ptr<const Strings> strings = textsFrom_;
+    ownTexts_->refresh(strings ? *strings : detail::englishStrings());
+}
+
+void Dialog::stringsChanged() { refreshOwnTexts(); }
+
+detail::OwnTextList& detail::DialogTexts::of(Dialog& d) {
+    if (!d.ownTexts_) d.ownTexts_ = std::make_unique<OwnTextList>();
+    return *d.ownTexts_;
+}
+
+void detail::DialogTexts::title(Dialog& d, StringId id) {
+    // Not label(): only setTitle sets that, and an app may have given another.
+    of(d).add(d, [&d, id](const Strings& s) {
+        if (OwnText::isAppSet(d, OwnText::Text) || d.title_ == s.get(id)) return;
+        d.title_ = s.get(id);
+        d.invalidateLayout();
+        d.invalidatePaint();
+    });
+}
+
+Button& detail::DialogTexts::button(Dialog& d, std::string text, StringId own, int result, bool isDefault) {
+    const bool ours = text.empty();
+    Button& b = d.addButton(std::move(text), result, isDefault);
+    if (ours) of(d).text(b, own);
+    return b;
+}
+
+void detail::DialogTexts::startOwnSize(Dialog& d, Size size) {
+    d.setCardSize(size);
+    d.ownSize_ = true;
+}
+
+void detail::DialogTexts::fitOwnSize(Dialog& d, Size size) {
+    if (!d.ownSize_ || d.size_ == size) return;
+    // A card that the user moved keeps its corner: when it grows, afterLayout() pulls it back
+    // inside, as if the window had become smaller.
+    if (d.pos_ && d.size_ && size.w > d.size_->w) d.placedIn_.w = kInf;
+    d.size_ = size;
+}
+
 std::span<const std::string_view> Dialog::styleParts() const {
     static constexpr std::string_view kParts[] = {"card", "title", "grip"};
     return kParts;
 }
 
 Dialog& Dialog::setTitle(std::string t) {
+    detail::OwnText::appSet(*this, detail::OwnText::Text);
     if (t == title_) return *this;
     title_ = std::move(t);
     setLabel(title_);
@@ -130,6 +180,7 @@ Dialog& Dialog::setResizable(bool on) {
 }
 
 Dialog& Dialog::setCardSize(std::optional<Size> size) {
+    ownSize_ = false;  // also when it is the size the dialog has
     if (size == size_) return *this;
     size_ = size;
     invalidateLayout();
@@ -180,6 +231,7 @@ Dialog& Dialog::open() {
         throw std::logic_error("wb::Dialog: the dialog must be a child of its window's overlay");
     if (isOpen() || win->refusesPopup(*this) || removalPendingFor(*this) || !win->overlay().visible()) return *this;
     Context::DispatchGuard guard(*context());  // handlers below: removals wait
+    if (textsOutdated()) refreshOwnTexts();    // made before it was in a window
     const std::uint64_t gen = ++generation_;
     auto stillOurs = [&] {
         return generation_ == gen && !isOpen() && window() == win && parent() == &win->overlay() &&
@@ -340,7 +392,7 @@ bool Dialog::handleEvent(const Event& e) {
         if (!gesture_ && p->action == PointerAction::Down && p->button == 0 && holdsCapture(*p)) {
             const unsigned edges = resizable_ ? edgesAt(p->pos, p->type) : 0u;
             if (edges != 0 || (movable_ && onTitleBand(p->pos))) {
-                gesture_ = Gesture{p->type, p->pointerId, p->pos, card_, edges, pos_, size_};
+                gesture_ = Gesture{p->type, p->pointerId, p->pos, card_, edges, pos_, size_, ownSize_};
                 gesture_->active = edges != 0;  // a move waits for kDragThreshold
                 refreshCursor();
             }
@@ -463,6 +515,7 @@ void Dialog::dragTo(Vec2 pos) {
             n.h = std::clamp(bottom - s.y, lo.h, std::max(lo.h, hi.h));
         }
         size_ = Size{n.w, n.h};
+        ownSize_ = false;
     }
     pos_ = Vec2{n.x, n.y};
     placedIn_ = {b.w, b.h};
@@ -475,6 +528,7 @@ bool Dialog::cancelPointerGesture() {
     gesture_->cancelled = true;
     pos_ = gesture_->savedPos;
     size_ = gesture_->savedSize;
+    ownSize_ = gesture_->savedOwnSize;
     invalidateLayout();
     invalidatePaint();
     refreshCursor();
@@ -489,6 +543,7 @@ void Dialog::captureDropped(PointerType type, std::uint64_t pointerId) {
 }
 
 void Dialog::afterLayout() {
+    if (textsOutdated()) refreshOwnTexts();
     // The bounds shrank on an axis since the card was placed: keep it fully inside them on that
     // axis. Growth leaves the card where it is.
     const Rect b = bounds();
@@ -527,6 +582,7 @@ Size Dialog::measure(Size /*available*/) { return {0, 0}; }
 
 void Dialog::arrange(Rect r) {
     Widget::arrange(r);
+    if (textsOutdated()) requestAfterLayout();  // no texts change during a layout
     const Rect b = bounds();
     const Insets pad = cleanInsets(partStyle(0).padding);
     const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
@@ -615,25 +671,8 @@ void Dialog::paint(Painter& p) {
     if (overflow) p.popClip();
 }
 
-namespace {
-// The message dialogs' shared look (showMessage, confirm): `title`, a wrapping Label holding
-// `text`, then one button per entry, the one at `defaultIndex` the default. Returns the buttons.
-std::vector<Button*> buildMessage(Dialog& d, std::string text, std::vector<std::pair<std::string, int>> buttons,
-                                  std::size_t defaultIndex) {
-    d.add<Label>(std::move(text)).setWrap(true);
-    std::vector<Button*> made;
-    made.reserve(buttons.size());
-    for (std::size_t i = 0; i < buttons.size(); ++i)
-        made.push_back(&d.addButton(std::move(buttons[i].first), buttons[i].second, i == defaultIndex));
-    return made;
-}
-}  // namespace
-
-Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<std::pair<std::string, int>> buttons,
-                    std::function<void(int)> done) {
-    Dialog& d = w.overlay().add<Dialog>(std::move(title));
-    const std::size_t last = buttons.empty() ? 0 : buttons.size() - 1;
-    buildMessage(d, std::move(text), std::move(buttons), last);
+Dialog& detail::DialogTexts::openMessage(Window& w, Dialog& d, std::function<void(int)> done) {
+    refresh(d);
     d.onFinished([&d, onDone = std::move(done)](int r) {
         d.remove(Transition::Immediate);  // deferred (close() runs in a dispatch scope); a no-op while being removed
         if (onDone) onDone(r);
@@ -645,6 +684,35 @@ Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<
             if (const auto p = alive.lock()) (*p)->remove(Transition::Immediate);
         });
     return d;
+}
+
+Dialog& showMessage(Window& w, std::string title, std::string text, std::vector<std::pair<std::string, int>> buttons,
+                    std::function<void(int)> done) {
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    d.add<Label>(std::move(text)).setWrap(true);
+    for (std::size_t i = 0; i < buttons.size(); ++i)
+        d.addButton(std::move(buttons[i].first), buttons[i].second, i + 1 == buttons.size());
+    return detail::DialogTexts::openMessage(w, d, std::move(done));
+}
+
+Dialog& showMessage(Window& w, std::string title, std::string text) {
+    Dialog& d = w.overlay().add<Dialog>(std::move(title));
+    d.add<Label>(std::move(text)).setWrap(true);
+    detail::DialogTexts::button(d, {}, StringId::DialogOk, Dialog::Accepted, true);
+    return detail::DialogTexts::openMessage(w, d, {});
+}
+
+Dialog& detail::showOwnMessage(Window& w, StringId title, std::function<std::string(const Strings&)> text,
+                               const std::vector<std::pair<StringId, int>>& buttons, std::function<void(int)> done) {
+    Dialog& d = w.overlay().add<Dialog>();
+    DialogTexts::title(d, title);
+    Label& label = d.add<Label>(std::string{});
+    label.setWrap(true);
+    DialogTexts::of(d).add(label,
+                           [&label, make = std::move(text)](const Strings& s) { OwnText::text(label, make(s)); });
+    for (std::size_t i = 0; i < buttons.size(); ++i)
+        DialogTexts::button(d, {}, buttons[i].first, buttons[i].second, i + 1 == buttons.size());
+    return DialogTexts::openMessage(w, d, std::move(done));
 }
 
 // --- Input dialogs ----------------------------------------------------------------------------
@@ -686,12 +754,19 @@ Label& addError(Dialog& d) {
     return error;
 }
 
-// Shows `message` (nullopt: valid) on the field, the error line and the OK button.
-void showError(AskState& state, TextField& field, Label& error, Button& ok, std::optional<std::string> message) {
+// Shows `message` (nullopt: valid) on the field, the error line and the OK button. `reworded`: the
+// text was judged before, so what an app put in place of the message since then stays.
+void showError(AskState& state, TextField& field, Label& error, Button& ok, std::optional<std::string> message,
+               bool reworded = false) {
     state.valid = !message;
     ok.setEnabled(state.valid);
-    field.setInvalidReason(message.value_or(std::string{}));
-    error.setText(std::move(message).value_or(std::string{}));
+    using Own = detail::OwnText;
+    if (!reworded) {
+        Own::reclaim(field, Own::Reason);
+        Own::reclaim(error, Own::Text);
+    }
+    Own::reason(field, message.value_or(std::string{}));
+    Own::text(error, std::move(message).value_or(std::string{}));
 }
 
 // showMessage's lifetime: the first `finished` answers (at most once) and removes the dialog
@@ -721,6 +796,20 @@ void openOrDrop(Window& w, Dialog& d, Widget& field) {
     });
 }
 
+// askText's field: asks the app's check again in another language, for a message that shows.
+class AskTextField final : public TextField {
+public:
+    using TextField::TextField;
+
+    std::function<void()> recheck;
+
+protected:
+    void stringsChanged() override {
+        TextField::stringsChanged();
+        if (recheck) recheck();
+    }
+};
+
 // askNumber's field: Escape always reaches the dialog (one Escape cancels, a typed entry
 // included), Enter does nothing while the text is invalid (no commit clamps it), and a text
 // change the field makes itself (a blur's commit or revert, with no `changed`) is checked again.
@@ -728,9 +817,11 @@ class AskNumberField final : public NumberField {
 public:
     using NumberField::NumberField;
 
-    std::function<void()> check;  ///< checks text() and records it in checked
-    std::string checked;          ///< the text check() last saw
-    bool blocked = false;         ///< the text is invalid: Enter does nothing
+    std::function<void(bool reworded)> check;  ///< checks text() and records it in checked
+    std::string checked;                       ///< the text check() last saw
+    std::string checkedPoint;                  ///< the region's decimal separator then: it decides what the text means
+    std::function<void()> reword;              ///< says again what is wrong, when the words are the library's
+    bool blocked = false;                      ///< the text is invalid: Enter does nothing
 
     bool handleEvent(const Event& e) override {
         if (const auto* k = std::get_if<KeyEvent>(&e); k && k->down && !composing()) {
@@ -746,7 +837,21 @@ public:
 protected:
     void afterLayout() override {
         NumberField::afterLayout();
-        if (check && text() != checked) check();
+        checkAgain();
+    }
+    void stringsChanged() override {
+        NumberField::stringsChanged();
+        if (checkAgain()) return;
+        if (reword) reword();
+        else if (blocked) check(true);  // the app's words, which only its check can say again
+    }
+
+private:
+    // Whether the text, or what it means, was new.
+    bool checkAgain() {
+        if (!check || (text() == checked && checkedPoint == detail::regionOf(*this).decimalSeparator)) return false;
+        check(false);
+        return true;
     }
 };
 
@@ -766,12 +871,24 @@ private:
     std::size_t count_;
 };
 
-std::string rangeMessage(double lo, double hi) {
+// What is wrong with an entry that is not a number (no value) or lies outside the range.
+std::string numberMessage(const Strings& strings, const std::optional<double>& value, double lo, double hi,
+                          std::string_view point) {
+    if (!value) return strings.get(StringId::DialogNotANumber);
+    const std::string min = detail::showDecimal(lo, 9, point), max = detail::showDecimal(hi, 9, point);
     const bool hasLo = std::isfinite(lo), hasHi = std::isfinite(hi);
-    if (hasLo && hasHi)
-        return "Enter a number from " + detail::formatDecimal(lo, 9) + " to " + detail::formatDecimal(hi, 9);
-    if (hasLo) return "Enter a number of at least " + detail::formatDecimal(lo, 9);
-    return "Enter a number of at most " + detail::formatDecimal(hi, 9);
+    const StringId id = hasLo && hasHi ? StringId::DialogNumberRange
+                        : hasLo        ? StringId::DialogNumberAtLeast
+                                       : StringId::DialogNumberAtMost;
+    return strings.format(id, {{"min", min}, {"max", max}});
+}
+
+// The two buttons of an input dialog: cancel, then OK, which it returns.
+Button& addAnswerButtons(Dialog& d, InputOptions& options) {
+    detail::DialogTexts::button(d, std::move(options.cancelText), StringId::DialogCancel, Dialog::Rejected);
+    Button& ok = detail::DialogTexts::button(d, std::move(options.okText), StringId::DialogOk, Dialog::Accepted, true);
+    detail::DialogTexts::refresh(d);
+    return ok;
 }
 
 }  // namespace
@@ -780,20 +897,22 @@ Dialog& askText(Window& w, std::string title, std::string label, std::string ini
                 std::function<void(std::optional<std::string>)> done, InputOptions options) {
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
     addPrompt(d, label);
-    TextField& field = d.add<TextField>(std::move(initial));
+    AskTextField& field = d.add<AskTextField>(std::move(initial));
     field.setLabel(std::move(label));
     field.setMaxLength(options.maxLength);
     if (options.filter) field.setInputFilter(std::move(options.filter));
     field.selectAll();
     Label& error = addError(d);
-    d.addButton(std::move(options.cancelText), Dialog::Rejected);
-    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
+    Button& ok = addAnswerButtons(d, options);
     auto state = std::make_shared<AskState>();
-    auto check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
-        showError(*state, field, error, ok, validate ? validate(field.text()) : std::nullopt);
+    auto check = [state, &field, &error, &ok, validate = std::move(options.validate)](bool reworded) {
+        showError(*state, field, error, ok, validate ? validate(field.text()) : std::nullopt, reworded);
     };
-    check();
-    field.onChange([check](const std::string&) { check(); });
+    check(false);
+    field.onChange([check](const std::string&) { check(false); });
+    field.recheck = [state, check] {
+        if (!state->valid) check(true);
+    };
     // The field consumes Enter (Dialog leaves it to the field): it accepts here, while valid.
     field.onSubmit([state, &d](const std::string&) {
         if (state->valid) d.accept();
@@ -818,28 +937,36 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
     field.setMaxLength(options.maxLength);  // options.filter is not used: NumberField has its own
     field.selectAll();
     Label& error = addError(d);
-    d.addButton(std::move(options.cancelText), Dialog::Rejected);
-    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
+    Button& ok = addAnswerButtons(d, options);
     auto state = std::make_shared<AskState>();
     // The shown value is always acceptable (its text may round past a bound: max 99.9999 shows
     // "100"); a typed entry must evaluate inside the range, then pass validate.
-    field.check = [state, &field, &error, &ok, validate = std::move(options.validate)] {
+    field.check = [state, &field, &error, &ok, validate = std::move(options.validate)](bool reworded) {
         const std::string& t = field.text();
         field.checked = t;
+        field.checkedPoint = detail::regionOf(field).decimalSeparator;
+        field.reword = nullptr;
         std::optional<std::string> message;
-        if (t != detail::formatDecimal(field.value(), field.decimals())) {
-            const std::optional<double> v = detail::evaluateExpression(t);
-            if (!v)
-                message = "Enter a number";
-            else if (*v < field.minimum() || *v > field.maximum())
-                message = rangeMessage(field.minimum(), field.maximum());
+        if (detail::NumberText::entry(field)) {
+            const std::optional<double> v = detail::NumberText::evaluate(field);
+            if (!v || *v < field.minimum() || *v > field.maximum()) {
+                const auto say = [&field, v] {
+                    return numberMessage(detail::stringsOf(field), v, field.minimum(), field.maximum(),
+                                         detail::regionOf(field).decimalSeparator);
+                };
+                message = say();
+                field.reword = [&field, &error, say] {
+                    detail::OwnText::reason(field, say());
+                    detail::OwnText::text(error, say());
+                };
+            }
         }
         if (!message && validate) message = validate(t);
         field.blocked = message.has_value();
-        showError(*state, field, error, ok, std::move(message));
+        showError(*state, field, error, ok, std::move(message), reworded);
     };
-    field.check();
-    field.onChange([&field](const std::string&) { field.check(); });
+    field.check(false);
+    field.onChange([&field](const std::string&) { field.check(false); });
     // Enter commits the entry first (NumberField), then submits.
     field.onSubmit([state, &d](const std::string&) {
         if (state->valid) d.accept();
@@ -848,7 +975,8 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
         std::optional<double> v;
         if (r == Dialog::Accepted && state->valid) {
             // A typed entry is applied as the field would commit it (rounded and clamped).
-            if (field.text() != detail::formatDecimal(field.value(), field.decimals())) field.setText(field.text());
+            if (detail::NumberText::entry(field))
+                if (const std::optional<double> typed = detail::NumberText::evaluate(field)) field.setValue(*typed);
             v = field.value();
         }
         if (onDone) onDone(v);
@@ -873,8 +1001,7 @@ Dialog& askChoice(Window& w, std::string title, std::string label, std::vector<s
         list.setCurrent(initial);
         list.scrollToIndex(initial);
     }
-    d.addButton(std::move(options.cancelText), Dialog::Rejected);
-    Button& ok = d.addButton(std::move(options.okText), Dialog::Accepted, true);
+    Button& ok = addAnswerButtons(d, options);
     auto check = [&list, &ok] { ok.setEnabled(!list.selection().empty()); };
     check();
     list.onSelectionChanged(check);
@@ -902,15 +1029,15 @@ Dialog& confirm(Window& w, std::string title, std::string text, std::function<vo
                 std::string noText, ConfirmDefault def) {
     // showMessage's look, with the default on either button (the no button stays first).
     Dialog& d = w.overlay().add<Dialog>(std::move(title));
-    const std::vector<Button*> b =
-        buildMessage(d, std::move(text), {{std::move(noText), Dialog::Rejected}, {std::move(yesText), Dialog::Accepted}},
-                     def == ConfirmDefault::No ? 0 : 1);
-    Button& no = *b[0];
-    Button& yes = *b[1];
+    d.add<Label>(std::move(text)).setWrap(true);
+    const bool noDefault = def == ConfirmDefault::No;
+    Button& no = detail::DialogTexts::button(d, std::move(noText), StringId::DialogCancel, Dialog::Rejected, noDefault);
+    Button& yes = detail::DialogTexts::button(d, std::move(yesText), StringId::DialogOk, Dialog::Accepted, !noDefault);
+    detail::DialogTexts::refresh(d);
     answerOnce(d, [onDone = std::move(done)](int r) {
         if (onDone) onDone(r == Dialog::Accepted);
     });
-    openOrDrop(w, d, def == ConfirmDefault::No ? no : yes);
+    openOrDrop(w, d, noDefault ? no : yes);
     return d;
 }
 

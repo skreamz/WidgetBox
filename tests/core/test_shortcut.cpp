@@ -1,8 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <string>
+
 #include "widgetbox/context.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/shortcut.hpp"
+#include "widgetbox/strings.hpp"
 
 namespace {
 std::string txt(const char* s, bool apple) { return wb::Shortcut::parse(s)->text(apple); }
@@ -125,4 +128,31 @@ TEST_CASE("Shortcut keys: Back, Unknown and a text round trip for every key") {
     CHECK(wb::Shortcut::parse("Ins") == wb::Shortcut::parse("Insert"));
     CHECK(wb::Shortcut::parse("PgDn") == wb::Shortcut::parse("PageDown"));
     CHECK(txt("Shift+S", true) == "\u21E7S");
+}
+
+TEST_CASE("shortcut names are translated for display only") {
+    wb::Strings german;
+    CHECK_FALSE(german.set(wb::StringId::KeyCtrl, "Strg"));
+    CHECK_FALSE(german.set(wb::StringId::KeyShift, "Umschalt"));
+    CHECK_FALSE(german.set(wb::StringId::KeyDelete, "Entf"));
+    CHECK_FALSE(german.set(wb::StringId::KeyUnknown, "Unbekannt"));
+    const auto text = [&](const char* s, bool apple) { return wb::Shortcut::parse(s)->text(apple, german); };
+    CHECK(text("Ctrl+S", false) == "Strg+S");
+    CHECK(text("Primary+Shift+Delete", false) == "Strg+Umschalt+Entf");
+    CHECK(text("Alt+F5", false) == "Alt+F5");
+    CHECK(text("Ctrl+Shift+Delete", true) == "\u2303\u21E7Entf");
+    CHECK(text("Primary+S", true) == "\u2318S");
+    CHECK(wb::Shortcut{}.text(false, german) == "Unbekannt");
+    CHECK(wb::Shortcut{}.text(false) == "Unknown");
+
+    // Every key: text(apple) stays English and parses back, and is what an English table gives.
+    for (int k = 0; k <= 200; ++k) {
+        const wb::Shortcut s{.key = static_cast<wb::Key>(k), .alt = true, .shift = true, .super = true};
+        const std::string english = s.text(false);
+        CAPTURE(english);
+        CHECK(s.text(false, wb::Strings{}) == english);
+        CHECK(s.text(true, wb::Strings{}) == s.text(true));
+        if (english.ends_with("Unknown")) continue;
+        CHECK(wb::Shortcut::parse(english) == s);
+    }
 }

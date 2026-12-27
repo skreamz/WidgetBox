@@ -13,7 +13,7 @@ using K = PromptGlyph::Kind;
 PromptGlyph text(std::string_view t, bool pill = false) { return {K::Text, t, pill, GamepadButton::A}; }
 PromptGlyph shape(K k) { return {k, {}, false, GamepadButton::A}; }
 
-PromptGlyph xboxGlyph(GamepadButton b) {
+PromptGlyph xboxGlyph(const Strings& str, GamepadButton b) {
     switch (b) {
     case GamepadButton::A: return text("A");
     case GamepadButton::B: return text("B");
@@ -25,16 +25,16 @@ PromptGlyph xboxGlyph(GamepadButton b) {
     case GamepadButton::RightTrigger: return text("RT", true);
     case GamepadButton::LeftStick: return text("LS", true);
     case GamepadButton::RightStick: return text("RS", true);
-    case GamepadButton::Start: return text("Menu", true);
-    case GamepadButton::Back: return text("View", true);
-    case GamepadButton::Guide: return text("Guide", true);
-    case GamepadButton::Misc: return text("Share", true);
-    case GamepadButton::Touchpad: return text("Pad", true);
+    case GamepadButton::Start: return text(str.get(StringId::PromptXboxMenu), true);
+    case GamepadButton::Back: return text(str.get(StringId::PromptXboxView), true);
+    case GamepadButton::Guide: return text(str.get(StringId::PromptXboxGuide), true);
+    case GamepadButton::Misc: return text(str.get(StringId::PromptXboxShare), true);
+    case GamepadButton::Touchpad: return text(str.get(StringId::PromptTouchpad), true);
     default: return {K::Dpad, {}, false, b};
     }
 }
 
-PromptGlyph playStationGlyph(GamepadButton b) {
+PromptGlyph playStationGlyph(const Strings& str, GamepadButton b) {
     switch (b) {
     case GamepadButton::A: return shape(K::Cross);
     case GamepadButton::B: return shape(K::Circle);
@@ -46,17 +46,17 @@ PromptGlyph playStationGlyph(GamepadButton b) {
     case GamepadButton::RightTrigger: return text("R2", true);
     case GamepadButton::LeftStick: return text("L3", true);
     case GamepadButton::RightStick: return text("R3", true);
-    case GamepadButton::Start: return text("Options", true);
-    case GamepadButton::Back: return text("Share", true);
+    case GamepadButton::Start: return text(str.get(StringId::PromptPlayStationOptions), true);
+    case GamepadButton::Back: return text(str.get(StringId::PromptPlayStationShare), true);
     case GamepadButton::Guide: return text("PS", true);
-    case GamepadButton::Misc: return text("Mic", true);
-    case GamepadButton::Touchpad: return text("Pad", true);
+    case GamepadButton::Misc: return text(str.get(StringId::PromptPlayStationMic), true);
+    case GamepadButton::Touchpad: return text(str.get(StringId::PromptTouchpad), true);
     default: return {K::Dpad, {}, false, b};
     }
 }
 
 // Positional: the south button reads "B" and the east one "A".
-PromptGlyph nintendoGlyph(GamepadButton b) {
+PromptGlyph nintendoGlyph(const Strings& str, GamepadButton b) {
     switch (b) {
     case GamepadButton::A: return text("B");
     case GamepadButton::B: return text("A");
@@ -70,19 +70,19 @@ PromptGlyph nintendoGlyph(GamepadButton b) {
     case GamepadButton::RightStick: return text("RS", true);
     case GamepadButton::Start: return text("+", true);
     case GamepadButton::Back: return text("-", true);
-    case GamepadButton::Guide: return text("Home", true);
-    case GamepadButton::Misc: return text("Capture", true);
-    case GamepadButton::Touchpad: return text("Pad", true);
+    case GamepadButton::Guide: return text(str.get(StringId::PromptNintendoHome), true);
+    case GamepadButton::Misc: return text(str.get(StringId::PromptNintendoCapture), true);
+    case GamepadButton::Touchpad: return text(str.get(StringId::PromptTouchpad), true);
     default: return {K::Dpad, {}, false, b};
     }
 }
 }  // namespace
 
-PromptGlyph promptGlyph(InputFamily family, GamepadButton button) {
+PromptGlyph promptGlyph(const Strings& strings, InputFamily family, GamepadButton button) {
     switch (family) {
-    case InputFamily::PlayStation: return playStationGlyph(button);
-    case InputFamily::Nintendo: return nintendoGlyph(button);
-    default: return xboxGlyph(button);
+    case InputFamily::PlayStation: return playStationGlyph(strings, button);
+    case InputFamily::Nintendo: return nintendoGlyph(strings, button);
+    default: return xboxGlyph(strings, button);
     }
 }
 
@@ -143,28 +143,28 @@ void paintPromptShape(Painter& p, const ThemeTokens& tk, Rect box, const PromptG
 namespace {
 constexpr float kPillPadEm = 0.7f;  // text padding in a pill or keycap, in icon heights
 
-const char* shapeName(PromptGlyph::Kind k) {
+// The name of a glyph that is drawn, for screen readers.
+StringId shapeName(PromptGlyph::Kind k) {
     switch (k) {
-    case K::Cross: return "Cross";
-    case K::Circle: return "Circle";
-    case K::Square: return "Square";
-    case K::Triangle: return "Triangle";
-    default: return "";
+    case K::Circle: return StringId::PromptCircle;
+    case K::Square: return StringId::PromptSquare;
+    case K::Triangle: return StringId::PromptTriangle;
+    default: return StringId::PromptCross;
     }
 }
 
-const char* dpadName(GamepadButton b) {
+StringId dpadName(GamepadButton b) {
     switch (b) {
-    case GamepadButton::DPadUp: return "D-pad Up";
-    case GamepadButton::DPadDown: return "D-pad Down";
-    case GamepadButton::DPadLeft: return "D-pad Left";
-    default: return "D-pad Right";
+    case GamepadButton::DPadUp: return StringId::PromptDpadUp;
+    case GamepadButton::DPadDown: return StringId::PromptDpadDown;
+    case GamepadButton::DPadLeft: return StringId::PromptDpadLeft;
+    default: return StringId::PromptDpadRight;
     }
 }
 }  // namespace
 
-PromptShown resolvePrompt(const Theme& th, InputFamily family, const std::optional<GamepadButton>& button,
-                          const std::optional<Shortcut>& key) {
+PromptShown resolvePrompt(const Theme& th, const Strings& strings, InputFamily family,
+                          const std::optional<GamepadButton>& button, const std::optional<Shortcut>& key) {
     PromptShown s;
     s.family = family;
     using SK = PromptShown::Kind;
@@ -192,7 +192,7 @@ PromptShown resolvePrompt(const Theme& th, InputFamily family, const std::option
             s.icon = icon;
         } else {
             s.kind = SK::Glyph;
-            s.glyph = promptGlyph(family, *button);
+            s.glyph = promptGlyph(strings, family, *button);
         }
         break;
     }
@@ -233,13 +233,13 @@ void paintPromptIcon(Painter& p, const Widget& w, const Style& font, const Promp
     }
 }
 
-void promptButtonName(InputFamily family, GamepadButton b, std::string& out) {
+void promptButtonName(const Strings& strings, InputFamily family, GamepadButton b, std::string& out) {
     const InputFamily f =
         family == InputFamily::KeyboardMouse || family == InputFamily::Touch ? InputFamily::Gamepad : family;
-    const PromptGlyph g = promptGlyph(f, b);
+    const PromptGlyph g = promptGlyph(strings, f, b);
     if (g.kind == K::Text) out.assign(g.text);
-    else if (g.kind == K::Dpad) out.assign(dpadName(b));
-    else out.assign(shapeName(g.kind));
+    else if (g.kind == K::Dpad) out.assign(strings.get(dpadName(b)));
+    else out.assign(strings.get(shapeName(g.kind)));
 }
 
 }  // namespace wb::detail

@@ -15,6 +15,8 @@
 
 #include "animation_detail.hpp"
 #include "focus_nav.hpp"
+#include "own_text.hpp"
+#include "prompt_glyphs.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -560,7 +562,22 @@ Widget& Widget::setContextMenu(Menu* m) {
     return *this;
 }
 
+const std::string& Widget::tooltip() const {
+    if (const RichText* r = richTooltip(); r && detail::textOutdated(tooltipExtras_->madeFrom, *this)) {
+        tooltip_ = detail::plainText(*r, detail::stringsOf(*this));
+        detail::noteTable(tooltipExtras_->madeFrom, *this);
+    }
+    return tooltip_;
+}
+
+void Widget::setLabel(std::string l) {
+    detail::OwnText::appSet(*this, detail::OwnText::SpokenLabel);
+    label_ = std::move(l);
+    invalidatePaint();
+}
+
 Widget& Widget::setTooltip(std::string text) {
+    detail::OwnText::appSet(*this, detail::OwnText::Tooltip);
     if (text == tooltip_ && !richTooltip()) return *this;
     tooltip_ = std::move(text);
     if (tooltipExtras_) tooltipExtras_->rich.reset();
@@ -570,9 +587,11 @@ Widget& Widget::setTooltip(std::string text) {
 
 Widget& Widget::setTooltip(RichText text) {
     if (text.items.empty()) return setTooltip(std::string{});
+    detail::OwnText::appSet(*this, detail::OwnText::Tooltip);
     if (const RichText* r = richTooltip(); r && *r == text) return *this;
     if (!tooltipExtras_) tooltipExtras_ = std::make_unique<TooltipExtras>();
-    tooltip_ = text.plainText();
+    tooltip_ = detail::plainText(text, detail::stringsOf(*this));
+    detail::noteTable(tooltipExtras_->madeFrom, *this);
     tooltipExtras_->rich = std::move(text);
     ownTooltipChanged();
     return *this;
@@ -641,11 +660,10 @@ void Widget::ownTooltipChanged() {
 }
 
 void Widget::tooltipSpotsChanged() {
-    if (!window_ || !window_->tooltipSpot_ || window_->tooltipSpot_->text.empty()) return;
+    if (!window_) return;
     for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
         if (x == this) {
-            window_->hideHoverTooltip();
-            window_->tooltipSpotStale_ = true;
+            window_->dropTooltipSpot();
             return;
         }
 }
@@ -992,14 +1010,15 @@ void Widget::setTheme(std::shared_ptr<const Theme> t) {
     markThemeChanged();
 }
 
+void Widget::markTree(bool Widget::* due) {
+    this->*due = true;
+    for (const std::unique_ptr<Widget>& c : children_) c->markTree(due);
+}
+
 void Widget::markThemeChanged(bool signal) {
     Context* c = context();
     if (!c || !window_) return;
-    auto mark = [](auto& self, Widget& w) -> void {
-        w.themeChangeDue_ = true;
-        for (auto& ch : w.children_) self(self, *ch);
-    };
-    mark(mark, *this);
+    markTree(&Widget::themeChangeDue_);
     c->themeWidgetsPending_ = true;
     if (signal) c->themeSignalPending_ = true;
 }

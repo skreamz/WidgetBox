@@ -47,9 +47,15 @@ int AccessSnapshot::hitTest(int xPx, int yPx) const {
     return -1;
 }
 
+const std::shared_ptr<const Strings>& englishTable() {
+    static const std::shared_ptr<const Strings> table = std::make_shared<const Strings>();
+    return table;
+}
+
 std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w, float dpiScale,
-                                                    AccessIdMap& ids) {
+                                                    AccessIdMap& ids, std::shared_ptr<const Strings> strings) {
     auto snap = std::make_shared<AccessSnapshot>();
+    if (strings) snap->strings = std::move(strings);
     ids.beginPass();
     if (const AccessNode* root = tree.root(w)) {
         struct Pending {
@@ -136,7 +142,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     for (std::size_t i = 0; i < std::size(kStateFlags); ++i)
         if (n.info.states.*kStateFlags[i]) flags |= 1u << i;
     const AccessRole r = n.info.role;
-    if (r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton) flags |= af::kEditableText;
+    if (androidEditableText(r)) flags |= af::kEditableText;
     if (r == AccessRole::Image) flags |= af::kImage;
     if (r == AccessRole::ColumnHeader) flags |= af::kHeader;
     if (n.info.range) flags |= af::kRange;
@@ -223,7 +229,7 @@ void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std:
             float scale = ctx.userScale();
             for (Window* win : ctx.windows())
                 if (win->id() == w) scale *= win->dpiScale();
-            built.emplace_back(w, buildSnapshot(tree, w, scale, ids_[w]));
+            built.emplace_back(w, buildSnapshot(tree, w, scale, ids_[w], ctx.sharedStrings()));
         }
         std::erase_if(ids_, [&](const auto& entry) {
             return std::find(live.begin(), live.end(), entry.first) == live.end();

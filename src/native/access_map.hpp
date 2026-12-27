@@ -17,6 +17,7 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/detail/access_binding.hpp>
+#include <widgetbox/strings.hpp>
 
 namespace wb::native::detail {
 
@@ -38,10 +39,10 @@ inline constexpr std::uint32_t kCollapse = 0x80000;
 inline constexpr std::uint32_t kDismiss = 0x100000;
 inline constexpr std::uint32_t kSetText = 0x200000;
 // Not Android's: Refresh has no standard action, so it is a custom AccessibilityAction labelled
-// "Refresh" whose id is this bit (unused by the legacy ACTION_* bits, and no resource id, so it
+// AccessActionRefresh ("Refresh") whose id is this bit (unused by the legacy ACTION_* bits, and no resource id, so it
 // meets no standard action's id). WidgetBoxAccessibility.java adds it from this bit.
 inline constexpr std::uint32_t kRefresh = 0x40000000;
-// Edit, likewise: a custom action labelled "Edit".
+// Edit, likewise: a custom action labelled AccessActionEdit ("Edit").
 inline constexpr std::uint32_t kEdit = 0x20000000;
 }  // namespace android_action
 
@@ -75,6 +76,17 @@ using wb::detail::shownTextActions;
 //   actions). ACCESSIBILITY_FOCUS and CLEAR_ACCESSIBILITY_FOCUS are not included: the provider
 //   (Java) adds and handles them itself.
 std::uint32_t androidActions(const AccessActions& a);
+// The label of an action that is not Android's (kRefresh, kEdit), null for any other. It is in
+// `strings`.
+const std::string* androidActionLabel(int action, const Strings& strings);
+
+// Whether the role is editable text on Android (android_flag::kEditableText): the node's text is
+// its value.
+bool androidEditableText(AccessRole role);
+
+// AccessibilityNodeInfo.setHintText's text: the description; for a node with editable text
+// (androidEditableText) the name, with the description after it. Empty: no hint.
+std::string androidHintText(const AccessInfo& info, const Strings& strings);
 
 // The AccessAction of an ACTION_* value, nullopt for one without (ACCESSIBILITY_FOCUS, COPY, ...).
 // SCROLL_FORWARD gives ScrollForward and SCROLL_BACKWARD ScrollBackward; the overload below
@@ -133,12 +145,12 @@ std::optional<AccessAction> iosActivateAction(const AccessActions& a);
 
 // accessibilityValue's text: info.value, else, for a node with a range and no value text (a
 // progress bar described by its range only), the range's place as a whole percentage "NN%" of
-// floatSafeRange(range) (0% when max == min), else empty (no value).
-std::string iosValueText(const AccessInfo& info);
+// floatSafeRange(range) (0% when max == min), written as ValuePercent, else empty (no value).
+std::string iosValueText(const AccessInfo& info, const Strings& strings);
 // accessibilityHint's text: info.description, with ", invalid" after it for a node with
 // states.invalid (iOS has no invalid trait): "Not a date, invalid", or "invalid" alone when there
 // is no description. Empty: no hint.
-std::string iosHintText(const AccessInfo& info);
+std::string iosHintText(const AccessInfo& info, const Strings& strings);
 
 // UIAccessibilityScrollDirection's values.
 namespace ios_scroll {
@@ -184,17 +196,18 @@ struct ElementAction {
 std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element);
 
 // The UIAccessibilityCustomActions of a node with actions `a`: Expand "Expand", Collapse
-// "Collapse", ShowMenu "Menu", Refresh "Refresh" and Edit "Edit", in that order, those it has.
+// "Collapse", ShowMenu "Menu", Refresh "Refresh" and Edit "Edit", in that order, those it has, each
+// named by its text in `strings` (AccessActionExpand...). A name is a view into `strings`: copy it.
 struct IosCustomAction {
     AccessAction action;
     std::string_view name;
 };
-std::vector<IosCustomAction> iosCustomActions(const AccessActions& a);
+std::vector<IosCustomAction> iosCustomActions(const AccessActions& a, const Strings& strings);
 // An element's custom actions with where each goes: the node's own (iosCustomActions, its own
 // node the target), then those of each collapsed-container ancestor up to the window root,
 // nearest first (a container is no element, so its Menu, Expand and Collapse would otherwise be
 // unreachable: a list's context menu above its rows). An ancestor's are named "<its name>: Menu"
-// (and so on), or plainly when it has no name; their target is the ancestor. Empty when `node`
+// (and so on; AccessActionOf), or plainly when it has no name; their target is the ancestor. Empty when `node`
 // is not found.
 struct IosCustomActionTarget {
     AccessAction action;
@@ -202,8 +215,10 @@ struct IosCustomActionTarget {
     std::string name;
     bool operator==(const IosCustomActionTarget&) const = default;
 };
-std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup);
-std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node);
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessNodeId node, const AccessLookup& lookup,
+                                                          const Strings& strings);
+std::vector<IosCustomActionTarget> iosCustomActionTargets(AccessTree& tree, AccessNodeId node,
+                                                          const Strings& strings);
 
 // A node rect (window layout units, AccessNode::rect) in the view's points, before
 // UIAccessibilityConvertFrameToScreenCoordinates: each component times userScale. On iOS the

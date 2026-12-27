@@ -10,6 +10,7 @@
 #include <numbers>
 #include <utility>
 
+#include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -50,7 +51,27 @@ double wrap180(double d) {
 
 }  // namespace
 
-Compass::Compass() : labels_{"N", "NE", "E", "SE", "S", "SW", "W", "NW"} {}
+namespace {
+constexpr std::array<StringId, 8> kLetters{
+    StringId::CompassNorth, StringId::CompassNorthEast, StringId::CompassEast, StringId::CompassSouthEast,
+    StringId::CompassSouth, StringId::CompassSouthWest, StringId::CompassWest, StringId::CompassNorthWest};
+}  // namespace
+
+Compass::Compass() {
+    for (std::size_t i = 0; i < labels_.size(); ++i) labels_[i] = Strings::english(kLetters[i]);
+}
+
+const std::array<std::string, 8>& Compass::labels() const {
+    if (!labelsSet_ && detail::textOutdated(labelsFrom_, *this)) {
+        const Strings& strings = detail::stringsOf(*this);
+        for (std::size_t i = 0; i < labels_.size(); ++i) labels_[i] = strings.get(kLetters[i]);
+        detail::noteTable(labelsFrom_, *this);
+    }
+    return labels_;
+}
+
+// A caller may still hold what labels() returned.
+void Compass::stringsChanged() { labels(); }
 
 Compass& Compass::setHeading(float degrees) {
     if (!std::isfinite(degrees)) return *this;
@@ -81,6 +102,7 @@ Compass& Compass::setTickStep(float degrees) {
 }
 
 Compass& Compass::setLabels(std::array<std::string, 8> labels) {
+    labelsSet_ = true;  // also when they are the ones shown: from here on they stay
     if (labels == labels_) return *this;
     labels_ = std::move(labels);
     invalidatePaint();
@@ -175,6 +197,7 @@ void Compass::paintContent(Painter& p) {
     const Style& ls = partStyle(kLabelSlot - 1);
     Context* ctx = context();
     std::array<std::shared_ptr<const GlyphRun>, 8> runs;
+    const std::array<std::string, 8>& letters = labels();
     // The label part's font; its family, else the widget's (its style's, else the theme's).
     FontKey font = detail::fontKeyOf(*this, ls);
     if (ls.fontFamily.empty()) font.family = detail::fontFamilyOf(*this);
@@ -182,9 +205,9 @@ void Compass::paintContent(Painter& p) {
     if (ctx && detail::drawsText(ls, ls.foreground) && ls.fontSize > 0) {
         TextCache& cache = ctx->textCache();
         FontProvider& fonts = ctx->fonts();
-        for (std::size_t i = 0; i < labels_.size(); ++i)
-            if (!labels_[i].empty() && !std::isnan(offsetOf(45.0 * static_cast<double>(i))))
-                runs[i] = cache.shape(fonts, labels_[i], font, ls.fontSize, p.scale(), o);
+        for (std::size_t i = 0; i < letters.size(); ++i)
+            if (!letters[i].empty() && !std::isnan(offsetOf(45.0 * static_cast<double>(i))))
+                runs[i] = cache.shape(fonts, letters[i], font, ls.fontSize, p.scale(), o);
     }
     // A major tick's height: 70%, capped under its label so it never runs into the glyphs.
     auto majorHeight = [&runs, &content, majorH](std::size_t i) {
@@ -215,7 +238,7 @@ void Compass::paintContent(Painter& p) {
         const GlyphRun& run = *runs[i];
         const auto x = static_cast<float>(cx + offsetOf(45.0 * static_cast<double>(i)) * perDegree);
         const float y = std::max(content.y, bottom - majorHeight(i) - run.size.h);
-        detail::drawDecoratedRun(p, *ctx, ls, {labels_[i], font, ls.fontSize, o}, run, {x - run.size.w * 0.5f, y},
+        detail::drawDecoratedRun(p, *ctx, ls, {letters[i], font, ls.fontSize, o}, run, {x - run.size.w * 0.5f, y},
                                  ls.foreground);
     }
     // 3. Markers, in insertion order.
@@ -258,8 +281,8 @@ void Compass::paintContent(Painter& p) {
 void Compass::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.role = AccessRole::Text;
-    if (out.name.empty()) out.name.assign("Compass");
-    detail::headingText(out.value, heading_);
+    if (out.name.empty()) out.name = detail::stringsOf(*this).get(StringId::CompassName);
+    detail::headingText(out.value, detail::stringsOf(*this), heading_);
 }
 
 }  // namespace wb

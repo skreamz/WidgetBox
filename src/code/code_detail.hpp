@@ -17,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/code/language_service.hpp"
 #include "widgetbox/code/snippet.hpp"
@@ -26,6 +27,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/signal.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_edit_hooks.hpp"
@@ -59,10 +61,24 @@ Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
 // the message alone (code_diagnostics.cpp).
 std::string diagnosticText(const Diagnostic& d);
 
+// A popup of the editor. Unnamed by the app it speaks the library's text `name`, and not its anchor's
+// name as other popups do: that would describe the whole document on each re-describe.
+class NamedPopup : public Popup {
+public:
+    explicit NamedPopup(StringId name) : name_(name) {}
+
+protected:
+    void describeAccessibility(AccessInfo& out) const override;
+
+private:
+    StringId name_;
+};
+
 // The hover card: a Popup that reports when the pointer enters or leaves it (onPointer), so the
 // editor keeps it open while the pointer is over it. onPointer runs no host code.
-class HoverCard final : public Popup {
+class HoverCard final : public NamedPopup {
 public:
+    HoverCard() : NamedPopup(StringId::CodeHoverName) {}
     std::function<void(bool)> onPointer;
     bool pointerOver() const { return over_; }
 

@@ -111,11 +111,11 @@ A focused field is an ordinary text field.
   - When the result differs from the value, it is one session.
   - Text that does not evaluate reverts with no signal. That includes an empty entry, a division by zero, a non-finite result and nesting past 64 levels.
 - **Escape:** reverts an edited entry and is consumed. Otherwise it bubbles, so a dialog closes.
-- **What can be typed:** only the characters an expression can hold: digits, `.` and `,`, `+ - * /`, parentheses, spaces, and `e` or `E` for an exponent (`1,5e2` is 150). Any other typed character is refused and fires `rejected`; a paste keeps only those characters. The field's filter comes first and an app's `setInputFilter` narrows it (a character must pass both), so `setInputFilter(wb::InputFilter::digits())` leaves only digits. `setMaxLength` and `setValidator` work on typed and pasted text as on any TextField. The step keys, scrubbing and the accessibility Increment and Decrement set the value directly and skip those checks: they only produce in-range values. The range is still applied when the entry is committed, so a property grid's numeric rows, which are NumberFields, get the same rules with no setup.
+- **What can be typed:** only the characters an expression can hold: digits, `.`, `,` and the region's decimal separator, `+ - * /`, parentheses, spaces, and `e` or `E` for an exponent (`1,5e2` is 150). Any other typed character is refused and fires `rejected`; a paste keeps only those characters. The field's filter comes first and an app's `setInputFilter` narrows it (a character must pass both), so `setInputFilter(wb::InputFilter::digits())` leaves only digits. `setMaxLength` and `setValidator` work on typed and pasted text as on any TextField. The step keys, scrubbing and the accessibility Increment and Decrement set the value directly and skip those checks: they only produce in-range values. The range is still applied when the entry is committed, so a property grid's numeric rows, which are NumberFields, get the same rules with no setup.
 - **Up and Down:** step by `step()` (1 without a step). PageUp and PageDown step by ten of those. Each press is a session.
 - **The wheel:** not used, so an inspector scrolls.
 
-Numbers are parsed and written without the C locale, by integer arithmetic. A `,` is a decimal point in every locale, so `0,5` is 0.5. `1e400`, `nan` and garbage are refused. Values from 1e15 up are shown as `m.mmmmme+N`. A field never holds NaN or infinity.
+Numbers are parsed and written without the C locale, by integer arithmetic. The text shows the decimal separator of `Context::region()` (`.` by default), also when the region changes while the field shows: the value, a typed entry and the undo history stay as they are, and no signal is emitted. Typed text may use `.`, `,` or the region's separator in every region, so `0,5` is always 0.5. Text for a file or for code (`propertyValueToText`) always has the `.`. `1e400`, `nan` and garbage are refused. Values from 1e15 up are shown as `m.mmmmme+N`. A field never holds NaN or infinity.
 
 ## 3. ComboBox
 
@@ -232,7 +232,7 @@ wb::askChoice(win, "Layer", "Move to:", {"Background", "Props", "Lights"}, 0,
 ```
 
 - **showMessage** shows a wrapping text and one button per `{text, result}` pair. The last button is the default: it takes focus and Enter clicks it. `done` gets the clicked button's result, or `Dialog::Rejected` for Escape, Back or gamepad B.
-- **confirm** is `showMessage` with a no and a yes button (default "Cancel" and "OK"). The yes button is the default, unless the last argument is `ConfirmDefault::No`: then the no button takes focus and Enter presses it, for a destructive question such as "Discard unsaved changes?". `done` gets true for yes, false for anything else.
+- **confirm** is `showMessage` with a no and a yes button (by default the built-in "Cancel" and "OK"). The yes button is the default, unless the last argument is `ConfirmDefault::No`: then the no button takes focus and Enter presses it, for a destructive question such as "Discard unsaved changes?". `done` gets true for yes, false for anything else.
 
 ```cpp
 wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes) discard(); },
@@ -245,7 +245,8 @@ wb::confirm(win, "Discard", "Discard unsaved changes?", [&](bool yes) { if (yes)
   - askChoice: no row is selected (always, for an empty list).
 
   For askText and askNumber the message shows in red under the field, on a line that is kept one line tall while empty so the field doesn't move (a Label tagged `dialog-error`), and the field gets the `:invalid` look with the message as its accessible description.
-- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
+- **Options.** `InputOptions::maxLength` and `filter` go through the field's edit gate, so they apply to typing and paste alike (askNumber ignores `filter`: NumberField has its own). `okText` and `cancelText` name the buttons; an empty one is the built-in "OK" or "Cancel" (askChoice takes `InputOptions` for these two only). For askNumber, `validate` gets the field's text (a typed expression such as "4*5", or the shown value as displayed), not the parsed number.
+- **Language.** The built-in button texts and askNumber's messages come from `Context::strings` and follow a change while the dialog is open ([languages guide](languages.md)). Texts you pass stay as they are, but a message of `validate` that shows is asked for again: change your own texts before you call `setStrings`.
 - **Keys.** The field takes focus when the dialog opens (askText selects the initial text). Enter accepts while OK is enabled. In askChoice, Enter, a double click or a double tap on a row picks that row. Escape cancels at once, even with a typed number entry (a plain NumberField would revert the entry first).
 - **Lifetime.** `done` runs at most once, then the dialog removes itself, so `done` may open another dialog or destroy the window. Hiding or removing an open dialog answers as a cancel (`Dialog::Rejected`, `std::nullopt` or false). On removal that runs inside the teardown, so `done` must not throw. Destroying the window or the Context answers nothing. A dialog that cannot open (a hidden overlay, a window being torn down) is removed on the next update, and `done` never runs.
 
@@ -306,7 +307,7 @@ In the `widgetbox_editor_shell` example's inspector, Active is a Switch: a custo
 
 ### Dates and the Calendar
 
-`Date` (`{year, month, day}`) and `TimeOfDay` (`{hour, minute, second}`) are plain values in `<widgetbox/date_time.hpp>`, with no time zone. `valid()` checks them; a Date does weekday (0 = Monday), `addDays`, `addMonths` and `addYears` (clamped to the month's length: January 31 + 1 month is February 28 or 29), `daysUntil`, ISO text (`toIso`, `fromIso`) and patterns such as `"D MMMM YYYY"` (`format`, `parse`). `Date::today()` and `TimeOfDay::now()` read the local clock. Month, weekday and AM/PM names are English until `setDateNames` replaces them for the whole process.
+`Date` (`{year, month, day}`) and `TimeOfDay` (`{hour, minute, second}`) are plain values in `<widgetbox/date_time.hpp>`, with no time zone. `valid()` checks them; a Date does weekday (0 = Monday), `addDays`, `addMonths` and `addYears` (clamped to the month's length: January 31 + 1 month is February 28 or 29), `daysUntil`, ISO text (`toIso`, `fromIso`) and patterns such as `"D MMMM YYYY"` (`format`, `parse`). `Date::today()` and `TimeOfDay::now()` read the local clock. Month, weekday and AM/PM names are English until `setDateNames` replaces them for the whole process. `DateNames::monthsInDate` holds month names as they stand beside a day, for a language that has a form of its own there (Polish "maj", but "24 maja"). Widgets that already show take new names at the next `Context::setStrings`, or `setRegion` with another region.
 
 A `TimeOfDay` has patterns too. `format` and `parse` take the tokens `HH` (00 to 23), `H` (0 to 23), `hh` (01 to 12), `h` (1 to 12), `mm`, `ss` and `A` (the AM or PM name from `DateNames::amPm`). Midnight is 12 AM and noon 12 PM. `parse` follows `Date::parse`'s rules: the longest token matches first, other characters must appear as they are, text left over or a field given twice is refused, and `A` ignores ASCII case. A 12-hour `hh` or `h` needs an `A`, and the pattern needs an hour (the minute and second default to 0):
 
@@ -318,7 +319,7 @@ wb::TimeOfDay::parse("2:05 pm", "h:mm A");      // 14:05:00
 
 `Calendar` (`<widgetbox/calendar.hpp>`) is a month grid that picks one date:
 
-- `setDate` and `date()` hold the selection, which is always a valid date inside the range. `setRange(min, max)` limits it (nullopt for no limit; a min later than the max is swapped, and a selection outside is clamped). `setFirstWeekday` (0 = Monday, the default) and `setVisibleMonth` change the page. None of these emits.
+- `setDate` and `date()` hold the selection, which is always a valid date inside the range. `setRange(min, max)` limits it (nullopt for no limit; a min later than the max is swapped, and a selection outside is clamped). `setFirstWeekday` (0 = Monday; without a call the first day of `Context::region()`) and `setVisibleMonth` change the page. None of these emits.
 - The header shows the month and year between previous and next month buttons, which turn the page only. Below are the weekday names and always 6 rows of 7 days, so the size never jumps between months.
 - The user changes the date with a click on a day (a day of the month before or after turns the page), the arrows (a day, a week), Page Up and Page Down (a month; with Shift, a year) and Home and End (the ends of the week). Each change emits `dateChanged` once. Days outside the range are disabled: a move stops at the end of the range.
 - Enter, Space, gamepad A and a click on the selected day emit `dateActivated` (a date picker's "done"); `Widget::activated` follows. Inside a `Dialog` with a default button, Enter clicks that button instead, while Space still emits `dateActivated`. The gamepad D-pad moves focus between widgets, as elsewhere, not the selection.
@@ -337,11 +338,12 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 
 `DateField` (`<widgetbox/date_field.hpp>`) is a text field for a date with a button that opens a `Calendar` in a popup. Its value is `std::optional<wb::Date>`: nullopt while the field is empty.
 
-- `setDate`, `setFormat` (a `Date::format` pattern, default `"YYYY-MM-DD"`) and `setRange(min, max)` emit nothing. A date outside a new range is clamped into it.
+- `setDate`, `setFormat` (a `Date::format` pattern; without a call `Region::dateFormat`, `"YYYY-MM-DD"` by default) and `setRange(min, max)` emit nothing. A date outside a new range is clamped into it.
 - Typing goes through the text field's edit gate, with a filter that keeps the digits, the pattern's other characters and, for a pattern with `MMM` or `MMMM`, the month names' letters.
 - Enter or focus leaving the field commits the text: an empty text commits nullopt, text that parses and lies in the range commits that date (rewritten as the format writes it), and `dateChanged` fires when the date changed.
 - Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected 2026-12-31)" (an example in the field's format), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
 - Down, Alt+Down, F4 (ComboBox's keys) or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus; a read-only text field never opens it. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape, F4, Alt+Up, Alt+Down or a press outside closes it and commits nothing. Focus goes back to the text field. Screen readers see the text field as expandable, with `Expand` and `Collapse`.
+- When the strings or the region change while it shows, the date is written again and stays the same; typed text is kept, and is read in the format it was typed in. The reason for a refused text follows too, unless the app set one.
 - The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
@@ -748,11 +750,11 @@ A file dialog browses a `wb::FileSystem`, held by `std::shared_ptr`. The dialog 
 | Member | Contract |
 |---|---|
 | `pathStyle()` | How paths are written (default `Posix`). |
-| `places()` | Labelled locations for the dialog's side list (home, desktop, documents, downloads, then the roots). Default: none. |
+| `places()` | Labelled locations for the dialog's side list (home, desktop, documents, downloads, then the roots). Default: none. A `PlaceKind` other than `Custom` lets the dialog show the folder's name in the user's language. |
 | `stat(path)` | A `FileInfo` (name, kind, size, modified time in Unix seconds when known, hidden), or `nullopt` when nothing is there. |
-| `listDirectory(path, done)` | Calls `done(DirectoryListing)` exactly once, on the UI thread, either before it returns or later. A folder that cannot be listed answers `ok = false` with a message, which the dialog shows. |
+| `listDirectory(path, done)` | Calls `done(DirectoryListing)` exactly once, on the UI thread, either before it returns or later. A folder that cannot be listed answers `ok = false` with a message, which the dialog shows, and a `FileError` code when it knows the reason: the dialog then shows its own translated text where `Context::strings` has one. |
 | `makeDirectory(path)` | Creates the folder and its missing parents. True when it is a folder afterwards. Default: false (New Folder then shows "Cannot create folder"). |
-| `formatTime(seconds)` | The Modified column's text. Default: UTC `YYYY-MM-DD HH:MM`. |
+| `formatTime(seconds)` | The Modified column's text. Default: UTC `YYYY-MM-DD HH:MM`. The dialog writes the date of a text in this form as the region does (`Region::dateFormat`), and shows any other text as it is. |
 | `showSystemPicker(options, done)` | The hand-off to a system picker, below. Default: false. |
 
 ### The listDirectory contract
@@ -831,7 +833,9 @@ wb::openFileDialog(win, app.fileSystem(),
 
 Cancel, Escape and closing the dialog answer `accepted = false`.
 
-**The dialog.** It is a movable, resizable `Dialog` with a default card of 720 x 480 units, shrunk to 90 % of a smaller window. It holds:
+**Language.** The dialog's own texts, a new folder's name included, come from `Context::strings` and follow a change while it is open. Your title, filter names and column titles stay as you set them.
+
+**The dialog.** It is a movable, resizable `Dialog` with a default card of 720 x 480 units, wider where the texts of the navigation row need it, and shrunk to 90 % of a smaller window. It holds:
 
 - a navigation row: Back, Forward, Up, an editable path field, Refresh, New Folder (in the Save and SelectFolder modes) and "Show hidden";
 - the places list;

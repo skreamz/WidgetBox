@@ -1,0 +1,92 @@
+# String literals that look like a text for users and are none. See check_strings.cmake for the
+# format. Give the narrowest entry that does: "file" only for a file that never shows anything.
+
+# --- files that show nothing ---
+file | core/dock_layout.cpp | - | the saved layout's own words, and errors about its lines for developers
+file | core/strings_file.cpp | - | the strings file's comments and errors, for the translator, who needs the file before any translation
+file | core/test_driver.cpp | - | messages for the author of a test
+file | core/theme_file.cpp | - | errors in a theme file, for its author
+file | core/theme_parse.cpp | - | errors in a theme file, for its author
+file | code/json.cpp | - | errors in JSON, for developers
+file | code/lexer_cpp.cpp | - | words of C and C++
+file | code/lexer_python.cpp | - | words of Python
+file | code/lsp_client.cpp | - | words of the language server protocol, and what went wrong with a server, for developers
+file | code/lsp_convert.cpp | - | words of the language server protocol
+file | code/lsp_rpc.cpp | - | words of the language server protocol, and what went wrong with a server, for developers
+file | code/lsp_servers.cpp | - | names of language servers and of their settings
+file | code/lsp_sync.cpp | - | words of the language server protocol
+file | sdl3/gpu_core.cpp | - | errors of the renderer, for developers
+
+# --- the public headers ---
+text | include/widgetbox/app.hpp | WidgetBox | the title of a window that the app gives none; a name
+text | include/widgetbox/code/code_font.hpp | JetBrains Mono | a font's name
+match | include/widgetbox/date_time.hpp | Jan(uary)?|Feb(ruary)?|Mar(ch)?|Apr(il)?|May|June?|July?|Aug(ust)?|Sep(tember)?|Oct(ober)?|Nov(ember)?|Dec(ember)?|Mon(day)?|Tue(sday)?|Wed(nesday)?|Thu(rsday)?|Fri(day)?|Sat(urday)?|Sun(day)?|AM|PM | the tables of DateNames, which the app sets by setDateNames
+text | include/widgetbox/dock.hpp | Drop panels here | kEmptyText, the English of StringId::DockEmpty; the stack shows the id's text
+
+# --- names of widget types and parts, which themes use ---
+line | * | typeName\(\) | a widget's type name, or a comparison with one
+line | * | (kHeaderParts|kKeyParts|kOverlayParts|kParts|kViewParts)\{|parts\[i\] == | names of a widget's parts
+match | core/themes_builtin.cpp | [A-Za-z]+ | names of widget types and parts, and of a font
+text | core/themes_builtin.cpp | JetBrains Mono | a font's name
+line | * | : ItemView\(" | the type name of a view's rows
+line | * | [.>]resolve\(" | a widget's type name
+
+# --- names that code or files read back ---
+match | core/accessibility.cpp | [A-Za-z]+ | accessRoleName, for dumps and tests
+match | core/access_tree.cpp | readOnly| value=." | AccessTree::dump, for tests
+match | core/input_capture.cpp | [A-Za-z]+ | gamepadButtonName, which bindings are saved with
+line | core/shortcut.cpp | \{Key::[A-Za-z0-9]+, " | the table of key names, as Shortcut::parse reads them
+match | native/access_map.cpp | android\.(widget|view)\.[A-Za-z]+ | Android's names of control classes
+match | native/access_map_desktop.cpp | AX[A-Za-z]+|org\.a11y\.atspi\.[A-Za-z]+ | macOS's names of roles, and AT-SPI's of interfaces
+line | native/access_map_desktop.cpp | return "[a-z ]+"; | AT-SPI's own role names, which programs compare; atspiLocalizedRoleName has the translated ones
+line | native/access_map_desktop.cpp | "scroll (forward|backward)" | AT-SPI's own action names, which programs compare; the `localized` field of atspiActions has the translated ones
+match | native/access_atspi.cpp | (org\.|type=|member=).*|[A-Z][A-Za-z]+ | names of D-Bus and AT-SPI: interfaces, members and match rules
+match | native/access_atspi_text.cpp | org\..*|[A-Z][A-Za-z]+ | names of D-Bus and AT-SPI
+match | native/access_atspi_text.hpp | org\..* | names of AT-SPI
+match | native/dbus_loader.cpp | [/a-z]+[./]freedesktop[./]DBus|[A-Z][A-Za-z]+ | names of D-Bus
+match | native/access_mac.mm | AXInvalid|voiceOverEnabled | macOS's names of an attribute and a setting
+match | native/access_win32.cpp | WidgetBox(\.UiaWindow)?|UiaRaiseNotificationEvent | names that Windows and screen readers' scripts compare
+match | native/android.cpp | [a-z][A-Za-z0-9]+|\(.*\)[^ ]*|(org|java|android)[./][^ ]+ | names and signatures of Java methods and classes
+match | native/native.cpp | UICTContentSizeCategory[A-Z][A-Za-z]* | iOS's names of text sizes
+match | native/settings_win32.cpp | Software.*|TextScaleFactor | a registry key and its value
+match | sdl3/app_detail.hpp | (Portrait|Landscape)[A-Za-z ]+ | SDL's names of orientations
+match | sdl3/app.cpp | Android|iOS | the platform's name, as SDL gives it
+match | sdl3/platform.cpp | Android|iOS | the platform's name, as SDL gives it
+match | sdl3/file_picker_android.cpp | setNextDocumentTitle|\(.*\)V | a Java method and its signature
+text | sdl3/file_system.cpp | Library/Caches | a folder's name on iOS
+
+match | * | YYYY(-MM-DD)?|MMMM?|MM|DD|HH | parts of a date or time pattern
+text | * | 0123456789ABCDEF | hex digits
+text | code/lexer_lua.cpp | _VERSION | a word of Lua
+match | core/image_decode.cpp | .x89PNG.*|IDAT | bytes of a PNG file
+text | native/access_atspi.cpp | AT_SPI_BUS_ADDRESS | an environment variable
+text | native/dbus_loader.cpp | DBUS_SESSION_BUS_ADDRESS | an environment variable
+match | native/access_map_desktop.cpp | TW|CN | country codes of a locale
+text | native/android.cpp | SDK_INT | a Java field
+match | sdl3/app.cpp | WIDGETBOX_APP_[A-Z0-9_]+ | environment variables
+text | sdl3/platform.cpp | POSIX | the C library's name for no language
+
+# --- shown, and the same in every language ---
+match | core/prompt_glyphs.cpp | [LR][BTS]|Z[LR]|PS | printed on the pad's button
+
+# --- shown in the app's language by a code beside them ---
+text | core/file_system.cpp | No such folder:  | comes with FileError::NotFound, which the file dialog translates
+text | sdl3/file_system.cpp | Cannot list the folder:  | comes with a FileError, which the file dialog translates
+line | sdl3/file_system.cpp | PlaceKind::(Home|Desktop|Documents|Downloads|Cache) | the file dialog translates a place by its kind
+text | core/list_edit.hpp | This item cannot be edited. | the refusal that the views replace by StringId::ItemNotEditable
+
+# --- measured, never drawn ---
+text | core/calendar.cpp | Ag | gives the height of a line
+text | core/dialog.cpp | Ag | gives the height of a line
+
+# --- for developers ---
+match | core/command.cpp | wb::Command.* | the function named in an exception
+match | core/text_document.cpp | TextDocument compacted from its own change signal | the text of an exception
+match | core/text_document_impl.hpp | TextDocument edited from its own change signal | the text of an exception
+match | core/widget.cpp | wb::Widget::moveTo: .* | the text of an exception
+match | sdl3/app.cpp |  at | has no |no tree | what the check of accessible names logs
+match | sdl3/app.cpp | a live-resize frame|the lifecycle handler | the place named in a log
+match | sdl3/app_notext.cpp | fonts need a loader: '|' is not loaded | the text of an exception
+match | sdl3/app_text.cpp | fonts need a loader: '|the font file '|' is not loaded|' was rejected | the text of an exception
+line | sdl3/process.cpp | fail\(.*" | why a program did not start, for the host that started it
+match | sdl3/renderer.cpp | wb::sdl3: .* | errors of the renderer

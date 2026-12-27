@@ -25,6 +25,8 @@
 
 namespace wb {
 
+class Strings;
+
 /// @addtogroup accessibility
 /// @{
 
@@ -171,7 +173,9 @@ struct AccessNode {
 
 /// What changed since the last flush, handed to AccessibilityBridge::accessibilityEvents.
 /// - TreeChanged: the children of `node` changed (a window's root itself when it is new, and
-///   node {} when the window's root went: the window closed or its root was hidden).
+///   node {} when the window's root went: the window closed or its root was hidden). A root also
+///   gets one after Context::setStrings, for what the bridge itself says (its names of roles and
+///   actions), even when no node reads differently.
 /// - NodeChanged: the node's description or rect changed. ValueChanged: only its value or range
 ///   changed (at most once every 0.5 s of Context::time() per node; see Context). When only a
 ///   widget's AccessNode::partsChange did, and the flush has no other event of its window but
@@ -287,6 +291,7 @@ private:
     std::size_t onDemandCount_ = 0;
     std::optional<AccessNodeId> focus_;
     std::uint64_t generation_ = 0;  ///< the Context's redraw generation at the last flush
+    std::shared_ptr<const Strings> strings_;  ///< the Context's texts at the last flush, compared only
     /// The flush's events and the texts their views point at (announcements first queued by
     /// Context::announce, then the live nodes'); the first textCount_ texts are live.
     std::vector<AccessEvent> events_;

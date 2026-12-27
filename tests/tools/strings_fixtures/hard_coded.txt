@@ -1,0 +1,4 @@
+text | core/sample.cpp | Save; or [not] \"now\"\n | an example
+text | core/sample.cpp | OK | an example
+text | core/sample.cpp | After a throw | an example
+text | include/widgetbox/detail/sample.hpp | Untitled | an example

@@ -327,3 +327,164 @@ TEST_CASE("popup content that takes its theme from its anchor hears of the ancho
     CHECK(f.w.calls == outer);
     CHECK(f.emitted == base + 2);
 }
+
+TEST_CASE("a theme set while a change is delivered keeps the app awake until it is heard") {
+    Fixture f;
+    // Learns its width only from themeChanged, and does not invalidate its layout.
+    auto& later = f.win.root().add<wb::Row>().add<Watcher>();
+    later.onChange = [&] { later.width = later.calls == 1 ? 20.f : 30.f; };
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    SUBCASE("in a widget") {
+        f.w.onChange = [&] {
+            if (f.w.calls == 1) f.ctx.setTheme(wb::themes::dark());
+        };
+    }
+    SUBCASE("in the signal") {
+        f.ctx.themeChanged.connect([&] {
+            if (f.emitted == 1) f.ctx.setTheme(wb::themes::dark());
+        });
+    }
+    f.ctx.setTheme(wb::themes::light());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(later.calls == 1);
+    CHECK(later.bounds().w == 20);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    CHECK(later.calls == 2);
+    CHECK(later.bounds().w == 30);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a throwing themeChanged keeps the app awake for the widgets after it") {
+    Fixture f;
+    auto& later = f.win.root().add<Watcher>();
+    f.w.onChange = [&] {
+        if (f.w.calls == 1) throw std::runtime_error("theme");
+    };
+    f.ctx.setTheme(wb::themes::light());
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    f.ctx.render();
+    CHECK(later.calls == 0);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(later.calls == 1);
+    CHECK(f.emitted == 1);
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a font added while a change is delivered keeps the app awake until it is heard") {
+    Fixture f;
+    auto font = std::make_unique<GrowingFont>();
+    GrowingFont& fonts = *font;
+    f.ctx.setFontProvider(std::move(font));
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    const int told = f.w.calls, emitted = f.emitted;
+    int expected = 0;
+    SUBCASE("in stringsChanged") {
+        f.ctx.stringsChanged.connect([&] { ++fonts.generation; });
+        f.ctx.setStrings({});
+        expected = 1;
+    }
+    SUBCASE("in themeChanged") {
+        f.w.onChange = [&] {
+            if (f.w.calls == told + 1) ++fonts.generation;
+        };
+        f.ctx.setTheme(wb::themes::light());
+        expected = 2;  // the theme, then the font
+    }
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.emitted == emitted + expected - 1);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.w.calls == told + expected);
+    CHECK(f.emitted == emitted + expected);
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("an update left by a throwing slot keeps the app awake until one is finished") {
+    Fixture f;
+    auto& w = f.win.root().add<wb::Row>().add<Watcher>();
+    f.ctx.setTextScaleSettings({.followSystem = true, .maxScale = 3});
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    REQUIRE(w.bounds().w == 10);
+    int thrown = 0;
+    const auto slot = [&] {
+        w.width = 77;
+        w.invalidateLayout();
+        if (thrown++ == 0) throw std::runtime_error("slot");
+    };
+    SUBCASE("of themeChanged") {
+        f.ctx.themeChanged.connect(slot);
+        f.ctx.setTheme(wb::themes::light());
+    }
+    SUBCASE("of fontFactorChanged") {
+        f.ctx.fontFactorChanged.connect(slot);
+        f.ctx.setSystemTextScale(2);
+    }
+    SUBCASE("of stringsChanged") {
+        f.ctx.stringsChanged.connect(slot);
+        f.ctx.setStrings({});
+    }
+    SUBCASE("a posted job") {
+        f.ctx.post(slot);
+    }
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    f.ctx.render();
+    CHECK(w.bounds().w == 10);  // left before the layout
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.render();
+    CHECK(f.ctx.needsRedraw());  // until an update, however many frames are drawn
+    f.ctx.update(0);
+    CHECK(w.bounds().w == 77);
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK(thrown == 1);
+}
+
+TEST_CASE("only an exception counts as an unfinished update") {
+    Fixture f;
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    SUBCASE("a render inside an update clears the request") {
+        bool awake = true;
+        f.ctx.post([&] {
+            f.ctx.requestRedraw();
+            f.ctx.render();
+            awake = f.ctx.needsRedraw();
+        });
+        f.ctx.update(0);
+        CHECK_FALSE(awake);
+    }
+    SUBCASE("an update refused inside an update") {
+        f.ctx.post([&] { f.ctx.update(0); });
+        f.ctx.update(0);
+    }
+    SUBCASE("a suspended render clears the request also after an exception") {
+        f.ctx.suspend();
+        f.ctx.post([] { throw std::runtime_error("job"); });
+        CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+        f.ctx.requestRedraw();
+        f.ctx.render();
+        CHECK_FALSE(f.ctx.needsRedraw());
+        f.ctx.resume();
+        CHECK(f.ctx.needsRedraw());
+        f.ctx.update(0);
+        f.ctx.render();
+    }
+    CHECK_FALSE(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+}

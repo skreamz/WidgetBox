@@ -11,6 +11,12 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <dirent.h>
+
+#include <cerrno>
+#endif
+
 #include <widgetbox/detail/native_dialog.hpp>
 #include <widgetbox/file_dialog.hpp>
 
@@ -43,6 +49,30 @@ void fill(FileInfo& info, const SDL_PathInfo& pathInfo) {
 
 bool isHiddenName(std::string_view name) { return !name.empty() && name.front() == '.'; }
 
+// Why SDL could not list `dir`, which its message only says in words.
+FileError listErrorCode(const std::string& dir) {
+#ifdef _WIN32
+  SDL_PathInfo info;
+  // The reason is in GetLastError() only until SDL words its message, so it is not known here: a
+  // folder that is there, or a drive's root (the drive may be empty), gives Other.
+  const bool folder = SDL_GetPathInfo(dir.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+  const bool root = pathsEqual(parentPath(dir, PathStyle::Windows), dir, PathStyle::Windows);
+  return folder || root ? FileError::Other : FileError::NotFound;
+#else
+  if (DIR* d = opendir(dir.c_str())) {
+    closedir(d);
+    return FileError::Other;
+  }
+  switch (errno) {
+    case ENOENT:
+    case ENOTDIR: return FileError::NotFound;
+    case EACCES:
+    case EPERM: return FileError::NoAccess;
+    default: return FileError::Other;
+  }
+#endif
+}
+
 void appendTwoDigits(std::string& out, int value) {
   out += static_cast<char>('0' + value / 10 % 10);
   out += static_cast<char>('0' + value % 10);
@@ -52,12 +82,17 @@ void appendTwoDigits(std::string& out, int value) {
 
 std::vector<FilePlace> phonePlaces(const char* documentsDir, const char* cacheDir) {
   std::vector<FilePlace> out;
-  const std::pair<const char*, const char*> places[] = {{"Documents", documentsDir}, {"Cache", cacheDir}};
-  for (const auto& [label, dir] : places) {
+  struct Place {
+    const char* label;
+    const char* dir;
+    PlaceKind kind;
+  };
+  const Place places[] = {{"Documents", documentsDir, PlaceKind::Documents}, {"Cache", cacheDir, PlaceKind::Cache}};
+  for (const auto& [label, dir, kind] : places) {
     if (!dir || !*dir) continue;
     std::string path(dir);
     while (path.size() > 1 && path.back() == '/') path.pop_back();
-    out.push_back({label, std::move(path)});
+    out.push_back({label, std::move(path), kind});
   }
   return out;
 }
@@ -92,18 +127,23 @@ std::vector<FilePlace> FileSystem::places() {
       if (out[i].path == path) return true;
     return false;
   };
-  const std::pair<SDL_Folder, const char*> folders[] = {
-    {SDL_FOLDER_HOME, "Home"},
-    {SDL_FOLDER_DESKTOP, "Desktop"},
-    {SDL_FOLDER_DOCUMENTS, "Documents"},
-    {SDL_FOLDER_DOWNLOADS, "Downloads"},
+  struct UserFolder {
+    SDL_Folder folder;
+    const char* label;
+    PlaceKind kind;
   };
-  for (const auto& [folder, label] : folders) {
+  const UserFolder folders[] = {
+    {SDL_FOLDER_HOME, "Home", PlaceKind::Home},
+    {SDL_FOLDER_DESKTOP, "Desktop", PlaceKind::Desktop},
+    {SDL_FOLDER_DOCUMENTS, "Documents", PlaceKind::Documents},
+    {SDL_FOLDER_DOWNLOADS, "Downloads", PlaceKind::Downloads},
+  };
+  for (const auto& [folder, label, kind] : folders) {
     const char* path = SDL_GetUserFolder(folder);
     if (!path || !*path) continue;
     std::string normalized = normalizePath(path, style);
     if (isPhonePlace(normalized)) continue;
-    out.push_back({label, std::move(normalized)});
+    out.push_back({label, std::move(normalized), kind});
   }
 #ifdef _WIN32
   // C to Z: A and B are skipped so that no floppy drive is probed.
@@ -143,6 +183,7 @@ void FileSystem::listDirectory(std::string_view path, std::function<void(Directo
   if (!enumerated) {
     listing.error = dir.empty() ? std::string() : std::string(SDL_GetError());
     if (listing.error.empty()) listing.error = "Cannot list the folder: " + dir;
+    listing.code = dir.empty() ? FileError::Other : listErrorCode(dir);
   } else {
     listing.ok = true;
     listing.entries.reserve(names.size());

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -26,6 +27,7 @@ class Label;
 class ListView;
 class Splitter;
 class StringListModel;
+class Strings;
 class TableView;
 class TextField;
 class Window;
@@ -36,15 +38,20 @@ class FileListModel;
 /// A file open, save or folder dialog drawn by WidgetBox over a FileSystem (file_system.hpp).
 /// It is a Dialog (typeName stays "Dialog"; it sets no tag, so hosts can tag it), movable and
 /// resizable, with a default card size of {720, 480} (clamped to 90 % of the window as any
-/// Dialog's). Most hosts call openFileDialog() below.
+/// Dialog's). Where the navigation row needs more, in a language with longer words or in a larger
+/// font, the default is as wide as that row needs, with its path field at its preferred width, and
+/// follows its texts while the dialog is open; a size set with setCardSize, or by the user, stays.
+/// A button of the row, or "Show hidden", whose text is cut all the same (a narrow window) has the
+/// text as its tooltip, unless the app gave it one. Most hosts call openFileDialog() below.
 ///
 /// Contents, top to bottom: a navigation row (Back, Forward, Up, the editable path field, Refresh,
 /// New Folder in Save and SelectFolder modes, and a "Show hidden" Checkbox); a horizontal Splitter
 /// of the places ListView (FileSystem::places(), 160 wide, or the width the user dragged it to, but
 /// at most 30 % of the splitter) and the TableView of the folder (Name, stretched to the table's
-/// width wherever it is moved; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime;
-/// while Name would be narrower than 100, Modified gives way down to 80 and then Size down to 48,
-/// and they get their widths back when there is room); a row with "Name:"
+/// width wherever it is moved; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime,
+/// where a text of its default form "YYYY-MM-DD HH:MM" shows the date in Region::dateFormat, and
+/// any other is shown as it is; while Name would be narrower than 100, Modified gives way down to
+/// 80 and then Size down to 48, and they get their widths back when there is room); a row with "Name:"
 /// and the name ComboBox, completing from the listed names, and the filter Dropdown (shown when
 /// FileDialogOptions::filters is not empty); a status Label tagged "file-error" (errorText());
 /// then the Open (Save, Select Folder) default button and Cancel. For screen readers the path
@@ -110,6 +117,15 @@ class FileListModel;
 /// New Folder (Save and SelectFolder modes) makes "New Folder" (or "New Folder 2", 3, ...: the
 /// first name not taken) in the folder shown with FileSystem::makeDirectory, lists the folder
 /// again and selects it; a refusal shows "Cannot create folder" in the status label.
+///
+/// Language: every text above is the English one. The dialog shows and speaks those of
+/// Context::strings (the StringIds named File..., and DialogCancel), also when they change while it
+/// is open; the folder, the selection and what was typed stay. A title in
+/// FileDialogOptions::title, the filters' names, column titles given to table().setColumns or
+/// addColumn, and other texts the app sets on the dialog's parts stay the app's. A place's
+/// PlaceKind and a listing's FileError say which built-in text stands for them. A translated name
+/// for a new folder that would not name a folder there (empty, with a separator, a name Windows
+/// reserves, ...) gives way to the English one.
 class FileDialog : public Dialog {
 public:
     /// Builds the dialog (hidden, as any Dialog). `fs` must not be null (std::invalid_argument).
@@ -210,7 +226,8 @@ private:
     void listed(std::uint64_t generation, DirectoryListing listing);
     /// Rebuilds the rows from the listing (hidden entries, the filter, the mode).
     void refill();
-    void setError(std::string text);
+    /// Shows what `make` gives for the current strings (none: no error), also when they change.
+    void setError(std::function<std::string(const Strings&)> make);
     void syncButtons();
     void syncPlaces();
     void placeChosen();
@@ -218,6 +235,10 @@ private:
     /// the other visible columns keep the widths they want, Modified then Size giving way down to
     /// kMinModified and kMinSize while Name is narrower than kMinName.
     void fitNameColumn();
+    /// The card width at which no text of the navigation row is cut.
+    float barWidth() const;
+    /// Gives the parts of the navigation row whose text is cut a tooltip with that text.
+    void syncBarTooltips();
     /// Keeps the places pane at most kMaxPlacesFraction of the splitter's width.
     void fitPlaces();
     /// A column was resized by the user (or the host): Size and Modified remember their width.
@@ -250,6 +271,7 @@ private:
     std::vector<FilePlace> placeList_;
     std::string directory_;
     std::string error_;
+    std::function<std::string(const Strings&)> makeError_;  ///< error_'s text in a language
     std::vector<FileInfo> all_;     ///< the folder's entries, as listed (the model holds the rows shown)
     mutable std::vector<FileInfo> viewCache_;  ///< entries()
     std::vector<std::string> backStack_, forwardStack_;
@@ -281,6 +303,7 @@ private:
     ComboBox* name_ = nullptr;
     Dropdown* filter_ = nullptr;
     Label* status_ = nullptr;
+    std::array<std::uint64_t, 3> ownColumns_{};  ///< the table's ids of the columns made here
     /// Expires with the dialog: listings, the children's handlers and the overwrite question hold
     /// it weakly.
     std::shared_ptr<FileDialog*> alive_;

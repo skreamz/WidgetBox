@@ -49,7 +49,8 @@ public:
     virtual std::optional<std::string> editText(std::size_t row, std::size_t column) const;
     /// The user's new text for a cell. Accept it by storing it, emitting the usual change signal
     /// (rowsChanged) and returning std::nullopt; refuse it by returning a message for the user,
-    /// changing nothing. Default: refuses with "This item cannot be edited."
+    /// changing nothing. Default: refuses with "This item cannot be edited."; for that text,
+    /// or an empty message, a view shows StringId::ItemNotEditable of its Context::strings.
     virtual std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text);
 
     Signal<std::size_t, std::size_t> rowsInserted;  ///< first, count
