@@ -50,14 +50,14 @@ bool PropertyEditorContext::readOnly() const {
            grid_->readOnly_ || objectCount() == 0;
 }
 
-bool PropertyEditorContext::lost(const std::shared_ptr<bool>& self) const {
-    if (!*self || !*gridAlive_) return true;
-    if (PropertyGrid::lost(grid_, gridAlive_)) {
+bool PropertyEditorContext::lost(const PropertyEditorContext* c, const std::shared_ptr<bool>& self) {
+    if (!*self || !*c->gridAlive_) return true;
+    if (PropertyGrid::lost(c->grid_, c->gridAlive_)) {
         // Removed from a hook of this edit: its teardown runs no further hook.
-        if (open_) grid_->removedByHook_ = true;
+        if (c->open_) c->grid_->removedByHook_ = true;
         return true;
     }
-    return orphaned_;
+    return c->orphaned_;
 }
 
 std::string PropertyEditorContext::label() const { return grid_->labelOf(*desc_); }
@@ -80,11 +80,11 @@ bool PropertyEditorContext::beginWith(std::string label) {
     const std::shared_ptr<bool> self = alive_;
     const Scope scope(*grid_);
     // Text typed in another row and owed by its blur goes first.
-    if (!grid_->flushOwedCommits(this) || lost(self)) return false;
+    if (!grid_->flushOwedCommits(this) || lost(this, self)) return false;
     if (open_) return true;
     if (grid_->openEdit_ && grid_->openEdit_ != this) {
         grid_->commitOpenEdit();
-        if (lost(self)) return false;
+        if (lost(this, self)) return false;
         if (open_) return true;
         if (readOnly()) return false;
     }
@@ -101,7 +101,7 @@ bool PropertyEditorContext::beginWith(std::string label) {
             } catch (...) {
                 // Not restorable: left as monostate.
             }
-            if (lost(self)) return false;
+            if (lost(this, self)) return false;
             if (open_) return true;  // a getter began this edit itself
             if (desc_ != d) return false;  // a getter replaced the set: these snapshots are stale
         }
@@ -121,7 +121,7 @@ bool PropertyEditorContext::beginWith(std::string label) {
         } catch (...) {
             // Not begun: closed without hooks, and the rest of the editor's session is ignored
             // (one gesture throws once).
-            if (!lost(self)) {
+            if (!lost(this, self)) {
                 if (open_) {
                     open_ = false;
                     if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
@@ -130,7 +130,7 @@ bool PropertyEditorContext::beginWith(std::string label) {
             }
             throw;
         }
-        if (lost(self)) return false;
+        if (lost(this, self)) return false;
         if (!open_) {  // ended by a re-entrant call (setProperties): the session's next value is dropped
             closedInBegin_ = true;
             return false;
@@ -138,7 +138,7 @@ bool PropertyEditorContext::beginWith(std::string label) {
     }
     begunEmitted_ = true;
     grid_->editBegun.emit(edit);
-    if (lost(self)) return false;
+    if (lost(this, self)) return false;
     return open_;
 }
 
@@ -166,7 +166,7 @@ bool PropertyEditorContext::accepts(const std::vector<PropertyValue>& values) {
                 continue;
             asked.push_back(&v);
             std::optional<std::string> r = d->meta.validate(v);
-            if (lost(self)) return false;
+            if (lost(this, self)) return false;
             if (r && !r->empty()) {
                 refusal = std::move(r);
                 break;
@@ -187,7 +187,7 @@ void PropertyEditorContext::setRefusal(std::optional<std::string> message) {
 }
 
 void PropertyEditorContext::fail(std::exception_ptr error, const std::shared_ptr<bool>& self) {
-    if (lost(self)) std::rethrow_exception(error);
+    if (lost(this, self)) std::rethrow_exception(error);
     setRefusal(std::nullopt);  // the edit ends: what was refused before goes with it
     // The edit ends restored; the rest of the editor's session is ignored.
     if (open_) {
@@ -197,7 +197,7 @@ void PropertyEditorContext::fail(std::exception_ptr error, const std::shared_ptr
             // The first error is the one reported.
         }
     }
-    if (!lost(self)) detached_ = true;
+    if (!lost(this, self)) detached_ = true;
     std::rethrow_exception(error);
 }
 
@@ -209,15 +209,18 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
         // The value of a session whose edit ended while it began is dropped; the next one begins anew.
         if (std::exchange(closedInBegin_, false)) return;
         if (!beginWith(detail::propertyEditLabel(*grid_, StringId::PropertyUndoEdit, label()))) {
-            if (!lost(self)) closedInBegin_ = false;
+            if (!lost(this, self)) closedInBegin_ = false;
             return;
         }
     }
-    if (lost(self) || !open_) return;
+    if (lost(this, self) || !open_) return;
     const std::shared_ptr<const PropertyDesc> d = desc_;  // keeps the setter alive while it runs
     const std::size_t n = std::min(objectCount(), before_.size());
     std::vector<PropertyValue> values(n);
-    for (std::size_t o = 0; o < n; ++o) values[o] = value(o);
+    for (std::size_t o = 0; o < n; ++o) {
+        values[o] = value(o);  // user code (previewEach)
+        if (lost(this, self) || !open_) return;
+    }
     // Validated before any object's set: a refused value is set on none.
     if (!checked) {
         bool ok = false;
@@ -226,7 +229,7 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
         } catch (...) {
             fail(std::current_exception(), self);
         }
-        if (!ok || lost(self) || !open_) return;
+        if (!ok || lost(this, self) || !open_) return;
     }
     for (std::size_t o = 0; o < n; ++o) {
         if (!open_) return;  // ended by user code
@@ -240,7 +243,7 @@ void PropertyEditorContext::write(const std::function<PropertyValue(std::size_t)
         } catch (...) {
             fail(std::current_exception(), self);
         }
-        if (lost(self)) return;
+        if (lost(this, self)) return;
     }
 }
 
@@ -283,10 +286,10 @@ void PropertyEditorContext::applyWith(const PropertyValue& v, std::string label)
     } catch (...) {
         fail(std::current_exception(), self);
     }
-    if (!ok || lost(self)) return;
+    if (!ok || lost(this, self)) return;
     if (!beginWith(std::move(label))) return;
     write([&v](std::size_t) { return v; }, true);
-    if (lost(self)) return;
+    if (lost(this, self)) return;
     if (open_) finish(End::Commit);
 }
 
@@ -298,7 +301,7 @@ void PropertyEditorContext::applyEach(
     const Scope scope(*grid_);
     if (!beginWith(detail::propertyEditLabel(*grid_, StringId::PropertyUndoEdit, label()))) return;
     previewEach(fn);
-    if (lost(self)) return;
+    if (lost(this, self)) return;
     if (open_) finish(commitEnd());
 }
 
@@ -316,10 +319,12 @@ void PropertyEditorContext::endForHistory() {
 
 void PropertyEditorContext::finish(End how) {
     const bool committed = how == End::Commit;
-    const std::shared_ptr<bool> self = alive_;
-    const Scope scope(*grid_);
+    // Copies: in no window, user code that drops the row or deletes the grid deletes this at once.
+    PropertyGrid* const grid = grid_;
+    const std::shared_ptr<bool> gridAlive = gridAlive_;
+    const Scope scope(*grid);
     open_ = false;
-    if (grid_->openEdit_ == this) grid_->openEdit_ = nullptr;
+    if (grid->openEdit_ == this) grid->openEdit_ = nullptr;
     const PropertyEdit edit = std::move(edit_);
     const bool emitted = std::exchange(begunEmitted_, false);
     std::vector<PropertyValue> before = std::move(before_);
@@ -328,10 +333,10 @@ void PropertyEditorContext::finish(End how) {
     after_.clear();
     const bool ran = std::exchange(setRan_, false);
     const std::shared_ptr<const PropertyDesc> d = desc_;
-    const std::shared_ptr<const PropertySet> set = grid_->set_;
-    // Only the grid's removal (or this context's destruction) stops the hooks: a row dropped by
-    // a re-entrant setProperties still restores every object and ends its edit once.
-    const auto removed = [&] { return !*self || !*gridAlive_ || PropertyGrid::lost(grid_, gridAlive_); };
+    const std::shared_ptr<const PropertySet> set = grid->set_;
+    // Only the grid's removal stops the hooks: a row dropped by a re-entrant setProperties still
+    // restores every object and ends its edit once. No member is used from here on.
+    const auto removed = [&] { return PropertyGrid::lost(grid, gridAlive); };
     if (how == End::Cancel && ran && d->set) {
         for (std::size_t o = 0; o < before.size(); ++o) {
             if (std::holds_alternative<std::monostate>(before[o])) continue;
@@ -347,7 +352,7 @@ void PropertyEditorContext::finish(End how) {
     // then it propagates. The grid's own endEdit and push are not history moves.
     std::exception_ptr endError;
     {
-        const PropertyGrid::HistoryQuiet quiet(*grid_);
+        const PropertyGrid::HistoryQuiet quiet(*grid);
         if (set && set->endEdit) {
             try {
                 set->endEdit(edit, committed);
@@ -356,18 +361,18 @@ void PropertyEditorContext::finish(End how) {
             }
         }
         // An edit in which a value was set is one undo entry (none when no set ran).
-        if (committed && ran && *gridAlive_) {
+        if (committed && ran && *gridAlive) {
             try {
-                grid_->pushValueUndo(edit, d, std::move(before), std::move(after));
+                grid->pushValueUndo(edit, d, std::move(before), std::move(after));
             } catch (...) {
                 if (!endError) endError = std::current_exception();
             }
         }
     }
     if (!removed()) {
-        if (emitted) grid_->editEnded.emit(edit, committed);
+        if (emitted) grid->editEnded.emit(edit, committed);
         // A history move refreshes after its own writes.
-        if (how != End::History && !removed()) grid_->refreshAll();
+        if (how != End::History && !removed()) grid->refreshAll();
     }
     if (endError) std::rethrow_exception(endError);
 }

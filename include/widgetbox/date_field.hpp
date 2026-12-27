@@ -65,7 +65,8 @@ class DateCalendar;
 /// or the region change while the field shows, the text is written again from date(); a typed
 /// entry and a composition are kept. The date stays and no signal is emitted. An entry is read,
 /// and its error's dates written, in the format it was typed in; the region's new format applies
-/// once the entry is committed, dropped or deleted.
+/// once the entry is committed, dropped, deleted or replaced as a whole (typed or pasted over, set
+/// by a screen reader). Undo brings an entry back in the format it was typed in.
 ///
 /// Invalid text: the text field and the DateField both get the reason as
 /// Widget::setInvalidReason, so both have WidgetState::Invalid (`:invalid` in theme files; the
@@ -198,6 +199,8 @@ private:
     std::string reasonText(Problem problem) const;
     /// Takes the region's format, unless the app set one.
     void syncFormat();
+    /// Reads the text in `format` from now on. The text stays.
+    void readIn(const std::string& format);
     /// Takes the strings' language, the date names and the region's format as they are now. It
     /// waits for the end of a composition, and with the format for that of an entry.
     void followRegion();

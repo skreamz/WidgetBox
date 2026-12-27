@@ -2,6 +2,7 @@
 // show, and what must keep the point: everything saved or read back.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include "own_text.hpp"
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
+#include "touch_selection.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/calendar.hpp"
 #include "widgetbox/color_picker.hpp"
@@ -148,6 +150,47 @@ struct Fixture {
     }
     void compose(std::string text) {
         ctx.queueEvent(win.id(), wb::TextEditingEvent{std::move(text), -1, -1});
+        frame();
+    }
+    void shortcut(Key k, bool shift = false) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, {.shift = shift, .ctrl = true}});
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, false, false, {.shift = shift, .ctrl = true}});
+        frame();
+    }
+    void touch(PointerAction a, wb::Vec2 p) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, 1});
+        frame();
+    }
+    void tapBarItem(std::string_view label) {
+        for (const auto& c : win.overlay().children()) {
+            auto* bar = dynamic_cast<wb::detail::EditBar*>(c.get());
+            if (!bar || !bar->isOpen()) continue;
+            const auto items = bar->itemLabels();
+            const auto it = std::find(items.begin(), items.end(), label);
+            REQUIRE(it != items.end());
+            const wb::Vec2 at = bar->itemRect(static_cast<std::size_t>(it - items.begin())).center();
+            touch(PointerAction::Down, at);
+            touch(PointerAction::Up, at);
+            return;
+        }
+        FAIL("no edit bar");
+    }
+    // Select All, then Paste, in the bar that a held finger opens.
+    void pasteFromBar(wb::TextField& t, std::string text) {
+        platform.clipboard = std::move(text);
+        t.setSelection(0, 0);
+        const wb::Vec2 at{t.bounds().x + 12, t.bounds().y + 9};
+        touch(PointerAction::Down, at);
+        ctx.update(0.6);
+        touch(PointerAction::Up, at);
+        if (t.selectedText() != t.text()) tapBarItem("Select All");
+        tapBarItem("Paste");
+    }
+    void setText(const wb::Widget& w, std::string text) {
+        wb::AccessArgs args;
+        args.text = std::move(text);
+        REQUIRE(ctx.requestAccessibilityAction({w.serial(), 0}, wb::AccessAction::SetText, args));
+        frame();
         frame();
     }
     // The whole text typed anew.
@@ -398,6 +441,62 @@ TEST_CASE("a scrub and an unfinished entry go on over a region change") {
         // With the next entry it is over.
         f.retype(nf, "2" + kArabicPoint + "5");
         CHECK(nf.text() == "25");
+    }
+    SUBCASE("a number typed over an old entry has the new separator only") {
+        const std::string old = "2" + kArabicPoint + "5";
+        f.set(kArabic);
+        f.retype(nf, old);
+        f.set(kComma);
+        nf.selectAll();
+        SUBCASE("typed") { f.type(old); }
+        SUBCASE("pasted") {
+            f.platform.clipboard = old + " ";
+            f.shortcut(Key::V);
+        }
+        CHECK(nf.text().starts_with("25"));
+        // Undo brings the old entry back, and it reads as it did; redo the new one.
+        const std::string anew = nf.text();
+        f.shortcut(Key::Z);
+        CHECK(nf.text() == old);
+        f.shortcut(Key::Z, true);
+        CHECK(nf.text() == anew);
+        f.shortcut(Key::Z);
+        f.key(Key::Enter);
+        CHECK(nf.value() == 2.5);
+        CHECK(nf.text() == "2,5");
+    }
+    SUBCASE("a number a screen reader sets over an old entry has the new separator only") {
+        f.set(kArabic);
+        f.retype(nf, "2" + kArabicPoint + "5");
+        f.set(kComma);
+        f.setText(nf, "3" + kArabicPoint + "5");  // committed at once
+        CHECK(nf.text() == "35");
+        CHECK(nf.value() == 35);
+    }
+    SUBCASE("undo to an entry deleted before the change") {
+        f.set(kArabic);
+        f.retype(nf, "2" + kArabicPoint + "5");
+        nf.selectAll();
+        f.key(Key::Backspace);
+        f.set(kComma);
+        f.shortcut(Key::Z);
+        CHECK(nf.text() == "2" + kArabicPoint + "5");
+        f.key(Key::Enter);
+        CHECK(nf.value() == 2.5);
+    }
+    SUBCASE("undo to the number shown before is no entry") {
+        nf.setDecimals(1);
+        nf.setValue(1.26);
+        f.set(kArabic);
+        nf.focus();
+        nf.selectAll();
+        f.type("7");
+        f.set(kComma);
+        f.signals = 0;
+        f.shortcut(Key::Z);
+        CHECK(nf.text() == "1,3");
+        f.key(Key::Enter);
+        CHECK(nf.value() == 1.26);
     }
     SUBCASE("an empty entry and a mixed field") {
         f.retype(nf, "");
@@ -658,6 +757,29 @@ TEST_CASE("numbers in dialogs and sizes follow the region") {
         f.type("2");
         f.key(Key::Enter);
         CHECK(answer == 2.2);
+    }
+    SUBCASE("askNumber reads text typed over an old entry with the new separator only") {
+        wb::Dialog& d = wb::askNumber(f.win, "T", "L", 1.5, 0, 99, {});
+        f.frame();
+        wb::NumberField& nf = *all<wb::NumberField>(d).front();
+        std::optional<double> answer;
+        d.finished.connect([&](int) { answer = nf.value(); });
+        f.set(kArabic);
+        const std::string old = "2" + kArabicPoint + "5";
+        f.retype(nf, old);
+        f.set(kComma);
+        nf.selectAll();
+        f.type(old);
+        CHECK(nf.text() == "25");
+        SUBCASE("kept") {
+            f.key(Key::Enter);
+            CHECK(answer == 25);
+        }
+        SUBCASE("undone") {
+            f.shortcut(Key::Z);
+            f.key(Key::Enter);
+            CHECK(answer == 2.5);
+        }
     }
     SUBCASE("an app's check sees the text shown, and its message stays") {
         Texts seen;
@@ -1068,6 +1190,200 @@ TEST_CASE("dates follow the region") {
         df.textField().selectAll();
         f.set(kGerman);
         CHECK(df.textField().selectedText() == "22.12.2026");
+    }
+}
+
+TEST_CASE("a date typed over an old entry is read in the new format") {
+    const Region dayFirst{.dateFormat = "DD/MM/YYYY"}, monthFirst{.dateFormat = "MM/DD/YYYY"};
+    constexpr Date kDay{2026, 12, 22}, kMarch{2027, 3, 5}, kMay{2027, 5, 3};
+    const std::string typed = "03/05/2027";
+    Fixture f;
+    auto& df = f.col.add<wb::DateField>(kDay);
+    auto& other = f.col.add<wb::Button>("other");
+    f.set(dayFirst);
+    wb::TextField& text = df.textField();
+    const auto entry = [&](const std::string& t, const Region& next) {
+        f.retype(text, t);
+        f.set(next);
+        text.selectAll();
+    };
+    const auto isMarch = [&] {
+        CHECK(text.text() == typed);
+        CHECK(df.format() == "MM/DD/YYYY");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMarch);
+        CHECK(text.text() == typed);
+    };
+    SUBCASE("typed") {
+        entry("05/", monthFirst);
+        for (const char c : typed) f.type(std::string(1, c));
+        isMarch();
+    }
+    SUBCASE("typed after the entry was refused and left") {
+        entry("05/", monthFirst);
+        other.focus();
+        f.frame();
+        const std::string year = std::to_string(Date::today().year);
+        CHECK(df.invalidReason() == "Not a date (expected 31/12/" + year + ")");
+        text.focus();
+        text.selectAll();
+        f.type("03/");
+        CHECK(df.invalidReason() == "Not a date (expected 12/31/" + year + ")");
+        f.type("05/2027");
+        isMarch();
+    }
+    SUBCASE("pasted by key") {
+        entry("05/", monthFirst);
+        f.platform.clipboard = typed;
+        f.shortcut(Key::V);
+        isMarch();
+    }
+    SUBCASE("pasted over the same text") {
+        entry(typed, monthFirst);
+        f.platform.clipboard = typed;
+        f.shortcut(Key::V);
+        isMarch();
+    }
+    SUBCASE("pasted from the edit bar") {
+        entry("05/", monthFirst);
+        f.pasteFromBar(text, typed);
+        isMarch();
+    }
+    SUBCASE("set by a screen reader") {
+        SUBCASE("other text") { entry("05/", monthFirst); }
+        SUBCASE("the same text") { entry(typed, monthFirst); }
+        f.setText(text, typed);
+        isMarch();
+    }
+    SUBCASE("set by the app") {
+        entry("05/", monthFirst);
+        text.setText(typed);
+        isMarch();
+    }
+    SUBCASE("from an input method") {
+        entry("05/", monthFirst);
+        f.compose("03");
+        SUBCASE("in one event") { f.type(typed); }
+        SUBCASE("after the composition's end") {
+            f.compose("");
+            f.type(typed);
+        }
+        isMarch();
+    }
+    SUBCASE("a composition begun before the change is the old entry") {
+        SUBCASE("over a selection") {
+            f.retype(text, "05/");
+            text.selectAll();
+        }
+        SUBCASE("in an empty field") { f.retype(text, ""); }
+        f.compose("03");
+        f.set(monthFirst);
+        f.type(typed);
+        CHECK(df.format() == "DD/MM/YYYY");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMay);
+        CHECK(text.text() == "05/03/2027");
+    }
+    SUBCASE("deleted and typed before a frame") {
+        entry("05/", monthFirst);
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Backspace, true, false, {}});
+        f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{typed});
+        f.frame();
+        isMarch();
+    }
+    SUBCASE("dropped on the emptied field") {
+        entry("05/", monthFirst);
+        const wb::Vec2 at = text.bounds().center();
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Backspace, true, false, {}});
+        for (const auto a : {wb::OsDropAction::Begin, wb::OsDropAction::Move})
+            f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{a, at, {}});
+        f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Text, at, typed});
+        f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Complete, at, {}});
+        f.frame();
+        isMarch();
+    }
+    SUBCASE("the new format's characters pass") {
+        entry("05/", {.dateFormat = "YYYY-MM-DD"});
+        SUBCASE("typed") { f.type("2027-03-05"); }
+        SUBCASE("set") { f.setText(text, "2027-03-05"); }
+        CHECK(text.text() == "2027-03-05");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMarch);
+    }
+    SUBCASE("a refused text leaves the entry and its format") {
+        entry("05/03/2027", {.dateFormat = "YYYY-MM-DD"});
+        SUBCASE("typed") { f.type("/"); }
+        SUBCASE("set") { f.setText(text, "/"); }
+        CHECK(text.text() == "05/03/2027");
+        CHECK(df.format() == "DD/MM/YYYY");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMarch);
+    }
+    SUBCASE("a part replaced is still the old entry") {
+        entry("05/03/2027", monthFirst);
+        text.setSelection(0, 9);
+        f.type("06/03/202");
+        CHECK(df.format() == "DD/MM/YYYY");
+        f.key(Key::Enter);
+        CHECK(df.date() == Date{2027, 3, 6});
+    }
+    SUBCASE("undo brings the old entry back in its format, redo the new one") {
+        entry("05/03/2027", monthFirst);
+        f.type(typed);
+        f.shortcut(Key::Z);
+        CHECK(text.text() == "05/03/2027");
+        CHECK(df.format() == "DD/MM/YYYY");
+        SUBCASE("undone") {
+            f.key(Key::Enter);
+            CHECK(df.date() == kMarch);
+        }
+        SUBCASE("redone") {
+            f.shortcut(Key::Z, true);
+            isMarch();
+        }
+    }
+    SUBCASE("undo after a deletion") {
+        entry("05/03/2027", monthFirst);
+        f.key(Key::Backspace);
+        CHECK(df.format() == "MM/DD/YYYY");
+        f.shortcut(Key::Z);
+        CHECK(text.text() == "05/03/2027");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMarch);
+    }
+    SUBCASE("undo to the date shown before writes it in the new format") {
+        df.setDate(kMay);
+        text.focus();
+        text.selectAll();
+        f.type("1");
+        f.set(monthFirst);
+        text.selectAll();
+        f.type("2");
+        f.shortcut(Key::Z);
+        CHECK(text.text() == "1");
+        f.shortcut(Key::Z);
+        CHECK(text.text() == "05/03/2027");
+        CHECK(df.format() == "MM/DD/YYYY");
+        f.key(Key::Enter);
+        CHECK(df.date() == kMay);
+    }
+    SUBCASE("an entry that looks like the date shown before") {
+        df.setDate(kMay);
+        SUBCASE("typed over an entry") { entry("1", monthFirst); }
+        SUBCASE("typed after a deletion") {
+            entry("1", monthFirst);
+            f.key(Key::Backspace);
+        }
+        f.type(typed);
+        f.set(Strings{});  // it is no date shown: a change must not write the old one over it
+        isMarch();
+    }
+    SUBCASE("the app's format stays") {
+        df.setFormat("DD/MM/YYYY");
+        entry("05/", monthFirst);
+        f.type(typed);
+        f.key(Key::Enter);
+        CHECK(df.date() == kMay);
     }
 }
 

@@ -265,7 +265,8 @@ void PropertyGrid::buildArrayBar(PropertyRow& row) {
     plus.layout().crossAlign = Align::Center;
     plus.onClick([this, alive = alive_, path = row.path()] {
         if (!*alive || lost(this, alive)) return;
-        structuralEdit(path, Structural{Kind::Insert, true, 0, 0});
+        // A copy: the edit's hooks may delete the button, and this function with it.
+        structuralEdit(Path(path), Structural{Kind::Insert, true, 0, 0});
     });
     row.plus_ = &plus;
     row.bar_ = &bar;
@@ -621,7 +622,7 @@ void PropertyGrid::fillArrayMenu(Menu& m, PropertyRow& row, const std::function<
         return [this, alive, before, path = std::move(p), op] {
             if (before) before();
             if (!*alive || lost(this, alive)) return;
-            structuralEdit(path, op);
+            structuralEdit(Path(path), op);  // a copy: the edit's hooks may delete this function
         };
     };
     using Own = detail::OwnMenuItem;

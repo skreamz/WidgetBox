@@ -137,6 +137,7 @@ TextField::~TextField() {
 
 TextField& TextField::setText(std::string text) {
     hideTouchSelection();
+    setTextForm(textFormNow());
     text_ = detail::singleLineText(text);
     ++textRevision_;
     caret_ = anchor_ = text_.size();
@@ -545,11 +546,17 @@ void TextField::moveCaret(std::size_t to, bool extend) {
     invalidatePaint();
 }
 
-void TextField::pushUndo(EditKind kind) {
+void TextField::pushUndo(EditKind kind, std::string form) {
     redo_.clear();
     if (kind == EditKind::Typing && lastEdit_ == EditKind::Typing) return;  // the run goes on
-    undo_.push_back({text_, anchor_, caret_});
+    undo_.push_back({text_, anchor_, caret_, std::move(form)});
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
+}
+
+std::string TextField::takeForm(std::size_t a, std::size_t b, const std::string& form) {
+    std::string before = textForm();
+    if (a == 0 && b == text_.size()) setTextForm(form);
+    return before;
 }
 
 detail::GateResult TextField::gate(std::size_t a, std::size_t b, std::string& insert) const {
@@ -579,17 +586,20 @@ detail::GateResult TextField::gateEdits(std::vector<detail::GateEdit>& edits) co
     return detail::gateEdits(rules, text_, edits, stopsOf, 0, [](std::string whole) { return whole; });
 }
 
-bool TextField::replaceSelection(std::string_view in, EditKind kind) {
+bool TextField::replaceSelection(std::string_view in, EditKind kind, bool composed) {
     const std::size_t a = std::min(anchor_, caret_), b = std::max(anchor_, caret_);
     if (a == b && in.empty()) return false;
     std::string gated(in);
+    // A deletion leaves nothing to read: the form stays until something is typed.
+    std::string form = in.empty() ? textForm() : takeForm(a, b, composed ? preeditForm_ : textFormNow());
     const detail::GateResult verdict = gate(a, b, gated);
     if (verdict == detail::GateResult::Refused) {
+        setTextForm(form);
         emitRejected();
         return false;
     }
     const std::string_view insert = gated;
-    pushUndo(kind);
+    pushUndo(kind, std::move(form));
     text_.replace(a, b - a, insert);
     ++textRevision_;
     caret_ = anchor_ = snapForward(a + insert.size());
@@ -603,6 +613,7 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind) {
 }
 
 void TextField::restore(const Snapshot& s) {
+    setTextForm(s.form);
     text_ = s.text;
     ++textRevision_;
     anchor_ = snapBack(s.anchor);
@@ -617,7 +628,7 @@ void TextField::undo() {
     if (readOnly_ || undo_.empty()) return;
     Snapshot prev = std::move(undo_.back());
     undo_.pop_back();
-    redo_.push_back({text_, anchor_, caret_});
+    redo_.push_back({text_, anchor_, caret_, textForm()});
     restore(prev);
     emitChanged();
 }
@@ -626,7 +637,7 @@ void TextField::redo() {
     if (readOnly_ || redo_.empty()) return;
     Snapshot next = std::move(redo_.back());
     redo_.pop_back();
-    undo_.push_back({text_, anchor_, caret_});
+    undo_.push_back({text_, anchor_, caret_, textForm()});
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
     restore(next);
     emitChanged();
@@ -651,8 +662,12 @@ void TextField::paste() {
     const std::string in = detail::singleLineText(c->platform()->clipboardText());
     // Nothing to paste, or the selection itself: no edit (the caret goes after it).
     if (in.empty()) return;
-    if (in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
-    else replaceSelection(in, EditKind::Other);
+    if (in == selectedText()) {
+        takeForm(std::min(anchor_, caret_), std::max(anchor_, caret_), textFormNow());  // it is new all the same
+        moveCaret(std::max(anchor_, caret_), false);
+    } else {
+        replaceSelection(in, EditKind::Other);
+    }
 }
 
 // Shortcut+A then a paste of `text`: one undo step and changed, or no edit when the text is
@@ -662,15 +677,22 @@ void TextField::replaceAllAsPaste(std::string_view text) {
     // The gate first: a refused SetText leaves the composition, the selection and the scroll.
     if (!in.empty() && in != text_) {
         std::string probe = in;
-        if (gate(0, text_.size(), probe) == detail::GateResult::Refused) {
+        const std::string form = takeForm(0, text_.size(), textFormNow());
+        const detail::GateResult verdict = gate(0, text_.size(), probe);
+        setTextForm(form);  // replaceSelection() takes the new one
+        if (verdict == detail::GateResult::Refused) {
             emitRejected();
             return;
         }
     }
     abandonComposition();
     setSelection(0, text_.size());
-    if (!in.empty() && in == selectedText()) moveCaret(std::max(anchor_, caret_), false);
-    else replaceSelection(in, EditKind::Other);
+    if (!in.empty() && in == selectedText()) {
+        setTextForm(textFormNow());
+        moveCaret(std::max(anchor_, caret_), false);
+    } else {
+        replaceSelection(in, EditKind::Other);
+    }
 }
 
 void TextField::emitRejected() {
@@ -781,7 +803,7 @@ bool TextField::handleEvent(const Event& e) {
         const bool commit = !preedit_.empty() || imeJustEnded_;
         clearPreedit();
         const std::string in = detail::singleLineText(t->utf8);
-        if (!in.empty()) replaceSelection(in, commit ? EditKind::Other : EditKind::Typing);
+        if (!in.empty()) replaceSelection(in, commit ? EditKind::Other : EditKind::Typing, commit);
         return true;
     }
     if (auto* t = std::get_if<TextEditingEvent>(&e)) {
@@ -789,7 +811,11 @@ bool TextField::handleEvent(const Event& e) {
         if (!t->utf8.empty()) hideTouchSelection();
         if (preedit_.empty() && t->utf8.empty()) return true;  // no composition to end
         // A new composition ends the typing run, so its commit is an undo step of its own.
-        if (preedit_.empty()) lastEdit_ = EditKind::Idle;
+        if (preedit_.empty()) {
+            lastEdit_ = EditKind::Idle;
+            const bool whole = std::min(anchor_, caret_) == 0 && std::max(anchor_, caret_) == text_.size();
+            preeditForm_ = whole ? textFormNow() : textForm();
+        }
         if (t->utf8.empty()) imeEnded_ = true;  // a commit in the next event is still its own
         preedit_ = detail::singleLineText(t->utf8);
         // The cursor counts code points; unset or past the end puts the caret at the end.
@@ -1136,14 +1162,16 @@ bool TextField::drop(const DragEvent& e, DropAction action) {
 
 bool TextField::dropInsert(std::size_t at, std::string in) {
     // The gate first: a refused drop leaves the selection, the composition and the focus.
+    std::string form = takeForm(at, at, textFormNow());
     const detail::GateResult verdict = gate(at, at, in);
     if (verdict == detail::GateResult::Refused) {
+        setTextForm(form);
         emitRejected();
         return false;
     }
     abandonComposition();
     hideTouchSelection();
-    pushUndo(EditKind::Other);  // first: undo restores the selection the field had
+    pushUndo(EditKind::Other, std::move(form));  // first: undo restores the selection the field had
     if (!hasFocus()) focus();
     text_.insert(at, in);
     ++textRevision_;

@@ -424,10 +424,10 @@ DropAction PropertyRow::dragOver(const DragEvent& e) {
     try {
         v = d->meta.acceptDrop(e);
     } catch (...) {
-        if (!ctx_.lost(self)) clearDrop();
+        if (!PropertyEditorContext::lost(&ctx_, self)) clearDrop();
         throw;
     }
-    if (ctx_.lost(self)) return DropAction::Ignore;
+    if (PropertyEditorContext::lost(&ctx_, self)) return DropAction::Ignore;
     if (!v || v->index() != valueIndex(d->type) || ctx_.readOnly()) {
         clearDrop();
         return DropAction::Ignore;

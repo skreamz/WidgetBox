@@ -118,6 +118,21 @@ void NumberField::takePoint(bool entry) {
     shownPoint_ = detail::regionOf(*this).decimalSeparator;
 }
 
+std::string NumberField::textForm() const { return entryPoint_.empty() ? shownPoint_ : entryPoint_; }
+
+std::string NumberField::textFormNow() const { return detail::regionOf(*this).decimalSeparator; }
+
+void NumberField::setTextForm(const std::string& form) {
+    if (form == textForm()) return;
+    // As if the value had been shown with it: the text may be that value (an undo), which then is no
+    // entry and is written with the region's separator again.
+    shownPoint_ = form;
+    shown_ = formatted();
+    const bool read = form == "." || form == "," || !regionOutdated();
+    entryPoint_ = read ? std::string() : form;
+    if (regionOutdated()) requestAfterLayout();
+}
+
 void NumberField::showValue() {
     takePoint(false);
     shown_ = formatted();

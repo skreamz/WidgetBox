@@ -188,8 +188,9 @@ private:
     void finish(End how);
     /// Ends the open edit because the undo history moved (see above).
     void endForHistory();
-    /// Whether the grid, this context (self: its token) or its row went away during user code.
-    bool lost(const std::shared_ptr<bool>& self) const;
+    /// Whether the grid, the context (self: its token) or its row went away during user code. Static:
+    /// in no window the context may be deleted already.
+    static bool lost(const PropertyEditorContext* c, const std::shared_ptr<bool>& self);
     /// The row's label (the edit labels are "Edit <label>", ...).
     std::string label() const;
 

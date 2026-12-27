@@ -160,6 +160,23 @@ protected:
 
 private:
     DateField* owner() const { return dynamic_cast<DateField*>(parent()); }
+    std::string textForm() const override {
+        const DateField* f = owner();
+        return f ? f->format_ : std::string();
+    }
+    std::string textFormNow() const override {
+        const DateField* f = owner();
+        if (!f) return {};
+        return f->formatSet_ ? f->format_ : regionOf(*f).dateFormat;
+    }
+    void setTextForm(const std::string& form) override {
+        DateField* f = owner();
+        if (!f || f->formatSet_ || form == f->format_) return;
+        f->readIn(form);
+        // Afterwards: the error's dates, or the date shown again when this is no entry.
+        f->followOwed_ = true;
+        requestAfterLayout();
+    }
     bool blurOwed_ = false;
     mutable bool naming_ = false;  ///< the DateField's name is being asked for
 };
@@ -308,14 +325,24 @@ void DateField::syncFormat() {
     rebuildFilter();
 }
 
+void DateField::readIn(const std::string& format) {
+    format_ = format;
+    // What show() would have put there: text typed in this format is compared with it.
+    shown_ = date_ ? detail::singleLineText(date_->format(format_)) : std::string();
+    rebuildFilter();
+}
+
 void DateField::followRegion() {
     detail::noteTable(textsFrom_, *this);
     followOwed_ = text_->beingComposed();
     if (followOwed_) return;
-    // An entry is read in the format it was typed in: 05/03 must not turn from March to May.
+    // An entry is read in the format it was typed in: 05/03 must not turn from March to May. One that
+    // replaces it whole has the region's (DateText::setTextForm).
     const bool entry = text_->text() != shown_;
-    if (!entry || text_->text().empty()) syncFormat();
-    followOwed_ = !formatSet_ && format_ != detail::regionOf(*this).dateFormat;
+    const std::string& now = detail::regionOf(*this).dateFormat;
+    if (!entry) syncFormat();
+    else if (text_->text().empty() && !formatSet_ && format_ != now) readIn(now);
+    followOwed_ = !formatSet_ && format_ != now;
     rebuildFilter();  // the names may be new
     if (!entry) {
         std::string want = date_ ? date_->format(format_) : std::string();

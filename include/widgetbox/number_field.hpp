@@ -33,7 +33,8 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// separator of Context::region(); typed text may use it, a '.' or a ',', each a decimal point in
 /// every region. No group separators are shown. A region that changes while the field shows
 /// rewrites the text and nothing else: value() stays, no signal is emitted, and a typed entry, a
-/// composition and the selection are kept (an entry also reads the separator it was typed with).
+/// composition and the selection are kept (an entry also reads the separator it was typed with, until
+/// it is replaced as a whole; undo brings it back with its separator).
 ///
 /// Value: a double, always finite and inside [minimum(), maximum()] (default unbounded).
 /// setInteger(true) rounds every value to an integer (halves away from zero) and clamps the range
@@ -294,6 +295,11 @@ private:
     bool regionOutdated() const;
     /// Writes the text with the region's separator, unless it is an entry or being composed.
     void followRegion();
+    /// @cond WB_INTERNAL
+    std::string textForm() const override;
+    std::string textFormNow() const override;
+    void setTextForm(const std::string& form) override;
+    /// @endcond
     /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
     void takePoint(bool entry);
     /// Opens a session that sets the value to v (already normalized): editBegun, valueChanged,

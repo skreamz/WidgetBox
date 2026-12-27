@@ -310,8 +310,8 @@ struct InputOptions {
     /// disabled and the message shows under the field. askNumber calls it only for text that is
     /// a number inside the range, and passes the field's text (a typed expression such as "4*5",
     /// or the shown value as displayed, e.g. "0.123"), not the parsed value: its decimals stand
-    /// after a '.', a ',' or Context::region()'s separator. A change of that separator runs it
-    /// again. It must not throw.
+    /// after a '.', a ',', Context::region()'s separator or, when that changed since, the separator
+    /// the text was typed with. A change of the region's separator runs it again. It must not throw.
     std::function<std::optional<std::string>(std::string_view)> validate{};
     /// The accept button's text. Empty (the default): the built-in "OK" (StringId::DialogOk), which
     /// follows Context::strings.
