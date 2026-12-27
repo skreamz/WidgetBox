@@ -635,6 +635,7 @@ void Context::update(double dtSeconds) {
     discardPreparedFrame();
     struct Reset { bool& f; ~Reset() { f = false; } } reset{draining_};
     draining_ = true;
+    updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
     routeEvents();
     checkCaptureTimeout();
@@ -745,6 +746,7 @@ void Context::update(double dtSeconds) {
     }
     // A bridge or reader turned off during the bridge's call frees the tree now.
     if (accessTree_ && !(accessBridge_ && screenReaderActive_)) syncAccessibilityTree();
+    updateUnfinished_ = false;
 }
 
 void Context::updateStyles(float dt) {
@@ -804,8 +806,9 @@ void Context::markEveryWidget(bool Widget::* due) {
 bool Context::noticeOwed() const {
     return themeChangePending_ || themeWidgetsPending_ || themeSignalPending_ || fontFactorSignalPending_ ||
            stringsChangePending_ || stringsNoticePending_ ||
-           // A factor changed after the theme step compared them (by a stringsChanged handler).
-           fontFactor() != notifiedFontFactor_ || fixedFontFactor() != notifiedFixedFontFactor_;
+           // Changed by a handler after the theme step compared them.
+           fonts_->fontsGeneration() != themeFontsGeneration_ || fontFactor() != notifiedFontFactor_ ||
+           fixedFontFactor() != notifiedFixedFontFactor_;
 }
 
 void Context::notifyThemeChanged() {
@@ -833,6 +836,7 @@ void Context::notifyThemeChanged() {
         notifiedFontFactor_ = factor;
         notifiedFixedFontFactor_ = fixedFactor;
         markEveryWidget(&Widget::themeChangeDue_);
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();  // as above
         themeWidgetsPending_ = true;
         if (fontChanged) fontFactorSignalPending_ = true;
     }

@@ -1918,9 +1918,14 @@ public:
     /// Paints every window (in windows() order, empty ones included) and calls
     /// renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
     /// a DispatchGuard, so removals requested by the renderer are deferred. Clears needsRedraw,
-    /// except for a redraw requested after the prepared frame it renders was painted (see
-    /// prepareFrame), and while themeChanged, fontFactorChanged or stringsChanged is still owed to
-    /// a widget or its signal: the next update() tells it. While suspended (or after deviceLost) it makes no renderer calls.
+    /// except when
+    /// - a redraw was requested after the prepared frame it renders was painted (see prepareFrame);
+    /// - the next update() has a themeChanged, fontFactorChanged or stringsChanged to tell;
+    /// - an exception left the last update(), which may not have laid out: it stays set until an
+    ///   update() comes to its end, so an exception in every update keeps the app from sleeping.
+    ///
+    /// While suspended (or after deviceLost) it makes no renderer calls and always clears it
+    /// (resume() sets it again).
     /// With a prepared frame (see prepareFrame) it skips the font provider's beginFrame and all
     /// painting and renders the prepared outputs instead, consuming them.
     void render();
@@ -2396,6 +2401,8 @@ private:
     std::uint64_t redrawGeneration_ = 0;
     std::uint64_t preparedGeneration_ = 0;
     bool draining_ = false;
+    /// update() has not come to its end: it runs now (draining_), or an exception left it.
+    bool updateUnfinished_ = false;
     bool needsRedraw_ = false;
     std::shared_ptr<const Theme> theme_ = themes::dark();
     float userScale_ = 1.0f;  ///< the host's value; userScale() multiplies in the preset

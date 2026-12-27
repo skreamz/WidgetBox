@@ -377,3 +377,114 @@ TEST_CASE("a throwing themeChanged keeps the app awake for the widgets after it"
     CHECK(f.emitted == 1);
     CHECK_FALSE(f.ctx.needsRedraw());
 }
+
+TEST_CASE("a font added while a change is delivered keeps the app awake until it is heard") {
+    Fixture f;
+    auto font = std::make_unique<GrowingFont>();
+    GrowingFont& fonts = *font;
+    f.ctx.setFontProvider(std::move(font));
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    const int told = f.w.calls, emitted = f.emitted;
+    int expected = 0;
+    SUBCASE("in stringsChanged") {
+        f.ctx.stringsChanged.connect([&] { ++fonts.generation; });
+        f.ctx.setStrings({});
+        expected = 1;
+    }
+    SUBCASE("in themeChanged") {
+        f.w.onChange = [&] {
+            if (f.w.calls == told + 1) ++fonts.generation;
+        };
+        f.ctx.setTheme(wb::themes::light());
+        expected = 2;  // the theme, then the font
+    }
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.emitted == emitted + expected - 1);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.w.calls == told + expected);
+    CHECK(f.emitted == emitted + expected);
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("an update left by a throwing slot keeps the app awake until one is finished") {
+    Fixture f;
+    auto& w = f.win.root().add<wb::Row>().add<Watcher>();
+    f.ctx.setTextScaleSettings({.followSystem = true, .maxScale = 3});
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    REQUIRE(w.bounds().w == 10);
+    int thrown = 0;
+    const auto slot = [&] {
+        w.width = 77;
+        w.invalidateLayout();
+        if (thrown++ == 0) throw std::runtime_error("slot");
+    };
+    SUBCASE("of themeChanged") {
+        f.ctx.themeChanged.connect(slot);
+        f.ctx.setTheme(wb::themes::light());
+    }
+    SUBCASE("of fontFactorChanged") {
+        f.ctx.fontFactorChanged.connect(slot);
+        f.ctx.setSystemTextScale(2);
+    }
+    SUBCASE("of stringsChanged") {
+        f.ctx.stringsChanged.connect(slot);
+        f.ctx.setStrings({});
+    }
+    SUBCASE("a posted job") {
+        f.ctx.post(slot);
+    }
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    f.ctx.render();
+    CHECK(w.bounds().w == 10);  // left before the layout
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.render();
+    CHECK(f.ctx.needsRedraw());  // until an update, however many frames are drawn
+    f.ctx.update(0);
+    CHECK(w.bounds().w == 77);
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK(thrown == 1);
+}
+
+TEST_CASE("only an exception counts as an unfinished update") {
+    Fixture f;
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    SUBCASE("a render inside an update clears the request") {
+        bool awake = true;
+        f.ctx.post([&] {
+            f.ctx.requestRedraw();
+            f.ctx.render();
+            awake = f.ctx.needsRedraw();
+        });
+        f.ctx.update(0);
+        CHECK_FALSE(awake);
+    }
+    SUBCASE("an update refused inside an update") {
+        f.ctx.post([&] { f.ctx.update(0); });
+        f.ctx.update(0);
+    }
+    SUBCASE("a suspended render clears the request also after an exception") {
+        f.ctx.suspend();
+        f.ctx.post([] { throw std::runtime_error("job"); });
+        CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+        f.ctx.requestRedraw();
+        f.ctx.render();
+        CHECK_FALSE(f.ctx.needsRedraw());
+        f.ctx.resume();
+        CHECK(f.ctx.needsRedraw());
+        f.ctx.update(0);
+        f.ctx.render();
+    }
+    CHECK_FALSE(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+}

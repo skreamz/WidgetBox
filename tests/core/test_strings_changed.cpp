@@ -430,7 +430,14 @@ TEST_CASE("a throwing stringsChanged keeps the app awake for the widgets after i
 
 TEST_CASE("a text size set while strings are delivered keeps the app awake") {
     // The strings step comes after the one that compares the font factor.
+    // Learns its width only from themeChanged, and does not invalidate its layout.
+    struct Sized : wb::Widget {
+        float width = 10;
+        wb::Size measure(wb::Size) override { return {width, 10}; }
+        void themeChanged() override { width = 10 * fontFactor(); }
+    };
     AwakeFixture f;
+    auto& sized = f.win.root().add<wb::Row>().add<Sized>();
     f.ctx.setTextScaleSettings({.followSystem = true, .maxScale = 3});
     f.ctx.stringsChanged.connect([&] { f.ctx.setSystemTextScale(2); });
     int factors = 0;
@@ -439,8 +446,10 @@ TEST_CASE("a text size set while strings are delivered keeps the app awake") {
     f.ctx.update(0);
     f.ctx.render();
     CHECK(factors == 0);
+    CHECK(sized.bounds().w == 10);
     CHECK(f.ctx.needsRedraw());
     f.ctx.update(0);
+    CHECK(sized.bounds().w == 20);
     f.ctx.render();
     CHECK(factors == 1);
     CHECK_FALSE(f.ctx.needsRedraw());
