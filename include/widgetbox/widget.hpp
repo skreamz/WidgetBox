@@ -1746,6 +1746,8 @@ private:
     bool themeChangeDue_ = false;
     /// Owed a stringsChanged() call at the next strings step (Context::notifyStringsChanged).
     bool stringsChangeDue_ = false;
+    /// Sets `due` (one of the two above) on this widget and every descendant.
+    void markTree(bool Widget::* due);
     /// Marks this subtree owed a themeChanged() call, when it is in a window; with `signal`, the
     /// Context's themeChanged signal is owed too.
     void markThemeChanged(bool signal = true);

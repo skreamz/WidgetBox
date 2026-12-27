@@ -461,6 +461,12 @@ void Window::hideHoverTooltip() {
     if (!tooltipProgAnchor_ && !tooltipFocusAnchor_) hideTooltipPopup();  // the other kinds stay
 }
 
+void Window::dropTooltipSpot() {
+    if (!tooltipSource_ || !tooltipSpot_ || tooltipSpot_->text.empty()) return;
+    hideHoverTooltip();
+    tooltipSpotStale_ = true;
+}
+
 void Window::hideFocusTooltip() {
     ctx_->cancelTimer(std::exchange(focusTipTimer_, TimerId::Invalid));
     focusTipSource_ = nullptr;

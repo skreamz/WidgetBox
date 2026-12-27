@@ -688,6 +688,9 @@ private:
     /// Hides a hover tooltip (without emitting closed) and cancels the pending timer; a shown
     /// programmatic tooltip stays. Runs no user code, so the destruction path may call it.
     void hideHoverTooltip();
+    /// When the hover tooltip, waiting or shown, has a tooltipAt answer's text: hides it, and the
+    /// next Move asks again (tooltipSpotStale_). Runs no user code.
+    void dropTooltipSpot();
     /// Hides a shown programmatic tooltip (nothing else). Runs no user code.
     void dropProgrammaticTooltip();
     /// Hides a shown focus tooltip (setTooltipOnFocus) and cancels a pending one. Runs no user
@@ -1013,8 +1016,8 @@ private:
     /// (a key-down), so the same spot does not show it again; replaced on every hover change.
     std::optional<TooltipSpot> tooltipSpot_;
     /// Set when the widget that answered tooltipSpot_ says its answers changed
-    /// (Widget::tooltipSpotsChanged): the next Move asks again and starts afresh even when the
-    /// answer is the same.
+    /// (Widget::tooltipSpotsChanged), or the strings or the region changed: the next Move asks
+    /// again and starts afresh even when the answer is the same.
     bool tooltipSpotStale_ = false;
     TimerId tooltipTimer_ = TimerId::Invalid;
     /// The anchor of the shown programmatic tooltip (null: none, or the popup shows a hover
@@ -1622,7 +1625,8 @@ public:
     /// they invalidate is laid out in the same update. Both run inside a DispatchGuard. A change
     /// made by a handler (a setTheme, a font added) is heard in the next update, never
     /// recursively. A throwing Widget::themeChanged() propagates from update(); the widgets not
-    /// yet called, then this signal, follow in the next update.
+    /// yet called, then this signal, follow in the next update. needsRedraw() stays true until
+    /// that update, so a handler that sets a theme every time keeps the app from ever sleeping.
     Signal<> themeChanged;
 
     /// The library's own texts, English by default (see Strings). Puts a new table in place:
@@ -1648,7 +1652,10 @@ public:
     /// themeChanged) and before layout, so what they invalidate is laid out in the same update.
     /// Both run inside a DispatchGuard. A change made by a handler is heard in the next update,
     /// never recursively. A throwing Widget::stringsChanged() propagates from update(); the
-    /// widgets not yet called, then this signal, follow in the next update.
+    /// widgets not yet called, then this signal, follow in the next update. needsRedraw() stays
+    /// true until that update, so a handler that calls setStrings every time, or throws every
+    /// time, keeps the app from ever sleeping. A tooltipAt tooltip, waiting or shown, is hidden
+    /// and asked again at the next pointer Move.
     Signal<> stringsChanged;
 
     /// Defaults to MonoTestFont. A null provider restores the default. Invalidates every window's
@@ -1912,7 +1919,8 @@ public:
     /// renderer->render once; the FrameOutput draw lists are valid during that call. Runs inside
     /// a DispatchGuard, so removals requested by the renderer are deferred. Clears needsRedraw,
     /// except for a redraw requested after the prepared frame it renders was painted (see
-    /// prepareFrame). While suspended (or after deviceLost) it makes no renderer calls.
+    /// prepareFrame), and while themeChanged, fontFactorChanged or stringsChanged is still owed to
+    /// a widget or its signal: the next update() tells it. While suspended (or after deviceLost) it makes no renderer calls.
     /// With a prepared frame (see prepareFrame) it skips the font provider's beginFrame and all
     /// painting and renders the prepared outputs instead, consuming them.
     void render();
@@ -1928,7 +1936,8 @@ public:
     /// While suspended or device-lost it does nothing.
     /// The prepared frame is discarded (render() then paints itself) by update(), createWindow,
     /// destroying a window, Window::resize and Window::setDpiScale, setUserScale (each when the
-    /// value changes), setTheme, setFontProvider, suspend() and deviceLost().
+    /// value changes), setTheme, setFontProvider, setStrings, setRegion (when the region changes),
+    /// suspend() and deviceLost().
     void prepareFrame();
     /// Whether a prepared frame is waiting for render().
     bool framePrepared() const { return framePrepared_; }
@@ -2268,6 +2277,10 @@ private:
     Region region_{};
     /// setStrings and setRegion: lays out and redraws, and owes every widget a call.
     void stringsOrRegionChanged();
+    /// Sets `due` on every widget in every window.
+    void markEveryWidget(bool Widget::* due);
+    /// Whether the next update() has a themeChanged, fontFactorChanged or stringsChanged to tell.
+    bool noticeOwed() const;
     /// The strings step of update(): Widget::stringsChanged() on every widget owed one, then
     /// stringsChanged. As notifyThemeChanged.
     void notifyStringsChanged();

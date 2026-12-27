@@ -641,11 +641,10 @@ void Widget::ownTooltipChanged() {
 }
 
 void Widget::tooltipSpotsChanged() {
-    if (!window_ || !window_->tooltipSpot_ || window_->tooltipSpot_->text.empty()) return;
+    if (!window_) return;
     for (const Widget* x = window_->tooltipSource_; x; x = x->parent_)
         if (x == this) {
-            window_->hideHoverTooltip();
-            window_->tooltipSpotStale_ = true;
+            window_->dropTooltipSpot();
             return;
         }
 }
@@ -992,14 +991,15 @@ void Widget::setTheme(std::shared_ptr<const Theme> t) {
     markThemeChanged();
 }
 
+void Widget::markTree(bool Widget::* due) {
+    this->*due = true;
+    for (const std::unique_ptr<Widget>& c : children_) c->markTree(due);
+}
+
 void Widget::markThemeChanged(bool signal) {
     Context* c = context();
     if (!c || !window_) return;
-    auto mark = [](auto& self, Widget& w) -> void {
-        w.themeChangeDue_ = true;
-        for (auto& ch : w.children_) self(self, *ch);
-    };
-    mark(mark, *this);
+    markTree(&Widget::themeChangeDue_);
     c->themeWidgetsPending_ = true;
     if (signal) c->themeSignalPending_ = true;
 }

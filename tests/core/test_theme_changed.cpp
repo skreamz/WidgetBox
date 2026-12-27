@@ -327,3 +327,53 @@ TEST_CASE("popup content that takes its theme from its anchor hears of the ancho
     CHECK(f.w.calls == outer);
     CHECK(f.emitted == base + 2);
 }
+
+TEST_CASE("a theme set while a change is delivered keeps the app awake until it is heard") {
+    Fixture f;
+    // Learns its width only from themeChanged, and does not invalidate its layout.
+    auto& later = f.win.root().add<wb::Row>().add<Watcher>();
+    later.onChange = [&] { later.width = later.calls == 1 ? 20.f : 30.f; };
+    f.ctx.update(0);
+    f.ctx.render();
+    REQUIRE_FALSE(f.ctx.needsRedraw());
+    SUBCASE("in a widget") {
+        f.w.onChange = [&] {
+            if (f.w.calls == 1) f.ctx.setTheme(wb::themes::dark());
+        };
+    }
+    SUBCASE("in the signal") {
+        f.ctx.themeChanged.connect([&] {
+            if (f.emitted == 1) f.ctx.setTheme(wb::themes::dark());
+        });
+    }
+    f.ctx.setTheme(wb::themes::light());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(later.calls == 1);
+    CHECK(later.bounds().w == 20);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    CHECK(later.calls == 2);
+    CHECK(later.bounds().w == 30);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a throwing themeChanged keeps the app awake for the widgets after it") {
+    Fixture f;
+    auto& later = f.win.root().add<Watcher>();
+    f.w.onChange = [&] {
+        if (f.w.calls == 1) throw std::runtime_error("theme");
+    };
+    f.ctx.setTheme(wb::themes::light());
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    f.ctx.render();
+    CHECK(later.calls == 0);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(later.calls == 1);
+    CHECK(f.emitted == 1);
+    CHECK_FALSE(f.ctx.needsRedraw());
+}

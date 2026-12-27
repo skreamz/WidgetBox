@@ -794,6 +794,20 @@ void collectTree(Widget& w, std::vector<Widget*>& out, const Want& want) {
 }
 }  // namespace
 
+void Context::markEveryWidget(bool Widget::* due) {
+    for (Window* w : windowPtrs_) {
+        w->rootPtr_->markTree(due);
+        w->overlayPtr_->markTree(due);
+    }
+}
+
+bool Context::noticeOwed() const {
+    return themeChangePending_ || themeWidgetsPending_ || themeSignalPending_ || fontFactorSignalPending_ ||
+           stringsChangePending_ || stringsNoticePending_ ||
+           // A factor changed after the theme step compared them (by a stringsChanged handler).
+           fontFactor() != notifiedFontFactor_ || fixedFontFactor() != notifiedFixedFontFactor_;
+}
+
 void Context::notifyThemeChanged() {
     const std::uint64_t generation = fonts_->fontsGeneration();
     if (generation != themeFontsGeneration_) {
@@ -803,14 +817,10 @@ void Context::notifyThemeChanged() {
     if (themeChangePending_) {
         // Every widget in a window now is owed a call (one added later is not).
         themeChangePending_ = false;
-        auto mark = [](auto& self, Widget& w) -> void {
-            w.themeChangeDue_ = true;
-            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
-        };
-        for (Window* w : windowPtrs_) {
-            mark(mark, *w->rootPtr_);
-            mark(mark, *w->overlayPtr_);
-        }
+        markEveryWidget(&Widget::themeChangeDue_);
+        // Laid out in this update also when the change came from a handler, after which the last
+        // update laid out. Otherwise the layout is due already, so this adds no pass.
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
         themeWidgetsPending_ = themeSignalPending_ = true;
     }
     // A new font factor (any of the three paths, however many changes since the last update):
@@ -822,14 +832,7 @@ void Context::notifyThemeChanged() {
     if (fontChanged || fixedFactor != notifiedFixedFontFactor_) {
         notifiedFontFactor_ = factor;
         notifiedFixedFontFactor_ = fixedFactor;
-        auto mark = [](auto& self, Widget& w) -> void {
-            w.themeChangeDue_ = true;
-            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
-        };
-        for (Window* w : windowPtrs_) {
-            mark(mark, *w->rootPtr_);
-            mark(mark, *w->overlayPtr_);
-        }
+        markEveryWidget(&Widget::themeChangeDue_);
         themeWidgetsPending_ = true;
         if (fontChanged) fontFactorSignalPending_ = true;
     }
@@ -932,13 +935,10 @@ void Context::notifyStringsChanged() {
     if (stringsChangePending_) {
         // Every widget in a window now is owed a call (one added later is not).
         stringsChangePending_ = false;
-        auto mark = [](auto& self, Widget& w) -> void {
-            w.stringsChangeDue_ = true;
-            for (const std::unique_ptr<Widget>& c : w.children()) self(self, *c);
-        };
+        markEveryWidget(&Widget::stringsChangeDue_);
         for (Window* w : windowPtrs_) {
-            mark(mark, *w->rootPtr_);
-            mark(mark, *w->overlayPtr_);
+            w->bumpLayoutEpoch();  // as in notifyThemeChanged
+            w->dropTooltipSpot();  // its text is a copy in the old language
         }
         stringsNoticePending_ = true;
     }

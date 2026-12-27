@@ -10,7 +10,9 @@
 
 #include <doctest/doctest.h>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
@@ -25,15 +27,23 @@ struct Listener : wb::Widget {
     std::string name;
     std::vector<std::string>* log = nullptr;
     std::function<void()> onChange;
-    int calls = 0, measured = 0;
+    int calls = 0, measured = 0, arranged = 0;
     wb::Size measure(wb::Size) override {
         ++measured;
         if (log) log->push_back("measure " + name);
         const float length = static_cast<float>(context()->strings().get(wb::StringId::EditCut).size());
         return {length * 10, 10};
     }
+    void arrange(wb::Rect r) override {
+        ++arranged;
+        Widget::arrange(r);
+    }
 
 protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::Button;
+        out.name = context()->strings().get(wb::StringId::EditCut);
+    }
     void themeChanged() override {
         if (log) log->push_back("theme " + name);
     }
@@ -308,4 +318,130 @@ TEST_CASE("the two separators of a region are never the same") {
     // Also when a bad one fell back to its default.
     CHECK(separators(",", "") == ",.");
     CHECK(separators("", ".") == ".,");
+}
+
+TEST_CASE("one language change is one layout pass") {
+    Fixture f;
+    f.w.arranged = 0;
+    f.ctx.setStrings(withCut("Couper"));
+    f.ctx.update(0);
+    CHECK(f.w.arranged == 1);
+    f.ctx.update(0);
+    CHECK(f.w.arranged == 1);
+}
+
+namespace {
+
+// Keeps the text it was last told of, as a widget with a built text does.
+struct Keeper : wb::Widget {
+    std::string kept = "Cut";
+    wb::Size measure(wb::Size) override { return {static_cast<float>(kept.size()) * 10, 10}; }
+
+protected:
+    void stringsChanged() override { kept = context()->strings().get(wb::StringId::EditCut); }
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::Button;
+        out.name = kept;
+    }
+};
+
+struct AwakeFixture : Fixture {
+    wb::test::RecordingAccessBridge bridge;
+    Keeper& keeper;
+    AwakeFixture() : keeper(win.root().add<wb::Row>().add<Keeper>()) {
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+        ctx.update(0);
+        ctx.render();
+        REQUIRE_FALSE(ctx.needsRedraw());
+    }
+    ~AwakeFixture() { ctx.setAccessibilityBridge(nullptr); }
+    std::string spokenName() {
+        const wb::AccessNode* n = ctx.accessibilityTree()->node({keeper.serial(), 0});
+        return n ? n->info.name : std::string();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("strings set while a change is delivered keep the app awake until they are shown") {
+    AwakeFixture f;
+    SUBCASE("in the signal") {
+        f.ctx.stringsChanged.connect([&] {
+            if (f.emitted == 1) f.ctx.setStrings(withCut("Ausschneiden"));
+        });
+    }
+    SUBCASE("in a widget") {
+        f.w.onChange = [&] {
+            if (f.w.calls == 2) f.ctx.setStrings(withCut("Ausschneiden"));
+        };
+        f.ctx.setStrings(withCut("Couper"));
+        f.ctx.update(0);
+        f.ctx.render();
+        REQUIRE_FALSE(f.ctx.needsRedraw());
+        f.emitted = 0;
+    }
+    f.ctx.setStrings(withCut("Taglia"));
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    CHECK(f.keeper.kept == "Ausschneiden");
+    CHECK(f.keeper.bounds().w == 120);  // though it does not invalidate its layout itself
+    CHECK(f.spokenName() == "Ausschneiden");
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a prepared frame keeps the request of strings that are still to be delivered") {
+    AwakeFixture f;
+    f.ctx.stringsChanged.connect([&] {
+        if (f.emitted == 1) f.ctx.setStrings(withCut("Ausschneiden"));
+    });
+    f.ctx.setStrings(withCut("Couper"));
+    f.ctx.update(0);
+    f.ctx.prepareFrame();
+    f.ctx.render();
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.prepareFrame();
+    f.ctx.render();
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a throwing stringsChanged keeps the app awake for the widgets after it") {
+    AwakeFixture f;
+    f.w.onChange = [&] {
+        if (f.w.calls == 1) throw std::runtime_error("strings");
+    };
+    f.ctx.setStrings(withCut("Couper"));
+    CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    f.ctx.render();
+    CHECK(f.keeper.kept == "Cut");
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(f.keeper.kept == "Couper");
+    CHECK(f.keeper.bounds().w == 60);
+    CHECK(f.spokenName() == "Couper");
+    CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("a text size set while strings are delivered keeps the app awake") {
+    // The strings step comes after the one that compares the font factor.
+    AwakeFixture f;
+    f.ctx.setTextScaleSettings({.followSystem = true, .maxScale = 3});
+    f.ctx.stringsChanged.connect([&] { f.ctx.setSystemTextScale(2); });
+    int factors = 0;
+    f.ctx.fontFactorChanged.connect([&] { ++factors; });
+    f.ctx.setStrings(withCut("Couper"));
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(factors == 0);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    f.ctx.render();
+    CHECK(factors == 1);
+    CHECK_FALSE(f.ctx.needsRedraw());
 }
