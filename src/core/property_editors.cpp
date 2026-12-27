@@ -495,10 +495,10 @@ public:
     }
 
 protected:
-    // The button is named after its row, so what it shows is its value.
+    // The button is named after its row, so what it shows is its value; not a mixed row's dash.
     void describeAccessibility(AccessInfo& out) const override {
         Button::describeAccessibility(out);
-        out.value = text();
+        if (!ctx_.mixed()) out.value = text();
     }
     // Moves the (closed) popup into the new window's overlay.
     void windowChanged(Window* /*old*/) override {

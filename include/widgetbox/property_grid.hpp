@@ -731,6 +731,7 @@ public:
     /// The file system the "path" editors browse (null, the default: their button is hidden).
     PropertyGrid& setFileSystem(std::shared_ptr<FileSystem> fs);
     const std::shared_ptr<FileSystem>& fileSystem() const { return fs_; }
+    /// The area that scrolls the rows; not after the app removed it.
     ScrollArea& scrollArea() { return *area_; }
 
     /// Connects fn to editBegun.

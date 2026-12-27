@@ -1312,7 +1312,6 @@ Member scenes (variable) of struct wb::vulkan::PrepareInfo is not documented.
 Member scope() const (function) of class wb::Command is not documented.
 Member scrim (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
 Member scroll(Vec2 delta) (function) of class wb::WorldScreen is not documented.
-Member scrollArea() (function) of class wb::PropertyGrid is not documented.
 Member scrollsHorizontally() const (function) of class wb::ScrollArea is not documented.
 Member scrollsVertically() const (function) of class wb::ScrollArea is not documented.
 Member scrubBy(float dxLayout, Modifiers mods) (function) of class wb::NumberField is not documented.

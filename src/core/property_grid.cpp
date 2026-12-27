@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <optional>
@@ -1143,15 +1144,24 @@ bool PropertyGrid::reconcile(bool rereadKids, bool refreshReused) {
     rows_.swap(newRows);
     categories_.swap(newCats);
     footers_.swap(newFooters);
-    for (const auto& [path, row] : newRows)
-        if (auto it = rows_.find(path); it == rows_.end() || it->second != row) dropRow(*row);  // gone or replaced
+    // What goes is listed before any of it does: a destroyed handler may change the rows again, or
+    // remove others, and then the old maps point at widgets that are gone.
+    std::vector<std::pair<PropertyRow*, std::shared_ptr<bool>>> oldRows;
+    std::deque<detail::PartPtr<Widget>> oldParts;
+    for (const auto& [path, row] : newRows)  // gone or replaced
+        if (auto it = rows_.find(path); it == rows_.end() || it->second != row) oldRows.emplace_back(row, row->ctx_.alive_);
     for (const auto& [name, c] : newCats)
-        if (!categories_.contains(name)) c->remove(Transition::Immediate);
+        if (!categories_.contains(name)) oldParts.emplace_back() = c;
     for (auto& [p, f] : newFooters) {
         f.gone.disconnect();
         if (auto it = footers_.find(p); it == footers_.end() || it->second.widget != f.widget)
-            f.widget->remove(Transition::Immediate);
+            oldParts.emplace_back() = f.widget;
     }
+    for (const auto& [row, token] : oldRows)
+        if (*token) dropRow(*row);
+    for (const auto& part : oldParts)
+        if (part) part->remove(Transition::Immediate);
+    if (lost(alive) || generation_ != gen) return false;
     // Each element row's array row (painting asks for it every frame).
     for (const auto& [p, row] : rows_) {
         row->arrayRow_ = nullptr;

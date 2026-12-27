@@ -945,6 +945,31 @@ TEST_CASE("a language change passes over the parts an app removed from a propert
     CHECK(f.name(g) == "[Properties>");
 }
 
+TEST_CASE("a removed row's handler may change a property grid's filter, in no window too") {
+    GridFixture f({{.tags = {"a"}}});
+    wb::PropertyGrid grid;
+    f.fill(grid);
+    grid.rowFor({"notes"})->destroyed.connect([&grid] { grid.setFilterText("options"); });
+    grid.setFilterText("size");  // "notes" goes, and with it, by its handler, "size" that was kept
+    CHECK(grid.filterText() == "options");
+    CHECK(grid.rowFor({"size"}) == nullptr);
+    CHECK(grid.rowFor({"notes"}) == nullptr);
+    REQUIRE(grid.rowFor({"options"}) != nullptr);
+    CHECK(grid.rowFor({"options"})->editor() != nullptr);
+    CHECK(all<wb::PropertyRow>(grid).size() == 1);
+
+    // The row that goes by the handler was only just made, and has no editor yet.
+    grid.rowFor({"options"})->destroyed.connect([&grid] { grid.setFilterText("notes"); });
+    grid.setFilterText("size");
+    CHECK(grid.filterText() == "notes");
+    CHECK(grid.rowFor({"size"}) == nullptr);
+    REQUIRE(grid.rowFor({"notes"}) != nullptr);
+    CHECK(grid.rowFor({"notes"})->editor() != nullptr);
+    CHECK(all<wb::PropertyRow>(grid).size() == 1);
+    grid.setFilterText("");
+    CHECK(grid.rowFor({"size"}) != nullptr);
+}
+
 TEST_CASE("a language change passes over a swatch row that an app removed") {
     Fixture f;
     auto& picker = f.col.add<wb::ColorPicker>();
@@ -992,6 +1017,16 @@ TEST_CASE("a flags property speaks its flags, and an app's text on its button st
     CHECK(f.heard(row));
     choose(0);
     CHECK(f.value(row) == "<(none)>");
+
+    f.things.push_back(Thing{.options = 1});  // two objects that differ: a dash is no value to speak
+    f.addGrid();
+    f.frame();
+    wb::PropertyRow& mixed = *f.grid->rowFor({"options"});
+    REQUIRE(mixed.context().mixed());
+    CHECK(dynamic_cast<wb::Button&>(*mixed.editor()).text() == "\u2014");
+    CHECK(f.value(*mixed.editor()).empty());
+    CHECK(f.value(mixed).empty());
+    CHECK(f.node(mixed).states.mixed);
 
     button->setText("(none)");  // the app's, though it is the library's English
     f.set(marked("["));
