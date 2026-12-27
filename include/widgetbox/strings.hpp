@@ -1,0 +1,163 @@
+#pragma once
+
+/// @file
+/// The library's own texts by id, so an app can show them in another language: Strings, its plural
+/// forms and the strings file.
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace wb {
+
+/// @addtogroup languages
+/// @{
+
+/// One of the library's own texts. Strings::key gives its name in a strings file. The numbers are
+/// not stable between versions; the keys are.
+enum class StringId : std::uint16_t {
+    EditCut,        ///< `edit.cut`
+    EditCopy,       ///< `edit.copy`
+    EditPaste,      ///< `edit.paste`
+    EditSelectAll,  ///< `edit.select_all`
+    FindResults,    ///< `find.results`, a counted text
+    // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
+    // static_assert there compares the two).
+    Count           ///< Not a text: how many there are.
+};
+
+/// The forms a counted text can have, as Unicode's CLDR names them. A language uses some of them:
+/// English One and Other, Polish One, Few and Many (Other for fractions only).
+enum class PluralForm : std::uint8_t {
+    Zero,  ///< `zero`
+    One,   ///< `one`: not only 1 in every language (Russian uses it for 21 too)
+    Two,   ///< `two`
+    Few,   ///< `few`
+    Many,  ///< `many`
+    Other  ///< `other`: every count without a form of its own
+};
+
+/// What replaces the placeholder `{name}` in a text.
+struct StringArg {
+    std::string_view name;  ///< The placeholder's name, without braces.
+    std::string_view text;  ///< Put in as it is: braces in it mean nothing.
+};
+
+/// The library's own texts in one language. A value: it starts as English, and what is not set
+/// stays English.
+///
+/// In a text `{name}` is a placeholder, and `{{` and `}}` are braces. Each text has its own
+/// placeholders; a translation can move, repeat or leave them out.
+///
+/// A counted text ("1 result", "5 results") has a text for each PluralForm its language uses.
+/// The language picks the form by CLDR's rules for whole numbers.
+class Strings {
+public:
+    /// The text as it was set, or the English, with its placeholders and doubled braces still in
+    /// it; format() fills them in. The Other form of a counted text. The reference is good until
+    /// this object is changed or destroyed. Reading allocates nothing after the first call in the
+    /// process.
+    const std::string& get(StringId id) const;
+    /// One form of a counted text; Other when that form was not set. English when neither was.
+    const std::string& get(StringId id, PluralForm form) const;
+
+    /// Sets a text; for a counted text, its Other form. Returns what is wrong with `text` (an
+    /// unknown placeholder, a lone brace) and then keeps the old one; nullopt when it was set. An
+    /// empty text is allowed.
+    std::optional<std::string> set(StringId id, std::string text);
+    /// Sets one form of a counted text. An error for a text that has no forms.
+    std::optional<std::string> set(StringId id, PluralForm form, std::string text);
+
+    /// The text with its placeholders filled in. A placeholder without an argument stays as it is
+    /// written.
+    std::string format(StringId id, std::initializer_list<StringArg> args) const;
+    /// The form for `count`, filled in. `{count}` is `count` in plain digits, unless `args` has a
+    /// "count" of its own ("1000+").
+    std::string plural(StringId id, std::uint64_t count, std::initializer_list<StringArg> args) const;
+
+    /// The language of the texts as a tag such as "pl", "pt-BR" or "pt_BR", in any case. It picks
+    /// the plural rule, replacing one set by setPluralRule. A language without a rule in CLDR gets
+    /// the English one.
+    void setLanguage(std::string_view tag);
+    /// The tag as it was given; "en" at the start.
+    const std::string& language() const { return language_; }
+    /// The app's own plural rule, until the next setLanguage. An empty function goes back to the
+    /// language's rule.
+    void setPluralRule(std::function<PluralForm(std::uint64_t)> rule);
+
+    /// The texts that were never set and so are still English. A counted text is missing when none
+    /// of its forms was set.
+    std::vector<StringId> missing() const;
+
+    /// Every id, in order.
+    static std::span<const StringId> all();
+    /// The id's name in a strings file, such as `edit.select_all`. It does not change between
+    /// versions.
+    static std::string_view key(StringId id);
+    /// The id whose key is `name`.
+    static std::optional<StringId> find(std::string_view name);
+    /// The English text; the Other form of a counted text.
+    static std::string_view english(StringId id);
+    /// Where the text is shown, for the translator.
+    static std::string_view note(StringId id);
+
+private:
+    struct Entry {
+        StringId id;
+        PluralForm form;
+        std::string text;
+        std::pair<StringId, PluralForm> place() const { return {id, form}; }
+    };
+    const std::string* findSet(StringId id, PluralForm form) const;
+    std::optional<std::string> store(StringId id, PluralForm form, std::string text);
+
+    std::vector<Entry> set_;  // only what was set, sorted by id and form
+    std::string language_ = "en";
+    std::uint8_t ruleGroup_ = 0;  // a detail::PluralGroup; 0 is English's
+    std::function<PluralForm(std::uint64_t)> rule_;
+};
+
+/// One problem in a strings file.
+struct StringsDiagnostic {
+    std::string file;     ///< The name given to parseStrings.
+    int line = 0;         ///< From 1.
+    std::string message;  ///< What is wrong, in English.
+    /// "<file>:<line>: error: <message>"; "<file>: error: <message>" when line is 0.
+    std::string format() const;
+};
+
+/// What parseStrings read.
+struct StringsParseResult {
+    Strings strings;                             ///< Every good line, also when others are bad.
+    std::vector<StringsDiagnostic> diagnostics;  ///< One for each bad line, in order.
+};
+
+/// Reads a strings file: UTF-8 text with one `key = "text"` on a line.
+///
+///     # A comment, also allowed after a text.
+///     language = "pl"
+///     edit.cut = "Wytnij"
+///     find.results.one = "{count} wynik"
+///     find.results.few = "{count} wyniki"
+///     find.results.many = "{count} wynik\u{f3}w"
+///
+/// `key.one` and so on set one form of a counted text; its plain key sets Other. The escapes in a
+/// text are `\"`, `\\`, `\n` and `\u{1F600}` (a code point in hex). `language` can stand anywhere in
+/// the file. A line with a mistake is reported and skipped; of a key given twice the last one wins,
+/// and that is reported too. After 50 problems one more says that the rest is not listed. `file` is
+/// only used in the diagnostics.
+StringsParseResult parseStrings(std::string_view text, std::string_view file = "<memory>");
+
+/// A strings file to translate: every key with its note and its English. The lines of notes start
+/// with "# "; a text's line is commented out by a single '#', to be removed when it is translated.
+std::string stringsTemplate();
+
+/// @}
+
+}  // namespace wb

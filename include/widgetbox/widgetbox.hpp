@@ -58,6 +58,7 @@
 #include "widgetbox/signal.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/splitter.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_cache.hpp"
