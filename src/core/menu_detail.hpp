@@ -30,7 +30,8 @@ MenuMarkup parseMenuMarkup(std::string_view markup);
 // Menu items whose labels are the library's own.
 struct OwnMenuItem {
     // Menu::addAction with a text of the library, whose markup gives the mnemonic. The item follows
-    // Context::strings, also while its menu is open. An app cannot change an item's label, so this
+    // Context::strings, also while its menu is open; in a menu filled before it is in a window, from
+    // its opening on. An app cannot change an item's label, so this
     // one never holds the app's text.
     static MenuItem& add(Menu& menu, StringId text, std::function<void()> fn,
                          std::optional<Shortcut> shown = std::nullopt);

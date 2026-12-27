@@ -150,12 +150,17 @@ MenuItem& detail::OwnMenuItem::add(Menu& menu, StringId text, std::function<void
                                    std::optional<Shortcut> shown) {
     MenuItem& item = menu.addAction(stringsOf(menu).get(text), std::move(fn), shown);
     item.ownText_ = text;
+    noteTable(item.ownTextFrom_, menu);
     return item;
 }
 
-void MenuItem::stringsChanged() {
-    if (ownText_) setMarkup(detail::stringsOf(*this).get(*ownText_));
+void MenuItem::refreshOwnText() {
+    if (!ownText_ || !detail::textOutdated(ownTextFrom_, *this)) return;
+    setMarkup(detail::stringsOf(*this).get(*ownText_));
+    detail::noteTable(ownTextFrom_, *this);
 }
+
+void MenuItem::stringsChanged() { refreshOwnText(); }
 
 void MenuItem::syncCommand() {
     Command* c = command_;
@@ -459,6 +464,10 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
         for (const auto& w : cmds)
             if (auto c = w.lock()) c->update();
     }
+    // A menu filled before it was in a window has English texts, and nothing told it since.
+    if (list_)
+        for (const auto& c : list_->children())
+            if (auto* it = dynamic_cast<MenuItem*>(c.get())) it->refreshOwnText();
     // The chain root remembers where focus was, unless it is already inside the chain.
     if (Window* win = window(); win && !owner()) {
         Widget* f = win->focusedWidget();

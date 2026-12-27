@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -82,7 +83,9 @@ private:
     ButtonPrompt* prompt_ = nullptr;
     std::optional<GamepadButton> binding_;
     InputCaptureOptions options_;
-    std::optional<std::string> capturingText_;  ///< the app's; unset, the library's
+    mutable std::string capturingText_;  ///< the app's or, made from capturingFrom_, the library's
+    mutable std::shared_ptr<const Strings> capturingFrom_;
+    bool appCapturingText_ = false;      ///< the app set capturingText_
     bool capturing_ = false;
     const Context* followed_ = nullptr;       ///< the Context familyConn_ listens to
     ScopedConnection familyConn_, activeConn_;

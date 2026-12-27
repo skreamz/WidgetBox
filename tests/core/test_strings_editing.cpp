@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "menu_detail.hpp"
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "touch_selection.hpp"
@@ -67,6 +68,8 @@ Strings german() {
     put(s, StringId::FindReplaceAllTip, "Alle ersetzen ({shortcut})");
     put(s, StringId::FindMatchCase, "Gg");
     put(s, StringId::FindMatchCaseTip, "Gro\u00df/klein ({shortcut})");
+    put(s, StringId::FindWholeWord, "GW");
+    put(s, StringId::FindWholeWordTip, "Ganzes Wort ({shortcut})");
     put(s, StringId::FindCloseTip, "Schlie\u00dfen ({shortcut})");
     put(s, StringId::FindPreviousTip, "Vorheriger ({shortcut})");
     put(s, StringId::FindResults, "{count} Treffer");
@@ -76,6 +79,7 @@ Strings german() {
     put(s, StringId::FindPosition, "{count}, Nummer {current}");
     put(s, StringId::FindPositionUnknown, "einer von {count}");
     put(s, StringId::FindReplaced, "{count} ersetzt");
+    put(s, StringId::FindReplacedStopped, "{count} ersetzt (Suche abgebrochen)");
     put(s, StringId::FindErrorParenthesis, "Klammer fehlt bei {position}");
     put(s, StringId::KeyCtrl, "Strg");
     put(s, StringId::KeyShift, "Umschalt");
@@ -301,6 +305,27 @@ TEST_CASE("the edit bar and the edit menu are translated") {
     }
 }
 
+TEST_CASE("a menu filled before it is in a window is translated when it opens") {
+    Fixture f;
+    f.set(german());
+    wb::Menu* menu = nullptr;
+    wb::MenuItem* own = nullptr;
+    f.col.add<Composite>([&](Composite& c) {
+        menu = &c.add<wb::Menu>();
+        own = &wb::detail::OwnMenuItem::add(*menu, StringId::EditMenuCut, [] {});
+        menu->addAction("Cu&t", [] {});
+        CHECK(own->text() == "Cut");
+    });
+    menu->moveTo(f.win.overlay());
+    f.ctx.update(0);
+    menu->showAt(f.col, {10, 10});
+    f.ctx.update(0);
+    REQUIRE(menu->isOpen());
+    CHECK(own->text() == "Ausschneiden");
+    CHECK(own->mnemonic() == U'A');
+    CHECK(item(*menu, "Cut"));  // the app's
+}
+
 TEST_CASE("the find bar is translated while open") {
     EditorFixture f("one two one\none one one");
     f.te.openFind(true);
@@ -335,6 +360,7 @@ TEST_CASE("the find bar is translated while open") {
         CHECK(field.placeholder() == "Suchen");
         CHECK(f.bar().replaceField().placeholder() == "Ersetzen durch");
         CHECK(hasButton(f.bar(), "Gg", "Gro\u00df/klein (Alt+C)"));
+        CHECK(hasButton(f.bar(), "GW", "Ganzes Wort (Alt+W)"));
         CHECK(hasButton(f.bar(), "\u00d7", "Schlie\u00dfen (Esc)"));
         CHECK(hasButton(f.bar(), "\u2191", "Vorheriger (Umschalt+Enter)"));
         CHECK(hasButton(f.bar(), "Ersetzen", "Replace (Enter)"));
@@ -400,6 +426,40 @@ TEST_CASE("the find bar is translated while open") {
         f.set(german());
         CHECK(hasButton(f.bar(), "Ersetzen", "Replace (Enter)"));
     }
+    SUBCASE("a toggle, a field or the status that the app took out is left alone") {
+        wb::Widget* gone = nullptr;
+        SUBCASE("the first toggle") {
+            for (wb::Button* b : all<wb::Button>(f.bar()))
+                if (b->text() == "Aa") gone = b;
+        }
+        SUBCASE("the find field") { gone = &field; }
+        SUBCASE("the replace field") { gone = &f.bar().replaceField(); }
+        SUBCASE("the status") { gone = &f.bar().status(); }
+        REQUIRE(gone);
+        const bool replaceGone = gone == &f.bar().replaceField();
+        gone->remove(wb::Transition::Immediate);
+        f.ctx.update(0);
+        f.set(german());
+        CHECK(hasButton(f.bar(), "GW", "Ganzes Wort (Alt+W)"));
+        // The rest of the bar works on, with what is left of it.
+        const std::string text = f.te.text();
+        f.te.focus();
+        for (wb::Button* b : all<wb::Button>(f.bar()))
+            if (b->text() == "GW") b->focus();
+        f.key(Key::C, {.alt = true});
+        f.key(Key::F, {.ctrl = true, .primary = true});
+        f.key(Key::H, {.ctrl = true, .primary = true});
+        for (wb::Button* b : all<wb::Button>(f.bar()))
+            if (b->text() == "GW") b->focus();
+        f.key(Key::Enter, {.ctrl = true, .alt = true, .primary = true});
+        if (replaceGone) CHECK(f.te.text() == text);  // no field says what to put there
+        f.te.setSearch("two", {});
+        f.te.closeFind();
+        f.te.openFind(true);
+        f.ctx.update(0);
+        CHECK(f.te.searchPattern() == "two");
+        CHECK(f.te.searchMatches().size() == 1);
+    }
     SUBCASE("closed during the change, and opened after it") {
         f.te.closeFind();
         f.set(german());
@@ -451,6 +511,19 @@ TEST_CASE("the find bar's tooltips follow the Apple modifiers") {
     CHECK(hasButton(f.bar(), "Aa", "Match case (\u2325C)"));
     CHECK(hasButton(f.bar(), "Replace All", "Replace all (\u2325\u2318Enter)"));
     CHECK(hasButton(f.bar(), "\u00d7", "Close (Escape)"));
+}
+
+TEST_CASE("the note of a replacement that stopped early is translated") {
+    // About 29 steps a byte: the step budget runs out in the middle of the text.
+    std::string text;
+    for (int i = 0; i < 5000; ++i) text += std::string(200, 'a') + "!\n";
+    EditorFixture f(text);
+    f.te.openFind(true);
+    f.te.setSearch("(?:a|b|c|d)+!", {.regex = true});
+    const std::string n = std::to_string(f.te.replaceAll("x"));
+    CHECK(f.status() == "Replaced " + n + " (search stopped early)");
+    f.set(german());
+    CHECK(f.status() == n + " ersetzt (Suche abgebrochen)");
 }
 
 TEST_CASE("the find bar's counts past the limit are translated") {
@@ -698,6 +771,17 @@ TEST_CASE("the app's capturing text stays") {
         CHECK(b.text() == "<Press a button\u2026>");
         CHECK(b.capturingText() == "<Press a button\u2026>");
         CHECK(f.spoken(b) == "<Press a button\u2026>|");
+    }
+    SUBCASE("a reference to it outlives the table, and shows what the text is now") {
+        f.set(marked());
+        const std::string& kept = b.capturingText();
+        f.ctx.setStrings(Strings{});             // frees the table
+        CHECK(kept == "<Press a button\u2026>");  // before the update
+        f.ctx.update(0);
+        CHECK(kept == "Press a button\u2026");
+        b.setCapturingText("Press!");
+        CHECK(kept == "Press!");
+        CHECK(&b.capturingText() == &kept);
     }
     SUBCASE("set in the default's own words") {
         b.setCapturingText("Press a button\u2026");

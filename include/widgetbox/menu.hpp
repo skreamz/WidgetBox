@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -104,6 +105,8 @@ private:
     /// The Menu whose list holds this item (null when it was moved elsewhere).
     Menu* menu() const;
     void setMarkup(const std::string& markup);
+    /// Words an item of the library again when Context::strings are not those of its label.
+    void refreshOwnText();
     /// Reads the command's state (label, shortcut, enabled, checked, icon).
     void syncCommand();
     void commandRemoved();
@@ -115,6 +118,7 @@ private:
     std::size_t mnemonicLen_ = 0;
     char32_t mnemonic_ = 0;
     std::optional<StringId> ownText_;  ///< the label is this text of the library
+    std::shared_ptr<const Strings> ownTextFrom_;  ///< the strings it was made from
     Command* command_ = nullptr;
     ScopedConnection changedConn_, removedConn_;
     std::function<void()> action_;

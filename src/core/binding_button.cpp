@@ -10,7 +10,8 @@
 
 namespace wb {
 
-BindingButton::BindingButton(std::optional<GamepadButton> binding) : Button({}), binding_(binding) {
+BindingButton::BindingButton(std::optional<GamepadButton> binding)
+    : Button({}), binding_(binding), capturingText_(detail::englishStrings().get(StringId::BindingCapturing)) {
     prompt_ = &add<ButtonPrompt>(binding.value_or(GamepadButton::A));
     if (!binding) prompt_->setButton(std::nullopt);
     prompt_->setFamily(InputFamily::Gamepad);  // a pad glyph until a Context says which
@@ -27,18 +28,25 @@ BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
 }
 
 BindingButton& BindingButton::setCapturingText(std::string text) {
-    if (capturingText_ == text) return *this;
+    if (appCapturingText_ && capturingText_ == text) return *this;
+    appCapturingText_ = true;
     capturingText_ = std::move(text);
-    if (capturing_) setText(*capturingText_);
+    if (capturing_) setText(capturingText_);
     return *this;
 }
 
+// A copy, for a caller may keep the reference: the next setStrings frees the table.
 const std::string& BindingButton::capturingText() const {
-    return capturingText_ ? *capturingText_ : detail::stringsOf(*this).get(StringId::BindingCapturing);
+    if (!appCapturingText_ && detail::textOutdated(capturingFrom_, *this)) {
+        capturingText_ = detail::stringsOf(*this).get(StringId::BindingCapturing);
+        detail::noteTable(capturingFrom_, *this);
+    }
+    return capturingText_;
 }
 
 void BindingButton::stringsChanged() {
-    if (capturing_) detail::OwnText::text(*this, capturingText());
+    const std::string& text = capturingText();  // also for who keeps the reference
+    if (capturing_) detail::OwnText::text(*this, text);
 }
 
 void BindingButton::windowChanged(Window* /*old*/) { followFamily(); }
