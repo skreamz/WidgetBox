@@ -39,7 +39,7 @@ struct FileInfo {
 enum class FileError : std::uint8_t {
     NoError,   ///< Listed, or the reason is only in DirectoryListing::error.
     NotFound,  ///< There is no such folder.
-    NoAccess,  ///< The user may not read it.
+    NoAccess,  ///< The user may not read it. sdl3::FileSystem on Windows answers Other for this.
     Other      ///< Something else went wrong.
 };
 

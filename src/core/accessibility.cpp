@@ -148,6 +148,7 @@ void Widget::setAccessibleDescription(std::string description) {
 }
 
 Widget& Widget::setInvalidReason(std::string reason) {
+    detail::OwnText::appSet(*this, detail::OwnText::Reason);
     if (reason == invalidReason()) return *this;
     if (!accessOverrides_) accessOverrides_.reset(new detail::AccessOverrides);
     accessOverrides_->invalidReason = std::move(reason);

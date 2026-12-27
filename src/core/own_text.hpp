@@ -57,7 +57,7 @@ inline void noteTable(std::shared_ptr<const Strings>& madeFrom, const Widget& w)
 // The widget's public setters mark a text as the app's (appSet), and from then on the functions
 // here leave it alone, whatever it says.
 struct OwnText {
-    enum Part : std::uint8_t { Tooltip = 1, Text = 2, Placeholder = 4, Name = 8 };
+    enum Part : std::uint8_t { Tooltip = 1, Text = 2, Placeholder = 4, Name = 8, Reason = 16 };
 
     // For the public setters: the app's text now, also when it equals the one before.
     static void appSet(Widget& w, Part p) { w.appTexts_ = static_cast<std::uint8_t>(w.appTexts_ | p); }
@@ -71,6 +71,10 @@ struct OwnText {
     // Its accessible name.
     static void name(Widget& w, std::string s) {
         put(w, Name, [&] { w.setAccessibleName(std::move(s)); });
+    }
+    // Its invalid reason. One set for something new is reclaimed first.
+    static void reason(Widget& w, std::string s) {
+        put(w, Reason, [&] { w.setInvalidReason(std::move(s)); });
     }
     // A Button's, a Label's or a Checkbox's text.
     template <class W>

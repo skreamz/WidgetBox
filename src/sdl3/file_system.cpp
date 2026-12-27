@@ -53,8 +53,11 @@ bool isHiddenName(std::string_view name) { return !name.empty() && name.front() 
 FileError listErrorCode(const std::string& dir) {
 #ifdef _WIN32
   SDL_PathInfo info;
-  if (!SDL_GetPathInfo(dir.c_str(), &info) || info.type != SDL_PATHTYPE_DIRECTORY) return FileError::NotFound;
-  return FileError::NoAccess;  // a folder that is there but gives no entries
+  // The reason is in GetLastError() only until SDL words its message, so it is not known here: a
+  // folder that is there, or a drive's root (the drive may be empty), gives Other.
+  const bool folder = SDL_GetPathInfo(dir.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+  const bool root = pathsEqual(parentPath(dir, PathStyle::Windows), dir, PathStyle::Windows);
+  return folder || root ? FileError::Other : FileError::NotFound;
 #else
   if (DIR* d = opendir(dir.c_str())) {
     closedir(d);

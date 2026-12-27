@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "dialog_detail.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/combo_box.hpp"
@@ -367,6 +368,114 @@ TEST_CASE("number messages are whole sentences") {
     f.use(marked());
     CHECK(errorShown(d) == "Enter a number");
     CHECK(calls == before);
+    d.reject();
+
+    // Nor are words the app put in place of the library's.
+    f.use(Strings());
+    wb::Dialog& own = wb::askNumber(f.win, "T", "L", 5, 0, 9, {});
+    f.ctx.update(0);
+    f.type("20");
+    wb::NumberField& field = *all<wb::NumberField>(own).at(0);
+    field.setInvalidReason(field.invalidReason());
+    f.use(german());
+    CHECK(field.invalidReason() == "Enter a number from 0 to 9");
+    CHECK(errorShown(own) == "Eine Zahl bis 9, ab 0");
+    f.type("4*");  // what the user types is judged anew
+    CHECK(field.invalidReason() == "Eine Zahl eingeben");
+}
+
+TEST_CASE("a dialog worded before it is in a window is worded again after its first layout") {
+    // Its content is made in the constructor, which has no Context. Nothing but outdated texts asks
+    // for afterLayout() here, unlike in a FileDialog.
+    struct Made : wb::Dialog {
+        Made() {
+            wb::detail::DialogTexts::title(*this, StringId::FileReplaceTitle);
+            wb::detail::DialogTexts::button(*this, {}, StringId::DialogCancel, Rejected);
+            wb::detail::DialogTexts::refresh(*this);
+        }
+    };
+    Fixture f;
+    f.use(german());
+    Made& d = f.win.overlay().add<Made>();
+    d.setVisible(true);  // not open(), which words it too
+    CHECK(d.title() == "Replace File");
+    CHECK(buttonTexts(d) == Names{"Cancel"});
+    f.ctx.update(0);
+    CHECK(d.title() == "Datei ersetzen");
+    CHECK(buttonTexts(d) == Names{"Abbrechen"});
+}
+
+TEST_CASE("an open question keeps its focus and selection over a language change") {
+    Fixture f;
+    wb::Dialog& d = wb::askText(f.win, "T", "L", "abcdef", {});
+    f.ctx.update(0);
+    wb::TextField& field = *all<wb::TextField>(d).at(0);
+    field.setSelection(1, 4);
+    REQUIRE(field.selectedText() == "bcd");
+    f.use(german());
+    CHECK(buttonTexts(d) == Names{"Abbrechen", "Gut"});
+    CHECK(field.hasFocus());
+    CHECK(field.selectedText() == "bcd");
+    CHECK(field.text() == "abcdef");
+    // On a button too.
+    button(d, "Abbrechen")->focus();
+    f.use(Strings());
+    CHECK(button(d, "Cancel")->hasFocus());
+}
+
+TEST_CASE("a dialog closed or removed while a language change is told") {
+    // Runs `act` when it is told of the change.
+    struct Listener : wb::Panel {
+        std::function<void()> act;
+        void stringsChanged() override {
+            if (act) std::exchange(act, nullptr)();
+        }
+    };
+    enum class When { Before, Inside, Signal };
+    for (const When when : {When::Before, When::Inside, When::Signal})
+        for (const bool remove : {false, true})
+            for (const int kind : {0, 1, 2, 3}) {
+                CAPTURE(static_cast<int>(when));
+                CAPTURE(remove);
+                CAPTURE(kind);
+                FileFixture f;
+                Listener& early = f.win.root().add<Listener>();
+                const auto open = [&]() -> wb::Dialog& {
+                    if (kind == 0) return wb::confirm(f.win, "T", "?", {});
+                    if (kind == 1) {
+                        wb::Dialog& d = wb::askNumber(f.win, "T", "L", 5, 0, 9, {});
+                        f.ctx.update(0);
+                        f.type("20");  // with a message
+                        return d;
+                    }
+                    FileDialog& d = f.open({.mode = FileDialogMode::Save});
+                    if (kind == 2) return d;
+                    d.nameField().setText("a.txt");
+                    d.acceptCurrent();  // the question above it
+                    return d;
+                };
+                wb::Dialog& d = open();
+                f.ctx.update(0);
+                bool gone = false;
+                int finished = 0;
+                const wb::ScopedConnection watch = d.destroyed.connect([&] { gone = true; });
+                d.onFinished([&](int) { ++finished; });
+                const auto act = [&] {
+                    if (remove) d.remove(wb::Transition::Immediate);
+                    else d.reject();
+                };
+                wb::ScopedConnection signal;
+                if (when == When::Before) early.act = act;
+                else if (when == When::Inside) d.add<Listener>().act = act;
+                else signal = f.ctx.stringsChanged.connect(act);
+                f.ctx.setStrings(german());
+                f.ctx.update(0);
+                f.ctx.update(0);
+                CHECK(gone);
+                CHECK(finished == 1);
+                signal.disconnect();
+                f.use(Strings());  // nothing left behind is told
+            }
 }
 
 TEST_CASE("the file dialog is translated while open") {
@@ -374,7 +483,6 @@ TEST_CASE("the file dialog is translated while open") {
 
     SUBCASE("every text, and what the user did stays") {
         FileDialog& d = f.open({.filters = {{"Open", {}}}});
-        f.fs->path = "/locked";
         d.navigate("/home/u/docs");
         d.navigate("/home/u");
         f.ctx.update(0);
@@ -445,6 +553,46 @@ TEST_CASE("the file dialog is translated while open") {
         f.ctx.paintWindow(f.win);
         CHECK(shaped.contains("<12 B>"));
         CHECK(shaped.contains("<Size>"));
+    }
+    SUBCASE("every unit of a size") {
+        const Names units{"KB", "MB", "GB", "TB", "PB", "EB"};
+        std::uint64_t unit = 1024;
+        for (const std::string& u : units) {
+            f.fs->addFile("/home/u/" + u, unit + unit / 2);
+            unit *= 1024;  // wraps to 0 after the last
+        }
+        FileDialog& d = f.open();
+        for (const std::string& u : units) CHECK(sizeOf(d, u) == "1.5 " + u);
+        f.use(marked());
+        for (const std::string& u : units) CHECK(sizeOf(d, u) == "<1.5 " + u + ">");
+        CHECK(sizeOf(d, "a.txt") == "<12 B>");
+        CHECK(sizeOf(d, "art").empty());
+    }
+    SUBCASE("every kind of place") {
+        f.fs->setPlaces({{"1", "/1", PlaceKind::Home},
+                         {"2", "/2", PlaceKind::Desktop},
+                         {"3", "/3", PlaceKind::Documents},
+                         {"4", "/4", PlaceKind::Downloads},
+                         {"5", "/5", PlaceKind::Cache},
+                         {"6", "/6", PlaceKind::Custom},
+                         {"", "/7", PlaceKind::Downloads}});
+        FileDialog& d = f.open();
+        CHECK(placeTexts(d) == Names{"1", "2", "3", "4", "5", "6", "Downloads"});
+        f.use(marked());
+        CHECK(placeTexts(d) ==
+              Names{"<Home>", "<Desktop>", "<Documents>", "<Downloads>", "<Cache>", "6", "<Downloads>"});
+    }
+    SUBCASE("a dialog shown without open() is worded after its layout") {
+        f.use(german());
+        // Its content is made in the constructor, before it is in a window.
+        FileDialog& d = f.win.overlay().add<FileDialog>(f.fs, FileDialogOptions{});
+        d.setVisible(true);
+        REQUIRE(d.title() == "Open");
+        f.ctx.update(0);
+        CHECK(d.title() == "Datei \u00f6ffnen");
+        CHECK(button(d, "Abbrechen") != nullptr);
+        CHECK(columnTitles(d.table()).front() == "Bezeichnung");
+        CHECK(placeTexts(d).front() == "Pers\u00f6nlich");
     }
     SUBCASE("each mode has its words") {
         f.use(marked());
@@ -739,6 +887,19 @@ TEST_CASE("a refused edit is explained") {
         f.use(german());
         CHECK(field()->invalidReason() == "Mine");
         CHECK(tip() == "Mine");
+    }
+    SUBCASE("a reason the app gives instead stays") {
+        std::string given = "App";
+        SUBCASE("in its own words") {}
+        SUBCASE("in the library's") { given = english; }
+        f.ctx.feedback.connect([&](wb::UiFeedback kind, wb::Widget* w) {
+            if (kind == wb::UiFeedback::Error && w) w->setInvalidReason(given);
+        });
+        refuse("");
+        CHECK(field()->invalidReason() == given);
+        f.use(german());
+        CHECK(field()->invalidReason() == given);
+        CHECK(tip() == "Das geht hier nicht.");  // still the library's
     }
     SUBCASE("another tooltip over the editor stays") {
         refuse("");

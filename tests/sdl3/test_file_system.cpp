@@ -235,9 +235,13 @@ TEST_CASE("places say which folder they are") {
   CHECK(phone[1].kind == wb::PlaceKind::Cache);
   for (const auto& p : sdl3::FileSystem().places()) {
     CAPTURE(p.label);
-    const bool known = p.label == "Home" || p.label == "Desktop" || p.label == "Documents" ||
-                       p.label == "Downloads" || p.label == "Cache";
-    CHECK((p.kind != wb::PlaceKind::Custom) == known);
+    const wb::PlaceKind expected = p.label == "Home"        ? wb::PlaceKind::Home
+                                   : p.label == "Desktop"   ? wb::PlaceKind::Desktop
+                                   : p.label == "Documents" ? wb::PlaceKind::Documents
+                                   : p.label == "Downloads" ? wb::PlaceKind::Downloads
+                                   : p.label == "Cache"     ? wb::PlaceKind::Cache
+                                                            : wb::PlaceKind::Custom;
+    CHECK(p.kind == expected);
   }
 }
 

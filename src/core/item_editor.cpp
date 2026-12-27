@@ -62,7 +62,9 @@ public:
         ownRefusal_ = message.empty() || message == kNotEditable;
         if (ownRefusal_) message = stringsOf(*this).get(StringId::ItemNotEditable);
         refused_ = true;
-        setInvalidReason(message);
+        shownRefusal_ = message;
+        OwnText::reclaim(*this, OwnText::Reason);
+        OwnText::reason(*this, message);
         if (Window* w = window()) w->showTooltip(*this, std::move(message));
     }
 
@@ -108,9 +110,9 @@ protected:
     void stringsChanged() override {
         TextField::stringsChanged();
         if (!refused_ || !ownRefusal_) return;
-        const std::string before = invalidReason();
         std::string message = stringsOf(*this).get(StringId::ItemNotEditable);
-        setInvalidReason(message);
+        const std::string before = std::exchange(shownRefusal_, message);
+        OwnText::reason(*this, message);  // unless the app gave another since (UiFeedback::Error)
         // The refusal's own tooltip only: the app may show another one here.
         Window* const w = window();
         if (!w || w->tooltipAnchor() != this) return;
@@ -135,6 +137,7 @@ private:
     ItemView* view_;
     bool refused_ = false;
     bool ownRefusal_ = false;  // in the library's words
+    std::string shownRefusal_;  // what the refusal's tooltip was given
 };
 
 }  // namespace detail

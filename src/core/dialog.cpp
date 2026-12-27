@@ -742,8 +742,11 @@ Label& addError(Dialog& d) {
 void showError(AskState& state, TextField& field, Label& error, Button& ok, std::optional<std::string> message) {
     state.valid = !message;
     ok.setEnabled(state.valid);
-    field.setInvalidReason(message.value_or(std::string{}));
-    error.setText(std::move(message).value_or(std::string{}));
+    using Own = detail::OwnText;
+    Own::reclaim(field, Own::Reason);  // over what an app set
+    Own::reclaim(error, Own::Text);
+    Own::reason(field, message.value_or(std::string{}));
+    Own::text(error, std::move(message).value_or(std::string{}));
 }
 
 // showMessage's lifetime: the first `finished` answers (at most once) and removes the dialog
@@ -901,7 +904,10 @@ Dialog& askNumber(Window& w, std::string title, std::string label, double initia
                     return numberMessage(detail::stringsOf(field), v, field.minimum(), field.maximum());
                 };
                 message = say();
-                field.reword = [state, &field, &error, &ok, say] { showError(*state, field, error, ok, say()); };
+                field.reword = [&field, &error, say] {
+                    detail::OwnText::reason(field, say());
+                    detail::OwnText::text(error, say());
+                };
             }
         }
         if (!message && validate) message = validate(t);
