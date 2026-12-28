@@ -250,3 +250,7 @@ endif()
 # installed, so it needs no notice either.
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
   DESTINATION "${_wb_doc_dir}" RENAME nanosvg-LICENSE.txt)
+# The tables in src/core/unicode_tables.cpp are made from Unicode's data, whose licence asks for its
+# notice with every copy.
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/unicode/LICENSE.txt"
+  DESTINATION "${_wb_doc_dir}" RENAME Unicode-LICENSE.txt)

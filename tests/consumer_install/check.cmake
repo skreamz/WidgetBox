@@ -149,6 +149,12 @@ if(_targets MATCHES "widgetbox::wb_freetype")
   endif()
 endif()
 
+# 5a. widgetbox::core holds tables made from Unicode's data: their notice is installed.
+file(GLOB _unicode_licence "${STAGE}/share/doc/WidgetBox/Unicode-LICENSE.txt")
+if(NOT _unicode_licence)
+  message(FATAL_ERROR "${STAGE}/share/doc/WidgetBox/Unicode-LICENSE.txt is missing")
+endif()
+
 # 5b. widgetbox::code is installed whenever it is built (the consumer finds it as an optional
 # component, so this is what catches a lost install), with JetBrains Mono's licence when it
 # embeds the font (whenever text is built). Its headers are installed exactly when it is: a

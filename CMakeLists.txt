@@ -63,6 +63,10 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/rich_layout.cpp
   src/core/rich_text.cpp
   src/core/text_layout.cpp
+  src/core/bidi.cpp
+  src/core/graphemes.cpp
+  src/core/line_break.cpp
+  src/core/unicode_tables.cpp
   src/core/text_cache.cpp
   src/core/shortcut.cpp
   src/core/plural_rules.cpp
@@ -190,12 +194,14 @@ target_include_directories(widgetbox_core SYSTEM PRIVATE
 # The vendored files are pinned (.gitattributes keeps them byte-exact):
 #   stb_image.h, stb_image_write.h   nothings/stb@013ac3beddff3dbffafd5177e7972067cd2b5083 (v2.30)
 #   nanosvg*.h, LICENSE.txt   memononen/nanosvg@239e102ec2c691f2902e20ace2ed36ee4a35cfe6
+#   unicode/LICENSE.txt       www.unicode.org/license.txt, for src/core/unicode_tables.*
 foreach(_wb_pin IN ITEMS
     "stb/stb_image.h=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"
     "stb/stb_image_write.h=cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05"
     "nanosvg/nanosvg.h=e34fd5d084be106cea972d19ce5d27fd96d17ba89f8d06bdceee058420c8b2b0"
     "nanosvg/nanosvgrast.h=79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8"
-    "nanosvg/LICENSE.txt=e82bc3dd03400aecabe12201219ba14750dbc4b36faab58663a7a6068548d372")
+    "nanosvg/LICENSE.txt=e82bc3dd03400aecabe12201219ba14750dbc4b36faab58663a7a6068548d372"
+    "unicode/LICENSE.txt=e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96")
   string(REPLACE "=" ";" _wb_pin "${_wb_pin}")
   list(GET _wb_pin 0 _wb_pin_file)
   list(GET _wb_pin 1 _wb_pin_hash)

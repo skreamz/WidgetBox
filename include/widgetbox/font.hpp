@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <span>
@@ -22,6 +23,22 @@ enum class Align;  // widget.hpp: Start, Center, End, Fill
 /// The largest letter spacing, in layout units, either way: TextOptions::letterSpacing and
 /// Style::letterSpacing are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing].
 inline constexpr float kMaxLetterSpacing = 1000;
+
+/// The direction a paragraph of text reads in: where its first word stands, and in which order runs
+/// of the other direction follow each other. The letters themselves always read as their script does.
+enum class TextDirection : std::uint8_t {
+    Auto,         ///< the direction of the paragraph's first letter that has one; without one, left to right
+    LeftToRight,  ///< left to right, whatever the text holds (a file path, a code)
+    RightToLeft,  ///< right to left, whatever the text holds
+};
+
+/// Finds the words in text that is written without spaces and needs a dictionary for it: Thai, Lao,
+/// Khmer, Burmese and their relatives. `word` is a run of such text (at most 2048 bytes of UTF-8;
+/// a longer run comes in parts). The function appends to `breaks`, which is empty, the byte offsets
+/// in `word` where a new line may start, in ascending order. Offsets at or outside the run's ends,
+/// inside a character or not above the one before are ignored. It may be called often, and more
+/// than once for the same run, so it should be quick and always give the same answer.
+using WordBreaker = std::function<void(std::string_view word, std::vector<std::uint32_t>& breaks)>;
 
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
 /// with `wrap`, maxWidth <= 0 breaks at every space and never inside a word: one word per line,

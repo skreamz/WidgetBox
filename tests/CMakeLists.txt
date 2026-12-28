@@ -37,6 +37,28 @@ target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doct
 target_compile_definitions(widgetbox_core_tests PRIVATE WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp" WB_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+# Unicode's own tests of the rules in detail/unicode_text.hpp, not shipped: downloaded once, checked by
+# hash. Offline, FETCHCONTENT_SOURCE_DIR_<NAME> names a folder that holds the file.
+foreach(_wb_file IN ITEMS
+    "BidiTest.txt=888bdfc8090652272d1f859cdb00ae659e2dc6c26740be61ef1d03998a687620"
+    "BidiCharacterTest.txt=a3e6e905ab5afbe318a96df5401d0372a04cd73ef139ab5e3cf0ae241c255488"
+    "auxiliary/LineBreakTest.txt=e69884e0dde6a8724873f885d68c52dc14518abf9ae4ca9e2283b8773db3b752"
+    "auxiliary/GraphemeBreakTest.txt=e2d134d2c52919bace503ebb6a551c1855fe1a1faec18478c78fff254a1793ec")
+  string(REPLACE "=" ";" _wb_file "${_wb_file}")
+  list(GET _wb_file 0 _wb_path)
+  list(GET _wb_file 1 _wb_hash)
+  get_filename_component(_wb_name "${_wb_path}" NAME_WE)
+  string(TOLOWER "wb_unicode_${_wb_name}" _wb_fetch)
+  FetchContent_Declare(${_wb_fetch}
+    URL https://www.unicode.org/Public/17.0.0/ucd/${_wb_path}
+    URL_HASH SHA256=${_wb_hash}
+    DOWNLOAD_NO_EXTRACT TRUE)
+  FetchContent_MakeAvailable(${_wb_fetch})
+  string(REGEX REPLACE "([a-z])([A-Z])" "\\1_\\2" _wb_macro "${_wb_name}")
+  string(TOUPPER "WB_${_wb_macro}" _wb_macro)
+  target_compile_definitions(widgetbox_core_tests PRIVATE
+    ${_wb_macro}="${${_wb_fetch}_SOURCE_DIR}/${_wb_name}.txt")
+endforeach()
 # The headers, which name every widget class.
 set_property(SOURCE core/test_marked_language.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   WB_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/include/widgetbox")
