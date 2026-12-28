@@ -66,6 +66,8 @@ struct TestAccess {
     static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
     // How many times TextEdit::describeAccessibility copied the document (an unchanged one is not).
     static std::size_t accessValueCopies(const TextEdit& t) { return t.accessValueCopies(); }
+    // TextEdit's private state (text_edit_detail.hpp for its type).
+    static const auto& textEdit(const TextEdit& t) { return *t.impl_; }
     // Whether the widget's visual block (transform, opacity) has been allocated.
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
     // Whether the widget's focus neighbours, group and memory block has been allocated.
