@@ -1538,6 +1538,13 @@ TEST_CASE("TextEdit bidi: touch handles stand at the selection's start and end")
     touch(PointerAction::Move, {from.x + 1.1f * kCell, from.y});
     touch(PointerAction::Up, {from.x + 1.1f * kCell, from.y});
     CHECK(f.te.selectedText() == bidiText("CD"));
+    // Back to the word's end: the caret stands at the word's left edge again, not before the blank on its right.
+    const wb::Vec2 back = knob(true);
+    touch(PointerAction::Down, back);
+    touch(PointerAction::Move, {back.x - 0.8f * kCell, back.y});
+    touch(PointerAction::Up, {back.x - 0.8f * kCell, back.y});
+    CHECK(f.te.selectedText() == bidiText("CDE"));
+    CHECK(f.cell() == 3);
 }
 
 TEST_CASE("TextEdit bidi: the edit bar stands over all of the selection's boxes") {
