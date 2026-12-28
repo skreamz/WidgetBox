@@ -37,6 +37,8 @@ std::uint64_t measureCalls();
 struct TestAccess {
     static void setState(Widget& w, WidgetStates s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
+    // How many times a repaint was asked for (Context::requestRedraw).
+    static std::uint64_t redrawRequests(const Context& c) { return c.redrawGeneration_; }
     static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
     static std::size_t textureCount(const Context& c) { return c.textures_.size(); }
     // The registry's pixels for `id` (throws std::out_of_range for an unregistered id).

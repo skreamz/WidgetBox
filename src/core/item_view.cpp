@@ -99,7 +99,7 @@ ViewItem& ViewItem::setText(std::string text) {
 ViewItem& ViewItem::setTextDirection(TextDirection d) {
     if (direction_ == d) return *this;
     direction_ = d;
-    invalidatePaint();
+    if (!binding_) invalidatePaint();  // bindOne asks once it knows what the row ends up with
     return *this;
 }
 
@@ -787,6 +787,20 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true, Transition::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
+    // The row shown before may have set one: this one's bind starts from Auto, and repaints only when it ends elsewhere.
+    struct DirectionReset {
+        ViewItem& row;
+        TextDirection before;
+        explicit DirectionReset(ViewItem& r) : row(r), before(std::exchange(r.direction_, TextDirection::Auto)) {
+            row.binding_ = true;
+        }
+        ~DirectionReset() {
+            row.binding_ = false;
+            if (row.direction_ != before) row.invalidatePaint();
+        }
+        DirectionReset(const DirectionReset&) = delete;
+        DirectionReset& operator=(const DirectionReset&) = delete;
+    } const directionReset(item);
     try {
         bindItem(item, index);  // user code
     } catch (...) {
