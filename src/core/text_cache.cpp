@@ -84,6 +84,15 @@ TextCache::Entry* TextCache::find() {
     return &*it->second;
 }
 
+template <class Call>
+auto TextCache::askProvider(Call&& call) {
+    std::string key = std::move(key_);
+    key_.clear();
+    auto answer = call();
+    key_ = std::move(key);
+    return answer;
+}
+
 void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
     std::size_t bytes = key_.size() + kEntryOverhead;
     if (run)
@@ -93,7 +102,11 @@ void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
                  run->colorGlyphs.size();
     lru_.push_front(Entry{key_, std::move(run), size, bytes});
     try {
-        index_.emplace(std::string_view{lru_.front().key}, lru_.begin());
+        // The provider's call may have stored the same answer already.
+        if (!index_.emplace(std::string_view{lru_.front().key}, lru_.begin()).second) {
+            lru_.pop_front();
+            return;
+        }
     } catch (...) {
         lru_.pop_front();
         throw;
@@ -128,7 +141,7 @@ std::shared_ptr<const GlyphRun> TextCache::shape(FontProvider& f, std::string_vi
     makeKey('s', utf8, font, size, scale, o);
     if (Entry* e = find()) return e->run;
     // Shaped before inserting: a throwing provider leaves no entry behind.
-    auto run = std::make_shared<const GlyphRun>(f.shapeFor(utf8, font, size, scale, o));
+    auto run = askProvider([&] { return std::make_shared<const GlyphRun>(f.shapeFor(utf8, font, size, scale, o)); });
     insert(run, {});
     return run;
 }
@@ -139,7 +152,7 @@ Size TextCache::measure(FontProvider& f, std::string_view utf8, const FontKey& f
     sync(f);
     makeKey('m', utf8, font, size, scale, o);
     if (Entry* e = find()) return e->size;
-    const Size s = f.measureFor(utf8, font, size, scale, o);
+    const Size s = askProvider([&] { return f.measureFor(utf8, font, size, scale, o); });
     insert(nullptr, s);
     return s;
 }
@@ -159,7 +172,7 @@ std::shared_ptr<const GlyphRun> TextCache::shapeVariant(FontProvider& f, std::st
     appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
     key_.push_back(variant.silhouette ? 1 : 0);
     if (Entry* e = find()) return e->run;
-    auto run = call();
+    auto run = askProvider(call);
     insert(run, {});
     return run;
 }
@@ -169,7 +182,7 @@ std::shared_ptr<const GlyphRun> TextCache::shapeRuns(FontProvider& f, std::span<
     sync(f);
     if (!makeRunsKey('r', runs, scale, o)) return std::make_shared<const GlyphRun>(f.shapeRunsFor(runs, scale, o));
     if (Entry* e = find()) return e->run;
-    auto run = std::make_shared<const GlyphRun>(f.shapeRunsFor(runs, scale, o));
+    auto run = askProvider([&] { return std::make_shared<const GlyphRun>(f.shapeRunsFor(runs, scale, o)); });
     insert(run, {});
     return run;
 }
@@ -187,7 +200,7 @@ std::shared_ptr<const GlyphRun> TextCache::shapeRunsVariant(FontProvider& f, std
     appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
     key_.push_back(variant.silhouette ? 1 : 0);
     if (Entry* e = find()) return e->run;
-    auto run = call();
+    auto run = askProvider(call);
     insert(run, {});
     return run;
 }

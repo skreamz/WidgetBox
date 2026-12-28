@@ -1,10 +1,13 @@
 #include <cstddef>
+#include <string>
 
 #include <doctest/doctest.h>
 
 #include "alloc_counter.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/text_cache.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace {
@@ -48,4 +51,19 @@ TEST_CASE("text drawn by a widget allocates nothing once warm") {
     CHECK(after - before == 0);
     CHECK(vertices > 50 * 100);
     CHECK(w.measured > 0);
+}
+
+TEST_CASE("a text found in the cache allocates nothing, also right after one that was not") {
+    wb::MonoTestFont font;
+    wb::TextCache cache;
+    const std::string text(300, 'x'), family(40, 'f');
+    float measured = cache.measure(font, text, family, 10, 1, {}).w;
+    cache.shape(font, text, family, 10, 1, {});
+    const std::size_t before = wb::test::allocations();
+    measured += cache.measure(font, text, family, 10, 1, {}).w;
+    const auto run = cache.shape(font, text, family, 10, 1, {});
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(cache.hits() == 2);
+    CHECK(measured == 2 * run->size.w);
 }

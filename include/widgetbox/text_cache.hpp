@@ -113,6 +113,10 @@ private:
     bool makeRunsKey(char kind, std::span<const TextRun> runs, float scale, const TextOptions& o);
     /// The entry for key_, moved to the front, or null (a miss).
     Entry* find();
+    /// The provider's answer. Its call may come back here (a word breaker that measures), so key_ is set
+    /// aside meanwhile; it gets its own memory back, so that finding an entry goes on allocating nothing.
+    template <class Call>
+    auto askProvider(Call&& call);
     /// Inserts a new entry for key_ at the front with its run or size, then evicts until both
     /// limits hold (possibly evicting the new entry itself).
     void insert(std::shared_ptr<const GlyphRun> run, Size size);
