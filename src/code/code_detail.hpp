@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -60,6 +61,27 @@ Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
 // `text` with each of Unicode's invisible direction marks written out, as "[U+202E]": for the Labels and rows that
 // show code or a service's text. (The TextEdit shows its marks itself: setDirectionMarksShown.)
 std::string writeMarks(std::string_view text);
+
+// A Label of a service's text in which some lines are code (CodePart): they read from the left, the others as their own
+// letters do. One Label, so that the text wraps, is measured and is read out as any other.
+class MixedLabel final : public Label {
+public:
+    MixedLabel() : Label(std::string()) {}
+    // Shows `text`, its marks written out; `allCode`: every line is code.
+    void show(std::string_view text, std::span<const CodePart> code, bool allCode = false);
+
+protected:
+    void paintContent(Painter& p) override;
+
+private:
+    // Lines that follow each other and are of one kind. `end` is a byte of text(), without the last line's break.
+    struct Lines {
+        std::size_t end;
+        bool code;
+        friend bool operator==(const Lines&, const Lines&) = default;
+    };
+    std::vector<Lines> lines_;  // empty while there is one kind only: the Label paints it
+};
 
 // A diagnostic's tooltip and hover-card text: "message (source code)", "(source)", "(code)" or
 // the message alone, its marks written out (code_diagnostics.cpp).
@@ -297,7 +319,7 @@ struct CodeEditor::Impl {
         detail::HoverCard* card = nullptr;
         ScrollArea* area = nullptr;
         Column* column = nullptr;
-        std::vector<Label*> labels;  // reused: those past what is shown are hidden
+        std::vector<detail::MixedLabel*> labels;  // reused: those past what is shown are hidden
         bool reposition = false;     // `at` or the placement changed: openPopupAt again
         ScopedConnection cardGone;
         Context* timerCtx = nullptr;
@@ -318,7 +340,8 @@ struct CodeEditor::Impl {
         std::uint64_t serial = 0;
         std::vector<Answer<std::optional<SignatureHelpInfo>>> answers;
         Popup* popup = nullptr;
-        Label *before = nullptr, *param = nullptr, *after = nullptr, *doc = nullptr, *paramDoc = nullptr;
+        Label *before = nullptr, *param = nullptr, *after = nullptr;
+        detail::MixedLabel *doc = nullptr, *paramDoc = nullptr;
         ScopedConnection popupGone;
         bool shown = false;     // an answer is shown (the hint may be hidden by ')')
         bool wantOpen = false;  // openPopupAt refused: retried on viewChanged

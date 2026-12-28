@@ -58,7 +58,8 @@ struct CodeOptions {
 ///   as the compiler reads it ("Trojan Source"). An app that wants otherwise sets either on the TextEdit
 ///   after the editor is made. In the hover card, the signature hint, the completion list and the
 ///   diagnostics' messages a mark is written out ("[U+202E]"), and signatures, completion items and
-///   code-only hovers read from the left; an accepted item inserts its text as the service sent it.
+///   the code in hovers and in signatures' documentation (HoverInfo::codeParts) read from the left, while prose
+///   reads as its own letters do; an accepted item inserts its text as the service sent it.
 /// - Services (addService): each is opened on the document (LanguageService::open with a new
 ///   DocumentInfo and a sink of its own) when it handles() it. When the TextEdit's document is
 ///   reset (setText) or replaced (setDocument, seen by the document's identity and revision and
