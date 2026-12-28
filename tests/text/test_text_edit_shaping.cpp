@@ -413,13 +413,30 @@ TEST_CASE("TextEdit marks: shown marks keep a line in its bytes' order with real
             return true;
         };
         CHECK_FALSE(inOrder());
-        const std::size_t plain = glyphLefts(f.ctx.paintWindow(f.win), f.fs).size();
         f.te.setDirectionMarksShown(true);
         f.ctx.update(0);
         CHECK(inOrder());
-        // The four marks' codes are drawn too, four digits each.
-        const std::size_t marks = 4;
-        CHECK(glyphLefts(f.ctx.paintWindow(f.win), f.fs).size() == plain + 4 * marks);
+        // Each mark's code is drawn between its two caret stops, four digits, and no digit anywhere else.
+        const std::vector<float> lefts = glyphLefts(f.ctx.paintWindow(f.win), f.fs);
+        std::size_t letters = 0, marks = 0;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            const auto byte = static_cast<unsigned char>(s[i]);
+            if ((byte & 0xC0) == 0x80) continue;
+            letters += byte < 0x80 && s[i] != ' ';
+            if (byte < 0x80) continue;
+            ++marks;
+            CAPTURE(i);
+            const auto from = f.te.rectAt({0, i}), to = f.te.rectAt({0, i + 3});
+            REQUIRE(from);
+            REQUIRE(to);
+            CHECK(std::ranges::count_if(lefts, [&](float x) {
+                      // The digits stand in the box, clear of its edges (and of the letters beside it).
+                      return x > from->x + 2 && x < from->x + from->w - 2;
+                  }) == 4);
+            CHECK(from->x + from->w <= to->x + 0.1f + std::max(0.f, -spacing));
+        }
+        CHECK(marks == 4);
+        CHECK(lefts.size() == letters + 4 * marks);
     }
 }
 
