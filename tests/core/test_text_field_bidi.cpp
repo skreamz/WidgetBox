@@ -785,7 +785,7 @@ TEST_CASE("TextField bidi: touch handles stand at the selection's start and end"
         SelectionHandle* h = openHandle(f.win, caretEnd);
         REQUIRE(h);
         const wb::Vec2 from = h->knobRect().center();
-        const float edge = caretEnd ? 3 : 6;
+        const float edge = caretEnd ? 3.f : 6.f;
         touch(PointerAction::Down, from);
         touch(PointerAction::Move, {from.x + (cells - edge) * kCell, from.y});
         touch(PointerAction::Up, {from.x + (cells - edge) * kCell, from.y});
