@@ -115,10 +115,12 @@ private:
     Entry* find();
     /// The provider's answer. Its call may come back here (a word breaker that measures), so key_ is set
     /// aside meanwhile; it gets its own memory back, so that finding an entry goes on allocating nothing.
+    /// When the cache was cleared meanwhile (another provider, other fonts or another word breaker), the
+    /// answer may belong to what was before: key_ is then left empty, and insert() stores nothing.
     template <class Call>
     auto askProvider(Call&& call);
     /// Inserts a new entry for key_ at the front with its run or size, then evicts until both
-    /// limits hold (possibly evicting the new entry itself).
+    /// limits hold (possibly evicting the new entry itself). Nothing when key_ is empty.
     void insert(std::shared_ptr<const GlyphRun> run, Size size);
     void evict();
 
@@ -129,6 +131,7 @@ private:
     /// Keyed on a view of the entry's own key: list nodes never move, so the text is stored once.
     std::unordered_map<std::string_view, List::iterator> index_;
     std::string key_;  ///< scratch, reused across lookups
+    std::uint64_t clears_ = 0;  ///< how often the cache was cleared
     const FontProvider* provider_ = nullptr;
     std::uint64_t atlasGeneration_ = 0;
     std::uint64_t fontsGeneration_ = 0;

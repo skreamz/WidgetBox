@@ -63,7 +63,8 @@ public:
         const int total = std::isfinite(all.h) ? static_cast<int>(std::lround(all.h / pitch)) : 0;
         if (total <= 0) return std::nullopt;
         const bool cut = total > maxLines;
-        if (!cut && (base_.wrap || base_.elide || detail::fitsWidth(all.w, base_.maxWidth))) return std::nullopt;
+        if (!cut && (base_.wrap || base_.elide || std::isnan(base_.maxWidth) || detail::fitsWidth(all.w, base_.maxWidth)))
+            return std::nullopt;
         maxLines = std::min(maxLines, total);
         Clamp c;
         c.full = f_.shape(utf8_, family_, size_, scale_, base_);

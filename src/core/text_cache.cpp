@@ -88,12 +88,15 @@ template <class Call>
 auto TextCache::askProvider(Call&& call) {
     std::string key = std::move(key_);
     key_.clear();
+    const std::uint64_t clears = clears_;
     auto answer = call();
     key_ = std::move(key);
+    if (clears != clears_) key_.clear();
     return answer;
 }
 
 void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
+    if (key_.empty()) return;
     std::size_t bytes = key_.size() + kEntryOverhead;
     if (run)
         bytes += (run->dst.size() + run->uv.size()) * sizeof(Rect) + run->pages.size() * sizeof(TextureId) +
@@ -216,6 +219,7 @@ void TextCache::setByteBudget(std::size_t bytes) {
 }
 
 void TextCache::clear() {
+    ++clears_;
     index_.clear();
     lru_.clear();
     bytes_ = 0;

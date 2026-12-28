@@ -4,6 +4,7 @@
 #include <widgetbox/font.hpp>
 
 #include <cmath>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -273,6 +274,17 @@ TEST_CASE("elideKeep cuts at whole characters") {
     c[1].joined = true;
     CHECK(wb::detail::elideKeep(c, 2, 1) == 0);
 }
+TEST_CASE("a NaN width elides nothing under a line limit") {
+    wb::MonoTestFont mono;
+    wb::FontProvider& f = mono;
+    for (const char* s : {"ab", "ab\ncd"}) {
+        const wb::GlyphRun run =
+            f.shapeFor(s, {}, 10, 1, {.maxWidth = std::numeric_limits<float>::quiet_NaN(), .maxLines = 2});
+        CHECK_FALSE(run.elided);
+        CHECK(run.clusters.size() == (s[2] ? 4 : 2));
+    }
+}
+
 TEST_CASE("MonoTestFont elides as its rich text does") {
     wb::MonoTestFont mono;
     wb::FontProvider& f = mono;
