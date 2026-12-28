@@ -1140,11 +1140,10 @@ float TextEdit::Impl::orderRow(LineLayout& L, std::string_view s, std::size_t lo
         if (k < g.last) room += k == g.first ? g.width : std::abs(c.stops[g.last].x - c.stops[k].x);
         found = k > g.first;
     }
-    // And the letter spacing between them and the text, when the text's box has it.
+    // And the letter spacing between them and the text, which the text's box has on its left.
     std::size_t beside = lo;
     while (beside < L.visual.size() && (L.visual[beside] > text || L.segments[L.visual[beside]].width == 0)) ++beside;
-    if (beside > lo && beside < L.visual.size() && !L.segments[L.visual[beside]].rtl)
-        room += L.segments[L.visual[beside]].inset;
+    if (beside > lo && beside < L.visual.size()) room += L.segments[L.visual[beside]].glyphX;
     const float shift = std::min(pen - width, room);
     if (!(shift > 0)) return pen;
     for (std::size_t i = lo; i < L.segments.size(); ++i) L.segments[i].x -= shift;

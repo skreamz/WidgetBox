@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <memory>
 #include <random>
-#include <vector>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
+#include "bidi_support.hpp"
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/text_layout.hpp"
@@ -321,7 +323,8 @@ TEST_CASE("TextEdit bidi: glyphs are painted where one plain layout paints them 
 
 TEST_CASE("TextEdit bidi: rows of mixed text with letter spacing fit the width") {
     // The spacing after a row's last cluster is not shown: a negative one must not let a wider row through. The
-    // outermost box may hold the spacing to the blanks that hang beside it.
+    // outermost box may hold the spacing to the blanks that hang beside it, and a negative one draws the text over
+    // a hanging tab, past the edge when the tab is narrower.
     for (const float spacing : {-3.f, 0.f, 4.f}) {
         std::mt19937 rng(14);
         MixedFonts f(spacing);
@@ -331,7 +334,7 @@ TEST_CASE("TextEdit bidi: rows of mixed text with letter spacing fit the width")
         for (int round = 0; round < 300; ++round) {
             std::string s;
             for (std::size_t n = 10 + rng() % 40; n > 0; --n)
-                s += std::array<std::string_view, 9>{"m", "word", "i", "\xD7\x90", "\xD7\xA9\xD7\x9C", " ", " ", "  ", "7"}[rng() % 9];
+                s += std::array<std::string_view, 10>{"m", "word", "i", "\xD7\x90", "\xD7\xA9\xD7\x9C", " ", " ", "  ", "7", "\t"}[rng() % 10];
             CAPTURE(s);
             CAPTURE(spacing);
             const bool rtl = rng() % 2 == 0;
@@ -342,16 +345,51 @@ TEST_CASE("TextEdit bidi: rows of mixed text with letter spacing fit the width")
             f.ctx.update(0);
             const float width = f.te.bounds().w - f.te.style().padding.left - f.te.style().padding.right;
             for (std::size_t i = 0; i < s.size(); ++i) {
-                if (s[i] == ' ' || (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
+                if (s[i] == ' ' || s[i] == '\t' || (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
                 CAPTURE(i);
                 const auto r = f.te.rectAt({0, i});
                 REQUIRE(r);
-                CHECK(r->x - f.left() > -0.1f - (rtl ? gap : 0));
+                CHECK(r->x - f.left() > -0.1f - (rtl ? std::fabs(spacing) : 0));
                 CHECK(r->x + r->w - f.left() < width + 0.1f + (rtl ? 0 : gap));
                 rows += r->y > f.te.bounds().y + 30;
             }
         }
         CHECK(rows > 0);
+    }
+}
+
+TEST_CASE("TextEdit bidi: right-to-left text before hanging blanks keeps to the width with letter spacing") {
+    // The blanks are a chunk of their own, as a tab or at a family's edge: the spacing beside them hangs too.
+    const std::string word = wb::test::bidiText("ABCDEFGH");
+    for (const float spacing : {4.f, 8.f, -1.f}) {
+        for (const std::string_view blanks : {"\t", "   ", " \t "}) {
+            CAPTURE(spacing);
+            CAPTURE(blanks);
+            MixedFonts f(spacing);
+            f.fs.addFont("Other", wb::test::hebrewFont());
+            f.te.setTextDirection(wb::TextDirection::RightToLeft);
+            f.te.setWrapMode(wb::WrapMode::Viewport);
+            f.te.setText(word + std::string(blanks) + wb::test::bidiText("JK"));
+            f.te.setSpanStyle("fam", wb::TextSpanStyle{.fontFamily = "Other"});
+            const wb::TextSpan span{static_cast<std::uint32_t>(word.size()),
+                                    static_cast<std::uint32_t>(word.size() + blanks.size()), f.te.spanClass("fam")};
+            f.te.setLineSpans(f.te.spanLayer("s", 1), 0, std::span<const wb::TextSpan>(&span, 1));
+            int hanging = 0;
+            for (int w = 60; w < 180; ++w) {
+                CAPTURE(w);
+                f.win.resize({static_cast<float>(w), 1200});
+                f.ctx.update(0);
+                const float width = f.te.bounds().w - f.te.style().padding.left - f.te.style().padding.right;
+                const auto first = f.te.rectAt({0, 0}), last = f.te.rectAt({0, word.size() - 2});
+                REQUIRE(first);
+                REQUIRE(last);
+                CHECK(first->x + first->w - f.left() < width + 0.1f);
+                const auto after = f.te.rectAt({0, word.size() + blanks.size()});
+                REQUIRE(after);
+                hanging += first->y == last->y && after->y > last->y;
+            }
+            CHECK(hanging > 0);
+        }
     }
 }
 

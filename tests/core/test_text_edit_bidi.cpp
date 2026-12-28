@@ -1011,7 +1011,7 @@ TEST_CASE("TextEdit bidi: typing after a removal in a wrapped line mostly shows 
 TEST_CASE("TextEdit bidi: typing after a removal at several carets mostly shows where they stood") {
     const Retyped r = removeAndType(28, 4000, 0, 4);
     CHECK(r.judged > 600);
-    CHECK(r.wrong * 100 <= r.judged);
+    CHECK(r.wrong <= 2);
 }
 
 TEST_CASE("TextEdit bidi: after a removal each caret takes its own side") {
