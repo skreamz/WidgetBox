@@ -671,9 +671,11 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
         if (segment >= segs.size()) return;
         const Seg& s = segs[segment];
         const int base = baselinePx(baseline);
-        for (std::size_t i = 0; i < s.shaped.glyphs.size(); ++i) {
-            const auto& g = s.shaped.glyphs[i];
-            if (g.cluster < from || g.cluster >= to) continue;
+        const auto& glyphs = s.shaped.glyphs;
+        const auto [first, last] = wb::detail::glyphsIn(from, to, glyphs.size(), s.shaped.rtl,
+                                                        [&](std::size_t i) { return glyphs[i].cluster; });
+        for (std::size_t i = first; i < last; ++i) {
+            const auto& g = glyphs[i];
             m.place(s.pick, g.chainIndex, g.glyph, s.px, s.pens[i] + g.dx + dx * scale, base, g.dy, variant,
                     clusterBase + g.cluster, scale, out);
         }

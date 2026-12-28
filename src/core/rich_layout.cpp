@@ -6,9 +6,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -44,7 +46,7 @@ struct Segment {
 // A paragraph: the runs between two line breaks, laid end to end.
 struct Para {
     bool ordered = false;  // it has levels: its lines are put in reading order
-    std::string text;      // the runs' text, kItem for each item, when its order or its line breaks need it
+    std::string text;      // the runs' text, kItem for each item, when order, line breaks or an ellipsis need it
     BidiParagraph levels;
     float spacing = 0;
     std::size_t unitEnd = 0;  // global index after its last unit
@@ -174,6 +176,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
     const bool mayOrder = o.direction == TextDirection::RightToLeft ||
                           std::ranges::any_of(runs, [](const TextRun& r) { return needsBidi(r.utf8); });
     const bool mayWrap = o.wrap && !unbounded(o.maxWidth);
+    const bool mayElide = o.elide || o.maxLines > 0;
 
     // Units (each with width but a tab carries the letter spacing after it, as layoutText's clusters do)
     // and lines.
@@ -195,7 +198,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         const std::size_t firstUnit = units.size(), s0 = segs.size();
         Para para;
         para.end = base[own.back().run] + own.back().end;
-        if (mayOrder || mayWrap) {
+        if (mayOrder || mayWrap || mayElide) {
             for (Segment& s : own) {
                 s.at = static_cast<std::uint32_t>(para.text.size());
                 para.text += s.item ? kItem : runs[s.run].utf8.substr(s.begin, s.end - s.begin);
@@ -338,8 +341,8 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             out.elided = true;
             const std::optional<std::size_t> er = ellipsisRun(ln);
             const float ew = er ? shaper.ellipsisWidth(runs[*er]) : 0.0f;
-            const std::span<const Cluster> line(cs.data() + ln.first, ln.last - ln.first);
-            k.keep = elideKeep(line, o.maxWidth, ew);
+            const std::span<Cluster> line(cs.data() + ln.first, ln.last - ln.first);
+            k.keep = elideKeep(line, para.text, 0, o.maxWidth, ew);
             const bool add = er && (unbounded(o.maxWidth) || fitsWidth(ew, o.maxWidth));
             k.width = 0;
             for (std::size_t i = 0; i < k.keep; ++i) k.width += line[i].advance;
@@ -581,7 +584,16 @@ public:
         if (!s.glyphs) s.glyphs = shape(piece.text, run, piece.rtl);
         if (!s.glyphs) return;
         const float dy = baseline - f_.metricsFor(run.font, run.size, scale_).ascent;
-        append(*s.glyphs, from, to, dx + s.shift, dy, clusterBase, std::nullopt, out);
+        const std::vector<std::uint32_t>& clusters = s.glyphs->clusters;
+        if (!s.order)
+            s.order = std::ranges::is_sorted(clusters)                          ? Order::Rising
+                      : std::ranges::is_sorted(clusters, std::ranges::greater{}) ? Order::Falling
+                                                                                 : Order::Mixed;
+        std::size_t first = 0, last = clusters.size();
+        if (s.order != Order::Mixed)
+            std::tie(first, last) = glyphsIn(from, to, clusters.size(), s.order == Order::Falling,
+                                             [&](std::size_t i) { return clusters[i]; });
+        append(*s.glyphs, first, last, from, to, dx + s.shift, dy, clusterBase, std::nullopt, out);
     }
 
     float ellipsisWidth(const TextRun& run) override {
@@ -593,12 +605,14 @@ public:
         const std::optional<GlyphRun> e = shape(kEllipsis, run, false);
         if (!e) return;
         const float dy = baseline - f_.metricsFor(run.font, run.size, scale_).ascent;
-        append(*e, 0, static_cast<std::uint32_t>(kEllipsis.size()), x, dy, 0, cluster, out);
+        append(*e, 0, e->dst.size(), 0, static_cast<std::uint32_t>(kEllipsis.size()), x, dy, 0, cluster, out);
     }
 
 private:
+    enum class Order { Rising, Falling, Mixed };  // of the clusters, in the order the quads come in
     struct Shaped {
         std::optional<GlyphRun> glyphs;
+        std::optional<Order> order;
         float shift = 0;  // from its quads to its stops
     };
 
@@ -658,10 +672,12 @@ private:
         return false;
     }
 
-    static void append(const GlyphRun& g, std::uint32_t from, std::uint32_t to, float dx, float dy,
-                       std::uint32_t clusterBase, std::optional<std::uint32_t> cluster, GlyphRun& out) {
-        const std::size_t n = std::min({g.dst.size(), g.uv.size(), g.clusters.size()});
-        for (std::size_t i = 0; i < n; ++i) {
+    // Appends those of the quads [first, last) whose cluster is in [from, to).
+    static void append(const GlyphRun& g, std::size_t first, std::size_t last, std::uint32_t from, std::uint32_t to,
+                       float dx, float dy, std::uint32_t clusterBase, std::optional<std::uint32_t> cluster,
+                       GlyphRun& out) {
+        const std::size_t n = std::min({last, g.dst.size(), g.uv.size(), g.clusters.size()});
+        for (std::size_t i = first; i < n; ++i) {
             if (g.clusters[i] < from || g.clusters[i] >= to) continue;
             const Rect& d = g.dst[i];
             out.dst.push_back({d.x + dx, d.y + dy, d.w, d.h});

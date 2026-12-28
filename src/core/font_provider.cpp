@@ -53,17 +53,18 @@ public:
 
     const TextOptions& base() const { return base_; }
 
-    // nullopt when maxLines changes nothing: unlimited, a text of fewer lines, or exactly that many
-    // with a last line that does not overflow.
+    // nullopt when maxLines changes nothing: unlimited, or a text of no more lines whose last one does
+    // not overflow (without wrap).
     std::optional<Clamp> plan(int maxLines) {
         if (maxLines <= 0) return std::nullopt;
         const float pitch = f_.metrics(family_, size_, scale_).lineHeight;
         if (!(pitch > 0) || !std::isfinite(pitch)) return std::nullopt;
-        const float h = f_.measure(utf8_, family_, size_, scale_, base_).h;
-        const int total = std::isfinite(h) ? static_cast<int>(std::lround(h / pitch)) : 0;
-        if (total < maxLines) return std::nullopt;
+        const Size all = f_.measure(utf8_, family_, size_, scale_, base_);
+        const int total = std::isfinite(all.h) ? static_cast<int>(std::lround(all.h / pitch)) : 0;
+        if (total <= 0) return std::nullopt;
         const bool cut = total > maxLines;
-        if (!cut && (base_.wrap || base_.elide)) return std::nullopt;
+        if (!cut && (base_.wrap || base_.elide || detail::fitsWidth(all.w, base_.maxWidth))) return std::nullopt;
+        maxLines = std::min(maxLines, total);
         Clamp c;
         c.full = f_.shape(utf8_, family_, size_, scale_, base_);
         c.pitch = pitch;
@@ -127,7 +128,9 @@ private:
             start = brk + 1;
         }
         if (line == k) return start;
-        // The line starts at its first quad, or at invisible characters (a direction mark) before it.
+        // The line starts at its first quad, or at invisible characters (a direction mark) before it. A
+        // blank has no quad to tell its line by and counts as the end of the line before, so a line that
+        // starts with one (after a zero-width space, say) is shown without its room.
         const std::size_t least = std::min(after, before < after ? detail::nextGrapheme(utf8_, before) : after);
         while (after > least && after < utf8_.size()) {
             std::size_t at = after - 1;
@@ -144,8 +147,9 @@ private:
         float right = 0;
         for (std::size_t i = 0; i < c.full.dst.size(); ++i)
             if (c.keeps(i)) right = std::max(right, c.full.dst[i].x + c.full.dst[i].w);
-        // Their text alone can break elsewhere (a word breaker sees less of a run), so what it measures,
-        // which has the room after the last glyph too, is held to what is drawn.
+        // At least as far as their quads go. What their text measures also has the room that no quad
+        // covers, but laid out alone it can break elsewhere (a word breaker sees less of a run), so it
+        // counts up to the width of the whole text only.
         const float w = f_.measure(utf8_.substr(0, c.lastBegin), family_, size_, scale_, base_).w;
         return std::max(std::min(w, c.full.size.w), std::min(right, c.full.size.w));
     }

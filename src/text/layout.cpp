@@ -151,14 +151,16 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             if (p.endsSpaced(ln.first, visibleEnd)) width -= spacing;
             bool addEllipsis = false;
             // The last line shown: lines were dropped after it, or (no wrap) it overflows.
-            const bool lastShown = maxLines > 0 && out.lineCount == maxLines - 1;
-            const bool cutAfter = lastShown && (l + 1 < lines.size() || pi + 1 < paragraphs.size());
+            const bool textEnd = l + 1 == lines.size() && pi + 1 == paragraphs.size();
+            const bool lastShown = maxLines > 0 && (textEnd || out.lineCount == maxLines - 1);
+            const bool cutAfter = lastShown && !textEnd;
             // 1/128 px of slack: a Label laid out at its own measured width gets back a maxWidth
             // that went through layout units and may be a float ulp short of `width`.
             const bool overflows = !unbounded(maxWidthPx) && width > maxWidthPx + 1.0f / 128;
             if (cutAfter || ((doElide || (lastShown && !wrap)) && overflows)) {
-                const std::span<const wb::detail::Cluster> line(p.cs.data() + ln.first, keep);
-                keep = wb::detail::elideKeep(line, maxWidthPx, ellipsisWidth);
+                const std::span<wb::detail::Cluster> line(p.cs.data() + ln.first, keep);
+                keep = wb::detail::elideKeep(line, utf8.substr(para.begin, para.end - para.begin),
+                                             static_cast<std::uint32_t>(para.begin), maxWidthPx, ellipsisWidth);
                 out.elided = true;
                 addEllipsis = unbounded(maxWidthPx) || wb::detail::fitsWidth(ellipsisWidth, maxWidthPx);
                 width = 0;

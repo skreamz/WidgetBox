@@ -40,7 +40,7 @@ float tabAdvance(float pen, float step);
 bool isBlank(std::string_view cluster);
 
 /// One shaped cluster in logical order. `space` is set for a blank (isBlank), `tab` for U+0009.
-/// markBreaks sets the last two, from the whole text.
+/// markBreaks sets the last two, from the whole text, and elideKeep `joined` of the line it cuts.
 struct Cluster {
     std::uint32_t byte;
     float advance;
@@ -108,8 +108,14 @@ std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, s
 float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops, const TextOptions& opts);
 
 /// Number of leading clusters to keep so that the kept text plus an ellipsis fits
-/// maxWidth (tested with fitsWidth); trailing spaces are removed. Returns 0 if nothing fits. NaN or +inf maxWidth is
-/// unbounded: everything is kept (trailing spaces trimmed).
+/// maxWidth (tested with fitsWidth), never cutting before a cluster that is joined; trailing spaces are
+/// removed. Returns 0 if nothing fits. NaN or +inf maxWidth is unbounded: everything is kept (trailing
+/// spaces trimmed).
 std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellipsisWidth);
+
+/// elideKeep for a line of `paragraph`, whose first byte is `begin` in the clusters' numbering: sets
+/// joined first, which markBreaks does only for text that wraps. The line starts a character.
+std::size_t elideKeep(std::span<Cluster> line, std::string_view paragraph, std::uint32_t begin, float maxWidth,
+                      float ellipsisWidth);
 
 } // namespace wb::detail

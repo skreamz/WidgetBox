@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/font.hpp"
@@ -59,6 +60,25 @@ public:
 /// control character (which may have no glyph quad). The stops inside a ligature are left out.
 std::vector<CaretStop> clusterStops(std::string_view text, const std::vector<CaretStop>& stops,
                                     std::span<const std::uint32_t> clusterStarts);
+
+/// Which of `count` glyphs that read one way have their cluster in [from, to): the indices [first, last),
+/// found without looking at them all. `clusterOf(i)` never falls from one glyph to the next, or with `rtl`
+/// never rises.
+template <class ClusterOf>
+std::pair<std::size_t, std::size_t> glyphsIn(std::uint32_t from, std::uint32_t to, std::size_t count, bool rtl,
+                                             ClusterOf&& clusterOf) {
+    // The first glyph past `byte`, the way they read.
+    const auto past = [&](std::uint32_t byte) {
+        std::size_t lo = 0, hi = count;
+        while (lo < hi) {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if ((clusterOf(mid) < byte) != rtl) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    return rtl ? std::pair{past(to), past(from)} : std::pair{past(from), past(to)};
+}
 
 /// The layout FontProvider::shapeRunsFor documents. An unusable scale gives an empty run. `words` is the
 /// provider's word breaker, or null.

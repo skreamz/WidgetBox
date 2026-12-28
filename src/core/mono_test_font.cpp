@@ -128,7 +128,7 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
             float width = ln.width;
             bool ellipsis = false;
             if (opts.elide && !opts.wrap && !std::isnan(opts.maxWidth) && !detail::fitsWidth(width, opts.maxWidth)) {
-                keep = detail::elideKeep(line, opts.maxWidth, cell);
+                keep = detail::elideKeep(line, paragraph, static_cast<std::uint32_t>(para.begin), opts.maxWidth, cell);
                 run.elided = true;
                 ellipsis = detail::fitsWidth(cell, opts.maxWidth);
                 width = 0;

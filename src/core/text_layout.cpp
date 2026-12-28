@@ -232,8 +232,18 @@ std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellip
         if (!fitsWidth(content + ellipsisWidth, maxWidth)) break;
         k = i + 1;
     }
+    while (k > 0 && k < line.size() && line[k].joined) --k;
     while (k > 0 && line[k - 1].space) --k;
     return k;
+}
+
+std::size_t elideKeep(std::span<Cluster> line, std::string_view paragraph, std::uint32_t begin, float maxWidth,
+                      float ellipsisWidth) {
+    if (!line.empty()) {
+        CharacterStarts starts(paragraph, line.front().byte - begin);
+        for (Cluster& c : line) c.joined = !starts.at(c.byte - begin);
+    }
+    return elideKeep(std::span<const Cluster>(line), maxWidth, ellipsisWidth);
 }
 
 } // namespace wb::detail

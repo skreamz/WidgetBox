@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -544,5 +545,60 @@ TEST_CASE("rich bidi: left-to-right rich text is laid out as before") {
         for (std::size_t i = 0; i < c.underlines.size(); ++i) checkBox(g.underlines[i].rect, c.underlines[i]);
         REQUIRE(g.inlineBoxes.size() == c.items.size());
         for (std::size_t i = 0; i < c.items.size(); ++i) checkBox(g.inlineBoxes[i].rect, c.items[i]);
+    }
+}
+
+TEST_CASE("rich bidi: plain text is elided where rich text is") {
+    Fonts f;
+    for (const char* s : {
+             "hello wide world", "hello\nwide wide world", "a wide world\nab", "A WIDE WORLD", "ab CDEF ghi",
+             "\u0915\u094D\u09374.5",             // one character, in no font: a box for each part
+             "ab\u0915\u094D\u0937 \u0915\u094D\u0937",
+             "\u0915\u094D\u0937\u0915\u094D\u0937\nab",
+             "AB\U0001F3FDCD", "e\u0301e\u0301e\u0301e\u0301",
+         })
+        for (int lines = 0; lines <= 3; ++lines)
+            for (int width = 2; width < 130; width += 3) {
+                TextOptions o{.maxWidth = static_cast<float>(width), .maxLines = lines};
+                for (const bool wrap : {false, true}) {
+                    o.wrap = wrap;
+                    o.elide = lines == 0;
+                    CAPTURE(s);
+                    CAPTURE(lines);
+                    CAPTURE(width);
+                    CAPTURE(wrap);
+                    const GlyphRun plain = f.plain(s, o);
+                    checkSamePlaces(f.rich(Runs{}.add(s), o), plain);
+                    checkSamePlaces(f.base(Runs{}.add(s), o), plain);
+                }
+            }
+    // The ellipsis takes the place of a whole character, also of one that two runs share.
+    const TextOptions one{.maxWidth = f.width("a\u1100") + f.width("\u2026") + 1, .maxLines = 1};
+    const GlyphRun shared = f.rich(Runs{}.add("a\u1100").red("\u1161bcd"), one);
+    CHECK(shared.clusters == std::vector<std::uint32_t>{0, 1});
+}
+
+TEST_CASE("rich bidi: a long run costs about the same in many lines as in one") {
+    Fonts f;
+    const auto quickest = [](auto&& layout) {
+        double best = 1e9;
+        for (int i = 0; i < 2; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            CHECK_FALSE(layout().dst.empty());
+            best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        }
+        return best;
+    };
+    const TextOptions many{.maxWidth = 200, .wrap = true}, one{.maxWidth = 1e8f, .wrap = true};
+    for (const std::string words : {"some words and more ", "SOME WORDS AND MORE "}) {
+        CAPTURE(words);
+        std::string s;
+        while (s.size() < 100000) s += words;
+        const Runs runs = Runs{}.add(s);
+        CHECK(f.rich(runs, many).lineCount > 1000);
+        // Lines that each look at all of the run's glyphs take ten times as long.
+        CHECK(quickest([&] { return f.rich(runs, many); }) < 3 * quickest([&] { return f.rich(runs, one); }));
+        if (words[0] == 's')
+            CHECK(quickest([&] { return f.base(runs, many); }) < 3 * quickest([&] { return f.base(runs, one); }));
     }
 }
