@@ -37,13 +37,14 @@ namespace {
 struct Fontconfig {
     // Its names for a char32 and for the values of FcResult, FcMatchKind and FcBool.
     using Char32 = unsigned int;
-    static constexpr int kMatch = 0, kMatchPattern = 0, kTrue = 1;
+    static constexpr int kMatch = 0, kNoMatch = 1, kMatchPattern = 0, kTrue = 1;
 
     void* (*initLoadConfigAndFonts)();
     void (*configDestroy)(void*);
     void* (*patternCreate)();
     void (*patternDestroy)(void*);
     int (*patternAddString)(void*, const char*, const unsigned char*);
+    int (*patternAddInteger)(void*, const char*, int);
     int (*patternAddBool)(void*, const char*, int);
     int (*patternAddCharSet)(void*, const char*, const void*);
     int (*patternGetString)(const void*, const char*, int, unsigned char**);
@@ -52,7 +53,7 @@ struct Fontconfig {
     void (*charSetDestroy)(void*);
     int (*charSetAddChar)(void*, Char32);
     int (*configSubstitute)(void*, void*, int);
-    void (*defaultSubstitute)(void*);
+    void (*configSetDefaultSubstitute)(void*, void*);  // null in older versions
     void* (*fontMatch)(void*, void*, int*);
 
     bool load() {
@@ -63,14 +64,30 @@ struct Fontconfig {
             f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(p);
             return p != nullptr;
         };
-        return lib && find("FcInitLoadConfigAndFonts", initLoadConfigAndFonts) &&
+        if (!lib) return false;
+        find("FcConfigSetDefaultSubstitute", configSetDefaultSubstitute);
+        return find("FcInitLoadConfigAndFonts", initLoadConfigAndFonts) &&
                find("FcConfigDestroy", configDestroy) && find("FcPatternCreate", patternCreate) &&
                find("FcPatternDestroy", patternDestroy) && find("FcPatternAddString", patternAddString) &&
-               find("FcPatternAddBool", patternAddBool) && find("FcPatternAddCharSet", patternAddCharSet) &&
+               find("FcPatternAddInteger", patternAddInteger) && find("FcPatternAddBool", patternAddBool) &&
+               find("FcPatternAddCharSet", patternAddCharSet) &&
                find("FcPatternGetString", patternGetString) && find("FcPatternGetInteger", patternGetInteger) &&
                find("FcCharSetCreate", charSetCreate) && find("FcCharSetDestroy", charSetDestroy) &&
                find("FcCharSetAddChar", charSetAddChar) && find("FcConfigSubstitute", configSubstitute) &&
-               find("FcDefaultSubstitute", defaultSubstitute) && find("FcFontMatch", fontMatch);
+               find("FcFontMatch", fontMatch);
+    }
+
+    // The defaults of a match. FcDefaultSubstitute would load the global configuration for them, so in a
+    // version without the call that takes one, what chooses between the faces of a font is set here.
+    void setDefaults(void* config, void* pattern) const {
+        if (configSetDefaultSubstitute) return configSetDefaultSubstitute(config, pattern);
+        const auto add = [&](const char* name, int value) {
+            int there = 0;
+            if (patternGetInteger(pattern, name, 0, &there) == kNoMatch) patternAddInteger(pattern, name, value);
+        };
+        add("weight", 80);  // FC_WEIGHT_NORMAL
+        add("slant", 0);    // FC_SLANT_ROMAN
+        add("width", 100);  // FC_WIDTH_NORMAL
     }
 };
 
@@ -78,7 +95,8 @@ struct Fontconfig {
 void askFontconfig(std::vector<FontPlace>& out) {
     Fontconfig fc{};
     if (!fc.load()) return;
-    // A configuration of our own, so that the app's use of fontconfig is not touched.
+    // A configuration of our own, given to every call that takes one. The global one is the app's: a call that
+    // has to do without would load it, before the app has set it up.
     void* const config = fc.initLoadConfigAndFonts();
     if (!config) return;
     void* const wanted = fc.patternCreate();
@@ -89,7 +107,7 @@ void askFontconfig(std::vector<FontPlace>& out) {
         fc.patternAddCharSet(wanted, "charset", chars);
         fc.patternAddBool(wanted, "color", Fontconfig::kTrue);
         fc.configSubstitute(config, wanted, Fontconfig::kMatchPattern);
-        fc.defaultSubstitute(wanted);
+        fc.setDefaults(config, wanted);
         int result = 0;
         if (void* const font = fc.fontMatch(config, wanted, &result)) {
             unsigned char* file = nullptr;
@@ -195,6 +213,6 @@ std::vector<FontPlace> systemEmojiPlaces() {
 
 }  // namespace detail
 
-bool addSystemEmoji(FontSystem& fonts) { return detail::SystemFonts::addEmoji(fonts, detail::systemEmojiPlaces()); }
+bool addSystemEmoji(FontSystem& fonts) { return detail::SystemFonts::addEmoji(fonts, &detail::systemEmojiPlaces); }
 
 }  // namespace wb::text

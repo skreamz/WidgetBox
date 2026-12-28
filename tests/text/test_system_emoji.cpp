@@ -12,7 +12,21 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
+
+#ifdef __linux__
+#include <sys/resource.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define WB_TEST_ASAN 1
+#endif
+#endif
 
 #include "color_fonts.hpp"
 #include "system_fonts.hpp"
@@ -66,6 +80,10 @@ struct System {
     }
 };
 using Glyph = std::pair<int, std::uint32_t>;
+
+bool addFrom(wb::text::FontSystem& fs, std::vector<FontPlace> places) {
+    return SystemFonts::addEmoji(fs, [&] { return places; });
+}
 
 }  // namespace
 
@@ -121,6 +139,36 @@ TEST_CASE("font files") {
 #endif
 }
 
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(WB_TEST_ASAN)
+TEST_CASE("a font file too big to hold is refused, not thrown") {
+    const Folder folder;
+    const files::path open = folder.write("open.ttf", {}), closed = folder.write("closed.ttf", {});
+    // The largest size taken, without a block on the disk.
+    for (const files::path& file : {open, closed}) files::resize_file(file, 0x7FFFFFFF);
+    files::permissions(closed, files::perms::none);
+    System s;
+    // In a process of its own that may have less memory than that, mapped or not.
+    const pid_t child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        const rlimit little{std::size_t{1} << 30, std::size_t{1} << 30};
+        int code = 1;
+        try {
+            if (::setrlimit(RLIMIT_AS, &little) == 0 && s.fs->addFontFile("F", open) == -1 &&
+                s.fs->addFontFile("F", closed) == -1)
+                code = 0;
+        } catch (...) {
+            code = 2;
+        }
+        ::_exit(code);
+    }
+    int status = 0;
+    REQUIRE(::waitpid(child, &status, 0) == child);
+    REQUIRE(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 0);  // 2: it threw
+}
+#endif
+
 TEST_CASE("the system's emoji font is found where it should be") {
     const Folder folder;
     const files::path missing = folder.path / "missing.ttf";
@@ -130,7 +178,7 @@ TEST_CASE("the system's emoji font is found where it should be") {
     System s(true);
     const std::uint64_t before = s.fs->fontsGeneration();
     SUBCASE("none") {
-        CHECK_FALSE(SystemFonts::addEmoji(*s.fs, {}));
+        CHECK_FALSE(addFrom(*s.fs, {}));
         // U+1F600 as another picture format: the only strike is not a PNG.
         auto other = colorFont(kEmoji);
         const FontTable sbix = *fontTable(other, "sbix");
@@ -138,25 +186,32 @@ TEST_CASE("the system's emoji font is found where it should be") {
             if (be(other, i, 4) == 0x706E6720) putBe(other, i, 4, 0x656D6A63);  // 'png ' to 'emjc'
         const std::vector<FontPlace> places{{missing}, {folder.path}, {plain}, {hand}, {folder.write("emjc.ttf", other)},
                                             {emoji, 1}, {emoji, -1}};
-        CHECK_FALSE(SystemFonts::addEmoji(*s.fs, places));
+        CHECK_FALSE(addFrom(*s.fs, places));
         CHECK(s.fs->fontsGeneration() == before);
         CHECK(s.fs->addFont("F", colorFont(kPlainEmoji)) == 2);  // no face was added
     }
     SUBCASE("the first that draws it") {
         const files::path both = folder.write("both.ttc", collection({colorFont(kPlainEmoji), colorFont(kEmoji)}));
         const std::vector<FontPlace> places{{missing}, {plain}, {both, 1}, {emoji}};
-        CHECK(SystemFonts::addEmoji(*s.fs, places));
+        CHECK(addFrom(*s.fs, places));
         CHECK(s.fs->fontsGeneration() == before + 1);
         CHECK(s.glyph(kGrin, "Inter") == Glyph{2, kEGrin});
         CHECK_FALSE(s.fs->hasFamily("Test Emoji"));
         // Again: nothing more, wherever it looks.
-        CHECK(SystemFonts::addEmoji(*s.fs, places));
-        CHECK(SystemFonts::addEmoji(*s.fs, {}));
+        CHECK(addFrom(*s.fs, places));
+        CHECK(addFrom(*s.fs, {}));
         CHECK(s.fs->fontsGeneration() == before + 1);
+        // It does not even ask where to look.
+        int asked = 0;
+        CHECK(SystemFonts::addEmoji(*s.fs, [&] {
+            ++asked;
+            return places;
+        }));
+        CHECK(asked == 0);
     }
     SUBCASE("a later call can find what an earlier one did not") {
-        CHECK_FALSE(SystemFonts::addEmoji(*s.fs, {}));
-        CHECK(SystemFonts::addEmoji(*s.fs, std::vector<FontPlace>{{emoji}}));
+        CHECK_FALSE(addFrom(*s.fs, {}));
+        CHECK(addFrom(*s.fs, std::vector<FontPlace>{{emoji}}));
     }
     // The public function links. It is not called: it would look at this machine's fonts.
     bool (*const search)(wb::text::FontSystem&) = &wb::text::addSystemEmoji;

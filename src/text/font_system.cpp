@@ -274,8 +274,10 @@ int FontSystem::addFallbackFontFile(const std::filesystem::path& file, int faceI
     return impl_->joinFallbacks(impl_->addFile(file, faceIndex));
 }
 
-bool detail::SystemFonts::addEmoji(FontSystem& fonts, std::span<const FontPlace> places) {
+bool detail::SystemFonts::addEmoji(FontSystem& fonts, const std::function<std::vector<FontPlace>()>& find) {
     FontSystem::Impl& m = *fonts.impl_;
+    if (m.systemEmoji) return true;
+    const std::vector<FontPlace> places = find();
     for (std::size_t i = 0; i < places.size() && !m.systemEmoji; ++i) {
         const int face = m.addFile(places[i].file, places[i].faceIndex);
         if (face < 0) continue;

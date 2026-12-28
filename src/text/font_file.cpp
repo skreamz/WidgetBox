@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <system_error>
 
 #ifdef _WIN32
@@ -83,7 +84,12 @@ std::unique_ptr<FontFile> FontFile::open(const std::filesystem::path& path) {
         return f;
     }
     std::ifstream in(path, std::ios::binary);
-    f->copy_.resize(size);
+    if (!in) return nullptr;
+    try {
+        f->copy_.resize(size);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
     if (!in.read(reinterpret_cast<char*>(f->copy_.data()), static_cast<std::streamsize>(size))) return nullptr;
     f->bytes_ = f->copy_;
     return f;

@@ -11,7 +11,8 @@ namespace wb::text::detail {
 // A file mapped into memory, read-only, or its copy where it cannot be mapped.
 class FontFile {
 public:
-    // Null for what is no file, is empty or cannot be read, and for one of 2 GB or more. Never throws for them.
+    // Null for what is no file, is empty, cannot be read or does not fit into memory, and for one of 2 GB or
+    // more. Never throws for them.
     static std::unique_ptr<FontFile> open(const std::filesystem::path& path);
     ~FontFile();
     FontFile(const FontFile&) = delete;
