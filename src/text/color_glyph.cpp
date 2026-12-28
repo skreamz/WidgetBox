@@ -46,9 +46,6 @@ constexpr std::int64_t kMaxWaste = std::int64_t{16} * kMaxPngArea;
 constexpr std::int64_t kPaintWork = 1024;
 // The px that HarfBuzz fills for one picture before it gives up (HB_BUDGET_RASTER_PIXELS).
 constexpr std::int64_t kMaxFill = std::int64_t{1} << 26;
-// The work on outlines, in HarfBuzz's units, that the first look at a glyph allows: over seven times that of
-// the heaviest glyph of Noto's COLR version 1 font (some 216000).
-constexpr std::int64_t kMaxOutlines = 3 << 19;
 // The most that is charged for a glyph that was refused for its cost, which may be an honest one: the third
 // of them ends the font, not the first.
 constexpr std::int64_t kMaxRefused = kMaxWaste / 3 + 1;
@@ -268,6 +265,10 @@ Box pictureBox(hb_font_t* font, std::uint32_t glyph, float px, bool out, ColorBi
 std::int64_t pointWork(const ColorBitmap& picture) { return 4 + (picture.w + picture.h) / 4; }
 
 #if WB_COLOR_VECTORS
+// The work on outlines, in HarfBuzz's units, that the first look at a glyph allows: over seven times that of
+// the heaviest glyph of Noto's COLR version 1 font (some 216000).
+constexpr std::int64_t kMaxOutlines = 3 << 19;
+
 // The work, in HarfBuzz's units, of reading all outlines of a COLR glyph once, as its extents need them.
 // hb_font_get_glyph_extents() does not tell, so this reads them again: only for a glyph without a picture.
 std::int64_t outlineWork(hb_font_t* font, std::uint32_t glyph) {

@@ -259,9 +259,9 @@ TEST_CASE("a text font with some pictures keeps its letters") {
         CHECK_GLYPHS(f.shown(kHand), {{1, kPHand}});
         CHECK_GLYPHS(f.shown(kHand + kColour), {{0, kHandGlyph}});
     }
-    // Without a plain one it shows what there is.
+    // Without a plain one it shows what there is: nothing where COLR is not drawn, as the hand has no outline.
     Fonts alone({kColr0});
-    CHECK_GLYPHS(alone.shown("A" + kHand), {{0, 15}, {0, kHandGlyph}});
+    CHECK_GLYPHS(alone.shown("A" + kHand), {{0, 15}, {0, wb::text::detail::ColorGlyphs::kVectors ? kHandGlyph : 0}});
 }
 
 TEST_CASE("text beside emoji is shaped as it was") {
