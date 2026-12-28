@@ -31,8 +31,9 @@ std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes, 
     if (splits) *splits = false;
     if (s[pos] == '\t') return pos + 1;
     const std::size_t limit = std::min(s.size(), pos + maxBytes);
-    std::size_t end = s.find('\t', pos);
-    if (end == std::string_view::npos || end > limit) end = limit;
+    // No further than the limit: the rest of the line can be long, and a line has many chunks.
+    const std::size_t tab = s.substr(pos, limit - pos).find('\t');
+    const std::size_t end = tab == std::string_view::npos ? limit : pos + tab;
     if (end != limit || limit == s.size() || s[limit] == '\t') return end;
     // Every byte read below lies in [pos, limit + 4): the code point at limit takes up to three
     // after it. So a chunk's end depends only on s[pos, pos + maxBytes + 4), as TextEdit's chunk
