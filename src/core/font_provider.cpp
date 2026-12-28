@@ -239,12 +239,17 @@ GlyphRun FontProvider::shapeFor(std::string_view utf8, const FontKey& font, floa
     out.atlas = run.atlas != TextureId::Invalid ? run.atlas : last.atlas;
     out.effect = run.effect;
     const bool pages = !run.pages.empty() || !last.pages.empty();
+    const bool pictures = !run.colorGlyphs.empty() || !last.colorGlyphs.empty();
+    const auto pictureOf = [](const GlyphRun& r, std::size_t i) {
+        return i < r.colorGlyphs.size() ? r.colorGlyphs[i] : std::uint8_t{0};
+    };
     const auto pageOf = [](const GlyphRun& r, std::size_t i) { return r.pages.empty() ? r.atlas : r.pages[i]; };
     for (std::size_t i = 0; i < run.dst.size(); ++i) {
         if (!plan->keeps(i)) continue;
         out.dst.push_back(run.dst[i]);
         out.uv.push_back(run.uv[i]);
         if (pages) out.pages.push_back(pageOf(run, i));
+        if (pictures) out.colorGlyphs.push_back(pictureOf(run, i));
         out.clusters.push_back(run.clusters[i]);
     }
     const float y = static_cast<float>(plan->lines - 1) * plan->pitch;
@@ -254,10 +259,12 @@ GlyphRun FontProvider::shapeFor(std::string_view utf8, const FontKey& font, floa
         out.dst.push_back(d);
         out.uv.push_back(last.uv[i]);
         if (pages) out.pages.push_back(pageOf(last, i));
+        if (pictures) out.colorGlyphs.push_back(pictureOf(last, i));
         // Past the line's own bytes (the ellipsis): the first byte dropped.
         const std::size_t byte = plan->lastBegin + std::min<std::size_t>(last.clusters[i], plan->length);
         out.clusters.push_back(static_cast<std::uint32_t>(byte));
     }
+    if (std::ranges::count(out.colorGlyphs, 0) == std::ssize(out.colorGlyphs)) out.colorGlyphs.clear();
     out.size = {std::max(plan->width, last.size.w), static_cast<float>(plan->lines) * plan->pitch};
     out.lineCount = plan->lines;
     out.elided = true;

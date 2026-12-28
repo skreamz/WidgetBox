@@ -11,6 +11,12 @@
 #
 # Also sets WB_FREETYPE_FETCHED and WB_HARFBUZZ_FETCHED (ON when step 4 built that library), which
 # WidgetBoxInstall uses to export the fetched libraries as internals.
+#
+# WB_HARFBUZZ_RASTER says whether COLR glyphs can be drawn: it takes HarfBuzz's raster library, 14.5
+# or later, which is part of the fetched build. With another HarfBuzz it is, first match wins, the
+# target harfbuzz-raster or harfbuzz::harfbuzz-raster, or pkg-config's harfbuzz-raster
+# (WIDGETBOX_USE_SYSTEM_DEPS). WB_HARFBUZZ_RASTER_TARGET is that library's target, empty when there is
+# none of its own.
 include(FetchContent)
 include(WidgetBoxDeps)
 
@@ -21,6 +27,8 @@ set(WIDGETBOX_HARFBUZZ_TARGET "" CACHE STRING
 
 set(WB_FREETYPE_FETCHED OFF)
 set(WB_HARFBUZZ_FETCHED OFF)
+set(WB_HARFBUZZ_RASTER OFF)
+set(WB_HARFBUZZ_RASTER_TARGET "")
 # Installing needs the fetched libraries in the default build, so they are excluded from it only
 # when nothing is installed.
 set(_wb_fetch_exclude EXCLUDE_FROM_ALL)
@@ -45,6 +53,27 @@ if(WIDGETBOX_USE_SYSTEM_DEPS)
       pkg_check_modules(wb_hb REQUIRED IMPORTED_TARGET harfbuzz)
       set(WB_HARFBUZZ_TARGET PkgConfig::wb_hb)
     endif()
+  endif()
+endif()
+
+if(WB_HARFBUZZ_TARGET)
+  wb_existing_target(WB_HARFBUZZ_RASTER_TARGET "" harfbuzz-raster harfbuzz::harfbuzz-raster)
+  if(NOT WB_HARFBUZZ_RASTER_TARGET AND WIDGETBOX_USE_SYSTEM_DEPS)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(wb_hb_raster QUIET IMPORTED_TARGET harfbuzz-raster>=14.5)
+    endif()
+    # The raster library uses the HarfBuzz of its own release.
+    if(TARGET PkgConfig::wb_hb_raster
+       AND (NOT harfbuzz_VERSION OR harfbuzz_VERSION VERSION_EQUAL wb_hb_raster_VERSION))
+      set(WB_HARFBUZZ_RASTER_TARGET PkgConfig::wb_hb_raster)
+    endif()
+  endif()
+  if(WB_HARFBUZZ_RASTER_TARGET)
+    set(WB_HARFBUZZ_RASTER ON)
+  else()
+    message(STATUS "WidgetBox: no HarfBuzz raster library 14.5 or later beside ${WB_HARFBUZZ_TARGET}: "
+                   "COLR colour glyphs are not drawn")
   endif()
 endif()
 
@@ -89,7 +118,11 @@ if(NOT WB_HARFBUZZ_TARGET)
 
   # HarfBuzz's amalgamated source, built without our warning flags and without FreeType glue.
   find_package(Threads REQUIRED)
-  add_library(wb_harfbuzz STATIC "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/harfbuzz.cc")
+  # Its raster library, for COLR glyphs, is not part of that source.
+  add_library(wb_harfbuzz STATIC "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/harfbuzz.cc"
+    "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/hb-raster-draw.cc"
+    "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/hb-raster-image.cc"
+    "${widgetbox_harfbuzz_src_SOURCE_DIR}/src/hb-raster-paint.cc")
   # Build tree only: the installed wb_harfbuzz is a link-only internal with no headers.
   target_include_directories(wb_harfbuzz SYSTEM PUBLIC
     "$<BUILD_INTERFACE:${widgetbox_harfbuzz_src_SOURCE_DIR}/src>")
@@ -102,4 +135,5 @@ if(NOT WB_HARFBUZZ_TARGET)
     $<$<AND:$<BOOL:${MINGW}>,$<CXX_COMPILER_ID:GNU>>:-Wa,-mbig-obj>)
   set(WB_HARFBUZZ_TARGET wb_harfbuzz)
   set(WB_HARFBUZZ_FETCHED ON)
+  set(WB_HARFBUZZ_RASTER ON)
 endif()

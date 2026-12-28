@@ -1117,7 +1117,6 @@ Member page(std::size_t index) const (function) of class wb::TabView is not docu
 Member pageCount() const (function) of class wb::TabView is not documented.
 Member pageSize (variable) of struct wb::text::FontSystemOptions is not documented.
 Member pages (variable) of struct wb::FontTrim is not documented.
-Member pages() const (function) of class wb::text::FontSystem is not documented.
 Member paintIndicator(Painter &p, Rect box, const Style &part) override (function) of class wb::Checkbox is not documented.
 Member paintIndicator(Painter &p, Rect box, const Style &part) override (function) of class wb::Radio is not documented.
 Member pairing (variable) of struct wb::code::CodeOptions is not documented.

@@ -345,11 +345,13 @@ GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, 
 
 void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph, float px, float gx, int baseline,
                              float dy, detail::VariantQ variant, std::uint32_t cluster, float scale, GlyphRun& run) {
-    // Above maxRasterPx every bucket shares one bitmap, so snap the pen to the nearest pixel.
-    const bool oneBucket = px > opts.maxRasterPx;
+    const auto ci = static_cast<std::size_t>(chainIndex);
+    detail::ColorGlyphs* const color = p.chain[ci]->color();
+    // Above maxRasterPx every bucket shares one bitmap, and a picture has one alone, so snap the pen to
+    // the nearest pixel.
+    const bool oneBucket = px > opts.maxRasterPx || (color && color->hasPicture(glyph, px));
     const float fx = oneBucket ? std::round(gx) : std::floor(gx);
     const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((gx - fx) * 4.0f), 0, 3);
-    const auto ci = static_cast<std::size_t>(chainIndex);
     const auto& c = cache.get(*p.chain[ci], p.indices[ci], glyph, px, bucket, opts.maxRasterPx, p.synth[ci], variant);
     if (!c.slot) return;
     // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
@@ -363,27 +365,30 @@ void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph,
     run.uv.push_back(c.slot->uv);
     run.pages.push_back(c.slot->page);
     run.clusters.push_back(cluster);
+    // Left empty until the first picture, for the many runs without one.
+    if (c.color) run.colorGlyphs.resize(run.dst.size() - 1);
+    if (c.color || !run.colorGlyphs.empty()) run.colorGlyphs.push_back(c.color ? 1 : 0);
 }
 
 std::optional<GlyphRun> FontSystem::shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
                                                     float scale, const TextOptions& opts, const GlyphVariant& variant) {
     return impl_->shapeRun(utf8, font, size, scale, opts,
-                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)}, wordBreaker());
+                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale), variant.silhouette},
+                           wordBreaker());
 }
 
 void FontSystem::beginFrame() {
     // Only here may slots be recycled: within a frame pages are only appended, so every glyph
     // already queued in this frame's DrawList stays valid even past the limit.
     auto& m = *impl_;
-    const std::size_t touched = m.atlas.touchedPages();
-    m.atlas.clearTouched();
-    // The previous frame began on an evicted (one empty page) atlas, so every page it touched
-    // holds its own glyphs: that frame alone needs `touched` pages. Evicting again would only
+    const std::size_t size = m.atlas.units();
+    // The previous frame began on an evicted (one empty page) atlas, so every page there is now holds
+    // its glyphs, or is the one it began with: that frame alone needs them. Evicting again would only
     // re-rasterize the same glyphs next frame, so raise the limit instead (up to a cap).
     const std::size_t cap = 4 * static_cast<std::size_t>(m.opts.maxPages);
-    if (m.lastFrameEvicted && touched > m.pageLimit) m.pageLimit = std::min(touched, cap);
+    if (m.lastFrameEvicted && size > m.pageLimit) m.pageLimit = std::min(size, cap);
     m.lastFrameEvicted = false;
-    if (m.atlas.pages().size() <= m.pageLimit) return;
+    if (size <= m.pageLimit) return;
     m.cache.clear();  // every cached slot points into the pages reset() recycles
     m.atlas.reset();
     ++m.generation;
@@ -657,11 +662,12 @@ GlyphRun FontSystem::shapeRunsFor(std::span<const TextRun> runs, float scale, co
 
 std::optional<GlyphRun> FontSystem::shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
                                                         const TextOptions& opts, const GlyphVariant& variant) {
-    Impl::RunShaper s(*impl_, *this, scale, {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
+    Impl::RunShaper s(*impl_, *this, scale,
+                      {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale), variant.silhouette});
     return wb::detail::layoutRuns(runs, scale, opts, s, wordBreaker());
 }
 
-std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }
+std::size_t FontSystem::pageCount() const { return impl_->atlas.units(); }
 
 std::span<const TextureId> FontSystem::pages() const { return impl_->atlas.pages(); }
 

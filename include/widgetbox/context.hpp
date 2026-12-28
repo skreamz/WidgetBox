@@ -110,7 +110,7 @@ struct AppearanceThemes {
 /// What Context::trimMemory freed, in bytes (and glyph atlas pages).
 struct MemoryTrimReport {
     std::size_t textLayoutBytes = 0;   ///< TextCache bytes freed
-    std::size_t glyphPages = 0;        ///< glyph atlas pages dropped
+    std::size_t glyphPages = 0;        ///< glyph atlas pages dropped (FontTrim::pages)
     std::size_t glyphBytes = 0;        ///< their CPU bytes
     std::size_t imagePixelBytes = 0;   ///< CPU copies of reloadable textures dropped
     std::size_t rendererBytes = 0;     ///< RendererBackend::trimMemory()

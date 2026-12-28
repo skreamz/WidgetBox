@@ -668,6 +668,9 @@ private:
             out.uv.push_back(g.uv[i]);
             out.pages.push_back(i < g.pages.size() ? g.pages[i] : g.atlas);
             out.clusters.push_back(cluster ? *cluster : clusterBase + g.clusters[i]);
+            const bool picture = i < g.colorGlyphs.size() && g.colorGlyphs[i] != 0;
+            if (picture) out.colorGlyphs.resize(out.dst.size() - 1);  // those before it, when it is the first
+            if (picture || !out.colorGlyphs.empty()) out.colorGlyphs.push_back(picture ? 1 : 0);
             if (out.dst.size() == 1) out.effect = g.effect;
         }
     }

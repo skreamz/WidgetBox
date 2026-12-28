@@ -789,15 +789,17 @@ hint.setRichText(wb::RichText::parse("Press [prompt=A|E] to [b]open[/b] the gate
 blurb.setWrap(true).setMaxLines(2);  // ends with an ellipsis
 ```
 
+Colour glyphs (emoji) work from any font added to a family: COLR version 0 and 1, sbix and CBDT, not `SVG `. They keep their colours whatever the text's colour is.
+
 The properties, the markup and which widgets draw decorations are in the [theming guide](docs/guides/theming.md), section 4.
 
 Options:
 
 - `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` FreeType and HarfBuzz are never downloaded, but `WIDGETBOX_BACKEND_SDL3` (ON by default) still resolves SDL3, which may download about 15.6 MB. A core-only configure that downloads nothing needs `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF`, plus `-DWIDGETBOX_BUILD_TESTS=OFF` when fully offline (the tests download doctest).
-- `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched. If your HarfBuzz target links FreeType, also set `WIDGETBOX_FREETYPE_TARGET` to that FreeType.
+- `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched. If your HarfBuzz target links FreeType, also set `WIDGETBOX_FREETYPE_TARGET` to that FreeType. COLR colour glyphs also need HarfBuzz's raster library, 14.5 or later, as a target `harfbuzz-raster` or `harfbuzz::harfbuzz-raster`: without it they are not drawn.
 - `WIDGETBOX_BACKEND_SDL3` (default ON): build `widgetbox::sdl3`. SDL3 is resolved in this order: `WIDGETBOX_SDL3_TARGET`, an existing `SDL3::SDL3` target, `find_package(SDL3 3.2.0 CONFIG)`, then the pinned 3.4.18 tarball built static.
 - `WIDGETBOX_SDL3_TARGET` (default empty): link this existing target instead of finding or fetching SDL3.
-- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType, HarfBuzz and SDL3 instead of fetching pinned versions.
+- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType, HarfBuzz (with `harfbuzz-raster` from pkg-config, when there is one, for COLR colour glyphs) and SDL3 instead of fetching pinned versions.
 
 ### Downloads and offline builds
 

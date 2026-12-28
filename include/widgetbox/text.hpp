@@ -85,23 +85,45 @@ struct ShapedGlyph {
 /// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the
 /// UI thread only (shaping mutates per-face HarfBuzz state).
 ///
+/// Colour glyphs (emoji): any font of the chain may have them. A glyph is drawn from the first of these
+/// that its font has for it: COLR version 1, COLR version 0, a PNG of sbix or of CBDT, its plain
+/// outline. An `SVG ` table is not supported: a visible character that has nothing else is missing.
+/// - The text's colour does not tint them (GlyphRun::colorGlyphs), only its alpha counts. An outline
+///   and a shadow have the picture's shape in their own colour.
+/// - COLR takes palette 0. Its entry for the text's colour (0xFFFF) is mid grey, 0x808080, as one
+///   picture serves text of every colour.
+/// - A PNG comes from the smallest strike that is not smaller than the text, else from the largest,
+///   and is scaled to the size by averaging areas. Its place and advance are the font's.
+/// - There is one picture per size, on whole px, and none is emboldened or slanted: neither widens its
+///   advance.
+/// - Fonts are not trusted. Colour data that is broken or asks for too much (a PNG over 2048 x 2048 px
+///   or as many in another shape, a paint graph with a loop, over 64 deep or of over 16384 paints)
+///   counts as a glyph the font lacks, and the next face is asked.
+/// - COLR needs HarfBuzz's raster library, which the fetched HarfBuzz has. Built with another HarfBuzz
+///   without it (14.5 or later), WidgetBox draws no COLR glyphs, and the next face is asked for them.
+///
 /// Atlas lifecycle:
+/// - Glyphs are on R8 pages (coverage), pictures on RGBA8 pages of their own. An RGBA8 page has four
+///   times the bytes and counts as four pages, here, in pageCount() and in trimMemory(). Text without
+///   colour glyphs opens none.
 /// - Glyphs are cached by physical px, so a dpi or userScale change rasterizes new entries; the
 ///   old ones stay until the next eviction.
 /// - Within a frame the atlas only appends pages, so `maxPages` is a soft limit there: a glyph
 ///   already queued in this frame's DrawList is never moved, evicted or overwritten.
 /// - Eviction happens only at frame start, in beginFrame() (called by Context::prepareFrame(), or
 ///   by Context::render() when no frame was prepared): if more than effectiveMaxPages() pages
-///   exist, the glyph cache is cleared and every page but the first is destroyed (the first is
-///   re-zeroed), and atlasGeneration() increases by one.
+///   exist, the glyph cache is cleared and every page but the first R8 one is destroyed (that one
+///   is re-zeroed), and atlasGeneration() increases by one.
 ///   A host that paints with Context::paintWindow alone (no Context::render or prepareFrame)
 ///   should call `ctx.fonts().beginFrame()` at the start of each frame, or it never evicts.
 /// - Eviction is all-or-nothing, so the limit adapts instead of thrashing: when the frame that
-///   followed an eviction (and so began on one empty page) alone touched more pages than the
+///   followed an eviction (and so began on one empty page) alone filled more pages than the
 ///   limit, the next beginFrame raises the limit to that page count, at most 4 * `maxPages`,
 ///   instead of evicting again. The limit never falls back. A frame that needs more than
 ///   4 * `maxPages` pages still evicts every frame: raise `maxPages` or `pageSize` then.
-///   Memory: a page is pageSize^2 bytes (R8) in the Context's registry plus the same on the GPU,
+///   So the first emoji beside text on one page makes five pages, and with the default of 4 the next
+///   frame evicts once and settles on 5.
+///   Memory: a page is pageSize^2 bytes in the Context's registry plus the same on the GPU,
 ///   so with the defaults (1024, 4) the cap of 16 pages can hold about 32 MiB (16 MiB CPU +
 ///   16 MiB GPU) until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
@@ -109,7 +131,7 @@ struct ShapedGlyph {
 /// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
-/// Deferred: SDF/MSDF glyphs for scalable UI, color emoji, variable font axes.
+/// Deferred: SDF/MSDF glyphs for scalable UI, variable font axes.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -141,10 +163,11 @@ public:
     /// The size shapeFor() would give, without rasterizing its glyphs.
     Size measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
                     const TextOptions& opts) override;
-    /// One quad per visible glyph (blank glyphs such as spaces get none), rasterized into R8
+    /// One quad per visible glyph (blank glyphs such as spaces get none), rasterized into
     /// atlas pages at the physical size and snapped so every quad is whole physical px. A size
     /// above maxRasterPx, or a glyph too big for a page, is rasterized smaller and its quad scaled
-    /// up. `size`, `lineCount` and `elided` match measure() and the layout.
+    /// up. Colour glyphs are marked in GlyphRun::colorGlyphs. `size`, `lineCount` and
+    /// `elided` match measure() and the layout.
     GlyphRun shape(std::string_view utf8, std::string_view family, float size, float scale,
                    const TextOptions& opts) override;
     /// shape() in the face `font` picks, synthesised as needed (see above). shape() is
@@ -156,7 +179,8 @@ public:
     /// a separable Gaussian (sigma = radius / 2) of that coverage at variant.blur * scale
     /// physical px, padded so nothing is cut. Both are quantised to 1/4 physical px and capped at
     /// 128 physical px, and the bitmaps are cached in the glyph atlas beside the plain glyphs (the
-    /// same eviction and atlasGeneration rules). A variant of {0, 0} is shapeFor's run. Never
+    /// same eviction and atlasGeneration rules). A colour glyph's variants are made from the alpha of
+    /// its picture, grown by the outline with round corners. A variant of {0, 0} is shapeFor's run. Never
     /// nullopt.
     std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size, float scale,
                                             const TextOptions& opts, const GlyphVariant& variant) override;
@@ -190,7 +214,7 @@ public:
     /// Destroys the atlas pages whose ids are not in `inUse` (the textures the last painted
     /// frame draws from) and forgets their glyphs; the kept pages and their glyphs stay where
     /// they are. When it drops a page, atlasGeneration() increases by one. Returns the pages
-    /// dropped and their CPU bytes (pageSize^2 each). It may drop every page: the next glyph
+    /// dropped and their CPU bytes (pageSize^2 each, and an RGBA8 page is four). It may drop every page: the next glyph
     /// opens a new one.
     FontTrim trimMemory(std::span<const TextureId> inUse) override;
     /// The number of evictions and trims that dropped a page so far.
@@ -198,11 +222,12 @@ public:
     /// The number of faces addFont added so far.
     std::uint64_t fontsGeneration() const override;
     /// The page limit eviction uses now: `maxPages`, or more once a frame alone needed more
-    /// (at most 4 * `maxPages`).
+    /// (at most 4 * `maxPages`). It counts as pageCount() does.
     std::size_t effectiveMaxPages() const;
 
-    /// The atlas pages (R8 textures registered with the Context), in creation order.
+    /// The size of the atlas in pages of pageSize^2 bytes: an RGBA8 page of colour glyphs counts as four.
     std::size_t pageCount() const;
+    /// The atlas pages (R8 and RGBA8 textures registered with the Context), in creation order.
     std::span<const TextureId> pages() const;
     /// Rasterized glyph variants held (face, glyph, size and subpixel position).
     std::size_t cachedGlyphCount() const;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <string_view>
 #include <utility>
@@ -99,7 +100,66 @@ private:
                            dy});
         }
         hb_buffer_destroy(buf);
+        if (face.color()) checkPictures(face, out, r);
         return out;
+    }
+
+    // Whether `cp` shows something in any font that has it. A variation selector is a mark, and a private
+    // use character may be a blank of the font's own.
+    static bool isVisible(hb_codepoint_t cp) {
+        // The Hangul fillers and the empty Braille pattern.
+        if (cp == 0x115F || cp == 0x1160 || cp == 0x3164 || cp == 0xFFA0 || cp == 0x2800) return false;
+        hb_unicode_funcs_t* uf = hb_unicode_funcs_get_default();
+        switch (hb_unicode_general_category(uf, cp)) {
+        case HB_UNICODE_GENERAL_CATEGORY_CONTROL:
+        case HB_UNICODE_GENERAL_CATEGORY_FORMAT:
+        case HB_UNICODE_GENERAL_CATEGORY_UNASSIGNED:
+        case HB_UNICODE_GENERAL_CATEGORY_PRIVATE_USE:
+        case HB_UNICODE_GENERAL_CATEGORY_SURROGATE:
+        case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:
+        case HB_UNICODE_GENERAL_CATEGORY_LINE_SEPARATOR:
+        case HB_UNICODE_GENERAL_CATEGORY_PARAGRAPH_SEPARATOR:
+        case HB_UNICODE_GENERAL_CATEGORY_SPACE_SEPARATOR: return false;
+        default: return true;
+        }
+    }
+
+    // The glyphs of a colour font. One whose picture cannot be made is missing in this face, and so is a
+    // cluster of a visible character that shows nothing: its colour data may be of a kind that is not
+    // drawn (an SVG table). A picture is not emboldened, so its advance is the font's own.
+    void checkPictures(Face& face, std::vector<ShapedGlyphPx>& glyphs, Range r) {
+        ColorGlyphs& color = *face.color();
+        float bold = 0;
+        hb_font_get_synthetic_bold(face.hb(), &bold, nullptr, nullptr);
+        int scale = 0;
+        hb_font_get_scale(face.hb(), &scale, nullptr);
+        const float wider = std::round(static_cast<float>(scale) * bold) / 64.0f;
+        const std::string_view s = text_.substr(0, r.end);
+        for (std::size_t i = 0; i < glyphs.size();) {
+            std::size_t end = i;
+            bool ink = false;
+            for (; end < glyphs.size() && glyphs[end].cluster == glyphs[i].cluster; ++end) {
+                ShapedGlyphPx& g = glyphs[end];
+                const GlyphKind kind = color.kind(g.glyph, px_);
+                ink = ink || kind != GlyphKind::Blank;
+                if (kind == GlyphKind::Broken) g.glyph = 0;
+                else if (kind != GlyphKind::Outline && kind != GlyphKind::Blank && g.advance != 0) g.advance -= wider;
+            }
+            std::size_t at = glyphs[i].cluster;
+            if (!ink && isVisible(static_cast<hb_codepoint_t>(wb::detail::decodeUtf8(s, at))))
+                for (std::size_t k = i; k < end; ++k) glyphs[k].glyph = 0;
+            i = end;
+        }
+    }
+
+    // Whether face k draws `cp` by itself.
+    bool covers(std::size_t k, hb_codepoint_t cp) const {
+        hb_codepoint_t gid = 0;
+        if (!hb_font_get_nominal_glyph(chain_[k]->hb(), cp, &gid) || gid == 0) return false;
+        ColorGlyphs* const color = chain_[k]->color();
+        if (!color) return true;
+        const GlyphKind kind = color->kind(gid, px_);
+        return kind != GlyphKind::Broken && (kind != GlyphKind::Blank || !isVisible(cp));
     }
 
     // `r` (whose clusters start at `starts`) shaped with face k or, failing that, with the faces
@@ -120,8 +180,7 @@ private:
             const auto cp = static_cast<hb_codepoint_t>(wb::detail::decodeUtf8(s, i));
             std::size_t face = 0;
             for (std::size_t k = 0; k < chain_.size(); ++k) {
-                hb_codepoint_t gid = 0;
-                if (hb_font_get_nominal_glyph(chain_[k]->hb(), cp, &gid) && gid != 0) {
+                if (covers(k, cp)) {
                     face = k;
                     break;
                 }

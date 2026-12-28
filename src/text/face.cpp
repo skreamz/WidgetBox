@@ -32,6 +32,7 @@ std::unique_ptr<Face> Face::load(FT_Library lib, std::span<const std::byte> data
         f->italic_ = (os2->fsSelection & (1u << 0)) != 0 || (os2->fsSelection & (1u << 9)) != 0;
     }
     hb_face_t* named = hb_font_get_face(f->font_);
+    f->color_ = ColorGlyphs::load(named);
     for (const hb_ot_name_id_t id : {HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY}) {
         const unsigned len = hb_ot_name_get_utf8(named, id, HB_LANGUAGE_INVALID, nullptr, nullptr);
         if (len == 0) continue;

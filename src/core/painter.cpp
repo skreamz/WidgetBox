@@ -825,8 +825,11 @@ void Painter::glyphQuads(const GlyphRun& run, Vec2 originLayout, Color c,
         const Rect px{ox + std::round(d.x * scale_), oy + std::round(d.y * scale_), d.w * scale_,
                       d.h * scale_};
         if (!validRect(px)) continue;
-        ensureCmd(i < run.pages.size() ? run.pages[i] : run.atlas, effect);
-        addQuadPx(px, run.uv[i], glyphColors.empty() ? single : glyphColors[i].packABGR());
+        // A picture keeps its colours: it is drawn in white, with the alpha the glyph would have.
+        const bool picture = i < run.colorGlyphs.size() && run.colorGlyphs[i] != 0;
+        ensureCmd(i < run.pages.size() ? run.pages[i] : run.atlas, picture ? Effect::Textured : effect);
+        const std::uint32_t own = glyphColors.empty() ? single : glyphColors[i].packABGR();
+        addQuadPx(px, run.uv[i], picture ? own | 0x00FFFFFFu : own);
     }
 }
 

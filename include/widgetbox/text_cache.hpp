@@ -25,8 +25,8 @@ namespace wb {
 /// are the FontKey calls with FontKey{family}. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are
-/// estimated as its key (about the text and family lengths plus 46, 8 more for a variant), plus for a shape entry the
-/// glyph records (two Rects, a TextureId and a cluster per glyph), plus kEntryOverhead.
+/// estimated as its key (about the text and family lengths plus 46, 9 more for a variant), plus for a shape entry the
+/// glyph records (two Rects, a TextureId and a cluster per glyph, and the marks of colour glyphs), plus kEntryOverhead.
 /// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
 /// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
 /// with one copy per keystroke). Such a call counts as neither a hit nor a miss.
@@ -63,7 +63,7 @@ public:
     Size measure(FontProvider& f, std::string_view utf8, const FontKey& font, float size, float scale,
                  const TextOptions& o);
     /// The cached f.shapeVariantFor(utf8, font, size, scale, o, variant), shaping on a miss (see
-    /// shape above); its key adds the bits of variant.outline and variant.blur. Null when the
+    /// shape above); its key adds the bits of variant.outline and variant.blur, and variant.silhouette. Null when the
     /// provider has no variant glyphs (that answer is cached too).
     std::shared_ptr<const GlyphRun> shapeVariant(FontProvider& f, std::string_view utf8, const FontKey& font,
                                                  float size, float scale, const TextOptions& o,

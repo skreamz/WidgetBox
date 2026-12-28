@@ -14,7 +14,7 @@ namespace wb {
 /// @{
 
 /// Textured with an R8 texture: the texel is coverage. Backends sample it as (1, 1, 1, r) * vertex
-/// color (tinting is via the vertex color). Glyph atlases are R8. The backend chooses coverage or
+/// color (tinting is via the vertex color). Atlases of plain glyphs are R8. The backend chooses coverage or
 /// RGBA sampling from the texture's registered format (PixelFormat), so there is no separate
 /// Effect for coverage.
 /// Layer and Backdrop are composites: Layer draws the layer DrawList::layers[ref - 1]

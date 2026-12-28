@@ -51,7 +51,8 @@ struct ShapedParagraph {
 //   face covers keep its glyphs and the rest go further down the chain. A cluster that no face
 //   covers whole goes to the first face that covers its base (a mark that face lacks shows as
 //   that face's .notdef); if no face covers the base, the primary's .notdef shows. Each cluster
-//   comes from exactly one face and no glyph is emitted twice.
+//   comes from exactly one face and no glyph is emitted twice. In a font with colour glyphs, one
+//   whose picture cannot be made counts as .notdef, and so does a visible character without any ink.
 // - An invalid UTF-8 byte is one U+FFFD (the same as wb::detail::decodeUtf8).
 // - Control characters (Cc) never show .notdef: each is a space glyph with no quad. A tab
 //   advances to the next multiple of tabStepPx strictly greater than its pen x, with the pen

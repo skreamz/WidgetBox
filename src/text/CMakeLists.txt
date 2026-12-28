@@ -29,7 +29,8 @@ add_library(widgetbox::text ALIAS widgetbox_text)
 set_target_properties(widgetbox_text PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME text)
 target_link_libraries(widgetbox_text
   PUBLIC widgetbox::core
-  PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET})
+  PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET} ${WB_HARFBUZZ_RASTER_TARGET})
+target_compile_definitions(widgetbox_text PRIVATE WB_HARFBUZZ_RASTER=$<BOOL:${WB_HARFBUZZ_RASTER}>)
 target_include_directories(widgetbox_text PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(widgetbox_text PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 wb_set_warnings(widgetbox_text)

@@ -118,11 +118,16 @@ struct FontKey {
 /// (FontProvider::shapeVariantFor): each glyph stroked outward by `outline`, then blurred by
 /// `blur`. Both are in layout units; 0, a negative value or NaN is none, so the default is the
 /// plain glyphs. Text outlines draw the {width, 0} variant under the glyphs, and a blurred text
-/// shadow draws {outline width or 0, blur}.
+/// shadow draws {outline width or 0, blur}. A variant has no colour glyphs (GlyphRun::colorGlyphs):
+/// an outline or a blur is made from the shape of a glyph that is a picture.
 struct GlyphVariant {
     float outline = 0;  ///< how far each glyph's outline is stroked outside its edge
     float blur = 0;     ///< the blur radius (Gaussian sigma = blur / 2, as CSS text-shadow)
-    /// Equal when both fields are.
+    /// The shapes of colour glyphs, for a paint colour: with neither an outline nor a blur, a glyph
+    /// that is a picture is drawn as its shape, and the others are the plain glyphs. A text shadow
+    /// without a blur asks for it when the run has colour glyphs.
+    bool silhouette = false;
+    /// Equal when all fields are.
     friend bool operator==(const GlyphVariant&, const GlyphVariant&) = default;
 };
 
@@ -185,6 +190,10 @@ struct GlyphRun {
     /// Rich text only: the boxes of the inline items that were laid out (those cut by maxLines or
     /// an ellipsis are left out), in run order.
     std::vector<InlineBox> inlineBoxes;
+    /// Per glyph: 1 when its texels are a picture in its own colours (an emoji, say), 0 when they are
+    /// coverage for a paint colour. Empty when no glyph is a picture. Painter::glyphRun draws a picture
+    /// with the alpha of the paint colour, or of the glyph's own in `colors`, and not its hue.
+    std::vector<std::uint8_t> colorGlyphs;
 };
 
 /// A caret position between clusters: `byte` is a code-point boundary in the input, `x` and
@@ -211,7 +220,8 @@ struct CaretStop {
     bool rtl = false;
 };
 
-/// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
+/// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes. FontSystem counts a
+/// page of colour glyphs as four, as it has four bytes a texel.
 struct FontTrim {
     std::size_t pages = 0, bytes = 0;
 };

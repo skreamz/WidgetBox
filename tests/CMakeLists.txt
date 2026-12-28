@@ -354,9 +354,10 @@ if(TARGET widgetbox_text)
   target_link_libraries(widgetbox_text_tests PRIVATE widgetbox::text doctest::doctest)
  # layout tests call the private layoutText directly, which needs the FreeType/HarfBuzz headers
   target_link_libraries(widgetbox_text_tests PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET})
-  target_include_directories(widgetbox_text_tests PRIVATE
+  target_include_directories(widgetbox_text_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
     "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text")
   target_compile_definitions(widgetbox_text_tests PRIVATE
+    WB_HARFBUZZ_RASTER=$<BOOL:${WB_HARFBUZZ_RASTER}> WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts"
     WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}"
     WB_TEST_ARABIC_FONT="${WB_TEST_ARABIC_FONT_PATH}")
   if(TARGET widgetbox_code)
@@ -514,7 +515,7 @@ if(TARGET widgetbox_sdl3)
   add_executable(widgetbox_sdl3_gpu_tests ${WB_SDL3_GPU_TEST_SOURCES} ${_wb_noise_sources})
   target_link_libraries(widgetbox_sdl3_gpu_tests PRIVATE widgetbox::sdl3 doctest::doctest)
   target_compile_definitions(widgetbox_sdl3_gpu_tests PRIVATE
-    WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets" WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts")
   target_include_directories(widgetbox_sdl3_gpu_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu" "${PROJECT_SOURCE_DIR}/src/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common")
   wb_set_warnings(widgetbox_sdl3_gpu_tests)
@@ -570,7 +571,8 @@ if(TARGET widgetbox_sdl3)
     if(TARGET widgetbox_text)
       # The parity window's text goes through wb::text when it is built.
       target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::text)
-      target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_VK_HAS_TEXT=1)
+      target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_VK_HAS_TEXT=1
+        WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts")
     endif()
     # Failed parity cases dump their images there (created by the sdl3 tests above).
     target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")

@@ -9,6 +9,8 @@
 #include FT_FREETYPE_H
 #include <hb.h>
 
+#include "color_glyph.hpp"
+
 namespace wb::text::detail {
 
 // The tangent of the synthesised italic's 12 degree slant.
@@ -37,6 +39,8 @@ public:
     // The HarfBuzz font. Its scale is set by each user before use (see setPx).
     hb_font_t* hb() { return font_; }
     FT_Face ft() { return ft_; }
+    // The pictures of its glyphs, or null for a font without a colour table.
+    ColorGlyphs* color() { return color_.get(); }
     // Sets the HarfBuzz scale to `px` pixels per em in 26.6 fixed point.
     void setPx(float px);
     // Sets the synthesis HarfBuzz shapes with (advances widen by the emboldening; line metrics do
@@ -58,6 +62,7 @@ private:
     int weight_ = 400;
     bool italic_ = false;
     std::string family_;
+    std::unique_ptr<ColorGlyphs> color_;
 };
 
 // Whole physical pixels: ascent = ceil(ascender), descent = ceil(-descender),

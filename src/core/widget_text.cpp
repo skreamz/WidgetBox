@@ -178,9 +178,11 @@ void drawShadowAndOutline(const Style& deco, const GlyphRun& run, Vec2 origin, f
         // The outline glyph when there is an outline (its width even when its colour is
         // transparent, so fading the outline does not reshape the shadow); blurred when
         // blur > 0. A provider without variants draws the plain glyphs (the blur is ignored).
+        // A picture casts the shadow of its shape, which takes a variant even without either.
         const TextShadow& sh = *deco.textShadow;
         const float width = deco.textOutline && deco.textOutline->width > 0 ? deco.textOutline->width : 0.0f;
-        const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f};
+        const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f,
+                             !run.colorGlyphs.empty()};
         std::shared_ptr<const GlyphRun> decorated;
         if (v != GlyphVariant{}) decorated = variant(v);
         draw(decorated ? *decorated : run, Vec2{origin.x + sh.offset.x * decoScale, origin.y + sh.offset.y * decoScale},

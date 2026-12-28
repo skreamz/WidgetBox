@@ -89,7 +89,8 @@ void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
     if (run)
         bytes += (run->dst.size() + run->uv.size()) * sizeof(Rect) + run->pages.size() * sizeof(TextureId) +
                  run->clusters.size() * sizeof(std::uint32_t) + run->colors.size() * sizeof(std::optional<Color>) +
-                 run->underlines.size() * sizeof(TextUnderline) + run->inlineBoxes.size() * sizeof(InlineBox);
+                 run->underlines.size() * sizeof(TextUnderline) + run->inlineBoxes.size() * sizeof(InlineBox) +
+                 run->colorGlyphs.size();
     lru_.push_front(Entry{key_, std::move(run), size, bytes});
     try {
         index_.emplace(std::string_view{lru_.front().key}, lru_.begin());
@@ -156,6 +157,7 @@ std::shared_ptr<const GlyphRun> TextCache::shapeVariant(FontProvider& f, std::st
     // After the length-prefixed text, so no other key can end the same way.
     appendU32(key_, std::bit_cast<std::uint32_t>(variant.outline));
     appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
+    key_.push_back(variant.silhouette ? 1 : 0);
     if (Entry* e = find()) return e->run;
     auto run = call();
     insert(run, {});
@@ -183,6 +185,7 @@ std::shared_ptr<const GlyphRun> TextCache::shapeRunsVariant(FontProvider& f, std
     if (!makeRunsKey('w', runs, scale, o)) return call();
     appendU32(key_, std::bit_cast<std::uint32_t>(variant.outline));
     appendU32(key_, std::bit_cast<std::uint32_t>(variant.blur));
+    key_.push_back(variant.silhouette ? 1 : 0);
     if (Entry* e = find()) return e->run;
     auto run = call();
     insert(run, {});
