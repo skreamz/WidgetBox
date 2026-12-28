@@ -163,7 +163,8 @@ struct GlyphRun {
     /// Rich text only (FontProvider::shapeRunsFor), empty otherwise: per glyph, its run's colour
     /// (unset: the paint colour). Empty when no run sets a colour.
     std::vector<std::optional<Color>> colors;
-    /// Rich text only: the underlines to draw (after the glyphs), one per underlined run per line.
+    /// Rich text only: the underlines to draw (after the glyphs): one per underlined run per line, or
+    /// one for each part of it when a line with right-to-left text shows the run in parts.
     std::vector<TextUnderline> underlines;
     /// Rich text only: the boxes of the inline items that were laid out (those cut by maxLines or
     /// an ellipsis are left out), in run order.
@@ -274,14 +275,19 @@ public:
     /// tallest run (each run's line height, times opts.lineHeight when set, with the extra split
     /// above and below as shapeFor does) and its items (which sit on the baseline). Clusters are
     /// byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis cuts, only
-    /// between glyph clusters, never inside a ligature. Each run is ordered on its own, as
-    /// shapeFor orders it, and the runs of a line follow each other from left to right. Each
-    /// glyph's colour is in GlyphRun::colors, and underlines and item boxes in
-    /// GlyphRun::underlines and GlyphRun::inlineBoxes.
+    /// between glyph clusters, never inside a ligature. Each line is in reading order, as shapeFor
+    /// orders the same text in one run: `opts.direction`, and with Auto the first letter that has a
+    /// direction, is the paragraph's over all of its runs, an item counts as a neutral character
+    /// (U+FFFC) there, and an ellipsis is at the left of a right-to-left line. A run can so be shown
+    /// in parts, with other runs between them. Each glyph's colour is in GlyphRun::colors, and
+    /// underlines and item boxes in GlyphRun::underlines and GlyphRun::inlineBoxes.
     /// The default lays each run out with caretStopsFor, shapeFor and metricsFor (so a provider
     /// that implements only the family-only calls gets rich text too), and breaks the lines from
-    /// those caret stops; FontSystem overrides it, shaping each run once and placing every glyph
-    /// at its final position, with the same line breaks.
+    /// those caret stops. In a paragraph with right-to-left text it asks for each part of a run that
+    /// reads one way alone, with TextOptions::singleRun; a provider that ignores that and shows such a
+    /// part in several directions has it placed whole, in one line. FontSystem overrides it, shaping
+    /// each run once and placing every glyph at its final position, with the same line breaks; it
+    /// also joins Arabic letters over the edges of runs, which the default cannot.
     virtual GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts);
     /// shapeRunsFor() with every glyph drawn from its `variant`, as shapeVariantFor is to shapeFor:
     /// the same layout, with the bigger decoration quads. The default lays the runs out as

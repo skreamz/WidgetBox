@@ -2,19 +2,25 @@
 // provider that does not override it: MonoTestFont) and drawn by Label.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <random>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <variant>
 #include <vector>
 
+#include "bidi_support.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/rich_text.hpp"
@@ -26,6 +32,7 @@ namespace {
 
 using wb::RichText;
 using wb::RichSpan;
+using wb::test::bidiText;
 
 const RichSpan& span(const RichText& r, std::size_t i) {
     REQUIRE(i < r.items.size());
@@ -384,6 +391,208 @@ TEST_CASE("the default shapeRunsFor: maxLines and the ellipsis with runs and ite
     e.maxLines = 0;
     e.elide = true;
     CHECK(f.shapeRunsFor(one, 1, e).clusters == ml.clusters);
+}
+
+namespace {
+
+// The left edges of the quads with their characters, from left to right.
+std::vector<std::pair<char, float>> placed(std::string_view text, const wb::GlyphRun& g) {
+    std::vector<std::pair<char, float>> out;
+    for (std::size_t i = 0; i < g.dst.size(); ++i)
+        out.push_back({wb::test::bidiChar(text, g.clusters[i]), g.dst[i].x});
+    std::ranges::stable_sort(out, {}, &std::pair<char, float>::second);
+    return out;
+}
+
+// A provider from before CaretStop::before: family-only calls, a cell of `size` per code point, options
+// ignored. What it does with Hebrew is up to `order`.
+struct OldProvider : wb::FontProvider {
+    enum class Order {
+        Cells,     // left to right, as MonoTestFont was
+        Reversed,  // right to left, blanks at the end left out of the quads, as FontSystem was
+        Runs,      // each Hebrew word reversed where it stands, the words left to right
+    };
+    Order order = Order::Cells;
+
+    struct Cell {
+        std::uint32_t byte;
+        float x;
+        bool rtl, blank;
+    };
+    std::vector<Cell> cells(std::string_view s, float size) const {
+        std::vector<Cell> out;
+        bool any = false;
+        for (std::size_t i = 0; i < s.size();) {
+            const auto at = static_cast<std::uint32_t>(i);
+            const char32_t cp = wb::detail::decodeUtf8(s, i);
+            const bool heb = cp >= 0x5D0 && cp <= 0x5EA;
+            any = any || heb;
+            out.push_back({at, static_cast<float>(out.size()) * size, heb && order != Order::Cells, cp == U' '});
+        }
+        if (order == Order::Reversed && any)
+            for (std::size_t k = 0; k < out.size(); ++k) {
+                out[k].x = static_cast<float>(out.size() - 1 - k) * size;
+                out[k].rtl = true;
+            }
+        if (order == Order::Runs)
+            for (std::size_t a = 0; a < out.size(); ++a) {
+                std::size_t b = a;
+                while (b < out.size() && out[b].rtl) ++b;
+                for (std::size_t k = a; k < b; ++k) out[k].x = static_cast<float>(a + b - 1 - k) * size;
+                if (b > a) a = b - 1;
+            }
+        return out;
+    }
+    wb::FontMetrics metrics(std::string_view, float size, float) override {
+        return {0.8f * size, 0.2f * size, 1.2f * size};
+    }
+    wb::Size measure(std::string_view s, std::string_view family, float size, float scale,
+                     const wb::TextOptions& o) override {
+        return shape(s, family, size, scale, o).size;
+    }
+    wb::GlyphRun shape(std::string_view s, std::string_view, float size, float, const wb::TextOptions&) override {
+        wb::GlyphRun r;
+        r.atlas = wb::TextureId{1};
+        std::vector<Cell> c = cells(s, size);
+        while (order == Order::Reversed && !c.empty() && c.back().blank && c.back().rtl) c.pop_back();
+        float left = 0;
+        if (order == Order::Reversed && !c.empty() && c.back().rtl) left = c.back().x;
+        std::ranges::sort(c, {}, &Cell::x);
+        for (const Cell& k : c) {
+            r.size.w = std::max(r.size.w, k.x - left + size);
+            if (k.blank) continue;
+            r.dst.push_back({k.x - left, 0, size, size});
+            r.uv.push_back({0, 0, 1, 1});
+            r.clusters.push_back(k.byte);
+        }
+        r.size.h = 1.2f * size;
+        r.lineCount = 1;
+        return r;
+    }
+    std::vector<wb::CaretStop> caretStops(std::string_view s, std::string_view, float size, float) override {
+        const std::vector<Cell> c = cells(s, size);
+        std::vector<wb::CaretStop> out;
+        for (const Cell& k : c) out.push_back({k.byte, k.rtl ? k.x + size : k.x});
+        const float end = c.empty() ? 0.0f : c.back().rtl ? c.back().x : c.back().x + size;
+        out.push_back({static_cast<std::uint32_t>(s.size()), end});
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the default shapeRunsFor puts quads where the stops are, blanks included") {
+    wb::MonoTestFont f;
+    const std::string ab = bidiText("AB "), all = ab + "cd";
+    const wb::TextRun runs[] = {textRun(ab), textRun("cd")};
+    using Placed = std::vector<std::pair<char, float>>;
+    // Right to left: "cd" at the left, the blank, then the Hebrew word.
+    CHECK(placed(all, f.shapeRunsFor(runs, 1, {})) == Placed{{'c', 0.f}, {'d', 6.f}, {'B', 18.f}, {'A', 24.f}});
+    wb::TextOptions ltr;
+    ltr.direction = wb::TextDirection::LeftToRight;
+    CHECK(placed(all, f.shapeRunsFor(runs, 1, ltr)) == Placed{{'B', 0.f}, {'A', 6.f}, {'c', 18.f}, {'d', 24.f}});
+    CHECK(f.shapeRunsFor(runs, 1, {}).size.w == 30);
+}
+
+TEST_CASE("the default shapeRunsFor: runs cut anywhere are laid out as their text in one") {
+    wb::MonoTestFont f;
+    std::mt19937 rng(3);
+    const std::vector<std::string> parts = {"A", "B", "C", "a", "b", " ", " ", "1", "23", "(", ")", ".", "\n",
+                                            "\u200F", "\u202E", "\u202C", "\u2067", "\u2069", "\u0627", "\u0661"};
+    for (int n = 0; n < 1000; ++n) {
+        std::vector<std::string> texts(1 + rng() % 5);
+        std::string raw, all;
+        for (std::string& t : texts) {
+            for (std::size_t k = rng() % 6; k > 0; --k) t += parts[rng() % parts.size()];
+            raw += "[" + t + "]";
+            t = bidiText(t);
+            all += t;
+        }
+        if (all.empty()) continue;
+        std::vector<wb::TextRun> runs;
+        for (const std::string& t : texts) runs.push_back(textRun(t));
+        wb::TextOptions o;
+        if (rng() % 3 != 0) o.maxWidth = 6 * static_cast<float>(1 + rng() % 12);
+        o.wrap = rng() % 2 == 0;
+        o.elide = !o.wrap;
+        o.direction = static_cast<wb::TextDirection>(rng() % 3);
+        o.singleRun = rng() % 5 == 0;
+        CAPTURE(raw);
+        CAPTURE(o.maxWidth);
+        CAPTURE(o.wrap);
+        CAPTURE(static_cast<int>(o.direction));
+        CAPTURE(o.singleRun);
+        const wb::GlyphRun rich = f.shapeRunsFor(runs, 1, o), plain = f.shapeFor(all, {"x"}, 10, 1, o);
+        CHECK(rich.lineCount == plain.lineCount);
+        CHECK(rich.elided == plain.elided);
+        CHECK(rich.size.w == doctest::Approx(plain.size.w).epsilon(0.001));
+        REQUIRE(rich.clusters == plain.clusters);
+        for (std::size_t i = 0; i < rich.dst.size(); ++i) {
+            CHECK(std::fabs(rich.dst[i].x - plain.dst[i].x) < 0.01f);
+            CHECK(std::fabs(rich.dst[i].y - plain.dst[i].y) < 0.01f);
+        }
+    }
+}
+
+TEST_CASE("the default shapeRunsFor with a provider that knows nothing of direction") {
+    using Order = OldProvider::Order;
+    OldProvider f;
+    const auto chars = [&](const std::vector<std::string>& texts, const wb::TextOptions& o) {
+        std::string all;
+        std::vector<wb::TextRun> runs;
+        for (const std::string& t : texts) {
+            runs.push_back(textRun(t));
+            all += t;
+        }
+        std::string out;
+        for (const auto& [c, x] : placed(all, f.shapeRunsFor(runs, 1, o))) out.push_back(c);
+        return out;
+    };
+    // The blank that such a provider leaves out of its quads keeps its room.
+    f.order = Order::Reversed;
+    const std::string ab = bidiText("AB "), all = ab + "cd";
+    const wb::TextRun two[] = {textRun(ab), textRun("cd")};
+    using Placed = std::vector<std::pair<char, float>>;
+    CHECK(placed(all, f.shapeRunsFor(two, 1, {})) == Placed{{'c', 0.f}, {'d', 10.f}, {'B', 30.f}, {'A', 40.f}});
+    CHECK(chars({bidiText("ab C"), bidiText("D ef")}, {}) == "abDCef");
+
+    // Whatever it does with Hebrew, every glyph is there once and none lies on another.
+    std::mt19937 rng(9);
+    const std::vector<std::string> parts = {"A", "B", "C", "a", "b", " ", " ", "1", "(", ".", "\u202D", "\u202E"};
+    for (int n = 0; n < 900; ++n) {
+        f.order = static_cast<Order>(n % 3);
+        std::vector<std::string> texts(1 + rng() % 4);
+        std::string raw;
+        std::size_t ink = 0;
+        for (std::string& t : texts) {
+            for (std::size_t k = 1 + rng() % 6; k > 0; --k) {
+                const std::string& p = parts[rng() % parts.size()];
+                t += p;
+                ink += p != " ";
+            }
+            raw += "[" + t + "]";
+            t = bidiText(t);
+        }
+        std::vector<wb::TextRun> runs;
+        for (const std::string& t : texts) runs.push_back(textRun(t));
+        wb::TextOptions o;
+        o.wrap = rng() % 2 == 0;
+        if (o.wrap) o.maxWidth = 25 + static_cast<float>(rng() % 60);
+        if (rng() % 3 == 0) o.letterSpacing = 3;  // it ignores this one too
+        o.direction = static_cast<wb::TextDirection>(rng() % 3);
+        CAPTURE(raw);
+        CAPTURE(n % 3);
+        CAPTURE(o.maxWidth);
+        CAPTURE(o.letterSpacing);
+        CAPTURE(static_cast<int>(o.direction));
+        const wb::GlyphRun g = f.shapeRunsFor(runs, 1, o);
+        CHECK(g.dst.size() == ink);
+        for (std::size_t i = 0; i < g.dst.size(); ++i) {
+            CHECK(g.dst[i].x > -0.01f);
+            for (std::size_t j = 0; j < i; ++j)
+                if (g.dst[i].y == g.dst[j].y) CHECK(std::fabs(g.dst[i].x - g.dst[j].x) > 9.9f);
+        }
+    }
 }
 
 TEST_CASE("the default shapeRunsVariantFor is nullopt without variant glyphs") {

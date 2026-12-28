@@ -1676,7 +1676,6 @@ Member world (variable) of struct wb::MinimapMarker is not documented.
 Member wrap (variable) of struct wb::TextOptions is not documented.
 Member wrapLinesMeasured (variable) of struct wb::TextEditStats is not documented.
 Member wrapMode() const (function) of class wb::TextEdit is not documented.
-Member x (variable) of struct wb::CaretStop is not documented.
 Member x (variable) of struct wb::IRect is not documented.
 Member x (variable) of struct wb::Rect is not documented.
 Member x (variable) of struct wb::Vec2 is not documented.

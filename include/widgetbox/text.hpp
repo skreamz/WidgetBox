@@ -109,9 +109,8 @@ struct ShapedGlyph {
 /// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
-/// Deferred: rich text in reading order across its runs, SDF/MSDF glyphs for scalable UI, UAX #14 line
-/// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, variable
-/// font axes.
+/// Deferred: SDF/MSDF glyphs for scalable UI, UAX #14 line breaking, full UAX #29 grapheme clusters
+/// (caretStops applies a subset), color emoji, variable font axes.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -166,7 +165,8 @@ public:
     /// in the face its FontKey picks, the lines are broken from the same caret stops
     /// caretStopsFor gives (so the lines break exactly where FontProvider's default breaks them),
     /// and every glyph is rasterized at its final position, at quarter-px precision as shapeFor
-    /// places glyphs.
+    /// places glyphs. In a paragraph with right-to-left text a run is shaped in the parts that read
+    /// one way, each seeing the text around it, so Arabic letters join from one run to the next.
     GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) override;
     /// shapeRunsFor() drawn from stroked and blurred glyphs, as shapeVariantFor is to shapeFor.
     /// Never nullopt.

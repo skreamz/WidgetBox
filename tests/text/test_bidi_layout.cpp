@@ -471,6 +471,7 @@ TEST_CASE("the room of trailing blanks moves the quads under the stops") {
     const float blank = ab[2].x - ab[1].x;
     CHECK(room("AB  ") == doctest::Approx(2 * blank));
     CHECK(room("AB ", {.letterSpacing = 3}) == doctest::Approx(blank + 3));
+    CHECK(room("A ", {.letterSpacing = 1500}) == doctest::Approx(blank + 1000));  // clamped as layout does
     CHECK(room("ab ", {.direction = TextDirection::RightToLeft}) == doctest::Approx(blank));
     // No blanks at the end, or not at the left edge.
     for (const char* s : {"", "AB", " AB", "ab ", "ab CD ", "a\u202E \u0301"}) CHECK(room(s) == 0);

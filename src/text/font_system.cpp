@@ -597,17 +597,23 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
     FontMetrics metrics(const TextRun& run) override { return fonts.FontSystem::metricsFor(run.font, run.size, scale); }
 
-    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text, float spacing,
-                                 bool& rtl) override {
+    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, const wb::detail::RichPiece& piece,
+                                 float spacing) override {
         if (segment >= segs.size()) segs.resize(segment + 1);
         Seg& s = segs[segment];
         TextOptions o;
         o.letterSpacing = spacing;
         const float sp = spacingPx(o, scale);
+        const std::string_view text = piece.text;
+        const detail::ReadingOrder order{piece.rtl ? TextDirection::RightToLeft : TextDirection::LeftToRight, true};
         s.px = sanitizePx(run.size, scale);
         if (s.px > 0) {
             s.pick = m.prepare(run.font);
-            if (!s.pick.chain.empty()) s.shaped = detail::shapeParagraph(s.pick.chain, text, 0, text.size(), s.px);
+            // Shaped where it stands, so that letters join over its edges, whatever the font beyond them.
+            if (!s.pick.chain.empty())
+                s.shaped =
+                    detail::shapeParagraph(s.pick.chain, piece.around, piece.at, piece.at + text.size(), s.px, order);
+            for (auto& g : s.shaped.glyphs) g.cluster -= piece.at;
         }
         const auto& glyphs = s.shaped.glyphs;
         float pen = 0;
@@ -622,15 +628,23 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
             s.pens.push_back(pen);
             pen += g.advance;
         }
-        rtl = !glyphs.empty() && glyphs.front().rtl;
         std::vector<std::uint32_t> starts;
         starts.reserve(glyphs.size());
         for (const auto& g : glyphs) starts.push_back(g.cluster);
-        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.shaped, {}, sp, scale), starts);
+        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.shaped, order, sp, scale), starts);
     }
 
-    void emit(std::size_t segment, const TextRun&, std::string_view, std::uint32_t from, std::uint32_t to, float dx,
-              float baseline, std::uint32_t clusterBase, GlyphRun& out) override {
+    float spacingFor(float asked) override { return asked; }
+
+    float tabStep(const TextRun& run) override {
+        const float px = sanitizePx(run.size, scale);
+        if (px == 0) return 0;
+        const Pick p = m.prepare(run.font);
+        return p.chain.empty() ? 0.0f : detail::tabStepPx(p.chain, px) / scale;
+    }
+
+    void emit(std::size_t segment, const TextRun&, const wb::detail::RichPiece&, std::uint32_t from, std::uint32_t to,
+              float dx, float baseline, std::uint32_t clusterBase, GlyphRun& out) override {
         if (segment >= segs.size()) return;
         const Seg& s = segs[segment];
         const int base = baselinePx(baseline);

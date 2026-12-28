@@ -1,5 +1,6 @@
 #include <widgetbox/detail/text_layout.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace wb::detail {
@@ -136,7 +137,9 @@ float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops,
     }
     if (first == end) return 0;
     // The spacing after the text belongs to its last cluster, whose glyphs are what starts the quads.
-    const float spacing = first > 0 && std::isfinite(opts.letterSpacing) ? opts.letterSpacing : 0.0f;
+    const float spacing = first > 0 && std::isfinite(opts.letterSpacing)
+                              ? std::clamp(opts.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing)
+                              : 0.0f;
     return stops[first].x + spacing;
 }
 
