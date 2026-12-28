@@ -206,17 +206,29 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
                     constexpr float kHalf = 2, kAmplitude = 1.5f;
                     const float low = b.y + b.h - 0.5f, high = low - 2 * kAmplitude;
                     if (L.mixed()) {
-                        // Its box can be cut beside the view (columnRects): peaks at fixed places on the row, or
-                        // they would jump as it scrolls.
-                        const float row = origin().x, end = b.x + b.w;
-                        const auto at = [&](float x) {
-                            const float k = std::fmod(std::fmod(x - row, 2 * kHalf) + 2 * kHalf, 2 * kHalf) / kHalf;
-                            return Vec2{x, low + (high - low) * (1 - std::abs(1 - k))};
+                        // Only what is in view, with its peaks at fixed places on the row, or they would jump as
+                        // it scrolls. Counted from the peak before the box, in doubles: far along a long row a
+                        // float no longer counts in ones.
+                        const Rect view = textBox();
+                        const float left = std::max(b.x, view.x - 2 * kHalf);
+                        const float right = std::min(b.x + b.w, view.x + view.w + 2 * kHalf);
+                        if (!(left < right)) break;
+                        const double along = double{left} - double{origin().x};
+                        const double first = std::floor(along / kHalf), lead = along / kHalf - first;
+                        const bool even = std::fmod(first, 2.0) == 0;
+                        const auto peak = [&](std::size_t k) { return (k % 2 == 0) == even ? low : high; };
+                        const auto between = [&](std::size_t k, double part) {  // from peak k towards the next
+                            return peak(k) + (peak(k + 1) - peak(k)) * static_cast<float>(part);
                         };
-                        std::vector<Vec2> pts{at(b.x)};
-                        for (float n = std::floor((b.x - row) / kHalf) + 1; row + n * kHalf < end; ++n)
-                            pts.push_back({row + n * kHalf, std::fmod(n, 2.f) == 0 ? low : high});
-                        pts.push_back(at(end));
+                        // The box's end, in peaks from the first, and the last peak before it.
+                        const double run = lead + (double{right} - double{left}) / kHalf;
+                        const auto last = static_cast<std::size_t>(std::max(0.0, std::ceil(run) - 1));
+                        std::vector<Vec2> pts;
+                        pts.reserve(last + 2);
+                        pts.push_back({left, between(0, lead)});
+                        for (std::size_t k = 1; k <= last; ++k)
+                            pts.push_back({static_cast<float>(left + (static_cast<double>(k) - lead) * kHalf), peak(k)});
+                        pts.push_back({right, between(last, run - static_cast<double>(last))});
                         p.strokePolyline(pts, 1, c);
                         break;
                     }

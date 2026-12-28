@@ -1225,3 +1225,30 @@ TEST_CASE("TextEdit bidi: a word breaker's places hold across level cuts") {
         REQUIRE(sameLayout(f.line(0), fresh.line(0)));
     }
 }
+
+TEST_CASE("TextEdit bidi: a wavy line far along a very long row is short and stays a wave") {
+    // Past 2^24 a float no longer counts in ones: 4.2 million letters are 35 million units wide.
+    const std::string s = "x" + bidiText("A") + std::string(4'200'000, 'y');
+    Fix f;
+    f.te.setText(s);
+    const TextPosition at{0, s.size() - 20};
+    f.te.setDecorations(f.te.decorationLayer("d"),
+                        {{{at, {0, at.column + 6}}, "mark", DecorationKind::Squiggle, {}}});
+    f.ctx.update(0);
+    f.key(Key::End);
+    REQUIRE(f.te.scrollOffset().x > 33'554'432.f);
+    std::size_t vertices = 0;
+    float lo = 1e9f, hi = -1e9f, top = 1e9f, bottom = -1e9f;
+    for (const auto& v : f.ctx.paintWindow(f.win).vertices) {
+        if (v.color != kMark.packABGR()) continue;
+        ++vertices;
+        lo = std::min(lo, v.pos.x);
+        hi = std::max(hi, v.pos.x);
+        top = std::min(top, v.pos.y);
+        bottom = std::max(bottom, v.pos.y);
+    }
+    CHECK(vertices > 0);
+    CHECK(vertices < 1000);
+    CHECK(hi - lo == doctest::Approx(6 * kCell).epsilon(0.2));  // positions out there are 4 apart
+    CHECK(bottom - top > 2);                                    // up and down
+}
