@@ -96,6 +96,13 @@ ViewItem& ViewItem::setText(std::string text) {
     return *this;
 }
 
+ViewItem& ViewItem::setTextDirection(TextDirection d) {
+    if (direction_ == d) return *this;
+    direction_ = d;
+    invalidatePaint();
+    return *this;
+}
+
 ViewItem& ViewItem::setIcon(std::optional<Icon> icon) {
     if (icon == icon_) return *this;
     icon_ = std::move(icon);
@@ -257,6 +264,7 @@ void ViewItem::paintContent(Painter& p) {
             TextOptions opts;
             opts.maxWidth = w;
             opts.elide = true;
+            opts.direction = direction_;
             detail::paintText(p, *this, c.text, {x, in.y, w, in.h}, s.foreground, opts, c.align);
             p.popClip();
         }
@@ -276,6 +284,7 @@ void ViewItem::paintContent(Painter& p) {
     TextOptions opts;
     opts.maxWidth = box.w;
     opts.elide = true;
+    opts.direction = direction_;
     detail::paintText(p, *this, text_, box, s.foreground, opts);
 }
 
@@ -317,6 +326,7 @@ void ViewItem::paintTile(Painter& p) {
     TextOptions opts;
     opts.maxWidth = in.w;
     opts.elide = true;
+    opts.direction = direction_;
     detail::paintText(p, *this, text_, box, s.foreground, opts, Align::Center, clip);
 }
 

@@ -393,6 +393,69 @@ TEST_CASE("TextEdit bidi: right-to-left text before hanging blanks keeps to the 
     }
 }
 
+TEST_CASE("TextEdit marks: shown marks keep a line in its bytes' order with real shaping") {
+    // A published attack ("Trojan Source"): obeyed, its marks turn the condition and the comment around.
+    const std::string s = "/*\xE2\x80\xAE } \xE2\x81\xA6if (isAdmin)\xE2\x81\xA9 \xE2\x81\xA6 begin admins only */";
+    for (const float spacing : {0.f, 4.f, -1.f}) {
+        CAPTURE(spacing);
+        MixedFonts f(spacing);
+        f.te.setText(s);
+        f.ctx.update(0);
+        const auto inOrder = [&] {
+            float last = f.left() - 1;
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                if ((static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
+                const auto r = f.te.rectAt({0, i});
+                REQUIRE(r);
+                if (!(r->x > last)) return false;
+                last = r->x;
+            }
+            return true;
+        };
+        CHECK_FALSE(inOrder());
+        const std::size_t plain = glyphLefts(f.ctx.paintWindow(f.win), f.fs).size();
+        f.te.setDirectionMarksShown(true);
+        f.ctx.update(0);
+        CHECK(inOrder());
+        // The four marks' codes are drawn too, four digits each.
+        const std::size_t marks = 4;
+        CHECK(glyphLefts(f.ctx.paintWindow(f.win), f.fs).size() == plain + 4 * marks);
+    }
+}
+
+TEST_CASE("TextEdit marks: wrapped rows with shown marks fit the width with real shaping") {
+    for (const float spacing : {-1.f, 0.f, 4.f}) {
+        std::mt19937 rng(15);
+        MixedFonts f(spacing);
+        f.te.setWrapMode(wb::WrapMode::Viewport).setDirectionMarksShown(true);
+        int rows = 0;
+        for (int round = 0; round < 200; ++round) {
+            std::string s;
+            for (std::size_t n = 10 + rng() % 40; n > 0; --n)
+                s += std::array<std::string_view, 8>{"m", "word", "\xD7\x90", "\xD7\xA9\xD7\x9C", " ", "7", "\xE2\x80\xAE",
+                                                     "\xE2\x81\xA6"}[rng() % 8];
+            CAPTURE(s);
+            CAPTURE(spacing);
+            const bool rtl = rng() % 2 == 0;
+            f.te.setTextDirection(rtl ? wb::TextDirection::RightToLeft : wb::TextDirection::LeftToRight);
+            f.te.setText(s + "\xD7\x90");
+            f.win.resize({100 + static_cast<float>(rng() % 60), 1200});
+            f.ctx.update(0);
+            const float width = f.te.bounds().w - f.te.style().padding.left - f.te.style().padding.right;
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                if (s[i] == ' ' || (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
+                CAPTURE(i);
+                const auto r = f.te.rectAt({0, i});
+                REQUIRE(r);
+                CHECK(r->x - f.left() > -0.1f - (rtl ? std::fabs(spacing) : 0));
+                CHECK(r->x + r->w - f.left() < width + 0.1f + (rtl ? 0 : std::max(0.f, spacing)));
+                rows += r->y > f.te.bounds().y + 30;
+            }
+        }
+        CHECK(rows > 0);
+    }
+}
+
 TEST_CASE("TextEdit bidi: Arabic letters do not join across a direction mark") {
     // One plain layout shapes the letters on both sides of the mark together; the editor cuts the line where the
     // level changes, and each part is shaped alone. Its boxes still touch, and carets follow what is painted.

@@ -6,6 +6,7 @@
 
 #include "alloc_counter.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
 
 TEST_CASE("painting a static window allocates nothing after warm-up") {
@@ -74,6 +75,26 @@ TEST_CASE("a steady frame with reloadable textures and no trim allocates nothing
     const std::size_t before = wb::test::allocations();
     std::size_t vertices = 0;
     for (int i = 0; i < 100; ++i) vertices += frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(vertices > 0);
+}
+
+TEST_CASE("an editor that shows direction marks paints without allocating") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& te = win.root().add<wb::TextEdit>("a\xE2\x80\xAE" "b \xD7\x90\xE2\x81\xA6\xE2\x80\x8F\nplain\n\xD8\x9C");
+    te.setDirectionMarksShown(true);
+    te.selectAll();  // the selection is behind them
+    const auto frame = [&](int i) {
+        te.setOpacity(i % 2 == 0 ? 1.f : 0.5f);  // painted again each frame
+        ctx.update(1.0 / 60);
+        return ctx.paintWindow(win).vertices.size();
+    };
+    for (int i = 0; i < 16; ++i) frame(i);
+    const std::size_t before = wb::test::allocations();
+    std::size_t vertices = 0;
+    for (int i = 0; i < 100; ++i) vertices += frame(i);
     const std::size_t after = wb::test::allocations();
     CHECK(after - before == 0);
     CHECK(vertices > 0);

@@ -22,6 +22,7 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/detail/own_menu_item.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/strings.hpp"
 
@@ -530,15 +531,18 @@ void CodeEditor::Impl::showDiagnosticCard(TextPosition at) {
 void CodeEditor::Impl::showHoverCard() {
     // What the card shows: the diagnostics' messages, then (hover) the answers in priority order.
     struct Line {
-        const std::string* text;
+        std::string text;
         const char* tag;
+        bool code = false;
     };
     std::vector<Line> lines;
-    for (const std::string& d : hov.diagnostics) lines.push_back({&d, "code-hover-diagnostic"});
+    for (const std::string& d : hov.diagnostics) lines.push_back({d, "code-hover-diagnostic"});
     if (hov.mode == CardMode::Hover)
         for (const auto& x : hov.answers)
-            if (x.answered && !emptyHover(x.value))
-                lines.push_back({&x.value->text, x.value->language.empty() ? "" : "code-hover-code"});
+            if (x.answered && !emptyHover(x.value)) {
+                const bool code = !x.value->language.empty();
+                lines.push_back({detail::writeMarks(x.value->text), code ? "code-hover-code" : "", code});
+            }
     hov.wantOpen = false;
     if (lines.empty()) {  // an empty card does not open
         if (hov.card && hov.card->isOpen()) hov.card->close();
@@ -553,7 +557,9 @@ void CodeEditor::Impl::showHoverCard() {
             hov.labels.push_back(&l);
         }
         Label& l = *hov.labels[i];
-        l.setText(*lines[i].text);
+        l.setText(std::move(lines[i].text));
+        // Code reads from the left; prose as its own letters do.
+        l.setTextDirection(lines[i].code ? TextDirection::LeftToRight : TextDirection::Auto);
         if (l.tag() != lines[i].tag) l.setTag(lines[i].tag);
         if (!l.visible()) l.setVisible(true, Transition::Immediate);
     }
@@ -732,8 +738,8 @@ void CodeEditor::Impl::showSignature(const SignatureHelpInfo& help) {
         begin = std::min(param->begin, end);
     }
     if (!ensureSignaturePopup()) return;
-    const auto set = [](Label* l, std::string text) {
-        l->setText(std::move(text));
+    const auto set = [](Label* l, const std::string& text) {
+        l->setText(detail::writeMarks(text));
         const bool shown = !l->text().empty();
         if (l->visible() != shown) l->setVisible(shown, Transition::Immediate);
     };
@@ -793,7 +799,10 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     sig.after = &row.add<Label>(std::string());
     sig.doc = &popup.add<Label>(std::string());
     sig.paramDoc = &popup.add<Label>(std::string());
-    for (Label* l : {sig.before, sig.param, sig.after}) l->setWrap(true);
+    for (Label* l : {sig.before, sig.param, sig.after}) {
+        l->setWrap(true);
+        l->setTextDirection(TextDirection::LeftToRight);
+    }
     for (Label* l : {sig.doc, sig.paramDoc}) {
         l->setTag("code-signature-doc");
         l->setWrap(true);

@@ -91,7 +91,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `ColorArea` | `marker` | mark | the ring at the chosen point |
 | `DockDropOverlay` | `preview` | box | where the panels would land |
 | `DockDropOverlay` | `marker`, `markerHot` | box and mark | each drop target, the one in use |
-| `TextEdit` | `thumb`, `track`, `selection`, `current-line`, `find-match`, `find-current`, `gutter`, `fold` | box | scrollbars, each selection rect, the caret's row, each match, the current match, the gutter strip, a folded line's box |
+| `TextEdit` | `thumb`, `track`, `selection`, `current-line`, `find-match`, `find-current`, `gutter`, `fold`, `direction-mark` | box | scrollbars, each selection rect, the caret's row, each match, the current match, the gutter strip, a folded line's box, a shown direction mark's box |
 | `TextEdit` | `fold-marker` | mark | the folding column's arrows |
 
 - **3e touch controls.** `VirtualStick` has the parts `base` and `knob` (circles drawn through the skin helpers: with no skin, `base` is a circle in `palette.surface` at 60% alpha and `knob` one in `palette.primary`; a skin is stretched over the circle's square). `TouchButton` has only its own box (`""`), painted like a Button's with the `WidgetState::Pressed` state while down, plus its text. `ButtonPrompt` icons are marks set through `@prompts` (see the theming guide), not parts.

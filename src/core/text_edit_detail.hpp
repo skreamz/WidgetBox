@@ -308,7 +308,12 @@ struct StyleRun {
     std::uint16_t family = 0;
 };
 
-// One measured piece of a line: at most TextEdit::kChunkBytes bytes, or a single tab. `stops`
+// The codes of the direction marks (isBidiControl), as TextEdit::setDirectionMarksShown shows them.
+inline constexpr std::array<std::string_view, 12> kMarkCodes{"061C", "200E", "200F", "202A", "202B", "202C",
+                                                             "202D", "202E", "2066", "2067", "2068", "2069"};
+
+// One measured piece of a line: at most TextEdit::kChunkBytes bytes, a single tab or a single shown
+// direction mark (`mark`: its stops are its box's edges, and its run is TextEdit::Impl::markLabels'). `stops`
 // are its own FontProvider::caretStops (bytes and x from the chunk's start; a tab's are set when
 // its row is placed: it advances from the row's start). flags[k] describes the cluster that
 // starts at stop k: kBlank (detail::isBlank: it may hang past the row's edge), kBreak (a row may
@@ -334,6 +339,7 @@ struct Chunk {
     bool midCharacter = false;   // it starts inside a character too long for one chunk
     bool tab = false;
     bool rtl = false;            // its level is odd
+    std::uint8_t mark = 0;       // a shown direction mark, alone in the chunk: its index in kMarkCodes plus 1
 
     std::size_t reach() const { return exit.wordBytes > 0 ? kMaxWordBytes : kLineBreakReach; }
 };
@@ -341,7 +347,7 @@ struct Chunk {
 // One shaped piece of a line on one row: the part of chunk `chunk` between its stops `first`
 // and `last` (inclusive). `begin`/`end` are byte offsets in the line; `x` is where it starts on
 // its row, and a stop's x in it is the chunk's x minus `base` (the smallest x among its stops).
-// `run` is shaped when the segment is first painted (null before, and always for a tab), under
+// `run` is shaped when the segment is first painted (null before, and always for a tab or a shown mark), under
 // the provider's `atlasGeneration`.
 //
 // In a mixed line a segment also has one direction on screen, `rtl`: its chunk's, but for blanks at a row's
@@ -519,6 +525,7 @@ struct TextEdit::Impl {
     WrapMode wrap = WrapMode::Off;
     int tabWidth = 4;
     TextDirection direction = TextDirection::Auto;
+    bool marksShown = false;  // setDirectionMarksShown
 
     // ---- layout (text_edit_layout.cpp) ----
     detail::RowMap rows;
@@ -581,8 +588,17 @@ struct TextEdit::Impl {
     float keySize = 0, keyScale = 0;
     int keyTab = 0;
     TextDirection keyDirection = TextDirection::Auto;
+    bool keyMarks = false;
     float spaceAdvance = -1;  // lazily measured; < 0: not yet
     float spacingGap = kUnset;  // the letter spacing as the provider applies it (NaN: not yet measured)
+    // The boxes of shown direction marks, by their index in kMarkCodes: the width they take in a line (NaN: not
+    // yet measured) and the code, shaped when first painted.
+    struct MarkLabel {
+        float width = kUnset;
+        std::shared_ptr<const GlyphRun> run;
+        std::uint64_t atlasGeneration = 0;
+    };
+    std::array<MarkLabel, detail::kMarkCodes.size()> markLabels;
     std::optional<bool> directionKnown;  // whether the provider tells directions (unset: not yet asked)
     std::string lineBuf;      // scratch
     // A window of one line's bytes for word movement, Home and double clicks, so they never copy a
@@ -1410,6 +1426,9 @@ struct TextEdit::Impl {
     // need none.
     detail::BidiParagraph lineLevels(std::string_view s, std::size_t plainTo = 0);
     bool knowsDirection();
+    // A shown mark: its two stops, and its box painted at x on a row whose top is y.
+    std::vector<CaretStop> markStops(std::uint8_t mark, bool rtl);
+    void paintMark(Painter& p, std::uint8_t mark, float x, float y);
     // The room letterSpacing takes between two clusters of a mixed line.
     float letterGap();
     // The family name a chunk is measured and shaped in.

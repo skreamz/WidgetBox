@@ -19,12 +19,12 @@ namespace wb {
 
 namespace {
 
-// "track" was appended in 3d, "refresh" (ScrollArea's pull-to-refresh indicator) in batch 9: the
-// indices of the earlier parts never change.
-constexpr std::array<std::string_view, 13> kParts{
+// "track" was appended in 3d, "refresh" (ScrollArea's pull-to-refresh indicator) in batch 9,
+// "direction-mark" in batch 11b: the indices of the earlier parts never change.
+constexpr std::array<std::string_view, 14> kParts{
     "thumb",  "selection",   "placeholder",         "current-line", "find-match", "find-current",
     "gutter", "line-number", "line-number-current", "fold-marker",  "fold",       "track",
-    "refresh"};
+    "refresh", "direction-mark"};
 
 // Where a position lands after a change: unchanged before it, moved with the text after it, the
 // change's start inside a removed range. At the exact insertion point of a pure insertion it
@@ -585,6 +585,16 @@ TextEdit& TextEdit::setTextDirection(TextDirection d) {
 }
 
 TextDirection TextEdit::textDirection() const { return impl_->direction; }
+
+TextEdit& TextEdit::setDirectionMarksShown(bool on) {
+    if (impl_->marksShown == on) return *this;
+    impl_->marksShown = on;  // part of what the layouts are kept for (syncKey)
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+bool TextEdit::directionMarksShown() const { return impl_->marksShown; }
 
 TextEdit& TextEdit::setScrollOffset(Vec2 offset) {
     ScrollArea::setScrollOffset(offset);

@@ -228,7 +228,11 @@ private:
 /// was. What is drawn on a range (the selection, matches, decorations, span backgrounds) is one box
 /// for each part of it that is shown together. Letters that join do not join across a chunk's edge.
 /// A FontProvider that tells no directions (CaretStop::before is NaN) keeps every line in the
-/// text's order. A line that is not mixed costs nothing of this.
+/// text's order. A line that is not mixed costs nothing of this. Direction marks can be shown and
+/// not obeyed instead (setDirectionMarksShown): each is then a box in the "direction-mark" part's background,
+/// border and radius with its code in the part's foreground, drawn over the row's backgrounds, so that a
+/// selected one shows the selection behind and around it. Its size comes from the font, not from the
+/// part's padding, and it never makes a row higher.
 ///
 /// Scroll anchoring: whenever row counts change above the first visible row (refined estimates, a
 /// width change, an edit or an appendText trimming the oldest lines, with wrapping on or off), the
@@ -716,6 +720,17 @@ public:
     TextEdit& setTextDirection(TextDirection d);
     /// The direction set by setTextDirection.
     TextDirection textDirection() const;
+    /// Shows Unicode's twelve invisible direction marks (U+061C, 200E, 200F, 202A to 202E and 2066 to 2069), each as
+    /// a small box with its code ("202E"), and does not obey them: the text around a mark stands as if a symbol
+    /// were there, so a line reads as its bytes do, but for right-to-left letters, which still read right to
+    /// left among themselves. Off by default: prose needs the marks to do their work. The code editor
+    /// (code::CodeEditor) turns it on, because marks hidden in code have been used to make it read
+    /// differently from what it does ("Trojan Source"). A shown mark is one character to the caret,
+    /// the selection and every edit; text(), the clipboard and assistive technology have it as it is.
+    /// Other invisible characters, such as joiners, are not shown. The box is the "direction-mark" part. The
+    /// caret, the selections and the first visible row stay when it changes. Emits nothing.
+    TextEdit& setDirectionMarksShown(bool on);
+    bool directionMarksShown() const;
 
     const std::vector<TextSelection>& selections() const;
     std::size_t primary() const;
@@ -1096,7 +1111,7 @@ public:
 
 protected:
     /// {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",
-    /// "line-number", "line-number-current", "fold-marker", "fold", "track"}.
+    /// "line-number", "line-number-current", "fold-marker", "fold", "track", "refresh", "direction-mark"}.
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;

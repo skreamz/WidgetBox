@@ -59,13 +59,13 @@ TextRange normalised(TextRange r, const TextDocument& doc) {
 
 std::string detail::diagnosticText(const Diagnostic& d) {
     std::string t = d.message;
-    if (d.source.empty() && d.code.empty()) return t;
+    if (d.source.empty() && d.code.empty()) return writeMarks(t);
     t += " (";
     t += d.source;
     if (!d.source.empty() && !d.code.empty()) t += ' ';
     t += d.code;
     t += ')';
-    return t;
+    return writeMarks(t);
 }
 
 bool CodeEditor::Impl::before(const DiagRecord& a, const DiagRecord& b) {
@@ -197,7 +197,7 @@ void CodeEditor::Impl::pushMarkers() {
             const Diagnostic& d = diags[i].d;
             best = std::min(best, rankOf(d.severity));
             if (!tip.empty()) tip += '\n';
-            tip += d.message;
+            tip += detail::writeMarks(d.message);
         }
         if (best > 3) continue;  // hints only
         ++stats.markersSet;
@@ -257,7 +257,7 @@ void CodeEditor::Impl::setMarkerOf(std::size_t line) {
     for (; it != diags.end() && it->d.range.start.line == line; ++it) {
         best = std::min(best, rankOf(it->d.severity));
         if (!tip.empty()) tip += '\n';
-        tip += it->d.message;
+        tip += detail::writeMarks(it->d.message);
     }
     const GutterMarker* now = te->gutterMarker(kGutterId, line);
     if (best > 3) {  // none, or hints only

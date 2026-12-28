@@ -238,6 +238,15 @@ void addRules(Theme& t) {
                                          .foreground = p.textMuted,
                                          .radius = k.radiusSm,
                                          .padding = Insets{4, 0, 4, 0}});
+    // A direction mark the editor shows: its code in a box that stands out from the text and lets a selection
+    // through.
+    Color markFill = p.warning;
+    markFill.a = 0x33;
+    t.rule({"TextEdit", "", {}, "direction-mark"}, {.background = markFill,
+                                                   .foreground = p.text,
+                                                   .border = p.warning,
+                                                   .borderWidth = 1.f,
+                                                   .radius = k.radiusSm});
     // TextEdit's find bar: a raised card over the text, its option toggles, and its status line
     // showing a pattern's error.
     t.rule({"TextFindBar"}, {.background = p.surfaceRaised,

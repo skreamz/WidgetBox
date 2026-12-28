@@ -82,7 +82,9 @@ constexpr auto kAny = [](std::size_t) { return true; };
 // Whether the letter at `byte` reads right to left. nullopt: it is no letter with a direction of its own.
 std::optional<bool> letterDirection(std::string_view text, std::size_t byte) {
     using unicode::BidiClass;
-    const BidiClass c = unicode::bidiClass(unicode::bidiEntry(decodeUtf8(text, byte)));
+    const char32_t cp = decodeUtf8(text, byte);
+    if (isBidiControl(cp)) return std::nullopt;  // one that shows (TextEdit::setDirectionMarksShown) is a symbol
+    const BidiClass c = unicode::bidiClass(unicode::bidiEntry(cp));
     if (c == BidiClass::L) return false;
     if (c == BidiClass::R || c == BidiClass::AL) return true;
     return std::nullopt;

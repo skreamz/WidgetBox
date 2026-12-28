@@ -254,6 +254,8 @@ Each line is laid out as **chunks**:
 - Shaping and kerning restart at every chunk, tab and row edge (accepted: only lines longer than 2048 bytes, tabs and wrapped rows show it).
 - A font, scale, theme or tab-width change drops every layout.
 
+**Direction marks.** Unicode has twelve invisible marks that change the order text is shown in (U+061C, 200E, 200F, 202A to 202E, 2066 to 2069). A TextEdit obeys them, as prose needs. `setDirectionMarksShown(true)` shows each as a small box with its code ("202E") instead, and does not obey it: the line then reads as its bytes do, except that right-to-left letters still read right to left among themselves. A shown mark is a chunk of its own and one character to the caret, the selection, search and edits; the text itself does not change. `CodeEditor` turns this on, because hidden marks have been used to make code read differently from what it does ("Trojan Source"). The box is the theme part `direction-mark`.
+
 The caret moves by caret stops, so it never lands inside a cluster or a code point. Backspace removes a whole cluster.
 
 ### Wrapping and its break rules

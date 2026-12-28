@@ -57,8 +57,12 @@ Snippet indentSnippet(const Snippet& s, std::string_view indent, std::string_vie
 // The snippet without its first `n` bytes (a stop inside them starts, or ends, at 0).
 Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
 
+// `text` with each of Unicode's invisible direction marks written out, as "[U+202E]": for the Labels and rows that
+// show code or a service's text. (The TextEdit shows its marks itself: setDirectionMarksShown.)
+std::string writeMarks(std::string_view text);
+
 // A diagnostic's tooltip and hover-card text: "message (source code)", "(source)", "(code)" or
-// the message alone (code_diagnostics.cpp).
+// the message alone, its marks written out (code_diagnostics.cpp).
 std::string diagnosticText(const Diagnostic& d);
 
 // A popup of the editor. Unnamed by the app it speaks the library's text `name`, and not its anchor's

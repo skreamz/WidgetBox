@@ -167,26 +167,64 @@ struct ScopedFlag {
 
 struct Piece {
     std::size_t begin, end;
+    std::uint8_t mark;  // Chunk::mark
     bool tab;
     bool midCharacter;  // it starts inside a character
     bool rtl;           // its level is odd
 };
 
+// The first direction mark that starts in s[from, to), or npos.
+std::size_t nextMark(std::string_view s, std::size_t from, std::size_t to) {
+    for (std::size_t i = from; i < to; ++i) {
+        // They all start with one of two bytes.
+        if (const auto b = static_cast<unsigned char>(s[i]); b != 0xE2 && b != 0xD8) continue;
+        std::size_t after = i;
+        if (detail::isBidiControl(detail::decodeUtf8(s, after))) return i;
+    }
+    return std::string_view::npos;
+}
+
+// Chunk::mark of a direction mark.
+std::uint8_t markOf(char32_t cp) {
+    if (cp == 0x061C) return 1;
+    if (cp <= 0x200F) return static_cast<std::uint8_t>(cp - 0x200E + 2);
+    if (cp <= 0x202E) return static_cast<std::uint8_t>(cp - 0x202A + 4);
+    return static_cast<std::uint8_t>(cp - 0x2066 + 9);
+}
+
 // Cuts s[from, end) into chunks (detail::chunkEnd), also at every edge of a family run, moved
 // forward to the end of a character it falls inside (a character keeps the family it starts in, so
 // a caret never stops inside it), and at every edge of a level run, also inside a character: its parts stand
-// apart then. `midCharacter`: `from` is inside one.
-void chunkLine(std::string_view s, std::size_t from, bool midCharacter, std::span<const detail::FamilyRun> fams,
+// apart then. `midCharacter`: `from` is inside one. `marks`: each direction mark is a chunk of its own.
+void chunkLine(std::string_view s, std::size_t from, bool midCharacter, bool marks, std::span<const detail::FamilyRun> fams,
                std::span<const detail::BidiRun> levels, std::vector<Piece>& out) {
     // The first family run ending after pos (fams is sorted and disjoint).
     std::size_t fi = 0;
     // The level run holding pos (they cover the line; none for a plain one).
     auto level = std::ranges::upper_bound(levels, from, {}, [](const detail::BidiRun& r) { return std::size_t{r.end}; });
+    // The next direction mark, or npos while none is in s[pos, looked).
+    std::size_t mark = std::string_view::npos, looked = from;
     for (std::size_t pos = from; pos < s.size();) {
         while (level != levels.end() && level->end <= pos) ++level;
         while (fi < fams.size() && fams[fi].end <= pos) ++fi;
+        const bool rtl = level != levels.end() && (level->level & 1) != 0;
+        // No further than a chunk can reach, and the text up to a mark is cut as if the line ended there: a line of
+        // many marks is not read once for each. (A mark is always a character of its own.)
+        if (const std::size_t reach = std::min(s.size(), pos + TextEdit::kChunkBytes);
+            marks && (mark == std::string_view::npos ? looked < reach : mark < pos)) {
+            mark = nextMark(s, std::max(pos, looked), reach);
+            looked = mark == std::string_view::npos ? reach : mark;
+        }
+        if (mark == pos) {
+            std::size_t after = pos;
+            const char32_t cp = detail::decodeUtf8(s, after);
+            out.push_back({pos, after, markOf(cp), false, false, rtl});
+            midCharacter = false;
+            pos = after;
+            continue;
+        }
         bool splits = false;
-        std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes, &splits);
+        std::size_t end = detail::chunkEnd(s.substr(0, mark), pos, TextEdit::kChunkBytes, &splits);
         if (fi < fams.size()) {
             std::size_t edge = std::max<std::size_t>(fams[fi].begin > pos ? fams[fi].begin : fams[fi].end, pos + 1);
             // Reads no further than the code point at the chunk's own end (fillLayout's reuse
@@ -202,7 +240,7 @@ void chunkLine(std::string_view s, std::size_t from, bool midCharacter, std::spa
             end = level->end;
             splits = !detail::CharacterStarts(s.substr(0, end + 4), pos).at(end);
         }
-        out.push_back({pos, end, s[pos] == '\t', midCharacter, level != levels.end() && (level->level & 1) != 0});
+        out.push_back({pos, end, 0, s[pos] == '\t', midCharacter, rtl});
         midCharacter = splits;
         pos = end;
     }
@@ -413,7 +451,7 @@ std::uint64_t runKey(std::uint64_t hash, std::uint32_t a, std::uint32_t b, bool 
 void saveRuns(const LineLayout& L, detail::RunCache& out, std::size_t from = 0) {
     for (std::size_t i = from; i < L.segments.size(); ++i) {
         const Segment& g = L.segments[i];
-        if (!g.run || g.tab) continue;
+        if (!g.run) continue;  // a tab and a shown mark have none
         const Chunk& c = L.chunks[g.chunk];
         detail::SavedRun r{c.hash, c.stops[g.first].byte, c.stops[g.last].byte, g.rtl, g.run, g.atlasGeneration};
         out.emplace(runKey(r.hash, r.a, r.b, r.rtl), std::move(r));
@@ -503,7 +541,8 @@ bool TextEdit::Impl::syncKey() {
     if (provider == keyProvider && fonts == keyFonts && words == keyWords && family == keyFamily &&
         font.weight == keyWeight &&
         font.italic == keyItalic && spacing == keySpacing && pitch == keyLineHeight && size == keySize &&
-        sc == keyScale && tabWidth == keyTab && direction == keyDirection && !familiesChanged)
+        sc == keyScale && tabWidth == keyTab && direction == keyDirection && marksShown == keyMarks &&
+        !familiesChanged)
         return false;
     captureAnchor();  // before the rows change
     keyProvider = provider;
@@ -518,6 +557,8 @@ bool TextEdit::Impl::syncKey() {
     keyScale = sc;
     keyTab = tabWidth;
     keyDirection = direction;
+    keyMarks = marksShown;
+    markLabels.fill({});
     spaceAdvance = -1;
     spacingGap = kUnset;
     directionKnown.reset();
@@ -602,7 +643,68 @@ detail::BidiParagraph TextEdit::Impl::lineLevels(std::string_view s, std::size_t
     if (keyDirection != TextDirection::RightToLeft && !detail::needsBidi(s.substr(std::min(plainTo, s.size()))))
         return {};
     if (!knowsDirection()) return {};
-    return detail::resolveBidi(s, keyDirection);
+    return detail::resolveBidi(s, keyDirection, !keyMarks);  // a mark that is shown is not obeyed
+}
+
+namespace {
+
+constexpr std::size_t kMarkPart = 13;  // "direction-mark" in TextEdit::styleParts()
+
+// The code of a shown mark is smaller than the text, and has a quarter of the text's size free on each side.
+constexpr float kMarkCodeSize = 0.7f, kMarkRoom = 0.25f;
+
+// Always left to right, whatever stands around it.
+TextOptions markOptions() {
+    TextOptions o;
+    o.singleRun = true;
+    o.direction = TextDirection::LeftToRight;
+    return o;
+}
+
+}  // namespace
+
+std::vector<CaretStop> TextEdit::Impl::markStops(std::uint8_t mark, bool rtl) {
+    MarkLabel& label = markLabels[mark - std::size_t{1}];
+    if (std::isnan(label.width)) {
+        float w = 0;
+        if (Context* ctx = self.context()) {
+            const auto s = ctx->fonts().caretStopsFor(detail::kMarkCodes[mark - std::size_t{1}], keyFont(),
+                                                      keySize * kMarkCodeSize, keyScale, markOptions());
+            if (!s.empty() && std::isfinite(s.back().x)) w = std::max(0.f, s.back().x);
+        }
+        w += 2 * kMarkRoom * keySize;
+        // Whole physical pixels: its box has the same width at every place.
+        label.width = keyScale > 0 && std::isfinite(w * keyScale) ? std::ceil(w * keyScale) / keyScale : w;
+    }
+    const auto bytes = static_cast<std::uint32_t>(mark == 1 ? 2 : 3);
+    const float from = rtl ? label.width : 0.f, to = label.width - from;
+    return {{0, from, from, rtl}, {bytes, to, to, rtl}};
+}
+
+void TextEdit::Impl::paintMark(Painter& p, std::uint8_t mark, float x, float y) {
+    Context* ctx = self.context();
+    const float s = p.scale(), lh = lineHeight();
+    if (!ctx || !(s > 0)) return;
+    MarkLabel& label = markLabels[mark - std::size_t{1}];
+    const Style& st = self.partStyle(kMarkPart);
+    // A pixel inside its place on each side: two of them stand apart, and a selection shows around it.
+    const float gap = std::max(1.f, std::round(s)) / s;
+    const float left = std::round(x * s) / s + gap, top = std::round(y * s) / s + gap;
+    const Rect box{left, top, std::max(0.f, label.width - 2 * gap), std::max(0.f, std::round(lh * s) / s - 2 * gap)};
+    {
+        constexpr auto slot = static_cast<detail::PartSlot>(kMarkPart + 1);
+        detail::PartEffects fx(p, self, slot, box, st);
+        detail::paintSkinOrFill(p, self, slot, box, st, st.radius);
+        if (st.border.a > 0 && st.borderWidth > 0) p.strokeRoundedRect(box, st.radius, st.borderWidth, st.border);
+    }
+    if (st.foreground.a == 0) return;
+    if (const std::uint64_t atlas = ctx->fonts().atlasGeneration(); !label.run || label.atlasGeneration != atlas) {
+        label.atlasGeneration = atlas;
+        label.run = ctx->textCache().shape(ctx->fonts(), detail::kMarkCodes[mark - std::size_t{1}], keyFont(),
+                                           keySize * kMarkCodeSize, keyScale, markOptions());
+    }
+    const Size code = label.run->size;
+    p.glyphRun(*label.run, {box.x + (box.w - code.w) * 0.5f, y + (lh - code.h) * 0.5f}, st.foreground);
 }
 
 float TextEdit::Impl::letterGap() {
@@ -763,7 +865,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
             if (!old->chunks[i].tab) reuse.emplace(old->chunks[i].hash, i);
     std::vector<Piece> pieces;
     const bool midCharacter = old && keep < old->chunks.size() && old->chunks[keep].midCharacter;
-    chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, midCharacter, fams, L.bidi.runs, pieces);
+    chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, midCharacter, keyMarks, fams, L.bidi.runs, pieces);
     // The old chunk that each new one is (kNone: none), and what the last one was: the chunks after an
     // edit mostly follow each other as they did.
     constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
@@ -784,6 +886,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
         c.tab = p.tab;
         c.midCharacter = p.midCharacter;
         c.rtl = p.rtl;
+        c.mark = p.mark;
         if (p.tab) {
             c.stops = {{0, 0}, {1, 0}};  // placed by wrapLayout
             c.flags = {Chunk::kBlank, 0};
@@ -808,7 +911,8 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
                 c.width = o.width;
                 c.minX = o.minX;
             } else {
-                c.stops = measureStops(bytes, c.family, mixed ? std::optional<bool>(c.rtl) : std::nullopt);
+                c.stops = c.mark != 0 ? markStops(c.mark, c.rtl)
+                                      : measureStops(bytes, c.family, mixed ? std::optional<bool>(c.rtl) : std::nullopt);
                 float w = 0, m = c.stops.empty() ? 0.f : c.stops[0].x;
                 for (const CaretStop& st : c.stops) {
                     w = std::max(w, st.x);
@@ -2189,6 +2293,10 @@ void TextEdit::Impl::paint(Painter& p) {
                 Segment& g = L.shown(i);
                 if (g.tab) continue;
                 if (g.x > off.x + box.w || g.x + g.width < off.x) continue;
+                if (const std::uint8_t mark = L.chunks[g.chunk].mark; mark != 0) {
+                    paintMark(p, mark, o.x + g.x + g.glyphX, y);
+                    continue;
+                }
                 const std::uint16_t family = L.chunks[g.chunk].family;
                 if (!g.run || g.atlasGeneration != atlas) {
                     if (composed) shapeBytes(g, std::string_view(composeText).substr(g.begin, g.end - g.begin), family);

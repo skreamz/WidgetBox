@@ -155,7 +155,7 @@ const Triples kBuiltinTriples = {
     {"TextDecoration", "hint", ""}, {"TextDecoration", "highlight", ""}, {"TextDecoration", "box", ""},
     {"TextDecoration", "snippet", ""},
     {"TextEdit", "", "gutter"}, {"TextEdit", "", "line-number"}, {"TextEdit", "", "line-number-current"},
-    {"TextEdit", "", "fold-marker"}, {"TextEdit", "", "fold"},
+    {"TextEdit", "", "fold-marker"}, {"TextEdit", "", "fold"}, {"TextEdit", "", "direction-mark"},
     {"GutterMarker", "error", ""}, {"GutterMarker", "warning", ""}, {"GutterMarker", "info", ""},
     {"GutterMarker", "breakpoint", ""},
     {"Popup", "", ""}, {"DropdownItem", "", ""}, {"Tooltip", "", ""}, {"Label", "tooltip-text", ""},

@@ -208,6 +208,11 @@ TextEdit::line-number { color: $text-muted }
 TextEdit::line-number-current { color: $text }
 TextEdit::fold-marker { color: $text-muted }
 TextEdit::fold { background: alpha($primary, 20%); color: $text-muted; radius: $radius-sm; padding: 0 4 }
+// A direction mark the editor shows: its code in a box that stands out from the text and lets a selection
+// through.
+TextEdit::direction-mark {
+  background: alpha($warning, 20%); color: $text; border-color: $warning; border-width: 1; radius: $radius-sm;
+}
 // TextEdit's find bar: a raised card over the text, its option toggles, and its status line
 // showing a pattern's error.
 TextFindBar {
