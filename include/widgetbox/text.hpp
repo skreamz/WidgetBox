@@ -281,6 +281,11 @@ private:
 /// Context::setFontProvider, a second install(), or the Context's destruction.
 FontSystem& install(Context& ctx, FontSystemOptions opts = {});
 
+/// The FontSystem that is `ctx`'s font provider now, to add fonts to: the one that wb::App installs, say, or
+/// that install() put there. Null when the provider is another one (the default MonoTestFont, or one of the
+/// app's own, also one that hands its work to a FontSystem). The pointer dangles as install()'s reference does.
+FontSystem* installed(Context& ctx) noexcept;
+
 /// Adds the system's emoji font to `fonts` as a fallback font (FontSystem::addFallbackFontFile), so that every
 /// family shows emoji in colour, and returns whether it has one now. Call it once, when the app starts: it
 /// looks for the file each time until it has found one, and does nothing after that.

@@ -194,15 +194,16 @@ binding.setLabels("&Annuler", "&Rétablir");
 
 ### Fonts for more scripts
 
-WidgetBox comes with one font, Inter. It has the Latin, Greek and Cyrillic letters. Text in any other script shows as empty boxes until your app adds a font for it. Hebrew, Arabic, Thai, Hindi, Chinese, Japanese and Korean each need one, and so do emoji. [Noto](https://fonts.google.com/noto) has free fonts for nearly every script.
+WidgetBox draws text in Inter, the font that comes with it (the code editor brings one more, for code). Inter has the Latin, Greek and Cyrillic letters. A character of any other script shows as a solid box that reads "NO GLYPH" until your app adds a font for it. Hebrew, Arabic, Thai, Hindi, Chinese, Japanese and Korean each need one, and so do emoji. [Noto](https://fonts.google.com/noto) has free fonts for nearly every script.
 
 ```cpp
-wb::text::FontSystem& fonts = wb::text::install(context);
-if (fonts.addFallbackFont(hebrew) < 0) std::fprintf(stderr, "the Hebrew font was refused\n");
-if (fonts.addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese font was refused\n");
+if (wb::text::FontSystem* fonts = wb::text::installed(context)) {
+    if (fonts->addFallbackFont(hebrew) < 0) std::fprintf(stderr, "the Hebrew font was refused\n");
+    if (fonts->addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese font was refused\n");
+}
 ```
 
-`hebrew` is the bytes of a font file, and `japanese` is the path of one. With `wb::App`, call `install(app.context())` right after you make the app: it puts a new `FontSystem` in the place of the app's own, and a font added before that, also by a theme file, is gone.
+`hebrew` is the bytes of a font file, and `japanese` is the path of one. `installed` gives the `FontSystem` that draws the Context's text. `wb::App` installs one itself, so there `wb::text::installed(app.context())` is all you need. Without `wb::App`, call `wb::text::install(context)` once first. A second `install` puts a new `FontSystem` in the place of the first, and the fonts you added are gone. `installed` is null when the Context's text comes from another font provider.
 
 - **A fallback font serves every family.** When a font lacks a letter, the fallback fonts are asked in the order you added them. Chinese and Japanese share many characters and draw some of them differently, so add the font of the user's language first.
 - **`addFallbackFont` copies the bytes** and keeps them. That is fine for a small font: Noto Sans Hebrew is 17 KB.
@@ -210,7 +211,7 @@ if (fonts.addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese 
 - **On Android a file in the package has no path.** Read it with `wb::sdl3::readFile` and give the bytes to `addFallbackFont`.
 - You can cut a font down to the characters you need. That suits texts of your own, but not a field where people type.
 
-The dashboard example (`examples/dashboard`) has a card with Hebrew, Arabic, Japanese and emoji, and small fonts for them.
+The dashboard example (`examples/dashboard`) has a card with Hebrew, Arabic, Japanese and emoji. It brings small fonts for the three scripts. The emoji are the system's, and where it has none the card goes without.
 
 ### Direction
 

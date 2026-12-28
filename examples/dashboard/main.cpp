@@ -420,7 +420,7 @@ private:
     wb::Window& win_;
     const Options opts_;
 #if WB_SDL3_HAS_TEXT
-    wb::text::FontSystem& fonts_;  // the Context's
+    wb::text::FontSystem& fonts_;  // the one wb::App installed
 #endif
     std::shared_ptr<const wb::Theme> dark_ = makeTheme(false), light_ = makeTheme(true);
     bool light_on_ = false;
@@ -472,7 +472,7 @@ private:
 Dashboard::Dashboard(wb::App& app, const Options& o)
     : ctx_(app.context()), win_(app.window()), opts_(o),
 #if WB_SDL3_HAS_TEXT
-      fonts_(wb::text::install(ctx_)),
+      fonts_(*wb::text::installed(ctx_)),
 #endif
       metrics_(o.seed) {
     light_on_ = o.light;

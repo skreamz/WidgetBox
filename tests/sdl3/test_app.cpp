@@ -170,7 +170,8 @@ TEST_CASE("App installs wb::text when it is built, unless told not to") {
     OffscreenDriver offscreen;
     App app(AppOptions{.headless = true});
 #if WB_SDL3_HAS_TEXT
-    CHECK(dynamic_cast<wb::text::FontSystem*>(&app.context().fonts()) != nullptr);
+    REQUIRE(wb::text::installed(app.context()) != nullptr);
+    CHECK(wb::text::installed(app.context()) == &app.context().fonts());
 #else
     CHECK(dynamic_cast<wb::MonoTestFont*>(&app.context().fonts()) != nullptr);
 #endif

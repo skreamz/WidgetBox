@@ -561,7 +561,7 @@ int main(int, char*[]) try {
 #if WB_SDL3_HAS_TEXT
     // The system's emoji font, where there is one that apps can read, so that an emoji typed or pasted
     // anywhere shows in colour. The smoke run goes without, to be the same on every machine.
-    if (!smoke) wb::text::addSystemEmoji(wb::text::install(ctx));
+    if (wb::text::FontSystem* fonts = wb::text::installed(ctx); fonts && !smoke) wb::text::addSystemEmoji(*fonts);
 #endif
     // Each built-in theme with the shell's own rules: Notes' bookmarks in the primary colour, and
     // the status line in grey.

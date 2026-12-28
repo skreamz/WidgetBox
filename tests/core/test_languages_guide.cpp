@@ -337,29 +337,41 @@ TEST_CASE("the languages guide adds fonts, and mixed text is in reading order") 
     wb::Label& pathLabel = f.page.add<wb::Label>("\u05D0/b/\u05D2.txt");
 
     // As wb::App's own: Inter alone, which has Latin, Cyrillic and Greek.
-    wb::text::FontSystem& first = wb::text::install(context);
-    CHECK(missing(first, "\u05E9\u05DC\u05D5\u05DD") == 4);
-    CHECK(missing(first, "\u3053\u3093") == 2);
-    CHECK(missing(first, "H\u00E9 \u0416 \u03A9") == 0);
+    wb::text::FontSystem& ours = wb::text::install(context);
+    CHECK(missing(ours, "\u05E9\u05DC\u05D5\u05DD") == 4);
+    CHECK(missing(ours, "\u3053\u3093") == 2);
+    CHECK(missing(ours, "H\u00E9 \u0416 \u03A9") == 0);
 
-    wb::text::FontSystem& fonts = wb::text::install(context);
-    if (fonts.addFallbackFont(hebrew) < 0) std::fprintf(stderr, "the Hebrew font was refused\n");
-    if (fonts.addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese font was refused\n");
+    if (wb::text::FontSystem* fonts = wb::text::installed(context)) {
+        if (fonts->addFallbackFont(hebrew) < 0) std::fprintf(stderr, "the Hebrew font was refused\n");
+        if (fonts->addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese font was refused\n");
+    }
 
-    CHECK(missing(fonts, "\u05E9\u05DC\u05D5\u05DD") == 0);
-    CHECK(missing(fonts, "\u3053\u3093") == 0);
+    CHECK(missing(ours, "\u05E9\u05DC\u05D5\u05DD") == 0);
+    CHECK(missing(ours, "\u3053\u3093") == 0);
 
     // "shalom 12": the word on the right, the number on its left and not turned round.
-    const std::vector<wb::text::ShapedGlyph> line = fonts.shapeLine("\u05E9\u05DC\u05D5\u05DD 12", {}, 14, 1);
+    const std::vector<wb::text::ShapedGlyph> line = ours.shapeLine("\u05E9\u05DC\u05D5\u05DD 12", {}, 14, 1);
     REQUIRE(line.size() == 7);
     CHECK(line[0].cluster == 9);
     CHECK(line[1].cluster == 10);
     CHECK(line[6].cluster == 0);
 
+    // The label's bytes from left to right as it shows them.
+    const auto shown = [&] {
+        const wb::GlyphRun run = ours.shapeFor(pathLabel.text(), {}, 14, 1, {.direction = pathLabel.textDirection()});
+        std::vector<std::pair<float, std::uint32_t>> at;
+        for (std::size_t i = 0; i < run.dst.size(); ++i) at.emplace_back(run.dst[i].x, run.clusters[i]);
+        std::sort(at.begin(), at.end());
+        std::vector<std::uint32_t> bytes;
+        for (const auto& [x, byte] : at) bytes.push_back(byte);
+        return bytes;
+    };
+    CHECK(shown() == std::vector<std::uint32_t>{8, 9, 10, 7, 5, 4, 3, 2, 0});  // Auto: from the right
+
     pathLabel.setTextDirection(wb::TextDirection::LeftToRight);
 
-    f.ui.wait(0);
-    CHECK(pathLabel.textDirection() == wb::TextDirection::LeftToRight);
+    CHECK(shown() == std::vector<std::uint32_t>{0, 2, 3, 4, 5, 7, 8, 9, 10});
 }
 
 TEST_CASE("the languages guide's rules for emoji") {

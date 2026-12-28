@@ -751,4 +751,6 @@ FontSystem& install(Context& ctx, FontSystemOptions opts) {
     return ref;
 }
 
+FontSystem* installed(Context& ctx) noexcept { return dynamic_cast<FontSystem*>(&ctx.fonts()); }
+
 }  // namespace wb::text
