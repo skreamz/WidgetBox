@@ -70,6 +70,17 @@ inline std::vector<std::byte> cutTable(std::span<const std::byte> font, const Fo
     return out;
 }
 
+// `font` with `data` as its table `tag`, which it has. The new table is at the end.
+inline std::vector<std::byte> setTable(std::vector<std::byte> font, std::string_view tag,
+                                       std::span<const std::byte> data) {
+    const std::size_t record = fontTable(font, tag)->record;
+    font.resize((font.size() + 3) / 4 * 4);
+    putBe(font, record + 8, 4, static_cast<std::uint32_t>(font.size()));
+    putBe(font, record + 12, 4, static_cast<std::uint32_t>(data.size()));
+    font.insert(font.end(), data.begin(), data.end());
+    return font;
+}
+
 // The hand's PNG in the sbix font: the bytes of the glyph's data after its two offsets and its type.
 inline std::span<std::byte> handPng(std::span<std::byte> sbixFont) {
     const std::size_t table = fontTable(sbixFont, "sbix")->begin;
@@ -86,6 +97,78 @@ inline std::vector<std::byte> greyHand() {
     const std::size_t layers = colr + be(font, colr + 8, 4);
     for (std::size_t i = 0; i < be(font, colr + 12, 2); ++i) putBe(font, layers + i * 4 + 2, 2, 0xFFFF);
     return font;
+}
+
+// The font of COLR version 0 whose first `glyphs` glyph ids share `count` layers, each of the outline of glyph
+// `layer` and clear; as version 1, a paint graph of `count` layers, which are two paints each. The hand keeps
+// its own version 0 layers with `hand`, in opaque colours.
+inline std::vector<std::byte> clearLayers(int version, std::size_t glyphs, std::size_t count, std::uint32_t layer,
+                                          bool hand = false) {
+    auto font = colorFont(kColr0);
+    const FontTable old = *fontTable(font, "COLR"), cpal = *fontTable(font, "CPAL");
+    std::vector<std::byte> t(version == 0 ? 14 : 34);
+    const auto add = [&](int n, std::size_t v) {
+        t.resize(t.size() + static_cast<std::size_t>(n));
+        putBe(t, t.size() - static_cast<std::size_t>(n), n, static_cast<std::uint32_t>(v));
+    };
+    if (version == 0) {
+        const std::size_t own = hand ? be(font, old.begin + 12, 2) : 0;
+        const std::size_t layers = old.begin + be(font, old.begin + 8, 4);
+        putBe(t, 2, 2, static_cast<std::uint32_t>(glyphs));
+        putBe(t, 4, 4, 14);
+        putBe(t, 8, 4, static_cast<std::uint32_t>(14 + glyphs * 6));
+        putBe(t, 12, 2, static_cast<std::uint32_t>(count + own));
+        for (std::size_t g = 0; g < glyphs; ++g) {
+            const bool mine = hand && g == kHandGlyph;
+            add(2, g);
+            add(2, mine ? count : 0);
+            add(2, mine ? own : count);
+        }
+        // One palette entry more, the last, is the clear one.
+        const std::size_t colors = be(font, cpal.begin + 6, 2);
+        for (std::size_t i = 0; i < count; ++i) {
+            add(2, layer);
+            add(2, colors);
+        }
+        for (std::size_t i = 0; i < own * 2; ++i) add(2, be(font, layers + i * 2, 2));
+        std::vector<std::byte> c(14);
+        putBe(c, 2, 2, static_cast<std::uint32_t>(colors + 1));
+        putBe(c, 4, 2, 1);
+        putBe(c, 6, 2, static_cast<std::uint32_t>(colors + 1));
+        putBe(c, 8, 4, 14);
+        const std::size_t from = cpal.begin + be(font, cpal.begin + 8, 4);
+        for (std::size_t i = 0; i < colors * 4; ++i) c.push_back(font[from + i]);
+        c.resize(c.size() + 4);
+        font = setTable(std::move(font), "CPAL", c);
+    } else {
+        // Every base glyph has the root, whose layers are the inner layers, each of 100 times the one paint.
+        const std::size_t inner = count / 100, list = 34 + 4 + glyphs * 6 + 6, paint = 4 + (100 + inner) * 4;
+        putBe(t, 0, 2, 1);
+        putBe(t, 14, 4, 34);
+        putBe(t, 18, 4, static_cast<std::uint32_t>(list));
+        add(4, glyphs);
+        for (std::size_t g = 0; g < glyphs; ++g) {
+            add(2, g);
+            add(4, 4 + glyphs * 6);
+        }
+        const auto layers = [&](std::size_t n, std::size_t first) {
+            add(1, 1);
+            add(1, n);
+            add(4, first);
+        };
+        layers(inner, 100);
+        add(4, 100 + inner);
+        for (std::size_t i = 0; i < 100; ++i) add(4, paint);
+        for (std::size_t i = 0; i < inner; ++i) add(4, paint + 11);
+        add(1, 10);  // the outline, filled with
+        add(3, 6);
+        add(2, layer);
+        add(1, 2);  // the text's colour at no opacity
+        add(2, 0xFFFF);
+        add(2, 0);
+        layers(100, 0);
+    }
+    return setTable(std::move(font), "COLR", t);
 }
 
 // A PNG of w x h black pixels of 1 bit, which are clear when `clear`. Apple's kind has no zlib header.

@@ -39,9 +39,11 @@ enum class GlyphKind : std::uint8_t {
 
 // Fonts are untrusted. A COLR glyph is drawn only when all of its paints and colours are there, none
 // refers to itself, and it is at most 64 paints deep and 16384 paints and gradient stops long; HarfBuzz
-// gives up at a budget of outline and pixel work, which draw() notices. A PNG's size is read before it is
-// decoded. Three strikes that give no ink end the search for a glyph's picture, and a font whose glyphs
-// have cost much without any gets no more tries: its other colour glyphs count as broken.
+// gives up at a budget of outline and pixel work, which draw() notices, and find() gives it a smaller one for
+// outlines. A PNG's size is read before it is decoded. Three strikes that give no ink end the search for a
+// glyph's picture. The work on glyphs that show nothing is added up for the font, layer by layer in both
+// versions of COLR: when it comes to about half a second (optimized), the font gets no more tries, and its
+// other colour glyphs count as broken. Glyphs with ink are not counted.
 class ColorGlyphs {
 public:
     // Whether COLR glyphs are drawn: it takes HarfBuzz's raster library. Without it a font counts as
@@ -64,6 +66,8 @@ public:
     // The picture of a glyph that has one at `px` pixels per em. When a side is over `maxSide` only
     // the size is given. No size at all: it cannot be drawn at `px`, a smaller size may do.
     ColorBitmap draw(std::uint32_t glyph, float px, int maxSide);
+    // Lets go of the picture that is kept from kind() for draw(), which may be 1 MB.
+    void trim() { last_.reset(); }
     // For tests: how many pictures were decoded or painted so far.
     std::size_t tries() const { return tries_; }
 
@@ -89,7 +93,8 @@ private:
     Known& known(std::uint32_t glyph, float px);
     void find(std::uint32_t glyph, float px, Known& k);
     // `out` has the picture, or its size alone when a side is over `maxSide` (the result is Ink then too).
-    Try drawVector(std::uint32_t glyph, float px, int maxSide, ColorBitmap& out);
+    // With `outlines` it is find()'s try, which may do less work on outlines and tells how much it did.
+    Try drawVector(std::uint32_t glyph, float px, int maxSide, ColorBitmap& out, std::int64_t* outlines = nullptr);
     ColorBitmap drawBitmap(std::uint32_t glyph, float px, int maxSide, Known& k);
     // The best strike for `px` with ink, among those not known to be bad.
     Strike strikeFor(std::uint32_t glyph, float px, Known& k);
@@ -102,7 +107,7 @@ private:
     hb_font_t* outline_ = nullptr;  // the face as it is
     std::vector<unsigned> strikes_;  // the ppem of each bitmap strike, ascending
     std::unordered_map<std::uint32_t, Known> known_;
-    std::uint64_t wasted_ = 0;  // the work, about in px, of tries that gave no ink
+    std::int64_t wasted_ = 0;  // the work, about in px, of tries that gave no ink
     std::size_t tries_ = 0;
     // The picture that find() decoded last, for the draw() that mostly follows. Small ones only.
     std::optional<DecodedImage> last_;

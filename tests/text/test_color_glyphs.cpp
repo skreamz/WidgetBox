@@ -18,6 +18,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "color_fonts.hpp"
 #include "color_glyph.hpp"
 #include "text_support.hpp"
@@ -921,6 +925,35 @@ TEST_CASE("broken colour data is safe") {
             CHECK_FALSE(f.g->hasPicture(kHandGlyph, 20));
         }
     }
+    SUBCASE("many clear layers") {
+        if (!vectors()) return;
+        // Glyph 15 is the A, a small outline; 17 has 224 points.
+        struct Case {
+            int version;
+            std::size_t layers;
+            std::uint32_t glyph;
+            std::size_t most;  // pictures painted before the font is given up
+        };
+        for (const Case c : {Case{0, 14000, 15, 6}, Case{0, 16384, 15, 5}, Case{0, 100, 15, 700}, Case{0, 2000, 17, 6},
+                             Case{1, 7900, 15, 6}, Case{1, 1000, 15, 40}, Case{1, 2000, 17, 6}}) {
+            CAPTURE(c.version);
+            CAPTURE(c.layers);
+            CAPTURE(c.glyph);
+            Drawing f(clearLayers(c.version, 1000, c.layers, c.glyph));
+            CHECK(f.g->kind(0, 20) == GlyphKind::Blank);
+            for (std::uint32_t g = 1; g < 1000 && f.g->tries() <= c.most; ++g) f.g->kind(g, 20);
+            CHECK(f.g->tries() <= c.most);
+            CHECK(f.g->kind(999, 20) == GlyphKind::Broken);
+        }
+        // More layers than a paint graph may have are not drawn at all.
+        Drawing over(clearLayers(0, 10, 16385, 15));
+        CHECK(over.g->kind(0, 20) == GlyphKind::Broken);
+        CHECK(over.g->tries() == 0);
+        // A few clear glyphs cost a font nothing.
+        Drawing good(clearLayers(0, 100, 20, 15, true));
+        for (std::uint32_t g = 0; g < 100; ++g)
+            CHECK(good.g->kind(g, 20) == (g == kHandGlyph ? GlyphKind::Vector : GlyphKind::Blank));
+    }
     SUBCASE("a header that hides the size of a PNG") {
         // A chunk of Apple's before the header says 16 x 16.
         const auto big = flatPng(4096, 2048, false, true);
@@ -943,6 +976,29 @@ TEST_CASE("broken colour data is safe") {
         putBe(longer, 8, 4, 14);
         CHECK(Drawing(sbixFont({{109, longer}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
     }
+}
+
+TEST_CASE("trimming lets go of the last colour picture decoded") {
+    const auto png = flatPng(512, 512, false);
+    Drawing one(sbixFont({{109, png}}));
+    CHECK(one.g->kind(kHandGlyph, 20) == GlyphKind::Bitmap);
+    one.g->trim();
+    CHECK_FALSE(one.g->draw(kHandGlyph, 20, 1000).rgba.empty());
+    CHECK(one.g->tries() == 2);
+#if defined(__GLIBC__)
+    // The FontSystem does so for its faces, also when there is no page to drop. Under a sanitizer the
+    // allocator tells nothing.
+    const auto used = [] {
+        const auto m = mallinfo2();
+        return m.uordblks + m.hblkhd;
+    };
+    Fonts f({sbixFont({{109, png}})});
+    f.fs.trimMemory({});
+    f.fs.shapeLine(kHand, "F", 20, 1);
+    const std::size_t before = used();
+    CHECK(f.fs.trimMemory({}).pages == 0);
+    if (before > 0) CHECK(used() + 512 * 512 * 4 <= before);
+#endif
 }
 
 TEST_CASE("a tiny size does not lose a colour glyph") {

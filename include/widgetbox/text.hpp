@@ -98,10 +98,12 @@ struct ShapedGlyph {
 ///   advance.
 /// - Fonts are not trusted. Colour data that is broken or asks for too much (a PNG over 2048 x 2048 px
 ///   or as many in another shape, a paint graph with a loop, over 64 deep or of over 16384 paints and
-///   gradient stops) counts as a glyph the font lacks, and the next face is asked. So does a visible
-///   character whose picture is clear; a space with one is a space. Of a glyph's strikes up to three
-///   without a picture are tried, a font whose glyphs cost much work and show nothing gets no more
-///   tries, and the bitmaps of a font with over 64 strikes are not used.
+///   gradient stops, over 16384 layers, outlines of very many points) counts as a glyph the font lacks,
+///   and the next face is asked. So does a visible character whose picture is clear; a space with one is
+///   a space. Of a glyph's strikes up to three without a picture are tried, and the bitmaps of a font
+///   with over 64 strikes are not used. A font whose glyphs have cost much work and shown nothing, about
+///   half a second of it in an optimized build, gets no more tries: its colour glyphs not seen until then
+///   count as glyphs it lacks.
 /// - COLR needs HarfBuzz's raster library, which the fetched HarfBuzz has. Built with another HarfBuzz
 ///   without it (14.5 or later), WidgetBox draws no COLR glyphs, and the next face is asked for them.
 ///
@@ -219,7 +221,7 @@ public:
     /// frame draws from) and forgets their glyphs; the kept pages and their glyphs stay where
     /// they are. When it drops a page, atlasGeneration() increases by one. Returns the pages
     /// dropped and their CPU bytes (pageSize^2 each, and an RGBA8 page is four). It may drop every page: the next glyph
-    /// opens a new one.
+    /// opens a new one. The colour picture that each font may keep decoded (up to 1 MB) goes too, uncounted.
     FontTrim trimMemory(std::span<const TextureId> inUse) override;
     /// The number of evictions and trims that dropped a page so far.
     std::uint64_t atlasGeneration() const override;

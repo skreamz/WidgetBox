@@ -400,6 +400,8 @@ void FontSystem::beginFrame() {
 
 FontTrim FontSystem::trimMemory(std::span<const TextureId> inUse) {
     auto& m = *impl_;
+    for (auto& f : m.faces)
+        if (auto* const color = f.face->color()) color->trim();
     const std::size_t dropped = m.atlas.dropUnused(inUse);
     if (dropped == 0) return {};
     m.cache.forgetDroppedPages();
