@@ -427,6 +427,8 @@ private:
     std::size_t stopIndex(std::size_t byte) const;
     /// The options the field's one line is measured, shaped and hit-tested with.
     TextOptions lineOptions() const;
+    /// Whether the text as it is without a preedit is mixed (detail::isMixed), kept with stops().
+    bool mixed() const;
     /// Where the caret stands: caret_ and the side of it.
     detail::CaretPlace caretPlace() const;
     /// Where the caret's or the anchor's end of the selection stands, beside the selected text; the
@@ -553,6 +555,7 @@ private:
         float size = 0, scale = 0;
         bool password = false;
         bool valid = false;
+        bool mixed = false;  ///< the caret goes by places on screen (detail::isMixed)
         std::vector<CaretStop> stops;
     };
     mutable StopCache cache_;
@@ -575,6 +578,7 @@ private:
         float size = 0, scale = 0;
         bool password = false;
         bool valid = false;
+        bool mixed = false;  ///< the caret goes by places on screen (detail::isMixed)
         std::vector<CaretStop> stops;
     };
     mutable DisplayCache displayCache_;

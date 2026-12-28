@@ -194,6 +194,7 @@ TEST_CASE("the dialog lists folders first then files in natural order and hides 
     CHECK_FALSE(d.loading());
     CHECK(names(d.entries()) == Names{"art", "code", "notes.txt", "shot2.png", "Shot10.PNG"});
     CHECK(d.pathField().text() == "/home/u");
+    CHECK(d.pathField().textDirection() == wb::TextDirection::LeftToRight);
     CHECK(d.errorText().empty());
     CHECK(d.movable());
     CHECK(d.resizable());

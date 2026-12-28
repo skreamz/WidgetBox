@@ -347,6 +347,7 @@ TEST_CASE("the path editor's button opens a file dialog and the chosen path is a
     std::vector<wb::TextField*> texts = all<wb::TextField>(*ed);
     REQUIRE(texts.size() == 1);
     CHECK(texts[0]->text() == "/assets/meshes/a.mesh");
+    CHECK(texts[0]->textDirection() == wb::TextDirection::LeftToRight);
     std::vector<wb::Button*> buttons = all<wb::Button>(*ed);
     REQUIRE(buttons.size() == 1);
     CHECK(buttons[0]->visible());

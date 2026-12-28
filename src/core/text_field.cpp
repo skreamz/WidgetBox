@@ -85,7 +85,7 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     }
     Rect visibleTextBox() const override { return toWindow(f, f.contentBox().intersect(f.visibleBounds())); }
     std::optional<Rect> selectionBounds() const override {
-        if (!detail::hasRightToLeft(f.stops())) return std::nullopt;  // the ends say it
+        if (!f.mixed()) return std::nullopt;  // the ends say it
         const auto& boxes = f.selectedBoxes();
         if (boxes.empty()) return std::nullopt;
         const Rect c = f.contentBox();
@@ -395,6 +395,7 @@ const std::vector<CaretStop>& TextField::stops() const {
         c.scale == sc && c.password == password_)
         return c.stops;
     computeStops(c.stops, text_);
+    c.mixed = detail::isMixed(c.stops);
     c.provider = provider;
     c.textRevision = textRevision_;
     c.family.assign(font.family);
@@ -430,6 +431,7 @@ const std::vector<CaretStop>& TextField::displayStops() const {
         c.scale == sc && c.password == password_)
         return c.stops;
     computeStops(c.stops, shown);
+    c.mixed = detail::isMixed(c.stops);
     c.provider = provider;
     c.text = std::move(shown);
     c.family.assign(font.family);
@@ -457,6 +459,11 @@ float TextField::caretDisplayX() const {
     return detail::placeX(displayStops(), {std::min(anchor_, caret_) + preeditCursor_, preeditCursor_ > 0});
 }
 
+bool TextField::mixed() const {
+    stops();  // fills the cache
+    return cache_.mixed;
+}
+
 detail::CaretPlace TextField::caretPlace() const { return {caret_, caretAfter_}; }
 
 detail::CaretPlace TextField::endPlace(bool caretEnd) const {
@@ -470,7 +477,8 @@ bool TextField::samePlace(detail::CaretPlace a, detail::CaretPlace b) const {
 }
 
 const std::vector<std::pair<float, float>>& TextField::selectedBoxes() const {
-    detail::selectionBoxes(stops(), std::min(anchor_, caret_), std::max(anchor_, caret_), boxes_);
+    detail::selectionBoxes(stops(), std::min(anchor_, caret_), std::max(anchor_, caret_), boxes_,
+                           mixed());
     return boxes_;
 }
 
@@ -513,7 +521,7 @@ std::size_t TextField::snapForward(std::size_t byte) const {
 }
 
 detail::CaretPlace TextField::placeAtX(float x) const {
-    return detail::placeAt(stops(), x - (contentBox().x - scrollX_));
+    return detail::placeAt(stops(), x - (contentBox().x - scrollX_), mixed());
 }
 
 std::size_t TextField::wordLeft(std::size_t byte) const {
@@ -665,12 +673,14 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind, bool compos
         return false;
     }
     const std::string_view insert = gated;
+    const std::optional<bool> removed = insert.empty() ? detail::directionOf(stops(), a, b) : std::nullopt;
     pushUndo(kind, form.before);
     form.accept();
     text_.replace(a, b - a, insert);
     ++textRevision_;
     caret_ = anchor_ = snapForward(a + insert.size());
-    caretAfter_ = !insert.empty();  // with the text typed, where the direction changes after it
+    // With the text typed, where the direction changes after it.
+    caretAfter_ = !insert.empty() || detail::sideAfterRemoval(stops(), caret_, removed, caretAfter_);
     lastEdit_ = kind;
     ensureCaretVisible();
     restartBlink();
@@ -947,10 +957,11 @@ bool TextField::handleKey(const KeyEvent& k) {
         std::optional<detail::CaretPlace> to;
         if (shortcut && password_)  // the words stay hidden
             to = right ? detail::CaretPlace{text_.size(), true} : detail::CaretPlace{};
-        else if (shortcut) to = detail::moveWordVisually(s, text_, from, right);
+        else if (shortcut) to = detail::moveWordVisually(s, text_, from, right, mixed());
         else if (selection && !shift)
-            to = detail::selectionEdge(s, std::min(anchor_, caret_), std::max(anchor_, caret_), right);
-        else to = detail::moveVisually(s, from, right);
+            to = detail::selectionEdge(s, std::min(anchor_, caret_), std::max(anchor_, caret_), right,
+                                       mixed());
+        else to = detail::moveVisually(s, from, right, mixed());
         moveCaret(to.value_or(from), shift);
         return true;
     }
@@ -966,13 +977,14 @@ bool TextField::handleKey(const KeyEvent& k) {
             // The deleted range becomes the selection only inside the edit, so undo restores the
             // caret where it was.
             const std::size_t from = caret_;
+            const std::optional<bool> removed = detail::directionOf(s, std::min(from, to), std::max(from, to));
             pushUndo(EditKind::Other);
             text_.erase(std::min(from, to), std::max(from, to) - std::min(from, to));
             ++textRevision_;
             // The erase may join the clusters on either side (a vowel jamo after a leading
             // consonant), so the old offset need not be a stop any more.
-            // It keeps its side (caretAfter_), so typing goes on with the text it was deleted from.
             caret_ = anchor_ = snapBack(std::min(from, to));
+            caretAfter_ = detail::sideAfterRemoval(stops(), caret_, removed, caretAfter_);
             lastEdit_ = EditKind::Other;
             ensureCaretVisible();
             restartBlink();
@@ -1309,6 +1321,7 @@ void TextField::dragMovedOut() {
     if (std::min(anchor_, caret_) != dragLo_ || std::max(anchor_, caret_) != dragHi_) {
         anchor_ = dragLo_;
         caret_ = dragHi_;
+        caretAfter_ = true;
     }
     replaceSelection({}, EditKind::Other);
 }
@@ -1418,7 +1431,7 @@ void TextField::holdDragTo(float x) {
     const std::size_t at = place.byte;
     if (password_) return;  // everything stays selected
     std::size_t a = holdLo_, c = holdHi_;
-    if (detail::hasRightToLeft(stops())) {
+    if (mixed()) {
         // The word the finger is on: next to a change of direction the nearest stop can be the far
         // end of it.
         const auto [lo, hi] = wordAt(place);
@@ -1518,7 +1531,8 @@ void TextField::paintContent(Painter& p) {
         const float ox = std::round(origin.x * s);
         const float h = std::max(1.f, std::round(kCaretWidth * s));
         const float y = std::round((origin.y + lh) * s) - h;
-        detail::selectionBoxes(displayStops(), a, a + preedit_.size(), boxes_);
+        const auto& ds = displayStops();  // fills the cache read next
+        detail::selectionBoxes(ds, a, a + preedit_.size(), boxes_, displayCache_.mixed);
         for (const auto& b : boxes_) {
             const float x0 = ox + std::round(b.first * s), x1 = ox + std::round(b.second * s);
             if (x1 > x0) p.fillRect({x0 / s, y / s, (x1 - x0) / s, h / s}, col);

@@ -2,9 +2,10 @@
 // Moving a caret on screen over one row of caret stops, shared by TextField and TextEdit (not installed).
 //
 // A row is a line's stops, or a part of them that is shown as one row: the last stop is the row's end.
-// A cluster here is what lies between two stops next to each other. Where a row has text that reads
-// right to left, the functions go by where its clusters are; where it has none, and where the
-// provider does not say (CaretStop::before is NaN), the text's order is the order on screen.
+// A cluster here is what lies between two stops next to each other. The first stop's `before` and the last
+// one's `x` belong to clusters outside the row and are never read. In a mixed row (isMixed) the functions
+// go by where its clusters are; in another, and where the provider does not say (CaretStop::before is
+// NaN), the text's order is the order on screen.
 // None allocates (selectionBoxes: only in the vector it is given), and each takes time linear in the
 // row (selectionBoxes: and sorts its boxes when they are not in order already).
 #include <cstddef>
@@ -26,8 +27,13 @@ struct CaretPlace {
     bool after = false;
 };
 
-// Whether any of the row reads right to left, as far as its provider says.
-bool hasRightToLeft(std::span<const CaretStop> row);
+// Whether the row's clusters may not follow each other from left to right without a gap: some read right to
+// left, or a part of a line leaves out what stands between them. False where the provider does not say.
+bool isMixed(std::span<const CaretStop> row);
+
+// isMixed of the row, for a caller that keeps it: reading a long row for it at each call costs more than
+// the call itself. Unset, the function looks.
+using Mixed = std::optional<bool>;
 
 // The x of a place. A byte that is no stop is taken for the last stop before it.
 float placeX(std::span<const CaretStop> row, CaretPlace p);
@@ -38,16 +44,17 @@ float rowWidth(std::span<const CaretStop> row);
 // One cluster on from `from`, to the edge of it on that side; the place belongs to the cluster just
 // crossed, so typing goes on with its text. Clusters without width are crossed along with the next one
 // that has some, never alone. nullopt at the row's edge.
-std::optional<CaretPlace> moveVisually(std::span<const CaretStop> row, CaretPlace from, bool right);
+std::optional<CaretPlace> moveVisually(std::span<const CaretStop> row, CaretPlace from, bool right,
+                                       Mixed mixed = {});
 
 // Past the blanks on that side and the word after them (charClass), to its edge there; without a word, to
 // the row's edge. A word that a change of direction splits on screen is crossed one part at a time. The
 // row's bytes count in `text`. nullopt at the row's edge.
 std::optional<CaretPlace> moveWordVisually(std::span<const CaretStop> row, std::string_view text, CaretPlace from,
-                                           bool right);
+                                           bool right, Mixed mixed = {});
 
 // The place nearest to x, on the cluster x is over: its nearer edge.
-CaretPlace placeAt(std::span<const CaretStop> row, float x);
+CaretPlace placeAt(std::span<const CaretStop> row, float x, Mixed mixed = {});
 
 // The cluster x is over, by the index of its stop.
 std::optional<std::size_t> clusterAt(std::span<const CaretStop> row, float x);
@@ -55,9 +62,20 @@ std::optional<std::size_t> clusterAt(std::span<const CaretStop> row, float x);
 // Replaces `out` with the boxes, as [left, right), of the clusters from byte `from` to byte `to`:
 // merged where they touch, left to right. A byte that is no stop is taken for the last stop before it.
 void selectionBoxes(std::span<const CaretStop> row, std::size_t from, std::size_t to,
-                    std::vector<std::pair<float, float>>& out);
+                    std::vector<std::pair<float, float>>& out, Mixed mixed = {});
 
 // The outer edge, on that side, of the boxes of [from, to), as a place on the cluster there.
-CaretPlace selectionEdge(std::span<const CaretStop> row, std::size_t from, std::size_t to, bool right);
+CaretPlace selectionEdge(std::span<const CaretStop> row, std::size_t from, std::size_t to, bool right,
+                         Mixed mixed = {});
+
+// The caret after a removal. `removed` is the text's direction, from the row before it: directionOf. A
+// neighbour of the gap at `byte` that alone reads the same way takes the caret (true: the one before
+// it), so that typing goes on where the text was; else it keeps `side`. The answer is a
+// CaretPlace::after. `row` is the row after the removal.
+bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<bool> removed, bool side);
+
+// Whether the clusters from byte `from` to byte `to` read right to left. nullopt: some do and some do not.
+// Those without width count only when there are no others.
+std::optional<bool> directionOf(std::span<const CaretStop> row, std::size_t from, std::size_t to);
 
 }  // namespace wb::detail

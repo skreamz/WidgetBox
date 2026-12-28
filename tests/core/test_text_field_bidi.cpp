@@ -269,6 +269,122 @@ TEST_CASE("TextField bidi: Home, End, Backspace, Delete, undo and offsets keep t
     CHECK(info.selectionEnd == 4);
 }
 
+TEST_CASE("TextField bidi: after a removal the caret stands where the text was") {
+    const auto undo = [](BidiFix& f, std::string_view text, int cell) {
+        f.key(Key::Z, ctrl());
+        CHECK(f.tf.text() == bidiText(text));
+        CHECK(f.caretCell() == cell);
+        f.key(Key::Z, {.shift = true, .ctrl = true});
+    };
+    SUBCASE("Delete of the last letter before a word that reads the other way") {
+        BidiFix f("abcDEFGH");
+        f.tf.setTextDirection(TextDirection::LeftToRight);
+        f.key(Key::Home);
+        for (int i = 0; i < 3; ++i) f.key(Key::Right);
+        f.key(Key::Left);
+        CHECK(f.caretCell() == 2);
+        f.key(Key::Delete);
+        CHECK(f.caretCell() == 2);
+        undo(f, "abcDEFGH", 2);
+        CHECK(f.tf.text() == bidiText("abDEFGH"));
+        f.tf.setText(bidiText("abcDEFGH"));
+        f.click(2);
+        f.key(Key::Delete);
+        f.type("y");
+        CHECK(f.tf.text() == bidiText("abyDEFGH"));
+        CHECK(f.caretCell() == 3);
+    }
+    SUBCASE("Backspace of a blank after a word that reads the other way") {
+        BidiFix f("ABCDE fg");
+        f.tf.setTextDirection(TextDirection::LeftToRight);
+        f.click(6);
+        CHECK(f.caretCell() == 6);
+        f.key(Key::Backspace);
+        CHECK(f.tf.text() == bidiText("ABCDEfg"));
+        CHECK(f.caretCell() == 5);
+        undo(f, "ABCDE fg", 6);
+        f.click(5.2f);
+        f.type("y");
+        CHECK(f.tf.text() == bidiText("ABCDEyfg"));
+    }
+    SUBCASE("a letter selected with Shift, by Backspace, Delete and Cut") {
+        for (const int how : {0, 1, 2, 3}) {
+            CAPTURE(how);
+            BidiFix f("abxDEFGH");
+            f.tf.setTextDirection(TextDirection::LeftToRight);
+            f.click(2.8f);
+            CHECK(f.caretCell() == 3);
+            if (how < 3) f.key(Key::Left, shift());
+            if (how == 2) f.key(Key::X, ctrl());
+            else f.key(how == 1 ? Key::Delete : Key::Backspace);  // 3: without a selection
+            CHECK(f.tf.text() == bidiText("abDEFGH"));
+            CHECK(f.caretCell() == 2);
+            undo(f, "abxDEFGH", how < 3 ? 2 : 3);
+        }
+    }
+    SUBCASE("a selection at the end of a word that reads the other way") {
+        BidiFix f("ab CDEX fg");
+        f.tf.setSelection(9, 11);
+        REQUIRE(f.tf.selectedText() == bidiText("X"));
+        f.key(Key::Backspace);
+        CHECK(f.tf.text() == bidiText("ab CDE fg"));
+        CHECK(f.caretCell() == 3);
+        f.type("Y");
+        CHECK(f.tf.text() == bidiText("ab CDEY fg"));
+        CHECK(f.caretCell() == 3);
+    }
+}
+
+TEST_CASE("TextField bidi: typing after a removal shows where the caret stood") {
+    std::mt19937 rng(26);
+    constexpr std::string_view kLetters = "abcdABCD  ";
+    int turned = 0;
+    for (int round = 0; round < 1500; ++round) {
+        std::string s;
+        for (std::size_t i = 3 + rng() % 9; i > 0; --i) s += kLetters[rng() % kLetters.size()];
+        CAPTURE(s);
+        BidiFix f(s);
+        const TextDirection d = rng() % 2 == 0 ? TextDirection::LeftToRight : TextDirection::RightToLeft;
+        f.tf.setTextDirection(d);
+        const auto stopsNow = [&] {
+            wb::MonoTestFont font;
+            wb::TextOptions o;
+            o.direction = d;
+            return font.caretStopsFor(f.tf.text(), {"F"}, 14, 1, o);
+        };
+        f.click(static_cast<float>(rng() % 50) / 4);
+        if (rng() % 2 == 0)
+            for (std::size_t n = 1 + rng() % 3; n > 0; --n) f.key(rng() % 4 == 0 ? Key::Right : Key::Left, shift());
+        const std::string before = f.tf.text();
+        const std::string chosen(f.tf.selectedText());
+        const std::size_t at = f.tf.caret();
+        const bool back = rng() % 2 == 0;
+        f.key(back ? Key::Backspace : Key::Delete);
+        const std::string after = f.tf.text();
+        if (after == before) continue;
+        std::string gone = chosen;
+        if (gone.empty()) gone = before.substr(back ? f.tf.caret() : at, before.size() - after.size());
+        const bool latin = gone.find_first_of("abcd") != std::string::npos;
+        const bool hebrew = gone.find('\xD7') != std::string::npos;
+        if (latin == hebrew) continue;  // blanks alone, or both
+        const std::vector<wb::CaretStop> row = stopsNow();
+        const std::size_t byte = f.tf.caret();
+        const auto stop = std::ranges::find(row, byte, &wb::CaretStop::byte);
+        REQUIRE(stop != row.end());
+        const float caret = f.caretX();
+        f.type(latin ? "y" : "Y");
+        const std::vector<wb::CaretStop> typed = stopsNow();
+        const auto t = std::ranges::find(typed, byte, &wb::CaretStop::byte);
+        REQUIRE(t + 1 < typed.end());
+        const float left = std::min(t->x, (t + 1)->before);
+        // Beside a blank its own place can move with the letter typed: then neither side is right.
+        const auto here = [&](float x) { return std::fabs(x - left) < 0.01f; };
+        if (here(stop->x) || here(stop->before)) CHECK(here(caret));
+        if (std::fabs(stop->x - stop->before) > 1) ++turned;
+    }
+    CHECK(turned > 100);
+}
+
 TEST_CASE("TextField bidi: Backspace leaves the caret with the text it deletes from") {
     BidiFix f("ab ");
     f.tf.setTextDirection(TextDirection::LeftToRight);
@@ -540,6 +656,22 @@ TEST_CASE("TextField bidi: the glyphs stand under the caret's places, blanks at 
     f.tf.setText(bidiText("AB "));
     f.ctx.update(0);
     CHECK(glyphCells(f) == std::vector<int>{1, 2});
+}
+
+TEST_CASE("TextField bidi: a placeholder has its own direction") {
+    BidiFix f;
+    f.tf.setPlaceholder(bidiText("AB C."));
+    for (const TextDirection d : {TextDirection::Auto, TextDirection::LeftToRight, TextDirection::RightToLeft}) {
+        CAPTURE(static_cast<int>(d));
+        f.tf.setTextDirection(d);
+        f.tf.setText("");
+        f.ctx.update(0);
+        CHECK(glyphCells(f) == std::vector<int>{0, 1, 3, 4});  // ".C BA"
+    }
+    f.tf.setTextDirection(TextDirection::LeftToRight);
+    f.tf.setText(bidiText("AB C."));
+    f.ctx.update(0);
+    CHECK(glyphCells(f) == std::vector<int>{0, 2, 3, 4});  // "C BA."
 }
 
 TEST_CASE("TextField bidi: the direction can be set") {

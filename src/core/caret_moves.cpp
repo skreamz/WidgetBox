@@ -74,32 +74,38 @@ std::size_t beyond(std::span<const CaretStop> row, float x, bool right, bool nea
     return best;
 }
 
+bool orderOf(std::span<const CaretStop> row, Mixed mixed) { return mixed ? *mixed : isMixed(row); }
+
 constexpr auto kAny = [](std::size_t) { return true; };
 
 int classAt(std::string_view text, std::size_t byte) { return charClass(decodeUtf8(text, byte)); }
 
 }  // namespace
 
-bool hasRightToLeft(std::span<const CaretStop> row) {
+bool isMixed(std::span<const CaretStop> row) {
     if (!knowsDirection(row)) return false;
-    return std::ranges::any_of(row.first(row.size() - 1), &CaretStop::rtl);
+    for (std::size_t i = 0; i + 1 < row.size(); ++i)
+        if (row[i].rtl || (i > 0 && std::abs(row[i].before - row[i].x) > kNoWidth)) return true;
+    return false;
 }
 
 float placeX(std::span<const CaretStop> row, CaretPlace p) {
     if (row.empty()) return 0;
-    const CaretStop& s = row[indexAt(row, p.byte)];
-    return p.after && s.byte == p.byte ? beforeOf(s) : s.x;
+    const std::size_t i = indexAt(row, p.byte);
+    const CaretStop& s = row[i];
+    if (i == 0) return s.x;
+    return i + 1 == row.size() || (p.after && s.byte == p.byte) ? beforeOf(s) : s.x;
 }
 
 float rowWidth(std::span<const CaretStop> row) {
-    float w = 0;
-    for (const CaretStop& s : row) w = std::max({w, s.x, beforeOf(s)});
+    float w = row.size() == 1 ? row.front().x : 0;
+    for (std::size_t i = 0; i + 1 < row.size(); ++i) w = std::max({w, row[i].x, beforeOf(row[i + 1])});
     return w;
 }
 
-std::optional<CaretPlace> moveVisually(std::span<const CaretStop> row, CaretPlace from, bool right) {
+std::optional<CaretPlace> moveVisually(std::span<const CaretStop> row, CaretPlace from, bool right, Mixed mixed) {
     if (row.size() < 2) return std::nullopt;
-    if (!hasRightToLeft(row)) {
+    if (!orderOf(row, mixed)) {
         const bool known = knowsDirection(row);
         // Without the provider's word a cluster of no width may be one whose place it does not know.
         const auto crossed = [&](std::size_t i) { return !known || shows(row, i); };
@@ -119,14 +125,14 @@ std::optional<CaretPlace> moveVisually(std::span<const CaretStop> row, CaretPlac
 }
 
 std::optional<CaretPlace> moveWordVisually(std::span<const CaretStop> row, std::string_view text, CaretPlace from,
-                                           bool right) {
+                                           bool right, Mixed mixed) {
     if (row.size() < 2) return std::nullopt;
     const std::size_t last = row.size() - 1;
     const auto cls = [&](std::size_t i) { return classAt(text, row[i].byte); };
     const bool known = knowsDirection(row);
     // A mark that does not show belongs to no word and ends none.
     const auto passed = [&](std::size_t i, int c) { return (known && !shows(row, i)) || cls(i) == c; };
-    if (!hasRightToLeft(row)) {
+    if (!orderOf(row, mixed)) {
         const std::size_t start = indexAt(row, from.byte);
         // Cluster k on that side of the start, and the last one crossed.
         const std::size_t n = right ? last - start : start;
@@ -164,12 +170,13 @@ std::optional<CaretPlace> moveWordVisually(std::span<const CaretStop> row, std::
     return edgeOf(row, end == kNone ? first : end, right);
 }
 
-CaretPlace placeAt(std::span<const CaretStop> row, float x) {
+CaretPlace placeAt(std::span<const CaretStop> row, float x, Mixed mixed) {
     if (row.empty()) return {};
-    if (!hasRightToLeft(row)) {
+    if (!orderOf(row, mixed)) {
         std::size_t best = 0;
+        const auto edge = [&](std::size_t i) { return i > 0 && i + 1 == row.size() ? beforeOf(row[i]) : row[i].x; };
         for (std::size_t i = 1; i < row.size(); ++i)
-            if (std::abs(row[i].x - x) < std::abs(row[best].x - x)) best = i;
+            if (std::abs(edge(i) - x) < std::abs(edge(best) - x)) best = i;
         return {row[best].byte, false};
     }
     std::size_t best = kNone;
@@ -196,12 +203,12 @@ std::optional<std::size_t> clusterAt(std::span<const CaretStop> row, float x) {
 }
 
 void selectionBoxes(std::span<const CaretStop> row, std::size_t from, std::size_t to,
-                    std::vector<std::pair<float, float>>& out) {
+                    std::vector<std::pair<float, float>>& out, Mixed mixed) {
     out.clear();
     if (row.empty()) return;
     const std::size_t first = indexAt(row, from), end = indexAt(row, to);
     if (first >= end) return;
-    if (!hasRightToLeft(row)) {
+    if (!orderOf(row, mixed)) {
         const auto [lo, hi] = std::minmax({row[first].x, beforeOf(row[end])});
         if (hi > lo) out.emplace_back(lo, hi);
         return;
@@ -227,14 +234,39 @@ void selectionBoxes(std::span<const CaretStop> row, std::size_t from, std::size_
     if (!out.empty()) out.resize(n + 1);
 }
 
-CaretPlace selectionEdge(std::span<const CaretStop> row, std::size_t from, std::size_t to, bool right) {
-    const CaretPlace byText = right ? CaretPlace{to, true} : CaretPlace{from, false};
-    if (!hasRightToLeft(row)) return byText;
+CaretPlace selectionEdge(std::span<const CaretStop> row, std::size_t from, std::size_t to, bool right,
+                         Mixed mixed) {
+    if (row.empty()) return {};
     const std::size_t first = indexAt(row, from), end = indexAt(row, to);
+    const CaretPlace byText = right ? CaretPlace{row[end].byte, true} : CaretPlace{row[first].byte, false};
+    if (!orderOf(row, mixed)) return byText;
     const float outside = std::copysign(std::numeric_limits<float>::infinity(), right ? -1.f : 1.f);
     const std::size_t i =
         beyond(row, outside, right, false, [&](std::size_t k) { return k >= first && k < end; });
     return i == kNone ? byText : edgeOf(row, i, right);
+}
+
+bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<bool> removed, bool side) {
+    if (!removed || row.size() < 2 || !knowsDirection(row)) return side;
+    const std::size_t i = indexAt(row, byte);
+    if (i == 0 || i + 1 == row.size()) return i > 0;  // one edge there: the neighbour's
+    const bool before = row[i - 1].rtl == *removed, after = row[i].rtl == *removed;
+    return before == after ? side : before;
+}
+
+std::optional<bool> directionOf(std::span<const CaretStop> row, std::size_t from, std::size_t to) {
+    if (row.empty() || !knowsDirection(row)) return false;
+    const std::size_t first = indexAt(row, from), end = indexAt(row, to);
+    for (const bool all : {false, true}) {
+        std::optional<bool> found;
+        for (std::size_t i = first; i < end; ++i) {
+            if (!all && !shows(row, i)) continue;
+            if (found && *found != row[i].rtl) return std::nullopt;
+            found = row[i].rtl;
+        }
+        if (found) return found;
+    }
+    return std::nullopt;
 }
 
 }  // namespace wb::detail

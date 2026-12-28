@@ -21,7 +21,8 @@
 using wb::CaretStop;
 using wb::TextDirection;
 using wb::detail::CaretPlace;
-using wb::detail::hasRightToLeft;
+using wb::detail::clusterAt;
+using wb::detail::isMixed;
 using wb::detail::moveVisually;
 using wb::detail::moveWordVisually;
 using wb::detail::placeAt;
@@ -134,7 +135,7 @@ TEST_CASE("caret moves: Right crosses every cluster once and Left goes back the 
 
 TEST_CASE("caret moves: the caret belongs to the cluster it crossed") {
     forRandomRows([](const std::string&, const std::vector<CaretStop>& row, std::mt19937&) {
-        if (!hasRightToLeft(row)) return;
+        if (!isMixed(row)) return;
         for (const Cell& c : cellsOf(row)) {
             const std::size_t i = c.index;
             for (const bool right : {false, true}) {
@@ -155,7 +156,7 @@ TEST_CASE("caret moves: a click goes to the nearer edge of the cluster under it"
             const CaretPlace l = placeAt(row, c.left + 0.25f * w), r = placeAt(row, c.left + 0.75f * w);
             CHECK(std::fabs(placeX(row, l) - c.left) < 1e-3f);
             CHECK(std::fabs(placeX(row, r) - c.right) < 1e-3f);
-            if (hasRightToLeft(row)) {  // on that cluster, not on its neighbour
+            if (isMixed(row)) {  // on that cluster, not on its neighbour
                 CHECK(l.byte == row[c.index + (row[c.index].rtl ? 1 : 0)].byte);
                 CHECK(r.byte == row[c.index + (row[c.index].rtl ? 0 : 1)].byte);
             }
@@ -191,8 +192,9 @@ TEST_CASE("caret moves: selection boxes cover the selected clusters and nothing 
             if (i > 0) CHECK(boxes[i].first > boxes[i - 1].second + 1e-3f);  // merged, left to right
         }
         if (boxes.empty()) return;
-        CHECK(std::fabs(placeX(row, selectionEdge(row, row[lo].byte, row[hi].byte, false)) - boxes.front().first) < 1e-3f);
-        CHECK(std::fabs(placeX(row, selectionEdge(row, row[lo].byte, row[hi].byte, true)) - boxes.back().second) < 1e-3f);
+        const auto edge = [&](bool right) { return placeX(row, selectionEdge(row, row[lo].byte, row[hi].byte, right)); };
+        CHECK(std::fabs(edge(false) - boxes.front().first) < 1e-3f);
+        CHECK(std::fabs(edge(true) - boxes.back().second) < 1e-3f);
     });
 }
 
@@ -271,7 +273,7 @@ TEST_CASE("caret moves: a mark without width is crossed with its neighbour") {
 TEST_CASE("caret moves: a provider that does not know directions keeps the text's order") {
     // Right-to-left cells from a provider of x alone; the last cluster has no width.
     const std::vector<CaretStop> row{{0, 18}, {1, 12}, {2, 6}, {3, 6}};
-    CHECK_FALSE(hasRightToLeft(row));
+    CHECK_FALSE(isMixed(row));
     std::optional<CaretPlace> p = moveVisually(row, {1, false}, true);
     REQUIRE(p.has_value());
     CHECK(p->byte == 2);
@@ -287,6 +289,106 @@ TEST_CASE("caret moves: a provider that does not know directions keeps the text'
     Boxes boxes;
     selectionBoxes(row, 0, 2, boxes);
     CHECK(boxes == Boxes{{6, 18}});
+}
+
+TEST_CASE("caret moves: a row cut out of a line does not read the edges outside it") {
+    // The clusters of [2, 6) alone: [10, 30) leftwards, and [10, 20).
+    const std::vector<CaretStop> a{{2, 30, 10, true}, {4, 20, 20, true}, {6, 90, 10, false}};
+    CHECK(placeX(a, {2, false}) == 30);
+    CHECK(placeX(a, {2, true}) == 30);
+    CHECK(placeX(a, {6, false}) == 10);
+    CHECK(placeX(a, {6, true}) == 10);
+    CHECK(rowWidth(a) == 30);
+    const std::vector<CaretStop> b{{0, 0, 70, false}, {1, 10, 10, false}, {2, 50, 20, true}};
+    CHECK_FALSE(isMixed(b));
+    CHECK(placeX(b, {2, false}) == 20);
+    CHECK(rowWidth(b) == 20);
+    CHECK(placeAt(b, 18).byte == 2);
+    CHECK(placeAt(b, 45).byte == 2);
+    // Two parts with other text between them.
+    const std::vector<CaretStop> c{{0, 0, 0, false}, {1, 40, 10, false}, {2, 50, 50, false}};
+    CHECK(isMixed(c));
+    CHECK(placeX(c, placeAt(c, 9)) == 10);
+    CHECK(placeX(c, placeAt(c, 38)) == 40);
+    Boxes boxes;
+    selectionBoxes(c, 0, 2, boxes);
+    CHECK(boxes == Boxes{{0, 10}, {40, 50}});
+    // A selection that goes on outside the row ends at its edges.
+    CHECK(selectionEdge(b, 0, 9, true).byte == 2);
+    CHECK(selectionEdge(a, 0, 9, false).byte == 6);
+}
+
+TEST_CASE("caret moves: rows cut anywhere out of random lines") {
+    Boxes boxes;
+    std::mt19937 cuts(5);
+    forRandomRows([&](const std::string& text, const std::vector<CaretStop>& line, std::mt19937&) {
+        const std::size_t p = cuts() % line.size(), q = cuts() % line.size();
+        std::vector<CaretStop> row(line.begin() + static_cast<std::ptrdiff_t>(std::min(p, q)),
+                                   line.begin() + static_cast<std::ptrdiff_t>(std::max(p, q)) + 1);
+        const std::vector<Cell> cells = cellsOf(row);
+        row.front().before = -1000;  // whatever stands outside
+        row.back().x = 1000;
+        if (cells.empty()) return;
+        float widest = 0;  // a mark's own place counts: the caret can stand there
+        for (std::size_t i = 0; i + 1 < row.size(); ++i) widest = std::max({widest, row[i].x, row[i + 1].before});
+        CHECK(rowWidth(row) == widest);
+        for (const bool right : {true, false}) {
+            // One press for each cluster, in their order on screen, to its far edge.
+            CaretPlace at = placeAt(row, right ? -500.f : 500.f);
+            CHECK(std::fabs(placeX(row, at) - (right ? cells.front().left : cells.back().right)) < 1e-3f);
+            for (std::size_t k = 0; k < cells.size(); ++k) {
+                const Cell& c = cells[right ? k : cells.size() - 1 - k];
+                const std::optional<CaretPlace> to = moveVisually(row, at, right);
+                REQUIRE(to.has_value());
+                CHECK(std::fabs(placeX(row, *to) - (right ? c.right : c.left)) < 1e-3f);
+                const std::optional<CaretPlace> word = moveWordVisually(row, text, at, right);
+                REQUIRE(word.has_value());
+                CHECK((right ? placeX(row, *word) >= placeX(row, *to) - 1e-3f
+                             : placeX(row, *word) <= placeX(row, *to) + 1e-3f));
+                at = *to;
+            }
+            CHECK_FALSE(moveVisually(row, at, right).has_value());
+        }
+        for (const Cell& c : cells) {
+            const float w = c.right - c.left;
+            CHECK(std::fabs(placeX(row, placeAt(row, c.left + 0.25f * w)) - c.left) < 1e-3f);
+            CHECK(std::fabs(placeX(row, placeAt(row, c.left + 0.75f * w)) - c.right) < 1e-3f);
+            CHECK(clusterAt(row, c.left + 0.5f * w) == std::optional<std::size_t>{c.index});
+        }
+        const std::size_t a = cuts() % row.size(), b = cuts() % row.size();
+        const std::size_t lo = std::min(a, b), hi = std::max(a, b);
+        selectionBoxes(row, row[lo].byte, row[hi].byte, boxes);
+        float sum = 0, want = 0;
+        for (const auto& [l, r] : boxes) sum += r - l;
+        for (const Cell& c : cells)
+            if (c.index >= lo && c.index < hi) {
+                want += c.right - c.left;
+                const float mid = (c.left + c.right) / 2;
+                CHECK(std::ranges::any_of(boxes, [&](const auto& x) { return x.first < mid && mid < x.second; }));
+            }
+        CHECK(std::fabs(sum - want) < 1e-2f);
+        if (boxes.empty()) return;
+        const auto edge = [&](bool right) { return placeX(row, selectionEdge(row, row[lo].byte, row[hi].byte, right)); };
+        CHECK(std::fabs(edge(false) - boxes.front().first) < 1e-3f);
+        CHECK(std::fabs(edge(true) - boxes.back().second) < 1e-3f);
+    });
+}
+
+TEST_CASE("caret moves: the side after a removal") {
+    using wb::detail::directionOf;
+    using wb::detail::sideAfterRemoval;
+    const std::string text = bidiText("abCD");
+    const std::vector<CaretStop> row = stopsOf(text, TextDirection::LeftToRight);
+    CHECK(directionOf(row, 0, 2) == std::optional<bool>{false});
+    CHECK(directionOf(row, 2, 6) == std::optional<bool>{true});
+    CHECK_FALSE(directionOf(row, 1, 4).has_value());
+    for (const bool side : {false, true}) {
+        CHECK(sideAfterRemoval(row, 2, false, side));
+        CHECK_FALSE(sideAfterRemoval(row, 2, true, side));
+        CHECK(sideAfterRemoval(row, 2, std::nullopt, side) == side);
+        CHECK(sideAfterRemoval(row, 1, false, side) == side);  // both read that way
+        CHECK(sideAfterRemoval(row, 1, true, side) == side);   // neither does
+    }
 }
 
 TEST_CASE("caret moves: rows with nothing in them") {

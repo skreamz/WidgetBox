@@ -788,6 +788,7 @@ TEST_CASE("DateField: the text field is read with the DateField's name") {
     wb::TextField& text = df.textField();
     const auto name = [&] { return describe(text).name; };
     REQUIRE(name() == "Date");
+    CHECK(text.textDirection() == wb::TextDirection::LeftToRight);
 
     SUBCASE("a label link") {
         df.setLabeledBy(&title);

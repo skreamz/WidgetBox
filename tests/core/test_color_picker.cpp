@@ -255,6 +255,7 @@ TEST_CASE("a ColorPicker is a Generic widget with a preview and checker parts") 
     CHECK(f.rec.silent());
     REQUIRE(hexField(f.picker));
     CHECK(hexField(f.picker)->text() == "#FF8000FF");
+    CHECK(hexField(f.picker)->textDirection() == wb::TextDirection::LeftToRight);
     f.picker.setAlphaEnabled(false);
     f.ctx.update(0);
     CHECK(hexField(f.picker)->text() == "#FF8000");
