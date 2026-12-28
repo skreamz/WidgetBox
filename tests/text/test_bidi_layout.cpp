@@ -20,9 +20,12 @@
 #include <vector>
 
 #include "bidi_support.hpp"
+#include "mnemonic_lines.hpp"
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/text.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
@@ -733,5 +736,67 @@ TEST_CASE("a text field's arrows and glyphs follow real fonts, with letter spaci
         const float blank = press(wb::Key::Right);
         CHECK(blank > 2);
         CHECK(std::fabs(leftmost() - before - blank) <= 1.5f);
+    }
+}
+
+TEST_CASE("a mnemonic's line is as wide as its letter and under it, with letter spacing") {
+    wb::Context ctx;
+    auto& fs = wb::text::install(ctx);
+    fs.addFont("Inter", wb::test::hebrewFont());
+    ctx.setAppleModifiers(false);
+    auto& win = ctx.createWindow({.size = {9000, 100}});
+    auto& bar = win.root().add<wb::Column>().add<wb::MenuBar>();
+    struct Title {
+        std::string text;
+        std::size_t at, length;
+    };
+    std::vector<Title> titles;
+    // Every letter of each label in turn.
+    for (const char* label : {"open", "ABC", "ab CDE", "ABC def", "ab CD ef GH", "AB cd EF gh", "A 12 b", "a 1 B"}) {
+        const std::string text = bidiText(label);
+        for (std::size_t i = 0; i < text.size();) {
+            const std::size_t next = wb::detail::nextGrapheme(text, i);
+            if (text[i] != ' ') {
+                bar.addMenu(text.substr(0, i) + "&" + text.substr(i));
+                titles.push_back({text, i, next - i});
+            }
+            i = next;
+        }
+    }
+    for (const float spacing : {0.f, 3.f, -1.f}) {
+        CAPTURE(spacing);
+        std::vector<wb::MenuBarItem*> items;
+        for (const auto& c : bar.children())
+            if (auto* it = dynamic_cast<wb::MenuBarItem*>(c.get())) items.push_back(it);
+        REQUIRE(items.size() == titles.size());
+        for (wb::MenuBarItem* it : items) it->setStylePatch(wb::StylePatch{.letterSpacing = spacing});
+        ctx.update(0);
+        if (!bar.mnemonicsShown()) {
+            ctx.queueEvent(win.id(), wb::KeyEvent{wb::Key::F10, true, false, {}});
+            ctx.queueEvent(win.id(), wb::KeyEvent{wb::Key::F10, false, false, {}});
+            ctx.update(0);
+        }
+        REQUIRE(bar.mnemonicsShown());
+        const auto lines =
+            wb::test::mnemonicLines(ctx.paintWindow(win), items[0]->style().foreground);
+        REQUIRE(lines.size() == items.size());
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            const Title& t = titles[i];
+            CAPTURE(t.text);
+            CAPTURE(t.at);
+            const float size = items[i]->style().fontSize;
+            const std::string letter = t.text.substr(t.at, t.length);
+            // Where the letter's glyph is, less its place in the room of the letter alone.
+            const auto run = fs.shapeFor(t.text, {"Inter"}, size, 1, {.letterSpacing = spacing});
+            const auto alone = fs.shapeFor(letter, {"Inter"}, size, 1, {});
+            const auto k = static_cast<std::size_t>(std::ranges::find(run.clusters, t.at) - run.clusters.begin());
+            REQUIRE(k < run.dst.size());
+            const float left = items[i]->bounds().x + items[i]->style().padding.left;
+            CHECK(std::fabs(lines[i].x - (left + run.dst[k].x - alone.dst[0].x)) <= 1.01f);
+            float advance = 0;
+            for (const auto& g : fs.shapeLine(t.text, "Inter", size, 1))
+                if (g.cluster == t.at) advance += g.advance;
+            CHECK(lines[i].w == doctest::Approx(advance).epsilon(0.02));
+        }
     }
 }

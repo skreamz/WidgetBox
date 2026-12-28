@@ -9,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include "bidi_support.hpp"
+#include "mnemonic_lines.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
@@ -1179,4 +1181,27 @@ TEST_CASE("a press dragged into a submenu activates its item") {
     CHECK_FALSE(go.isOpen());
     CHECK_FALSE(more.isOpen());
     CHECK(f.tf.hasFocus());
+}
+
+TEST_CASE("a title's mnemonic is underlined where a right-to-left or mixed title shows it") {
+    struct Case {
+        const char* title;
+        int cell;  // from the title's left edge
+    };
+    for (const Case& c : {Case{"&file", 0}, Case{"f&ile", 1}, Case{"&ABC", 2}, Case{"A&BC", 1}, Case{"ABC &pdf", 0},
+                          Case{"&ABC pdf", 6}, Case{"ab &CDE", 5}}) {
+        CAPTURE(c.title);
+        Fixture f;
+        f.bar.addMenu(wb::test::bidiText(c.title));
+        f.ctx.update(0);
+        key(f.ctx, f.win, wb::Key::F10);
+        REQUIRE(f.bar.mnemonicsShown());
+        const wb::MenuBarItem& title = *f.titles()[0];
+        const auto lines = wb::test::mnemonicLines(f.ctx.paintWindow(f.win), title.style().foreground);
+        REQUIRE(lines.size() == 1);
+        const float cell = 0.6f * title.style().fontSize;
+        const float left = title.bounds().x + title.style().padding.left;
+        CHECK(lines[0].x == doctest::Approx(left + cell * static_cast<float>(c.cell)));
+        CHECK(lines[0].w == doctest::Approx(cell));
+    }
 }
