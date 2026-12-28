@@ -93,6 +93,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/flow_grid.cpp
   src/core/table_header.cpp
   src/core/drag_drop.cpp
+  src/core/caret_moves.cpp
   src/core/text_field.cpp
   src/core/input_gate.cpp
   src/core/touch_selection.cpp

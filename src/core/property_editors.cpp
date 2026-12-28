@@ -677,6 +677,7 @@ public:
     explicit PropertyPathEditor(PropertyEditorContext& ctx) : ctx_(ctx) {
         setSpacing(4);
         field_ = &add<PropertyTextField>(ctx);
+        field_->setTextDirection(TextDirection::LeftToRight);  // a path, whatever its folders are called
         field_->layout().stretch = 1;
         field_->layout().preferred.w = 0;
         browse_ = &add<Button>("\u2026");

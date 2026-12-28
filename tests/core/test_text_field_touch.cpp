@@ -782,13 +782,13 @@ TEST_CASE("in lollipop mode a hold that focuses the field selects instead of dra
 }
 
 namespace {
-// MonoTestFont with every stop mirrored: x runs right to left, as in right-to-left text.
+// MonoTestFont with every cell mirrored: the text reads from the right.
 struct MirroredFont : wb::MonoTestFont {
     std::vector<wb::CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                           float scale) override {
         std::vector<wb::CaretStop> out = wb::MonoTestFont::caretStops(utf8, family, size, scale);
         const float w = out.empty() ? 0.f : out.back().x;
-        for (wb::CaretStop& st : out) st.x = w - st.x;
+        for (wb::CaretStop& st : out) st = {st.byte, w - st.x, w - st.x, true};
         return out;
     }
 };

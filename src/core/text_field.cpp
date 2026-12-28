@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "caret_moves.hpp"
 #include "input_gate.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -30,13 +31,9 @@ constexpr std::size_t kNoCaret = static_cast<std::size_t>(-1);  // touchDownCare
 constexpr std::string_view kBullet = "\u2022";  // a password field's mask, one per caret stop
 constexpr std::array<std::string_view, 2> kParts{"selection", "placeholder"};
 
-// The options the field's one line is measured, shaped and hit-tested with: the style's letter
-// spacing (NaN or an infinity as 0). A single line has no line pitch, so lineHeight does not apply.
-TextOptions lineOptions(const Style& s) {
-    TextOptions o;
-    o.letterSpacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
-    return o;
-}
+// The style's letter spacing for the field's one line (NaN or an infinity as 0). A single line has no
+// line pitch, so lineHeight does not apply.
+float spacingOf(const Style& s) { return std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f; }
 
 std::vector<CaretStop> codePointStops(std::string_view s) {
     std::vector<CaretStop> out;
@@ -48,11 +45,22 @@ std::vector<CaretStop> codePointStops(std::string_view s) {
     return out;
 }
 
-// The x of the last stop at or before byte.
-float xAtOrBefore(const std::vector<CaretStop>& stops, std::size_t byte) {
+// The last stop at or before byte.
+const CaretStop& stopAtOrBefore(const std::vector<CaretStop>& stops, std::size_t byte) {
     auto it = std::upper_bound(stops.begin(), stops.end(), byte,
                                [](std::size_t b, const CaretStop& st) { return b < st.byte; });
-    return it == stops.begin() ? stops.front().x : std::prev(it)->x;
+    return it == stops.begin() ? stops.front() : *std::prev(it);
+}
+
+// How far right the glyphs of `text` go to stand under its stops: detail::trailingBlankRoom. A provider
+// that ignores letter spacing (its glyphs then end elsewhere than the spacing says) gets it without.
+float glyphShift(std::string_view text, const std::vector<CaretStop>& stops, const GlyphRun& run, TextOptions o) {
+    const float room = detail::trailingBlankRoom(text, stops, o);
+    if (room == 0 || o.letterSpacing == 0) return room;
+    o.letterSpacing = 0;
+    const float unspaced = detail::trailingBlankRoom(text, stops, o);
+    const float shown = detail::rowWidth(stops) - run.size.w;
+    return std::abs(shown - unspaced) < std::abs(shown - room) ? unspaced : room;
 }
 
 // r (w's frame) in window layout units: the box of its mapped corners.
@@ -72,10 +80,19 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     Rect endRect(bool caretEnd) const override {
         const Rect c = f.contentBox();
         const float lh = f.lineHeight();
-        const float x = c.x - f.scrollX_ + f.stopX(caretEnd ? f.caret_ : f.anchor_);
+        const float x = c.x - f.scrollX_ + detail::placeX(f.stops(), f.endPlace(caretEnd));
         return toWindow(f, {x, c.y + (c.h - lh) * 0.5f, kCaretWidth, lh});
     }
     Rect visibleTextBox() const override { return toWindow(f, f.contentBox().intersect(f.visibleBounds())); }
+    std::optional<Rect> selectionBounds() const override {
+        if (!detail::hasRightToLeft(f.stops())) return std::nullopt;  // the ends say it
+        const auto& boxes = f.selectedBoxes();
+        if (boxes.empty()) return std::nullopt;
+        const Rect c = f.contentBox();
+        const float lh = f.lineHeight();
+        return toWindow(f, {c.x - f.scrollX_ + boxes.front().first, c.y + (c.h - lh) * 0.5f,
+                            boxes.back().second - boxes.front().first, lh});
+    }
     bool hasSelection() const override { return f.anchor_ != f.caret_; }
     bool selectionIsAll() const override {
         // Empty text has nothing more to select.
@@ -86,13 +103,14 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override {
         const std::optional<Vec2> local = f.mapFromWindow(windowPoint);
         if (!local) return false;
-        std::size_t to = f.stopAtX(local->x);
+        const detail::CaretPlace place = f.placeAtX(local->x);
         if (caretOnly || f.anchor_ == f.caret_) {
-            if (to == f.caret_ && f.anchor_ == f.caret_) return false;
-            const bool moved = to != f.caret_;
-            f.moveCaret(to, false);
+            const bool moved = !f.samePlace(place, f.caretPlace());
+            if (!moved && f.anchor_ == f.caret_) return false;
+            f.moveCaret(place, false);
             return moved;
         }
+        std::size_t to = place.byte;
         // The ends never cross: the moving end keeps at least one stop from the other.
         std::size_t& end = caretEnd ? f.caret_ : f.anchor_;
         const std::size_t other = caretEnd ? f.anchor_ : f.caret_;
@@ -102,8 +120,9 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
         else to = std::min<std::size_t>(to, s[oi > 0 ? oi - 1 : 0].byte);
         if (to == end) return false;
         end = to;
+        if (caretEnd) f.caretAfter_ = f.endPlace(true).after;
         f.lastEdit_ = EditKind::Idle;
-        f.ensureVisible(f.stopX(end));  // the moving end stays in view
+        f.ensureVisible(detail::placeX(f.stops(), f.endPlace(caretEnd)));  // the moving end stays in view
         f.restartBlink();
         f.invalidatePaint();
         return true;
@@ -163,6 +182,7 @@ TextField& TextField::setText(std::string text) {
     text_ = detail::singleLineText(text);
     ++textRevision_;
     caret_ = anchor_ = text_.size();
+    caretAfter_ = true;
     undo_.clear();
     redo_.clear();
     lastEdit_ = EditKind::Idle;
@@ -180,6 +200,16 @@ TextField& TextField::setPassword(bool on) {
     ensureCaretVisible();
     invalidatePaint();
     refreshTextInput();  // a focused field switches the platform's keyboard now
+    return *this;
+}
+
+TextField& TextField::setTextDirection(TextDirection d) {
+    if (d == direction_) return *this;
+    direction_ = d;
+    cache_.valid = false;
+    displayCache_.valid = false;
+    ensureCaretVisible();
+    invalidatePaint();
     return *this;
 }
 
@@ -293,9 +323,10 @@ TextField& TextField::setSelection(std::size_t anchor, std::size_t caret) {
     return *this;
 }
 
-void TextField::select(std::size_t anchor, std::size_t caret) {
+void TextField::select(std::size_t anchor, std::size_t caret, bool after) {
     anchor_ = snapBack(anchor);
     caret_ = snapBack(caret);
+    caretAfter_ = after;
     lastEdit_ = EditKind::Idle;
     ensureCaretVisible();
     restartBlink();
@@ -324,30 +355,40 @@ float TextField::lineHeight() const {
 
 Rect TextField::contentBox() const { return bounds().inset(style().padding).inset(reservedInsets()); }
 
+TextOptions TextField::lineOptions() const {
+    TextOptions o;
+    o.letterSpacing = spacingOf(style());
+    o.direction = password_ ? TextDirection::LeftToRight : direction_;
+    return o;
+}
+
 void TextField::computeStops(std::vector<CaretStop>& out, std::string_view shown) const {
     Context* ctx = context();
     const FontKey font = detail::fontKeyOf(*this);
     const float size = style().fontSize, sc = scale();
-    const TextOptions o = lineOptions(style());
+    const TextOptions o = lineOptions();
     out = ctx ? ctx->fonts().caretStopsFor(shown, font, size, sc, o) : codePointStops(shown);
     // A provider that breaks the contract (no stop at 0 or at the end) falls back to code points.
     if (out.empty() || out.front().byte != 0 || out.back().byte != shown.size()) out = codePointStops(shown);
     if (!password_) return;
-    // One bullet per cluster: stop i of the text is at the x of the masked string's stop before
-    // bullet i (its byte kBullet.size() * i).
+    // One bullet per cluster: stop i of the text is where the masked string's stop before bullet i
+    // (its byte kBullet.size() * i) is, whichever way the hidden text reads.
     std::string masked;
     masked.reserve(kBullet.size() * (out.size() - 1));
     for (std::size_t i = 1; i < out.size(); ++i) masked += kBullet;
     std::vector<CaretStop> ms = ctx ? ctx->fonts().caretStopsFor(masked, font, size, sc, o) : codePointStops(masked);
     if (ms.empty() || ms.front().byte != 0 || ms.back().byte != masked.size()) ms = codePointStops(masked);
-    for (std::size_t i = 0; i < out.size(); ++i) out[i].x = xAtOrBefore(ms, kBullet.size() * i);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const CaretStop& m = stopAtOrBefore(ms, kBullet.size() * i);
+        out[i] = {out[i].byte, m.x, m.before, m.rtl};
+    }
 }
 
 const std::vector<CaretStop>& TextField::stops() const {
     Context* ctx = context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
     const FontKey font = detail::fontKeyOf(*this);
-    const float size = style().fontSize, sc = scale(), spacing = lineOptions(style()).letterSpacing;
+    const float size = style().fontSize, sc = scale(), spacing = spacingOf(style());
     StopCache& c = cache_;
     if (c.valid && c.provider == provider && c.textRevision == textRevision_ && c.family == font.family &&
         c.weight == font.weight && c.italic == font.italic && c.letterSpacing == spacing && c.size == size &&
@@ -381,7 +422,7 @@ const std::vector<CaretStop>& TextField::displayStops() const {
     Context* ctx = context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
     const FontKey font = detail::fontKeyOf(*this);
-    const float size = style().fontSize, sc = scale(), spacing = lineOptions(style()).letterSpacing;
+    const float size = style().fontSize, sc = scale(), spacing = spacingOf(style());
     std::string shown = displayText();
     DisplayCache& c = displayCache_;
     if (c.valid && c.provider == provider && c.text == shown && c.family == font.family &&
@@ -412,8 +453,25 @@ std::string TextField::paintedText() const {
 }
 
 float TextField::caretDisplayX() const {
-    if (preedit_.empty()) return stopX(caret_);
-    return xAtOrBefore(displayStops(), std::min(anchor_, caret_) + preeditCursor_);
+    if (preedit_.empty()) return detail::placeX(stops(), caretPlace());
+    return detail::placeX(displayStops(), {std::min(anchor_, caret_) + preeditCursor_, preeditCursor_ > 0});
+}
+
+detail::CaretPlace TextField::caretPlace() const { return {caret_, caretAfter_}; }
+
+detail::CaretPlace TextField::endPlace(bool caretEnd) const {
+    if (anchor_ == caret_) return caretPlace();
+    const std::size_t end = caretEnd ? caret_ : anchor_;
+    return {end, end == std::max(anchor_, caret_)};
+}
+
+bool TextField::samePlace(detail::CaretPlace a, detail::CaretPlace b) const {
+    return a.byte == b.byte && detail::placeX(stops(), a) == detail::placeX(stops(), b);
+}
+
+const std::vector<std::pair<float, float>>& TextField::selectedBoxes() const {
+    detail::selectionBoxes(stops(), std::min(anchor_, caret_), std::max(anchor_, caret_), boxes_);
+    return boxes_;
 }
 
 void TextField::abandonComposition() {
@@ -444,8 +502,6 @@ std::size_t TextField::stopIndex(std::size_t byte) const {
     return it == s.begin() ? 0 : static_cast<std::size_t>(it - s.begin()) - 1;
 }
 
-float TextField::stopX(std::size_t byte) const { return stops()[stopIndex(byte)].x; }
-
 std::size_t TextField::snapBack(std::size_t byte) const {
     return stops()[stopIndex(std::min(byte, text_.size()))].byte;
 }
@@ -456,13 +512,8 @@ std::size_t TextField::snapForward(std::size_t byte) const {
     return text_.size();
 }
 
-std::size_t TextField::stopAtX(float x) const {
-    const float rel = x - (contentBox().x - scrollX_);
-    const auto& s = stops();
-    std::size_t best = 0;
-    for (std::size_t i = 1; i < s.size(); ++i)
-        if (std::abs(s[i].x - rel) < std::abs(s[best].x - rel)) best = i;
-    return s[best].byte;
+detail::CaretPlace TextField::placeAtX(float x) const {
+    return detail::placeAt(stops(), x - (contentBox().x - scrollX_));
 }
 
 std::size_t TextField::wordLeft(std::size_t byte) const {
@@ -498,17 +549,17 @@ std::size_t TextField::wordRight(std::size_t byte) const {
     return s[i].byte;
 }
 
-// The run of one class around the cluster after `byte` (the one before it at the end).
-void TextField::selectWordAt(std::size_t byte) {
+void TextField::selectWordAt(detail::CaretPlace p) {
     if (password_) {  // the words stay hidden: a double click selects all
         selectAll();
         return;
     }
-    const auto [lo, hi] = wordAt(byte);
-    setSelection(lo, hi);
+    const auto [lo, hi] = wordAt(p);
+    hideTouchSelection();
+    select(lo, hi, true);
 }
 
-std::pair<std::size_t, std::size_t> TextField::wordAt(std::size_t byte) const {
+std::pair<std::size_t, std::size_t> TextField::wordAt(detail::CaretPlace p) const {
     const auto& s = stops();
     if (s.size() < 2) return {0, 0};
     auto cls = [&](std::size_t i) {
@@ -516,8 +567,8 @@ std::pair<std::size_t, std::size_t> TextField::wordAt(std::size_t byte) const {
         return detail::charClass(detail::decodeUtf8(text_, at));
     };
     const std::size_t last = s.size() - 1;
-    std::size_t k = stopIndex(byte);
-    if (k == last) --k;
+    std::size_t k = stopIndex(p.byte);
+    if (k == last || (p.after && k > 0)) --k;
     const int c = cls(k);
     std::size_t lo = k, hi = k + 1;
     while (lo > 0 && cls(lo - 1) == c) --lo;
@@ -535,8 +586,7 @@ void TextField::ensureVisible(float x) {
         scrollX_ = 0;
         return;
     }
-    float widest = 0;
-    for (const CaretStop& s : displayStops()) widest = std::max(widest, s.x);
+    const float widest = detail::rowWidth(displayStops());
     if (x - scrollX_ > c.w - kCaretWidth) scrollX_ = x - (c.w - kCaretWidth);
     if (x - scrollX_ < 0) scrollX_ = x;
     scrollX_ = std::clamp(scrollX_, 0.f, std::max(0.f, widest + kCaretWidth - c.w));
@@ -559,9 +609,10 @@ void TextField::arrange(Rect r) {
 
 // --- Editing ----------------------------------------------------------------------------------
 
-void TextField::moveCaret(std::size_t to, bool extend) {
-    caret_ = to;
-    if (!extend) anchor_ = to;
+void TextField::moveCaret(detail::CaretPlace to, bool extend) {
+    caret_ = to.byte;
+    caretAfter_ = to.after;
+    if (!extend) anchor_ = to.byte;
     lastEdit_ = EditKind::Idle;
     ensureCaretVisible();
     restartBlink();
@@ -571,7 +622,7 @@ void TextField::moveCaret(std::size_t to, bool extend) {
 void TextField::pushUndo(EditKind kind, std::string form) {
     redo_.clear();
     if (kind == EditKind::Typing && lastEdit_ == EditKind::Typing) return;  // the run goes on
-    undo_.push_back({text_, anchor_, caret_, std::move(form)});
+    undo_.push_back({text_, anchor_, caret_, caretAfter_, std::move(form)});
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
 }
 
@@ -590,8 +641,7 @@ detail::GateResult TextField::gateEdits(std::vector<detail::GateEdit>& edits) co
     std::vector<CaretStop> scratch;
     const auto stopsOf = [&](std::string_view s) {
         Context* ctx = context();
-        scratch = ctx ? ctx->fonts().caretStopsFor(s, detail::fontKeyOf(*this), style().fontSize, scale(),
-                                                   lineOptions(style()))
+        scratch = ctx ? ctx->fonts().caretStopsFor(s, detail::fontKeyOf(*this), style().fontSize, scale(), lineOptions())
                       : codePointStops(s);
         if (scratch.empty() || scratch.front().byte != 0 || scratch.back().byte != s.size()) scratch = codePointStops(s);
         std::vector<std::size_t> out;
@@ -620,6 +670,7 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind, bool compos
     text_.replace(a, b - a, insert);
     ++textRevision_;
     caret_ = anchor_ = snapForward(a + insert.size());
+    caretAfter_ = !insert.empty();  // with the text typed, where the direction changes after it
     lastEdit_ = kind;
     ensureCaretVisible();
     restartBlink();
@@ -635,6 +686,7 @@ void TextField::restore(const Snapshot& s) {
     ++textRevision_;
     anchor_ = snapBack(s.anchor);
     caret_ = snapBack(s.caret);
+    caretAfter_ = s.caretAfter;
     lastEdit_ = EditKind::Idle;
     ensureCaretVisible();
     restartBlink();
@@ -645,7 +697,7 @@ void TextField::undo() {
     if (readOnly_ || undo_.empty()) return;
     Snapshot prev = std::move(undo_.back());
     undo_.pop_back();
-    redo_.push_back({text_, anchor_, caret_, internalTextForm()});
+    redo_.push_back({text_, anchor_, caret_, caretAfter_, internalTextForm()});
     restore(prev);
     emitChanged();
 }
@@ -654,7 +706,7 @@ void TextField::redo() {
     if (readOnly_ || redo_.empty()) return;
     Snapshot next = std::move(redo_.back());
     redo_.pop_back();
-    undo_.push_back({text_, anchor_, caret_, internalTextForm()});
+    undo_.push_back({text_, anchor_, caret_, caretAfter_, internalTextForm()});
     if (undo_.size() > kUndoLimit) undo_.erase(undo_.begin());
     restore(next);
     emitChanged();
@@ -682,7 +734,7 @@ void TextField::paste() {
     if (in == selectedText()) {
         // It is new all the same.
         FormChange(*this, std::min(anchor_, caret_), std::max(anchor_, caret_), internalTextFormNow()).accept();
-        moveCaret(std::max(anchor_, caret_), false);
+        moveCaret({std::max(anchor_, caret_), true}, false);
     } else {
         replaceSelection(in, EditKind::Other);
     }
@@ -707,7 +759,7 @@ void TextField::replaceAllAsPaste(std::string_view text) {
     setSelection(0, text_.size());
     if (!in.empty() && in == selectedText()) {
         internalSetTextForm(internalTextFormNow());
-        moveCaret(std::max(anchor_, caret_), false);
+        moveCaret({std::max(anchor_, caret_), true}, false);
     } else {
         replaceSelection(in, EditKind::Other);
     }
@@ -797,6 +849,7 @@ void TextField::focusChanged(bool gained) {
     if (visible) {  // keyboard or gamepad focus selects all
         anchor_ = 0;
         caret_ = text_.size();
+        caretAfter_ = true;
         ensureCaretVisible();
     }
     restartBlink();
@@ -888,17 +941,21 @@ bool TextField::handleKey(const KeyEvent& k) {
     }
     switch (k.key) {
     case Key::Left:
-        if (shortcut) moveCaret(wordLeft(caret_), shift);
-        else if (selection && !shift) moveCaret(std::min(anchor_, caret_), false);
-        else moveCaret(prev, shift);
+    case Key::Right: {
+        const bool right = k.key == Key::Right;
+        const detail::CaretPlace from = caretPlace();
+        std::optional<detail::CaretPlace> to;
+        if (shortcut && password_)  // the words stay hidden
+            to = right ? detail::CaretPlace{text_.size(), true} : detail::CaretPlace{};
+        else if (shortcut) to = detail::moveWordVisually(s, text_, from, right);
+        else if (selection && !shift)
+            to = detail::selectionEdge(s, std::min(anchor_, caret_), std::max(anchor_, caret_), right);
+        else to = detail::moveVisually(s, from, right);
+        moveCaret(to.value_or(from), shift);
         return true;
-    case Key::Right:
-        if (shortcut) moveCaret(wordRight(caret_), shift);
-        else if (selection && !shift) moveCaret(std::max(anchor_, caret_), false);
-        else moveCaret(next, shift);
-        return true;
-    case Key::Home: moveCaret(0, shift); return true;
-    case Key::End: moveCaret(text_.size(), shift); return true;
+    }
+    case Key::Home: moveCaret({}, shift); return true;
+    case Key::End: moveCaret({text_.size(), true}, shift); return true;
     case Key::Backspace:
     case Key::Delete: {
         if (readOnly_) return false;
@@ -914,6 +971,7 @@ bool TextField::handleKey(const KeyEvent& k) {
             ++textRevision_;
             // The erase may join the clusters on either side (a vowel jamo after a leading
             // consonant), so the old offset need not be a stop any more.
+            // It keeps its side (caretAfter_), so typing goes on with the text it was deleted from.
             caret_ = anchor_ = snapBack(std::min(from, to));
             lastEdit_ = EditKind::Other;
             ensureCaretVisible();
@@ -1019,13 +1077,13 @@ bool TextField::handlePointer(const PointerEvent& p) {
             dragging_ = true;
             dragType_ = p.type;
             dragId_ = p.pointerId;
-            moveCaret(stopAtX(drag_->pos.x), false);
-            moveCaret(stopAtX(p.pos.x), true);
+            moveCaret(placeAtX(drag_->pos.x), false);
+            moveCaret(placeAtX(p.pos.x), true);
             return true;
         }
         case PointerAction::Up:
             drag_->armed = false;
-            moveCaret(stopAtX(drag_->pos.x), false);
+            moveCaret(placeAtX(drag_->pos.x), false);
             return true;
         case PointerAction::Cancel: drag_->armed = false; return false;
         default: break;
@@ -1052,6 +1110,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
         if (touch) {
             // Only a Down on a field focused before it knows where the caret was.
             touchDownCaret_ = focusedNow ? kNoCaret : caret_;
+            touchDownAfter_ = caretAfter_;
             touchDownSelection_ = anchor_ != caret_;
             // Never consumed: an enclosing ScrollArea measures its slop from this Down.
             tapPending_ = focusedNow;
@@ -1062,7 +1121,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
             } else {
                 dragType_ = p.type;
                 dragId_ = p.pointerId;
-                moveCaret(stopAtX(p.pos.x), false);
+                moveCaret(placeAtX(p.pos.x), false);
             }
             return false;
         }
@@ -1070,7 +1129,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
         if (const LastPress press = countPress(p); press.run % 2 == 0) {
             dragging_ = false;
             if (press.all) selectAll();
-            else selectWordAt(stopAtX(p.pos.x));
+            else selectWordAt(placeAtX(p.pos.x));
             return true;
         }
         if (!password_ && anchor_ != caret_ && detail::TextDragState::canArm(p) && !isDragSource() &&
@@ -1082,7 +1141,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
         dragging_ = true;
         dragType_ = p.type;
         dragId_ = p.pointerId;
-        moveCaret(stopAtX(p.pos.x), false);
+        moveCaret(placeAtX(p.pos.x), false);
         return true;
     }
     case PointerAction::Move:
@@ -1092,14 +1151,14 @@ bool TextField::handlePointer(const PointerEvent& p) {
             dragging_ = false;
             return false;
         }
-        moveCaret(stopAtX(p.pos.x), !touch);  // touch moves the caret, never selects
+        moveCaret(placeAtX(p.pos.x), !touch);  // touch moves the caret, never selects
         return true;
     case PointerAction::Up:
         focusedByThisDown_ = false;
         if (sameTap) {
             tapPending_ = false;
             if (holdsCapture(p) && visibleBounds().contains(p.pos)) {
-                moveCaret(stopAtX(p.pos.x), false);
+                moveCaret(placeAtX(p.pos.x), false);
                 showCaretHandle();
             }
             return false;
@@ -1129,8 +1188,7 @@ detail::TextDragState& TextField::dragState() {
 
 bool TextField::overSelection(float x) const {
     const float rel = x - (contentBox().x - scrollX_);
-    const float x0 = stopX(anchor_), x1 = stopX(caret_);
-    return rel >= std::min(x0, x1) && rel <= std::max(x0, x1);
+    return std::ranges::any_of(selectedBoxes(), [&](const auto& b) { return rel >= b.first && rel <= b.second; });
 }
 
 void TextField::clearDropCaret() {
@@ -1151,9 +1209,10 @@ DropAction TextField::dragOver(const DragEvent& e) {
         clearDropCaret();
         return a;
     }
-    const std::size_t at = stopAtX(e.pos.x);
-    if (dropAt_ != at) {
-        dropAt_ = at;
+    const detail::CaretPlace at = placeAtX(e.pos.x);
+    if (dropAt_ != at.byte || dropAfter_ != at.after) {
+        dropAt_ = at.byte;
+        dropAfter_ = at.after;
         invalidatePaint();
     }
     return a;
@@ -1172,7 +1231,7 @@ bool TextField::drop(const DragEvent& e, DropAction action) {
     if (!t) return false;
     std::string in = detail::singleLineText(*t);
     if (in.empty()) return false;
-    const std::size_t at = stopAtX(e.pos.x);
+    const std::size_t at = placeAtX(e.pos.x).byte;
     if (e.source == this && drag_ && drag_->active) {
         // Its own drag: nothing when the text changed meanwhile (the range is stale) or when it
         // lands on the dragged range.
@@ -1199,6 +1258,7 @@ bool TextField::dropInsert(std::size_t at, std::string in) {
     form.accept();
     ++textRevision_;
     caret_ = anchor_ = snapForward(at + in.size());
+    caretAfter_ = true;
     lastEdit_ = EditKind::Other;
     ensureCaretVisible();
     restartBlink();
@@ -1231,6 +1291,7 @@ bool TextField::dropMove(std::size_t at) {
     text_ = detail::applyGateEdits(text_, edits);
     ++textRevision_;
     caret_ = anchor_ = snapForward((at < lo ? at : at - (hi - lo)) + moved.size());
+    caretAfter_ = true;
     lastEdit_ = EditKind::Other;
     drag_->droppedOnSelf = true;
     ensureCaretVisible();
@@ -1316,33 +1377,28 @@ void TextField::touchHeld(const PointerEvent& e) {
     holdPos_ = e.pos;
     const Context* c = context();
     const bool lollipop = c && c->gestureSettings().selectionHandles == SelectionHandles::Lollipop;
-    const std::size_t at = stopAtX(e.pos.x);
+    const detail::CaretPlace at = placeAtX(e.pos.x);
     // The caret before this finger's Down moved it (a Down on the focused field moves it).
     const std::size_t caretBefore = std::exchange(touchDownCaret_, kNoCaret);
-    holdCaret_ = lollipop && !touchDownSelection_ && at == caretBefore && !text_.empty();
+    holdCaret_ = lollipop && !touchDownSelection_ && caretBefore != kNoCaret &&
+                 samePlace(at, {caretBefore, touchDownAfter_}) && !text_.empty();
     if (holdCaret_) {  // iOS: a hold on the caret drags it (no caret handle in this mode)
-        if (caret_ != at || anchor_ != at) moveCaret(at, false);
+        if (caret_ != at.byte || anchor_ != at.byte) moveCaret(at, false);
         return;
     }
     // The cluster under the finger: none before the text, past it, or in empty text.
     const auto& s = stops();
     const float rel = e.pos.x - (contentBox().x - scrollX_);
-    std::size_t k = s.size();
-    // Stop x need not grow with the byte (right-to-left text): each cluster spans its two stops.
-    for (std::size_t i = 0; i + 1 < s.size(); ++i)
-        if (rel >= std::min(s[i].x, s[i + 1].x) && rel < std::max(s[i].x, s[i + 1].x)) {
-            k = i;
-            break;
-        }
+    const std::optional<std::size_t> k = detail::clusterAt(s, rel);
     bool word = false;
     if (password_ && !text_.empty()) {
-        select(0, text_.size());  // the words stay hidden
+        select(0, text_.size(), true);  // the words stay hidden
         word = true;
-    } else if (k < s.size()) {
-        std::size_t b = s[k].byte;
+    } else if (k) {
+        std::size_t b = s[*k].byte;
         if (detail::charClass(detail::decodeUtf8(text_, b)) != 0) {
-            const auto [lo, hi] = wordAt(s[k].byte);
-            select(lo, hi);
+            const auto [lo, hi] = wordAt({s[*k].byte, false});
+            select(lo, hi, true);
             word = true;
         }
     }
@@ -1354,23 +1410,36 @@ void TextField::touchHeld(const PointerEvent& e) {
 }
 
 void TextField::holdDragTo(float x) {
-    const std::size_t at = stopAtX(x);
+    const detail::CaretPlace place = placeAtX(x);
     if (holdCaret_) {
-        if (at != caret_) moveCaret(at, false);
+        if (!samePlace(place, caretPlace())) moveCaret(place, false);
         return;
     }
+    const std::size_t at = place.byte;
     if (password_) return;  // everything stays selected
     std::size_t a = holdLo_, c = holdHi_;
-    if (at > holdHi_) {
+    if (detail::hasRightToLeft(stops())) {
+        // The word the finger is on: next to a change of direction the nearest stop can be the far
+        // end of it.
+        const auto [lo, hi] = wordAt(place);
+        if (at == holdLo_ && holdLo_ == holdHi_) {
+            // Still where a hold beside no word put the caret.
+        } else if (lo >= holdHi_) {
+            c = hi;
+        } else if (lo < holdLo_) {
+            a = holdHi_;
+            c = lo;
+        }
+    } else if (at > holdHi_) {
         // To the end of the run the stop before `at` is in.
         const std::size_t i = stopIndex(at);
-        c = wordAt(stops()[i > 0 ? i - 1 : 0].byte).second;
+        c = wordAt({stops()[i > 0 ? i - 1 : 0].byte, false}).second;
     } else if (at < holdLo_) {
         a = holdHi_;
-        c = wordAt(at).first;
+        c = wordAt({at, false}).first;
     }
     if (a == anchor_ && c == caret_) return;
-    select(a, c);
+    select(a, c, c > a);
     // A drag out of whitespace grows a selection: the handles show (the bar waits for the Up).
     if (anchor_ != caret_ && touchSel_ && !touchSel_->handlesShown()) touchSel_->showSelection();
 }
@@ -1415,13 +1484,14 @@ void TextField::paintContent(Painter& p) {
     p.pushClip(c);
     const bool composing = !preedit_.empty();
     if (anchor_ != caret_ && !composing) {
-        const float x0 = stopX(anchor_), x1 = stopX(caret_);
-        // Part "selection": a box per selection rect (square: the fill ignores the radius).
+        // Part "selection": a box per selection rect (square: the fill ignores the radius), its
+        // effects around them all.
         const Style& sel = partStyle(0);
-        const Rect box{origin.x + std::min(x0, x1), origin.y, std::abs(x1 - x0), lh};
-        if (box.w > 0 && box.h > 0) {
-            detail::PartEffects fx(p, *this, 1, box, sel);
-            detail::paintSkinOrFill(p, *this, 1, box, sel, 0);
+        const auto& boxes = selectedBoxes();
+        if (!boxes.empty() && lh > 0) {
+            const auto rectOf = [&](float x0, float x1) { return Rect{origin.x + x0, origin.y, x1 - x0, lh}; };
+            detail::PartEffects fx(p, *this, 1, rectOf(boxes.front().first, boxes.back().second), sel);
+            for (const auto& [x0, x1] : boxes) detail::paintSkinOrFill(p, *this, 1, rectOf(x0, x1), sel, 0);
         }
     }
     // The text itself is painted in place; only a preedit or a password's bullets build a
@@ -1433,21 +1503,26 @@ void TextField::paintContent(Painter& p) {
     const std::string_view shown = empty ? std::string_view(placeholder_) : display;
     const Color col = empty ? partStyle(1).foreground : style().foreground;
     if (!shown.empty() && col.a > 0) {
-        const auto run =
-            ctx->textCache().shape(ctx->fonts(), shown, detail::fontKeyOf(*this), style().fontSize, s, lineOptions(style()));
-        p.glyphRun(*run, origin, col);
+        TextOptions o = lineOptions();
+        if (empty) o.direction = TextDirection::Auto;  // the placeholder is a text of its own
+        const auto run = ctx->textCache().shape(ctx->fonts(), shown, detail::fontKeyOf(*this), style().fontSize, s, o);
+        // Moved by whole pixels, as the caret's own offset is rounded.
+        const float shift = empty || password_ ? 0.f : glyphShift(shown, displayStops(), *run, o);
+        const float x = shift == 0 || !(s > 0) ? origin.x : (std::round(origin.x * s) + std::round(shift * s)) / s;
+        p.glyphRun(*run, {x, origin.y}, col);
     }
     if (composing && col.a > 0 && s > 0) {
         // The preedit's underline: 1 unit (at least 1 px) along the bottom of the line, snapped
         // like the caret.
         const std::size_t a = std::min(anchor_, caret_);
-        const auto& ds = displayStops();
         const float ox = std::round(origin.x * s);
-        const float x0 = ox + std::round(xAtOrBefore(ds, a) * s);
-        const float x1 = ox + std::round(xAtOrBefore(ds, a + preedit_.size()) * s);
         const float h = std::max(1.f, std::round(kCaretWidth * s));
         const float y = std::round((origin.y + lh) * s) - h;
-        if (x1 > x0) p.fillRect({x0 / s, y / s, (x1 - x0) / s, h / s}, col);
+        detail::selectionBoxes(displayStops(), a, a + preedit_.size(), boxes_);
+        for (const auto& b : boxes_) {
+            const float x0 = ox + std::round(b.first * s), x1 = ox + std::round(b.second * s);
+            if (x1 > x0) p.fillRect({x0 / s, y / s, (x1 - x0) / s, h / s}, col);
+        }
     }
     if (hasFocus() && caretOn_ && (anchor_ == caret_ || composing) && style().foreground.a > 0 && s > 0) {
         // Snapped as Painter::glyphRun places glyphs: the origin rounded to whole pixels, then the
@@ -1460,7 +1535,7 @@ void TextField::paintContent(Painter& p) {
     }
     if (dropAt_ && style().foreground.a > 0 && s > 0) {
         // The drop caret: the caret's look at the drop stop, shown without focus and not blinking.
-        const float px = std::round(origin.x * s) + std::round(stopX(*dropAt_) * s);
+        const float px = std::round(origin.x * s) + std::round(detail::placeX(stops(), {*dropAt_, dropAfter_}) * s);
         const float py = std::round(origin.y * s);
         const float w = std::max(1.f, std::round(kCaretWidth * s));
         const float h = std::max(1.f, std::round(lh * s));

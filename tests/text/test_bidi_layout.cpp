@@ -10,15 +10,20 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "bidi_support.hpp"
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/text.hpp"
+#include "widgetbox/text_field.hpp"
+#include "widgetbox/theme.hpp"
 
 using wb::TextDirection;
 using wb::TextOptions;
@@ -592,4 +597,64 @@ TEST_CASE("a tab ends at the same place in the stops and in the glyphs, with let
             const float turns = std::fabs(after->before - edge) / step;
             CHECK(std::fabs(turns - std::round(turns)) < 0.01f);
         }
+}
+
+TEST_CASE("a text field's arrows and glyphs follow real fonts, with letter spacing") {
+    for (const float spacing : {0.f, 1.25f}) {
+        CAPTURE(spacing);
+        wb::Context ctx;
+        auto fs = std::make_unique<wb::text::FontSystem>(ctx);
+        fs->addFont("Inter", wb::test::hebrewFont());
+        fs->addFont("Inter", wb::test::arabicFont());
+        ctx.setFontProvider(std::move(fs));
+        auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+        th->rule({"TextField"}, {.letterSpacing = spacing});
+        ctx.setTheme(th);
+        wb::Window& win = ctx.createWindow({.size{800, 100}});
+        auto& tf = win.root().add<wb::Column>().add<wb::TextField>();
+        tf.layout().preferred.w = 700;
+        ctx.update(0);
+        tf.focus();
+        ctx.update(0);
+        const auto press = [&](wb::Key k) {
+            ctx.queueEvent(win.id(), wb::KeyEvent{k, true});
+            ctx.update(0);
+            return tf.textInputArea()->cursorX;
+        };
+        for (const char* raw : {"AB cd 12 (EF)", "ab CD, 34 ef", "\u0633\u0644\u0627\u0645 12 ab", "A\u05B8B c"}) {
+            CAPTURE(raw);
+            tf.setText(bidiText(raw));
+            for (int i = 0; i < 20; ++i) press(wb::Key::Left);
+            std::vector<float> xs{tf.textInputArea()->cursorX};
+            CHECK(xs.front() == 0);
+            for (float x = press(wb::Key::Right); x != xs.back(); x = press(wb::Key::Right)) {
+                CHECK(x > xs.back());
+                xs.push_back(x);
+                REQUIRE(xs.size() < 20);
+            }
+            CHECK(xs.size() >= 5);
+            for (std::size_t i = xs.size() - 1; i > 0; --i) CHECK(press(wb::Key::Left) == doctest::Approx(xs[i - 1]));
+            CHECK(press(wb::Key::Left) == doctest::Approx(0));
+        }
+        // A blank typed at the end moves the letters, not the caret: they stay off it.
+        const auto leftmost = [&] {
+            const wb::DrawList& dl = ctx.paintWindow(win);
+            float x = 1e6f;
+            for (const auto& c : dl.commands)
+                if (c.effect == wb::Effect::Textured)
+                    for (std::uint32_t i = 0; i < c.indexCount; ++i)
+                        x = std::min(x, dl.vertices[dl.indices[c.indexOffset + i]].pos.x);
+            return x;
+        };
+        tf.setText(bidiText("AB"));
+        ctx.update(0);
+        const float before = leftmost();
+        tf.setText(bidiText("AB "));
+        ctx.update(0);
+        press(wb::Key::End);
+        CHECK(tf.textInputArea()->cursorX == 0);
+        const float blank = press(wb::Key::Right);
+        CHECK(blank > 2);
+        CHECK(std::fabs(leftmost() - before - blank) <= 1.5f);
+    }
 }

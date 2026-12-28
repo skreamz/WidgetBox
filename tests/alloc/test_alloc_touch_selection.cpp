@@ -298,3 +298,20 @@ TEST_CASE("a translated edit bar painted unchanged allocates nothing") {
         CHECK(openBar(rig.win));
     }
 }
+
+TEST_CASE("a selection in several boxes painted unchanged allocates nothing") {
+    Rig rig;
+    rig.tf.setText("ab \u05D0\u05D1\u05D2 12 \u05D3\u05D4 cd supercalifragilisticexpialidocious");
+    rig.tf.focus();
+    rig.tf.setSelection(1, 11);
+    const auto step = [&] {
+        rig.ctx.requestRedraw();
+        rig.frame();
+    };
+    for (int i = 0; i < 120; ++i) step();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 120; ++i) step();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(rig.sink > 0);
+}

@@ -513,6 +513,10 @@ void TouchSelection::placeBar() {
         else if (sv) cx = (s.x + box.x + box.w) * 0.5f;
         else if (ev) cx = (box.x + e.x) * 0.5f;
         else cx = box.x + box.w * 0.5f;
+        if (const std::optional<Rect> all = host_.selectionBounds()) {
+            const float left = std::max(all->x, box.x), right = std::min(all->x + all->w, box.x + box.w);
+            if (right > left) cx = (left + right) * 0.5f;
+        }
     } else {
         const Rect c = host_.endRect(true);
         top = c.y;

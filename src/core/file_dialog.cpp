@@ -326,6 +326,7 @@ FileDialog::FileDialog(std::shared_ptr<FileSystem> fs, FileDialogOptions options
     texts.text(*upButton_, StringId::FileUp);
     upButton_->onClick(guarded([](FileDialog& d) { d.up(); }));
     path_ = &nav.add<TextField>();
+    path_->setTextDirection(TextDirection::LeftToRight);  // a path, whatever its folders are called
     texts.name(*path_, StringId::FileLocationName);
     path_->layout().stretch = 1;
     path_->onSubmit(guarded([](FileDialog& d, const std::string&) { d.submitPath(); }));

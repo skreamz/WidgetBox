@@ -38,6 +38,9 @@ struct TouchSelectionHost {
     // units. With no selection both are the caret.
     virtual Rect endRect(bool caretEnd) const = 0;
     virtual Rect visibleTextBox() const = 0;  // window layout units
+    // What the selection covers on its one row, where its two ends do not say it: text in both
+    // directions. nullopt: between the ends.
+    virtual std::optional<Rect> selectionBounds() const { return std::nullopt; }
     virtual bool hasSelection() const = 0;
     virtual bool selectionIsAll() const = 0;
     virtual bool editable() const = 0;

@@ -71,6 +71,7 @@ NumberField::NumberField(double value) {
         i = 0;
         return !entryPoint_.empty() && c == detail::decodeUtf8(entryPoint_, i);
     });
+    setTextDirection(TextDirection::LeftToRight);
     setAutocorrect(false);  // no word suggestions for numbers (setAutocorrect(true) turns them on)
     value_ = normalize(std::isnan(value) ? 0.0 : value);
     showValue();

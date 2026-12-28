@@ -80,7 +80,7 @@ namespace detail {
 // and exposes the popup as expandable, with Expand and Collapse.
 class DateText final : public TextField {
 public:
-    explicit DateText(std::string text) : TextField(std::move(text)) {}
+    explicit DateText(std::string text) : TextField(std::move(text)) { setTextDirection(TextDirection::LeftToRight); }
 
     bool beingComposed() const { return composing(); }
     void setDateFilter(std::function<bool(char32_t)> f) { setBaseInputFilter(std::move(f)); }

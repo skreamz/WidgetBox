@@ -30,6 +30,7 @@ class TouchSelection;
 enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
 struct GateEdit;        // one replacement the gate checks (src/core/input_gate.hpp)
 struct TextDragState;   // text drag and drop (src/core/text_drag.hpp)
+struct CaretPlace;      // a caret stop and the side it is on (src/core/caret_moves.hpp)
 }  // namespace detail
 
 /// What Enter does on a TextField (TextField::setReturnAction), after `submitted` fires.
@@ -42,8 +43,13 @@ enum class ReturnAction : std::uint8_t {
 /// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
 /// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
 /// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
-/// between clusters); movement is in logical (byte) order. The text scrolls horizontally to keep
-/// the caret inside the content box.
+/// between clusters). The text scrolls horizontally to keep the caret inside the content box.
+///
+/// Right-to-left text: the line is in reading order (setTextDirection), and stays at the box's left.
+/// Offsets, Home, End, Backspace, Delete, undo and what a selection holds go by the order of the
+/// text; Left and Right go the way they point. Where the direction changes, one offset has two places
+/// on screen: the caret stands beside the character it crossed, was clicked beside or was typed after,
+/// so typing goes on there. A selection over such a change shows as several boxes.
 ///
 /// Text: setText and pasted text have CR, LF and tab turned into spaces, the other control
 /// characters (U+0000..U+001F, U+007F..U+009F) dropped and invalid UTF-8 replaced by U+FFFD;
@@ -51,8 +57,10 @@ enum class ReturnAction : std::uint8_t {
 ///
 /// Keys (while focused; the shortcut modifier is Modifiers::primary, ctrl or Cmd by
 /// Context::appleModifiers(), without alt: ctrl+alt is AltGr, which types text):
-/// - Left/Right move one stop (the shortcut: one word), Home/End to the ends; Shift extends the
-///   selection. Without Shift, Left/Right on a selection collapse it to its start/end.
+/// - Left/Right move over one character on their side of the caret (the shortcut: over one word), and
+///   stay where there is none. Characters that take no room, such as direction marks, are passed over
+///   with the next one. Home/End go to the text's ends; Shift extends the selection. Without Shift,
+///   Left/Right on a selection go to its edge on their side.
 /// - Backspace/Delete remove the selection, else one stop (the shortcut: one word).
 /// - Shortcut+A selects all; +C copies, +X cuts and +V pastes through the context's
 ///   PlatformBackend clipboard (without a platform none of the three does anything); +Z undoes,
@@ -169,6 +177,16 @@ public:
     /// Shown while the text is empty (default empty).
     TextField& setPlaceholder(std::string text);
     const std::string& placeholder() const { return placeholder_; }
+
+    /// The direction the text reads in. Auto, the default, takes it from the text's first letter that
+    /// has one. LeftToRight suits a file path or a code, whatever letters it holds (a NumberField and
+    /// a DateField's text start with it). It orders the words of the line, but does not move the line
+    /// in the box. The placeholder always follows its own letters. A password field reads left to
+    /// right whatever is set, so that its dots tell nothing of the text; the direction set is kept and
+    /// applies when password mode is off. Emits nothing.
+    TextField& setTextDirection(TextDirection d);
+    /// The direction set by setTextDirection.
+    TextDirection textDirection() const { return direction_; }
 
     std::size_t caret() const { return caret_; }
     std::size_t anchor() const { return anchor_; }
@@ -380,6 +398,7 @@ private:
     struct Snapshot {
         std::string text;
         std::size_t anchor, caret;
+        bool caretAfter;
         std::string form;  ///< internalTextForm() of the text
     };
     enum class EditKind { Idle, Typing, Other };
@@ -388,12 +407,12 @@ private:
     const std::vector<CaretStop>& stops() const;
     /// The text as shown: text_, with the selection replaced by the preedit while composing.
     std::string displayText() const;
-    /// Caret stops for displayText() (stops() while not composing). In password mode their x are
-    /// those of the masked string (one bullet per stop).
+    /// Caret stops for displayText() (stops() while not composing). In password mode they are where
+    /// those of the masked string are (one bullet per stop).
     const std::vector<CaretStop>& displayStops() const;
     /// Fills stops for `shown` (the real string) from the provider, falling back to code points
-    /// when the provider breaks the contract; in password mode, replaces their x with the
-    /// masked string's.
+    /// when the provider breaks the contract; in password mode, puts them where the
+    /// masked string's are.
     void computeStops(std::vector<CaretStop>& out, std::string_view shown) const;
     /// The string painted for displayText(): itself, or one bullet per stop in password mode.
     std::string paintedText() const;
@@ -406,25 +425,36 @@ private:
     void abandonComposition();
     /// The index of the stop at byte b (b must be a stop), or of the last stop before it.
     std::size_t stopIndex(std::size_t byte) const;
-    float stopX(std::size_t byte) const;
+    /// The options the field's one line is measured, shaped and hit-tested with.
+    TextOptions lineOptions() const;
+    /// Where the caret stands: caret_ and the side of it.
+    detail::CaretPlace caretPlace() const;
+    /// Where the caret's or the anchor's end of the selection stands, beside the selected text; the
+    /// caret's place without a selection.
+    detail::CaretPlace endPlace(bool caretEnd) const;
+    /// Whether two places are one offset at one x.
+    bool samePlace(detail::CaretPlace a, detail::CaretPlace b) const;
+    /// The selection's boxes, as [left, right) from the text's left edge (kept in boxes_).
+    const std::vector<std::pair<float, float>>& selectedBoxes() const;
     std::size_t snapBack(std::size_t byte) const;
     std::size_t snapForward(std::size_t byte) const;
-    /// The stop nearest to window x.
-    std::size_t stopAtX(float x) const;
+    /// The place nearest to window x.
+    detail::CaretPlace placeAtX(float x) const;
     std::size_t wordLeft(std::size_t byte) const;
     std::size_t wordRight(std::size_t byte) const;
-    void selectWordAt(std::size_t byte);
-    /// The run of one class around the cluster after `byte` (the one before it at the end), as
+    void selectWordAt(detail::CaretPlace p);
+    /// The run of one class around the cluster `p` is at an edge of (at the end, the last one), as
     /// stops [lo, hi] (selectWordAt's word).
-    std::pair<std::size_t, std::size_t> wordAt(std::size_t byte) const;
-    /// Sets the selection without hiding the touch selection (setSelection's body).
-    void select(std::size_t anchor, std::size_t caret);
+    std::pair<std::size_t, std::size_t> wordAt(detail::CaretPlace p) const;
+    /// Sets the selection without hiding the touch selection (setSelection's body). `after`: the
+    /// caret's side (detail::CaretPlace).
+    void select(std::size_t anchor, std::size_t caret, bool after = false);
     float scale() const;
     float lineHeight() const;
 
     /// Moves the caret (keeping the anchor when extending), ends the typing run and restarts the
     /// blink.
-    void moveCaret(std::size_t to, bool extend);
+    void moveCaret(detail::CaretPlace to, bool extend);
     /// Replaces the selection with `insert` (already clean), recording undo as `kind`, then emits
     /// changed. Returns false when nothing changed. A user edit: the gate runs first. `composed`: an
     /// input method's result, whose form is that of the composition's start.
@@ -489,6 +519,7 @@ private:
     std::string placeholder_;
     bool password_ = false;
     bool readOnly_ = false;
+    TextDirection direction_ = TextDirection::Auto;
     std::optional<TextInputKind> kind_;  ///< unset: Text (a subclass picks its own)
     Capitalization capitalization_ = Capitalization::Default;
     bool autocorrect_ = true;
@@ -502,6 +533,8 @@ private:
     std::function<bool(char32_t)> gateFilter_;  // baseFilter_ and filter_ together, for the gate
     std::function<bool(std::string_view)> validator_;
     std::size_t caret_ = 0, anchor_ = 0;
+    bool caretAfter_ = true;  ///< the caret's side where the direction changes (detail::CaretPlace)
+    mutable std::vector<std::pair<float, float>> boxes_;  ///< scratch, so that painting allocates nothing
     float scrollX_ = 0;
 
     std::vector<Snapshot> undo_, redo_;
@@ -579,7 +612,7 @@ private:
     /// focused field moved the caret (a Lollipop hold on the caret drags it); unset (-1) after a
     /// Down that focused the field, a hold and a blur.
     std::size_t touchDownCaret_ = static_cast<std::size_t>(-1);
-    bool touchDownSelection_ = false;
+    bool touchDownSelection_ = false, touchDownAfter_ = false;
     /// The finger a touch hold gave the field (touchHeld) until its Up or Cancel: its drag extends
     /// the selection by words from the held word [holdLo_, holdHi_], or moves the caret
     /// (holdCaret_). holdMoved_: it has moved past the touch slop from holdPos_.
@@ -596,6 +629,7 @@ private:
     std::unique_ptr<detail::TextDragState> drag_;
     std::size_t dragLo_ = 0, dragHi_ = 0;
     std::optional<std::size_t> dropAt_;
+    bool dropAfter_ = false;  ///< the drop caret's side (detail::CaretPlace)
     bool dropEnabled_ = true;
 };
 
