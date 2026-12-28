@@ -172,7 +172,8 @@ TEST_CASE("plain text needs no bidi") {
     CHECK(needsBidi(utf8(U"\u0627")));
     CHECK(needsBidi(utf8(U"\u0661 \u0662")));  // Arabic numbers read right to left one after another
     CHECK(needsBidi(utf8(U"\U00010900")));
-    for (const char32_t mark : {0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069})
+    for (const char32_t mark : {U'\u061C', U'\u200E', U'\u200F', U'\u202A', U'\u202B', U'\u202C', U'\u202D', U'\u202E',
+                                U'\u2066', U'\u2067', U'\u2068', U'\u2069'})
         CHECK(needsBidi(utf8(std::u32string{U'a', mark, U'b'})));
     // Every code point against the table: the quick test of the first byte skips none.
     int marks = 0, wrong = 0;

@@ -77,8 +77,13 @@ inline constexpr std::size_t kMaxWordBytes = 2048;
 ///
 /// Reads `text` past `to` where a rule looks ahead, up to `to + kLineBreakReach`, and with `words` up to
 /// `to + kMaxWordBytes`; so after an edit, a piece is still right when its entry state and the bytes from
-/// its start to that end are the same. With `words` it also reads back, at most kMaxWordBytes before
+/// its start to that end are the same, provided it starts where a code point does both before and
+/// after the edit (a piece that starts inside one skips the rest of it). With `words` it also reads back, at most kMaxWordBytes before
 /// `from`, to the start of a run.
+///
+/// A break may fall inside a character (extended grapheme cluster): UAX #14 allows one between "a"
+/// and the skin tone U+1F3FD, say. A caller that keeps characters whole must skip the breaks that are no
+/// character's start.
 ///
 /// Thai, Lao, Khmer, Burmese and their relatives break where `words` says. Without it (null or
 /// empty) they may break between characters, but not before a vowel sign or a tone mark. A run over

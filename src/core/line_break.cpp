@@ -151,7 +151,8 @@ bool mayBreak(const LineBreakState& state, LineEntry next, std::size_t at, std::
     const std::uint8_t prevFlags = spaces ? std::uint8_t{0} : b.entry.flags;
     const LineClass n = next.cls;
     if (prev == AL && n == AL) return false;
-    auto ahead = [&] { return Ahead(text, after, at + kLineBreakReach, steps); };
+    // One byte less than the reach: that byte tells the text's end from more of it.
+    auto ahead = [&] { return Ahead(text, after, at + kLineBreakReach - 1, steps); };
     LineEntry e{};
 
     if (prev == BK || prev == LF || prev == NL) return true;                      // LB4, LB5

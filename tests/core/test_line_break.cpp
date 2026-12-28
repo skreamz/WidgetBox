@@ -134,23 +134,33 @@ TEST_CASE("line breaks read no further than they say") {
         // Piles of marks, and runs for the word breaker, around the reach.
         const bool pile = round % 2 == 0;
         const std::size_t reach = pile ? kLineBreakReach : kMaxWordBytes;
-        const char32_t base = pile ? U"\u00BB\u201C(,\u1B05"[rng() % 5] : U'\u0E01';
-        const std::size_t to = s.size() + rng() % 3;
+        // A closing quote after a space, asked about at the quote: the end of the text and a letter
+        // after the marks give it different answers.
+        const bool closing = round % 4 == 0;
+        if (closing) s += ' ';
+        const char32_t base = closing ? U"\u00BB\u201D"[rng() % 2]
+                              : pile  ? U"\u00BB\u201C(,\u1B05"[rng() % 5]
+                                      : U'\u0E01';
+        const std::size_t to = s.size() + (closing ? 0 : rng() % 3);
         wb::test::appendUtf8(s, base);
         while (s.size() < to + reach + 8)
             wb::test::appendUtf8(s, pile ? 0x0301 : static_cast<char32_t>(0x0E01 + rng() % 40));
         s += "1 a";
         const WordBreaker* words = pile ? nullptr : &kHashed;
-        Breaks full, cut;
-        LineBreakState a, b;
+        Breaks full, cut, ended;
+        LineBreakState a, b, c;
         lineBreaks(s, 0, to, a, words, full);
         std::string other = s.substr(0, to + reach);
+        lineBreaks(other, 0, to, c, words, ended);
         // Anything may follow, a character's other half too.
         for (int i = 0; i < 9; ++i) other += static_cast<char>(static_cast<unsigned char>(rng() % 256));
         lineBreaks(other, 0, to, b, words, cut);
         INFO("round " << round);
         REQUIRE(full == cut);
         REQUIRE(a == b);
+        // Nothing may follow either.
+        REQUIRE(full == ended);
+        REQUIRE(a == c);
     }
 }
 
