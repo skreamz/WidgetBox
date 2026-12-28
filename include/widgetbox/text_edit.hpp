@@ -255,7 +255,8 @@ private:
 /// A caret at a row break that End, Up/Down or a click past a row's end put there is drawn (and
 /// moves on) at the end of the earlier row; typing there inserts before the break. Shift extends
 /// the selection; without it Left/Right collapse a selection to its start or end (in a mixed line
-/// to its edge on that side). Every move by key reveals the primary caret. With several selections
+/// to its edge on that side; over several lines the direction of the caret's line says which end
+/// each key goes to). Every move by key reveals the primary caret. With several selections
 /// every move applies to each (each keeps its own sticky x and row affinity), and selections that
 /// meet merge.
 /// Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
@@ -901,8 +902,11 @@ public:
     /// the place of a caret that keeps to the text before p: at a wrapped row's break a kCaretWidth box at
     /// the end of the earlier row (where End draws the caret), and in a mixed line, where the direction
     /// changes at p, one at the edge of the cluster that ends there; elsewhere it changes nothing.
+    /// A caret at p stands at the box's left edge, but where the cluster reads right to left at its right
+    /// edge; at the left edge of a kCaretWidth box always.
     std::optional<Rect> rectAt(TextPosition p, bool trailing = false) const;
-    /// rectAt of the primary caret with its affinity: under the drawn caret.
+    /// rectAt of the primary caret with its affinity: the box that the drawn caret stands at (see rectAt for
+    /// which edge; textInputArea() gives the caret's own x).
     std::optional<Rect> caretRect() const;
 
     // ---- anchored pop-ups, hover and the context menu (see above) ----

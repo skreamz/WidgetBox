@@ -323,10 +323,10 @@ TextField& TextField::setSelection(std::size_t anchor, std::size_t caret) {
     return *this;
 }
 
-void TextField::select(std::size_t anchor, std::size_t caret, bool after) {
+void TextField::select(std::size_t anchor, std::size_t caret, std::optional<bool> after) {
     anchor_ = snapBack(anchor);
     caret_ = snapBack(caret);
-    caretAfter_ = after;
+    caretAfter_ = after.value_or(caret_ > anchor_);
     lastEdit_ = EditKind::Idle;
     ensureCaretVisible();
     restartBlink();

@@ -707,11 +707,15 @@ struct TextEdit::Impl {
     // (sorted and valid) in one linear pass, keeping `primary` on its selection.
     void mergeSorted(std::size_t from = 0, std::size_t to = static_cast<std::size_t>(-1));
     // Replaces the selections (abandoning a composition, ending the undo run unless `keepRun`);
-    // `trail` is each one's caret side (empty: kBefore).
+    // `trail` is each one's caret side (one it leaves out: endSide).
     void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {},
                 bool keepRun = false);
     // setAll with one selection, reusing the vectors' capacity (no allocation in steady state).
-    void setOne(TextSelection s, std::uint8_t trail = 0, bool keepRun = false);
+    void setOne(TextSelection s, std::optional<std::uint8_t> trail = std::nullopt, bool keepRun = false);
+    // The caret's side where nothing says it: a selection's later end stands with the selected text before it.
+    static std::uint8_t endSide(const TextSelection& s) { return s.caret > s.anchor ? detail::kAfter : detail::kBefore; }
+    // One side for each selection: endSide for those `trailing` does not reach.
+    void fillSides();
     // setAll from views (copied into the vectors' capacity); the views must not alias sels or
     // trailing.
     void setAllFrom(std::span<const TextSelection> s, std::size_t prim, std::span<const std::uint8_t> trail);
@@ -736,6 +740,7 @@ struct TextEdit::Impl {
     // or one line break.
     TextPosition stepOver(std::size_t i, bool right, bool word);
     // Where Left or Right collapses selection i to: its start or end, on a mixed line its edge on that side.
+    // Over lines of both directions the caret's line says which end is on which side.
     TextPosition collapseTo(std::size_t i, bool right);
     // The start (forward) or the end of a line that a caret comes to over a line break, as shown.
     TextPosition enterLine(TextPosition p, bool forward);
@@ -1374,9 +1379,10 @@ struct TextEdit::Impl {
     Vec2 revealOffset(const Reveal& rv, Vec2 off, float vw, float vh);
     // Reveals the primary caret (inside the preedit while composing) at the next arrange.
     void revealCaret();
-    // The editor's own reveal of p (an edit, undo, a plug-in edit, accessibility): Nearest and
-    // instant, whatever smooth scrolling says (revealPosition is the app's, which may animate).
-    void revealInstant(TextPosition p);
+    // The editor's own reveal of the primary caret, on its side (an edit, undo, a plug-in edit,
+    // accessibility): Nearest and instant, whatever smooth scrolling says (revealPosition is the app's,
+    // which may animate). After normalize, which may merge the caret into another.
+    void revealInstant();
     void dropLayouts();
     float scale() const;
     float lineHeight() const;

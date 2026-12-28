@@ -81,6 +81,10 @@ std::optional<float> retypedAt(std::span<const CaretStop> row, std::string_view 
 // The caret after a removal. When one of the two sides of the gap at `byte` is where the removed text would
 // show, typed again (`retyped`: retypedAt), the caret stands there, so that typing goes on where the text was;
 // else it keeps `side`. The answer is a CaretPlace::after. `row` is the row after the removal.
+// The two rows are compared by x alone. Where a removal changes more of the row than its own place (others with
+// it that turn blanks or brackets around, or a wrapped row that takes in text from the next), the caret can keep
+// the wrong one of its two sides, in a few of a hundred such removals. The text is right all the same, and the
+// next key press sets the side anew.
 bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<float> retyped, bool side);
 
 }  // namespace wb::detail

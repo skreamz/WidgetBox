@@ -449,8 +449,8 @@ private:
     /// stops [lo, hi] (selectWordAt's word).
     std::pair<std::size_t, std::size_t> wordAt(detail::CaretPlace p) const;
     /// Sets the selection without hiding the touch selection (setSelection's body). `after`: the
-    /// caret's side (detail::CaretPlace).
-    void select(std::size_t anchor, std::size_t caret, bool after = false);
+    /// caret's side (detail::CaretPlace), without it with the selected text.
+    void select(std::size_t anchor, std::size_t caret, std::optional<bool> after = std::nullopt);
     float scale() const;
     float lineHeight() const;
 

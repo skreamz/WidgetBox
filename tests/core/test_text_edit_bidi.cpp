@@ -130,6 +130,20 @@ struct Fix {
 };
 using Place = std::pair<int, int>;
 
+// Whether the primary caret is drawn inside the text box. A wrapped row does not scroll across: beside blanks that
+// hang past its edge the caret is out there with them.
+bool caretInView(const Fix& f) {
+    const auto r = f.te.caretRect();
+    if (!r) return false;
+    const auto& d = wb::TestAccess::textEdit(f.te);
+    const wb::detail::LineLayout& L = f.line(d.sels[d.primary].caret.line);
+    const std::size_t col = d.sels[d.primary].caret.column;
+    const float x = d.origin().x + Impl::xOf(L, col, d.trailing[d.primary]);
+    const wb::Rect box = d.textBox();
+    const bool across = std::isfinite(L.wrapWidth) || (x > box.x - 0.5f && x < box.x + box.w + 0.5f);
+    return across && r->y > box.y - 0.5f && r->y + r->h < box.y + box.h + 0.5f;
+}
+
 // Solid rects of a colour as {row, from, to}, in cells.
 std::vector<std::array<int, 3>> boxesOf(Fix& f, wb::Color col) {
     std::vector<std::array<int, 3>> out;
@@ -694,6 +708,103 @@ TEST_CASE("TextEdit bidi: a selection collapses to the side the arrow points to"
     CHECK(f.te.caret().column == 3);
 }
 
+TEST_CASE("TextEdit bidi: Left and Right leave a selection over lines of both directions by its two ends") {
+    // By the direction of the caret's line: there each key goes to the end it points to.
+    struct Case {
+        std::string_view text;
+        TextPosition first, last;
+        bool rtlFirst;
+    };
+    for (const Case& c : {Case{"abcd\nEFGH", {0, 2}, {1, 4}, false}, Case{"EFGH\nabcd", {0, 2}, {1, 2}, true}}) {
+        for (const bool atLast : {true, false}) {
+            CAPTURE(c.text);
+            CAPTURE(atLast);
+            Fix f(c.text);
+            const TextSelection s = atLast ? TextSelection{c.first, c.last} : TextSelection{c.last, c.first};
+            const bool rtl = c.rtlFirst != atLast;  // the caret's line
+            f.te.setSelection(s);
+            f.key(Key::Left);
+            CHECK(f.te.caret() == (rtl ? c.last : c.first));
+            f.te.setSelection(s);
+            f.key(Key::Right);
+            CHECK(f.te.caret() == (rtl ? c.first : c.last));
+        }
+    }
+    // Two rows of one line that reads left: "DCBA" over "HGFE".
+    Fix f("ABCDEFGH", 4);
+    REQUIRE(f.line(0).rows == 2);
+    for (const TextSelection& s : {TextSelection{{0, 2}, {0, 12}}, TextSelection{{0, 12}, {0, 2}}}) {
+        f.te.setSelection(s);
+        f.key(Key::Left);
+        CHECK(f.te.caret() == TextPosition{0, 12});
+        CHECK(f.place() == Place{1, 2});
+        f.te.setSelection(s);
+        f.key(Key::Right);
+        CHECK(f.te.caret() == TextPosition{0, 2});
+        CHECK(f.place() == Place{0, 3});
+    }
+}
+
+TEST_CASE("TextEdit bidi: a word selected by any way has its caret at the word's own edge") {
+    Fix f("abc DEF ghi");  // "abc FED ghi": the word at 4 to 7, its end at 4
+    const TextSelection word{{0, 4}, {0, 10}};
+    const auto check = [&] {
+        REQUIRE(f.te.selections() == std::vector<TextSelection>{word});
+        CHECK(f.cell() == 4);
+        f.key(Key::Left, shift());  // on to the left from there, over the blank
+        CHECK(f.te.caret() == TextPosition{0, 3});
+        f.te.setSelection({{0, 0}, {0, 0}});
+    };
+    SUBCASE("setSelection") {
+        f.te.setSelection(word);
+        check();
+    }
+    SUBCASE("the other end keeps its side") {
+        f.te.setSelection({{0, 10}, {0, 4}});
+        CHECK(f.cell() == 7);
+    }
+    SUBCASE("Ctrl+D") {
+        f.te.setSelection({{0, 6}, {0, 6}});
+        f.key(Key::D, ctrl());
+        check();
+    }
+    SUBCASE("Ctrl+D again") {
+        f.te.setText(bidiText("abc DEF ghi DEF"));
+        f.ctx.update(0);
+        f.te.setSelection(word);
+        f.key(Key::D, ctrl());
+        CHECK(f.te.selections().size() == 2);
+        CHECK(f.cell() == 12);
+        CHECK(wb::TestAccess::textEdit(f.te).trailing == std::vector<std::uint8_t>(2, wb::detail::kAfter));
+    }
+    SUBCASE("a double click") {
+        f.click(5.5f);
+        f.ptr(PointerAction::Down, Fix::at(5.5f));
+        f.ptr(PointerAction::Up, Fix::at(5.5f));
+        check();
+    }
+}
+
+TEST_CASE("TextEdit bidi: a word key stops where a row ends in an invisible mark") {
+    Fix f("abcd)\xE2\x80\x8Eword", 5);
+    REQUIRE(f.line(0).rows == 2);
+    f.key(Key::End, ctrl());
+    f.key(Key::Left, ctrl());
+    CHECK(f.te.caret().column == 8);
+    CHECK(f.place() == Place{1, 0});
+    f.key(Key::Left, ctrl());
+    CHECK(f.te.caret().column == 4);  // over the bracket
+    // A word cut in two at a mark is still one.
+    f.te.setText("abcde\xE2\x80\x8E" "fgh ij");
+    f.ctx.update(0);
+    REQUIRE(f.line(0).rows == 3);
+    f.te.setSelection({{0, 11}, {0, 11}});
+    f.key(Key::Left, ctrl());
+    CHECK(f.te.caret().column == 0);
+    f.key(Key::Right, ctrl());
+    CHECK(f.te.caret().column == 11);
+}
+
 TEST_CASE("TextEdit bidi: word moves cross what is shown") {
     Fix f("ab CD EF gh");  // "ab FE DC gh"
     f.key(Key::Home);
@@ -775,61 +886,133 @@ TEST_CASE("TextEdit bidi: End stays on a row that is cut inside a word") {
 }
 
 namespace {
-void removeAndType(unsigned seed, int rounds, int cells) {
+// Removes at random carets on one line, types there again, and counts the carets that stood on the wrong one of
+// their two sides in between. `carets`: how many at most.
+struct Retyped {
+    int judged = 0, digits = 0, wrong = 0;
+};
+Retyped removeAndType(unsigned seed, int rounds, int cells, int carets) {
     std::mt19937 rng(seed);
-    constexpr std::string_view kLetters = "abcdABCD12  ";
-    int turned = 0, digits = 0;
+    constexpr std::string_view kLetters = "abcdABCD12  -)";
+    Retyped out;
     Fix f("", cells);
+    const auto& d = wb::TestAccess::textEdit(f.te);
+    struct Spot {
+        std::uint32_t row;
+        float x;
+    };
+    const auto spot = [&](std::size_t byte, std::uint8_t side) {
+        return Spot{Impl::rowIn(f.line(0), byte, side), Impl::xOf(f.line(0), byte, side)};
+    };
+    const auto same = [](const Spot& a, const Spot& b) { return a.row == b.row && std::fabs(a.x - b.x) < 0.01f; };
     for (int round = 0; round < rounds; ++round) {
         std::string s;
-        for (std::size_t i = 3 + rng() % 9; i > 0; --i) s += kLetters[rng() % kLetters.size()];
+        for (std::size_t i = 3 + rng() % (cells > 0 ? 18 : 9); i > 0; --i) s += kLetters[rng() % kLetters.size()];
         CAPTURE(s);
-        const TextDirection d = rng() % 2 == 0 ? TextDirection::LeftToRight : TextDirection::RightToLeft;
-        f.te.setTextDirection(d);
+        f.te.setTextDirection(rng() % 2 == 0 ? TextDirection::LeftToRight : TextDirection::RightToLeft);
         f.te.setText(bidiText(s));
         f.ctx.update(0);
-        const auto stopsNow = [&] {
-            wb::MonoTestFont font;
-            wb::TextOptions o;
-            o.direction = d;
-            return font.caretStopsFor(f.te.text(), {"F"}, 14, 1, o);
-        };
-        f.click(static_cast<float>(rng() % 50) / 4);
-        if (rng() % 2 == 0)
-            for (std::size_t n = 1 + rng() % 3; n > 0; --n) f.key(rng() % 4 == 0 ? Key::Right : Key::Left, shift());
-        const std::string before = f.te.text(), chosen(f.te.selectedText());
-        const std::size_t at = f.te.caret().column;
+        if (!f.line(0).mixed()) continue;
+        if (carets == 1) {
+            f.click(static_cast<float>(rng() % 50) / 4, static_cast<int>(rng() % f.line(0).rows));
+            if (rng() % 2 == 0)
+                for (std::size_t n = 1 + rng() % 3; n > 0; --n) f.key(rng() % 4 == 0 ? Key::Right : Key::Left, shift());
+        } else {
+            std::vector<TextSelection> at;
+            for (std::size_t n = 2 + rng() % (static_cast<std::size_t>(carets) - 1); n > 0; --n) {
+                const TextPosition p = f.te.document().clamp({0, rng() % (f.te.text().size() + 1)});
+                at.push_back({p, p});
+            }
+            f.te.setSelections(at, 0);
+        }
+        const std::string before = f.te.text();
+        const std::vector<TextSelection> old = f.te.selections();
         const bool back = rng() % 2 == 0;
+        // What goes at each caret; a round where two of them meet says nothing.
+        std::vector<std::string> gone;
+        std::vector<std::size_t> left;  // where each caret is then
+        std::size_t less = 0;
+        for (const TextSelection& sel : old) {
+            std::size_t from = sel.range().start.column, to = sel.range().end.column;
+            if (sel.empty()) {
+                if (back)
+                    while (from > 0 && (static_cast<unsigned char>(before[--from]) & 0xC0) == 0x80) {}
+                else if (to < before.size())
+                    do ++to;
+                    while (to < before.size() && (static_cast<unsigned char>(before[to]) & 0xC0) == 0x80);
+            }
+            gone.push_back(before.substr(from, to - from));
+            left.push_back(from - less);
+            less += to - from;
+        }
         f.key(back ? Key::Backspace : Key::Delete);
-        const std::string after = f.te.text();
-        if (after == before) continue;
-        std::string gone = chosen;
-        if (gone.empty()) gone = before.substr(back ? f.te.caret().column : at, before.size() - after.size());
-        const bool latin = gone.find_first_of("abcd") != std::string::npos;
-        const bool hebrew = gone.find('\xD7') != std::string::npos;
-        const bool digit = gone.size() == 1 && gone.find_first_of("12") != std::string::npos;
-        if (latin == hebrew && !digit) continue;  // blanks alone, or both
-        const std::vector<CaretStop> row = stopsNow();
-        const std::size_t byte = f.te.caret().column;
-        const auto stop = std::ranges::find(row, byte, &CaretStop::byte);
-        REQUIRE(stop != row.end());
-        const float caret = f.caretX();
-        f.type(digit ? std::string_view(gone) : latin ? "y" : "Y");
-        const std::vector<CaretStop> typed = stopsNow();
-        const auto t = std::ranges::find(typed, byte, &CaretStop::byte);
-        REQUIRE(t + 1 < typed.end());
-        const float left = std::min(t->x, (t + 1)->before);
-        // Beside a blank its own place can move with the letter typed: then neither side is right.
-        const auto here = [&](float x) { return std::fabs(x - left) < 0.01f; };
-        if (here(stop->x) || here(stop->before)) CHECK(here(caret));
-        if (std::fabs(stop->x - stop->before) > 1) ++(digit ? digits : turned);
+        if (d.sels.size() != old.size() || !f.line(0).mixed()) continue;
+        std::vector<Spot> stood, starts, ends;
+        for (std::size_t i = 0; i < d.sels.size(); ++i) {
+            REQUIRE(d.sels[i].caret.column == left[i]);
+            stood.push_back(spot(left[i], d.trailing[i]));
+            starts.push_back(spot(left[i], wb::detail::kBefore));
+            ends.push_back(spot(left[i], wb::detail::kAfter));
+        }
+        // One letter that reads like what went, at each.
+        std::vector<std::string> again;
+        for (const std::string& g : gone) {
+            const bool latin = g.find_first_of("abcd") != std::string::npos, hebrew = g.find('\xD7') != std::string::npos;
+            const bool digit = g.size() == 1 && g.find_first_of("12") != std::string::npos;
+            again.push_back(latin == hebrew && !digit ? std::string() : digit ? g : bidiText(latin ? "y" : "Y"));
+        }
+        if (std::ranges::all_of(again, &std::string::empty)) continue;
+        std::vector<wb::TextReplace> typed;
+        for (std::size_t i = 0; i < again.size(); ++i) typed.push_back({{{0, left[i]}, {0, left[i]}}, again[i]});
+        f.te.document().applyEdits(typed);
+        f.ctx.update(0);
+        std::vector<Spot> letters;
+        std::size_t more = 0;
+        for (std::size_t i = 0; i < again.size(); ++i) {
+            const Spot a = spot(left[i] + more, wb::detail::kBefore);
+            const Spot b = spot(left[i] + more + again[i].size(), wb::detail::kAfter);
+            letters.push_back({a.row, std::min(a.x, b.x)});
+            more += again[i].size();
+        }
+        for (std::size_t i = 0; i < again.size(); ++i) {
+            if (again[i].empty()) continue;
+            Spot want = letters[i];
+            for (std::size_t k = 0; k < again.size(); ++k)
+                if (k != i && !again[k].empty() && letters[k].row == want.row && letters[k].x < letters[i].x) want.x -= kCell;
+            // Beside a blank its own place can move with the letter typed: then neither side is right.
+            if (same(starts[i], ends[i]) || same(starts[i], want) == same(ends[i], want)) continue;
+            ++out.judged;
+            out.digits += again[i] == "1" || again[i] == "2";
+            if (!same(stood[i], want)) {
+                ++out.wrong;
+                if (carets == 1 && cells == 0) {
+                    CAPTURE(left[i]);
+                    CHECK(same(stood[i], want));
+                }
+            }
+        }
     }
-    CHECK(turned > rounds / 13);
-    CHECK(digits > rounds / 125);
+    return out;
 }
 }  // namespace
 
-TEST_CASE("TextEdit bidi: typing after a removal shows where the caret stood") { removeAndType(26, 2500, 0); }
+TEST_CASE("TextEdit bidi: typing after a removal shows where the caret stood") {
+    const Retyped r = removeAndType(26, 2500, 0, 1);
+    CHECK(r.wrong == 0);
+    CHECK(r.judged > 150);
+    CHECK(r.digits > 15);
+}
+// Where the edit changes more of the row than the one place, a caret may be wrong (caret_moves.hpp).
+TEST_CASE("TextEdit bidi: typing after a removal in a wrapped line mostly shows where the caret stood") {
+    const Retyped r = removeAndType(27, 4000, 6, 1);
+    CHECK(r.judged > 300);
+    CHECK(r.wrong * 100 <= r.judged * 5);
+}
+TEST_CASE("TextEdit bidi: typing after a removal at several carets mostly shows where they stood") {
+    const Retyped r = removeAndType(28, 4000, 0, 4);
+    CHECK(r.judged > 600);
+    CHECK(r.wrong * 100 <= r.judged);
+}
 
 TEST_CASE("TextEdit bidi: after a removal each caret takes its own side") {
     // "abcHGFED": without the c the caret stays right of b, though D stands at the far end. In the second line
@@ -1095,13 +1278,29 @@ TEST_CASE("TextEdit bidi: random edits with several carets keep the layout and t
             }
             f.te.setSelections(s, 0);
         }
+        const std::string was = f.te.text();
+        const auto selsBefore = f.te.selections();
         if (const auto what = rng() % 8; what < 4) f.key(kKeys[rng() % kKeys.size()], rng() % 3 == 0 ? shift() : wb::Modifiers{});
         else if (what == 4) f.key(kKeys[rng() % kKeys.size()], ctrl());
         else if (what == 5) f.key(rng() % 2 == 0 ? Key::Z : Key::Y, ctrl());
         else f.type(kPieces[rng() % kPieces.size()]);
+        // A key that did something shows the caret.
+        const bool shows = f.te.text() != was || f.te.selections() != selsBefore;
         const auto& d = wb::TestAccess::textEdit(f.te);
         REQUIRE(d.trailing.size() == d.sels.size());
         REQUIRE(d.sticky.size() == d.sels.size());
+        // Each caret's side says something: another place on its line, or none.
+        for (std::size_t k = 0; k < d.sels.size(); ++k) {
+            const TextPosition c = d.sels[k].caret;
+            CAPTURE(k);
+            REQUIRE(c == f.te.document().clamp(c));
+            REQUIRE(d.trailing[k] <= wb::detail::kAfter);
+            if (d.trailing[k] == wb::detail::kRowEnd) {
+                REQUIRE(d.layouts[c.line]);
+                REQUIRE(Impl::rowIn(f.line(c.line), c.column, wb::detail::kRowEnd) != Impl::rowIn(f.line(c.line), c.column));
+            }
+        }
+        if (shows) REQUIRE(caretInView(f));
         for (std::size_t k = 0; k + 1 < d.sels.size(); ++k) REQUIRE(d.sels[k].range().end <= d.sels[k + 1].range().start);
         if (i % 10 == 0) {
             fresh.te.setText(f.te.text());
@@ -1135,6 +1334,161 @@ TEST_CASE("TextEdit bidi: a caret steps over every row of random text") {
                 f.key(k);
             }
             CHECK(n == 24 + 1);
+        }
+    }
+}
+
+TEST_CASE("TextEdit bidi: an edit where the direction changes keeps the caret in view") {
+    // The Hebrew word stands at 100 to 200, and its end at 100: b...b, which starts at the same byte, is at 200.
+    const std::string text = std::string(100, 'a') + std::string(100, 'A') + std::string(100, 'b');
+    const auto start = [&](Fix& f) {
+        f.te.setSelection({{0, 298}, {0, 300}});
+        f.key(Key::Left);  // to the end of the word, in view
+        REQUIRE(f.te.caret() == TextPosition{0, 300});
+        REQUIRE(caretInView(f));
+    };
+    Fix f(text, 0, TextDirection::LeftToRight);
+    start(f);
+    SUBCASE("typing") {
+        for (int i = 0; i < 3; ++i) {
+            f.type("Z");
+            CHECK(caretInView(f));
+        }
+        CHECK(f.te.caret().column == 306);
+    }
+    SUBCASE("Backspace") {
+        for (int i = 0; i < 3; ++i) {
+            f.key(Key::Backspace);
+            CHECK(caretInView(f));
+        }
+    }
+    SUBCASE("undo and redo") {
+        f.type("Z");
+        f.te.setScrollOffset({0, 0});
+        f.key(Key::Backspace);
+        CHECK(caretInView(f));
+        f.key(Key::Z, ctrl());
+        CHECK(caretInView(f));
+        f.key(Key::Z, ctrl());
+        CHECK(caretInView(f));
+        f.key(Key::Y, ctrl());
+        CHECK(caretInView(f));
+    }
+    SUBCASE("applyEdits in an input event") {
+        f.te.runAsInputEvent([&] {
+            f.te.applyEdits(std::vector<wb::TextReplace>{{{{0, 300}, {0, 300}}, bidiText("Z")}},
+                            std::vector<TextSelection>{{{0, 302}, {0, 302}}});
+        });
+        f.ctx.update(0);
+        CHECK(f.te.caret().column == 302);
+        CHECK(caretInView(f));
+    }
+}
+
+TEST_CASE("TextEdit bidi: an edit at the end of a wrapped row keeps that row in view") {
+    // Each row a word of ten letters: a caret at a row's end after an edit shows that row, not the one below.
+    std::string text;
+    for (int i = 0; i < 60; ++i) text += "ABCDEFGHIJ";
+    Fix f(text, 10);
+    REQUIRE(f.line(0).rows == 60);
+    f.te.setSelection({{0, 20 * 40 - 4}, {0, 20 * 40 - 4}});
+    f.te.setScrollOffset({0, kLine * 40 - (400 - 2 * kY)});  // row 39 is the last in view
+    f.ctx.update(0);
+    const float at = f.te.scrollOffset().y;
+    f.key(Key::Delete);
+    f.type("I");  // after I, before J
+    CHECK(f.te.scrollOffset().y == doctest::Approx(at));
+    f.key(Key::Delete);
+    f.type("J");  // at the row's end
+    CHECK(f.te.caret().column == 20 * 40);
+    CHECK(f.row() == static_cast<int>(std::lround(39 - at / kLine)));
+    CHECK(f.te.scrollOffset().y == doctest::Approx(at));
+    CHECK(caretInView(f));
+}
+
+TEST_CASE("TextEdit bidi: a move by dragging keeps the caret in view") {
+    // Dropped behind the Hebrew word, whose left edge is in view and its right edge is not.
+    Fix f("xy " + std::string(20, 'a') + std::string(100, 'A') + "bb", 0, TextDirection::LeftToRight);
+    f.te.setSelection({{0, 0}, {0, 2}});
+    f.ctx.update(1);
+    f.ptr(PointerAction::Down, Fix::at(1));
+    f.ptr(PointerAction::Move, Fix::at(10));
+    f.ptr(PointerAction::Move, Fix::at(23.2f));  // on the last letter of the word: its far edge
+    f.ptr(PointerAction::Up, Fix::at(23.2f));
+    REQUIRE(f.te.text().starts_with(" aa"));
+    REQUIRE(f.te.caret().column == 1 + 20 + 200 + 2);
+    CHECK(caretInView(f));
+}
+
+TEST_CASE("TextEdit bidi: a caret steps over every row of random text with marks, tabs and emoji") {
+    // One press for each cluster that shows, whatever stands between them; a word key never needs more, and
+    // both ways end where the text does.
+    std::mt19937 rng(16);
+    constexpr std::array<std::string_view, 16> kSteps{"a", "bc", "A", "BC", "1", "2", " ", "(", "\t", "\xF0\x9F\x98\x80",
+                                                      "\xE2\x80\x8E", "\xE2\x80\x8F", "\xE2\x81\xA7", "\xE2\x81\xA9",
+                                                      "\xE2\x80\xAE", "\xE2\x80\xAC"};
+    for (int round = 0; round < 300; ++round) {
+        std::string s;
+        for (int i = 0; i < 24; ++i) s += kSteps[rng() % kSteps.size()];
+        CAPTURE(s);
+        Fix f(s, 7, TextDirection::Auto, kEvenSize);
+        const std::string t = f.te.text();
+        const auto& L = f.line(0);
+        int shown = 0;
+        for (std::size_t i = 0; i < t.size();) {
+            const std::size_t at = i;
+            wb::detail::decodeUtf8(t, i);
+            shown += std::fabs(Impl::xOf(L, i, wb::detail::kAfter) - Impl::xOf(L, at)) > 1;
+        }
+        const auto spot = [&] {
+            const auto& d = wb::TestAccess::textEdit(f.te);
+            const TextPosition c = d.sels[0].caret;
+            return std::pair{Impl::rowIn(L, c.column, d.trailing[0]), Impl::xOf(L, c.column, d.trailing[0])};
+        };
+        const Key on = L.rtl() ? Key::Left : Key::Right, back = L.rtl() ? Key::Right : Key::Left;
+        f.te.setSelection({{0, 0}, {0, 0}});
+        for (int i = 0; i < 80; ++i) f.key(back);
+        const auto first = spot();
+        const auto walk = [&](Key k, wb::Modifiers m) {
+            int n = 0;
+            for (auto was = std::pair{std::uint32_t{99}, 0.f}; n < 200 && spot() != was; ++n) {
+                was = spot();
+                f.key(k, m);
+            }
+            return n - 1;
+        };
+        CHECK(walk(on, {}) == shown);
+        const auto last = spot();
+        CHECK(walk(back, {}) == shown);
+        CHECK(spot() == first);
+        CHECK(walk(on, ctrl()) <= shown);
+        CHECK(spot() == last);
+        CHECK(walk(back, ctrl()) <= shown);
+        CHECK(spot() == first);
+    }
+}
+
+TEST_CASE("TextEdit bidi: random edits of a long line keep the caret in view") {
+    std::mt19937 rng(15);
+    for (const int cells : {0, 20}) {
+        Fix f("", cells);
+        f.te.setText(randomLine(rng, 1200));
+        f.ctx.update(0);
+        for (int i = 0; i < 400; ++i) {
+            CAPTURE(cells);
+            CAPTURE(i);
+            if (rng() % 8 == 0) f.click(static_cast<float>(rng() % 60), static_cast<int>(rng() % 20));
+            if (rng() % 8 == 0) f.key(rng() % 2 == 0 ? Key::End : Key::Home);
+            const std::string was = f.te.text();
+            switch (rng() % 8) {
+                case 0: f.key(Key::Backspace); break;
+                case 1: f.key(Key::Delete); break;
+                case 2: f.key(Key::Z, ctrl()); break;
+                case 3: f.key(Key::Y, ctrl()); break;
+                case 4: f.key(rng() % 2 == 0 ? Key::Backspace : Key::Delete, ctrl()); break;
+                default: f.type(kPieces[rng() % kPieces.size()]); break;
+            }
+            if (f.te.text() != was) REQUIRE(caretInView(f));
         }
     }
 }

@@ -216,6 +216,23 @@ TEST_CASE("TextField bidi: an arrow leaves a right-to-left selection by its side
     CHECK(f.caretCell() == 1);
 }
 
+TEST_CASE("TextField bidi: a word selected by any way has its caret at the word's own edge") {
+    BidiFix f("abc DEF ghi");  // "abc FED ghi": the word at 4 to 7, its end at 4
+    SUBCASE("setSelection") { f.tf.setSelection(4, 10); }
+    SUBCASE("a double click") {
+        f.click(5.5f);
+        f.ptr(PointerAction::Down, BidiFix::at(5.5f));
+        f.ptr(PointerAction::Up, BidiFix::at(5.5f));
+    }
+    REQUIRE(f.tf.anchor() == 4);
+    REQUIRE(f.tf.caret() == 10);
+    CHECK(f.caretCell() == 4);
+    f.key(Key::Left, shift());
+    CHECK(f.tf.caret() == 3);
+    f.tf.setSelection(10, 4);  // the other end is the word's right edge
+    CHECK(f.caretCell() == 7);
+}
+
 TEST_CASE("TextField bidi: word keys go to the next word on their side") {
     BidiFix f("AB CD  EF");  // shown as "FE  DC BA"
     f.key(Key::Home);
