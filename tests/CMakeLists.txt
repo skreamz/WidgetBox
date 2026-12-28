@@ -359,6 +359,14 @@ if(TARGET widgetbox_text)
   target_compile_definitions(widgetbox_text_tests PRIVATE
     WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}"
     WB_TEST_ARABIC_FONT="${WB_TEST_ARABIC_FONT_PATH}")
+  if(TARGET widgetbox_code)
+    # The code editor's cards with real fonts (code_fixture.hpp, and src/code for code_detail.hpp).
+    wb_reject_semicolon_test_names(code_text/test_code_text_shaping.cpp)
+    target_sources(widgetbox_text_tests PRIVATE code_text/test_code_text_shaping.cpp)
+    target_link_libraries(widgetbox_text_tests PRIVATE widgetbox::code)
+    target_include_directories(widgetbox_text_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/code"
+      "${CMAKE_CURRENT_SOURCE_DIR}/text" "${PROJECT_SOURCE_DIR}/src/code")
+  endif()
   wb_set_warnings(widgetbox_text_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.

@@ -573,7 +573,35 @@ void detail::MixedLabel::show(std::string_view text, std::span<const CodePart> c
     setTextDirection(allCode ? TextDirection::LeftToRight : TextDirection::Auto);
     if (lines == lines_) return;
     lines_ = std::move(lines);
+    invalidateLayout();  // a line's width depends on the direction it reads in
     invalidatePaint();
+}
+
+// Lines [at, l.end) of text(), as they are both measured and painted within `width`.
+std::pair<std::string_view, TextSpec> detail::MixedLabel::partOf(std::size_t at, const Lines& l, float width) const {
+    std::string_view part = std::string_view(text()).substr(at, l.end - at);
+    if (l.end < text().size() && part.ends_with('\r')) part.remove_suffix(1);  // of the break
+    TextSpec spec;
+    spec.verticalAlign = Align::Start;
+    spec.options.maxWidth = std::max(0.f, width);
+    spec.options.wrap = wrap();
+    spec.options.direction = l.code ? TextDirection::LeftToRight : TextDirection::Auto;
+    return {part, spec};
+}
+
+Size detail::MixedLabel::measure(Size available) {
+    if (lines_.empty()) return Label::measure(available);
+    const Insets pad = style().padding;
+    Size all{0, 0};
+    std::size_t at = 0;
+    for (const Lines& l : lines_) {
+        const auto [part, spec] = partOf(at, l, available.w - pad.left - pad.right);
+        const Size s = measureText(part, spec);
+        all.w = std::max(all.w, s.w);
+        all.h += s.h;
+        at = l.end + 1;
+    }
+    return {all.w + pad.left + pad.right, all.h + pad.top + pad.bottom};
 }
 
 void detail::MixedLabel::paintContent(Painter& p) {
@@ -582,12 +610,7 @@ void detail::MixedLabel::paintContent(Painter& p) {
     float y = content.y;
     std::size_t at = 0;
     for (const Lines& l : lines_) {
-        std::string_view part = std::string_view(text()).substr(at, l.end - at);
-        if (l.end < text().size() && part.ends_with('\r')) part.remove_suffix(1);  // of the break
-        TextSpec spec;
-        spec.verticalAlign = Align::Start;
-        spec.options.wrap = wrap();
-        spec.options.direction = l.code ? TextDirection::LeftToRight : TextDirection::Auto;
+        const auto [part, spec] = partOf(at, l, content.w);
         const Rect drawn = drawText(p, part, {content.x, y, content.w, content.y + content.h - y}, spec);
         y = drawn.y + drawn.h;
         at = l.end + 1;

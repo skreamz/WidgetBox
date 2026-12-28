@@ -63,12 +63,14 @@ Snippet dropSnippetPrefix(const Snippet& s, std::size_t n);
 std::string writeMarks(std::string_view text);
 
 // A Label of a service's text in which some lines are code (CodePart): they read from the left, the others as their own
-// letters do. One Label, so that the text wraps, is measured and is read out as any other.
+// letters do. One Label, so that the text wraps and is read out as any other. Each group of lines of one kind is laid out
+// by itself, as wide as its direction makes it.
 class MixedLabel final : public Label {
 public:
     MixedLabel() : Label(std::string()) {}
     // Shows `text`, its marks written out; `allCode`: every line is code.
     void show(std::string_view text, std::span<const CodePart> code, bool allCode = false);
+    Size measure(Size available) override;
 
 protected:
     void paintContent(Painter& p) override;
@@ -80,6 +82,7 @@ private:
         bool code;
         friend bool operator==(const Lines&, const Lines&) = default;
     };
+    std::pair<std::string_view, TextSpec> partOf(std::size_t at, const Lines& l, float width) const;
     std::vector<Lines> lines_;  // empty while there is one kind only: the Label paints it
 };
 

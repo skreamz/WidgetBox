@@ -68,8 +68,8 @@ struct CodePart {
     friend bool operator==(const CodePart&, const CodePart&) = default;
 };
 
-/// A hover answer: plain text; a non-empty `language` names a lexer for a code-only hover. `codeParts` are
-/// the code in a text that also has prose, such as a declaration above its description: those lines read from
+/// A hover answer: plain text; a non-empty `language` names a lexer for a code-only hover. `codeParts` lists
+/// what is code in a text that also has prose, such as a declaration above its description: those lines read from
 /// the left, whatever letters they hold, and the others as their own letters do. Nothing else about
 /// them looks different.
 struct HoverInfo {
@@ -79,7 +79,7 @@ struct HoverInfo {
 };
 
 /// One parameter of a signature: the byte range [begin, end) of its text in the signature's label.
-/// `documentationCode` are the code in its documentation, as HoverInfo::codeParts.
+/// `documentationCode` lists the parts of its documentation that are code, as HoverInfo::codeParts.
 struct ParameterInfo {
     std::size_t begin = 0, end = 0;
     std::string documentation{};
@@ -87,7 +87,7 @@ struct ParameterInfo {
 };
 
 /// One signature of a signature-help answer: its label, its documentation and its parameters.
-/// `documentationCode` are the code in the documentation, as HoverInfo::codeParts.
+/// `documentationCode` lists the parts of the documentation that are code, as HoverInfo::codeParts.
 struct SignatureInfo {
     std::string label{}, documentation{};
     std::vector<ParameterInfo> parameters{};

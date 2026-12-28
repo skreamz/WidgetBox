@@ -58,12 +58,13 @@ CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool 
                               std::size_t maxItems, std::size_t* truncated = nullptr);
 // textDocument/hover's result: contents (MarkupContent, MarkedString or MarkedString[]) made
 // plain; a hover that is one code fence (or one {language, value}) only keeps its language. What
-// came out of fences is in codeParts. The range only when `sameRevision`. Null, or empty contents: nullopt.
+// came out of fences is in codeParts. The range only when `sameRevision`. Null, or empty contents:
+// nullopt.
 std::optional<HoverInfo> toHover(const TextDocument& doc, const Json& result, bool utf8, bool sameRevision);
-// textDocument/signatureHelp's result: labels, documentation (with the code from its fences), parameters (a [start, end) UTF-16
-// offset pair into the label, converted to bytes, or a string: its first occurrence after the
-// previous string label's; once one is not found, later string labels get no range), the
-// active signature and parameter (a signature's own activeParameter wins). Null or no
+// textDocument/signatureHelp's result: labels, documentation (with the code from its fences),
+// parameters (a [start, end) UTF-16 offset pair into the label, converted to bytes, or a string:
+// its first occurrence after the previous string label's; once one is not found, later string
+// labels get no range), the active signature and parameter (a signature's own activeParameter wins). Null or no
 // signatures: nullopt. Linear in each label and its parameter count (one sorted sweep for the
 // offsets); the I/O thread caps the counts (RpcConnection::kMaxSignatures and
 // kMaxSignatureParameters).
