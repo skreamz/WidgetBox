@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Makes hand-colr0.ttf and hand-cbdt.ttf from the two noto_handwriting fonts beside this script.
+"""Makes hand-colr0.ttf and hand-cbdt.ttf from the two noto_handwriting fonts beside this script, and
+emoji-sbix.ttf and emoji-plain.ttf from nothing.
 
 Needs fontTools (4.69 made the committed files). Nothing runs it in a build or a test.
 """
@@ -8,11 +9,16 @@ import struct
 import zlib
 
 from fontTools.colorLib.builder import buildCOLR
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont, newTable
 from fontTools.ttLib.tables import otTables
 from fontTools.ttLib.tables.BitmapGlyphMetrics import SmallGlyphMetrics
 from fontTools.ttLib.tables.C_B_D_T_ import cbdt_bitmap_format_17
 from fontTools.ttLib.tables.E_B_L_C_ import SbitLineMetrics, Strike, eblc_index_sub_table_1
+from fontTools.ttLib.tables.sbixGlyph import Glyph as SbixGlyph
+from fontTools.ttLib.tables.sbixStrike import Strike as SbixStrike
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HAND = "uni270D"
@@ -135,6 +141,65 @@ def cbdt():
     save(font, "hand-cbdt")
 
 
+def build(name, chars, extra, side):
+    """A font of `chars` (code point -> glyph name) and the glyphs `extra`. With a `side` each glyph but the
+    space is a box as wide."""
+    order = [".notdef"] + list(dict.fromkeys(chars.values())) + extra
+    glyphs = {}
+    for glyph in order:
+        pen = TTGlyphPen(None)
+        if side and glyph != "space":
+            pen.moveTo((100, 0))
+            for point in ((100, side), (100 + side, side), (100 + side, 0)):
+                pen.lineTo(point)
+            pen.closePath()
+        glyphs[glyph] = pen.glyph()
+    made = FontBuilder(1024, isTTF=True)
+    made.setupGlyphOrder(order)
+    made.setupCharacterMap(chars)
+    made.setupGlyf(glyphs)
+    made.setupHorizontalMetrics({g: (1024 if side == 0 else side + 200, 100 if side else 0) for g in order})
+    made.setupHorizontalHeader(ascent=950, descent=-250)
+    made.setupNameTable({"familyName": name, "styleName": "Regular"})
+    made.setupOS2(usWeightClass=400)
+    made.setupPost(keepGlyphNames=False)
+    made.font["head"].created = made.font["head"].modified = 0
+    return made.font
+
+
+def emoji():
+    """The smallest emoji font that has all kinds of sequences, each glyph a square of its own colour. As
+    real ones it has the digits; they have pictures here, so that one drawn by mistake shows."""
+    chars = {0x20: "space", 0x23: "hash", 0x2A: "star", 0x31: "one", 0x200D: "zwj", 0x20E3: "key", 0x2764: "heart",
+             0x1F1EB: "f", 0x1F1EE: "i", 0x1F3FD: "tone", 0x1F44B: "wave", 0x1F468: "man", 0x1F469: "woman",
+             0x1F525: "fire", 0x1F600: "grin"}
+    font = build("Test Emoji", chars, ["one_key", "f_i", "wave_tone", "man_woman"], 0)
+    addOpenTypeFeaturesFromString(font, """feature ccmp {
+        sub one key by one_key;
+        sub f i by f_i;
+        sub wave tone by wave_tone;
+        sub man zwj woman by man_woman;
+    } ccmp;""")
+    strike = SbixStrike(ppem=32, resolution=72)
+    for i, glyph in enumerate(font.getGlyphOrder()):
+        strike.glyphs[glyph] = SbixGlyph(glyphName=glyph)
+        if glyph not in (".notdef", "space", "zwj"):
+            strike.glyphs[glyph] = SbixGlyph(glyphName=glyph, graphicType="png ", originOffsetX=0, originOffsetY=0,
+                                             imageData=flat(32, (10 * i, 255 - 10 * i, 128)))
+    font["sbix"] = newTable("sbix")
+    font["sbix"].strikes = {32: strike}
+    save(font, "emoji-sbix")
+
+
+def plain():
+    """A font without colour that has some of the same characters, as boxes."""
+    font = build("Test Plain", {0x20: "space", 0x23: "hash", 0x2A: "star", 0x31: "one", 0x41: "A", 0x42: "B",
+                                0x270D: "hand", 0x2764: "heart", 0x1F468: "man", 0x1F600: "grin"}, [], 600)
+    save(font, "emoji-plain")
+
+
 if __name__ == "__main__":
     colr0()
     cbdt()
+    emoji()
+    plain()

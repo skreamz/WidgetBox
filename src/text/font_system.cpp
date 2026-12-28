@@ -4,20 +4,24 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "face.hpp"
+#include "font_file.hpp"
 #include "glyph_atlas.hpp"
 #include "glyph_cache.hpp"
 #include "layout.hpp"
 #include "shaper.hpp"
+#include "system_fonts.hpp"
 #include "widgetbox/detail/rich_layout.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/detail/unicode_text.hpp"
@@ -47,7 +51,9 @@ FontSystemOptions clampOptions(FontSystemOptions o) {
 
 struct FontSystem::Impl {
     struct Entry {
-        std::vector<std::byte> bytes;  // owned copy (empty for borrowed embedded data); outlives `face`
+        // What `face` reads, which outlives it: a copy, a file, or neither for the embedded data.
+        std::vector<std::byte> bytes;
+        std::unique_ptr<detail::FontFile> file;
         std::unique_ptr<detail::Face> face;
     };
 
@@ -72,11 +78,13 @@ struct FontSystem::Impl {
     std::vector<Entry> faces;  // index = face index
     std::map<std::string, std::vector<int>, std::less<>> families;
     std::optional<std::string> defaultFamily;  // the first family added
+    std::vector<int> fallbacks;                // after the faces of every family
+    bool systemEmoji = false;                  // addSystemEmoji added one of them
     detail::GlyphAtlas atlas;
     detail::GlyphCache cache{atlas};
     std::size_t pageLimit;          // effectiveMaxPages(): opts.maxPages, raised up to 4 times that
     std::uint64_t generation = 0;   // evictions so far
-    std::uint64_t fontsGeneration = 0;  // faces addFont added
+    std::uint64_t fontsGeneration = 0;  // faces the app added
     bool lastFrameEvicted = false;  // the previous beginFrame evicted: that frame began empty
 
     Impl(Context& c, FontSystemOptions o)
@@ -84,15 +92,38 @@ struct FontSystem::Impl {
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
-    int add(std::string_view family, std::vector<std::byte> owned, std::span<const std::byte> data) {
-        auto face = detail::Face::load(library.ft, data);
-        if (!face) return -1;
-        faces.push_back({std::move(owned), std::move(face)});
-        const int index = static_cast<int>(faces.size()) - 1;
+    // The index of a face of `entry`, whose bytes are `data`, or -1.
+    int addFace(Entry entry, std::span<const std::byte> data, int faceIndex) {
+        entry.face = detail::Face::load(library.ft, data, faceIndex);
+        if (!entry.face) return -1;
+        faces.push_back(std::move(entry));
+        return static_cast<int>(faces.size()) - 1;
+    }
+    int addCopy(std::span<const std::byte> data) {
+        std::vector<std::byte> copy(data.begin(), data.end());
+        const std::span<const std::byte> view(copy);  // the heap buffer survives the move into Entry
+        return addFace({std::move(copy), nullptr, nullptr}, view, 0);
+    }
+    int addFile(const std::filesystem::path& path, int faceIndex) {
+        auto file = detail::FontFile::open(path);
+        if (!file) return -1;
+        const std::span<const std::byte> view = file->bytes();
+        return addFace({{}, std::move(file), nullptr}, view, faceIndex);
+    }
+    // Puts face `index` last in `family`, or in the fallbacks. Both pass -1 on.
+    int join(std::string_view family, int index) {
+        if (index < 0) return -1;
         auto it = families.find(family);
         if (it == families.end()) it = families.emplace(std::string(family), std::vector<int>{}).first;
         it->second.push_back(index);
         if (!defaultFamily) defaultFamily = std::string(family);
+        return index;
+    }
+    int joinFallbacks(int index) {
+        if (index >= 0) {
+            fallbacks.push_back(index);
+            ++fontsGeneration;
+        }
         return index;
     }
 
@@ -165,16 +196,20 @@ int weightRank(int want, int w) {
 // order added, then the family's other faces in the order added (the fallback chain): faces of
 // other design families (an icon font, a CJK fallback) are never promoted. A face lighter than 600
 // asked for 600 or more is emboldened by the difference, and an upright face asked for italic is
-// slanted. With the defaults (400, upright) and a family of regular upright faces this is the
+// slanted. The fallbacks of all families come after them. Where the family's first face is an emoji font, its
+// first other face stands for it: an emoji font has no weights to choose from, and the shaper takes emoji
+// from it wherever it is. With the defaults (400, upright) and a family of regular upright faces this is the
 // family's chain unchanged and nothing is synthesised.
 FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
     Pick out;
     const std::vector<int>* all = chainIndices(key.family);
-    if (!all || all->empty()) return out;
+    static const std::vector<int> kNone;
+    if (!all) all = &kNone;  // no family yet
     const int want = std::clamp(key.weight, 100, 900);
     const auto face = [&](int i) -> const detail::Face& { return *faces[static_cast<std::size_t>(i)].face; };
-    const int first = all->front();
-    const std::string& design = face(first).designFamily();
+    const auto letters = std::ranges::find_if(*all, [&](int i) { return !face(i).isEmojiFont(); });
+    const int first = letters != all->end() ? *letters : all->empty() ? -1 : all->front();
+    const std::string_view design = first < 0 ? std::string_view{} : face(first).designFamily();
     const auto inGroup = [&](int i) { return i == first || (!design.empty() && face(i).designFamily() == design); };
     const bool slantFound =
         std::ranges::any_of(*all, [&](int i) { return inGroup(i) && face(i).italic() == key.italic; });
@@ -191,11 +226,12 @@ FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
     const auto matched = [&](int i) {
         return inGroup(i) && face(i).italic() == slant && face(i).weight() == bestWeight;
     };
-    out.indices.reserve(all->size());
+    out.indices.reserve(all->size() + fallbacks.size());
     for (int i : *all)
         if (matched(i)) out.indices.push_back(i);
     for (int i : *all)
         if (!matched(i)) out.indices.push_back(i);
+    out.indices.insert(out.indices.end(), fallbacks.begin(), fallbacks.end());
     out.chain.reserve(out.indices.size());
     out.synth.reserve(out.indices.size());
     for (int i : out.indices) {
@@ -208,8 +244,8 @@ FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
 
 FontSystem::FontSystem(Context& ctx, FontSystemOptions opts) : impl_(std::make_unique<Impl>(ctx, opts)) {
     if (impl_->opts.embeddedInter) {
-        impl_->add("Inter", {}, interRegular());
-        const int semiBold = impl_->add("Inter SemiBold", {}, interSemiBold());
+        impl_->join("Inter", impl_->addFace({}, interRegular(), 0));
+        const int semiBold = impl_->join("Inter SemiBold", impl_->addFace({}, interSemiBold(), 0));
         // Inter's weight 600 too, so FontKey{"Inter", 600} (or bold) draws the real face.
         const auto inter = impl_->families.find(std::string_view{"Inter"});
         if (semiBold >= 0 && inter != impl_->families.end()) inter->second.push_back(semiBold);
@@ -219,11 +255,39 @@ FontSystem::FontSystem(Context& ctx, FontSystemOptions opts) : impl_(std::make_u
 FontSystem::~FontSystem() = default;
 
 int FontSystem::addFont(std::string_view family, std::span<const std::byte> data) {
-    std::vector<std::byte> copy(data.begin(), data.end());
-    const std::span<const std::byte> view(copy);  // the heap buffer survives the move into Entry
-    const int face = impl_->add(family, std::move(copy), view);
+    const int face = impl_->join(family, impl_->addCopy(data));
     if (face >= 0) ++impl_->fontsGeneration;
     return face;
+}
+
+int FontSystem::addFontFile(std::string_view family, const std::filesystem::path& file, int faceIndex) {
+    const int face = impl_->join(family, impl_->addFile(file, faceIndex));
+    if (face >= 0) ++impl_->fontsGeneration;
+    return face;
+}
+
+int FontSystem::addFallbackFont(std::span<const std::byte> data) {
+    return impl_->joinFallbacks(impl_->addCopy(data));
+}
+
+int FontSystem::addFallbackFontFile(const std::filesystem::path& file, int faceIndex) {
+    return impl_->joinFallbacks(impl_->addFile(file, faceIndex));
+}
+
+bool detail::SystemFonts::addEmoji(FontSystem& fonts, std::span<const FontPlace> places) {
+    FontSystem::Impl& m = *fonts.impl_;
+    for (std::size_t i = 0; i < places.size() && !m.systemEmoji; ++i) {
+        const int face = m.addFile(places[i].file, places[i].faceIndex);
+        if (face < 0) continue;
+        // Its last face: nothing has seen it yet.
+        if (!m.faces.back().face->drawsEmoji()) {
+            m.faces.pop_back();
+            continue;
+        }
+        m.joinFallbacks(face);
+        m.systemEmoji = true;
+    }
+    return m.systemEmoji;
 }
 
 bool FontSystem::hasFamily(std::string_view family) const {
@@ -256,7 +320,7 @@ FontMetrics FontSystem::metricsFor(const FontKey& font, float size, float scale)
     if (px == 0) return {};
     const Impl::Pick p = impl_->prepare(font);
     if (p.chain.empty()) return {};
-    const auto m = detail::lineMetrics(*p.chain.front(), px);
+    const auto m = detail::lineMetrics(*p.chain[detail::primaryFace(p.chain)], px);
     return {static_cast<float>(m.ascent) / scale, static_cast<float>(m.descent) / scale,
             static_cast<float>(m.lineHeight) / scale};
 }

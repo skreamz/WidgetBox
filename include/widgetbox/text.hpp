@@ -4,6 +4,7 @@
 /// No FreeType or HarfBuzz header is included here: FontSystem keeps them behind a pimpl.
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
@@ -14,6 +15,10 @@
 #include "widgetbox/font.hpp"
 
 namespace wb::text {
+
+namespace detail {
+struct SystemFonts;
+}
 
 /// @addtogroup text
 /// @{
@@ -33,8 +38,8 @@ struct FontSystemOptions {
 };
 
 /// One shaped glyph. `advance`, `dx` and `dy` are in layout units; `dy` is y-down (HarfBuzz's
-/// y offset negated). `face` is the index returned by FontSystem::addFont (or 0/1 for the
-/// embedded Inter faces). `cluster` is the byte offset of the glyph's cluster in the input.
+/// y offset negated). `face` is the index that FontSystem::addFont and the like returned (or 0/1 for
+/// the embedded Inter faces). `cluster` is the byte offset of the glyph's cluster in the input.
 struct ShapedGlyph {
     int face;
     std::uint32_t glyph;
@@ -42,7 +47,8 @@ struct ShapedGlyph {
     float advance, dx, dy;
 };
 
-/// FreeType + HarfBuzz font provider. A family is a fallback chain of faces: its first face is
+/// FreeType + HarfBuzz font provider. A family is a fallback chain of faces, and the fallback fonts
+/// (addFallbackFont) follow it, whatever the family. Its first face that is not an emoji font is
 /// the primary (line metrics, .notdef); glyphs it lacks are reshaped with the next face, and so
 /// on, per cluster (a base plus its marks). A cluster no face covers whole goes to the first face
 /// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
@@ -85,7 +91,19 @@ struct ShapedGlyph {
 /// through the Context, then its HarfBuzz and FreeType objects. Not thread-safe: use it from the
 /// UI thread only (shaping mutates per-face HarfBuzz state).
 ///
-/// Colour glyphs (emoji): any font of the chain may have them. A glyph is drawn from the first of these
+/// Emoji: each character (UAX #29) goes to a font that suits it.
+/// - One that is an emoji by default, or that asks to be one with U+FE0F, comes from the first font of the
+///   chain that has it in colour. So does a flag, one with a skin tone, a keycap, and emoji joined by
+///   U+200D: as one glyph from a font that has them so, else in parts, each in colour where a font has it.
+///   Without such a font it is a character as any other.
+/// - One that asks to be plain (U+FE0E), or is by default (U+2764, a heart), comes from a font without colour
+///   where one has it. Digits, '#' and '*' are such characters, except in a keycap.
+/// - Weight and slant make no difference to that. An emoji font is one with colour glyphs that has U+1F600 or
+///   no letter A. It may stand first in a family: letters, digits, blanks and line metrics come from the
+///   other fonts of the chain, and a weight is chosen among those.
+/// The library has no emoji font of its own: see addSystemEmoji and addFallbackFontFile.
+///
+/// Colour glyphs: any font of the chain may have them. A glyph is drawn from the first of these
 /// that its font has for it: COLR version 1, COLR version 0, a PNG of sbix or of CBDT, its plain
 /// outline. An `SVG ` table is not supported: a visible character that has nothing else is missing.
 /// - The text's colour does not tint them (GlyphRun::colorGlyphs), only its alpha counts. An outline
@@ -148,6 +166,18 @@ public:
     /// Copies `data` and appends the face to `family`'s chain. Returns the face index, or -1 if
     /// FreeType or HarfBuzz rejects the data. A face added increases fontsGeneration() by one.
     int addFont(std::string_view family, std::span<const std::byte> data);
+    /// addFont() for a font that serves every family there is or will be, the default one too: for the
+    /// letters of another script, or emoji. The fallback fonts come after a family's own faces, in the order
+    /// added, whatever weight or slant is asked for. hasFamily() does not count them.
+    int addFallbackFont(std::span<const std::byte> data);
+    /// addFont() for a font file, which is mapped into memory (read-only) rather than copied, where the
+    /// platform can. `faceIndex` is the face's place in a collection (.ttc). Returns -1 also for a file that
+    /// cannot be read and for a face that is not in it. The file is in use until the FontSystem goes and must
+    /// not change: cut short, it can end the process. Deleting it, or renaming another over it, is fine, but
+    /// Windows may refuse both. An Android `content://` address is not a file.
+    int addFontFile(std::string_view family, const std::filesystem::path& file, int faceIndex = 0);
+    /// addFallbackFont() for a font file, read as addFontFile() reads it.
+    int addFallbackFontFile(const std::filesystem::path& file, int faceIndex = 0);
     /// Whether `family` has a face (added, or one of the embedded Inter families). An unknown
     /// family falls back to the default one when shaping; this tells them apart.
     bool hasFamily(std::string_view family) const;
@@ -225,7 +255,7 @@ public:
     FontTrim trimMemory(std::span<const TextureId> inUse) override;
     /// The number of evictions and trims that dropped a page so far.
     std::uint64_t atlasGeneration() const override;
-    /// The number of faces addFont added so far.
+    /// The number of faces added so far: by addFont, addFallbackFont, their file forms and addSystemEmoji.
     std::uint64_t fontsGeneration() const override;
     /// The page limit eviction uses now: `maxPages`, or more once a frame alone needed more
     /// (at most 4 * `maxPages`). It counts as pageCount() does, but without the first RGBA8 page.
@@ -239,6 +269,7 @@ public:
     std::size_t cachedGlyphCount() const;
 
 private:
+    friend struct detail::SystemFonts;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -247,6 +278,20 @@ private:
 /// The returned reference dangles once the Context drops this FontSystem: after
 /// Context::setFontProvider, a second install(), or the Context's destruction.
 FontSystem& install(Context& ctx, FontSystemOptions opts = {});
+
+/// Adds the system's emoji font to `fonts` as a fallback font (FontSystem::addFallbackFontFile), so that every
+/// family shows emoji in colour, and returns whether it has one now. Call it once, when the app starts: it
+/// looks for the file each time until it has found one, and does nothing after that.
+///
+/// It looks for Segoe UI Emoji in the Windows fonts folder, Apple Color Emoji in /System/Library/Fonts, Noto
+/// Color Emoji or the phone's own in Android's /system/fonts, and on Linux for the font that fontconfig names
+/// (loaded when it is there), then in the usual folders. The file is mapped, not copied, and is taken only when
+/// U+1F600 can be drawn from it in colour. On Windows that takes HarfBuzz's raster library (see FontSystem).
+///
+/// False: nothing was added. The system has no such font, does not let apps read it, or has it in a form that
+/// is not drawn, which may be so on iPhones. Ship a font then and add it with FontSystem::addFallbackFont.
+/// Never throws for a missing or broken font.
+bool addSystemEmoji(FontSystem& fonts);
 
 /// @}
 

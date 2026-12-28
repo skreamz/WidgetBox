@@ -789,7 +789,13 @@ hint.setRichText(wb::RichText::parse("Press [prompt=A|E] to [b]open[/b] the gate
 blurb.setWrap(true).setMaxLines(2);  // ends with an ellipsis
 ```
 
-Colour glyphs (emoji) work from any font added to a family: COLR version 0 and 1, sbix and CBDT, not `SVG `. They keep their colours whatever the text's colour is.
+Colour glyphs (emoji) work from any font added to a family: COLR version 0 and 1, sbix and CBDT, not `SVG `. They keep their colours whatever the text's colour is. WidgetBox ships no emoji font; one call adds the system's, and fallback fonts serve every family:
+
+```cpp
+wb::text::FontSystem& fonts = wb::text::install(ctx);
+if (!wb::text::addSystemEmoji(fonts)) fonts.addFallbackFontFile("assets/MyEmoji.ttf");  // some systems have none to read
+fonts.addFallbackFontFile("assets/NotoSansJP-Regular.ttf");  // mapped, not copied
+```
 
 The properties, the markup and which widgets draw decorations are in the [theming guide](docs/guides/theming.md), section 4.
 

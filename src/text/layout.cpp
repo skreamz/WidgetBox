@@ -79,7 +79,7 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
                         bool elide, const LayoutExtras& extras) {
     TextLayoutPx out;
     if (chain.empty()) return out;
-    out.metrics = lineMetrics(*chain.front(), px);
+    out.metrics = lineMetrics(*chain[primaryFace(chain)], px);
     const bool doElide = elide && !wrap && !unbounded(maxWidthPx);
     const int maxLines = std::max(extras.maxLines, 0);
     const float spacing = std::isfinite(extras.spacingPx) ? extras.spacingPx : 0.0f;

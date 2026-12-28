@@ -27,6 +27,16 @@ inline constexpr const char* kColr0 = "hand-colr0.ttf";
 inline constexpr const char* kSbix = "noto_handwriting-sbix.ttf";
 inline constexpr const char* kCbdt = "hand-cbdt.ttf";
 
+// The made emoji font: a picture for each of its characters, the digits too, and for four sequences.
+inline constexpr const char* kEmoji = "emoji-sbix.ttf";
+enum EmojiGlyph : std::uint32_t {
+    kEHash = 2, kEStar, kEOne, kEJoiner, kEKey, kEHeart, kEFlagF, kEFlagI, kETone, kEWave, kEMan, kEWoman, kEFire, kEGrin,
+    kEOneKey, kEFlag, kEWaveTone, kECouple
+};
+// A font without colour that has some of the same characters and the letters A and B.
+inline constexpr const char* kPlainEmoji = "emoji-plain.ttf";
+enum PlainGlyph : std::uint32_t { kPHash = 2, kPStar, kPOne, kPA, kPB, kPHand, kPHeart, kPMan, kPGrin };
+
 inline std::vector<std::byte> colorFont(const char* name) {
     std::ifstream in(std::string(WB_TEST_FONTS_DIR) + "/" + name, std::ios::binary);
     std::vector<std::byte> out;
@@ -42,6 +52,25 @@ inline std::uint32_t be(std::span<const std::byte> d, std::size_t at, int n) {
 }
 inline void putBe(std::span<std::byte> d, std::size_t at, int n, std::uint32_t v) {
     for (int i = n - 1; i >= 0; --i, v >>= 8) d[at + static_cast<std::size_t>(i)] = static_cast<std::byte>(v & 0xFF);
+}
+
+// The fonts `files` in one collection.
+inline std::vector<std::byte> collection(const std::vector<std::vector<std::byte>>& files) {
+    std::vector<std::byte> out(12 + files.size() * 4);
+    putBe(out, 0, 4, 0x74746366);  // 'ttcf'
+    putBe(out, 4, 4, 0x00010000);
+    putBe(out, 8, 4, static_cast<std::uint32_t>(files.size()));
+    for (std::size_t i = 0; i < files.size(); ++i) {
+        out.resize((out.size() + 3) / 4 * 4);
+        const std::size_t base = out.size();
+        putBe(out, 12 + i * 4, 4, static_cast<std::uint32_t>(base));
+        out.insert(out.end(), files[i].begin(), files[i].end());
+        for (std::size_t t = 0; t < be(files[i], 4, 2); ++t) {
+            const std::size_t at = 12 + t * 16 + 8;
+            putBe(out, base + at, 4, static_cast<std::uint32_t>(base + be(files[i], at, 4)));
+        }
+    }
+    return out;
 }
 
 // A table of an sfnt file: its record in the directory, and its data.

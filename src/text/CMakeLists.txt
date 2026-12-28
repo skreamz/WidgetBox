@@ -30,6 +30,10 @@ set_target_properties(widgetbox_text PROPERTIES POSITION_INDEPENDENT_CODE ON EXP
 target_link_libraries(widgetbox_text
   PUBLIC widgetbox::core
   PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET} ${WB_HARFBUZZ_RASTER_TARGET})
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # system_fonts.cpp asks fontconfig when it is there: dlopen of libfontconfig.so.1, no link to it.
+  target_link_libraries(widgetbox_text PRIVATE ${CMAKE_DL_LIBS})
+endif()
 target_compile_definitions(widgetbox_text PRIVATE WB_HARFBUZZ_RASTER=$<BOOL:${WB_HARFBUZZ_RASTER}>)
 target_include_directories(widgetbox_text PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(widgetbox_text PUBLIC $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

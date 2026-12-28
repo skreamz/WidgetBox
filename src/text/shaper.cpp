@@ -4,6 +4,7 @@
 #include <climits>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -61,10 +62,62 @@ void itemize(std::string_view text, std::size_t begin, std::size_t end, bool rtl
         runs.push_back({{runBegin, end}, current == HB_SCRIPT_INVALID ? HB_SCRIPT_COMMON : current, rtl});
 }
 
+constexpr char32_t kJoiner = 0x200D, kKeycap = 0x20E3, kAsPlain = 0xFE0E, kAsPicture = 0xFE0F;
+
+bool canBeEmoji(char32_t cp) { return wb::detail::emojiKind(cp) != wb::detail::EmojiKind::None; }
+
+// Whether a character of `s` may want colour, for the many texts without one: one pass over the bytes that
+// decodes only what starts as an emoji, a selector, a joiner or a keycap can.
+bool mayWantColor(std::string_view s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const auto b = static_cast<unsigned char>(s[i]);
+        if (b != 0xE2 && b != 0xEF && b != 0xF0) {
+            ++i;
+            continue;
+        }
+        const char32_t cp = wb::detail::decodeUtf8(s, i);
+        if (cp == kAsPicture || cp == kKeycap || wb::detail::emojiKind(cp) == wb::detail::EmojiKind::Emoji) return true;
+        if (cp == kJoiner && i < s.size()) {
+            std::size_t next = i;
+            if (canBeEmoji(wb::detail::decodeUtf8(s, next))) return true;
+        }
+    }
+    return false;
+}
+
+// What a face must give for a cluster to come from it, beside all of its glyphs.
+enum class Need : std::uint8_t {
+    Any,
+    Plain,     // no picture for a character that can be an emoji (a digit does not count)
+    Picture,   // one picture and nothing else
+    Pictures,  // pictures and nothing else
+};
+struct Stage {
+    std::size_t face;  // in the chain
+    Need need;
+};
+
+// The faces of a chain in the order they are tried.
+struct FaceOrder {
+    std::vector<Stage> plain;        // for plain text: every face
+    std::vector<std::size_t> color;  // for emoji in colour: the faces with pictures
+
+    explicit FaceOrder(std::span<Face* const> chain) {
+        plain.reserve(chain.size());
+        for (std::size_t k = 0; k < chain.size(); ++k) {
+            if (chain[k]->color()) color.push_back(k);
+            if (!chain[k]->isEmojiFont()) plain.push_back({k, chain[k]->color() ? Need::Plain : Need::Any});
+        }
+        for (const std::size_t k : color) plain.push_back({k, Need::Any});
+    }
+};
+
 class RunShaper {
 public:
-    RunShaper(std::span<Face* const> chain, std::string_view text, Run run, float px)
-        : chain_(chain), text_(text), px_(px), run_(run.range) {
+    // With `emoji` the run may have characters that want colour.
+    RunShaper(std::span<Face* const> chain, const FaceOrder& order, bool emoji, std::string_view text, Run run,
+              float px)
+        : chain_(chain), order_(order), emoji_(emoji), text_(text), px_(px), run_(run.range) {
         // Script and direction come from the itemizer, never guessed. The direction is the level's even
         // where the script reads the other way: HarfBuzz then lays the letters out backwards, and
         // mirrors brackets in every right-to-left run. Only the language is guessed (the default
@@ -77,10 +130,141 @@ public:
         hb_buffer_destroy(buf);
     }
 
-    std::vector<ShapedGlyphPx> shape() { return fillGaps(shapeWith(0, run_), run_, 0); }
+    std::vector<ShapedGlyphPx> shape() { return emoji_ ? shapeMixed() : shapePlain(run_); }
 
 private:
-    std::vector<ShapedGlyphPx> shapeWith(std::size_t k, Range r) {
+    // Characters that stand together: plain text still to be shaped, or glyphs of a colour font.
+    struct Piece {
+        Range range;
+        bool plain;
+        std::vector<ShapedGlyphPx> glyphs{};
+    };
+
+    std::vector<ShapedGlyphPx> shapePlain(Range r) { return fillGaps(shapeWith(order_.plain[0], r), r, 0); }
+
+    // First the characters that a colour font has, then the plain text between them, each stretch whole.
+    std::vector<ShapedGlyphPx> shapeMixed() {
+        const std::string_view s = text_.substr(0, run_.end);
+        std::vector<Piece> pieces;  // logical order
+        Range wanted{run_.begin, run_.begin};
+        const auto flush = [&] {
+            if (wanted.begin < wanted.end) fromColorFonts(wanted, 0, pieces);
+        };
+        for (std::size_t i = run_.begin; i < run_.end;) {
+            const std::size_t end = wb::detail::nextGrapheme(s, i);
+            if (wantsColor(s.substr(i, end - i))) {
+                wanted.end = end;
+            } else {
+                flush();
+                addPlain({i, end}, pieces);
+                wanted = {end, end};
+            }
+            i = end;
+        }
+        flush();
+        if (HB_DIRECTION_IS_BACKWARD(props_.direction)) std::ranges::reverse(pieces);
+        std::vector<ShapedGlyphPx> out;
+        for (const Piece& p : pieces) append(out, p.plain ? shapePlain(p.range) : p.glyphs);
+        return out;
+    }
+
+    static void append(std::vector<ShapedGlyphPx>& to, const std::vector<ShapedGlyphPx>& glyphs) {
+        to.insert(to.end(), glyphs.begin(), glyphs.end());
+    }
+
+    static void addPlain(Range r, std::vector<Piece>& out) {
+        if (!out.empty() && out.back().plain) out.back().range.end = r.end;
+        else out.push_back({r, true});
+    }
+
+    // `r`, characters that all want colour: each from the first colour face, from the `f`th on, that has it as
+    // one picture, the others by fromParts.
+    void fromColorFonts(Range r, std::size_t f, std::vector<Piece>& out) {
+        if (f == order_.color.size()) {
+            const std::string_view s = text_.substr(0, r.end);
+            for (std::size_t i = r.begin; i < r.end;) {
+                const std::size_t end = wb::detail::nextGrapheme(s, i);
+                fromParts({i, end}, out);
+                i = end;
+            }
+            return;
+        }
+        const std::vector<ShapedGlyphPx> glyphs = shapeWith({order_.color[f], Need::Picture}, r);
+        const std::vector<Span> spans = spansOf(glyphs, r);
+        // `out` may get more than one piece for a span: where each glyph goes is known by its cluster.
+        std::vector<std::size_t> pieceOf(spans.size(), SIZE_MAX);
+        for (std::size_t i = 0; i < spans.size(); ++i) {
+            if (spans[i].bad) {
+                fromColorFonts(spans[i].range, f + 1, out);
+                continue;
+            }
+            pieceOf[i] = out.size();
+            out.push_back({spans[i].range, false});
+        }
+        for (const ShapedGlyphPx& g : glyphs) {
+            const std::size_t p = pieceOf[spanAt(spans, g.cluster)];
+            if (p != SIZE_MAX) out[p].glyphs.push_back(g);
+        }
+    }
+
+    // `r`, a character that no face has as one picture: in as few parts as a colour font has pictures for, or
+    // as plain text when none has any.
+    void fromParts(Range r, std::vector<Piece>& out) {
+        const std::string_view s = text_.substr(0, r.end);
+        const auto end = [&](std::size_t i, bool joined) {
+            // The next emoji: any, or only one after a joiner.
+            char32_t before = wb::detail::decodeUtf8(s, i);
+            while (i < r.end) {
+                std::size_t next = i;
+                const char32_t cp = wb::detail::decodeUtf8(s, next);
+                if (canBeEmoji(cp) && (!joined || before == kJoiner)) break;
+                before = cp;
+                i = next;
+            }
+            return i;
+        };
+        std::vector<Piece> parts;
+        bool color = false;
+        const auto add = [&](Range part, Need need) {
+            for (const std::size_t f : order_.color) {
+                std::vector<ShapedGlyphPx> glyphs = shapeWith({f, need}, part);
+                if (glyphs.empty() || std::ranges::any_of(glyphs, &isMissing)) continue;
+                parts.push_back({part, false, std::move(glyphs)});
+                return color = true;
+            }
+            return false;
+        };
+        // One code point and its selector was tried already. A keycap is not divided: its digit would be the
+        // emoji font's on its own.
+        const bool keycap = static_cast<unsigned char>(s[r.begin]) < 0x80;
+        if ((keycap || end(r.begin, false) < r.end) && !add(r, Need::Pictures) && !keycap)
+            for (std::size_t i = r.begin; i < r.end;) {
+                const std::size_t next = end(i, true);
+                if (add({i, next}, Need::Pictures)) {
+                    i = next;
+                    continue;
+                }
+                while (i < next) {
+                    const std::size_t one = end(i, false);
+                    if (!add({i, one}, Need::Picture)) parts.push_back({{i, one}, true});
+                    i = one;
+                }
+            }
+        if (!color) return addPlain(r, out);
+        for (Piece& p : parts) {
+            if (p.plain) p.glyphs = shapePlain(p.range);
+            p.plain = false;
+            // Still one character.
+            for (ShapedGlyphPx& g : p.glyphs) g.cluster = static_cast<std::uint32_t>(r.begin);
+            out.push_back(std::move(p));
+        }
+    }
+
+    static bool isMissing(const ShapedGlyphPx& g) { return g.glyph == 0; }
+
+    // `r` in one face. The glyphs of a cluster that lacks what the stage needs are all 0.
+    std::vector<ShapedGlyphPx> shapeWith(Stage stage, Range r) {
+        const std::size_t k = stage.face;
         hb_buffer_t* buf = hb_buffer_create();
         hb_buffer_add_utf8(buf, text_.data(), static_cast<int>(text_.size()), static_cast<unsigned>(r.begin),
                            static_cast<int>(r.end - r.begin));
@@ -100,7 +284,7 @@ private:
                            dy});
         }
         hb_buffer_destroy(buf);
-        if (face.color()) checkPictures(face, out, r);
+        if (face.color()) checkPictures(face, stage.need, out, r);
         return out;
     }
 
@@ -127,7 +311,7 @@ private:
     // The glyphs of a colour font. One whose picture cannot be made is missing in this face, and so is a
     // cluster of a visible character that shows nothing: its colour data may be of a kind that is not
     // drawn (an SVG table). A picture is not emboldened, so its advance is the font's own.
-    void checkPictures(Face& face, std::vector<ShapedGlyphPx>& glyphs, Range r) {
+    void checkPictures(Face& face, Need need, std::vector<ShapedGlyphPx>& glyphs, Range r) {
         ColorGlyphs& color = *face.color();
         float bold = 0;
         hb_font_get_synthetic_bold(face.hb(), &bold, nullptr, nullptr);
@@ -137,36 +321,58 @@ private:
         const std::string_view s = text_.substr(0, r.end);
         for (std::size_t i = 0; i < glyphs.size();) {
             std::size_t end = i;
-            bool ink = false;
+            bool ink = false, outlines = false;
+            int pictures = 0;
             for (; end < glyphs.size() && glyphs[end].cluster == glyphs[i].cluster; ++end) {
                 ShapedGlyphPx& g = glyphs[end];
+                if (g.glyph == 0) {
+                    ink = outlines = true;
+                    continue;
+                }
                 const GlyphKind kind = color.kind(g.glyph, px_);
                 ink = ink || kind != GlyphKind::Blank;
                 if (kind == GlyphKind::Broken) g.glyph = 0;
-                else if (kind != GlyphKind::Outline && kind != GlyphKind::Blank && g.advance != 0) g.advance -= wider;
+                if (isPicture(kind)) {
+                    ++pictures;
+                    if (g.advance != 0) g.advance -= wider;
+                } else if (kind != GlyphKind::Blank) {
+                    outlines = true;
+                }
             }
             std::size_t at = glyphs[i].cluster;
-            if (!ink && isVisible(static_cast<hb_codepoint_t>(wb::detail::decodeUtf8(s, at))))
+            const char32_t cp = wb::detail::decodeUtf8(s, at);
+            bool good = ink || !isVisible(static_cast<hb_codepoint_t>(cp));
+            if (need == Need::Plain) good = good && (pictures == 0 || !prefersPlain(cp));
+            if (need == Need::Picture) good = pictures == 1 && !outlines;
+            if (need == Need::Pictures) good = pictures > 0 && !outlines;
+            if (!good)
                 for (std::size_t k = i; k < end; ++k) glyphs[k].glyph = 0;
             i = end;
         }
     }
 
-    // Whether face k draws `cp` by itself.
-    bool covers(std::size_t k, hb_codepoint_t cp) const {
+    static bool isPicture(GlyphKind kind) { return kind == GlyphKind::Vector || kind == GlyphKind::Bitmap; }
+
+    // Whether `cp`, in plain text, is better without colour. A font of coloured letters keeps its digits.
+    static bool prefersPlain(char32_t cp) { return cp >= 0x80 && canBeEmoji(cp); }
+
+    // Whether the face draws `cp` by itself, as the stage needs it.
+    bool covers(Stage stage, hb_codepoint_t cp) const {
+        Face& face = *chain_[stage.face];
         hb_codepoint_t gid = 0;
-        if (!hb_font_get_nominal_glyph(chain_[k]->hb(), cp, &gid) || gid == 0) return false;
-        ColorGlyphs* const color = chain_[k]->color();
+        if (!hb_font_get_nominal_glyph(face.hb(), cp, &gid) || gid == 0) return false;
+        ColorGlyphs* const color = face.color();
         if (!color) return true;
         const GlyphKind kind = color->kind(gid, px_);
+        if (stage.need == Need::Plain && isPicture(kind) && prefersPlain(cp)) return false;
         return kind != GlyphKind::Broken && (kind != GlyphKind::Blank || !isVisible(cp));
     }
 
-    // `r` (whose clusters start at `starts`) shaped with face k or, failing that, with the faces
-    // after it. Below the last face no face covers these clusters whole: see byBase.
+    // `r` (whose clusters start at `starts`), plain text, shaped at stage k or, failing that, at those
+    // after it. Below the last one no face covers these clusters whole: see byBase.
     std::vector<ShapedGlyphPx> resolve(Range r, const std::vector<std::uint32_t>& starts, std::size_t k) {
-        if (k >= chain_.size()) return byBase(r, starts);
-        return fillGaps(shapeWith(k, r), r, k);
+        if (k >= order_.plain.size()) return byBase(r, starts);
+        return fillGaps(shapeWith(order_.plain[k], r), r, k);
     }
 
     // Each cluster goes to the first face that covers its base (first) code point, so a mark that
@@ -178,10 +384,10 @@ private:
         for (std::size_t c = 0; c < starts.size(); ++c) {
             std::size_t i = starts[c];
             const auto cp = static_cast<hb_codepoint_t>(wb::detail::decodeUtf8(s, i));
-            std::size_t face = 0;
-            for (std::size_t k = 0; k < chain_.size(); ++k) {
-                if (covers(k, cp)) {
-                    face = k;
+            std::size_t face = order_.plain[0].face;
+            for (const Stage& stage : order_.plain) {
+                if (covers(stage, cp)) {
+                    face = stage.face;
                     break;
                 }
             }
@@ -193,84 +399,97 @@ private:
         }
         if (HB_DIRECTION_IS_BACKWARD(props_.direction)) std::ranges::reverse(pieces);
         std::vector<ShapedGlyphPx> out;
-        for (const auto& [face, range] : pieces) {
-            const auto g = shapeWith(face, range);
-            out.insert(out.end(), g.begin(), g.end());
-        }
+        for (const auto& [face, range] : pieces) append(out, shapeWith({face, Need::Any}, range));
         return out;
     }
 
-    // Replaces each maximal span of clusters that contain a .notdef (whole clusters: a base and
-    // its marks, as HarfBuzz merges them) with that span resolved by the faces after k. Each
-    // cluster therefore comes from exactly one face, and no glyph is emitted twice.
-    std::vector<ShapedGlyphPx> fillGaps(std::vector<ShapedGlyphPx> glyphs, Range r, std::size_t k) {
-        if (std::ranges::none_of(glyphs, [](const ShapedGlyphPx& g) { return g.glyph == 0; })) return glyphs;
-
+    // Neighbouring clusters that are all missing (one of their glyphs is), or all there.
+    struct Span {
+        Range range;
+        bool bad;
+        std::vector<std::uint32_t> starts;  // of the clusters
+    };
+    // The clusters of `r`, shaped to `glyphs`, in logical order.
+    static std::vector<Span> spansOf(const std::vector<ShapedGlyphPx>& glyphs, Range r) {
         struct ClusterInfo {
             std::uint32_t start;
             bool bad;
         };
         std::vector<ClusterInfo> clusters;
-        for (const auto& g : glyphs) clusters.push_back({g.cluster, g.glyph == 0});
-        std::ranges::sort(clusters, {}, &ClusterInfo::start);
-        std::vector<ClusterInfo> merged;
-        for (const auto& c : clusters) {
-            if (!merged.empty() && merged.back().start == c.start)
-                merged.back().bad = merged.back().bad || c.bad;
+        clusters.reserve(glyphs.size());
+        for (const auto& g : glyphs) {
+            if (!clusters.empty() && clusters.back().start == g.cluster)
+                clusters.back().bad = clusters.back().bad || isMissing(g);
             else
-                merged.push_back(c);
+                clusters.push_back({g.cluster, isMissing(g)});
         }
-        std::vector<Range> spans;  // logical order, disjoint
-        std::vector<std::vector<std::uint32_t>> spanStarts;
-        for (std::size_t i = 0; i < merged.size(); ++i) {
-            if (!merged[i].bad) continue;
-            std::size_t j = i;
-            spanStarts.emplace_back();
-            while (j < merged.size() && merged[j].bad) spanStarts.back().push_back(merged[j++].start);
-            spans.push_back({merged[i].start, j < merged.size() ? merged[j].start : r.end});
-            i = j;
+        std::ranges::sort(clusters, {}, &ClusterInfo::start);
+        std::vector<Span> spans;
+        for (const auto& c : clusters) {
+            if (spans.empty() || spans.back().bad != c.bad) {
+                if (!spans.empty()) spans.back().range.end = c.start;
+                spans.push_back({{c.start, r.end}, c.bad, {}});
+            }
+            spans.back().starts.push_back(c.start);
         }
+        return spans;
+    }
+    // The span of the cluster that starts at `byte`.
+    static std::size_t spanAt(const std::vector<Span>& spans, std::uint32_t byte) {
+        const auto after =
+            std::ranges::upper_bound(spans, std::size_t{byte}, {}, [](const Span& s) { return s.range.begin; });
+        return static_cast<std::size_t>(after - spans.begin()) - 1;
+    }
 
+    // Replaces each maximal span of clusters that contain a .notdef (whole clusters: a base and
+    // its marks, as HarfBuzz merges them) with that span resolved by the stages after k. Each
+    // cluster therefore comes from exactly one face, and no glyph is emitted twice.
+    std::vector<ShapedGlyphPx> fillGaps(std::vector<ShapedGlyphPx> glyphs, Range r, std::size_t k) {
+        if (std::ranges::none_of(glyphs, &isMissing)) return glyphs;
+        const std::vector<Span> spans = spansOf(glyphs, r);
         std::vector<bool> emitted(spans.size(), false);
         std::vector<ShapedGlyphPx> out;
         out.reserve(glyphs.size());
         for (const auto& g : glyphs) {
-            auto it = std::ranges::upper_bound(spans, std::size_t{g.cluster}, {}, &Range::begin);
-            const bool inSpan = it != spans.begin() && g.cluster < std::prev(it)->end;
-            if (!inSpan) {
+            const std::size_t s = spanAt(spans, g.cluster);
+            if (!spans[s].bad) {
                 out.push_back(g);
                 continue;
             }
-            const auto s = static_cast<std::size_t>(std::prev(it) - spans.begin());
             if (emitted[s]) continue;
             emitted[s] = true;
-            const auto repl = resolve(spans[s], spanStarts[s], k + 1);
-            out.insert(out.end(), repl.begin(), repl.end());
+            append(out, resolve(spans[s].range, spans[s].starts, k + 1));
         }
         return out;
     }
 
     std::span<Face* const> chain_;
+    const FaceOrder& order_;
+    bool emoji_;
     std::string_view text_;
     float px_;
     Range run_;
     hb_segment_properties_t props_{};
 };
 
-// The first face, trying `preferred` and then the chain in order, that has a space glyph. `g`
+// The first face with a space, those that are no emoji fonts before the others, or null.
+Face* faceWithSpace(std::span<Face* const> chain, std::size_t& index, hb_codepoint_t& gid) {
+    for (const bool emoji : {false, true})
+        for (index = 0; index < chain.size(); ++index)
+            if (chain[index]->isEmojiFont() == emoji && hb_font_get_nominal_glyph(chain[index]->hb(), ' ', &gid))
+                return chain[index];
+    return nullptr;
+}
+
+// The first face, trying `preferred` and then faceWithSpace, that has a space glyph. `g`
 // becomes that face's space glyph with a zero advance (a tab's is set by applyTabStops).
 // Returns false if no face has one.
 bool spaceGlyph(std::span<Face* const> chain, int preferred, ShapedGlyphPx& g) {
-    auto use = [&](std::size_t k) {
-        hb_codepoint_t gid = 0;
-        if (!hb_font_get_nominal_glyph(chain[k]->hb(), ' ', &gid)) return false;
-        g = {static_cast<int>(k), gid, g.cluster, 0.0f, 0.0f, 0.0f, g.rtl};
-        return true;
-    };
-    if (use(static_cast<std::size_t>(preferred))) return true;
-    for (std::size_t k = 0; k < chain.size(); ++k)
-        if (use(k)) return true;
-    return false;
+    auto k = static_cast<std::size_t>(preferred);
+    hb_codepoint_t gid = 0;
+    if (!hb_font_get_nominal_glyph(chain[k]->hb(), ' ', &gid) && !faceWithSpace(chain, k, gid)) return false;
+    g = {static_cast<int>(k), gid, g.cluster, 0.0f, 0.0f, 0.0f, g.rtl};
+    return true;
 }
 
 // Fonts map control characters (Cc) to .notdef, which would draw a box. Every glyph of a control
@@ -348,8 +567,10 @@ ShapedParagraph shapeParagraph(std::span<Face* const> chain, std::string_view te
     if (p.levels.runs.empty()) itemize(text, begin, end, false, runs);
     for (const wb::detail::BidiRun& r : p.levels.runs)
         itemize(text, begin + r.begin, begin + r.end, (r.level & 1) != 0, runs);
+    const FaceOrder faces(chain);
+    const bool emoji = !faces.color.empty() && mayWantColor(paragraph);
     for (const Run& r : runs) {
-        const auto g = RunShaper(chain, text, r, px).shape();
+        const auto g = RunShaper(chain, faces, emoji, text, r, px).shape();
         p.glyphs.insert(p.glyphs.end(), g.begin(), g.end());
     }
     const auto tabs = blankControls(chain, text, p.glyphs);
@@ -438,13 +659,41 @@ std::vector<float> spacedPens(const ShapedParagraph& p, std::string_view text, f
 }
 
 float tabStepPx(std::span<Face* const> chain, float px) {
-    for (Face* face : chain) {
-        hb_codepoint_t gid = 0;
-        if (!hb_font_get_nominal_glyph(face->hb(), ' ', &gid)) continue;
-        face->setPx(px);
-        return 4 * static_cast<float>(hb_font_get_glyph_h_advance(face->hb(), gid)) / 64.0f;
+    std::size_t k = 0;
+    hb_codepoint_t gid = 0;
+    Face* const face = faceWithSpace(chain, k, gid);
+    if (!face) return 0;
+    face->setPx(px);
+    return 4 * static_cast<float>(hb_font_get_glyph_h_advance(face->hb(), gid)) / 64.0f;
+}
+
+std::size_t primaryFace(std::span<Face* const> chain) {
+    const auto it = std::ranges::find_if(chain, [](const Face* f) { return !f->isEmojiFont(); });
+    return it == chain.end() ? 0 : static_cast<std::size_t>(it - chain.begin());
+}
+
+bool wantsColor(std::string_view character) {
+    std::size_t i = 0;
+    const char32_t first = wb::detail::decodeUtf8(character, i);
+    if (!canBeEmoji(first)) return false;
+    if (first < 0x80) {
+        if (i == character.size()) return false;
+        char32_t next = wb::detail::decodeUtf8(character, i);
+        if (next == kAsPicture && i < character.size()) next = wb::detail::decodeUtf8(character, i);
+        return next == kKeycap;
     }
-    return 0;
+    // A selector counts right after what can be an emoji. A joined sequence is in colour whatever its parts ask.
+    bool color = wb::detail::emojiKind(first) == wb::detail::EmojiKind::Emoji, plain = false;
+    for (char32_t before = first; i < character.size();) {
+        const char32_t cp = wb::detail::decodeUtf8(character, i);
+        const bool emoji = canBeEmoji(cp);
+        if (emoji && before == kJoiner) return true;
+        if (cp == kAsPicture && canBeEmoji(before) && !plain) return true;
+        plain = plain || (cp == kAsPlain && canBeEmoji(before));
+        color = color || emoji;  // a skin tone
+        before = cp;
+    }
+    return color && !plain;
 }
 
 }  // namespace wb::text::detail

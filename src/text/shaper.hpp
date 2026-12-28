@@ -46,6 +46,12 @@ struct ShapedParagraph {
 //   precedes them. A run's direction is its level's, never its script's.
 // - Order: glyphs come out left to right as the line shows them, trailing blanks at the paragraph's
 //   end. A part of the paragraph on a line of its own is ordered by lineOrder.
+// - Which face: a character that wants to be an emoji in colour (see wantsColor) comes from the first face
+//   that has it as one picture. If none has, a joined sequence is shown in parts, each from the first face
+//   with a picture for it, all in one cluster. Everything else, and an emoji that no face has in colour,
+//   is plain text: it tries the faces that are not emoji fonts first, then the emoji fonts, both in
+//   chain order, and neighbours of one face are shaped together. `The primary` below is the first in
+//   that order (primaryFace).
 // - Fallback is per cluster (a base plus its marks): a cluster that the primary maps to any
 //   .notdef is reshaped, together with adjacent such clusters, by the next face; clusters that
 //   face covers keep its glyphs and the rest go further down the chain. A cluster that no face
@@ -61,6 +67,15 @@ struct ShapedParagraph {
 //   that wrap re-measure tabs from each line's start (see layout.hpp).
 ShapedParagraph shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
                                std::size_t end, float px, ReadingOrder order = {});
+
+// The index in `chain`, which is not empty, of the face that gives a line its metrics: the first that is not
+// an emoji font, or the first when all are.
+std::size_t primaryFace(std::span<Face* const> chain);
+
+// Whether `character`, an extended grapheme cluster, is to be shown in colour: an emoji by default without
+// U+FE0E after it, one with U+FE0F, one with a skin tone, a flag, a keycap, or emoji joined by U+200D. A
+// digit, '#' or '*' never is but in a keycap.
+bool wantsColor(std::string_view character);
 
 // Sets `out` to the indices in p.glyphs of the clusters that start in [from, to) (offsets from the
 // paragraph's begin), in the order one line of them has from left to right. `paragraph` is the text
@@ -85,7 +100,7 @@ inline bool spacedApart(bool leftIsTab, bool rightIsTab, bool rtlParagraph) {
 std::vector<float> spacedPens(const ShapedParagraph& p, std::string_view text, float spacing);
 
 // The tab stop interval at `px`: four times the space advance of the first face in `chain` that
-// has a space glyph, or 0 if none has one.
+// has a space glyph, an emoji font only if no other has one, or 0 if none has one.
 float tabStepPx(std::span<Face* const> chain, float px);
 
 }  // namespace wb::text::detail
