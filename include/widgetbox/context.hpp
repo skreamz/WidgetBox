@@ -1671,11 +1671,12 @@ public:
     /// without spaces, so where their lines may break takes a dictionary, which the library does not
     /// have; without a word breaker their lines break between any two characters. An empty function
     /// removes it. It lays out every window again and requests a redraw, and it stays through
-    /// setFontProvider. The font provider holds the function: Contexts that share a provider share the
-    /// one set last, and a Context that never set one leaves its provider's alone. It runs during
-    /// layout and must not change the Context or its widgets. When it throws, the text is laid out as
-    /// without it, and the exception leaves the update() whose layout asked, else the next call that
-    /// rethrows a deferred error (see "Deferred-flush errors" below).
+    /// setFontProvider. The font provider holds the function: one of your own that hands its work to
+    /// another provider must pass it on (see FontProvider::wordBreaker), and a Context that never set one
+    /// leaves its provider's alone. It runs during layout and must not change the Context or its widgets,
+    /// except that it may set another word breaker, which counts from the next run of text on. When it
+    /// throws, the text is laid out as without it, and the exception leaves the update() whose layout
+    /// asked, else the next call that rethrows a deferred error (see "Deferred-flush errors" below).
     void setWordBreaker(WordBreaker words);
     /// The shaped-text cache built-in widgets measure and shape through (with fonts()). It clears
     /// itself when the provider or its atlasGeneration(), fontsGeneration() or word breaker changes, and

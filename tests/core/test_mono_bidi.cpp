@@ -197,8 +197,8 @@ TEST_CASE("bidi cells: the ellipsis ends the paragraph's side of the line") {
     check("abCDEFG", elide, "abDC", 4);
     // maxLines through the default of FontProvider: the last line begins with a Latin word, and still
     // belongs to a right-to-left paragraph.
-    check("ABCDE fg HIJKL MN", {.maxWidth = 5 * kCell, .wrap = true, .maxLines = 2}, "Hfg", 0);
-    check("abcde FG hijkl mn", {.maxWidth = 5 * kCell, .wrap = true, .maxLines = 2}, "GFh", 4);
+    check("ABCDE fg HI JKL MN", {.maxWidth = 5 * kCell, .wrap = true, .maxLines = 2}, "Hfg", 0);
+    check("abcde FG hi jkl mn", {.maxWidth = 5 * kCell, .wrap = true, .maxLines = 2}, "GFh", 4);
 }
 
 TEST_CASE("direction marks take no room but keep a stop") {

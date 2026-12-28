@@ -2,9 +2,14 @@
 // does not implement it, such as MonoTestFont), and Label::setMaxLines.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -110,4 +115,89 @@ TEST_CASE("Label::setMaxLines clamps negatives, relayouts and limits the height"
     CHECK(l.maxLines() == 0);
     ctx.update(0);
     CHECK(l.bounds().h == doctest::Approx(all));
+}
+
+namespace {
+
+// The cells of a MonoTestFont run at size 10 (line, column), sorted.
+std::vector<std::pair<long, long>> cellsOf(const wb::GlyphRun& r) {
+    std::vector<std::pair<long, long>> out;
+    for (const wb::Rect& d : r.dst) out.emplace_back(std::lround(d.y / 12), std::lround(d.x / 6));
+    std::ranges::sort(out);
+    return out;
+}
+
+// What the lines before `line` show: each quad's cluster and place.
+std::vector<std::pair<std::uint32_t, wb::Rect>> before(const wb::GlyphRun& r, int line) {
+    std::vector<std::pair<std::uint32_t, wb::Rect>> out;
+    for (std::size_t i = 0; i < r.dst.size(); ++i)
+        if (std::lround(r.dst[i].y / 12) < line) out.emplace_back(r.clusters[i], r.dst[i]);
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("the default maxLines never draws two lines over each other") {
+    wb::MonoTestFont mono;
+    wb::FontProvider& f = mono;
+    // The word that the third line starts with is not on the second.
+    const std::string words = "hello wonderful world of text";
+    const wb::GlyphRun two = f.shapeFor(words, {"x"}, 10, 1, clamped(2, 60, true));
+    std::string shown;
+    for (std::size_t i = 0; i < two.clusters.size(); ++i)
+        if (two.dst[i].y > 0) shown += words[two.clusters[i]];
+    CHECK(shown == "wonderful ");  // the ellipsis names the space
+    const auto twoCells = cellsOf(two);
+    CHECK(std::ranges::adjacent_find(twoCells) == twoCells.end());
+    // No line may start with a full stop.
+    const std::string chinese = "\u4E2D\u6587\u5B57\u4E2D\u3002\u5B57\u4E2D\u6587\u5B57\u4E2D\u6587";
+    const auto cells = cellsOf(f.shapeFor(chinese, {"x"}, 10, 1, clamped(2, 24, true)));
+    CHECK(std::ranges::adjacent_find(cells) == cells.end());
+    CHECK(cells.size() == 3 + 4);
+    // Lines that show nothing count.
+    CHECK(f.shapeFor("\n\nab\n \ncd", {"x"}, 10, 1, clamped(4, 60, true)).clusters == std::vector<std::uint32_t>{2, 3, 5});
+    CHECK(f.shapeFor("ab\n\n\ncd", {"x"}, 10, 1, clamped(2, 60, true)).clusters == std::vector<std::uint32_t>{0, 1, 3});
+
+    std::mt19937 rng(20);
+    const std::vector<std::string> parts = {"a", "bc", "word", "longerword", " ", " ", "  ", "\n", "\n", "\t", "-", "/",
+                                            ".", ")", "(", "12", "\u4E2D", "\u6587", "\u3002", "\u300C", "\u0301",
+                                            "\u200B", "\u200E", "\u200F", "\u05D0\u05D1", "\u05D2", "\u0E01\u0E02",
+                                            "\U0001F1EF", "\U0001F3FD"};
+    int clampedOnes = 0;
+    for (int n = 0; n < 6000; ++n) {
+        std::string text;
+        for (std::size_t k = rng() % 24; k > 0; --k) text += parts[rng() % parts.size()];
+        CAPTURE(text);
+        const int lines = 1 + static_cast<int>(rng() % 5);
+        const bool wrap = rng() % 5 != 0;
+        CAPTURE(lines);
+        CAPTURE(wrap);
+        const float width = 6.0f * static_cast<float>(1 + rng() % 12);
+        CAPTURE(width);
+        wb::TextOptions o = clamped(lines, width, wrap), all = clamped(0, width, wrap);
+        o.elide = all.elide = !wrap && rng() % 2 == 0;
+        const wb::GlyphRun whole = f.shapeFor(text, {"x"}, 10, 1, all), r = f.shapeFor(text, {"x"}, 10, 1, o);
+        const auto c = cellsOf(r);
+        CHECK(std::ranges::adjacent_find(c) == c.end());
+        CHECK(r.lineCount == std::min(lines, whole.lineCount));
+        CHECK(before(r, r.lineCount - 1) == before(whole, r.lineCount - 1));
+        CHECK(r.size == f.measureFor(text, {"x"}, 10, 1, o));
+        for (const wb::Rect& d : r.dst) CHECK(d.x + d.w <= r.size.w + 0.01f);
+        if (whole.lineCount <= lines) continue;
+        ++clampedOnes;
+        // The last line shows what it shows without maxLines, up to where the ellipsis needs room, and
+        // names no byte of the lines around it.
+        std::uint32_t first = 0, last = static_cast<std::uint32_t>(text.size());
+        for (std::size_t i = 0; i < whole.dst.size(); ++i) {
+            const long line = std::lround(whole.dst[i].y / 12);
+            if (line < lines - 1) first = std::max(first, whole.clusters[i]);
+            if (line > lines - 1) last = std::min(last, whole.clusters[i]);
+        }
+        for (std::size_t i = 0; i < r.dst.size(); ++i) {
+            if (std::lround(r.dst[i].y / 12) != lines - 1) continue;
+            CHECK(r.clusters[i] >= first);
+            CHECK(r.clusters[i] <= last);
+        }
+    }
+    CHECK(clampedOnes > 1000);
 }

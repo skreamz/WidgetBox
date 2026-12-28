@@ -246,6 +246,7 @@ TEST_CASE("FontSystem breaks lines by Unicode's rules and the word breaker") {
         run.font = {"Inter"};
         run.size = 16;
         const wb::GlyphRun g = rich ? fs.shapeRunsFor({&run, 1}, 1, o) : fs.shapeFor(text, {"Inter"}, 16, 1, o);
+        CHECK(fs.measureFor(text, {"Inter"}, 16, 1, o) == g.size);
         const float pitch = g.size.h / static_cast<float>(g.lineCount);
         std::vector<std::uint32_t> out;
         int line = -1;

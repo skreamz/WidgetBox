@@ -222,9 +222,10 @@ struct FontTrim {
 /// defaults call the family-only versions, so a provider that implements only those still works:
 /// it ignores FontKey::weight and FontKey::italic, and TextOptions::letterSpacing and
 /// TextOptions::lineHeight, and gets TextOptions::maxLines from a generic default built on its
-/// measure() and shape() (it measures prefixes to find the lines, so it is slower on long text
-/// than a provider that lays maxLines out itself, as FontSystem does). They have their own names, not overloads, so a provider that
-/// overrides the family-only calls hides nothing and a string literal never matches two calls.
+/// measure() and shape() (it lays the whole text out to find the lines, so it is slower on long text
+/// than a provider that lays maxLines out itself, as FontSystem does). They have their own names, not
+/// overloads, so a provider that overrides the family-only calls hides nothing and a string literal
+/// never matches two calls.
 /// Style's text decorations (Style::textOutline and Style::textShadow) need stroked and blurred
 /// glyphs, which a provider offers through shapeVariantFor. The default offers none: then a text
 /// shadow is the plain glyphs drawn again at its offset (its blur is ignored) and a text outline
@@ -259,15 +260,15 @@ public:
     }
     /// measure() for a font with a weight and a slant. The default ignores them, and
     /// opts.letterSpacing and opts.lineHeight: measure(utf8, font.family, size, scale, opts), with
-    /// opts.maxLines applied from measure() and metrics() calls (see shapeFor).
+    /// opts.maxLines applied from shape(), measure() and metrics() calls (see shapeFor).
     virtual Size measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
                             const TextOptions& opts);
     /// shape() for a font with a weight and a slant. The default ignores them, and
     /// opts.letterSpacing and opts.lineHeight: shape(utf8, font.family, size, scale, opts), with
-    /// opts.maxLines applied from shape(), measure() and metrics() calls. It finds where the lines
-    /// start by measuring prefixes (line breaking is greedy, so a prefix never has more lines than
-    /// the text), keeps the glyphs before the last line shown, and shapes that line alone (elided,
-    /// plus an ellipsis when text was cut) one line pitch (metrics().lineHeight) below the line before.
+    /// opts.maxLines applied from shape(), measure() and metrics() calls. It lays out the whole text,
+    /// tells its lines apart by the quads' height (the lines must be metrics().lineHeight apart), keeps
+    /// the glyphs of the lines before the last one shown, and shapes that line alone (elided, plus an
+    /// ellipsis when text was cut) in its place.
     virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts);
     /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
@@ -282,12 +283,13 @@ public:
     /// Lays out rich text: `runs` one after another in lines, each run in its own font, size and
     /// colour, with inline items (TextRun::inlineBox) as boxes in the line. `opts` applies to the
     /// whole: wrapping breaks lines as shapeFor does for the same text in one run, an item counting as
-    /// U+FFFC (a line may start before and after it), a line break in any run starts a new line, each
-    /// line is placed by `opts.align` in the widest line's width, and `opts.maxLines` and `opts.elide`
-    /// end the last line shown with an ellipsis (in the font of that line's last text run) as shapeFor
-    /// does. letterSpacing goes after every cluster and every item but the last on a line. A line is as
-    /// tall as its tallest run (each run's line height, times opts.lineHeight when set, with the extra
-    /// split above and below as shapeFor does), its items (which sit on the baseline) and its ellipsis.
+    /// U+FFFC (a line may start before and after it), except that tab stops count from the start of the
+    /// tab's run and not of its line. A line break in any run starts a new line, each line is placed by
+    /// `opts.align` in the widest line's width, and `opts.maxLines` and `opts.elide` end the last line
+    /// shown with an ellipsis (in the font of that line's last text run) as shapeFor does.
+    /// letterSpacing goes after every cluster and every item but the last on a line. A line is as tall
+    /// as its tallest run (each run's line height, times opts.lineHeight when set, with the extra split
+    /// above and below as shapeFor does), its items (which sit on the baseline) and its ellipsis.
     /// Clusters are byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis
     /// cuts, only between glyph clusters, never inside a ligature. Each line is in reading order, as
     /// shapeFor orders the same text in one run: `opts.direction`, and with Auto the first letter that
@@ -353,8 +355,9 @@ public:
 
     /// Gives the provider the app's word breaker (see WordBreaker), or takes it away with an empty
     /// function. Apps call Context::setWordBreaker, which calls this on the Context's provider.
-    /// Contexts that share a provider share the function set last. `words` must not set another one
-    /// while it runs.
+    /// A provider that hands its work to another one has a function of its own, which the other never
+    /// sees unless it is passed on (see wordBreaker). `words` may set another one while it runs, which
+    /// counts from the next run of text on.
     void setWordBreaker(WordBreaker words);
     /// Changes with every setWordBreaker, after which wrapped text can break elsewhere. Key a cache of
     /// laid out text on it, as on fontsGeneration.
@@ -362,10 +365,11 @@ public:
 
 protected:
     /// The app's word breaker, or null without one: for a provider that breaks lines itself, or that
-    /// hands the work to another provider (which has to be given it, with setWordBreaker). Calling it
-    /// throws nothing of what the app's function throws: that run is broken as without a word breaker,
-    /// and the exception leaves the Context::update() whose layout asked, else the next one. Good until
-    /// the next setWordBreaker.
+    /// hands the work to another provider. That one must be given it before it lays text out, with
+    /// `inner.setWordBreaker(wordBreaker() ? *wordBreaker() : WordBreaker{})` whenever
+    /// wordBreakerGeneration() has changed. Calling it throws nothing of what the app's function throws:
+    /// that run is broken as without a word breaker, and the exception leaves the Context::update() whose
+    /// layout asked, else the next one. Good until the next setWordBreaker.
     const WordBreaker* wordBreaker() const;
 
 private:
@@ -373,6 +377,8 @@ private:
     friend const WordBreaker* detail::wordBreakerOf(const FontProvider& f);
     /// What the word breaker threw first since the last call, or null.
     std::exception_ptr takeWordBreakerError();
+    /// Whether the app's function is running now.
+    bool wordBreakerRuns() const;
 
     struct Words;
     std::shared_ptr<Words> words_;

@@ -305,8 +305,12 @@ void Context::setWordBreaker(WordBreaker words) {
     discardPreparedFrame();
     wordBreaker_ = words;
     fonts_->setWordBreaker(std::move(words));
-    layoutWordsGeneration_ = fonts_->wordBreakerGeneration();
-    for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    // From inside the old one, a layout is under way that ends with the old breaks: layoutWindows sees the
+    // new generation after it and starts over.
+    if (!fonts_->wordBreakerRuns()) {
+        layoutWordsGeneration_ = fonts_->wordBreakerGeneration();
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    }
     requestRedraw();
 }
 
