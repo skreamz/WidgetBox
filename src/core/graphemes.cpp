@@ -71,6 +71,21 @@ std::size_t nextGrapheme(std::string_view text, std::size_t from) {
     }
 }
 
+int boundaryByNeighbours(std::string_view text, std::size_t at) {
+    StepCount steps;
+    steps.n = 2;
+    std::size_t i = previousCodePointStart(text, at);
+    const GraphemeClass before = unicode::graphemeClass(unicode::characterEntry(decodeUtf8(text, i)));
+    i = at;
+    const std::uint8_t next = unicode::characterEntry(decodeUtf8(text, i));
+    const GraphemeClass after = unicode::graphemeClass(next);
+    if (const int pair = joinedPair(before, after); pair >= 0) return 1 - pair;
+    if (after == GraphemeClass::RegionalIndicator || after == GraphemeClass::ExtendedPictographic ||
+        unicode::conjunctClass(next) == ConjunctClass::Consonant)
+        return -1;
+    return 1;
+}
+
 bool graphemeBoundary(std::string_view text, std::size_t at) {
     if (at == 0 || at >= text.size()) return true;
     if (nextCodePointStart(text, at) != at) return false;

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string_view>
 
+#include "unicode_walk.hpp"
 #include "widgetbox/detail/unicode_text.hpp"
 
 namespace wb::detail {
@@ -46,7 +47,9 @@ std::size_t chunkEnd(std::string_view s, std::size_t pos, std::size_t maxBytes, 
     bool walked = false;
     const auto starter = [&](std::size_t i) {
         if (plain(i)) return true;
-        if ((static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) return false;
+        if (isContinuation(s[i])) return false;
+        // Most characters need no walk: letters and ideographs.
+        if (const int b = boundaryByNeighbours(seen.substr(pos), i - pos); b >= 0) return b == 1;
         if (!walked) {
             walked = true;
             std::size_t at = low;

@@ -97,6 +97,7 @@ bool CharacterStarts::at(std::size_t byte) {
 
 void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words) {
     std::vector<std::uint32_t> breaks;
+    breaks.reserve(paragraph.size() / 4 + 1);  // about one a word
     LineBreakState state;
     lineBreaks(paragraph, 0, paragraph.size(), state, words, breaks);
     CharacterStarts starts(paragraph);
@@ -118,7 +119,12 @@ void setTabAdvances(std::span<Cluster> line, float tabStep) {
     }
 }
 
-bool fitsWidth(float w, float maxWidth) { return w <= maxWidth + std::fmin(1e-3f * std::fmax(1.0f, maxWidth), 1.0f / 64); }
+namespace {
+// The widest that still fits `maxWidth`: loops over a paragraph work it out once.
+float widthLimit(float maxWidth) { return maxWidth + std::fmin(1e-3f * std::fmax(1.0f, maxWidth), 1.0f / 64); }
+}  // namespace
+
+bool fitsWidth(float w, float maxWidth) { return w <= widthLimit(maxWidth); }
 
 namespace {
 // The advance of `c` at pen x `pen` from the line start.
@@ -140,6 +146,7 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
     if (c.empty()) return {{0, 0, 0}};
     if (!wrap || std::isnan(maxWidth) || maxWidth == HUGE_VALF)
         return {{0, c.size(), contentWidth(c, 0, c.size(), tabStep)}};
+    const float limit = widthLimit(maxWidth);
     std::vector<Line> out;
     std::size_t s = 0;
     while (s < c.size()) {
@@ -163,7 +170,7 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
                 const float a = advanceAt(c[i], w, tabStep);
                 w += a;
                 // What has no width makes nothing too wide: it stays with what it follows.
-                if (c[i].space || a == 0 || fitsWidth(w, maxWidth) || lastCharacter == s) continue;
+                if (w <= limit || c[i].space || a == 0 || lastCharacter == s) continue;
                 end = lastBreak > s ? lastBreak : lastCharacter;
                 break;
             }
@@ -177,11 +184,12 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
 std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin,
                              const WordBreaker* words, float maxWidth, bool wrap, float tabStep) {
     if (wrap && !std::isnan(maxWidth) && maxWidth != HUGE_VALF) {
+        const float limit = widthLimit(maxWidth);
         bool fits = maxWidth > 0;
         float w = 0;
         for (std::size_t i = 0; i < c.size() && fits; ++i) {
             w += advanceAt(c[i], w, tabStep);
-            fits = c[i].space || fitsWidth(w, maxWidth);
+            fits = c[i].space || w <= limit;
         }
         if (!fits) markBreaks(c, paragraph, begin, words);
     }

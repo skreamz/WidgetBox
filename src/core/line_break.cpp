@@ -151,6 +151,7 @@ bool mayBreak(const LineBreakState& state, LineEntry next, std::size_t at, std::
     const std::uint8_t prevFlags = spaces ? std::uint8_t{0} : b.entry.flags;
     const LineClass n = next.cls;
     if (prev == AL && n == AL) return false;
+    if (prev == ID && n == ID && !(state.flags & kJoiner)) return true;
     // One byte less than the reach: that byte tells the text's end from more of it.
     auto ahead = [&] { return Ahead(text, after, at + kLineBreakReach - 1, steps); };
     LineEntry e{};
@@ -300,7 +301,24 @@ void lineBreaks(std::string_view text, std::size_t from, std::size_t to, LineBre
         bool armed = true;
         ~Undo() { if (armed) list.resize(size); }
     } undo{out, out.size()};
+    // After a letter without anything before it that still matters, and after a space after that.
+    constexpr LineBreakState kInLetters{static_cast<std::uint8_t>(AL) + 1, 0, 0, 0};
+    constexpr LineBreakState kAfterSpace{static_cast<std::uint8_t>(SP) + 1, 0, kSpaces, 0};
+    const auto isAsciiLetter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
     while (at < text.size()) {
+        // Plain words and spaces, which most text is made of: LB18 and LB28 alone.
+        if (at < to && isAsciiLetter(text[at]) && (s == kInLetters || s == kAfterSpace)) {
+            if (s == kAfterSpace && at > from) out.push_back(static_cast<std::uint32_t>(at));
+            const std::size_t first = at;
+            while (at < to && isAsciiLetter(text[at])) ++at;
+            steps.n += at - first;
+            s = kInLetters;
+            if (at < to && text[at] == ' ') {  // LB7
+                while (at < to && text[at] == ' ') ++at;
+                s = kAfterSpace;
+            }
+            continue;
+        }
         std::size_t end = at;
         const LineEntry next = unicode::lineEntry(decodeUtf8(text, end));
         ++steps.n;

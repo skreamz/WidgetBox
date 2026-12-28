@@ -288,3 +288,45 @@ TEST_CASE("line breaks of hostile text stay linear") {
         }
     }
 }
+
+TEST_CASE("plain ASCII words break as other letters do") {
+    // The letters of ASCII take a short way; U+00E9, of the same class, does not.
+    std::mt19937 rng(5);
+    constexpr std::string_view kAscii = "aZbY  xw  .,-/$%()[]{}\"'!?:;19\t";
+    for (int n = 0; n < 3000; ++n) {
+        std::string ascii, other;
+        std::vector<std::uint32_t> at;  // each character's byte in `other`
+        for (std::size_t k = rng() % 40; k > 0; --k) {
+            const char c = kAscii[rng() % kAscii.size()];
+            at.push_back(static_cast<std::uint32_t>(other.size()));
+            ascii += c;
+            const bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+            if (letter) other += "\u00E9";
+            else other += c;
+        }
+        CAPTURE(ascii);
+        // In two calls, so that the short way starts and ends anywhere.
+        const std::size_t cut = ascii.empty() ? 0 : rng() % ascii.size();
+        LineBreakState state;
+        Breaks got;
+        lineBreaks(ascii, 0, cut, state, nullptr, got);
+        lineBreaks(ascii, cut, ascii.size(), state, nullptr, got);
+        for (std::uint32_t& b : got) b = at[b];
+        CHECK(got == breaksOf(other));
+    }
+}
+
+TEST_CASE("the neighbours of a place tell most characters apart") {
+    std::mt19937 rng(6);
+    for (int n = 0; n < 3000; ++n) {
+        const std::string s = randomText(rng, 40);
+        CAPTURE(s);
+        for (std::size_t i = 1; i < s.size(); ++i) {
+            if ((static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
+            const int b = wb::detail::boundaryByNeighbours(s, i);
+            if (b >= 0) CHECK((b == 1) == wb::detail::graphemeBoundary(s, i));
+        }
+    }
+    CHECK(wb::detail::boundaryByNeighbours("\u4E2D\u6587", 3) == 1);
+    CHECK(wb::detail::boundaryByNeighbours("\u0E01\u0E48", 3) == 0);
+}
