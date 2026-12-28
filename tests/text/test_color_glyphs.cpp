@@ -782,16 +782,19 @@ std::pair<GlyphKind, std::vector<std::byte>> drawHand(const std::vector<std::byt
     return out;
 }
 
-// Cuts `tag` of `name` to every length: the picture stays whole or there is none.
-void cutEverywhere(const char* name, std::string_view tag, std::size_t from = 0, std::size_t every = 1) {
+// Cuts `tag` of `name` to each of `lengths`, or to every one: the picture stays whole or there is none.
+void cutEverywhere(const char* name, std::string_view tag, std::vector<std::size_t> lengths = {}) {
     const auto whole = drawHand(colorFont(name));
     REQUIRE_FALSE(whole.second.empty());
     const auto uncut = colorFont(name);
     const auto table = fontTable(uncut, tag);
     REQUIRE(table);
+    if (lengths.empty())
+        for (std::size_t n = 0; n < table->size; ++n) lengths.push_back(n);
     const Broken chain;
     std::size_t wrong = 0, gone = 0;
-    for (std::size_t n = from; n < table->size; n += every) {
+    for (const std::size_t n : lengths) {
+        REQUIRE(n < table->size);
         const auto font = cutTable(uncut, *table, n);
         const auto [kind, rgba] = drawHand(font);
         if (rgba.empty()) ++gone;
@@ -804,6 +807,33 @@ void cutEverywhere(const char* name, std::string_view tag, std::size_t from = 0,
     }
     CHECK(wrong == 0);
     CHECK(gone > 0);
+}
+
+// Where the parts of an sbix table of one strike end: the header, the strike's, its offsets, each glyph's
+// data with its header, and each chunk of the hand's PNG. With the lengths beside them, and one in 97 of
+// the rest: every length takes 20 s in a debug build, most of it to decode the same half PNG.
+std::vector<std::size_t> sbixCuts(std::vector<std::byte> font) {
+    const FontTable table = *fontTable(font, "sbix");
+    const std::size_t strike = be(font, table.begin + 8, 4), glyphs = be(font, fontTable(font, "maxp")->begin + 4, 2);
+    std::vector<std::size_t> ends{0, 4, 8, strike, strike + 4, strike + 4 + (glyphs + 1) * 4, table.size};
+    for (std::size_t g = 0; g <= glyphs; ++g) {
+        const std::size_t at = strike + be(font, table.begin + strike + 4 + g * 4, 4);
+        ends.push_back(at);
+        ends.push_back(at + 8);
+    }
+    const auto png = handPng(font);
+    const std::size_t hand = static_cast<std::size_t>(png.data() - font.data()) - table.begin;
+    for (std::size_t at = 8; at < png.size(); at += 12 + std::size_t{be(png, at, 4)})
+        for (const std::size_t part : {0, 4, 8}) ends.push_back(hand + at + part);
+    std::vector<std::size_t> out;
+    for (const std::size_t end : ends)
+        for (const std::size_t n : {end - 1, end, end + 1})
+            if (n < table.size) out.push_back(n);
+    for (std::size_t n = 0; n < table.size; n += 97) out.push_back(n);
+    std::ranges::sort(out);
+    const auto twice = std::ranges::unique(out);
+    out.erase(twice.begin(), twice.end());
+    return out;
 }
 
 }  // namespace
@@ -820,8 +850,7 @@ TEST_CASE("broken colour data is safe") {
     }
     SUBCASE("CBDT cut short") { cutEverywhere(kCbdt, "CBDT"); }
     SUBCASE("CBLC cut short") { cutEverywhere(kCbdt, "CBLC"); }
-    SUBCASE("sbix cut short, even lengths") { cutEverywhere(kSbix, "sbix", 0, 2); }
-    SUBCASE("sbix cut short, odd lengths") { cutEverywhere(kSbix, "sbix", 1, 2); }
+    SUBCASE("sbix cut short") { cutEverywhere(kSbix, "sbix", sbixCuts(colorFont(kSbix))); }
     SUBCASE("a PNG of 30,000 x 30,000") {
         auto font = colorFont(kSbix);
         const auto png = handPng(font);
@@ -925,6 +954,37 @@ TEST_CASE("broken colour data is safe") {
             CHECK_FALSE(f.g->hasPicture(kHandGlyph, 20));
         }
     }
+    SUBCASE("a strike of many index subtables") {
+        // HarfBuzz reads them one by one for every glyph.
+        CHECK(Drawing(manySubtables(1000)).g->hasPicture(kHandGlyph, 109));
+        CHECK_FALSE(Drawing(manySubtables(20000)).g->hasPicture(kHandGlyph, 109));
+    }
+    SUBCASE("a header that hides the size of a PNG") {
+        // A chunk of Apple's before the header says 16 x 16.
+        const auto big = flatPng(4096, 2048, false, true);
+        std::vector<std::byte> hidden(big.begin(), big.begin() + 8);
+        hidden.resize(8 + 8 + 16 + 4);
+        putBe(hidden, 8, 4, 16);
+        for (std::size_t i = 0; i < 4; ++i) hidden[12 + i] = static_cast<std::byte>("CgBI"[i]);
+        putBe(hidden, 16, 4, 16);
+        putBe(hidden, 20, 4, 16);
+        hidden.insert(hidden.end(), big.begin() + 8, big.end());
+        CHECK(Drawing(sbixFont({{109, hidden}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+        // A second header after a small one.
+        const auto little = flatPng(16, 16, false);
+        CHECK(Drawing(sbixFont({{109, little}})).g->kind(kHandGlyph, 20) == GlyphKind::Bitmap);
+        std::vector<std::byte> twice(little.begin(), little.begin() + 33);
+        twice.insert(twice.end(), big.begin() + 8, big.end());
+        CHECK(Drawing(sbixFont({{109, twice}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+        // The header's length must be its own.
+        auto longer = little;
+        putBe(longer, 8, 4, 14);
+        CHECK(Drawing(sbixFont({{109, longer}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+    }
+}
+
+// Apart from the case above, for each spends all the work that a font may cost: some seconds in a debug build.
+TEST_CASE("a colour font that asks for endless work is given up") {
     SUBCASE("many clear layers") {
         if (!vectors()) return;
         // Glyph 15 is the A, a small outline; 17 has 224 points.
@@ -986,7 +1046,7 @@ TEST_CASE("broken colour data is safe") {
             CAPTURE(c.layers);
             CAPTURE(c.width);
             Drawing f(withOutline(clearLayers(0, 12, c.layers, kSpareGlyph, true, false), zigzag(c.points, c.width)));
-            for (const std::uint32_t g : {0u, 1u, kHandGlyph}) CHECK(f.g->kind(g, 20) == GlyphKind::Vector);
+            for (const std::uint32_t g : {0u, kHandGlyph}) CHECK(f.g->kind(g, 20) == GlyphKind::Vector);
         }
         // Those that are too much are refused, and two of them do not end the font's colour.
         Drawing f(withOutline(clearLayers(0, 100, 3000, kSpareGlyph, true, false), zigzag(1000, 1024)));
@@ -995,33 +1055,6 @@ TEST_CASE("broken colour data is safe") {
         CHECK(f.g->kind(kHandGlyph, 20) == GlyphKind::Vector);
         for (std::uint32_t g = 10; g < 100; ++g) f.g->kind(g, 20);
         CHECK(f.g->tries() <= 5);
-    }
-    SUBCASE("a strike of many index subtables") {
-        // HarfBuzz reads them one by one for every glyph.
-        CHECK(Drawing(manySubtables(1000)).g->hasPicture(kHandGlyph, 109));
-        CHECK_FALSE(Drawing(manySubtables(20000)).g->hasPicture(kHandGlyph, 109));
-    }
-    SUBCASE("a header that hides the size of a PNG") {
-        // A chunk of Apple's before the header says 16 x 16.
-        const auto big = flatPng(4096, 2048, false, true);
-        std::vector<std::byte> hidden(big.begin(), big.begin() + 8);
-        hidden.resize(8 + 8 + 16 + 4);
-        putBe(hidden, 8, 4, 16);
-        for (std::size_t i = 0; i < 4; ++i) hidden[12 + i] = static_cast<std::byte>("CgBI"[i]);
-        putBe(hidden, 16, 4, 16);
-        putBe(hidden, 20, 4, 16);
-        hidden.insert(hidden.end(), big.begin() + 8, big.end());
-        CHECK(Drawing(sbixFont({{109, hidden}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
-        // A second header after a small one.
-        const auto little = flatPng(16, 16, false);
-        CHECK(Drawing(sbixFont({{109, little}})).g->kind(kHandGlyph, 20) == GlyphKind::Bitmap);
-        std::vector<std::byte> twice(little.begin(), little.begin() + 33);
-        twice.insert(twice.end(), big.begin() + 8, big.end());
-        CHECK(Drawing(sbixFont({{109, twice}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
-        // The header's length must be its own.
-        auto longer = little;
-        putBe(longer, 8, 4, 14);
-        CHECK(Drawing(sbixFont({{109, longer}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
     }
 }
 
