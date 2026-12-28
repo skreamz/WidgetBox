@@ -19,6 +19,7 @@
 #include "shaper.hpp"
 #include "widgetbox/detail/rich_layout.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/text.hpp"
 
 namespace wb::text {
@@ -235,7 +236,7 @@ std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::strin
     if (px == 0) return {};
     const Impl::Pick p = impl_->prepare(FontKey{family});
     if (p.chain.empty()) return {};
-    const auto shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
+    const auto shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px).glyphs;
     std::vector<ShapedGlyph> out;
     out.reserve(shaped.size());
     for (const auto& g : shaped) {
@@ -282,7 +283,7 @@ std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf
     Laid out{px, prepare(font), {}};
     if (out.pick.chain.empty()) return std::nullopt;
     out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide,
-                                    {spacingPx(o, scale), o.lineHeight, o.maxLines});
+                                    {spacingPx(o, scale), o.lineHeight, o.maxLines, {o.direction, o.singleRun}});
     return out;
 }
 
@@ -457,50 +458,68 @@ std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string
 
 namespace {
 
-// caretStopsFor's stops from the text's shaped glyphs (empty: every x is 0), `spacing` px between
-// clusters.
-std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, std::span<const detail::ShapedGlyphPx> glyphs,
-                                       float spacing, float scale) {
+// caretStopsFor's stops with every x 0, for text that cannot be shaped: a stop at each code point.
+std::vector<CaretStop> flatStops(std::string_view utf8, detail::ReadingOrder order) {
     const auto end = static_cast<std::uint32_t>(utf8.size());
-    if (glyphs.empty()) {  // empty text, unusable size or scale, or no faces: every x is 0
-        std::vector<CaretStop> out;
-        for (std::size_t i = 0; i < utf8.size();) {
-            out.push_back({static_cast<std::uint32_t>(i), 0});
-            wb::detail::decodeUtf8(utf8, i);
-        }
-        out.push_back({end, 0});
-        return out;
+    std::vector<CaretStop> out;
+    for (std::size_t i = 0; i < utf8.size();) {
+        out.push_back({static_cast<std::uint32_t>(i), 0, 0, false});
+        wb::detail::decodeUtf8(utf8, i);
     }
+    const wb::detail::BidiParagraph levels = wb::detail::readingOrder(utf8, order.direction, order.singleRun);
+    const std::vector<wb::detail::BidiRun> line = wb::detail::visualRuns(levels, utf8, 0, end);
+    for (const wb::detail::BidiRun& r : line)
+        for (auto it = std::ranges::lower_bound(out, r.begin, {}, &CaretStop::byte);
+             it != out.end() && it->byte < r.end; ++it)
+            it->rtl = (r.level & 1) != 0;
+    out.push_back({end, 0, 0, out.empty() ? levels.base == 1 : out.back().rtl});
+    return out;
+}
 
-    // Each cluster's left edge (the pen at its first glyph in shaped order, which is visual
-    // order), advance and direction, in logical (byte) order.
+// caretStopsFor's stops from the text's shaped glyphs, `spacing` px between clusters.
+std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, const detail::ShapedParagraph& shaped,
+                                       detail::ReadingOrder order, float spacing, float scale) {
+    const auto& glyphs = shaped.glyphs;
+    if (glyphs.empty()) return flatStops(utf8, order);  // empty text, unusable size or scale, or no faces
+    const auto end = static_cast<std::uint32_t>(utf8.size());
+
+    // Each cluster's glyphs from `left` over `advance`, and its box [lo, hi): with the spacing beside
+    // it, so that the boxes of a line touch. First from left to right, then in logical (byte) order.
     struct Span {
         std::uint32_t byte;
         float left, advance;
         bool rtl;
+        float lo, hi;
     };
-    std::vector<Span> perGlyph;
-    perGlyph.reserve(glyphs.size());
+    std::vector<Span> spans;
+    spans.reserve(glyphs.size());
     float pen = 0;
-    std::uint32_t prevCluster = UINT32_MAX;
     for (const auto& g : glyphs) {
-        // The spacing between clusters, as layoutText places it (none after a tab).
-        if (prevCluster != UINT32_MAX && g.cluster != prevCluster && utf8[prevCluster] != '\t') pen += spacing;
-        prevCluster = g.cluster;
-        perGlyph.push_back({g.cluster, pen, g.advance, g.rtl});
+        if (!spans.empty() && spans.back().byte == g.cluster) {
+            Span& sp = spans.back();
+            sp.left = std::min(sp.left, pen);
+            sp.advance += g.advance;
+            sp.hi = sp.left + sp.advance;
+            pen += g.advance;
+            continue;
+        }
+        if (spans.empty()) {
+            spans.push_back({g.cluster, pen, g.advance, g.rtl, pen, pen + g.advance});
+        } else {
+            Span& prev = spans.back();
+            if (detail::spacedApart(utf8[prev.byte] == '\t', utf8[g.cluster] == '\t', shaped.rtl)) pen += spacing;
+            // The spacing belongs to the cluster it follows in reading order. Where the direction
+            // changes, that is the order of the paragraph.
+            const bool toLeft = prev.rtl == g.rtl ? !g.rtl : !shaped.rtl;
+            const float edge = toLeft ? pen : prev.hi;
+            prev.hi = edge;
+            spans.push_back({g.cluster, pen, g.advance, g.rtl, edge, pen + g.advance});
+        }
         pen += g.advance;
     }
-    std::ranges::stable_sort(perGlyph, {}, &Span::byte);
-    std::vector<Span> spans;
-    for (const auto& g : perGlyph) {
-        if (!spans.empty() && spans.back().byte == g.byte) {
-            spans.back().left = std::min(spans.back().left, g.left);
-            spans.back().advance += g.advance;
-        } else {
-            spans.push_back(g);
-        }
-    }
-    if (spans.front().byte != 0) spans.insert(spans.begin(), {0, 0, 0, false});  // HarfBuzz starts at 0
+    if (!shaped.levels.runs.empty()) std::ranges::stable_sort(spans, {}, &Span::byte);
+    if (spans.front().byte != 0)  // HarfBuzz starts at 0
+        spans.insert(spans.begin(), {0, 0, 0, spans.front().rtl, 0, 0});
 
     // The code points (by start byte) that continue the character before them.
     std::vector<bool> continues(utf8.size() + 1, false);
@@ -531,11 +550,18 @@ std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, std::span<const de
         const float k = static_cast<float>(bytes.size());
         for (std::size_t j = 0; j < bytes.size(); ++j) {
             const float d = sp.advance * static_cast<float>(j) / k;
-            out.push_back({bytes[j], (sp.rtl ? sp.left + sp.advance - d : sp.left + d) / scale});
+            float x = sp.rtl ? sp.left + sp.advance - d : sp.left + d;
+            if (j == 0) x = sp.rtl ? sp.hi : sp.lo;
+            x /= scale;
+            // Where the cluster before ends, which is here unless the direction changes.
+            float before = x;
+            if (j == 0 && c > 0) before = (spans[c - 1].rtl ? spans[c - 1].lo : spans[c - 1].hi) / scale;
+            out.push_back({bytes[j], x, before, sp.rtl});
         }
     }
     const Span& last = spans.back();
-    out.push_back({end, (last.rtl ? last.left : last.left + last.advance) / scale});
+    const float x = (last.rtl ? last.lo : last.hi) / scale;
+    out.push_back({end, x, x, last.rtl});
     return out;
 }
 
@@ -545,12 +571,13 @@ std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const Fo
                                                  const TextOptions& opts) {
     const float spacing = spacingPx(opts, scale);
     const float px = sanitizePx(size, scale);
-    std::vector<detail::ShapedGlyphPx> glyphs;
+    const detail::ReadingOrder order{opts.direction, opts.singleRun};
+    detail::ShapedParagraph shaped;
     if (px > 0) {
         const Impl::Pick p = impl_->prepare(font);
-        if (!p.chain.empty()) glyphs = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
+        if (!p.chain.empty()) shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px, order);
     }
-    return stopsFromGlyphs(utf8, glyphs, spacing, scale);
+    return stopsFromGlyphs(utf8, shaped, order, spacing, scale);
 }
 
 // Each segment is shaped once, in stops(); emit() places the glyphs of a range of it.
@@ -558,7 +585,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
     struct Seg {
         float px = 0;
         Pick pick;
-        std::vector<detail::ShapedGlyphPx> glyphs;
+        detail::ShapedParagraph shaped;
         std::vector<float> pens;  // each glyph's pen x in px, letter spacing included
     };
 
@@ -576,23 +603,26 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
         s.px = sanitizePx(run.size, scale);
         if (s.px > 0) {
             s.pick = m.prepare(run.font);
-            if (!s.pick.chain.empty()) s.glyphs = detail::shapeParagraph(s.pick.chain, text, 0, text.size(), s.px);
+            if (!s.pick.chain.empty()) s.shaped = detail::shapeParagraph(s.pick.chain, text, 0, text.size(), s.px);
         }
+        const auto& glyphs = s.shaped.glyphs;
         float pen = 0;
         std::uint32_t prev = UINT32_MAX;
-        s.pens.reserve(s.glyphs.size());
-        for (const auto& g : s.glyphs) {
-            // The spacing between clusters, as caretStopsFor places it (none after a tab).
-            if (prev != UINT32_MAX && g.cluster != prev && text[prev] != '\t') pen += sp;
+        s.pens.reserve(glyphs.size());
+        for (const auto& g : glyphs) {
+            // The spacing between clusters, as caretStopsFor places it.
+            if (prev != UINT32_MAX && g.cluster != prev &&
+                detail::spacedApart(text[prev] == '\t', text[g.cluster] == '\t', s.shaped.rtl))
+                pen += sp;
             prev = g.cluster;
             s.pens.push_back(pen);
             pen += g.advance;
         }
-        rtl = !s.glyphs.empty() && s.glyphs.front().rtl;
+        rtl = !glyphs.empty() && glyphs.front().rtl;
         std::vector<std::uint32_t> starts;
-        starts.reserve(s.glyphs.size());
-        for (const auto& g : s.glyphs) starts.push_back(g.cluster);
-        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.glyphs, sp, scale), starts);
+        starts.reserve(glyphs.size());
+        for (const auto& g : glyphs) starts.push_back(g.cluster);
+        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.shaped, {}, sp, scale), starts);
     }
 
     void emit(std::size_t segment, const TextRun&, std::string_view, std::uint32_t from, std::uint32_t to, float dx,
@@ -600,8 +630,8 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
         if (segment >= segs.size()) return;
         const Seg& s = segs[segment];
         const int base = baselinePx(baseline);
-        for (std::size_t i = 0; i < s.glyphs.size(); ++i) {
-            const auto& g = s.glyphs[i];
+        for (std::size_t i = 0; i < s.shaped.glyphs.size(); ++i) {
+            const auto& g = s.shaped.glyphs[i];
             if (g.cluster < from || g.cluster >= to) continue;
             m.place(s.pick, g.chainIndex, g.glyph, s.px, s.pens[i] + g.dx + dx * scale, base, g.dy, variant,
                     clusterBase + g.cluster, scale, out);
@@ -610,7 +640,9 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
     float ellipsisWidth(const TextRun& run) override {
         const Ellipsis e = ellipsis(run);
-        return stopsFromGlyphs(kEllipsisText, e.glyphs, 0, scale).back().x;
+        float w = 0;
+        for (const auto& g : e.glyphs) w += g.advance;
+        return w / scale;
     }
 
     void emitEllipsis(const TextRun& run, float x, float baseline, std::uint32_t cluster, GlyphRun& out) override {
@@ -636,7 +668,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
         if (e.px > 0) {
             e.pick = m.prepare(run.font);
             if (!e.pick.chain.empty())
-                e.glyphs = detail::shapeParagraph(e.pick.chain, kEllipsisText, 0, kEllipsisText.size(), e.px);
+                e.glyphs = detail::shapeParagraph(e.pick.chain, kEllipsisText, 0, kEllipsisText.size(), e.px).glyphs;
         }
         return e;
     }

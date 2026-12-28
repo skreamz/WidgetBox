@@ -20,7 +20,8 @@ namespace wb {
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
 /// An entry is keyed on its kind (shape or measure), the text, the font (its family, weight and
 /// italic), the bit patterns of `size`, `scale`, `opts.maxWidth`, `opts.letterSpacing` and
-/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap` and `opts.elide`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
+/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap`, `opts.elide`, `opts.direction` and
+/// `opts.singleRun`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
 /// are the FontKey calls with FontKey{family}. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are

@@ -123,15 +123,17 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             bool rtl = false;
             const std::vector<CaretStop> stops = shaper.stops(si, runs[seg.run], text, spacing, rtl);
             // One unit per cluster (the stops are at cluster boundaries only, so a ligature is never
-            // split). In a right-to-left run a stop is its cluster's right edge, so the stops
-            // descend, and the left edge is the nearer stop. No unit counts as narrower than
-            // nothing (a negative spacing can make a cluster so).
+            // split): from its stop to the far edge the next stop keeps, leftwards when it reads
+            // right to left. A provider that knows neither has stops in one direction. No unit counts
+            // as narrower than nothing (a negative spacing can make a cluster so).
             for (std::size_t j = 0; j + 1 < stops.size(); ++j) {
                 const char c = stops[j].byte < text.size() ? text[stops[j].byte] : '\0';
-                float adv = rtl ? stops[j].x - stops[j + 1].x : stops[j + 1].x - stops[j].x;
+                const bool known = !std::isnan(stops[j + 1].before);
+                const float farEdge = known ? stops[j + 1].before : stops[j + 1].x;
+                float adv = (known ? stops[j].rtl : rtl) ? stops[j].x - farEdge : farEdge - stops[j].x;
                 if (j + 2 == stops.size() && c != '\t') adv += spacing;  // the join to what follows
                 adv = std::max(adv, 0.0f);
-                units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, stops[j + 1].x)});
+                units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, farEdge)});
                 cs.push_back({0, std::isfinite(adv) ? adv : 0.0f, c == ' ' || c == '\t'});
             }
         }

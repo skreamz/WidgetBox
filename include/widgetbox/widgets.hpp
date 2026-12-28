@@ -108,6 +108,13 @@ public:
     Label& setTextAlign(Align a);
     /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
     Align textAlign() const { return textAlign_; }
+    /// The direction the text reads in. Auto, the default, takes each paragraph's from its first
+    /// letter that has one. LeftToRight suits a file path or a code, whatever letters it holds. It
+    /// orders the words of a line and puts an ellipsis at its end (the left one of a right-to-left
+    /// line), but moves no line in the box: that is setTextAlign's. Relayouts when it changes.
+    Label& setTextDirection(TextDirection d);
+    /// The direction set by setTextDirection.
+    TextDirection textDirection() const { return direction_; }
     /// Reserves width for a sample text (gap 41), as Counter::setReserveDigits does for digits:
     /// measure() is as wide as the wider of the text and `sample`, measured with the same style,
     /// font and options; the height stays the text's. A changing value ("1:05" then "12:40")
@@ -149,6 +156,7 @@ private:
     bool elide_ = false;
     Align textAlign_ = Align::Start;
     int maxLines_ = 0;
+    TextDirection direction_ = TextDirection::Auto;
     std::unique_ptr<Rich> rich_;  ///< null while the label shows plain text
     std::string reserve_;         ///< setReserveText
 };

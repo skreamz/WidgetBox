@@ -74,6 +74,16 @@ struct TextOptions {
     /// Center or End; Fill counts as Start. Only FontProvider::shapeRunsFor reads it: the
     /// single-run calls start every line at x 0, and widgets align those lines themselves.
     Align align{};
+    /// The direction each paragraph (the text between line breaks) reads in. Auto takes it from
+    /// the paragraph's own first letter that has one. It decides where a line's first word stands
+    /// and where its ellipsis goes; it moves no line in the box. A provider that does not
+    /// override the FontKey calls gets it in measure() and shape(), but not in caretStops().
+    TextDirection direction{};
+    /// All of the text reads in `direction` (Auto: left to right), whatever its letters are: a piece
+    /// of a line whose order the caller has already resolved. Direction marks in it change
+    /// nothing. Its glyphs sit where caretStopsFor puts them, so blanks at the end of a
+    /// right-to-left piece keep their room, at its left, and count in its width.
+    bool singleRun = false;
 };
 
 /// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900
@@ -160,11 +170,28 @@ struct GlyphRun {
     std::vector<InlineBox> inlineBoxes;
 };
 
-/// A caret position between clusters: `byte` is a code-point boundary in the input, `x` is in
-/// layout units on the same origin as GlyphRun::dst (line start at 0).
+/// A caret position between clusters: `byte` is a code-point boundary in the input, `x` and
+/// `before` are in layout units on the same origin as GlyphRun::dst (the line's left edge at 0; but
+/// see FontProvider::caretStops on blanks at a right-to-left line's end).
+///
+/// A place in the text where the direction changes has two places on screen: beside the text
+/// after it (`x`) and beside the text before it (`before`). So has one where a number in
+/// right-to-left text meets left-to-right text. Everywhere else the two are equal.
+/// The cluster that starts at stop i covers the room from stops[i].x to stops[i + 1].before,
+/// which is leftwards when stops[i].rtl; the clusters of a line cover it without a gap or overlap,
+/// letter spacing included.
 struct CaretStop {
     std::uint32_t byte;
+    /// The near edge of the cluster that starts at `byte`: its left one, or its right one when
+    /// `rtl`. At the last stop, where none starts, the same as `before`.
     float x;
+    /// The far edge of the cluster that ends at `byte`: its right one, or its left one when it reads
+    /// right to left. At the first stop, where none ends, the same as `x`. NaN, which only a
+    /// provider that does not know this field leaves, means `x`.
+    float before = std::numeric_limits<float>::quiet_NaN();
+    /// Whether the cluster that starts at `byte` reads right to left (at the last stop, the one that
+    /// ends there).
+    bool rtl = false;
 };
 
 /// What FontProvider::trimMemory freed: glyph atlas pages and their CPU bytes.
@@ -202,9 +229,12 @@ public:
     /// Caret positions in one line of `utf8` (no wrapping; a newline is treated as any other
     /// control character). Stops are strictly ascending by byte: the first is byte 0, the last is
     /// byte utf8.size(), and every stop is on a code-point boundary. `x` includes trailing spaces
-    /// and tabs. In a right-to-left run a cluster's stop is its right edge, and the stop after it
-    /// is its left edge. Empty text gives {{0, 0}}; a size or scale that is not a positive finite
-    /// number gives the same bytes with every x 0.
+    /// and tabs: at the end of a right-to-left line these stand at its left, from x 0, where shape()
+    /// leaves them out and starts the last word at 0 (unless TextOptions::singleRun). A provider
+    /// that places right-to-left text fills CaretStop::before and CaretStop::rtl; one that leaves
+    /// them out has a line in one direction, whose stops ascend or descend. Empty text gives
+    /// {{0, 0}}; a size or scale that is not a positive finite number gives the same bytes with
+    /// every x 0.
     virtual std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) = 0;
     /// metrics() for a font with a weight and a slant. The default ignores them:
@@ -226,8 +256,9 @@ public:
     virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts);
     /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
-    /// that move a caret are read; wrapping and eliding never apply). The default ignores the
-    /// weight, the slant and `opts`: caretStops(utf8, font.family, size, scale).
+    /// that move a caret are read: letterSpacing, direction and singleRun; wrapping and eliding
+    /// never apply). The default ignores the weight, the slant and `opts`:
+    /// caretStops(utf8, font.family, size, scale).
     virtual std::vector<CaretStop> caretStopsFor(std::string_view utf8, const FontKey& font, float size,
                                                  float scale, const TextOptions& opts) {
         static_cast<void>(opts);
@@ -243,11 +274,10 @@ public:
     /// tallest run (each run's line height, times opts.lineHeight when set, with the extra split
     /// above and below as shapeFor does) and its items (which sit on the baseline). Clusters are
     /// byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis cuts, only
-    /// between glyph clusters, never inside a ligature. A run in one direction is laid out as
-    /// shapeFor lays it out (a right-to-left run reads right to left within its box); runs of
-    /// different directions on one line are not reordered (no bidi). Each glyph's colour is in
-    /// GlyphRun::colors, and underlines and item boxes in GlyphRun::underlines and
-    /// GlyphRun::inlineBoxes.
+    /// between glyph clusters, never inside a ligature. Each run is ordered on its own, as
+    /// shapeFor orders it, and the runs of a line follow each other from left to right. Each
+    /// glyph's colour is in GlyphRun::colors, and underlines and item boxes in
+    /// GlyphRun::underlines and GlyphRun::inlineBoxes.
     /// The default lays each run out with caretStopsFor, shapeFor and metricsFor (so a provider
     /// that implements only the family-only calls gets rich text too), and breaks the lines from
     /// those caret stops; FontSystem overrides it, shaping each run once and placing every glyph
@@ -305,8 +335,12 @@ public:
 /// Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
 /// (ascent 0.8, descent 0.2), atlas TextureId{1}, every glyph uv {0, 0, 1, 1}. Spaces have no
 /// quad. A tab is blank and advances to the next multiple of four cells strictly greater than the
-/// pen x, measured from the line start; other control characters (Cc) have no advance and no
-/// quad, as with FontSystem. The ellipsis is one cell. There is a caret stop at every code point.
+/// pen x, measured from the line start; other control characters (Cc) and direction marks (U+200F,
+/// say) have no advance and no quad, as with FontSystem. The ellipsis is one cell. There is a caret
+/// stop at every code point. Right-to-left text takes its place by the same rules as with
+/// FontSystem, a cell per code point, but nothing is joined or mirrored. caretStopsFor asks
+/// caretStops, which a subclass may override, unless TextOptions::direction or
+/// TextOptions::singleRun changes the order of the text.
 class MonoTestFont : public FontProvider {
 public:
     FontMetrics metrics(std::string_view family, float size, float scale) override;
@@ -316,6 +350,8 @@ public:
                    const TextOptions& opts) override;
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
+    std::vector<CaretStop> caretStopsFor(std::string_view utf8, const FontKey& font, float size, float scale,
+                                         const TextOptions& opts) override;
 };
 
 /// @}

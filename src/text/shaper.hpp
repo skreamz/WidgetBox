@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "face.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 
 namespace wb::text::detail {
 
@@ -16,19 +17,35 @@ struct ShapedGlyphPx {
     int chainIndex;
     std::uint32_t glyph, cluster;
     float advance, dx, dy;
-    bool rtl = false;  // the glyph's run is shaped right-to-left
+    bool rtl = false;  // the glyph's cluster reads right to left
 };
 
-// Shapes text[begin, end) at `px` pixels per em.
-// - Itemization: the range is split into script runs (hb_unicode_script). Common and Unknown
-//   code points join the preceding run (or the following one at the start), except between an
-//   RTL run and a following non-RTL run, where they join the following run. Combining marks
-//   (Inherited, or general category M of any script) stay with what precedes them. Each run's
-//   script and direction are set from its strong characters (Common/LTR if it has none), never
-//   guessed, so a leading RTL mark cannot reverse an LTR run.
-// - Order: runs come out in logical order, each in visual order. There is no UAX #9, so e.g.
-//   digits inside an RTL run are reversed with it ("ש 12" shows "21"), and a trailing neutral
-//   after an RTL run at the end of the range stays in that run ("a ש." puts "." left of "ש").
+// How a paragraph's order is found: TextOptions::direction and TextOptions::singleRun.
+struct ReadingOrder {
+    TextDirection direction = TextDirection::Auto;
+    bool singleRun = false;
+};
+
+struct ShapedParagraph {
+    std::vector<ShapedGlyphPx> glyphs;  // the paragraph as one line, left to right
+    bool rtl = false;                   // the paragraph reads right to left
+    // For lineOrder, with offsets from the paragraph's begin. No runs: all of it reads left to right,
+    // so the glyphs of any part of it stand in the order of `glyphs`, and `clusters` is empty.
+    wb::detail::BidiParagraph levels;
+    struct Cluster {
+        std::uint32_t byte, firstGlyph, glyphCount;
+    };
+    std::vector<Cluster> clusters;  // logical order
+};
+
+// Shapes text[begin, end) at `px` pixels per em, as one line.
+// - Itemization: the range is split into the runs of one level that UAX #9 gives (resolveBidi, or
+//   all of it in one direction for `singleRun`), and those into script runs (hb_unicode_script).
+//   Common and Unknown code points join the preceding script run (or the following one at the
+//   start). Combining marks (Inherited, or general category M of any script) stay with what
+//   precedes them. A run's direction is its level's, never its script's.
+// - Order: glyphs come out left to right as the line shows them, trailing blanks at the paragraph's
+//   end. A part of the paragraph on a line of its own is ordered by lineOrder.
 // - Fallback is per cluster (a base plus its marks): a cluster that the primary maps to any
 //   .notdef is reshaped, together with adjacent such clusters, by the next face; clusters that
 //   face covers keep its glyphs and the rest go further down the chain. A cluster that no face
@@ -38,10 +55,23 @@ struct ShapedGlyphPx {
 // - An invalid UTF-8 byte is one U+FFFD (the same as wb::detail::decodeUtf8).
 // - Control characters (Cc) never show .notdef: each is a space glyph with no quad. A tab
 //   advances to the next multiple of tabStepPx strictly greater than its pen x, with the pen
-//   measured in logical (byte) order from `begin`; any other control has a zero advance. Callers
+//   measured in logical (byte) order from `begin`. As a tab always stands in the paragraph's own
+//   direction, that is its distance from the edge the line starts at. Any other control has a zero advance. Callers
 //   that wrap re-measure tabs from each line's start (see layout.hpp).
-std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
-                                          std::size_t end, float px);
+ShapedParagraph shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
+                               std::size_t end, float px, ReadingOrder order = {});
+
+// Sets `out` to the indices in p.glyphs of the clusters that start in [from, to) (offsets from the
+// paragraph's begin), in the order one line of them has from left to right. `paragraph` is the text
+// `p` was shaped from. Only for a `p` with levels.
+void lineOrder(const ShapedParagraph& p, std::string_view paragraph, std::size_t from, std::size_t to,
+               std::vector<std::size_t>& out);
+
+// Whether letter spacing goes between two clusters that stand side by side: after each cluster in
+// reading order but a tab, which ends at its stop. A tab stands in the paragraph's direction.
+inline bool spacedApart(bool leftIsTab, bool rightIsTab, bool rtlParagraph) {
+    return rtlParagraph ? !rightIsTab : !leftIsTab;
+}
 
 // The tab stop interval at `px`: four times the space advance of the first face in `chain` that
 // has a space glyph, or 0 if none has one.

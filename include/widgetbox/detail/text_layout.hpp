@@ -6,6 +6,9 @@
 #include <string_view>
 #include <vector>
 
+#include "widgetbox/detail/unicode_text.hpp"
+#include "widgetbox/font.hpp"
+
 namespace wb::detail {
 
 /// Decodes the code point at `i` and advances `i` by at least 1. An invalid, overlong,
@@ -22,6 +25,11 @@ struct ByteRange { std::size_t begin, end; };
 
 /// Splits at '\n' (a preceding '\r' is excluded). Always returns at least one range.
 std::vector<ByteRange> splitParagraphs(std::string_view s);
+
+/// The levels of one paragraph as TextOptions::direction and TextOptions::singleRun ask for them. No
+/// runs when all of it reads left to right (or it is empty): nothing has to be ordered then, and
+/// nothing was allocated.
+BidiParagraph readingOrder(std::string_view paragraph, TextDirection direction, bool singleRun);
 
 /// The advance that takes a tab at pen x `pen` to the next multiple of `step` strictly greater
 /// than `pen` (both measured from the line start). 0 when `step` is not a positive finite number.

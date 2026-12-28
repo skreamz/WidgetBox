@@ -334,6 +334,19 @@ if(TARGET widgetbox_text)
     message(FATAL_ERROR "NotoSansHebrew-Regular.ttf SHA256 mismatch: ${_wb_h}")
   endif()
 
+  # Test-only Arabic font, whose letters join, not shipped.
+  FetchContent_Declare(wb_noto_arabic
+    URL https://github.com/notofonts/arabic/releases/download/NotoNaskhArabic-v2.021/NotoNaskhArabic-v2.021.zip
+    URL_HASH SHA256=6c050ab9bd087d69b733c505a7576e60c528c2f33cd7b91005a5bd7da4514032
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(wb_noto_arabic)
+  set(WB_TEST_ARABIC_FONT_PATH
+    "${wb_noto_arabic_SOURCE_DIR}/NotoNaskhArabic/unhinted/ttf/NotoNaskhArabic-Regular.ttf")
+  file(SHA256 "${WB_TEST_ARABIC_FONT_PATH}" _wb_h)
+  if(NOT _wb_h STREQUAL "c34fdbd98af4dbc45ca192a23d2eeb77032add83086f5fe32957d23b3f36b221")
+    message(FATAL_ERROR "NotoNaskhArabic-Regular.ttf SHA256 mismatch: ${_wb_h}")
+  endif()
+
   file(GLOB WB_TEXT_TEST_SOURCES CONFIGURE_DEPENDS text/*.cpp)
   wb_reject_semicolon_test_names(${WB_TEXT_TEST_SOURCES})
 
@@ -344,7 +357,8 @@ if(TARGET widgetbox_text)
   target_include_directories(widgetbox_text_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text")
   target_compile_definitions(widgetbox_text_tests PRIVATE
-    WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}")
+    WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}"
+    WB_TEST_ARABIC_FONT="${WB_TEST_ARABIC_FONT_PATH}")
   wb_set_warnings(widgetbox_text_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.

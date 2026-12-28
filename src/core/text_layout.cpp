@@ -41,6 +41,16 @@ std::vector<ByteRange> splitParagraphs(std::string_view s) {
     return out;
 }
 
+BidiParagraph readingOrder(std::string_view paragraph, TextDirection direction, bool singleRun) {
+    const bool rtl = direction == TextDirection::RightToLeft;
+    BidiParagraph p;
+    if (!rtl && (singleRun || !needsBidi(paragraph))) return p;
+    if (!singleRun) return resolveBidi(paragraph, direction);
+    p.base = 1;
+    if (!paragraph.empty()) p.runs.push_back({0, static_cast<std::uint32_t>(paragraph.size()), 1});
+    return p;
+}
+
 float tabAdvance(float pen, float step) {
     if (!std::isfinite(step) || !(step > 0) || !std::isfinite(pen)) return 0;
     return (std::floor(pen / step) + 1) * step - pen;

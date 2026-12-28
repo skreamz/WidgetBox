@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 
 namespace wb {
 namespace {
@@ -65,6 +66,8 @@ public:
         c.last.assign(utf8_.substr(c.lastBegin, len));
         c.lastOpts.maxWidth = base_.maxWidth;
         c.lastOpts.elide = true;
+        c.lastOpts.direction = directionAt(c.lastBegin);
+        c.lastOpts.singleRun = base_.singleRun;
         if (!cut) {
             // Nothing dropped: only an overflowing last line (no wrap) changes, elided as elide does.
             TextOptions natural;
@@ -83,6 +86,18 @@ public:
     }
 
 private:
+    // The direction of the paragraph that holds byte `at`: a line shaped alone would take its own from
+    // its own first letter.
+    TextDirection directionAt(std::size_t at) const {
+        if (base_.singleRun || base_.direction != TextDirection::Auto) return base_.direction;
+        const std::size_t brk = at > 0 ? utf8_.rfind('\n', at - 1) : std::string_view::npos;
+        const std::size_t begin = brk == std::string_view::npos ? 0 : brk + 1;
+        const std::string_view paragraph = utf8_.substr(begin, utf8_.find('\n', at) - begin);
+        if (!detail::needsBidi(paragraph)) return TextDirection::Auto;
+        return detail::resolveBidi(paragraph, TextDirection::Auto).base == 1 ? TextDirection::RightToLeft
+                                                                             : TextDirection::LeftToRight;
+    }
+
     // The lines utf8_[0, p) is laid out in.
     int linesOf(std::size_t p) {
         const float h = f_.measure(utf8_.substr(0, p), family_, size_, scale_, base_).h;

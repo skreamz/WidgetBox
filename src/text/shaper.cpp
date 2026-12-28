@@ -16,6 +16,7 @@ struct Range {
 struct Run {
     Range range;
     hb_script_t script;  // the run's strong script, or Common when it has none
+    bool rtl;
 };
 
 bool isNeutral(hb_script_t s) {
@@ -31,55 +32,42 @@ bool isMark(hb_unicode_funcs_t* uf, hb_codepoint_t cp) {
     }
 }
 
-bool isRtl(hb_script_t s) { return hb_script_get_horizontal_direction(s) == HB_DIRECTION_RTL; }
-
-// Script runs. Neutrals (Common, Unknown) join the preceding run, except that neutrals between
-// an RTL run and a following non-RTL run join the following run, so "a ש b" keeps the space
-// before "b" on its side. Combining marks (Inherited script, or general category M of any script,
-// e.g. Hebrew points) always stay with what precedes them, so a base and its marks are never split
+// Appends the script runs of text[begin, end), which is of one level. Neutrals (Common, Unknown) join
+// the preceding run. Combining marks (Inherited script, or general category M of any script, e.g.
+// Hebrew points) always stay with what precedes them, so a base and its marks are never split
 // across runs. Leading neutrals join the first strong run. A range with no strong character at
-// all is one Common (LTR) run.
-std::vector<Run> itemize(std::string_view text, std::size_t begin, std::size_t end) {
-    std::vector<Run> runs;
+// all is one Common run.
+void itemize(std::string_view text, std::size_t begin, std::size_t end, bool rtl, std::vector<Run>& runs) {
     hb_unicode_funcs_t* uf = hb_unicode_funcs_get_default();
     const std::string_view s = text.substr(0, end);  // decoding never crosses `end`
     hb_script_t current = HB_SCRIPT_INVALID;         // INVALID: only neutrals so far
     std::size_t runBegin = begin;
-    std::size_t neutralBegin = end;                  // start of the trailing Common/Unknown sequence
     for (std::size_t i = begin; i < end;) {
         const std::size_t at = i;
         const auto cp = static_cast<hb_codepoint_t>(wb::detail::decodeUtf8(s, i));
         const hb_script_t sc = hb_unicode_script(uf, cp);
-        if (sc == HB_SCRIPT_INHERITED || isMark(uf, cp)) continue;
-        if (isNeutral(sc)) {
-            if (neutralBegin == end) neutralBegin = at;
-            continue;
+        if (sc == HB_SCRIPT_INHERITED || isMark(uf, cp) || isNeutral(sc)) continue;
+        if (current != HB_SCRIPT_INVALID && sc != current) {
+            runs.push_back({{runBegin, at}, current, rtl});
+            runBegin = at;
         }
-        if (current == HB_SCRIPT_INVALID) {
-            current = sc;
-        } else if (sc != current) {
-            const std::size_t cut = (isRtl(current) && !isRtl(sc) && neutralBegin != end) ? neutralBegin : at;
-            runs.push_back({{runBegin, cut}, current});
-            runBegin = cut;
-            current = sc;
-        }
-        neutralBegin = end;
+        current = sc;
     }
-    if (runBegin < end) runs.push_back({{runBegin, end}, current == HB_SCRIPT_INVALID ? HB_SCRIPT_COMMON : current});
-    return runs;
+    if (runBegin < end)
+        runs.push_back({{runBegin, end}, current == HB_SCRIPT_INVALID ? HB_SCRIPT_COMMON : current, rtl});
 }
 
 class RunShaper {
 public:
     RunShaper(std::span<Face* const> chain, std::string_view text, Run run, float px)
         : chain_(chain), text_(text), px_(px), run_(run.range) {
-        // Script and direction come from the itemizer (never guessed, so a leading RTL mark cannot
-        // flip an LTR run). Only the language is guessed (the default language). Every sub-range
+        // Script and direction come from the itemizer, never guessed. The direction is the level's even
+        // where the script reads the other way: HarfBuzz then lays the letters out backwards, and
+        // mirrors brackets in every right-to-left run. Only the language is guessed (the default language). Every sub-range
         // reshaped with a fallback face uses these same properties.
         hb_buffer_t* buf = hb_buffer_create();
         hb_buffer_set_script(buf, run.script);
-        const hb_direction_t dir = hb_script_get_horizontal_direction(run.script);
-        hb_buffer_set_direction(buf, dir == HB_DIRECTION_RTL ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
+        hb_buffer_set_direction(buf, run.rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);
         hb_buffer_guess_segment_properties(buf);
         hb_buffer_get_segment_properties(buf, &props_);
         hb_buffer_destroy(buf);
@@ -249,8 +237,8 @@ std::vector<std::size_t> blankControls(std::span<Face* const> chain, std::string
 }
 
 // Gives each tab glyph the advance to the next tab stop after its pen x. The pen is measured in
-// logical (byte) order from the start of the paragraph, which is the visual pen everywhere but
-// inside a right-to-left run (there is no UAX #9 to place a tab there anyway).
+// logical (byte) order from the start of the paragraph. Rule L1 gives a tab the paragraph's level,
+// so all the text before it, and nothing else, stands between it and the edge the line starts at.
 void applyTabStops(std::span<Face* const> chain, float px, std::vector<ShapedGlyphPx>& glyphs,
                    const std::vector<std::size_t>& tabs) {
     if (tabs.empty()) return;
@@ -267,22 +255,76 @@ void applyTabStops(std::span<Face* const> chain, float px, std::vector<ShapedGly
     }
 }
 
+// Calls each(cluster, rtl) for the clusters that start in [from, to), left to right as one line.
+template <class Fn>
+void eachInOrder(const std::vector<ShapedParagraph::Cluster>& clusters, const wb::detail::BidiParagraph& levels,
+                 std::string_view paragraph, std::size_t from, std::size_t to, Fn&& each) {
+    const std::vector<wb::detail::BidiRun> runs = wb::detail::visualRuns(
+        levels, paragraph, static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to));
+    for (const wb::detail::BidiRun& r : runs) {
+        const auto first = std::ranges::lower_bound(clusters, r.begin, {}, &ShapedParagraph::Cluster::byte);
+        const auto last = std::ranges::lower_bound(clusters, r.end, {}, &ShapedParagraph::Cluster::byte);
+        if (r.level & 1)
+            for (auto it = last; it != first;) each(*--it, true);
+        else
+            for (auto it = first; it != last; ++it) each(*it, false);
+    }
+}
+
 }  // namespace
 
-std::vector<ShapedGlyphPx> shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
-                                          std::size_t end, float px) {
+ShapedParagraph shapeParagraph(std::span<Face* const> chain, std::string_view text, std::size_t begin,
+                               std::size_t end, float px, ReadingOrder order) {
+    ShapedParagraph p;
+    p.rtl = order.direction == TextDirection::RightToLeft;
     end = std::min(end, text.size());
-    if (chain.empty() || begin >= end || text.size() > static_cast<std::size_t>(INT_MAX)) return {};
-    std::vector<ShapedGlyphPx> out;
-    for (const Run& r : itemize(text, begin, end)) {
-        auto g = RunShaper(chain, text, r, px).shape();
-        const bool rtl = isRtl(r.script);
-        for (auto& glyph : g) glyph.rtl = rtl;
-        out.insert(out.end(), g.begin(), g.end());
+    if (chain.empty() || begin >= end || text.size() > static_cast<std::size_t>(INT_MAX)) return p;
+    const std::string_view paragraph = text.substr(begin, end - begin);
+    std::vector<Run> runs;
+    p.levels = wb::detail::readingOrder(paragraph, order.direction, order.singleRun);
+    p.rtl = p.levels.base == 1;
+    if (p.levels.runs.empty()) itemize(text, begin, end, false, runs);
+    for (const wb::detail::BidiRun& r : p.levels.runs)
+        itemize(text, begin + r.begin, begin + r.end, (r.level & 1) != 0, runs);
+    for (const Run& r : runs) {
+        const auto g = RunShaper(chain, text, r, px).shape();
+        p.glyphs.insert(p.glyphs.end(), g.begin(), g.end());
     }
-    const auto tabs = blankControls(chain, text, out);
-    applyTabStops(chain, px, out, tabs);
-    return out;
+    const auto tabs = blankControls(chain, text, p.glyphs);
+    applyTabStops(chain, px, p.glyphs, tabs);
+    if (p.levels.runs.empty()) return p;
+
+    // From the order of the text's runs to that of the line. A cluster's glyphs are contiguous.
+    std::vector<ShapedParagraph::Cluster> clusters;
+    for (std::size_t i = 0; i < p.glyphs.size(); ++i) {
+        const std::uint32_t byte = p.glyphs[i].cluster - static_cast<std::uint32_t>(begin);
+        if (clusters.empty() || clusters.back().byte != byte)
+            clusters.push_back({byte, static_cast<std::uint32_t>(i), 0});
+        ++clusters.back().glyphCount;
+    }
+    std::ranges::sort(clusters, {}, &ShapedParagraph::Cluster::byte);
+    std::vector<ShapedGlyphPx> shown;
+    shown.reserve(p.glyphs.size());
+    p.clusters.reserve(clusters.size());
+    eachInOrder(clusters, p.levels, paragraph, 0, paragraph.size(),
+                [&](const ShapedParagraph::Cluster& c, bool rtl) {
+                    p.clusters.push_back({c.byte, static_cast<std::uint32_t>(shown.size()), c.glyphCount});
+                    for (std::uint32_t k = 0; k < c.glyphCount; ++k) {
+                        shown.push_back(p.glyphs[c.firstGlyph + k]);
+                        shown.back().rtl = rtl;
+                    }
+                });
+    std::ranges::sort(p.clusters, {}, &ShapedParagraph::Cluster::byte);
+    p.glyphs = std::move(shown);
+    return p;
+}
+
+void lineOrder(const ShapedParagraph& p, std::string_view paragraph, std::size_t from, std::size_t to,
+               std::vector<std::size_t>& out) {
+    out.clear();
+    eachInOrder(p.clusters, p.levels, paragraph, from, to, [&](const ShapedParagraph::Cluster& c, bool) {
+        for (std::uint32_t k = 0; k < c.glyphCount; ++k) out.push_back(std::size_t{c.firstGlyph} + k);
+    });
 }
 
 float tabStepPx(std::span<Face* const> chain, float px) {

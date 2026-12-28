@@ -48,7 +48,7 @@ struct ShapedGlyph {
 /// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
 /// shows the primary's .notdef. A tab is blank and advances to the next multiple of four space
 /// advances (the first face in the chain that has a space) strictly greater than the pen x,
-/// measured from the line start in logical order; other control characters (Cc) have no advance
+/// measured from the edge the line starts at (its right one in a right-to-left paragraph); other control characters (Cc) have no advance
 /// and no quad.
 /// An unknown family uses the default family, which is the first family added.
 ///
@@ -71,6 +71,13 @@ struct ShapedGlyph {
 ///   700), which widens its advances by as much; an upright face asked for italic is slanted
 ///   12 degrees. Line metrics never change. Glyphs are cached per synthesis.
 /// - So a family of regular upright faces asked for 400 upright is its chain as always.
+///
+/// Direction (UAX #9): each paragraph finds its own from its first letter that has one, unless
+/// TextOptions::direction gives it, and each line shows its words in reading order, so a number, a
+/// bracket or an English name stands where it should in a Hebrew or Arabic sentence. Lines are
+/// broken in text order and each is then ordered on its own. An ellipsis goes at the end of the
+/// paragraph's side: at the left of a right-to-left line. Lines still start at x 0 whatever their
+/// direction. Direction marks (U+200E, U+200F and the like) are obeyed and invisible.
 ///
 /// TextOptions::letterSpacing, lineHeight and maxLines are laid out natively by measureFor,
 /// shapeFor and caretStopsFor (letterSpacing only there), as TextOptions describes them.
@@ -102,7 +109,7 @@ struct ShapedGlyph {
 /// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
-/// Deferred: full Unicode bidi (UAX #9), SDF/MSDF glyphs for scalable UI, UAX #14 line
+/// Deferred: rich text in reading order across its runs, SDF/MSDF glyphs for scalable UI, UAX #14 line
 /// breaking, full UAX #29 grapheme clusters (caretStops applies a subset), color emoji, variable
 /// font axes.
 class FontSystem final : public FontProvider {
@@ -119,14 +126,11 @@ public:
     /// family falls back to the default one when shaping; this tells them apart.
     bool hasFamily(std::string_view family) const;
 
-    /// Shapes one line (no wrapping, no newline handling). Glyphs are in visual order within
-    /// each script run; runs are in logical order. There is no UAX #9 bidi: a mixed line such as
-    /// "a <Hebrew letter shin> b" reads correctly, but digits and other neutrals inside an RTL run
-    /// are reversed with it ("<shin> 12" shows "21"). Neutrals between an RTL run and a following
-    /// LTR run join the LTR run, but a trailing neutral after an RTL run at the end of the line
-    /// stays in the RTL run ("a <shin>." shows the "." left of the shin). Empty if scale or
-    /// size * scale is not a positive finite number, or if the family chain has no faces. px is
-    /// clamped to 8192.
+    /// Shapes one line (no wrapping, no newline handling). Glyphs come as shown, from left to right:
+    /// the line is ordered by UAX #9 in the direction of its first letter that has one, so "a <shin>
+    /// 12" gives a, 1, 2, shin and "<shin> a" gives a, shin. Blanks at its end stand at the end of that
+    /// direction (at the left when it is right to left). Empty if scale or size * scale is not a
+    /// positive finite number, or if the family chain has no faces. px is clamped to 8192.
     std::vector<ShapedGlyph> shapeLine(std::string_view utf8, std::string_view family, float size, float scale);
 
     /// metricsFor(FontKey{family}, size, scale).
@@ -171,9 +175,9 @@ public:
     /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
     /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
     /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance
-    /// (so a ligature's code points each get one). A cluster in a right-to-left run starts at its
-    /// right edge. The stop at utf8.size() is the trailing edge of the last cluster (its left
-    /// edge if right-to-left).
+    /// (so a ligature's code points each get one). CaretStop::before and CaretStop::rtl are always
+    /// filled. Letter spacing belongs to the cluster it follows in reading order, and where the
+    /// direction changes to the one on the side the paragraph starts at, so the clusters' boxes touch.
     /// A subset of the UAX #29 grapheme rules also removes the stop of a code point that
     /// continues the character before it, even in a cluster of its own: an emoji modifier
     /// (U+1F3FB..U+1F3FF), a tag (U+E0020..U+E007F), a pictographic after a ZWJ that follows a
