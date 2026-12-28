@@ -71,8 +71,10 @@ if(TARGET widgetbox_text)
     endif()
     if(WB_HARFBUZZ_RASTER_TARGET STREQUAL "PkgConfig::wb_hb_raster")
       set(WB_HARFBUZZ_RASTER_PKGCONFIG ON)
-    elseif(WB_HARFBUZZ_RASTER_TARGET)
-      _wb_add_skip("HarfBuzz raster target ${WB_HARFBUZZ_RASTER_TARGET} is not PkgConfig::wb_hb_raster")
+    elseif(WB_HARFBUZZ_RASTER_TARGET AND NOT (WB_HARFBUZZ_KIND STREQUAL "config"
+           AND WB_HARFBUZZ_RASTER_TARGET STREQUAL "harfbuzz::harfbuzz-raster"))
+      # find_dependency(harfbuzz CONFIG) brings that one back.
+      _wb_add_skip("HarfBuzz raster target ${WB_HARFBUZZ_RASTER_TARGET} is not PkgConfig::wb_hb_raster or harfbuzz::harfbuzz-raster")
     endif()
     if(_wb_skip)
       string(APPEND _wb_skip ", so the installed package cannot find it again")

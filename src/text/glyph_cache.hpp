@@ -16,7 +16,8 @@ namespace wb::text::detail {
 // when px > maxRasterPx (the bitmap is scaled up, so there is one copy, not four). `boldDelta`
 // and `oblique` are the face's Synthesis for the request that drew it. `outlineQ` and `blurQ`
 // are the decoration variant (VariantQ): both 0 for the plain glyph. A picture has one raster per
-// size: bucket 0 and no synthesis.
+// size: bucket 0 and no synthesis, and `px26` is the size of the raster, at most maxRasterPx, but in the
+// variants.
 struct GlyphKey {
     int face;
     std::uint32_t glyph;

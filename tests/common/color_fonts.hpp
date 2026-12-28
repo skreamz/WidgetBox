@@ -79,4 +79,110 @@ inline std::span<std::byte> handPng(std::span<std::byte> sbixFont) {
     return sbixFont.subspan(strike + a + 8, b - a - 8);
 }
 
+// The hand of COLR version 0 with all of its layers in the text's colour, which is drawn mid grey.
+inline std::vector<std::byte> greyHand() {
+    auto font = colorFont(kColr0);
+    const std::size_t colr = fontTable(font, "COLR")->begin;
+    const std::size_t layers = colr + be(font, colr + 8, 4);
+    for (std::size_t i = 0; i < be(font, colr + 12, 2); ++i) putBe(font, layers + i * 4 + 2, 2, 0xFFFF);
+    return font;
+}
+
+// A PNG of w x h black pixels of 1 bit, which are clear when `clear`. Apple's kind has no zlib header.
+inline std::vector<std::byte> flatPng(std::uint32_t w, std::uint32_t h, bool clear, bool apple = false) {
+    std::vector<std::byte> out(8 + 25 + (clear ? 14 : 0));
+    putBe(out, 0, 4, 0x89504E47);
+    putBe(out, 4, 4, 0x0D0A1A0A);
+    putBe(out, 8, 4, 13);
+    putBe(out, 12, 4, 0x49484452);  // IHDR
+    putBe(out, 16, 4, w);
+    putBe(out, 20, 4, h);
+    putBe(out, 24, 1, 1);
+    if (clear) {
+        putBe(out, 33, 4, 2);
+        putBe(out, 37, 4, 0x74524E53);  // tRNS: grey 0 is clear
+    }
+    // Stored blocks of zlib: each row is its filter byte and its bits. Nobody checks the sums.
+    std::vector<std::byte> raw(std::size_t{h} * (1 + (std::size_t{w} + 7) / 8));
+    std::vector<std::byte> z(apple ? 0 : 2);
+    if (!apple) putBe(z, 0, 2, 0x7801);
+    for (std::size_t at = 0; at < raw.size();) {
+        const std::size_t n = raw.size() - at < 65535 ? raw.size() - at : 65535;
+        const std::size_t head = z.size();
+        z.resize(head + 5 + n);
+        z[head] = static_cast<std::byte>(at + n == raw.size() ? 1 : 0);
+        z[head + 1] = static_cast<std::byte>(n & 0xFF);
+        z[head + 2] = static_cast<std::byte>(n >> 8);
+        z[head + 3] = ~z[head + 1];
+        z[head + 4] = ~z[head + 2];
+        at += n;
+    }
+    z.resize(z.size() + 4);
+    const std::size_t at = out.size();
+    out.resize(at + 8);
+    putBe(out, at, 4, static_cast<std::uint32_t>(z.size()));
+    putBe(out, at + 4, 4, 0x49444154);  // IDAT
+    out.insert(out.end(), z.begin(), z.end());
+    const std::size_t end = out.size();
+    out.resize(end + 4 + 12);
+    putBe(out, end + 8, 4, 0x49454E44);  // IEND
+    return out;
+}
+
+inline std::vector<std::byte> clearPng(std::uint32_t w, std::uint32_t h) { return flatPng(w, h, true); }
+
+struct Strike {
+    std::uint32_t ppem = 0;
+    std::span<const std::byte> png;
+};
+// The sbix font with `strikes` in place of its own, each with its PNG as `glyph`, or as every glyph. One
+// PNG is stored once for the strikes in turn that have it.
+inline std::vector<std::byte> sbixFont(const std::vector<Strike>& strikes,
+                                       std::optional<std::uint32_t> glyph = std::nullopt) {
+    auto font = colorFont(kSbix);
+    const FontTable maxp = *fontTable(font, "maxp"), old = *fontTable(font, "sbix");
+    const std::size_t glyphs = be(font, maxp.begin + 4, 2);
+    std::vector<std::byte> t(8 + strikes.size() * 4);
+    putBe(t, 0, 2, 1);
+    putBe(t, 2, 2, 1);
+    putBe(t, 4, 4, static_cast<std::uint32_t>(strikes.size()));
+    // A strike has one offset per glyph and one more. Only the asked glyph's data is not empty; for every
+    // glyph, all but one are links to it.
+    const std::uint32_t own = glyph.value_or(kHandGlyph);
+    std::vector<std::size_t> at;
+    for (std::size_t i = 0; i < strikes.size(); ++i) {
+        at.push_back(t.size());
+        putBe(t, 8 + i * 4, 4, static_cast<std::uint32_t>(t.size()));
+        t.resize(t.size() + 4 + (glyphs + 1) * 4);
+        putBe(t, at[i], 2, strikes[i].ppem);
+        putBe(t, at[i] + 2, 2, 72);
+    }
+    for (std::size_t i = 0; i < strikes.size();) {
+        std::size_t next = i + 1;
+        while (next < strikes.size() && strikes[next].png.data() == strikes[i].png.data()) ++next;
+        std::vector<std::size_t> starts;
+        for (std::size_t g = 0; g < glyphs; ++g) {
+            starts.push_back(t.size());
+            if (g == own) {
+                t.resize(t.size() + 8);
+                putBe(t, t.size() - 4, 4, 0x706E6720);  // 'png '
+                t.insert(t.end(), strikes[i].png.begin(), strikes[i].png.end());
+            } else if (!glyph) {
+                t.resize(t.size() + 10);
+                putBe(t, t.size() - 6, 4, 0x64757065);  // 'dupe'
+                putBe(t, t.size() - 2, 2, own);
+            }
+        }
+        starts.push_back(t.size());
+        for (; i < next; ++i)
+            for (std::size_t g = 0; g <= glyphs; ++g)
+                putBe(t, at[i] + 4 + g * 4, 4, static_cast<std::uint32_t>(starts[g] - at[i]));
+    }
+    font.resize((font.size() + 3) / 4 * 4);
+    putBe(font, old.record + 8, 4, static_cast<std::uint32_t>(font.size()));
+    putBe(font, old.record + 12, 4, static_cast<std::uint32_t>(t.size()));
+    font.insert(font.end(), t.begin(), t.end());
+    return font;
+}
+
 }  // namespace wb::test

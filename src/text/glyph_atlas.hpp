@@ -67,6 +67,9 @@ public:
     std::span<const TextureId> pages() const { return pages_; }
     // The size of all pages.
     std::size_t units() const { return units_; }
+    // What counts against a page limit: all but the first RGBA8 page. So the first picture takes no room
+    // from text, and one page of each kind fits in the smallest limit.
+    std::size_t limitedUnits() const;
     int pageSize() const { return pageSize_; }
 
 private:

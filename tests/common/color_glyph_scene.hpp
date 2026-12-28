@@ -1,9 +1,11 @@
 #pragma once
 // The hand of the sbix font drawn as text and as a plain image of the same pixels, for the GPU tests
 // of both renderers.
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -58,6 +60,55 @@ struct HandScene {
     int expected(std::size_t c) const {
         const int x = kPixelX - static_cast<int>(at.x), y = kPixelY - static_cast<int>(at.y);
         return std::to_integer<int>(png.rgba[static_cast<std::size_t>(y * png.width + x) * 4 + c]);
+    }
+};
+
+// A picture of one colour drawn 2.5 times as large as its raster, so that the edges are filtered.
+struct ScaledScene {
+    static constexpr int kSize = 160;
+    static constexpr wb::Color kBack{250, 40, 90, 255};
+
+    wb::Context ctx;
+    wb::Color ink;
+    wb::DrawList list;
+    bool drawn = false;  // false when the build has no COLR glyphs
+
+    ScaledScene(wb::RendererBackend* renderer, const std::vector<std::byte>& font, std::string_view text, wb::Color c)
+        : ink(c) {
+        ctx.setRenderer(renderer);
+        auto& fonts = wb::text::install(ctx, {.maxRasterPx = 40, .embeddedInter = false});
+        REQUIRE(fonts.addFont("F", font) == 0);
+        const wb::GlyphRun run = fonts.shapeFor(text, {"F"}, 100, 1, {});
+        if (run.colorGlyphs != std::vector<std::uint8_t>{1}) return;
+        drawn = true;
+        const wb::Rect full{0, 0, kSize, kSize};
+        wb::Painter p(list, 1, full);
+        p.fillRect(full, kBack);
+        p.glyphRun(run, {8, 8}, wb::Color{0, 0, 0, 255});
+    }
+    ~ScaledScene() { ctx.setRenderer(nullptr); }
+    ScaledScene(const ScaledScene&) = delete;
+    ScaledScene& operator=(const ScaledScene&) = delete;
+
+    // Every pixel of `rgba` (kSize x kSize) is the background, the ink or a mix of the two: a fringe of
+    // another colour has different shares in red and in green. `linear` when the target blends so.
+    void check(std::span<const std::uint8_t> rgba, bool linear) const {
+        const auto light = [&](int v) {
+            const double x = v / 255.0;
+            if (!linear) return x;
+            return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4);
+        };
+        int mixed = 0, full = 0, wrong = 0;
+        for (std::size_t i = 0; i < rgba.size(); i += 4) {
+            const double r = (light(rgba[i]) - light(kBack.r)) / (light(ink.r) - light(kBack.r));
+            const double g = (light(rgba[i + 1]) - light(kBack.g)) / (light(ink.g) - light(kBack.g));
+            if (std::abs(r - g) > 0.04 || r < -0.03 || r > 1.03) ++wrong;
+            if (r > 0.1 && r < 0.9) ++mixed;
+            if (r > 0.97) ++full;
+        }
+        CHECK(wrong == 0);
+        CHECK(mixed > 100);
+        CHECK(full > 1000);
     }
 };
 

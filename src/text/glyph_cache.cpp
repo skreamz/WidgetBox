@@ -260,9 +260,12 @@ const CachedGlyph& GlyphCache::get(Face& face, int faceIndex, std::uint32_t glyp
     // all its buckets share one bitmap.
     bucket = px > maxRasterPx ? 0 : std::clamp(bucket, 0, 3);
     synth.boldDelta = std::clamp(synth.boldDelta, 0, 1000);
+    // Pictures are large, so all sizes above maxRasterPx share one too. A stroke or a blur has another
+    // width in the raster at each size.
+    const float keyPx = picture && variant.outline == 0 && variant.blur == 0 ? std::min(px, maxRasterPx) : px;
     const GlyphKey key{faceIndex,
                        glyph,
-                       static_cast<std::uint32_t>(std::lround(px * 64.0f)),
+                       static_cast<std::uint32_t>(std::lround(keyPx * 64.0f)),
                        static_cast<std::uint8_t>(bucket),
                        static_cast<std::int16_t>(synth.boldDelta),
                        synth.oblique,

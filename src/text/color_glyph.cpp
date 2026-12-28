@@ -13,7 +13,7 @@
 #include <vector>
 
 #include <hb-ot.h>
-#if WB_HARFBUZZ_RASTER
+#if WB_COLOR_VECTORS
 #include <hb-raster.h>
 #endif
 
@@ -34,6 +34,13 @@ constexpr double kMaxEm = 16;
 constexpr std::uint32_t kMaxPngSide = 8192, kMaxPngArea = 2048 * 2048;
 
 constexpr int kMaxPaintDepth = 64, kMaxPaints = 16384;
+
+// HarfBuzz looks at every strike of a font for each picture, so a font of more has none that are used.
+constexpr std::uint32_t kMaxStrikes = 64;
+// The work that may go into tries without ink for one font: 16 of the largest pictures.
+constexpr std::uint64_t kMaxWaste = std::uint64_t{16} * kMaxPngArea;
+// The largest picture kept between find() and draw().
+constexpr int kMaxLastArea = 512 * 512;
 
 // A big-endian table, read with every offset checked.
 class Table {
@@ -72,6 +79,9 @@ class PaintCheck {
 public:
     PaintCheck(const Table& colr, unsigned colors) : t_(colr), colors_(colors) {}
 
+    // How many paints and gradient stops were looked at.
+    int paints() const { return paints_; }
+
     bool glyph(std::uint32_t gid) {
         const std::uint64_t list = t_.u32(14);
         if (list == 0 || t_.u16(0) < 1) return false;
@@ -93,10 +103,12 @@ private:
 
     bool color(std::uint32_t index) const { return index == 0xFFFF || index < colors_; }
 
-    bool colorLine(std::uint64_t at, bool variable) const {
+    bool colorLine(std::uint64_t at, bool variable) {
         const std::uint64_t stride = variable ? 10 : 6;
         const std::uint32_t n = t_.u16(at + 1);
         if (n == 0 || !t_.has(at, 3 + n * stride)) return false;
+        paints_ += static_cast<int>(n);  // many paints may share a long line
+        if (paints_ > kMaxPaints) return false;
         for (std::uint32_t i = 0; i < n; ++i)
             if (!color(t_.u16(at + 3 + i * stride + 2))) return false;
         return true;
@@ -105,6 +117,7 @@ private:
     bool layers(std::uint64_t at) {
         const std::uint64_t list = t_.u32(18);
         const std::uint32_t n = t_.u8(at + 1);
+        if (n == 0) return true;
         const std::uint64_t first = t_.u32(at + 2);
         if (list == 0 || first + n > t_.u32(list) || !t_.has(list + 4 + first * 4, std::uint64_t{n} * 4)) return false;
         for (std::uint32_t i = 0; i < n; ++i)
@@ -160,12 +173,39 @@ private:
     std::array<std::uint64_t, kMaxPaintDepth> path_{};
 };
 
-// Whether COLR has data for `glyph`: nullopt for none, false when some of it is missing.
-std::optional<bool> colrGlyph(hb_face_t* face, std::uint32_t glyph) {
+// The layers that COLR version 0 has for `glyph`: nullopt without a record of it.
+std::optional<std::uint32_t> layerCount(const Table& colr, std::uint32_t glyph) {
+    const std::uint64_t records = colr.u32(4);
+    std::uint32_t lo = 0, hi = records == 0 ? 0 : colr.u16(2);
+    while (lo < hi) {
+        const std::uint32_t mid = lo + (hi - lo) / 2;
+        const std::uint64_t record = records + std::uint64_t{mid} * 6;
+        if (!colr.has(record, 6)) return std::nullopt;
+        const std::uint32_t at = colr.u16(record);
+        if (at == glyph) return colr.u16(record + 4);
+        if (at < glyph) lo = mid + 1;
+        else hi = mid;
+    }
+    return std::nullopt;
+}
+
+// Whether COLR has data for `glyph`: nullopt for none, false when some of it is missing. `paints` is how
+// many of its paints were looked at.
+std::optional<bool> colrGlyph(hb_face_t* face, std::uint32_t glyph, int& paints) {
     const unsigned colors = hb_ot_color_palette_get_colors(face, 0, 0, nullptr, nullptr);
-    if (hb_ot_color_glyph_has_paint(face, glyph)) return PaintCheck(Table(face, kColr), colors).glyph(glyph);
+    const Table colr(face, kColr);
+    if (hb_ot_color_glyph_has_paint(face, glyph)) {
+        PaintCheck check(colr, colors);
+        const bool whole = check.glyph(glyph);
+        paints = check.paints();
+        return whole;
+    }
     unsigned n = hb_ot_color_glyph_get_layers(face, glyph, 0, nullptr, nullptr);
-    if (n == 0) return std::nullopt;
+    if (n == 0) {
+        const std::optional<std::uint32_t> declared = layerCount(colr, glyph);
+        if (!declared) return std::nullopt;
+        return *declared == 0;
+    }
     std::vector<hb_ot_color_layer_t> layers(n);
     hb_ot_color_glyph_get_layers(face, glyph, 0, &n, layers.data());
     return n == layers.size() && std::ranges::all_of(layers, [&](const hb_ot_color_layer_t& l) {
@@ -190,19 +230,22 @@ hb_font_t* fontWithout(hb_face_t* face) {
 
 int scaleOf(float px) { return static_cast<int>(std::lround(px * 64.0f)); }
 
+enum class Box { Good, Empty, Bad };
+
 // The box in px of a glyph's extents at 1/64 px, on whole px: `out` rounds away from the glyph, else to
-// the nearest px. False for an empty box, or one too far out for a glyph at `px`.
-bool pictureBox(hb_font_t* font, std::uint32_t glyph, float px, bool out, ColorBitmap& box) {
+// the nearest px, and to 1 px at least. Bad for one that is upside down, or too far out for a glyph at `px`.
+Box pictureBox(hb_font_t* font, std::uint32_t glyph, float px, bool out, ColorBitmap& box) {
     hb_glyph_extents_t e{};
-    if (!hb_font_get_glyph_extents(font, glyph, &e) || e.width <= 0 || e.height >= 0) return false;
+    if (!hb_font_get_glyph_extents(font, glyph, &e) || e.width < 0 || e.height > 0) return Box::Bad;
     const double x0 = e.x_bearing / 64.0, y1 = e.y_bearing / 64.0;
     const double x1 = x0 + e.width / 64.0, y0 = y1 + e.height / 64.0;
-    if (std::max({std::abs(x0), std::abs(x1), std::abs(y0), std::abs(y1)}) > kMaxEm * std::max(px, 1.0f)) return false;
+    if (std::max({std::abs(x0), std::abs(x1), std::abs(y0), std::abs(y1)}) > kMaxEm * std::max(px, 1.0f))
+        return Box::Bad;
     box.left = static_cast<int>(out ? std::floor(x0) : std::round(x0));
     box.top = static_cast<int>(out ? std::ceil(y1) : std::round(y1));
     box.w = out ? static_cast<int>(std::ceil(x1)) - box.left : std::max(1, static_cast<int>(std::lround(x1 - x0)));
     box.h = out ? box.top - static_cast<int>(std::floor(y0)) : std::max(1, static_cast<int>(std::lround(y1 - y0)));
-    return true;
+    return e.width == 0 || e.height == 0 ? Box::Empty : Box::Good;
 }
 
 // Gives each clear pixel beside a coloured one the mean colour of its neighbours, so that a scaled
@@ -260,34 +303,42 @@ void resize(const DecodedImage& img, ColorBitmap& out) {
     const auto w = static_cast<std::size_t>(out.w), h = static_cast<std::size_t>(out.h);
     const auto iw = static_cast<std::size_t>(img.width), ih = static_cast<std::size_t>(img.height);
     const Weights across = weightsFor(img.width, out.w), down = weightsFor(img.height, out.h);
-    std::vector<float> rows(w * ih * 4, 0.0f);  // premultiplied
-    for (std::size_t y = 0; y < ih; ++y)
+    std::vector<float> row(w * 4), sums(w * 4);  // premultiplied: an input row at the output's width, and
+                                                 // the part of an output row so far
+    const auto shrinkRow = [&](std::size_t y) {
         for (std::size_t x = 0; x < w; ++x) {
-            float* const to = &rows[(y * w + x) * 4];
+            std::array<float, 4> to{};
             for (std::size_t k = 0; k < across.weight[x].size(); ++k) {
                 const std::byte* const p = &img.rgba[(y * iw + across.first[x] + k) * 4];
                 const float a = across.weight[x][k] * static_cast<float>(std::to_integer<int>(p[3]));
                 for (std::size_t c = 0; c < 3; ++c) to[c] += a * static_cast<float>(std::to_integer<int>(p[c]));
                 to[3] += a;
             }
+            std::ranges::copy(to, row.begin() + static_cast<std::ptrdiff_t>(x * 4));
         }
+    };
     out.rgba.resize(w * h * 4);
     const auto byteOf = [](float v) { return static_cast<std::byte>(std::clamp(std::lround(v), 0L, 255L)); };
-    for (std::size_t y = 0; y < h; ++y)
+    std::size_t have = ih;  // the input row that is in `row`: the next output row may begin with it
+    for (std::size_t y = 0; y < h; ++y) {
+        std::ranges::fill(sums, 0.0f);
+        for (std::size_t k = 0; k < down.weight[y].size(); ++k) {
+            if (have != down.first[y] + k) shrinkRow(have = down.first[y] + k);
+            for (std::size_t i = 0; i < sums.size(); ++i) sums[i] += down.weight[y][k] * row[i];
+        }
         for (std::size_t x = 0; x < w; ++x) {
-            std::array<float, 4> sum{};
-            for (std::size_t k = 0; k < down.weight[y].size(); ++k)
-                for (std::size_t c = 0; c < 4; ++c)
-                    sum[c] += down.weight[y][k] * rows[((down.first[y] + k) * w + x) * 4 + c];
+            const float* const sum = &sums[x * 4];
             std::byte* const to = &out.rgba[(y * w + x) * 4];
             to[3] = byteOf(sum[3]);
             if (to[3] == std::byte{0}) continue;
             for (std::size_t c = 0; c < 3; ++c) to[c] = byteOf(sum[c] / sum[3]);
         }
+    }
 }
 
-// The picture in a PNG that is not larger than a glyph's may be.
-std::optional<DecodedImage> decodePng(std::span<const std::byte> data) {
+// The picture in a PNG that is not larger than a glyph's may be. The header must come first: the decoder
+// also takes Apple's CgBI chunk before it, but no second header. `area` is the size it gives.
+std::optional<DecodedImage> decodePng(std::span<const std::byte> data, std::uint32_t& area) {
     constexpr std::array<unsigned char, 8> kMagic{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     if (data.size() < 24 || std::memcmp(data.data(), kMagic.data(), kMagic.size()) != 0) return std::nullopt;
     const auto side = [&](std::size_t at) {
@@ -295,8 +346,10 @@ std::optional<DecodedImage> decodePng(std::span<const std::byte> data) {
         for (std::size_t i = 0; i < 4; ++i) v = v << 8 | std::to_integer<std::uint32_t>(data[at + i]);
         return v;
     };
+    if (side(8) != 13 || side(12) != HB_TAG('I', 'H', 'D', 'R')) return std::nullopt;
     const std::uint32_t w = side(16), h = side(20);
     if (w == 0 || h == 0 || w > kMaxPngSide || h > kMaxPngSide || w * h > kMaxPngArea) return std::nullopt;
+    area = w * h;
     auto img = decodeImage(data);
     if (!img || img->width <= 0 || img->height <= 0) return std::nullopt;
     return img;
@@ -344,27 +397,24 @@ std::unique_ptr<ColorGlyphs> ColorGlyphs::load(hb_face_t* face) {
     if (!colr && !sbix && !cbdt) return nullptr;
     std::unique_ptr<ColorGlyphs> g(new ColorGlyphs());
     g->outline_ = hb_font_create(face);
-#if WB_HARFBUZZ_RASTER
+#if WB_COLOR_VECTORS
     if (colr) g->vector_ = fontWithout<kSbix, kCbdt, kCblc, kSvg>(face);
 #endif
     if (!hb_ot_color_has_png(face)) return g;
-    g->bitmap_ = fontWithout<kColr, kCpal, kSvg, HB_TAG('g', 'l', 'y', 'f'), HB_TAG('C', 'F', 'F', ' '),
-                             HB_TAG('C', 'F', 'F', '2'), HB_TAG('V', 'A', 'R', 'C')>(face);
     const auto strike = [&](std::uint32_t ppem) {
         if (ppem > 0) g->strikes_.push_back(ppem);
     };
-    if (const Table t(face, kSbix); t.has(0, 8)) {
-        const std::uint32_t n = t.u32(4);
-        for (std::uint32_t i = 0; i < n && t.has(8 + std::uint64_t{i} * 4, 4); ++i)
-            strike(t.u16(t.u32(8 + std::uint64_t{i} * 4)));
-    }
-    if (const Table t(face, kCblc); t.has(0, 8)) {
-        const std::uint32_t n = t.u32(4);
-        for (std::uint32_t i = 0; i < n && t.has(8 + std::uint64_t{i} * 48, 48); ++i)
-            strike(std::max(t.u8(8 + std::uint64_t{i} * 48 + 44), t.u8(8 + std::uint64_t{i} * 48 + 45)));
-    }
+    const Table bySbix(face, kSbix), byCblc(face, kCblc);
+    const std::uint32_t sbixes = bySbix.u32(4), cblcs = byCblc.u32(4);
+    if (sbixes > kMaxStrikes || cblcs > kMaxStrikes) return g;
+    for (std::uint32_t i = 0; i < sbixes && bySbix.has(8 + i * 4, 4); ++i)
+        strike(bySbix.u16(bySbix.u32(8 + i * 4)));
+    for (std::uint32_t i = 0; i < cblcs && byCblc.has(8 + i * 48, 48); ++i)
+        strike(std::max(byCblc.u8(8 + i * 48 + 44), byCblc.u8(8 + i * 48 + 45)));
     std::ranges::sort(g->strikes_);
     g->strikes_.erase(std::ranges::unique(g->strikes_).begin(), g->strikes_.end());
+    g->bitmap_ = fontWithout<kColr, kCpal, kSvg, HB_TAG('g', 'l', 'y', 'f'), HB_TAG('C', 'F', 'F', ' '),
+                             HB_TAG('C', 'F', 'F', '2'), HB_TAG('V', 'A', 'R', 'C')>(face);
     return g;
 }
 
@@ -374,44 +424,72 @@ ColorGlyphs::~ColorGlyphs() {
     hb_font_destroy(outline_);
 }
 
-GlyphKind ColorGlyphs::kind(std::uint32_t glyph, float px) {
-    if (const auto it = kinds_.find(glyph); it != kinds_.end()) return it->second;
-    return kinds_.emplace(glyph, find(glyph, px)).first->second;
+bool ColorGlyphs::spent() const { return wasted_ >= kMaxWaste; }
+
+ColorGlyphs::Known& ColorGlyphs::known(std::uint32_t glyph, float px) {
+    const auto [it, isNew] = known_.try_emplace(glyph);
+    if (isNew) find(glyph, px, it->second);
+    return it->second;
 }
 
-GlyphKind ColorGlyphs::find(std::uint32_t glyph, float px) {
-    bool declared = false;
+void ColorGlyphs::find(std::uint32_t glyph, float px, Known& k) {
+    bool declared = false, clear = false;
     if (vector_) {
-        const std::optional<bool> whole = colrGlyph(hb_font_get_face(vector_), glyph);
+        int paints = 0;
+        const std::optional<bool> whole = colrGlyph(hb_font_get_face(vector_), glyph, paints);
         declared = whole.has_value();
-        if (whole.value_or(false) && anyInk(drawVector(glyph, kProbePx, kProbeSide).rgba)) return GlyphKind::Vector;
+        Try result = Try::Failed;
+        ColorBitmap picture;
+        if (whole.value_or(false) && !spent()) result = drawVector(glyph, kProbePx, kProbeSide, picture);
+        if (result == Try::Ink && !picture.rgba.empty()) {
+            k.kind = GlyphKind::Vector;
+            return;
+        }
+        clear = result == Try::Clear;
+        // What it cost, in px: a paint read is some 64 of them, and a picture that was given up is taken for
+        // the largest. Only here: a good glyph that is too much at a large size says nothing about the font.
+        wasted_ += static_cast<std::uint64_t>(paints) * 64;
+        if (clear) wasted_ += static_cast<std::uint64_t>(picture.w) * static_cast<std::uint64_t>(picture.h);
+        else if (picture.w > 0) wasted_ += kMaxPngArea;
     }
     if (bitmap_) {
-        ColorBitmap box;
-        if (strikeFor(glyph, px, box, declared)) return GlyphKind::Bitmap;
+        Strike s = strikeFor(glyph, px, k);
+        declared = declared || s.result != Try::None;
+        clear = clear || s.result == Try::Clear;
+        if (s.result == Try::Ink) {
+            k.kind = GlyphKind::Bitmap;
+            if (s.image->width * s.image->height <= kMaxLastArea) {
+                last_ = std::move(s.image);
+                lastGlyph_ = glyph;
+                lastStrike_ = k.strike;
+            }
+            return;
+        }
     }
-    if (declared) return GlyphKind::Broken;
-    return hasOutline(outline_, glyph) ? GlyphKind::Outline : GlyphKind::Blank;
+    if (clear) k.kind = GlyphKind::Blank;
+    else if (declared) k.kind = GlyphKind::Broken;
+    else k.kind = hasOutline(outline_, glyph) ? GlyphKind::Outline : GlyphKind::Blank;
 }
 
 ColorBitmap ColorGlyphs::draw(std::uint32_t glyph, float px, int maxSide) {
-    switch (kind(glyph, px)) {
-    case GlyphKind::Vector: return drawVector(glyph, px, maxSide);
-    case GlyphKind::Bitmap: return drawBitmap(glyph, px, maxSide);
-    default: return {};
-    }
+    Known& k = known(glyph, px);
+    if (k.kind == GlyphKind::Bitmap) return drawBitmap(glyph, px, maxSide, k);
+    ColorBitmap out;
+    if (k.kind != GlyphKind::Vector || drawVector(glyph, px, maxSide, out) == Try::Failed) return {};
+    return out;
 }
 
-ColorBitmap ColorGlyphs::drawVector([[maybe_unused]] std::uint32_t glyph, [[maybe_unused]] float px,
-                                    [[maybe_unused]] int maxSide) {
-    ColorBitmap out;
-#if WB_HARFBUZZ_RASTER
+ColorGlyphs::Try ColorGlyphs::drawVector([[maybe_unused]] std::uint32_t glyph, [[maybe_unused]] float px,
+                                         [[maybe_unused]] int maxSide, [[maybe_unused]] ColorBitmap& out) {
+#if WB_COLOR_VECTORS
     hb_font_set_scale(vector_, scaleOf(px), scaleOf(px));
-    if (!pictureBox(vector_, glyph, px, true, out)) return {};
-    if (out.w > maxSide || out.h > maxSide) return out;
+    const Box box = pictureBox(vector_, glyph, px, true, out);
+    if (box != Box::Good) return box == Box::Empty ? Try::Clear : Try::Failed;
+    if (out.w > maxSide || out.h > maxSide) return Try::Ink;
 
+    ++tries_;
     hb_raster_paint_t* const paint = hb_raster_paint_create_or_fail();
-    if (!paint) return {};
+    if (!paint) return Try::Failed;
     hb_raster_paint_set_scale_factor(paint, 64, 64);
     // Mid grey for the palette index that stands for the text's colour (see text.hpp).
     hb_raster_paint_set_foreground(paint, HB_COLOR(0x80, 0x80, 0x80, 0xFF));
@@ -466,48 +544,77 @@ ColorBitmap ColorGlyphs::drawVector([[maybe_unused]] std::uint32_t glyph, [[mayb
         hb_raster_image_destroy(image);
     }
     hb_raster_paint_destroy(paint);
-    if (!ok) return {};
+    if (!ok) return Try::Failed;
+    return anyInk(out.rgba) ? Try::Ink : Try::Clear;
+#else
+    return Try::Failed;
 #endif
-    return out;
 }
 
-std::optional<DecodedImage> ColorGlyphs::strikeFor(std::uint32_t glyph, float px, ColorBitmap& box, bool& declared) {
-    hb_font_set_scale(bitmap_, scaleOf(px), scaleOf(px));
+ColorGlyphs::Strike ColorGlyphs::decode(std::uint32_t glyph, unsigned ppem, bool allowed) {
+    // At the strike's own size its box is as many px as the PNG, whatever size the text has.
+    const auto size = static_cast<float>(ppem);
+    hb_font_set_scale(bitmap_, scaleOf(size), scaleOf(size));
+    hb_font_set_ppem(bitmap_, ppem, ppem);
+    hb_blob_t* const png = hb_ot_color_glyph_reference_png(bitmap_, glyph);
+    unsigned n = 0;
+    const char* const data = hb_blob_get_data(png, &n);
+    Strike s;
+    if (n > 0 && !allowed) {
+        s.result = Try::Failed;
+    } else if (n > 0) {
+        ++tries_;
+        s.ppem = ppem;
+        std::uint32_t area = 0;
+        s.image = decodePng(std::as_bytes(std::span(data, n)), area);
+        ColorBitmap box;
+        if (!s.image) s.result = Try::Failed;
+        else if (!anyInk(s.image->rgba)) s.result = Try::Clear;
+        else s.result = pictureBox(bitmap_, glyph, size, false, box) == Box::Good ? Try::Ink : Try::Failed;
+        if (s.result != Try::Ink) {
+            s.image.reset();
+            if (area > 0) wasted_ += std::uint64_t{area} + n;  // else nothing was decoded
+        }
+    }
+    hb_blob_destroy(png);
+    return s;
+}
+
+ColorGlyphs::Strike ColorGlyphs::strikeFor(std::uint32_t glyph, float px, Known& k) {
     // The strikes from the first one at or above `px` up, then the smaller ones, largest first.
     const auto above = static_cast<std::size_t>(
         std::ranges::lower_bound(strikes_, px, {}, [](unsigned s) { return static_cast<float>(s); }) -
         strikes_.begin());
+    Try result = Try::None;
     for (std::size_t i = 0; i < strikes_.size(); ++i) {
         const unsigned ppem = above + i < strikes_.size() ? strikes_[above + i] : strikes_[strikes_.size() - 1 - i];
-        const std::uint64_t key = std::uint64_t{glyph} << 32 | ppem;
-        if (badStrikes_.contains(key)) {
-            declared = true;
-            continue;
+        const auto bad = std::span(k.badStrikes).first(k.bad);
+        if (std::ranges::find(bad, ppem) != bad.end()) continue;
+        if (last_ && lastGlyph_ == glyph && lastStrike_ == ppem)
+            return {Try::Ink, std::exchange(last_, std::nullopt), ppem};
+        // The one that is known to be good needs no budget.
+        const bool allowed = ppem == k.strike || (k.bad < kMaxBadStrikes && !spent());
+        Strike s = decode(glyph, ppem, allowed);
+        if (s.result == Try::Ink) {
+            k.strike = static_cast<std::uint16_t>(ppem);
+            return s;
         }
-        hb_font_set_ppem(bitmap_, ppem, ppem);
-        hb_blob_t* const png = hb_ot_color_glyph_reference_png(bitmap_, glyph);
-        unsigned n = 0;
-        const char* const data = hb_blob_get_data(png, &n);
-        std::optional<DecodedImage> img;
-        if (n > 0) {
-            declared = true;
-            if (pictureBox(bitmap_, glyph, px, false, box)) img = decodePng(std::as_bytes(std::span(data, n)));
-            if (img && !anyInk(img->rgba)) img.reset();
-            if (!img) badStrikes_.insert(key);
-        }
-        hb_blob_destroy(png);
-        if (img) return img;
+        result = std::max(result, s.result);
+        if (allowed && s.result != Try::None && k.bad < kMaxBadStrikes)
+            k.badStrikes[k.bad++] = static_cast<std::uint16_t>(ppem);
     }
-    return std::nullopt;
+    return {result, std::nullopt, 0};
 }
 
-ColorBitmap ColorGlyphs::drawBitmap(std::uint32_t glyph, float px, int maxSide) {
+ColorBitmap ColorGlyphs::drawBitmap(std::uint32_t glyph, float px, int maxSide, Known& k) {
     ColorBitmap out;
-    bool declared = false;
-    const std::optional<DecodedImage> img = strikeFor(glyph, px, out, declared);
-    if (!img) return {};
+    const Strike s = strikeFor(glyph, px, k);
+    if (!s.image) return {};
+    hb_font_set_ppem(bitmap_, s.ppem, s.ppem);
+    hb_font_set_scale(bitmap_, scaleOf(px), scaleOf(px));
+    if (pictureBox(bitmap_, glyph, px, false, out) == Box::Bad) return {};
     if (out.w > maxSide || out.h > maxSide) return out;
-    resize(*img, out);
+    resize(*s.image, out);
     colorClearEdges(out);
     return out;
 }

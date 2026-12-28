@@ -14,7 +14,7 @@
 #
 # WB_HARFBUZZ_RASTER says whether COLR glyphs can be drawn: it takes HarfBuzz's raster library, 14.5
 # or later, which is part of the fetched build. With another HarfBuzz it is, first match wins, the
-# target harfbuzz-raster or harfbuzz::harfbuzz-raster, or pkg-config's harfbuzz-raster
+# target harfbuzz::harfbuzz-raster or harfbuzz-raster, or pkg-config's harfbuzz-raster
 # (WIDGETBOX_USE_SYSTEM_DEPS). WB_HARFBUZZ_RASTER_TARGET is that library's target, empty when there is
 # none of its own.
 include(FetchContent)
@@ -24,6 +24,26 @@ set(WIDGETBOX_FREETYPE_TARGET "" CACHE STRING
   "Existing FreeType target to link instead of fetching FreeType (empty: auto)")
 set(WIDGETBOX_HARFBUZZ_TARGET "" CACHE STRING
   "Existing HarfBuzz target to link instead of fetching HarfBuzz (empty: auto)")
+
+# Sets <out> to the version in hb-version.h in the include directories of the given targets, or to "".
+function(wb_harfbuzz_version out)
+  set(${out} "" PARENT_SCOPE)
+  foreach(_target IN LISTS ARGN)
+    get_target_property(_dirs ${_target} INTERFACE_INCLUDE_DIRECTORIES)
+    foreach(_dir IN LISTS _dirs)
+      string(REGEX REPLACE "^\\$<BUILD_INTERFACE:(.*)>$" "\\1" _dir "${_dir}")
+      foreach(_header "${_dir}/hb-version.h" "${_dir}/harfbuzz/hb-version.h")
+        if(EXISTS "${_header}")
+          file(STRINGS "${_header}" _line REGEX "define HB_VERSION_STRING")
+          if(_line MATCHES "\"([0-9.]+)\"")
+            set(${out} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+            return()
+          endif()
+        endif()
+      endforeach()
+    endforeach()
+  endforeach()
+endfunction()
 
 set(WB_FREETYPE_FETCHED OFF)
 set(WB_HARFBUZZ_FETCHED OFF)
@@ -57,7 +77,14 @@ if(WIDGETBOX_USE_SYSTEM_DEPS)
 endif()
 
 if(WB_HARFBUZZ_TARGET)
-  wb_existing_target(WB_HARFBUZZ_RASTER_TARGET "" harfbuzz-raster harfbuzz::harfbuzz-raster)
+  wb_existing_target(WB_HARFBUZZ_RASTER_TARGET "" harfbuzz::harfbuzz-raster harfbuzz-raster)
+  if(WB_HARFBUZZ_RASTER_TARGET)
+    # Its headers tell the version; without them color_glyph.cpp checks it.
+    wb_harfbuzz_version(_wb_hb_version ${WB_HARFBUZZ_RASTER_TARGET} ${WB_HARFBUZZ_TARGET})
+    if(_wb_hb_version AND _wb_hb_version VERSION_LESS 14.5)
+      set(WB_HARFBUZZ_RASTER_TARGET "")
+    endif()
+  endif()
   if(NOT WB_HARFBUZZ_RASTER_TARGET AND WIDGETBOX_USE_SYSTEM_DEPS)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)

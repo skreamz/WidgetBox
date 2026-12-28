@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "color_fonts.hpp"
@@ -336,11 +337,7 @@ TEST_CASE("each kind of colour font draws") {
     }
     SUBCASE("the palette entry of the text's colour is mid grey") {
         if (!vectors()) return;
-        auto font = colorFont(kColr0);
-        const std::size_t colr = fontTable(font, "COLR")->begin;
-        const std::size_t layers = colr + be(font, colr + 8, 4);
-        for (std::size_t i = 0; i < be(font, colr + 12, 2); ++i) putBe(font, layers + i * 4 + 2, 2, 0xFFFF);
-        Fonts f({font});
+        Fonts f({greyHand()});
         const Picture p = f.draw(kHand, 32);
         CHECK(p.color);
         CHECK_COLOR(f.at(p, 32, 652, 187), (Rgba{0x80, 0x80, 0x80, 0xFF}));
@@ -430,7 +427,7 @@ TEST_CASE("colour pages live as glyph pages do") {
         // The next frame touches more than the limit on its own, which raises the limit.
         for (const float px : {40.0f, 41.0f, 42.0f}) f.fs.shapeFor(kHand, {"F"}, px, 1, {});
         f.fs.beginFrame();
-        CHECK(f.fs.effectiveMaxPages() == 13);
+        CHECK(f.fs.effectiveMaxPages() == 9);  // the first colour page does not count
         const std::uint64_t settled = f.fs.atlasGeneration();
         CHECK(settled == generation + 1);
         for (int i = 0; i < 5; ++i) {
@@ -438,6 +435,30 @@ TEST_CASE("colour pages live as glyph pages do") {
             f.fs.beginFrame();
         }
         CHECK(f.fs.atlasGeneration() == settled);
+    }
+    SUBCASE("one page of text and one of pictures settle under a limit of one") {
+        Fonts f({colorFont(kSbix), colorFont(kColr0)}, {.pageSize = 128, .maxPages = 1});
+        for (int i = 0; i < 10; ++i) {
+            f.fs.beginFrame();
+            f.fs.shapeFor(std::string(kHand) + "A", {"F"}, 32, 1, {});
+        }
+        CHECK(f.fs.pageCount() == 5);
+        CHECK(f.fs.atlasGeneration() == 0);
+    }
+    SUBCASE("text beside a picture has all the pages it had alone") {
+        // Every frame has text of a new size.
+        const auto evictions = [](bool picture) {
+            Fonts f({colorFont(kSbix), colorFont(kColr0)}, {.pageSize = 128});
+            for (int i = 0; i < 1500; ++i) {
+                f.fs.beginFrame();
+                if (picture) f.fs.shapeFor(kHand, {"F"}, 32, 1, {});
+                f.fs.shapeFor("A", {"F"}, 30 + static_cast<float>(i) / 32, 1, {});
+            }
+            return f.fs.atlasGeneration();
+        };
+        const auto alone = evictions(false);
+        CHECK(alone > 2);
+        CHECK(evictions(true) <= alone);
     }
     SUBCASE("trimming") {
         Fonts f({colorFont(kSbix), colorFont(kColr0)}, {.pageSize = 64, .maxPages = 64});
@@ -476,6 +497,23 @@ TEST_CASE("colour pages live as glyph pages do") {
         CHECK(p.w <= 78);
         CHECK(std::abs(p.dst.w - 128 * 200 / 109.0f) <= 4);
         CHECK(std::abs(p.dst.x - 4 * u * 200 / 1024) <= 4);
+    }
+    SUBCASE("every size above maxRasterPx has the same picture") {
+        Fonts f({colorFont(kSbix)}, {.pageSize = 512, .maxRasterPx = 64});
+        const auto first = f.fs.shapeFor(kHand, {"F"}, 100, 1, {});
+        for (const float px : {120.0f, 150.5f, 300.0f}) {
+            const auto run = f.fs.shapeFor(kHand, {"F"}, px, 1, {});
+            CHECK(run.uv == first.uv);
+            CHECK(std::abs(run.dst[0].w - 128 * px / 109) <= 4);
+        }
+        CHECK(f.fs.cachedGlyphCount() == 1);
+        // Its shape too, but an outline's width in the raster depends on the size.
+        const auto shape = f.fs.shapeVariantFor(kHand, {"F"}, 100, 1, {}, {.silhouette = true});
+        CHECK(f.fs.shapeVariantFor(kHand, {"F"}, 150, 1, {}, {.silhouette = true})->uv == shape->uv);
+        CHECK(f.fs.cachedGlyphCount() == 2);
+        f.fs.shapeVariantFor(kHand, {"F"}, 100, 1, {}, {.outline = 2});
+        f.fs.shapeVariantFor(kHand, {"F"}, 150, 1, {}, {.outline = 2});
+        CHECK(f.fs.cachedGlyphCount() == 4);
     }
     SUBCASE("a glyph too big for a page is drawn smaller") {
         for (const char* name : {kSbix, kCbdt, kColr1}) {
@@ -696,6 +734,35 @@ struct Broken {
     }
 };
 
+// The pictures of a font on its own, as a face has them.
+struct Drawing {
+    explicit Drawing(std::vector<std::byte> font) : bytes(std::move(font)) {
+        hb_blob_t* blob =
+            hb_blob_create(reinterpret_cast<const char*>(bytes.data()), static_cast<unsigned>(bytes.size()),
+                           HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+        face = hb_face_create(blob, 0);
+        hb_blob_destroy(blob);
+        g = ColorGlyphs::load(face);
+        REQUIRE(g);
+    }
+    ~Drawing() {
+        g.reset();
+        hb_face_destroy(face);
+    }
+    Drawing(const Drawing&) = delete;
+    Drawing& operator=(const Drawing&) = delete;
+    std::uint32_t glyphOf(char32_t c) const {
+        hb_font_t* font = hb_font_create(face);
+        hb_codepoint_t glyph = 0;
+        hb_font_get_nominal_glyph(font, static_cast<hb_codepoint_t>(c), &glyph);
+        hb_font_destroy(font);
+        return glyph;
+    }
+    std::vector<std::byte> bytes;
+    hb_face_t* face = nullptr;
+    std::unique_ptr<ColorGlyphs> g;
+};
+
 // Draws the hand of `font` on its own, as a face does.
 std::pair<GlyphKind, std::vector<std::byte>> drawHand(const std::vector<std::byte>& font) {
     hb_blob_t* blob = hb_blob_create(reinterpret_cast<const char*>(font.data()), static_cast<unsigned>(font.size()),
@@ -808,13 +875,138 @@ TEST_CASE("broken colour data is safe") {
         CHECK(Broken().show(font).first == 1);
     }
     SUBCASE("a broken glyph is not tried again") {
-        auto font = colorFont(kSbix);
-        const auto png = handPng(font);
-        for (std::size_t i = 60; i < png.size(); ++i) png[i] = std::byte{0x55};
-        Fonts f({font, colorFont(kCbdt)});
-        f.fs.shapeFor(kHand, {"F"}, 20, 1, {});
-        const int calls = f.r.textureCalls();
-        for (int i = 0; i < 100; ++i) CHECK(f.fs.shapeFor(kHand, {"F"}, 20, 1, {}).colorGlyphs.size() == 1);
-        CHECK(f.r.textureCalls() == calls);
+        auto png = colorFont(kSbix);
+        const auto data = handPng(png);
+        for (std::size_t i = 60; i < data.size(); ++i) data[i] = std::byte{0x55};
+        Drawing f(png);
+        CHECK(f.g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+        CHECK(f.g->tries() == 1);
+        for (const float px : {20.0f, 20.0f, 40.0f, 200.0f}) {
+            CHECK(f.g->kind(kHandGlyph, px) == GlyphKind::Broken);
+            CHECK(f.g->draw(kHandGlyph, px, 1000).rgba.empty());
+        }
+        CHECK(f.g->tries() == 1);
+    }
+    SUBCASE("a broken strike is not tried again, and the good one is found from every size") {
+        auto font = colorFont(kCbdt);
+        // The small strike's square, the first PNG of the table.
+        const auto t = *fontTable(font, "CBDT");
+        const auto small = std::span(font).subspan(t.begin + 4 + 9);
+        REQUIRE(be(small, 0, 4) == 0x89504E47);
+        for (std::size_t i = 60; i < 80; ++i) small[i] = std::byte{0x55};
+        Drawing f(font);
+        const std::uint32_t square = f.glyphOf(0x270C);
+        CHECK(f.g->kind(square, 20) == GlyphKind::Bitmap);
+        CHECK(f.g->tries() == 2);
+        // The good strike was decoded for the first of these already.
+        for (std::size_t i = 0; i < 3; ++i) {
+            const auto p = f.g->draw(square, 20, 1000);
+            REQUIRE_FALSE(p.rgba.empty());
+            CHECK(std::to_integer<int>(p.rgba[p.rgba.size() / 2]) == 229);
+            CHECK(f.g->tries() == 2 + i);
+        }
+    }
+    SUBCASE("many strikes of one clear picture") {
+        const auto clear = clearPng(2048, 2048);
+        for (const std::size_t n : {std::size_t{60}, std::size_t{2000}}) {
+            CAPTURE(n);
+            std::vector<Strike> strikes;
+            for (std::size_t i = 0; i < n; ++i) strikes.push_back({static_cast<std::uint32_t>(20 + i), clear});
+            Drawing f(sbixFont(strikes));
+            f.g->kind(kHandGlyph, 20);
+            CHECK(f.g->tries() <= 3);
+            // Nor is every glyph of the font let to cost as much.
+            for (std::uint32_t g = 0; g < 10; ++g) f.g->kind(g, 20);
+            CHECK(f.g->tries() <= 16);
+            CHECK_FALSE(f.g->hasPicture(kHandGlyph, 20));
+        }
+    }
+    SUBCASE("a header that hides the size of a PNG") {
+        // A chunk of Apple's before the header says 16 x 16.
+        const auto big = flatPng(4096, 2048, false, true);
+        std::vector<std::byte> hidden(big.begin(), big.begin() + 8);
+        hidden.resize(8 + 8 + 16 + 4);
+        putBe(hidden, 8, 4, 16);
+        for (std::size_t i = 0; i < 4; ++i) hidden[12 + i] = static_cast<std::byte>("CgBI"[i]);
+        putBe(hidden, 16, 4, 16);
+        putBe(hidden, 20, 4, 16);
+        hidden.insert(hidden.end(), big.begin() + 8, big.end());
+        CHECK(Drawing(sbixFont({{109, hidden}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+        // A second header after a small one.
+        const auto little = flatPng(16, 16, false);
+        CHECK(Drawing(sbixFont({{109, little}})).g->kind(kHandGlyph, 20) == GlyphKind::Bitmap);
+        std::vector<std::byte> twice(little.begin(), little.begin() + 33);
+        twice.insert(twice.end(), big.begin() + 8, big.end());
+        CHECK(Drawing(sbixFont({{109, twice}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+        // The header's length must be its own.
+        auto longer = little;
+        putBe(longer, 8, 4, 14);
+        CHECK(Drawing(sbixFont({{109, longer}})).g->kind(kHandGlyph, 20) == GlyphKind::Broken);
+    }
+}
+
+TEST_CASE("a tiny size does not lose a colour glyph") {
+    for (const char* name : {kSbix, kCbdt, kColr1, kColr0}) {
+        CAPTURE(name);
+        if ((std::string_view(name) == kColr1 || std::string_view(name) == kColr0) && !vectors()) continue;
+        for (const float px : {0.02f, 0.1f, 0.6f}) {
+            CAPTURE(px);
+            Fonts f(name);
+            f.fs.shapeFor(kHand, {"F"}, px, 1, {});
+            CHECK(f.fs.shapeFor(kHand, {"F"}, 32, 1, {}).colorGlyphs == std::vector<std::uint8_t>{1});
+        }
+    }
+}
+
+TEST_CASE("a clear colour glyph is blank, not missing") {
+    const auto blank = [](const std::vector<std::byte>& font, std::string_view text) {
+        Fonts f({font});
+        const auto line = f.fs.shapeLine(text, "F", 20, 1);
+        REQUIRE(line.size() == 1);
+        CHECK(line[0].glyph != 0);
+        CHECK(f.fs.shapeFor(text, {"F"}, 20, 1, {}).dst.empty());
+    };
+    SUBCASE("a space of one clear pixel") {
+        // The space's glyph gets the hand's data.
+        auto font = sbixFont({{109, clearPng(1, 1)}});
+        const std::uint32_t space = Drawing(font).glyphOf(' ');
+        REQUIRE(space != 0);
+        CHECK(Drawing(sbixFont({{109, clearPng(1, 1)}}, space)).g->kind(space, 20) == GlyphKind::Blank);
+        blank(sbixFont({{109, clearPng(1, 1)}}, space), " ");
+        // Neither do glyph pages get anything: the visible hand goes to the next font.
+        const Broken next;
+        CHECK(next.show(font).first == 1);
+    }
+    SUBCASE("a glyph of no layers, version 0") {
+        if (!vectors()) return;
+        auto font = colorFont(kColr0);
+        const std::size_t colr = fontTable(font, "COLR")->begin;
+        putBe(font, colr + be(font, colr + 4, 4) + 4, 2, 0);
+        CHECK(Drawing(font).g->kind(kHandGlyph, 20) == GlyphKind::Blank);
+        CHECK(Broken().show(font).first == 1);
+        // A space with an outline that its colour data leaves out shows nothing.
+        auto space = colorFont(kColr0);
+        const std::uint32_t a = Drawing(space).glyphOf('A');
+        putBe(space, colr + be(space, colr + 4, 4), 2, a);
+        putBe(space, colr + be(space, colr + 4, 4) + 4, 2, 0);
+        CHECK(Drawing(space).g->kind(a, 20) == GlyphKind::Blank);
+    }
+    SUBCASE("a glyph of no layers, version 1") {
+        if (!vectors()) return;
+        auto font = colorFont(kColr1);
+        const std::size_t colr = fontTable(font, "COLR")->begin;
+        const std::size_t bases = colr + be(font, colr + 14, 4);
+        const std::size_t root = bases + be(font, bases + 6, 4);
+        putBe(font, root + 1, 1, 0);
+        CHECK(Drawing(font).g->kind(kHandGlyph, 20) == GlyphKind::Blank);
+        CHECK(Broken().show(font).first == 1);
+    }
+    SUBCASE("a glyph of clear layers") {
+        if (!vectors()) return;
+        auto font = colorFont(kColr0);
+        const std::size_t cpal = fontTable(font, "CPAL")->begin;
+        const std::size_t colors = cpal + be(font, cpal + 8, 4);
+        for (std::size_t i = 0; i < be(font, cpal + 6, 2); ++i) putBe(font, colors + i * 4 + 3, 1, 0);
+        CHECK(Drawing(font).g->kind(kHandGlyph, 20) == GlyphKind::Blank);
     }
 }

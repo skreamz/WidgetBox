@@ -1,15 +1,22 @@
 #pragma once
 // Private: the colour pictures of a font's glyphs (COLR v1 and v0, sbix, CBDT), drawn at any size
 // as straight RGBA.
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include <hb.h>
+
+// hb_paint_get_budget_remaining is of HarfBuzz 14.5.
+#if WB_HARFBUZZ_RASTER && HB_VERSION_ATLEAST(14, 5, 0)
+#define WB_COLOR_VECTORS 1
+#else
+#define WB_COLOR_VECTORS 0
+#endif
 
 #include "widgetbox/image.hpp"
 
@@ -24,29 +31,31 @@ struct ColorBitmap {
 // How a face draws a glyph.
 enum class GlyphKind : std::uint8_t {
     Outline,  // the plain outline
-    Blank,    // neither a picture nor an outline
+    Blank,    // nothing: neither a picture nor an outline, or a picture without ink
     Vector,   // COLR
     Bitmap,   // a PNG of sbix or CBDT
     Broken,   // it has colour data that gives no picture
 };
 
 // Fonts are untrusted. A COLR glyph is drawn only when all of its paints and colours are there, none
-// refers to itself, and it is at most 64 paints deep and 16384 long; HarfBuzz gives up at a budget of
-// outline and pixel work, which draw() notices. A PNG's size is read before it is decoded.
+// refers to itself, and it is at most 64 paints deep and 16384 paints and gradient stops long; HarfBuzz
+// gives up at a budget of outline and pixel work, which draw() notices. A PNG's size is read before it is
+// decoded. Three strikes that give no ink end the search for a glyph's picture, and a font whose glyphs
+// have cost much without any gets no more tries: its other colour glyphs count as broken.
 class ColorGlyphs {
 public:
     // Whether COLR glyphs are drawn: it takes HarfBuzz's raster library. Without it a font counts as
     // having no COLR table.
-    static constexpr bool kVectors = WB_HARFBUZZ_RASTER;
+    static constexpr bool kVectors = WB_COLOR_VECTORS;
     // Null for a face without a colour table.
     static std::unique_ptr<ColorGlyphs> load(hb_face_t* face);
     ~ColorGlyphs();
     ColorGlyphs(const ColorGlyphs&) = delete;
     ColorGlyphs& operator=(const ColorGlyphs&) = delete;
 
-    // How the face draws `glyph`: found once, by drawing a small picture (or decoding the strike for
-    // `px`), and remembered, a failure too.
-    GlyphKind kind(std::uint32_t glyph, float px);
+    // How the face draws `glyph` at every size: found once, by drawing a small picture (or decoding a
+    // strike, the best one for `px` first), and remembered, a failure too.
+    GlyphKind kind(std::uint32_t glyph, float px) { return known(glyph, px).kind; }
     // Whether `glyph` is drawn as a picture.
     bool hasPicture(std::uint32_t glyph, float px) {
         const GlyphKind k = kind(glyph, px);
@@ -55,22 +64,50 @@ public:
     // The picture of a glyph that has one at `px` pixels per em. When a side is over `maxSide` only
     // the size is given. No size at all: it cannot be drawn at `px`, a smaller size may do.
     ColorBitmap draw(std::uint32_t glyph, float px, int maxSide);
+    // For tests: how many pictures were decoded or painted so far.
+    std::size_t tries() const { return tries_; }
 
 private:
+    static constexpr std::size_t kMaxBadStrikes = 3;
+    // What was found out about a glyph.
+    struct Known {
+        GlyphKind kind = GlyphKind::Outline;
+        std::uint8_t bad = 0;      // how many of `badStrikes` there are
+        std::uint16_t strike = 0;  // the ppem of one with a picture
+        std::array<std::uint16_t, kMaxBadStrikes> badStrikes{};  // those without
+    };
+    // What came of a try.
+    enum class Try : std::uint8_t { None, Failed, Clear, Ink };
+    // What the strikes of a glyph have: Clear when one gives a picture, but none gives ink.
+    struct Strike {
+        Try result = Try::None;
+        std::optional<DecodedImage> image;  // with Ink
+        unsigned ppem = 0;                  // with Ink
+    };
+
     ColorGlyphs() = default;
-    ColorBitmap drawVector(std::uint32_t glyph, float px, int maxSide);
-    ColorBitmap drawBitmap(std::uint32_t glyph, float px, int maxSide);
-    // The PNG of `glyph` in the best strike for `px` that gives a picture, and its box. `declared`
-    // becomes true when a strike has data for the glyph, good or not.
-    std::optional<DecodedImage> strikeFor(std::uint32_t glyph, float px, ColorBitmap& box, bool& declared);
-    GlyphKind find(std::uint32_t glyph, float px);
+    Known& known(std::uint32_t glyph, float px);
+    void find(std::uint32_t glyph, float px, Known& k);
+    // `out` has the picture, or its size alone when a side is over `maxSide` (the result is Ink then too).
+    Try drawVector(std::uint32_t glyph, float px, int maxSide, ColorBitmap& out);
+    ColorBitmap drawBitmap(std::uint32_t glyph, float px, int maxSide, Known& k);
+    // The best strike for `px` with ink, among those not known to be bad.
+    Strike strikeFor(std::uint32_t glyph, float px, Known& k);
+    // The picture of `glyph` in one strike. Unless `allowed` it only says whether there is data (Failed).
+    Strike decode(std::uint32_t glyph, unsigned ppem, bool allowed);
+    bool spent() const;
 
     hb_font_t* vector_ = nullptr;   // without the bitmap tables, or null: no COLR, or no raster library
     hb_font_t* bitmap_ = nullptr;   // without outlines and COLR, or null: no PNG tables
     hb_font_t* outline_ = nullptr;  // the face as it is
-    std::vector<unsigned> strikes_;     // the ppem of each bitmap strike, ascending
-    std::unordered_map<std::uint32_t, GlyphKind> kinds_;
-    std::unordered_set<std::uint64_t> badStrikes_;  // glyph << 32 | ppem of a PNG that gave no picture
+    std::vector<unsigned> strikes_;  // the ppem of each bitmap strike, ascending
+    std::unordered_map<std::uint32_t, Known> known_;
+    std::uint64_t wasted_ = 0;  // the work, about in px, of tries that gave no ink
+    std::size_t tries_ = 0;
+    // The picture that find() decoded last, for the draw() that mostly follows. Small ones only.
+    std::optional<DecodedImage> last_;
+    std::uint32_t lastGlyph_ = 0;
+    unsigned lastStrike_ = 0;
 };
 
 }  // namespace wb::text::detail

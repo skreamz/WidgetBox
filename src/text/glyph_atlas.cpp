@@ -55,6 +55,11 @@ std::optional<std::pair<std::size_t, Point>> GlyphAtlas::place(PixelFormat forma
     return std::pair{info_.size() - 1, *at};
 }
 
+std::size_t GlyphAtlas::limitedUnits() const {
+    const bool pictures = std::ranges::find(info_, PixelFormat::RGBA8, &Page::format) != info_.end();
+    return units_ - (pictures ? kColorUnits : 0);
+}
+
 AtlasSlot GlyphAtlas::slotAt(std::size_t page, Point at, int w, int h) const {
     const auto size = static_cast<float>(pageSize_);
     return {pages_[page],

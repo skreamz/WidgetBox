@@ -397,6 +397,14 @@ if(TARGET widgetbox_text)
     set_tests_properties(widgetbox_consumer_reuses_freetype_builds_harfbuzz PROPERTIES LABELS consumer)
   endif()
   set_tests_properties(widgetbox_consumer_reuses_freetype_and_harfbuzz PROPERTIES LABELS consumer)
+  # A HarfBuzz package with a raster target: used from 14.5 on, and text is installed either way.
+  foreach(_version 14.4.0 14.6.0)
+    add_test(NAME widgetbox_consumer_harfbuzz_raster_${_version}
+      COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DRASTER_VERSION=${_version}
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-raster-${_version}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+    set_tests_properties(widgetbox_consumer_harfbuzz_raster_${_version} PROPERTIES LABELS consumer)
+  endforeach()
 endif()
 
 if(TARGET widgetbox_sdl3)

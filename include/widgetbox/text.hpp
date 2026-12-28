@@ -97,22 +97,26 @@ struct ShapedGlyph {
 /// - There is one picture per size, on whole px, and none is emboldened or slanted: neither widens its
 ///   advance.
 /// - Fonts are not trusted. Colour data that is broken or asks for too much (a PNG over 2048 x 2048 px
-///   or as many in another shape, a paint graph with a loop, over 64 deep or of over 16384 paints)
-///   counts as a glyph the font lacks, and the next face is asked.
+///   or as many in another shape, a paint graph with a loop, over 64 deep or of over 16384 paints and
+///   gradient stops) counts as a glyph the font lacks, and the next face is asked. So does a visible
+///   character whose picture is clear; a space with one is a space. Of a glyph's strikes up to three
+///   without a picture are tried, a font whose glyphs cost much work and show nothing gets no more
+///   tries, and the bitmaps of a font with over 64 strikes are not used.
 /// - COLR needs HarfBuzz's raster library, which the fetched HarfBuzz has. Built with another HarfBuzz
 ///   without it (14.5 or later), WidgetBox draws no COLR glyphs, and the next face is asked for them.
 ///
 /// Atlas lifecycle:
 /// - Glyphs are on R8 pages (coverage), pictures on RGBA8 pages of their own. An RGBA8 page has four
-///   times the bytes and counts as four pages, here, in pageCount() and in trimMemory(). Text without
-///   colour glyphs opens none.
+///   times the bytes and counts as four pages in pageCount() and in trimMemory(). Text without colour
+///   glyphs opens none. The first RGBA8 page does not count against `maxPages`, so that an emoji
+///   takes no room from text; each further one counts as four.
 /// - Glyphs are cached by physical px, so a dpi or userScale change rasterizes new entries; the
 ///   old ones stay until the next eviction.
 /// - Within a frame the atlas only appends pages, so `maxPages` is a soft limit there: a glyph
 ///   already queued in this frame's DrawList is never moved, evicted or overwritten.
 /// - Eviction happens only at frame start, in beginFrame() (called by Context::prepareFrame(), or
 ///   by Context::render() when no frame was prepared): if more than effectiveMaxPages() pages
-///   exist, the glyph cache is cleared and every page but the first R8 one is destroyed (that one
+///   exist, counted so, the glyph cache is cleared and every page but the first R8 one is destroyed (that one
 ///   is re-zeroed), and atlasGeneration() increases by one.
 ///   A host that paints with Context::paintWindow alone (no Context::render or prepareFrame)
 ///   should call `ctx.fonts().beginFrame()` at the start of each frame, or it never evicts.
@@ -121,11 +125,11 @@ struct ShapedGlyph {
 ///   limit, the next beginFrame raises the limit to that page count, at most 4 * `maxPages`,
 ///   instead of evicting again. The limit never falls back. A frame that needs more than
 ///   4 * `maxPages` pages still evicts every frame: raise `maxPages` or `pageSize` then.
-///   So the first emoji beside text on one page makes five pages, and with the default of 4 the next
-///   frame evicts once and settles on 5.
+///   Large colour glyphs need that soonest, as each further page of them counts as four: with a
+///   `maxPages` of 2, an emoji in eight sizes from 200 px up in one frame does.
 ///   Memory: a page is pageSize^2 bytes in the Context's registry plus the same on the GPU,
 ///   so with the defaults (1024, 4) the cap of 16 pages can hold about 32 MiB (16 MiB CPU +
-///   16 MiB GPU) until the Context or the FontSystem goes.
+///   16 MiB GPU), and 8 MiB more with colour glyphs, until the Context or the FontSystem goes.
 /// - Pages are ordinary Context textures, so suspend/resume and device loss re-upload them from
 ///   the registry.
 /// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
@@ -222,7 +226,7 @@ public:
     /// The number of faces addFont added so far.
     std::uint64_t fontsGeneration() const override;
     /// The page limit eviction uses now: `maxPages`, or more once a frame alone needed more
-    /// (at most 4 * `maxPages`). It counts as pageCount() does.
+    /// (at most 4 * `maxPages`). It counts as pageCount() does, but without the first RGBA8 page.
     std::size_t effectiveMaxPages() const;
 
     /// The size of the atlas in pages of pageSize^2 bytes: an RGBA8 page of colour glyphs counts as four.

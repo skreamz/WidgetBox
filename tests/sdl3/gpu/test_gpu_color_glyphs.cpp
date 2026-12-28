@@ -15,6 +15,7 @@
 
 using wb::sdl3::test::GpuFixture;
 using wb::test::HandScene;
+using wb::test::ScaledScene;
 
 TEST_CASE("a colour glyph looks as the plain image of it") {
   GpuFixture f;
@@ -36,6 +37,28 @@ TEST_CASE("a colour glyph looks as the plain image of it") {
       if (fmt == SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM || alpha != 255) continue;
       const auto p = f.px(text, HandScene::kPixelX, HandScene::kPixelY);
       for (std::size_t c = 0; c < 3; ++c) CHECK(std::abs(p[c] - s.expected(c)) <= 1);
+    }
+  }
+  CHECK(f.gpuWarnings == 0);
+}
+
+TEST_CASE("a scaled colour glyph has no fringe") {
+  GpuFixture f;
+  constexpr int kSize = ScaledScene::kSize;
+  for (const bool hand : {false, true}) {
+    CAPTURE(hand);
+    // One at a time: two contexts give their textures the same ids.
+    const ScaledScene s =
+        hand ? ScaledScene(f.renderer.get(), wb::test::greyHand(), wb::test::kHand, {128, 128, 128, 255})
+             : ScaledScene(f.renderer.get(), wb::test::colorFont(wb::test::kCbdt), wb::test::kSquare,
+                           {30, 136, 229, 255});
+    if (hand && !s.drawn) continue;  // no COLR glyphs in this build
+    REQUIRE(s.drawn);
+    for (const SDL_GPUTextureFormat fmt :
+         {SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB}) {
+      CAPTURE(fmt);
+      s.check(f.renderList(s.list, fmt, {0, 0, 0, 1}, kSize, kSize),
+               fmt == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
     }
   }
   CHECK(f.gpuWarnings == 0);

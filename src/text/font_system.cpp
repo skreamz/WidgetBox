@@ -347,9 +347,12 @@ void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph,
                              float dy, detail::VariantQ variant, std::uint32_t cluster, float scale, GlyphRun& run) {
     const auto ci = static_cast<std::size_t>(chainIndex);
     detail::ColorGlyphs* const color = p.chain[ci]->color();
+    const detail::GlyphKind kind = color ? color->kind(glyph, px) : detail::GlyphKind::Outline;
+    if (kind == detail::GlyphKind::Blank) return;  // it may have an outline that its clear picture replaces
     // Above maxRasterPx every bucket shares one bitmap, and a picture has one alone, so snap the pen to
     // the nearest pixel.
-    const bool oneBucket = px > opts.maxRasterPx || (color && color->hasPicture(glyph, px));
+    const bool oneBucket =
+        px > opts.maxRasterPx || kind == detail::GlyphKind::Vector || kind == detail::GlyphKind::Bitmap;
     const float fx = oneBucket ? std::round(gx) : std::floor(gx);
     const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((gx - fx) * 4.0f), 0, 3);
     const auto& c = cache.get(*p.chain[ci], p.indices[ci], glyph, px, bucket, opts.maxRasterPx, p.synth[ci], variant);
@@ -381,7 +384,7 @@ void FontSystem::beginFrame() {
     // Only here may slots be recycled: within a frame pages are only appended, so every glyph
     // already queued in this frame's DrawList stays valid even past the limit.
     auto& m = *impl_;
-    const std::size_t size = m.atlas.units();
+    const std::size_t size = m.atlas.limitedUnits();
     // The previous frame began on an evicted (one empty page) atlas, so every page there is now holds
     // its glyphs, or is the one it began with: that frame alone needs them. Evicting again would only
     // re-rasterize the same glyphs next frame, so raise the limit instead (up to a cap).
