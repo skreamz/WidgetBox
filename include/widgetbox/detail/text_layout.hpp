@@ -58,6 +58,15 @@ bool fitsWidth(float w, float maxWidth);
 /// returned line before using its clusters' advances.
 std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap, float tabStep = 0);
 
+/// How far right the quads that shapeFor gives for `text`, one line, must be moved to stand under
+/// `stops`, its caretStopsFor with the same `opts`. At the end of a right-to-left line the stops give
+/// blanks room at its left edge, while the quads start at the visible text: this is the x of the
+/// first of those blanks' stops, and the letter spacing between it and the text. 0 when the line does
+/// not end in blanks at its left edge, for a TextOptions::singleRun, and for a provider that leaves
+/// CaretStop::rtl out. A blank is what layout takes for one (Cluster::space). For a provider without
+/// letter spacing (MonoTestFont), leave it out of `opts`.
+float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops, const TextOptions& opts);
+
 /// Number of leading clusters to keep so that the kept text plus an ellipsis fits
 /// maxWidth (tested with fitsWidth); trailing spaces are removed. Returns 0 if nothing fits. NaN or +inf maxWidth is
 /// unbounded: everything is kept (trailing spaces trimmed).

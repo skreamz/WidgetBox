@@ -63,8 +63,8 @@ public:
         : chain_(chain), text_(text), px_(px), run_(run.range) {
         // Script and direction come from the itemizer, never guessed. The direction is the level's even
         // where the script reads the other way: HarfBuzz then lays the letters out backwards, and
-        // mirrors brackets in every right-to-left run. Only the language is guessed (the default language). Every sub-range
-        // reshaped with a fallback face uses these same properties.
+        // mirrors brackets in every right-to-left run. Only the language is guessed (the default
+        // language). Every sub-range reshaped with a fallback face uses these same properties.
         hb_buffer_t* buf = hb_buffer_create();
         hb_buffer_set_script(buf, run.script);
         hb_buffer_set_direction(buf, run.rtl ? HB_DIRECTION_RTL : HB_DIRECTION_LTR);

@@ -142,12 +142,7 @@ TEST_CASE("bidi cells: random lines tile, and their quads are where the stops sa
         checkStops(text, s, o);
         const wb::GlyphRun run = f.shapeFor(text, {"F"}, 10, 1, o);
         // Blanks at the end of a right-to-left line are left out, unless the text is a single run.
-        float left = 0;
-        if (!o.singleRun && wb::detail::readingOrder(text, o.direction, false).base == 1) {
-            const std::size_t end = text.find_last_not_of(" \t") + 1;
-            for (std::size_t i = 0; i + 1 < s.size(); ++i)
-                if (s[i].byte >= end) left += std::fabs(s[i].x - s[i + 1].before);
-        }
+        const float left = wb::detail::trailingBlankRoom(text, s, o);
         for (std::size_t g = 0; g < run.dst.size(); ++g)
             for (std::size_t i = 0; i + 1 < s.size(); ++i)
                 if (s[i].byte == run.clusters[g])

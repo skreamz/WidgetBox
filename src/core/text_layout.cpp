@@ -124,6 +124,22 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
     return out;
 }
 
+float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops, const TextOptions& opts) {
+    // A blank can read right to left away from the left edge too: one with a mark, in an override.
+    if (opts.singleRun || stops.empty() || stops.back().x != 0) return 0;
+    const std::size_t end = stops.size() - 1;
+    std::size_t first = end;
+    while (first > 0) {
+        const CaretStop& s = stops[first - 1];
+        if (!s.rtl || (text[s.byte] != ' ' && text[s.byte] != '\t')) break;
+        --first;
+    }
+    if (first == end) return 0;
+    // The spacing after the text belongs to its last cluster, whose glyphs are what starts the quads.
+    const float spacing = first > 0 && std::isfinite(opts.letterSpacing) ? opts.letterSpacing : 0.0f;
+    return stops[first].x + spacing;
+}
+
 std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellipsisWidth) {
     std::size_t k = 0;
     float w = 0, content = 0;

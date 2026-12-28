@@ -48,8 +48,8 @@ struct ShapedGlyph {
 /// that covers its base (a mark that face lacks shows as its .notdef); a base no face covers
 /// shows the primary's .notdef. A tab is blank and advances to the next multiple of four space
 /// advances (the first face in the chain that has a space) strictly greater than the pen x,
-/// measured from the edge the line starts at (its right one in a right-to-left paragraph); other control characters (Cc) have no advance
-/// and no quad.
+/// measured from the edge the line starts at (its right one in a right-to-left paragraph); other
+/// control characters (Cc) have no advance and no quad.
 /// An unknown family uses the default family, which is the first family added.
 ///
 /// Weight and slant (FontKey, the *For calls; the family-only calls ask for 400 upright):
@@ -182,7 +182,8 @@ public:
     /// continues the character before it, even in a cluster of its own: an emoji modifier
     /// (U+1F3FB..U+1F3FF), a tag (U+E0020..U+E007F), a pictographic after a ZWJ that follows a
     /// pictographic, the second regional indicator of a pair, and Hangul jamo that join (L then
-    /// L, V or a syllable; V or an LV syllable then V or T; T or an LVT syllable then T).
+    /// L, V or a syllable; V or an LV syllable then V or T; T or an LVT syllable then T). It keeps
+    /// the stop where it reads in the other direction than that character or stands apart from it.
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
     /// caretStops() in the face `font` picks. caretStops() is caretStopsFor(utf8, FontKey{family},

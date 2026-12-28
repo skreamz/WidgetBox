@@ -92,7 +92,8 @@ inline float checkStops(std::string_view text, const std::vector<CaretStop>& s, 
         CHECK(s[i].byte < s[i + 1].byte);
         CHECK(s[i].rtl == ((level[s[i].byte] & 1) != 0));
         if (i > 0) {
-            if (level[s[i].byte] == level[s[i].byte - 1]) CHECK(s[i].before == s[i].x);
+            // The stop before, not the byte before: a joiner that ends a cluster can have another level.
+            if (level[s[i].byte] == level[s[i - 1].byte]) CHECK(s[i].before == s[i].x);
             else if (s[i].rtl != s[i - 1].rtl && s[i].before != s[i - 1].x && s[i + 1].before != s[i].x)
                 CHECK(s[i].before != s[i].x);  // neither side is an invisible mark
         }

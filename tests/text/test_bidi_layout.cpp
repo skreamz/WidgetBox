@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <random>
 #include <string>
@@ -104,7 +105,8 @@ TEST_CASE("mixed lines are placed in reading order") {
 TEST_CASE("stops know both sides of a direction change") {
     Fonts f;
     for (const char* s : {"SHALOM 12", "A (bc) D", "he said \"CAR MEANS CAR\", ok", "AB cd", "ab CD", "PRICE 12.50 OK",
-                          "see AB 12, CD now", "  AB  ", "AB\tcd\tE", "-> AB ->", "", "a", "A"}) {
+                          "see AB 12, CD now", "  AB  ", "AB\tcd\tE", "-> AB ->", "", "a", "A",
+                          "a Z\U0001F3FD"}) {
         CAPTURE(s);
         const std::string text = bidiText(s);
         const auto stops = f.stops(text);
@@ -310,6 +312,112 @@ TEST_CASE("direction marks are invisible and have a stop") {
 }
 
 TEST_CASE("left-to-right text is laid out as before") {
+    // The values of commit 5bfed7c2, the last one without reading order, at size 16 and scale 1.
+    // "Mix" is Noto Sans Hebrew, then Inter, then Noto Naskh Arabic: its Latin letters fall back.
+    struct Quad {
+        std::uint32_t cluster;
+        double x, y;
+    };
+    struct Stop {
+        std::uint32_t byte;
+        double x;
+    };
+    struct Case {
+        const char *text, *family;
+        TextOptions options;
+        wb::Size size;
+        int lines;
+        std::vector<Quad> quads;
+        std::vector<Stop> stops;
+    };
+    const std::vector<Case> cases = {
+    {"AVAToWa", "Inter", {}, {72, 20}, 1,
+     {{0, 0, 4}, {1, 10, 4}, {2, 20, 4}, {3, 30, 4}, {4, 39, 7}, {5, 47, 4}, {6, 62, 7}},
+     {{0, 0}, {1, 9.95312}, {2, 19.9062}, {3, 29.5938}, {4, 38.6719}, {5, 47.4531}, {6, 62.4062},
+      {7, 71.3906}}},
+    {"a -> b", "Inter", {}, {44, 20}, 1,
+     {{0, 0, 7}, {2, 15, 5}, {5, 34, 4}},
+     {{0, 0}, {1, 8.98438}, {2, 13.4844}, {3, 21.1172}, {4, 28.75}, {5, 33.25}, {6, 43.0469}}},
+    {"ab\tcd\te", "Inter", {}, {82, 20}, 1,
+     {{0, 0, 7}, {1, 9, 4}, {3, 36, 7}, {4, 45, 4}, {6, 72, 7}},
+     {{0, 0}, {1, 8.98438}, {2, 18.7812}, {3, 36}, {4, 45.1406}, {5, 54.9375}, {6, 72}, {7, 81.3281}}},
+    {"e\u0301a\u0308 x", "Inter", {}, {32, 20}, 1,
+     {{0, 0, 3}, {3, 9, 4}, {7, 23, 7}},
+     {{0, 0}, {3, 9.48438}, {6, 18.4688}, {7, 22.9688}, {8, 31.7031}}},
+    {"a1 b2", "Mix", {}, {39, 23}, 1,
+     {{0, 0, 9}, {1, 9, 6}, {3, 20, 6}, {4, 29, 6}},
+     {{0, 0}, {1, 8.35938}, {2, 14.875}, {3, 19.1875}, {4, 28.9844}, {5, 38.75}}},
+    {"one\ntwo three", "Inter", {}, {72, 40}, 2,
+     {{0, 0, 7}, {1, 10, 7}, {2, 19, 7}, {4, 0, 25}, {5, 5, 27}, {6, 19, 27}, {8, 32, 25}, {9, 38, 24},
+      {10, 48, 27}, {11, 53, 27}, {12, 62, 27}},
+     {{0, 0}, {1, 9.59375}, {2, 19.0469}, {3, 28.375}, {4, 28.375}, {5, 33.8438}, {6, 46.6562}, {7, 56.25},
+      {8, 60.75}, {9, 65.9844}, {10, 75.4531}, {11, 81.2188}, {12, 90.5469}, {13, 99.875}}},
+    {"The quick brown fox", "Inter", {.maxWidth = 80, .wrap = true}, {76, 40}, 2,
+     {{0, 0, 4}, {1, 11, 4}, {2, 20, 7}, {4, 34, 7}, {5, 44, 7}, {6, 53, 4}, {7, 57, 7}, {8, 66, 4},
+      {10, 1, 24}, {11, 10, 27}, {12, 16, 27}, {13, 25, 27}, {14, 38, 27}, {16, 51, 24}, {17, 58, 27},
+      {18, 67, 27}},
+     {{0, 0}, {1, 10.3281}, {2, 19.7969}, {3, 29.125}, {4, 33.625}, {5, 43.4219}, {6, 52.8906}, {7, 56.7656},
+      {8, 65.9062}, {9, 74.6875}, {10, 79.1875}, {11, 88.9844}, {12, 94.75}, {13, 104.062}, {14, 117.156},
+      {15, 126.609}, {16, 131.109}, {17, 136.562}, {18, 145.797}, {19, 154.531}}},
+    {"aa bb\tc dddd", "Inter", {.maxWidth = 60, .wrap = true}, {53, 40}, 2,
+     {{0, 0, 7}, {1, 9, 7}, {3, 23, 4}, {4, 33, 4}, {6, 0, 27}, {8, 14, 24}, {9, 24, 24}, {10, 33, 24},
+      {11, 43, 24}},
+     {{0, 0}, {1, 8.98438}, {2, 17.9688}, {3, 22.4688}, {4, 32.2656}, {5, 42.0625}, {6, 54}, {7, 63.1406},
+      {8, 67.6406}, {9, 77.4375}, {10, 87.2344}, {11, 97.0312}, {12, 106.828}}},
+    {"Hello world", "Inter", {.maxWidth = 60, .elide = true}, {53, 20}, 1,
+     {{0, 1, 4}, {1, 12, 7}, {2, 22, 4}, {3, 26, 4}, {4, 29, 7}, {5, 39, 13}},
+     {{0, 0}, {1, 11.8906}, {2, 21.2188}, {3, 25.0938}, {4, 28.9688}, {5, 38.5625}, {6, 43.0625},
+      {7, 55.875}, {8, 65.4688}, {9, 71.75}, {10, 75.625}, {11, 85.4219}}},
+    {"Letters AV", "Inter", {.letterSpacing = 3}, {105, 20}, 1,
+     {{0, 1, 4}, {1, 12, 7}, {2, 24, 5}, {3, 32, 5}, {4, 41, 7}, {5, 54, 7}, {6, 62, 7}, {8, 81, 4},
+      {9, 94, 4}},
+     {{0, 0}, {1, 12.0469}, {2, 24.375}, {3, 32.6094}, {4, 40.6875}, {5, 53.0156}, {6, 62.0469}, {7, 73.5},
+      {8, 81}, {9, 93.9531}, {10, 105}}},
+    {"To be or not", "Inter", {.maxWidth = 50, .wrap = true, .letterSpacing = -1}, {40, 40}, 2,
+     {{0, 0, 4}, {1, 8, 7}, {3, 21, 4}, {4, 29, 7}, {6, 0, 27}, {7, 9, 27}, {9, 18, 27}, {10, 26, 27},
+      {11, 34, 25}},
+     {{0, 0}, {1, 8.07812}, {2, 16.6719}, {3, 20.1719}, {4, 28.9688}, {5, 37.2969}, {6, 40.7969},
+      {7, 49.3906}, {8, 54.4219}, {9, 57.9219}, {10, 66.375}, {11, 74.9688}, {12, 80.2031}}},
+    {"one two three four", "Inter", {.maxWidth = 70, .wrap = true, .lineHeight = 1.5f, .maxLines = 2},
+      {61, 60}, 2,
+     {{0, 0, 12}, {1, 10, 12}, {2, 19, 12}, {4, 32, 10}, {5, 38, 12}, {6, 51, 12}, {8, 0, 40}, {9, 6, 39},
+      {10, 15, 42}, {11, 21, 42}, {12, 30, 42}, {13, 40, 48}},
+     {{0, 0}, {1, 9.59375}, {2, 19.0469}, {3, 28.375}, {4, 32.875}, {5, 38.3438}, {6, 51.1562}, {7, 60.75},
+      {8, 65.25}, {9, 70.4844}, {10, 79.9531}, {11, 85.7188}, {12, 95.0469}, {13, 104.375}, {14, 108.875},
+      {15, 114.328}, {16, 123.922}, {17, 133.391}, {18, 139.422}}},
+    {"trailing  ", "Inter", {}, {52, 20}, 1,
+     {{0, 0, 5}, {1, 6, 7}, {2, 11, 7}, {3, 21, 4}, {4, 25, 4}, {5, 28, 4}, {6, 32, 7}, {7, 42, 7}},
+     {{0, 0}, {1, 5.23438}, {2, 11.2656}, {3, 20.25}, {4, 24.125}, {5, 28}, {6, 31.875}, {7, 41.3281},
+      {8, 51.1406}, {9, 55.6406}, {10, 60.1406}}},
+    };
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    fs.addFont("Mix", wb::test::hebrewFont());
+    fs.addFont("Mix", wb::text::interRegular());
+    fs.addFont("Mix", wb::test::arabicFont());
+    for (const Case& c : cases) {
+        CAPTURE(c.text);
+        const auto run = fs.shapeFor(c.text, {c.family}, 16, 1, c.options);
+        CHECK(run.size == c.size);
+        CHECK(run.lineCount == c.lines);
+        REQUIRE(run.dst.size() == c.quads.size());
+        for (std::size_t i = 0; i < c.quads.size(); ++i) {
+            CAPTURE(i);
+            CHECK(run.clusters[i] == c.quads[i].cluster);
+            CHECK(std::fabs(run.dst[i].x - c.quads[i].x) < 0.05);
+            CHECK(std::fabs(run.dst[i].y - c.quads[i].y) < 0.05);
+        }
+        const auto stops = fs.caretStopsFor(c.text, {c.family}, 16, 1, c.options);
+        REQUIRE(stops.size() == c.stops.size());
+        for (std::size_t i = 0; i < c.stops.size(); ++i) {
+            CAPTURE(i);
+            CHECK(stops[i].byte == c.stops[i].byte);
+            CHECK(std::fabs(stops[i].x - c.stops[i].x) < 0.05);
+        }
+    }
+}
+
+TEST_CASE("needsBidi sends left-to-right text the way of a single run") {
     Fonts f;
     std::mt19937 rng(7);
     const std::vector<std::string> parts = {"a",  "fi", "AV", "->", " ",  "  ",       "\t",      "\n",     "12.5",
@@ -351,4 +459,91 @@ TEST_CASE("stops without a usable size keep their directions") {
         CHECK(s.before == 0);
         CHECK(s.rtl == (s.byte == 3));
     }
+}
+
+TEST_CASE("the room of trailing blanks moves the quads under the stops") {
+    Fonts f;
+    const auto room = [&](std::string_view s, const TextOptions& o = {}) {
+        const std::string text = bidiText(s);
+        return wb::detail::trailingBlankRoom(text, f.stops(text, o), o);
+    };
+    const auto ab = f.stops("a b");
+    const float blank = ab[2].x - ab[1].x;
+    CHECK(room("AB  ") == doctest::Approx(2 * blank));
+    CHECK(room("AB ", {.letterSpacing = 3}) == doctest::Approx(blank + 3));
+    CHECK(room("ab ", {.direction = TextDirection::RightToLeft}) == doctest::Approx(blank));
+    // No blanks at the end, or not at the left edge.
+    for (const char* s : {"", "AB", " AB", "ab ", "ab CD ", "a\u202E \u0301"}) CHECK(room(s) == 0);
+    CHECK(room("AB ", {.singleRun = true}) == 0);
+}
+
+TEST_CASE("random lines tile, and shifted quads lie in their boxes") {
+    Fonts f;
+    std::mt19937 rng(1112);
+    int checked = 0;
+    const std::vector<std::string> parts = {
+        "A", "B", "Z", "a", "b", "fi", "->", " ", " ", "\t", "1", "23", "(", ")", "[", "]", ".", ",",
+        "\u0628", "\u0644\u0627", "\u0661", "\u06F1", "\u05B8", "\u0301", "\u064E",      // Arabic, digits, marks
+        "\u200D", "\u200C", "\u200E", "\u200F", "\u061C", "\u202A", "\u202B", "\u202C",  // joiners, direction marks
+        "\u202D", "\u202E", "\u2066", "\u2067", "\u2068", "\u2069",
+        "\U0001F3FD", "\U0001F44D", "\u2764\uFE0F", "\U0001F1EF", "\U0001F1F5", "\u1100", "\u1161",
+        "\xFF", "\xD7", "\xE2\x80", "\x01"};
+    for (int n = 0; n < 4000; ++n) {
+        std::string raw;
+        for (std::size_t k = rng() % 12; k > 0; --k) raw += parts[rng() % parts.size()];
+        const std::string text = bidiText(raw);
+        TextOptions o{.direction = static_cast<TextDirection>(rng() % 3), .singleRun = rng() % 4 == 0};
+        if (text.find('\t') == std::string::npos && rng() % 3 == 0) o.letterSpacing = 3;
+        std::string shownText;  // readable in a failure
+        for (std::size_t i = 0; i < text.size();)
+            shownText += std::to_string(static_cast<unsigned>(wb::detail::decodeUtf8(text, i))) + " ";
+        CAPTURE(shownText);
+        CAPTURE(static_cast<int>(o.direction));
+        CAPTURE(o.singleRun);
+        CAPTURE(o.letterSpacing);
+        const auto s = f.stops(text, o);
+        checkStops(text, s, o);
+        // The quads of a single run stand under the stops as they are (see test_mono_bidi.cpp).
+        if (o.singleRun) continue;
+        // Where the shaped clusters start: a ligature is one with several stops. shapeLine takes no
+        // direction, so a mark before the text stands for it.
+        const std::string_view mark = o.direction == TextDirection::Auto          ? ""
+                                      : o.direction == TextDirection::LeftToRight ? "\u200E"
+                                                                                  : "\u200F";
+        std::vector<std::uint32_t> starts{0};
+        for (const auto& g : f.fs.shapeLine(std::string(mark) + text, "Inter", 16, 1))
+            if (g.cluster >= mark.size()) starts.push_back(g.cluster - static_cast<std::uint32_t>(mark.size()));
+        starts.push_back(static_cast<std::uint32_t>(text.size()));
+        std::ranges::sort(starts);
+        starts.erase(std::ranges::unique(starts).begin(), starts.end());
+        // Layout takes a blank with a mark or a skin tone on it for a blank and leaves it out at the end
+        // of the text, wherever it stands, so the other quads of such a line can lie elsewhere.
+        bool marked = false;
+        for (std::size_t i = starts.size() - 1; i > 0; --i) {
+            if (text[starts[i - 1]] != ' ' && text[starts[i - 1]] != '\t') break;
+            marked = marked || starts[i] - starts[i - 1] > 1;
+        }
+        if (marked) continue;
+        const auto run = f.fs.shapeFor(text, {"Inter"}, 16, 1, o);
+        const float shift = wb::detail::trailingBlankRoom(text, s, o);
+        for (std::size_t g = 0; g < run.dst.size(); ++g) {
+            CAPTURE(run.clusters[g]);
+            const std::uint32_t next = *std::ranges::upper_bound(starts, run.clusters[g]);
+            float lo = std::numeric_limits<float>::infinity(), hi = -lo;
+            for (std::size_t i = 0; i + 1 < s.size(); ++i) {
+                // Also the stop before: a cluster that continues a character lies in that one's box.
+                if (s[i + 1].byte <= run.clusters[g] || s[i].byte >= next) continue;
+                lo = std::min({lo, s[i].x, s[i + 1].before});
+                hi = std::max({hi, s[i].x, s[i + 1].before});
+            }
+            const std::string_view cluster = std::string_view(text).substr(run.clusters[g], next - run.clusters[g]);
+            const auto has = [&](std::string_view m) { return cluster.find(m) != std::string_view::npos; };
+            if (has("\u0301") || has("\u05B8") || has("\u064E")) continue;  // marks are drawn beside their box
+            const float centre = run.dst[g].x + run.dst[g].w / 2 + shift;
+            CHECK(centre > lo - 1);
+            CHECK(centre < hi + 1);
+            ++checked;
+        }
+    }
+    CHECK(checked > 2000);
 }

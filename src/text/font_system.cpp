@@ -540,11 +540,15 @@ std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, const detail::Shap
     for (std::size_t c = 0; c < spans.size(); ++c) {
         const Span& sp = spans[c];
         const std::size_t spanEnd = c + 1 < spans.size() ? spans[c + 1].byte : utf8.size();
+        // A code point that continues the character before it has no stop, but one that starts a cluster
+        // elsewhere on the line (a skin tone after a Hebrew letter, say) needs it: no box covers both.
+        const bool apart = c > 0 && (spans[c - 1].rtl != sp.rtl ||
+                                     (sp.rtl ? spans[c - 1].lo != sp.hi : spans[c - 1].hi != sp.lo));
         std::vector<std::uint32_t> bytes;  // the cluster start, then each code point owning a stop
         for (std::size_t i = sp.byte; i < spanEnd;) {
             const auto at = static_cast<std::uint32_t>(i);
             const char32_t cp = wb::detail::decodeUtf8(utf8.substr(0, spanEnd), i);
-            if (continues[at]) continue;
+            if (continues[at] && !(apart && at == sp.byte)) continue;
             if (at == sp.byte || ownsCaretStop(cp)) bytes.push_back(at);
         }
         const float k = static_cast<float>(bytes.size());
