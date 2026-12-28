@@ -288,7 +288,7 @@ TEST_CASE("caret moves: a provider that does not know directions keeps the text'
     CHECK(placeAt(row, 13).byte == 1);
     Boxes boxes;
     selectionBoxes(row, 0, 2, boxes);
-    CHECK(boxes == Boxes{{6, 18}});
+    CHECK(boxes == Boxes{{6.f, 18.f}});
 }
 
 TEST_CASE("caret moves: a row cut out of a line does not read the edges outside it") {
@@ -312,7 +312,7 @@ TEST_CASE("caret moves: a row cut out of a line does not read the edges outside 
     CHECK(placeX(c, placeAt(c, 38)) == 40);
     Boxes boxes;
     selectionBoxes(c, 0, 2, boxes);
-    CHECK(boxes == Boxes{{0, 10}, {40, 50}});
+    CHECK(boxes == Boxes{{0.f, 10.f}, {40.f, 50.f}});
     // A selection that goes on outside the row ends at its edges.
     CHECK(selectionEdge(b, 0, 9, true).byte == 2);
     CHECK(selectionEdge(a, 0, 9, false).byte == 6);
@@ -405,7 +405,7 @@ TEST_CASE("caret moves: the side after a removal") {
 }
 
 TEST_CASE("caret moves: rows with nothing in them") {
-    Boxes boxes{{1, 2}};
+    Boxes boxes{{1.f, 2.f}};
     for (const std::vector<CaretStop>& row : {std::vector<CaretStop>{}, stopsOf("")}) {
         CHECK_FALSE(moveVisually(row, {}, true).has_value());
         CHECK_FALSE(moveVisually(row, {}, false).has_value());
