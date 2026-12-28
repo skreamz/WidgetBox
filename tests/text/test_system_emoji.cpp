@@ -2,6 +2,7 @@
 // test makes, never from the machine's fonts.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -15,16 +16,20 @@
 #include <utility>
 #include <vector>
 
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define WB_TEST_ASAN 1
+// A sanitizer needs far more address space than the case with little memory allows, and ends the process
+// where an allocation fails instead of throwing.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define WB_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define WB_TEST_SANITIZED 1
 #endif
 #endif
 
@@ -139,7 +144,7 @@ TEST_CASE("font files") {
 #endif
 }
 
-#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(WB_TEST_ASAN)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(WB_TEST_SANITIZED)
 TEST_CASE("a font file too big to hold is refused, not thrown") {
     const Folder folder;
     const files::path open = folder.write("open.ttf", {}), closed = folder.write("closed.ttf", {});
@@ -151,10 +156,13 @@ TEST_CASE("a font file too big to hold is refused, not thrown") {
     const pid_t child = ::fork();
     REQUIRE(child >= 0);
     if (child == 0) {
-        const rlimit little{std::size_t{1} << 30, std::size_t{1} << 30};
         int code = 1;
         try {
-            if (::setrlimit(RLIMIT_AS, &little) == 0 && s.fs->addFontFile("F", open) == -1 &&
+            // The hard limit stays, and may be lower already.
+            rlimit little{};
+            const bool known = ::getrlimit(RLIMIT_AS, &little) == 0;
+            little.rlim_cur = std::min<rlim_t>(rlim_t{1} << 30, little.rlim_max);
+            if (known && ::setrlimit(RLIMIT_AS, &little) == 0 && s.fs->addFontFile("F", open) == -1 &&
                 s.fs->addFontFile("F", closed) == -1)
                 code = 0;
         } catch (...) {
