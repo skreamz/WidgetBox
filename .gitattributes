@@ -1,5 +1,6 @@
 third_party/** -text
 *.ttf binary
+*.otf binary
 *.spv binary
 *.dxil binary
 *.msl text eol=lf

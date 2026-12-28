@@ -23,6 +23,9 @@
 //     another column, Amount numerically), new rows arriving as the data ticks. Time, Event and
 //     Amount fit their content and Account and Region share the rest; a stable scrollbar gutter
 //     keeps Amount clear of the vertical scrollbar.
+//   - Languages: a text field and a wrapped label with Hebrew, Arabic and Japanese, from small Noto
+//     fonts built in (dashboard/fonts) and added with FontSystem::addFallbackFont, and with emoji
+//     where the system has a font for them (wb::text::addSystemEmoji; not in an --exit run).
 // - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a repeating
 //   wb::Timer on the app clock ticks it every 0.25 s of real time (drift-free, so a 144 Hz
 //   display ticks no faster than a 60 Hz one), and frames are drawn only while something
@@ -56,7 +59,8 @@
 //                   generator with the seed, the KPI counters' values, the event table's rows and
 //                   its newest-first sort, the column count at the window's width, the hovered
 //                   bar highlighted with its tooltip text, the pinned tooltip open (only) with
-//                   --tooltip, the theme (light only with --light), and that every label shows
+//                   --tooltip, the theme (light only with --light), typing in the Languages field
+//                   and a font for every character of that card, and that every label shows
 //                   its whole text and every card holds its content (checked at each width, so
 //                   a --font-scale 1.5 run checks that the larger text fits). Then it starts
 //                   the normal run's clock and, after a second of updates, checks that the data
@@ -76,6 +80,8 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -101,12 +107,22 @@
 #include <widgetbox/signal.hpp>
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/test_driver.hpp>
+#if WB_SDL3_HAS_TEXT
+#include <widgetbox/text.hpp>
+#endif
+#include <widgetbox/text_field.hpp>
 #include <widgetbox/theme.hpp>
 #include <widgetbox/timer.hpp>
 #include <widgetbox/widgets.hpp>
 
 #include "charts.hpp"
 #include "data.hpp"
+
+// The fonts of examples/dashboard/fonts, built in (wb_embed_file in examples/CMakeLists.txt).
+namespace dashboard {
+extern const unsigned char noto_hebrew[], noto_arabic[], noto_japanese[];
+extern const std::size_t noto_hebrew_size, noto_arabic_size, noto_japanese_size;
+}  // namespace dashboard
 
 namespace {
 
@@ -123,7 +139,7 @@ constexpr float kFitSlack = 0.5f;
 // --tooltip's bucket, counted back from the newest.
 constexpr std::size_t kPinnedFromEnd = 9;
 constexpr std::size_t kPinned = dashboard::kHistory - 1 - kPinnedFromEnd;
-constexpr std::size_t kCards = 9;
+constexpr std::size_t kCards = 10;
 // The bar the --exit run hovers (Social), at this fraction of its frames.
 constexpr std::size_t kProbedBar = 2;
 constexpr double kProbeAt = 0.9;
@@ -137,6 +153,26 @@ constexpr std::uint64_t kTicksPerSecond = 4;
 constexpr double kTickSeconds = 1.0 / static_cast<double>(kTicksPerSecond);
 // The --exit run's clock check: the app-clock seconds of updates it waits for the label to change.
 constexpr double kClockCheckSeconds = 1.0;
+// The Languages card. The field: "hello" in Hebrew, Arabic and Japanese. The label: "Your weekly report is
+// ready: 12 new charts (PDF). You can share it with the team straight from Pulseboard." in each.
+constexpr std::string_view kGreeting =
+    "\u05E9\u05DC\u05D5\u05DD \u00B7 \u0645\u0631\u062D\u0628\u0627 \u00B7 \u3053\u3093\u306B\u3061\u306F";
+constexpr std::array<std::string_view, 3> kReport{
+    "\u05D4\u05D3\u05D5\u05D7 \u05D4\u05E9\u05D1\u05D5\u05E2\u05D9 \u05E9\u05DC\u05DA "
+    "\u05DE\u05D5\u05DB\u05DF: 12 \u05EA\u05E8\u05E9\u05D9\u05DE\u05D9\u05DD \u05D7\u05D3\u05E9\u05D9\u05DD "
+    "(PDF). \u05D0\u05E4\u05E9\u05E8 \u05DC\u05E9\u05EA\u05E3 \u05D0\u05D5\u05EA\u05D5 \u05E2\u05DD "
+    "\u05D4\u05E6\u05D5\u05D5\u05EA \u05D9\u05E9\u05D9\u05E8\u05D5\u05EA \u05DE-Pulseboard.",
+    "\u062A\u0642\u0631\u064A\u0631\u0643 \u0627\u0644\u0623\u0633\u0628\u0648\u0639\u064A "
+    "\u062C\u0627\u0647\u0632: 12 \u0645\u062E\u0637\u0637\u064B\u0627 \u062C\u062F\u064A\u062F\u064B\u0627 "
+    "(PDF). \u064A\u0645\u0643\u0646\u0643 \u0645\u0634\u0627\u0631\u0643\u062A\u0647 \u0645\u0639 "
+    "\u0641\u0631\u064A\u0642\u0643 \u0645\u0628\u0627\u0634\u0631\u0629\u064B \u0645\u0646 Pulseboard.",
+    "\u4ECA\u9031\u306E\u30EC\u30DD\u30FC\u30C8\u304C\u3067\u304D\u307E\u3057\u305F\u3002"
+    "\u65B0\u3057\u3044\u30B0\u30E9\u30D5\u306F12\u500B\u3067\u3059\uFF08PDF\uFF09\u3002"
+    "Pulseboard\u304B\u3089\u30C1\u30FC\u30E0\u306B"
+    "\u305D\u306E\u307E\u307E\u5171\u6709\u3067\u304D\u307E\u3059\u3002"};
+// What the --exit run types after the greeting: "thank you" in Hebrew, Arabic and Japanese.
+constexpr std::array<std::string_view, 3> kThanks{" \u05EA\u05D5\u05D3\u05D4", " \u0634\u0643\u0631\u064B\u0627",
+                                                  " \u3042\u308A\u304C\u3068\u3046"};
 // The sections of the sidebar (the first is the page shown).
 constexpr std::array<std::string_view, 6> kSections{"Overview", "Audience", "Revenue", "Campaigns", "Reports",
                                                     "Settings"};
@@ -258,6 +294,7 @@ std::shared_ptr<const wb::Theme> makeTheme(bool light) {
     t->rule({"Label", "muted"}, {.foreground = p.textMuted, .fontSize = 12.f});
     t->rule({"Label", "section"}, {.foreground = p.textMuted, .padding = wb::Insets{14, 14, 0, 4}, .fontSize = 11.f});
     t->rule({"Label", "kpi-name"}, {.foreground = p.textMuted, .fontSize = 13.f});
+    t->rule({"Label", "prose"}, {.lineHeight = 1.5f});
     t->rule({"Label", "strong"}, {.foreground = p.text, .fontSize = 13.f});
     t->rule({"Counter", "strong"}, {.foreground = p.text, .fontSize = 13.f});
     t->rule({"Counter", "delta-up"}, {.foreground = p.success, .fontSize = 12.f});
@@ -346,6 +383,9 @@ public:
     void clickThemeButton() { wb::TestDriver(win_).click(*themeButton_); }
     // The --exit checks: empty when the run is right, else why not.
     std::string check(std::uint64_t frames);
+    // The Languages card, worked as a user would: what is typed in each script goes in at the end, and every
+    // character shown there has a font (empty when right).
+    std::string checkLanguages();
     // The --tooltip card: shown, its text current, above its point (empty when right).
     std::string checkCard() const;
     // A normal run's clock: one data tick every kTickSeconds of the app clock (Context::time).
@@ -379,6 +419,9 @@ private:
     wb::Context& ctx_;
     wb::Window& win_;
     const Options opts_;
+#if WB_SDL3_HAS_TEXT
+    wb::text::FontSystem& fonts_;  // the Context's
+#endif
     std::shared_ptr<const wb::Theme> dark_ = makeTheme(false), light_ = makeTheme(true);
     bool light_on_ = false;
     Metrics metrics_;
@@ -411,6 +454,10 @@ private:
     std::array<GoalRow, dashboard::kGoals> goals_{};
     std::shared_ptr<EventsModel> events_ = std::make_shared<EventsModel>();
     wb::TableView* table_ = nullptr;
+    // The Languages card's. Without an emoji font (addSystemEmoji) its texts have no emoji.
+    bool emoji_ = false;
+    wb::TextField* greeting_ = nullptr;
+    wb::Label* report_ = nullptr;
     // The pinned card while the window's tooltip shows it (null otherwise), and its lines.
     wb::Column* card_ = nullptr;
     wb::Label *tipTitle_ = nullptr, *tipCurrent_ = nullptr, *tipPrevious_ = nullptr;
@@ -423,9 +470,22 @@ private:
 };
 
 Dashboard::Dashboard(wb::App& app, const Options& o)
-    : ctx_(app.context()), win_(app.window()), opts_(o), metrics_(o.seed) {
+    : ctx_(app.context()), win_(app.window()), opts_(o),
+#if WB_SDL3_HAS_TEXT
+      fonts_(wb::text::install(ctx_)),
+#endif
+      metrics_(o.seed) {
     light_on_ = o.light;
     ctx_.setTheme(light_on_ ? light_ : dark_);
+#if WB_SDL3_HAS_TEXT
+    // Inter has none of these letters. The Japanese font is a small part of Noto Sans JP, with kana and the
+    // kanji that the card shows: typing others needs the whole font.
+    fonts_.addFallbackFont(std::as_bytes(std::span(dashboard::noto_hebrew, dashboard::noto_hebrew_size)));
+    fonts_.addFallbackFont(std::as_bytes(std::span(dashboard::noto_arabic, dashboard::noto_arabic_size)));
+    fonts_.addFallbackFont(std::as_bytes(std::span(dashboard::noto_japanese, dashboard::noto_japanese_size)));
+    // The --exit run looks the same on every machine, so it leaves the system's font out.
+    emoji_ = !o.exitAfter && wb::text::addSystemEmoji(fonts_);
+#endif
     if (o.fontScale != 1) {
         wb::ScalePreset preset = ctx_.scalePreset();
         preset.fontScale = o.fontScale;
@@ -665,6 +725,22 @@ void Dashboard::buildCards() {
     // current font scale, and fills the card when its row of cards is taller.
     table_->setVisibleRows(6);
     table_->layout().stretch = 1;
+
+    // The field and the label side by side, or the label below where the card is narrow.
+    auto& languages = addCard("Languages", "Hebrew, Arabic and Japanese", 4).add<wb::FlowGrid>();
+    languages.setMinColumnWidth(250).setColumnLimits(1, 2).setSpacing(16);
+    greeting_ = &languages.add<wb::Column>().add<wb::TextField>();
+    greeting_->setText(std::string(kGreeting) + (emoji_ ? " \U0001F44B" : ""));  // a waving hand
+    greeting_->setAccessibleName("Greeting");
+    std::string report;
+    for (const std::string_view text : kReport) {
+        if (!report.empty()) report += '\n';
+        report += text;
+        if (emoji_) report += " \U0001F4CA";  // a bar chart
+    }
+    report_ = &languages.add<wb::Label>(std::move(report));
+    report_->setTag("prose");
+    report_->setWrap(true);
 }
 
 std::array<std::string, 3> Dashboard::cardTexts() const {
@@ -949,7 +1025,27 @@ std::string Dashboard::check(std::uint64_t frames) {
         return opts_.light ? "--light: the theme is not the light one" : "the theme is not the dark one";
     if (ctx_.scalePreset().fontScale != opts_.fontScale)
         return "the font scale is not " + std::to_string(opts_.fontScale);
+    if (std::string wrong = checkLanguages(); !wrong.empty()) return wrong;
     return checkFit();
+}
+
+std::string Dashboard::checkLanguages() {
+    wb::TestDriver ui(win_);
+    ui.click(ui.find("Greeting"));
+    ui.key(wb::Key::End);
+    std::string want = greeting_->text();
+    for (const std::string_view thanks : kThanks) {
+        ui.type(thanks);
+        want += thanks;
+    }
+    if (greeting_->text() != want) return "the greeting reads '" + greeting_->text() + "', not '" + want + "'";
+#if WB_SDL3_HAS_TEXT
+    std::istringstream lines(greeting_->text() + "\n" + report_->text());
+    for (std::string line; std::getline(lines, line);)
+        for (const wb::text::ShapedGlyph& g : fonts_.shapeLine(line, {}, 14, 1))
+            if (g.glyph == 0) return "no font has the character at byte " + std::to_string(g.cluster) + " of '" + line + "'";
+#endif
+    return {};
 }
 
 // The --exit run's resizes: at a fraction of the frames, the window's width and the columns the

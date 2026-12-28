@@ -70,7 +70,7 @@ if (const std::optional<std::string> error = strings.set(wb::StringId::DialogOk,
 context.setStrings(std::move(strings));
 ```
 
-Call these on the UI thread. And check that your font has the letters of the language.
+Call these on the UI thread. And check that your app has a font with the letters of the language (section 8).
 
 ## 3. Placeholders
 
@@ -190,9 +190,49 @@ Both also run after a change of region.
 binding.setLabels("&Annuler", "&Rétablir");
 ```
 
-## 8. Lines of Thai, Lao, Khmer and Burmese
+## 8. Scripts, fonts and emoji
 
-Wrapped text breaks by Unicode's rules, so Chinese, Japanese and Korean need nothing from you. Thai, Lao, Khmer and Burmese are written without spaces between words, and finding the words takes a dictionary. WidgetBox has none: without one, their lines break between any two characters. If your app has a dictionary (ICU, or the system's), give it to the Context:
+### Fonts for more scripts
+
+WidgetBox comes with one font, Inter. It has the Latin, Greek and Cyrillic letters. Text in any other script shows as empty boxes until your app adds a font for it. Hebrew, Arabic, Thai, Hindi, Chinese, Japanese and Korean each need one, and so do emoji. [Noto](https://fonts.google.com/noto) has free fonts for nearly every script.
+
+```cpp
+wb::text::FontSystem& fonts = wb::text::install(context);
+if (fonts.addFallbackFont(hebrew) < 0) std::fprintf(stderr, "the Hebrew font was refused\n");
+if (fonts.addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese font was refused\n");
+```
+
+`hebrew` is the bytes of a font file, and `japanese` is the path of one. With `wb::App`, call `install(app.context())` right after you make the app: it puts a new `FontSystem` in the place of the app's own, and a font added before that, also by a theme file, is gone.
+
+- **A fallback font serves every family.** When a font lacks a letter, the fallback fonts are asked in the order you added them. Chinese and Japanese share many characters and draw some of them differently, so add the font of the user's language first.
+- **`addFallbackFont` copies the bytes** and keeps them. That is fine for a small font: Noto Sans Hebrew is 17 KB.
+- **`addFallbackFontFile` maps the file** where the system can. Only the parts that are read take memory, and the system can take them back. Use it for Chinese, Japanese and Korean: Noto Sans JP is 4.5 MB for one weight, and Noto Sans CJK, which has all three, 16 MB. The file must not change while the app runs.
+- **On Android a file in the package has no path.** Read it with `wb::sdl3::readFile` and give the bytes to `addFallbackFont`.
+- You can cut a font down to the characters you need. That suits texts of your own, but not a field where people type.
+
+The dashboard example (`examples/dashboard`) has a card with Hebrew, Arabic, Japanese and emoji, and small fonts for them.
+
+### Direction
+
+Hebrew and Arabic read from right to left, and the numbers and English names in them from left to right. WidgetBox puts all of it in the right order in labels, rich text, buttons, text fields and the editor.
+
+Each paragraph finds its own direction from its first letter that has one. This is `wb::TextDirection::Auto`, and it is right for almost every text. Set the direction yourself for a text that is not a sentence, such as a file path or a code:
+
+```cpp
+pathLabel.setTextDirection(wb::TextDirection::LeftToRight);
+```
+
+`Label`, `TextField`, `TextEdit` and `ViewItem` have it. Number, date and password fields read from left to right already, and so does the code editor.
+
+The direction orders the words of a line and puts an ellipsis at its end, which is on the left in Hebrew. It does not move the line: that stays at the left of its box. `Label::setTextAlign(wb::Align::End)` moves a label's lines to the right.
+
+**The cursor.** Left and Right go the way the arrow points. Home, End, Backspace and Delete go by the order of the text, so Backspace removes what was typed before the cursor, whichever side that is on. Where Hebrew meets English, one place in the text is two places on the screen. The cursor stands at the one beside the letter it came from, and typing goes on there. A selection over such a place shows as more than one box, though it is one piece of text.
+
+### Where lines break
+
+Wrapped text breaks by Unicode's rules: after spaces, hyphens and slashes, and between Chinese, Japanese and Korean characters, but never before a full stop or a closing bracket. You need to do nothing for that.
+
+**Thai, Lao, Khmer and Burmese** are written without spaces between words, and finding the words takes a dictionary. WidgetBox has none: without one, their lines break between any two characters, though a vowel stays with its consonant. If your app has a dictionary, give it to the Context:
 
 ```cpp
 context.setWordBreaker([&](std::string_view word, std::vector<std::uint32_t>& breaks) {
@@ -200,7 +240,30 @@ context.setWordBreaker([&](std::string_view word, std::vector<std::uint32_t>& br
 });
 ```
 
-`word` is a run of such letters, at most 2048 bytes, and each entry of `breaks` is a byte in it where a line may start. Every label, rich text and text editor is laid out again when you set the function. It runs during layout, so it must be quick and must not change the UI. If it throws, the text is laid out as without it, and `update()` throws what it threw.
+`word` is a run of such letters, at most 2048 bytes, and each entry of `breaks` is a byte in it where a line may start. For "สวัสดีชาวโลก" ("hello, world") that is 18, because the first word, "สวัสดี", is 18 bytes long.
+
+Every label, rich text and text editor is laid out again when you set the function. It runs during layout, so it must be quick and must not change the UI. If it throws, the text is laid out as without it, and `update()` throws what it threw.
+
+### Emoji
+
+Emoji need a font too, and WidgetBox ships none, because they are large. Most systems have one. `addSystemEmoji` adds it and says whether it found one:
+
+```cpp
+void addEmoji(wb::text::FontSystem& fonts, std::span<const std::byte> shipped) {
+    if (!wb::text::addSystemEmoji(fonts)) fonts.addFallbackFont(shipped);
+}
+```
+
+**Look at the answer.** It is false when the system has no emoji font, does not let apps read it, or has it in a form that WidgetBox does not draw. The last may be so on iPhones. Then ship a font, or leave emoji out of your own texts. Call it once, when the app starts. The same text looks a little different from system to system, because each has its own pictures.
+
+- **What is drawn:** fonts with `COLR` (version 0 and 1), `sbix` or `CBDT` tables, the last two with PNG pictures. Pictures in an `SVG ` table are not drawn. `COLR` needs HarfBuzz's raster library, which WidgetBox builds in unless you give it a HarfBuzz of your own ([README](../../README.md#text)).
+- **Which characters:** those that are emoji by default, such as 😀, flags, and emoji with a skin tone or joined into one. A heart (U+2764) and some others are plain by default, and in colour with U+FE0F after them. U+FE0E asks for the plain form. Digits stay plain, except in a keycap such as 1️⃣.
+- **How they look:** they keep their own colours, whatever the text's colour is, but fade with it. Bold and italic do not change them. An outline or a shadow follows their shape.
+- **Memory:** letters and emoji are kept in pages, and `FontSystemOptions::maxPages` limits them. A page of emoji takes four times the memory of a page of letters. The first one is not counted and each further one counts as four. The limit rises by itself, up to four times what you set. An app that shows many large emoji at once should set a higher one, or every frame draws them anew.
+
+### What waits for the mirrored layout
+
+The text of a Hebrew or Arabic app is right, but its layout is not mirrored yet. The first thing in a row is on the left, lines start at the left, and `Align::Start` means the left in every language.
 
 ## 9. When WidgetBox gets new texts
 
@@ -229,9 +292,6 @@ A file system of your own can report an error in its own words. They are shown a
 
 ## 11. Not there yet
 
-- **Text from right to left**, such as Arabic or Hebrew, is not put in the right order when a line mixes it with numbers or with other scripts.
-- **The layout is not mirrored** for those languages: the first thing in a row is always on the left.
-
-You can translate the texts into such a language, but the app will not look right in it.
+**The layout is not mirrored** for languages that read from right to left: the first thing in a row is always on the left (section 8). You can translate the texts into Arabic or Hebrew and they read right, but the app will not look at home there.
 
 See also: [accessibility guide](accessibility.md), [testing guide](testing.md) and [editing widgets guide](editing-widgets.md).

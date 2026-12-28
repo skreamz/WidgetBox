@@ -1,6 +1,7 @@
 // The code of docs/guides/languages.md, so that what the guide shows compiles and works: the last case
 // checks that every C++ block of the guide is here word for word. Also the files beside it, the
 // template (docs/strings-template.strings) and the editor shell's French.
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -17,6 +19,9 @@
 #include <doctest/doctest.h>
 
 #include <widgetbox/test_driver.hpp>
+#if WB_GUIDE_HAS_TEXT
+#include <widgetbox/text.hpp>
+#endif
 #include <widgetbox/widgetbox.hpp>
 
 namespace {
@@ -56,6 +61,13 @@ private:
     wb::Context& ctx_;
     wb::Button& save_;
 };
+
+#if WB_GUIDE_HAS_TEXT
+[[maybe_unused]]  // not called here: a test must not read this machine's fonts
+void addEmoji(wb::text::FontSystem& fonts, std::span<const std::byte> shipped) {
+    if (!wb::text::addSystemEmoji(fonts)) fonts.addFallbackFont(shipped);
+}
+#endif
 
 const std::string kRoot = std::string(WB_EXAMPLES_DIR) + "/..";
 
@@ -300,10 +312,80 @@ TEST_CASE("the languages guide changes the app's own texts") {
     CHECK(redoCommand.label() == "&R\u00e9tablir Edit Color");
 }
 
+#if WB_GUIDE_HAS_TEXT
+std::vector<std::byte> readBytes(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    REQUIRE_MESSAGE(in.good(), path);
+    const std::string s{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const std::span<const std::byte> bytes = std::as_bytes(std::span(s));
+    return {bytes.begin(), bytes.end()};
+}
+
+// The characters of `text` that no font has.
+std::size_t missing(wb::text::FontSystem& fonts, std::string_view text) {
+    std::size_t n = 0;
+    for (const wb::text::ShapedGlyph& g : fonts.shapeLine(text, {}, 14, 1)) n += g.glyph == 0 ? 1 : 0;
+    return n;
+}
+
+TEST_CASE("the languages guide adds fonts, and mixed text is in reading order") {
+    const std::string folder = std::string(WB_EXAMPLES_DIR) + "/dashboard/fonts/";
+    const std::vector<std::byte> hebrew = readBytes(folder + "NotoSansHebrew-Regular.ttf");
+    const std::filesystem::path japanese = folder + "NotoSansJP-subset.otf";
+    Fixture f;
+    wb::Context& context = f.context;
+    wb::Label& pathLabel = f.page.add<wb::Label>("\u05D0/b/\u05D2.txt");
+
+    // As wb::App's own: Inter alone, which has Latin, Cyrillic and Greek.
+    wb::text::FontSystem& first = wb::text::install(context);
+    CHECK(missing(first, "\u05E9\u05DC\u05D5\u05DD") == 4);
+    CHECK(missing(first, "\u3053\u3093") == 2);
+    CHECK(missing(first, "H\u00E9 \u0416 \u03A9") == 0);
+
+    wb::text::FontSystem& fonts = wb::text::install(context);
+    if (fonts.addFallbackFont(hebrew) < 0) std::fprintf(stderr, "the Hebrew font was refused\n");
+    if (fonts.addFallbackFontFile(japanese) < 0) std::fprintf(stderr, "the Japanese font was refused\n");
+
+    CHECK(missing(fonts, "\u05E9\u05DC\u05D5\u05DD") == 0);
+    CHECK(missing(fonts, "\u3053\u3093") == 0);
+
+    // "shalom 12": the word on the right, the number on its left and not turned round.
+    const std::vector<wb::text::ShapedGlyph> line = fonts.shapeLine("\u05E9\u05DC\u05D5\u05DD 12", {}, 14, 1);
+    REQUIRE(line.size() == 7);
+    CHECK(line[0].cluster == 9);
+    CHECK(line[1].cluster == 10);
+    CHECK(line[6].cluster == 0);
+
+    pathLabel.setTextDirection(wb::TextDirection::LeftToRight);
+
+    f.ui.wait(0);
+    CHECK(pathLabel.textDirection() == wb::TextDirection::LeftToRight);
+}
+
+TEST_CASE("the languages guide's rules for emoji") {
+    wb::Context context;
+    wb::text::FontSystem& fonts = wb::text::install(context);
+    // The made fonts of tests/fonts: both have the grin, the heart and a digit, the first in colour.
+    for (const char* name : {"/emoji-sbix.ttf", "/emoji-plain.ttf"})
+        REQUIRE(fonts.addFallbackFont(readBytes(WB_TEST_FONTS_DIR + std::string(name))) >= 0);
+    const auto colored = [&](std::string_view text) {
+        const wb::GlyphRun run = fonts.shapeFor(text, {}, 14, 1, {});
+        return std::count(run.colorGlyphs.begin(), run.colorGlyphs.end(), 1);
+    };
+    CHECK(colored("\U0001F600") == 1);
+    CHECK(colored("\u2764\uFE0F") == 1);
+    CHECK(colored("\u2764") == 0);
+    CHECK(colored("\U0001F600\uFE0E") == 0);
+    CHECK(colored("1") == 0);
+    CHECK(colored("a") == 0);
+}
+#endif
+
 TEST_CASE("the languages guide breaks Thai lines at words") {
+    // A dictionary that knows the first word of "hello, world", 18 bytes long.
     struct {
         std::vector<std::uint32_t> boundaries(std::string_view word) const {
-            return word.size() > 9 ? std::vector<std::uint32_t>{9} : std::vector<std::uint32_t>{};
+            return word.size() > 18 ? std::vector<std::uint32_t>{18} : std::vector<std::uint32_t>{};
         }
     } dictionary;
     Fixture f;
@@ -314,10 +396,13 @@ TEST_CASE("the languages guide breaks Thai lines at words") {
     });
 
     const wb::TextOptions narrow{.maxWidth = 0, .wrap = true};
-    const std::string thai = "\u0E01\u0E02\u0E04\u0E07\u0E08";
+    const std::string thai = "\u0E2A\u0E27\u0E31\u0E2A\u0E14\u0E35\u0E0A\u0E32\u0E27\u0E42\u0E25\u0E01";
+    // The guide writes the same words.
+    CHECK(readText(kRoot + "/docs/guides/languages.md").find(thai) != std::string::npos);
     CHECK(context.fonts().shapeFor(thai, {}, 14, 1, narrow).lineCount == 2);
     context.setWordBreaker({});
-    CHECK(context.fonts().shapeFor(thai, {}, 14, 1, narrow).lineCount == 5);
+    // Ten characters, of which two are vowels that stay with their consonants.
+    CHECK(context.fonts().shapeFor(thai, {}, 14, 1, narrow).lineCount == 8);
 }
 
 TEST_CASE("the editor shell's French has every text, and its placeholders") {
@@ -372,5 +457,5 @@ TEST_CASE("the languages guide's code is the code compiled here") {
         CHECK((code.find("\n" + block) != std::string::npos ||
                code.find("\n" + indented(block, 4)) != std::string::npos));
     }
-    CHECK(blocks.size() == 11);
+    CHECK(blocks.size() == 14);
 }

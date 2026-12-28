@@ -37,6 +37,14 @@ target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doct
 target_compile_definitions(widgetbox_core_tests PRIVATE WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp" WB_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+# The languages guide's code on fonts and emoji, the only part of this suite that needs widgetbox::text.
+if(TARGET widgetbox_text)
+  target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::text)
+  set_property(SOURCE core/test_languages_guide.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    WB_GUIDE_HAS_TEXT=1 WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts")
+else()
+  set_property(SOURCE core/test_languages_guide.cpp APPEND PROPERTY COMPILE_DEFINITIONS WB_GUIDE_HAS_TEXT=0)
+endif()
 # Unicode's own tests of the rules in detail/unicode_text.hpp, not shipped: downloaded once, checked by
 # hash. Offline, FETCHCONTENT_SOURCE_DIR_<NAME> names a folder that holds the file.
 foreach(_wb_file IN ITEMS

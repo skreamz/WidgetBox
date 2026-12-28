@@ -400,7 +400,9 @@ notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primar
 
 The `widgetbox_editor_shell` example's Console is a read-only TextEdit that receives its status messages, and its Notes panel (tabbed with Scene) is an editable one with the find bar; the `widgetbox_theme_switcher` example shows a TextEdit with its find bar open in both colour schemes, and the mobile smoke app builds and paints one on the device.
 
-Known gaps: UAX #9 bidirectional reordering is owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. On touch, `TextEdit` and `TextField` select on a long press (a touch hold), with drag handles and the edit bar ([gestures guide](docs/guides/gestures.md#9-long-press-context-menus-and-text)); a field that cannot take focus, such as a read-only log, does not take the hold. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor are below.
+Right-to-left and mixed lines are put in reading order by Unicode's rules (UAX #9): Left and Right go the way they point, and `setTextDirection` fixes the direction where the text should not choose it ([TextEdit guide](docs/guides/text-edit.md), section 5).
+
+Known gaps: in a TextEdit Arabic letters do not join across a direction mark or a cut in a very long line, and typing in a very long mixed line is slower. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. On touch, `TextEdit` and `TextField` select on a long press (a touch hold), with drag handles and the edit bar ([gestures guide](docs/guides/gestures.md#9-long-press-context-menus-and-text)); a field that cannot take focus, such as a read-only log, does not take the hold. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor are below.
 
 ### TextEdit's extension hooks
 
@@ -725,7 +727,7 @@ Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), 
 
 ## Languages
 
-WidgetBox's own texts (dialogs, the file dialog, menus, the find bar, the property grid, key names, what screen readers say) are English until an app translates them: `wb::parseStrings` reads a strings file and `Context::setStrings` puts it in place, also while the app runs, with plural forms by Unicode's CLDR rules. `Context::setRegion` sets the decimal and group separators, the first day of the week and the date format. The library ships no translations; `docs/strings-template.strings` has every text with a note for the translator, and the editor shell's View > Language shows a complete French one. Right-to-left text and mirrored layouts are not done yet. See [Languages](docs/guides/languages.md).
+WidgetBox's own texts (dialogs, the file dialog, menus, the find bar, the property grid, key names, what screen readers say) are English until an app translates them: `wb::parseStrings` reads a strings file and `Context::setStrings` puts it in place, also while the app runs, with plural forms by Unicode's CLDR rules. `Context::setRegion` sets the decimal and group separators, the first day of the week and the date format. The library ships no translations; `docs/strings-template.strings` has every text with a note for the translator, and the editor shell's View > Language shows a complete French one. Text in Hebrew and Arabic reads in the right order; the layout is not mirrored for them yet. The guide also says which scripts need a font of their own, and how to add one. See [Languages](docs/guides/languages.md).
 
 ## Packaging
 
@@ -797,6 +799,8 @@ if (!wb::text::addSystemEmoji(fonts)) fonts.addFallbackFontFile("assets/MyEmoji.
 fonts.addFallbackFontFile("assets/NotoSansJP-Regular.ttf");  // mapped, not copied
 ```
 
+Text is ordered, broken into lines and split into characters by Unicode's rules (UAX #9, #14 and #29): Hebrew and Arabic with numbers and English names in them read in the right order, and Chinese and Japanese lines break between characters. Thai, Lao, Khmer and Burmese lines break at words once the app gives a dictionary (`Context::setWordBreaker`). Inter has the Latin, Greek and Cyrillic letters; other scripts need a font. See [Languages](docs/guides/languages.md), section 8.
+
 The properties, the markup and which widgets draw decorations are in the [theming guide](docs/guides/theming.md), section 4.
 
 Options:
@@ -862,6 +866,7 @@ CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clan
 
 - Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
 - JetBrains Mono 2.304 Regular (embedded by `widgetbox::code`, vendored in `third_party/jetbrains-mono/`): SIL Open Font License 1.1, see `third_party/jetbrains-mono/OFL.txt`.
+- Noto Sans Hebrew, Arabic and JP (parts of them; only in the dashboard example, `examples/dashboard/fonts/`): SIL Open Font License 1.1, see the README there.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
 - SDL3 3.4.18: zlib license.
 - stb_image 2.30: public domain (or MIT), `third_party/stb/stb_image.h`. WidgetBox uses it under the public-domain alternative.

@@ -136,7 +136,7 @@ Primary is Ctrl, or Cmd in Apple modifier mode (`Context::appleModifiers()`), wi
 
 | Keys | Action |
 |---|---|
-| Left, Right | one caret stop (a whole cluster), crossing line ends; with a selection and no Shift, collapse it to its start or end |
+| Left, Right | one caret stop (a whole cluster), crossing line ends; with a selection and no Shift, collapse it to its start or end; in a line with right-to-left text the way they point (section 5, "Direction") |
 | Primary+Left, Primary+Right | by word (TextField's word classes) |
 | Up, Down | by visual row, keeping a sticky x per selection |
 | Home | on a line's first row: the first non-blank, then column 0 on a second press; on a continuation row: the row's start |
@@ -254,6 +254,18 @@ Each line is laid out as **chunks**:
 - Shaping and kerning restart at every chunk, tab and row edge (accepted: only lines longer than 2048 bytes, tabs and wrapped rows show it).
 - A font, scale, theme or tab-width change drops every layout.
 
+**Direction.** A line with Hebrew or Arabic letters or a direction mark in it is a *mixed line*. Each of its rows is put in reading order by Unicode's rules (UAX #9), as a `Label`'s lines are. The line's first letter that has a direction gives the line its own, or `setTextDirection` gives one to every line: `LeftToRight` suits code and logs. In a mixed line:
+
+- Rows still start at the text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left, outside the box.
+- Positions, selections, Home, End, Backspace, Delete and every edit go by the order of the text. Left and Right go the way they point, and past a row's edge into the row before or after.
+- Where the direction changes, one position has two places on the screen. The caret stands at the one beside the text it came from. `rectAt(p)` and `rectAt(p, true)` give the two.
+- A selection, a match, a decoration or a span's background over such a place is one box for each part.
+
+Its limits:
+
+- Arabic letters join only within a chunk. They do not join across a direction mark, or where a very long line without spaces is cut.
+- A very long mixed line types slower, because each key puts the whole line in order again: about 20 ms in a line of 300 KB on a desktop computer, where a left-to-right line takes less than 1 ms. A line that is not mixed costs nothing extra.
+
 **Direction marks.** Unicode has twelve invisible marks that change the order text is shown in (U+061C, 200E, 200F, 202A to 202E, 2066 to 2069). A TextEdit obeys them, as prose needs. `setDirectionMarksShown(true)` shows each as a small box with its code ("202E") instead, and does not obey it: the line then reads as its bytes do, except that right-to-left letters still read right to left among themselves. A shown mark is a chunk of its own and one character to the caret, the selection, search and edits; the text itself does not change. `CodeEditor` turns this on, because hidden marks have been used to make code read differently from what it does ("Trojan Source"). The box is the theme part `direction-mark`.
 
 The caret moves by caret stops, so it never lands inside a cluster or a code point. Backspace removes a whole cluster.
@@ -268,7 +280,7 @@ Rows break, from each chunk's caret stops, by Unicode's line-breaking rules (UAX
 - after a hyphen inside a word, after a slash, and before and after an em dash;
 - before and after ideographs, kana and Hangul syllables;
 - never before closing brackets and punctuation (`) ] } , . ; : ! ?` and their CJK forms), nor after opening brackets, nor inside a number such as `1,234.50`;
-- in Thai, Lao, Khmer and Burmese where the app's word breaker says ([languages guide](languages.md#8-lines-of-thai-lao-khmer-and-burmese)), else between any two characters;
+- in Thai, Lao, Khmer and Burmese where the app's word breaker says ([languages guide](languages.md#where-lines-break)), else between any two characters;
 - a piece wider than the row breaks before the first character that does not fit.
 
 Every row holds at least one character and every line at least one row. Continuation rows start at x 0, and a tab there aligns to the row's start.

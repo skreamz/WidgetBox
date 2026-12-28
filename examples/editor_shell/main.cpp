@@ -11,6 +11,8 @@
 // - View > Language shows WidgetBox's own texts (dialogs, the find bar, the inspector's menus) in
 //   English or French, from assets/fr.strings, with French numbers, dates and month names. The
 //   shell's own menus stay English: docs/guides/languages.md says how an app translates its own.
+// - An emoji typed or pasted anywhere shows in colour where the system has an emoji font that apps
+//   can read (wb::text::addSystemEmoji; the smoke run goes without).
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
 //   sits in a narrow panel, so the commands that do not fit go to its overflow menu (the chevron
 //   at its end, also reached with the arrow keys).
@@ -147,6 +149,9 @@
 #include <widgetbox/table_view.hpp>
 #include <widgetbox/tab_bar.hpp>
 #include <widgetbox/test_driver.hpp>
+#if WB_SDL3_HAS_TEXT
+#include <widgetbox/text.hpp>
+#endif
 #include <widgetbox/text_edit.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/timer.hpp>
@@ -553,6 +558,11 @@ int main(int, char*[]) try {
     wb::App app{"Editor shell", {1100, 720}};
     wb::Context& ctx = app.context();
     wb::Window& win = app.window();
+#if WB_SDL3_HAS_TEXT
+    // The system's emoji font, where there is one that apps can read, so that an emoji typed or pasted
+    // anywhere shows in colour. The smoke run goes without, to be the same on every machine.
+    if (!smoke) wb::text::addSystemEmoji(wb::text::install(ctx));
+#endif
     // Each built-in theme with the shell's own rules: Notes' bookmarks in the primary colour, and
     // the status line in grey.
     auto shellTheme = [](const std::shared_ptr<const wb::Theme>& base) -> std::shared_ptr<const wb::Theme> {

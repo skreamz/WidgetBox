@@ -89,9 +89,12 @@ public:
         const std::string line = r.doc->document->lineText(r.position.line);
         const auto [b, e] = wordAround(line, r.position.column);
         std::optional<wb::code::HoverInfo> info;
-        if (const Member* m = afterEngineDot(line, b) ? member(std::string_view(line).substr(b, e - b)) : nullptr)
-            info = wb::code::HoverInfo{signature(*m) + "\n" + std::string(m->doc), {},
-                                       wb::TextRange{{r.position.line, b}, {r.position.line, e}}};
+        if (const Member* m = afterEngineDot(line, b) ? member(std::string_view(line).substr(b, e - b)) : nullptr) {
+            const std::string code = signature(*m);
+            info = wb::code::HoverInfo{.text = code + "\n" + std::string(m->doc),
+                                       .range = wb::TextRange{{r.position.line, b}, {r.position.line, e}},
+                                       .codeParts = {{0, code.size()}}};
+        }
         reply(std::move(info));
     }
     void signatureHelp(const wb::code::Request& r,
