@@ -726,8 +726,15 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
     // Each chunk is measured alone, so its stops end without the letter spacing after its last
     // cluster: where a whole non-tab chunk is followed on the same row by another chunk (a family
     // span's edge, a long line's cut, a tab), the spacing goes between them, as one run would
-    // place it (none after a tab, which ends at its stop).
+    // place it (none after a tab, which ends at its stop). A chunk without width (a direction mark on
+    // its own) is not seen: the ones around it are joined.
     const float joinGap = keySpacing;
+    const auto hasWidth = [](const Chunk& c, std::size_t first) {
+        if (c.tab) return true;
+        for (std::size_t k = first + 1; k < c.stops.size(); ++k)
+            if (c.stops[k].x != c.stops[k - 1].x) return true;
+        return false;
+    };
     auto scanRow = [&](Pos start) -> Pos {
         scanEnd = kToLineEnd;
         if (!wraps) return {nc, 0};
@@ -736,8 +743,10 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
         std::optional<Pos> opp, character;  // the last places to end the row: a break, any character
         for (std::size_t ci = start.ci; ci < nc; ++ci) {
             const Chunk& c = L.chunks[ci];
-            if (join) pen += joinGap;
-            join = !c.tab;
+            if (hasWidth(c, ci == start.ci ? start.si : 0)) {
+                if (join) pen += joinGap;
+                join = !c.tab;
+            }
             if (c.tab) {
                 if (!(Pos{ci, 0} == start)) {
                     character = Pos{ci, 0};
@@ -780,8 +789,13 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
             row = static_cast<std::uint32_t>(L.rowInfo.size());
             widest = L.rowInfo.empty() ? 0.f : L.rowInfo.back().widest;
         } else {
-            pen0 = g.x + g.width;
-            join0 = !g.tab && g.last + 1 == L.chunks[g.chunk].stops.size();
+            // What has no width goes on from the last segment that has some.
+            auto wide = L.segments.rbegin();
+            while (wide != L.segments.rend() && !wide->tab && !hasWidth(L.chunks[wide->chunk], wide->first)) ++wide;
+            if (wide != L.segments.rend()) {
+                pen0 = wide->x + wide->width;
+                join0 = !wide->tab && wide->last + 1 == L.chunks[wide->chunk].stops.size();
+            }
             L.rowInfo.clear();
         }
     } else {
@@ -796,8 +810,17 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
             Chunk& c = L.chunks[ci];
             std::size_t first = ci == start.ci ? start.si : 0;
             std::size_t last = ci == end.ci ? end.si : c.stops.size() - 1;
-            if (join && first == 0) pen += joinGap;
-            join = !c.tab && last + 1 == c.stops.size();
+            if (hasWidth(c, first)) {
+                if (join && first == 0) {
+                    pen += joinGap;
+                    // What has no width stands where the next box begins.
+                    for (auto it = L.segments.rbegin(); it != L.segments.rend() && it->row == row; ++it) {
+                        if (it->tab || hasWidth(L.chunks[it->chunk], it->first)) break;
+                        it->x = pen;
+                    }
+                }
+                join = !c.tab && last + 1 == c.stops.size();
+            }
             float lo = 0, hi = 0;
             if (c.tab) {
                 // A tab advances to the next tab stop after the pen, from the row's start.

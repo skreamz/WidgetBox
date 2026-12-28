@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -146,6 +148,78 @@ TEST_CASE("letter spacing leaves no hole where the direction changes") {
             CHECK(total == doctest::Approx(plain + spacing * static_cast<float>(f.stops(text).size() - 2)));
             CHECK(f.fs.measureFor(text, {"Inter"}, 16, 1, o).w == doctest::Approx(std::ceil(total - 1e-3f)));
         }
+}
+
+TEST_CASE("what has no width gets no letter spacing") {
+    Fonts f;
+    struct Case {
+        const char *marked, *bare;  // bare: without the invisible characters
+    };
+    const std::vector<Case> cases = {
+        {"A\u200Eb", "Ab"},       {"a\u200Eb", "ab"},   {"\u200Eab", "ab"},      {"ab\u200E", "ab"},
+        {"a\u200E\u200Eb", "ab"}, {"A\u200FB", "AB"},   {"\u200FAB cd", "AB cd"}, {"AB\u200F", "AB"},
+        {"ab \u200Ecd", "ab cd"}, {"ab\u200E\tc", "ab\tc"}, {"ab\t\u200Ec", "ab\tc"}, {"AB\u200F\tC", "AB\tC"},
+        {"\u200E", ""},           {"\u2066ab\u2069 CD", "ab CD"}, {"ab CD\u200E ef", "ab CD ef"}};
+    for (const float spacing : {3.0f, -1.0f})
+        for (const Case& c : cases) {
+            CAPTURE(std::string(c.marked));
+            CAPTURE(spacing);
+            const std::string marked = bidiText(c.marked), bare = bidiText(c.bare);
+            // Where each byte of `marked` is in `bare`.
+            std::vector<std::uint32_t> at;
+            for (std::size_t i = 0, k = 0; i < marked.size();) {
+                const bool mark = k == bare.size() || marked[i] != bare[k];
+                for (std::size_t n = mark ? 3 : 1; n > 0; --n, ++i) at.push_back(static_cast<std::uint32_t>(k));
+                if (!mark) ++k;
+            }
+            // The mark must not choose the direction.
+            const auto plain = f.stops(bare);
+            const bool rtl = plain.front().rtl;
+            const TextOptions o{.letterSpacing = spacing,
+                                .direction = rtl ? TextDirection::RightToLeft : TextDirection::LeftToRight};
+            const auto s = f.stops(marked, o), t = f.stops(bare, o);
+            CHECK(checkStops(marked, s, o) == doctest::Approx(checkStops(bare, t, o)));
+            for (std::size_t i = 0; i + 1 < s.size(); ++i) {
+                const std::size_t next = s[i + 1].byte < at.size() ? at[s[i + 1].byte] : bare.size();
+                if (at[s[i].byte] == next) {
+                    CHECK(s[i].x == s[i + 1].before);  // no room at all
+                    continue;
+                }
+                const auto same = std::ranges::find(t, at[s[i].byte], &wb::CaretStop::byte);
+                REQUIRE(same != t.end());
+                CHECK(s[i].x == doctest::Approx(same->x));
+            }
+            for (const int kind : {0, 1, 2, 3}) {
+                // A mark after a blank keeps its room at a line's end, whatever the spacing.
+                if (kind == 2 && bare.find('\t') != std::string::npos) continue;
+                TextOptions l = o;
+                if (kind == 1 || kind == 2) l.maxWidth = 21;
+                l.elide = kind == 1;
+                l.wrap = kind == 2;
+                l.singleRun = kind == 3;
+                CAPTURE(l.elide);
+                CAPTURE(l.wrap);
+                const auto a = f.fs.shapeFor(marked, {"Inter"}, 16, 1, l), b = f.fs.shapeFor(bare, {"Inter"}, 16, 1, l);
+                CHECK(a.dst == b.dst);
+                CHECK(a.size.w == b.size.w);
+                CHECK(a.lineCount == b.lineCount);
+                wb::TextRun run;
+                run.utf8 = marked;
+                run.font = {"Inter"};
+                run.size = 16;
+                const std::span<const wb::TextRun> one(&run, 1);
+                for (const auto& rich : {f.fs.shapeRunsFor(one, 1, l), f.fs.FontProvider::shapeRunsFor(one, 1, l)}) {
+                    CHECK(rich.size.w == b.size.w);
+                    REQUIRE(rich.dst.size() == b.dst.size());
+                    for (std::size_t g = 0; g < b.dst.size(); ++g)
+                        CHECK(std::fabs(rich.dst[g].x - b.dst[g].x) <= 1.01f);
+                }
+            }
+        }
+    // A mark on a letter is part of the letter's cluster.
+    const TextOptions o{.letterSpacing = 3};
+    const std::string text = bidiText("A\u05B8B");
+    CHECK(f.stops(text, o).front().x == doctest::Approx(f.stops(text).front().x + 3));
 }
 
 TEST_CASE("each wrapped line is ordered alone") {
@@ -476,6 +550,7 @@ TEST_CASE("the room of trailing blanks moves the quads under the stops") {
     const float blank = ab[2].x - ab[1].x;
     CHECK(room("AB  ") == doctest::Approx(2 * blank));
     CHECK(room("AB ", {.letterSpacing = 3}) == doctest::Approx(blank + 3));
+    CHECK(room("\u200F  ", {.letterSpacing = 3}) == doctest::Approx(2 * blank + 3));  // no letter before them
     CHECK(room("A ", {.letterSpacing = 1500}) == doctest::Approx(blank + 1000));  // clamped as layout does
     CHECK(room("ab ", {.direction = TextDirection::RightToLeft}) == doctest::Approx(blank));
     // No blanks at the end, or not at the left edge.
@@ -499,7 +574,7 @@ TEST_CASE("random lines tile, and shifted quads lie in their boxes") {
         for (std::size_t k = rng() % 12; k > 0; --k) raw += parts[rng() % parts.size()];
         const std::string text = bidiText(raw);
         TextOptions o{.direction = static_cast<TextDirection>(rng() % 3), .singleRun = rng() % 4 == 0};
-        if (rng() % 3 == 0) o.letterSpacing = rng() % 2 == 0 ? 3.0f : 1.25f;
+        if (rng() % 3 == 0) o.letterSpacing = std::array{3.0f, 1.25f, -1.0f}[rng() % 3];
         std::string shownText;  // readable in a failure
         for (std::size_t i = 0; i < text.size();)
             shownText += std::to_string(static_cast<unsigned>(wb::detail::decodeUtf8(text, i))) + " ";
@@ -538,8 +613,9 @@ TEST_CASE("random lines tile, and shifted quads lie in their boxes") {
             const auto has = [&](std::string_view m) { return cluster.find(m) != std::string_view::npos; };
             if (has("\u0301") || has("\u05B8") || has("\u064E")) continue;  // marks are drawn beside their box
             const float centre = run.dst[g].x + run.dst[g].w / 2 + shift;
-            CHECK(centre > lo - 1);
-            CHECK(centre < hi + 1);
+            const float slack = 1 + std::max(0.0f, -o.letterSpacing);  // it narrows the box, not the glyph
+            CHECK(centre > lo - slack);
+            CHECK(centre < hi + slack);
             ++checked;
         }
     }
@@ -600,7 +676,7 @@ TEST_CASE("a tab ends at the same place in the stops and in the glyphs, with let
 }
 
 TEST_CASE("a text field's arrows and glyphs follow real fonts, with letter spacing") {
-    for (const float spacing : {0.f, 1.25f}) {
+    for (const float spacing : {0.f, 1.25f, -1.f}) {
         CAPTURE(spacing);
         wb::Context ctx;
         auto fs = std::make_unique<wb::text::FontSystem>(ctx);
@@ -621,7 +697,8 @@ TEST_CASE("a text field's arrows and glyphs follow real fonts, with letter spaci
             ctx.update(0);
             return tf.textInputArea()->cursorX;
         };
-        for (const char* raw : {"AB cd 12 (EF)", "ab CD, 34 ef", "\u0633\u0644\u0627\u0645 12 ab", "A\u05B8B c"}) {
+        for (const char* raw : {"AB cd 12 (EF)", "ab CD, 34 ef", "\u0633\u0644\u0627\u0645 12 ab", "A\u05B8B c",
+                                "ab\u200E cd\u200E", "\u200FA\u200Eb C\u200F"}) {
             CAPTURE(raw);
             tf.setText(bidiText(raw));
             for (int i = 0; i < 20; ++i) press(wb::Key::Left);

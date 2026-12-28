@@ -58,6 +58,9 @@ struct Unit {
     std::size_t seg = 0;
     std::uint32_t byte = 0, endByte = 0;  // segment-relative (text)
     float x0 = 0;                         // its left edge in the segment laid out alone
+    bool wide = true;                     // it has a width: letter spacing does not see one without
+    bool joins = true;                    // no other with width comes after it in its segment
+    bool spaced = true;                   // its advance holds the letter spacing after it: wide, and no tab
 };
 
 struct LineInfo {
@@ -79,6 +82,19 @@ int toPx(float v, float scale) {
 }
 
 float finiteOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.0f; }
+
+// The last unit with width in [first, last), or `last`.
+std::size_t lastWide(const std::vector<Unit>& units, std::size_t first, std::size_t last) {
+    for (std::size_t u = last; u > first; --u)
+        if (units[u - 1].wide) return u - 1;
+    return last;
+}
+
+// Whether letter spacing follows what has width in [first, last), which a line's end leaves out.
+bool endsSpaced(const std::vector<Unit>& units, std::size_t first, std::size_t last) {
+    const std::size_t u = lastWide(units, first, last);
+    return u < last && units[u].spaced;
+}
 
 // The parts of `part` (a run's text in the paragraph) that are at one level, each tab apart: its advance
 // depends on what stands before it in the run, which the part it is in does not hold.
@@ -159,7 +175,8 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
                           std::ranges::any_of(runs, [](const TextRun& r) { return needsBidi(r.utf8); });
     const bool mayWrap = o.wrap && !unbounded(o.maxWidth);
 
-    // Units (every one carries the letter spacing after it, as layoutText's clusters do) and lines.
+    // Units (each with width but a tab carries the letter spacing after it, as layoutText's clusters do)
+    // and lines.
     std::vector<Unit> units;
     std::vector<Cluster> cs;
     std::vector<LineInfo> lines;
@@ -214,7 +231,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             }
             if (seg.tab) {
                 const float adv = tabAdvance(runPen, shaper.tabStep(runs[seg.run]));
-                units.push_back({si, 0, 1, 0});
+                units.push_back({si, 0, 1, 0, true, true, false});
                 cs.push_back({seg.at, adv, true});
                 runPen += adv;
                 continue;
@@ -225,25 +242,30 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             // One unit per cluster (the stops are at cluster boundaries only, so a ligature is never
             // split): from its stop to the next one, leftwards when it reads right to left. No unit
             // counts as narrower than nothing (a negative spacing can make a cluster so).
+            std::size_t joined = 0;  // after the last one with width: that one joins what follows
+            for (std::size_t j = 0; j + 1 < stops.size(); ++j)
+                if (stops[j].x != stops[j + 1].x) joined = j + 1;
             for (std::size_t j = 0; j + 1 < stops.size(); ++j) {
                 const std::string_view unit =
                     piece.text.substr(std::min<std::size_t>(stops[j].byte, piece.text.size()),
                                       std::size_t{stops[j + 1].byte} - stops[j].byte);
                 const float farEdge = stops[j + 1].x;
-                const bool last = j + 2 == stops.size();
+                const bool tab = unit.starts_with('\t'), wide = tab || farEdge != stops[j].x;
                 float adv = seg.rtl ? stops[j].x - farEdge : farEdge - stops[j].x;
-                if (last && !unit.starts_with('\t')) adv += gap;  // the join to what follows
+                if (j + 1 == joined && !tab) adv += gap;
                 runPen += adv;
                 adv = std::max(adv, 0.0f);
-                units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, farEdge)});
+                units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, farEdge), wide,
+                                 j + 1 >= joined, wide && !tab});
                 cs.push_back({seg.at + stops[j].byte, std::isfinite(adv) ? adv : 0.0f, isBlank(unit)});
             }
         }
         const std::span<Cluster> line(cs.data() + firstUnit, cs.size() - firstUnit);
         for (const Line& ln : breakLines(line, para.text, 0, words, breakWidth, o.wrap)) {
-            bool visible = false;
-            for (std::size_t k = ln.first; k < ln.last; ++k) visible = visible || !line[k].space;
-            lines.push_back({firstUnit + ln.first, firstUnit + ln.last, visible ? ln.width - gap : 0.0f, s0,
+            std::size_t end = ln.last;
+            while (end > ln.first && line[end - 1].space) --end;
+            const float after = endsSpaced(units, firstUnit + ln.first, firstUnit + end) ? gap : 0.0f;
+            lines.push_back({firstUnit + ln.first, firstUnit + ln.last, end > ln.first ? ln.width - after : 0.0f, s0,
                              paragraphs.size()});
         }
         para.unitEnd = units.size();
@@ -325,13 +347,13 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
                 k.width += ew;
                 k.ellipsis = er;
                 k.ellipsisWidth = ew;
-            } else if (k.keep > 0) {
+            } else if (endsSpaced(units, ln.first, ln.first + k.keep)) {
                 k.width -= para.spacing;
             }
         } else if (o.singleRun && para.rtl()) {  // its blanks keep their room, at its left
             k.width = 0;
             for (std::size_t u = ln.first; u < ln.last; ++u) k.width += cs[u].advance;
-            if (k.keep > 0 && !segs[units[ln.last - 1].seg].tab) k.width -= para.spacing;
+            if (endsSpaced(units, ln.first, ln.last)) k.width -= para.spacing;
         } else {
             while (k.keep > 0 && cs[ln.first + k.keep - 1].space) --k.keep;  // invisible trailing spaces
         }
@@ -410,9 +432,9 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
 
         // A block's advance holds the letter spacing after it in reading order: at its right in a
         // left-to-right paragraph, and at its left in a right-to-left one, so the line's first
-        // block starts that much further left. A tab has none.
+        // block with width starts that much further left. A tab has none.
         const auto lead = [&](const Block& b) {
-            return para.rtl() && !segs[units[b.first].seg].tab ? para.spacing : 0.0f;
+            return para.rtl() && endsSpaced(units, b.first, b.last) ? para.spacing : 0.0f;
         };
         const auto ellipsis = [&] {
             const std::size_t before = out.dst.size();
@@ -423,8 +445,10 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         if (k.ellipsis && para.rtl()) {
             ellipsis();
             pen += k.ellipsisWidth;
-        } else if (!blocks.empty()) {
-            pen -= lead(blocks.front());
+        } else {
+            const auto first =
+                std::ranges::find_if(blocks, [&](const Block& b) { return lastWide(units, b.first, b.last) < b.last; });
+            if (first != blocks.end()) pen -= lead(*first);
         }
         std::optional<std::size_t> underlined;  // the run whose last underline reaches the next block
         for (const Block& b : blocks) {
@@ -432,9 +456,12 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             const Segment& seg = segs[si];
             const TextRun& run = runs[seg.run];
             float adv = 0, content = 0;  // content: without the blanks that end the run on this line
+            std::size_t ink = b.first;   // the unit after it
             for (std::size_t q = b.first; q < b.last; ++q) {
                 adv += cs[q].advance;
-                if (q < inkEnd[seg.run]) content = adv;
+                if (q >= inkEnd[seg.run]) continue;
+                content = adv;
+                ink = q + 1;
             }
             const float x = pen + lead(b);
             pen += adv;
@@ -445,17 +472,21 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             }
             if (!seg.tab) {
                 const std::size_t before = out.dst.size();
-                // The block's left edge goes at x: that of its first unit, or of its last one when it
-                // reads right to left, whose room begins with the spacing to the next unit if any.
-                const Unit& leftmost = units[seg.rtl ? b.last - 1 : b.first];
-                float left = leftmost.x0;
-                if (seg.rtl && leftmost.endByte < seg.end - seg.begin) left += para.spacing;
+                // The block's left edge goes at x: that of its first unit, or of its last one with width
+                // when it reads right to left, whose room begins with the spacing to the next such one
+                // if the segment has any.
+                float left = units[b.first].x0;
+                if (seg.rtl) {
+                    const std::size_t u = std::min(lastWide(units, b.first, b.last), b.last - 1);
+                    left = units[u].x0;
+                    if (units[u].wide && !units[u].joins) left += para.spacing;
+                }
                 shaper.emit(si, run, pieceOf(seg, para), units[b.first].byte, units[b.last - 1].endByte, x - left,
                             baseline, base[seg.run] + seg.begin, out);
                 colorNew(before, run.color);
             }
             if (!(adv > 0)) continue;  // an invisible mark parts nothing
-            const float gap = seg.tab ? 0.0f : para.spacing;
+            const float gap = endsSpaced(units, b.first, ink) ? para.spacing : 0.0f;
             const float uw = content - gap;
             if (!run.underline || !(content > 0) || !(uw > 0)) {
                 underlined.reset();

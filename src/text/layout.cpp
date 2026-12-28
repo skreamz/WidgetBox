@@ -22,9 +22,18 @@ struct Paragraph {
     std::vector<wb::detail::Cluster> cs;    // logical order
     std::vector<std::size_t> clusterOfGlyph;  // glyph index -> index into cs
     std::vector<float> shapedAdvance;       // per cluster, as shaped (tabs paragraph-relative)
+
+    // Whether letter spacing sees the cluster: a direction mark, say, has no width.
+    bool hasWidth(std::size_t c) const { return cs[c].tab || shapedAdvance[c] != 0; }
+    // Whether the last cluster with width in [first, last) carries letter spacing after it.
+    bool endsSpaced(std::size_t first, std::size_t last) const {
+        while (last > first && !hasWidth(last - 1)) --last;
+        return last > first && !cs[last - 1].tab;
+    }
 };
 
-// `spacing` is added to every cluster's advance but a tab's (whose advance is its tab stop's).
+// `spacing` is added to every cluster's advance but a tab's (whose advance is its tab stop's) and that
+// of one without width.
 Paragraph shapeClusters(std::span<Face* const> chain, std::string_view text, wb::detail::ByteRange r, float px,
                         float spacing, ReadingOrder order) {
     Paragraph p;
@@ -59,8 +68,8 @@ Paragraph shapeClusters(std::span<Face* const> chain, std::string_view text, wb:
     p.shapedAdvance.reserve(p.cs.size());
     for (const auto& c : p.cs) p.shapedAdvance.push_back(c.advance);
     if (spacing != 0)
-        for (auto& c : p.cs)
-            if (!c.tab) c.advance += spacing;
+        for (std::size_t c = 0; c < p.cs.size(); ++c)
+            if (!p.cs[c].tab && p.hasWidth(c)) p.cs[c].advance += spacing;
     return p;
 }
 
@@ -82,7 +91,7 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             std::lround(std::clamp(static_cast<float>(fontLine) * extras.lineMult, 1.0f, 1048576.0f)));
     const int lead = static_cast<int>(std::floor(static_cast<float>(pitch - fontLine) / 2.0f));
     out.linePitch = pitch;
-    // Every cluster's advance carries the spacing after it, so a line that fits maxWidthPx without
+    // A cluster's advance carries the spacing after it, so a line that fits maxWidthPx without
     // the spacing after its last cluster fits maxWidthPx + spacing with it.
     // A negative spacing larger than the width would leave nothing to break at (a width <= 0 means
     // one piece per line): a sliver keeps zero-width clusters together instead.
@@ -137,11 +146,9 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             std::size_t keep = ln.last - ln.first;
             // The width without the spacing after the last cluster (trailing spaces never count).
             float width = ln.width;
-            for (std::size_t c = ln.last; c > ln.first; --c)
-                if (!p.cs[c - 1].space) {
-                    width -= spacing;
-                    break;
-                }
+            std::size_t visibleEnd = ln.last;
+            while (visibleEnd > ln.first && p.cs[visibleEnd - 1].space) --visibleEnd;
+            if (p.endsSpaced(ln.first, visibleEnd)) width -= spacing;
             bool addEllipsis = false;
             // The last line shown: lines were dropped after it, or (no wrap) it overflows.
             const bool lastShown = maxLines > 0 && out.lineCount == maxLines - 1;
@@ -157,13 +164,13 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
                 width = 0;
                 for (std::size_t k = 0; k < keep; ++k) width += line[k].advance;
                 if (addEllipsis) width += ellipsisWidth;
-                else if (keep > 0) width -= spacing;
+                else if (p.endsSpaced(ln.first, ln.first + keep)) width -= spacing;
             } else if (keepBlanks) {
                 width = 0;
                 for (std::size_t c = ln.first; c < ln.last; ++c) width += p.cs[c].advance;
-                if (keep > 0 && !p.cs[ln.last - 1].tab) width -= spacing;
+                if (p.endsSpaced(ln.first, ln.last)) width -= spacing;
             } else {
-                while (keep > 0 && p.cs[ln.first + keep - 1].space) --keep;  // invisible trailing spaces
+                keep = visibleEnd - ln.first;  // without the invisible trailing spaces
             }
             const std::size_t keepEnd = ln.first + keep;
             // The byte after the kept text: that of the first cluster dropped, if any.
@@ -181,20 +188,21 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
                     x += g.advance;
                 }
             };
-            const float ellipsisGap = keep > 0 ? spacing : 0.0f;
+            const float ellipsisGap = p.endsSpaced(ln.first, keepEnd) ? spacing : 0.0f;
             float pen = 0;
             if (addEllipsis && rtl) {
                 placeEllipsis(0);
                 pen = ellipsisWidth + ellipsisGap;
             }
             std::size_t lastTab = SIZE_MAX;
-            std::size_t prevCluster = SIZE_MAX;
+            std::size_t prevCluster = SIZE_MAX;  // the last one with width
             for (std::size_t i : lineGlyphs[l]) {
                 const std::size_t c = p.clusterOfGlyph[i];
                 if (c >= keepEnd) continue;
-                if (prevCluster != SIZE_MAX && c != prevCluster && spacedApart(p.cs[prevCluster].tab, p.cs[c].tab, rtl))
-                    pen += spacing;
-                prevCluster = c;
+                if (c != prevCluster && p.hasWidth(c)) {
+                    if (prevCluster != SIZE_MAX && spacedApart(p.cs[prevCluster].tab, p.cs[c].tab, rtl)) pen += spacing;
+                    prevCluster = c;
+                }
                 const auto& g = glyphs[i];
                 out.glyphs.push_back({g.chainIndex, g.glyph, g.cluster, pen + g.dx, baseline, g.dy});
                 pen += g.advance;

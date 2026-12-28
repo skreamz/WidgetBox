@@ -207,8 +207,11 @@ float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops,
         --first;
     }
     if (first == end) return 0;
-    // The spacing after the text belongs to its last cluster, whose glyphs are what starts the quads.
-    const float spacing = first > 0 && std::isfinite(opts.letterSpacing)
+    // The spacing after the text belongs to its last cluster with width, whose glyphs are what starts the
+    // quads.
+    bool any = false;
+    for (std::size_t i = first; i > 0 && !any; --i) any = stops[i - 1].x != stops[i].before;
+    const float spacing = any && std::isfinite(opts.letterSpacing)
                               ? std::clamp(opts.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing)
                               : 0.0f;
     return stops[first].x + spacing;

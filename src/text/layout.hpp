@@ -30,10 +30,10 @@ struct TextLayoutPx {
     int linePitch = 0;  // whole px from one line's top to the next's: metrics.lineHeight unless scaled
 };
 
-// The TextOptions extras, in px. `spacingPx` goes after each cluster but the last on a line (a tab
-// still advances to its stop; NaN or an infinity is 0). `lineMult` > 0 scales the line pitch,
-// rounded to whole px (at least 1), with the difference from the font's line height split above and
-// below each line (the extra above rounded down). `maxLines` > 0 stops after that many lines.
+// The TextOptions extras, in px. `spacingPx` goes after each cluster that has a width of its own but the
+// last such one on a line (a tab still advances to its stop; NaN or an infinity is 0). `lineMult` > 0
+// scales the line pitch, rounded to whole px (at least 1), with the difference from the font's line
+// height split above and below each line (the extra above rounded down). `maxLines` > 0 stops after that many lines.
 // `order` is how each paragraph finds its direction. `words`, or null, finds where lines may break in
 // Thai and the like.
 struct LayoutExtras {

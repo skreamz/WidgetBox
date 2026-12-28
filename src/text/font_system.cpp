@@ -448,39 +448,44 @@ std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, const detail::Shap
     // it, so that the boxes of a line touch. First from left to right, then in logical (byte) order.
     struct Span {
         std::uint32_t byte;
-        float left, advance;
+        float pen, left, advance;
         bool rtl;
         float lo, hi;
     };
+    const std::vector<float> pens = detail::spacedPens(shaped, utf8, spacing);
     std::vector<Span> spans;
     spans.reserve(glyphs.size());
-    float pen = 0;
-    for (const auto& g : glyphs) {
-        if (!spans.empty() && spans.back().byte == g.cluster) {
-            Span& sp = spans.back();
-            sp.left = std::min(sp.left, pen);
-            sp.advance += g.advance;
-            sp.hi = sp.left + sp.advance;
-            pen += g.advance;
-            continue;
-        }
-        if (spans.empty()) {
-            spans.push_back({g.cluster, pen, g.advance, g.rtl, pen, pen + g.advance});
+    for (std::size_t i = 0; i < glyphs.size(); ++i) {
+        const auto& g = glyphs[i];
+        if (spans.empty() || spans.back().byte != g.cluster)
+            spans.push_back({g.cluster, pens[i], pens[i], 0, g.rtl, pens[i], pens[i]});
+        Span& sp = spans.back();
+        sp.left = std::min(sp.left, pens[i]);
+        sp.advance += g.advance;
+        sp.hi = sp.left + sp.advance;
+    }
+    // The spacing belongs to the cluster it follows in reading order. Where the direction changes, that
+    // is the order of the paragraph. What has no width stands between the boxes of its neighbours.
+    std::size_t prev = spans.size();  // the last span with width
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        Span& sp = spans[i];
+        float edge = prev < spans.size() ? spans[prev].hi : sp.pen;
+        if (sp.advance != 0 || utf8[sp.byte] == '\t') {
+            if (prev < spans.size()) {
+                const bool toLeft = spans[prev].rtl == sp.rtl ? !sp.rtl : !shaped.rtl;
+                if (toLeft) edge = sp.pen;
+                spans[prev].hi = edge;
+                for (std::size_t k = prev + 1; k < i; ++k) spans[k].left = spans[k].lo = spans[k].hi = edge;
+            }
+            sp.lo = edge;
+            prev = i;
         } else {
-            Span& prev = spans.back();
-            if (detail::spacedApart(utf8[prev.byte] == '\t', utf8[g.cluster] == '\t', shaped.rtl)) pen += spacing;
-            // The spacing belongs to the cluster it follows in reading order. Where the direction
-            // changes, that is the order of the paragraph.
-            const bool toLeft = prev.rtl == g.rtl ? !g.rtl : !shaped.rtl;
-            const float edge = toLeft ? pen : prev.hi;
-            prev.hi = edge;
-            spans.push_back({g.cluster, pen, g.advance, g.rtl, edge, pen + g.advance});
+            sp.left = sp.lo = sp.hi = edge;
         }
-        pen += g.advance;
     }
     if (!shaped.levels.runs.empty()) std::ranges::stable_sort(spans, {}, &Span::byte);
     if (spans.front().byte != 0)  // HarfBuzz starts at 0
-        spans.insert(spans.begin(), {0, 0, 0, spans.front().rtl, 0, 0});
+        spans.insert(spans.begin(), {0, 0, 0, 0, spans.front().rtl, 0, 0});
 
     wb::detail::CharacterStarts starts(utf8);
     std::vector<CaretStop> out;
@@ -569,18 +574,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
                 detail::spaceTabs(s.shaped, text, sp, detail::tabStepPx(s.pick.chain, s.px));
         }
         const auto& glyphs = s.shaped.glyphs;
-        float pen = 0;
-        std::uint32_t prev = UINT32_MAX;
-        s.pens.reserve(glyphs.size());
-        for (const auto& g : glyphs) {
-            // The spacing between clusters, as caretStopsFor places it.
-            if (prev != UINT32_MAX && g.cluster != prev &&
-                detail::spacedApart(text[prev] == '\t', text[g.cluster] == '\t', s.shaped.rtl))
-                pen += sp;
-            prev = g.cluster;
-            s.pens.push_back(pen);
-            pen += g.advance;
-        }
+        s.pens = detail::spacedPens(s.shaped, text, sp);
         std::vector<std::uint32_t> starts;
         starts.reserve(glyphs.size());
         for (const auto& g : glyphs) starts.push_back(g.cluster);

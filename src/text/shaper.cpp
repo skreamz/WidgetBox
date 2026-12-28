@@ -349,11 +349,33 @@ void spaceTabs(ShapedParagraph& p, std::string_view text, float spacing, float s
     std::vector<float> shaped(line.size());
     for (std::size_t c = 0; c < line.size(); ++c) {
         shaped[c] = line[c].advance;
-        if (!line[c].tab) line[c].advance += spacing;
+        if (!line[c].tab && shaped[c] != 0) line[c].advance += spacing;
     }
     wb::detail::setTabAdvances(line, step);
     for (std::size_t c = 0; c < line.size(); ++c)
         if (line[c].tab) p.glyphs[firstGlyph[c]].advance += line[c].advance - shaped[c];
+}
+
+std::vector<float> spacedPens(const ShapedParagraph& p, std::string_view text, float spacing) {
+    std::vector<float> pens;
+    pens.reserve(p.glyphs.size());
+    float pen = 0;
+    std::uint32_t prev = UINT32_MAX;  // the last cluster with width
+    for (std::size_t i = 0; i < p.glyphs.size();) {
+        const std::uint32_t c = p.glyphs[i].cluster;
+        std::size_t end = i;
+        float own = 0;
+        for (; end < p.glyphs.size() && p.glyphs[end].cluster == c; ++end) own += p.glyphs[end].advance;
+        if (own != 0 || text[c] == '\t') {
+            if (prev != UINT32_MAX && spacedApart(text[prev] == '\t', text[c] == '\t', p.rtl)) pen += spacing;
+            prev = c;
+        }
+        for (; i < end; ++i) {
+            pens.push_back(pen);
+            pen += p.glyphs[i].advance;
+        }
+    }
+    return pens;
 }
 
 float tabStepPx(std::span<Face* const> chain, float px) {

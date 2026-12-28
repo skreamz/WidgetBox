@@ -68,15 +68,20 @@ void lineOrder(const ShapedParagraph& p, std::string_view paragraph, std::size_t
                std::vector<std::size_t>& out);
 
 // Letter spacing moves the pen but not the tab stops: gives every tab of `p`, all of `text` shaped as
-// one line, the advance that ends it at its stop with `spacing` px after each cluster before it.
+// one line, the advance that ends it at its stop with `spacing` px after each cluster with width before it.
 // shapeParagraph measures tabs without any. `step` is tabStepPx.
 void spaceTabs(ShapedParagraph& p, std::string_view text, float spacing, float step);
 
 // Whether letter spacing goes between two clusters that stand side by side: after each cluster in
-// reading order but a tab, which ends at its stop. A tab stands in the paragraph's direction.
+// reading order but a tab, which ends at its stop. A tab stands in the paragraph's direction. A cluster
+// without a width of its own (a direction mark, say) has no part in it: the ones around it count.
 inline bool spacedApart(bool leftIsTab, bool rightIsTab, bool rtlParagraph) {
     return rtlParagraph ? !rightIsTab : !leftIsTab;
 }
+
+// Each glyph's pen x with `spacing` px between the clusters of `p`, all of `text` shaped as one line.
+// A cluster without width stands before the spacing.
+std::vector<float> spacedPens(const ShapedParagraph& p, std::string_view text, float spacing);
 
 // The tab stop interval at `px`: four times the space advance of the first face in `chain` that
 // has a space glyph, or 0 if none has one.

@@ -312,7 +312,7 @@ TEST_CASE("rich bidi: one run is laid out as plain text") {
         o.wrap = rng() % 2 == 0;
         o.elide = !o.wrap;
         o.maxLines = static_cast<int>(rng() % 3);
-        o.letterSpacing = static_cast<float>(rng() % 3);
+        o.letterSpacing = static_cast<float>(rng() % 4) - 1;
         o.direction = static_cast<TextDirection>(rng() % 3);
         CAPTURE(s);
         CAPTURE(o.maxWidth);
@@ -321,6 +321,50 @@ TEST_CASE("rich bidi: one run is laid out as plain text") {
         CAPTURE(o.letterSpacing);
         CAPTURE(static_cast<int>(o.direction));
         checkSamePlaces(f.rich(Runs{}.add(s), o), f.plain(s, o));
+    }
+}
+
+TEST_CASE("rich bidi: a run of what has no width gets no letter spacing") {
+    Fonts f;
+    for (const float spacing : {3.0f, -1.0f})
+        for (const TextDirection d : {TextDirection::LeftToRight, TextDirection::RightToLeft})
+            for (const bool wrap : {false, true}) {
+                CAPTURE(spacing);
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(wrap);
+                TextOptions o{.letterSpacing = spacing, .direction = d};
+                if (wrap) {
+                    o.maxWidth = 40;
+                    o.wrap = true;
+                }
+                const Runs bare = Runs{}.line("ab").line("cd ").item({8, 8}).line("AB").line("CD");
+                // Neither changes the order: a non-joiner, and the end of an isolate that never began.
+                for (const char* mark : {"\u200C", "\u2069"}) {
+                    Runs marked;
+                    marked.add(mark).line("ab").add(mark).line("cd ").item({8, 8}).add(mark).line("AB");
+                    marked.add(mark).add(mark).line("CD").add(mark);
+                    for (const bool own : {true, false}) {
+                        CAPTURE(own);
+                        const GlyphRun a = own ? f.rich(marked, o) : f.base(marked, o),
+                                       b = own ? f.rich(bare, o) : f.base(bare, o);
+                        CHECK(a.size.w == b.size.w);
+                        CHECK(a.lineCount == b.lineCount);
+                        REQUIRE(a.dst.size() == b.dst.size());
+                        for (std::size_t i = 0; i < a.dst.size(); ++i)
+                            CHECK(std::fabs(a.dst[i].x - b.dst[i].x) <= 1.01f);
+                        REQUIRE(a.inlineBoxes.size() == 1);
+                        CHECK(a.inlineBoxes[0].rect.x == doctest::Approx(b.inlineBoxes[0].rect.x));
+                    }
+                }
+            }
+    // The tab before a mark ends at its stop, and so does the underline.
+    const float stop = f.fs.caretStops("\t", "Inter", 16, 1).back().x;
+    for (const float spacing : {0.0f, 3.0f}) {
+        const Runs tab = Runs{}.line("i\t\u200C");
+        for (const GlyphRun& g : {f.rich(tab, {.letterSpacing = spacing}), f.base(tab, {.letterSpacing = spacing})}) {
+            REQUIRE(g.underlines.size() == 1);
+            CHECK(g.underlines[0].rect.w == doctest::Approx(stop));
+        }
     }
 }
 
@@ -369,8 +413,7 @@ TEST_CASE("rich bidi: the default backend agrees with FontSystem on random mixes
         o.wrap = rng() % 2 == 0;
         o.elide = rng() % 2 == 0;
         o.maxLines = static_cast<int>(rng() % 3);
-        // The default backend cannot see a direction mark, which has a letter spacing of its own.
-        if (r.all.find('\xE2') == std::string::npos) o.letterSpacing = static_cast<float>(rng() % 4) * 1.5f - 1.5f;
+        o.letterSpacing = static_cast<float>(rng() % 4) * 1.5f - 1.5f;
         o.align = static_cast<wb::Align>(rng() % 3);
         o.direction = static_cast<TextDirection>(rng() % 3);
         const float scale = rng() % 2 == 0 ? 1.0f : 1.5f;

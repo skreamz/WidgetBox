@@ -62,7 +62,9 @@ struct TextOptions {
     /// at a line's end take no room.
     bool wrap = false;
     bool elide = false;
-    /// Layout units added after each cluster but the last on a line (negative tightens). A tab
+    /// Layout units added after each cluster but the last on a line (negative tightens). A cluster
+    /// without a width of its own (a direction mark, a joiner on its own) gets none and is passed over:
+    /// the spacing goes between the ones around it. A mark on a letter is part of its cluster. A tab
     /// still advances to its tab stop. Wrapping and eliding fit the spaced text, caret stops
     /// include it, and text laid out at its own measured width still fits. NaN or an infinity
     /// counts as 0, and other values are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing]. When
@@ -287,9 +289,9 @@ public:
     /// tab's run and not of its line. A line break in any run starts a new line, each line is placed by
     /// `opts.align` in the widest line's width, and `opts.maxLines` and `opts.elide` end the last line
     /// shown with an ellipsis (in the font of that line's last text run) as shapeFor does.
-    /// letterSpacing goes after every cluster and every item but the last on a line. A line is as tall
-    /// as its tallest run (each run's line height, times opts.lineHeight when set, with the extra split
-    /// above and below as shapeFor does), its items (which sit on the baseline) and its ellipsis.
+    /// letterSpacing goes after every cluster with width and every item but the last on a line. A line
+    /// is as tall as its tallest run (each run's line height, times opts.lineHeight when set, with the
+    /// extra split above and below as shapeFor does), its items (which sit on the baseline) and its ellipsis.
     /// Clusters are byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis
     /// cuts, only between glyph clusters, never inside a ligature. Each line is in reading order, as
     /// shapeFor orders the same text in one run: `opts.direction`, and with Auto the first letter that

@@ -30,7 +30,7 @@ public:
     /// The run's font metrics, in layout units.
     virtual FontMetrics metrics(const TextRun& run) = 0;
     /// Caret stops of the piece (bytes relative to its text, x in layout units), letter spacing
-    /// `spacing` between clusters, as FontProvider::caretStopsFor gives them for a single run, but
+    /// `spacing` between clusters with width, as FontProvider::caretStopsFor gives them for a single run, but
     /// only those at cluster boundaries (clusterStops): the units lines break between and an
     /// ellipsis cuts at. Every `before` is set and equals `x`, and all have the same `rtl`: the way the
     /// clusters follow each other, which is the piece's unless the provider places it otherwise.
