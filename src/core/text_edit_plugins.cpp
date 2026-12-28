@@ -1,6 +1,7 @@
 // TextEdit's input plug-ins and its public edit API (see "Input plug-ins" in text_edit.hpp).
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -185,6 +186,11 @@ std::vector<TextRange> TextEdit::applyEdits(std::vector<TextReplace> edits, std:
     options.merge = d.eventMerge(merge);
     options.selectionsBefore = d.sels;
     std::vector<TextRange> inserted;
+    d.editTrace.clear();
+    d.removedRows.clear();
+    for (const TextReplace& r : edits)
+        if (r.text.empty() && r.range.start != r.range.end)
+            d.prepareRemoval(std::min(r.range.start, r.range.end).line);
     {
         // The selections follow the changes in one pass at the end (also when a handler's
         // exception unwinds it); an edit by code leaves a caret at an insertion point before it.
@@ -208,14 +214,17 @@ std::vector<TextRange> TextEdit::applyEdits(std::vector<TextReplace> edits, std:
     }
     if (d.doc->revision() == revision) return inserted;
     d.noteRecorded();
-    if (!selectionsAfter.empty()) {
+    std::vector<std::uint8_t> sides;
+    if (selectionsAfter.empty()) {
+        sides = d.trailing;
+    } else {
         d.abandonComposition();
         d.selQueue.clear();
         d.primary = std::min(d.primary, selectionsAfter.size() - 1);
         d.sels = std::move(selectionsAfter);
     }
     d.sticky.assign(d.sels.size(), Impl::kUnset);
-    d.trailing.assign(d.sels.size(), 0);
+    d.sidesAfterEdit(sides);
     d.normalize();
     d.doc->setUndoSelectionsAfter(d.sels);
     if (inEvent) {

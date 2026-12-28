@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "caret_moves.hpp"
 #include "input_gate.hpp"
 #include "text_drag.hpp"
 #include "touch_selection.hpp"
@@ -312,8 +313,10 @@ struct StyleRun {
 // its row is placed: it advances from the row's start). flags[k] describes the cluster that
 // starts at stop k: kBlank (detail::isBlank: it may hang past the row's edge), kBreak (a row may
 // start at it, detail::lineBreaks) and kJoined (it continues the character before it, so no row ever
-// starts at it). `hash` (of its bytes and its family) lets an
-// edited line keep the chunks whose bytes did not change. `family` is the span font family it is
+// starts at it). `hash` (of its bytes, its family and its direction) lets an
+// edited line keep the chunks whose bytes did not change. In a mixed line (LineLayout::mixed) a chunk has one
+// level: it is measured and shaped as a piece of one direction (TextOptions::singleRun), so its stops only
+// rise, or only fall when `rtl`. `family` is the span font family it is
 // measured and shaped in (0: the TextEdit's own; see FamilyRun).
 // The breaks also depend on `entry`, what the rules remember of the line before the chunk, and on the
 // bytes up to reach() after it: only while those are the same too are they kept.
@@ -330,6 +333,7 @@ struct Chunk {
     bool breakAfter = false;     // a row may start at `end`
     bool midCharacter = false;   // it starts inside a character too long for one chunk
     bool tab = false;
+    bool rtl = false;            // its level is odd
 
     std::size_t reach() const { return exit.wordBytes > 0 ? kMaxWordBytes : kLineBreakReach; }
 };
@@ -339,6 +343,11 @@ struct Chunk {
 // its row, and a stop's x in it is the chunk's x minus `base` (the smallest x among its stops).
 // `run` is shaped when the segment is first painted (null before, and always for a tab), under
 // the provider's `atlasGeneration`.
+//
+// In a mixed line a segment also has one direction on screen, `rtl`: its chunk's, but for blanks at a row's
+// end or before a tab, which stand in the paragraph's (UAX #9, L1). Its box is [x, x + width) with the letter
+// spacing that belongs to it, so that a row's boxes touch: `inset` of it before the text in reading order.
+// `glyphX` is where the run starts in the box.
 struct Segment {
     std::size_t begin = 0, end = 0;
     float x = 0;
@@ -349,7 +358,15 @@ struct Segment {
     std::shared_ptr<const GlyphRun> run;
     std::uint64_t atlasGeneration = 0;
     bool tab = false;
+    bool mixed = false, rtl = false;
+    float inset = 0, glyphX = 0;
 };
+
+// A caret's side (TextEdit::Impl::trailing): CaretPlace::after, told apart by what may set it. On a plain
+// line a caret at a row's break is at the start of the later row, or with kRowEnd at the end of the earlier
+// one. On a mixed line kRowEnd and kAfter are the same: at the far edge of the cluster that ends there.
+// kAfter says nothing on a plain line, so an edit can set it before the line is laid out.
+inline constexpr std::uint8_t kBefore = 0, kRowEnd = 1, kAfter = 2;
 
 // A laid-out line: its chunks, and their segments in byte order (rows ascending), its row
 // count and its widest row.
@@ -357,6 +374,11 @@ struct LineLayout {
     static constexpr std::size_t kClean = std::numeric_limits<std::size_t>::max();
     std::vector<Chunk> chunks;
     std::vector<Segment> segments;
+    // The line's directions; no runs for a plain line (see mixed).
+    BidiParagraph bidi;
+    // A mixed line's segments row by row in the order they are shown, left to right: a row's are at the
+    // places its segments have in `segments`. Empty for a plain line, whose segments are shown in byte order.
+    std::vector<std::uint32_t> visual;
     // Per row: the end of the bytes wrapping read to place it (the overflowing cluster's end, or
     // SIZE_MAX when it read to the line's end), and the widest row so far. A re-layout keeps the rows that read only
     // unchanged chunks.
@@ -373,17 +395,31 @@ struct LineLayout {
     // The first column an edit changed since the layout was made (kClean: unchanged). The line
     // is laid out again at its next use, keeping the chunks whose bytes are unchanged.
     std::size_t dirtyFrom = kClean;
+    // Whether an edit since then may have made a plain line mixed: only new text, or another line joined to it, can.
+    bool mayMix = false;
+
+    // Up to where an edited line's text is known to need no direction work.
+    std::size_t plainTo() const { return mixed() ? 0 : mayMix ? dirtyFrom : kClean; }
+    // Whether the line holds right-to-left text or direction marks, or reads right to left: where its text
+    // stands is not where its bytes are. Every other line is plain.
+    bool mixed() const { return !bidi.runs.empty(); }
+    // Whether its paragraph reads right to left (also of an empty line).
+    bool rtl() const { return bidi.base == 1; }
+    // The i-th segment as shown, counted through all rows.
+    const Segment& shown(std::size_t i) const { return segments[mixed() ? visual[i] : i]; }
+    Segment& shown(std::size_t i) { return segments[mixed() ? visual[i] : i]; }
 };
 
-// A segment's shaped run kept across a re-layout of its line: keyed by its chunk's hash and its
-// stops' bytes in that chunk.
+// A segment's shaped run kept across a re-layout of its line: keyed by its chunk's hash, its
+// stops' bytes in that chunk and its direction.
 struct SavedRun {
     std::uint64_t hash = 0;
     std::uint32_t a = 0, b = 0;
+    bool rtl = false;
     std::shared_ptr<const GlyphRun> run;
     std::uint64_t atlasGeneration = 0;
 };
-using RunCache = std::unordered_multimap<std::uint64_t, SavedRun>;
+using RunCache = std::unordered_map<std::uint64_t, SavedRun>;
 
 }  // namespace wb::detail
 
@@ -406,12 +442,13 @@ struct TextEdit::Impl {
     // Selections (sorted, never overlapping, at least one) with each one's sticky x (NaN: none).
     std::vector<TextSelection> sels{TextSelection{}};
     std::vector<float> sticky{kUnset};
-    // Each selection's caret affinity: 1 when its caret sits at a wrapped row's break byte but is
-    // drawn (and moves) at the end of the earlier row (End, a click past a row's end, Up/Down to
-    // a row's end). Every other move or edit clears it.
-    std::vector<std::uint8_t> trailing{0};
+    // The side of its byte each selection's caret stands on (detail::kBefore, kRowEnd, kAfter). kRowEnd: at
+    // a wrapped row's break byte but drawn (and moving) at the end of the earlier row (End, a click past a
+    // row's end, Up/Down to a row's end); every other move or edit clears it. kAfter: where the direction
+    // changes, with the text before the caret (a move, a click, typing).
+    std::vector<std::uint8_t> trailing{detail::kBefore};
     // What a moveCarets callback sets for the caret it returns.
-    bool nextTrailing = false;
+    std::uint8_t nextTrailing = detail::kBefore;
     std::size_t primary = 0;
     // True while this view applies its own edit (a caret at the insertion point moves past it).
     bool editing = false;
@@ -427,6 +464,33 @@ struct TextEdit::Impl {
         bool after = false;  // a caret at its insertion point moves past the text (`editing`)
     };
     std::vector<SelChange> selQueue;
+
+    // What this view's own edit (while batchSels) did, for the sides its carets take after it
+    // (sidesAfterEdit). The changes come from the last to the first; one out of that order starts anew.
+    struct EditTrace {
+        static constexpr std::size_t kNoRow = static_cast<std::size_t>(-1);
+        TextPosition start, end, afterEnd;  // the replaced range, and where the new text ends
+        std::size_t row = kNoRow;           // the row in removedRows it removed `span` from
+        detail::ByteSpan span;
+    };
+    std::vector<EditTrace> editTrace;
+    // A row of a mixed line before the edit: its stops from its first byte and its left edge on, and as
+    // much of its text as was removed. Nothing is known of it once text came in (`changed`).
+    struct RemovedRow {
+        const detail::LineLayout* line = nullptr;
+        std::uint32_t row = 0;
+        bool changed = false;
+        std::vector<CaretStop> stops;
+        std::string text;
+    };
+    std::vector<RemovedRow> removedRows;
+    // Notes a change before the layouts follow it.
+    void traceEdit(const TextChange& c);
+    // Sets each caret's side after an edit: with the text that came in before it, or where the removed text
+    // would show, typed again; else as it was in `before` (empty: kBefore).
+    void sidesAfterEdit(std::span<const std::uint8_t> before);
+    // Before text is removed from `line`: lays it out if it is mixed.
+    void prepareRemoval(std::size_t line);
 
     bool readOnly = false;
     // The edit gate's rules (TextEdit::setMaxLength, setInputFilter, setValidator).
@@ -454,6 +518,7 @@ struct TextEdit::Impl {
     std::size_t minLines = 3, maxLines = 3;
     WrapMode wrap = WrapMode::Off;
     int tabWidth = 4;
+    TextDirection direction = TextDirection::Auto;
 
     // ---- layout (text_edit_layout.cpp) ----
     detail::RowMap rows;
@@ -466,7 +531,8 @@ struct TextEdit::Impl {
     // preedit.
     struct Reveal {
         TextPosition pos;
-        bool trailing = false, preedit = false;
+        std::uint8_t trailing = detail::kBefore;
+        bool preedit = false;
         RevealAlign align = RevealAlign::Nearest;
         bool animate = false;  // revealPosition's: smooth scrolling may animate it
     };
@@ -514,7 +580,10 @@ struct TextEdit::Impl {
     float keySpacing = 0, keyLineHeight = 0;  // the style's letter spacing and line height, cleaned
     float keySize = 0, keyScale = 0;
     int keyTab = 0;
+    TextDirection keyDirection = TextDirection::Auto;
     float spaceAdvance = -1;  // lazily measured; < 0: not yet
+    float spacingGap = kUnset;  // the letter spacing as the provider applies it (NaN: not yet measured)
+    std::optional<bool> directionKnown;  // whether the provider tells directions (unset: not yet asked)
     std::string lineBuf;      // scratch
     // A window of one line's bytes for word movement, Home and double clicks, so they never copy a
     // whole (possibly megabyte) line. Dropped by every document change.
@@ -556,6 +625,7 @@ struct TextEdit::Impl {
     TextRange dragRange;
     std::weak_ptr<TextDocument> dragDoc;
     std::optional<TextPosition> dropAt;
+    std::uint8_t dropSide = detail::kBefore;
     bool dropEnabled = true;
     // Starts the drag of the primary selection from the armed press (false: the session refused).
     bool startTextDrag(const PointerEvent& p);
@@ -637,7 +707,7 @@ struct TextEdit::Impl {
     // (sorted and valid) in one linear pass, keeping `primary` on its selection.
     void mergeSorted(std::size_t from = 0, std::size_t to = static_cast<std::size_t>(-1));
     // Replaces the selections (abandoning a composition, ending the undo run unless `keepRun`);
-    // `trail` is each one's caret affinity (empty: none).
+    // `trail` is each one's caret side (empty: kBefore).
     void setAll(std::vector<TextSelection> s, std::size_t prim, std::vector<std::uint8_t> trail = {},
                 bool keepRun = false);
     // setAll with one selection, reusing the vectors' capacity (no allocation in steady state).
@@ -660,13 +730,46 @@ struct TextEdit::Impl {
     TextPosition wordLeft(TextPosition p);
     TextPosition wordRight(TextPosition p);
     TextPosition home(TextPosition p);
+    // Where Left or Right (`word`: with Primary) takes selection i's caret, setting nextTrailing: by the text
+    // on a plain line, on a mixed one over what is shown there. At a row's edge it goes on in the next row
+    // when the paragraph ends on that side, else in the one before; each press crosses one cluster (or word)
+    // or one line break.
+    TextPosition stepOver(std::size_t i, bool right, bool word);
+    // Where Left or Right collapses selection i to: its start or end, on a mixed line its edge on that side.
+    TextPosition collapseTo(std::size_t i, bool right);
+    // The start (forward) or the end of a line that a caret comes to over a line break, as shown.
+    TextPosition enterLine(TextPosition p, bool forward);
+    // Whether the word (or the blanks) that a word move crossed up to `to`, the row's edge, goes on in the
+    // next row on the way.
+    bool wordGoesOn(std::size_t line, std::uint32_t row, detail::CaretPlace to, bool right, bool forward);
+    // Whether a line is plain (LineLayout::mixed), without laying it out.
+    bool plainLine(std::size_t line);
+    // One row's stops, as one row of caret_moves.hpp, bytes and x as in its line. The row asked for last is
+    // kept, for many carets on it: forgotten by forgetRow.
+    struct RowStops {
+        const detail::LineLayout* line = nullptr;
+        std::uint32_t row = 0;
+        bool mixed = false;  // detail::isMixed
+        std::vector<CaretStop> stops;
+        std::size_t textLine = static_cast<std::size_t>(-1);
+        std::string text;  // textLine's
+    };
+    RowStops rowScratch;
+    const RowStops& rowStops(const detail::LineLayout& L, std::uint32_t row);
+    // The whole text of a line, kept as the stops are.
+    std::string_view rowText(std::size_t line);
+    void forgetRow() {
+        rowScratch.line = nullptr;
+        rowScratch.textLine = static_cast<std::size_t>(-1);
+    }
     TextSelection wordAt(TextPosition p);
     TextSelection lineAt(std::size_t line) const;
     // What copy and cut put on the clipboard (see Copied), written into `out` in place.
     void collectCopy(Copied& out) const;
     void endDrag();
-    // Extends the drag's selection to `at` by the drag's unit (beside dragBase).
-    void dragTo(TextPosition at, bool trailing = false);
+    // Extends the drag's selection to `at` by the drag's unit (beside dragBase); by words, to the one at
+    // `word`.
+    void dragTo(TextPosition at, std::uint8_t side, TextPosition word);
     // Follows the pointer at a window point: dragTo, or columnTo in a column drag.
     void dragAt(Vec2 windowPoint);
     // A column selection from the press's row and x to the row and x of a window point: one
@@ -893,21 +996,27 @@ struct TextEdit::Impl {
     // with their looks.
     void collectDecorations(std::size_t firstLine, std::size_t lastLine, std::vector<ShownLayer>& out);
     // Paints the decorations of `kind` among `shown` on one row (`sub` of `line`, laid out as L,
-    // its top at y) that meet the shown columns [cols.first, cols.second] (the row's columns in
+    // its top at y) that meet one of the shown columns [first, second] of `cols` (the row's columns in
     // view).
     void paintDecorations(Painter& p, std::span<const ShownLayer> shown, DecorationKind kind, std::size_t line,
                           const detail::LineLayout& L, std::uint32_t sub, float y,
-                          std::pair<std::size_t, std::size_t> cols, std::vector<Rect>& scratch);
+                          std::span<const std::pair<std::size_t, std::size_t>> cols, std::vector<Rect>& scratch);
     // The rects of the columns [from, to) (as shown) on row `sub` of L at y, one per run of
-    // touching segments; an empty range covers the cluster at `from`, or 4 units at the line's end.
+    // touching segments, on a mixed line only of those in view (shownSegments); an empty range covers the
+    // cluster at `from`, or 4 units at the line's end (on a mixed line, right of the row).
     // `lineBreak` adds the line-break cell (one space advance past the line's last row), as the
     // selection shows it.
     void columnRects(const detail::LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
                      std::vector<Rect>& out, bool lineBreak = false);
     // The shown columns of row `sub` of L whose clusters are in the text box (all of them on the
-    // composing line; the row's end when no segment of the row is in view).
-    std::pair<std::size_t, std::size_t> columnsInView(std::size_t line, const detail::LineLayout& L,
-                                                     std::uint32_t sub);
+    // composing line; the row's end when no segment of the row is in view): one range, on a mixed line as
+    // many as there are, ascending. Valid until the next call.
+    std::span<const std::pair<std::size_t, std::size_t>> columnsInView(std::size_t line, const detail::LineLayout& L,
+                                                                       std::uint32_t sub);
+    std::vector<std::pair<std::size_t, std::size_t>> viewColumns;
+    // The segments [first, last) of row `sub` as shown (LineLayout::shown) that painting has to look at: all
+    // of a plain line's, a mixed line's in view, and a line height beside it.
+    std::pair<std::size_t, std::size_t> shownSegments(const detail::LineLayout& L, std::uint32_t sub) const;
 
     // ---- gutters (text_edit_gutter.cpp) ----
     struct GutterEntry {
@@ -1059,7 +1168,7 @@ struct TextEdit::Impl {
     struct TrackedPopup {
         Popup* popup = nullptr;
         TextPosition pos;
-        bool trailing = false;
+        std::uint8_t trailing = detail::kBefore;
         bool lost = false;
         std::optional<Rect> placed;
         ScopedConnection closedConn, goneConn;
@@ -1287,7 +1396,16 @@ struct TextEdit::Impl {
     void layoutRows(std::pair<std::size_t, std::size_t> r);
     void trimCache();
     void adjustLayouts(const TextChange& c);
-    std::vector<CaretStop> measureStops(std::string_view text, std::uint16_t family = 0);
+    // `rtl`: a piece of a mixed line, all of it in that direction.
+    std::vector<CaretStop> measureStops(std::string_view text, std::uint16_t family = 0,
+                                        std::optional<bool> rtl = std::nullopt);
+    // The directions of a line's text: none (no runs, reading left to right) for a plain line, also where the
+    // provider tells no directions. The only caller of resolveBidi. `plainTo`: the text before it is known to
+    // need none.
+    detail::BidiParagraph lineLevels(std::string_view s, std::size_t plainTo = 0);
+    bool knowsDirection();
+    // The room letterSpacing takes between two clusters of a mixed line.
+    float letterGap();
     // The family name a chunk is measured and shaped in.
     const std::string& familyName(std::uint16_t family) const;
     // The font a chunk is measured and shaped in: face `family`'s family, weight and italic, each
@@ -1295,7 +1413,7 @@ struct TextEdit::Impl {
     FontKey keyFont(std::uint16_t family = 0) const;
     // The options a chunk is measured and shaped with: the TextEdit's letter spacing and line
     // height (as of the last syncKey).
-    TextOptions keyOptions() const;
+    TextOptions keyOptions(std::optional<bool> rtl = std::nullopt) const;
     // keyOptions() without the letter spacing: the gutter's numbers and the fold marker sit in the
     // rows' line pitch but are not spaced.
     TextOptions pitchOptions() const;
@@ -1308,15 +1426,21 @@ struct TextEdit::Impl {
     void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old,
                     std::span<const detail::FamilyRun> fams = {});
     // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs; it
-    // continues after the segments (and rows) L already holds, a prefix kept by fillLayout.
-    void wrapLayout(detail::LineLayout& L, float width, const detail::RunCache* runs);
+    // continues after the segments (and rows) L already holds, a prefix kept by fillLayout. `s`, the line's
+    // text, is read for a mixed line only.
+    void wrapLayout(detail::LineLayout& L, std::string_view s, float width, const detail::RunCache* runs);
+    // Puts the segments of L's last row, from `lo` on, where a mixed line shows them, splitting them where
+    // the row's directions do. Returns the row's right edge.
+    float orderRow(detail::LineLayout& L, std::string_view s, std::size_t lo, float width);
     // wrapLayout at `width` (NaN: the current wrapWidth()), keeping L's own runs.
-    void rewrap(detail::LineLayout& L, float width = kUnset);
+    void rewrap(detail::LineLayout& L, std::string_view s, float width = kUnset);
 
     // ---- the composition as shown (text_edit_layout.cpp) ----
     // The primary selection's start line, and the columns [a, b) of it the preedit replaces.
     std::size_t composeLineIndex() const;
     std::pair<std::size_t, std::size_t> composeSpan() const;
+    // The side of the caret in the preedit: with the text composed before it.
+    std::uint8_t composeSide() const { return preeditCursor > 0 ? detail::kAfter : detail::kBefore; }
     bool composeOn(std::size_t line) const { return !preedit.empty() && line == composeLineIndex(); }
     // The composing line's layout (built on first use).
     detail::LineLayout& composeLayout();
@@ -1335,11 +1459,24 @@ struct TextEdit::Impl {
     static std::size_t snapColumn(const detail::LineLayout& L, std::size_t col);
     static std::optional<std::size_t> nextStop(const detail::LineLayout& L, std::size_t col);
     static std::optional<std::size_t> prevStop(const detail::LineLayout& L, std::size_t col);
-    // x of a column on its row; `trailing`: a row-break column on the earlier row.
-    static float xOf(const detail::LineLayout& L, std::size_t col, bool trailing = false);
+    // x of a column on its row, on its `side` (detail::kBefore, kRowEnd, kAfter).
+    static float xOf(const detail::LineLayout& L, std::size_t col, std::uint8_t side = detail::kBefore);
+    // The stop of a plain line's row nearest to x.
     static std::size_t stopAtX(const detail::LineLayout& L, std::uint32_t row, float x);
-    // The row in its line of a column (`trailing` as for xOf).
-    static std::uint32_t rowIn(const detail::LineLayout& L, std::size_t col, bool trailing = false);
+    // The caret place on a row for x: the nearest stop, on a mixed line the nearer edge of the cluster there
+    // (detail::placeAt).
+    struct ColumnPlace {
+        std::size_t col = 0;
+        std::uint8_t side = detail::kBefore;
+    };
+    static ColumnPlace placeAtX(const detail::LineLayout& L, std::uint32_t row, float x);
+    // The cluster of a mixed line's row that x is over.
+    static std::optional<std::size_t> clusterAtX(const detail::LineLayout& L, std::uint32_t row, float x);
+    // The side to keep for a caret after (`after`) the cluster that ends at col: kBefore where both sides are
+    // one place.
+    static std::uint8_t sideOf(const detail::LineLayout& L, std::size_t col, bool after);
+    // The row in its line of a column (`side` as for xOf).
+    static std::uint32_t rowIn(const detail::LineLayout& L, std::size_t col, std::uint8_t side = detail::kBefore);
     // The first and the end column of a row of the line, and the row's width.
     static std::size_t rowStartCol(const detail::LineLayout& L, std::uint32_t row);
     static std::size_t rowEndCol(const detail::LineLayout& L, std::uint32_t row);
@@ -1351,8 +1488,18 @@ struct TextEdit::Impl {
     // The position's row (first row of its line plus its row in the line), leading.
     std::size_t rowOf(TextPosition p);
     TextPosition snap(TextPosition p);
-    // `trailing` (optional) is set when the point is past the end of a row that ends at a break.
-    TextPosition positionAt(Vec2 windowPoint, bool* trailing = nullptr);
+    // `side` (optional) is the caret's there: kRowEnd past the end of a plain row that ends at a break.
+    TextPosition positionAt(Vec2 windowPoint, std::uint8_t* side = nullptr);
+    // The caret place under a window point and the position whose cluster a word is taken at: the caret's, on
+    // a mixed line the cluster under the point. `past`: the point is beside the row's text.
+    struct PointHit {
+        TextPosition at, word;
+        std::uint8_t side = detail::kBefore;
+        bool past = false;
+    };
+    PointHit hitAt(Vec2 windowPoint);
+    // Whether a point is on a selection's text.
+    bool hitInside(const PointHit& h, TextRange r) const;
     // The row under a window point (clamped into the text box) as its line and row in it, and
     // the point's x from the rows' origin. Needs at least one row and the layouts sized.
     struct RowPoint {
@@ -1364,7 +1511,7 @@ struct TextEdit::Impl {
     // Selection i's row ends for End and Home (P9).
     TextPosition rowEnd(std::size_t i);
     TextPosition rowHome(std::size_t i);
-    std::optional<Rect> rectAt(TextPosition p, bool trail = false);
+    std::optional<Rect> rectAt(TextPosition p, std::uint8_t side = detail::kBefore);
     // Before ScrollArea::arrange: lays out the rows the viewport will show and applies a reveal.
     void prepareArrange(Rect r);
     void paint(Painter& p);
@@ -1383,6 +1530,7 @@ struct TextEdit::Impl {
         Widget& hostWidget() override { return d.self; }
         Rect endRect(bool caretEnd) const override;
         Rect visibleTextBox() const override;
+        std::optional<Rect> selectionBounds() const override;
         bool hasSelection() const override;
         bool selectionIsAll() const override;
         bool editable() const override { return !d.readOnly && d.self.enabled(); }
@@ -1422,7 +1570,7 @@ struct TextEdit::Impl {
     void showCaretHandle();
     // The caret line of a position (own frame): on its row when the row is in view, else at its
     // line's row outside the text box's visible rows (no line laid out for it).
-    Rect caretLine(TextPosition p, bool trail);
+    Rect caretLine(TextPosition p, std::uint8_t side);
     // A handle drag to a point (own frame), as input (selectionChanged follows). Returns whether
     // the end (the caret) moved to another caret stop.
     bool handleDragTo(bool caretEnd, Vec2 local, bool caretOnly);

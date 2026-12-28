@@ -151,7 +151,8 @@ void TextEdit::Impl::collectDecorations(std::size_t firstLine, std::size_t lastL
 
 void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> shownLayers, DecorationKind kind,
                                       std::size_t line, const detail::LineLayout& L, std::uint32_t sub, float y,
-                                      std::pair<std::size_t, std::size_t> cols, std::vector<Rect>& scratch) {
+                                      std::span<const std::pair<std::size_t, std::size_t>> cols,
+                                      std::vector<Rect>& scratch) {
     if (sub >= L.rows) return;
     const float s = p.scale();
     if (!(s > 0)) return;
@@ -180,7 +181,9 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
         }
         // Only those meeting the row's columns in view (the line break and an empty range's
         // cluster sit at their ends).
-        if (from > cols.second || to < cols.first) return;
+        const auto meets =
+            std::partition_point(cols.begin(), cols.end(), [&](const auto& range) { return range.second < from; });
+        if (meets == cols.end() || to < meets->first) return;
         ++stats.decorationsPainted;
         columnRects(L, sub, from, to, y, scratch, lineBreak);
         for (const Rect& b : scratch) {
@@ -202,6 +205,21 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
                     // half the stroke above it), stroked 1 unit wide.
                     constexpr float kHalf = 2, kAmplitude = 1.5f;
                     const float low = b.y + b.h - 0.5f, high = low - 2 * kAmplitude;
+                    if (L.mixed()) {
+                        // Its box can be cut beside the view (columnRects): peaks at fixed places on the row, or
+                        // they would jump as it scrolls.
+                        const float row = origin().x, end = b.x + b.w;
+                        const auto at = [&](float x) {
+                            const float k = std::fmod(std::fmod(x - row, 2 * kHalf) + 2 * kHalf, 2 * kHalf) / kHalf;
+                            return Vec2{x, low + (high - low) * (1 - std::abs(1 - k))};
+                        };
+                        std::vector<Vec2> pts{at(b.x)};
+                        for (float n = std::floor((b.x - row) / kHalf) + 1; row + n * kHalf < end; ++n)
+                            pts.push_back({row + n * kHalf, std::fmod(n, 2.f) == 0 ? low : high});
+                        pts.push_back(at(end));
+                        p.strokePolyline(pts, 1, c);
+                        break;
+                    }
                     const auto n = static_cast<std::size_t>(std::floor(b.w / kHalf));
                     std::vector<Vec2> pts;
                     pts.reserve(n + 2);
@@ -226,14 +244,18 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
         // The single-line ones on this line that can reach the columns in view: starting at most
         // the longest one's length before them, and not after them. (The composing line's
         // columns move: its view is every column, so all of its own.)
-        const std::size_t c0 = cols.first > sl.maxLength ? cols.first - sl.maxLength : 0;
-        auto it = std::partition_point(sl.single.begin(), sl.single.end(), [&](const ShownDecoration& sd) {
-            return sd.d->range.start < TextPosition{line, c0};
-        });
         const bool composed = composeOn(line);
-        for (; it != sl.single.end() && it->d->range.start.line == line; ++it) {
-            if (!composed && it->d->range.start.column > cols.second) break;
-            paintOne(*it);
+        auto next = sl.single.begin();  // the first not yet looked at: one may meet several ranges in view
+        for (const auto& [first, last] : cols) {
+            const std::size_t c0 = first > sl.maxLength ? first - sl.maxLength : 0;
+            auto it = std::partition_point(next, sl.single.end(), [&](const ShownDecoration& sd) {
+                return sd.d->range.start < TextPosition{line, c0};
+            });
+            for (; it != sl.single.end() && it->d->range.start.line == line; ++it) {
+                if (!composed && it->d->range.start.column > last) break;
+                paintOne(*it);
+            }
+            next = it;
         }
     }
 }
@@ -356,7 +378,8 @@ std::optional<TooltipSpot> TextEdit::tooltipAt(Vec2 w) const {
     const float y = o.y + static_cast<float>(static_cast<double>(row) * lh);
     // The cluster under the point: the nearest stop's, or the one before it (or the line's end).
     std::vector<Rect> rects;
-    const std::size_t nearest = Impl::stopAtX(L, sub32, w.x - o.x);
+    const std::size_t nearest = L.mixed() ? Impl::clusterAtX(L, sub32, w.x - o.x).value_or(Impl::lineLength(L))
+                                          : Impl::stopAtX(L, sub32, w.x - o.x);
     std::optional<std::size_t> hit;
     Rect anchor;
     for (const std::optional<std::size_t> col : {std::optional<std::size_t>(nearest), Impl::prevStop(L, nearest)}) {

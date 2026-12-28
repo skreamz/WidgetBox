@@ -218,6 +218,18 @@ private:
 /// kWrapBatchLines per update() on a 0-delay Context timer (by caret stops only, never shaped)
 /// until none is estimated; the timer stops when wrapping is turned off and with the widget.
 ///
+/// Direction: a line with right-to-left letters or direction marks in it, or one that reads right
+/// to left (setTextDirection), is a mixed line: its text is ordered on each row by Unicode's rules
+/// (UAX #9), also cut into chunks where the direction changes, and every row still starts at the
+/// text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left,
+/// outside the box. Positions, selections() and edits always count in the text's order. Where the
+/// direction changes, one position has two places on screen, and the caret keeps to the text it
+/// came from: after typing it stands with what was typed, after a removal where the removed text
+/// was. What is drawn on a range (the selection, matches, decorations, span backgrounds) is one box
+/// for each part of it that is shown together. Letters that join do not join across a chunk's edge.
+/// A FontProvider that tells no directions (CaretStop::before is NaN) keeps every line in the
+/// text's order. A line that is not mixed costs nothing of this.
+///
 /// Scroll anchoring: whenever row counts change above the first visible row (refined estimates, a
 /// width change, an edit or an appendText trimming the oldest lines, with wrapping on or off), the
 /// next layout keeps the first visible row's text at the same y. setScrollOffset, a reveal and
@@ -233,16 +245,19 @@ private:
 ///
 /// Keys (while focused; Primary is Modifiers::primary, Ctrl or Cmd by Context::appleModifiers(),
 /// without Alt, as in TextField):
-/// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line
-/// ends; Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's
-/// first non-blank, then to column 0, and on a continuation row to the row's start; End goes to
-/// the row's end (before the spaces hanging at a break at spaces; at the line's end on its last
-/// row); PageUp/PageDown by the text box's whole rows minus one; Primary+Home/End to the
-/// document's ends. A caret at a row break that End, Up/Down or a click past a row's end put there
-/// is drawn (and moves on) at the end of the earlier row; typing there inserts before the break.
-/// Shift extends the selection; without it Left/Right collapse a selection to its start or end.
-/// Every move by key reveals the primary caret. With several selections every move applies to
-/// each (each keeps its own sticky x and row affinity), and selections that meet merge.
+/// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line ends;
+/// in a mixed line (see "Direction") they go the way they point over what is shown, and past the
+/// row's edge into the next row where the paragraph ends on that side, else into the one before;
+/// Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's first
+/// non-blank, then to column 0, and on a continuation row to the row's start; End goes to the row's
+/// end (before the spaces hanging at a break at spaces; at the line's end on its last row);
+/// PageUp/PageDown by the text box's whole rows minus one; Primary+Home/End to the document's ends.
+/// A caret at a row break that End, Up/Down or a click past a row's end put there is drawn (and
+/// moves on) at the end of the earlier row; typing there inserts before the break. Shift extends
+/// the selection; without it Left/Right collapse a selection to its start or end (in a mixed line
+/// to its edge on that side). Every move by key reveals the primary caret. With several selections
+/// every move applies to each (each keeps its own sticky x and row affinity), and selections that
+/// meet merge.
 /// Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
 /// that restores the selections it began with, and reveals the primary caret):
 /// - Typed text (TextInputEvent, its control characters dropped except tab and line breaks)
@@ -693,6 +708,13 @@ public:
     /// Tab stops every `columns` space advances, clamped to [1, 16] (default 4). Emits nothing.
     TextEdit& setTabWidth(int columns);
     int tabWidth() const;
+    /// The direction each line reads in. Auto, the default, takes it from the line's first letter that has
+    /// one (LeftToRight without any); LeftToRight suits code and logs, whatever letters they hold. It orders
+    /// the words of a line, but moves no line in the text box: every row starts at the left. The placeholder
+    /// always follows its own letters. See "Direction" above. Emits nothing.
+    TextEdit& setTextDirection(TextDirection d);
+    /// The direction set by setTextDirection.
+    TextDirection textDirection() const;
 
     const std::vector<TextSelection>& selections() const;
     std::size_t primary() const;
@@ -871,12 +893,14 @@ public:
     /// decorations' tooltips (see "Decorations").
     std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
 
-    /// The nearest caret stop of the nearest row to a window point (clamped into the text box).
+    /// The nearest caret stop of the nearest row to a window point (clamped into the text box); in a mixed line
+    /// the nearer edge of the cluster under the point.
     TextPosition positionAt(Vec2 point) const;
-    /// Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
-    /// end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` is
-    /// a caret's row affinity: at a wrapped row's break it gives a kCaretWidth box at the end of
-    /// the earlier row (where End draws the caret); elsewhere it changes nothing.
+    /// Window layout units: the box of the cluster that starts at p on its row (a kCaretWidth box at a line's
+    /// end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` asks for
+    /// the place of a caret that keeps to the text before p: at a wrapped row's break a kCaretWidth box at
+    /// the end of the earlier row (where End draws the caret), and in a mixed line, where the direction
+    /// changes at p, one at the edge of the cluster that ends there; elsewhere it changes nothing.
     std::optional<Rect> rectAt(TextPosition p, bool trailing = false) const;
     /// rectAt of the primary caret with its affinity: under the drawn caret.
     std::optional<Rect> caretRect() const;
