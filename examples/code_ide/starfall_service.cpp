@@ -228,9 +228,12 @@ void StarfallService::hover(const wb::code::Request& r, wb::code::Reply<std::opt
     const std::size_t e = wordEnd(line, b);
     std::optional<wb::code::HoverInfo> info;
     if (afterWorld(line, b, bindingOf(lang)))
-        if (const Member* m = findMember(std::string_view(line).substr(b, e - b), lang))
-            info = wb::code::HoverInfo{signature(*m, lang) + "\n" + std::string(m->doc), {},
-                                       wb::TextRange{{r.position.line, b}, {r.position.line, e}}};
+        if (const Member* m = findMember(std::string_view(line).substr(b, e - b), lang)) {
+            const std::string code = signature(*m, lang);
+            info = wb::code::HoverInfo{.text = code + "\n" + std::string(m->doc),
+                                       .range = wb::TextRange{{r.position.line, b}, {r.position.line, e}},
+                                       .codeParts = {{0, code.size()}}};
+        }
     reply(std::move(info));
 }
 

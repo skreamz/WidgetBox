@@ -225,7 +225,7 @@ void TextEdit::Impl::pressGutter(const GutterHit& hit, const PointerEvent& p) {
         dragUnit = 2;
         if (p.mods.shift) dragOrigin = {sels[primary].anchor, sels[primary].anchor};
         else dragOrigin = lineAt(hit.line);
-        dragTo({hit.line, 0});
+        dragTo({hit.line, 0}, detail::kBefore, {hit.line, 0});
         reveal.reset();
         dragging = true;
         dragType = p.type;

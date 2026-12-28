@@ -1,13 +1,19 @@
 #include <doctest/doctest.h>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "bidi_support.hpp"
+#include "mnemonic_lines.hpp"
+#include "painted_text.hpp"
 #include "test_support.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
@@ -467,6 +473,84 @@ TEST_CASE("mnemonics are underlined only when opened from the keyboard") {
     f.ctx.update(0);
     CHECK_FALSE(f.m.mnemonicsShown());
     CHECK(underlines(f.ctx.paintWindow(f.win), text) == 0);
+}
+
+namespace {
+
+// A menu label and the letter its mnemonic is, written as bidiText writes them.
+struct MnemonicCase {
+    const char* label;
+    char letter;
+};
+constexpr MnemonicCase kMnemonicCases[] = {
+    {"&Open", 'O'}, {"o&pen", 'p'}, {"&ABC", 'A'},     {"A&BC", 'B'},    {"AB&C", 'C'},       {"ABC &pdf", 'p'},
+    {"&ABC pdf", 'A'}, {"ab &CDE", 'C'}, {"ab CD&E", 'E'}, {"AB 1&2 c", '2'}, {"ab (&CD) ef", 'C'}, {"\tA&B", 'B'},
+};
+
+// A provider written before stops had two sides and a direction.
+struct OldGlyphs : wb::test::NamedGlyphs {
+    std::vector<wb::CaretStop> caretStopsFor(std::string_view s, const wb::FontKey& font, float size, float scale,
+                                             const wb::TextOptions& o) override {
+        auto stops = NamedGlyphs::caretStopsFor(s, font, size, scale, o);
+        for (wb::CaretStop& stop : stops) {
+            stop.before = std::numeric_limits<float>::quiet_NaN();
+            stop.rtl = false;
+        }
+        return stops;
+    }
+};
+
+// The box of the only quad that shows `letter`.
+wb::Rect letterBox(const wb::DrawList& dl, char letter) {
+    std::vector<wb::Rect> found;
+    for (const wb::DrawCmd& cmd : dl.commands) {
+        if (cmd.texture != wb::test::NamedGlyphs::kAtlas) continue;
+        for (std::uint32_t i = cmd.indexOffset; i + 6 <= cmd.indexOffset + cmd.indexCount; i += 6)
+            if (dl.vertices[dl.indices[i]].uv.x == static_cast<float>(letter)) found.push_back(wb::test::quadBox(dl, i));
+    }
+    REQUIRE(found.size() == 1);
+    return found[0];
+}
+
+}  // namespace
+
+TEST_CASE("a mnemonic's line is under its letter whichever way the label reads") {
+    for (const MnemonicCase& c : kMnemonicCases) {
+        CAPTURE(c.label);
+        Fixture f;
+        f.ctx.setFontProvider(std::make_unique<wb::test::NamedGlyphs>());
+        f.m.addAction(wb::test::bidiText(c.label), [] {});
+        f.a.setText("");
+        f.b.setText("");
+        f.m.showBelow(f.a, true);
+        f.ctx.update(0);
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        const auto lines = wb::test::mnemonicLines(dl, f.ctx.theme().tokens().palette.text);
+        REQUIRE(lines.size() == 1);
+        const wb::Rect letter = letterBox(dl, c.letter);
+        // A glyph goes to whole pixels.
+        CHECK(std::fabs(lines[0].x - letter.x) <= 0.51f);
+        CHECK(std::fabs(lines[0].w - letter.w) <= 0.01f);
+        CHECK(lines[0].y > letter.y);
+        CHECK(lines[0].y < letter.y + letter.h);
+    }
+    // One direction, with a provider that does not say where the stop before ends.
+    for (const MnemonicCase& c : {MnemonicCase{"o&pen", 'p'}, MnemonicCase{"A&BC", 'B'}}) {
+        CAPTURE(c.label);
+        Fixture f;
+        f.ctx.setFontProvider(std::make_unique<OldGlyphs>());
+        f.m.addAction(wb::test::bidiText(c.label), [] {});
+        f.a.setText("");
+        f.b.setText("");
+        f.m.showBelow(f.a, true);
+        f.ctx.update(0);
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        const auto lines = wb::test::mnemonicLines(dl, f.ctx.theme().tokens().palette.text);
+        REQUIRE(lines.size() == 1);
+        const wb::Rect letter = letterBox(dl, c.letter);
+        CHECK(std::fabs(lines[0].x - letter.x) <= 0.51f);
+        CHECK(std::fabs(lines[0].w - letter.w) <= 0.01f);
+    }
 }
 
 TEST_CASE("the updater runs before the menu opens") {

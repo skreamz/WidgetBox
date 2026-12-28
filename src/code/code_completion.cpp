@@ -17,8 +17,11 @@
 #include "lex_scan.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
+#include "widgetbox/item_view.hpp"
+#include "widgetbox/list_view.hpp"
 #include "widgetbox/strings.hpp"
 
 namespace wb::code {
@@ -95,6 +98,11 @@ protected:
         ListView::describeAccessibility(out);
         out.role = AccessRole::List;
     }
+    // Labels are code, whatever letters they start with.
+    void bindItem(ViewItem& item, std::size_t index) override {
+        ListView::bindItem(item, index);
+        item.setTextDirection(TextDirection::LeftToRight);
+    }
     void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override {
         ListView::describeAccessibilityRow(index, out);
         out.states.selected = currentIndex() == index;
@@ -158,7 +166,7 @@ struct CodeEditor::Impl::CompletionModel final : ListModel {
     std::size_t rowCount() const override { return ed ? ed->comp.shown.size() : 0; }
     std::string text(std::size_t row, std::size_t column) const override {
         if (!ed || column != 0 || row >= ed->comp.shown.size()) return {};
-        return ed->comp.entries[ed->comp.shown[row].entry].item->label;
+        return detail::writeMarks(ed->comp.entries[ed->comp.shown[row].entry].item->label);
     }
     void changed() { reset.emit(); }
 };
@@ -626,6 +634,7 @@ bool CodeEditor::Impl::ensureCompletionPopup() {
     auto& detail = popup.add<Label>(std::string());
     detail.setTag("code-completion-detail");
     detail.setElide(true);
+    detail.setTextDirection(TextDirection::LeftToRight);  // a type or a signature
     detail.setVisible(false, Transition::Immediate);
     comp.popup = &popup;
     comp.list = &list;
@@ -721,7 +730,7 @@ void CodeEditor::Impl::updateCompletionDetail() {
         if (comp.detail->visible()) comp.detail->setVisible(false, Transition::Immediate);
         return;
     }
-    comp.detail->setText(*d);
+    comp.detail->setText(detail::writeMarks(*d));
     if (!comp.detail->visible()) comp.detail->setVisible(true, Transition::Immediate);
 }
 

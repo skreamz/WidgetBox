@@ -315,6 +315,119 @@ TEST_CASE("a Dropdown's kept text size follows the weight and the letter spacing
     CHECK(d.bounds() == base);
 }
 
+TEST_CASE("TextEdit gives a chunk without width no letter spacing") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    auto& fs = wb::text::install(ctx);
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TextSpan", "bold"}, {.fontFamily = std::string("Inter SemiBold")});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    const std::string text = "mm\u200Emm\u200E";
+    for (const float spacing : {3.f, -1.f})
+        for (const bool wrap : {false, true}) {
+            CAPTURE(spacing);
+            CAPTURE(wrap);
+            auto& te = win.root().add<wb::TextEdit>(text);
+            te.setWrapMode(wrap ? wb::WrapMode::Viewport : wb::WrapMode::Off);
+            te.setStylePatch(wb::StylePatch{.letterSpacing = spacing});
+            const wb::TextSpan marks[] = {{2, 5, te.spanClass("bold")}, {7, 10, te.spanClass("bold")}};
+            te.setLineSpans(te.spanLayer("s"), 0, marks);  // each mark is a chunk
+            ctx.update(0);
+            const auto place = [&] {
+                std::vector<float> x;
+                for (const std::size_t k : {0u, 1u, 2u, 5u, 6u, 7u, 10u}) {
+                    const auto at = te.rectAt({0, k});
+                    REQUIRE(at);
+                    x.push_back(at->x);
+                }
+                return x;
+            };
+            const std::vector<float> x = place();
+            const auto stops = fs.caretStopsFor(text, {"Inter"}, te.style().fontSize, 1, spaced(spacing));
+            REQUIRE(stops.size() == x.size());
+            for (std::size_t k = 0; k < x.size(); ++k) {
+                CAPTURE(k);
+                CHECK(x[k] - x[0] == doctest::Approx(stops[k].x).epsilon(1e-4));
+            }
+            // Typed on: the layout goes on after what it kept.
+            te.setSelection({{0, 10}, {0, 10}});
+            te.insertText("m");
+            ctx.update(0);
+            const auto end = te.rectAt({0, 11});
+            REQUIRE(end);
+            const auto more = fs.caretStopsFor(text + "m", {"Inter"}, te.style().fontSize, 1, spaced(spacing));
+            CHECK(end->x - x[0] == doctest::Approx(more.back().x).epsilon(1e-4));
+            te.setVisible(false, wb::Transition::Immediate);
+        }
+}
+
+TEST_CASE("TextEdit wraps and goes on after a chunk without width as without it") {
+    wb::test::RecordingRenderer r;
+    wb::Context ctx;
+    ctx.setRenderer(&r);
+    wb::text::install(ctx);
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TextSpan", "bold"}, {.fontFamily = std::string("Inter SemiBold")});
+    ctx.setTheme(theme);
+    auto& win = ctx.createWindow({.size{600, 400}});
+    auto& col = win.root().add<wb::Column>();
+    const auto field = [&](const std::string& text) -> wb::TextEdit& {
+        auto& te = col.add<wb::TextEdit>(text);
+        te.layout().crossAlign = wb::Align::Start;
+        te.setStylePatch(wb::StylePatch{.letterSpacing = 3.f});
+        const wb::TextSpan mark[] = {{2, 5, te.spanClass("bold")}};
+        if (text.contains("\u200E")) te.setLineSpans(te.spanLayer("s"), 0, mark);
+        return te;
+    };
+    SUBCASE("rows") {
+        wb::TextEdit &marked = field("mm\u200Emm mm"), &bare = field("mmmm mm");
+        int second = 0;
+        for (float w = 50; w < 160; ++w) {  // from where "mm" fits a row, with the spacing after it
+            CAPTURE(w);
+            for (wb::TextEdit* te : {&marked, &bare}) {
+                te->setWrapMode(wb::WrapMode::Viewport);
+                te->layout().preferred.w = w;
+                te->layout().preferred.h = 120;
+                te->invalidateLayout();
+            }
+            ctx.update(0);
+            const auto down = [](wb::TextEdit& te, std::size_t byte) {
+                const auto a = te.rectAt({0, 0}), b = te.rectAt({0, byte});
+                REQUIRE(a);
+                REQUIRE(b);
+                return b->y - a->y;
+            };
+            CHECK(down(marked, 8) == down(bare, 5));
+            if (down(bare, 5) > 0) ++second;
+        }
+        CHECK(second > 10);
+        CHECK(second < 100);
+    }
+    SUBCASE("after an edit that keeps the chunks up to it") {
+        const std::string text = "mm\u200E" + std::string(2 * wb::TextEdit::kChunkBytes, 'a');
+        const std::size_t at = wb::TextEdit::kChunkBytes + 8;  // near enough to lay the chunk after it out again
+        wb::TextEdit& te = field(text);
+        ctx.update(0);
+        REQUIRE(te.rectAt({0, 5}));
+        te.setSelection({{0, at}, {0, at}});
+        te.insertText("b");
+        ctx.update(0);
+        std::string after = text;
+        after.insert(at, "b");
+        wb::TextEdit& fresh = field(after);
+        ctx.update(0);
+        for (const std::size_t byte : {2u, 5u, 6u, 40u}) {
+            CAPTURE(byte);
+            const auto a = te.rectAt({0, byte}), b = fresh.rectAt({0, byte});
+            const auto a0 = te.rectAt({0, 0}), b0 = fresh.rectAt({0, 0});
+            REQUIRE((a && b && a0 && b0));
+            CHECK(a->x - a0->x == doctest::Approx(b->x - b0->x));
+        }
+    }
+}
+
 TEST_CASE("TextEdit letter spacing holds across a family span edge and a chunk edge") {
     wb::test::RecordingRenderer r;
     wb::Context ctx;

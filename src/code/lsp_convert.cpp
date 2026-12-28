@@ -149,9 +149,11 @@ void inlinePlain(std::string_view s, std::string& out, std::uint64_t& scanned) {
     }
 }
 
-// markdownToPlain, also telling whether the text is one fenced block and nothing else.
-std::string plainOf(std::string_view markdown, std::string* language, bool* onlyFence) {
+// markdownToPlain, also telling whether the text is one fenced block and nothing else, and which bytes of the
+// result came out of fences (`code`, in order).
+std::string plainOf(std::string_view markdown, std::string* language, bool* onlyFence, std::vector<CodePart>* code) {
     std::string out;
+    std::vector<CodePart> fenced;
     if (language) language->clear();
     bool sawFence = false, sawOther = false;
     std::optional<Fence> open;
@@ -168,6 +170,7 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
             const std::optional<Fence> f = fenceOf(line);
             if (f && f->ch == open->ch && f->length >= open->length && f->info.empty()) {
                 open.reset();
+                fenced.back().end = out.size();
                 continue;
             }
             out.append(line);
@@ -182,6 +185,7 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
             }
             sawFence = true;
             open = f;
+            fenced.push_back({out.size(), out.size()});
             continue;
         }
         if (!trimmed(line).empty()) sawOther = true;
@@ -196,21 +200,31 @@ std::string plainOf(std::string_view markdown, std::string* language, bool* only
         inlinePlain(line, out, scanned);
         out += '\n';
     }
+    if (open) fenced.back().end = out.size();  // never closed: code to the end
     // Leading and trailing blank lines (and trailing blanks) go.
     while (!out.empty() && (out.back() == '\n' || out.back() == ' ' || out.back() == '\t')) out.pop_back();
     const std::size_t first = out.find_first_not_of('\n');
-    out.erase(0, first == std::string::npos ? out.size() : first);
+    const std::size_t dropped = first == std::string::npos ? out.size() : first;
+    out.erase(0, dropped);
+    if (code) {
+        code->clear();
+        for (const CodePart& f : fenced) {
+            const CodePart kept{std::max(f.begin, dropped) - dropped,
+                                std::min(std::max(f.end, dropped) - dropped, out.size())};
+            if (kept.begin < kept.end) code->push_back(kept);
+        }
+    }
     if (onlyFence) *onlyFence = sawFence && !sawOther;
     g_markdownUnits.fetch_add(scanned, std::memory_order_relaxed);
     return out;
 }
 
-// A string (plain) or MarkupContent (markdown made plain) documentation.
-std::string documentationOf(const Json& doc) {
+// A string (plain) or MarkupContent (markdown made plain) documentation. `code`: as plainOf.
+std::string documentationOf(const Json& doc, std::vector<CodePart>* code) {
     if (doc.type() == Json::Type::String) return std::string(doc.asString());
     if (doc.type() != Json::Type::Object) return {};
     const std::string_view value = doc["value"].asString();
-    if (doc["kind"].asString() == "markdown") return plainOf(value, nullptr, nullptr);
+    if (doc["kind"].asString() == "markdown") return plainOf(value, nullptr, nullptr, code);
     return std::string(value);
 }
 
@@ -282,7 +296,7 @@ std::vector<ParameterInfo> parametersOf(std::string_view label, const Json::Arra
                 from = p.end;
             }
         }
-        p.documentation = documentationOf(pj["documentation"]);
+        p.documentation = documentationOf(pj["documentation"], &p.documentationCode);
         out.push_back(std::move(p));
     }
     if (offsets.empty()) return out;
@@ -476,7 +490,7 @@ CompletionResult toCompletion(const TextDocument& doc, const Json& result, bool 
         const std::int64_t kind = it["kind"].asInt(1);
         item.kind = kind >= 1 && kind <= 25 ? static_cast<CompletionKind>(kind) : CompletionKind::Text;
         item.detail = std::string(it["detail"].asString());
-        item.documentation = documentationOf(it["documentation"]);
+        item.documentation = documentationOf(it["documentation"], nullptr);  // the editor shows none
         item.sortText = std::string(it["sortText"].asString());
         item.filterText = std::string(it["filterText"].asString());
         item.snippet = it["insertTextFormat"].asInt(1) == 2;
@@ -556,7 +570,7 @@ std::optional<HoverInfo> toHover(const TextDocument& doc, const Json& result, bo
     } else {
         std::string language;
         bool onlyFence = false;
-        h.text = plainOf(markdown, &language, &onlyFence);
+        h.text = plainOf(markdown, &language, &onlyFence, &h.codeParts);
         if (onlyFence) h.language = std::move(language);
     }
     if (trimmed(h.text).empty()) return std::nullopt;
@@ -577,7 +591,7 @@ std::optional<SignatureHelpInfo> toSignatureHelp(const Json& result) {
         if (sj.type() != Json::Type::Object) continue;
         SignatureInfo s;
         s.label = std::string(sj["label"].asString());
-        s.documentation = documentationOf(sj["documentation"]);
+        s.documentation = documentationOf(sj["documentation"], &s.documentationCode);
         s.parameters = parametersOf(s.label, sj["parameters"].asArray(), scanned);
         out.signatures.push_back(std::move(s));
     }
@@ -663,7 +677,7 @@ std::uint64_t positionUnitsScanned() { return g_positionUnits.load(std::memory_o
 std::uint64_t signatureUnitsScanned() { return g_signatureUnits.load(std::memory_order_relaxed); }
 
 std::string markdownToPlain(std::string_view markdown, std::string* fenceLanguage) {
-    return plainOf(markdown, fenceLanguage, nullptr);
+    return plainOf(markdown, fenceLanguage, nullptr, nullptr);
 }
 
 }  // namespace wb::code::detail

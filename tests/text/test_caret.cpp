@@ -137,3 +137,18 @@ TEST_CASE("emoji modifiers, tags, ZWJ sequences, flag pairs and Hangul jamo get 
     // A syllable U+AC00 (LV) followed by a trailing jamo U+11A8.
     CHECK(bytesOf(fs.caretStops("\xEA\xB0\x80\xE1\x86\xA8", "Inter", 16, 1)) == V{0, 6});
 }
+
+TEST_CASE("an Indian syllable is one stop") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    using V = std::vector<std::uint32_t>;
+    // Devanagari KA, virama, SSA, vowel sign I (3 bytes each), then x.
+    CHECK(bytesOf(fs.caretStops("\u0915\u094D\u0937\u093Fx", "Inter", 16, 1)) == V{0, 12, 13});
+    // Bengali KA, virama, TA; then a second syllable.
+    CHECK(bytesOf(fs.caretStops("\u0995\u09CD\u09A4\u0995", "Inter", 16, 1)) == V{0, 9, 12});
+    // A vowel sign that stands beside its letter belongs to it too, and a number sign to its number.
+    CHECK(bytesOf(fs.caretStops("\u0915\u093E\u0915", "Inter", 16, 1)) == V{0, 6, 9});
+    CHECK(bytesOf(fs.caretStops("\u06001", "Inter", 16, 1)) == V{0, 3});
+    // The same stops where nothing can be shaped.
+    CHECK(bytesOf(fs.caretStops("\u0915\u094D\u0937\u093Fx", "Inter", 0, 1)) == V{0, 12, 13});
+}

@@ -258,7 +258,7 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
   from the content: the widest visible child's natural width, margins included (a span-n child's
   divided across its n columns and their gaps), so the count follows the children's text and the
   font scale. A child with `layout().minContent = true` raises the minimum the same way to its
-  min-content width (a wrapping `Label`'s widest word, a `Counter`'s natural width), so with a
+  min-content width (a wrapping `Label`'s widest word or other piece that no line may break, a `Counter`'s natural width), so with a
   fixed minimum too fewer columns fit instead of the child being squeezed; when even one column
   is narrower, the child keeps its width and overflows, as in a `Row`.
 - `setColumnStep(step)` (default 1) then rounds the count down to a multiple of the step. 1 column

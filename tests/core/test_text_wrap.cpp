@@ -1,18 +1,27 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <random>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "test_support.hpp"
 #include "text_edit_detail.hpp"
-#include "text_segment.hpp"
+#include "unicode_walk.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/theme.hpp"
@@ -142,15 +151,147 @@ wb::Color selectionColor(const wb::TextEdit& te) {
 
 }  // namespace
 
-TEST_CASE("canBreakBetween follows the tailored line-break rules") {
-    using wb::detail::canBreakBetween;
-    CHECK(canBreakBetween(U' ', U'a'));
-    CHECK_FALSE(canBreakBetween(U'a', U'b'));
-    CHECK(canBreakBetween(U'-', U'b'));
-    CHECK_FALSE(canBreakBetween(U'a', U')'));
-    CHECK_FALSE(canBreakBetween(U'(', U'a'));
-    CHECK(canBreakBetween(0x4E00, 0x4E01));
-    CHECK_FALSE(canBreakBetween(0x4E00, 0x3002));
+namespace {
+
+// A text cut where a line may start: '|' in `marked` is a place where the rules allow it.
+struct Marked {
+    std::string text;
+    std::vector<std::size_t> starts;  // the bytes after 0 where a line may start
+};
+Marked unmark(std::string_view marked) {
+    Marked m;
+    for (const char c : marked) {
+        if (c == '|') m.starts.push_back(m.text.size());
+        else m.text += c;
+    }
+    return m;
+}
+
+// Where the lines of `m` start in `cells` cells, worked out from its marks alone: each piece goes on the
+// line when what it shows still fits. No piece may be wider than the line.
+std::vector<std::size_t> linesOf(const Marked& m, std::size_t cells) {
+    const auto width = [&](std::size_t from, std::size_t to) {
+        while (to > from && m.text[to - 1] == ' ') --to;
+        std::size_t n = 0;
+        for (std::size_t i = from; i < to; ++n) wb::detail::decodeUtf8(m.text, i);
+        return n;
+    };
+    std::vector<std::size_t> out{0};
+    for (std::size_t k = 0; k < m.starts.size(); ++k)
+        if (width(out.back(), k + 1 < m.starts.size() ? m.starts[k + 1] : m.text.size()) > cells)
+            out.push_back(m.starts[k]);
+    return out;
+}
+
+// The cluster that each line's first quad has.
+std::vector<std::size_t> lineStarts(const wb::GlyphRun& run) {
+    std::vector<std::size_t> out;
+    float y = -10;
+    for (std::size_t i = 0; i < run.dst.size(); ++i) {
+        if (run.dst[i].y > y + 1) out.push_back(run.clusters[i]);
+        y = run.dst[i].y;
+    }
+    return out;
+}
+
+// The texts, with every place where a line may start.
+const std::vector<std::string>& ruleTexts() {
+    static const std::vector<std::string> texts = {
+        "a |well-|known |word", "yes|\u2014|no |yes", "and/|or |both/|all",  // hyphen, em dash, slash
+        "\u4E2D|\u6587|\u5B57 |ab",                                        // between ideographs
+        "\u4E2D|\u6587\u3002|\u5B57", "\u4E2D|\u300C\u6587\u300D|\u5B57", "\u4E2D|(\u6587)|\u5B57",
+        "ab |(cd) |ef", "costs |1,234.50 |now", "for |$5 |each", "a |word's |end", "wait ... |what?! |ok",
+        "10\u00A0km |off", "see |http://|example.com/|a", "x |-1 |y", "\u30AB\u30FC|\u30C9", "\uD55C|\uAD6D |\uC5B4",
+    };
+    return texts;
+}
+
+}  // namespace
+
+TEST_CASE("labels break by Unicode's rules") {
+    wb::MonoTestFont font;
+    for (const std::string& marked : ruleTexts()) {
+        CAPTURE(marked);
+        const Marked m = unmark(marked);
+        std::vector<std::size_t> all{0};
+        all.insert(all.end(), m.starts.begin(), m.starts.end());
+        std::size_t widest = 0, total = 0;
+        for (std::size_t k = 0; k < all.size(); ++k) {
+            std::size_t i = all[k], n = 0;
+            const std::size_t end = k + 1 < all.size() ? all[k + 1] : m.text.size();
+            for (; i < end; ++n) wb::detail::decodeUtf8(m.text, i);
+            total += n;
+            widest = std::max(widest, m.text[end - 1] == ' ' ? n - 1 : n);
+        }
+        // The text in runs of one character, which changes no line.
+        std::vector<wb::TextRun> runs;
+        for (std::size_t i = 0; i < m.text.size();) {
+            const std::size_t at = i;
+            wb::detail::decodeUtf8(m.text, i);
+            wb::TextRun r;
+            r.utf8 = std::string_view(m.text).substr(at, i - at);
+            r.size = 14;
+            runs.push_back(r);
+        }
+        // No room: every piece on a line of its own.
+        CHECK(lineStarts(font.shapeFor(m.text, {}, 14, 1, {.maxWidth = 0, .wrap = true})) == all);
+        CHECK(lineStarts(font.shapeRunsFor(runs, 1, {.maxWidth = 0, .wrap = true})) == all);
+        for (std::size_t cells = widest; cells <= total; ++cells) {
+            CAPTURE(cells);
+            const float width = static_cast<float>(cells) * kCell + 1;
+            const std::vector<std::size_t> expected = linesOf(m, cells);
+            const wb::TextOptions o{.maxWidth = width, .wrap = true};
+            CHECK(lineStarts(font.shapeFor(m.text, {}, 14, 1, o)) == expected);
+            CHECK(lineStarts(font.shapeRunsFor(runs, 1, o)) == expected);
+            Fixture f(m.text, width + 2 * kX);
+            REQUIRE(f.rows() == static_cast<long>(expected.size()));
+            for (std::size_t r = 0; r < expected.size(); ++r) CHECK(f.rowStart(r) == TextPosition{0, expected[r]});
+        }
+    }
+}
+
+TEST_CASE("the narrowest width is the widest unbreakable piece") {
+    wb::MonoTestFont font;
+    const auto cells = [&](std::string_view text) {
+        return std::lround(font.measureFor(text, {}, 14, 1, {.maxWidth = 0, .wrap = true}).w / kCell);
+    };
+    CHECK(cells("\u4E2D\u6587\u5B57") == 1);
+    CHECK(cells("\u4E2D\u6587\u3002\u5B57") == 2);              // an ideograph with its full stop
+    CHECK(cells("\u4E2D\u300C\u6587\u300D\u3002\u5B57") == 4);  // one in brackets, and a full stop
+    CHECK(cells("a well-known word") == 5);
+    CHECK(cells("  ab\u00A0cd e") == 7);
+    // As a widget measures itself without room.
+    wb::Context ctx;
+    auto& l = ctx.createWindow({.size{400, 200}}).root().add<wb::Label>("\u4E2D\u6587\u3002\u5B57");
+    l.setWrap(true);
+    ctx.update(0);
+    CHECK(l.measure({0, 0}).w == doctest::Approx(font.measureFor("ab", {}, l.style().fontSize, 1, {}).w +
+                                                 l.style().padding.left + l.style().padding.right));
+}
+
+TEST_CASE("a line never starts inside a character") {
+    // A skin tone, a flag's second letter, a mark on a blank: UAX #14 would let a line start at some of them,
+    // and a piece too long for its line is cut between any two characters.
+    wb::MonoTestFont font;
+    for (const std::string& text : {std::string("a\U0001F3FD\U0001F3FDb"), std::string("ab \u0301cd"),
+                                    std::string("\U0001F1EF\U0001F1F5\U0001F1FA\U0001F1F8\U0001F1EB\U0001F1F7"),
+                                    std::string("xe\u0301\u0302\u0303\u0304y")}) {
+        CAPTURE(text);
+        for (std::size_t cells = 1; cells < 5; ++cells) {
+            CAPTURE(cells);
+            const float width = static_cast<float>(cells) * kCell + 1;
+            const wb::TextOptions o{.maxWidth = width, .wrap = true};
+            const std::vector<std::size_t> starts = lineStarts(font.shapeFor(text, {}, 14, 1, o));
+            Fixture f(text, width + 2 * kX);
+            REQUIRE(f.rows() == static_cast<long>(starts.size()));
+            for (std::size_t r = 0; r < starts.size(); ++r) {
+                const std::size_t b = f.rowStart(r).column;
+                CHECK(wb::detail::graphemeBoundary(text, b));
+                // A blank has no quad, so a line that starts with one shows its mark first.
+                CHECK(starts[r] == (text[b] == ' ' ? b + 1 : b));
+            }
+        }
+    }
 }
 
 TEST_CASE("a long line wraps at spaces and hangs the trailing space") {
@@ -198,13 +339,13 @@ TEST_CASE("a word wider than the row breaks at the last stop that fits") {
     CHECK(f.rowStart(1) == TextPosition{0, 7});
 }
 
-TEST_CASE("a one-unit viewport gives one caret stop per row") {
-    // a, b with a combining acute, c, U+4E00, d: six code points, six stops past the start.
+TEST_CASE("a one-unit viewport gives one character per row") {
+    // a, b with a combining acute, c, U+4E00, d: six code points, five characters.
     const std::string text = "ab\xCC\x81" "c\xE4\xB8\x80" "d";
     Fixture f(text, 17);
     REQUIRE(f.te.bounds().w - 16 == doctest::Approx(1));
-    const std::vector<std::size_t> starts{0, 1, 2, 4, 5, 8};
-    CHECK(f.rows() == 6);
+    const std::vector<std::size_t> starts{0, 1, 4, 5, 8};
+    CHECK(f.rows() == 5);
     for (std::size_t r = 0; r < starts.size(); ++r) {
         CAPTURE(r);
         CHECK(f.rowStart(r) == TextPosition{0, starts[r]});
@@ -727,4 +868,403 @@ TEST_CASE("an edit at the end of a wrapped all-tab line continues its last row")
     CHECK(g.te.text() == "\tb");
     CHECK(g.rows() == 1);
     same(g, fresh);
+}
+
+// ---- long lines and the word breaker --------------------------------------------------------------
+
+namespace {
+
+// Breaks after every third letter of three bytes.
+void everyThird(std::string_view word, std::vector<std::uint32_t>& breaks) {
+    for (std::uint32_t i = 9; i < word.size(); i += 9) breaks.push_back(i);
+}
+
+// Breaks that depend on the whole run.
+void hashed(std::string_view word, std::vector<std::uint32_t>& breaks) {
+    std::uint32_t h = 7;
+    for (const char c : word) h = h * 31 + static_cast<unsigned char>(c);
+    for (std::uint32_t i = 1; i < word.size(); ++i)
+        if (((h >> i % 23) & 1) != 0) breaks.push_back(i);
+}
+
+}  // namespace
+
+TEST_CASE("a long line edited in the middle breaks as a fresh one") {
+    std::mt19937 rng(0x11b4);
+    const std::vector<std::string> parts = {
+        "a", "word", "x-", "/", "\u2014", " ", " ", "  ", "\t", "12", ".5", ",", "$", "(", ")", "\"", "\u201C",
+        "\u201D",
+        "\u00AB", "\u00BB", "\u4E2D\u6587", "\u3002", "\u300C", "\uAC00", "\u1100\u1161", "\u0301", "\u200D",
+        "\U0001F1EF", "\U0001F1F5", "\U0001F469", "\U0001F3FD", "\u0E01", "\u0E40\u0E32", "\u0E48", "\u1780\u17D2",
+        "\u0915\u094D", "\u05D0", "\u00A0"};
+    const auto text = [&](std::size_t bytes) {
+        std::string s;
+        while (s.size() < bytes) {
+            const std::string& part = parts[rng() % parts.size()];
+            // Now and then one thing for longer than the rules look ahead, or than a chunk is.
+            const std::size_t times = rng() % 400 == 0 ? 1 + rng() % 1200 : 1;
+            for (std::size_t k = 0; k < times && s.size() < bytes; ++k) s += part;
+        }
+        return s;
+    };
+    const auto boundary = [](std::string_view s, std::size_t at) {
+        while (at < s.size() && (static_cast<unsigned char>(s[at]) & 0xC0) == 0x80) ++at;
+        return at;
+    };
+    struct Pane {
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{600, 60000}});
+        wb::TextEdit& te = win.root().add<wb::TextEdit>();
+        explicit Pane(bool words) {
+            if (words) ctx.setWordBreaker(hashed);
+            te.setWrapMode(wb::WrapMode::Viewport);
+        }
+    };
+    for (const bool words : {false, true})
+        for (const auto& [size, edits] : {std::pair<std::size_t, int>{100000, 8}, {9000, 60}}) {
+            CAPTURE(words);
+            CAPTURE(size);
+            Pane edited(words), fresh(words);
+            edited.te.setText(text(size));
+            edited.ctx.update(0);
+            for (int n = 0; n < edits; ++n) {
+                CAPTURE(n);
+                const std::string before = edited.te.text();
+                const std::size_t a = boundary(before, rng() % (before.size() + 1));
+                const std::size_t b = rng() % 2 == 0 ? a : boundary(before, std::min(before.size(), a + rng() % 40));
+                edited.te.document().replace({{0, a}, {0, b}}, rng() % 4 == 0 ? std::string() : text(1 + rng() % 12));
+                edited.ctx.update(0);
+                const std::string now = edited.te.text();
+                fresh.te.setText(now);
+                fresh.ctx.update(0);
+                REQUIRE(edited.te.measure({600, 1e9f}).h == fresh.te.measure({600, 1e9f}).h);
+                bool same = true;
+                for (std::size_t c = 0; c <= now.size() && same; c += 1 + rng() % 7) {
+                    const auto x = edited.te.rectAt({0, c}), y = fresh.te.rectAt({0, c});
+                    REQUIRE(x.has_value());
+                    REQUIRE(y.has_value());
+                    same = std::fabs(x->x - y->x) < 0.05f && std::fabs(x->y - y->y) < 0.05f;
+                }
+                REQUIRE(same);
+            }
+        }
+}
+
+namespace {
+
+// Two editors: one that is edited, and one that gets the whole text anew each time.
+struct Reuse {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{600, 400}});
+    wb::Column& col = win.root().add<wb::Column>();
+    wb::TextEdit& edited = col.add<wb::TextEdit>();
+    wb::TextEdit& fresh = col.add<wb::TextEdit>();
+
+    explicit Reuse(std::string_view text, bool words) {
+        if (words) ctx.setWordBreaker(hashed);
+        for (wb::TextEdit* te : {&edited, &fresh}) {
+            te->setWrapMode(wb::WrapMode::Viewport);
+            te->layout().stretch = 1;
+        }
+        edited.setText(text);
+        ctx.update(0);
+    }
+    const std::vector<wb::detail::Chunk>& chunks(const wb::TextEdit& te) const {
+        return wb::TestAccess::textEdit(te).layouts[0]->chunks;
+    }
+    void edit(std::size_t from, std::size_t to, std::string_view text) {
+        edited.document().replace({{0, from}, {0, to}}, text);
+        fresh.setText(edited.text());
+        ctx.update(0);
+    }
+    // Where the chunks' breaks differ from the new layout's: "" for nowhere.
+    std::string difference() const {
+        const auto &a = chunks(edited), &b = chunks(fresh);
+        if (a.size() != b.size()) return "count";
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const std::string at = " of chunk " + std::to_string(i);
+            if (a[i].begin != b[i].begin || a[i].end != b[i].end) return "bytes" + at;
+            if (a[i].flags != b[i].flags) return "flags" + at;
+            if (a[i].breakAfter != b[i].breakAfter) return "breakAfter" + at;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const std::string at = " of chunk " + std::to_string(i);
+            if (!(a[i].entry == b[i].entry) || !(a[i].exit == b[i].exit)) return "state" + at;
+        }
+        return {};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an edit after a chunk changes the breaks in front of it") {
+    const std::string words(2047, 'w'), rest(3000, 'w');
+    // " .5" may break before the full stop and " .a" may not (LB15c), and the chunk ends between them.
+    for (const std::size_t marks : {0, 3, 10, 100}) {
+        CAPTURE(marks);
+        const std::string stop = " ." + repeat("\u0301", marks);
+        Reuse r(words + stop + "a" + rest, false);
+        REQUIRE(r.chunks(r.edited)[0].end == 2048);
+        CHECK_FALSE(r.chunks(r.edited)[0].breakAfter);
+        const std::size_t at = words.size() + stop.size();
+        r.edit(at, at + 1, "5");
+        CHECK(r.chunks(r.edited)[0].breakAfter);
+        CHECK(r.difference() == "");
+        r.edit(at, at + 1, "a");
+        CHECK_FALSE(r.chunks(r.edited)[0].breakAfter);
+        CHECK(r.difference() == "");
+    }
+    // A run that the word breaker sees whole, changed far behind the cut in it.
+    std::mt19937 rng(3);
+    std::string thai;
+    for (int i = 0; i < 400; ++i) thai += std::string("\xE0\xB8") + static_cast<char>(0x81 + rng() % 40);
+    Reuse r(std::string(1500, 'w') + " " + thai + " " + rest, true);
+    const std::size_t cut = r.chunks(r.edited)[0].end;
+    REQUIRE(cut > 1501);
+    for (const std::size_t after : {300, 450, 600}) {
+        CAPTURE(after);
+        const auto before = r.chunks(r.edited)[0].flags;
+        const std::size_t at = 1501 + (cut + after - 1501) / 3 * 3;
+        REQUIRE(at < 1501 + thai.size());
+        r.edit(at, at + 3, "\u0E2E");
+        CHECK(r.chunks(r.edited)[0].end == cut);
+        CHECK(r.chunks(r.edited)[0].flags != before);
+        CHECK(r.difference() == "");
+    }
+}
+
+TEST_CASE("random edits around the cuts of a long line leave the breaks of a new layout") {
+    std::mt19937 rng(0x11b5);
+    const std::vector<std::string> parts = {
+        "a", "word", "-", "/", "\u2014", " ", " ", " ", "\t", "1", "2", ".", ",", " .", " ,", "$", "%", "(", ")", "\"",
+        "\u201C", "\u201D", "\u00AB", "\u00BB", "\u4E2D", "\u6587", "\u3002", "\u300C", "\uAC00", "\u1100", "\u1161",
+        "\u0301", "\u0301\u0301\u0301\u0301\u0301\u0301", "\u200D", "\U0001F1EF", "\U0001F469", "\U0001F3FD",
+        "\u0E01", "\u0E40\u0E32", "\u0E48", "\u1780\u17D2", "\u0915\u094D", "\u05D0", "\u00A0"};
+    const auto text = [&](std::size_t bytes) {
+        std::string s;
+        while (s.size() < bytes) {
+            const std::string& part = parts[rng() % parts.size()];
+            const std::size_t times = rng() % 60 == 0 ? 1 + rng() % 200 : 1;
+            for (std::size_t k = 0; k < times && s.size() < bytes; ++k) s += part;
+        }
+        return s;
+    };
+    const auto thai = [&](std::size_t letters) {
+        std::string s;
+        for (; letters > 0; --letters) s += std::string("\xE0\xB8") + static_cast<char>(0x81 + rng() % 46);
+        return s;
+    };
+    for (int round = 0; round < 30; ++round) {
+        // Every third text is mostly runs for the word breaker, longer than the rules look ahead.
+        const bool words = round % 3 != 0, runs = round % 3 == 2;
+        CAPTURE(round);
+        std::string start = text(runs ? 500 : 3000 + rng() % 5000);
+        while (runs && start.size() < 6000) start += thai(100 + rng() % 700) + text(1 + rng() % 40);
+        Reuse r(start, words);
+        for (int n = 0; n < 50; ++n) {
+            CAPTURE(n);
+            const std::string now = r.edited.text();
+            const auto& chunks = r.chunks(r.edited);
+            const auto cut = static_cast<std::ptrdiff_t>(chunks[rng() % chunks.size()].end);
+            if (const auto c = static_cast<std::size_t>(cut); rng() % 3 == 0 && now[c - 1] == ' ') {
+                // A break at the cut that something up to the whole reach behind it decides.
+                const std::string stop = "." + repeat("\u0301", rng() % 130);
+                r.edit(c, c, stop + "a");
+                REQUIRE(r.difference() == "");
+                r.edit(c + stop.size(), c + stop.size() + 1, "5");
+                REQUIRE(r.difference() == "");
+                continue;
+            }
+            const std::ptrdiff_t far = rng() % 4 == 0 ? 300 : runs && rng() % 2 == 0 ? 1500 : 6;
+            const auto place = [&](std::ptrdiff_t at) {
+                auto i = static_cast<std::size_t>(std::clamp<std::ptrdiff_t>(at, 0, std::ssize(now)));
+                while (i < now.size() && (static_cast<unsigned char>(now[i]) & 0xC0) == 0x80) ++i;
+                return i;
+            };
+            const auto offset = static_cast<std::ptrdiff_t>(rng() % static_cast<unsigned>(2 * far + 1)) - far;
+            const std::size_t from = place(cut + offset);
+            const std::size_t to = rng() % 3 == 0 ? from : place(static_cast<std::ptrdiff_t>(from) + 1 + rng() % 3);
+            r.edit(from, to, rng() % 4 == 0 ? std::string() : runs ? thai(1) : parts[rng() % parts.size()]);
+            REQUIRE(r.difference() == "");
+        }
+    }
+}
+
+TEST_CASE("an edit in a long line breaks only the chunks around it again") {
+    std::mt19937 rng(7);
+    std::string line;
+    while (line.size() < 100000) line += std::string(1 + rng() % 9, 'w') + (rng() % 5 == 0 ? "-1,234.50 " : " ");
+    Fixture f(line, 600);
+    f.focus();
+    // The rules read the measured chunks and the one before them, which may look into them.
+    constexpr std::uint64_t kPerChunk = 3 * (wb::TextEdit::kChunkBytes + wb::detail::kLineBreakReach);
+    for (const std::size_t at : {std::size_t{40}, std::size_t{50000}, line.size()}) {
+        CAPTURE(at);
+        f.te.setSelection(caretAt(0, at));
+        f.ctx.update(0);
+        const std::uint64_t before = wb::detail::unicodeSteps(), chunks = f.te.stats().chunksMeasured;
+        f.type("x");
+        const std::uint64_t measured = f.te.stats().chunksMeasured - chunks;
+        CHECK(measured <= 4);
+        CHECK(wb::detail::unicodeSteps() - before <= (measured + 1) * kPerChunk);
+    }
+}
+
+namespace {
+
+// Two breaks near the ends of twelve Thai letters: in five cells these take four lines, not three.
+void nearEnds(std::string_view, std::vector<std::uint32_t>& breaks) { breaks.insert(breaks.end(), {3, 33}); }
+// Three lines of four letters.
+void inFours(std::string_view, std::vector<std::uint32_t>& breaks) { breaks.insert(breaks.end(), {12, 24}); }
+
+// Twelve Thai letters in five cells, in an editor, a plain label and a rich one.
+struct ThaiTexts : Fixture {
+    static constexpr std::string_view kThai =
+        "\u0E01\u0E02\u0E04\u0E07\u0E08\u0E09\u0E0A\u0E0B\u0E01\u0E02\u0E04\u0E07";
+    wb::Label& plain = col.add<wb::Label>(std::string(kThai));
+    wb::Label& rich = col.add<wb::Label>("");
+    float line = 0;
+
+    ThaiTexts() : Fixture(kThai, 5 * kCell + 1 + 2 * kX) {
+        rich.setRichText({{wb::RichSpan{.text = std::string(kThai.substr(0, 6))},
+                           wb::RichSpan{.text = std::string(kThai.substr(6))}}});
+        for (wb::Label* l : {&plain, &rich}) {
+            l->setWrap(true);
+            l->setStylePatch(wb::StylePatch{.padding = wb::Insets{kX, 0, kX, 0}});
+        }
+        ctx.update(0);
+        line = ctx.fonts().metricsFor({}, plain.style().fontSize, 1).lineHeight;
+    }
+    void check(long count, std::size_t second) {
+        CHECK(rows() == count);
+        CHECK(rowStart(1) == TextPosition{0, second});
+        CHECK(std::lround(plain.bounds().h / line) == count);
+        CHECK(std::lround(rich.bounds().h / line) == count);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the word breaker reaches every text") {
+    ThaiTexts f;
+    const std::string thai(ThaiTexts::kThai);
+    const auto check = [&](const char* when, long rows, std::size_t second) {
+        CAPTURE(when);
+        f.check(rows, second);
+    };
+    check("without", 3, 15);
+    f.ctx.setWordBreaker(nearEnds);
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    check("set", 4, 3);
+    // It stays with the Context when the fonts change.
+    f.ctx.setFontProvider(std::make_unique<wb::MonoTestFont>());
+    f.ctx.update(0);
+    check("new fonts", 4, 3);
+    f.ctx.setWordBreaker(inFours);
+    f.ctx.update(0);
+    check("another", 3, 12);
+    // Set on the provider, behind the Context's back.
+    f.ctx.fonts().setWordBreaker(nearEnds);
+    f.ctx.update(0);
+    check("on the provider", 4, 3);
+    f.ctx.setWordBreaker({});
+    f.ctx.update(0);
+    check("removed", 3, 15);
+    f.ctx.setWordBreaker(nearEnds);
+    f.ctx.update(0);
+    check("set again", 4, 3);
+
+    // One that throws counts as none, and update() throws what it threw, once.
+    int calls = 0;
+    f.ctx.setWordBreaker([&](std::string_view, std::vector<std::uint32_t>& breaks) {
+        ++calls;
+        breaks.push_back(3);
+        throw std::runtime_error("no dictionary");
+    });
+    CHECK_THROWS_WITH_AS(f.ctx.update(0), "no dictionary", std::runtime_error);
+    CHECK(calls > 0);
+    check("throwing", 3, 15);
+    CHECK_NOTHROW(f.ctx.update(0));
+    // Also when the layout that asked was no update's, and the provider is gone by then.
+    f.ctx.fonts().shapeFor(thai, {}, 14, 1, {.maxWidth = 20, .wrap = true});
+    f.ctx.setFontProvider(nullptr);
+    f.ctx.setWordBreaker({});
+    CHECK_THROWS_WITH_AS(f.ctx.update(0), "no dictionary", std::runtime_error);
+    CHECK_NOTHROW(f.ctx.update(0));
+    check("removed again", 3, 15);
+}
+
+TEST_CASE("a word breaker may replace or remove itself while it runs") {
+    for (const bool onProvider : {false, true})
+        for (const bool remove : {false, true}) {
+            CAPTURE(onProvider);
+            CAPTURE(remove);
+            ThaiTexts f;
+            const auto set = [&](wb::WordBreaker w) {
+                if (onProvider) f.ctx.fonts().setWordBreaker(std::move(w));
+                else f.ctx.setWordBreaker(std::move(w));
+            };
+            int calls = 0;
+            // Its own state, read after the change: gone if the function were.
+            const std::vector<std::uint32_t> own(100, 12);
+            set([&, own](std::string_view, std::vector<std::uint32_t>& breaks) {
+                ++calls;
+                if (remove) set({});
+                else set(nearEnds);
+                breaks.push_back(own[99]);
+            });
+            f.ctx.update(0);
+            CHECK(calls == 1);
+            f.ctx.update(0);
+            if (remove) f.check(3, 15);
+            else f.check(4, 3);
+            CHECK(calls == 1);
+        }
+}
+
+TEST_CASE("one endless character or a flood of flags in a long line costs linear work") {
+    for (const char* unit : {"\u0301", "\U0001F1EF", "\u200D", "\u0E48", "\u1100"}) {
+        CAPTURE(unit);
+        for (const bool words : {false, true}) {
+            std::string line = "a";
+            while (line.size() < 60000) line += unit;
+            Fixture f("", 600);
+            if (words) f.ctx.setWordBreaker(everyThird);
+            const std::uint64_t before = wb::detail::unicodeSteps();
+            f.te.setText(line);
+            f.ctx.update(0);
+            CHECK(wb::detail::unicodeSteps() - before <= 12 * line.size());
+            // However long, a character stays in one row.
+            if (std::string_view(unit) == "\u1100") CHECK(f.rows() == 2);
+        }
+    }
+}
+
+TEST_CASE("a provider that wraps another one passes the word breaker on") {
+    // As FontProvider::wordBreaker says.
+    struct Wrapper : wb::MonoTestFont {
+        wb::MonoTestFont inner;
+        std::uint64_t passed = 0;
+        void pass() {
+            if (passed == wordBreakerGeneration()) return;
+            inner.setWordBreaker(wordBreaker() ? *wordBreaker() : wb::WordBreaker{});
+            passed = wordBreakerGeneration();
+        }
+        wb::GlyphRun shape(std::string_view s, std::string_view family, float size, float scale,
+                           const wb::TextOptions& o) override {
+            pass();
+            return inner.shape(s, family, size, scale, o);
+        }
+    } f;
+    const auto lines = [](wb::FontProvider& p) {
+        return p.shape(ThaiTexts::kThai, {}, 10, 1, {.maxWidth = 30, .wrap = true}).lineCount;
+    };
+    CHECK(lines(f) == 3);
+    f.setWordBreaker(nearEnds);
+    CHECK(lines(f) == 4);
+    // What the inner one was given stays good after the outer one's is gone.
+    f.setWordBreaker({});
+    CHECK(lines(f.inner) == 4);
+    CHECK(lines(f) == 3);
 }

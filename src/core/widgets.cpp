@@ -52,6 +52,14 @@ Label& Label::setMaxLines(int lines) {
     return *this;
 }
 
+Label& Label::setTextDirection(TextDirection d) {
+    if (direction_ == d) return *this;
+    direction_ = d;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
 Label& Label::setTextAlign(Align a) {
     if (textAlign_ == a) return *this;
     textAlign_ = a;

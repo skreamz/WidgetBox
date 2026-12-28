@@ -9,6 +9,8 @@
 #include FT_FREETYPE_H
 #include <hb.h>
 
+#include "color_glyph.hpp"
+
 namespace wb::text::detail {
 
 // The tangent of the synthesised italic's 12 degree slant.
@@ -27,9 +29,9 @@ struct Synthesis {
 
 class Face {
 public:
-    // Loads face 0 of `data`, which is borrowed and must outlive the Face. Returns null if
-    // FreeType or HarfBuzz rejects the data.
-    static std::unique_ptr<Face> load(FT_Library lib, std::span<const std::byte> data);
+    // Loads face `index` of `data` (0 but in a collection), which is borrowed and must outlive the Face.
+    // Returns null if there is no such face, or FreeType or HarfBuzz rejects the data.
+    static std::unique_ptr<Face> load(FT_Library lib, std::span<const std::byte> data, int index = 0);
     ~Face();
     Face(const Face&) = delete;
     Face& operator=(const Face&) = delete;
@@ -37,6 +39,13 @@ public:
     // The HarfBuzz font. Its scale is set by each user before use (see setPx).
     hb_font_t* hb() { return font_; }
     FT_Face ft() { return ft_; }
+    // The pictures of its glyphs, or null for a font without a colour table.
+    ColorGlyphs* color() { return color_.get(); }
+    // Whether the font is for emoji: it has pictures, and U+1F600 or no letters. Text then takes its letters,
+    // digits and line metrics from another face when there is one. A text font with some pictures is not.
+    bool isEmojiFont() const { return emojiFont_; }
+    // Whether it draws U+1F600 as a picture.
+    bool drawsEmoji();
     // Sets the HarfBuzz scale to `px` pixels per em in 26.6 fixed point.
     void setPx(float px);
     // Sets the synthesis HarfBuzz shapes with (advances widen by the emboldening; line metrics do
@@ -57,7 +66,9 @@ private:
     Synthesis synthesis_{};
     int weight_ = 400;
     bool italic_ = false;
+    bool emojiFont_ = false;
     std::string family_;
+    std::unique_ptr<ColorGlyphs> color_;
 };
 
 // Whole physical pixels: ascent = ceil(ascender), descent = ceil(-descender),

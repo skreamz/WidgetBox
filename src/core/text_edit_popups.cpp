@@ -23,7 +23,7 @@ using detail::LineLayout;
 std::optional<Rect> TextEdit::caretRect() const {
     Impl& d = *impl_;
     d.flushSels();
-    return d.rectAt(d.sels[d.primary].caret, d.trailing[d.primary] != 0);
+    return d.rectAt(d.sels[d.primary].caret, d.trailing[d.primary]);
 }
 
 Popup* TextEdit::openPopupAt(Popup& popup, TextPosition at, Placement placement) {
@@ -34,7 +34,7 @@ Popup* TextEdit::openPopupAt(Popup& popup, TextPosition at, Placement placement)
     d.flushSels();
     at = d.doc->clamp(at);
     // At the primary caret, its affinity: the popup sits under the drawn caret.
-    const bool trailing = at == d.sels[d.primary].caret && d.trailing[d.primary] != 0;
+    const std::uint8_t trailing = at == d.sels[d.primary].caret ? d.trailing[d.primary] : detail::kBefore;
     const std::optional<Rect> r = d.rectAt(at, trailing);
     if (!r) return nullptr;
     const std::weak_ptr<int> token = d.alive;
@@ -145,14 +145,19 @@ std::optional<TextPosition> TextEdit::Impl::clusterAt(Vec2 w) {
     if (sub >= L.rows) return std::nullopt;
     const auto row = static_cast<std::uint32_t>(sub);
     const float x = w.x - o.x;
+    if (L.mixed()) {
+        const std::optional<std::size_t> over = clusterAtX(L, row, x);
+        return over ? std::optional<TextPosition>({line, *over}) : std::nullopt;
+    }
     // The nearest stop, moved back to the stop starting the cluster under x.
     std::size_t col = stopAtX(L, row, x);
     const std::size_t rowStart = rowStartCol(L, row), rowEnd = rowEndCol(L, row);
-    if (col > rowStart && xOf(L, col, col == rowEnd) > x) col = prevStop(L, col).value_or(rowStart);
+    const std::uint8_t side = col == rowEnd ? detail::kRowEnd : detail::kBefore;
+    if (col > rowStart && xOf(L, col, side) > x) col = prevStop(L, col).value_or(rowStart);
     if (col >= rowEnd) return std::nullopt;  // past the row's text
     const std::optional<std::size_t> next = nextStop(L, col);
     if (!next) return std::nullopt;
-    const float x0 = xOf(L, col), x1 = xOf(L, *next, true);
+    const float x0 = xOf(L, col), x1 = xOf(L, *next, detail::kRowEnd);
     if (x < std::min(x0, x1) || x >= std::max(x0, x1)) return std::nullopt;
     return TextPosition{line, col};
 }

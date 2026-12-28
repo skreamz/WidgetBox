@@ -361,7 +361,21 @@ endif()
 # window between them to check the reflow and that every label and card fits, then check the
 # data, the table and the layout; again with --tooltip (a tooltip pinned on a chart point), with
 # --light --seed 42 and with --font-scale 1.5 (larger text still fits).
-add_executable(widgetbox_dashboard dashboard/main.cpp dashboard/charts.cpp dashboard/data.cpp)
+# Its Languages card has fonts of its own (dashboard/fonts, with their licences), built in so that the
+# program finds them wherever it runs.
+set(_wb_dashboard_sources dashboard/main.cpp dashboard/charts.cpp dashboard/data.cpp)
+foreach(_wb_font IN ITEMS "hebrew|NotoSansHebrew-Regular.ttf" "arabic|NotoSansArabic-subset.ttf"
+    "japanese|NotoSansJP-subset.otf")
+  string(REPLACE "|" ";" _wb_font "${_wb_font}")
+  list(GET _wb_font 0 _wb_name)
+  list(GET _wb_font 1 _wb_file)
+  set(_wb_in "${CMAKE_CURRENT_SOURCE_DIR}/dashboard/fonts/${_wb_file}")
+  set(_wb_out "${CMAKE_CURRENT_BINARY_DIR}/generated/dashboard_noto_${_wb_name}.cpp")
+  wb_embed_file(INPUT "${_wb_in}" SYMBOL noto_${_wb_name} OUTPUT "${_wb_out}" NAMESPACE dashboard)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_wb_in}")
+  list(APPEND _wb_dashboard_sources "${_wb_out}")
+endforeach()
+add_executable(widgetbox_dashboard ${_wb_dashboard_sources})
 target_link_libraries(widgetbox_dashboard PRIVATE widgetbox::sdl3)
 wb_set_warnings(widgetbox_dashboard)
 if(WIDGETBOX_BUILD_TESTS)

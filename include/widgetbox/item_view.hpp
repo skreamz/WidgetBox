@@ -14,6 +14,7 @@
 
 #include "widgetbox/command.hpp"
 #include "widgetbox/drag_drop.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"
@@ -94,6 +95,12 @@ public:
     ViewItem& setIcon(std::optional<Icon> icon);
     const std::optional<Icon>& icon() const { return icon_; }
     ///@}
+    /// The direction its text, or its cells' text, reads in, as Label::setTextDirection. A view that shows code
+    /// or paths sets LeftToRight as it binds the item. Each binding starts from Auto, the default, so a reused
+    /// row keeps nothing of the one it showed before. It repaints when the direction changes.
+    ViewItem& setTextDirection(TextDirection d);
+    /// The direction set by setTextDirection.
+    TextDirection textDirection() const { return direction_; }
     /// The delegate's widget (null without a delegate).
     Widget* content() const { return content_; }
 
@@ -163,6 +170,8 @@ private:
     std::size_t depth_ = 0;
     Branch branch_ = Branch::Leaf;
     Layout itemLayout_ = Layout::Row;
+    TextDirection direction_ = TextDirection::Auto;
+    bool binding_ = false;  ///< ItemView::bindOne repaints for a changed direction
     bool current_ = false;
     bool stale_ = false;  ///< bound, but its row changed: bind again
     bool keyDropped_ = false;  ///< shiftKeys dropped key_: the next itemsReordered parks a pinned item

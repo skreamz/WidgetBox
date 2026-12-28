@@ -235,7 +235,7 @@ void TextEdit::Impl::evictSelections() {
         const bool a = out(sels[i].anchor), c = out(sels[i].caret);
         if (!a && !c) continue;
         sticky[i] = kUnset;
-        trailing[i] = 0;
+        trailing[i] = endSide(sels[i]);
         moved = true;
     }
     if (!moved) return;

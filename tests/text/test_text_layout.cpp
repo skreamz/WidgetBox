@@ -234,3 +234,40 @@ TEST_CASE("tabs align to four-space stops in shape, measure and caretStops") {
     CHECK(wrapped.dst.back().x == doctest::Approx(one.dst.back().x));
     CHECK(wrapped.size.w == one.size.w);
 }
+
+TEST_CASE("FontSystem breaks lines by Unicode's rules and the word breaker") {
+    wb::Context ctx;
+    wb::text::FontSystem fs(ctx);
+    // The first cluster of each line, with no room at all: every piece stands alone.
+    const auto starts = [&](std::string_view text, bool rich) {
+        const wb::TextOptions o{.maxWidth = 0, .wrap = true};
+        wb::TextRun run;
+        run.utf8 = text;
+        run.font = {"Inter"};
+        run.size = 16;
+        const wb::GlyphRun g = rich ? fs.shapeRunsFor({&run, 1}, 1, o) : fs.shapeFor(text, {"Inter"}, 16, 1, o);
+        CHECK(fs.measureFor(text, {"Inter"}, 16, 1, o) == g.size);
+        const float pitch = g.size.h / static_cast<float>(g.lineCount);
+        std::vector<std::uint32_t> out;
+        int line = -1;
+        for (std::size_t i = 0; i < g.dst.size(); ++i) {
+            const int at = static_cast<int>((g.dst[i].y + g.dst[i].h / 2) / pitch);
+            if (at != line) out.push_back(g.clusters[i]);
+            line = at;
+        }
+        return out;
+    };
+    using V = std::vector<std::uint32_t>;
+    const std::string_view thai = "\u0E01\u0E02\u0E04\u0E07";
+    for (const bool rich : {false, true}) {
+        CAPTURE(rich);
+        CHECK(starts("well-known and/or 1,234.50", rich) == V{0, 5, 11, 15, 18});
+        CHECK(starts("\u4E2D\u6587)\u5B57", rich) == V{0, 3, 7});
+        // "->" is one glyph here, so no line starts between its characters.
+        CHECK(starts("a->b", rich).size() == 1);
+        fs.setWordBreaker({});
+        CHECK(starts(thai, rich) == V{0, 3, 6, 9});
+        fs.setWordBreaker([](std::string_view, std::vector<std::uint32_t>& breaks) { breaks.push_back(6); });
+        CHECK(starts(thai, rich) == V{0, 6});
+    }
+}

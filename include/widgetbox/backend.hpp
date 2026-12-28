@@ -200,7 +200,7 @@ struct PlatformCapabilities {
 ///   translucent content twice). A backdrop's capture starts transparent.
 ///
 /// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
-/// are R8. RGBA8 pixel data is straight alpha.
+/// are R8, but RGBA8 for colour glyphs. RGBA8 pixel data is straight alpha.
 enum class PixelFormat { RGBA8, R8 };
 
 constexpr int bytesPerPixel(PixelFormat f) { return f == PixelFormat::RGBA8 ? 4 : 1; }

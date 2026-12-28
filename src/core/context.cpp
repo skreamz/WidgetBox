@@ -301,13 +301,29 @@ Context::Context() : layoutFonts_(fonts_.get()), layoutFontsGeneration_(fonts_->
     registerBuiltinTextures();
 }
 
+void Context::setWordBreaker(WordBreaker words) {
+    discardPreparedFrame();
+    wordBreaker_ = words;
+    fonts_->setWordBreaker(std::move(words));
+    // From inside the old one, a layout is under way that ends with the old breaks: layoutWindows sees the
+    // new generation after it and starts over.
+    if (!fonts_->wordBreakerRuns()) {
+        layoutWordsGeneration_ = fonts_->wordBreakerGeneration();
+        for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    }
+    requestRedraw();
+}
+
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
+    if (std::exception_ptr e = fonts_->takeWordBreakerError()) deferError(std::move(e));
     discardPreparedFrame();  // its glyph atlases may die with the old provider
     textCache_.clear();  // its runs may refer to the old provider's glyph atlases
     fonts_ = f ? std::move(f) : std::make_unique<MonoTestFont>();
+    if (wordBreaker_) fonts_->setWordBreaker(wordBreaker_);
     // Text measures differently. Recorded here: an address may be reused.
     layoutFonts_ = fonts_.get();
     layoutFontsGeneration_ = fonts_->fontsGeneration();
+    layoutWordsGeneration_ = fonts_->wordBreakerGeneration();
     for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
     // A new provider is a font change in itself (themeChanged); its later faces count from here.
     themeChangePending_ = true;
@@ -1042,22 +1058,25 @@ void Context::applyFollowedTheme() {
 // The dirty flag is cleared before arranging, so an arrange() that invalidates again is laid
 // out in round 2 (or, in round 2, on the next update). The roots are arranged directly (their
 // children through arrangeCached, so a round-2 layout re-lays out only the invalidated paths). A
-// change of the font provider's fontsGeneration() (FontSystem::addFont), checked before each
-// round, re-lays out every window. The overlay is arranged after the root, so popups read their
-// anchors' new rects. Arrange runs no user code: popups that must auto-close are only marked
-// there, and decided here after the last round, so a resized handler or hook that brings an
-// anchor back into view keeps its popup open; the others close (their `closed` handlers run in
-// this dispatch scope). The windows those handlers leave layout-dirty get one more round, so
-// what they changed is laid out before the paint; marks made there wait for the next update.
-// A throwing hook propagates: round 2 does not run, and the hooks after it in its round, like the
-// marks, wait for the next update's layout.
+// change of the font provider's fontsGeneration() (FontSystem::addFont) or of its word breaker (another
+// Context's setWordBreaker, when they share it), checked before each round, re-lays out every window.
+// The overlay is arranged after the root, so popups read their anchors' new rects. Arrange runs no user
+// code: popups that must auto-close are only marked there, and decided here after the last round, so a
+// resized handler or hook that brings an anchor back into view keeps its popup open; the others close
+// (their `closed` handlers run in this dispatch scope). The windows those handlers leave layout-dirty
+// get one more round, so what they changed is laid out before the paint; marks made there wait for the
+// next update. A throwing hook propagates: round 2 does not run, and the hooks after it in its round,
+// like the marks, wait for the next update's layout.
 void Context::layoutWindows() {
     DispatchGuard guard(*this);
     // Window destruction is deferred by the guard, so every window listed stays alive.
     auto checkFonts = [&] {
-        if (fonts_.get() == layoutFonts_ && fonts_->fontsGeneration() == layoutFontsGeneration_) return;
+        if (fonts_.get() == layoutFonts_ && fonts_->fontsGeneration() == layoutFontsGeneration_ &&
+            fonts_->wordBreakerGeneration() == layoutWordsGeneration_)
+            return;
         layoutFonts_ = fonts_.get();
         layoutFontsGeneration_ = fonts_->fontsGeneration();
+        layoutWordsGeneration_ = fonts_->wordBreakerGeneration();
         for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
     };
     std::vector<Window*>& hooked = layoutHooked_;  // windows in which a round-1 hook ran
@@ -1345,7 +1364,10 @@ void Context::deferError(std::exception_ptr e) {
 }
 
 void Context::rethrowDeferred() {
-    if (!deferredError_ || dispatching()) return;
+    if (dispatching()) return;
+    // What the app's word breaker threw in a layout.
+    if (std::exception_ptr e = fonts_->takeWordBreakerError()) deferError(std::move(e));
+    if (!deferredError_) return;
     std::rethrow_exception(std::exchange(deferredError_, nullptr));
 }
 

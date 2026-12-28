@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -68,7 +67,6 @@ MenuMarkup parseMenuMarkup(std::string_view markup) {
         const char32_t c = decodeUtf8(markup, end);
         if (out.mnemonicAt == std::string::npos) {
             out.mnemonicAt = out.plain.size();
-            out.mnemonicLen = end - i;
             out.mnemonic = c;
         }
         out.plain.append(markup, i, end - i);
@@ -137,7 +135,6 @@ MenuItem::~MenuItem() {
 void MenuItem::setMarkup(const std::string& markup) {
     detail::MenuMarkup m = detail::parseMenuMarkup(markup);
     mnemonicAt_ = m.mnemonicAt;
-    mnemonicLen_ = m.mnemonicLen;
     mnemonic_ = m.mnemonic;
     if (m.plain != text_) {
         text_ = std::move(m.plain);
@@ -324,19 +321,8 @@ void MenuItem::paintContent(Painter& p) {
     }
     const Rect label{x, c.y, std::max(0.f, labelRight - x), c.h};
     detail::paintText(p, *this, text_, label, st.foreground, {});
-    if (m && m->mnemonicsShown() && mnemonicAt_ != std::string::npos) {
-        const std::string_view t = text_;
-        const Size run = detail::measureText(*this, t, {});
-        // The letter spacing after the text before the mnemonic (measured without it).
-        const float before = detail::measureText(*this, t.substr(0, mnemonicAt_), {}).w +
-                             (mnemonicAt_ > 0 && std::isfinite(st.letterSpacing) ? st.letterSpacing : 0.f);
-        const float w = detail::measureText(*this, t.substr(mnemonicAt_, mnemonicLen_), {}).w;
-        float ascent = run.h * 0.8f;
-        if (Context* ctx = context())
-            ascent = ctx->fonts().metricsFor(detail::fontKeyOf(*this), st.fontSize, p.scale()).ascent;
-        const float top = label.y + (label.h - run.h) * 0.5f;
-        if (label.x + before < label.x + label.w) p.fillRect({label.x + before, top + ascent + 1, w, 1}, st.foreground);
-    }
+    if (m && m->mnemonicsShown() && mnemonicAt_ != std::string::npos)
+        detail::paintMnemonicLine(p, *this, text_, mnemonicAt_, label, st.foreground);
     if (submenu_) {
         const float ax = right + kArrowWidth * 0.5f;
         const Vec2 pts[] = {{ax - 2, cy - 4}, {ax + 2, cy}, {ax - 2, cy + 4}};

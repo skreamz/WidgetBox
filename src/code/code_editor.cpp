@@ -11,6 +11,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,9 +19,29 @@
 #include "widgetbox/code/code_font.hpp"
 #include "widgetbox/code/editing.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/text_document.hpp"
 
 namespace wb::code {
+
+std::string detail::writeMarks(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t at = i;
+        const char32_t cp = wb::detail::decodeUtf8(text, i);
+        if (!wb::detail::isBidiControl(cp)) {
+            out.append(text, at, i - at);
+            continue;
+        }
+        out += "[U+";
+        for (int shift = 12; shift >= 0; shift -= 4) out += "0123456789ABCDEF"[(cp >> shift) & 0xF];
+        out += ']';
+    }
+    return out;
+}
 
 // ---- the editor's own plug-in ---------------------------------------------------------------------
 
@@ -107,6 +128,9 @@ void CodeEditor::Impl::setUp() {
     connectCards();
     if (t.tag().empty()) t.setTag(opts.tag);
     if (opts.lineNumbers) t.setLineNumbers(true);
+    // Code reads as its bytes do: from the left, and no hidden mark turns a part of it around.
+    t.setTextDirection(TextDirection::LeftToRight);
+    t.setDirectionMarksShown(true);
     followDocument();
     if (opts.lexer) highlighter = std::make_unique<Highlighter>(t, opts.lexer);
     plugin = std::make_shared<Plugin>(*this);

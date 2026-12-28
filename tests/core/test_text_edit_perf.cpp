@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <ostream>
@@ -726,6 +728,30 @@ TEST_CASE("a full chunk without spaces is cut by its bytes so an insertion befor
         }
     }
     CHECK(moved > 180);
+}
+
+TEST_CASE("cutting a chunk costs the same however long the rest of the line is") {
+    // A mixed line is cut at every change of direction: a look at the whole rest each time is quadratic.
+    using Clock = std::chrono::steady_clock;
+    constexpr std::size_t kCuts = 200;
+    const auto fastest = [](const std::string& s) {
+        auto best = Clock::duration::max();
+        for (int run = 0; run < 10; ++run) {
+            std::size_t sum = 0;
+            const auto start = Clock::now();
+            for (std::size_t pos = 0; pos < kCuts; ++pos)
+                sum += wb::detail::chunkEnd(s, pos, TextEdit::kChunkBytes) - pos;
+            best = std::min(best, Clock::now() - start);
+            CHECK(sum > kCuts * (TextEdit::kChunkBytes - 256));
+        }
+        return best;
+    };
+    // The best of ten runs each, and far apart: five thousand times the text, at most twenty times the time.
+    const auto little = fastest(std::string(3 * TextEdit::kChunkBytes, 'y'));
+    const auto much = fastest(std::string(30'000 * TextEdit::kChunkBytes / 2, 'y'));
+    CAPTURE(std::chrono::duration_cast<std::chrono::microseconds>(little).count());
+    CAPTURE(std::chrono::duration_cast<std::chrono::microseconds>(much).count());
+    CHECK(much <= 20 * little);
 }
 
 TEST_CASE("selections follow a batched edit as they follow each change") {

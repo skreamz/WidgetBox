@@ -383,7 +383,7 @@ The `widgetbox_editor_shell` example's Inspector is a property grid of the objec
 WidgetBox has a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions, in `widgetbox::core`. The [TextEdit guide](docs/guides/text-edit.md) covers the document model, undo, the keys and gestures, read-only logs, wrapping, search syntax and its limits, the find bar and the statistics.
 
 - **TextDocument** (`<widgetbox/text_document.hpp>`): the text, stored in a piece table (a balanced tree of pieces over the loaded text and an append-only buffer, with line-start indexes), so edits cost O(log pieces) plus the bytes touched, also in large files. Positions are a line and a byte column in that line's UTF-8; lines end in `'\n'` (CR and CRLF are normalised on the way in, invalid UTF-8 becomes U+FFFD, and `textWithLineEndings()` writes the file's line ending back). Edits are batches of non-overlapping replacements (`applyEdits`), announced by `adjusting` (views map their selections) and then `changed`. It holds the undo history, with typing and deleting runs merged, explicit groups, a group limit and a byte limit; several views may share one document (`std::shared_ptr`) and its history.
-- **TextEdit** (`<widgetbox/text_edit.hpp>`): a virtual `ScrollArea` view of a document that lays out and paints only the rows in view. IME composition, the clipboard, multiple cursors (Alt+click, Primary+D, Shift+Alt+Up/Down) and column selection (Alt+Shift+drag), undo and redo restoring the selections, Tab indenting (Primary+Tab leaves the editor), soft wrapping at the viewport's width with a tailored UAX #14 subset (`setWrapMode(wb::WrapMode::Viewport)`), a configurable tab width, a placeholder, and read-only mode. For logs, `appendText` adds at the end without touching the undo history and follows the tail, and `setLineLimit` drops the oldest lines.
+- **TextEdit** (`<widgetbox/text_edit.hpp>`): a virtual `ScrollArea` view of a document that lays out and paints only the rows in view. IME composition, the clipboard, multiple cursors (Alt+click, Primary+D, Shift+Alt+Up/Down) and column selection (Alt+Shift+drag), undo and redo restoring the selections, Tab indenting (Primary+Tab leaves the editor), soft wrapping at the viewport's width by Unicode's line-breaking rules (`setWrapMode(wb::WrapMode::Viewport)`), a configurable tab width, a placeholder, and read-only mode. For logs, `appendText` adds at the end without touching the undo history and follows the tail, and `setLineLimit` drops the oldest lines.
 - **Find and replace** (`<widgetbox/text_search.hpp>`, and TextEdit's find bar, `TextFindBar`): literal, case-sensitive, whole-word and regular-expression search. The regular expressions run on WidgetBox's own linear-time engine (a Pike VM: no backtracking, no recursion on the input, one line per match, a step budget), not `std::regex`. Primary+F opens the bar, Primary+H adds the replace row; the matches are found in budgeted slices across frames, the visible lines first; Replace All is one undo step. `findAll` and `findNext` also work on a document without a view.
 
 ```cpp
@@ -400,7 +400,9 @@ notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primar
 
 The `widgetbox_editor_shell` example's Console is a read-only TextEdit that receives its status messages, and its Notes panel (tabbed with Scene) is an editable one with the find bar; the `widgetbox_theme_switcher` example shows a TextEdit with its find bar open in both colour schemes, and the mobile smoke app builds and paints one on the device.
 
-Known gaps: UAX #9 bidirectional reordering, the table-driven parts of UAX #29 graphemes (Prepend, SpacingMark, Indic conjunct breaks) and of UAX #14 line breaking (every class beyond TextEdit's subset; Labels and `TextOptions::wrap` still break at spaces only) are owned by the text module (`FontSystem`): TextEdit takes every caret x from `FontProvider::caretStops` and moves in logical order, so it inherits a fix there unchanged. Until then pure right-to-left lines work, but neutrals and digits inside a right-to-left run still reverse. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. On touch, `TextEdit` and `TextField` select on a long press (a touch hold), with drag handles and the edit bar ([gestures guide](docs/guides/gestures.md#9-long-press-context-menus-and-text)); a field that cannot take focus, such as a read-only log, does not take the hold. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor are below.
+Right-to-left and mixed lines are put in reading order by Unicode's rules (UAX #9): Left and Right go the way they point, and `setTextDirection` fixes the direction where the text should not choose it ([TextEdit guide](docs/guides/text-edit.md), section 5).
+
+Known gaps: in a TextEdit Arabic letters do not join across a direction mark or a cut in a very long line, and typing in a very long mixed line is slower. Search folds ASCII case only (full Unicode case folding needs tables; owned by core search), matches within one line, and has no search-in-selection. Apple-native text keys (Option+arrows, Cmd+arrows) are open for TextField and TextEdit together. On touch, `TextEdit` and `TextField` select on a long press (a touch hold), with drag handles and the edit bar ([gestures guide](docs/guides/gestures.md#9-long-press-context-menus-and-text)); a field that cannot take focus, such as a read-only log, does not take the hold. The extension hooks (styled ranges, decorations, gutters, folding, anchored pop-ups, input plug-ins) and the property grid's multi-line string editor are below.
 
 ### TextEdit's extension hooks
 
@@ -725,7 +727,7 @@ Every widget describes itself to TalkBack (Android), VoiceOver (iOS and macOS), 
 
 ## Languages
 
-WidgetBox's own texts (dialogs, the file dialog, menus, the find bar, the property grid, key names, what screen readers say) are English until an app translates them: `wb::parseStrings` reads a strings file and `Context::setStrings` puts it in place, also while the app runs, with plural forms by Unicode's CLDR rules. `Context::setRegion` sets the decimal and group separators, the first day of the week and the date format. The library ships no translations; `docs/strings-template.strings` has every text with a note for the translator, and the editor shell's View > Language shows a complete French one. Right-to-left text and mirrored layouts are not done yet. See [Languages](docs/guides/languages.md).
+WidgetBox's own texts (dialogs, the file dialog, menus, the find bar, the property grid, key names, what screen readers say) are English until an app translates them: `wb::parseStrings` reads a strings file and `Context::setStrings` puts it in place, also while the app runs, with plural forms by Unicode's CLDR rules. `Context::setRegion` sets the decimal and group separators, the first day of the week and the date format. The library ships no translations; `docs/strings-template.strings` has every text with a note for the translator, and the editor shell's View > Language shows a complete French one. Text in Hebrew and Arabic reads in the right order; the layout is not mirrored for them yet. The guide also says which scripts need a font of their own, and how to add one. See [Languages](docs/guides/languages.md).
 
 ## Packaging
 
@@ -789,19 +791,29 @@ hint.setRichText(wb::RichText::parse("Press [prompt=A|E] to [b]open[/b] the gate
 blurb.setWrap(true).setMaxLines(2);  // ends with an ellipsis
 ```
 
+Colour glyphs (emoji) work from any font added to a family: COLR version 0 and 1, sbix and CBDT, not `SVG `. They keep their colours whatever the text's colour is. WidgetBox ships no emoji font; one call adds the system's, and fallback fonts serve every family:
+
+```cpp
+wb::text::FontSystem& fonts = *wb::text::installed(app.context());  // wb::App installed it
+if (!wb::text::addSystemEmoji(fonts)) fonts.addFallbackFontFile("assets/MyEmoji.ttf");  // some systems have none to read
+fonts.addFallbackFontFile("assets/NotoSansJP-Regular.ttf");  // mapped, not copied
+```
+
+Text is ordered, broken into lines and split into characters by Unicode's rules (UAX #9, #14 and #29): Hebrew and Arabic with numbers and English names in them read in the right order, and Chinese and Japanese lines break between characters. Thai, Lao, Khmer and Burmese lines break at words once the app gives a dictionary (`Context::setWordBreaker`). Inter has the Latin, Greek and Cyrillic letters; other scripts need a font. See [Languages](docs/guides/languages.md), section 8.
+
 The properties, the markup and which widgets draw decorations are in the [theming guide](docs/guides/theming.md), section 4.
 
 Options:
 
-- `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` FreeType and HarfBuzz are never downloaded, but `WIDGETBOX_BACKEND_SDL3` (ON by default) still resolves SDL3, which may download about 15.6 MB. A core-only configure that downloads nothing needs `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF`, plus `-DWIDGETBOX_BUILD_TESTS=OFF` when fully offline (the tests download doctest).
-- `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched. If your HarfBuzz target links FreeType, also set `WIDGETBOX_FREETYPE_TARGET` to that FreeType.
+- `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` FreeType and HarfBuzz are never downloaded, but `WIDGETBOX_BACKEND_SDL3` (ON by default) still resolves SDL3, which may download about 15.6 MB. A core-only configure that downloads nothing needs `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF`, plus `-DWIDGETBOX_BUILD_TESTS=OFF` when fully offline (the tests download files of their own, see below).
+- `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched. If your HarfBuzz target links FreeType, also set `WIDGETBOX_FREETYPE_TARGET` to that FreeType. COLR colour glyphs also need HarfBuzz's raster library, 14.5 or later, as a target `harfbuzz-raster` or `harfbuzz::harfbuzz-raster`: without it they are not drawn.
 - `WIDGETBOX_BACKEND_SDL3` (default ON): build `widgetbox::sdl3`. SDL3 is resolved in this order: `WIDGETBOX_SDL3_TARGET`, an existing `SDL3::SDL3` target, `find_package(SDL3 3.2.0 CONFIG)`, then the pinned 3.4.18 tarball built static.
 - `WIDGETBOX_SDL3_TARGET` (default empty): link this existing target instead of finding or fetching SDL3.
-- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType, HarfBuzz and SDL3 instead of fetching pinned versions.
+- `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType, HarfBuzz (with `harfbuzz-raster` from pkg-config, when there is one, for COLR colour glyphs) and SDL3 instead of fetching pinned versions.
 
 ### Downloads and offline builds
 
-Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.18 (about 15.6 MB). Inter is vendored in `third_party/inter/`, and the image decoders stb_image and nanosvg in `third_party/stb/` and `third_party/nanosvg/`, so they are never downloaded. The tests also fetch doctest and a Hebrew test font.
+Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.18 (about 15.6 MB). Inter is vendored in `third_party/inter/`, and the image decoders stb_image and nanosvg in `third_party/stb/` and `third_party/nanosvg/`, so they are never downloaded. The tests also fetch doctest and, from unicode.org, four of Unicode's test files (`BidiTest.txt`, `BidiCharacterTest.txt`, `LineBreakTest.txt` and `GraphemeBreakTest.txt`), and with `widgetbox::text` two test fonts, Noto Sans Hebrew and Noto Naskh Arabic.
 
 To configure offline, point FetchContent at local copies of the extracted sources:
 
@@ -812,7 +824,7 @@ cmake -S . -B build \
   -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=/path/to/SDL3-3.4.18
 ```
 
-Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or, for core only, `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF` (and `-DWIDGETBOX_BUILD_TESTS=OFF` to skip the doctest download).
+Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or, for core only, `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF` (and `-DWIDGETBOX_BUILD_TESTS=OFF` to skip what the tests download: doctest and Unicode's test files).
 
 ### Redistribution
 
@@ -838,7 +850,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.
 - `WIDGETBOX_INSTALL=OFF` generates no install rules. That is the default when WidgetBox is not the top-level project.
-- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), `JetBrainsMono-OFL.txt` (JetBrains Mono, with `widgetbox::code` and text), `nanosvg-LICENSE.txt` (nanosvg), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
+- License files go to `share/doc/WidgetBox/`: `LICENSE` (WidgetBox), `OFL.txt` (Inter), `JetBrainsMono-OFL.txt` (JetBrains Mono, with `widgetbox::code` and text), `nanosvg-LICENSE.txt` (nanosvg), `Unicode-LICENSE.txt` (Unicode's data), and, with fetched text libraries, `HarfBuzz-COPYING`, `FreeType-LICENSE.TXT` and `FreeType-FTL.TXT`. A fetched SDL3 installs its own license to `share/licenses/SDL3/`.
 
 ## Compiler minimums (C++26 mode)
 
@@ -854,10 +866,12 @@ CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clan
 
 - Inter 4.1 (embedded font, vendored in `third_party/inter/`): SIL Open Font License 1.1, see `third_party/inter/OFL.txt`.
 - JetBrains Mono 2.304 Regular (embedded by `widgetbox::code`, vendored in `third_party/jetbrains-mono/`): SIL Open Font License 1.1, see `third_party/jetbrains-mono/OFL.txt`.
+- Noto Sans Hebrew, Arabic and JP (the Hebrew font whole, parts of the other two; only in the dashboard example, `examples/dashboard/fonts/`): SIL Open Font License 1.1, see the README there.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
 - SDL3 3.4.18: zlib license.
 - stb_image 2.30: public domain (or MIT), `third_party/stb/stb_image.h`. WidgetBox uses it under the public-domain alternative.
 - nanosvg: zlib licence, see `third_party/nanosvg/LICENSE.txt`.
+- Unicode Character Database 17.0.0 (compiled into `widgetbox::core` as tables, for direction, line breaking and characters): Unicode License v3, see `third_party/unicode/LICENSE.txt`. A program that links WidgetBox contains this data, so it must ship that text with it, for example in its notices.
 - FreeType: Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 
 ## License

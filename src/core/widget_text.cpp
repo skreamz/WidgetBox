@@ -6,8 +6,11 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "caret_moves.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
@@ -178,9 +181,11 @@ void drawShadowAndOutline(const Style& deco, const GlyphRun& run, Vec2 origin, f
         // The outline glyph when there is an outline (its width even when its colour is
         // transparent, so fading the outline does not reshape the shadow); blurred when
         // blur > 0. A provider without variants draws the plain glyphs (the blur is ignored).
+        // A picture casts the shadow of its shape, which takes a variant even without either.
         const TextShadow& sh = *deco.textShadow;
         const float width = deco.textOutline && deco.textOutline->width > 0 ? deco.textOutline->width : 0.0f;
-        const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f};
+        const GlyphVariant v{width * decoScale, sh.blur > 0 ? sh.blur * decoScale : 0.0f,
+                             !run.colorGlyphs.empty()};
         std::shared_ptr<const GlyphRun> decorated;
         if (v != GlyphVariant{}) decorated = variant(v);
         draw(decorated ? *decorated : run, Vec2{origin.x + sh.offset.x * decoScale, origin.y + sh.offset.y * decoScale},
@@ -268,6 +273,64 @@ std::string singleLineText(std::string_view in) {
         else out.append(in.substr(start, i - start));
     }
     return out;
+}
+
+namespace {
+
+// The left and right edge of the room of the character at byte `at`, from the left edge of the text's
+// glyphs, without letter spacing.
+std::pair<float, float> characterEdges(FontProvider& fonts, std::string_view text, std::size_t at, const FontKey& font,
+                                       float size, float scale, TextOptions o) {
+    const std::vector<CaretStop> stops = fonts.caretStopsFor(text, font, size, scale, o);
+    const auto after = std::ranges::upper_bound(stops, at, {}, [](const CaretStop& s) { return std::size_t{s.byte}; });
+    if (after == stops.begin() || after == stops.end()) return {0, 0};
+    // The box of cluster i goes from its stop to where the next stop says it ends.
+    const auto boxOf = [&](std::size_t i) -> std::pair<float, float> {
+        const float end = std::isnan(stops[i + 1].before) ? stops[i + 1].x : stops[i + 1].before;
+        return std::minmax({stops[i].x, end});
+    };
+    const auto i = static_cast<std::size_t>(after - stops.begin()) - 1;
+    auto [left, right] = boxOf(i);
+    float spacing = std::isfinite(o.letterSpacing) ? std::clamp(o.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing) : 0.f;
+    if (spacing != 0) {
+        // Some providers ignore it.
+        o.letterSpacing = 0;
+        if (rowWidth(fonts.caretStopsFor(text, font, size, scale, o)) == rowWidth(stops)) spacing = 0;
+        else o.letterSpacing = spacing;
+    }
+    if (spacing != 0) {
+        // The room between two clusters belongs to the one that is read first: of two that read in
+        // different directions, the one the paragraph's direction puts first.
+        const bool rtlLine = readingOrder(text, o.direction, o.singleRun).base == 1;
+        const auto touch = [](float a, float b) { return std::fabs(a - b) < 1e-2f; };
+        bool before = false, behind = false;
+        for (std::size_t k = 0; k + 1 < stops.size(); ++k) {
+            const auto [l, r] = boxOf(k);
+            if (k == i || touch(l, r)) continue;
+            const bool rtl = stops[k].rtl == stops[i].rtl ? stops[i].rtl : rtlLine;
+            before = before || (rtl && touch(r, left));
+            behind = behind || (!rtl && touch(l, right));
+        }
+        if (before) left += spacing;
+        if (behind) right -= spacing;
+    }
+    const float room = trailingBlankRoom(text, stops, o);
+    return {left - room, right - room};
+}
+
+}  // namespace
+
+void paintMnemonicLine(Painter& p, const Widget& w, std::string_view text, std::size_t at, Rect box, Color c) {
+    Context* ctx = w.context();
+    if (!ctx) return;
+    const Style& st = w.style();
+    const FontKey font = fontKeyOf(w);
+    const auto [from, to] = characterEdges(ctx->fonts(), text, at, font, st.fontSize, p.scale(), styledOptions(st, {}));
+    const float left = std::max(from, 0.f), right = std::min(to, box.w);
+    if (!(right > left)) return;
+    const float top = box.y + (box.h - measureText(w, text, {}).h) * 0.5f;
+    const float ascent = ctx->fonts().metricsFor(font, st.fontSize, p.scale()).ascent;
+    p.fillRect({box.x + left, top + ascent + 1, right - left, 1}, c);
 }
 
 }  // namespace wb::detail

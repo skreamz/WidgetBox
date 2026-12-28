@@ -177,8 +177,9 @@ struct Style {
     /// every line including a single one; single-line widgets ignore it (TextField, Button,
     /// Dropdown, TableHeader, TabBar, item view rows, menus, Dialog titles and the HUD widgets).
     float lineHeight = 0;
-    /// Layout units added after each cluster but the last on a line (negative tightens). NaN
-    /// counts as 0. A theme or a StylePatch clamps it to [-kMaxLetterSpacing, kMaxLetterSpacing].
+    /// Layout units added after each cluster but the last on a line (negative tightens), and none for
+    /// one without width, as TextOptions::letterSpacing says. NaN counts as 0. A theme or a
+    /// StylePatch clamps it to [-kMaxLetterSpacing, kMaxLetterSpacing].
     float letterSpacing = 0;
     /// Drawn around the glyphs, under them, by the widgets that draw their text through the shared
     /// styled-text path: Label, Button, CheckBox and the other toggles, Dropdown, Menu, MenuBar,

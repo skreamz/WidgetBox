@@ -38,6 +38,7 @@ endfunction()
 set(WB_INSTALLED_COMPONENTS core)
 set(WB_TEXT_DEPS "")
 set(WB_HARFBUZZ_KIND "")
+set(WB_HARFBUZZ_RASTER_PKGCONFIG OFF)
 set(_wb_install_targets widgetbox_core)
 
 # text: FreeType and HarfBuzz both fetched, or both imported packages the config finds again.
@@ -67,6 +68,13 @@ if(TARGET widgetbox_text)
       set(WB_HARFBUZZ_KIND pkgconfig)
     else()
       _wb_add_skip("HarfBuzz target ${WB_HARFBUZZ_TARGET} is not harfbuzz::harfbuzz or PkgConfig::wb_hb")
+    endif()
+    if(WB_HARFBUZZ_RASTER_TARGET STREQUAL "PkgConfig::wb_hb_raster")
+      set(WB_HARFBUZZ_RASTER_PKGCONFIG ON)
+    elseif(WB_HARFBUZZ_RASTER_TARGET AND NOT (WB_HARFBUZZ_KIND STREQUAL "config"
+           AND WB_HARFBUZZ_RASTER_TARGET STREQUAL "harfbuzz::harfbuzz-raster"))
+      # find_dependency(harfbuzz CONFIG) brings that one back.
+      _wb_add_skip("HarfBuzz raster target ${WB_HARFBUZZ_RASTER_TARGET} is not PkgConfig::wb_hb_raster or harfbuzz::harfbuzz-raster")
     endif()
     if(_wb_skip)
       string(APPEND _wb_skip ", so the installed package cannot find it again")
@@ -250,3 +258,7 @@ endif()
 # installed, so it needs no notice either.
 install(FILES "${PROJECT_SOURCE_DIR}/third_party/nanosvg/LICENSE.txt"
   DESTINATION "${_wb_doc_dir}" RENAME nanosvg-LICENSE.txt)
+# The tables in src/core/unicode_tables.cpp are made from Unicode's data, whose licence asks for its
+# notice with every copy.
+install(FILES "${PROJECT_SOURCE_DIR}/third_party/unicode/LICENSE.txt"
+  DESTINATION "${_wb_doc_dir}" RENAME Unicode-LICENSE.txt)

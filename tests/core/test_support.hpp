@@ -37,6 +37,8 @@ std::uint64_t measureCalls();
 struct TestAccess {
     static void setState(Widget& w, WidgetStates s) { w.setState(s); }
     static void clearRedraw(Context& c) { c.needsRedraw_ = false; }
+    // How many times a repaint was asked for (Context::requestRedraw).
+    static std::uint64_t redrawRequests(const Context& c) { return c.redrawGeneration_; }
     static std::size_t ownedWindows(const Context& c) { return c.windows_.size(); }
     static std::size_t textureCount(const Context& c) { return c.textures_.size(); }
     // The registry's pixels for `id` (throws std::out_of_range for an unregistered id).
@@ -66,6 +68,8 @@ struct TestAccess {
     static std::size_t dropRowReads(const TreeView& t) { return t.dropRowReads_; }
     // How many times TextEdit::describeAccessibility copied the document (an unchanged one is not).
     static std::size_t accessValueCopies(const TextEdit& t) { return t.accessValueCopies(); }
+    // TextEdit's private state (text_edit_detail.hpp for its type).
+    static const auto& textEdit(const TextEdit& t) { return *t.impl_; }
     // Whether the widget's visual block (transform, opacity) has been allocated.
     static bool hasVisual(const Widget& w) { return w.visual_ != nullptr; }
     // Whether the widget's focus neighbours, group and memory block has been allocated.

@@ -274,3 +274,83 @@ TEST_CASE("a TextField paints its text through the cache") {
     ctx.paintWindow(win);
     CHECK(font->shapes == before + 2);
 }
+
+TEST_CASE("a word breaker that measures through the cache leaves its caller's key alone") {
+    wb::Context ctx;
+    CountingFont* font = Labels::install(ctx);
+    wb::TextCache& c = ctx.textCache();
+    int asked = 0;
+    ctx.setWordBreaker([&](std::string_view word, std::vector<std::uint32_t>& breaks) {
+        ++asked;
+        // As a breaker that balances its lines would: long enough to move the scratch key.
+        c.measure(*font, std::string(200, 'w') + std::string(word), "", 10, 1, {});
+        breaks.push_back(3);
+    });
+    const std::string thai = "\u0E01\u0E02\u0E03\u0E04\u0E05\u0E06";
+    const wb::TextOptions narrow{.maxWidth = 30, .wrap = true};
+    const wb::TextRun run{.utf8 = thai, .size = 10};
+    const auto twice = [&](auto&& ask) {
+        const int before = asked;
+        const auto first = ask();
+        CHECK(asked == before + 1);
+        const std::uint64_t misses = c.misses();
+        const auto again = ask();
+        CHECK(asked == before + 1);
+        CHECK(c.misses() == misses);
+        CHECK(first == again);
+    };
+    twice([&] { return c.measure(*font, thai, "", 10, 1, narrow); });
+    twice([&] { return c.shape(*font, thai, "", 10, 1, narrow); });
+    twice([&] { return c.shapeRuns(*font, {&run, 1}, 1, narrow); });
+    // Nor does the outer answer stand under the inner key.
+    std::string inner = std::string(200, 'w') + thai;
+    CHECK(c.measure(*font, inner, "", 10, 1, {}) == font->measure(inner, "", 10, 1, {}));
+}
+
+TEST_CASE("an answer made before the cache was cleared by its own word breaker is not stored") {
+    wb::Context ctx;
+    CountingFont* font = Labels::install(ctx);
+    wb::TextCache& c = ctx.textCache();
+    const std::string thai = "\u0E01\u0E02\u0E03\u0E04\u0E05\u0E06";
+    const wb::TextOptions narrow{.maxWidth = 30, .wrap = true};
+    const wb::TextRun run{.utf8 = thai, .size = 10};
+    SUBCASE("the breaker replaces itself") {
+        const auto breakAt = [&](std::uint32_t at) {
+            return [&c, font, at](std::string_view, std::vector<std::uint32_t>& breaks) {
+                c.measure(*font, "x", "", 10, 1, {});
+                breaks.push_back(at);
+            };
+        };
+        const auto replaced = [&](auto&& ask) {
+            ctx.setWordBreaker([&](std::string_view, std::vector<std::uint32_t>& breaks) {
+                // The call may end this breaker's own life, so nothing captured is read after it.
+                wb::TextCache& cache = c;
+                CountingFont* f = font;
+                ctx.setWordBreaker(breakAt(6));
+                cache.measure(*f, "x", "", 10, 1, {});
+                breaks.push_back(12);
+            });
+            ask();
+            return ask();
+        };
+        // Asked first: `==` leaves open which side runs first, and the reference needs the new breaker.
+        const auto plain = replaced([&] { return c.shape(*font, thai, "", 10, 1, narrow); });
+        CHECK(plain->dst == font->shape(thai, "", 10, 1, narrow).dst);
+        const auto rich = replaced([&] { return c.shapeRuns(*font, {&run, 1}, 1, narrow); });
+        CHECK(rich->dst == font->shapeRunsFor({&run, 1}, 1, narrow).dst);
+    }
+    SUBCASE("the breaker measures with another font") {
+        CountingFont other;
+        bool asked = false;
+        ctx.setWordBreaker([&](std::string_view, std::vector<std::uint32_t>& breaks) {
+            c.measure(other, "x", "", 10, 1, {});
+            asked = true;
+            breaks.push_back(3);
+        });
+        c.measure(*font, thai, "", 10, 1, narrow);
+        CHECK(asked);
+        const std::uint64_t misses = c.misses();
+        c.measure(other, thai, "", 10, 1, narrow);
+        CHECK(c.misses() == misses + 1);
+    }
+}

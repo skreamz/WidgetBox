@@ -9,9 +9,11 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -22,7 +24,9 @@
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/code/code_editor.hpp"
 #include "widgetbox/detail/own_menu_item.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/painter.hpp"
 #include "widgetbox/strings.hpp"
 
 namespace wb::code {
@@ -71,6 +75,19 @@ private:
         return {widest, y + lineH};
     }
 };
+
+// `code` within `size` bytes, in order and without overlaps.
+std::vector<CodePart> tidy(std::span<const CodePart> code, std::size_t size) {
+    std::vector<CodePart> in(code.begin(), code.end()), out;
+    std::ranges::sort(in, {}, &CodePart::begin);
+    for (const CodePart& c : in) {
+        const std::size_t end = std::min(c.end, size);
+        if (c.begin >= end) continue;
+        if (!out.empty() && c.begin <= out.back().end) out.back().end = std::max(out.back().end, end);
+        else out.push_back({c.begin, end});
+    }
+    return out;
+}
 
 // Where byte `offset` of `text` (which starts at `from`) is.
 TextPosition positionIn(TextPosition from, std::string_view text, std::size_t offset) {
@@ -527,18 +544,95 @@ void CodeEditor::Impl::showDiagnosticCard(TextPosition at) {
     showHoverCard();
 }
 
+void detail::MixedLabel::show(std::string_view text, std::span<const CodePart> code, bool allCode) {
+    std::string shown;
+    std::vector<Lines> lines;
+    if (allCode || code.empty()) {
+        shown = writeMarks(text);
+    } else {
+        const std::vector<CodePart> parts = tidy(code, text.size());
+        std::size_t part = 0;
+        std::optional<bool> kind;  // of the lines before; blank ones go with them
+        for (std::size_t at = 0; at <= text.size();) {
+            const std::size_t end = std::min(text.find('\n', at), text.size());
+            const std::string_view line = text.substr(at, end - at);
+            while (part < parts.size() && parts[part].end <= at) ++part;
+            if (line.find_first_not_of(" \t\r") != kNpos) {
+                const bool isCode = part < parts.size() && parts[part].begin < end;
+                if (kind && *kind != isCode) lines.push_back({shown.size(), *kind});
+                kind = isCode;
+            }
+            if (at > 0) shown += '\n';
+            shown += writeMarks(line);
+            at = end + 1;
+        }
+        allCode = lines.empty() && kind.value_or(false);
+        if (!lines.empty()) lines.push_back({shown.size(), *kind});
+    }
+    setText(std::move(shown));
+    setTextDirection(allCode ? TextDirection::LeftToRight : TextDirection::Auto);
+    if (lines == lines_) return;
+    lines_ = std::move(lines);
+    invalidateLayout();  // a line's width depends on the direction it reads in
+    invalidatePaint();
+}
+
+// Lines [at, l.end) of text(), as they are both measured and painted within `width`.
+std::pair<std::string_view, TextSpec> detail::MixedLabel::partOf(std::size_t at, const Lines& l, float width) const {
+    std::string_view part = std::string_view(text()).substr(at, l.end - at);
+    if (l.end < text().size() && part.ends_with('\r')) part.remove_suffix(1);  // of the break
+    TextSpec spec;
+    spec.verticalAlign = Align::Start;
+    spec.options.maxWidth = std::max(0.f, width);
+    spec.options.wrap = wrap();
+    spec.options.direction = l.code ? TextDirection::LeftToRight : TextDirection::Auto;
+    return {part, spec};
+}
+
+Size detail::MixedLabel::measure(Size available) {
+    if (lines_.empty()) return Label::measure(available);
+    const Insets pad = style().padding;
+    Size all{0, 0};
+    std::size_t at = 0;
+    for (const Lines& l : lines_) {
+        const auto [part, spec] = partOf(at, l, available.w - pad.left - pad.right);
+        const Size s = measureText(part, spec);
+        all.w = std::max(all.w, s.w);
+        all.h += s.h;
+        at = l.end + 1;
+    }
+    return {all.w + pad.left + pad.right, all.h + pad.top + pad.bottom};
+}
+
+void detail::MixedLabel::paintContent(Painter& p) {
+    if (lines_.empty()) return Label::paintContent(p);
+    const Rect content = bounds().inset(style().padding);
+    float y = content.y;
+    std::size_t at = 0;
+    for (const Lines& l : lines_) {
+        const auto [part, spec] = partOf(at, l, content.w);
+        const Rect drawn = drawText(p, part, {content.x, y, content.w, content.y + content.h - y}, spec);
+        y = drawn.y + drawn.h;
+        at = l.end + 1;
+    }
+}
+
 void CodeEditor::Impl::showHoverCard() {
     // What the card shows: the diagnostics' messages, then (hover) the answers in priority order.
     struct Line {
-        const std::string* text;
+        std::string_view text;
         const char* tag;
+        std::span<const CodePart> parts{};
+        bool code = false;  // all of it
     };
     std::vector<Line> lines;
-    for (const std::string& d : hov.diagnostics) lines.push_back({&d, "code-hover-diagnostic"});
+    for (const std::string& d : hov.diagnostics) lines.push_back({d, "code-hover-diagnostic"});
     if (hov.mode == CardMode::Hover)
         for (const auto& x : hov.answers)
-            if (x.answered && !emptyHover(x.value))
-                lines.push_back({&x.value->text, x.value->language.empty() ? "" : "code-hover-code"});
+            if (x.answered && !emptyHover(x.value)) {
+                const bool code = !x.value->language.empty();
+                lines.push_back({x.value->text, code ? "code-hover-code" : "", x.value->codeParts, code});
+            }
     hov.wantOpen = false;
     if (lines.empty()) {  // an empty card does not open
         if (hov.card && hov.card->isOpen()) hov.card->close();
@@ -548,12 +642,12 @@ void CodeEditor::Impl::showHoverCard() {
     if (!ensureHoverCard()) return;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         if (i == hov.labels.size()) {
-            Label& l = hov.column->add<Label>(std::string());
+            auto& l = hov.column->add<detail::MixedLabel>();
             l.setWrap(true);
             hov.labels.push_back(&l);
         }
-        Label& l = *hov.labels[i];
-        l.setText(*lines[i].text);
+        detail::MixedLabel& l = *hov.labels[i];
+        l.show(lines[i].text, lines[i].parts, lines[i].code);
         if (l.tag() != lines[i].tag) l.setTag(lines[i].tag);
         if (!l.visible()) l.setVisible(true, Transition::Immediate);
     }
@@ -732,16 +826,17 @@ void CodeEditor::Impl::showSignature(const SignatureHelpInfo& help) {
         begin = std::min(param->begin, end);
     }
     if (!ensureSignaturePopup()) return;
-    const auto set = [](Label* l, std::string text) {
-        l->setText(std::move(text));
+    const auto showIfAny = [](Label* l) {
         const bool shown = !l->text().empty();
         if (l->visible() != shown) l->setVisible(shown, Transition::Immediate);
     };
-    set(sig.before, s.label.substr(0, begin));
-    set(sig.param, s.label.substr(begin, end - begin));
-    set(sig.after, s.label.substr(end));
-    set(sig.doc, s.documentation);
-    set(sig.paramDoc, param ? param->documentation : std::string());
+    sig.before->setText(detail::writeMarks(std::string_view(s.label).substr(0, begin)));
+    sig.param->setText(detail::writeMarks(std::string_view(s.label).substr(begin, end - begin)));
+    sig.after->setText(detail::writeMarks(std::string_view(s.label).substr(end)));
+    sig.doc->show(s.documentation, s.documentationCode);
+    if (param) sig.paramDoc->show(param->documentation, param->documentationCode);
+    else sig.paramDoc->show({}, {});
+    for (Label* l : std::initializer_list<Label*>{sig.before, sig.param, sig.after, sig.doc, sig.paramDoc}) showIfAny(l);
     sig.shown = true;
     openSignaturePopup();
 }
@@ -791,10 +886,13 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
     sig.param = &row.add<Label>(std::string());
     sig.param->setTag("active-parameter");
     sig.after = &row.add<Label>(std::string());
-    sig.doc = &popup.add<Label>(std::string());
-    sig.paramDoc = &popup.add<Label>(std::string());
-    for (Label* l : {sig.before, sig.param, sig.after}) l->setWrap(true);
-    for (Label* l : {sig.doc, sig.paramDoc}) {
+    sig.doc = &popup.add<detail::MixedLabel>();
+    sig.paramDoc = &popup.add<detail::MixedLabel>();
+    for (Label* l : {sig.before, sig.param, sig.after}) {
+        l->setWrap(true);
+        l->setTextDirection(TextDirection::LeftToRight);
+    }
+    for (detail::MixedLabel* l : {sig.doc, sig.paramDoc}) {
         l->setTag("code-signature-doc");
         l->setWrap(true);
         l->setVisible(false, Transition::Immediate);
@@ -807,7 +905,8 @@ bool CodeEditor::Impl::ensureSignaturePopup() {
 void CodeEditor::Impl::forgetSignaturePopup() {
     sig.popupGone.disconnect();
     sig.popup = nullptr;
-    sig.before = sig.param = sig.after = sig.doc = sig.paramDoc = nullptr;
+    sig.before = sig.param = sig.after = nullptr;
+    sig.doc = sig.paramDoc = nullptr;
     sig.wantOpen = false;
 }
 

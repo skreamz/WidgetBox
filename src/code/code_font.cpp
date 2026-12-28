@@ -24,7 +24,7 @@ std::span<const std::byte> codeFontData() {
 
 bool installCodeFont(Context& ctx) {
 #if WB_CODE_HAS_FONT
-    auto* fonts = dynamic_cast<text::FontSystem*>(&ctx.fonts());
+    text::FontSystem* fonts = text::installed(ctx);
     if (!fonts || fonts->hasFamily(kCodeFontFamily)) return false;
     return fonts->addFont(kCodeFontFamily, codeFontData()) >= 0;
 #else

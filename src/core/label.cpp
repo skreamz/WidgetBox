@@ -189,6 +189,7 @@ TextOptions Label::textOptions(float width, bool bounded) const {
         opts.elide = elide_ && !wrap_;
     }
     opts.maxLines = maxLines_;
+    opts.direction = direction_;
     return opts;
 }
 

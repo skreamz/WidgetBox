@@ -1,6 +1,5 @@
 // MenuBar and MenuBarItem: the in-window menu bar, with hover switching, F10 and Alt mnemonics.
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -35,7 +34,6 @@ MenuBarItem::MenuBarItem(Passkey, std::string text, Menu& menu) : menu_(&menu) {
     detail::MenuMarkup m = detail::parseMenuMarkup(text);
     text_ = std::move(m.plain);
     mnemonicAt_ = m.mnemonicAt;
-    mnemonicLen_ = m.mnemonicLen;
     mnemonic_ = m.mnemonic;
     menu.barTitle_ = this;
     menuGone_ = menu.destroyed.connect([this] {
@@ -181,18 +179,8 @@ void MenuBarItem::paintContent(Painter& p) {
     const Rect c = bounds().inset(st.padding);
     detail::paintText(p, *this, text_, c, st.foreground, {});
     const MenuBar* b = bar();
-    if (!b || !b->mnemonicsShown() || mnemonicAt_ == std::string::npos) return;
-    const std::string_view t = text_;
-    const Size run = detail::measureText(*this, t, {});
-    // The letter spacing after the text before the mnemonic (measured without it).
-    const float before = detail::measureText(*this, t.substr(0, mnemonicAt_), {}).w +
-                         (mnemonicAt_ > 0 && std::isfinite(st.letterSpacing) ? st.letterSpacing : 0.f);
-    const float w = detail::measureText(*this, t.substr(mnemonicAt_, mnemonicLen_), {}).w;
-    float ascent = run.h * 0.8f;
-    if (Context* ctx = context())
-        ascent = ctx->fonts().metricsFor(detail::fontKeyOf(*this), st.fontSize, p.scale()).ascent;
-    const float top = c.y + (c.h - run.h) * 0.5f;
-    if (before < c.w) p.fillRect({c.x + before, top + ascent + 1, w, 1}, st.foreground);
+    if (b && b->mnemonicsShown() && mnemonicAt_ != std::string::npos)
+        detail::paintMnemonicLine(p, *this, text_, mnemonicAt_, c, st.foreground);
 }
 
 // MenuBar.

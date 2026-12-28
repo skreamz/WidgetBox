@@ -91,4 +91,9 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h, Rect overflowClip);
 
+// Draws the line under a mnemonic: the character at byte `at` of `text`, one line that paintText drew
+// in `box` with no options. It is as wide as the character without its letter spacing, wherever the
+// text's reading order puts that, and ends at the box's edge.
+void paintMnemonicLine(Painter& p, const Widget& w, std::string_view text, std::size_t at, Rect box, Color c);
+
 }  // namespace wb::detail

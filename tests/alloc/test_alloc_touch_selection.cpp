@@ -298,3 +298,47 @@ TEST_CASE("a translated edit bar painted unchanged allocates nothing") {
         CHECK(openBar(rig.win));
     }
 }
+
+TEST_CASE("a selection in several boxes painted unchanged allocates nothing") {
+    Rig rig;
+    rig.tf.setText("ab \u05D0\u05D1\u05D2 12 \u05D3\u05D4 cd supercalifragilisticexpialidocious");
+    rig.tf.focus();
+    rig.tf.setSelection(1, 11);
+    const auto step = [&] {
+        rig.ctx.requestRedraw();
+        rig.frame();
+    };
+    for (int i = 0; i < 120; ++i) step();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 120; ++i) step();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(rig.sink > 0);
+}
+
+TEST_CASE("an editor with mixed directions painted and scrolled allocates nothing once warm") {
+    Rig rig;
+    std::string line;
+    for (int i = 0; i < 60; ++i) line += "ab \u05D0\u05D1\u05D2 12 (\u05D3\u05D4) cd ";
+    rig.te.setText(line + "\n" + line);
+    // (No decorations: those in view are collected anew for each frame, on any line.)
+    rig.te.setSearch("ab", {});
+    rig.te.focus();
+    rig.te.setSelection({{0, 1}, {1, 200}});
+    rig.frames(5);
+    // The same places in the warm-up as in the measured frames.
+    const auto cycle = [&] {
+        for (int i = 0; i < 60; ++i) {
+            rig.te.setScrollOffset({static_cast<float>(i) * 37, 0});
+            rig.ctx.requestRedraw();
+            rig.frame();
+        }
+    };
+    cycle();
+    cycle();
+    const std::size_t before = wb::test::allocations();
+    cycle();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(rig.sink > 0);
+}

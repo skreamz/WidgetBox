@@ -538,6 +538,13 @@ wb::Widget& editorFolded(Scene& s) {
     return te;
 }
 
+wb::Widget& editorMark(Scene& s) {
+    auto& te = textEdit(s);
+    te.setText("a\xE2\x80\xAE" "b").setDirectionMarksShown(true);
+    s.ctx.update(0);
+    return te;
+}
+
 enum class Kind { Box, Mark };
 enum class ShapeIn { Foreground, Border };
 
@@ -632,6 +639,7 @@ const std::vector<Entry>& catalogue() {
         {"TextEdit", "find-current", Kind::Box, editorFind},
         {"TextEdit", "gutter", Kind::Box, editor},
         {"TextEdit", "fold", Kind::Box, editorFolded},
+        {"TextEdit", "direction-mark", Kind::Box, editorMark},
         {"TextEdit", "fold-marker", Kind::Mark, editor},
         {"TextEdit", "refresh", Kind::Box, editorRefreshing},
         {"TextEdit", "refresh", Kind::Mark, editorRefreshing},
@@ -1150,7 +1158,7 @@ TEST_CASE("appending track keeps the editor widgets' part indices") {
     CHECK(parts(gridView(s, 4)) == List{"thumb", "marquee", "dropIndicator", "track", "refresh"});
     CHECK(parts(textEdit(s)) == List{"thumb", "selection", "placeholder", "current-line", "find-match", "find-current",
                                      "gutter", "line-number", "line-number-current", "fold-marker", "fold", "track",
-                                     "refresh"});
+                                     "refresh", "direction-mark"});
     CHECK(parts(treeRow(s)) == List{"branch"});
     CHECK(parts(tableHeader(s)) == List{"section", "sortArrow"});
 }

@@ -538,6 +538,49 @@ TEST_CASE("hover markdown becomes plain text and a code fence sets the language"
     CHECK(shownTexts(*card) == std::vector<std::string>{"alpha\nlocal alpha"});
 }
 
+TEST_CASE("the code from a hover's fences is told apart from its prose") {
+    using wb::code::CodePart;
+    // The text, and what of it is code between [ and ].
+    const auto told = [](std::string_view markdown) {
+        wb::TextDocument d("abc\n");
+        const auto h = wb::code::detail::toHover(
+            d, obj({{"contents", obj({{"kind", "markdown"}, {"value", std::string(markdown)}})}}), false, true);
+        REQUIRE(h);
+        std::string out;
+        std::size_t at = 0;
+        for (const CodePart& c : h->codeParts) {
+            REQUIRE(c.begin >= at);
+            REQUIRE(c.end > c.begin);
+            REQUIRE(c.end <= h->text.size());
+            out += h->text.substr(at, c.begin - at) + "[" + h->text.substr(c.begin, c.end - c.begin) + "]";
+            at = c.end;
+        }
+        return out + h->text.substr(at);
+    };
+    CHECK(told("```cpp\n\xD7\x90 = b + 1;\n```\nThe docs.") == "[\xD7\x90 = b + 1;\n]The docs.");
+    CHECK(told("Intro\n```lua\nx\n```\nmore\n~~~\ny\n\nz\n~~~\nend") == "Intro\n[x\n]more\n[y\n\nz\n]end");
+    CHECK(told("Intro\n```lua\nx\ny") == "Intro\n[x\ny]");      // never closed
+    CHECK(told("use `a = b` here") == "use a = b here");              // prose with a word of code
+    CHECK(told("```lua\nx\n```") == "[x]");                         // nothing else
+    CHECK(told("\n\n```\n\nx\n\n\n```\n\n") == "[x]");       // blank lines around it go
+    CHECK(told("a\n```\n```\nb") == "a\nb");                      // an empty one
+    // Values with a language, and documentation.
+    wb::TextDocument d("abc\n");
+    const auto list = wb::code::detail::toHover(
+        d, obj({{"contents", Json(Json::Array{obj({{"language", "cpp"}, {"value", "int x"}}), Json("**x**")})}}), false,
+        false);
+    REQUIRE(list);
+    CHECK(list->text == "int x\nx");
+    CHECK(list->codeParts == std::vector<CodePart>{{0, 6}});
+    const Json doc = obj({{"kind", "markdown"}, {"value", "a\n```\nb\n```"}});
+    const auto sig = wb::code::detail::toSignatureHelp(obj({{"signatures", Json(Json::Array{obj(
+        {{"label", "f(a)"}, {"documentation", doc}, {"parameters", Json(Json::Array{obj({{"label", "a"}, {"documentation", doc}})})}})})}}));
+    REQUIRE(sig);
+    CHECK(sig->signatures[0].documentationCode == std::vector<CodePart>{{2, 3}});
+    REQUIRE(sig->signatures[0].parameters.size() == 1);
+    CHECK(sig->signatures[0].parameters[0].documentationCode == std::vector<CodePart>{{2, 3}});
+}
+
 // ---- signature help -------------------------------------------------------------------------------
 
 TEST_CASE("signature help maps label offsets and the active parameter") {

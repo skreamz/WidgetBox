@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #include "text_support.hpp"
@@ -9,6 +10,21 @@
 using wb::test::coverageAt;
 using wb::test::glyphQuadHeight;
 using wb::test::texelsIn;
+
+TEST_CASE("the installed FontSystem can be asked for") {
+    struct OwnFont : wb::MonoTestFont {};
+    wb::Context ctx;
+    CHECK(wb::text::installed(ctx) == nullptr);  // MonoTestFont
+    wb::text::FontSystem& first = wb::text::install(ctx);
+    CHECK(wb::text::installed(ctx) == &first);
+    wb::text::FontSystem& second = wb::text::install(ctx);
+    CHECK(wb::text::installed(ctx) == &second);
+    ctx.setFontProvider(std::make_unique<OwnFont>());
+    CHECK(wb::text::installed(ctx) == nullptr);
+    ctx.setFontProvider(nullptr);
+    CHECK(wb::text::installed(ctx) == nullptr);
+    static_assert(noexcept(wb::text::installed(ctx)));
+}
 
 TEST_CASE("atlas churn mid-frame never disturbs glyphs already queued") {
     wb::test::RecordingRenderer r; wb::Context ctx; ctx.setRenderer(&r);

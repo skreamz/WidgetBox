@@ -19,6 +19,8 @@ inline std::vector<std::byte> readFile(const char* path) {
 }
 // Noto Sans Hebrew Regular, test-only fallback font.
 inline std::vector<std::byte> hebrewFont() { return readFile(WB_TEST_HEBREW_FONT); }
+// Noto Naskh Arabic Regular, test-only: its letters join.
+inline std::vector<std::byte> arabicFont() { return readFile(WB_TEST_ARABIC_FONT); }
 
 // The bytes of `page` (as last seen by the renderer) inside the normalized `uv` rect, row by row.
 inline std::vector<std::byte> texelsIn(const RecordingRenderer& r, TextureId page, Rect uv, int pageSize) {

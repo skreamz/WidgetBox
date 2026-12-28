@@ -1,6 +1,14 @@
 #include <widgetbox/detail/text_layout.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include <widgetbox/detail/unicode_text.hpp>
 
 namespace wb::detail {
 
@@ -41,9 +49,65 @@ std::vector<ByteRange> splitParagraphs(std::string_view s) {
     return out;
 }
 
+BidiParagraph readingOrder(std::string_view paragraph, TextDirection direction, bool singleRun) {
+    const bool rtl = direction == TextDirection::RightToLeft;
+    BidiParagraph p;
+    if (!rtl && (singleRun || !needsBidi(paragraph))) return p;
+    if (!singleRun) return resolveBidi(paragraph, direction);
+    p.base = 1;
+    if (!paragraph.empty()) p.runs.push_back({0, static_cast<std::uint32_t>(paragraph.size()), 1});
+    return p;
+}
+
 float tabAdvance(float pen, float step) {
     if (!std::isfinite(step) || !(step > 0) || !std::isfinite(pen)) return 0;
     return (std::floor(pen / step) + 1) * step - pen;
+}
+
+namespace {
+bool isAscii(char c) { return static_cast<unsigned char>(c) < 0x80; }
+
+// Characters that never show, wherever they stand.
+bool isInvisible(char32_t cp) {
+    return isControl(cp) || isBidiControl(cp) || cp == 0xAD || cp == 0x34F || (cp >= 0x180B && cp <= 0x180F) ||
+           (cp >= 0x200B && cp <= 0x200D) || (cp >= 0x2060 && cp <= 0x206F) || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+           cp == 0xFEFF || (cp >= 0xE0000 && cp <= 0xE0FFF);
+}
+}  // namespace
+
+bool isBlank(std::string_view cluster) {
+    if (cluster.empty() || (cluster[0] != ' ' && cluster[0] != '\t')) return false;
+    for (std::size_t i = 1; i < cluster.size();) {
+        const char32_t cp = decodeUtf8(cluster, i);
+        if (cp != U' ' && !isInvisible(cp)) return false;
+    }
+    return true;
+}
+
+bool CharacterStarts::at(std::size_t byte) {
+    if (byte == 0 || byte >= text_.size()) return true;
+    // Between two ASCII characters there is always a boundary, but for CR LF.
+    if (isAscii(text_[byte]) && isAscii(text_[byte - 1]) && (text_[byte] != '\n' || text_[byte - 1] != '\r')) {
+        start_ = byte;
+        return true;
+    }
+    while (start_ < byte) start_ = nextGrapheme(text_, start_);
+    return start_ == byte;
+}
+
+void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words) {
+    std::vector<std::uint32_t> breaks;
+    breaks.reserve(paragraph.size() / 4 + 1);  // about one a word
+    LineBreakState state;
+    lineBreaks(paragraph, 0, paragraph.size(), state, words, breaks);
+    CharacterStarts starts(paragraph);
+    std::size_t b = 0;
+    for (Cluster& cluster : c) {
+        const std::uint32_t at = cluster.byte - begin;
+        cluster.joined = !starts.at(at);
+        while (b < breaks.size() && breaks[b] < at) ++b;
+        cluster.breakBefore = !cluster.joined && b < breaks.size() && breaks[b] == at;
+    }
 }
 
 void setTabAdvances(std::span<Cluster> line, float tabStep) {
@@ -55,7 +119,12 @@ void setTabAdvances(std::span<Cluster> line, float tabStep) {
     }
 }
 
-bool fitsWidth(float w, float maxWidth) { return w <= maxWidth + std::fmin(1e-3f * std::fmax(1.0f, maxWidth), 1.0f / 64); }
+namespace {
+// The widest that still fits `maxWidth`: loops over a paragraph work it out once.
+float widthLimit(float maxWidth) { return maxWidth + std::fmin(1e-3f * std::fmax(1.0f, maxWidth), 1.0f / 64); }
+}  // namespace
+
+bool fitsWidth(float w, float maxWidth) { return w <= widthLimit(maxWidth); }
 
 namespace {
 // The advance of `c` at pen x `pen` from the line start.
@@ -77,41 +146,75 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
     if (c.empty()) return {{0, 0, 0}};
     if (!wrap || std::isnan(maxWidth) || maxWidth == HUGE_VALF)
         return {{0, c.size(), contentWidth(c, 0, c.size(), tabStep)}};
+    const float limit = widthLimit(maxWidth);
     std::vector<Line> out;
     std::size_t s = 0;
     while (s < c.size()) {
-        std::size_t end = s + 1;  // progress guaranteed
+        std::size_t end = c.size();
         if (!(maxWidth > 0)) {
-            // No room: a line at every break opportunity, never inside a word, so the widest
-            // line is the widest word (its min-content width).
-            // Leading spaces stay with the first word.
-            std::size_t i = s;
-            while (i < c.size() && c[i].space) ++i;
-            while (i < c.size() && !c[i].space) ++i;
-            while (i < c.size() && c[i].space) ++i;
-            end = std::max(i, s + 1);
+            // No room: a line at every opportunity but before a blank, which would show nothing.
+            bool visible = false;
+            for (std::size_t i = s; i < c.size(); ++i) {
+                if (visible && c[i].breakBefore && !c[i].space) {
+                    end = i;
+                    break;
+                }
+                visible = visible || !c[i].space;
+            }
         } else {
             float w = 0;
-            std::size_t lastBreak = 0;  // index just after the latest space; 0 = none
-            end = c.size();
+            std::size_t lastBreak = s, lastCharacter = s;  // the latest place to end the line, `s` for none
             for (std::size_t i = s; i < c.size(); ++i) {
+                if (i > s && c[i].breakBefore) lastBreak = i;
+                if (i > s && !c[i].joined) lastCharacter = i;
                 const float a = advanceAt(c[i], w, tabStep);
-                if (c[i].space) {
-                    w += a;
-                    lastBreak = i + 1;
-                } else if (!fitsWidth(w + a, maxWidth)) {
-                    if (lastBreak > s) end = lastBreak;
-                    else end = i > s ? i : s + 1;
-                    break;
-                } else {
-                    w += a;
-                }
+                w += a;
+                // What has no width makes nothing too wide: it stays with what it follows.
+                if (w <= limit || c[i].space || a == 0 || lastCharacter == s) continue;
+                end = lastBreak > s ? lastBreak : lastCharacter;
+                break;
             }
         }
         out.push_back({s, end, contentWidth(c, s, end, tabStep)});
         s = end;
     }
     return out;
+}
+
+std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin,
+                             const WordBreaker* words, float maxWidth, bool wrap, float tabStep) {
+    if (wrap && !std::isnan(maxWidth) && maxWidth != HUGE_VALF) {
+        const float limit = widthLimit(maxWidth);
+        bool fits = maxWidth > 0;
+        float w = 0;
+        for (std::size_t i = 0; i < c.size() && fits; ++i) {
+            w += advanceAt(c[i], w, tabStep);
+            fits = c[i].space || w <= limit;
+        }
+        if (!fits) markBreaks(c, paragraph, begin, words);
+    }
+    return breakLines(std::span<const Cluster>(c), maxWidth, wrap, tabStep);
+}
+
+float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops, const TextOptions& opts) {
+    // A blank can read right to left away from the left edge too, in an override.
+    if (opts.singleRun || stops.empty() || stops.back().x != 0) return 0;
+    const std::size_t end = stops.size() - 1;
+    std::size_t first = end;
+    while (first > 0) {
+        const CaretStop& s = stops[first - 1];
+        if (!s.rtl || !isBlank(text.substr(s.byte, stops[first].byte - s.byte))) break;
+        --first;
+    }
+    if (first == end) return 0;
+    // The spacing after the text belongs to its last cluster with width, whose glyphs are what starts the
+    // quads.
+    bool any = false;
+    for (std::size_t i = first; i > 0 && !any; --i) any = stops[i - 1].x != stops[i].before;
+    const float spacing = any && std::isfinite(opts.letterSpacing)
+                              ? std::clamp(opts.letterSpacing, -kMaxLetterSpacing, kMaxLetterSpacing)
+                              : 0.0f;
+    return stops[first].x + spacing;
 }
 
 std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellipsisWidth) {
@@ -129,8 +232,18 @@ std::size_t elideKeep(std::span<const Cluster> line, float maxWidth, float ellip
         if (!fitsWidth(content + ellipsisWidth, maxWidth)) break;
         k = i + 1;
     }
+    while (k > 0 && k < line.size() && line[k].joined) --k;
     while (k > 0 && line[k - 1].space) --k;
     return k;
+}
+
+std::size_t elideKeep(std::span<Cluster> line, std::string_view paragraph, std::uint32_t begin, float maxWidth,
+                      float ellipsisWidth) {
+    if (!line.empty()) {
+        CharacterStarts starts(paragraph, line.front().byte - begin);
+        for (Cluster& c : line) c.joined = !starts.at(c.byte - begin);
+    }
+    return elideKeep(std::span<const Cluster>(line), maxWidth, ellipsisWidth);
 }
 
 } // namespace wb::detail

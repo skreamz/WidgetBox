@@ -22,8 +22,8 @@ struct ExpectedRun {
 };
 
 // Shaping invariants: every cluster comes from one face, a cluster's glyphs are contiguous (no
-// glyph is duplicated elsewhere), runs appear in logical order and clusters are monotone within a
-// run (non-decreasing for LTR, non-increasing for RTL).
+// glyph is duplicated elsewhere), runs appear in the order of a left-to-right paragraph and clusters
+// are monotone within a run (non-decreasing for LTR, non-increasing for RTL).
 void checkInvariants(const std::vector<wb::text::ShapedGlyph>& g, const std::vector<ExpectedRun>& runs) {
     std::map<std::uint32_t, int> faceOf;
     std::map<std::uint32_t, std::size_t> lastIndexOf;
@@ -114,7 +114,7 @@ TEST_CASE("fallback chain shapes Hebrew with the second font, right to left") {
     CHECK(clusters == std::vector<std::uint32_t>{6, 4, 2, 0});
 }
 
-TEST_CASE("script runs: Latin then Hebrew keep logical run order") {
+TEST_CASE("script runs: Latin then Hebrew, and in a right-to-left line Hebrew then Latin") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
     fs.addFont("Inter", wb::test::hebrewFont());
@@ -124,6 +124,11 @@ TEST_CASE("script runs: Latin then Hebrew keep logical run order") {
     CHECK(g[2].cluster == 2);
     CHECK(g[3].cluster == 5);
     CHECK(g[4].cluster == 3);
+    // The paragraph's first letter is Hebrew: the Latin word stands left of it.
+    g = fs.shapeLine("\xD7\xA9\xD7\x9C" "ab", "Inter", 16, 1);
+    std::vector<std::uint32_t> clusters;
+    for (auto& x : g) clusters.push_back(x.cluster);
+    CHECK(clusters == std::vector<std::uint32_t>{4, 5, 2, 0});
 }
 
 TEST_CASE("invalid UTF-8 shapes as replacement glyphs without crashing") {
@@ -298,7 +303,7 @@ TEST_CASE("mixed covered and uncovered spans use the primary .notdef for the gap
     checkInvariants(word, {{0, true}});
 }
 
-TEST_CASE("neutrals between an RTL run and a following LTR run join the LTR run") {
+TEST_CASE("neutrals between runs of two directions take the paragraph's") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
     int heb = fs.addFont("Inter", wb::test::hebrewFont());
@@ -313,22 +318,27 @@ TEST_CASE("neutrals between an RTL run and a following LTR run join the LTR run"
     checkInvariants(fs.shapeLine("abc\xD7\xA9\xD7\x9C", "Inter", 16, 1), {{0, false}, {3, true}});
 }
 
-TEST_CASE("a leading Hebrew mark does not make an LTR run right to left") {
+TEST_CASE("a Hebrew mark has no direction of its own") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
     fs.addFont("Inter", wb::test::hebrewFont());
-    // shin, space, qamats, b: the space and the mark join the Latin run, which stays LTR.
-    auto g = fs.shapeLine("\xD7\xA9 \xD6\xB8" "b", "Inter", 16, 1);
+    // a, shin, space, qamats, b: the space and its mark are neutral between the two directions, so
+    // they read left to right as the paragraph does.
+    auto g = fs.shapeLine("a\xD7\xA9 \xD6\xB8" "b", "Inter", 16, 1);
     // The space + qamats cluster has two glyphs, both from Noto (the only face with the mark),
     // in LTR order: space, then mark.
-    REQUIRE(g.size() == 4);
+    REQUIRE(g.size() == 5);
     std::vector<std::uint32_t> clusters;
     for (auto& x : g) clusters.push_back(x.cluster);
-    CHECK(clusters == std::vector<std::uint32_t>{0, 2, 2, 5});
-    CHECK(g[1].advance > 0);
-    CHECK(g[2].advance == 0);
-    CHECK(g[3].face == 0);
-    checkInvariants(g, {{0, true}, {2, false}});
+    CHECK(clusters == std::vector<std::uint32_t>{0, 1, 3, 3, 6});
+    CHECK(g[2].advance > 0);
+    CHECK(g[3].advance == 0);
+    CHECK(g[4].face == 0);
+    checkInvariants(g, {{0, false}, {1, true}, {3, false}});
+    // In a line that begins with the shin they read right to left, and stand between the two.
+    clusters.clear();
+    for (auto& x : fs.shapeLine("\xD7\xA9 \xD6\xB8" "b", "Inter", 16, 1)) clusters.push_back(x.cluster);
+    CHECK(clusters == std::vector<std::uint32_t>{5, 2, 2, 0});
     // qamats, a: a leading mark alone, then Latin, in one LTR run with "a" shaped by Inter.
     auto q = fs.shapeLine("\xD6\xB8" "a", "Inter", 16, 1);
     REQUIRE(q.size() == 2);

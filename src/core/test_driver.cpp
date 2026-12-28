@@ -14,10 +14,10 @@
 
 #include "access_tree_builder.hpp"
 #include "animation_detail.hpp"
-#include "text_segment.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/shortcut.hpp"
@@ -1001,15 +1001,11 @@ void TestDriver::shortcut(std::string_view text) {
 void TestDriver::type(std::string_view text) {
     window();
     for (std::size_t i = 0; i < text.size();) {
-        // A character: a code point with the marks, joiners and emoji modifiers that belong to it.
-        std::size_t end = i + 1;
-        while (end < text.size() &&
-               ((static_cast<unsigned char>(text[end]) & 0xC0) == 0x80 || !detail::clusterBoundary(text, end)))
-            ++end;
+        // A character, with the marks, joiners and emoji modifiers that belong to it. CR LF is one.
+        const std::size_t end = detail::nextGrapheme(text, i);
         const std::string_view one = text.substr(i, end - i);
         i = end;
-        if (one == "\r" && i < text.size() && text[i] == '\n') continue;  // CR LF: the LF presses Enter
-        if (one == "\n" || one == "\r" || one == "\t") {
+        if (one == "\n" || one == "\r" || one == "\r\n" || one == "\t") {
             key(one == "\t" ? Key::Tab : Key::Enter);
             continue;
         }

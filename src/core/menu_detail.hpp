@@ -14,7 +14,6 @@ namespace wb::detail {
 struct MenuMarkup {
     std::string plain;
     std::size_t mnemonicAt = std::string::npos;  // byte offset of the mnemonic in `plain`
-    std::size_t mnemonicLen = 0;
     char32_t mnemonic = 0;                       // as written (0 for none)
 };
 MenuMarkup parseMenuMarkup(std::string_view markup);

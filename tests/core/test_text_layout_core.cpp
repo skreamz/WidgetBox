@@ -4,6 +4,7 @@
 #include <widgetbox/font.hpp>
 
 #include <cmath>
+#include <limits>
 #include <string_view>
 #include <vector>
 
@@ -12,6 +13,7 @@ std::vector<wb::detail::Cluster> cl(std::string_view s) {
     std::vector<wb::detail::Cluster> out;
     for (std::size_t i = 0; i < s.size(); ++i)
         out.push_back({static_cast<std::uint32_t>(i), 1.0f, s[i] == ' '});
+    wb::detail::markBreaks(out, s, 0, nullptr);
     return out;
 }
 } // namespace
@@ -261,4 +263,50 @@ TEST_CASE("breakLines computes tab advances from each line's start") {
     CHECK(wb::detail::tabAdvance(2.5f, 4) == doctest::Approx(1.5f));
     CHECK(wb::detail::tabAdvance(4, 4) == doctest::Approx(4));
     CHECK(wb::detail::tabAdvance(3, 0) == 0);
+}
+
+TEST_CASE("elideKeep cuts at whole characters") {
+    auto c = cl("abcdef");
+    c[2].joined = c[3].joined = true;
+    CHECK(wb::detail::elideKeep(c, 4, 1) == 1);  // room for "abc", but b, c and d are one character
+    CHECK(wb::detail::elideKeep(c, 5, 1) == 4);
+    c = cl("abcd");
+    c[1].joined = true;
+    CHECK(wb::detail::elideKeep(c, 2, 1) == 0);
+}
+TEST_CASE("a NaN width elides nothing under a line limit") {
+    wb::MonoTestFont mono;
+    wb::FontProvider& f = mono;
+    for (const char* s : {"ab", "ab\ncd"}) {
+        const wb::GlyphRun run =
+            f.shapeFor(s, {}, 10, 1, {.maxWidth = std::numeric_limits<float>::quiet_NaN(), .maxLines = 2});
+        CHECK_FALSE(run.elided);
+        CHECK(run.clusters.size() == (s[2] ? 4 : 2));
+    }
+}
+
+TEST_CASE("MonoTestFont elides as its rich text does") {
+    wb::MonoTestFont mono;
+    wb::FontProvider& f = mono;
+    for (const char* s : {"hello wide world", "hello\nwide world", "wide world\nab", "a\n\n", "wide world  ", "  ab\n  cd ef  gh", "\n\n  abcd",
+                          "ae\xCC\x81\xCC\x81" "bcde\xCC\x81", "e\xCC\x81\xCC\x81\nab"}) {
+        wb::TextRun run;
+        run.utf8 = s;
+        run.size = 10;
+        for (int lines = 1; lines <= 4; ++lines)
+            for (int cells = 0; cells < 14; ++cells)
+                for (const bool wrap : {false, true}) {
+                    CAPTURE(s);
+                    CAPTURE(lines);
+                    CAPTURE(cells);
+                    CAPTURE(wrap);
+                    const wb::TextOptions o{.maxWidth = 6.f * static_cast<float>(cells) + 1, .wrap = wrap, .maxLines = lines};
+                    const wb::GlyphRun plain = f.shapeFor(s, {}, 10, 1, o), rich = f.shapeRunsFor({&run, 1}, 1, o);
+                    CHECK(plain.clusters == rich.clusters);
+                    CHECK(plain.elided == rich.elided);
+                    CHECK(plain.lineCount == rich.lineCount);
+                    CHECK(plain.size.w == doctest::Approx(rich.size.w));
+                    CHECK(f.measureFor(s, {}, 10, 1, o) == plain.size);
+                }
+    }
 }

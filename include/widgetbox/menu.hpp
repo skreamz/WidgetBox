@@ -115,7 +115,6 @@ private:
 
     std::string text_;
     std::size_t mnemonicAt_ = std::string::npos;  ///< byte offset of the mnemonic in text_
-    std::size_t mnemonicLen_ = 0;
     char32_t mnemonic_ = 0;
     std::optional<StringId> ownText_;  ///< the label is this text of the library
     std::shared_ptr<const Strings> ownTextFrom_;  ///< the strings it was made from
@@ -375,7 +374,6 @@ private:
 
     std::string text_;
     std::size_t mnemonicAt_ = std::string::npos;
-    std::size_t mnemonicLen_ = 0;
     char32_t mnemonic_ = 0;
     Menu* menu_ = nullptr;
     ScopedConnection menuGone_, outConn_;

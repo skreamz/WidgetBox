@@ -96,6 +96,13 @@ ViewItem& ViewItem::setText(std::string text) {
     return *this;
 }
 
+ViewItem& ViewItem::setTextDirection(TextDirection d) {
+    if (direction_ == d) return *this;
+    direction_ = d;
+    if (!binding_) invalidatePaint();  // bindOne asks once it knows what the row ends up with
+    return *this;
+}
+
 ViewItem& ViewItem::setIcon(std::optional<Icon> icon) {
     if (icon == icon_) return *this;
     icon_ = std::move(icon);
@@ -257,6 +264,7 @@ void ViewItem::paintContent(Painter& p) {
             TextOptions opts;
             opts.maxWidth = w;
             opts.elide = true;
+            opts.direction = direction_;
             detail::paintText(p, *this, c.text, {x, in.y, w, in.h}, s.foreground, opts, c.align);
             p.popClip();
         }
@@ -276,6 +284,7 @@ void ViewItem::paintContent(Painter& p) {
     TextOptions opts;
     opts.maxWidth = box.w;
     opts.elide = true;
+    opts.direction = direction_;
     detail::paintText(p, *this, text_, box, s.foreground, opts);
 }
 
@@ -317,6 +326,7 @@ void ViewItem::paintTile(Painter& p) {
     TextOptions opts;
     opts.maxWidth = in.w;
     opts.elide = true;
+    opts.direction = direction_;
     detail::paintText(p, *this, text_, box, s.foreground, opts, Align::Center, clip);
 }
 
@@ -777,6 +787,20 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
     syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true, Transition::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
+    // The row shown before may have set one: this one's bind starts from Auto, and repaints only when it ends elsewhere.
+    struct DirectionReset {
+        ViewItem& row;
+        TextDirection before;
+        explicit DirectionReset(ViewItem& r) : row(r), before(std::exchange(r.direction_, TextDirection::Auto)) {
+            row.binding_ = true;
+        }
+        ~DirectionReset() {
+            row.binding_ = false;
+            if (row.direction_ != before) row.invalidatePaint();
+        }
+        DirectionReset(const DirectionReset&) = delete;
+        DirectionReset& operator=(const DirectionReset&) = delete;
+    } const directionReset(item);
     try {
         bindItem(item, index);  // user code
     } catch (...) {

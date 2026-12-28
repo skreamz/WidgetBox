@@ -604,6 +604,7 @@ ColorPicker::ColorPicker() : ownTexts_(std::make_unique<detail::OwnTextList>()) 
     texts.label(*originalBox_, StringId::ColorOriginal);
     texts.label(*currentBox_, StringId::ColorCurrent);
     hex_ = &top.add<TextField>();
+    hex_->setTextDirection(TextDirection::LeftToRight);
     texts.name(*hex_, StringId::ColorHex);
     hex_->layout().preferred.w = 96;
     hex_->layout().stretch = 1;

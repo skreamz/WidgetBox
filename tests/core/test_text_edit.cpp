@@ -705,21 +705,7 @@ TEST_CASE("RowMap and GapVector match a plain vector under appends and front era
     }
 }
 
-TEST_CASE("line break opportunities follow the tailored subset") {
-    using wb::detail::canBreakBetween;
-    CHECK(canBreakBetween(U' ', U'a'));
-    CHECK(canBreakBetween(U'\t', U'a'));
-    CHECK_FALSE(canBreakBetween(U'a', U' '));
-    CHECK_FALSE(canBreakBetween(U' ', U' '));
-    CHECK_FALSE(canBreakBetween(U'a', U'b'));
-    CHECK(canBreakBetween(U'-', U'a'));
-    CHECK(canBreakBetween(0x2010, U'7'));
-    CHECK_FALSE(canBreakBetween(U'-', U'-'));
-    CHECK(canBreakBetween(0x4E00, 0x4E8C));
-    CHECK(canBreakBetween(U'a', 0x3042));
-    CHECK_FALSE(canBreakBetween(0x4E00, 0x3002));
-    CHECK_FALSE(canBreakBetween(U' ', U')'));
-    CHECK_FALSE(canBreakBetween(U'(', 0x4E00));
+TEST_CASE("word classes: blanks, words and punctuation") {
     CHECK(wb::detail::charClass(U' ') == 0);
     CHECK(wb::detail::charClass(U'x') == 1);
     CHECK(wb::detail::charClass(U'.') == 2);

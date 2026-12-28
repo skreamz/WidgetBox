@@ -37,6 +37,36 @@ target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::core doctest::doct
 target_compile_definitions(widgetbox_core_tests PRIVATE WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
   WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp" WB_EXAMPLES_DIR="${PROJECT_SOURCE_DIR}/examples")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tmp")
+# The languages guide's code on fonts and emoji, the only part of this suite that needs widgetbox::text.
+if(TARGET widgetbox_text)
+  target_link_libraries(widgetbox_core_tests PRIVATE widgetbox::text)
+  set_property(SOURCE core/test_languages_guide.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    WB_GUIDE_HAS_TEXT=1 WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts")
+else()
+  set_property(SOURCE core/test_languages_guide.cpp APPEND PROPERTY COMPILE_DEFINITIONS WB_GUIDE_HAS_TEXT=0)
+endif()
+# Unicode's own tests of the rules in detail/unicode_text.hpp, not shipped: downloaded once, checked by
+# hash. Offline, FETCHCONTENT_SOURCE_DIR_<NAME> names a folder that holds the file.
+foreach(_wb_file IN ITEMS
+    "BidiTest.txt=888bdfc8090652272d1f859cdb00ae659e2dc6c26740be61ef1d03998a687620"
+    "BidiCharacterTest.txt=a3e6e905ab5afbe318a96df5401d0372a04cd73ef139ab5e3cf0ae241c255488"
+    "auxiliary/LineBreakTest.txt=e69884e0dde6a8724873f885d68c52dc14518abf9ae4ca9e2283b8773db3b752"
+    "auxiliary/GraphemeBreakTest.txt=e2d134d2c52919bace503ebb6a551c1855fe1a1faec18478c78fff254a1793ec")
+  string(REPLACE "=" ";" _wb_file "${_wb_file}")
+  list(GET _wb_file 0 _wb_path)
+  list(GET _wb_file 1 _wb_hash)
+  get_filename_component(_wb_name "${_wb_path}" NAME_WE)
+  string(TOLOWER "wb_unicode_${_wb_name}" _wb_fetch)
+  FetchContent_Declare(${_wb_fetch}
+    URL https://www.unicode.org/Public/17.0.0/ucd/${_wb_path}
+    URL_HASH SHA256=${_wb_hash}
+    DOWNLOAD_NO_EXTRACT TRUE)
+  FetchContent_MakeAvailable(${_wb_fetch})
+  string(REGEX REPLACE "([a-z])([A-Z])" "\\1_\\2" _wb_macro "${_wb_name}")
+  string(TOUPPER "WB_${_wb_macro}" _wb_macro)
+  target_compile_definitions(widgetbox_core_tests PRIVATE
+    ${_wb_macro}="${${_wb_fetch}_SOURCE_DIR}/${_wb_name}.txt")
+endforeach()
 # The headers, which name every widget class.
 set_property(SOURCE core/test_marked_language.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   WB_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/include/widgetbox")
@@ -312,6 +342,19 @@ if(TARGET widgetbox_text)
     message(FATAL_ERROR "NotoSansHebrew-Regular.ttf SHA256 mismatch: ${_wb_h}")
   endif()
 
+  # Test-only Arabic font, whose letters join, not shipped.
+  FetchContent_Declare(wb_noto_arabic
+    URL https://github.com/notofonts/arabic/releases/download/NotoNaskhArabic-v2.021/NotoNaskhArabic-v2.021.zip
+    URL_HASH SHA256=6c050ab9bd087d69b733c505a7576e60c528c2f33cd7b91005a5bd7da4514032
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(wb_noto_arabic)
+  set(WB_TEST_ARABIC_FONT_PATH
+    "${wb_noto_arabic_SOURCE_DIR}/NotoNaskhArabic/unhinted/ttf/NotoNaskhArabic-Regular.ttf")
+  file(SHA256 "${WB_TEST_ARABIC_FONT_PATH}" _wb_h)
+  if(NOT _wb_h STREQUAL "c34fdbd98af4dbc45ca192a23d2eeb77032add83086f5fe32957d23b3f36b221")
+    message(FATAL_ERROR "NotoNaskhArabic-Regular.ttf SHA256 mismatch: ${_wb_h}")
+  endif()
+
   file(GLOB WB_TEXT_TEST_SOURCES CONFIGURE_DEPENDS text/*.cpp)
   wb_reject_semicolon_test_names(${WB_TEXT_TEST_SOURCES})
 
@@ -319,10 +362,20 @@ if(TARGET widgetbox_text)
   target_link_libraries(widgetbox_text_tests PRIVATE widgetbox::text doctest::doctest)
  # layout tests call the private layoutText directly, which needs the FreeType/HarfBuzz headers
   target_link_libraries(widgetbox_text_tests PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET})
-  target_include_directories(widgetbox_text_tests PRIVATE
+  target_include_directories(widgetbox_text_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
     "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text")
   target_compile_definitions(widgetbox_text_tests PRIVATE
-    WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}")
+    WB_HARFBUZZ_RASTER=$<BOOL:${WB_HARFBUZZ_RASTER}> WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts"
+    WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}"
+    WB_TEST_ARABIC_FONT="${WB_TEST_ARABIC_FONT_PATH}")
+  if(TARGET widgetbox_code)
+    # The code editor's cards with real fonts (code_fixture.hpp, and src/code for code_detail.hpp).
+    wb_reject_semicolon_test_names(code_text/test_code_text_shaping.cpp)
+    target_sources(widgetbox_text_tests PRIVATE code_text/test_code_text_shaping.cpp)
+    target_link_libraries(widgetbox_text_tests PRIVATE widgetbox::code)
+    target_include_directories(widgetbox_text_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/code"
+      "${CMAKE_CURRENT_SOURCE_DIR}/text" "${PROJECT_SOURCE_DIR}/src/code")
+  endif()
   wb_set_warnings(widgetbox_text_tests)
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
@@ -352,6 +405,22 @@ if(TARGET widgetbox_text)
     set_tests_properties(widgetbox_consumer_reuses_freetype_builds_harfbuzz PROPERTIES LABELS consumer)
   endif()
   set_tests_properties(widgetbox_consumer_reuses_freetype_and_harfbuzz PROPERTIES LABELS consumer)
+  # A HarfBuzz package with a raster target: used from 14.5 on, and text is installed either way.
+  foreach(_version 14.4.0 14.6.0)
+    add_test(NAME widgetbox_consumer_harfbuzz_raster_${_version}
+      COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DRASTER_VERSION=${_version}
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-raster-${_version}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+    set_tests_properties(widgetbox_consumer_harfbuzz_raster_${_version} PROPERTIES LABELS consumer)
+  endforeach()
+  # The system's raster library beside an app's own HarfBuzz: only that of the same release.
+  foreach(_version 14.4.0 15.2.0)
+    add_test(NAME widgetbox_consumer_harfbuzz_raster_${_version}_system
+      COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DRASTER_VERSION=${_version} -DSYSTEM_RASTER_VERSION=15.2.0
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-raster-system-${_version}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+    set_tests_properties(widgetbox_consumer_harfbuzz_raster_${_version}_system PROPERTIES LABELS consumer)
+  endforeach()
 endif()
 
 if(TARGET widgetbox_sdl3)
@@ -470,7 +539,7 @@ if(TARGET widgetbox_sdl3)
   add_executable(widgetbox_sdl3_gpu_tests ${WB_SDL3_GPU_TEST_SOURCES} ${_wb_noise_sources})
   target_link_libraries(widgetbox_sdl3_gpu_tests PRIVATE widgetbox::sdl3 doctest::doctest)
   target_compile_definitions(widgetbox_sdl3_gpu_tests PRIVATE
-    WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+    WB_TEST_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets" WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts")
   target_include_directories(widgetbox_sdl3_gpu_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl3/gpu" "${PROJECT_SOURCE_DIR}/src/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common")
   wb_set_warnings(widgetbox_sdl3_gpu_tests)
@@ -526,7 +595,8 @@ if(TARGET widgetbox_sdl3)
     if(TARGET widgetbox_text)
       # The parity window's text goes through wb::text when it is built.
       target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::text)
-      target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_VK_HAS_TEXT=1)
+      target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_VK_HAS_TEXT=1
+        WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts")
     endif()
     # Failed parity cases dump their images there (created by the sdl3 tests above).
     target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE WB_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}/tmp")

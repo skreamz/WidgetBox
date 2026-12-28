@@ -206,11 +206,10 @@ private:
 ///
 /// Wrapping (setWrapMode): Off (the default) scrolls horizontally; Viewport breaks each line into
 /// rows as wide as the text box and scrolls vertically only. Rows break, from each chunk's caret
-/// stops, at a tailored subset of UAX #14: after a run of spaces or tabs (which hang past the
-/// edge rather than start a row), after '-' or U+2010 before a letter or digit, before and after
-/// ideographs, kana, Hangul syllables and fullwidth forms, never before closing brackets and
-/// punctuation nor after opening brackets. A word wider than the row breaks at the last caret stop
-/// that fits; every row holds at least one stop and every line at least one row. A segment (a
+/// stops, where a label's lines do: by Unicode's rules (UAX #14, see TextOptions::wrap) and
+/// Context::setWordBreaker. Spaces and tabs at a break hang past the edge rather than start a row. A
+/// piece wider than the row breaks before the first character that does not fit; every row holds at
+/// least one character and every line at least one row. A segment (a
 /// chunk's part on one row) is shaped on its own, and continuation rows start at x 0 (tabs then
 /// align to the row's start). After a width, font or wrap-mode change every line's row count is
 /// an estimate (ceil(bytes * 0.6 * fontSize / width), so the scrollbar is right on average at
@@ -218,6 +217,22 @@ private:
 /// for none of them); the visible lines are measured exactly at each layout and the rest
 /// kWrapBatchLines per update() on a 0-delay Context timer (by caret stops only, never shaped)
 /// until none is estimated; the timer stops when wrapping is turned off and with the widget.
+///
+/// Direction: a line with right-to-left letters or direction marks in it, or one that reads right
+/// to left (setTextDirection), is a mixed line: its text is ordered on each row by Unicode's rules
+/// (UAX #9), also cut into chunks where the direction changes, and every row still starts at the
+/// text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left,
+/// outside the box. Positions, selections() and edits always count in the text's order. Where the
+/// direction changes, one position has two places on screen, and the caret keeps to the text it
+/// came from: after typing it stands with what was typed, after a removal where the removed text
+/// was. What is drawn on a range (the selection, matches, decorations, span backgrounds) is one box
+/// for each part of it that is shown together. Letters that join do not join across a chunk's edge.
+/// A FontProvider that tells no directions (CaretStop::before is NaN) keeps every line in the
+/// text's order. A line that is not mixed costs nothing of this. Direction marks can be shown and
+/// not obeyed instead (setDirectionMarksShown): each is then a box in the "direction-mark" part's background,
+/// border and radius with its code in the part's foreground, drawn over the row's backgrounds, so that a
+/// selected one shows the selection behind and around it. Its size comes from the font, not from the
+/// part's padding, and it never makes a row higher.
 ///
 /// Scroll anchoring: whenever row counts change above the first visible row (refined estimates, a
 /// width change, an edit or an appendText trimming the oldest lines, with wrapping on or off), the
@@ -234,16 +249,20 @@ private:
 ///
 /// Keys (while focused; Primary is Modifiers::primary, Ctrl or Cmd by Context::appleModifiers(),
 /// without Alt, as in TextField):
-/// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line
-/// ends; Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's
-/// first non-blank, then to column 0, and on a continuation row to the row's start; End goes to
-/// the row's end (before the spaces hanging at a break at spaces; at the line's end on its last
-/// row); PageUp/PageDown by the text box's whole rows minus one; Primary+Home/End to the
-/// document's ends. A caret at a row break that End, Up/Down or a click past a row's end put there
-/// is drawn (and moves on) at the end of the earlier row; typing there inserts before the break.
-/// Shift extends the selection; without it Left/Right collapse a selection to its start or end.
-/// Every move by key reveals the primary caret. With several selections every move applies to
-/// each (each keeps its own sticky x and row affinity), and selections that meet merge.
+/// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line ends;
+/// in a mixed line (see "Direction") they go the way they point over what is shown, and past the
+/// row's edge into the next row where the paragraph ends on that side, else into the one before;
+/// Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's first
+/// non-blank, then to column 0, and on a continuation row to the row's start; End goes to the row's
+/// end (before the spaces hanging at a break at spaces; at the line's end on its last row);
+/// PageUp/PageDown by the text box's whole rows minus one; Primary+Home/End to the document's ends.
+/// A caret at a row break that End, Up/Down or a click past a row's end put there is drawn (and
+/// moves on) at the end of the earlier row; typing there inserts before the break. Shift extends
+/// the selection; without it Left/Right collapse a selection to its start or end (in a mixed line
+/// to its edge on that side; over several lines the direction of the caret's line says which end
+/// each key goes to). Every move by key reveals the primary caret. With several selections
+/// every move applies to each (each keeps its own sticky x and row affinity), and selections that
+/// meet merge.
 /// Editing (every edit applies at every selection as one TextDocument::applyEdits, an undo step
 /// that restores the selections it began with, and reveals the primary caret):
 /// - Typed text (TextInputEvent, its control characters dropped except tab and line breaks)
@@ -694,6 +713,24 @@ public:
     /// Tab stops every `columns` space advances, clamped to [1, 16] (default 4). Emits nothing.
     TextEdit& setTabWidth(int columns);
     int tabWidth() const;
+    /// The direction each line reads in. Auto, the default, takes it from the line's first letter that has
+    /// one (LeftToRight without any); LeftToRight suits code and logs, whatever letters they hold. It orders
+    /// the words of a line, but moves no line in the text box: every row starts at the left. The placeholder
+    /// always follows its own letters. See "Direction" above. Emits nothing.
+    TextEdit& setTextDirection(TextDirection d);
+    /// The direction set by setTextDirection.
+    TextDirection textDirection() const;
+    /// Shows Unicode's twelve invisible direction marks (U+061C, 200E, 200F, 202A to 202E and 2066 to 2069), each as
+    /// a small box with its code ("202E"), and does not obey them: the text around a mark stands as if a symbol
+    /// were there, so a line reads as its bytes do, but for right-to-left letters, which still read right to
+    /// left among themselves. Off by default: prose needs the marks to do their work. The code editor
+    /// (code::CodeEditor) turns it on, because marks hidden in code have been used to make it read
+    /// differently from what it does ("Trojan Source"). A shown mark is one character to the caret,
+    /// the selection and every edit; text(), the clipboard and assistive technology have it as it is.
+    /// Other invisible characters, such as joiners, are not shown. The box is the "direction-mark" part. The
+    /// caret, the selections and the first visible row stay when it changes. Emits nothing.
+    TextEdit& setDirectionMarksShown(bool on);
+    bool directionMarksShown() const;  ///< what setDirectionMarksShown() set
 
     const std::vector<TextSelection>& selections() const;
     std::size_t primary() const;
@@ -872,14 +909,19 @@ public:
     /// decorations' tooltips (see "Decorations").
     std::optional<TooltipSpot> tooltipAt(Vec2 point) const override;
 
-    /// The nearest caret stop of the nearest row to a window point (clamped into the text box).
+    /// The nearest caret stop of the nearest row to a window point (clamped into the text box); in a mixed line
+    /// the nearer edge of the cluster under the point.
     TextPosition positionAt(Vec2 point) const;
-    /// Window layout units: the cluster's box after p on its row (a kCaretWidth box at a line's
-    /// end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` is
-    /// a caret's row affinity: at a wrapped row's break it gives a kCaretWidth box at the end of
-    /// the earlier row (where End draws the caret); elsewhere it changes nothing.
+    /// Window layout units: the box of the cluster that starts at p on its row (a kCaretWidth box at a line's
+    /// end); nullopt when p's row is not in the viewport (or a fold hides its line). `trailing` asks for
+    /// the place of a caret that keeps to the text before p: at a wrapped row's break a kCaretWidth box at
+    /// the end of the earlier row (where End draws the caret), and in a mixed line, where the direction
+    /// changes at p, one at the edge of the cluster that ends there; elsewhere it changes nothing.
+    /// A caret at p stands at the box's left edge, but where the cluster reads right to left at its right
+    /// edge; at the left edge of a kCaretWidth box always.
     std::optional<Rect> rectAt(TextPosition p, bool trailing = false) const;
-    /// rectAt of the primary caret with its affinity: under the drawn caret.
+    /// rectAt of the primary caret with its affinity: the box that the drawn caret stands at (see rectAt for
+    /// which edge; textInputArea() gives the caret's own x).
     std::optional<Rect> caretRect() const;
 
     // ---- anchored pop-ups, hover and the context menu (see above) ----
@@ -1069,7 +1111,7 @@ public:
 
 protected:
     /// {"thumb", "selection", "placeholder", "current-line", "find-match", "find-current", "gutter",
-    /// "line-number", "line-number-current", "fold-marker", "fold", "track"}.
+    /// "line-number", "line-number-current", "fold-marker", "fold", "track", "refresh", "direction-mark"}.
     std::span<const std::string_view> styleParts() const override;
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;

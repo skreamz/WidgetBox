@@ -20,24 +20,25 @@ namespace wb {
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
 /// An entry is keyed on its kind (shape or measure), the text, the font (its family, weight and
 /// italic), the bit patterns of `size`, `scale`, `opts.maxWidth`, `opts.letterSpacing` and
-/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap` and `opts.elide`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
+/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap`, `opts.elide`, `opts.direction` and
+/// `opts.singleRun`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
 /// are the FontKey calls with FontKey{family}. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are
-/// estimated as its key (about the text and family lengths plus 46, 8 more for a variant), plus for a shape entry the
-/// glyph records (two Rects, a TextureId and a cluster per glyph), plus kEntryOverhead.
+/// estimated as its key (about the text and family lengths plus 46, 9 more for a variant), plus for a shape entry the
+/// glyph records (two Rects, a TextureId and a cluster per glyph, and the marks of colour glyphs), plus kEntryOverhead.
 /// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
 /// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
 /// with one copy per keystroke). Such a call counts as neither a hit nor a miss.
 /// Every other shape() and measure() call first compares the provider's address and its
-/// atlasGeneration() and fontsGeneration() with those the entries were made with, and clears the
-/// cache when any differs, so a cached GlyphRun never refers to recycled glyph data. Because the
-/// provider is identified by its address, a caller that destroys or replaces a provider must call
-/// clear() before using the cache with the replacement: a new provider at the same address with
-/// the same generations would otherwise be served the old one's entries. clear() forgets the
-/// provider (Context::setFontProvider calls it for the Context's cache).
-/// The cache counts a lookup that finds an entry as a hit and one that calls the provider as a
-/// miss. Not thread-safe: use it from the UI thread, like the provider.
+/// atlasGeneration(), fontsGeneration() and wordBreakerGeneration() with those the entries were
+/// made with, and clears the cache when any differs, so a cached GlyphRun never refers to recycled
+/// glyph data. Because the provider is identified by its address, a caller that destroys or replaces a
+/// provider must call clear() before using the cache with the replacement: a new provider at the same
+/// address with the same generations would otherwise be served the old one's entries. clear() forgets
+/// the provider (Context::setFontProvider calls it for the Context's cache). The cache counts a lookup
+/// that finds an entry as a hit and one that calls the provider as a miss. Not thread-safe: use it from
+/// the UI thread, like the provider.
 class TextCache {
 public:
     static constexpr std::size_t kDefaultByteBudget = 16u * 1024 * 1024;
@@ -62,7 +63,7 @@ public:
     Size measure(FontProvider& f, std::string_view utf8, const FontKey& font, float size, float scale,
                  const TextOptions& o);
     /// The cached f.shapeVariantFor(utf8, font, size, scale, o, variant), shaping on a miss (see
-    /// shape above); its key adds the bits of variant.outline and variant.blur. Null when the
+    /// shape above); its key adds the bits of variant.outline and variant.blur, and variant.silhouette. Null when the
     /// provider has no variant glyphs (that answer is cached too).
     std::shared_ptr<const GlyphRun> shapeVariant(FontProvider& f, std::string_view utf8, const FontKey& font,
                                                  float size, float scale, const TextOptions& o,
@@ -112,8 +113,14 @@ private:
     bool makeRunsKey(char kind, std::span<const TextRun> runs, float scale, const TextOptions& o);
     /// The entry for key_, moved to the front, or null (a miss).
     Entry* find();
+    /// The provider's answer. Its call may come back here (a word breaker that measures), so key_ is set
+    /// aside meanwhile; it gets its own memory back, so that finding an entry goes on allocating nothing.
+    /// When the cache was cleared meanwhile (another provider, other fonts or another word breaker), the
+    /// answer may belong to what was before: key_ is then left empty, and insert() stores nothing.
+    template <class Call>
+    auto askProvider(Call&& call);
     /// Inserts a new entry for key_ at the front with its run or size, then evicts until both
-    /// limits hold (possibly evicting the new entry itself).
+    /// limits hold (possibly evicting the new entry itself). Nothing when key_ is empty.
     void insert(std::shared_ptr<const GlyphRun> run, Size size);
     void evict();
 
@@ -124,9 +131,11 @@ private:
     /// Keyed on a view of the entry's own key: list nodes never move, so the text is stored once.
     std::unordered_map<std::string_view, List::iterator> index_;
     std::string key_;  ///< scratch, reused across lookups
+    std::uint64_t clears_ = 0;  ///< how often the cache was cleared
     const FontProvider* provider_ = nullptr;
     std::uint64_t atlasGeneration_ = 0;
     std::uint64_t fontsGeneration_ = 0;
+    std::uint64_t wordBreakerGeneration_ = 0;
     std::uint64_t hits_ = 0;
     std::uint64_t misses_ = 0;
 };

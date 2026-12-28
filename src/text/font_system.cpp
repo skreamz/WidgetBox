@@ -1,24 +1,30 @@
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "face.hpp"
+#include "font_file.hpp"
 #include "glyph_atlas.hpp"
 #include "glyph_cache.hpp"
 #include "layout.hpp"
 #include "shaper.hpp"
+#include "system_fonts.hpp"
 #include "widgetbox/detail/rich_layout.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/text.hpp"
 
 namespace wb::text {
@@ -45,7 +51,9 @@ FontSystemOptions clampOptions(FontSystemOptions o) {
 
 struct FontSystem::Impl {
     struct Entry {
-        std::vector<std::byte> bytes;  // owned copy (empty for borrowed embedded data); outlives `face`
+        // What `face` reads, which outlives it: a copy, a file, or neither for the embedded data.
+        std::vector<std::byte> bytes;
+        std::unique_ptr<detail::FontFile> file;
         std::unique_ptr<detail::Face> face;
     };
 
@@ -70,11 +78,13 @@ struct FontSystem::Impl {
     std::vector<Entry> faces;  // index = face index
     std::map<std::string, std::vector<int>, std::less<>> families;
     std::optional<std::string> defaultFamily;  // the first family added
+    std::vector<int> fallbacks;                // after the faces of every family
+    bool systemEmoji = false;                  // addSystemEmoji added one of them
     detail::GlyphAtlas atlas;
     detail::GlyphCache cache{atlas};
     std::size_t pageLimit;          // effectiveMaxPages(): opts.maxPages, raised up to 4 times that
     std::uint64_t generation = 0;   // evictions so far
-    std::uint64_t fontsGeneration = 0;  // faces addFont added
+    std::uint64_t fontsGeneration = 0;  // faces the app added
     bool lastFrameEvicted = false;  // the previous beginFrame evicted: that frame began empty
 
     Impl(Context& c, FontSystemOptions o)
@@ -82,15 +92,38 @@ struct FontSystem::Impl {
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
 
-    int add(std::string_view family, std::vector<std::byte> owned, std::span<const std::byte> data) {
-        auto face = detail::Face::load(library.ft, data);
-        if (!face) return -1;
-        faces.push_back({std::move(owned), std::move(face)});
-        const int index = static_cast<int>(faces.size()) - 1;
+    // The index of a face of `entry`, whose bytes are `data`, or -1.
+    int addFace(Entry entry, std::span<const std::byte> data, int faceIndex) {
+        entry.face = detail::Face::load(library.ft, data, faceIndex);
+        if (!entry.face) return -1;
+        faces.push_back(std::move(entry));
+        return static_cast<int>(faces.size()) - 1;
+    }
+    int addCopy(std::span<const std::byte> data) {
+        std::vector<std::byte> copy(data.begin(), data.end());
+        const std::span<const std::byte> view(copy);  // the heap buffer survives the move into Entry
+        return addFace({std::move(copy), nullptr, nullptr}, view, 0);
+    }
+    int addFile(const std::filesystem::path& path, int faceIndex) {
+        auto file = detail::FontFile::open(path);
+        if (!file) return -1;
+        const std::span<const std::byte> view = file->bytes();
+        return addFace({{}, std::move(file), nullptr}, view, faceIndex);
+    }
+    // Puts face `index` last in `family`, or in the fallbacks. Both pass -1 on.
+    int join(std::string_view family, int index) {
+        if (index < 0) return -1;
         auto it = families.find(family);
         if (it == families.end()) it = families.emplace(std::string(family), std::vector<int>{}).first;
         it->second.push_back(index);
         if (!defaultFamily) defaultFamily = std::string(family);
+        return index;
+    }
+    int joinFallbacks(int index) {
+        if (index >= 0) {
+            fallbacks.push_back(index);
+            ++fontsGeneration;
+        }
         return index;
     }
 
@@ -124,10 +157,10 @@ struct FontSystem::Impl {
     };
     // nullopt when size or scale is unusable or the family chain is empty.
     std::optional<Laid> lay(std::string_view utf8, const FontKey& font, float size, float scale,
-                            const TextOptions& o);
+                            const TextOptions& o, const WordBreaker* words);
     // shapeFor's run, each glyph drawn from its `variant` bitmap.
     GlyphRun shapeRun(std::string_view utf8, const FontKey& font, float size, float scale, const TextOptions& o,
-                      detail::VariantQ variant);
+                      detail::VariantQ variant, const WordBreaker* words);
     // Rasterizes glyph `glyph` of chain face `chainIndex` (of `p`) with its pen at `gx` px and
     // its baseline at `baseline` px (plus `dy`), and appends its quad (layout units) to `run`;
     // nothing when it has no bitmap.
@@ -163,16 +196,20 @@ int weightRank(int want, int w) {
 // order added, then the family's other faces in the order added (the fallback chain): faces of
 // other design families (an icon font, a CJK fallback) are never promoted. A face lighter than 600
 // asked for 600 or more is emboldened by the difference, and an upright face asked for italic is
-// slanted. With the defaults (400, upright) and a family of regular upright faces this is the
+// slanted. The fallbacks of all families come after them. Where the family's first face is an emoji font, its
+// first other face stands for it: an emoji font has no weights to choose from, and the shaper takes emoji
+// from it wherever it is. With the defaults (400, upright) and a family of regular upright faces this is the
 // family's chain unchanged and nothing is synthesised.
 FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
     Pick out;
     const std::vector<int>* all = chainIndices(key.family);
-    if (!all || all->empty()) return out;
+    static const std::vector<int> kNone;
+    if (!all) all = &kNone;  // no family yet
     const int want = std::clamp(key.weight, 100, 900);
     const auto face = [&](int i) -> const detail::Face& { return *faces[static_cast<std::size_t>(i)].face; };
-    const int first = all->front();
-    const std::string& design = face(first).designFamily();
+    const auto letters = std::ranges::find_if(*all, [&](int i) { return !face(i).isEmojiFont(); });
+    const int first = letters != all->end() ? *letters : all->empty() ? -1 : all->front();
+    const std::string_view design = first < 0 ? std::string_view{} : face(first).designFamily();
     const auto inGroup = [&](int i) { return i == first || (!design.empty() && face(i).designFamily() == design); };
     const bool slantFound =
         std::ranges::any_of(*all, [&](int i) { return inGroup(i) && face(i).italic() == key.italic; });
@@ -189,11 +226,12 @@ FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
     const auto matched = [&](int i) {
         return inGroup(i) && face(i).italic() == slant && face(i).weight() == bestWeight;
     };
-    out.indices.reserve(all->size());
+    out.indices.reserve(all->size() + fallbacks.size());
     for (int i : *all)
         if (matched(i)) out.indices.push_back(i);
     for (int i : *all)
         if (!matched(i)) out.indices.push_back(i);
+    out.indices.insert(out.indices.end(), fallbacks.begin(), fallbacks.end());
     out.chain.reserve(out.indices.size());
     out.synth.reserve(out.indices.size());
     for (int i : out.indices) {
@@ -206,8 +244,8 @@ FontSystem::Impl::Pick FontSystem::Impl::pick(const FontKey& key) const {
 
 FontSystem::FontSystem(Context& ctx, FontSystemOptions opts) : impl_(std::make_unique<Impl>(ctx, opts)) {
     if (impl_->opts.embeddedInter) {
-        impl_->add("Inter", {}, interRegular());
-        const int semiBold = impl_->add("Inter SemiBold", {}, interSemiBold());
+        impl_->join("Inter", impl_->addFace({}, interRegular(), 0));
+        const int semiBold = impl_->join("Inter SemiBold", impl_->addFace({}, interSemiBold(), 0));
         // Inter's weight 600 too, so FontKey{"Inter", 600} (or bold) draws the real face.
         const auto inter = impl_->families.find(std::string_view{"Inter"});
         if (semiBold >= 0 && inter != impl_->families.end()) inter->second.push_back(semiBold);
@@ -217,11 +255,41 @@ FontSystem::FontSystem(Context& ctx, FontSystemOptions opts) : impl_(std::make_u
 FontSystem::~FontSystem() = default;
 
 int FontSystem::addFont(std::string_view family, std::span<const std::byte> data) {
-    std::vector<std::byte> copy(data.begin(), data.end());
-    const std::span<const std::byte> view(copy);  // the heap buffer survives the move into Entry
-    const int face = impl_->add(family, std::move(copy), view);
+    const int face = impl_->join(family, impl_->addCopy(data));
     if (face >= 0) ++impl_->fontsGeneration;
     return face;
+}
+
+int FontSystem::addFontFile(std::string_view family, const std::filesystem::path& file, int faceIndex) {
+    const int face = impl_->join(family, impl_->addFile(file, faceIndex));
+    if (face >= 0) ++impl_->fontsGeneration;
+    return face;
+}
+
+int FontSystem::addFallbackFont(std::span<const std::byte> data) {
+    return impl_->joinFallbacks(impl_->addCopy(data));
+}
+
+int FontSystem::addFallbackFontFile(const std::filesystem::path& file, int faceIndex) {
+    return impl_->joinFallbacks(impl_->addFile(file, faceIndex));
+}
+
+bool detail::SystemFonts::addEmoji(FontSystem& fonts, const std::function<std::vector<FontPlace>()>& find) {
+    FontSystem::Impl& m = *fonts.impl_;
+    if (m.systemEmoji) return true;
+    const std::vector<FontPlace> places = find();
+    for (std::size_t i = 0; i < places.size() && !m.systemEmoji; ++i) {
+        const int face = m.addFile(places[i].file, places[i].faceIndex);
+        if (face < 0) continue;
+        // Its last face: nothing has seen it yet.
+        if (!m.faces.back().face->drawsEmoji()) {
+            m.faces.pop_back();
+            continue;
+        }
+        m.joinFallbacks(face);
+        m.systemEmoji = true;
+    }
+    return m.systemEmoji;
 }
 
 bool FontSystem::hasFamily(std::string_view family) const {
@@ -235,7 +303,7 @@ std::vector<ShapedGlyph> FontSystem::shapeLine(std::string_view utf8, std::strin
     if (px == 0) return {};
     const Impl::Pick p = impl_->prepare(FontKey{family});
     if (p.chain.empty()) return {};
-    const auto shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
+    const auto shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px).glyphs;
     std::vector<ShapedGlyph> out;
     out.reserve(shaped.size());
     for (const auto& g : shaped) {
@@ -254,7 +322,7 @@ FontMetrics FontSystem::metricsFor(const FontKey& font, float size, float scale)
     if (px == 0) return {};
     const Impl::Pick p = impl_->prepare(font);
     if (p.chain.empty()) return {};
-    const auto m = detail::lineMetrics(*p.chain.front(), px);
+    const auto m = detail::lineMetrics(*p.chain[detail::primaryFace(p.chain)], px);
     return {static_cast<float>(m.ascent) / scale, static_cast<float>(m.descent) / scale,
             static_cast<float>(m.lineHeight) / scale};
 }
@@ -276,13 +344,14 @@ float spacingPx(const TextOptions& o, float scale) {
 }  // namespace
 
 std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf8, const FontKey& font, float size,
-                                                            float scale, const TextOptions& o) {
+                                                            float scale, const TextOptions& o,
+                                                            const WordBreaker* words) {
     const float px = sanitizePx(size, scale);
     if (px == 0) return std::nullopt;
     Laid out{px, prepare(font), {}};
     if (out.pick.chain.empty()) return std::nullopt;
     out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide,
-                                    {spacingPx(o, scale), o.lineHeight, o.maxLines});
+                                    {spacingPx(o, scale), o.lineHeight, o.maxLines, {o.direction, o.singleRun}, words});
     return out;
 }
 
@@ -293,7 +362,7 @@ Size FontSystem::measure(std::string_view utf8, std::string_view family, float s
 
 Size FontSystem::measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
                             const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, font, size, scale, opts);
+    const auto laid = impl_->lay(utf8, font, size, scale, opts, wordBreaker());
     return laid ? layoutSize(laid->layout, scale) : Size{};
 }
 
@@ -304,7 +373,7 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
 
 GlyphRun FontSystem::shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts) {
-    return impl_->shapeRun(utf8, font, size, scale, opts, {});
+    return impl_->shapeRun(utf8, font, size, scale, opts, {}, wordBreaker());
 }
 
 namespace {
@@ -320,8 +389,8 @@ std::uint16_t quarterPx(float v, float scale) {
 }  // namespace
 
 GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, float size, float scale,
-                                    const TextOptions& o, detail::VariantQ variant) {
-    const auto laid = lay(utf8, font, size, scale, o);
+                                    const TextOptions& o, detail::VariantQ variant, const WordBreaker* words) {
+    const auto laid = lay(utf8, font, size, scale, o, words);
     if (!laid) return {};
     const float px = laid->px;
     const auto& l = laid->layout;
@@ -342,11 +411,16 @@ GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, 
 
 void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph, float px, float gx, int baseline,
                              float dy, detail::VariantQ variant, std::uint32_t cluster, float scale, GlyphRun& run) {
-    // Above maxRasterPx every bucket shares one bitmap, so snap the pen to the nearest pixel.
-    const bool oneBucket = px > opts.maxRasterPx;
+    const auto ci = static_cast<std::size_t>(chainIndex);
+    detail::ColorGlyphs* const color = p.chain[ci]->color();
+    const detail::GlyphKind kind = color ? color->kind(glyph, px) : detail::GlyphKind::Outline;
+    if (kind == detail::GlyphKind::Blank) return;  // it may have an outline that its clear picture replaces
+    // Above maxRasterPx every bucket shares one bitmap, and a picture has one alone, so snap the pen to
+    // the nearest pixel.
+    const bool oneBucket =
+        px > opts.maxRasterPx || kind == detail::GlyphKind::Vector || kind == detail::GlyphKind::Bitmap;
     const float fx = oneBucket ? std::round(gx) : std::floor(gx);
     const int bucket = oneBucket ? 0 : std::clamp(static_cast<int>((gx - fx) * 4.0f), 0, 3);
-    const auto ci = static_cast<std::size_t>(chainIndex);
     const auto& c = cache.get(*p.chain[ci], p.indices[ci], glyph, px, bucket, opts.maxRasterPx, p.synth[ci], variant);
     if (!c.slot) return;
     // Scale the bitmap from raster px to px, keeping every edge on a whole physical pixel
@@ -360,27 +434,30 @@ void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph,
     run.uv.push_back(c.slot->uv);
     run.pages.push_back(c.slot->page);
     run.clusters.push_back(cluster);
+    // Left empty until the first picture, for the many runs without one.
+    if (c.color) run.colorGlyphs.resize(run.dst.size() - 1);
+    if (c.color || !run.colorGlyphs.empty()) run.colorGlyphs.push_back(c.color ? 1 : 0);
 }
 
 std::optional<GlyphRun> FontSystem::shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
                                                     float scale, const TextOptions& opts, const GlyphVariant& variant) {
     return impl_->shapeRun(utf8, font, size, scale, opts,
-                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
+                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale), variant.silhouette},
+                           wordBreaker());
 }
 
 void FontSystem::beginFrame() {
     // Only here may slots be recycled: within a frame pages are only appended, so every glyph
     // already queued in this frame's DrawList stays valid even past the limit.
     auto& m = *impl_;
-    const std::size_t touched = m.atlas.touchedPages();
-    m.atlas.clearTouched();
-    // The previous frame began on an evicted (one empty page) atlas, so every page it touched
-    // holds its own glyphs: that frame alone needs `touched` pages. Evicting again would only
+    const std::size_t size = m.atlas.limitedUnits();
+    // The previous frame began on an evicted (one empty page) atlas, so every page there is now holds
+    // its glyphs, or is the one it began with: that frame alone needs them. Evicting again would only
     // re-rasterize the same glyphs next frame, so raise the limit instead (up to a cap).
     const std::size_t cap = 4 * static_cast<std::size_t>(m.opts.maxPages);
-    if (m.lastFrameEvicted && touched > m.pageLimit) m.pageLimit = std::min(touched, cap);
+    if (m.lastFrameEvicted && size > m.pageLimit) m.pageLimit = std::min(size, cap);
     m.lastFrameEvicted = false;
-    if (m.atlas.pages().size() <= m.pageLimit) return;
+    if (size <= m.pageLimit) return;
     m.cache.clear();  // every cached slot points into the pages reset() recycles
     m.atlas.reset();
     ++m.generation;
@@ -389,6 +466,8 @@ void FontSystem::beginFrame() {
 
 FontTrim FontSystem::trimMemory(std::span<const TextureId> inUse) {
     auto& m = *impl_;
+    for (auto& f : m.faces)
+        if (auto* const color = f.face->color()) color->trim();
     const std::size_t dropped = m.atlas.dropUnused(inUse);
     if (dropped == 0) return {};
     m.cache.forgetDroppedPages();
@@ -403,53 +482,6 @@ std::uint64_t FontSystem::fontsGeneration() const { return impl_->fontsGeneratio
 
 std::size_t FontSystem::effectiveMaxPages() const { return impl_->pageLimit; }
 
-namespace {
-
-// Whether a code point inside a cluster (not its first) gets a caret stop of its own: not a
-// combining mark (Mn, Mc, Me), not U+200D ZERO WIDTH JOINER, not a variation selector
-// (U+FE00..U+FE0F, U+E0100..U+E01EF).
-bool ownsCaretStop(char32_t cp) {
-    if (cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF)) return false;
-    switch (hb_unicode_general_category(hb_unicode_funcs_get_default(), static_cast<hb_codepoint_t>(cp))) {
-    case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:
-    case HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK:
-    case HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK: return false;
-    default: return true;
-    }
-}
-
-bool isRegionalIndicator(char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
-// Extended_Pictographic, approximately: the emoji and symbol blocks.
-bool isPictographic(char32_t cp) {
-    return (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x1F000 && cp <= 0x1FAFF) || cp == 0x00A9 || cp == 0x00AE ||
-           (cp >= 0x2190 && cp <= 0x21FF) || (cp >= 0x2B00 && cp <= 0x2BFF);
-}
-bool isHangulLead(char32_t cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97F); }
-bool isHangulVowel(char32_t cp) { return (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6); }
-bool isHangulTrail(char32_t cp) { return (cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB && cp <= 0xD7FF); }
-bool isHangulSyllable(char32_t cp) { return cp >= 0xAC00 && cp <= 0xD7A3; }
-bool isHangulLV(char32_t cp) { return isHangulSyllable(cp) && (cp - 0xAC00) % 28 == 0; }
-
-// A cheap subset of the UAX #29 grapheme rules, for code points HarfBuzz may leave in clusters
-// of their own: whether `cp` continues the character before it, so it gets no caret stop.
-// `prev` is the code point before it (0 at the start), `base` the last one before it that is not
-// a mark, selector, modifier or ZWJ, and `riBefore` the number of regional indicators directly
-// before it.
-bool continuesGrapheme(char32_t prev, char32_t base, char32_t cp, int riBefore) {
-    if (prev == 0) return false;
-    if (cp >= 0x1F3FB && cp <= 0x1F3FF) return true;    // emoji modifiers (skin tones)
-    if (cp >= 0xE0020 && cp <= 0xE007F) return true;    // tags (subdivision flags)
-    if (prev == 0x200D && isPictographic(cp) && isPictographic(base)) return true;  // GB11
-    if (isRegionalIndicator(cp)) return riBefore % 2 == 1;  // the second of a pair (GB12/13)
-    // GB6-8: L x (L | V | LV | LVT); (LV | V) x (V | T); (LVT | T) x T.
-    if (isHangulLead(prev)) return isHangulLead(cp) || isHangulVowel(cp) || isHangulSyllable(cp);
-    if (isHangulLV(prev) || isHangulVowel(prev)) return isHangulVowel(cp) || isHangulTrail(cp);
-    if (isHangulSyllable(prev) || isHangulTrail(prev)) return isHangulTrail(cp);
-    return false;
-}
-
-}  // namespace
-
 std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) {
     return caretStopsFor(utf8, FontKey{family}, size, scale, {});
@@ -457,85 +489,112 @@ std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string
 
 namespace {
 
-// caretStopsFor's stops from the text's shaped glyphs (empty: every x is 0), `spacing` px between
-// clusters.
-std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, std::span<const detail::ShapedGlyphPx> glyphs,
-                                       float spacing, float scale) {
-    const auto end = static_cast<std::uint32_t>(utf8.size());
-    if (glyphs.empty()) {  // empty text, unusable size or scale, or no faces: every x is 0
-        std::vector<CaretStop> out;
-        for (std::size_t i = 0; i < utf8.size();) {
-            out.push_back({static_cast<std::uint32_t>(i), 0});
-            wb::detail::decodeUtf8(utf8, i);
-        }
-        out.push_back({end, 0});
-        return out;
-    }
+// Whether HarfBuzz keeps `one`, a code point, with whatever it follows (a mark, a joiner, a skin tone).
+bool followsAny(std::string_view one) {
+    if (static_cast<unsigned char>(one[0]) < 0x80 || one.size() > 4) return false;
+    std::array<char, 5> pair{'a'};
+    std::ranges::copy(one, pair.begin() + 1);
+    return wb::detail::nextGrapheme({pair.data(), one.size() + 1}, 0) > 1;
+}
 
-    // Each cluster's left edge (the pen at its first glyph in shaped order, which is visual
-    // order), advance and direction, in logical (byte) order.
+// caretStopsFor's stops with every x 0, for text that cannot be shaped: a stop at each character.
+std::vector<CaretStop> flatStops(std::string_view utf8, detail::ReadingOrder order) {
+    const auto end = static_cast<std::uint32_t>(utf8.size());
+    std::vector<CaretStop> out;
+    for (std::size_t i = 0; i < utf8.size(); i = wb::detail::nextGrapheme(utf8, i))
+        out.push_back({static_cast<std::uint32_t>(i), 0, 0, false});
+    const wb::detail::BidiParagraph levels = wb::detail::readingOrder(utf8, order.direction, order.singleRun);
+    const std::vector<wb::detail::BidiRun> line = wb::detail::visualRuns(levels, utf8, 0, end);
+    for (const wb::detail::BidiRun& r : line)
+        for (auto it = std::ranges::lower_bound(out, r.begin, {}, &CaretStop::byte);
+             it != out.end() && it->byte < r.end; ++it)
+            it->rtl = (r.level & 1) != 0;
+    out.push_back({end, 0, 0, out.empty() ? levels.base == 1 : out.back().rtl});
+    return out;
+}
+
+// caretStopsFor's stops from the text's shaped glyphs, `spacing` px between clusters.
+std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, const detail::ShapedParagraph& shaped,
+                                       detail::ReadingOrder order, float spacing, float scale) {
+    const auto& glyphs = shaped.glyphs;
+    if (glyphs.empty()) return flatStops(utf8, order);  // empty text, unusable size or scale, or no faces
+    const auto end = static_cast<std::uint32_t>(utf8.size());
+
+    // Each cluster's glyphs from `left` over `advance`, and its box [lo, hi): with the spacing beside
+    // it, so that the boxes of a line touch. First from left to right, then in logical (byte) order.
     struct Span {
         std::uint32_t byte;
-        float left, advance;
+        float pen, left, advance;
         bool rtl;
+        float lo, hi;
     };
-    std::vector<Span> perGlyph;
-    perGlyph.reserve(glyphs.size());
-    float pen = 0;
-    std::uint32_t prevCluster = UINT32_MAX;
-    for (const auto& g : glyphs) {
-        // The spacing between clusters, as layoutText places it (none after a tab).
-        if (prevCluster != UINT32_MAX && g.cluster != prevCluster && utf8[prevCluster] != '\t') pen += spacing;
-        prevCluster = g.cluster;
-        perGlyph.push_back({g.cluster, pen, g.advance, g.rtl});
-        pen += g.advance;
-    }
-    std::ranges::stable_sort(perGlyph, {}, &Span::byte);
+    const std::vector<float> pens = detail::spacedPens(shaped, utf8, spacing);
     std::vector<Span> spans;
-    for (const auto& g : perGlyph) {
-        if (!spans.empty() && spans.back().byte == g.byte) {
-            spans.back().left = std::min(spans.back().left, g.left);
-            spans.back().advance += g.advance;
+    spans.reserve(glyphs.size());
+    for (std::size_t i = 0; i < glyphs.size(); ++i) {
+        const auto& g = glyphs[i];
+        if (spans.empty() || spans.back().byte != g.cluster)
+            spans.push_back({g.cluster, pens[i], pens[i], 0, g.rtl, pens[i], pens[i]});
+        Span& sp = spans.back();
+        sp.left = std::min(sp.left, pens[i]);
+        sp.advance += g.advance;
+        sp.hi = sp.left + sp.advance;
+    }
+    // The spacing belongs to the cluster it follows in reading order. Where the direction changes, that
+    // is the order of the paragraph. What has no width stands between the boxes of its neighbours.
+    std::size_t prev = spans.size();  // the last span with width
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        Span& sp = spans[i];
+        float edge = prev < spans.size() ? spans[prev].hi : sp.pen;
+        if (sp.advance != 0 || utf8[sp.byte] == '\t') {
+            if (prev < spans.size()) {
+                const bool toLeft = spans[prev].rtl == sp.rtl ? !sp.rtl : !shaped.rtl;
+                if (toLeft) edge = sp.pen;
+                spans[prev].hi = edge;
+                for (std::size_t k = prev + 1; k < i; ++k) spans[k].left = spans[k].lo = spans[k].hi = edge;
+            }
+            sp.lo = edge;
+            prev = i;
         } else {
-            spans.push_back(g);
+            sp.left = sp.lo = sp.hi = edge;
         }
     }
-    if (spans.front().byte != 0) spans.insert(spans.begin(), {0, 0, 0, false});  // HarfBuzz starts at 0
+    if (!shaped.levels.runs.empty()) std::ranges::stable_sort(spans, {}, &Span::byte);
+    if (spans.front().byte != 0)  // HarfBuzz starts at 0
+        spans.insert(spans.begin(), {0, 0, 0, 0, spans.front().rtl, 0, 0});
 
-    // The code points (by start byte) that continue the character before them.
-    std::vector<bool> continues(utf8.size() + 1, false);
-    {
-        char32_t prev = 0, base = 0;
-        int ri = 0;
-        for (std::size_t i = 0; i < utf8.size();) {
-            const std::size_t at = i;
-            const char32_t cp = wb::detail::decodeUtf8(utf8, i);
-            continues[at] = continuesGrapheme(prev, base, cp, ri);
-            ri = isRegionalIndicator(cp) ? ri + 1 : 0;
-            if (ownsCaretStop(cp) && !(cp >= 0x1F3FB && cp <= 0x1F3FF)) base = cp;  // not ZWJ, marks, modifiers
-            prev = cp;
-        }
-    }
-
+    wb::detail::CharacterStarts starts(utf8);
     std::vector<CaretStop> out;
     for (std::size_t c = 0; c < spans.size(); ++c) {
         const Span& sp = spans[c];
         const std::size_t spanEnd = c + 1 < spans.size() ? spans[c + 1].byte : utf8.size();
-        std::vector<std::uint32_t> bytes;  // the cluster start, then each code point owning a stop
+        // A code point inside a character has no stop, but one that starts a cluster elsewhere on the
+        // line (a skin tone after a Hebrew letter, say) needs it: no box covers both. A mark after a
+        // tab or a control character is a character by the rules, but shares that one's box here.
+        const bool apart = c > 0 && (spans[c - 1].rtl != sp.rtl ||
+                                     (sp.rtl ? spans[c - 1].lo != sp.hi : spans[c - 1].hi != sp.lo));
+        std::vector<std::uint32_t> bytes;  // where the cluster's stops are
         for (std::size_t i = sp.byte; i < spanEnd;) {
             const auto at = static_cast<std::uint32_t>(i);
-            const char32_t cp = wb::detail::decodeUtf8(utf8.substr(0, spanEnd), i);
-            if (continues[at]) continue;
-            if (at == sp.byte || ownsCaretStop(cp)) bytes.push_back(at);
+            wb::detail::decodeUtf8(utf8.substr(0, spanEnd), i);
+            const bool starting = starts.at(at) && (at == sp.byte || !followsAny(utf8.substr(at, i - at)));
+            if (starting || (apart && at == sp.byte)) bytes.push_back(at);
         }
         const float k = static_cast<float>(bytes.size());
         for (std::size_t j = 0; j < bytes.size(); ++j) {
             const float d = sp.advance * static_cast<float>(j) / k;
-            out.push_back({bytes[j], (sp.rtl ? sp.left + sp.advance - d : sp.left + d) / scale});
+            float x = sp.rtl ? sp.left + sp.advance - d : sp.left + d;
+            if (j == 0) x = sp.rtl ? sp.hi : sp.lo;
+            x /= scale;
+            // Where the cluster before ends, which is here unless the direction changes.
+            float before = x;
+            if (j == 0 && c > 0) before = (spans[c - 1].rtl ? spans[c - 1].lo : spans[c - 1].hi) / scale;
+            out.push_back({bytes[j], x, before, sp.rtl});
         }
     }
     const Span& last = spans.back();
-    out.push_back({end, (last.rtl ? last.left : last.left + last.advance) / scale});
+    const float x = (last.rtl ? last.lo : last.hi) / scale;
+    out.push_back({end, x, x, last.rtl});
     return out;
 }
 
@@ -545,12 +604,16 @@ std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const Fo
                                                  const TextOptions& opts) {
     const float spacing = spacingPx(opts, scale);
     const float px = sanitizePx(size, scale);
-    std::vector<detail::ShapedGlyphPx> glyphs;
+    const detail::ReadingOrder order{opts.direction, opts.singleRun};
+    detail::ShapedParagraph shaped;
     if (px > 0) {
         const Impl::Pick p = impl_->prepare(font);
-        if (!p.chain.empty()) glyphs = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px);
+        if (!p.chain.empty()) {
+            shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px, order);
+            detail::spaceTabs(shaped, utf8, spacing, detail::tabStepPx(p.chain, px));
+        }
     }
-    return stopsFromGlyphs(utf8, glyphs, spacing, scale);
+    return stopsFromGlyphs(utf8, shaped, order, spacing, scale);
 }
 
 // Each segment is shaped once, in stops(); emit() places the glyphs of a range of it.
@@ -558,7 +621,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
     struct Seg {
         float px = 0;
         Pick pick;
-        std::vector<detail::ShapedGlyphPx> glyphs;
+        detail::ShapedParagraph shaped;
         std::vector<float> pens;  // each glyph's pen x in px, letter spacing included
     };
 
@@ -566,43 +629,53 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
     FontMetrics metrics(const TextRun& run) override { return fonts.FontSystem::metricsFor(run.font, run.size, scale); }
 
-    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, std::string_view text, float spacing,
-                                 bool& rtl) override {
+    std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, const wb::detail::RichPiece& piece,
+                                 float spacing) override {
         if (segment >= segs.size()) segs.resize(segment + 1);
         Seg& s = segs[segment];
         TextOptions o;
         o.letterSpacing = spacing;
         const float sp = spacingPx(o, scale);
+        const std::string_view text = piece.text;
+        const detail::ReadingOrder order{piece.rtl ? TextDirection::RightToLeft : TextDirection::LeftToRight, true};
         s.px = sanitizePx(run.size, scale);
         if (s.px > 0) {
             s.pick = m.prepare(run.font);
-            if (!s.pick.chain.empty()) s.glyphs = detail::shapeParagraph(s.pick.chain, text, 0, text.size(), s.px);
+            // Shaped where it stands, so that letters join over its edges, whatever the font beyond them.
+            if (!s.pick.chain.empty())
+                s.shaped =
+                    detail::shapeParagraph(s.pick.chain, piece.around, piece.at, piece.at + text.size(), s.px, order);
+            for (auto& g : s.shaped.glyphs) g.cluster -= piece.at;
+            if (!s.pick.chain.empty())
+                detail::spaceTabs(s.shaped, text, sp, detail::tabStepPx(s.pick.chain, s.px));
         }
-        float pen = 0;
-        std::uint32_t prev = UINT32_MAX;
-        s.pens.reserve(s.glyphs.size());
-        for (const auto& g : s.glyphs) {
-            // The spacing between clusters, as caretStopsFor places it (none after a tab).
-            if (prev != UINT32_MAX && g.cluster != prev && text[prev] != '\t') pen += sp;
-            prev = g.cluster;
-            s.pens.push_back(pen);
-            pen += g.advance;
-        }
-        rtl = !s.glyphs.empty() && s.glyphs.front().rtl;
+        const auto& glyphs = s.shaped.glyphs;
+        s.pens = detail::spacedPens(s.shaped, text, sp);
         std::vector<std::uint32_t> starts;
-        starts.reserve(s.glyphs.size());
-        for (const auto& g : s.glyphs) starts.push_back(g.cluster);
-        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.glyphs, sp, scale), starts);
+        starts.reserve(glyphs.size());
+        for (const auto& g : glyphs) starts.push_back(g.cluster);
+        return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.shaped, order, sp, scale), starts);
     }
 
-    void emit(std::size_t segment, const TextRun&, std::string_view, std::uint32_t from, std::uint32_t to, float dx,
-              float baseline, std::uint32_t clusterBase, GlyphRun& out) override {
+    float spacingFor(float asked, const TextRun&) override { return asked; }
+
+    float tabStep(const TextRun& run) override {
+        const float px = sanitizePx(run.size, scale);
+        if (px == 0) return 0;
+        const Pick p = m.prepare(run.font);
+        return p.chain.empty() ? 0.0f : detail::tabStepPx(p.chain, px) / scale;
+    }
+
+    void emit(std::size_t segment, const TextRun&, const wb::detail::RichPiece&, std::uint32_t from, std::uint32_t to,
+              float dx, float baseline, std::uint32_t clusterBase, GlyphRun& out) override {
         if (segment >= segs.size()) return;
         const Seg& s = segs[segment];
         const int base = baselinePx(baseline);
-        for (std::size_t i = 0; i < s.glyphs.size(); ++i) {
-            const auto& g = s.glyphs[i];
-            if (g.cluster < from || g.cluster >= to) continue;
+        const auto& glyphs = s.shaped.glyphs;
+        const auto [first, last] = wb::detail::glyphsIn(from, to, glyphs.size(), s.shaped.rtl,
+                                                        [&](std::size_t i) { return glyphs[i].cluster; });
+        for (std::size_t i = first; i < last; ++i) {
+            const auto& g = glyphs[i];
             m.place(s.pick, g.chainIndex, g.glyph, s.px, s.pens[i] + g.dx + dx * scale, base, g.dy, variant,
                     clusterBase + g.cluster, scale, out);
         }
@@ -610,7 +683,9 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
     float ellipsisWidth(const TextRun& run) override {
         const Ellipsis e = ellipsis(run);
-        return stopsFromGlyphs(kEllipsisText, e.glyphs, 0, scale).back().x;
+        float w = 0;
+        for (const auto& g : e.glyphs) w += g.advance;
+        return w / scale;
     }
 
     void emitEllipsis(const TextRun& run, float x, float baseline, std::uint32_t cluster, GlyphRun& out) override {
@@ -636,7 +711,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
         if (e.px > 0) {
             e.pick = m.prepare(run.font);
             if (!e.pick.chain.empty())
-                e.glyphs = detail::shapeParagraph(e.pick.chain, kEllipsisText, 0, kEllipsisText.size(), e.px);
+                e.glyphs = detail::shapeParagraph(e.pick.chain, kEllipsisText, 0, kEllipsisText.size(), e.px).glyphs;
         }
         return e;
     }
@@ -655,16 +730,17 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
 GlyphRun FontSystem::shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) {
     Impl::RunShaper s(*impl_, *this, scale, {});
-    return wb::detail::layoutRuns(runs, scale, opts, s);
+    return wb::detail::layoutRuns(runs, scale, opts, s, wordBreaker());
 }
 
 std::optional<GlyphRun> FontSystem::shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
                                                         const TextOptions& opts, const GlyphVariant& variant) {
-    Impl::RunShaper s(*impl_, *this, scale, {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
-    return wb::detail::layoutRuns(runs, scale, opts, s);
+    Impl::RunShaper s(*impl_, *this, scale,
+                      {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale), variant.silhouette});
+    return wb::detail::layoutRuns(runs, scale, opts, s, wordBreaker());
 }
 
-std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }
+std::size_t FontSystem::pageCount() const { return impl_->atlas.units(); }
 
 std::span<const TextureId> FontSystem::pages() const { return impl_->atlas.pages(); }
 
@@ -676,5 +752,7 @@ FontSystem& install(Context& ctx, FontSystemOptions opts) {
     ctx.setFontProvider(std::move(fs));
     return ref;
 }
+
+FontSystem* installed(Context& ctx) noexcept { return dynamic_cast<FontSystem*>(&ctx.fonts()); }
 
 }  // namespace wb::text
