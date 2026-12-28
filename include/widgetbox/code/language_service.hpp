@@ -64,7 +64,9 @@ struct CompletionResult {
 
 /// A part of a text that is code: the bytes [begin, end). Every line it reaches into counts as code as a whole.
 struct CodePart {
-    std::size_t begin = 0, end = 0;
+    std::size_t begin = 0;  ///< its first byte
+    std::size_t end = 0;    ///< the byte after its last
+    /// Equal when both fields are.
     friend bool operator==(const CodePart&, const CodePart&) = default;
 };
 
@@ -75,7 +77,7 @@ struct CodePart {
 struct HoverInfo {
     std::string text{}, language{};
     std::optional<TextRange> range{};
-    std::vector<CodePart> codeParts{};
+    std::vector<CodePart> codeParts{};  ///< the parts of `text` that are code
 };
 
 /// One parameter of a signature: the byte range [begin, end) of its text in the signature's label.
@@ -83,7 +85,7 @@ struct HoverInfo {
 struct ParameterInfo {
     std::size_t begin = 0, end = 0;
     std::string documentation{};
-    std::vector<CodePart> documentationCode{};
+    std::vector<CodePart> documentationCode{};  ///< the parts of `documentation` that are code
 };
 
 /// One signature of a signature-help answer: its label, its documentation and its parameters.
@@ -91,7 +93,7 @@ struct ParameterInfo {
 struct SignatureInfo {
     std::string label{}, documentation{};
     std::vector<ParameterInfo> parameters{};
-    std::vector<CodePart> documentationCode{};
+    std::vector<CodePart> documentationCode{};  ///< the parts of `documentation` that are code
 };
 
 /// A signature-help answer: the signatures, and which signature and parameter to highlight. An

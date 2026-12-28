@@ -1673,7 +1673,6 @@ Member windowId(SDL_WindowID id) const (function) of class wb::sdl3::Platform is
 Member with(Widget &other) (function) of class wb::AnimationBuilder is not documented.
 Member workingDirectory (variable) of struct wb::ProcessSpec is not documented.
 Member world (variable) of struct wb::MinimapMarker is not documented.
-Member wrap (variable) of struct wb::TextOptions is not documented.
 Member wrapLinesMeasured (variable) of struct wb::TextEditStats is not documented.
 Member wrapMode() const (function) of class wb::TextEdit is not documented.
 Member x (variable) of struct wb::IRect is not documented.

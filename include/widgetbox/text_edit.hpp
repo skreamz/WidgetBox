@@ -730,7 +730,7 @@ public:
     /// Other invisible characters, such as joiners, are not shown. The box is the "direction-mark" part. The
     /// caret, the selections and the first visible row stay when it changes. Emits nothing.
     TextEdit& setDirectionMarksShown(bool on);
-    bool directionMarksShown() const;
+    bool directionMarksShown() const;  ///< what setDirectionMarksShown() set
 
     const std::vector<TextSelection>& selections() const;
     std::size_t primary() const;
