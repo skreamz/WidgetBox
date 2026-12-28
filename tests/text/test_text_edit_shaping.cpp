@@ -319,6 +319,42 @@ TEST_CASE("TextEdit bidi: glyphs are painted where one plain layout paints them 
     }
 }
 
+TEST_CASE("TextEdit bidi: rows of mixed text with letter spacing fit the width") {
+    // The spacing after a row's last cluster is not shown: a negative one must not let a wider row through. The
+    // outermost box may hold the spacing to the blanks that hang beside it.
+    for (const float spacing : {-3.f, 0.f, 4.f}) {
+        std::mt19937 rng(14);
+        MixedFonts f(spacing);
+        f.te.setWrapMode(wb::WrapMode::Viewport);
+        const float gap = std::max(0.f, spacing);
+        int rows = 0;
+        for (int round = 0; round < 300; ++round) {
+            std::string s;
+            for (std::size_t n = 10 + rng() % 40; n > 0; --n)
+                s += std::array<std::string_view, 9>{"m", "word", "i", "\xD7\x90", "\xD7\xA9\xD7\x9C", " ", " ", "  ", "7"}[rng() % 9];
+            CAPTURE(s);
+            CAPTURE(spacing);
+            const bool rtl = rng() % 2 == 0;
+            CAPTURE(rtl);
+            f.te.setTextDirection(rtl ? wb::TextDirection::RightToLeft : wb::TextDirection::LeftToRight);
+            f.te.setText(s + "\xD7\x90");
+            f.win.resize({100 + static_cast<float>(rng() % 60), 1200});
+            f.ctx.update(0);
+            const float width = f.te.bounds().w - f.te.style().padding.left - f.te.style().padding.right;
+            for (std::size_t i = 0; i < s.size(); ++i) {
+                if (s[i] == ' ' || (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) continue;
+                CAPTURE(i);
+                const auto r = f.te.rectAt({0, i});
+                REQUIRE(r);
+                CHECK(r->x - f.left() > -0.1f - (rtl ? gap : 0));
+                CHECK(r->x + r->w - f.left() < width + 0.1f + (rtl ? 0 : gap));
+                rows += r->y > f.te.bounds().y + 30;
+            }
+        }
+        CHECK(rows > 0);
+    }
+}
+
 TEST_CASE("TextEdit bidi: Arabic letters do not join across a direction mark") {
     // One plain layout shapes the letters on both sides of the mark together; the editor cuts the line where the
     // level changes, and each part is shaped alone. Its boxes still touch, and carets follow what is painted.

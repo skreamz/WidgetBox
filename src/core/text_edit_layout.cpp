@@ -920,7 +920,10 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, std::string_view s, float width, 
                 hi = std::max(hi, c.stops[k + 1].x);
                 // What has no width makes nothing too wide: it stays with what it follows.
                 const bool wide = !(c.flags[k] & Chunk::kBlank) && c.stops[k + 1].x != c.stops[k].x;
-                if (character && wide && pen0 + (hi - lo) > width + kFitSlack) {
+                // Measured with the spacing after it, which orderRow leaves off at a row's end: a negative one hides
+                // that much of a cluster past the edge.
+                const float hidden = mixed && joinGap < 0 && c.stops.back().x != c.stops[k + 1].x ? -joinGap : 0.f;
+                if (character && wide && pen0 + (hi - lo) + hidden > width + kFitSlack) {
                     scanEnd = c.begin + c.stops[k + 1].byte;
                     return opp ? *opp : *character;
                 }
@@ -1125,17 +1128,23 @@ float TextEdit::Impl::orderRow(LineLayout& L, std::string_view s, std::size_t lo
     }
     stats.segmentsBuilt -= whole.size();  // counted already
     // Blanks that hang past the edge of a paragraph read from the right stand on the left, and must not push
-    // the text out on the right.
+    // the text out on the right. A mark without width among them holds nothing in place (scanRow).
     if (!rtl || !std::isfinite(width) || !(pen > width)) return pen;
     float room = 0;
-    for (std::size_t i = L.segments.size(); i-- > lo;) {
-        const Segment& g = L.segments[i];
+    std::size_t text = L.segments.size();  // the segment that ends the row's text
+    for (bool found = false; !found && text > lo;) {
+        const Segment& g = L.segments[--text];
         const Chunk& c = L.chunks[g.chunk];
         std::uint32_t k = g.last;
-        while (k > g.first && (c.flags[k - 1] & Chunk::kBlank)) --k;
-        if (k < g.last) room = g.x + stopX(L, g, k - g.first);
-        if (k > g.first) break;
+        while (k > g.first && ((c.flags[k - 1] & Chunk::kBlank) || c.stops[k].x == c.stops[k - 1].x)) --k;
+        if (k < g.last) room += k == g.first ? g.width : std::abs(c.stops[g.last].x - c.stops[k].x);
+        found = k > g.first;
     }
+    // And the letter spacing between them and the text, when the text's box has it.
+    std::size_t beside = lo;
+    while (beside < L.visual.size() && (L.visual[beside] > text || L.segments[L.visual[beside]].width == 0)) ++beside;
+    if (beside > lo && beside < L.visual.size() && !L.segments[L.visual[beside]].rtl)
+        room += L.segments[L.visual[beside]].inset;
     const float shift = std::min(pen - width, room);
     if (!(shift > 0)) return pen;
     for (std::size_t i = lo; i < L.segments.size(); ++i) L.segments[i].x -= shift;

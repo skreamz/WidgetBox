@@ -193,8 +193,9 @@ std::vector<CaretStop> plainRow(std::string_view s, const wb::detail::BidiParagr
     out.front().before = out.front().x;
     out.back().x = out.back().before;
     if (p.base == 1 && x > wrap) {
+        // All after the last cluster that shows: a mark without width among the blanks holds nothing.
         float room = 0;
-        for (std::size_t k = w.size(); k > 0 && (s[out[k - 1].byte] == ' ' || s[out[k - 1].byte] == '\t'); --k)
+        for (std::size_t k = w.size(); k > 0 && (w[k - 1] == 0 || s[out[k - 1].byte] == ' ' || s[out[k - 1].byte] == '\t'); --k)
             room += w[k - 1];
         const float shift = std::min(x - wrap, room);
         for (CaretStop& st : out) {
@@ -259,6 +260,13 @@ bool sameLayout(const wb::detail::LineLayout& a, const wb::detail::LineLayout& b
         std::fabs(a.width - b.width) > 0.01f || a.segments.empty() != b.segments.empty())
         return false;
     if (a.mixed() && a.visual.size() != a.segments.size()) return false;
+    if (a.visual != b.visual) return false;
+    if (!std::ranges::equal(a.chunks, b.chunks, [](const wb::detail::Chunk& x, const wb::detail::Chunk& y) {
+            return x.begin == y.begin && x.end == y.end && x.flags == y.flags && x.entry == y.entry && x.exit == y.exit &&
+                   x.breakAfter == y.breakAfter && x.midCharacter == y.midCharacter && x.tab == y.tab && x.rtl == y.rtl &&
+                   x.family == y.family;
+        }))
+        return false;
     for (const wb::detail::LineLayout* L : {&a, &b})
         for (const wb::detail::Segment& g : L->segments)
             for (const std::size_t col : {g.begin, g.end})
@@ -267,6 +275,22 @@ bool sameLayout(const wb::detail::LineLayout& a, const wb::detail::LineLayout& b
                         std::fabs(Impl::xOf(a, col, side) - Impl::xOf(b, col, side)) > 0.05f)
                         return false;
     return true;
+}
+
+// What both paint with the same selection, scrolled to the same place. Not the horizontal scrollbar at the
+// bottom: it keeps the width of the widest line there was.
+bool samePicture(Fix& a, Fix& b, TextSelection sel, wb::Vec2 offset) {
+    for (Fix* f : {&a, &b}) {
+        f->te.setSelection(sel);
+        f->te.setScrollOffset(offset);
+        f->ctx.update(0);
+    }
+    const auto& va = a.ctx.paintWindow(a.win).vertices;
+    const auto& vb = b.ctx.paintWindow(b.win).vertices;
+    return std::ranges::equal(va, vb, [](const wb::Vertex& x, const wb::Vertex& y) {
+        return std::fabs(x.pos.y - y.pos.y) < 0.05f &&
+               (x.pos.y > 385 || (x.color == y.color && std::fabs(x.pos.x - y.pos.x) < 0.05f));
+    });
 }
 
 constexpr std::array<std::string_view, 34> kPieces{
@@ -330,24 +354,64 @@ namespace {
 void editRandomly(unsigned seed, int cells, std::size_t pieces, int edits) {
     std::mt19937 rng(seed);
     Fix f("", cells), fresh("", cells);
+    for (Fix* x : {&f, &fresh}) {
+        x->te.setSpanStyle("fam", wb::TextSpanStyle{.foreground = kMark, .fontFamily = "Other"});
+        x->te.setSpanStyle("bg", wb::TextSpanStyle{.background = kSel});
+    }
+    const auto layer = f.te.spanLayer("s", 1), freshLayer = fresh.te.spanLayer("s", 1);
+    const std::array<std::uint16_t, 2> classes{f.te.spanClass("fam"), f.te.spanClass("bg")};
+    REQUIRE(fresh.te.spanClass("fam") == classes[0]);
+    REQUIRE(fresh.te.spanClass("bg") == classes[1]);
     f.te.setText(randomLine(rng, pieces));
     f.ctx.update(0);
     for (int i = 0; i < edits; ++i) {
         CAPTURE(i);
         const std::string s = f.te.text();
-        const int what = static_cast<int>(rng() % 10);
+        const int what = static_cast<int>(rng() % 14);
         if (what == 0) f.key(Key::Z, ctrl());
         else if (what == 1) f.key(Key::Y, ctrl());
-        else {
+        else if (what == 2) {
+            const std::array<TextDirection, 3> ds{TextDirection::Auto, TextDirection::LeftToRight,
+                                                  TextDirection::RightToLeft};
+            const TextDirection d = ds[rng() % 3];
+            for (Fix* x : {&f, &fresh}) x->te.setTextDirection(d);
+        } else if (what == 3) {
+            const float right = static_cast<float>(rng() % 60);
+            for (Fix* x : {&f, &fresh}) {
+                x->te.layout().margin = {0, 0, right, 0};
+                x->te.invalidateLayout();
+            }
+        } else if (what == 4) {
+            // Between two letters of the run, where nothing else breaks it.
+            const std::uint32_t step = 2 + rng() % 3;
+            for (Fix* x : {&f, &fresh})
+                x->ctx.setWordBreaker([step](std::string_view word, std::vector<std::uint32_t>& out) {
+                    for (std::uint32_t at = 3 * step; at < word.size(); at += 3 * step) out.push_back(at);
+                });
+        } else if (what == 5 && !s.empty()) {
+            const auto a = static_cast<std::uint32_t>(rng() % s.size()), b = static_cast<std::uint32_t>(rng() % s.size());
+            const wb::TextSpan span{std::min(a, b), std::max(a, b), classes[rng() % 2]};
+            f.te.setLineSpans(layer, 0, std::span<const wb::TextSpan>(&span, 1));
+        } else {
             const std::size_t a = rng() % (s.size() + 1), n = rng() % 3 == 0 ? rng() % 9 : 0;
             const TextPosition from = f.te.document().clamp({0, a});
             const TextPosition to = f.te.document().clamp({0, std::min(s.size(), a + n)});
-            f.te.document().replace({std::min(from, to), std::max(from, to)}, randomLine(rng, rng() % 3));
+            std::string text = randomLine(rng, rng() % 3);
+            if (rng() % 4 == 0) text += "\xE0\xB8\x81\xE0\xB8\x82\xE0\xB8\x83\xE0\xB8\x84";  // Thai
+            f.te.document().replace({std::min(from, to), std::max(from, to)}, text);
         }
         f.ctx.update(0);
         fresh.te.setText(f.te.text());
+        fresh.te.setLineSpans(freshLayer, 0, f.te.lineSpans(layer, 0));
         fresh.ctx.update(0);
         REQUIRE(sameLayout(f.line(0), fresh.line(0)));
+        if (i % 3 == 0) {
+            const std::size_t end = f.te.text().size() + 1;
+            const TextSelection sel{f.te.document().clamp({0, rng() % end}), f.te.document().clamp({0, rng() % end})};
+            const wb::Vec2 most{std::max(0.f, f.line(0).width - 62 * kCell), kLine * static_cast<float>(f.line(0).rows)};
+            const float part = static_cast<float>(rng() % 5) / 4;
+            REQUIRE(samePicture(f, fresh, sel, {most.x * part, most.y * part}));
+        }
     }
 }
 }  // namespace
@@ -449,6 +513,22 @@ TEST_CASE("TextEdit bidi: blanks that hang do not push a right-to-left row") {
     CHECK(Impl::xOf(L, 0) == doctest::Approx(L.wrapWidth));
     f.key(Key::Home);
     CHECK(f.place() == Place{0, 10});
+}
+
+TEST_CASE("TextEdit bidi: blanks that hang around an invisible mark do not push a right-to-left row") {
+    for (const std::string_view text : {"ABCD EFGHI\t\xE2\x80\x8FJK", "ABCD EFGHI  \xE2\x80\x8F    JK",
+                                        "ABCD EFGHI     \xE2\x80\x8F JK", "ABCD EFGHI     \xE2\x80\x8FJK"}) {
+        CAPTURE(text);
+        Fix f(text, 8, TextDirection::Auto, kEvenSize);
+        f.te.layout().margin = {0, 0, f.line(0).wrapWidth - 60.5f, 0};
+        f.te.invalidateLayout();
+        f.ctx.update(0);
+        const auto& L = f.line(0);
+        REQUIRE(L.wrapWidth == doctest::Approx(60.5f));
+        REQUIRE(L.rows == 2);
+        CHECK(Impl::xOf(L, 0) == doctest::Approx(60.5f));
+        CHECK(placedAsPlain(L, f.te.text(), TextDirection::Auto, kEven));
+    }
 }
 
 TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the next") {
