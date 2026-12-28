@@ -386,7 +386,9 @@ protected:
 
 private:
     friend class Context;
+    /// @cond WB_INTERNAL
     friend const WordBreaker* detail::wordBreakerOf(const FontProvider& f);
+    /// @endcond
     /// What the word breaker threw first since the last call, or null.
     std::exception_ptr takeWordBreakerError();
     /// Whether the app's function is running now.

@@ -269,7 +269,9 @@ public:
     std::size_t cachedGlyphCount() const;
 
 private:
+    /// @cond WB_INTERNAL
     friend struct detail::SystemFonts;
+    /// @endcond
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
