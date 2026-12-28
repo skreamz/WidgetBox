@@ -954,6 +954,53 @@ TEST_CASE("broken colour data is safe") {
         for (std::uint32_t g = 0; g < 100; ++g)
             CHECK(good.g->kind(g, 20) == (g == kHandGlyph ? GlyphKind::Vector : GlyphKind::Blank));
     }
+    SUBCASE("outlines that take long to measure") {
+        if (!vectors()) return;
+        // 60000 points in one place, and as many 25 em away from the pen. No picture is painted of either.
+        std::vector<std::array<int, 2>> dot(60000), far(60000, {25600, 0});
+        far[1] = {26000, 400};
+        far[2] = {26000, 0};
+        for (const bool away : {false, true}) {
+            CAPTURE(away);
+            Drawing f(withOutline(clearLayers(0, 3000, 20, kSpareGlyph, true), away ? far : dot));
+            int seen = 0;
+            for (std::uint32_t g = 0; g < 60; ++g)
+                if (g != kHandGlyph && f.g->kind(g, 20) == GlyphKind::Blank) ++seen;
+            CHECK(f.g->tries() == 0);
+            CHECK(seen <= 50);
+            CHECK(f.g->kind(kHandGlyph, 20) == GlyphKind::Broken);  // the font is given up
+        }
+    }
+    SUBCASE("heavy glyphs with ink") {
+        if (!vectors()) return;
+        const auto zigzag = [](int points, int width) {
+            std::vector<std::array<int, 2>> p;
+            for (int i = 0; i < points; ++i) p.push_back({i * width / (points - 1), i % 2 * 1000});
+            return p;
+        };
+        struct Case {
+            std::size_t layers;
+            int points, width;
+        };
+        for (const Case c : {Case{600, 1000, 1024}, Case{200, 500, 10240}}) {
+            CAPTURE(c.layers);
+            CAPTURE(c.width);
+            Drawing f(withOutline(clearLayers(0, 12, c.layers, kSpareGlyph, true, false), zigzag(c.points, c.width)));
+            for (const std::uint32_t g : {0u, 1u, kHandGlyph}) CHECK(f.g->kind(g, 20) == GlyphKind::Vector);
+        }
+        // Those that are too much are refused, and two of them do not end the font's colour.
+        Drawing f(withOutline(clearLayers(0, 100, 3000, kSpareGlyph, true, false), zigzag(1000, 1024)));
+        CHECK(f.g->kind(0, 20) == GlyphKind::Broken);
+        CHECK(f.g->kind(1, 20) == GlyphKind::Broken);
+        CHECK(f.g->kind(kHandGlyph, 20) == GlyphKind::Vector);
+        for (std::uint32_t g = 10; g < 100; ++g) f.g->kind(g, 20);
+        CHECK(f.g->tries() <= 5);
+    }
+    SUBCASE("a strike of many index subtables") {
+        // HarfBuzz reads them one by one for every glyph.
+        CHECK(Drawing(manySubtables(1000)).g->hasPicture(kHandGlyph, 109));
+        CHECK_FALSE(Drawing(manySubtables(20000)).g->hasPicture(kHandGlyph, 109));
+    }
     SUBCASE("a header that hides the size of a PNG") {
         // A chunk of Apple's before the header says 16 x 16.
         const auto big = flatPng(4096, 2048, false, true);

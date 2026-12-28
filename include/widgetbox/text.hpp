@@ -101,9 +101,9 @@ struct ShapedGlyph {
 ///   gradient stops, over 16384 layers, outlines of very many points) counts as a glyph the font lacks,
 ///   and the next face is asked. So does a visible character whose picture is clear; a space with one is
 ///   a space. Of a glyph's strikes up to three without a picture are tried, and the bitmaps of a font
-///   with over 64 strikes are not used. A font whose glyphs have cost much work and shown nothing, about
-///   half a second of it in an optimized build, gets no more tries: its colour glyphs not seen until then
-///   count as glyphs it lacks.
+///   with over 64 strikes, or over 16384 index subtables in CBLC, are not used. A font whose glyphs have
+///   cost much work and shown nothing, up to about a second of it in an optimized build, gets no more
+///   tries: its colour glyphs not seen until then count as glyphs it lacks.
 /// - COLR needs HarfBuzz's raster library, which the fetched HarfBuzz has. Built with another HarfBuzz
 ///   without it (14.5 or later), WidgetBox draws no COLR glyphs, and the next face is asked for them.
 ///

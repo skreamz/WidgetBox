@@ -1,5 +1,7 @@
 #pragma once
 // The colour fonts of tests/fonts and changes to their bytes.
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
@@ -8,6 +10,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace wb::test {
@@ -99,11 +102,51 @@ inline std::vector<std::byte> greyHand() {
     return font;
 }
 
+// The last glyph of the font of COLR version 0. Nothing in the font uses it.
+inline constexpr std::uint32_t kSpareGlyph = 22;
+
+// `font`, which has that glyph, with one contour of `points` (1024 to the em) as its outline.
+inline std::vector<std::byte> withOutline(std::vector<std::byte> font, std::span<const std::array<int, 2>> points) {
+    const FontTable glyf = *fontTable(font, "glyf"), loca = *fontTable(font, "loca");
+    const FontTable head = *fontTable(font, "head"), hmtx = *fontTable(font, "hmtx"), hhea = *fontTable(font, "hhea");
+    std::vector<std::byte> data(font.begin() + static_cast<std::ptrdiff_t>(glyf.begin),
+                                font.begin() + static_cast<std::ptrdiff_t>(glyf.begin + glyf.size));
+    data.resize((data.size() + 3) / 4 * 4);
+    // The offsets become 32-bit ones, as the new glyph is large.
+    std::vector<std::byte> offsets((kSpareGlyph + 2) * 4);
+    for (std::size_t g = 0; g < kSpareGlyph; ++g)
+        putBe(offsets, g * 4, 4, be(font, loca.begin + g * 2, 2) * 2);
+    putBe(offsets, kSpareGlyph * 4, 4, static_cast<std::uint32_t>(data.size()));
+    const auto add = [&](int n, int v) {
+        data.resize(data.size() + static_cast<std::size_t>(n));
+        putBe(data, data.size() - static_cast<std::size_t>(n), n, static_cast<std::uint32_t>(v));
+    };
+    std::array<int, 2> low = points[0], high = points[0];
+    for (const auto& p : points)
+        for (std::size_t i = 0; i < 2; ++i) {
+            low[i] = std::min(low[i], p[i]);
+            high[i] = std::max(high[i], p[i]);
+        }
+    add(2, 1);
+    for (const int v : {low[0], low[1], high[0], high[1], static_cast<int>(points.size()) - 1, 0}) add(2, v);
+    for (std::size_t i = 0; i < points.size(); ++i) add(1, 1);
+    for (std::size_t axis = 0; axis < 2; ++axis)
+        for (int at = 0; const auto& p : points) add(2, p[axis] - std::exchange(at, p[axis]));
+    data.resize((data.size() + 3) / 4 * 4);
+    putBe(offsets, (kSpareGlyph + 1) * 4, 4, static_cast<std::uint32_t>(data.size()));
+    putBe(font, head.begin + 50, 2, 1);
+    // Its left side bearing, which would move it.
+    const std::size_t wide = be(font, hhea.begin + 34, 2);
+    putBe(font, hmtx.begin + wide * 4 + (kSpareGlyph - wide) * 2, 2, static_cast<std::uint32_t>(low[0]));
+    return setTable(setTable(std::move(font), "glyf", data), "loca", offsets);
+}
+
 // The font of COLR version 0 whose first `glyphs` glyph ids share `count` layers, each of the outline of glyph
-// `layer` and clear; as version 1, a paint graph of `count` layers, which are two paints each. The hand keeps
-// its own version 0 layers with `hand`, in opaque colours.
+// `layer` and clear (in version 0 without `clear`, in the text's colour); as version 1, a paint graph of
+// `count` layers, which are two paints each. The hand keeps its own version 0 layers with `hand`, in opaque
+// colours.
 inline std::vector<std::byte> clearLayers(int version, std::size_t glyphs, std::size_t count, std::uint32_t layer,
-                                          bool hand = false) {
+                                          bool hand = false, bool clear = true) {
     auto font = colorFont(kColr0);
     const FontTable old = *fontTable(font, "COLR"), cpal = *fontTable(font, "CPAL");
     std::vector<std::byte> t(version == 0 ? 14 : 34);
@@ -128,7 +171,7 @@ inline std::vector<std::byte> clearLayers(int version, std::size_t glyphs, std::
         const std::size_t colors = be(font, cpal.begin + 6, 2);
         for (std::size_t i = 0; i < count; ++i) {
             add(2, layer);
-            add(2, colors);
+            add(2, clear ? colors : 0xFFFF);
         }
         for (std::size_t i = 0; i < own * 2; ++i) add(2, be(font, layers + i * 2, 2));
         std::vector<std::byte> c(14);
@@ -169,6 +212,29 @@ inline std::vector<std::byte> clearLayers(int version, std::size_t glyphs, std::
         layers(100, 0);
     }
     return setTable(std::move(font), "COLR", t);
+}
+
+// The CBDT font whose first strike has `more` index subtables before its own, all without glyphs.
+inline std::vector<std::byte> manySubtables(std::size_t more) {
+    auto font = colorFont(kCbdt);
+    const FontTable old = *fontTable(font, "CBLC");
+    const auto from = font.begin() + static_cast<std::ptrdiff_t>(old.begin);
+    const std::vector<std::byte> t(from, from + static_cast<std::ptrdiff_t>(old.size));
+    // The old table, the longer list, and the old table once more: a list's offsets only go forward.
+    const std::size_t list = be(t, 8, 4), n = be(t, 16, 4), begin = (t.size() + 3) / 4 * 4;
+    const std::size_t copy = begin + (more + n) * 8;
+    std::vector<std::byte> out = t;
+    out.resize(copy);
+    out.insert(out.end(), t.begin(), t.end());
+    for (std::size_t i = 0; i < more + n; ++i) {
+        const std::size_t source = list + (i < more ? 0 : i - more) * 8;
+        putBe(out, begin + i * 8, 4, i < more ? 0xFFFFFFFF : be(t, source, 4));
+        putBe(out, begin + i * 8 + 4, 4, static_cast<std::uint32_t>(copy + list + be(t, source + 4, 4) - begin));
+    }
+    putBe(out, 8, 4, static_cast<std::uint32_t>(begin));
+    putBe(out, 12, 4, static_cast<std::uint32_t>((more + n) * 8));
+    putBe(out, 16, 4, static_cast<std::uint32_t>(more + n));
+    return setTable(std::move(font), "CBLC", out);
 }
 
 // A PNG of w x h black pixels of 1 bit, which are clear when `clear`. Apple's kind has no zlib header.

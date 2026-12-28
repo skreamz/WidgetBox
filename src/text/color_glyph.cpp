@@ -37,13 +37,21 @@ constexpr int kMaxPaintDepth = 64, kMaxPaints = 16384;
 
 // HarfBuzz looks at every strike of a font for each picture, so a font of more has none that are used.
 constexpr std::uint32_t kMaxStrikes = 64;
+// It also reads the index subtables of a CBLC strike one by one; this many in all strikes together.
+constexpr std::uint64_t kMaxSubtables = 16384;
 // The work that may go into tries without ink for one font, in px of a decoded PNG: 16 of the largest
-// pictures, up to some 0.5 s.
+// pictures, some 0.5 s; see kMaxRefused for what may take longer.
 constexpr std::int64_t kMaxWaste = std::int64_t{16} * kMaxPngArea;
 // What a paint costs beside the px it covers and its outline.
 constexpr std::int64_t kPaintWork = 1024;
 // The px that HarfBuzz fills for one picture before it gives up (HB_BUDGET_RASTER_PIXELS).
 constexpr std::int64_t kMaxFill = std::int64_t{1} << 26;
+// The work on outlines, in HarfBuzz's units, that the first look at a glyph allows: over seven times that of
+// the heaviest glyph of Noto's COLR version 1 font (some 216000).
+constexpr std::int64_t kMaxOutlines = 3 << 19;
+// The most that is charged for a glyph that was refused for its cost, which may be an honest one: the third
+// of them ends the font, not the first.
+constexpr std::int64_t kMaxRefused = kMaxWaste / 3 + 1;
 // The largest picture kept between find() and draw().
 constexpr int kMaxLastArea = 512 * 512;
 
@@ -257,7 +265,43 @@ Box pictureBox(hb_font_t* font, std::uint32_t glyph, float px, bool out, ColorBi
 
 // What a point of an outline costs in a picture: its edge is followed row by row and column by column, and
 // may be as long as a side.
-std::int64_t pointWork(const ColorBitmap& picture) { return std::max(1, (picture.w + picture.h) / 4); }
+std::int64_t pointWork(const ColorBitmap& picture) { return 4 + (picture.w + picture.h) / 4; }
+
+#if WB_COLOR_VECTORS
+// The work, in HarfBuzz's units, of reading all outlines of a COLR glyph once, as its extents need them.
+// hb_font_get_glyph_extents() does not tell, so this reads them again: only for a glyph without a picture.
+std::int64_t outlineWork(hb_font_t* font, std::uint32_t glyph) {
+    static hb_draw_funcs_t* const outline = [] {
+        hb_draw_funcs_t* f = hb_draw_funcs_create();
+        hb_draw_funcs_set_get_budget_remaining_func(
+            f, [](hb_draw_funcs_t*, void* left, void*) { return static_cast<std::int64_t*>(left); }, nullptr, nullptr);
+        hb_draw_funcs_make_immutable(f);
+        return f;
+    }();
+    static hb_paint_funcs_t* const funcs = [] {
+        hb_paint_funcs_t* f = hb_paint_funcs_create();
+        const auto read = [](void* left, hb_codepoint_t g, hb_font_t* in) {
+            if (*static_cast<std::int64_t*>(left) >= 0) hb_font_draw_glyph(in, g, outline, left);
+        };
+        static constexpr auto kRead = read;
+        hb_paint_funcs_set_push_clip_glyph_func(
+            f, [](hb_paint_funcs_t*, void* left, hb_codepoint_t g, hb_font_t* in, void*) { kRead(left, g, in); },
+            nullptr, nullptr);
+        hb_paint_funcs_set_fill_glyph_func(
+            f,
+            [](hb_paint_funcs_t*, void* left, hb_codepoint_t g, hb_font_t* in, hb_bool_t, hb_color_t, void*) {
+                kRead(left, g, in);
+            },
+            nullptr, nullptr);
+        hb_paint_funcs_make_immutable(f);
+        return f;
+    }();
+    constexpr std::int64_t kMost = std::int64_t{1} << 24;  // where the extents stop too (HB_BUDGET_GLYPH)
+    std::int64_t left = kMost;
+    hb_font_paint_glyph(font, glyph, funcs, &left, 0, HB_COLOR(0, 0, 0, 0xFF));
+    return kMost - std::max(left, std::int64_t{0});
+}
+#endif
 
 // Gives each clear pixel beside a coloured one the mean colour of its neighbours, so that a scaled
 // quad does not mix the black of clear pixels into the edge.
@@ -423,6 +467,12 @@ std::unique_ptr<ColorGlyphs> ColorGlyphs::load(hb_face_t* face) {
         strike(bySbix.u16(bySbix.u32(8 + i * 4)));
     for (std::uint32_t i = 0; i < cblcs && byCblc.has(8 + i * 48, 48); ++i)
         strike(std::max(byCblc.u8(8 + i * 48 + 44), byCblc.u8(8 + i * 48 + 45)));
+    std::uint64_t subtables = 0;
+    for (std::uint32_t i = 0; i < cblcs; ++i) subtables += byCblc.u32(8 + i * 48 + 8);
+    if (subtables > kMaxSubtables) {
+        g->strikes_.clear();
+        return g;
+    }
     std::ranges::sort(g->strikes_);
     g->strikes_.erase(std::ranges::unique(g->strikes_).begin(), g->strikes_.end());
     g->bitmap_ = fontWithout<kColr, kCpal, kSvg, HB_TAG('g', 'l', 'y', 'f'), HB_TAG('C', 'F', 'F', ' '),
@@ -452,9 +502,9 @@ void ColorGlyphs::find(std::uint32_t glyph, float px, Known& k) {
         declared = whole.has_value();
         Try result = Try::None;
         ColorBitmap picture;
-        std::int64_t outlines = 0;
+        FirstLook look;
         if (whole.value_or(false) && !spent())
-            result = drawVector(glyph, kProbePx, kProbeSide, picture, &outlines);
+            result = drawVector(glyph, kProbePx, kProbeSide, picture, &look);
         if (result == Try::Ink && !picture.rgba.empty()) {
             k.kind = GlyphKind::Vector;
             return;
@@ -465,8 +515,9 @@ void ColorGlyphs::find(std::uint32_t glyph, float px, Known& k) {
         wasted_ += paints;
         if (result != Try::None) {
             const std::int64_t area = std::int64_t{picture.w} * picture.h;
-            wasted_ += paints * kPaintWork + area + std::min(paints * area, kMaxFill) / 2;
-            wasted_ += outlines * pointWork(picture);
+            const std::int64_t work = look.measured + paints * kPaintWork + area +
+                                      std::min(paints * area, kMaxFill) / 2 + look.outlines * pointWork(picture);
+            wasted_ += look.refused ? std::min(work, kMaxRefused) : work;
         }
     }
     if (bitmap_) {
@@ -498,10 +549,11 @@ ColorBitmap ColorGlyphs::draw(std::uint32_t glyph, float px, int maxSide) {
 
 ColorGlyphs::Try ColorGlyphs::drawVector([[maybe_unused]] std::uint32_t glyph, [[maybe_unused]] float px,
                                          [[maybe_unused]] int maxSide, [[maybe_unused]] ColorBitmap& out,
-                                         [[maybe_unused]] std::int64_t* outlines) {
+                                         [[maybe_unused]] FirstLook* look) {
 #if WB_COLOR_VECTORS
     hb_font_set_scale(vector_, scaleOf(px), scaleOf(px));
     const Box box = pictureBox(vector_, glyph, px, true, out);
+    if (look && box != Box::Good) look->measured = outlineWork(vector_, glyph);
     if (box != Box::Good) return box == Box::Empty ? Try::Clear : Try::Failed;
     if (out.w > maxSide || out.h > maxSide) return Try::Ink;
 
@@ -522,12 +574,15 @@ ColorGlyphs::Try ColorGlyphs::drawVector([[maybe_unused]] std::uint32_t glyph, [
     hb_raster_paint_set_extents(paint, &extents);
     constexpr std::uint32_t kLast = 0xFF5AA55Au;
     hb_paint_funcs_t* const funcs = hb_raster_paint_get_funcs(paint);
-    const std::int64_t most = kMaxWaste / 2 / pointWork(out);  // one look takes half of what the font has
-    if (outlines) hb_paint_set_budget(funcs, paint, most);
+    if (look) hb_paint_set_budget(funcs, paint, kMaxOutlines);
     const bool painted = hb_raster_paint_glyph_or_fail(paint, vector_, glyph) != 0;
     const std::int64_t left = hb_paint_get_budget_remaining(funcs, paint);
     const bool outlinesDone = left >= 0;
-    if (outlines) *outlines = most - std::max(left, std::int64_t{0});
+    if (look) {
+        look->outlines = kMaxOutlines - std::max(left, std::int64_t{0});
+        // Measuring took no more than painting, unless that was stopped.
+        if (!outlinesDone) look->measured = outlineWork(vector_, glyph);
+    }
     const auto unit = [](int v) { return static_cast<float>(v) * 64.0f; };
     hb_paint_push_clip_rectangle(funcs, paint, unit(out.left), unit(bottom - 1), unit(out.left + out.w), unit(bottom));
     hb_paint_color(funcs, paint, false, HB_COLOR(0x5A, 0xA5, 0x5A, 0xFF));
@@ -566,6 +621,7 @@ ColorGlyphs::Try ColorGlyphs::drawVector([[maybe_unused]] std::uint32_t glyph, [
         hb_raster_image_destroy(image);
     }
     hb_raster_paint_destroy(paint);
+    if (look) look->refused = !ok;
     if (!ok) return Try::Failed;
     return anyInk(out.rgba) ? Try::Ink : Try::Clear;
 #else
