@@ -264,7 +264,7 @@ Each line is laid out as **chunks**:
 Its limits:
 
 - Arabic letters join only within a chunk. They do not join across a direction mark, or where a very long line without spaces is cut.
-- A very long mixed line types slower, because each key puts the whole line in order again: about 20 ms in a line of 300 KB on a desktop computer, where a left-to-right line takes less than 1 ms. A line that is not mixed costs nothing extra.
+- A very long mixed line types slower, because each key puts the whole line in order again: 10 to 20 ms in a line of 300 KB on a desktop computer, where a left-to-right line takes about 1 ms. A line that is not mixed costs nothing extra.
 
 **Direction marks.** Unicode has twelve invisible marks that change the order text is shown in (U+061C, 200E, 200F, 202A to 202E, 2066 to 2069). A TextEdit obeys them, as prose needs. `setDirectionMarksShown(true)` shows each as a small box with its code ("202E") instead, and does not obey it: the line then reads as its bytes do, except that right-to-left letters still read right to left among themselves. A shown mark is a chunk of its own and one character to the caret, the selection, search and edits; the text itself does not change. `CodeEditor` turns this on, because hidden marks have been used to make code read differently from what it does ("Trojan Source"). The box is the theme part `direction-mark`.
 
