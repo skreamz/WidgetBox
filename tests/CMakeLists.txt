@@ -405,6 +405,14 @@ if(TARGET widgetbox_text)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
     set_tests_properties(widgetbox_consumer_harfbuzz_raster_${_version} PROPERTIES LABELS consumer)
   endforeach()
+  # The system's raster library beside an app's own HarfBuzz: only that of the same release.
+  foreach(_version 14.4.0 15.2.0)
+    add_test(NAME widgetbox_consumer_harfbuzz_raster_${_version}_system
+      COMMAND ${CMAKE_COMMAND} ${_wb_consumer_args} -DRASTER_VERSION=${_version} -DSYSTEM_RASTER_VERSION=15.2.0
+        -DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/consumer-raster-system-${_version}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/check.cmake)
+    set_tests_properties(widgetbox_consumer_harfbuzz_raster_${_version}_system PROPERTIES LABELS consumer)
+  endforeach()
 endif()
 
 if(TARGET widgetbox_sdl3)

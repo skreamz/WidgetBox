@@ -90,16 +90,22 @@ if(WB_HARFBUZZ_TARGET)
     if(PkgConfig_FOUND)
       pkg_check_modules(wb_hb_raster QUIET IMPORTED_TARGET harfbuzz-raster>=14.5)
     endif()
-    # The raster library uses the HarfBuzz of its own release.
-    if(TARGET PkgConfig::wb_hb_raster
-       AND (NOT harfbuzz_VERSION OR harfbuzz_VERSION VERSION_EQUAL wb_hb_raster_VERSION))
+    # The raster library uses the HarfBuzz of its own release. An app's own target has no version but in
+    # its headers.
+    wb_harfbuzz_version(_wb_hb_version ${WB_HARFBUZZ_TARGET})
+    if(NOT _wb_hb_version AND WB_HARFBUZZ_TARGET STREQUAL "PkgConfig::wb_hb")
+      set(_wb_hb_version "${wb_hb_VERSION}")
+    elseif(NOT _wb_hb_version)
+      set(_wb_hb_version "${harfbuzz_VERSION}")
+    endif()
+    if(TARGET PkgConfig::wb_hb_raster AND _wb_hb_version AND _wb_hb_version VERSION_EQUAL wb_hb_raster_VERSION)
       set(WB_HARFBUZZ_RASTER_TARGET PkgConfig::wb_hb_raster)
     endif()
   endif()
   if(WB_HARFBUZZ_RASTER_TARGET)
     set(WB_HARFBUZZ_RASTER ON)
   else()
-    message(STATUS "WidgetBox: no HarfBuzz raster library 14.5 or later beside ${WB_HARFBUZZ_TARGET}: "
+    message(STATUS "WidgetBox: no HarfBuzz raster library 14.5 or later of the release of ${WB_HARFBUZZ_TARGET}: "
                    "COLR colour glyphs are not drawn")
   endif()
 endif()
