@@ -283,7 +283,7 @@ std::pair<float, float> characterEdges(FontProvider& fonts, std::string_view tex
                                        float size, float scale, TextOptions o) {
     const std::vector<CaretStop> stops = fonts.caretStopsFor(text, font, size, scale, o);
     const auto after = std::ranges::upper_bound(stops, at, {}, [](const CaretStop& s) { return std::size_t{s.byte}; });
-    if (after == stops.begin() || after == stops.end()) return {0, 0};
+    if (after == stops.begin() || after == stops.end()) return {0.f, 0.f};
     // The box of cluster i goes from its stop to where the next stop says it ends.
     const auto boxOf = [&](std::size_t i) -> std::pair<float, float> {
         const float end = std::isnan(stops[i + 1].before) ? stops[i + 1].x : stops[i + 1].before;
