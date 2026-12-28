@@ -497,22 +497,34 @@ TEST_CASE("the default shapeRunsFor puts quads where the stops are, blanks inclu
 TEST_CASE("the default shapeRunsFor: runs cut anywhere are laid out as their text in one") {
     wb::MonoTestFont f;
     std::mt19937 rng(3);
-    const std::vector<std::string> parts = {"A", "B", "C", "a", "b", " ", " ", "1", "23", "(", ")", ".", "\n",
-                                            "\u200F", "\u202E", "\u202C", "\u2067", "\u2069", "\u0627", "\u0661"};
-    for (int n = 0; n < 1000; ++n) {
-        std::vector<std::string> texts(1 + rng() % 5);
+    const std::vector<std::string> parts = {"A", "B", "C", "a", "b", " ", " ", "1", "23", "(", ")", ".", "\n", "-", "/",
+                                            "\u200F", "\u202E", "\u202C", "\u2067", "\u2069", "\u0627", "\u0661",
+                                            "\u4E2D", "\u3002", "\u0E01", "\u0301", "\U0001F3FD"};
+    int withItems = 0;
+    for (int n = 0; n < 1500; ++n) {
+        // Runs of text and items; `all` has U+FFFC for each item, which is what the rules take it for.
+        std::vector<std::string> texts(1 + rng() % 6);
+        std::vector<std::uint32_t> itemAt;  // bytes of `all`
+        std::vector<bool> isItem;
         std::string raw, all;
         for (std::string& t : texts) {
+            isItem.push_back(!isItem.empty() && rng() % 4 == 0);
+            if (isItem.back()) {
+                itemAt.push_back(static_cast<std::uint32_t>(all.size()));
+                raw += "[]";
+                all += "\uFFFC";
+                continue;
+            }
             for (std::size_t k = rng() % 6; k > 0; --k) t += parts[rng() % parts.size()];
             raw += "[" + t + "]";
             t = bidiText(t);
             all += t;
         }
-        if (all.empty()) continue;
+        if (texts[0].empty()) continue;  // an ellipsis takes its font from a run of text
         std::vector<wb::TextRun> runs;
-        for (const std::string& t : texts) runs.push_back(textRun(t));
+        for (std::size_t r = 0; r < texts.size(); ++r) runs.push_back(isItem[r] ? item({6, 8}) : textRun(texts[r]));
         wb::TextOptions o;
-        if (rng() % 3 != 0) o.maxWidth = 6 * static_cast<float>(1 + rng() % 12);
+        if (rng() % 3 != 0) o.maxWidth = 6 * static_cast<float>(rng() % 13);
         o.wrap = rng() % 2 == 0;
         o.elide = !o.wrap;
         o.direction = static_cast<wb::TextDirection>(rng() % 3);
@@ -526,12 +538,69 @@ TEST_CASE("the default shapeRunsFor: runs cut anywhere are laid out as their tex
         CHECK(rich.lineCount == plain.lineCount);
         CHECK(rich.elided == plain.elided);
         CHECK(rich.size.w == doctest::Approx(plain.size.w).epsilon(0.001));
-        REQUIRE(rich.clusters == plain.clusters);
-        for (std::size_t i = 0; i < rich.dst.size(); ++i) {
-            CHECK(std::fabs(rich.dst[i].x - plain.dst[i].x) < 0.01f);
-            CHECK(std::fabs(rich.dst[i].y - plain.dst[i].y) < 0.01f);
+        // An item that is shown is a box where the plain text has its character's quad. One that was
+        // dropped can be what the ellipsis names. A line of items alone is lower than one with text.
+        std::vector<bool> shown(itemAt.size());
+        for (std::size_t r = 0, k = 0; r < texts.size(); ++r)
+            if (isItem[r]) shown[k++] = std::ranges::contains(rich.inlineBoxes, r, &wb::InlineBox::run);
+        std::vector<std::uint32_t> clusters;
+        std::vector<wb::Rect> dst;
+        std::vector<float> boxes(itemAt.size());
+        for (std::size_t i = 0; i < plain.dst.size(); ++i) {
+            const auto it = std::ranges::lower_bound(itemAt, plain.clusters[i]);
+            const auto k = static_cast<std::size_t>(it - itemAt.begin());
+            if (it != itemAt.end() && *it == plain.clusters[i] && shown[k]) {
+                boxes[k] = plain.dst[i].x;
+                continue;
+            }
+            clusters.push_back(plain.clusters[i] - 3 * static_cast<std::uint32_t>(k));
+            dst.push_back(plain.dst[i]);
         }
+        REQUIRE(rich.clusters == clusters);
+        for (std::size_t i = 0; i < rich.dst.size(); ++i) {
+            CHECK(std::fabs(rich.dst[i].x - dst[i].x) < 0.01f);
+            if (itemAt.empty()) CHECK(std::fabs(rich.dst[i].y - dst[i].y) < 0.01f);
+        }
+        std::size_t box = 0;
+        for (std::size_t k = 0; k < itemAt.size(); ++k)
+            if (shown[k]) CHECK(std::fabs(rich.inlineBoxes[box++].rect.x - boxes[k]) < 0.01f);
+        withItems += box > 0;
     }
+    CHECK(withItems > 200);
+}
+
+TEST_CASE("the default shapeRunsFor: a line is as tall as its ellipsis") {
+    wb::MonoTestFont f;
+    // The item does not fit, so the first line shows the ellipsis alone.
+    const wb::TextRun runs[] = {item({100, 4}), textRun("\nab")};
+    const wb::GlyphRun g = f.shapeRunsFor(runs, 1, {.maxWidth = 30, .elide = true});
+    REQUIRE(g.clusters == std::vector<std::uint32_t>{0, 1, 2});
+    CHECK(g.dst[0].y == 0);
+    CHECK(g.dst[1].y == g.dst[0].h);
+    CHECK(g.size.h == 24);
+}
+
+TEST_CASE("the default shapeRunsFor asks for letter spacing in the text's own font") {
+    // A provider with one font, whose family it must be asked for.
+    struct OneFamily : wb::MonoTestFont {
+        std::vector<wb::CaretStop> caretStopsFor(std::string_view s, const wb::FontKey& font, float size, float scale,
+                                                 const wb::TextOptions& o) override {
+            std::vector<wb::CaretStop> out = MonoTestFont::caretStopsFor(s, font, size, scale, o);
+            if (font.family != "x" || size != 10) return {{0, 0, 0}, {static_cast<std::uint32_t>(s.size()), 0, 0}};
+            const bool rtl = out.front().rtl;
+            const auto n = static_cast<float>(out.size() - 1);
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                const float gaps = o.letterSpacing * std::min(static_cast<float>(i), n - 1);
+                out[i].x += rtl ? o.letterSpacing * (n - 1) - gaps : gaps;
+                out[i].before = out[i].x;
+            }
+            return out;
+        }
+    } f;
+    const std::string text = bidiText("AB c");
+    const wb::TextRun runs[] = {textRun(text)};
+    // "c" at the left, the blank, then two Hebrew letters: three gaps.
+    CHECK(f.shapeRunsFor(runs, 1, {.letterSpacing = 2}).size.w == 4 * 6 + 3 * 2);
 }
 
 TEST_CASE("the default shapeRunsFor with a provider that knows nothing of direction") {

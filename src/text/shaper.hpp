@@ -67,6 +67,11 @@ ShapedParagraph shapeParagraph(std::span<Face* const> chain, std::string_view te
 void lineOrder(const ShapedParagraph& p, std::string_view paragraph, std::size_t from, std::size_t to,
                std::vector<std::size_t>& out);
 
+// Letter spacing moves the pen but not the tab stops: gives every tab of `p`, all of `text` shaped as
+// one line, the advance that ends it at its stop with `spacing` px after each cluster before it.
+// shapeParagraph measures tabs without any. `step` is tabStepPx.
+void spaceTabs(ShapedParagraph& p, std::string_view text, float spacing, float step);
+
 // Whether letter spacing goes between two clusters that stand side by side: after each cluster in
 // reading order but a tab, which ends at its stop. A tab stands in the paragraph's direction.
 inline bool spacedApart(bool leftIsTab, bool rightIsTab, bool rtlParagraph) {

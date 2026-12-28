@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <climits>
+#include <cstddef>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "widgetbox/detail/text_layout.hpp"
 
@@ -325,6 +328,32 @@ void lineOrder(const ShapedParagraph& p, std::string_view paragraph, std::size_t
     eachInOrder(p.clusters, p.levels, paragraph, from, to, [&](const ShapedParagraph::Cluster& c, bool) {
         for (std::uint32_t k = 0; k < c.glyphCount; ++k) out.push_back(std::size_t{c.firstGlyph} + k);
     });
+}
+
+void spaceTabs(ShapedParagraph& p, std::string_view text, float spacing, float step) {
+    if (spacing == 0 || text.find('\t') == std::string_view::npos) return;
+    std::vector<std::size_t> order(p.glyphs.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::ranges::stable_sort(order, {}, [&](std::size_t i) { return p.glyphs[i].cluster; });
+    // Summed as layoutText does, so that both find the same stop.
+    std::vector<wb::detail::Cluster> line;
+    std::vector<std::size_t> firstGlyph;
+    for (const std::size_t i : order) {
+        const ShapedGlyphPx& g = p.glyphs[i];
+        if (line.empty() || line.back().byte != g.cluster) {
+            line.push_back({g.cluster, 0, false, text[g.cluster] == '\t'});
+            firstGlyph.push_back(i);
+        }
+        line.back().advance += g.advance;
+    }
+    std::vector<float> shaped(line.size());
+    for (std::size_t c = 0; c < line.size(); ++c) {
+        shaped[c] = line[c].advance;
+        if (!line[c].tab) line[c].advance += spacing;
+    }
+    wb::detail::setTabAdvances(line, step);
+    for (std::size_t c = 0; c < line.size(); ++c)
+        if (line[c].tab) p.glyphs[firstGlyph[c]].advance += line[c].advance - shaped[c];
 }
 
 float tabStepPx(std::span<Face* const> chain, float px) {

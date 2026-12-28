@@ -2,9 +2,15 @@
 // the layout cache, measuring, placing and painting.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "layout_detail.hpp"
 #include "skin_paint.hpp"
@@ -12,6 +18,7 @@
 #include "text_segment.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -157,29 +164,33 @@ struct ScopedFlag {
 struct Piece {
     std::size_t begin, end;
     bool tab;
+    bool midCharacter;  // it starts inside a character
 };
 
 // Cuts s[from, end) into chunks (detail::chunkEnd), also at every edge of a family run, moved
-// forward to the end of a cluster it falls inside (a cluster keeps the family it starts in, so
-// a caret never stops inside it).
-void chunkLine(std::string_view s, std::size_t from, std::span<const detail::FamilyRun> fams,
+// forward to the end of a character it falls inside (a character keeps the family it starts in, so
+// a caret never stops inside it). `midCharacter`: `from` is inside one.
+void chunkLine(std::string_view s, std::size_t from, bool midCharacter, std::span<const detail::FamilyRun> fams,
                std::vector<Piece>& out) {
     // The first family run ending after pos (fams is sorted and disjoint).
     std::size_t fi = 0;
     for (std::size_t pos = from; pos < s.size();) {
         while (fi < fams.size() && fams[fi].end <= pos) ++fi;
-        std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes);
+        bool splits = false;
+        std::size_t end = detail::chunkEnd(s, pos, TextEdit::kChunkBytes, &splits);
         if (fi < fams.size()) {
             std::size_t edge = std::max<std::size_t>(fams[fi].begin > pos ? fams[fi].begin : fams[fi].end, pos + 1);
             // Reads no further than the code point at the chunk's own end (fillLayout's reuse
             // margin, kChunkBytes + 4).
-            auto inside = [&](std::size_t i) {
-                return (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80 || !detail::clusterBoundary(s, i);
-            };
-            while (edge < end && inside(edge)) ++edge;
-            end = std::min(end, edge);
+            detail::CharacterStarts starts(s.substr(0, end + 4), pos);
+            while (edge < end && ((static_cast<unsigned char>(s[edge]) & 0xC0) == 0x80 || !starts.at(edge))) ++edge;
+            if (edge < end) {
+                end = edge;
+                splits = false;
+            }
         }
-        out.push_back({pos, end, s[pos] == '\t'});
+        out.push_back({pos, end, s[pos] == '\t', midCharacter});
+        midCharacter = splits;
         pos = end;
     }
 }
@@ -219,24 +230,31 @@ bool stopsFit(const std::vector<CaretStop>& stops, std::string_view bytes) {
     return true;
 }
 
-bool isBlankCp(char32_t c) { return c == U' ' || c == U'\t'; }
-
-// A (non-tab) chunk's flags, first code point and last cluster's first code point, from its bytes.
-// A break before stop 0 depends on the chunk before it (set by fillLayout).
-void classify(Chunk& c, std::string_view bytes) {
-    const std::size_t n = c.stops.size();
-    c.flags.assign(n, 0);
-    char32_t prev = 0;
-    for (std::size_t k = 0; k + 1 < n; ++k) {
-        std::size_t at = c.stops[k].byte;
-        const char32_t cp = at < bytes.size() ? detail::decodeUtf8(bytes, at) : 0;
-        std::uint8_t f = isBlankCp(cp) ? Chunk::kBlank : 0;
-        if (k > 0 && detail::canBreakBetween(prev, cp)) f = static_cast<std::uint8_t>(f | Chunk::kBreak);
-        c.flags[k] = f;
-        if (k == 0) c.firstCp = cp;
-        prev = cp;
+// Sets a chunk's flags (kBreak of stop 0 is the chunk before's to tell: breakAfter) and breaks, from the
+// whole line `s` and the state it is entered with. `breaks` is scratch.
+void classify(Chunk& c, std::string_view s, const detail::LineBreakState& entry, const WordBreaker* words,
+              std::vector<std::uint32_t>& breaks) {
+    c.entry = c.exit = entry;
+    breaks.clear();
+    detail::lineBreaks(s, c.begin, c.end, c.exit, words, breaks);
+    c.breakAfter = !breaks.empty() && breaks.back() == c.end;
+    if (c.tab) return;
+    const std::string_view bytes = s.substr(c.begin, c.end - c.begin);
+    detail::CharacterStarts starts(bytes);
+    c.flags.assign(c.stops.size(), 0);
+    std::size_t b = 0;
+    for (std::size_t k = 0; k + 1 < c.stops.size(); ++k) {
+        const std::size_t at = std::min<std::size_t>(c.stops[k].byte, bytes.size());
+        const std::size_t end = std::max<std::size_t>(c.stops[k + 1].byte, at);
+        unsigned f = detail::isBlank(bytes.substr(at, end - at)) ? Chunk::kBlank : 0u;
+        if (k > 0 && !starts.at(at)) {
+            f |= Chunk::kJoined;
+        } else if (k > 0) {
+            while (b < breaks.size() && breaks[b] < c.begin + at) ++b;
+            if (b < breaks.size() && breaks[b] == c.begin + at) f |= Chunk::kBreak;
+        }
+        c.flags[k] = static_cast<std::uint8_t>(f);
     }
-    c.lastBase = prev;
 }
 
 // A segment's stops: those of its chunk from `first` to `last`.
@@ -375,6 +393,7 @@ bool TextEdit::Impl::syncKey() {
     Context* ctx = self.context();
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
     const std::uint64_t fonts = provider ? provider->fontsGeneration() : 0;
+    const std::uint64_t words = provider ? provider->wordBreakerGeneration() : 0;
     const FontKey font = detail::fontKeyOf(self);
     const std::string_view family = font.family;
     const float size = self.style().fontSize, sc = scale();
@@ -384,13 +403,15 @@ bool TextEdit::Impl::syncKey() {
     // A span class's family changed (the theme, an override or a layer's priority).
     const bool looksChanged = refreshLooks();
     const bool familiesChanged = std::exchange(familiesStale, false) || looksChanged;
-    if (provider == keyProvider && fonts == keyFonts && family == keyFamily && font.weight == keyWeight &&
+    if (provider == keyProvider && fonts == keyFonts && words == keyWords && family == keyFamily &&
+        font.weight == keyWeight &&
         font.italic == keyItalic && spacing == keySpacing && pitch == keyLineHeight && size == keySize &&
         sc == keyScale && tabWidth == keyTab && !familiesChanged)
         return false;
     captureAnchor();  // before the rows change
     keyProvider = provider;
     keyFonts = fonts;
+    keyWords = words;
     keyFamily.assign(family);
     keyWeight = font.weight;
     keyItalic = font.italic;
@@ -545,11 +566,12 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
     std::size_t keep = 0;
     if (old) {
         // Chunks whose bytes (and the bytes deciding where they end: up to the limit's code point,
-        // detail::chunkEnd) all come before the edit.
+        // detail::chunkEnd, and those deciding their breaks: up to their reach) all come before the edit.
         while (keep < old->chunks.size()) {
             const Chunk& c = old->chunks[keep];
             const bool unchanged = c.tab ? c.begin < old->dirtyFrom : c.begin + kChunkBytes + 4 < old->dirtyFrom;
-            if (!unchanged || c.end > s.size() || (!c.tab && c.family != familyAt(fams, c.begin))) break;
+            if (!unchanged || c.end + c.reach() > old->dirtyFrom || c.end > s.size()) break;
+            if (!c.tab && c.family != familyAt(fams, c.begin)) break;
             ++keep;
         }
         // The segments built from the kept chunks alone stay: wrapped, the rows whose wrapping
@@ -591,35 +613,49 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
         for (std::size_t i = keep; i < old->chunks.size(); ++i)
             if (!old->chunks[i].tab) reuse.emplace(old->chunks[i].hash, i);
     std::vector<Piece> pieces;
-    chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, fams, pieces);
-    for (const Piece& p : pieces) {
+    const bool midCharacter = old && keep < old->chunks.size() && old->chunks[keep].midCharacter;
+    chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, midCharacter, fams, pieces);
+    // The old chunk that each new one is (kNone: none), and what the last one was: the chunks after an
+    // edit mostly follow each other as they did.
+    constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
+    std::vector<std::size_t> was(pieces.size(), kNone);
+    std::vector<bool> taken(old ? old->chunks.size() : 0, false);
+    std::size_t next = keep;
+    const auto fits = [&](std::size_t i, const Chunk& c, std::string_view bytes) {
+        const Chunk& o = old->chunks[i];
+        return !taken[i] && !o.tab && o.hash == c.hash && o.family == c.family && o.end - o.begin == bytes.size() &&
+               stopsFit(o.stops, bytes);
+    };
+    for (std::size_t pi = 0; pi < pieces.size(); ++pi) {
+        const Piece& p = pieces[pi];
+        const std::size_t follows = std::exchange(next, kNone);
         Chunk c;
         c.begin = p.begin;
         c.end = p.end;
         c.tab = p.tab;
+        c.midCharacter = p.midCharacter;
         if (p.tab) {
             c.stops = {{0, 0}, {1, 0}};  // placed by wrapLayout
             c.flags = {Chunk::kBlank, 0};
-            c.firstCp = c.lastBase = U'\t';
+            if (follows < taken.size() && old->chunks[follows].tab) was[pi] = follows;
         } else {
             const std::string_view bytes = s.substr(p.begin, p.end - p.begin);
             c.family = familyAt(fams, p.begin);
             c.hash = hashBytes(bytes, c.family);
-            bool found = false;
-            for (auto [it, end] = reuse.equal_range(c.hash); it != end; ++it) {
-                Chunk& o = old->chunks[it->second];
-                if (o.family != c.family || o.end - o.begin != bytes.size() || !stopsFit(o.stops, bytes)) continue;
+            if (follows < taken.size() && fits(follows, c, bytes)) was[pi] = follows;
+            for (auto [it, end] = reuse.equal_range(c.hash); it != end && was[pi] == kNone;) {
+                if (fits(it->second, c, bytes)) was[pi] = it->second;
+                if (taken[it->second] || was[pi] != kNone) it = reuse.erase(it);
+                else ++it;
+            }
+            if (was[pi] != kNone) {
+                Chunk& o = old->chunks[was[pi]];
+                taken[was[pi]] = true;
                 c.stops = std::move(o.stops);
                 c.flags = std::move(o.flags);
                 c.width = o.width;
                 c.minX = o.minX;
-                c.firstCp = o.firstCp;
-                c.lastBase = o.lastBase;
-                reuse.erase(it);
-                found = true;
-                break;
-            }
-            if (!found) {
+            } else {
                 c.stops = measureStops(bytes, c.family);
                 float w = 0, m = c.stops.empty() ? 0.f : c.stops[0].x;
                 for (const CaretStop& st : c.stops) {
@@ -628,16 +664,44 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
                 }
                 c.width = w;
                 c.minX = m;
-                classify(c, bytes);
             }
         }
+        if (was[pi] != kNone) next = was[pi] + 1;
         L.chunks.push_back(std::move(c));
     }
-    // Break opportunities across chunk boundaries.
-    for (std::size_t i = 0; i < L.chunks.size(); ++i) {
+    // How many bytes after each of these chunks are the same as before, by the chunks that follow it.
+    // The line's end counts as more of the same.
+    std::vector<bool> same(pieces.size(), false);
+    std::size_t ahead = kNone;
+    for (std::size_t pi = pieces.size(), after = old ? old->chunks.size() : 0; pi-- > 0;) {
+        const Piece& p = pieces[pi];
+        if (!old) break;
+        if (p.tab && was[pi] == kNone && after != kNone && after > keep && old->chunks[after - 1].tab)
+            was[pi] = after - 1;
+        if (was[pi] == kNone || after != was[pi] + 1) ahead = 0;
+        after = was[pi];
+        if (after == kNone) continue;
+        same[pi] = ahead >= old->chunks[after].reach();
+        if (ahead != kNone) ahead += p.end - p.begin;
+    }
+    // The breaks, chunk by chunk: each is entered as the one before it was left.
+    const WordBreaker* words = self.context() ? detail::wordBreakerOf(self.context()->fonts()) : nullptr;
+    std::vector<std::uint32_t> breaks;
+    for (std::size_t i = keep; i < L.chunks.size(); ++i) {
         Chunk& c = L.chunks[i];
-        const bool brk = i > 0 && detail::canBreakBetween(L.chunks[i - 1].lastBase, c.firstCp);
-        c.flags[0] = static_cast<std::uint8_t>(brk ? (c.flags[0] | Chunk::kBreak) : (c.flags[0] & ~Chunk::kBreak));
+        const detail::LineBreakState entry = i > 0 ? L.chunks[i - 1].exit : detail::LineBreakState{};
+        if (same[i - keep] && old->chunks[was[i - keep]].entry == entry) {
+            const Chunk& o = old->chunks[was[i - keep]];
+            c.entry = o.entry;
+            c.exit = o.exit;
+            c.breakAfter = o.breakAfter;
+        } else {
+            classify(c, s, entry, words, breaks);
+        }
+        unsigned f = c.flags[0] & Chunk::kBlank;
+        if (c.midCharacter) f |= Chunk::kJoined;
+        else if (i > 0 && L.chunks[i - 1].breakAfter) f |= Chunk::kBreak;
+        c.flags[0] = static_cast<std::uint8_t>(f);
     }
     wrapLayout(L, wrapWidth(), &runs);
     L.lastUsed = stamp;
@@ -653,8 +717,8 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
         bool operator==(const Pos&) const = default;
     };
     // Where the row starting at `start` ends: at the last break opportunity before the first
-    // non-blank cluster that overflows the width, else before that cluster; a row keeps at least
-    // one cluster, and blanks hang past the edge. `scanEnd` is the end of the bytes it read; a
+    // non-blank cluster that overflows the width, else before that cluster's character; a row keeps at
+    // least one character, and blanks hang past the edge. `scanEnd` is the end of the bytes it read; a
     // row that read to the line's end gets SIZE_MAX, so it is never kept (text added after it
     // may continue it).
     constexpr std::size_t kToLineEnd = std::numeric_limits<std::size_t>::max();
@@ -669,13 +733,16 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
         if (!wraps) return {nc, 0};
         float pen = 0;
         bool join = false;  // the previous chunk on this row is a whole non-tab chunk
-        std::optional<Pos> opp;
+        std::optional<Pos> opp, character;  // the last places to end the row: a break, any character
         for (std::size_t ci = start.ci; ci < nc; ++ci) {
             const Chunk& c = L.chunks[ci];
             if (join) pen += joinGap;
             join = !c.tab;
             if (c.tab) {
-                if (!(Pos{ci, 0} == start) && (c.flags[0] & Chunk::kBreak)) opp = Pos{ci, 0};
+                if (!(Pos{ci, 0} == start)) {
+                    character = Pos{ci, 0};
+                    if (c.flags[0] & Chunk::kBreak) opp = character;
+                }
                 pen += detail::tabAdvance(pen, tabStep);
                 continue;
             }
@@ -686,11 +753,14 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, float width, const detail::RunCac
                 const Pos pos{ci, k};
                 const bool atStart = pos == start;
                 if (!atStart && (c.flags[k] & Chunk::kBreak)) opp = pos;
+                if (!atStart && !(c.flags[k] & Chunk::kJoined)) character = pos;
                 lo = std::min(lo, c.stops[k + 1].x);
                 hi = std::max(hi, c.stops[k + 1].x);
-                if (!atStart && !(c.flags[k] & Chunk::kBlank) && pen0 + (hi - lo) > width + kFitSlack) {
+                // What has no width makes nothing too wide: it stays with what it follows.
+                const bool wide = !(c.flags[k] & Chunk::kBlank) && c.stops[k + 1].x != c.stops[k].x;
+                if (character && wide && pen0 + (hi - lo) > width + kFitSlack) {
                     scanEnd = c.begin + c.stops[k + 1].byte;
-                    return opp ? *opp : pos;
+                    return opp ? *opp : *character;
                 }
             }
             pen = pen0 + (hi - lo);

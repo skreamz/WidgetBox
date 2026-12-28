@@ -36,7 +36,7 @@ struct Segment {
     bool item = false;
     bool breakAfter = false;  // a line break ends it
     Size box{};               // an item's size
-    std::uint32_t at = 0;     // where it starts in Para::text
+    std::uint32_t at = 0;     // where it starts in Para::text, if there is one
     bool rtl = false;         // its level's direction, then that of its stops
     bool tab = false;         // one tab, which no shaper sees
 };
@@ -44,10 +44,11 @@ struct Segment {
 // A paragraph: the runs between two line breaks, laid end to end.
 struct Para {
     bool ordered = false;  // it has levels: its lines are put in reading order
-    std::string text;      // when ordered: the runs' text, kItem for each item
+    std::string text;      // the runs' text, kItem for each item, when its order or its line breaks need it
     BidiParagraph levels;
     float spacing = 0;
     std::size_t unitEnd = 0;  // global index after its last unit
+    std::uint32_t end = 0;    // the byte after it (its line break, if any) in the runs laid end to end
 
     bool rtl() const { return ordered && levels.base == 1; }
 };
@@ -127,7 +128,8 @@ std::vector<CaretStop> clusterStops(std::string_view text, const std::vector<Car
     return out;
 }
 
-GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& o, RichShaper& shaper) {
+GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& o, RichShaper& shaper,
+                    const WordBreaker* words) {
     GlyphRun out;
     if (!(scale > 0) || !std::isfinite(scale)) return out;
     const float spacing =
@@ -155,6 +157,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
     if (parts.empty()) return out;
     const bool mayOrder = o.direction == TextDirection::RightToLeft ||
                           std::ranges::any_of(runs, [](const TextRun& r) { return needsBidi(r.utf8); });
+    const bool mayWrap = o.wrap && !unbounded(o.maxWidth);
 
     // Units (every one carries the letter spacing after it, as layoutText's clusters do) and lines.
     std::vector<Unit> units;
@@ -174,11 +177,14 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         p0 = p1;
         const std::size_t firstUnit = units.size(), s0 = segs.size();
         Para para;
-        if (mayOrder) {
+        para.end = base[own.back().run] + own.back().end;
+        if (mayOrder || mayWrap) {
             for (Segment& s : own) {
                 s.at = static_cast<std::uint32_t>(para.text.size());
                 para.text += s.item ? kItem : runs[s.run].utf8.substr(s.begin, s.end - s.begin);
             }
+        }
+        if (mayOrder) {
             para.levels = readingOrder(para.text, o.direction, o.singleRun);
             para.ordered = !para.levels.runs.empty();
         }
@@ -186,26 +192,30 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             for (const Segment& s : own) cutAtLevels(s, para.text, para.levels, segs);
         else
             segs.insert(segs.end(), own.begin(), own.end());
-        para.spacing = para.ordered && spacing != 0 ? shaper.spacingFor(spacing) : spacing;
+        para.spacing = spacing;
+        if (para.ordered && spacing != 0) {
+            const auto text = std::ranges::find(own, false, &Segment::item);
+            para.spacing = shaper.spacingFor(spacing, runs[text != own.end() ? text->run : own.front().run]);
+        }
         const float gap = para.spacing;
-        // As layoutText: a negative spacing larger than the width leaves a sliver, not "one word per
+        // As layoutText: a negative spacing larger than the width leaves a sliver, not "one piece per
         // line" (a width <= 0).
         float breakWidth = gap != 0 && o.maxWidth > 0 && !unbounded(o.maxWidth) ? o.maxWidth + gap : o.maxWidth;
         if (o.maxWidth > 0 && !(breakWidth > 0)) breakWidth = 1.0f / 1024;
 
-        float runPen = 0;  // what the run holds before the segment, without spacing: tabs are measured from it
+        float runPen = 0;  // where the segment starts in its run: tabs are measured from the run's start
         for (std::size_t si = s0; si < segs.size(); ++si) {
             Segment& seg = segs[si];
             if (si == s0 || seg.run != segs[si - 1].run) runPen = 0;
             if (seg.item) {
                 units.push_back({si, 0, 0, 0});
-                cs.push_back({0, seg.box.w + gap, false});
+                cs.push_back({seg.at, seg.box.w + gap, false});
                 continue;
             }
             if (seg.tab) {
                 const float adv = tabAdvance(runPen, shaper.tabStep(runs[seg.run]));
                 units.push_back({si, 0, 1, 0});
-                cs.push_back({0, adv, true});
+                cs.push_back({seg.at, adv, true});
                 runPen += adv;
                 continue;
             }
@@ -216,25 +226,21 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             // split): from its stop to the next one, leftwards when it reads right to left. No unit
             // counts as narrower than nothing (a negative spacing can make a cluster so).
             for (std::size_t j = 0; j + 1 < stops.size(); ++j) {
-                const char c = stops[j].byte < piece.text.size() ? piece.text[stops[j].byte] : '\0';
+                const std::string_view unit =
+                    piece.text.substr(std::min<std::size_t>(stops[j].byte, piece.text.size()),
+                                      std::size_t{stops[j + 1].byte} - stops[j].byte);
                 const float farEdge = stops[j + 1].x;
                 const bool last = j + 2 == stops.size();
                 float adv = seg.rtl ? stops[j].x - farEdge : farEdge - stops[j].x;
-                runPen += last ? adv : adv - gap;
-                if (last && c != '\t') adv += gap;  // the join to what follows
+                if (last && !unit.starts_with('\t')) adv += gap;  // the join to what follows
+                runPen += adv;
                 adv = std::max(adv, 0.0f);
-                bool space = c == ' ' || c == '\t';
-                // A provider can give a whole piece as one unit (ProviderShaper::oneWay).
-                if (space && para.ordered) {
-                    const std::string_view unit = piece.text.substr(stops[j].byte, stops[j + 1].byte - stops[j].byte);
-                    space = unit.find_first_not_of(' ') == std::string_view::npos;
-                }
                 units.push_back({si, stops[j].byte, stops[j + 1].byte, std::min(stops[j].x, farEdge)});
-                cs.push_back({0, std::isfinite(adv) ? adv : 0.0f, space});
+                cs.push_back({seg.at + stops[j].byte, std::isfinite(adv) ? adv : 0.0f, isBlank(unit)});
             }
         }
-        const std::span<const Cluster> line(cs.data() + firstUnit, cs.size() - firstUnit);
-        for (const Line& ln : breakLines(line, breakWidth, o.wrap)) {
+        const std::span<Cluster> line(cs.data() + firstUnit, cs.size() - firstUnit);
+        for (const Line& ln : breakLines(line, para.text, 0, words, breakWidth, o.wrap)) {
             bool visible = false;
             for (std::size_t k = ln.first; k < ln.last; ++k) visible = visible || !line[k].space;
             lines.push_back({firstUnit + ln.first, firstUnit + ln.last, visible ? ln.width - gap : 0.0f, s0,
@@ -246,12 +252,10 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
 
     // Each run's room above and below the baseline, in px (with the line height multiplier).
     std::vector<std::optional<std::pair<int, int>>> runAD(runs.size());
-    const auto segAD = [&](std::size_t si) -> std::pair<int, int> {
-        const Segment& seg = segs[si];
-        if (seg.item) return {toPx(seg.box.h, scale), 0};
-        auto& cached = runAD[seg.run];
+    const auto textAD = [&](std::size_t run) -> std::pair<int, int> {
+        auto& cached = runAD[run];
         if (!cached) {
-            const FontMetrics m = shaper.metrics(runs[seg.run]);
+            const FontMetrics m = shaper.metrics(runs[run]);
             const int asc = toPx(m.ascent, scale), lh = toPx(m.lineHeight, scale);
             int pitch = lh;
             if (mult > 0)
@@ -262,14 +266,19 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         }
         return *cached;
     };
+    const auto segAD = [&](std::size_t si) -> std::pair<int, int> {
+        if (segs[si].item) return {toPx(segs[si].box.h, scale), 0};
+        return textAD(segs[si].run);
+    };
 
     const std::size_t total = lines.size();
     const std::size_t keepLines =
         o.maxLines > 0 ? std::min(total, static_cast<std::size_t>(o.maxLines)) : total;
     const bool cut = keepLines < total;
     const bool doElide = o.elide && !o.wrap && !unbounded(o.maxWidth);
-    const auto globalByte = [&](std::size_t u) -> std::uint32_t {
-        if (u >= units.size()) return base.back();
+    // Where unit `u` starts, or the paragraph's end when it is the one after its last.
+    const auto globalByte = [&](std::size_t u, const Para& para) -> std::uint32_t {
+        if (u >= para.unitEnd) return para.end;
         const Segment& seg = segs[units[u].seg];
         return seg.item ? base[seg.run] : base[seg.run] + seg.begin + units[u].byte;
     };
@@ -369,6 +378,11 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             asc = ad.first;
             des = ad.second;
         }
+        if (k.ellipsis) {
+            const auto [a, d] = textAD(*k.ellipsis);
+            asc = std::max(asc, a);
+            des = std::max(des, d);
+        }
         const int baselinePx = top + asc;
         const float baseline = static_cast<float>(baselinePx) / scale;
         const Para& para = paragraphs[ln.para];
@@ -402,7 +416,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         };
         const auto ellipsis = [&] {
             const std::size_t before = out.dst.size();
-            shaper.emitEllipsis(runs[*k.ellipsis], pen, baseline, globalByte(end), out);
+            shaper.emitEllipsis(runs[*k.ellipsis], pen, baseline, globalByte(end, para), out);
             colorNew(before, runs[*k.ellipsis].color);
         };
         // It ends the line: at the left when the paragraph reads right to left.
@@ -501,7 +515,7 @@ public:
         // out of its quads, though its stops give them room.
         if (tiles && !out.empty() && out.front().rtl) {
             TextOptions line;
-            line.letterSpacing = spacingFor(spacing_);
+            line.letterSpacing = spacingFor(spacing_, run);
             const float room = trailingBlankRoom(piece.text, out, line);
             if (plain.size.w + room / 2 < out.front().x) shaped_[segment].shift = room;
         }
@@ -509,14 +523,16 @@ public:
         return out;
     }
 
-    float spacingFor(float asked) override {
+    float spacingFor(float asked, const TextRun& run) override {
         if (asked == 0) return 0;
-        if (!spaces_) {
+        if (!spaces_ || !(probed_ == run.font) || probedSize_ != run.size) {
             const auto width = [&](const TextOptions& o) {
-                const std::vector<CaretStop> s = f_.caretStopsFor("nn", FontKey{}, 16, scale_, o);
+                const std::vector<CaretStop> s = f_.caretStopsFor("nn", run.font, run.size, scale_, o);
                 return s.empty() ? 0.0f : s.back().x;
             };
             spaces_ = width(options(false)) != width({});
+            probed_ = run.font;
+            probedSize_ = run.size;
         }
         return *spaces_ ? asked : 0.0f;
     }
@@ -630,7 +646,9 @@ private:
     const GlyphVariant* variant_;
     float spacing_;
     bool failed_ = false;
-    std::optional<bool> spaces_;  // whether the provider applies TextOptions::letterSpacing
+    std::optional<bool> spaces_;  // whether the provider applies TextOptions::letterSpacing in `probed_`
+    FontKey probed_;
+    float probedSize_ = 0;
     std::vector<Shaped> shaped_;
 };
 
@@ -639,13 +657,13 @@ private:
 
 GlyphRun FontProvider::shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) {
     detail::ProviderShaper s(*this, scale, opts, nullptr);
-    return detail::layoutRuns(runs, scale, opts, s);
+    return detail::layoutRuns(runs, scale, opts, s, wordBreaker());
 }
 
 std::optional<GlyphRun> FontProvider::shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
                                                           const TextOptions& opts, const GlyphVariant& variant) {
     detail::ProviderShaper s(*this, scale, opts, &variant);
-    GlyphRun r = detail::layoutRuns(runs, scale, opts, s);
+    GlyphRun r = detail::layoutRuns(runs, scale, opts, s, wordBreaker());
     if (s.failed()) return std::nullopt;
     return r;
 }

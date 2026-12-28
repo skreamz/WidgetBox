@@ -31,14 +31,14 @@ namespace wb {
 /// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
 /// with one copy per keystroke). Such a call counts as neither a hit nor a miss.
 /// Every other shape() and measure() call first compares the provider's address and its
-/// atlasGeneration() and fontsGeneration() with those the entries were made with, and clears the
-/// cache when any differs, so a cached GlyphRun never refers to recycled glyph data. Because the
-/// provider is identified by its address, a caller that destroys or replaces a provider must call
-/// clear() before using the cache with the replacement: a new provider at the same address with
-/// the same generations would otherwise be served the old one's entries. clear() forgets the
-/// provider (Context::setFontProvider calls it for the Context's cache).
-/// The cache counts a lookup that finds an entry as a hit and one that calls the provider as a
-/// miss. Not thread-safe: use it from the UI thread, like the provider.
+/// atlasGeneration(), fontsGeneration() and wordBreakerGeneration() with those the entries were
+/// made with, and clears the cache when any differs, so a cached GlyphRun never refers to recycled
+/// glyph data. Because the provider is identified by its address, a caller that destroys or replaces a
+/// provider must call clear() before using the cache with the replacement: a new provider at the same
+/// address with the same generations would otherwise be served the old one's entries. clear() forgets
+/// the provider (Context::setFontProvider calls it for the Context's cache). The cache counts a lookup
+/// that finds an entry as a hit and one that calls the provider as a miss. Not thread-safe: use it from
+/// the UI thread, like the provider.
 class TextCache {
 public:
     static constexpr std::size_t kDefaultByteBudget = 16u * 1024 * 1024;
@@ -128,6 +128,7 @@ private:
     const FontProvider* provider_ = nullptr;
     std::uint64_t atlasGeneration_ = 0;
     std::uint64_t fontsGeneration_ = 0;
+    std::uint64_t wordBreakerGeneration_ = 0;
     std::uint64_t hits_ = 0;
     std::uint64_t misses_ = 0;
 };

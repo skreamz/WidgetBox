@@ -206,11 +206,10 @@ private:
 ///
 /// Wrapping (setWrapMode): Off (the default) scrolls horizontally; Viewport breaks each line into
 /// rows as wide as the text box and scrolls vertically only. Rows break, from each chunk's caret
-/// stops, at a tailored subset of UAX #14: after a run of spaces or tabs (which hang past the
-/// edge rather than start a row), after '-' or U+2010 before a letter or digit, before and after
-/// ideographs, kana, Hangul syllables and fullwidth forms, never before closing brackets and
-/// punctuation nor after opening brackets. A word wider than the row breaks at the last caret stop
-/// that fits; every row holds at least one stop and every line at least one row. A segment (a
+/// stops, where a label's lines do: by Unicode's rules (UAX #14, see TextOptions::wrap) and
+/// Context::setWordBreaker. Spaces and tabs at a break hang past the edge rather than start a row. A
+/// piece wider than the row breaks before the first character that does not fit; every row holds at
+/// least one character and every line at least one row. A segment (a
 /// chunk's part on one row) is shaped on its own, and continuation rows start at x 0 (tabs then
 /// align to the row's start). After a width, font or wrap-mode change every line's row count is
 /// an estimate (ceil(bytes * 0.6 * fontSize / width), so the scrollbar is right on average at

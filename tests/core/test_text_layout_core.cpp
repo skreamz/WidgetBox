@@ -12,6 +12,7 @@ std::vector<wb::detail::Cluster> cl(std::string_view s) {
     std::vector<wb::detail::Cluster> out;
     for (std::size_t i = 0; i < s.size(); ++i)
         out.push_back({static_cast<std::uint32_t>(i), 1.0f, s[i] == ' '});
+    wb::detail::markBreaks(out, s, 0, nullptr);
     return out;
 }
 } // namespace

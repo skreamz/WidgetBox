@@ -6,8 +6,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -133,6 +136,44 @@ private:
 };
 
 }  // namespace
+
+// The app's function, and the one that layout calls in its place, which never throws what the app's
+// does. It keeps the first such exception.
+struct FontProvider::Words {
+    WordBreaker app, safe;
+    std::exception_ptr error;
+};
+
+void FontProvider::setWordBreaker(WordBreaker words) {
+    if (!words && !wordBreaker()) return;
+    auto next = std::make_shared<Words>();
+    if (words_) next->error = words_->error;
+    if (words) {
+        next->app = std::move(words);
+        next->safe = [w = next.get()](std::string_view word, std::vector<std::uint32_t>& breaks) {
+            try {
+                w->app(word, breaks);
+                return;
+            } catch (...) {
+                if (!w->error) w->error = std::current_exception();
+            }
+            // As without a word breaker: what comes before such a run changes no break inside it.
+            breaks.clear();
+            detail::LineBreakState state;
+            detail::lineBreaks(word, 0, word.size(), state, nullptr, breaks);
+        };
+    }
+    words_ = std::move(next);
+    ++wordsGeneration_;
+}
+
+const WordBreaker* FontProvider::wordBreaker() const { return words_ && words_->safe ? &words_->safe : nullptr; }
+
+std::exception_ptr FontProvider::takeWordBreakerError() {
+    return words_ ? std::exchange(words_->error, nullptr) : nullptr;
+}
+
+const WordBreaker* detail::wordBreakerOf(const FontProvider& f) { return f.wordBreaker(); }
 
 Size FontProvider::measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts) {

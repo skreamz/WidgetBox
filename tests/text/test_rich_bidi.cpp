@@ -311,8 +311,7 @@ TEST_CASE("rich bidi: one run is laid out as plain text") {
         TextOptions o{.maxWidth = 20 + static_cast<float>(rng() % 100)};
         o.wrap = rng() % 2 == 0;
         o.elide = !o.wrap;
-        // Text cut at a line break: shapeFor's ellipsis names the break, shapeRunsFor's what follows it.
-        if (s.find('\n') == std::string::npos) o.maxLines = static_cast<int>(rng() % 3);
+        o.maxLines = static_cast<int>(rng() % 3);
         o.letterSpacing = static_cast<float>(rng() % 3);
         o.direction = static_cast<TextDirection>(rng() % 3);
         CAPTURE(s);
@@ -323,6 +322,23 @@ TEST_CASE("rich bidi: one run is laid out as plain text") {
         CAPTURE(static_cast<int>(o.direction));
         checkSamePlaces(f.rich(Runs{}.add(s), o), f.plain(s, o));
     }
+}
+
+TEST_CASE("rich bidi: an ellipsis after a dropped line break names the break") {
+    Fonts f;
+    const TextOptions o{.maxLines = 1};
+    for (const char* s : {"ab\ncd", "AB\ncd", "\nab"}) {
+        CAPTURE(s);
+        const auto brk = static_cast<std::uint32_t>(bidiText(s).find('\n'));
+        for (const GlyphRun& g : {f.plain(s, o), f.rich(Runs{}.add(s), o), f.base(Runs{}.add(s), o)}) {
+            CHECK(g.elided);
+            CHECK(std::ranges::count(g.clusters, brk) == 1);
+            CHECK(std::ranges::max(g.clusters) == brk);
+        }
+    }
+    // Also when the break stands in a later run, or an item before it.
+    CHECK(f.rich(Runs{}.add("ab").add("\ncd"), o).clusters == std::vector<std::uint32_t>{0, 1, 2});
+    CHECK(f.rich(Runs{}.add("ab").item({4, 4}).add("\ncd"), o).clusters == std::vector<std::uint32_t>{0, 1, 2});
 }
 
 TEST_CASE("rich bidi: the default backend agrees with FontSystem on random mixes") {
@@ -353,9 +369,8 @@ TEST_CASE("rich bidi: the default backend agrees with FontSystem on random mixes
         o.wrap = rng() % 2 == 0;
         o.elide = rng() % 2 == 0;
         o.maxLines = static_cast<int>(rng() % 3);
-        // The default backend cannot see a direction mark, which has a letter spacing of its own, and
-        // shapeFor and caretStopsFor count that spacing before a tab differently.
-        if (r.all.find_first_of("\xE2\t") == std::string::npos) o.letterSpacing = static_cast<float>(rng() % 3) * 1.5f;
+        // The default backend cannot see a direction mark, which has a letter spacing of its own.
+        if (r.all.find('\xE2') == std::string::npos) o.letterSpacing = static_cast<float>(rng() % 4) * 1.5f - 1.5f;
         o.align = static_cast<wb::Align>(rng() % 3);
         o.direction = static_cast<TextDirection>(rng() % 3);
         const float scale = rng() % 2 == 0 ? 1.0f : 1.5f;
@@ -440,9 +455,10 @@ TEST_CASE("rich bidi: left-to-right rich text is laid out as before") {
          {{47.125, 18, 27.875, 1}, {0.828125, 38, 39.125, 1}}, {}},
         {{run("ab\tc", 12), lined("d\te"), box(10, 24), run(" f1", 16, "Mix")},
          {.letterSpacing = 2},
-         {104, 29}, 1,
-         {{0, 0, 17}, {1, 9, 15}, {3, 31, 17}, {4, 40, 12}, {6, 60, 15}, {8, 89, 12}, {9, 98, 12}},
-         {{39.8594, 26, 29.3281, 1}}, {{71.1875, 0, 10, 24}}},
+         // Not that commit's: its tabs left the letter spacing out and ended beside their stops.
+         {98, 29}, 1,
+         {{0, 0, 17}, {1, 9, 15}, {3, 27, 17}, {4, 36, 12}, {6, 54, 15}, {8, 83, 12}, {9, 92, 12}},
+         {{35.8594, 26, 27.3281, 1}}, {{65.1875, 0, 10, 24}}},
         {{run("Hello "), lined("wide world"), box(8, 8)},
          {.maxWidth = 90, .elide = true},
          {84, 20}, 1,

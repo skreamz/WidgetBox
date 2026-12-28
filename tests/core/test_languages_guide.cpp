@@ -300,6 +300,26 @@ TEST_CASE("the languages guide changes the app's own texts") {
     CHECK(redoCommand.label() == "&R\u00e9tablir Edit Color");
 }
 
+TEST_CASE("the languages guide breaks Thai lines at words") {
+    struct {
+        std::vector<std::uint32_t> boundaries(std::string_view word) const {
+            return word.size() > 9 ? std::vector<std::uint32_t>{9} : std::vector<std::uint32_t>{};
+        }
+    } dictionary;
+    Fixture f;
+    wb::Context& context = f.context;
+
+    context.setWordBreaker([&](std::string_view word, std::vector<std::uint32_t>& breaks) {
+        for (std::uint32_t at : dictionary.boundaries(word)) breaks.push_back(at);
+    });
+
+    const wb::TextOptions narrow{.maxWidth = 0, .wrap = true};
+    const std::string thai = "\u0E01\u0E02\u0E04\u0E07\u0E08";
+    CHECK(context.fonts().shapeFor(thai, {}, 14, 1, narrow).lineCount == 2);
+    context.setWordBreaker({});
+    CHECK(context.fonts().shapeFor(thai, {}, 14, 1, narrow).lineCount == 5);
+}
+
 TEST_CASE("the editor shell's French has every text, and its placeholders") {
     const std::string file = readText(std::string(WB_EXAMPLES_DIR) + "/editor_shell/assets/fr.strings");
 
@@ -352,5 +372,5 @@ TEST_CASE("the languages guide's code is the code compiled here") {
         CHECK((code.find("\n" + block) != std::string::npos ||
                code.find("\n" + indented(block, 4)) != std::string::npos));
     }
-    CHECK(blocks.size() == 10);
+    CHECK(blocks.size() == 11);
 }

@@ -260,15 +260,16 @@ The caret moves by caret stops, so it never lands inside a cluster or a code poi
 
 `setWrapMode(wb::WrapMode::Off)` (the default) scrolls horizontally. While wrapping is off the content is as wide as the widest line laid out so far, so it grows as lines are seen. `WrapMode::Viewport` breaks each line into rows as wide as the text box and scrolls vertically only.
 
-Rows break, from each chunk's caret stops, at a tailored subset of UAX #14:
+Rows break, from each chunk's caret stops, by Unicode's line-breaking rules (UAX #14), as the lines of a `Label` do:
 
 - after a run of spaces or tabs, which hang past the edge rather than start a row;
-- after `-` or U+2010 when a letter or digit follows;
-- before and after ideographs, kana, Hangul syllables and fullwidth forms;
-- never before closing brackets and punctuation (`) ] } , . ; : ! ?` and their CJK forms), nor after opening brackets (`( [ {` and their CJK forms);
-- a word wider than the row breaks at the last caret stop that fits.
+- after a hyphen inside a word, after a slash, and before and after an em dash;
+- before and after ideographs, kana and Hangul syllables;
+- never before closing brackets and punctuation (`) ] } , . ; : ! ?` and their CJK forms), nor after opening brackets, nor inside a number such as `1,234.50`;
+- in Thai, Lao, Khmer and Burmese where the app's word breaker says ([languages guide](languages.md#8-lines-of-thai-lao-khmer-and-burmese)), else between any two characters;
+- a piece wider than the row breaks before the first character that does not fit.
 
-Every row holds at least one caret stop and every line at least one row. Continuation rows start at x 0, and a tab there aligns to the row's start.
+Every row holds at least one character and every line at least one row. Continuation rows start at x 0, and a tab there aligns to the row's start.
 
 After a width, font or wrap-mode change, every line's row count is first an estimate: `ceil(bytes * 0.6 * fontSize / width)`. The scrollbar is right on average at once. The visible lines are measured exactly at each layout, and the rest are measured `kWrapBatchLines` (512) per update, by caret stops only, until none is estimated.
 

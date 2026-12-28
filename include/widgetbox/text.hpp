@@ -109,8 +109,7 @@ struct ShapedGlyph {
 /// - Context::trimMemory drops the pages no glyph of the last painted frame uses (see
 ///   trimMemory below): unlike eviction, the pages in use and their glyphs stay.
 ///
-/// Deferred: SDF/MSDF glyphs for scalable UI, UAX #14 line breaking, full UAX #29 grapheme clusters
-/// (caretStops applies a subset), color emoji, variable font axes.
+/// Deferred: SDF/MSDF glyphs for scalable UI, color emoji, variable font axes.
 class FontSystem final : public FontProvider {
 public:
     explicit FontSystem(Context& ctx, FontSystemOptions opts = {});
@@ -172,18 +171,14 @@ public:
     /// Never nullopt.
     std::optional<GlyphRun> shapeRunsVariantFor(std::span<const TextRun> runs, float scale, const TextOptions& opts,
                                                 const GlyphVariant& variant) override;
-    /// Caret stops from the same shaping as shapeLine: a stop at each cluster start, and inside
-    /// a cluster of k code points that are not marks (general category Mn, Mc or Me, U+200D,
-    /// U+FE00..U+FE0F or U+E0100..U+E01EF), k stops split evenly across the cluster's advance
-    /// (so a ligature's code points each get one). CaretStop::before and CaretStop::rtl are always
-    /// filled. Letter spacing belongs to the cluster it follows in reading order, and where the
-    /// direction changes to the one on the side the paragraph starts at, so the clusters' boxes touch.
-    /// A subset of the UAX #29 grapheme rules also removes the stop of a code point that
-    /// continues the character before it, even in a cluster of its own: an emoji modifier
-    /// (U+1F3FB..U+1F3FF), a tag (U+E0020..U+E007F), a pictographic after a ZWJ that follows a
-    /// pictographic, the second regional indicator of a pair, and Hangul jamo that join (L then
-    /// L, V or a syllable; V or an LV syllable then V or T; T or an LVT syllable then T). It keeps
-    /// the stop where it reads in the other direction than that character or stands apart from it.
+    /// Caret stops from the same shaping as shapeLine: one at the start of each character, as Unicode
+    /// defines them (UAX #29 extended grapheme clusters: an emoji with its skin tone, a flag, an Indian
+    /// syllable). The k characters of a ligature split its advance evenly. CaretStop::before and
+    /// CaretStop::rtl are always filled. Letter spacing belongs to the cluster it follows in reading
+    /// order, and where the direction changes to the one on the side the paragraph starts at, so the
+    /// clusters' boxes touch. A mark after a tab or a control character has no stop of its own, as it
+    /// is drawn with that one. A code point that continues a character has a stop where it reads in the
+    /// other direction than the character or stands apart from it.
     std::vector<CaretStop> caretStops(std::string_view utf8, std::string_view family, float size,
                                       float scale) override;
     /// caretStops() in the face `font` picks. caretStops() is caretStopsFor(utf8, FontKey{family},

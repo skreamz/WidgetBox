@@ -2,8 +2,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -16,6 +18,8 @@
 namespace wb {
 
 enum class Align;  // widget.hpp: Start, Center, End, Fill
+class Context;
+class FontProvider;
 
 /// @addtogroup text
 /// @{
@@ -40,12 +44,22 @@ enum class TextDirection : std::uint8_t {
 /// than once for the same run, so it should be quick and always give the same answer.
 using WordBreaker = std::function<void(std::string_view word, std::vector<std::uint32_t>& breaks)>;
 
+namespace detail {
+/// FontProvider::wordBreaker() for the library's own widgets, which break lines themselves.
+const WordBreaker* wordBreakerOf(const FontProvider& f);
+}  // namespace detail
+
 /// Layout options. `maxWidth` is in layout units. NaN or +inf means unbounded, except that
-/// with `wrap`, maxWidth <= 0 breaks at every space and never inside a word: one word per line,
-/// so the text is as wide as its widest word (its min-content width). `elide` is ignored when
-/// `wrap` is set.
+/// with `wrap`, maxWidth <= 0 breaks the lines wherever `wrap` may and never elsewhere: one
+/// unbreakable piece per line, so the text is as wide as its widest piece (its min-content width).
+/// `elide` is ignored when `wrap` is set.
 struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();
+    /// Lines break by Unicode's rules (UAX #14): after spaces, hyphens, dashes and slashes, and between
+    /// Chinese, Japanese and Korean characters, but never before a full stop or a closing bracket, nor
+    /// inside a number. Thai, Lao, Khmer and Burmese break where Context::setWordBreaker says, else
+    /// between any two characters. A piece longer than the line is cut between two characters. Spaces
+    /// at a line's end take no room.
     bool wrap = false;
     bool elide = false;
     /// Layout units added after each cluster but the last on a line (negative tightens). A tab
@@ -53,8 +67,8 @@ struct TextOptions {
     /// include it, and text laid out at its own measured width still fits. NaN or an infinity
     /// counts as 0, and other values are clamped to [-kMaxLetterSpacing, kMaxLetterSpacing]. When
     /// wrapping, a cluster with its spacing never counts as narrower than nothing, so a negative
-    /// spacing breaks lines as if each cluster were at least 0 wide (so it never breaks at every
-    /// word as a width of 0 would, unless the glyphs truly overlap). A provider that does not
+    /// spacing breaks lines as if each cluster were at least 0 wide (so it never breaks wherever it
+    /// may as a width of 0 would, unless the glyphs truly overlap). A provider that does not
     /// override the FontKey calls ignores it.
     float letterSpacing = 0;
     /// A multiplier of the font's line height: the line pitch, rounded to whole physical px, with
@@ -65,10 +79,10 @@ struct TextOptions {
     /// At most this many lines; 0 or a negative count is unlimited. Without wrap, lines come from
     /// line breaks. When text was cut after the last line kept, that line ends in an ellipsis
     /// (clusters dropped from its end, as `elide` drops them, until it fits maxWidth; its cluster is
-    /// the first dropped byte). Without wrap the last line kept is also elided, as `elide` does,
-    /// when it overflows maxWidth, so maxLines 1 is `elide` for one line. Other lines are elided
-    /// only by `elide`. FontProvider's default measureFor and shapeFor implement it over the
-    /// family-only calls, so every provider honours it.
+    /// the first dropped byte, the line break itself when the line ends at one). Without wrap the last
+    /// line kept is also elided, as `elide` does, when it overflows maxWidth, so maxLines 1 is `elide`
+    /// for one line. Other lines are elided only by `elide`. FontProvider's default measureFor and
+    /// shapeFor implement it over the family-only calls, so every provider honours it.
     int maxLines = 0;
     /// Where each line sits in the laid-out width (the widest line's): Start (the default),
     /// Center or End; Fill counts as Start. Only FontProvider::shapeRunsFor reads it: the
@@ -267,27 +281,27 @@ public:
     }
     /// Lays out rich text: `runs` one after another in lines, each run in its own font, size and
     /// colour, with inline items (TextRun::inlineBox) as boxes in the line. `opts` applies to the
-    /// whole: wrapping breaks after spaces (a word longer than the line breaks between clusters),
-    /// a line break in any run starts a new line, each line is placed by `opts.align` in the
-    /// widest line's width, and `opts.maxLines` and `opts.elide` end the last line shown with an
-    /// ellipsis (in the font of that line's last text run) as shapeFor does. letterSpacing goes
-    /// after every cluster and every item but the last on a line. A line is as tall as its
-    /// tallest run (each run's line height, times opts.lineHeight when set, with the extra split
-    /// above and below as shapeFor does) and its items (which sit on the baseline). Clusters are
-    /// byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis cuts, only
-    /// between glyph clusters, never inside a ligature. Each line is in reading order, as shapeFor
-    /// orders the same text in one run: `opts.direction`, and with Auto the first letter that has a
-    /// direction, is the paragraph's over all of its runs, an item counts as a neutral character
-    /// (U+FFFC) there, and an ellipsis is at the left of a right-to-left line. A run can so be shown
-    /// in parts, with other runs between them. Each glyph's colour is in GlyphRun::colors, and
-    /// underlines and item boxes in GlyphRun::underlines and GlyphRun::inlineBoxes.
-    /// The default lays each run out with caretStopsFor, shapeFor and metricsFor (so a provider
-    /// that implements only the family-only calls gets rich text too), and breaks the lines from
-    /// those caret stops. In a paragraph with right-to-left text it asks for each part of a run that
-    /// reads one way alone, with TextOptions::singleRun; a provider that ignores that and shows such a
-    /// part in several directions has it placed whole, in one line. FontSystem overrides it, shaping
-    /// each run once and placing every glyph at its final position, with the same line breaks; it
-    /// also joins Arabic letters over the edges of runs, which the default cannot.
+    /// whole: wrapping breaks lines as shapeFor does for the same text in one run, an item counting as
+    /// U+FFFC (a line may start before and after it), a line break in any run starts a new line, each
+    /// line is placed by `opts.align` in the widest line's width, and `opts.maxLines` and `opts.elide`
+    /// end the last line shown with an ellipsis (in the font of that line's last text run) as shapeFor
+    /// does. letterSpacing goes after every cluster and every item but the last on a line. A line is as
+    /// tall as its tallest run (each run's line height, times opts.lineHeight when set, with the extra
+    /// split above and below as shapeFor does), its items (which sit on the baseline) and its ellipsis.
+    /// Clusters are byte offsets into the runs' texts laid end to end. Lines break, and an ellipsis
+    /// cuts, only between glyph clusters, never inside a ligature. Each line is in reading order, as
+    /// shapeFor orders the same text in one run: `opts.direction`, and with Auto the first letter that
+    /// has a direction, is the paragraph's over all of its runs, an item counts as a neutral character
+    /// (U+FFFC) there, and an ellipsis is at the left of a right-to-left line. A run can so be shown in
+    /// parts, with other runs between them. Each glyph's colour is in GlyphRun::colors, and underlines
+    /// and item boxes in GlyphRun::underlines and GlyphRun::inlineBoxes. The default lays each run out
+    /// with caretStopsFor, shapeFor and metricsFor (so a provider that implements only the family-only
+    /// calls gets rich text too), and breaks the lines from those caret stops. In a paragraph with
+    /// right-to-left text it asks for each part of a run that reads one way alone, with
+    /// TextOptions::singleRun; a provider that ignores that and shows such a part in several directions
+    /// has it placed whole, in one line. FontSystem overrides it, shaping each run once and placing
+    /// every glyph at its final position, with the same line breaks; it also joins Arabic letters over
+    /// the edges of runs, which the default cannot.
     virtual GlyphRun shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts);
     /// shapeRunsFor() with every glyph drawn from its `variant`, as shapeVariantFor is to shapeFor:
     /// the same layout, with the bigger decoration quads. The default lays the runs out as
@@ -336,6 +350,33 @@ public:
         static_cast<void>(inUse);
         return {};
     }
+
+    /// Gives the provider the app's word breaker (see WordBreaker), or takes it away with an empty
+    /// function. Apps call Context::setWordBreaker, which calls this on the Context's provider.
+    /// Contexts that share a provider share the function set last. `words` must not set another one
+    /// while it runs.
+    void setWordBreaker(WordBreaker words);
+    /// Changes with every setWordBreaker, after which wrapped text can break elsewhere. Key a cache of
+    /// laid out text on it, as on fontsGeneration.
+    std::uint64_t wordBreakerGeneration() const { return wordsGeneration_; }
+
+protected:
+    /// The app's word breaker, or null without one: for a provider that breaks lines itself, or that
+    /// hands the work to another provider (which has to be given it, with setWordBreaker). Calling it
+    /// throws nothing of what the app's function throws: that run is broken as without a word breaker,
+    /// and the exception leaves the Context::update() whose layout asked, else the next one. Good until
+    /// the next setWordBreaker.
+    const WordBreaker* wordBreaker() const;
+
+private:
+    friend class Context;
+    friend const WordBreaker* detail::wordBreakerOf(const FontProvider& f);
+    /// What the word breaker threw first since the last call, or null.
+    std::exception_ptr takeWordBreakerError();
+
+    struct Words;
+    std::shared_ptr<Words> words_;
+    std::uint64_t wordsGeneration_ = 0;
 };
 
 /// Deterministic test font: each code point advances 0.6 * size, lines are 1.2 * size tall
@@ -344,7 +385,8 @@ public:
 /// pen x, measured from the line start; other control characters (Cc) and direction marks (U+200F,
 /// say) have no advance and no quad, as with FontSystem. The ellipsis is one cell. There is a caret
 /// stop at every code point. Right-to-left text takes its place by the same rules as with
-/// FontSystem, a cell per code point, but nothing is joined or mirrored. caretStopsFor asks
+/// FontSystem, a cell per code point, but nothing is joined or mirrored. Lines break as with
+/// FontSystem, never inside a character. caretStopsFor asks
 /// caretStops, which a subclass may override, unless TextOptions::direction or
 /// TextOptions::singleRun changes the order of the text.
 class MonoTestFont : public FontProvider {

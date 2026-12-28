@@ -5,9 +5,12 @@
 #include <cmath>
 #include <cstdint>
 #include <span>
+#include <string_view>
+#include <vector>
 
 #include "shaper.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 
 namespace wb::text::detail {
 namespace {
@@ -33,9 +36,19 @@ Paragraph shapeClusters(std::span<Face* const> chain, std::string_view text, wb:
     std::sort(bytes.begin(), bytes.end());
     bytes.erase(std::unique(bytes.begin(), bytes.end()), bytes.end());
     p.cs.reserve(bytes.size());
-    for (auto b : bytes) {
-        const char c = b < text.size() ? text[b] : '\0';
-        p.cs.push_back({b, 0.0f, c == ' ' || c == '\t', c == '\t'});
+    std::size_t blankEnd = r.begin;  // the end of the last blank's character, when all of it is blank
+    for (std::size_t k = 0; k < bytes.size(); ++k) {
+        const std::size_t end = k + 1 < bytes.size() ? bytes[k + 1] : r.end;
+        const std::string_view cluster = text.substr(bytes[k], end - bytes[k]);
+        bool blank = wb::detail::isBlank(cluster);
+        if (blank && end < r.end && static_cast<unsigned char>(text[end]) >= 0x80) {
+            // A joiner after a space can be a cluster of its own; the caret stops have it in the space.
+            const std::string_view rest = text.substr(bytes[k], r.end - bytes[k]);
+            const std::size_t length = wb::detail::nextGrapheme(rest, 0);
+            if (wb::detail::isBlank(rest.substr(0, length))) blankEnd = bytes[k] + length;
+        }
+        blank = blank || end <= blankEnd;
+        p.cs.push_back({bytes[k], 0.0f, blank, cluster.starts_with('\t')});
     }
     p.clusterOfGlyph.reserve(glyphs.size());
     for (const auto& g : glyphs) {
@@ -72,7 +85,7 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
     // Every cluster's advance carries the spacing after it, so a line that fits maxWidthPx without
     // the spacing after its last cluster fits maxWidthPx + spacing with it.
     // A negative spacing larger than the width would leave nothing to break at (a width <= 0 means
-    // one word per line): a sliver keeps zero-width clusters together instead.
+    // one piece per line): a sliver keeps zero-width clusters together instead.
     float breakWidth = spacing != 0 && maxWidthPx > 0 && !unbounded(maxWidthPx) ? maxWidthPx + spacing : maxWidthPx;
     if (maxWidthPx > 0 && !(breakWidth > 0)) breakWidth = 1.0f / 1024;
 
@@ -100,7 +113,9 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             breakCs = p.cs;
             for (auto& c : breakCs) c.advance = std::max(c.advance, 0.0f);
         }
-        const auto lines = wb::detail::breakLines(spacing < 0 ? breakCs : p.cs, breakWidth, wrap, tabStep);
+        const auto lines = wb::detail::breakLines(spacing < 0 ? breakCs : p.cs, utf8.substr(para.begin, para.end - para.begin),
+                                                   static_cast<std::uint32_t>(para.begin), extras.words, breakWidth,
+                                                   wrap, tabStep);
         // Without right-to-left text a line shows its glyphs in the paragraph's order: bucket them by
         // line in one pass.
         std::vector<std::size_t> lineOfCluster(p.cs.size(), 0);

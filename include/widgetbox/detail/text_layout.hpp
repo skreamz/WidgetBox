@@ -35,8 +35,39 @@ BidiParagraph readingOrder(std::string_view paragraph, TextDirection direction, 
 /// than `pen` (both measured from the line start). 0 when `step` is not a positive finite number.
 float tabAdvance(float pen, float step);
 
-/// One shaped cluster in logical order. `space` is set for U+0020 and U+0009, `tab` for U+0009.
-struct Cluster { std::uint32_t byte; float advance; bool space; bool tab = false; };
+/// Whether a cluster shows nothing but room: a space or a tab, and more of them or invisible characters
+/// after it. A space that carries an accent or a skin tone is no blank.
+bool isBlank(std::string_view cluster);
+
+/// One shaped cluster in logical order. `space` is set for a blank (isBlank), `tab` for U+0009.
+/// markBreaks sets the last two, from the whole text.
+struct Cluster {
+    std::uint32_t byte;
+    float advance;
+    bool space;
+    bool tab = false;
+    bool breakBefore = false;  ///< a line may start here (UAX #14)
+    bool joined = false;       ///< it continues the character before it, so no line ever starts here
+};
+
+/// Tells which bytes of a text start a character, asked for in ascending order. All the answers
+/// together take time linear in the text.
+class CharacterStarts {
+public:
+    /// `from` starts a character.
+    explicit CharacterStarts(std::string_view text, std::size_t from = 0) : text_(text), start_(from) {}
+    /// The end of the text counts as a start.
+    bool at(std::size_t byte);
+
+private:
+    std::string_view text_;
+    std::size_t start_;
+};
+
+/// Sets breakBefore and joined of `c`, the clusters of `paragraph`, whose first byte is `begin` in their
+/// numbering. A break inside a cluster (a ligature) or inside a character is left out. What `words`
+/// throws leaves `c` as it was.
+void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words);
 
 /// Sets the advance of every tab cluster in `line` from its pen x, measured from line[0].
 /// Does nothing when `tabStep` is not a positive finite number.
@@ -51,19 +82,28 @@ struct Line { std::size_t first, last; float width; };
 bool fitsWidth(float w, float maxWidth);
 
 /// Greedy line breaking (fits are tested with fitsWidth). Always returns at least one line ({0,0,0} for empty input).
-/// NaN/+inf maxWidth or !wrap gives one line; maxWidth <= 0 gives one line per word (a line ends
-/// after each run of spaces, never inside a word), so the widest line is the widest word.
+/// A line ends before the last cluster that has breakBefore and after which it would be too wide; a
+/// piece too wide for a line of its own is cut before any cluster that is not joined. Blanks at a
+/// line's end hang over its edge.
+/// NaN/+inf maxWidth or !wrap gives one line; maxWidth <= 0 gives one line per unbreakable piece, never
+/// cutting one, so the widest line is the widest piece. Blanks there stay with the piece before them, and
+/// the line's leading ones with the first.
 /// With a positive `tabStep`, a tab cluster's advance is not read: it is tabAdvance(pen, tabStep)
 /// with the pen measured from the start of the line being built. Call setTabAdvances on each
 /// returned line before using its clusters' advances.
 std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wrap, float tabStep = 0);
+
+/// breakLines for clusters that markBreaks has not seen: marks them first, but only when they do not
+/// all fit on one line. The arguments are those of the two.
+std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin,
+                             const WordBreaker* words, float maxWidth, bool wrap, float tabStep = 0);
 
 /// How far right the quads that shapeFor gives for `text`, one line, must be moved to stand under
 /// `stops`, its caretStopsFor with the same `opts`. At the end of a right-to-left line the stops give
 /// blanks room at its left edge, while the quads start at the visible text: this is the x of the
 /// first of those blanks' stops, and the letter spacing between it and the text. 0 when the line does
 /// not end in blanks at its left edge, for a TextOptions::singleRun, and for a provider that leaves
-/// CaretStop::rtl out. A blank is what layout takes for one (Cluster::space). For a provider without
+/// CaretStop::rtl out. A blank is what layout takes for one (isBlank). For a provider without
 /// letter spacing (MonoTestFont), leave it out of `opts`.
 float trailingBlankRoom(std::string_view text, std::span<const CaretStop> stops, const TextOptions& opts);
 

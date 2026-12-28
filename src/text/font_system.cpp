@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -125,10 +126,10 @@ struct FontSystem::Impl {
     };
     // nullopt when size or scale is unusable or the family chain is empty.
     std::optional<Laid> lay(std::string_view utf8, const FontKey& font, float size, float scale,
-                            const TextOptions& o);
+                            const TextOptions& o, const WordBreaker* words);
     // shapeFor's run, each glyph drawn from its `variant` bitmap.
     GlyphRun shapeRun(std::string_view utf8, const FontKey& font, float size, float scale, const TextOptions& o,
-                      detail::VariantQ variant);
+                      detail::VariantQ variant, const WordBreaker* words);
     // Rasterizes glyph `glyph` of chain face `chainIndex` (of `p`) with its pen at `gx` px and
     // its baseline at `baseline` px (plus `dy`), and appends its quad (layout units) to `run`;
     // nothing when it has no bitmap.
@@ -277,13 +278,14 @@ float spacingPx(const TextOptions& o, float scale) {
 }  // namespace
 
 std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf8, const FontKey& font, float size,
-                                                            float scale, const TextOptions& o) {
+                                                            float scale, const TextOptions& o,
+                                                            const WordBreaker* words) {
     const float px = sanitizePx(size, scale);
     if (px == 0) return std::nullopt;
     Laid out{px, prepare(font), {}};
     if (out.pick.chain.empty()) return std::nullopt;
     out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide,
-                                    {spacingPx(o, scale), o.lineHeight, o.maxLines, {o.direction, o.singleRun}});
+                                    {spacingPx(o, scale), o.lineHeight, o.maxLines, {o.direction, o.singleRun}, words});
     return out;
 }
 
@@ -294,7 +296,7 @@ Size FontSystem::measure(std::string_view utf8, std::string_view family, float s
 
 Size FontSystem::measureFor(std::string_view utf8, const FontKey& font, float size, float scale,
                             const TextOptions& opts) {
-    const auto laid = impl_->lay(utf8, font, size, scale, opts);
+    const auto laid = impl_->lay(utf8, font, size, scale, opts, wordBreaker());
     return laid ? layoutSize(laid->layout, scale) : Size{};
 }
 
@@ -305,7 +307,7 @@ GlyphRun FontSystem::shape(std::string_view utf8, std::string_view family, float
 
 GlyphRun FontSystem::shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts) {
-    return impl_->shapeRun(utf8, font, size, scale, opts, {});
+    return impl_->shapeRun(utf8, font, size, scale, opts, {}, wordBreaker());
 }
 
 namespace {
@@ -321,8 +323,8 @@ std::uint16_t quarterPx(float v, float scale) {
 }  // namespace
 
 GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, float size, float scale,
-                                    const TextOptions& o, detail::VariantQ variant) {
-    const auto laid = lay(utf8, font, size, scale, o);
+                                    const TextOptions& o, detail::VariantQ variant, const WordBreaker* words) {
+    const auto laid = lay(utf8, font, size, scale, o, words);
     if (!laid) return {};
     const float px = laid->px;
     const auto& l = laid->layout;
@@ -366,7 +368,7 @@ void FontSystem::Impl::place(const Pick& p, int chainIndex, std::uint32_t glyph,
 std::optional<GlyphRun> FontSystem::shapeVariantFor(std::string_view utf8, const FontKey& font, float size,
                                                     float scale, const TextOptions& opts, const GlyphVariant& variant) {
     return impl_->shapeRun(utf8, font, size, scale, opts,
-                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
+                           {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)}, wordBreaker());
 }
 
 void FontSystem::beginFrame() {
@@ -404,53 +406,6 @@ std::uint64_t FontSystem::fontsGeneration() const { return impl_->fontsGeneratio
 
 std::size_t FontSystem::effectiveMaxPages() const { return impl_->pageLimit; }
 
-namespace {
-
-// Whether a code point inside a cluster (not its first) gets a caret stop of its own: not a
-// combining mark (Mn, Mc, Me), not U+200D ZERO WIDTH JOINER, not a variation selector
-// (U+FE00..U+FE0F, U+E0100..U+E01EF).
-bool ownsCaretStop(char32_t cp) {
-    if (cp == 0x200D || (cp >= 0xFE00 && cp <= 0xFE0F) || (cp >= 0xE0100 && cp <= 0xE01EF)) return false;
-    switch (hb_unicode_general_category(hb_unicode_funcs_get_default(), static_cast<hb_codepoint_t>(cp))) {
-    case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:
-    case HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK:
-    case HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK: return false;
-    default: return true;
-    }
-}
-
-bool isRegionalIndicator(char32_t cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
-// Extended_Pictographic, approximately: the emoji and symbol blocks.
-bool isPictographic(char32_t cp) {
-    return (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x1F000 && cp <= 0x1FAFF) || cp == 0x00A9 || cp == 0x00AE ||
-           (cp >= 0x2190 && cp <= 0x21FF) || (cp >= 0x2B00 && cp <= 0x2BFF);
-}
-bool isHangulLead(char32_t cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97F); }
-bool isHangulVowel(char32_t cp) { return (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6); }
-bool isHangulTrail(char32_t cp) { return (cp >= 0x11A8 && cp <= 0x11FF) || (cp >= 0xD7CB && cp <= 0xD7FF); }
-bool isHangulSyllable(char32_t cp) { return cp >= 0xAC00 && cp <= 0xD7A3; }
-bool isHangulLV(char32_t cp) { return isHangulSyllable(cp) && (cp - 0xAC00) % 28 == 0; }
-
-// A cheap subset of the UAX #29 grapheme rules, for code points HarfBuzz may leave in clusters
-// of their own: whether `cp` continues the character before it, so it gets no caret stop.
-// `prev` is the code point before it (0 at the start), `base` the last one before it that is not
-// a mark, selector, modifier or ZWJ, and `riBefore` the number of regional indicators directly
-// before it.
-bool continuesGrapheme(char32_t prev, char32_t base, char32_t cp, int riBefore) {
-    if (prev == 0) return false;
-    if (cp >= 0x1F3FB && cp <= 0x1F3FF) return true;    // emoji modifiers (skin tones)
-    if (cp >= 0xE0020 && cp <= 0xE007F) return true;    // tags (subdivision flags)
-    if (prev == 0x200D && isPictographic(cp) && isPictographic(base)) return true;  // GB11
-    if (isRegionalIndicator(cp)) return riBefore % 2 == 1;  // the second of a pair (GB12/13)
-    // GB6-8: L x (L | V | LV | LVT); (LV | V) x (V | T); (LVT | T) x T.
-    if (isHangulLead(prev)) return isHangulLead(cp) || isHangulVowel(cp) || isHangulSyllable(cp);
-    if (isHangulLV(prev) || isHangulVowel(prev)) return isHangulVowel(cp) || isHangulTrail(cp);
-    if (isHangulSyllable(prev) || isHangulTrail(prev)) return isHangulTrail(cp);
-    return false;
-}
-
-}  // namespace
-
 std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string_view family, float size,
                                               float scale) {
     return caretStopsFor(utf8, FontKey{family}, size, scale, {});
@@ -458,14 +413,20 @@ std::vector<CaretStop> FontSystem::caretStops(std::string_view utf8, std::string
 
 namespace {
 
-// caretStopsFor's stops with every x 0, for text that cannot be shaped: a stop at each code point.
+// Whether HarfBuzz keeps `one`, a code point, with whatever it follows (a mark, a joiner, a skin tone).
+bool followsAny(std::string_view one) {
+    if (static_cast<unsigned char>(one[0]) < 0x80 || one.size() > 4) return false;
+    std::array<char, 5> pair{'a'};
+    std::ranges::copy(one, pair.begin() + 1);
+    return wb::detail::nextGrapheme({pair.data(), one.size() + 1}, 0) > 1;
+}
+
+// caretStopsFor's stops with every x 0, for text that cannot be shaped: a stop at each character.
 std::vector<CaretStop> flatStops(std::string_view utf8, detail::ReadingOrder order) {
     const auto end = static_cast<std::uint32_t>(utf8.size());
     std::vector<CaretStop> out;
-    for (std::size_t i = 0; i < utf8.size();) {
+    for (std::size_t i = 0; i < utf8.size(); i = wb::detail::nextGrapheme(utf8, i))
         out.push_back({static_cast<std::uint32_t>(i), 0, 0, false});
-        wb::detail::decodeUtf8(utf8, i);
-    }
     const wb::detail::BidiParagraph levels = wb::detail::readingOrder(utf8, order.direction, order.singleRun);
     const std::vector<wb::detail::BidiRun> line = wb::detail::visualRuns(levels, utf8, 0, end);
     for (const wb::detail::BidiRun& r : line)
@@ -521,35 +482,22 @@ std::vector<CaretStop> stopsFromGlyphs(std::string_view utf8, const detail::Shap
     if (spans.front().byte != 0)  // HarfBuzz starts at 0
         spans.insert(spans.begin(), {0, 0, 0, spans.front().rtl, 0, 0});
 
-    // The code points (by start byte) that continue the character before them.
-    std::vector<bool> continues(utf8.size() + 1, false);
-    {
-        char32_t prev = 0, base = 0;
-        int ri = 0;
-        for (std::size_t i = 0; i < utf8.size();) {
-            const std::size_t at = i;
-            const char32_t cp = wb::detail::decodeUtf8(utf8, i);
-            continues[at] = continuesGrapheme(prev, base, cp, ri);
-            ri = isRegionalIndicator(cp) ? ri + 1 : 0;
-            if (ownsCaretStop(cp) && !(cp >= 0x1F3FB && cp <= 0x1F3FF)) base = cp;  // not ZWJ, marks, modifiers
-            prev = cp;
-        }
-    }
-
+    wb::detail::CharacterStarts starts(utf8);
     std::vector<CaretStop> out;
     for (std::size_t c = 0; c < spans.size(); ++c) {
         const Span& sp = spans[c];
         const std::size_t spanEnd = c + 1 < spans.size() ? spans[c + 1].byte : utf8.size();
-        // A code point that continues the character before it has no stop, but one that starts a cluster
-        // elsewhere on the line (a skin tone after a Hebrew letter, say) needs it: no box covers both.
+        // A code point inside a character has no stop, but one that starts a cluster elsewhere on the
+        // line (a skin tone after a Hebrew letter, say) needs it: no box covers both. A mark after a
+        // tab or a control character is a character by the rules, but shares that one's box here.
         const bool apart = c > 0 && (spans[c - 1].rtl != sp.rtl ||
                                      (sp.rtl ? spans[c - 1].lo != sp.hi : spans[c - 1].hi != sp.lo));
-        std::vector<std::uint32_t> bytes;  // the cluster start, then each code point owning a stop
+        std::vector<std::uint32_t> bytes;  // where the cluster's stops are
         for (std::size_t i = sp.byte; i < spanEnd;) {
             const auto at = static_cast<std::uint32_t>(i);
-            const char32_t cp = wb::detail::decodeUtf8(utf8.substr(0, spanEnd), i);
-            if (continues[at] && !(apart && at == sp.byte)) continue;
-            if (at == sp.byte || ownsCaretStop(cp)) bytes.push_back(at);
+            wb::detail::decodeUtf8(utf8.substr(0, spanEnd), i);
+            const bool starting = starts.at(at) && (at == sp.byte || !followsAny(utf8.substr(at, i - at)));
+            if (starting || (apart && at == sp.byte)) bytes.push_back(at);
         }
         const float k = static_cast<float>(bytes.size());
         for (std::size_t j = 0; j < bytes.size(); ++j) {
@@ -579,7 +527,10 @@ std::vector<CaretStop> FontSystem::caretStopsFor(std::string_view utf8, const Fo
     detail::ShapedParagraph shaped;
     if (px > 0) {
         const Impl::Pick p = impl_->prepare(font);
-        if (!p.chain.empty()) shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px, order);
+        if (!p.chain.empty()) {
+            shaped = detail::shapeParagraph(p.chain, utf8, 0, utf8.size(), px, order);
+            detail::spaceTabs(shaped, utf8, spacing, detail::tabStepPx(p.chain, px));
+        }
     }
     return stopsFromGlyphs(utf8, shaped, order, spacing, scale);
 }
@@ -614,6 +565,8 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
                 s.shaped =
                     detail::shapeParagraph(s.pick.chain, piece.around, piece.at, piece.at + text.size(), s.px, order);
             for (auto& g : s.shaped.glyphs) g.cluster -= piece.at;
+            if (!s.pick.chain.empty())
+                detail::spaceTabs(s.shaped, text, sp, detail::tabStepPx(s.pick.chain, s.px));
         }
         const auto& glyphs = s.shaped.glyphs;
         float pen = 0;
@@ -634,7 +587,7 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
         return wb::detail::clusterStops(text, stopsFromGlyphs(text, s.shaped, order, sp, scale), starts);
     }
 
-    float spacingFor(float asked) override { return asked; }
+    float spacingFor(float asked, const TextRun&) override { return asked; }
 
     float tabStep(const TextRun& run) override {
         const float px = sanitizePx(run.size, scale);
@@ -705,13 +658,13 @@ struct FontSystem::Impl::RunShaper final : wb::detail::RichShaper {
 
 GlyphRun FontSystem::shapeRunsFor(std::span<const TextRun> runs, float scale, const TextOptions& opts) {
     Impl::RunShaper s(*impl_, *this, scale, {});
-    return wb::detail::layoutRuns(runs, scale, opts, s);
+    return wb::detail::layoutRuns(runs, scale, opts, s, wordBreaker());
 }
 
 std::optional<GlyphRun> FontSystem::shapeRunsVariantFor(std::span<const TextRun> runs, float scale,
                                                         const TextOptions& opts, const GlyphVariant& variant) {
     Impl::RunShaper s(*impl_, *this, scale, {quarterPx(variant.outline, scale), quarterPx(variant.blur, scale)});
-    return wb::detail::layoutRuns(runs, scale, opts, s);
+    return wb::detail::layoutRuns(runs, scale, opts, s, wordBreaker());
 }
 
 std::size_t FontSystem::pageCount() const { return impl_->atlas.pages().size(); }

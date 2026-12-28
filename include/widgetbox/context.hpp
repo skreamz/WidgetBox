@@ -239,8 +239,9 @@ public:
     void setDpiScale(float s);
     /// Changes (to a value no other window of the Context has had) whenever every widget of the
     /// window must measure and arrange again: Context::setTheme, setUserScale, setFontProvider,
-    /// setDpiScale, and a change of the provider's fontsGeneration() seen by Context::update.
-    /// Widget::measureCached and arrangeCached miss when it differs from their entries'.
+    /// setDpiScale, setWordBreaker, and a change of the provider's fontsGeneration() seen by
+    /// Context::update. Widget::measureCached and arrangeCached miss when it differs from their
+    /// entries'.
     std::uint64_t layoutEpoch() const { return layoutEpoch_; }
     /// How many times Context::paintWindow has painted this window (read-only): a widget that
     /// animates a skin stops asking for redraws once its window painted a frame without it.
@@ -1666,8 +1667,18 @@ public:
     void setFontProvider(std::unique_ptr<FontProvider> f);
     FontProvider& fonts() { return *fonts_; }
     ///@}
+    /// Gives the app's word breaker to every text that wraps. Thai, Lao, Khmer and Burmese are written
+    /// without spaces, so where their lines may break takes a dictionary, which the library does not
+    /// have; without a word breaker their lines break between any two characters. An empty function
+    /// removes it. It lays out every window again and requests a redraw, and it stays through
+    /// setFontProvider. The font provider holds the function: Contexts that share a provider share the
+    /// one set last, and a Context that never set one leaves its provider's alone. It runs during
+    /// layout and must not change the Context or its widgets. When it throws, the text is laid out as
+    /// without it, and the exception leaves the update() whose layout asked, else the next call that
+    /// rethrows a deferred error (see "Deferred-flush errors" below).
+    void setWordBreaker(WordBreaker words);
     /// The shaped-text cache built-in widgets measure and shape through (with fonts()). It clears
-    /// itself when the provider or its atlasGeneration() or fontsGeneration() changes, and
+    /// itself when the provider or its atlasGeneration(), fontsGeneration() or word breaker changes, and
     /// setFontProvider clears it. A custom widget may use it the same way.
     TextCache& textCache() { return textCache_; }
     /// The commands and key bindings shortcut routing matches (see CommandRegistry). It outlives
@@ -2421,6 +2432,10 @@ private:
     /// bumps every window's layout epoch when either changes).
     const FontProvider* layoutFonts_ = nullptr;
     std::uint64_t layoutFontsGeneration_ = 0;
+    /// Its wordBreakerGeneration() then.
+    std::uint64_t layoutWordsGeneration_ = 0;
+    /// As given to setWordBreaker, for the next provider.
+    WordBreaker wordBreaker_;
     /// Window layout epochs are drawn from here, so no two windows ever share one.
     std::uint64_t nextLayoutEpoch_ = 1;
     std::uint32_t nextId_ = 1;

@@ -120,7 +120,8 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
             const float advance = noCell(cp) ? 0.0f : cell;  // a tab's is set per line
             cs.push_back({static_cast<std::uint32_t>(at), advance, cp == U' ' || tab, tab});
         }
-        for (auto ln : detail::breakLines(cs, opts.maxWidth, opts.wrap, kTabCells * cell)) {
+        for (auto ln : detail::breakLines(cs, paragraph, static_cast<std::uint32_t>(para.begin), wordBreaker(),
+                                          opts.maxWidth, opts.wrap, kTabCells * cell)) {
             std::span<detail::Cluster> line(cs.data() + ln.first, ln.last - ln.first);
             detail::setTabAdvances(line, kTabCells * cell);
             std::size_t keep = line.size();

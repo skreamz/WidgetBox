@@ -22,6 +22,7 @@
 #include "text_drag.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/signal.hpp"
 #include "widgetbox/text_document.hpp"
@@ -309,12 +310,15 @@ struct StyleRun {
 // One measured piece of a line: at most TextEdit::kChunkBytes bytes, or a single tab. `stops`
 // are its own FontProvider::caretStops (bytes and x from the chunk's start; a tab's are set when
 // its row is placed: it advances from the row's start). flags[k] describes the cluster that
-// starts at stop k: kBlank (a space or tab: it may hang past the row's edge) and kBreak (a soft
-// break may come before it, detail::canBreakBetween). `hash` (of its bytes and its family) lets an
+// starts at stop k: kBlank (detail::isBlank: it may hang past the row's edge), kBreak (a row may
+// start at it, detail::lineBreaks) and kJoined (it continues the character before it, so no row ever
+// starts at it). `hash` (of its bytes and its family) lets an
 // edited line keep the chunks whose bytes did not change. `family` is the span font family it is
 // measured and shaped in (0: the TextEdit's own; see FamilyRun).
+// The breaks also depend on `entry`, what the rules remember of the line before the chunk, and on the
+// bytes up to reach() after it: only while those are the same too are they kept.
 struct Chunk {
-    static constexpr std::uint8_t kBlank = 1, kBreak = 2;
+    static constexpr std::uint8_t kBlank = 1, kBreak = 2, kJoined = 4;
     std::size_t begin = 0, end = 0;
     std::uint64_t hash = 0;
     std::uint16_t family = 0;
@@ -322,8 +326,12 @@ struct Chunk {
     std::vector<std::uint8_t> flags;
     float width = 0;  // the widest stop's x
     float minX = 0;   // the narrowest stop's x
-    char32_t firstCp = 0, lastBase = 0;  // the first code point, the last cluster's first one
+    LineBreakState entry, exit;  // before and after its bytes
+    bool breakAfter = false;     // a row may start at `end`
+    bool midCharacter = false;   // it starts inside a character too long for one chunk
     bool tab = false;
+
+    std::size_t reach() const { return exit.wordBytes > 0 ? kMaxWordBytes : kLineBreakReach; }
 };
 
 // One shaped piece of a line on one row: the part of chunk `chunk` between its stops `first`
@@ -499,6 +507,7 @@ struct TextEdit::Impl {
     // What the layouts were made with; a difference drops them all.
     const FontProvider* keyProvider = nullptr;
     std::uint64_t keyFonts = 0;
+    std::uint64_t keyWords = 0;  // its wordBreakerGeneration()
     std::string keyFamily;
     int keyWeight = 400;
     bool keyItalic = false;
@@ -1294,8 +1303,8 @@ struct TextEdit::Impl {
     void shape(detail::Segment& g, std::size_t line, std::uint16_t family);
     void shapeBytes(detail::Segment& g, std::string_view bytes, std::uint16_t family);
     // Lays s out into L's chunks and segments, keeping old's chunks whose bytes (and family) are
-    // unchanged (and their segments' runs). `fams` are the line's family runs (chunks break at
-    // their edges).
+    // unchanged (and their segments' runs), and their breaks where nothing those depend on changed.
+    // `fams` are the line's family runs (chunks break at their edges).
     void fillLayout(detail::LineLayout& L, std::string_view s, detail::LineLayout* old,
                     std::span<const detail::FamilyRun> fams = {});
     // Splits L's chunks into rows of at most `width` (segments, rows, width), reusing runs; it

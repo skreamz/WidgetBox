@@ -494,7 +494,7 @@ TEST_CASE("random lines tile, and shifted quads lie in their boxes") {
         for (std::size_t k = rng() % 12; k > 0; --k) raw += parts[rng() % parts.size()];
         const std::string text = bidiText(raw);
         TextOptions o{.direction = static_cast<TextDirection>(rng() % 3), .singleRun = rng() % 4 == 0};
-        if (text.find('\t') == std::string::npos && rng() % 3 == 0) o.letterSpacing = 3;
+        if (rng() % 3 == 0) o.letterSpacing = rng() % 2 == 0 ? 3.0f : 1.25f;
         std::string shownText;  // readable in a failure
         for (std::size_t i = 0; i < text.size();)
             shownText += std::to_string(static_cast<unsigned>(wb::detail::decodeUtf8(text, i))) + " ";
@@ -517,14 +517,6 @@ TEST_CASE("random lines tile, and shifted quads lie in their boxes") {
         starts.push_back(static_cast<std::uint32_t>(text.size()));
         std::ranges::sort(starts);
         starts.erase(std::ranges::unique(starts).begin(), starts.end());
-        // Layout takes a blank with a mark or a skin tone on it for a blank and leaves it out at the end
-        // of the text, wherever it stands, so the other quads of such a line can lie elsewhere.
-        bool marked = false;
-        for (std::size_t i = starts.size() - 1; i > 0; --i) {
-            if (text[starts[i - 1]] != ' ' && text[starts[i - 1]] != '\t') break;
-            marked = marked || starts[i] - starts[i - 1] > 1;
-        }
-        if (marked) continue;
         const auto run = f.fs.shapeFor(text, {"Inter"}, 16, 1, o);
         const float shift = wb::detail::trailingBlankRoom(text, s, o);
         for (std::size_t g = 0; g < run.dst.size(); ++g) {
@@ -547,4 +539,57 @@ TEST_CASE("random lines tile, and shifted quads lie in their boxes") {
         }
     }
     CHECK(checked > 2000);
+}
+
+TEST_CASE("a blank with a mark or a skin tone on it is drawn") {
+    Fonts f;
+    const auto clusters = [&](std::string_view s, const TextOptions& o = {}) {
+        return f.fs.shapeFor(s, {"Inter"}, 16, 1, o).clusters;
+    };
+    using V = std::vector<std::uint32_t>;
+    const std::string_view tone = "a \U0001F3FD";
+    CHECK(clusters(tone) == V{0, 1});
+    CHECK(clusters("a \u0301").size() == 2);
+    // Blanks with nothing to see on them are still left out.
+    CHECK(clusters("a \u200D") == V{0});
+    CHECK(clusters("a  \t ") == V{0});
+    // In rich text too, where a run ends in one, with both backends.
+    wb::TextRun one, two;
+    one.utf8 = tone;
+    two.utf8 = "\nb";
+    one.font = two.font = {"Inter"};
+    one.size = two.size = 16;
+    const wb::TextRun runs[] = {one, two};
+    CHECK(f.fs.shapeRunsFor(runs, 1, {}).clusters == V{0, 1, 7});
+    CHECK(f.fs.FontProvider::shapeRunsFor(runs, 1, {}).clusters == V{0, 1, 7});
+}
+
+TEST_CASE("a tab ends at the same place in the stops and in the glyphs, with letter spacing") {
+    Fonts f;
+    const float step = 4 * f.fs.caretStops(" ", "Inter", 16, 1).back().x;
+    for (const char* s : {"ob11\t1", "a\tb\tc", "\ta", "AB\tcd", "ab CD\tE"})
+        for (const float spacing : {-2.0f, 1.5f, 5.0f}) {
+            CAPTURE(s);
+            CAPTURE(spacing);
+            const std::string text = bidiText(s);
+            const TextOptions o{.letterSpacing = spacing};
+            const auto stops = f.stops(text, o);
+            checkStops(text, stops, o);
+            const auto run = f.fs.shapeFor(text, {"Inter"}, 16, 1, o);
+            // Each quad lies in its stops' box.
+            for (std::size_t g = 0; g < run.dst.size(); ++g) {
+                const auto at = std::ranges::find(stops, run.clusters[g], &wb::CaretStop::byte);
+                REQUIRE(at != stops.end());
+                const float lo = std::min(at->x, std::next(at)->before), hi = std::max(at->x, std::next(at)->before);
+                const float centre = run.dst[g].x + run.dst[g].w / 2;
+                CHECK(centre > lo - 1.5f);
+                CHECK(centre < hi + 1.5f + std::max(0.0f, -spacing));
+            }
+            // The tab ends at a multiple of the step from the edge the line starts at.
+            const std::size_t tab = text.find('\t');
+            const auto after = std::ranges::find(stops, tab + 1, &wb::CaretStop::byte);
+            const float edge = text[0] == s[0] ? 0.0f : stops.front().x;
+            const float turns = std::fabs(after->before - edge) / step;
+            CHECK(std::fabs(turns - std::round(turns)) < 0.01f);
+        }
 }

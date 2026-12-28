@@ -26,12 +26,14 @@ void appendBytes(std::string& s, std::string_view v) {
 TextCache::TextCache(std::size_t capacity) : capacity_(std::max<std::size_t>(capacity, 1)) {}
 
 void TextCache::sync(const FontProvider& f) {
-    const std::uint64_t atlas = f.atlasGeneration(), faces = f.fontsGeneration();
-    if (&f == provider_ && atlas == atlasGeneration_ && faces == fontsGeneration_) return;
+    const std::uint64_t atlas = f.atlasGeneration(), faces = f.fontsGeneration(), words = f.wordBreakerGeneration();
+    if (&f == provider_ && atlas == atlasGeneration_ && faces == fontsGeneration_ && words == wordBreakerGeneration_)
+        return;
     clear();
     provider_ = &f;
     atlasGeneration_ = atlas;
     fontsGeneration_ = faces;
+    wordBreakerGeneration_ = words;
 }
 
 void TextCache::makeKey(char kind, std::string_view utf8, const FontKey& font, float size, float scale,
@@ -204,6 +206,7 @@ void TextCache::clear() {
     provider_ = nullptr;
     atlasGeneration_ = 0;
     fontsGeneration_ = 0;
+    wordBreakerGeneration_ = 0;
 }
 
 }  // namespace wb

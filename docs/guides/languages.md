@@ -190,7 +190,19 @@ Both also run after a change of region.
 binding.setLabels("&Annuler", "&Rétablir");
 ```
 
-## 8. When WidgetBox gets new texts
+## 8. Lines of Thai, Lao, Khmer and Burmese
+
+Wrapped text breaks by Unicode's rules, so Chinese, Japanese and Korean need nothing from you. Thai, Lao, Khmer and Burmese are written without spaces between words, and finding the words takes a dictionary. WidgetBox has none: without one, their lines break between any two characters. If your app has a dictionary (ICU, or the system's), give it to the Context:
+
+```cpp
+context.setWordBreaker([&](std::string_view word, std::vector<std::uint32_t>& breaks) {
+    for (std::uint32_t at : dictionary.boundaries(word)) breaks.push_back(at);
+});
+```
+
+`word` is a run of such letters, at most 2048 bytes, and each entry of `breaks` is a byte in it where a line may start. Every label, rich text and text editor is laid out again when you set the function. It runs during layout, so it must be quick and must not change the UI. If it throws, the text is laid out as without it, and `update()` throws what it threw.
+
+## 9. When WidgetBox gets new texts
 
 Keys keep their names from version to version, but a new version can have more of them. Your old file still works, and the new texts are in English. `missing()` names them, so a test of your app can check each file:
 
@@ -203,7 +215,7 @@ for (const wb::StringId id : french.strings.missing())
 
 The template has the English and the note of each new key.
 
-## 9. What stays English
+## 10. What stays English
 
 | What | Why |
 |---|---|
@@ -215,11 +227,10 @@ The template has the English and the note of each new key.
 
 A file system of your own can report an error in its own words. They are shown as they are, unless you also give a `FileError` code, which has a translated text. The system's own dialogs ([Windows guide](windows.md), section 6) are in the system's language.
 
-## 10. Not there yet
+## 11. Not there yet
 
 - **Text from right to left**, such as Arabic or Hebrew, is not put in the right order when a line mixes it with numbers or with other scripts.
 - **The layout is not mirrored** for those languages: the first thing in a row is always on the left.
-- **Lines of labels break at spaces only,** so a long Chinese or Japanese text does not wrap well.
 
 You can translate the texts into such a language, but the app will not look right in it.
 

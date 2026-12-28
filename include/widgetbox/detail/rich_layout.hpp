@@ -37,8 +37,8 @@ public:
     virtual std::vector<CaretStop> stops(std::size_t segment, const TextRun& run, const RichPiece& piece,
                                          float spacing) = 0;
     /// The letter spacing that stops() really puts between clusters when asked for `asked`: 0 for a
-    /// provider that ignores it.
-    virtual float spacingFor(float asked) = 0;
+    /// provider that ignores it. `run` is one of the paragraph's: its font is the one to ask in.
+    virtual float spacingFor(float asked, const TextRun& run) = 0;
     /// The distance between tab stops in the run's font, in layout units.
     virtual float tabStep(const TextRun& run) = 0;
     /// Appends to `out` (dst, uv, pages, clusters) the glyphs of `segment` whose cluster is in
@@ -60,7 +60,9 @@ public:
 std::vector<CaretStop> clusterStops(std::string_view text, const std::vector<CaretStop>& stops,
                                     std::span<const std::uint32_t> clusterStarts);
 
-/// The layout FontProvider::shapeRunsFor documents. An unusable scale gives an empty run.
-GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& opts, RichShaper& shaper);
+/// The layout FontProvider::shapeRunsFor documents. An unusable scale gives an empty run. `words` is the
+/// provider's word breaker, or null.
+GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOptions& opts, RichShaper& shaper,
+                    const WordBreaker* words);
 
 }  // namespace wb::detail
