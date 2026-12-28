@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "text_segment.hpp"
+#include "unicode_tables.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 
 namespace wb::detail {
@@ -77,6 +78,15 @@ std::size_t beyond(std::span<const CaretStop> row, float x, bool right, bool nea
 bool orderOf(std::span<const CaretStop> row, Mixed mixed) { return mixed ? *mixed : isMixed(row); }
 
 constexpr auto kAny = [](std::size_t) { return true; };
+
+// Whether the letter at `byte` reads right to left. nullopt: it is no letter with a direction of its own.
+std::optional<bool> letterDirection(std::string_view text, std::size_t byte) {
+    using unicode::BidiClass;
+    const BidiClass c = unicode::bidiClass(unicode::bidiEntry(decodeUtf8(text, byte)));
+    if (c == BidiClass::L) return false;
+    if (c == BidiClass::R || c == BidiClass::AL) return true;
+    return std::nullopt;
+}
 
 int classAt(std::string_view text, std::size_t byte) { return charClass(decodeUtf8(text, byte)); }
 
@@ -246,27 +256,55 @@ CaretPlace selectionEdge(std::span<const CaretStop> row, std::size_t from, std::
     return i == kNone ? byText : edgeOf(row, i, right);
 }
 
-bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<bool> removed, bool side) {
-    if (!removed || row.size() < 2 || !knowsDirection(row)) return side;
-    const std::size_t i = indexAt(row, byte);
-    if (i == 0 || i + 1 == row.size()) return i > 0;  // one edge there: the neighbour's
-    const bool before = row[i - 1].rtl == *removed, after = row[i].rtl == *removed;
-    return before == after ? side : before;
+void retypedAt(std::span<const CaretStop> row, std::string_view text, std::span<const ByteSpan> removed,
+               std::vector<std::optional<float>>& out) {
+    out.assign(removed.size(), std::nullopt);
+    if (row.size() < 2 || !knowsDirection(row)) return;
+    std::vector<std::pair<float, float>> gone;  // each removed cluster's left edge and width
+    for (std::size_t r = 0; r < removed.size(); ++r) {
+        const std::size_t end = indexAt(row, removed[r].second);
+        std::size_t letter = kNone, other = kNone;
+        bool both = false;
+        for (std::size_t i = indexAt(row, removed[r].first); i < end; ++i) {
+            const Box b = boxOf(row, i);
+            if (!b.shows()) continue;
+            gone.emplace_back(b.left, b.right - b.left);
+            const std::optional<bool> rtl = letterDirection(text, row[i].byte);
+            if (!rtl) {
+                if (other == kNone) other = i;
+            } else if (letter == kNone) {
+                letter = i;
+            } else {
+                both = both || *rtl != *letterDirection(text, row[letter].byte);
+            }
+        }
+        const std::size_t shown = letter != kNone ? letter : other;
+        if (!both && shown != kNone) out[r] = boxOf(row, shown).left;
+    }
+    std::ranges::sort(gone);
+    float before = 0;
+    for (auto& [left, width] : gone) before += std::exchange(width, before);
+    for (std::optional<float>& x : out) {
+        if (!x) continue;
+        const auto it = std::ranges::lower_bound(gone, *x, {}, &std::pair<float, float>::first);
+        if (it != gone.end()) *x -= it->second;  // always: its own cluster is one of them
+    }
 }
 
-std::optional<bool> directionOf(std::span<const CaretStop> row, std::size_t from, std::size_t to) {
-    if (row.empty() || !knowsDirection(row)) return false;
-    const std::size_t first = indexAt(row, from), end = indexAt(row, to);
-    for (const bool all : {false, true}) {
-        std::optional<bool> found;
-        for (std::size_t i = first; i < end; ++i) {
-            if (!all && !shows(row, i)) continue;
-            if (found && *found != row[i].rtl) return std::nullopt;
-            found = row[i].rtl;
-        }
-        if (found) return found;
-    }
-    return std::nullopt;
+std::optional<float> retypedAt(std::span<const CaretStop> row, std::string_view text, ByteSpan removed) {
+    std::vector<std::optional<float>> out;
+    retypedAt(row, text, {&removed, 1}, out);
+    return out.front();
+}
+
+bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<float> retyped, bool side) {
+    if (!retyped || row.size() < 2 || !knowsDirection(row)) return side;
+    const std::size_t i = indexAt(row, byte);
+    if (i == 0 || i + 1 == row.size()) return i > 0;  // one edge there: the neighbour's
+    // Kerning can move the text a little. Where neither side is near, the rest of the line was ordered anew.
+    const float after = std::abs(beforeOf(row[i]) - *retyped), start = std::abs(row[i].x - *retyped);
+    if (after == start || std::min(after, start) > 0.25f * std::abs(row[i].x - beforeOf(row[i]))) return side;
+    return after < start;
 }
 
 }  // namespace wb::detail

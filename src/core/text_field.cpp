@@ -673,14 +673,15 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind, bool compos
         return false;
     }
     const std::string_view insert = gated;
-    const std::optional<bool> removed = insert.empty() ? detail::directionOf(stops(), a, b) : std::nullopt;
+    const std::optional<float> retyped =
+        insert.empty() && mixed() ? detail::retypedAt(stops(), text_, {a, b}) : std::nullopt;
     pushUndo(kind, form.before);
     form.accept();
     text_.replace(a, b - a, insert);
     ++textRevision_;
     caret_ = anchor_ = snapForward(a + insert.size());
     // With the text typed, where the direction changes after it.
-    caretAfter_ = !insert.empty() || detail::sideAfterRemoval(stops(), caret_, removed, caretAfter_);
+    caretAfter_ = !insert.empty() || detail::sideAfterRemoval(stops(), caret_, retyped, caretAfter_);
     lastEdit_ = kind;
     ensureCaretVisible();
     restartBlink();
@@ -977,14 +978,15 @@ bool TextField::handleKey(const KeyEvent& k) {
             // The deleted range becomes the selection only inside the edit, so undo restores the
             // caret where it was.
             const std::size_t from = caret_;
-            const std::optional<bool> removed = detail::directionOf(s, std::min(from, to), std::max(from, to));
+            const std::optional<float> retyped =
+                mixed() ? detail::retypedAt(s, text_, {std::min(from, to), std::max(from, to)}) : std::nullopt;
             pushUndo(EditKind::Other);
             text_.erase(std::min(from, to), std::max(from, to) - std::min(from, to));
             ++textRevision_;
             // The erase may join the clusters on either side (a vowel jamo after a leading
             // consonant), so the old offset need not be a stop any more.
             caret_ = anchor_ = snapBack(std::min(from, to));
-            caretAfter_ = detail::sideAfterRemoval(stops(), caret_, removed, caretAfter_);
+            caretAfter_ = detail::sideAfterRemoval(stops(), caret_, retyped, caretAfter_);
             lastEdit_ = EditKind::Other;
             ensureCaretVisible();
             restartBlink();

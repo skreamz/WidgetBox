@@ -7,7 +7,8 @@
 // go by where its clusters are; in another, and where the provider does not say (CaretStop::before is
 // NaN), the text's order is the order on screen.
 // None allocates (selectionBoxes: only in the vector it is given), and each takes time linear in the
-// row (selectionBoxes: and sorts its boxes when they are not in order already).
+// row (selectionBoxes: and sorts its boxes when they are not in order already; retypedAt allocates, and
+// sorts what is removed).
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -68,14 +69,18 @@ void selectionBoxes(std::span<const CaretStop> row, std::size_t from, std::size_
 CaretPlace selectionEdge(std::span<const CaretStop> row, std::size_t from, std::size_t to, bool right,
                          Mixed mixed = {});
 
-// The caret after a removal. `removed` is the text's direction, from the row before it: directionOf. A
-// neighbour of the gap at `byte` that alone reads the same way takes the caret (true: the one before
-// it), so that typing goes on where the text was; else it keeps `side`. The answer is a
-// CaretPlace::after. `row` is the row after the removal.
-bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<bool> removed, bool side);
+// Where the text of each of the `removed` byte ranges would show if it were typed again after all of them are
+// gone: the left edge of its first letter, without what else was removed to the left of it. nullopt: nothing in
+// the range shows, or it has letters of both directions. `removed` is sorted, `row` the row before the
+// removal, and its bytes count in `text`. Replaces `out`.
+using ByteSpan = std::pair<std::size_t, std::size_t>;
+void retypedAt(std::span<const CaretStop> row, std::string_view text, std::span<const ByteSpan> removed,
+               std::vector<std::optional<float>>& out);
+std::optional<float> retypedAt(std::span<const CaretStop> row, std::string_view text, ByteSpan removed);
 
-// Whether the clusters from byte `from` to byte `to` read right to left. nullopt: some do and some do not.
-// Those without width count only when there are no others.
-std::optional<bool> directionOf(std::span<const CaretStop> row, std::size_t from, std::size_t to);
+// The caret after a removal. When one of the two sides of the gap at `byte` is where the removed text would
+// show, typed again (`retyped`: retypedAt), the caret stands there, so that typing goes on where the text was;
+// else it keeps `side`. The answer is a CaretPlace::after. `row` is the row after the removal.
+bool sideAfterRemoval(std::span<const CaretStop> row, std::size_t byte, std::optional<float> retyped, bool side);
 
 }  // namespace wb::detail

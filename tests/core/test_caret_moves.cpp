@@ -375,19 +375,32 @@ TEST_CASE("caret moves: rows cut anywhere out of random lines") {
 }
 
 TEST_CASE("caret moves: the side after a removal") {
-    using wb::detail::directionOf;
+    using wb::detail::ByteSpan;
+    using wb::detail::retypedAt;
     using wb::detail::sideAfterRemoval;
-    const std::string text = bidiText("abCD");
+    const std::string text = bidiText("abCD");  // shown as "abDC"
     const std::vector<CaretStop> row = stopsOf(text, TextDirection::LeftToRight);
-    CHECK(directionOf(row, 0, 2) == std::optional<bool>{false});
-    CHECK(directionOf(row, 2, 6) == std::optional<bool>{true});
-    CHECK_FALSE(directionOf(row, 1, 4).has_value());
+    CHECK(retypedAt(row, text, {0, 2}) == std::optional<float>{0.f});
+    CHECK(retypedAt(row, text, {1, 2}) == std::optional<float>{row[1].x});
+    CHECK(retypedAt(row, text, {2, 6}) == std::optional<float>{row[2].before});  // C, with D gone too
+    CHECK_FALSE(retypedAt(row, text, {1, 4}).has_value());
+    CHECK_FALSE(retypedAt(row, text, {1, 1}).has_value());
+    // What is removed elsewhere on the row counts too.
+    std::vector<std::optional<float>> all;
+    const std::vector<ByteSpan> two{{0, 1}, {2, 4}};
+    retypedAt(row, text, two, all);
+    REQUIRE(all.size() == 2);
+    CHECK(all[0] == std::optional<float>{0.f});
+    REQUIRE(all[1]);
+    CHECK(*all[1] == doctest::Approx(row[2].x - 2 * (row[1].x - row[0].x)));
     for (const bool side : {false, true}) {
-        CHECK(sideAfterRemoval(row, 2, false, side));
-        CHECK_FALSE(sideAfterRemoval(row, 2, true, side));
+        CHECK(sideAfterRemoval(row, 2, row[2].before, side));
+        CHECK_FALSE(sideAfterRemoval(row, 2, row[2].x, side));
         CHECK(sideAfterRemoval(row, 2, std::nullopt, side) == side);
-        CHECK(sideAfterRemoval(row, 1, false, side) == side);  // both read that way
-        CHECK(sideAfterRemoval(row, 1, true, side) == side);   // neither does
+        CHECK(sideAfterRemoval(row, 2, (row[2].x + row[2].before) / 2, side) == side);  // neither
+        CHECK(sideAfterRemoval(row, 1, row[1].x, side) == side);                       // one place
+        CHECK(sideAfterRemoval(row, 6, 0.f, side));
+        CHECK_FALSE(sideAfterRemoval(row, 0, 0.f, side));
     }
 }
 

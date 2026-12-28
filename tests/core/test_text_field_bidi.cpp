@@ -307,6 +307,26 @@ TEST_CASE("TextField bidi: after a removal the caret stands where the text was")
         f.type("y");
         CHECK(f.tf.text() == bidiText("ABCDEyfg"));
     }
+    SUBCASE("a letter before a digit that then belongs to the word before it") {
+        BidiFix f("Aa1");  // shown as "Aa1", without the a as "1A"
+        f.tf.setTextDirection(TextDirection::LeftToRight);
+        f.click(2);
+        f.key(Key::Backspace);
+        CHECK(f.tf.text() == bidiText("A1"));
+        CHECK(f.caretCell() == 1);
+        undo(f, "Aa1", 2);
+        f.type("y");
+        CHECK(f.tf.text() == bidiText("Ay1"));
+        CHECK(f.caretCell() == 2);
+    }
+    SUBCASE("the same with more after the digits") {
+        BidiFix f("ABa12 b");  // shown as "BAa12 b", without the a as "12BA b"
+        f.tf.setTextDirection(TextDirection::LeftToRight);
+        f.click(3);
+        f.key(Key::Backspace);
+        CHECK(f.tf.text() == bidiText("AB12 b"));
+        CHECK(f.caretCell() == 2);
+    }
     SUBCASE("a letter selected with Shift, by Backspace, Delete and Cut") {
         for (const int how : {0, 1, 2, 3}) {
             CAPTURE(how);
@@ -337,9 +357,9 @@ TEST_CASE("TextField bidi: after a removal the caret stands where the text was")
 
 TEST_CASE("TextField bidi: typing after a removal shows where the caret stood") {
     std::mt19937 rng(26);
-    constexpr std::string_view kLetters = "abcdABCD  ";
-    int turned = 0;
-    for (int round = 0; round < 1500; ++round) {
+    constexpr std::string_view kLetters = "abcdABCD12  ";
+    int turned = 0, digits = 0;
+    for (int round = 0; round < 2500; ++round) {
         std::string s;
         for (std::size_t i = 3 + rng() % 9; i > 0; --i) s += kLetters[rng() % kLetters.size()];
         CAPTURE(s);
@@ -366,13 +386,14 @@ TEST_CASE("TextField bidi: typing after a removal shows where the caret stood") 
         if (gone.empty()) gone = before.substr(back ? f.tf.caret() : at, before.size() - after.size());
         const bool latin = gone.find_first_of("abcd") != std::string::npos;
         const bool hebrew = gone.find('\xD7') != std::string::npos;
-        if (latin == hebrew) continue;  // blanks alone, or both
+        const bool digit = gone.size() == 1 && gone.find_first_of("12") != std::string::npos;
+        if (latin == hebrew && !digit) continue;  // blanks alone, or both
         const std::vector<wb::CaretStop> row = stopsNow();
         const std::size_t byte = f.tf.caret();
         const auto stop = std::ranges::find(row, byte, &wb::CaretStop::byte);
         REQUIRE(stop != row.end());
         const float caret = f.caretX();
-        f.type(latin ? "y" : "Y");
+        f.type(digit ? std::string_view(gone) : latin ? "y" : "Y");
         const std::vector<wb::CaretStop> typed = stopsNow();
         const auto t = std::ranges::find(typed, byte, &wb::CaretStop::byte);
         REQUIRE(t + 1 < typed.end());
@@ -380,9 +401,10 @@ TEST_CASE("TextField bidi: typing after a removal shows where the caret stood") 
         // Beside a blank its own place can move with the letter typed: then neither side is right.
         const auto here = [&](float x) { return std::fabs(x - left) < 0.01f; };
         if (here(stop->x) || here(stop->before)) CHECK(here(caret));
-        if (std::fabs(stop->x - stop->before) > 1) ++turned;
+        if (std::fabs(stop->x - stop->before) > 1) ++(digit ? digits : turned);
     }
-    CHECK(turned > 100);
+    CHECK(turned > 200);
+    CHECK(digits > 20);
 }
 
 TEST_CASE("TextField bidi: Backspace leaves the caret with the text it deletes from") {
