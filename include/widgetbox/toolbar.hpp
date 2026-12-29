@@ -275,6 +275,7 @@ private:
     std::vector<Widget*> overflowItems_;  ///< as of the last arrange
     bool overflowNeeded_ = false;         ///< the last arrange hid items
     bool fromRight_ = false;              ///< laid out from right to left by the last arrange
+    Vec2 menuAt_;                         ///< the window point a vertical bar's menu was last opened at
     bool menuStale_ = false;              ///< the open menu is to be moved by afterLayout()
 };
 

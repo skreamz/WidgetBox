@@ -238,11 +238,14 @@ void TabBar::arrange(Rect r) {
     fromRight_ = right;
     layoutTabs();
     if (turned || startMoved) followStart();
-    if (turned && menu_ && menu_->isOpen()) requestAfterLayout();  // moves it to the button
+    // An open menu goes along with its button, which hangs from the window's right edge right to left.
+    if (menu_ && menu_->isOpen() && (turned || (right && overflowMenuPoint() != menuAt_))) requestAfterLayout();
 }
 
 void TabBar::afterLayout() {
-    if (menu_ && menu_->isOpen() && overflowing_) menu_->openAt(*this, overflowMenuPoint());
+    if (!menu_ || !menu_->isOpen()) return;
+    menuAt_ = overflowMenuPoint();
+    menu_->openAt(*this, menuAt_);  // moves it
 }
 
 // The strip hangs from its starting side. When that side changed or moved, other tabs are under a pointer
@@ -816,13 +819,16 @@ void TabBar::openOverflowMenu() {
         });
         menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
     }
-    menu_->showAt(*this, overflowMenuPoint());
+    menuAt_ = overflowMenuPoint();
+    menu_->showAt(*this, menuAt_);
 }
 
 // The button's lower corner at the strip's end: the menu opens onwards from it, or back from it at the
-// window's edge.
+// window's edge. When the tabs fit, a menu that is still open stays at the bar's end.
 Vec2 TabBar::overflowMenuPoint() const {
-    const Rect o = overflowRect();
+    const Rect b = bounds();
+    const Rect o = overflowing_ ? overflowRect()
+                                : placed({b.x + b.w, b.y, 0, std::max(0.f, b.h - positiveOr0(style().borderWidth))});
     return mapToWindow({fromRight() ? o.x : o.x + o.w, o.y + o.h});
 }
 

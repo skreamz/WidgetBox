@@ -500,6 +500,60 @@ TEST_CASE("tabs mirror: an open overflow menu follows its button when the direct
     }
 }
 
+TEST_CASE("tabs mirror: an open overflow menu goes along when a resized window moves its button") {
+    const auto narrow = [](Tabs& f) {  // a bar of 180 at the side where the layout starts
+        f.bar.layout().preferred.w = 180;
+        f.bar.layout().crossAlign = wb::Align::Start;
+        f.bar.invalidateLayout();
+        f.ctx.update(0);
+    };
+    const auto open = [](Tabs& f) {
+        const Rect b = f.bar.bounds();
+        f.click(f.at(f.right() ? b.x + 12 : b.x + b.w - 12));
+        REQUIRE(f.bar.overflowMenu());
+        REQUIRE(f.bar.overflowMenu()->isOpen());
+    };
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Tabs f(d, {.titles = titles(12), .window = {900, 500}});
+        narrow(f);
+        open(f);
+        const wb::Menu& menu = *f.bar.overflowMenu();
+        for (int i = 0; i < 3; ++i) f.key(Key::Down);
+        const wb::Widget* const marked = f.win.focusedWidget();
+        REQUIRE(dynamic_cast<const wb::MenuItem*>(marked));
+        for (const float w : {700.f, 1000.f, 431.5f, 250.f, 900.f}) {
+            CAPTURE(w);
+            f.win.resize({w, 500});
+            f.ctx.update(0);
+            Tabs fresh(d, {.titles = titles(12), .window = {w, 500}});
+            narrow(fresh);
+            open(fresh);
+            CHECK(menu.isOpen());
+            CHECK_MESSAGE(near(menu.bounds(), fresh.bar.overflowMenu()->bounds()),
+                          show(menu.bounds()) << ", not " << show(fresh.bar.overflowMenu()->bounds()));
+            CHECK(f.win.focusedWidget() == marked);
+        }
+        // Moved by something else than the window: a margin.
+        f.bar.layout().margin.left = 60;
+        f.bar.invalidateLayout();
+        f.ctx.update(0);
+        const Rect m = menu.bounds(), b = f.bar.bounds();
+        CHECK((d == kRtl ? b.x + b.w : b.x) == Approx(d == kRtl ? 840 : 60));
+        if (d == kRtl) CHECK(m.x + m.w == Approx(b.x));
+        else CHECK(m.x == Approx(180));  // it stays, as ever left to right
+        // All tabs fit again: the menu stays at the bar's end.
+        while (f.bar.count() > 2) f.bar.removeTab(2);
+        f.win.resize({800, 500});
+        f.ctx.update(0);
+        CHECK_FALSE(f.bar.overflowing());
+        CHECK(menu.isOpen());
+        if (d == kRtl) CHECK(menu.bounds().x + menu.bounds().w == Approx(f.bar.bounds().x));
+        CHECK(menu.bounds().y == Approx(m.y));
+        CHECK(f.win.focusedWidget() == marked);
+    }
+}
+
 // --- keys and shoulders ---
 
 TEST_CASE("tabs mirror: Left goes to the next tab and Home to the first") {
@@ -796,14 +850,18 @@ TEST_CASE("tabs mirror: switching while a tab is dragged keeps it under the poin
                 const Rect gap = f.bar.tabRect(*tab);
                 const Rect held = *f.drawn(kHeld);
                 CHECK(std::abs(gap.center().x - held.center().x) <= gap.w);
+                // How many tabs stand before the gap.
+                const auto place = [&] {
+                    std::size_t n = 0;
+                    for (std::size_t i = 0; i < count; ++i)
+                        n += i != *tab && (f.right() ? f.start(i) > f.start(*tab) + 1 : f.start(i) < f.start(*tab) - 1);
+                    return n;
+                };
                 // A small move changes the gap by one tab at most, and the drop goes to the gap.
+                const std::size_t turned = place();
                 f.pointer(PointerAction::Move, f.at(x + 2));
-                CHECK(std::abs(f.bar.tabRect(*tab).center().x - gap.center().x) <= 200);
-                // As many tabs stand before the gap as before the dropped tab.
-                const bool right = f.right();
-                std::size_t before = 0;
-                for (std::size_t i = 0; i < count; ++i)
-                    before += i != *tab && (right ? f.start(i) > f.start(*tab) + 1 : f.start(i) < f.start(*tab) - 1);
+                const std::size_t before = place();
+                CHECK(std::max(turned, before) - std::min(turned, before) <= 1);
                 const std::string title = f.bar.tab(*tab).text;
                 f.pointer(PointerAction::Up, f.at(x + 2));
                 CHECK(f.bar.tab(before).text == title);
@@ -931,7 +989,7 @@ TEST_CASE("tabs mirror: a bar turned round before its next layout still answers 
 
 namespace {
 
-// A toolbar of buttons with icons, texts or both, separators and a text field's place.
+// A toolbar of buttons with icons, texts or both, and separators.
 struct Tools : Base {
     wb::Toolbar& bar;
     std::vector<std::string> ran;
@@ -1090,6 +1148,47 @@ TEST_CASE("toolbar mirror: in a vertical bar Up and Down stay, and its menu open
         CHECK(f.bar.overflowMenu()->isOpen());
         const Rect m2 = f.bar.overflowMenu()->bounds(), b2 = more->bounds();
         CHECK((d == kRtl ? m2.x : m2.x + m2.w) == Approx(d == kRtl ? b2.x + b2.w : b2.x));
+    }
+}
+
+TEST_CASE("toolbar mirror: a vertical bar's open menu goes along when a resized window moves its button") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Tools f(d, Orientation::Vertical, {500, 200});
+        REQUIRE(f.bar.overflowButton());
+        f.bar.overflowButton()->focus();
+        f.key(Key::Enter);
+        REQUIRE(f.bar.overflowMenu());
+        const wb::Menu& menu = *f.bar.overflowMenu();
+        f.key(Key::Down);
+        const auto* const marked = dynamic_cast<const wb::MenuItem*>(f.win.focusedWidget());
+        REQUIRE(marked);
+        for (const float w : {400.f, 700.f, 431.5f, 500.f}) {
+            CAPTURE(w);
+            f.win.resize({w, 200});
+            f.ctx.update(0);
+            Tools fresh(d, Orientation::Vertical, {w, 200});
+            fresh.click(fresh.bar.overflowButton()->bounds().center());
+            REQUIRE(fresh.bar.overflowMenu());
+            CHECK(menu.isOpen());
+            CHECK_MESSAGE(near(menu.bounds(), fresh.bar.overflowMenu()->bounds()),
+                          show(menu.bounds()) << ", not " << show(fresh.bar.overflowMenu()->bounds()));
+            CHECK(f.win.focusedWidget() == marked);
+        }
+        // A wider item moves the button's end corner; left to right the menu stays, as ever.
+        const float was = menu.bounds().x;
+        auto* first = dynamic_cast<wb::ToolButton*>(f.bar.children()[0].get());
+        REQUIRE(first);
+        first->layout().minSize.w = 160;
+        first->invalidateLayout();
+        f.ctx.update(0);
+        const Rect b = f.bar.overflowButton()->bounds(), m = menu.bounds();
+        CHECK(b.w >= 160);
+        if (d == kRtl) CHECK(m.x + m.w == Approx(b.x));
+        else CHECK(m.x == Approx(was));
+        CHECK(f.win.focusedWidget() == marked);
+        f.key(Key::Enter);
+        CHECK(f.ran == std::vector<std::string>{marked->text()});
     }
 }
 

@@ -219,7 +219,8 @@ protected:
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     void hoverWithinChanged(bool inside) override;
     void windowChanged(Window* old) override;
-    /// Moves an open overflow menu to its button after the layout's direction changed.
+    /// Moves an open overflow menu to its button after the layout's direction changed, or after the
+    /// button moved in a right-to-left layout.
     void afterLayout() override;
 
 private:
@@ -334,6 +335,7 @@ private:
     bool hoverClose_ = false, hoverOverflow_ = false;
     Menu* menu_ = nullptr;
     ScopedConnection menuGone_, menuFill_;
+    Vec2 menuAt_;  ///< the window point the menu was last opened at
     Context* timerCtx_ = nullptr;
     TimerId timer_{};
     double lastStep_ = 0;

@@ -432,7 +432,9 @@ void Toolbar::arrange(Rect r) {
     const bool last = overflow_ && !children().empty() && children().back().get() == overflow_;
     if (needed != shown || (needed && !last) || (needed && overflowFocusHidden())) requestAfterLayout();
     overflowNeeded_ = needed;
-    if (right != fromRight_ && !horizontal && menu_ && menu_->isOpen()) {
+    // Right to left the button hangs from the window's right edge: an open menu beside it goes along.
+    if (!horizontal && needed && shown && menu_ && menu_->isOpen() &&
+        (right != fromRight_ || (right && besideOverflow() != menuAt_))) {
         menuStale_ = true;
         requestAfterLayout();
     }
@@ -440,9 +442,10 @@ void Toolbar::arrange(Rect r) {
 }
 
 void Toolbar::afterLayout() {
-    // A menu open beside a vertical toolbar's button goes to its other side when the direction changed.
-    if (std::exchange(menuStale_, false) && overflow_ && menu_ && menu_->isOpen())
-        menu_->openAt(*overflow_, besideOverflow());
+    if (std::exchange(menuStale_, false) && overflow_ && menu_ && menu_->isOpen()) {
+        menuAt_ = besideOverflow();
+        menu_->openAt(*overflow_, menuAt_);  // moves it
+    }
     if (!overflowNeeded_) {
         if (!overflow_ || !overflow_->visible()) return;
         ToolbarOverflow* more = overflow_;
@@ -515,7 +518,8 @@ void Toolbar::openOverflowMenu(bool fromKeyboard) {
     if (orientation_ == Orientation::Horizontal) {
         menu_->showBelow(*more, fromKeyboard);
     } else {
-        menu_->showAt(*more, besideOverflow(), fromKeyboard);
+        menuAt_ = besideOverflow();
+        menu_->showAt(*more, menuAt_, fromKeyboard);
     }
 }
 
