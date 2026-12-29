@@ -42,9 +42,9 @@ enum class ScrollbarGutter : std::uint8_t {
     Auto,     ///< room on a scrolling axis only while its content overflows
     /// room on every scrolling axis, always, so nothing shifts when content starts to overflow
     Stable,
-    /// as Stable, and the same room on the opposite edge too (the left for the vertical bar, the
-    /// top for the horizontal one), so the content stays centred: CSS's `scrollbar-gutter: stable
-    /// both-edges`. The bar sits in the trailing room.
+    /// as Stable, and the same room on the opposite edge too (the side where the layout starts for the
+    /// vertical bar, the top for the horizontal one), so the content stays centred: CSS's
+    /// `scrollbar-gutter: stable both-edges`. The bar sits in the trailing room.
     StableBothEdges,
 };
 
@@ -62,11 +62,18 @@ struct ScrollAnimation {
 /// A scrolling viewport. Its children are laid out as a Column (setSpacing) in a content box as
 /// wide and tall as their measure on each scrollable axis (at least the viewport), and as the
 /// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter.
-/// They are offset by -scrollOffset() and clipped to the bounds. Its measure is the content's
+/// They are moved by scrollOffset() toward the start and clipped to the bounds. Its measure is the content's
 /// (plus a gutter's room), clamped to the available size, so it shrinks or stretches like any
 /// child. It is hit-test visible. typeName "ScrollArea", parts "thumb",
 /// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default)
 /// and "refresh" (the pull-to-refresh indicator, below).
+///
+/// Across, everything counts from the side where the layout starts (Widget::layoutDirection): the
+/// left, or the right in a right-to-left layout. scrollOffset().x == 0 shows the content's start
+/// there, a growing offset shows what follows, and overscroll() is negative past the start. In a
+/// right-to-left layout the vertical bar, with its gutter, is at the left and the horizontal bar's
+/// thumb starts at the right. Wheel, fingers, bars, arrow keys and D-pad go the way they point in
+/// both layouts. A resize and a change of the direction keep the offset, and so the start edge.
 ///
 /// Input (only along the scrollable axes, see setDirections):
 /// - Wheel: kWheelStep units per notch. The event is consumed only when the offset changed, so a
@@ -91,7 +98,7 @@ struct ScrollAnimation {
 ///   only when the offset changed.
 /// - Focus moved by keyboard or gamepad calls Widget::scrollIntoView, which reveals the focused
 ///   widget here: the least scroll that brings its rect inside the viewport, aligning its top
-///   (left) edge when it is larger than the viewport.
+///   (starting) edge when it is larger than the viewport.
 ///
 /// - Keyboard scrolling (setKeyboardScroll): under Auto a ScrollArea is focusable, so a Tab stop
 ///   and focused by a mouse or pen press that reaches it, when at its last arrange a scrolling
@@ -272,7 +279,8 @@ public:
     bool scrollsHorizontally() const { return horizontal_; }
     bool scrollsVertically() const { return vertical_; }
 
-    /// Layout units, inside [0, content - viewport] per axis (0 on an axis that does not scroll).
+    /// Layout units, inside [0, content - viewport] per axis (0 on an axis that does not scroll). x
+    /// counts from the side where the layout starts: the left, or the right in a right-to-left layout.
     Vec2 scrollOffset() const { return offset_; }
     /// Applied at the next layout, clamped against the content as it is then (so content added
     /// in the same frame counts). Until then scrollOffset() shows it clamped against the last
@@ -287,9 +295,10 @@ public:
     /// (height) is the content box's on an axis that does not scroll, and its minimum on one that
     /// does; the scroll range is contentSize() minus it, and reveals place their target inside it.
     Size contentViewportSize() const;
-    /// The content viewport as a rect in window layout units, as of the last layout: the bounds'
-    /// origin moved past a StableBothEdges gutter's leading room (none under the other
-    /// gutters), and contentViewportSize(). The content is placed from its origin.
+    /// The content viewport as a rect in window layout units, as of the last layout: the bounds
+    /// without the room of a gutter, contentViewportSize() large. The vertical bar's room is at the
+    /// right, or at the left in a right-to-left layout, and under StableBothEdges at both sides. The
+    /// content is placed from its top and from the side where the layout starts.
     Rect contentViewport() const;
 
     /// Room for the scrollbars beside the content (default Overlay: none, the bars are drawn over
@@ -350,6 +359,12 @@ protected:
     /// Overscroll::Bounce, less the pull-to-refresh room's height on y. A subclass that places its content (translatesOnScroll() false) and
     /// maps points through the offset reads this.
     Vec2 placementOffset() const;
+    /// Where the content stands now, in window layout units, contentSize() large: the content viewport
+    /// (contentViewport) moved by placementOffset(), overscroll and the pull-to-refresh room included.
+    /// Left to right its left edge is the content viewport's less placementOffset().x; in a
+    /// right-to-left layout its right edge is the content viewport's plus placementOffset().x. A
+    /// subclass places its content, and turns points into places in it, by this box.
+    Rect contentBox() const;
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
@@ -377,9 +392,10 @@ protected:
     /// arrange use it; the content box is at least the viewport. Default: the Column's measure.
     /// It runs inside measure and arrange, so it must run no user code.
     virtual Size measureContent(Size available) { return BoxLayout::measure(available); }
-    /// Places the content in contentBox (window layout units: the viewport's top-left minus the
-    /// offset, contentSize() large). Default: the Column's arrange. The viewport bounds are
-    /// restored after it. It runs inside arrange and on scrolls, so it must run no user code.
+    /// Places the content in contentBox (window layout units: contentBox() now). A right-to-left
+    /// layout is worked out inside that box: the box itself has its place already. Default: the
+    /// Column's arrange. The viewport bounds are restored after it. It runs inside arrange and on
+    /// scrolls, so it must run no user code.
     virtual void placeContent(Rect contentBox) { BoxLayout::arrange(contentBox); }
     /// True (default): an offset change moves the placed children (translateChildren). False:
     /// every offset change, whatever made it (wheel, keys, a fling, a thumb drag, a reveal,
@@ -470,6 +486,15 @@ private:
     /// Bends a running scroll animation toward `target`: it goes on from where it is now, and
     /// lands there at the time it would have.
     void bendScrollAnimation(Vec2 target);
+    /// Whether the last arrange laid the content out from the right. Input that comes between a change
+    /// of the direction and the next layout still goes by what shows.
+    bool fromRight() const;
+    /// A movement in the window as a change of the offset's direction, or the other way round: x
+    /// negated when fromRight().
+    Vec2 turned(Vec2 move) const;
+    /// In an arrange that changes fromRight(), before it does: a pan and a drag of the horizontal
+    /// thumb go on from the offset and the pointer's place now.
+    void turnGestures();
     struct Bar {
         Rect track, thumb;
         float range = 0;  ///< content - viewport
@@ -579,6 +604,7 @@ private:
     ScrollbarGutter gutter_ = ScrollbarGutter::Overlay;
     Vec2 room_{};  ///< the last arrange's Fit::room (both edges' under StableBothEdges)
     Vec2 lead_{};  ///< the last arrange's room on the leading edges (StableBothEdges: half of room_)
+    bool fromRight_ = false;  ///< the last arrange's direction (fromRight())
     bool arranged_ = false;
     KeyboardScroll keyboardScroll_ = KeyboardScroll::Auto;
     bool overflows_ = false;  ///< computed in arrange
@@ -597,6 +623,7 @@ private:
     bool motionNoted_ = false;
     PointerType panType_ = PointerType::Touch;
     std::uint64_t panId_ = 0;
+    Vec2 panAt_{};  ///< where the panning finger was last
     /// The pointer dragging a thumb, if any.
     int dragAxis_ = -1;
     PointerType dragType_ = PointerType::Mouse;

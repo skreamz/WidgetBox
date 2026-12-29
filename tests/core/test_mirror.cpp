@@ -70,7 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"ScrollArea", 4},
     {"Menu", 5},         {"MenuBar", 5},      {"MenuBarItem", 5},  {"MenuItem", 5},
     {"Popup", 5},
     {"ComboBox", 6},     {"DragLabel", 6},    {"Dropdown", 6},     {"NumberField", 6},
@@ -552,6 +551,49 @@ MIRROR_CASE(canvas, "a canvas that is asked to", "Canvas") {
     band.layout().anchors = {0.5f, 0.5f, 1, 1};
     band.layout().offsets = {20, 0, -40, -10};
     s.check("anchors and offsets");
+}
+
+MIRROR_CASE(scrolling, "a scroll area", "ScrollArea") {
+    s.ctx.setGestureSettings({.overscroll = wb::Overscroll::Off});
+    // Both ways, in a gutter of its own at one side.
+    auto& area = s.col.add<wb::ScrollArea>().setDirections(true, true).setSpacing(4);
+    area.setScrollbarGutter(wb::ScrollbarGutter::Auto).setKeyboardScroll(wb::KeyboardScroll::Always);
+    area.layout().preferred = wb::Size{260, 120};
+    area.layout().crossAlign = wb::Align::Start;
+    area.layout().margin = {12, 4, 0, 4};
+    auto& row = area.add<wb::Row>().setSpacing(6);
+    for (int i = 0; i < 9; ++i) box(row, i % 2 == 0 ? 50.f : 90.f, i % 2 == 0 ? 40.f : 60.f);
+    box(area, 120, 300);
+    area.add<wb::Label>("under the row").layout().crossAlign = wb::Align::Start;
+    // Down only, with the room at both sides.
+    auto& list = s.col.add<wb::ScrollArea>().setScrollbarGutter(wb::ScrollbarGutter::StableBothEdges);
+    list.layout().preferred = wb::Size{180, 90};
+    list.layout().crossAlign = wb::Align::Start;
+    for (int i = 0; i < 5; ++i) box(list, 40.f + 20.f * static_cast<float>(i), 30);
+    const auto offsets = [&] {
+        const auto text = [](float v) { return std::to_string(std::lround(v * 10)); };
+        return text(area.scrollOffset().x) + " " + text(area.scrollOffset().y) + " " + text(list.scrollOffset().y);
+    };
+    s.check("at the start");
+    area.setScrollOffset({150, 40});
+    list.setScrollOffset({0, 20});
+    s.check("scrolled");
+    const wb::Rect a = area.bounds();
+    s.probe("the content", {a.center()}, offsets);
+    s.probe("the bar below", {{a.x + 90, a.y + a.h - 5}, {a.x + a.w - 30, a.y + a.h - 5}}, offsets);
+    s.probe("the bar beside", {{a.x + a.w - 5, a.y + 30}, {a.x + a.w - 5, a.y + 90}}, offsets);
+    s.drag(a.center(), a.center() + wb::Vec2{-60, -10}, wb::PointerType::Touch);
+    s.same("after a pan", offsets());
+    area.focus();
+    for (const wb::Key k : {wb::Key::Right, wb::Key::Right, wb::Key::Left, wb::Key::Down, wb::Key::PageDown}) {
+        s.key(k);
+        s.same("after a key", offsets());
+    }
+    s.pad(wb::GamepadButton::DPadRight);
+    s.same("after the D-pad", offsets());
+    s.check("after input");
+    area.scrollToChild(*row.children()[8]);
+    s.check("the last box revealed");
 }
 
 MIRROR_CASE(splitter, "a splitter", "Splitter") {

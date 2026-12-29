@@ -11,6 +11,7 @@
 #include "widgetbox/painter.hpp"
 #include "widgetbox/transform.hpp"
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "scroll_motion_hook.hpp"
 #include "skin_paint.hpp"
 #include "velocity.hpp"
@@ -75,14 +76,20 @@ Rect ScrollArea::contentViewport() const {
     const Rect b = bounds();
     const Size cv = contentViewportSize();
     // The last arrange's leading room (half the room under StableBothEdges), with its room.
-    return {b.x + lead_.x, b.y + lead_.y, cv.w, cv.h};
+    return detail::mirrorIf(fromRight(), b, {b.x + lead_.x, b.y + lead_.y, cv.w, cv.h});
 }
+
+bool ScrollArea::fromRight() const { return arranged_ ? fromRight_ : detail::rtl(*this); }
+
+Vec2 ScrollArea::turned(Vec2 move) const { return fromRight() ? Vec2{-move.x, move.y} : move; }
 
 Rect ScrollArea::contentViewportIn(Rect r) {
     const Size cv = contentViewportFor({r.w, r.h});
     const float w = std::max(finiteOr0(r.w), 0.f), h = std::max(finiteOr0(r.h), 0.f);
     const bool both = gutter_ == ScrollbarGutter::StableBothEdges;
-    return {finiteOr0(r.x) + (both ? (w - cv.w) * 0.5f : 0.f), finiteOr0(r.y) + (both ? (h - cv.h) * 0.5f : 0.f), cv.w, cv.h};
+    const float x = finiteOr0(r.x), y = finiteOr0(r.y);
+    return detail::mirrorIf(detail::rtl(*this), {x, y, w, h},
+                            {x + (both ? (w - cv.w) * 0.5f : 0.f), y + (both ? (h - cv.h) * 0.5f : 0.f), cv.w, cv.h});
 }
 
 // The viewport less the room (NaN and infinity kept: the measure's available size).
@@ -323,6 +330,13 @@ Vec2 ScrollArea::placementOffset() const {
     return o;
 }
 
+Rect ScrollArea::contentBox() const {
+    const Rect cv = contentViewport();
+    const Vec2 at = placementOffset();
+    // From the right it hangs by its right edge, where its start is.
+    return {fromRight() ? cv.x + cv.w - content_.w + at.x : cv.x - at.x, cv.y - at.y, content_.w, content_.h};
+}
+
 std::optional<Affine2> ScrollArea::childrenPaintTransform() const {
     if (overscroll_ == Vec2{} || overscrollStyle() != Overscroll::Stretch) return std::nullopt;
     const Rect b = bounds();
@@ -330,7 +344,7 @@ std::optional<Affine2> ScrollArea::childrenPaintTransform() const {
     // A scale about the pulled edge: x' = edge + s * (x - edge).
     if (overscroll_.x != 0 && b.w > 0) {
         m.a = 1 + kStretchRatio * std::abs(overscroll_.x) / b.w;
-        m.tx = (overscroll_.x < 0 ? b.x : b.x + b.w) * (1 - m.a);
+        m.tx = ((overscroll_.x < 0) != fromRight() ? b.x : b.x + b.w) * (1 - m.a);
     }
     if (overscroll_.y != 0 && b.h > 0) {
         m.d = 1 + kStretchRatio * std::abs(overscroll_.y) / b.h;
@@ -585,7 +599,7 @@ bool ScrollArea::moveContent(Vec2 v, Vec2 over, float pull) {
     pull_ = pull;
     if (refreshing_ && pull_ > 0) startTicking();  // the spinner turns while it shows
     if (offsetMoved) requestAfterLayout();  // the scrolled signal
-    const Vec2 delta = before - placementOffset();
+    const Vec2 delta = turned(before - placementOffset());  // as contentBox() moved
     if (delta == Vec2{}) {
         // The content stays where it is (a stretch's overscroll changed, or a bounce traded
         // offset for overscroll): only the paint changes.
@@ -609,19 +623,17 @@ bool ScrollArea::moveContent(Vec2 v, Vec2 over, float pull) {
 bool ScrollArea::autoScroll(Vec2 p, float dt) {
     if (!arranged_ || !(dt > 0) || !std::isfinite(dt) || !std::isfinite(p.x) || !std::isfinite(p.y)) return false;
     const Rect b = bounds();
-    // The signed step along one axis: negative toward the start edge.
-    auto step = [&](float pos, float start, float len) {
+    // The signed step along one axis: negative toward the left or top edge.
+    auto step = [&](float pos, float edge, float len) {
         constexpr float m = kAutoScrollMargin;
-        const float toStart = std::clamp(m - (pos - start), 0.f, m);
-        const float toEnd = std::clamp(m - (start + len - pos), 0.f, m);
-        if (toStart == toEnd) return 0.f;
-        const float depth = std::max(toStart, toEnd);
+        const float before = std::clamp(m - (pos - edge), 0.f, m);
+        const float after = std::clamp(m - (edge + len - pos), 0.f, m);
+        if (before == after) return 0.f;
+        const float depth = std::max(before, after);
         const float d = kAutoScrollMaxSpeed * dt * std::min(1.f, depth / m);
-        return toStart > toEnd ? -d : d;
+        return before > after ? -d : d;
     };
-    Vec2 next = offset_;
-    if (horizontal_) next.x += step(p.x, b.x, b.w);
-    if (vertical_) next.y += step(p.y, b.y, b.h);
+    const Vec2 next = offset_ + turned({horizontal_ ? step(p.x, b.x, b.w) : 0.f, vertical_ ? step(p.y, b.y, b.h) : 0.f});
     if (clampOffset(next) == offset_) return false;
     return userScroll(next);
 }
@@ -659,9 +671,8 @@ Size ScrollArea::measure(Size available) {
 }
 
 void ScrollArea::placeChildren() {
-    const Rect v = bounds(), cv = contentViewport();
-    const Vec2 at = placementOffset();
-    placeContent({cv.x - at.x, cv.y - at.y, content_.w, content_.h});
+    const Rect v = bounds();
+    placeContent(contentBox());
     Widget::arrange(v);  // BoxLayout::arrange (the default placeContent) set the bounds to the content box
 }
 
@@ -676,6 +687,10 @@ void ScrollArea::arrange(Rect r) {
     const Size cv{std::max(r.w - room.x, 0.f), std::max(r.h - room.y, 0.f)};
     content_ = {horizontal_ ? std::max(m.w, cv.w) : cv.w, vertical_ ? std::max(m.h, cv.h) : cv.h};
     Widget::arrange(r);
+    if (const bool right = detail::rtl(*this); right != fromRight_) {
+        if (arranged_) turnGestures();
+        fromRight_ = right;
+    }
     arranged_ = true;
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
     pendingOffset_.reset();
@@ -725,6 +740,21 @@ void ScrollArea::arrange(Rect r) {
     if (offset_ != emitted_) requestAfterLayout();
 }
 
+// What a finger or the pointer does from here counts from where it is now, the other way in x. A
+// fling, a spring and an animation hold offsets and their speeds: they go on as they are.
+void ScrollArea::turnGestures() {
+    if (dragAxis_ == 0) {
+        dragStart_ = dragAt_;
+        dragStartOffset_ = offset_.x;
+    }
+    if (!panning_) return;
+    for (Touch& t : touches_) {
+        if (t.type != panType_ || t.id != panId_) continue;
+        t.startOffset = t.startOffset + turned(t.start - panAt_);
+        t.start = panAt_;
+    }
+}
+
 void ScrollArea::afterLayout() {
     if (offset_ == emitted_) return;
     emitted_ = offset_;
@@ -737,6 +767,7 @@ Vec2 ScrollArea::revealOffset(Rect r, RevealAlign align) const {
     if (!std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.w) || !std::isfinite(r.h))
         return offset_;
     const Rect v = contentViewport();
+    r = detail::mirrorIf(fromRight(), v, r);  // as far from the left as it is from the right
     Vec2 o = offset_;
     if (horizontal_) o.x = detail::revealAxis(o.x, v.x, v.w, r.x, r.w, align);
     if (vertical_) o.y = detail::revealAxis(o.y, v.y, v.h, r.y, r.h, align);
@@ -804,6 +835,8 @@ bool ScrollArea::bar(int axis, Bar& out) const {
         out.track = {v.x + kBarInset, v.y + v.h - kBarInset - kBarThickness, trackLen, kBarThickness};
         out.thumb = {out.track.x + pos, out.track.y, thumbLen, kBarThickness};
     }
+    out.track = detail::mirrorIf(fromRight(), v, out.track);
+    out.thumb = detail::mirrorIf(fromRight(), v, out.thumb);
     return true;
 }
 
@@ -897,11 +930,9 @@ bool ScrollArea::handleEvent(const Event& e) {
     }
     if (auto* s = std::get_if<ScrollEvent>(&e)) {
         if (!std::isfinite(s->delta.x) || !std::isfinite(s->delta.y)) return false;
-        Vec2 next = offset_;
         // +y scrolls the content up (toward its start), +x to the right.
-        if (horizontal_) next.x += s->delta.x * kWheelStep;
-        if (vertical_) next.y -= s->delta.y * kWheelStep;
-        return userScroll(next);
+        return userScroll(offset_ + turned({horizontal_ ? s->delta.x * kWheelStep : 0.f,
+                                            vertical_ ? -s->delta.y * kWheelStep : 0.f}));
     }
     return false;
 }
@@ -909,7 +940,7 @@ bool ScrollArea::handleEvent(const Event& e) {
 bool ScrollArea::lineScroll(Key key, bool plain) {
     if (!plain || !hasInputFocus()) return false;  // from a focused descendant: spatial navigation's
     Vec2 next = offset_;
-    switch (key) {
+    switch (detail::sided(key, fromRight())) {
     case Key::Up: if (!vertical_) return false; next.y -= kLineStep; break;
     case Key::Down: if (!vertical_) return false; next.y += kLineStep; break;
     case Key::Left: if (!horizontal_) return false; next.x -= kLineStep; break;
@@ -1055,7 +1086,8 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 const float page = pageAmount(axis);
                 const float thumbStart = axis ? b.thumb.y : b.thumb.x;
                 Vec2 next = offset_;
-                setAxis(next, axis, axisOf(offset_, axis) + (at < thumbStart ? -page : page));
+                const bool toStart = (at < thumbStart) != (axis == 0 && fromRight());
+                setAxis(next, axis, axisOf(offset_, axis) + (toStart ? -page : page));
                 userScroll(next);
             }
             return true;
@@ -1074,8 +1106,12 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             const float travel = dragAxis_ ? b.track.h - b.thumb.h : b.track.w - b.thumb.w;
             if (!(travel > 0)) return true;
             Vec2 next = offset_;
-            if (dragRebased_) next.y = rebasedDragOffset(p.pos.y, b);
-            else setAxis(next, dragAxis_, dragStartOffset_ + (axisOf(p.pos, dragAxis_) - dragStart_) * b.range / travel);
+            if (dragRebased_) {
+                next.y = rebasedDragOffset(p.pos.y, b);
+            } else {
+                const float moved = axisOf(p.pos, dragAxis_) - dragStart_;
+                setAxis(next, dragAxis_, dragStartOffset_ + (dragAxis_ == 0 && fromRight() ? -moved : moved) * b.range / travel);
+            }
             userScroll(next);
             return true;
         }
@@ -1099,8 +1135,9 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
             panId_ = p.pointerId;
         }
         if (context()) samples_->add(context()->time(), p.pos);
+        panAt_ = p.pos;
         // The offset follows the finger, clamped; past an edge the excess feeds the rubber band.
-        const Vec2 wanted = track->startOffset + (track->start - p.pos);
+        const Vec2 wanted = track->startOffset + turned(track->start - p.pos);
         const Vec2 next = clampOffset(wanted);
         Vec2 over{};
         if (overscrollStyle() != Overscroll::Off) {
@@ -1144,7 +1181,7 @@ bool ScrollArea::handlePointer(const PointerEvent& p) {
                 // Velocity of the content: opposite to the finger's, over the last window (a rest
                 // before lifting slows it; see VelocityTracker). An overscrolled axis springs back
                 // from rest instead.
-                const Vec2 finger = samples_->velocity(context()->time());
+                const Vec2 finger = turned(samples_->velocity(context()->time()));
                 Vec2 v{horizontal_ && overscroll_.x == 0 ? -finger.x : 0.f,
                        vertical_ && overscroll_.y == 0 && pull_ == 0 ? -finger.y : 0.f};
                 const float speed = std::hypot(v.x, v.y);
