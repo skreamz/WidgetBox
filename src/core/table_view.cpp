@@ -566,7 +566,7 @@ void TableBody::rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) con
 void TableBody::placeContent(Rect contentBox) {
     placeColumns(contentViewportSize().w);
     const TableView& t = *table_;
-    t.header_->followDirection();
+    t.header_->followStart();
     ItemView::placeContent(contentBox);
     const float x = scrollOffset().x;
     if (x != lastScrollX_) {

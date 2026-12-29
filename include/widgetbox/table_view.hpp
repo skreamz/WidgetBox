@@ -203,7 +203,7 @@ protected:
 
 private:
     friend class TableView;
-    friend class TableBody;  // followDirection
+    friend class TableBody;  // followStart
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // touchDragPending (the window's touch hold, Layer 4b D2)
     /// @endcond
@@ -233,8 +233,11 @@ private:
     /// A distance to the right as one towards the last column: negated when fromRight().
     float towardsEnd(float dx) const;
     /// From the body's placing: when fromRight() changed, a press, a drag, a swipe or a resize under
-    /// way goes on from what shows now. No user code.
-    void followDirection();
+    /// way goes on from what shows now (a press on a column hidden meanwhile ends); when only the side
+    /// moved that the first column stands at, what the pointer holds stays under it. No user code.
+    void followStart();
+    /// The columns moved by `moved` with the right edge: the press or the resize under way follows.
+    void moveHeld(float moved);
     /// Escape during a press, a column drag or a resize: the press ends with no sort or move, a
     /// resize restores the width it started from (no columnResized). Runs no user code.
     void cancelGesture();
@@ -281,7 +284,8 @@ private:
     TimerId timer_{};
     double lastStep_ = 0;
     std::size_t hoverSection_ = npos, hoverEdge_ = npos;
-    bool fromRight_ = false;  ///< fromRight() at the last followDirection()
+    bool fromRight_ = false;  ///< fromRight() at the last followStart()
+    Rect viewport_;           ///< the body's content viewport then
     struct SectionCache {
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
@@ -560,17 +564,16 @@ private:
 /// arrangeCached), showing a ListModel's rows with one cell per visible column. typeName
 /// "TableView", Role::Generic. The view keeps its model alive.
 ///
-/// Columns (TableColumn) are in display order. The visible ones are laid side by side from the
-/// side where the layout starts (the right one in a right-to-left layout, where TableColumn::align
-/// turns too; indices, widths, saved layouts and the sort do not), each at the width its
-/// ColumnSizing gives (never below its min width): FitContent columns first, then Fixed ones,
-/// then the room left in the body's content viewport (ScrollArea::contentViewportSize: the
-/// viewport less a scrollbar gutter's room, setScrollbarGutter) is shared among the Stretch columns by weight, each at least its
-/// min width, in the header and the rows alike. With no visible Stretch column and
-/// setStretchLastColumn(true) (the default) the last visible column widens to fill that
-/// viewport when the columns are narrower (a Stretch column whose floor is its own width). The
-/// content is at least the viewport's width, and wider columns scroll horizontally with the
-/// header in step.
+/// Columns (TableColumn) are in display order. The visible ones are laid side by side from the side
+/// where the layout starts (the right one in a right-to-left layout, where TableColumn::align turns
+/// too; indices, widths, saved layouts and the sort do not), each at the width its ColumnSizing
+/// gives (never below its min width): FitContent columns first, then Fixed ones, then the room left
+/// in the body's content viewport (ScrollArea::contentViewportSize: the viewport less a scrollbar
+/// gutter's room, setScrollbarGutter) is shared among the Stretch columns by weight, each at least
+/// its min width, in the header and the rows alike. With no visible Stretch column and
+/// setStretchLastColumn(true) (the default) the last visible column widens to fill that viewport
+/// when the columns are narrower (a Stretch column whose floor is its own width). The content is at
+/// least the viewport's width, and wider columns scroll horizontally with the header in step.
 ///
 /// FitContent columns are measured after the rows are bound (the layout's after-layout step,
 /// reading the model: user code), with the last measured width shown until then (`width` before

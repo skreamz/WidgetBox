@@ -145,14 +145,16 @@ void ViewItem::swapCells(std::vector<Cell>& cells) {
     arrangeCells(bounds());
 }
 
+bool ViewItem::cellsFromRight() const { return view_ ? view_->fromRight() : fromRight_; }
+
 Rect ViewItem::cellBox(Rect r, const Cell& c) const {
-    return placed(r, {r.x + finiteOr0(c.x), r.y, positiveOr0(c.w), r.h});
+    return detail::mirrorIf(cellsFromRight(), r, {r.x + finiteOr0(c.x), r.y, positiveOr0(c.w), r.h});
 }
 
 Rect ViewItem::cellInner(Rect r, const Cell& c) const {
     const Rect box = cellBox(r, c);
     const Rect in = box.inset(style().padding);  // left to right
-    return placed(box, {in.x, in.y, std::max(0.f, in.w), std::max(0.f, in.h)});
+    return detail::mirrorIf(cellsFromRight(), box, {in.x, in.y, std::max(0.f, in.w), std::max(0.f, in.h)});
 }
 
 void ViewItem::arrangeCells(Rect r) {
@@ -254,6 +256,9 @@ void ViewItem::paintContent(Painter& p) {
     const Style& s = style();
     if (!cells_.empty()) {
         const Rect b = bounds();
+        const bool right = cellsFromRight();
+        // In a row that reads another way than its view, icons and texts turn as the view does.
+        const Widget& reader = view_ && right != detail::rtl(*this) ? static_cast<const Widget&>(*view_) : *this;
         for (const Cell& c : cells_) {
             if (c.widget) continue;
             const Rect clip = cellBox(b, c);
@@ -264,8 +269,8 @@ void ViewItem::paintContent(Painter& p) {
             if (c.icon) {
                 const float size = ItemView::kIconSize;
                 if (c.icon->texture != TextureId::Invalid) {
-                    const Rect dst = placed(in, {x, in.y + (in.h - size) * 0.5f, size, size});
-                    detail::paintIcon(p, *this, *c.icon, dst, s.foreground);
+                    const Rect dst = detail::mirrorIf(right, in, {x, in.y + (in.h - size) * 0.5f, size, size});
+                    detail::paintIcon(p, reader, *c.icon, dst, s.foreground);
                 }
                 x += size + kIconGap;
                 w = std::max(0.f, in.x + in.w - x);
@@ -274,7 +279,8 @@ void ViewItem::paintContent(Painter& p) {
             opts.maxWidth = w;
             opts.elide = true;
             opts.direction = direction_;
-            detail::paintText(p, *this, c.text, placed(in, {x, in.y, w, in.h}), s.foreground, opts, c.align);
+            detail::paintText(p, reader, s, c.text, detail::mirrorIf(right, in, {x, in.y, w, in.h}), s.foreground, opts,
+                              c.align);
             p.popClip();
         }
         return;

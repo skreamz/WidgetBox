@@ -146,13 +146,16 @@ private:
     /// The current row's ring: current, the view focused, focus visible, a visible ring style.
     bool ringShows() const;
     /// r, worked out left to right inside the row rect `row`, where it stands in the row's layout. All
-    /// that the row draws or places, and all that hits a part of it, goes through here.
+    /// that the row draws or places, and all that hits a part of it, goes through here, but for cells.
     Rect placed(Rect row, Rect r) const;
     /// The content box after the view's leading inset, and the same before it is reflected.
     Rect innerBox(Rect r) const;
     Rect innerFromLeft(Rect r) const;
     /// A tile's content box.
     Rect tileBox(Rect r) const;
+    /// Whether the cells go from the right: as in the view, whose columns they are, also in a row with a
+    /// direction of its own.
+    bool cellsFromRight() const;
     /// Cell i's box in window units for the row rect r, and that box less the padding.
     Rect cellBox(Rect r, const Cell& c) const;
     Rect cellInner(Rect r, const Cell& c) const;

@@ -131,9 +131,10 @@ Size Splitter::measure(Size available) {
 }
 
 void Splitter::arrange(Rect r) {
+    const Rect before = bounds();
     Widget::arrange(r);
     const bool horizontal = orientation_ == Orientation::Horizontal;
-    turn(horizontal && detail::rtl(*this));
+    followStart(horizontal && detail::rtl(*this), before);
     constexpr float inf = std::numeric_limits<float>::infinity();
     const float crossLen = horizontal ? r.h : r.w;
     const Size avail = horizontal ? Size{inf, crossLen} : Size{crossLen, inf};
@@ -287,10 +288,16 @@ void Splitter::arrange(Rect r) {
     currentPane_ = current_ + 1 < n ? panes_[current_] : nullptr;
 }
 
-void Splitter::turn(bool on) {
-    if (on == mirrored_) return;
+void Splitter::followStart(bool on, Rect before) {
+    if (on == mirrored_) {
+        if (drag_) drag_->start -= detail::startMoved(on, before, bounds());  // mainOf() grows to the left
+        return;
+    }
     mirrored_ = on;
-    if (!drag_) return;
+    if (!drag_) {
+        setHover(npos);  // the pointer's next move tells
+        return;
+    }
     // The drag goes on from where the pointer is, keeping how far it is past the handle.
     Drag& d = *drag_;
     const float overshoot = d.a0 + (d.last - d.start) - d.cur;

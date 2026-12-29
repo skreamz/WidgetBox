@@ -88,15 +88,15 @@ namespace wb {
 /// unless setTabStop(true); a pointer press on a handle makes it the current handle without taking
 /// focus (so resizing never blurs the widget being typed in), and focusHandle(i) focuses the
 /// splitter with handle i current. While focused, Left/Right (Up/Down when vertical) move the
-/// current handle that way by kKeyStep, PageUp/PageDown (PageDown grows the pane before the
-/// handle) by kKeyPageStep and Home/End to the limits (pane before the handle at its minimum, pane after it at
-/// its minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the next
-/// (previous) handle before leaving, and Shift+Tab into the splitter starts at the last handle. An
-/// arrow key that cannot move the handle is not consumed (spatial navigation goes on). The current
-/// handle follows its pane when panes are hidden, shown, added or removed. Each key that changed the
-/// sizes emits handleMoved then sizesChanged (a key at a limit is consumed and emits nothing); keys
-/// are ignored during a drag. The current handle of a focused splitter is painted with the part's
-/// Focused state.
+/// current handle that way by kKeyStep, PageUp/PageDown (PageDown grows the pane before the handle)
+/// by kKeyPageStep and Home/End to the limits (pane before the handle at its minimum, pane after it
+/// at its minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the
+/// next (previous) handle before leaving, and Shift+Tab into the splitter starts at the last
+/// handle. An arrow key that cannot move the handle is not consumed (spatial navigation goes on).
+/// The current handle follows its pane when panes are hidden, shown, added or removed. Each key
+/// that changed the sizes emits handleMoved then sizesChanged (a key at a limit is consumed and
+/// emits nothing); keys are ignored during a drag. The current handle of a focused splitter is
+/// painted with the part's Focused state.
 class Splitter : public Widget {
 public:
     explicit Splitter(Orientation o = Orientation::Horizontal) : orientation_(o) {}
@@ -223,8 +223,10 @@ private:
         if (orientation_ == Orientation::Vertical) return p.y;
         return mirrored_ ? -p.x : p.x;
     }
-    /// Sets mirrored_; a live drag goes on from the pointer's place.
-    void turn(bool on);
+    /// In an arrange: sets mirrored_. When it changed, a live drag goes on from the pointer's
+    /// place, and without one no handle is lit any more. When only the side moved that the first pane stands at, the held
+    /// handle stays under the pointer.
+    void followStart(bool on, Rect before);
     /// The handle whose hit zone holds p for that pointer type, or npos.
     std::size_t handleAt(Vec2 p, PointerType type) const;
     Rect handleRect(std::size_t i) const;

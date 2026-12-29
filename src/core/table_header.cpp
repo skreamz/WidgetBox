@@ -241,9 +241,14 @@ float TableHeader::dragTravel(float pointerX) const {
     return pointerX - press_->grabX + towardsEnd(table_->body_->placementOffset().x - press_->scrollX0);
 }
 
-void TableHeader::followDirection() {
+void TableHeader::followStart() {
     const bool right = fromRight();
-    if (right == fromRight_) return;
+    const Rect viewport = table_->body_->contentViewport();
+    const float moved = detail::startMoved(right && fromRight_, std::exchange(viewport_, viewport), viewport);
+    if (right == fromRight_) {
+        if (moved != 0) moveHeld(moved);
+        return;
+    }
     fromRight_ = right;
     if (hoverSection_ != npos || hoverEdge_ != npos) {
         hoverSection_ = hoverEdge_ = npos;  // another section is under the pointer now: its next move tells
@@ -265,12 +270,26 @@ void TableHeader::followDirection() {
         pr.panX0 = table_->body_->scrollOffset().x;
         return;
     }
-    // The pointer holds the section as far from its start as before.
-    if (const std::size_t index = table_->indexOfId(pr.column); index != npos) {
-        const Rect r = sectionRect(index);
-        pr.grabX = right ? r.x + r.w - pr.fromStart : r.x + pr.fromStart;
+    const std::size_t index = table_->indexOfId(pr.column);
+    const Rect r = index == npos ? Rect{} : sectionRect(index);
+    if (!(r.w > 0)) {  // hidden meanwhile: it has no place to hold it at
+        stopAutoScroll();
+        press_.reset();
+        return;
     }
+    // The pointer holds the section as far from its start as before.
+    pr.grabX = right ? r.x + r.w - pr.fromStart : r.x + pr.fromStart;
     if (pr.dragging) pr.dx = dragTravel(pr.lastX);
+}
+
+void TableHeader::moveHeld(float moved) {
+    if (resize_) resize_->start += moved;
+    if (!press_) return;
+    Press& pr = *press_;
+    pr.grabX += moved;
+    pr.panX0 -= moved;  // counted towards the end
+    if (pr.dragging) pr.dx = dragTravel(pr.lastX);
+    invalidatePaint();
 }
 
 void TableHeader::cancelGesture() {

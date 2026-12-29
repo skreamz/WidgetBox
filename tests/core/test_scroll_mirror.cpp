@@ -675,6 +675,37 @@ TEST_CASE("scroll mirror: a pan goes on through a change of direction") {
     }
 }
 
+TEST_CASE("scroll mirror: the content stays under a finger that pans while the window is resized") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const bool started : {true, false}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(started);  // the pan, before the first resize
+            Rig r(d);
+            r.area->setScrollOffset({300, 0});
+            r.ctx.update(0);
+            const float way = d == kLtr ? -1.f : 1.f;  // the finger's, toward the end
+            float at = 150;
+            r.touch(PointerAction::Down, {at, 50});
+            if (started) r.touch(PointerAction::Move, {at += way * 40, 50});
+            const float held = r.blocks[5]->bounds().x - at;
+            for (const float width : {400.f, 280.f, 350.f}) {
+                CAPTURE(width);
+                r.win.resize({width, 200});
+                r.ctx.update(0);
+                CHECK_FALSE(r.area->flinging());
+                if (!started && width == 400) {
+                    const float offset = r.x();
+                    r.touch(PointerAction::Move, {at + way, 50});  // within the slop: no pan yet
+                    CHECK(r.x() == offset);
+                }
+                at += way * 30;
+                r.touch(PointerAction::Move, {at, 50});
+                CHECK(near(r.blocks[5]->bounds().x - at, held));
+            }
+            r.touch(PointerAction::Up, {at, 50}, 0);
+        }
+}
+
 TEST_CASE("scroll mirror: a pull past the start goes on through a change of direction") {
     Rig r(kLtr);
     r.ctx.setGestureSettings({.overscroll = Overscroll::Bounce});

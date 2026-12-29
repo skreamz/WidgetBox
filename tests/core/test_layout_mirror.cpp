@@ -508,16 +508,17 @@ TEST_CASE("layout mirror: a splitter mirrors") {
         f.ctx.update(0);
         CHECK(sp.sizes() == Sizes{110, 290});
         f.pointer(PointerAction::Move, {183, 50});
-        CHECK(sp.sizes() == Sizes{120, 280});
+        CHECK(sp.sizes() == Sizes{220, 180});  // the handle comes back under the pointer
+        CHECK(p[1]->bounds().w == 180);
         f.ctx.setLayoutDirection(kLtr);
         f.ctx.update(0);
-        CHECK(sp.sizes() == Sizes{120, 280});
+        CHECK(sp.sizes() == Sizes{220, 180});
         f.pointer(PointerAction::Move, {193, 50});
-        CHECK(sp.sizes() == Sizes{130, 270});
+        CHECK(sp.sizes() == Sizes{230, 170});
         f.ctx.setLayoutDirection(kRtl);
         f.pointer(PointerAction::Move, {173, 50});  // the events come before the layout
         f.pointer(PointerAction::Move, {163, 50});
-        CHECK(sp.sizes() == Sizes{120, 280});
+        CHECK(sp.sizes() == Sizes{220, 180});
         f.pointer(PointerAction::Up, {163, 50});
     }
     SUBCASE("a held limit stays held when the direction changes") {
@@ -574,6 +575,63 @@ TEST_CASE("layout mirror: a splitter mirrors") {
         g.ctx.update(0);
         CHECK(other.sizes() == saved);
         CHECK(first.bounds() == Rect{0, 0, 100, 100});
+    }
+}
+
+TEST_CASE("layout mirror: a splitter's held handle stays under the pointer when the window is resized") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const bool scaled : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(scaled);
+            Fixture f({306, 100}, d);
+            auto& sp = f.win.root().add<wb::Splitter>();
+            auto& first = sp.add<CountingLeaf>();
+            sp.add<CountingLeaf>().layout().stretch = scaled ? 0.f : 1.f;  // else both panes grow with the window
+            sp.setSizes({100, 200});
+            f.ctx.update(0);
+            const auto handle = [&] { return d == kLtr ? first.bounds().w + 3 : f.win.layoutSize().w - first.bounds().w - 3; };
+            float at = handle();
+            f.pointer(PointerAction::Down, {at, 50});
+            for (const float width : {406.f, 356.f, 306.f}) {
+                CAPTURE(width);
+                const float before = sp.sizes()[0], off = handle() - at;
+                f.win.resize({width, 100});
+                f.ctx.update(0);
+                // A pane that grew took its handle along: that much it is off, on the same side of the pane.
+                const float grew = sp.sizes()[0] - before;
+                at += 2;
+                f.pointer(PointerAction::Move, {at, 50});
+                CHECK(std::abs(handle() - at - off - (d == kLtr ? grew : -grew)) < 0.01f);
+                if (!scaled) CHECK(std::abs(handle() - at) < 0.01f);
+            }
+            f.pointer(PointerAction::Up, {at, 50});
+        }
+}
+
+TEST_CASE("layout mirror: a splitter turned under a resting pointer lights no handle") {
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        CAPTURE(static_cast<int>(d));
+        Fixture f({306, 100}, d);
+        auto& sp = f.win.root().add<wb::Splitter>();
+        sp.add<wb::Column>();  // takes no pointer itself, so the splitter stays under it
+        sp.add<wb::Column>();
+        sp.setSizes({100, 200});
+        f.ctx.update(0);
+        const float x = d == kLtr ? 103.f : 203.f;
+        f.pointer(PointerAction::Move, {x, 50});
+        REQUIRE(sp.cursor() == Cursor::ResizeH);
+        f.ctx.setLayoutDirection(d == kLtr ? kRtl : kLtr);
+        f.ctx.update(0);
+        CHECK(sp.cursor() == Cursor::Arrow);
+        CHECK(f.platform.cursor == Cursor::Arrow);
+        f.pointer(PointerAction::Move, {306 - x, 50});
+        CHECK(f.platform.cursor == Cursor::ResizeH);
+        // Held, the handle stays lit.
+        f.pointer(PointerAction::Down, {306 - x, 50});
+        f.ctx.setLayoutDirection(d);
+        f.ctx.update(0);
+        CHECK(f.platform.cursor == Cursor::ResizeH);
+        f.pointer(PointerAction::Up, {306 - x, 50});
     }
 }
 

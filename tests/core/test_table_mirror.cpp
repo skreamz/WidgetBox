@@ -865,6 +865,120 @@ TEST_CASE("table mirror: a table turned round under a resting pointer lights no 
     CHECK(f.table.header().cursor() == wb::PlatformBackend::Cursor::Arrow);
 }
 
+TEST_CASE("table mirror: what the pointer holds in the header stays under it when the window is resized") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        const float out = d == kRtl ? -1.f : 1.f;
+        SUBCASE("a column's edge") {
+            Rig f(d, {.widths = {100, 120, 100, 180}});
+            const float y = f.headerY();
+            float at = f.end(1);
+            f.pointer(PointerAction::Down, {at, y});
+            for (const float width : {520.f, 330.f, 450.f}) {
+                CAPTURE(width);
+                f.win.resize({width, 300});
+                f.ctx.update(0);
+                f.pointer(PointerAction::Move, {at += out * 5, y});
+                CHECK(f.end(1) == Approx(at));
+            }
+            f.pointer(PointerAction::Up, {at, y});
+            CHECK(f.said == std::vector<std::string>{"resized 1"});
+        }
+        SUBCASE("a column") {
+            Rig f(d, {.widths = {100, 120, 100, 180}});
+            const float y = f.headerY();
+            const float grab = f.start(1) + out * 30;
+            f.pointer(PointerAction::Down, {grab, y});
+            f.pointer(PointerAction::Move, {200, y});
+            for (const float width : {520.f, 420.f, 480.f}) {
+                CAPTURE(width);
+                f.win.resize({width, 300});
+                f.ctx.update(0);
+                for (const float x : {200.f, 205.f}) {  // before the pointer moves again, and after
+                    if (x != 200) f.pointer(PointerAction::Move, {x, y});
+                    const auto box = f.drawn(kPress);
+                    REQUIRE(box);
+                    CHECK(std::abs((out > 0 ? box->x : box->x + box->w) + out * 30 - x) <= 1);
+                }
+                f.pointer(PointerAction::Move, {200, y});
+            }
+            f.key(Key::Escape);
+            f.pointer(PointerAction::Up, {200, y});
+            CHECK(f.order() == "abcd");
+        }
+        SUBCASE("the columns, by a finger") {
+            Rig f(d, {.widths = {200, 150, 180, 170, 200, 200}});
+            f.scrollTo(300);
+            const float y = f.headerY();
+            f.pointer(PointerAction::Down, {200, y}, {}, PointerType::Touch);
+            f.pointer(PointerAction::Move, {240, y}, {}, PointerType::Touch);
+            const float held = f.section(2).x - 240;
+            for (const float width : {520.f, 420.f, 480.f}) {
+                CAPTURE(width);
+                f.win.resize({width, 300});
+                f.ctx.update(0);
+                f.pointer(PointerAction::Move, {230, y}, {}, PointerType::Touch);
+                CHECK(f.section(2).x - 230 == Approx(held));
+            }
+            f.pointer(PointerAction::Up, {230, y}, {}, PointerType::Touch);
+        }
+    }
+}
+
+TEST_CASE("table mirror: a turn that hides the dragged column ends the press") {
+    for (const LayoutDirection d : kBoth)
+        for (const bool dragged : {true, false}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(dragged);
+            const LayoutDirection other = d == kRtl ? kLtr : kRtl;
+            Rig f(d, {.widths = {100, 120, 100, 80}});
+            const float y = f.headerY(), at = f.section(1).center().x;
+            f.pointer(PointerAction::Down, {at, y});
+            if (dragged) f.pointer(PointerAction::Move, {at + 20, y});
+            f.table.setColumnVisible(1, false);
+            f.turn(other);
+            f.table.setColumnVisible(1, true);
+            f.ctx.update(0);
+            CHECK_FALSE(f.drawn(kPress));  // no longer held when it is back
+            const float away = f.section(3).center().x;
+            f.pointer(PointerAction::Move, {away, y});
+            CHECK_FALSE(f.drawn(kPress));
+            f.pointer(PointerAction::Up, {away, y});
+            CHECK(f.order() == "abcd");
+            CHECK(f.said.empty());
+        }
+}
+
+TEST_CASE("table mirror: a row with a direction of its own keeps its cells under the header") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        const Setup setup{.widths = {100, 120, 60, 80}};
+        Rig plain(d, setup), own(d, setup);
+        own.table.body().itemAt(2)->setLayoutDirection(d == kRtl ? kLtr : kRtl);
+        own.ctx.update(0);
+        const wb::DrawList a = plain.ctx.paintWindow(plain.win), b = own.ctx.paintWindow(own.win);
+        REQUIRE(a.vertices.size() == b.vertices.size());
+        std::size_t moved = 0;
+        for (std::size_t i = 0; i < a.vertices.size(); ++i)
+            moved += a.vertices[i].pos == b.vertices[i].pos && a.vertices[i].uv == b.vertices[i].uv ? 0u : 1u;
+        CHECK(moved == 0);
+        // A cell's widget stands in the cell too.
+        Setup widgets = setup;
+        widgets.widgets = true;
+        Rig w(d, widgets);
+        wb::ViewItem& row = *w.table.body().itemAt(2);
+        row.setLayoutDirection(d == kRtl ? kLtr : kRtl);
+        w.ctx.update(0);
+        for (std::size_t c = 0; c < row.cells().size(); ++c) {
+            CAPTURE(c);
+            REQUIRE(row.cells()[c].widget);
+            const Rect in = row.cells()[c].widget->bounds(), other = w.table.body().itemAt(1)->cells()[c].widget->bounds();
+            CHECK(in.x == other.x);
+            CHECK(in.w == other.w);
+        }
+    }
+}
+
 // --- costs ---
 
 TEST_CASE("table mirror: a table of a million rows is read no more from the right") {

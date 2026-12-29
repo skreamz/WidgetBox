@@ -678,6 +678,7 @@ void ScrollArea::placeChildren() {
 
 void ScrollArea::arrange(Rect r) {
     const bool smooth = smoothNow();  // as laid out before this arrange
+    const Rect before = contentViewport();
     r = {finiteOr0(r.x), finiteOr0(r.y), std::max(finiteOr0(r.w), 0.f), std::max(finiteOr0(r.h), 0.f)};
     const auto [room, m] = fit({r.w, r.h});
     room_ = room;
@@ -690,6 +691,10 @@ void ScrollArea::arrange(Rect r) {
     if (const bool right = detail::rtl(*this); right != fromRight_) {
         if (arranged_) turnGestures();
         fromRight_ = right;
+    } else if (arranged_) {
+        // The content went along with the right edge: a finger goes on from what it holds.
+        const float moved = detail::startMoved(right, before, contentViewport());
+        for (Touch& t : touches_) t.startOffset.x -= moved;
     }
     arranged_ = true;
     offset_ = clampOffset(pendingOffset_ ? *pendingOffset_ : offset_);
@@ -868,8 +873,8 @@ void ScrollArea::paintRefresh(Painter& p) {
         detail::paintSkinOrFill(p, *this, slot, box, s, s.radius);
         constexpr float inset = kRefreshIndicatorSize * 0.2f;
         const Rect mark{box.x + inset, box.y + inset, box.w - 2 * inset, box.h - 2 * inset};
-        const bool turned = refreshing_ && spin_ != 0;
-        if (turned) {
+        const bool spinning = refreshing_ && spin_ != 0;
+        if (spinning) {
             p.pushTransform(Affine2::translation(c) * Affine2::rotation(spin_ * 360.f) *
                             Affine2::translation(Vec2{-c.x, -c.y}));
         }
@@ -879,7 +884,7 @@ void ScrollArea::paintRefresh(Painter& p) {
             const float width = s.borderWidth > 0 ? s.borderWidth : 2.5f;
             p.strokeArc(c, mark.w * 0.5f - width * 0.5f, 0.f, sweep, width, s.foreground, LineCap::Round);
         });
-        if (turned) p.popTransform();
+        if (spinning) p.popTransform();
     }
     p.popClip();
 }
