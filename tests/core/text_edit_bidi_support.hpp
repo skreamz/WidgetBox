@@ -139,7 +139,7 @@ inline bool caretInView(const Fix& f) {
     const auto& d = wb::TestAccess::textEdit(f.te);
     const wb::detail::LineLayout& L = f.line(d.sels[d.primary].caret.line);
     const std::size_t col = d.sels[d.primary].caret.column;
-    const float x = d.origin().x + Impl::xOf(L, col, d.trailing[d.primary]);
+    const float x = d.caretAt(L, Impl::rowIn(L, col, d.trailing[d.primary]), Impl::xOf(L, col, d.trailing[d.primary]));
     const wb::Rect box = d.textBox();
     const bool across = std::isfinite(L.wrapWidth) || (x > box.x - 0.5f && x < box.x + box.w + 0.5f);
     return across && r->y > box.y - 0.5f && r->y + r->h < box.y + box.h + 0.5f;
@@ -322,10 +322,12 @@ inline std::string randomLine(std::mt19937& rng, std::size_t pieces) {
 }
 
 // `marks`: with direction marks shown, and now and then not.
-inline void editRandomly(unsigned seed, int cells, std::size_t pieces, int edits, bool marks = false) {
+inline void editRandomly(unsigned seed, int cells, std::size_t pieces, int edits, bool marks = false,
+                         wb::LayoutDirection layout = wb::LayoutDirection::LeftToRight) {
     std::mt19937 rng(seed);
     Fix f("", cells), fresh("", cells);
     for (Fix* x : {&f, &fresh}) {
+        x->ctx.setLayoutDirection(layout);
         x->te.setSpanStyle("fam", wb::TextSpanStyle{.foreground = kMark, .fontFamily = "Other"});
         x->te.setSpanStyle("bg", wb::TextSpanStyle{.background = kSel});
         x->te.setDirectionMarksShown(marks);

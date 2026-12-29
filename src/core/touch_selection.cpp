@@ -510,9 +510,11 @@ void TouchSelection::placeBar() {
         top = sv ? (lollipop ? s.y - 2 * r : s.y) : box.y;
         bottom = ev ? e.y + e.h + 2 * r : box.y + box.h;
         const bool sameRow = sv && ev && std::abs(s.y - e.y) < std::max(std::min(s.h, e.h), 1.f) * 0.5f;
+        // Rows of a right-to-left layout go on at the left; on one row its two ends say which way.
+        const bool leftwards = rtl(host_.hostWidget()) && (s.y != e.y || e.x < s.x);
         if (sameRow) cx = (s.x + e.x) * 0.5f;
-        else if (sv) cx = (s.x + box.x + box.w) * 0.5f;
-        else if (ev) cx = (box.x + e.x) * 0.5f;
+        else if (sv) cx = leftwards ? (box.x + s.x) * 0.5f : (s.x + box.x + box.w) * 0.5f;
+        else if (ev) cx = leftwards ? (e.x + box.x + box.w) * 0.5f : (box.x + e.x) * 0.5f;
         else cx = box.x + box.w * 0.5f;
         if (const std::optional<Rect> all = host_.selectionBounds()) {
             const float left = std::max(all->x, box.x), right = std::min(all->x + all->w, box.x + box.w);

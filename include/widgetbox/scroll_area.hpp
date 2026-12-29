@@ -365,6 +365,9 @@ protected:
     /// right-to-left layout its right edge is the content viewport's plus placementOffset().x. A
     /// subclass places its content, and turns points into places in it, by this box.
     Rect contentBox() const;
+    /// Whether the last arrange laid the content out from the right. Input that comes between a change
+    /// of the direction and the next layout still goes by what shows.
+    bool fromRight() const;
     std::span<const std::string_view> styleParts() const override;
     void paintOverChildren(Painter& p) override;
     bool claimsPointerAt(Vec2 p, PointerType type) const override;
@@ -486,9 +489,6 @@ private:
     /// Bends a running scroll animation toward `target`: it goes on from where it is now, and
     /// lands there at the time it would have.
     void bendScrollAnimation(Vec2 target);
-    /// Whether the last arrange laid the content out from the right. Input that comes between a change
-    /// of the direction and the next layout still goes by what shows.
-    bool fromRight() const;
     /// A movement in the window as a change of the offset's direction, or the other way round: x
     /// negated when fromRight().
     Vec2 turned(Vec2 move) const;

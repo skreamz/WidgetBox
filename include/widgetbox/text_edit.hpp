@@ -80,7 +80,8 @@ struct TextEditStats {
 };
 
 /// A TextEdit's find and replace bar (typeName "TextFindBar"), built only by its TextEdit on the
-/// first openFind() as its child, and placed over the viewport's top-right corner,
+/// first openFind() as its child, and placed over the viewport's top corner where the
+/// layout ends (the right one, in a right-to-left layout the left one),
 /// TextEdit::kFindBarMargin inside it (not scrolled). Its width is
 /// min(viewport width - 2 * kFindBarMargin, max(TextEdit::kFindBarWidth, its measured width)).
 ///
@@ -182,7 +183,8 @@ private:
 /// ScrollArea with no child per line: only the rows in the viewport are laid out and painted.
 ///
 /// Layout: the text box is bounds() inset by the style's padding, and by the gutter's width (see
-/// "Gutters") after the left padding; the padding is part of the
+/// "Gutters") after the left padding (in a right-to-left layout the padding is turned round, and the
+/// gutter is at the right); the padding is part of the
 /// scrolled content, so at the largest offset the last row sits entirely above the bottom
 /// padding. measure() is {kMinContentWidth, rows * lineHeight()} plus the padding and the
 /// gutter's width, where rows is
@@ -222,7 +224,11 @@ private:
 /// to left (setTextDirection), is a mixed line: its text is ordered on each row by Unicode's rules
 /// (UAX #9), also cut into chunks where the direction changes, and every row still starts at the
 /// text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left,
-/// outside the box. Positions, selections() and edits always count in the text's order. Where the
+/// outside the box. In a right-to-left layout (Widget::layoutDirection) every row ends at the text box's
+/// right edge instead, whatever it reads like, and scrollOffset().x counts from there; tab stops are still
+/// counted from the row's left end. A line that does not fit is scrolled from its paragraph's start: that
+/// stays in view, or as far out of it, when the line or the box changes and the caret allows it.
+/// Positions, selections() and edits always count in the text's order. Where the
 /// direction changes, one position has two places on screen, and the caret keeps to the text it
 /// came from: after typing it stands with what was typed, after a removal where the removed text
 /// was. What is drawn on a range (the selection, matches, decorations, span backgrounds) is one box
@@ -251,7 +257,8 @@ private:
 /// without Alt, as in TextField):
 /// Left/Right move by caret stop (Primary: by word, TextField's word classes), crossing line ends;
 /// in a mixed line (see "Direction") they go the way they point over what is shown, and past the
-/// row's edge into the next row where the paragraph ends on that side, else into the one before;
+/// row's edge into the next row where the paragraph ends on that side, else into the one before (an empty
+/// line reads the way the layout runs, unless setTextDirection says);
 /// Up/Down by visual row, keeping a sticky x; Home on a line's first row goes to the line's first
 /// non-blank, then to column 0, and on a continuation row to the row's start; End goes to the row's
 /// end (before the spaces hanging at a break at spaces; at the line's end on its last row);
@@ -463,15 +470,16 @@ private:
 /// decoration tooltip pending or shown hides when setDecorations, a document change or reset may
 /// have changed it (Widget::tooltipSpotsChanged); the next pointer move asks again.
 ///
-/// Gutters: a strip between the left padding and the text box, gutterWidth() wide, scrolled
+/// Gutters: a strip between the padding and the text box, at the side where the layout starts,
+/// gutterWidth() wide, scrolled
 /// vertically with the text and never horizontally (the text scrolls under the text box's clip,
-/// never over the gutter). Its columns, left to right by order (ties: in the order added, the
+/// never over the gutter). Its columns, from the start by order (ties: in the order added, the
 /// built-in columns counted as added first): the host's marker columns (addGutter, default order
 /// -100), the line numbers (order 0, while setLineNumbers(true)), then the folding column (order
 /// 100). Its background is the "gutter" part's. The line numbers' column is as wide as the digits
 /// of the line count (at least 2) times the advance of "0" in the TextEdit's font, plus the
 /// "gutter" part's left and right padding; each line's number (1-based) is drawn on its first row
-/// only (a wrapped line's continuation rows have none), right-aligned before the right padding, in
+/// only (a wrapped line's continuation rows have none), at the text's side of the column less the padding, in
 /// the "line-number" part's foreground, or the "line-number-current" part's for a line holding a
 /// selection's caret. A marker (setGutterMarker; one per line and column) is drawn centred in its
 /// line's first row's cell (the column's width by the line height): its icon at the icon's size
@@ -518,8 +526,9 @@ private:
 /// off), and a folded start line wraps that much short of the edge (wrapping on, at most half the
 /// row), so it is not clipped. The folding column (one line height wide) shows,
 /// while there are regions and setFoldMarkers(true) (the default), an arrow on each region's start
-/// line in the "fold-marker" part's foreground, pointing down while unfolded and right while
-/// folded; a primary-button press (or a touch tap) toggles that region (gutterPressed reports
+/// line in the "fold-marker" part's foreground, pointing down while unfolded and to the
+/// layout's end (right, in a right-to-left layout left) while folded;
+/// a primary-button press (or a touch tap) toggles that region (gutterPressed reports
 /// "folding"). Primary+Shift+[ folds the innermost region holding the primary caret's line and
 /// Primary+Shift+] unfolds it. Copying a selection across a folded region copies the hidden text.
 /// Mapping (before the document's changed is emitted): regions move with inserted and removed
@@ -715,7 +724,8 @@ public:
     int tabWidth() const;
     /// The direction each line reads in. Auto, the default, takes it from the line's first letter that has
     /// one (LeftToRight without any); LeftToRight suits code and logs, whatever letters they hold. It orders
-    /// the words of a line, but moves no line in the text box: every row starts at the left. The placeholder
+    /// the words of a line, but moves no line in the text box: where the rows stand is the layout's
+    /// direction. The placeholder
     /// always follows its own letters. See "Direction" above. Emits nothing.
     TextEdit& setTextDirection(TextDirection d);
     /// The direction set by setTextDirection.
@@ -918,7 +928,8 @@ public:
     /// the end of the earlier row (where End draws the caret), and in a mixed line, where the direction
     /// changes at p, one at the edge of the cluster that ends there; elsewhere it changes nothing.
     /// A caret at p stands at the box's left edge, but where the cluster reads right to left at its right
-    /// edge; at the left edge of a kCaretWidth box always.
+    /// edge; at the left edge of a kCaretWidth box always. (In a right-to-left layout a caret where the rows
+    /// start is just inside the text box's right edge.)
     std::optional<Rect> rectAt(TextPosition p, bool trailing = false) const;
     /// rectAt of the primary caret with its affinity: the box that the drawn caret stands at (see rectAt for
     /// which edge; textInputArea() gives the caret's own x).

@@ -70,7 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"TextEdit", 7},     {"TextFindBar", 7},
     {"GridView", 8},     {"ItemView", 8},     {"ListView", 8},     {"TreeView", 8},
     {"ViewItem", 8},
     {"TableBody", 9},    {"TableHeader", 9},  {"TableView", 9},
@@ -910,6 +909,37 @@ MIRROR_CASE(fields, "text fields, aligned, empty and too narrow", "TextField") {
     s.check("a selection");
     empty.focus();
     s.check("the caret of an empty field");
+}
+
+MIRROR_CASE(editor, "an editor, its gutter and its find bar", "TextEdit", "TextFindBar") {
+    const std::string hebrew = "\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94";
+    auto& e = s.col.add<wb::TextEdit>("first line\n" + hebrew + "\n\nfolded\ninside\nwords\nend\n");
+    e.setStylePatch(wb::StylePatch{.padding = wb::Insets{18, 4, 6, 4}});
+    e.layout().preferred.h = 260;
+    e.setLineNumbers(true).addGutter("marks", 20);
+    e.setGutterMarker("marks", 1, wb::GutterMarker{"dot", {}, "x", {}});
+    e.setFoldRegions({{3, 4}});
+    // (The letters of an English row are not reflected, so carets and selections are at whole rows.)
+    e.setSelection({{2, 0}, {2, 0}});
+    s.check("at rest");
+    const auto state = [&] {
+        const wb::TextPosition c = e.caret();
+        return std::to_string(c.line) + ":" + std::to_string(c.column) + (e.isFolded(3) ? " folded" : "");
+    };
+    s.press({e.bounds().x + 18 + e.gutterWidth() - 6, e.rectAt({3, 0}).value_or(wb::Rect{}).center().y});
+    s.same("the fold", state());
+    s.check("folded");
+    e.focus();
+    e.setSelection({{0, 0}, {7, 0}});
+    s.check("a selection");
+    e.setSelection({{2, 0}, {2, 0}});
+    s.check("the caret of an empty line");
+    e.openFind(true);
+    e.findBar()->setStylePatch(wb::StylePatch{.padding = wb::Insets{12, 4, 6, 4}});
+    s.check("the find bar");
+    e.setSearch("words", {});
+    e.focus();
+    s.check("a search");
 }
 
 MIRROR_CASE(numbers, "number fields and their labels", "NumberField", "DragLabel") {

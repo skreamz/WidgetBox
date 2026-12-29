@@ -847,13 +847,72 @@ TEST_CASE("scroll mirror: views that place their own content run right to left")
     auto& grid = win.root().add<wb::GridView>();
     grid.setModel(model);
     run(grid);
+    CHECK(ctx.windows().size() == 1);
+}
+
+TEST_CASE("scroll mirror: an editor scrolls from the right") {
     std::string text;
     for (int i = 0; i < 80; ++i) text += "a line of text that is wider than the editor it stands in, number " + std::to_string(i) + "\n";
     for (const bool wrap : {true, false}) {
+        CAPTURE(wrap);
+        wb::Context ctx;
+        auto& win = ctx.createWindow({.size{300, 200}});
+        ctx.setLayoutDirection(kRtl);
         auto& edit = win.root().add<wb::TextEdit>();
         edit.setText(text);
         edit.setWrapMode(wrap ? wb::WrapMode::Viewport : wb::WrapMode::Off);
-        run(edit);
+        for (const ScrollbarGutter g : {ScrollbarGutter::Overlay, ScrollbarGutter::Auto, ScrollbarGutter::StableBothEdges}) {
+            edit.setScrollbarGutter(g);
+            edit.setScrollOffset({});
+            ctx.update(0);
+            edit.focus();
+            // The right edge of the first line's last letter, or of its first row's.
+            const auto right = [&] {
+                float x = -1e9f;
+                const auto top = edit.rectAt({0, 0});
+                REQUIRE(top);
+                for (std::size_t c = 0; c < edit.document().lineLength(0); ++c)
+                    if (const auto r = edit.rectAt({0, c}); r && r->y == top->y && edit.document().lineText(0)[c] != ' ')
+                        x = std::max(x, r->x + r->w);
+                return x;
+            };
+            const float rest = right();
+            const float vertical = g == ScrollbarGutter::Overlay ? 0.f : 1.f;
+            CHECK(rest <= 300);
+            CHECK(rest > 270 - vertical * 20);
+            // The wheel towards the left shows what the rows have there.
+            ctx.queueEvent(win.id(), wb::ScrollEvent{{150, 100}, {-1, 0}});
+            ctx.update(kFrame);
+            ctx.update(1);
+            ctx.update(1);
+            const float x = edit.scrollOffset().x;
+            if (wrap) CHECK(x == 0);
+            else CHECK(x != 0);
+            CHECK(right() == doctest::Approx(rest + x));
+            // A finger takes the text with it.
+            edit.setScrollOffset({});
+            ctx.update(kFrame);
+            for (const auto& [a, px] : {std::pair{PointerAction::Down, 100.f}, std::pair{PointerAction::Move, 130.f},
+                                        std::pair{PointerAction::Move, 170.f}}) {
+                ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {px, 100}, 0, 1});
+                ctx.update(kFrame);
+            }
+            if (!wrap) CHECK(edit.scrollOffset().x > 20);
+            CHECK(right() == doctest::Approx(rest + edit.scrollOffset().x));
+            ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, {170, 100}, 0, 1});
+            ctx.update(kFrame);
+            ctx.update(2);
+            ctx.paintWindow(win);
+            // And turned to the other direction and back, with the caret out of view (one in view stays there).
+            edit.setSelection({{80, 0}, {80, 0}});
+            edit.setScrollOffset({});
+            ctx.setLayoutDirection(kLtr);
+            ctx.update(kFrame);
+            REQUIRE(edit.rectAt({0, 0}));
+            CHECK(edit.rectAt({0, 0})->x < 40);
+            ctx.setLayoutDirection(kRtl);
+            ctx.update(kFrame);
+            CHECK(right() == doctest::Approx(rest));
+        }
     }
-    CHECK(ctx.windows().size() == 1);
 }

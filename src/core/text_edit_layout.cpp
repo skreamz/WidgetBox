@@ -309,6 +309,22 @@ void classify(Chunk& c, std::string_view s, const detail::LineBreakState& entry,
     }
 }
 
+// The width of the blanks (and of what has no width among them) that end a row whose segments, in text order,
+// are those from `lo` on; `text`: the segment that ends the row's text.
+float blanksAtEnd(const LineLayout& L, std::size_t lo, std::size_t& text) {
+    float room = 0;
+    text = L.segments.size();
+    for (bool found = false; !found && text > lo;) {
+        const Segment& g = L.segments[--text];
+        const Chunk& c = L.chunks[g.chunk];
+        std::uint32_t k = g.last;
+        while (k > g.first && ((c.flags[k - 1] & Chunk::kBlank) || c.stops[k].x == c.stops[k - 1].x)) --k;
+        if (k < g.last) room += k == g.first ? g.width : std::abs(c.stops[g.last].x - c.stops[k].x);
+        found = k > g.first;
+    }
+    return room;
+}
+
 // A segment's stops: those of its chunk from `first` to `last`.
 const CaretStop* stopsOf(const LineLayout& L, const Segment& g) { return L.chunks[g.chunk].stops.data() + g.first; }
 std::size_t stopCount(const Segment& g) { return g.last - g.first + 1; }
@@ -514,14 +530,41 @@ Insets TextEdit::Impl::padding() const {
 
 Rect TextEdit::Impl::textBox() const {
     // The content viewport: a scrollbar gutter's room is not text.
-    const Rect b = self.contentViewport().inset(padding());
+    const Rect b = self.contentViewport().inset(detail::sided(padding(), self.fromRight()));
     return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
 }
 
 Vec2 TextEdit::Impl::origin() const {
     const Rect b = textBox();
     const Vec2 off = self.placementOffset();  // a bounce's overscroll included
-    return {b.x - off.x, b.y - off.y};
+    return {self.fromRight() ? b.x + b.w + off.x : b.x - off.x, b.y - off.y};
+}
+
+float TextEdit::Impl::across(const LineLayout& L, std::uint32_t sub, float x, bool right) {
+    return right ? rowWidth(L, sub) - rowHang(L, sub) - x : x;
+}
+
+float TextEdit::Impl::rowX(const LineLayout& L, std::uint32_t sub) const {
+    const float x = origin().x;
+    return self.fromRight() ? x - across(L, sub, 0, true) : x;
+}
+
+float TextEdit::Impl::caretAt(const LineLayout& L, std::uint32_t sub, float x) const {
+    const float at = rowX(L, sub) + x;
+    return self.fromRight() ? std::min(at, origin().x - kCaretWidth) : at;
+}
+
+float TextEdit::Impl::afterRow(const LineLayout& L, std::uint32_t sub, float gap, float width) const {
+    if (self.fromRight()) return rowX(L, sub) + rowLeft(L, sub) - gap - width;
+    return origin().x + rowWidth(L, sub) + gap;
+}
+
+float TextEdit::Impl::viewLeft(const LineLayout& L, std::uint32_t sub) const {
+    return self.fromRight() ? textBox().x - rowX(L, sub) : self.scrollOffset().x;
+}
+
+bool TextEdit::Impl::readsFromRight(const LineLayout& L) const {
+    return L.rtl() || (self.fromRight() && direction == TextDirection::Auto && lineLength(L) == 0);
 }
 
 bool TextEdit::Impl::syncKey() {
@@ -1124,8 +1167,12 @@ void TextEdit::Impl::wrapLayout(LineLayout& L, std::string_view s, float width, 
                 findRun(L.segments[i], L.chunks[L.segments[i].chunk], runs);
         }
         widest = std::max(widest, pen);
+        float hang = 0;
+        if (std::size_t text = 0; wraps && pen > width && !L.rtl())
+            hang = std::min(pen - width, blanksAtEnd(L, rowFirst, text));
         // Kept nondecreasing (a running maximum), so a prefix of rows is found by binary search.
-        L.rowInfo.push_back({std::max(scanEnd, L.rowInfo.empty() ? std::size_t{0} : L.rowInfo.back().scanEnd), widest});
+        const std::size_t scanned = L.rowInfo.empty() ? std::size_t{0} : L.rowInfo.back().scanEnd;
+        L.rowInfo.push_back({std::max(scanEnd, scanned), widest, hang});
         start = end;
     }
     L.rows = static_cast<std::uint32_t>(std::max<std::size_t>(1, L.rowInfo.size()));
@@ -1234,16 +1281,8 @@ float TextEdit::Impl::orderRow(LineLayout& L, std::string_view s, std::size_t lo
     // Blanks that hang past the edge of a paragraph read from the right stand on the left, and must not push
     // the text out on the right. A mark without width among them holds nothing in place (scanRow).
     if (!rtl || !std::isfinite(width) || !(pen > width)) return pen;
-    float room = 0;
-    std::size_t text = L.segments.size();  // the segment that ends the row's text
-    for (bool found = false; !found && text > lo;) {
-        const Segment& g = L.segments[--text];
-        const Chunk& c = L.chunks[g.chunk];
-        std::uint32_t k = g.last;
-        while (k > g.first && ((c.flags[k - 1] & Chunk::kBlank) || c.stops[k].x == c.stops[k - 1].x)) --k;
-        if (k < g.last) room += k == g.first ? g.width : std::abs(c.stops[g.last].x - c.stops[k].x);
-        found = k > g.first;
-    }
+    std::size_t text = 0;
+    float room = blanksAtEnd(L, lo, text);
     // And the letter spacing between them and the text, which the text's box has on its left.
     std::size_t beside = lo;
     while (beside < L.visual.size() && (L.visual[beside] > text || L.segments[L.visual[beside]].width == 0)) ++beside;
@@ -1575,8 +1614,12 @@ Vec2 TextEdit::Impl::revealOffset(const Reveal& rv, Vec2 off, float vw, float vh
     }
     const LineLayout& L = measured(line);
     col = snapColumn(L, col);
-    const float x = xOf(L, col, side);
-    const auto y = static_cast<float>(static_cast<double>(rows.firstRow(line) + rowIn(L, col, side)) * lh);
+    // Across from where the rows start, as the offset counts: the direction this arrange is for.
+    const bool right = detail::rtl(self);
+    const std::uint32_t sub = rowIn(L, col, side);
+    float x = xOf(L, col, side);
+    if (right) x = std::max(0.f, across(L, sub, x, true) - kCaretWidth);
+    const auto y = static_cast<float>(static_cast<double>(rows.firstRow(line) + sub) * lh);
     // Measured from an offset inside the content: a pending request to follow the tail (FLT_MAX)
     // would swallow the target's position in float rounding.
     const float contentH = static_cast<float>(static_cast<double>(rows.totalRows()) * lh) + pad.top + pad.bottom;
@@ -1585,11 +1628,112 @@ Vec2 TextEdit::Impl::revealOffset(const Reveal& rv, Vec2 off, float vw, float vh
     const float contentW = maxWidth + kCaretWidth + pad.left + pad.right;
     off.x = std::clamp(std::isfinite(off.x) ? off.x : 0.f, 0.f, std::max(0.f, contentW - vw));
     // The caret's box grown by the padding, as the viewport shows it at `off`, against the viewport.
+    if (self.scrollsHorizontally() && !wrapOn && (right || L.mixed())) {
+        if (rv.preedit && !preedit.empty()) {
+            const std::size_t from = composeSpan().first;
+            off.x = showTyped(L, from, from + preedit.size(), off.x, vw);
+        } else if (rv.typedFrom && *rv.typedFrom < TextPosition{line, rv.pos.column}) {
+            const TextPosition from = doc->clamp(*rv.typedFrom);
+            off.x = showTyped(L, from.line == line ? shownColumn(line, from.column) : 0, col, off.x, vw);
+        }
+    }
     if (self.scrollsHorizontally())
         off.x = detail::revealAxis(off.x, 0, vw, x - off.x, kCaretWidth + pad.left + pad.right, rv.align);
     if (self.scrollsVertically())
         off.y = detail::revealAxis(off.y, 0, vh, y - off.y, lh + pad.top + pad.bottom, rv.align);
     return off;
+}
+
+float TextEdit::Impl::showTyped(const LineLayout& L, std::size_t from, std::size_t to, float offX, float vw) {
+    const Insets pad = padding();
+    const float pads = pad.left + pad.right;
+    const auto show = [&](std::size_t a, std::size_t b) {
+        float lo = std::numeric_limits<float>::infinity(), hi = -lo;
+        for (std::size_t i = segmentAt(L, a); i < L.segments.size() && L.segments[i].begin < b; ++i) {
+            const Segment& g = L.segments[i];
+            const float xa = g.x + localX(L, g, std::max(a, g.begin) - g.begin);
+            const float xb = g.x + localX(L, g, std::min(b, g.end) - g.begin);
+            lo = std::min({lo, xa, xb});
+            hi = std::max({hi, xa, xb});
+        }
+        if (!(hi - lo <= vw - pads - kCaretWidth)) return false;
+        const float at = detail::rtl(self) ? across(L, 0, hi, true) : lo;
+        offX = detail::revealAxis(offX, 0, vw, at - offX, hi - lo + pads, RevealAlign::Nearest);
+        return true;
+    };
+    from = snapColumn(L, from);
+    if (from >= to || L.segments.empty()) return offX;
+    // Letters that read against their paragraph push it away from its start: all of them, when they fit.
+    const auto against = [&](std::size_t i) { return L.segments[i].rtl != L.rtl(); };
+    std::size_t first = segmentAt(L, to - 1);
+    if (against(first)) {
+        while (first > 0 && against(first - 1)) --first;
+        if (L.segments[first].begin < from && show(L.segments[first].begin, to)) return offX;
+    }
+    if (show(from, to)) return offX;
+    // The letter beside the caret, which in a composition can stand anywhere.
+    const std::size_t end = composeLine && &L == composeLine.get() ? composeSpan().first + preeditCursor : to;
+    if (const auto last = prevStop(L, end); last && end > from) show(*last, end);
+    return offX;
+}
+
+// A caret's box at x of an unwrapped row, across.
+float TextEdit::Impl::caretAcross(const LineLayout& L, float x, bool right) {
+    return right ? std::max(0.f, across(L, 0, x, true) - kCaretWidth) : x;
+}
+
+std::optional<float> TextEdit::Impl::keepAcross(float boxW, bool revealing) {
+    const std::optional<PlacedLine> was = std::exchange(placedLine, std::nullopt);
+    if (!was || wrapOn || !(placedWidth > 0)) return std::nullopt;
+    const float off = self.scrollOffset().x;
+    if (self.pendingScrollOffset().x != off) return std::nullopt;  // the app's own request
+    const std::size_t line = caretLine(primary);
+    const auto [first, last] = visibleRows();
+    if (line != was->line || line >= layouts.size() || rows.rows(line) == 0 || rows.firstRow(line) < first ||
+        rows.firstRow(line) >= last)
+        return std::nullopt;
+    const bool right = detail::rtl(self), turned = right != self.fromRight();
+    if (!right && !turned && !was->fromRight && !revealing) return std::nullopt;
+    const LineLayout& L = shown(line);
+    const bool caretShows = was->caret >= off && was->caret + kCaretWidth <= off + placedWidth + kFitSlack;
+    if (turned)
+        return caretShows ? std::optional(detail::revealAxis(off, 0, boxW, caretAcross(L, caretX(primary), right) - off,
+                                                             kCaretWidth, RevealAlign::Nearest))
+                          : std::nullopt;
+    if (L.segments.empty()) return std::nullopt;
+    if (L.rtl() != was->fromRight)  // an edit turned the paragraph: the caret stays where it was
+        return caretShows ? std::optional(std::max(0.f, caretAcross(L, caretX(primary), right) - (was->caret - off)))
+                          : std::nullopt;
+    if (L.rtl() == right) return std::nullopt;
+    const float end = farEnd(L, right), hidden = was->end - off - placedWidth;
+    if (end == was->end && boxW == placedWidth) return std::nullopt;
+    // (A view at the rows' own start stays there when the paragraph's was not in view.)
+    if (hidden > kFitSlack) return off > 0 ? std::optional(std::max(0.f, end - boxW - hidden)) : std::nullopt;
+    return end - boxW > off ? std::optional(end - boxW) : std::nullopt;
+}
+
+float TextEdit::Impl::farEnd(const LineLayout& L, bool right) {
+    return caretAcross(L, right ? 0.f : rowWidth(L, 0), right) + kCaretWidth;
+}
+
+void TextEdit::Impl::notePlaced(float boxW, std::pair<std::size_t, std::size_t> inView) {
+    placedWidth = boxW;
+    placedLine.reset();
+    const std::size_t line = caretLine(primary);
+    // A line in view is laid out; no other is, for this.
+    if (wrapOn || line >= layouts.size() || rows.rows(line) == 0 || rows.firstRow(line) < inView.first ||
+        rows.firstRow(line) >= inView.second)
+        return;
+    const LineLayout& L = shown(line);
+    const bool right = detail::rtl(self);
+    placedLine = PlacedLine{line, L.rtl(), farEnd(L, right), caretAcross(L, caretX(primary), right)};
+}
+
+void TextEdit::Impl::revealTyped(std::span<const TextRange> inserted) {
+    if (!reveal) return;
+    const TextPosition caret = sels[primary].caret;
+    for (const TextRange& r : inserted)
+        if (r.start < caret && caret <= r.end) reveal->typedFrom = r.start;
 }
 
 void TextEdit::Impl::revealInstant() {
@@ -1816,6 +1960,15 @@ float TextEdit::Impl::rowWidth(const detail::LineLayout& L, std::uint32_t row) {
     return lo < hi ? L.shown(hi - 1).x + L.shown(hi - 1).width : 0.f;
 }
 
+float TextEdit::Impl::rowLeft(const detail::LineLayout& L, std::uint32_t row) {
+    const auto [lo, hi] = rowSegments(L, row);
+    return lo < hi ? L.shown(lo).x : 0.f;
+}
+
+float TextEdit::Impl::rowHang(const detail::LineLayout& L, std::uint32_t row) {
+    return row < L.rowInfo.size() ? L.rowInfo[row].hang : 0.f;
+}
+
 bool TextEdit::Impl::rowBreakAt(const detail::LineLayout& L, std::size_t col) {
     if (L.segments.empty()) return false;
     const std::size_t i = segmentAt(L, col);
@@ -1851,7 +2004,8 @@ TextEdit::Impl::RowPoint TextEdit::Impl::rowPointAt(Vec2 w) {
     const std::size_t row = std::min(rows.totalRows() - 1, static_cast<std::size_t>(std::max(0.0, rowF)));
     const auto [line, sub] = rows.lineAtRow(row);
     const LineLayout& L = layout(line);
-    return {line, static_cast<std::uint32_t>(std::min<std::size_t>(sub, L.rows - 1)), x - o.x};
+    const auto row32 = static_cast<std::uint32_t>(std::min<std::size_t>(sub, L.rows - 1));
+    return {line, row32, x - rowX(L, row32), self.fromRight() ? o.x - x : x - o.x};
 }
 
 TextPosition TextEdit::Impl::positionAt(Vec2 w, std::uint8_t* sideOut) {
@@ -1874,8 +2028,10 @@ TextEdit::Impl::PointHit TextEdit::Impl::hitAt(Vec2 w) {
         h.past = h.side != detail::kBefore;
         if (!h.past && h.at.column == doc->lineLength(h.at.line)) {
             const std::optional<Rect> box = rectAt(h.at);
-            h.past = box && w.x > box->x;
+            h.past = box && w.x > rowX(L, L.rows - 1) + xOf(L, h.at.column);
         }
+        // Or beside its start, where a row that stands at the right leaves room.
+        if (!h.past && self.fromRight()) h.past = rowPointAt(w).x < 0;
         return h;
     }
     const RowPoint rp = rowPointAt(w);
@@ -1911,19 +2067,20 @@ std::optional<Rect> TextEdit::Impl::rectAt(TextPosition p, std::uint8_t side) {
     const Vec2 o = origin();
     const float lh = lineHeight();
     const float y = o.y + static_cast<float>(static_cast<double>(row) * lh);
-    if (side != detail::kBefore) return Rect{o.x + xOf(L, p.column, side), y, kCaretWidth, lh};
+    const auto sub = static_cast<std::uint32_t>(row - lineRow);
+    if (side != detail::kBefore) return Rect{caretAt(L, sub, xOf(L, p.column, side)), y, kCaretWidth, lh};
     const float x0 = xOf(L, p.column);
     if (const auto next = nextStop(L, p.column)) {
         const float x1 = xOf(L, *next, detail::kRowEnd);
-        return Rect{o.x + std::min(x0, x1), y, std::abs(x1 - x0), lh};
+        return Rect{rowX(L, sub) + std::min(x0, x1), y, std::abs(x1 - x0), lh};
     }
-    return Rect{o.x + x0, y, kCaretWidth, lh};
+    return Rect{caretAt(L, sub, x0), y, kCaretWidth, lh};
 }
 
 std::pair<std::size_t, std::size_t> TextEdit::Impl::shownSegments(const LineLayout& L, std::uint32_t sub) const {
     if (!L.mixed()) return rowSegments(L, sub);
     // Beside the view too: a box cut off there must not show its edge.
-    const float off = self.scrollOffset().x, beside = lineHeight();
+    const float off = viewLeft(L, sub), beside = lineHeight();
     return segmentsWithin(L, sub, off - beside, off + textBox().w + beside);
 }
 
@@ -1936,11 +2093,15 @@ std::span<const std::pair<std::size_t, std::size_t>> TextEdit::Impl::columnsInVi
         out.emplace_back(0, std::numeric_limits<std::size_t>::max());
         return out;
     }
-    const float off = self.scrollOffset().x, w = textBox().w;
+    const float off = viewLeft(L, sub), w = textBox().w;
     const std::size_t end = rowEndCol(L, sub);
+    // What stands after the row belongs to its end, wherever that is.
+    const float after = self.fromRight() ? rowLeft(L, sub) : rowWidth(L, sub);
+    const bool afterShows = after >= off && after <= off + w;
     if (!L.mixed()) {
         if (const std::optional<RowInView> v = rowInView(L, sub, off, w)) out.emplace_back(v->c0, v->c1);
         else out.emplace_back(end, end);
+        if (self.fromRight() && afterShows && out.back().second < end) out.emplace_back(end, end);
         return out;
     }
     const auto [lo, hi] = segmentsWithin(L, sub, off, off + w);
@@ -1949,9 +2110,7 @@ std::span<const std::pair<std::size_t, std::size_t>> TextEdit::Impl::columnsInVi
         if (g.x >= off && g.x + g.width <= off + w) out.emplace_back(g.begin, g.end);
         else if (const auto c = columnsWithin(L, g, off, off + w); c.first <= c.second) out.push_back(c);
     }
-    // What stands right of the row belongs to its end, wherever that is.
-    const float right = rowWidth(L, sub);
-    if (out.empty() || (right >= off && right <= off + w)) out.emplace_back(end, end);
+    if (out.empty() || afterShows) out.emplace_back(end, end);
     std::ranges::sort(out);
     std::size_t n = 0;
     for (std::size_t i = 1; i < out.size(); ++i) {
@@ -1966,17 +2125,19 @@ void TextEdit::Impl::columnRects(const LineLayout& L, std::uint32_t sub, std::si
                                  std::vector<Rect>& out, bool lineBreak) {
     out.clear();
     if (sub >= L.rows) return;
-    const Vec2 o = origin();
+    const float ox = rowX(L, sub);
     const float lh = lineHeight();
     const std::size_t len = lineLength(L);
-    if (lineBreak && sub + 1 == L.rows) out.push_back({o.x + rowWidth(L, sub), y, spaceWidth(), lh});
+    if (lineBreak && sub + 1 == L.rows) out.push_back({afterRow(L, sub, 0, spaceWidth()), y, spaceWidth(), lh});
     if (lineBreak && from >= to) {
         // Only the line break (the range starts at the line's end, or the line is blank).
     } else if (from >= to) {
         if (from >= len) {
             // The line's end: a 4-unit box after its last row's text.
-            if (sub + 1 == L.rows)
-                out.push_back({o.x + (L.mixed() ? rowWidth(L, sub) : xOf(L, len, detail::kRowEnd)), y, 4, lh});
+            if (sub + 1 == L.rows) {
+                const bool plain = !L.mixed() && !self.fromRight();
+                out.push_back({plain ? ox + xOf(L, len, detail::kRowEnd) : afterRow(L, sub, 0, 4), y, 4, lh});
+            }
             return;
         }
         from = snapColumn(L, from);
@@ -1988,7 +2149,7 @@ void TextEdit::Impl::columnRects(const LineLayout& L, std::uint32_t sub, std::si
         if (g.end <= from || g.begin >= to) continue;
         const float xa = g.x + localX(L, g, std::max(from, g.begin) - g.begin);
         const float xb = g.x + localX(L, g, std::min(to, g.end) - g.begin);
-        if (xa != xb) out.push_back({o.x + std::min(xa, xb), y, std::abs(xb - xa), lh});
+        if (xa != xb) out.push_back({ox + std::min(xa, xb), y, std::abs(xb - xa), lh});
     }
     // Touching rects join.
     std::sort(out.begin(), out.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
@@ -2030,35 +2191,43 @@ void TextEdit::Impl::prepareArrange(Rect r) {
         if (!wantWrap) maxWidth = 0;  // measured again as lines are laid out unwrapped
         changed = true;
     }
+    if (detail::rtl(self) != self.fromRight()) sticky.assign(sels.size(), kUnset);
     // The visible lines measured exactly (at most three passes: measuring can change which lines
     // are visible), the anchor put back, then any reveal.
     // A view without a height cannot place a reveal: it waits for an arrange that can.
     const std::optional<Reveal> rv = vh > 0 ? std::exchange(reveal, std::nullopt) : std::nullopt;
     Vec2 off = self.pendingScrollOffset();
     Vec2 anchored = off;  // the offset before the reveal (an animated reveal starts there)
+    std::optional<float> kept;
+    std::pair<std::size_t, std::size_t> inView;
     for (int pass = 0; pass < 3; ++pass) {
         rowsChanged = false;
         Vec2 o = self.pendingScrollOffset();
         if (anchor) o.y = resolveAnchor();
+        // (With the anchor's line laid out first, so that the glyph runs are taken from the cache in one order.)
+        if (pass == 0) kept = keepAcross(boxW, rv.has_value());
+        if (kept) o.x = *kept;
         anchored = o;
         if (rv) o = revealOffset(*rv, o, vw, vh);
         const float contentH = static_cast<float>(static_cast<double>(rows.totalRows()) * lh) + pad.top + pad.bottom;
         const float y = std::clamp(std::isfinite(o.y) ? o.y : 0.f, 0.f, std::max(0.f, contentH - vh));
-        measureRows(visibleRows(y, boxH));
+        inView = visibleRows(y, boxH);
+        measureRows(inView);
         off = o;
         changed = changed || rowsChanged;
         if (!rowsChanged) break;
     }
     if (rv && rv->animate) {
         // revealPosition: animated by ScrollArea::arrange under smooth scrolling.
-        if (anchor) self.setArrangeOffset(anchored);
+        if (anchor || kept) self.setArrangeOffset(anchored);
         self.setArrangeReveal(off);
     } else {
         if (rv) self.stopScrollAnimation();  // a caret reveal wins over a running animation
-        if (anchor || rv) self.setArrangeOffset(off);
+        if (anchor || rv || kept) self.setArrangeOffset(off);
     }
     anchor.reset();
     placed = true;
+    notePlaced(boxW, inView);
     if (wrapOn && estimatedCount > 0) armRefine();
     // measure() follows the row count when the height is not fixed in lines.
     if (changed && (maxLines == 0 || maxLines > minLines)) {
@@ -2084,7 +2253,6 @@ void TextEdit::Impl::paint(Painter& p) {
     const float s = p.scale();
     const float lh = lineHeight();
     const Vec2 o = origin();
-    const Vec2 off = self.scrollOffset();
     const Color fg = self.style().foreground;
     // The boxes of parts "selection" (slot 2), "current-line" (4), "find-match" (5) and
     // "find-current" (6): each rect a skin or a fill.
@@ -2101,8 +2269,17 @@ void TextEdit::Impl::paint(Painter& p) {
     auto rowY = [&](std::size_t row) { return o.y + static_cast<float>(static_cast<double>(row) * lh); };
     p.pushClip(box);
     if (doc->length() == 0 && !placeholder.empty() && hint.a > 0) {
-        const auto run = ctx->textCache().shape(ctx->fonts(), placeholder, keyFont(), keySize, keyScale, keyOptions());
-        p.glyphRun(*run, o, hint);
+        // paintText shows the start of a line that is too wide, wherever that is.
+        if (self.fromRight() || detail::needsBidi(placeholder)) {
+            const TextOptions options = detail::multiLineOptions(self.style(), {});
+            const Size size = detail::measureText(self, placeholder, detail::styledOptions(self.style(), options));
+            const Rect at{self.fromRight() ? o.x - box.w : o.x, o.y, box.w, size.h};
+            detail::paintText(p, self, placeholder, at, hint, options);
+        } else {
+            const auto run =
+                ctx->textCache().shape(ctx->fonts(), placeholder, keyFont(), keySize, keyScale, keyOptions());
+            p.glyphRun(*run, o, hint);
+        }
     }
     const auto [first, last] = visibleRows();
     const bool composing = !preedit.empty();
@@ -2137,15 +2314,16 @@ void TextEdit::Impl::paint(Painter& p) {
     rects.clear();
     // The columns [from, to) (as shown) of a row as rects, per segment of [lo, hi) (as shown) from its stops;
     // a mixed line's, left to right, joined where they touch.
-    auto spanRects = [&](const LineLayout& L, std::size_t lo, std::size_t hi, std::size_t from, std::size_t to,
-                         float y) {
+    // `ox`: the row's rowX().
+    auto spanRects = [&](const LineLayout& L, float ox, std::size_t lo, std::size_t hi, std::size_t from,
+                         std::size_t to, float y) {
         for (std::size_t i = lo; i < hi; ++i) {
             const Segment& g = L.shown(i);
             if (g.end <= from || g.begin >= to) continue;
             const float xa = g.x + localX(L, g, std::max(from, g.begin) - g.begin);
             const float xb = g.x + localX(L, g, std::min(to, g.end) - g.begin);
             if (xa == xb) continue;
-            const Rect part{o.x + std::min(xa, xb), y, std::abs(xb - xa), lh};
+            const Rect part{ox + std::min(xa, xb), y, std::abs(xb - xa), lh};
             if (g.mixed && !rects.empty() && part.x <= rects.back().x + rects.back().w + 0.01f)
                 rects.back().w = std::max(rects.back().x + rects.back().w, part.x + part.w) - rects.back().x;
             else rects.push_back(part);
@@ -2158,6 +2336,7 @@ void TextEdit::Impl::paint(Painter& p) {
     auto paintMatches = [&](std::size_t line, std::size_t sub, LineLayout& L, float y) {
         if (ms.empty() || sub >= L.rows) return;
         const auto r32 = static_cast<std::uint32_t>(sub);
+        const float ox = rowX(L, r32);
         auto [lo, hi] = shownSegments(L, r32);
         const auto first0 = std::lower_bound(ms.begin(), ms.end(), TextPosition{line, 0},
                                              [](const TextRange& m, TextPosition q) { return m.start < q; });
@@ -2175,7 +2354,7 @@ void TextEdit::Impl::paint(Painter& p) {
                 if (!detail::boxShows(matchSt)) continue;
                 ++stats.matchesPainted;
                 rects.clear();
-                spanRects(L, lo, hi, shownColumn(line, it->start.column), shownColumn(line, it->end.column), y);
+                spanRects(L, ox, lo, hi, shownColumn(line, it->start.column), shownColumn(line, it->end.column), y);
                 for (const Rect& r : rects) partBox(5, r, matchSt);
             }
             next = std::max(next, b);
@@ -2192,7 +2371,7 @@ void TextEdit::Impl::paint(Painter& p) {
         } else if (L.mixed()) {
             for (const auto& [c0, c1] : columnsInView(line, L, r32)) within(c0, c1);
         } else {
-            const std::optional<RowInView> v = rowInView(L, r32, off.x, box.w);
+            const std::optional<RowInView> v = rowInView(L, r32, viewLeft(L, r32), box.w);
             if (!v) return;
             lo = v->lo;
             hi = v->hi;
@@ -2201,7 +2380,7 @@ void TextEdit::Impl::paint(Painter& p) {
         if (cur && detail::boxShows(currentSt)) {
             ++stats.matchesPainted;
             rects.clear();
-            spanRects(L, lo, hi, shownColumn(line, cur->start.column), shownColumn(line, cur->end.column), y);
+            spanRects(L, ox, lo, hi, shownColumn(line, cur->start.column), shownColumn(line, cur->end.column), y);
             for (const Rect& r : rects) partBox(6, r, currentSt);
         }
     };
@@ -2238,6 +2417,7 @@ void TextEdit::Impl::paint(Painter& p) {
         }
         if (sub < L.rows) {
             const auto [lo, hi] = shownSegments(L, static_cast<std::uint32_t>(sub));
+            const float ox = rowX(L, static_cast<std::uint32_t>(sub));
             const std::vector<detail::StyleRun>& looks = stylesOf(line);
             for (std::size_t k = 0; k < looks.size(); ++k) {
                 const std::optional<Color> bg = looks[k].background;
@@ -2246,13 +2426,14 @@ void TextEdit::Impl::paint(Painter& p) {
                 const std::uint32_t from = looks[k].begin;
                 while (k + 1 < looks.size() && looks[k + 1].begin == looks[k].end && looks[k + 1].background == bg) ++k;
                 rects.clear();
-                spanRects(L, lo, hi, from, looks[k].end, y);
+                spanRects(L, ox, lo, hi, from, looks[k].end, y);
                 for (const Rect& r : rects) p.fillRect(r, *bg);
             }
         }
         paintMatches(line, sub, L, y);
         if (!detail::boxShows(selSt) || sub >= L.rows) continue;
         const auto r32 = static_cast<std::uint32_t>(sub);
+        const float ox = rowX(L, r32);
         const auto [lo, hi] = shownSegments(L, r32);
         // The selections, per segment of the row from its stops, merged where they touch.
         for (std::size_t si = selLo; si < selHi; ++si) {
@@ -2263,9 +2444,10 @@ void TextEdit::Impl::paint(Painter& p) {
             const std::size_t from = r.start.line == line ? shownColumn(line, r.start.column) : 0;
             const std::size_t to = r.end.line == line ? shownColumn(line, r.end.column) : lineLength(L);
             rects.clear();
-            spanRects(L, lo, hi, from, to, y);
+            spanRects(L, ox, lo, hi, from, to, y);
             // A selected line break: one space advance past the end of the line's last row.
-            if (r.end.line > line && sub + 1 == L.rows) rects.push_back({o.x + rowWidth(L, r32), y, spaceWidth(), lh});
+            if (r.end.line > line && sub + 1 == L.rows)
+                rects.push_back({afterRow(L, r32, 0, spaceWidth()), y, spaceWidth(), lh});
             std::sort(rects.begin(), rects.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
             for (std::size_t i = 0; i < rects.size(); ++i) {
                 Rect m = rects[i];
@@ -2287,14 +2469,16 @@ void TextEdit::Impl::paint(Painter& p) {
             LineLayout& L = shown(line);
             if (sub >= L.rows) continue;
             const float y = rowY(row);
-            const auto [lo, hi] = shownSegments(L, static_cast<std::uint32_t>(sub));
+            const auto r32 = static_cast<std::uint32_t>(sub);
+            const float rx = rowX(L, r32), left = viewLeft(L, r32);
+            const auto [lo, hi] = shownSegments(L, r32);
             const std::vector<detail::StyleRun>& looks = stylesOf(line);
             for (std::size_t i = lo; i < hi; ++i) {
                 Segment& g = L.shown(i);
                 if (g.tab) continue;
-                if (g.x > off.x + box.w || g.x + g.width < off.x) continue;
+                if (g.x > left + box.w || g.x + g.width < left) continue;
                 if (const std::uint8_t mark = L.chunks[g.chunk].mark; mark != 0) {
-                    paintMark(p, mark, o.x + g.x + g.glyphX, y);
+                    paintMark(p, mark, rx + g.x + g.glyphX, y);
                     continue;
                 }
                 const std::uint16_t family = L.chunks[g.chunk].family;
@@ -2311,7 +2495,7 @@ void TextEdit::Impl::paint(Painter& p) {
                     coloured = it->foreground.has_value();
                 const GlyphRun& run = *g.run;
                 if (!coloured || run.clusters.size() != run.dst.size()) {
-                    p.glyphRun(run, {o.x + g.x + g.glyphX, y}, fg);
+                    p.glyphRun(run, {rx + g.x + g.glyphX, y}, fg);
                     continue;
                 }
                 glyphColors.assign(run.dst.size(), fg);
@@ -2321,13 +2505,13 @@ void TextEdit::Impl::paint(Painter& p) {
                                                          [&](const detail::StyleRun& r) { return r.end <= col; });
                     if (at != looks.end() && at->begin <= col && at->foreground) glyphColors[k] = *at->foreground;
                 }
-                p.glyphRun(run, {o.x + g.x + g.glyphX, y}, std::span<const Color>(glyphColors));
+                p.glyphRun(run, {rx + g.x + g.glyphX, y}, std::span<const Color>(glyphColors));
             }
             // The preedit's underline on this row: 1 unit (at least 1 px) along the row's bottom,
             // snapped like the caret.
             if (composed && s > 0) {
                 const std::size_t a = composeSpan().first, b = a + preedit.size();
-                const float ox = std::round(o.x * s);
+                const float ox = std::round(rx * s);
                 const float h = std::max(1.f, std::round(kCaretWidth * s));
                 const float uy = std::round((y + lh) * s) - h;
                 const auto underline = [&](float xa, float xb) {
@@ -2336,8 +2520,8 @@ void TextEdit::Impl::paint(Painter& p) {
                 };
                 if (L.mixed()) {
                     rects.clear();
-                    spanRects(L, lo, hi, a, b, y);
-                    for (const Rect& r : rects) underline(r.x - o.x, r.x + r.w - o.x);
+                    spanRects(L, rx, lo, hi, a, b, y);
+                    for (const Rect& r : rects) underline(r.x - rx, r.x + r.w - rx);
                     continue;
                 }
                 float xa = std::numeric_limits<float>::infinity(), xb = -xa;
@@ -2368,7 +2552,11 @@ void TextEdit::Impl::paint(Painter& p) {
     }
     // The boxes after folded lines.
     paintFoldBoxes(p, first, last);
-    // The carets, snapped to physical pixels as Painter::glyphRun places glyphs.
+    // The carets, snapped to physical pixels as Painter::glyphRun places glyphs. In a right-to-left layout one
+    // where the rows start is just inside the text's edge, which would cut it (caretAt).
+    const auto inside = [&](float px, float w) {
+        return self.fromRight() ? std::min(px, std::floor(o.x * s + 0.01f) - w) : px;
+    };
     if (isFocused && caretOn && fg.a > 0 && s > 0) {
         for (std::size_t i = selLo; i < selHi; ++i) {
             // The primary caret shows inside the preedit while composing.
@@ -2376,9 +2564,11 @@ void TextEdit::Impl::paint(Painter& p) {
             const std::size_t row = caretRow(i);
             if (row < first || row >= last) continue;
             const float x = caretX(i);
-            const float px = std::round(o.x * s) + std::round(x * s);
+            const std::size_t line = caretLine(i);
+            const float ox = rowX(shown(line), static_cast<std::uint32_t>(row - rows.firstRow(line)));
             const float py = std::round(rowY(row) * s);
             const float w = std::max(1.f, std::round(kCaretWidth * s));
+            const float px = inside(std::round(ox * s) + std::round(x * s), w);
             const float h = std::max(1.f, std::round(lh * s));
             p.fillRect({px / s, py / s, w / s, h / s}, fg);
         }
@@ -2389,9 +2579,9 @@ void TextEdit::Impl::paint(Painter& p) {
         // The cluster's box starts at its left edge, where a caret before it need not be.
         if (r && layout(dropAt->line).mixed()) r = caretLine(*dropAt, dropSide);
         if (r) {
-            const float px = std::round(r->x * s);
             const float py = std::round(r->y * s);
             const float w = std::max(1.f, std::round(kCaretWidth * s));
+            const float px = inside(std::round(r->x * s), w);
             const float h = std::max(1.f, std::round(lh * s));
             p.fillRect({px / s, py / s, w / s, h / s}, fg);
         }
@@ -2446,13 +2636,14 @@ void TextEdit::placeContent(Rect contentBox) {
         d.widthGrew = true;
         requestAfterLayout();
     }
-    // The find bar: over the viewport's top-right corner, not scrolled.
+    // The find bar: over the viewport's top corner where the layout ends, not scrolled.
     if (TextFindBar* bar = d.find.bar; bar && bar->visible()) {
         constexpr float kInf = std::numeric_limits<float>::infinity();
         const float avail = std::max(0.f, v.w - 2 * kFindBarMargin);
         const float w = std::min(avail, std::max(kFindBarWidth, bar->measureCached({avail, kInf}).w));
         const float h = bar->measureCached({w, kInf}).h;
-        bar->arrangeCached({v.x + v.w - kFindBarMargin - w, v.y + kFindBarMargin, w, h});
+        const Rect at{v.x + v.w - kFindBarMargin - w, v.y + kFindBarMargin, w, h};
+        bar->arrangeCached(detail::mirrorIf(fromRight(), v, at));
     }
     // viewChanged and the tracked popups' re-placement are owed when the text may have moved; the
     // context menu is built after the first layout in a window.
@@ -2516,7 +2707,11 @@ std::optional<TextInputArea> TextEdit::textInputArea() const {
     const float lh = d.lineHeight();
     const std::size_t row = d.caretRow(d.primary);
     const float x = d.caretX(d.primary);
-    return TextInputArea{{box.x, o.y + static_cast<float>(static_cast<double>(row) * lh), box.w, lh}, o.x + x - box.x};
+    const std::size_t line = d.caretLine(d.primary);
+    const auto sub = static_cast<std::uint32_t>(row - d.rows.firstRow(line));
+    // A line of one row was not laid out for its row, and left to right its x says all.
+    const float at = fromRight() ? d.caretAt(d.shown(line), sub, x) : o.x + x;
+    return TextInputArea{{box.x, o.y + static_cast<float>(static_cast<double>(row) * lh), box.w, lh}, at - box.x};
 }
 
 float TextEdit::lineHeight() const { return impl_->lineHeight(); }

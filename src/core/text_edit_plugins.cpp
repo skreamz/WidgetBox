@@ -229,6 +229,7 @@ std::vector<TextRange> TextEdit::applyEdits(std::vector<TextReplace> edits, std:
     d.doc->setUndoSelectionsAfter(d.sels);
     if (inEvent) {
         d.revealInstant();
+        d.revealTyped(inserted);
         d.editedPending = true;
     }
     d.restartBlink();

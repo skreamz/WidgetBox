@@ -1028,6 +1028,7 @@ bool TextEdit::Impl::edit(std::vector<TextReplace> per, EditMerge merge, bool co
     normalize();
     doc->setUndoSelectionsAfter(sels);
     revealInstant();
+    if (collapse) revealTyped(inserted);
     restartBlink();
     self.invalidatePaint();
     editedPending = true;
@@ -1513,8 +1514,9 @@ void TextEdit::Impl::vertical(long long by, bool extend) {
             {
                 // The caret's row as drawn (rows made exact on the way: a handler may).
                 const detail::LineLayout& L = measured(c.line);
-                if (std::isnan(sticky[i])) sticky[i] = xOf(L, c.column, side);
-                target = static_cast<long long>(rows.firstRow(c.line) + rowIn(L, c.column, side)) + by;
+                const std::uint32_t row = rowIn(L, c.column, side);
+                if (std::isnan(sticky[i])) sticky[i] = across(L, row, xOf(L, c.column, side), self.fromRight());
+                target = static_cast<long long>(rows.firstRow(c.line) + row) + by;
             }
             if (target < 0) return TextPosition{};
             if (static_cast<std::size_t>(target) >= rows.totalRows()) {
@@ -1529,7 +1531,7 @@ void TextEdit::Impl::vertical(long long by, bool extend) {
             const std::size_t first = rows.firstRow(line);
             const auto at = static_cast<std::size_t>(target);
             const auto sub = static_cast<std::uint32_t>(std::min<std::size_t>(at - std::min(first, at), L.rows - 1));
-            const ColumnPlace to = placeAtX(L, sub, sticky[i]);
+            const ColumnPlace to = placeAtX(L, sub, across(L, sub, sticky[i], self.fromRight()));
             nextTrailing = to.side;
             return TextPosition{line, to.col};
         },
@@ -1609,12 +1611,12 @@ bool TextEdit::Impl::wordGoesOn(std::size_t line, std::uint32_t row, detail::Car
 TextPosition TextEdit::Impl::stepOver(std::size_t i, bool right, bool word) {
     const TextPosition c = snap(sels[i].caret);
     const detail::LineLayout& L = layout(c.line);
-    if (!L.mixed() && !L.rtl()) {
+    if (!L.mixed() && !readsFromRight(L)) {
         const TextPosition p = outOfFold(right ? (word ? wordRight(c) : stepRight(c)) : (word ? wordLeft(c) : stepLeft(c)),
                                          right);
         return p.line == c.line ? p : enterLine(p, right);
     }
-    const bool forward = right != L.rtl();
+    const bool forward = right != readsFromRight(L);
     std::optional<detail::CaretPlace> to;
     if (L.mixed()) {
         std::uint32_t row = rowIn(L, c.column, trailing[i]);
@@ -1649,7 +1651,9 @@ TextPosition TextEdit::Impl::stepOver(std::size_t i, bool right, bool word) {
 TextPosition TextEdit::Impl::collapseTo(std::size_t i, bool right) {
     const TextRange r = sels[i].range();
     const std::size_t line = sels[i].caret.line;
-    const bool toEnd = right != (!plainLine(line) && layout(line).rtl());
+    const bool emptyFromRight =
+        self.fromRight() && direction == TextDirection::Auto && doc->lineLength(line) == 0;
+    const bool toEnd = right != (emptyFromRight || (!plainLine(line) && layout(line).rtl()));
     const TextPosition p = toEnd ? r.end : r.start;
     if (plainLine(p.line)) return p;
     const detail::LineLayout& L = layout(p.line);
@@ -1844,7 +1848,9 @@ void TextEdit::Impl::columnTo(Vec2 w) {
     auto addRow = [&](std::size_t line, std::uint32_t sub) {
         const detail::LineLayout& L = measured(line);
         if (sub >= L.rows) return;
-        const ColumnPlace a = placeAtX(L, sub, colX), c = placeAtX(L, sub, to.x);
+        const bool right = self.fromRight();
+        const ColumnPlace a = placeAtX(L, sub, across(L, sub, colX, right));
+        const ColumnPlace c = placeAtX(L, sub, across(L, sub, to.across, right));
         out.push_back({{line, a.col}, {line, c.col}});
         trail.push_back(c.side);
     };
@@ -1881,8 +1887,9 @@ void TextEdit::Impl::addCaretVertical(int dir) {
     {
         const detail::LineLayout& L = measured(c.line);
         const std::uint8_t side = trailing[idx];
-        if (std::isnan(sticky[idx])) sticky[idx] = xOf(L, c.column, side);
-        target = static_cast<long long>(rows.firstRow(c.line) + rowIn(L, c.column, side)) + dir;
+        const std::uint32_t row = rowIn(L, c.column, side);
+        if (std::isnan(sticky[idx])) sticky[idx] = across(L, row, xOf(L, c.column, side), self.fromRight());
+        target = static_cast<long long>(rows.firstRow(c.line) + row) + dir;
     }
     if (target < 0 || static_cast<std::size_t>(target) >= rows.totalRows()) {
         revealCaret();
@@ -1894,7 +1901,7 @@ void TextEdit::Impl::addCaretVertical(int dir) {
     const detail::LineLayout& L = measured(line);
     const std::size_t first = rows.firstRow(line);
     const auto sub = static_cast<std::uint32_t>(std::min<std::size_t>(at - std::min(first, at), L.rows - 1));
-    const ColumnPlace to = placeAtX(L, sub, x);
+    const ColumnPlace to = placeAtX(L, sub, across(L, sub, x, self.fromRight()));
     sels.push_back({{line, to.col}, {line, to.col}});
     sticky.push_back(x);
     trailing.push_back(to.side);
@@ -2418,7 +2425,7 @@ bool TextEdit::Impl::handlePointer(const Event& e, const PointerEvent& p) {
             const RowPoint rp = rowPointAt(p.pos);
             colLine = rp.line;
             colSub = rp.sub;
-            colX = rp.x;
+            colX = rp.across;
             columnTo(p.pos);
         } else {
             const PointHit h = hitAt(p.pos);
@@ -2735,7 +2742,8 @@ Rect TextEdit::Impl::caretLine(TextPosition p, std::uint8_t side) {
     const Rect box = textBox();
     const float lh = lineHeight();
     // Nowhere to show: above the text box.
-    const Rect away{box.x, box.y - 2 * lh - 1, kCaretWidth, lh};
+    const float start = self.fromRight() ? box.x + box.w : box.x;
+    const Rect away{start, box.y - 2 * lh - 1, kCaretWidth, lh};
     if (layouts.empty() || layouts.size() != doc->lineCount()) return away;
     p = doc->clamp(p);
     const std::size_t lineRow = rows.firstRow(p.line), n = rows.rows(p.line);
@@ -2744,11 +2752,12 @@ Rect TextEdit::Impl::caretLine(TextPosition p, std::uint8_t side) {
     const auto [first, last] = visibleRows();
     // Only a line whose rows meet the viewport is laid out; another is outside the text box.
     if (lineRow + n <= first || lineRow >= last)
-        return {box.x, o.y + static_cast<float>(static_cast<double>(lineRow) * lh), kCaretWidth, lh};
+        return {start, o.y + static_cast<float>(static_cast<double>(lineRow) * lh), kCaretWidth, lh};
     const detail::LineLayout& L = layout(p.line);
     const std::size_t col = snapColumn(L, p.column);
-    const std::size_t row = lineRow + rowIn(L, col, side);
-    return {o.x + xOf(L, col, side), o.y + static_cast<float>(static_cast<double>(row) * lh), kCaretWidth, lh};
+    const std::uint32_t sub = rowIn(L, col, side);
+    const std::size_t row = lineRow + sub;
+    return {rowX(L, sub) + xOf(L, col, side), o.y + static_cast<float>(static_cast<double>(row) * lh), kCaretWidth, lh};
 }
 
 Rect TextEdit::Impl::TouchHost::endRect(bool caretEnd) const {
@@ -2772,7 +2781,7 @@ std::optional<Rect> TextEdit::Impl::TouchHost::selectionBounds() const {
     const std::uint32_t row = rowIn(*L, r.start.column);
     d.forgetRow();
     const RowStops& s = d.rowStops(*L, row);
-    const float o = d.origin().x;
+    const float o = d.rowX(*L, row);
     const auto edge = [&](bool right) {
         return o + detail::placeX(s.stops, detail::selectionEdge(s.stops, r.start.column, r.end.column, right, s.mixed));
     };

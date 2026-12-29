@@ -404,7 +404,8 @@ Rect TextEdit::Impl::foldBox(std::size_t line) {
     const Vec2 o = origin();
     const float lh = lineHeight();
     const auto row = static_cast<double>(rows.firstRow(line) + sub);
-    return {o.x + rowWidth(L, sub) + spaceWidth(), o.y + static_cast<float>(row * lh), foldBoxWidth(), lh};
+    const float w = foldBoxWidth();
+    return {afterRow(L, sub, spaceWidth(), w), o.y + static_cast<float>(row * lh), w, lh};
 }
 
 std::optional<std::size_t> TextEdit::Impl::foldBoxAt(Vec2 w) {
