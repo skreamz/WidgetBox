@@ -150,8 +150,9 @@ Rect ViewItem::cellBox(Rect r, const Cell& c) const {
 }
 
 Rect ViewItem::cellInner(Rect r, const Cell& c) const {
-    const Rect b = cellBox(r, c).inset(detail::sided(style().padding, fromRight_));
-    return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
+    const Rect box = cellBox(r, c);
+    const Rect in = box.inset(style().padding);  // left to right
+    return placed(box, {in.x, in.y, std::max(0.f, in.w), std::max(0.f, in.h)});
 }
 
 void ViewItem::arrangeCells(Rect r) {

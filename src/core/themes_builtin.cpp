@@ -437,8 +437,8 @@ void addRules(Theme& t) {
     }
     t.rule({"TreeRow", "", {}, "branch"}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", WidgetState::Hovered, "branch"}, {.foreground = p.text});
-    // Table headers (2b-2): a bottom line under the sections, each with a 1-unit right
-    // separator; the sorted column's title in the text colour.
+    // Table headers (2b-2): a bottom line under the sections, each with a 1-unit separator at
+    // its end; the sorted column's title in the text colour.
     t.rule({"TableHeader"}, {.background = p.surface, .foreground = p.textMuted, .border = p.border, .borderWidth = 1.f});
     t.rule({"TableHeader", "", {}, "section"}, {.foreground = p.textMuted,
                                               .border = p.border,

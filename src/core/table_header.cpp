@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "hold_hook.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -71,13 +72,17 @@ Rect TableHeader::sectionRect(std::size_t displayIndex) const {
     const auto it = std::find(t.visible_.begin(), t.visible_.end(), displayIndex);
     if (it == t.visible_.end()) return {};
     const auto v = static_cast<std::size_t>(it - t.visible_.begin());
-    if (v >= t.xs_.size()) return {};
     const Rect b = bounds();
     // The body's placement (its overscroll bounce included), so the header follows the rows.
     // The body's columns start past a both-edges gutter's leading room; the header follows.
-    const float lead = t.body_->contentViewport().x - t.body_->bounds().x;
-    return {b.x + lead + t.xs_[v] - t.body_->placementOffset().x, b.y, t.ws_[v], b.h};
+    const Rect cv = t.body_->contentViewport();
+    const float lead = cv.x - t.body_->bounds().x;
+    return t.body_->columnBox(v, {b.x + lead, b.y, cv.w, b.h}, t.body_->placementOffset().x);
 }
+
+bool TableHeader::fromRight() const { return table_->body_->fromRight(); }
+
+float TableHeader::towardsEnd(float dx) const { return fromRight() ? -dx : dx; }
 
 int TableHeader::accessibilityPartCount() const {
     return static_cast<int>(std::min<std::size_t>(table_->visible_.size(), 1u << 30));
@@ -162,7 +167,7 @@ std::size_t TableHeader::edgeAt(Vec2 p, PointerType type) const {
     for (std::size_t v = 0; v < vis.size() && v < ws.size(); ++v) {
         if (!table_->columns_[vis[v]].resizable) continue;
         const Rect r = sectionRect(vis[v]);
-        const float d = p.x - (r.x + r.w);
+        const float d = fromRight() ? r.x - p.x : p.x - (r.x + r.w);  // past the section's end
         // Each side of the edge reaches at most a third into its section, so a narrow section
         // keeps a middle that presses (a touch zone is wide).
         const float side = d <= 0 ? ws[v] : (v + 1 < ws.size() ? ws[v + 1] : zone * 3);
@@ -214,10 +219,11 @@ std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
     const Rect r = sectionRect(from);
     const auto at = std::find(vis.begin(), vis.end(), from);
     if (!(r.w > 0) || !std::isfinite(dx) || at == vis.end()) return from;
-    const float centre = r.x + r.w * 0.5f + dx;
+    // Both grow from the first column to the last.
+    const float centre = towardsEnd(r.x + r.w * 0.5f + dx);
     auto mid = [&](std::size_t i) {
         const Rect o = sectionRect(i);
-        return o.x + o.w * 0.5f;
+        return towardsEnd(o.x + o.w * 0.5f);
     };
     // The last visible section whose centre the dragged one passed, on either side; hidden
     // columns never count, so a drag that passed no visible section moves nothing.
@@ -225,14 +231,46 @@ std::size_t TableHeader::dropIndex(std::size_t from, float dx) const {
     for (auto it = at + 1; it != vis.end() && mid(*it) < centre; ++it) passed = *it;
     if (passed == from)
         for (auto it = std::make_reverse_iterator(at); it != vis.rend() && mid(*it) > centre; ++it) passed = *it;
-    // moveColumn(from, passed) lands right after a section passed rightwards, right before one
-    // passed leftwards.
+    // moveColumn(from, passed) lands just after a section passed towards the end, just before one
+    // passed towards the start.
     return passed;
 }
 
 float TableHeader::dragTravel(float pointerX) const {
     if (!press_) return 0;
-    return pointerX - press_->start.x + (table_->body_->placementOffset().x - press_->scrollX0);
+    return pointerX - press_->grabX + towardsEnd(table_->body_->placementOffset().x - press_->scrollX0);
+}
+
+void TableHeader::followDirection() {
+    const bool right = fromRight();
+    if (right == fromRight_) return;
+    fromRight_ = right;
+    if (hoverSection_ != npos || hoverEdge_ != npos) {
+        hoverSection_ = hoverEdge_ = npos;  // another section is under the pointer now: its next move tells
+        refreshCursor();
+    }
+    invalidatePaint();
+    if (resize_) {
+        // The width goes on from what shows now, by the pointer's travel from here.
+        const std::size_t index = table_->indexOfId(resize_->column);
+        resize_->start = resize_->lastX;
+        const float shown = index == npos ? 0.f : sectionRect(index).w;  // 0 for a column hidden meanwhile
+        if (shown > 0) resize_->width0 = shown;
+    }
+    if (!press_) return;
+    Press& pr = *press_;
+    pr.scrollX0 = table_->body_->placementOffset().x;
+    if (pr.swiped) {
+        pr.start.x = pr.lastX;
+        pr.panX0 = table_->body_->scrollOffset().x;
+        return;
+    }
+    // The pointer holds the section as far from its start as before.
+    if (const std::size_t index = table_->indexOfId(pr.column); index != npos) {
+        const Rect r = sectionRect(index);
+        pr.grabX = right ? r.x + r.w - pr.fromStart : r.x + pr.fromStart;
+    }
+    if (pr.dragging) pr.dx = dragTravel(pr.lastX);
 }
 
 void TableHeader::cancelGesture() {
@@ -352,7 +390,7 @@ bool TableHeader::handleEvent(const Event& e) {
             // From the displayed width (a stretched last column is wider than its stored one),
             // so the edge follows the pointer.
             resize_ = Resize{table_->ids_[edge], p->type, p->pointerId, p->pos.x, sectionRect(edge).w,
-                             table_->columns_[edge].width, table_->columns_[edge].sizing};
+                             table_->columns_[edge].width, table_->columns_[edge].sizing, p->pos.x};
             setHover(sectionAt(p->pos), edge);
             invalidatePaint();
             refreshCursor();
@@ -364,7 +402,9 @@ bool TableHeader::handleEvent(const Event& e) {
         capturePointer(*p);
         press_ = Press{table_->ids_[section], p->type, p->pointerId, p->pos, context() ? context()->time() : 0.0};
         press_->scrollX0 = table_->body_->placementOffset().x;
-        press_->lastX = p->pos.x;
+        press_->lastX = press_->grabX = p->pos.x;
+        const Rect held = sectionRect(section);
+        press_->fromStart = fromRight() ? held.x + held.w - p->pos.x : p->pos.x - held.x;
         invalidatePaint();
         return true;
     }
@@ -373,7 +413,8 @@ bool TableHeader::handleEvent(const Event& e) {
             Press& pr = *press_;
             if (pr.swiped) {
                 // The swipe pans the body, following the finger from the Down.
-                table_->body_->headerPan(pr.panX0 + (pr.start.x - p->pos.x));
+                pr.lastX = p->pos.x;
+                table_->body_->headerPan(pr.panX0 + towardsEnd(pr.start.x - p->pos.x));
                 return true;
             }
             if (!pr.dragging) {
@@ -388,7 +429,8 @@ bool TableHeader::handleEvent(const Event& e) {
                         pr.swiped = true;
                         pr.panX0 = table_->body_->scrollOffset().x;
                         invalidatePaint();
-                        table_->body_->headerPan(pr.panX0 + (pr.start.x - p->pos.x));
+                        pr.lastX = p->pos.x;
+                        table_->body_->headerPan(pr.panX0 + towardsEnd(pr.start.x - p->pos.x));
                         return true;
                     }
                 } else if (std::abs(p->pos.x - pr.start.x) > kDragThreshold) {
@@ -419,8 +461,9 @@ bool TableHeader::handleEvent(const Event& e) {
             endResize();
             return true;
         }
-        const float w = resize_->width0 + (p->pos.x - resize_->start);
+        const float w = resize_->width0 + towardsEnd(p->pos.x - resize_->start);
         if (!std::isfinite(w)) return true;
+        resize_->lastX = p->pos.x;
         // A FitContent or Stretch column becomes Fixed at the dragged width.
         bool changed = table_->storeWidth(index, w);
         if (TableColumn& c = table_->columns_[index]; c.sizing != ColumnSizing::Fixed) {
@@ -474,6 +517,7 @@ void TableHeader::paint(Painter& p) {
     const std::size_t pressed = press_ && !press_->swiped ? t.indexOfId(press_->column) : npos;
     const bool dragging = pressed != npos && press_->dragging;
     const std::size_t sorted = t.sortColumn().value_or(npos);
+    const bool right = fromRight();
     auto section = [&](std::size_t i, Rect r) {
         if (!(r.w > 0) || r.x >= b.x + b.w || r.x + r.w <= b.x) return;
         WidgetStates st = base;
@@ -487,12 +531,14 @@ void TableHeader::paint(Painter& p) {
             detail::paintSkinOrFill(p, *this, 1, r, ss, 0);
         }
         const float bw = positiveOr0(ss.borderWidth);
-        if (bw > 0 && ss.border.a > 0) p.fillRect({r.x + r.w - bw, r.y, bw, r.h}, ss.border);
+        // Places left to right in the section, each reflected in it as it is drawn.
+        const auto placed = [&](Rect box) { return detail::mirrorIf(right, r, box); };
+        if (bw > 0 && ss.border.a > 0) p.fillRect(placed({r.x + r.w - bw, r.y, bw, r.h}), ss.border);
         Rect in = r.inset(ss.padding);
         if (!(in.w > 0) || !(in.h > 0)) return;
         if (i == sorted && in.w > kArrowW) {
-            // The chevron at the right, up for ascending; the title keeps clear of it.
-            const float cx = in.x + in.w - kArrowW * 0.5f, cy = in.y + in.h * 0.5f;
+            // The chevron at the end, up for ascending; the title keeps clear of it.
+            const float cx = placed({in.x + in.w - kArrowW * 0.5f, in.y, 0, 0}).x, cy = in.y + in.h * 0.5f;
             const float hy = t.sortOrder_ == SortOrder::Ascending ? kArrowH * 0.5f : -kArrowH * 0.5f;
             const std::array<Vec2, 3> pts{Vec2{cx - kArrowW * 0.5f, cy + hy}, Vec2{cx, cy - hy},
                                           Vec2{cx + kArrowW * 0.5f, cy + hy}};
@@ -506,7 +552,7 @@ void TableHeader::paint(Painter& p) {
         TextOptions opts;
         opts.maxWidth = in.w;
         opts.elide = true;
-        detail::paintText(p, *this, ss, t.columns_[i].title, in, ss.foreground, opts, t.columns_[i].align);
+        detail::paintText(p, *this, ss, t.columns_[i].title, placed(in), ss.foreground, opts, t.columns_[i].align);
     };
     p.pushClip(b);
     for (std::size_t i : t.visible_)

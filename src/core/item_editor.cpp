@@ -546,7 +546,9 @@ void ItemView::placeEditor() {
     const float line = edit_->field->measureCached({std::max(0.f, x1 - x0), row.h}).h;
     const float h = std::min(std::max(text.h, positiveOr0(line)), row.h);
     const float y = std::max(row.y, std::min(text.y + (text.h - h) * 0.5f, row.y + row.h - h));
-    edit_->field->arrangeCached({x0, y, std::max(0.f, x1 - x0), h});
+    // A cell with no room for a field gives it no width, at the side where its text starts.
+    const float x = fromRight() ? std::min(x0, x1) : x0;
+    edit_->field->arrangeCached({x, y, std::max(0.f, x1 - x0), h});
 }
 
 void ItemView::raiseEditor() {

@@ -114,21 +114,23 @@ struct TableLayoutState {
 };
 
 /// The sticky header of a TableView: one section per visible column, drawn by the header itself
-/// (no widget per column) and offset by the body's horizontal scroll. Only a TableView creates
-/// it. typeName "TableHeader", Role::TableHeader, parts "section" and "sortArrow".
+/// (no widget per column) and offset by the body's horizontal scroll. In a right-to-left layout
+/// the first section is at the right, and a section's end, below, is its left side. Only a
+/// TableView creates it. typeName "TableHeader", Role::TableHeader, parts "section" and
+/// "sortArrow".
 ///
 /// Looks: the header's own style fills its bounds and draws a bottom line (border, borderWidth
 /// thick). Each section is styled theme().resolve("TableHeader", tag(), state, "section"), where
 /// state is the header's Disabled bit plus Hovered (the pointer over that section), Pressed (the
-/// section pressed) and Checked (the sorted column); it fills the section, draws a right
-/// separator (border, borderWidth wide) and the title, elided and aligned like the column, inside
+/// section pressed) and Checked (the sorted column); it fills the section, draws a separator at
+/// its end (border, borderWidth wide) and the title, elided and aligned like the column, inside
 /// its padding, in the section style's font (which also sets the header's height and the
 /// title's width for fitColumn). The resolved section styles are cached per theme generation.
 ///
 /// Input (mouse, pen and touch, button 0): a press within kEdgeZone (kTouchEdgeZone for touch)
-/// of a resizable section's right edge captures the pointer and resizes that column by the
-/// pointer's travel from its displayed width, clamped at its min width, while it moves (a
-/// stretched last column: widening sets its width and the edge follows; narrowing stores the
+/// of a resizable section's end edge captures the pointer and resizes that column by the
+/// pointer's travel (away from the section widens) from its displayed width, clamped at its min
+/// width, while it moves (a stretched last column: widening sets its width and the edge follows; narrowing stores the
 /// smaller width while the edge stays at the viewport); the first move makes a FitContent or
 /// Stretch column Fixed at the dragged width. columnResized follows the release (or the Cancel)
 /// when the stored width or the sizing changed, or afterLayout() when the capture was dropped.
@@ -152,7 +154,7 @@ struct TableLayoutState {
 /// (Context::time() since the Down) drags, a quicker one is a swipe that neither drags nor sorts
 /// but pans the body horizontally, following the finger from the Down as a touch pan in the body
 /// does (no fling). The sorted column's section has
-/// the Checked state and a chevron (part "sortArrow", its foreground) at its right, pointing up
+/// the Checked state and a chevron (part "sortArrow", its foreground) at its end, pointing up
 /// for Ascending and down for Descending.
 class TableHeader : public Widget {
 public:
@@ -201,6 +203,7 @@ protected:
 
 private:
     friend class TableView;
+    friend class TableBody;  // followDirection
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // touchDragPending (the window's touch hold, Layer 4b D2)
     /// @endcond
@@ -222,9 +225,16 @@ private:
     /// Where a section dragged by dx lands: the display index for moveColumn (`from` when it
     /// stays).
     std::size_t dropIndex(std::size_t from, float dx) const;
-    /// A column drag's travel: the pointer's from the press plus the body's horizontal scroll
-    /// since then (the sections move with it).
+    /// How far to the right of its place a dragged section is drawn: the pointer's travel from the
+    /// press and the body's horizontal scroll since then (the sections move with it).
     float dragTravel(float pointerX) const;
+    /// Whether the columns are laid out from right to left, as the body's last arrange did.
+    bool fromRight() const;
+    /// A distance to the right as one towards the last column: negated when fromRight().
+    float towardsEnd(float dx) const;
+    /// From the body's placing: when fromRight() changed, a press, a drag, a swipe or a resize under
+    /// way goes on from what shows now. No user code.
+    void followDirection();
     /// Escape during a press, a column drag or a resize: the press ends with no sort or move, a
     /// resize restores the width it started from (no columnResized). Runs no user code.
     void cancelGesture();
@@ -245,6 +255,7 @@ private:
         float width0 = 0;   ///< the column's displayed width then (the drag starts from it)
         float stored0 = 0;  ///< its stored width then (columnResized when it changed)
         ColumnSizing sizing0 = ColumnSizing::Fixed;  ///< its sizing then (a move makes it Fixed)
+        float lastX = 0;    ///< the pointer's last x
     };
     std::optional<Resize> resize_;
     /// Whether the column's stored width or sizing differs from the resize's start.
@@ -255,12 +266,14 @@ private:
         std::uint64_t id = 0;
         Vec2 start;         ///< the Down's position
         double time = 0;    ///< the Down's Context::time()
-        float dx = 0;       ///< the drag's horizontal travel
+        float dx = 0;       ///< the drag's horizontal travel (dragTravel)
         bool dragging = false;
         bool swiped = false;  ///< a quick touch swipe: neither a drag nor a click; it pans the body
         float panX0 = 0;      ///< the body's horizontal offset when the swipe started
         float scrollX0 = 0;   ///< the body's horizontal offset at the press (a drag's travel)
         float lastX = 0;      ///< the pointer's last x (the auto-scroll's point)
+        float grabX = 0;      ///< where the pointer took the section, at its own place and scrollX0
+        float fromStart = 0;  ///< grabX as a distance from the section's starting side
     };
     std::optional<Press> press_;
     std::optional<std::uint64_t> emitPending_;  ///< columnResized in afterLayout (a dropped capture), by id
@@ -268,6 +281,7 @@ private:
     TimerId timer_{};
     double lastStep_ = 0;
     std::size_t hoverSection_ = npos, hoverEdge_ = npos;
+    bool fromRight_ = false;  ///< fromRight() at the last followDirection()
     struct SectionCache {
         const Theme* theme = nullptr;
         std::uint64_t generation = 0;
@@ -466,7 +480,12 @@ protected:
 private:
     friend class TableView;
     friend class TableHeader;
-    /// A touch swipe on the header pans the body horizontally to x (a user scroll).
+    /// The box of the `shown`-th visible column in `box`, the room of all columns, moved
+    /// `shift` towards the start: the one place where the columns' places, which count from
+    /// the starting side, become window places, for the header and the rows. Empty when there is
+    /// no such column.
+    Rect columnBox(std::size_t shown, Rect box, float shift) const;
+    /// A touch swipe on the header pans the body to the horizontal offset x (a user scroll).
     void headerPan(float x);
     /// The row's widget for a column id (null when it has none).
     Widget* cellWidget(const ViewItem& item, std::uint64_t column) const;
@@ -542,10 +561,11 @@ private:
 /// "TableView", Role::Generic. The view keeps its model alive.
 ///
 /// Columns (TableColumn) are in display order. The visible ones are laid side by side from the
-/// content's left edge, each at the width its ColumnSizing gives (never below its min width):
-/// FitContent columns first, then Fixed ones, then the room left in the body's content viewport
-/// (ScrollArea::contentViewportSize: the viewport less a scrollbar gutter's room,
-/// setScrollbarGutter) is shared among the Stretch columns by weight, each at least its
+/// side where the layout starts (the right one in a right-to-left layout, where TableColumn::align
+/// turns too; indices, widths, saved layouts and the sort do not), each at the width its
+/// ColumnSizing gives (never below its min width): FitContent columns first, then Fixed ones,
+/// then the room left in the body's content viewport (ScrollArea::contentViewportSize: the
+/// viewport less a scrollbar gutter's room, setScrollbarGutter) is shared among the Stretch columns by weight, each at least its
 /// min width, in the header and the rows alike. With no visible Stretch column and
 /// setStretchLastColumn(true) (the default) the last visible column widens to fill that
 /// viewport when the columns are narrower (a Stretch column whose floor is its own width). The
@@ -917,7 +937,8 @@ private:
     };
     std::vector<Fit> fits_;
     std::uint64_t fitEpoch_ = 0;  ///< the window's layoutEpoch() the fits were taken in
-    /// The visible columns (indices into columns_) and their laid-out x and widths.
+    /// The visible columns (indices into columns_), their laid-out x from the starting side
+    /// (TableBody::columnBox reflects them) and their widths.
     std::vector<std::size_t> visible_;
     std::vector<float> xs_, ws_;
     /// What layoutColumns and refitColumns work with, kept from one layout to the next.

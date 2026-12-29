@@ -70,7 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"TableBody", 9},    {"TableHeader", 9},  {"TableView", 9},
     {"TabBar", 10},      {"TabView", 10},     {"ToolButton", 10},  {"Toolbar", 10},
     {"ToolbarOverflow", 10},
     {"DockArea", 11},    {"DockFrame", 11},   {"DockPanel", 11},   {"DockSpace", 11},
@@ -1128,6 +1127,59 @@ MIRROR_CASE(cells, "a row of cells, and an editor in one", "ListView", "ListRow"
     REQUIRE(list.beginEdit(1));
     s.check("an editor in the middle cell");
     s.key(wb::Key::Escape);
+}
+
+MIRROR_CASE(table, "a table, its header, sort mark, editor and a column on its way", "TableView", "TableHeader", "TableBody") {
+    struct Grid : NamedRows {
+        using NamedRows::NamedRows;
+        std::string text(std::size_t row, std::size_t column) const override {
+            return column == 0 ? NamedRows::text(row, 0) : std::to_string(row * 7) + (column == 1 ? " KB" : " days");
+        }
+        bool canEdit(std::size_t, std::size_t) const override { return true; }
+    };
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TableRow"}, {.padding = wb::Insets{18, 2, 6, 4}});
+    theme->rule({"TableHeader", "", {}, "section"}, {.padding = wb::Insets{14, 4, 6, 2}});
+    theme->rule({"TextField", "item-editor"}, {.padding = wb::Insets{14, 2, 4, 2}});
+    s.ctx.setTheme(theme);
+    auto& table = s.col.add<wb::TableView>();
+    table.setColumns({{.title = "Name", .width = 130, .minWidth = 40, .id = "name"},
+                      {.title = "Size", .width = 90, .minWidth = 40, .align = wb::Align::End, .id = "size"},
+                      {.title = "Age", .width = 100, .minWidth = 40, .align = wb::Align::Center, .id = "age"},
+                      {.title = "Kind", .width = 110, .minWidth = 40, .id = "kind"}});
+    table.setModel(std::make_shared<Grid>(std::vector<std::string>{"one", "the second", "3", "fourth", "5", "sixth", "seven", "8"}));
+    table.setStretchLastColumn(false).setSelectionMode(wb::SelectionMode::Multi).setEditable(true);
+    table.body().setRowHeight(24);
+    table.layout().preferred = wb::Size{300, 150};
+    table.layout().crossAlign = wb::Align::Start;
+    s.frame();
+    s.check("at rest");
+    const auto section = [&](std::size_t c) { return table.header().sectionRect(c); };
+    const auto state = [&] {
+        std::string out = viewState(table.body());
+        for (std::size_t c = 0; c < table.columnCount(); ++c)
+            out += " " + table.column(c).id + " " + std::to_string(table.column(c).width);
+        return out + " sorted " + (table.sortColumn() ? std::to_string(*table.sortColumn()) : std::string("not"));
+    };
+    s.probe("a section", {section(1).center()}, state);
+    s.probe("the edge of a section", {{section(0).x + section(0).w - 1, section(0).center().y}}, state);
+    s.probe("a row", {table.body().itemRect(2).intersect(table.bounds()).center()}, state);
+    table.body().setScrollOffset({});
+    table.setSort(1, wb::SortOrder::Descending);
+    s.frame();
+    s.check("sorted");
+    table.body().setScrollOffset({70, 10});
+    s.frame();
+    s.check("scrolled");
+    REQUIRE(table.beginEdit(2, 1));
+    s.check("an editor");
+    s.key(wb::Key::Escape);
+    const wb::Vec2 held = section(1).center();
+    s.pointer(wb::PointerAction::Down, held);
+    s.pointer(wb::PointerAction::Move, held + wb::Vec2{30, 0});
+    s.check("a column on its way");
+    s.pointer(wb::PointerAction::Up, held + wb::Vec2{30, 0});
+    s.same("where it went", state());
 }
 
 MIRROR_CASE(grid, "a grid, its marquee and a drop between cells", "GridView") {
