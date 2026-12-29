@@ -291,11 +291,13 @@ void LineChart::paintContent(wb::Painter& p) {
     if (r.w <= 0 || r.h <= 0 || n < 2) return;
     const float maxV = scaleMax();
     // The y grid and its labels.
+    yLabelsEnd_ = bounds().x;
     for (int k = 0; k <= 4; ++k) {
         const float y = std::round(r.y + r.h * (1 - static_cast<float>(k) / 4));
         p.fillRect({r.x, y, r.w, 1}, c.grid);
-        drawTextAt(p, compact(static_cast<double>(maxV) * k / 4), {r.x - kYLabelGap, y},
-                   chartText(kSmallPrint, c.text, wb::Align::End, wb::Align::Center));
+        const wb::Rect box = drawTextAt(p, compact(static_cast<double>(maxV) * k / 4), {r.x - kYLabelGap, y},
+                                        chartText(kSmallPrint, c.text, wb::Align::End, wb::Align::Center));
+        yLabelsEnd_ = std::max(yLabelsEnd_, box.x + box.w);
     }
     const float dx = r.w / static_cast<float>(n - 1);
     const float slide = slide_.value() * dx;
@@ -382,7 +384,8 @@ wb::Rect BarChart::barRect(std::size_t i, float value, float maxV) const {
     const float slot = r.w / static_cast<float>(std::max<std::size_t>(1, values_.size()));
     const float w = std::min(slot * 0.56f, 46.f);
     const float h = r.h * std::clamp(value / maxV, 0.f, 1.f);
-    return {r.x + slot * static_cast<float>(i) + (slot - w) * 0.5f, r.y + r.h - h, w, h};
+    // The first bar is where the layout starts, for painting and for the pointer.
+    return mirrored({r.x + slot * static_cast<float>(i) + (slot - w) * 0.5f, r.y + r.h - h, w, h});
 }
 
 std::optional<wb::TooltipSpot> BarChart::tooltipAt(wb::Vec2 point) const {
@@ -490,6 +493,7 @@ DonutChart::Geometry DonutChart::geometry() const {
     }
     g.thickness = std::clamp(d * 0.15f, 10.f, 26.f);
     g.radius = std::max(0.f, d * 0.5f - g.thickness * 0.5f - 3);
+    g.centre = mirrored({g.centre.x, g.centre.y, 0, 0}).center();
     return g;
 }
 
@@ -542,6 +546,7 @@ void DonutChart::paintContent(wb::Painter& p) {
     const ChartColors c = chartColors(theme());
     const Geometry g = geometry();
     if (g.radius <= 0) return;
+    const wb::Rect b = bounds();
     float total = 0;
     for (const float v : shown_) total += v;
     // The track, then each segment as a thick arc from 12 o'clock, with a small gap between them.
@@ -561,26 +566,33 @@ void DonutChart::paintContent(wb::Painter& p) {
                chartText(22, c.strongText, wb::Align::Center, wb::Align::End));
     drawTextAt(p, "visits", {g.centre.x, g.centre.y + 2}, chartText(12, c.text, wb::Align::Center, wb::Align::Start));
 
-    // The legend: a dot, the name and the share, in one column beside the ring or two below it.
+    // The legend: a dot, the name and the share, in one column beside the ring or two below it. Worked
+    // out from the left; each part is reflected in a right-to-left layout.
     const std::size_t n = std::min(names_.size(), shown_.size());
     const std::size_t perColumn = g.legendBelow ? (n + 1) / 2 : n;
     const float rowH = row_;
     const float colW = g.legendBelow ? g.legend.w / 2 : g.legend.w;
     const float top = g.legendBelow ? g.legend.y
                                     : g.legend.y + (g.legend.h - rowH * static_cast<float>(perColumn)) * 0.5f;
+    float left = b.x + b.w, right = b.x;
     for (std::size_t i = 0; i < n && perColumn > 0; ++i) {
         const float x = g.legend.x + colW * static_cast<float>(i / perColumn) + (g.legendBelow ? 8.f : 0.f);
         const float y = top + rowH * static_cast<float>(i % perColumn) + rowH * 0.5f;
-        p.fillCircle({x + 5, y}, 5, c.series[i % 5]);
+        const wb::Rect dot = mirrored({x, y - 5, 10, 10});
+        p.fillCircle(dot.center(), 5, c.series[i % 5]);
         char pct[16];
         std::snprintf(pct, sizeof pct, "%.0f%%", total > 0 ? static_cast<double>(shown_[i] / total * 100) : 0.0);
-        const wb::Rect share = drawTextAt(p, pct, {x + colW - (g.legendBelow ? 20.f : 4.f), y},
+        const wb::Rect share = drawTextAt(p, pct, mirrored({x + colW - (g.legendBelow ? 20.f : 4.f), y, 0, 0}).center(),
                                           chartText(kLegendPrint, c.strongText, wb::Align::End, wb::Align::Center));
+        left = std::min({left, dot.x, share.x});
+        right = std::max({right, dot.x + dot.w, share.x + share.w});
         // The name in the room left before the share, cut with an ellipsis when it is too long.
         wb::TextSpec name = chartText(kLegendPrint, hover_ == i ? c.strongText : c.text, wb::Align::Start, wb::Align::Center);
         name.options.elide = true;
-        drawText(p, names_[i], {x + 16, y - rowH * 0.5f, std::max(0.f, share.x - x - 20), rowH}, name);
+        const float room = std::max(0.f, mirrored(share).x - x - 20);
+        drawText(p, names_[i], mirrored({x + 16, y - rowH * 0.5f, room, rowH}), name);
     }
+    legendExtent_ = right > left ? wb::Rect{left, g.legend.y, right - left, g.legend.h} : wb::Rect{};
 }
 
 }  // namespace dashboard

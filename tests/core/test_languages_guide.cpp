@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -60,6 +61,44 @@ private:
 
     wb::Context& ctx_;
     wb::Button& save_;
+};
+
+void showLanguage(wb::Context& context, std::string_view file) {
+    wb::StringsParseResult texts = wb::parseStrings(file);
+    context.setLayoutDirection(wb::languageDirection(texts.strings.language()));
+    context.setStrings(std::move(texts.strings));
+}
+
+// Five dots in a row; a click on the third gives a rating of 3.
+class Rating : public wb::Widget {
+public:
+    int rating() const { return rating_; }
+    wb::Size measure(wb::Size) override { return {5 * kDot, kDot}; }
+
+    bool handleEvent(const wb::Event& e) override {
+        const auto* press = std::get_if<wb::PointerEvent>(&e);
+        if (!press || press->action != wb::PointerAction::Down) return false;
+        for (int i = 0; i < 5; ++i)
+            if (dot(i).contains(press->pos)) rating_ = i + 1;
+        invalidatePaint();
+        return true;
+    }
+
+protected:
+    void paintContent(wb::Painter& p) override {
+        const auto& c = theme().tokens().palette;
+        for (int i = 0; i < 5; ++i) p.fillCircle(dot(i).center(), 8, i < rating_ ? c.primary : c.border);
+    }
+
+private:
+    static constexpr float kDot = 24;
+    // The first dot is where the layout starts.
+    wb::Rect dot(int i) const {
+        const wb::Rect b = bounds();
+        return mirrored({b.x + kDot * static_cast<float>(i), b.y, kDot, kDot});
+    }
+
+    int rating_ = 0;
 };
 
 #if WB_GUIDE_HAS_TEXT
@@ -417,6 +456,114 @@ TEST_CASE("the languages guide breaks Thai lines at words") {
     CHECK(context.fonts().shapeFor(thai, {}, 14, 1, narrow).lineCount == 8);
 }
 
+TEST_CASE("the languages guide turns the layout with the language") {
+    Fixture f;
+    wb::Context& context = f.context;
+    auto& row = f.page.add<wb::Row>();
+    auto& first = row.add<wb::Button>("First");
+    row.add<wb::Button>("Second");
+    f.ui.wait(0);
+    CHECK(first.bounds().x == 0);
+
+    showLanguage(context, "language = \"he\"\n");
+    f.ui.wait(0);
+    CHECK(context.layoutDirection() == wb::LayoutDirection::RightToLeft);
+    CHECK(first.bounds().x + first.bounds().w == 600);
+
+    showLanguage(context, "language = \"fr\"\n");
+    f.ui.wait(0);
+    CHECK(first.bounds().x == 0);
+
+    // The strings alone leave the layout.
+    context.setStrings(wb::parseStrings("language = \"ar\"\n").strings);
+    CHECK(context.layoutDirection() == wb::LayoutDirection::LeftToRight);
+}
+
+TEST_CASE("the languages guide keeps one part of a window from left to right") {
+    Fixture f;
+    f.context.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    auto& seekRow = f.page.add<wb::Row>();
+    auto& play = seekRow.add<wb::Button>("Play");
+    auto& seek = seekRow.add<wb::Slider>(0.f, 1.f, 0.5f);
+    f.ui.wait(0);
+    CHECK(play.bounds().x + play.bounds().w == 600);
+    seek.focus();
+    f.ui.key(wb::Key::Left);
+    CHECK(seek.value() > 0.5f);
+
+    seekRow.setLayoutDirection(wb::LayoutDirection::LeftToRight);
+
+    f.ui.wait(0);
+    CHECK(play.bounds().x == 0);
+    seek.setValue(0.5f);
+    f.ui.key(wb::Key::Left);
+    CHECK(seek.value() < 0.5f);
+
+    seekRow.setLayoutDirection(std::nullopt);
+    f.ui.wait(0);
+    CHECK(play.bounds().x + play.bounds().w == 600);
+}
+
+TEST_CASE("the languages guide's margins, canvas and pictures from right to left") {
+    Fixture f;
+    f.context.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    auto& details = f.page.add<wb::Label>("Details");
+    auto& canvas = f.page.add<wb::Canvas>();
+    canvas.layout().preferred.h = 100;
+    auto& corner = canvas.add<wb::Label>("Map");
+    const wb::TextureId arrow = static_cast<wb::TextureId>(7);
+    wb::Command& backCommand = f.context.commands().add("back", "Back");
+    auto& backPicture = f.page.add<wb::Image>(arrow, wb::Size{16, 16});
+
+    details.layout().margin = {24, 0, 0, 0};  // left, top, right, bottom
+
+    f.ui.wait(0);
+    CHECK(details.bounds().x + details.bounds().w == 600 - 24);
+    CHECK(corner.bounds().x == 0);
+
+    canvas.setMirrored(true);
+
+    f.ui.wait(0);
+    CHECK(corner.bounds().x + corner.bounds().w == 600);
+
+    backCommand.setIcon(wb::Icon{.texture = arrow, .mirrored = true});
+    backPicture.setMirrored(true);
+
+    REQUIRE(backCommand.icon());
+    CHECK(backCommand.icon()->mirrored);
+    CHECK(backPicture.mirrorsPicture());
+}
+
+TEST_CASE("the languages guide's own widget is clicked where it draws, in both layouts") {
+    Fixture f;
+    auto& row = f.page.add<wb::Row>();
+    auto& rating = row.add<Rating>();
+    // The middle of the lit dot, in the window.
+    const auto lit = [&] {
+        const std::uint32_t primary = f.context.theme().tokens().palette.primary.packABGR();
+        float left = 1e9f, right = -1e9f;
+        for (const wb::Vertex& v : f.context.paintWindow(f.window).vertices) {
+            if (v.color != primary) continue;
+            left = std::min(left, v.pos.x);
+            right = std::max(right, v.pos.x);
+        }
+        return (left + right) / 2;
+    };
+    f.ui.wait(0);
+    f.ui.click(wb::Vec2{12, 12});
+    CHECK(rating.rating() == 1);
+    CHECK(lit() == doctest::Approx(12));
+
+    f.context.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    f.ui.wait(0);
+    CHECK(rating.bounds().x == 600 - 120);
+    CHECK(lit() == doctest::Approx(600 - 12));
+    f.ui.click(wb::Vec2{600 - 36, 12});
+    CHECK(rating.rating() == 2);
+    f.ui.click(wb::Vec2{600 - 120 + 12, 12});
+    CHECK(rating.rating() == 5);
+}
+
 TEST_CASE("the editor shell's French has every text, and its placeholders") {
     const std::string file = readText(std::string(WB_EXAMPLES_DIR) + "/editor_shell/assets/fr.strings");
 
@@ -469,5 +616,5 @@ TEST_CASE("the languages guide's code is the code compiled here") {
         CHECK((code.find("\n" + block) != std::string::npos ||
                code.find("\n" + indented(block, 4)) != std::string::npos));
     }
-    CHECK(blocks.size() == 14);
+    CHECK(blocks.size() == 20);
 }

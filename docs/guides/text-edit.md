@@ -256,7 +256,7 @@ Each line is laid out as **chunks**:
 
 **Direction.** A line with Hebrew or Arabic letters or a direction mark in it is a *mixed line*. Each of its rows is put in reading order by Unicode's rules (UAX #9), as a `Label`'s lines are. The line's first letter that has a direction gives the line its own, or `setTextDirection` gives one to every line: `LeftToRight` suits code and logs. In a mixed line:
 
-- Rows still start at the text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left, outside the box.
+- Every row starts at the same edge of the text box, whichever way its text reads: the left one, or the right one in a right-to-left layout ([languages guide](languages.md#9-right-to-left-layout)). Blanks that hang at the end of a right-to-left row stand on its left.
 - Positions, selections, Home, End, Backspace, Delete and every edit go by the order of the text. Left and Right go the way they point, and past a row's edge into the row before or after.
 - Where the direction changes, one position has two places on the screen. The caret stands at the one beside the text it came from. `rectAt(p)` and `rectAt(p, true)` give the two.
 - A selection, a match, a decoration or a span's background over such a place is one box for each part.
@@ -503,7 +503,7 @@ Paint order per row: the current line, Highlight decorations (by layer priority,
 
 ## 11. Gutters
 
-The gutter is a strip between the left padding and the text box, `gutterWidth()` wide. It scrolls vertically with the text and never horizontally. Its columns, left to right by order (ties in the order added, the built-in ones first):
+The gutter is a strip between the padding and the text box, on the side where the layout starts (the left, or the right in a right-to-left layout), `gutterWidth()` wide. It scrolls vertically with the text and never horizontally. Its columns, from that side by order (ties in the order added, the built-in ones first):
 
 1. the host's marker columns (`addGutter(id, width, order)`, default order -100);
 2. the line numbers (order 0, while `setLineNumbers(true)`; off by default);

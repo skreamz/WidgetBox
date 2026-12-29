@@ -256,7 +256,7 @@ The `widgetbox_editor_shell` example's Edit > Rename (F2) needs no dialog: it ed
 
 ### Buttons: alignment, trailing icons, checkable buttons and groups
 
-- **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right. The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button starts at the left and the text elides.
+- **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right (flush left in a right-to-left layout). The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button stands as with `Start` and the text elides.
 - **Trailing icon.** `setTrailing(&child)` marks one child, already added to the button, to go after the text: a drop-down chevron, a shortcut badge, an external-link mark. The other children stay before the text. `setTrailing(nullptr)` clears the mark, and so does removing or moving the child. The accessible name is still the text.
 - **Checkable buttons.** `setCheckable(true)` turns a Button into a toggle button, such as a Like or Mute button:
   - a click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled(bool)`, then `clicked`, then `activated`;

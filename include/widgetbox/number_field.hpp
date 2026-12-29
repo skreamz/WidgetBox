@@ -157,7 +157,8 @@ public:
     /// Value change per layout unit of a scrub (0, the default: the rule in the class comment).
     NumberField& setDragSpeed(double s);
     double dragSpeed() const { return dragSpeed_; }
-    /// A short text drawn inside the field on the left (see Text in the class description).
+    /// A short text drawn inside the field at its start: the left, or the right in a right-to-left layout
+    /// (see Text in the class description).
     ///@{
     NumberField& setPrefix(std::string p);
     const std::string& prefix() const { return prefix_; }

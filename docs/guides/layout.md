@@ -11,6 +11,10 @@ editor's own scrolling is in the [TextEdit guide](text-edit.md), section 5.
 
 Sizes are layout units, the units of `Widget::bounds()`.
 
+In a right-to-left layout ([languages guide](languages.md#9-right-to-left-layout)) everything here
+is reflected: where this guide says left it is the right side, and the other way round, and sideways
+offsets count from the right.
+
 ## Revealing
 
 Four calls scroll something into view. Each takes a `wb::RevealAlign` as its last argument:
@@ -350,9 +354,10 @@ own width. With a Stretch column the last column keeps its own width.
 ## Scrollbar gutter
 
 A `ScrollArea` draws its scrollbars over the content by default: the bar, 6 thick and inset 2,
-covers the right edge of the rows. `ScrollArea::setScrollbarGutter` keeps room for it instead,
-and every item view inherits it (`ListView`, `TreeView`, `GridView`, and a table's body, which
-`TableView::setScrollbarGutter` forwards to):
+covers the right edge of the rows (the left one in a right-to-left layout).
+`ScrollArea::setScrollbarGutter` keeps room for it instead, and every item view inherits it
+(`ListView`, `TreeView`, `GridView`, and a table's body, which `TableView::setScrollbarGutter`
+forwards to):
 
 ```cpp
 list.setScrollbarGutter(wb::ScrollbarGutter::Auto);

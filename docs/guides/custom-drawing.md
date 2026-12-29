@@ -54,7 +54,7 @@ The text looks as a `Label` with the widget's style looks: its font, size, weigh
 |-------|--------------|
 | `style` | Another style instead of the widget's own: `&partStyle(i)`, or one from `resolveStyle` |
 | `fontSize`, `fontWeight`, `color` | Replace the style's. `fontSize` is multiplied by the font scale, as a theme's size is |
-| `align`, `verticalAlign` | Where the text sits: `Start`, `Center` or `End`. The defaults are left and centred down |
+| `align`, `verticalAlign` | Where the text sits: `Start`, `Center` or `End`. The defaults are `Start` (the left, or the right in a right-to-left layout) and centred down |
 | `options` | Wrapping, eliding, a line limit, and `maxWidth` (`wb::TextOptions`) |
 
 - **`drawText`** places the text in the box and clips it when it's too big. Wrapped or elided text fits the box's width unless you set `options.maxWidth`.
@@ -135,6 +135,8 @@ Gauge { text-shadow: 0 2 4 #00000080 }
 ```
 
 Screen readers don't see a drawing. Give the widget a name with `setAccessibleName`, or describe its value in `describeAccessibility` ([accessibility guide](accessibility.md)).
+
+In a right-to-left layout a drawing stays as it is, unless the widget asks for the reflected place of its parts with `mirrored(rect)` ([languages guide](languages.md#9-right-to-left-layout)). The gauge needs nothing: it is the same from both sides, and a dial turns the same way everywhere.
 
 ## 5. Cost
 

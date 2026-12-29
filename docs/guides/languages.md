@@ -225,7 +225,7 @@ pathLabel.setTextDirection(wb::TextDirection::LeftToRight);
 
 `Label`, `TextField`, `TextEdit` and `ViewItem` have it. Number, date and password fields read from left to right already, and so does the code editor.
 
-The direction orders the words of a line and puts an ellipsis at its end, which is on the left in Hebrew. It does not move the line: that stays at the left of its box. `Label::setTextAlign(wb::Align::End)` moves a label's lines to the right.
+The direction orders the words of a line and puts an ellipsis at its end, which is on the left in Hebrew. It does not move the line: that starts where the layout starts, so at the left of its box, or at the right in a right-to-left layout (section 9). `setTextAlign(wb::Align::End)` on a `Label` or a `TextField` moves it to the other side.
 
 **The cursor.** Left and Right go the way the arrow points. Home, End, Backspace and Delete go by the order of the text, so Backspace removes what was typed before the cursor, whichever side that is on. Where Hebrew meets English, one place in the text is two places on the screen. The cursor stands at the one beside the letter it came from, and typing goes on there. A selection over such a place shows as more than one box, though it is one piece of text.
 
@@ -262,11 +262,138 @@ void addEmoji(wb::text::FontSystem& fonts, std::span<const std::byte> shipped) {
 - **How they look:** they keep their own colours, whatever the text's colour is, but fade with it. Bold and italic do not change them. An outline or a shadow follows their shape.
 - **Memory:** letters and emoji are kept in pages, and `FontSystemOptions::maxPages` limits them. A page of emoji takes four times the memory of a page of letters. The first one is not counted and each further one counts as four. The limit rises by itself, up to four times what you set. An app that shows many large emoji at once should set a higher one, or every frame draws them anew.
 
-### What waits for the mirrored layout
+## 9. Right-to-left layout
 
-The text of a Hebrew or Arabic app is right, but its layout is not mirrored yet. The first thing in a row is on the left, lines start at the left, and `Align::Start` means the left in every language.
+A window in Arabic or Hebrew starts at the right: the sidebar is on the right, a checkbox stands right of its text, and a submenu opens to the left. One call turns every window of the app round:
 
-## 9. When WidgetBox gets new texts
+```cpp
+void showLanguage(wb::Context& context, std::string_view file) {
+    wb::StringsParseResult texts = wb::parseStrings(file);
+    context.setLayoutDirection(wb::languageDirection(texts.strings.language()));
+    context.setStrings(std::move(texts.strings));
+}
+```
+
+`setStrings` alone never changes the layout: your app decides. `languageDirection` gives `RightToLeft` for Arabic, Hebrew, Persian, Urdu and the like, and `LeftToRight` for the rest. You can call `setLayoutDirection` at any time, with menus and dialogs open.
+
+To try it, use the switch in the dashboard's Languages card, or View > Right-to-left Layout in the editor shell. Both keep their English texts.
+
+### One part of a window
+
+A widget can have a direction of its own, for itself and all that is in it. Its menus, popups and tooltips take it too:
+
+```cpp
+seekRow.setLayoutDirection(wb::LayoutDirection::LeftToRight);
+```
+
+`setLayoutDirection(std::nullopt)` makes it follow the window again.
+
+**Media controls and time lines** usually run from left to right in Arabic and Hebrew apps too. WidgetBox can't tell a volume slider from a seek bar, so a player sets the direction on that row, as above. The dashboard does it for its traffic chart, where time runs to the right.
+
+### What is mirrored
+
+Everything that WidgetBox lays out, unless the list below names it. In a right-to-left layout:
+
+- Rows, grids, splitters, docks, toolbars, tabs and tables have their first item at the right. The vertical scrollbar is at the left.
+- Text starts at the right, English text too. The order of the words is a matter of the text alone (section 8).
+- **Keys and buttons go the way they point.** Left goes to the item at the left, which is the next one. It raises a horizontal slider, opens a branch of a tree and opens a submenu. The shoulder buttons of a gamepad do the same for tabs. Home, End, Tab, Ctrl+Tab and the Page keys keep their meaning.
+- **Sideways scrolling counts from the start.** `scrollOffset().x` is 0 when the first column shows, at the right.
+- The arrows that WidgetBox draws are turned round.
+
+### Start and End, Left and Right
+
+| What you write | In a right-to-left layout |
+|---|---|
+| `Align::Start`, `Align::End`, and the same names in `MainAlign`, `RevealAlign`, `Placement` and `SlideFrom` | `Start` is the right side, `End` the left side |
+| `left` and `right` in a margin, in padding and in a theme's `padding` | `left` is the side where the layout starts, so the right one |
+| `DockSide::Left` and `DockSide::Right` | before and after: `Left` is the right side |
+| `Placement::Left`, `SlideFrom::Left`, `Edge::Left`, `NavDirection::Left`, a swipe to the left | the left side of the screen |
+| Positions, `bounds()`, pointer events, the safe area, `ToastPlacement::inset` | the screen's own, from its left |
+
+So an indent needs no change. This one is at the right in a right-to-left layout:
+
+```cpp
+details.layout().margin = {24, 0, 0, 0};  // left, top, right, bottom
+```
+
+Some defaults follow the layout: toasts and pushed screens come from the end side, submenus open there, and a `ValueBar` fills from the start side unless you call `setFillFrom`.
+
+### What is not mirrored
+
+- **Code.** A `CodeEditor` starts at the left, with its line numbers there. You can set another direction on its `TextEdit`.
+- **The order inside numbers, dates, times and the file dialog's paths.** They stand at the right, but read as before. For a path in a label or field of yours, set the text's direction (section 8). The digits of a `Counter` stay at the right end of its box in both layouts.
+- **The colour area and the strips** of a `ColorPicker`.
+- **What stands for a real place or a thumb:** `Compass`, `Minimap`, `Crosshair`, world anchors, `TransientLayer` and the touch controls.
+- **Shadows and movements** that a theme or your code gives, such as `translate-x`.
+- **Vertical** sliders, bars and splitters.
+- **The places in a `Canvas`.** It often holds a game's HUD, where the corner of the minimap is your choice. What is inside its children is mirrored. For a canvas that should turn as well:
+
+```cpp
+canvas.setMirrored(true);
+```
+
+- **Pictures and icons.** Most look the same in both layouts. One that points, such as a "back" arrow, has to be turned:
+
+```cpp
+backCommand.setIcon(wb::Icon{.texture = arrow, .mirrored = true});
+backPicture.setMirrored(true);
+```
+
+### Your own widgets
+
+A widget that draws parts of its own is put in the right place, but WidgetBox can't know what its parts mean. It draws as before until you ask for the reflected places. `mirrored(rect)` reflects a rectangle inside the widget's `bounds()` in a right-to-left layout, and gives it back as it is otherwise.
+
+Work each part's place out from the left, and reflect it once, in the one function that both painting and clicks ask:
+
+```cpp
+// Five dots in a row; a click on the third gives a rating of 3.
+class Rating : public wb::Widget {
+public:
+    int rating() const { return rating_; }
+    wb::Size measure(wb::Size) override { return {5 * kDot, kDot}; }
+
+    bool handleEvent(const wb::Event& e) override {
+        const auto* press = std::get_if<wb::PointerEvent>(&e);
+        if (!press || press->action != wb::PointerAction::Down) return false;
+        for (int i = 0; i < 5; ++i)
+            if (dot(i).contains(press->pos)) rating_ = i + 1;
+        invalidatePaint();
+        return true;
+    }
+
+protected:
+    void paintContent(wb::Painter& p) override {
+        const auto& c = theme().tokens().palette;
+        for (int i = 0; i < 5; ++i) p.fillCircle(dot(i).center(), 8, i < rating_ ? c.primary : c.border);
+    }
+
+private:
+    static constexpr float kDot = 24;
+    // The first dot is where the layout starts.
+    wb::Rect dot(int i) const {
+        const wb::Rect b = bounds();
+        return mirrored({b.x + kDot * static_cast<float>(i), b.y, kDot, kDot});
+    }
+
+    int rating_ = 0;
+};
+```
+
+- **Text turns by itself inside its box.** `drawText` with `Align::Start` starts at the right, so reflect the box and leave the alignment alone. `drawTextAt` with `Start` puts the text's right end at the point.
+- **Padding:** take the box inside it with `mirrored(bounds().inset(style().padding))`.
+- **Children** that your own `arrange` places need `mirrored` as well.
+- **Arrow keys** that you handle yourself: ask `layoutDirection()`, and let Left mean "next" when it is `RightToLeft`.
+- **A chart with a time axis** sets `LeftToRight` on itself, so its labels stay where they belong.
+
+### Saved layouts
+
+A saved dock layout and a table's saved columns say what comes first, not what is at the left. One file serves both directions: a layout saved in English opens mirrored in Hebrew. Floating windows keep their place on the screen.
+
+### What has not been checked
+
+Tests compare every widget with its left-to-right layout, but nobody who reads Arabic or Hebrew has judged the result yet. Have someone look at your app before you ship it, and please report what looks wrong.
+
+## 10. When WidgetBox gets new texts
 
 Keys keep their names from version to version, but a new version can have more of them. Your old file still works, and the new texts are in English. `missing()` names them, so a test of your app can check each file:
 
@@ -279,7 +406,7 @@ for (const wb::StringId id : french.strings.missing())
 
 The template has the English and the note of each new key.
 
-## 10. What stays English
+## 11. What stays English
 
 | What | Why |
 |---|---|
@@ -291,8 +418,10 @@ The template has the English and the note of each new key.
 
 A file system of your own can report an error in its own words. They are shown as they are, unless you also give a `FileError` code, which has a translated text. The system's own dialogs ([Windows guide](windows.md), section 6) are in the system's language.
 
-## 11. Not there yet
+## 12. Not there yet
 
-**The layout is not mirrored** for languages that read from right to left: the first thing in a row is always on the left (section 8). You can translate the texts into Arabic or Hebrew and they read right, but the app will not look at home there.
+- **The direction of the user's system is not read.** Take it from the language you show (section 9).
+- **Vertical writing**, as in Japanese or Mongolian books.
+- **Lines of one label aligned each by its own language.** All of them start at the side where the layout starts.
 
 See also: [accessibility guide](accessibility.md), [testing guide](testing.md) and [editing widgets guide](editing-widgets.md).
