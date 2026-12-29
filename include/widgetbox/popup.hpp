@@ -18,6 +18,8 @@ namespace wb {
 namespace detail {
 class Overlay;
 }
+class TabBar;
+class Toolbar;
 
 /// Which side of its anchor a popup opens on. Right and Left are the screen's. Start and End are the
 /// sides where the anchor's layout starts and ends (Widget::layoutDirection): left and right, or right
@@ -217,7 +219,13 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::Overlay;
     /// @endcond
-    friend class Window;  // the purge in onSubtreeUnavailable closes it
+    friend class Window;   // the purge in onSubtreeUnavailable closes it
+    friend class TabBar;   // movePoint, for their overflow menus
+    friend class Toolbar;
+    /// moveNear() for a popup open at a point (openAt): from the next layout it is placed at
+    /// `windowPoint`. It is not raised, so its submenus and popups opened after it stay over it, and
+    /// nothing is emitted or focused. A no-op unless open at a point.
+    void movePoint(Vec2 windowPoint);
     /// Called by the overlay's arrange with the overlay rect.
     void place(Rect area);
     /// close(): only the popup close() was called on returns focus, not those in its cascade.

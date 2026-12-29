@@ -444,7 +444,7 @@ void Toolbar::arrange(Rect r) {
 void Toolbar::afterLayout() {
     if (std::exchange(menuStale_, false) && overflow_ && menu_ && menu_->isOpen()) {
         menuAt_ = besideOverflow();
-        menu_->openAt(*overflow_, menuAt_);  // moves it
+        menu_->movePoint(menuAt_);
     }
     if (!overflowNeeded_) {
         if (!overflow_ || !overflow_->visible()) return;

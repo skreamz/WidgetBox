@@ -245,7 +245,7 @@ void TabBar::arrange(Rect r) {
 void TabBar::afterLayout() {
     if (!menu_ || !menu_->isOpen()) return;
     menuAt_ = overflowMenuPoint();
-    menu_->openAt(*this, menuAt_);  // moves it
+    menu_->movePoint(menuAt_);
 }
 
 // The strip hangs from its starting side. When that side changed or moved, other tabs are under a pointer

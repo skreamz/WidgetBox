@@ -1283,3 +1283,144 @@ TEST_CASE("toolbar mirror: a tool button's icon is before its text, inside its p
         }
     }
 }
+
+// --- what else is open while an overflow menu moves ---
+
+namespace {
+
+// Opens the bar's overflow menu, with a submenu "More" that holds "Deep" at its end, as an app adds one.
+struct WithSubmenu {
+    wb::Menu* menu = nullptr;
+    wb::Menu* sub = nullptr;
+    int ran = 0;
+
+    template <class F>
+    void open(F& f, const std::function<void()>& press) {
+        press();  // the first time makes the menu
+        REQUIRE(f.bar.overflowMenu());
+        menu = f.bar.overflowMenu();
+        menu->close();
+        menu->onAboutToOpen([this](wb::Widget&, Vec2) {
+            sub = &menu->addSubmenu("More");
+            sub->addAction("Deep", [this] { ++ran; });
+        });
+        f.ctx.update(1);
+        press();
+        REQUIRE(menu->isOpen());
+        f.key(Key::End);
+        f.key(menu->layoutDirection() == kRtl ? Key::Left : Key::Right);
+        REQUIRE(sub);
+        REQUIRE(sub->isOpen());
+        beside();
+    }
+    // The submenu stands beside its item, on the side where the layout ends.
+    void beside() const {
+        const Rect item = menu->children()[0]->children().back()->bounds(), m = sub->bounds();
+        const bool right = menu->layoutDirection() == kRtl;
+        CHECK_MESSAGE((right ? m.x + m.w : m.x) == Approx(right ? item.x : item.x + item.w),
+                      show(m) << " beside " << show(item));
+        CHECK(std::abs(m.y - item.y) < item.h);
+    }
+};
+
+enum class Then { Click, Escape };
+constexpr Then kThens[] = {Then::Click, Then::Escape};
+
+// After the menu moved, with its submenu open: `menuX` was the menu's place before.
+void useSubmenu(Base& f, WithSubmenu& w, Then then, float menuX, bool moves) {
+    CHECK(w.menu->isOpen());
+    CHECK(w.sub->isOpen());
+    CHECK((std::abs(w.menu->bounds().x - menuX) > 50) == moves);
+    w.beside();
+    const wb::Widget& deep = *w.sub->children()[0]->children()[0];
+    CHECK(deep.hasFocus());
+    if (then == Then::Click) {
+        f.click(deep.bounds().center());
+        CHECK(w.ran == 1);
+        CHECK_FALSE(w.menu->isOpen());
+    } else {
+        f.key(Key::Escape);
+        CHECK_FALSE(w.sub->isOpen());
+        CHECK(w.menu->isOpen());
+        CHECK(w.menu->children()[0]->children().back()->hasFocus());
+    }
+}
+
+// A popup opened after the menu stays over it, and is the first that Escape closes.
+void laterStaysOnTop(Base& f, wb::Widget& anchor, const wb::Menu& menu, const std::function<void()>& move) {
+    auto& later = f.win.overlay().add<wb::Popup>();
+    later.add<wb::Label>("later");
+    int closed = 0;
+    later.onClosed([&closed] { ++closed; });
+    later.openAt(anchor, {250, 150});
+    f.ctx.update(0);
+    const wb::Widget* const focus = f.win.focusedWidget();
+    const float x = menu.bounds().x;
+    move();
+    CHECK(std::abs(menu.bounds().x - x) > 50);
+    CHECK(menu.isOpen());
+    CHECK(later.isOpen());
+    CHECK(closed == 0);
+    CHECK(f.win.focusedWidget() == focus);
+    CHECK(f.win.overlay().children().back().get() == &later);
+    f.key(Key::Escape);
+    CHECK_FALSE(later.isOpen());
+    CHECK(menu.isOpen());
+}
+
+struct NarrowTabs : Tabs {  // a bar of 180 at the side where the layout starts
+    explicit NarrowTabs(LayoutDirection d) : Tabs(d, {.titles = titles(12), .window = {900, 500}}) {
+        bar.layout().preferred.w = 180;
+        bar.layout().crossAlign = wb::Align::Start;
+        bar.invalidateLayout();
+        ctx.update(0);
+    }
+    void openMenu() { click(at(right() ? bar.bounds().x + 12 : bar.bounds().x + bar.bounds().w - 12)); }
+};
+struct TallTools : Tools {
+    explicit TallTools(LayoutDirection d) : Tools(d, Orientation::Vertical, {700, 200}) {}
+    void openMenu() { click(bar.overflowButton()->bounds().center()); }
+};
+
+template <class F>
+void submenuGoesAlong() {
+    for (const LayoutDirection d : kBoth)
+        for (const bool turn : {false, true})
+            for (const Then then : kThens) {
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(turn);
+                CAPTURE(static_cast<int>(then));
+                F f(d);
+                WithSubmenu w;
+                w.open(f, [&f] { f.openMenu(); });
+                const float x = w.menu->bounds().x;
+                if (turn) f.turn(opposite(d));
+                else f.win.resize({f.width() - 200, f.win.layoutSize().h}), f.ctx.update(0);
+                useSubmenu(f, w, then, x, turn || d == kRtl);
+            }
+}
+
+template <class F>
+void laterGoesOnTop() {
+    for (const bool turn : {false, true}) {
+        CAPTURE(turn);
+        F f(kRtl);
+        f.openMenu();
+        REQUIRE(f.bar.overflowMenu());
+        laterStaysOnTop(f, f.bar, *f.bar.overflowMenu(), [&] {
+            if (turn) f.turn(kLtr);
+            else f.win.resize({f.width() - 200, f.win.layoutSize().h}), f.ctx.update(0);
+        });
+    }
+}
+
+}  // namespace
+
+TEST_CASE("tabs mirror: a submenu of the overflow menu goes along with it and stays on top") { submenuGoesAlong<NarrowTabs>(); }
+TEST_CASE("toolbar mirror: a submenu of a vertical bar's overflow menu goes along with it and stays on top") {
+    submenuGoesAlong<TallTools>();
+}
+TEST_CASE("tabs mirror: a popup opened after the overflow menu stays over it when the menu moves") { laterGoesOnTop<NarrowTabs>(); }
+TEST_CASE("toolbar mirror: a popup opened after a vertical bar's overflow menu stays over it when the menu moves") {
+    laterGoesOnTop<TallTools>();
+}
