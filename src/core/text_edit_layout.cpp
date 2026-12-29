@@ -913,22 +913,27 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
     }
     // The other old chunks, by their bytes' hash: a chunk whose bytes are unchanged keeps its stops
     // wherever it moved to (and its segments' runs, through `runs`).
-    std::unordered_multimap<std::uint64_t, std::size_t> reuse;
-    if (old)
-        for (std::size_t i = keep; i < old->chunks.size(); ++i)
-            if (!old->chunks[i].tab) reuse.emplace(old->chunks[i].hash, i);
+    // Those of one hash are a chain, the last chunk of the line first: a line can be thousands of the same
+    // chunk, and a multimap erases one of them by walking past the others where the library is libc++.
+    constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
+    struct OldChunk {
+        std::size_t next = std::numeric_limits<std::size_t>::max();  // in its chain
+        bool taken = false;                                          // by a new chunk
+    };
+    std::vector<OldChunk> olds(old ? old->chunks.size() : 0);
+    std::unordered_map<std::uint64_t, std::size_t> reuse;  // each chain's first
+    for (std::size_t i = keep; i < olds.size(); ++i)
+        if (!old->chunks[i].tab) olds[i].next = std::exchange(reuse.try_emplace(old->chunks[i].hash, kNone).first->second, i);
     std::vector<Piece> pieces;
     const bool midCharacter = old && keep < old->chunks.size() && old->chunks[keep].midCharacter;
     chunkLine(s, L.chunks.empty() ? 0 : L.chunks.back().end, midCharacter, keyMarks, fams, L.bidi.runs, pieces);
     // The old chunk that each new one is (kNone: none), and what the last one was: the chunks after an
     // edit mostly follow each other as they did.
-    constexpr std::size_t kNone = std::numeric_limits<std::size_t>::max();
     std::vector<std::size_t> was(pieces.size(), kNone);
-    std::vector<bool> taken(old ? old->chunks.size() : 0, false);
     std::size_t next = keep;
     const auto fits = [&](std::size_t i, const Chunk& c, std::string_view bytes) {
         const Chunk& o = old->chunks[i];
-        return !taken[i] && !o.tab && o.hash == c.hash && o.family == c.family && o.rtl == c.rtl &&
+        return !olds[i].taken && !o.tab && o.hash == c.hash && o.family == c.family && o.rtl == c.rtl &&
                o.end - o.begin == bytes.size() && stopsFit(o.stops, bytes);
     };
     for (std::size_t pi = 0; pi < pieces.size(); ++pi) {
@@ -944,22 +949,23 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
         if (p.tab) {
             c.stops = {{0, 0}, {1, 0}};  // placed by wrapLayout
             c.flags = {Chunk::kBlank, 0};
-            if (follows < taken.size() && old->chunks[follows].tab) was[pi] = follows;
+            if (follows < olds.size() && old->chunks[follows].tab) was[pi] = follows;
         } else {
             const std::string_view bytes = s.substr(p.begin, p.end - p.begin);
             c.family = familyAt(fams, p.begin);
             c.hash = hashBytes(bytes, c.family, c.rtl);
-            if (follows < taken.size() && fits(follows, c, bytes)) was[pi] = follows;
-            // (Not equal_range: a line can be thousands of the same chunk, and that reads all of them.)
-            for (auto it = was[pi] == kNone ? reuse.find(c.hash) : reuse.end();
-                 it != reuse.end() && it->first == c.hash && was[pi] == kNone;) {
-                if (fits(it->second, c, bytes)) was[pi] = it->second;
-                if (taken[it->second] || was[pi] != kNone) it = reuse.erase(it);
-                else ++it;
-            }
+            if (follows < olds.size() && fits(follows, c, bytes)) was[pi] = follows;
+            if (was[pi] == kNone)
+                if (const auto it = reuse.find(c.hash); it != reuse.end())
+                    // Those that are taken leave the chain, so none is passed twice.
+                    for (std::size_t* at = &it->second; *at != kNone && was[pi] == kNone;) {
+                        if (fits(*at, c, bytes)) was[pi] = *at;
+                        if (olds[*at].taken || was[pi] != kNone) *at = olds[*at].next;
+                        else at = &olds[*at].next;
+                    }
             if (was[pi] != kNone) {
                 Chunk& o = old->chunks[was[pi]];
-                taken[was[pi]] = true;
+                olds[was[pi]].taken = true;
                 c.stops = std::move(o.stops);
                 c.flags = std::move(o.flags);
                 c.width = o.width;
