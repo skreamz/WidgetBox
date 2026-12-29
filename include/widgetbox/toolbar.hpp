@@ -32,7 +32,8 @@ class Toolbar;
 ///
 /// Content: icon-only when the command has an icon, text-only when it has none; setShowText(true)
 /// shows both. The icon (its Icon::size) is drawn centred, tinted with style().foreground when
-/// monochrome; the text sits right of it with a gap of 4. The pair is centred in the content box.
+/// monochrome; the text follows it with a gap of 4 (at its left in a right-to-left layout). The
+/// pair is centred in the content box.
 ///
 /// The tooltip is the command's plainLabel(), plus the shortcut text in parentheses when it has
 /// a shortcut ("Save (Ctrl+S)", Shortcut::text with the context's appleModifiers() and strings()).
@@ -108,11 +109,11 @@ private:
 /// The button a Toolbar shows at the end of its line when its items do not all fit; it opens
 /// the toolbar's overflow menu. Created only by the Toolbar. typeName "ToolbarOverflow",
 /// Role::ToolButton, focusable, tooltip "More" (from Context::strings); styled by the ToolButton rules' twins
-/// ("ToolbarOverflow", base, hover, pressed, disabled). It draws a chevron (two arrowheads
-/// pointing along the toolbar) in the foreground colour. A click, or Enter, Space, gamepad A or
-/// Down (Right in a vertical toolbar) while it has focus, opens the menu (from the keyboard: on
-/// its first item). It is reached by the toolbar's arrow keys and takes Tab only when no
-/// ToolButton can.
+/// ("ToolbarOverflow", base, hover, pressed, disabled). It draws a chevron (two arrowheads pointing
+/// along the toolbar, to its end) in the foreground colour. A click, or Enter, Space, gamepad A or
+/// Down (in a vertical toolbar Right, or Left in a right-to-left layout) while it has focus, opens
+/// the menu (from the keyboard: on its first item). It is reached by the toolbar's arrow keys and
+/// takes Tab only when no ToolButton can.
 class ToolbarOverflow : public Widget {
 public:
     /// Only Toolbar can make one.
@@ -166,7 +167,8 @@ private:
 /// setWrap(true) flows them onto further rows (columns when vertical) instead, `spacing` apart.
 /// With wrap, the measured size needs a finite available width (height when vertical) to wrap:
 /// in a Row, give the toolbar a preferred width or a stretch. The measured size is the size
-/// that shows every item.
+/// that shows every item. In a right-to-left layout everything starts at the right: the items, the
+/// lines of a wrapped vertical toolbar, and the padding's `left`.
 ///
 /// Overflow: without wrap, when the items do not all fit, a ToolbarOverflow button (a square of the
 /// line's cross size) appears at the end of the line, inside the padding, and the items that do not
@@ -189,7 +191,8 @@ private:
 /// focused last, else the first enabled one) takes Tab, never a hidden one (with every
 /// ToolButton hidden, the overflow button takes it); other focusable children stay Tab stops.
 /// Left/Right (Up/Down when vertical), with no modifiers, bubbled to the toolbar move focus to
-/// the previous or next focusable child, wrapping, and are used. Children with an empty
+/// the previous or next focusable child, wrapping, and are used; in a right-to-left layout Left goes
+/// to the next one, as it points. Children with an empty
 /// visibleBounds() (hidden for lack of room, or clipped away) are skipped; the overflow button
 /// is reached last. With no other such child, or when focus does not land on the target (a
 /// focus handler moved it on), the arrow is not used (spatial navigation moves on).
@@ -259,6 +262,8 @@ private:
     /// Opens the overflow menu next to the button (from the keyboard: on its first item),
     /// creating it on first use. A no-op while the button is not shown or outside a window.
     void openOverflowMenu(bool fromKeyboard);
+    /// Where a vertical toolbar's menu opens: the upper corner of the shown button at the layout's end.
+    Vec2 besideOverflow() const;
 
     Orientation orientation_;
     float spacing_ = 2;
@@ -269,6 +274,8 @@ private:
     ScopedConnection menuGone_, menuFill_;
     std::vector<Widget*> overflowItems_;  ///< as of the last arrange
     bool overflowNeeded_ = false;         ///< the last arrange hid items
+    bool fromRight_ = false;              ///< laid out from right to left by the last arrange
+    bool menuStale_ = false;              ///< the open menu is to be moved by afterLayout()
 };
 
 /// @}

@@ -66,7 +66,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `TabBar` | `""`, `tab`, `indicator`, `insert` | box | the strip, each tab, the current tab's bar, the reorder caret |
 | `TabBar` | `close` | box and mark | each close button |
 | `TabBar` | `overflow` | mark | the overflow chevron |
-| `ToolbarOverflow` | `""` | mark | the chevron |
+| `ToolbarOverflow` | `""` | mark | the chevron (its image points right, and a right-to-left layout turns it round; a vertical toolbar draws the same image as it is) |
 | `Toast` | `accent`, `close` | box, mark | the accent strip, the close cross |
 | `Dialog` | `""`, `card` | box | the scrim, the card |
 | `Dialog` | `grip` | mark | the resize grip |

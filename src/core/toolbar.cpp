@@ -14,6 +14,7 @@
 
 #include "icon_paint.hpp"
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -158,7 +159,9 @@ void ToolButton::describeAccessibility(AccessInfo& out) const {
 
 void ToolButton::paintContent(Painter& p) {
     const Style& st = style();
+    // Worked out left to right, and each part reflected.
     const Rect content = bounds().inset(st.padding);
+    const auto placed = [&, turn = detail::rtl(*this)](Rect r) { return detail::mirrorIf(turn, bounds(), r); };
     const Size is = iconSize();
     const bool text = textShown() && !text_.empty();
     const float textW = text ? detail::measureText(*this, text_, {}).w : 0.f;
@@ -166,13 +169,14 @@ void ToolButton::paintContent(Painter& p) {
     float x = content.x + std::max(0.f, (content.w - total) * 0.5f);
     if (icon_) {
         if (icon_->texture != TextureId::Invalid && is.w > 0 && is.h > 0) {
-            const Rect dst{x, content.y + (content.h - is.h) * 0.5f, is.w, is.h};
+            const Rect dst = placed({x, content.y + (content.h - is.h) * 0.5f, is.w, is.h});
             detail::paintIcon(p, *this, *icon_, dst, st.foreground);
         }
         x += is.w + (text ? kTextGap : 0.f);
     }
     if (text)
-        detail::paintText(p, *this, text_, {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
+        detail::paintText(p, *this, text_,
+                          placed({x, content.y, std::max(0.f, content.x + content.w - x), content.h}),
                           st.foreground, {});
 }
 
@@ -220,7 +224,8 @@ bool ToolbarOverflow::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
     const Key open = t->orientation() == Orientation::Horizontal ? Key::Down : Key::Right;
-    if (k->key != Key::Enter && k->key != Key::Space && k->key != open) return false;
+    const Key pressed = detail::sided(k->key, detail::rtl(*this));  // a vertical bar's menu opens to the end
+    if (pressed != Key::Enter && pressed != Key::Space && pressed != open) return false;
     if (!k->repeat) t->openOverflowMenu(true);
     return true;
 }
@@ -244,7 +249,7 @@ bool ToolbarOverflow::skipsTab() const {
     return t && t->tabStop() != this;
 }
 
-// Two arrowheads pointing along the toolbar (right, or down when vertical).
+// Two arrowheads pointing along the toolbar (to the end, or down when vertical).
 void ToolbarOverflow::paintContent(Painter& p) {
     const Toolbar* t = toolbar();
     const bool vertical = t && t->orientation() == Orientation::Vertical;
@@ -253,7 +258,7 @@ void ToolbarOverflow::paintContent(Painter& p) {
     const Color col = s.foreground;
     // The chevrons are the widget's own mark, over the square around them.
     const Rect shape = vertical ? Rect{c.x - 4, c.y - 5, 8, 10} : Rect{c.x - 5, c.y - 4, 10, 8};
-    detail::paintMark(p, *this, 0, detail::markBox(shape), s, [&] {
+    const auto heads = [&] {
         for (const float o : {-3.f, 3.f}) {
             if (vertical) {
                 const Vec2 pts[] = {{c.x - 4, c.y + o - 2}, {c.x, c.y + o + 2}, {c.x + 4, c.y + o - 2}};
@@ -263,7 +268,9 @@ void ToolbarOverflow::paintContent(Painter& p) {
                 p.strokePolyline(pts, 1.5f, col);
             }
         }
-    });
+    };
+    if (vertical) detail::paintMark(p, *this, 0, detail::markBox(shape), s, heads);
+    else detail::paintEndArrow(p, *this, 0, detail::markBox(shape), s, heads);
 }
 
 // Toolbar.
@@ -352,6 +359,9 @@ Size Toolbar::measure(Size available) {
 // afterLayout(), which this asks for when the need changed.
 void Toolbar::arrange(Rect r) {
     Widget::arrange(r);
+    // Worked out left to right; each child's box is reflected in the toolbar's as it is given.
+    const bool right = detail::rtl(*this);
+    const auto give = [&](Widget& w, Rect box) { w.arrangeCached(detail::mirrorIf(right, r, box)); };
     const Rect inner = r.inset(style().padding);
     const bool horizontal = orientation_ == Orientation::Horizontal;
     const float innerMain = horizontal ? inner.w : inner.h;
@@ -401,30 +411,38 @@ void Toolbar::arrange(Rect r) {
     }
     for (const Placed& p : placed) {
         if (hiddenForRoom(*p.w)) {
-            p.w->arrangeCached(empty);
+            give(*p.w, empty);
             continue;
         }
         const float m = horizontal ? p.size.w : p.size.h;
         const float x = lines[p.line];
         const Rect rc = horizontal ? Rect{inner.x + p.main, inner.y + starts[p.line], m, x}
                                    : Rect{inner.x + starts[p.line], inner.y + p.main, x, m};
-        p.w->arrangeCached(rc);
+        give(*p.w, rc);
     }
     const bool shown = overflow_ && overflow_->visible();
     if (shown) {
         const float main = innerMain - square;
         if (needed)
-            overflow_->arrangeCached(horizontal ? Rect{inner.x + main, inner.y, square, square}
-                                                : Rect{inner.x, inner.y + main, square, square});
+            give(*overflow_, horizontal ? Rect{inner.x + main, inner.y, square, square}
+                                        : Rect{inner.x, inner.y + main, square, square});
         else
-            overflow_->arrangeCached(empty);  // until afterLayout() hides it
+            give(*overflow_, empty);  // until afterLayout() hides it
     }
     const bool last = overflow_ && !children().empty() && children().back().get() == overflow_;
     if (needed != shown || (needed && !last) || (needed && overflowFocusHidden())) requestAfterLayout();
     overflowNeeded_ = needed;
+    if (right != fromRight_ && !horizontal && menu_ && menu_->isOpen()) {
+        menuStale_ = true;
+        requestAfterLayout();
+    }
+    fromRight_ = right;
 }
 
 void Toolbar::afterLayout() {
+    // A menu open beside a vertical toolbar's button goes to its other side when the direction changed.
+    if (std::exchange(menuStale_, false) && overflow_ && menu_ && menu_->isOpen())
+        menu_->openAt(*overflow_, besideOverflow());
     if (!overflowNeeded_) {
         if (!overflow_ || !overflow_->visible()) return;
         ToolbarOverflow* more = overflow_;
@@ -497,9 +515,13 @@ void Toolbar::openOverflowMenu(bool fromKeyboard) {
     if (orientation_ == Orientation::Horizontal) {
         menu_->showBelow(*more, fromKeyboard);
     } else {
-        const Rect b = more->bounds();
-        menu_->showAt(*more, more->mapToWindow({b.x + b.w, b.y}), fromKeyboard);
+        menu_->showAt(*more, besideOverflow(), fromKeyboard);
     }
+}
+
+Vec2 Toolbar::besideOverflow() const {
+    const Rect b = overflow_->bounds();
+    return overflow_->mapToWindow({detail::rtl(*overflow_) ? b.x : b.x + b.w, b.y});
 }
 
 // The hidden ToolButtons' commands, in order. Read through children(), so a stale entry of
@@ -546,9 +568,10 @@ bool Toolbar::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
     const bool horizontal = orientation_ == Orientation::Horizontal;
+    const Key pressed = detail::sided(k->key, detail::rtl(*this));
     int step = 0;
-    if (k->key == (horizontal ? Key::Left : Key::Up)) step = -1;
-    else if (k->key == (horizontal ? Key::Right : Key::Down)) step = 1;
+    if (pressed == (horizontal ? Key::Left : Key::Up)) step = -1;
+    else if (pressed == (horizontal ? Key::Right : Key::Down)) step = 1;
     else return false;
     Window* win = window();
     // The child the focus is in.
@@ -589,7 +612,9 @@ bool Toolbar::handleEvent(const Event& e) {
 Rect Toolbar::childClipRect() const {
     const Rect b = bounds();
     const Insets pad = style().padding;
-    if (orientation_ == Orientation::Horizontal) return {b.x, b.y, std::max(0.f, b.w - std::max(0.f, pad.right)), b.h};
+    if (orientation_ == Orientation::Horizontal)
+        return detail::mirrorIf(detail::rtl(*this), b,
+                                {b.x, b.y, std::max(0.f, b.w - std::max(0.f, pad.right)), b.h});
     return {b.x, b.y, b.w, std::max(0.f, b.h - std::max(0.f, pad.bottom))};
 }
 

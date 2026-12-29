@@ -70,8 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"TabBar", 10},      {"TabView", 10},     {"ToolButton", 10},  {"Toolbar", 10},
-    {"ToolbarOverflow", 10},
     {"DockArea", 11},    {"DockFrame", 11},   {"DockPanel", 11},   {"DockSpace", 11},
     {"DockStack", 11},
     {"Calendar", 12},    {"ColorButton", 12}, {"ColorPicker", 12}, {"DateField", 12},
@@ -1272,4 +1270,126 @@ MIRROR_CASE(tree, "a tree, its arrows and a drop in it", "TreeView") {
     s.check("a drop two levels in");
     s.key(wb::Key::Escape);
     s.pointer(wb::PointerAction::Up, last);
+}
+
+// --- toolbars and tabs ---
+
+MIRROR_CASE(toolbars, "toolbars with and without room, wrapped and vertical", "Toolbar", "ToolButton", "ToolbarOverflow") {
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Toolbar"}, {.padding = wb::Insets{12, 4, 6, 2}});
+    theme->rule({"ToolButton"}, {.padding = wb::Insets{10, 4, 4, 2}});
+    // The chevrons keep to the way they point: a picture for them shows where they stand.
+    wb::NineSlice mark;
+    mark.texture = wb::TextureId{9};
+    mark.textureSize = {10, 8};
+    s.ctx.setTheme(theme);
+    std::string log;
+    const char* const names[] = {"Cut", "Paste", "Undo", "Redoing", "Find"};
+    for (std::size_t i = 0; i < std::size(names); ++i) {
+        wb::Command& c = s.ctx.commands().add(names[i], names[i]);
+        c.onTriggered([&log, i] { log += std::to_string(i); });
+        if (i % 3 != 1) c.setIcon(wb::Icon{.texture = wb::TextureId{5}, .size = {16, 16}, .monochrome = i == 0});
+    }
+    const auto fill = [&](wb::Toolbar& bar) {
+        for (std::size_t i = 0; i < std::size(names); ++i) {
+            bar.addCommand(*s.ctx.commands().find(names[i])).setShowText(i > 2);
+            if (i == 1) bar.addSeparator();
+        }
+        bar.layout().crossAlign = wb::Align::Start;
+    };
+    auto& bar = s.col.add<wb::Toolbar>();
+    fill(bar);
+    s.check("with room");
+    const auto state = [&] {
+        return log + (bar.overflowMenu() && bar.overflowMenu()->isOpen() ? " open" : "");
+    };
+    s.probe("the buttons", {bar.children()[0]->bounds().center(), bar.children()[1]->bounds().center()}, state);
+    bar.layout().preferred.w = 170;
+    bar.invalidateLayout();
+    s.frame();
+    REQUIRE(bar.overflowButton());
+    bar.overflowButton()->setSkin("", {}, wb::PartSkin{.mark = mark});
+    s.check("without room");
+    bar.children()[0]->focus();
+    for (int i = 0; i < 3; ++i) {
+        s.key(wb::Key::Right);
+        s.check("the focus went on");
+    }
+    s.press(*bar.overflowButton());
+    s.check("the menu");
+    s.key(wb::Key::Escape);
+    bar.setWrap(true);
+    s.check("wrapped");
+    auto& row = s.col.add<wb::Row>();
+    row.layout().stretch = 1;
+    auto& tall = row.add<wb::Toolbar>(wb::Orientation::Vertical);
+    fill(tall);
+    tall.layout().preferred.h = 90;
+    s.frame();
+    REQUIRE(tall.overflowButton());
+    s.check("vertical");
+    s.press(*tall.overflowButton());
+    s.check("the menu of the vertical bar");
+}
+
+MIRROR_CASE(tabs, "tabs with room, too many, on their way, and their pages", "TabBar", "TabView") {
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"TabBar", "", {}, "tab"}, {.padding = wb::Insets{16, 4, 6, 2}});
+    s.ctx.setTheme(theme);
+    const std::string hebrew = "\xD7\x90\xD7\x91\xD7\x92\xD7\x93";
+    auto& view = s.col.add<wb::TabView>();
+    view.layout().stretch = 1;
+    const wb::Icon icon{.texture = wb::TextureId{5}, .size = {16, 16}, .monochrome = false};
+    const auto page = [&](wb::TabInfo info) {
+        view.addPage<wb::Column>(std::move(info)).add<wb::Button>("on the page").layout().crossAlign = wb::Align::Start;
+    };
+    page({.text = "One", .icon = icon, .closable = true});
+    page({.text = "The second", .closable = true});
+    page({.text = hebrew, .icon = icon});
+    page({.text = "4"});
+    std::string log;
+    wb::TabBar& bar = view.bar();
+    bar.onCloseRequested([&log](std::size_t i) { log += "close " + std::to_string(i) + " "; });
+    s.check("with room");
+    const auto state = [&] {
+        std::string out = log + "at " + std::to_string(view.current().value_or(99)) + " from " +
+                          std::to_string(bar.scrollOffset()) + ":";
+        for (std::size_t i = 0; i < bar.count(); ++i) out += " " + bar.tab(i).text;
+        return out;
+    };
+    const auto closeAt = [&](std::size_t i) { return wb::Vec2{bar.tabRect(i).x + bar.tabRect(i).w - 14, 12}; };
+    s.probe("the tabs", {bar.tabRect(1).center(), bar.tabRect(3).center()}, state);
+    s.press(closeAt(0));
+    s.press(closeAt(1));
+    s.same("the close buttons", state());
+    bar.focus();
+    for (const wb::Key k : {wb::Key::Home, wb::Key::Right, wb::Key::Right, wb::Key::Left}) {
+        s.key(k);
+        s.check("after a key");
+    }
+    s.pad(wb::GamepadButton::RightShoulder);
+    s.same("after a shoulder", state());
+    bar.setInsertIndicator(1);
+    s.check("the caret before a tab");
+    bar.setInsertIndicator(4);
+    s.check("the caret after the last");
+    bar.setInsertIndicator(std::nullopt);
+    const wb::Vec2 held = bar.tabRect(1).center();
+    s.pointer(wb::PointerAction::Down, held);
+    s.pointer(wb::PointerAction::Move, held + wb::Vec2{60, 0});
+    s.check("a tab on its way");
+    s.pointer(wb::PointerAction::Up, held + wb::Vec2{60, 0});
+    s.check("dropped");
+    page({.text = "a title far too long for the tab that it is on, whichever way", .icon = icon, .closable = true});
+    page({.text = hebrew + hebrew + hebrew + hebrew + hebrew + hebrew + hebrew, .closable = true});
+    s.check("titles that are cut");
+    for (int i = 0; i < 8; ++i) page({.text = "tab " + std::to_string(i), .closable = i % 2 == 0});
+    s.frame();
+    REQUIRE(bar.overflowing());
+    s.check("too many");
+    s.probe("the strip", {{200, 12}}, state);
+    view.setCurrent(9);
+    s.check("scrolled to a tab");
+    s.press({628, 12});
+    s.check("the menu of all tabs");
 }

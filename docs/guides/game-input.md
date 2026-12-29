@@ -82,7 +82,7 @@ A button down that the focused chain did not consume searches the scopes as keys
 
 ## 6. Tabs
 
-`TabView` switches pages with `LeftShoulder` and `RightShoulder` bubbled from inside it, including its bar, wrapping at the ends. It emits `currentChanged` as a user gesture and focuses the new page through `enterFocus()` (falling back to the bar). With nested TabViews the innermost wins. `setShoulderSwitching(false)` lets the shoulders bubble on. A focused bare `TabBar` takes shoulders as it takes Left and Right. Ctrl+Tab also goes through `enterFocus()`, so a page set up as a remembering group returns to its last widget.
+`TabView` switches pages with `LeftShoulder` and `RightShoulder` bubbled from inside it, including its bar, wrapping at the ends. It emits `currentChanged` as a user gesture and focuses the new page through `enterFocus()` (falling back to the bar). With nested TabViews the innermost wins. `setShoulderSwitching(false)` lets the shoulders bubble on. A focused bare `TabBar` takes shoulders as it takes Left and Right. In a right-to-left layout both go the way they point: `LeftShoulder` selects the next tab. Ctrl+Tab also goes through `enterFocus()`, so a page set up as a remembering group returns to its last widget.
 
 ## 7. The screen stack and its back rule
 

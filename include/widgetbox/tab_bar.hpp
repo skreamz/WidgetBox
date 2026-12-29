@@ -43,11 +43,12 @@ struct TabInfo {
 /// user gestures emit. The first tab added becomes current; removing the current tab makes the
 /// next one current (else the previous); a moved tab keeps being current.
 ///
-/// Layout: tabs left to right at their measured width (padding, icon, text, a close button when
+/// Layout: tabs in order from the side where the layout starts (the left, or the right in a
+/// right-to-left layout), each at its measured width (padding, icon, text, a close button when
 /// closable) clamped to [kMinTabWidth, kMaxTabWidth]. When they do not fit they shrink towards
 /// kMinTabWidth (texts elide); when even that does not fit, the strip scrolls (the wheel, a touch
 /// swipe; the current tab is kept in view when it changes) and an overflow chevron (part
-/// "overflow") at the right opens a Menu listing every tab (no check marks) whose items select.
+/// "overflow") at the end opens a Menu listing every tab (no check marks) whose items select.
 /// The menu is created in the window's overlay on first open, removed by ~TabBar and moved by
 /// windowChanged (Dropdown's pattern).
 ///
@@ -65,7 +66,7 @@ struct TabInfo {
 /// closeRequested (the bar removes nothing). A press on the strip's empty area is not consumed (it
 /// bubbles). While movable, a horizontal press-drag past kDragThreshold moves the tab along the
 /// bar (the others make room), and the release emits tabMoved(from, to); Escape during it puts the
-/// tab back with no tabMoved; held near the strip's left or right edge (within
+/// tab back with no tabMoved; held near either end of the strip (within
 /// ScrollArea::kAutoScrollMargin, or past it), the drag scrolls an overflowing strip (a 1/60 s
 /// timer, at most ScrollArea::kAutoScrollMaxSpeed) and the tab stays under the pointer. With
 /// drag-out enabled, a press that moves more than kDragOutDistance across the bar (vertically
@@ -76,9 +77,11 @@ struct TabInfo {
 /// the first Move past the slop) starts that drag-out at once (or a reorder when drag-out is off
 /// or declined); a quicker swipe scrolls the strip and selects nothing; a tap selects.
 ///
-/// Keys while focused: Left/Right (wrapping) and, on a bar outside a TabView, LeftShoulder/RightShoulder, Home and End select; Delete or Primary+W (Cmd+W with
-/// Context::appleModifiers()) emits closeRequested for a closable current tab; the Menu key opens
-/// the bar's context menu (Widget::setContextMenu) at the current tab (showContextMenuAt).
+/// Keys while focused: Left/Right (wrapping; they go the way they point, so Left selects the next
+/// tab in a right-to-left layout) and, on a bar outside a TabView, LeftShoulder/RightShoulder, Home
+/// and End select; Delete or Primary+W (Cmd+W with Context::appleModifiers()) emits closeRequested
+/// for a closable current tab; the Menu key opens the bar's context menu (Widget::setContextMenu)
+/// at the current tab (showContextMenuAt).
 ///
 /// Tooltips: the bar answers tooltipAt per tab, so the tooltip follows the hovered tab's
 /// TabInfo::tooltip (below that tab, centred) as the pointer moves along the bar, with no hover
@@ -125,12 +128,12 @@ public:
     Rect tabRect(std::size_t index) const;
     /// The tab under a window point inside the strip, if any.
     std::optional<std::size_t> tabAt(Vec2 point) const;
-    /// Where a tab dropped at `point` would go: the number of tabs whose midpoint lies left
-    /// of it.
+    /// Where a tab dropped at `point` would go: the number of tabs whose midpoint lies before
+    /// it (left of it, or right of it in a right-to-left layout).
     std::size_t insertionIndexAt(Vec2 point) const;
     /// The part of the bar the tabs show in (the bounds less the overflow chevron).
     Rect stripRect() const;
-    /// The strip's horizontal scroll (0 while the tabs fit).
+    /// The strip's horizontal scroll from its start (0 while the tabs fit).
     float scrollOffset() const { return scroll_; }
     /// Whether the overflow chevron shows, as of the last layout.
     bool overflowing() const { return overflowing_; }
@@ -216,6 +219,8 @@ protected:
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     void hoverWithinChanged(bool inside) override;
     void windowChanged(Window* old) override;
+    /// Moves an open overflow menu to its button after the layout's direction changed.
+    void afterLayout() override;
 
 private:
     /// @cond WB_INTERNAL
@@ -244,10 +249,13 @@ private:
         bool decided = false;      ///< touch: past the slop (long press, swipe) already judged
         bool outAsked = false;     ///< dragStarting already emitted for this press
         float scroll0 = 0;         ///< the strip's scroll at the press (or the swipe's start)
-        float dx = 0;              ///< the reorder's travel (pointer x plus the scroll since
-                                   /// the press)
+        float dx = 0;              ///< the reorder's travel towards the strip's end (the pointer's
+                                   /// plus the scroll since the press)
+        float grabX = 0;           ///< the pointer x that is no travel: the press's, until the
+                                   /// strip's start moves
+        float fromStart = 0;       ///< how far from the tab's start it was pressed
         std::size_t slot = 0;      ///< where the dragged tab would land
-        float lastX = 0;           ///< the pointer's last x (the auto-scroll's point)
+        float lastX = 0;           ///< the pointer's last x
     };
 
     std::size_t indexOfId(std::uint64_t id) const;
@@ -264,7 +272,24 @@ private:
     void revealTab(std::size_t index);
     void clampScroll();
     float contentWidth() const;
+    /// Where tab `index` starts, from the strip's start, while no tab is dragged.
+    float restX(std::size_t index) const;
+    /// Whether the last layout (the coming one before the first) starts at the right.
+    bool fromRight() const;
+    /// A box of the bar, worked out left to right in bounds(), where it is on the screen.
+    Rect placed(Rect r) const;
+    /// A movement to the right, as one towards the strip's end.
+    float towardsEnd(float dx) const;
+    /// tabRect (for a valid index) and stripRect before placed().
+    Rect tabPlace(std::size_t index) const;
+    Rect stripPlace() const;
+    /// The close button in a tab's box on the screen.
+    Rect closeIn(Rect tab, const Insets& padding) const;
+    /// After a layout that starts at another side or at another x: hover, press, swipe and reorder.
+    void followStart();
     Rect overflowRect() const;
+    /// The window point that the overflow menu opens at.
+    Vec2 overflowMenuPoint() const;
     Rect closeRect(std::size_t index) const;
     /// The landing index of the dragged tab for its current travel.
     std::size_t slotFor(std::size_t from, float dx) const;
@@ -292,7 +317,7 @@ private:
     bool tryDragOut(const PointerEvent& p);
 
     std::vector<Tab> tabs_;
-    std::vector<float> ws_, xs_;  ///< per tab: width and x offset from bounds().x (before scroll)
+    std::vector<float> ws_, xs_;  ///< per tab: width and offset from the strip's start (before scroll)
     std::optional<std::size_t> current_;
     std::optional<std::size_t> insert_;
     std::optional<Press> press_;
@@ -300,6 +325,7 @@ private:
     std::uint64_t tabsChange_ = 1;  ///< bumped when an index may name another tab
     float scroll_ = 0;
     float laidOutWidth_ = -1;
+    std::optional<bool> fromRight_;  ///< the last layout started at the right (none yet: empty)
     bool overflowing_ = false;
     bool revealPending_ = false;  ///< keep the current tab in view at the next layout
     bool movable_ = true;
@@ -382,17 +408,20 @@ public:
     /// Moves page `from` (and its tab) to index `to` (clamped); the current page stays current.
     /// Emits nothing (TabBar::moveTab's counterpart).
     void movePage(std::size_t from, std::size_t to);
-    /// The bar (see above for a view whose bar was removed or moved).
     /// Whether LeftShoulder and RightShoulder bubbled from inside (the bar included) select the
-    /// previous or next page, wrapping (default true). Off, they bubble on. A nested TabView's
+    /// previous or next page, wrapping (default true). They go the way they point along the tabs: in a
+    /// right-to-left layout LeftShoulder selects the next page. Off, they bubble on. A nested TabView's
     /// innermost view takes them.
     TabView& setShoulderSwitching(bool on) {
         shoulders_ = on;
         return *this;
     }
     bool shoulderSwitching() const { return shoulders_; }
+    /// The bar (see above for a view whose bar was removed or moved).
+    ///@{
     TabBar& bar() { return bar_ ? *bar_ : spareBar(); }
     const TabBar& bar() const { return bar_ ? *bar_ : spareBar(); }
+    ///@}
 
     /// Widget::setTooltip, returning this type for fluent chains.
     TabView& setTooltip(std::string text) {
