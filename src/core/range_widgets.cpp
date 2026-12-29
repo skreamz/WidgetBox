@@ -6,6 +6,7 @@
 
 #include "access_format.hpp"
 #include "hold_hook.hpp"
+#include "mirror.hpp"
 #include "number_detail.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -103,6 +104,7 @@ Slider& Slider::setOrientation(Orientation o) {
 }
 
 void Slider::setFromPoint(Vec2 pos) {
+    pos.x = mirrored({pos.x, pos.y, 0, 0}).x;  // the point left to right, as c is
     const Rect c = bounds().inset(style().padding);
     float t = 0;
     if (vertical()) {  // the minimum is at the bottom
@@ -169,7 +171,7 @@ bool Slider::handleEvent(const Event& e) {
     int jump = 0;     // -1 min, +1 max
     if (auto* k = std::get_if<KeyEvent>(&e)) {
         if (!k->down) return false;
-        switch (k->key) {
+        switch (detail::sided(k->key, detail::rtl(*this))) {  // they go the way they point
         case Key::Left: if (vertical()) return false; dir = -1; break;
         case Key::Right: if (vertical()) return false; dir = 1; break;
         case Key::Up: if (!vertical()) return false; dir = 1; break;
@@ -183,8 +185,9 @@ bool Slider::handleEvent(const Event& e) {
     } else if (auto* g = std::get_if<GamepadEvent>(&e)) {
         if (!g->down) return false;
         const bool v = vertical();
-        if (g->button == (v ? GamepadButton::DPadDown : GamepadButton::DPadLeft)) dir = -1;
-        else if (g->button == (v ? GamepadButton::DPadUp : GamepadButton::DPadRight)) dir = 1;
+        const GamepadButton button = detail::sided(g->button, detail::rtl(*this));
+        if (button == (v ? GamepadButton::DPadDown : GamepadButton::DPadLeft)) dir = -1;
+        else if (button == (v ? GamepadButton::DPadUp : GamepadButton::DPadRight)) dir = 1;
         else return false;
     } else {
         return false;
@@ -199,7 +202,7 @@ Rect Slider::inkBounds() const {
     const Style& s = partStyle(2);
     if (!showsShadow(s)) return r;
     // The thumb's shadow at either end of its travel: the offset quad grown by 1.5 * blur.
-    const Rect c = bounds().inset(style().padding);
+    const Rect c = detail::paddedBox(*this, style().padding);
     const float g = 1.5f * std::max(s.shadow->blur, 0.f);
     const Rect t = vertical()
                        ? Rect{c.x + (c.w - kThumb) * 0.5f + s.shadow->offset.x, c.y + s.shadow->offset.y, kThumb, c.h}
@@ -213,13 +216,15 @@ std::span<const std::string_view> Slider::styleParts() const { return kSliderPar
 
 void Slider::paintContent(Painter& p) {
     const Rect c = bounds().inset(style().padding);
+    // Worked out left to right, and each of the three parts reflected before it is drawn.
     const float span = max_ - min_;
     const float t = span > 0 ? std::clamp((value_ - min_) / span, 0.f, 1.f) : 0.f;
     const bool v = vertical();
     // The thumb's centre, and the track with the fill from the minimum's end to it.
     const float cx = v ? c.x + c.w * 0.5f : c.x + kThumb * 0.5f + t * std::max(0.f, c.w - kThumb);
     const float cy = v ? c.y + c.h - kThumb * 0.5f - t * std::max(0.f, c.h - kThumb) : c.y + c.h * 0.5f;
-    const Rect track = v ? Rect{cx - kTrackH * 0.5f, c.y, kTrackH, c.h} : Rect{c.x, cy - kTrackH * 0.5f, c.w, kTrackH};
+    const Rect track = mirrored(v ? Rect{cx - kTrackH * 0.5f, c.y, kTrackH, c.h}
+                                  : Rect{c.x, cy - kTrackH * 0.5f, c.w, kTrackH});
     const Style& ts = partStyle(0);
     {
         detail::PartEffects fx(p, *this, 1, track, ts);
@@ -227,14 +232,14 @@ void Slider::paintContent(Painter& p) {
     }
     // The fill: its box is the track, its span the filled part.
     const Style& fs = partStyle(1);
-    const Rect fill = v ? Rect{track.x, cy, kTrackH, std::max(0.f, c.y + c.h - cy)}
-                        : Rect{c.x, track.y, std::max(0.f, cx - c.x), kTrackH};
+    const Rect fill = mirrored(v ? Rect{cx - kTrackH * 0.5f, cy, kTrackH, std::max(0.f, c.y + c.h - cy)}
+                                 : Rect{c.x, track.y, std::max(0.f, cx - c.x), kTrackH});
     if (fill.w > 0 && fill.h > 0) {
         detail::PartEffects fx(p, *this, 2, track, fs);
         detail::paintSkinOrFill(p, *this, 2, track, fs, fs.radius, fill);
     }
     const Style& th = partStyle(2);
-    const Rect thumb{cx - kThumb * 0.5f, cy - kThumb * 0.5f, kThumb, kThumb};
+    const Rect thumb = mirrored({cx - kThumb * 0.5f, cy - kThumb * 0.5f, kThumb, kThumb});
     detail::PartEffects fx(p, *this, 3, thumb, th);
     if (showsShadow(th))
         p.shadow(thumb, th.radius, th.shadow->blur, th.shadow->offset, th.shadow->color);
@@ -319,20 +324,22 @@ Size ProgressBar::measure(Size) {
 std::span<const std::string_view> ProgressBar::styleParts() const { return kBarParts; }
 
 void ProgressBar::paintContent(Painter& p) {
-    const Rect c = bounds().inset(style().padding);
+    // Spans are worked out left to right in `inner` and reflected; c is where the content box is.
+    const Rect inner = bounds().inset(style().padding);
+    const Rect c = mirrored(inner);
     const Style& fs = partStyle(0);
     if (indeterminate_) {
-        // The segment enters at the left and leaves at the right once per kSweepSeconds: its
-        // left edge travels from -0.3 to 1 of the track, clipped to the track.
+        // The segment enters at the start and leaves at the end once per kSweepSeconds: left to
+        // right its left edge travels from -0.3 to 1 of the track, clipped to the track.
         const Context* ctx = context();
         const double now = ctx ? ctx->time() : 0.0;
         const auto phase = static_cast<float>(std::fmod(now, kSweepSeconds) / kSweepSeconds);
         const float seg = c.w * kSweepFraction;
-        const float left = c.x - seg + phase * (c.w + seg);
-        const float x0 = std::max(c.x, left), x1 = std::min(c.x + c.w, left + seg);
+        const float left = inner.x - seg + phase * (c.w + seg);
+        const float x0 = std::max(inner.x, left), x1 = std::min(inner.x + c.w, left + seg);
         if (x1 > x0 && c.h > 0) {
             detail::PartEffects fx(p, *this, 1, c, fs);
-            detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, {x0, c.y, x1 - x0, c.h});
+            detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, mirrored({x0, c.y, x1 - x0, c.h}));
         }
         return;
     }
@@ -340,7 +347,7 @@ void ProgressBar::paintContent(Painter& p) {
     const float w = c.w * value_;
     if (w > 0 && c.h > 0) {
         detail::PartEffects fx(p, *this, 1, c, fs);
-        detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, {c.x, c.y, w, c.h});
+        detail::paintSkinOrFill(p, *this, 1, c, fs, fs.radius, mirrored({inner.x, c.y, w, c.h}));
     }
 }
 

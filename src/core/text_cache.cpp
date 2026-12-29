@@ -102,7 +102,7 @@ void TextCache::insert(std::shared_ptr<const GlyphRun> run, Size size) {
         bytes += (run->dst.size() + run->uv.size()) * sizeof(Rect) + run->pages.size() * sizeof(TextureId) +
                  run->clusters.size() * sizeof(std::uint32_t) + run->colors.size() * sizeof(std::optional<Color>) +
                  run->underlines.size() * sizeof(TextUnderline) + run->inlineBoxes.size() * sizeof(InlineBox) +
-                 run->colorGlyphs.size();
+                 run->colorGlyphs.size() + run->lines.size() * sizeof(RichLine);
     lru_.push_front(Entry{key_, std::move(run), size, bytes});
     try {
         // The provider's call may have stored the same answer already.

@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "icon_paint.hpp"
 #include "skin_paint.hpp"
 #include "text_edit_detail.hpp"
 #include "widget_text.hpp"
@@ -328,7 +329,7 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
                 const float w = icon.size.w * k, h = icon.size.h * k;
                 const Color tint = icon.monochrome ? fg : Color{255, 255, 255, 255};
                 if (tint.a > 0)
-                    p.image(icon.texture, {cell.x + (cell.w - w) / 2, cell.y + (cell.h - h) / 2, w, h}, icon.uv, tint);
+                    detail::paintIcon(p, self, icon, {cell.x + (cell.w - w) / 2, cell.y + (cell.h - h) / 2, w, h}, fg);
             } else if (fg.a == 0) {
                 continue;
             } else if (!m.text.empty()) {

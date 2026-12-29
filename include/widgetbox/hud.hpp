@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,7 +36,7 @@ namespace wb {
 /// Paint: the track (the widget's own background and radius, as every widget), then the part
 /// "gain" from the fill up to min(value(), trailing) and the part "lag" from max(fill, value())
 /// up to the trailing value, then the part "fill" up to the fill, each a rounded rect in its
-/// part's background and radius, growing from the setFillFrom edge (default Left) inside the
+/// part's background and radius, growing from the fillFrom() edge inside the
 /// content box. Built-in rules: the track $border, fill $primary, lag $warning, gain $success,
 /// radius 3.
 ///
@@ -66,9 +67,12 @@ public:
     ValueBar& setTiming(float fillSeconds, float lagDelay, float lagSeconds);
     /// The curve of every tween; default Ease::OutCubic. Applies from the next value change.
     ValueBar& setEasing(Easing e);
-    /// The edge the bars grow from; default Edge::Left (Top and Bottom fill vertically).
+    /// The edge the bars grow from (Top and Bottom fill vertically): a real side, whatever the layout's
+    /// direction. Until it is called they grow from the side where the layout starts, the left one,
+    /// or the right one in a right-to-left layout.
     ValueBar& setFillFrom(Edge e);
-    Edge fillFrom() const { return edge_; }
+    /// The edge in force: the one set, else the side where the layout starts now.
+    Edge fillFrom() const;
     /// Widget::setTooltip, returning this type for fluent chains.
     ValueBar& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
     /// Widget::setTooltip(RichText), returning this type for fluent chains.
@@ -100,7 +104,7 @@ private:
     float min_ = 0, max_ = 1, value_ = 0;
     float fillSeconds_ = kDefaultFillSeconds, lagDelay_ = kDefaultLagDelay, lagSeconds_ = kDefaultLagSeconds;
     Easing easing_{Ease::OutCubic};
-    Edge edge_ = Edge::Left;
+    std::optional<Edge> edge_;  ///< unset: the side where the layout starts
     Tween fill_{}, trail_{};
 };
 
@@ -132,7 +136,8 @@ enum class CounterTime {
 ///   milliseconds, written after decimalSeparator(), by the same rule (59.9995 shows 1:00.000):
 ///   a rounding carry reaches the seconds, minutes and hours.
 ///
-/// It is drawn right-aligned in the content box in style().foreground and font, one digit or
+/// It is drawn right-aligned in the content box, in a right-to-left layout too (its last digit stays put, and
+/// the prefix stays left of the number), in style().foreground and font, one digit or
 /// separator at a time from cached shapes, so counting neither relayouts nor allocates once every
 /// piece has been drawn once.
 ///

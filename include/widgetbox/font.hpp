@@ -87,8 +87,10 @@ struct TextOptions {
     /// shapeFor implement it over the family-only calls, so every provider honours it.
     int maxLines = 0;
     /// Where each line sits in the laid-out width (the widest line's): Start (the default),
-    /// Center or End; Fill counts as Start. Only FontProvider::shapeRunsFor reads it: the
-    /// single-run calls start every line at x 0, and widgets align those lines themselves.
+    /// Center or End; Fill counts as Start. Here Start is always the left and End the right: a
+    /// widget turns its own alignment round for a right-to-left layout before it asks a provider.
+    /// Only FontProvider::shapeRunsFor reads it: the single-run calls start every line at x 0, and widgets
+    /// align those lines themselves.
     Align align{};
     /// The direction each paragraph (the text between line breaks) reads in. Auto takes it from
     /// the paragraph's own first letter that has one. It decides where a line's first word stands
@@ -150,7 +152,8 @@ struct TextRun {
 struct TextUnderline {
     Rect rect{};                  ///< relative to the text box's top-left, in layout units
     std::optional<Color> color{}; ///< the underlined run's colour
-    /// Equal when both fields are.
+    std::uint32_t line = 0;       ///< which line it is on (an index into GlyphRun::lines)
+    /// Equal when all fields are.
     friend bool operator==(const TextUnderline&, const TextUnderline&) = default;
 };
 
@@ -158,8 +161,17 @@ struct TextUnderline {
 struct InlineBox {
     std::size_t run = 0;  ///< the index of its TextRun in the runs given to shapeRunsFor
     Rect rect{};          ///< its box, relative to the text box's top-left, in layout units
-    /// Equal when both fields are.
+    std::uint32_t line = 0;  ///< which line it is on (an index into GlyphRun::lines)
+    /// Equal when all fields are.
     friend bool operator==(const InlineBox&, const InlineBox&) = default;
+};
+
+/// One line of rich text (GlyphRun::lines).
+struct RichLine {
+    float x = 0;                 ///< where it starts in the text box, from the left, in layout units
+    float width = 0;             ///< its width in layout units, without the blanks at its end
+    std::uint32_t glyphEnd = 0;  ///< the index after its last glyph; the line before ends where it starts
+    bool rightToLeft = false;    ///< its paragraph reads right to left
 };
 
 /// Font metrics in layout units.
@@ -194,6 +206,9 @@ struct GlyphRun {
     /// coverage for a paint colour. Empty when no glyph is a picture. Painter::glyphRun draws a picture
     /// with the alpha of the paint colour, or of the glyph's own in `colors`, and not its hue.
     std::vector<std::uint8_t> colorGlyphs;
+    /// Rich text only: its lines, from the top. A widget uses them to show the start of a line that is
+    /// wider than its box. A provider of your own may leave it empty: such text is then placed as one block.
+    std::vector<RichLine> lines;
 };
 
 /// A caret position between clusters: `byte` is a code-point boundary in the input, `x` and

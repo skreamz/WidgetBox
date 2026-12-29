@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "access_format.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -146,6 +147,8 @@ ValueBar& ValueBar::setFillFrom(Edge e) {
     return *this;
 }
 
+Edge ValueBar::fillFrom() const { return edge_.value_or(detail::rtl(*this) ? Edge::Right : Edge::Left); }
+
 Size ValueBar::measure(Size) {
     const Insets pad = style().padding;
     return {160 + pad.left + pad.right, 8 + pad.top + pad.bottom};
@@ -170,13 +173,14 @@ bool ValueBar::tick(float dt) {
 }
 
 void ValueBar::paintContent(Painter& p) {
-    const Rect c = bounds().inset(style().padding);
+    const Rect c = detail::paddedBox(*this, style().padding);
     if (c.w <= 0 || c.h <= 0) return;
+    const Edge edge = fillFrom();
     const float range = max_ - min_;
     auto fraction = [&](float v) { return std::clamp((v - min_) / range, 0.f, 1.f); };
     // The span from fraction a to b (a < b), measured from the fill edge.
     auto span = [&](float a, float b) -> Rect {
-        switch (edge_) {
+        switch (edge) {
         case Edge::Left: return {c.x + a * c.w, c.y, (b - a) * c.w, c.h};
         case Edge::Right: return {c.x + c.w - b * c.w, c.y, (b - a) * c.w, c.h};
         case Edge::Top: return {c.x, c.y + a * c.h, c.w, (b - a) * c.h};
@@ -601,13 +605,15 @@ void Counter::paintContent(Painter& p) {
     Context* ctx = context();
     const Style& s = style();
     if (!ctx || !detail::drawsText(s, s.foreground)) return;
-    const Rect c = bounds().inset(s.padding);
+    // Right to left only the padding changes sides: a number reads left to right in every script, and its
+    // last digit stays at the right edge while it counts.
+    const Rect c = detail::paddedBox(*this, s.padding);
     const FontKey font = detail::fontKeyOf(*this);
     const TextOptions o = detail::styledOptions(s, {});
     const float spacing = std::isfinite(s.letterSpacing) ? s.letterSpacing : 0.f;
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
-    // Right to left from the content box's right edge: suffix, digits and separators, prefix, the
+    // Drawn from the content box's right edge leftwards: suffix, digits and separators, prefix, the
     // letter spacing between pieces.
     float right = c.x + c.w;
     bool first = true;

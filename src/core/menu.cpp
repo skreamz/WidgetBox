@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "icon_paint.hpp"
 #include "menu_detail.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -308,7 +309,7 @@ void MenuItem::paintContent(Painter& p) {
     if (m && m->hasIcons()) {
         if (icon_ && icon_->texture != TextureId::Invalid) {
             const Rect dst{x, cy - kIconWidth * 0.5f, kIconWidth, kIconWidth};
-            p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? st.foreground : Color{255, 255, 255, 255});
+            detail::paintIcon(p, *this, *icon_, dst, st.foreground);
         }
         x += kIconWidth + kIconGap;
     }

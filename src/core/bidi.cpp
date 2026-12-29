@@ -411,6 +411,19 @@ BidiParagraph resolveBidi(std::string_view paragraph, TextDirection base, bool o
     return Resolver(paragraph, base, obeyControls).result(obeyControls);
 }
 
+bool readsRightToLeft(std::string_view paragraph, TextDirection base) {
+    if (base != TextDirection::Auto) return base == TextDirection::RightToLeft;
+    std::size_t open = 0;  // isolates: what is inside them does not count
+    for (std::size_t i = 0; i < paragraph.size();) {
+        const BidiClass c = unicode::bidiClass(unicode::bidiEntry(decodeUtf8(paragraph, i)));
+        if (isInitiator(c)) ++open;
+        else if (c == BidiClass::PDI) open -= open > 0 ? 1 : 0;
+        else if (c == BidiClass::B) open = 0;
+        else if (open == 0 && (c == BidiClass::L || c == BidiClass::R || c == BidiClass::AL)) return c != BidiClass::L;
+    }
+    return false;
+}
+
 std::vector<BidiRun> visualRuns(const BidiParagraph& p, std::string_view paragraph, std::uint32_t begin,
                                 std::uint32_t end) {
     std::vector<BidiRun> out;

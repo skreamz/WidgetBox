@@ -1,11 +1,13 @@
 // Label: plain and rich text.
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "widget_text.hpp"
@@ -50,6 +52,7 @@ struct Label::Rich {
     std::vector<TextureName> images;  // per item: an image's interned texture name
     Style promptFont;             // the label's style at a prompt's text size
     std::vector<Color> colors;    // drawDecoratedRuns' scratch
+    std::vector<float> shifts;    // placeRich's
     const Context* followed = nullptr;
     ScopedConnection familyConn;
 
@@ -221,7 +224,7 @@ Size Label::measure(Size available) {
 }
 
 void Label::paintContent(Painter& p) {
-    const Rect content = bounds().inset(style().padding);
+    const Rect content = detail::paddedBox(*this, style().padding);
     // An overflowing run clips to the bounds, not the content box. Fill draws like Start.
     const Align h = textAlign_ == Align::Fill ? Align::Start : textAlign_;
     if (!rich_) {
@@ -233,24 +236,27 @@ void Label::paintContent(Painter& p) {
     if (!ctx) return;
     const Style& s = style();
     TextOptions o = detail::multiLineOptions(s, detail::styledOptions(s, textOptions(content.w, true)));
-    o.align = h;
+    o.align = detail::sided(h, detail::rtl(*this));  // a provider takes the screen's sides
     Rich& r = *rich_;
     r.build(*this, p.scale());
     const std::shared_ptr<const GlyphRun> shaped = ctx->textCache().shapeRuns(ctx->fonts(), r.runs, p.scale(), o);
     const GlyphRun& run = *shaped;
-    const float f = h == Align::Center ? 0.5f : h == Align::End ? 1.0f : 0.0f;
-    const Vec2 origin{content.x + (content.w - run.size.w) * f, content.y + (content.h - run.size.h) * 0.5f};
+    const detail::RichPlace place = detail::placeRich(run, content, bounds(), o.align, r.shifts);
+    const Vec2 origin{content.x + place.x, content.y + (content.h - run.size.h) * 0.5f};
     constexpr float kEps = 1e-3f;
     const bool overflow = run.size.w > content.w + kEps || run.size.h > content.h + kEps;
     if (overflow) p.pushClip(bounds());
     const Color fill = textColor();
-    detail::drawDecoratedRuns(p, *ctx, s, r.runs, o, run, origin, fill, r.colors);
+    detail::drawDecoratedRuns(p, *ctx, s, r.runs, o, run, origin, fill, r.colors, place.shifts);
+    const auto lineX = [&](std::uint32_t line) {
+        return origin.x + (line < place.shifts.size() ? place.shifts[line] : 0.0f);
+    };
     for (const TextUnderline& u : run.underlines) {
         const Color c = u.color.value_or(fill);
-        if (c.a > 0) p.fillRect({u.rect.x + origin.x, u.rect.y + origin.y, u.rect.w, u.rect.h}, c);
+        if (c.a > 0) p.fillRect({u.rect.x + lineX(u.line), u.rect.y + origin.y, u.rect.w, u.rect.h}, c);
     }
     for (const InlineBox& b : run.inlineBoxes) {
-        const Rect box{b.rect.x + origin.x, b.rect.y + origin.y, b.rect.w, b.rect.h};
+        const Rect box{b.rect.x + lineX(b.line), b.rect.y + origin.y, b.rect.w, b.rect.h};
         const std::size_t item = r.itemOfRun[b.run];
         if (std::holds_alternative<InlinePrompt>(r.text.items[item])) {
             const Rich::Prompt& pr = r.prompts[item];

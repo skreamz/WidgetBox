@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "block_move.hpp"
+#include "icon_paint.hpp"
 #include "layout_detail.hpp"
 #include "row_heights.hpp"
 #include "skin_paint.hpp"
@@ -255,8 +256,7 @@ void ViewItem::paintContent(Painter& p) {
                 const float size = ItemView::kIconSize;
                 if (c.icon->texture != TextureId::Invalid) {
                     const Rect dst{x, in.y + (in.h - size) * 0.5f, size, size};
-                    p.image(c.icon->texture, dst, c.icon->uv,
-                            c.icon->monochrome ? s.foreground : Color{255, 255, 255, 255});
+                    detail::paintIcon(p, *this, *c.icon, dst, s.foreground);
                 }
                 x += size + kIconGap;
                 w = std::max(0.f, in.x + in.w - x);
@@ -278,7 +278,7 @@ void ViewItem::paintContent(Painter& p) {
         const Rect box = innerBox(bounds());
         const float size = ItemView::kIconSize;
         const Rect dst{box.x, box.y + (box.h - size) * 0.5f, size, size};
-        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
+        detail::paintIcon(p, *this, *icon_, dst, s.foreground);
     }
     const Rect box = textBox(bounds());
     TextOptions opts;
@@ -318,7 +318,7 @@ void ViewItem::paintTile(Painter& p) {
             h = n.h * k;
         }
         const Rect dst{in.x + (in.w - w) * 0.5f, in.y + (side - h) * 0.5f, w, h};
-        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
+        detail::paintIcon(p, *this, *icon_, dst, s.foreground);
     }
     // The text on one line below the square, centred; it may run into the bottom padding.
     const Rect box = textBox(b);

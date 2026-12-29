@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "icon_paint.hpp"
 #include "layout_detail.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -166,7 +167,7 @@ void ToolButton::paintContent(Painter& p) {
     if (icon_) {
         if (icon_->texture != TextureId::Invalid && is.w > 0 && is.h > 0) {
             const Rect dst{x, content.y + (content.h - is.h) * 0.5f, is.w, is.h};
-            p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? st.foreground : Color{255, 255, 255, 255});
+            detail::paintIcon(p, *this, *icon_, dst, st.foreground);
         }
         x += is.w + (text ? kTextGap : 0.f);
     }

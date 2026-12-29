@@ -43,6 +43,10 @@ bool isBidiControl(char32_t cp);
 /// it. Time and memory are linear in the length.
 BidiParagraph resolveBidi(std::string_view paragraph, TextDirection base, bool obeyControls = true);
 
+/// Whether resolveBidi would make `paragraph` a right-to-left one (its base is 1). It stops at the first
+/// letter that decides and allocates nothing.
+bool readsRightToLeft(std::string_view paragraph, TextDirection base);
+
 /// The runs of [begin, end) as one line, left to right: rule L1 (trailing blanks go to the
 /// paragraph's end), then L2. `p` is resolveBidi's answer for `paragraph`. The time is linear in the
 /// line's length plus the logarithm of the paragraph's runs. A range outside the paragraph is cut

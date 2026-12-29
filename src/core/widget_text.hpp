@@ -52,7 +52,7 @@ std::string singleLineText(std::string_view in);
 // first the shadow of `deco` (at its offset; the blurred and/or outline glyph variant when the
 // provider has them, else the plain glyphs), then its outline (the stroked variant; none when the
 // provider has no variants), then the fill in `fill` (skipped when transparent). `shifts`, when
-// not empty, moves each line's quads (lineShifts of the fill run), the same for every layer.
+// not empty, moves the quads of each line across, the same for every layer.
 // Colours take the painter's opacity. Without decorations it is exactly p.glyphRun(run, ...).
 // `decoScale` (positive) multiplies the outline width and the shadow offset and blur, for text
 // drawn at a multiple of its style's font size (a TransientLayer kind's fontScale).
@@ -62,10 +62,20 @@ void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextSha
 // drawDecoratedRun for rich text: `run` is the cached shapeRuns of `runs` with `opts` at the
 // painter's scale, and its decorations are shapeRunsVariant of the same. Glyphs take their
 // GlyphRun::colors entry, else `fill` (`colorScratch` holds the resolved colours). The shadow and
-// outline keep the colours of `deco`.
+// outline keep the colours of `deco`. `shifts` are placeRich's.
 void drawDecoratedRuns(Painter& p, Context& ctx, const Style& deco, std::span<const TextRun> runs,
                        const TextOptions& opts, const GlyphRun& run, Vec2 origin, Color fill,
-                       std::vector<Color>& colorScratch);
+                       std::vector<Color>& colorScratch, std::span<const float> shifts = {});
+
+// Where rich text goes across in `box`: the run at `x` from the box's left edge, and each line of
+// it (GlyphRun::lines), its underlines and inline boxes too, `shifts` further (empty: none moves).
+struct RichPlace {
+    float x = 0;
+    std::span<const float> shifts;  // into the vector given to placeRich
+};
+// `h` is of the screen (Start is the left), as the TextOptions::align that `run` was shaped with. A line that
+// `clip` would cut at a side shows the start of its paragraph, whatever `h` is, if the provider told the lines.
+RichPlace placeRich(const GlyphRun& run, Rect box, Rect clip, Align h, std::vector<float>& shifts);
 
 // The text's size in layout units through the context's FontProvider, using the widget's font
 // (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its
@@ -76,13 +86,20 @@ Size measureText(const Widget& w, std::string_view text, const TextOptions& o);
 // As above, with the font (family, else the theme's token family, and size) of `font`
 // instead of the widget's style (a part's style: a table header's sections).
 Size measureText(const Widget& w, const Style& font, std::string_view text, const TextOptions& o);
-void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
-               const TextOptions& o, Align h = Align::Start);
 
 // Shapes and draws `text` in `box`, vertically centred and aligned horizontally by `h` (Fill
 // draws like Start). A one-line run is aligned by its size. A run of several lines (wrapped, or
 // with line breaks) aligns each line on its own by its glyph quads' extent, so spaces at a
 // line's ends do not count. When the run overflows `box`, the glyphs are clipped to `box`.
+//
+// Right to left the work is split. These helpers turn `h` round by the direction of `w`: Start is the
+// right side of `box` then, so a caller passes its alignment as it is. The caller reflects `box`, once, as
+// every other part it draws.
+//
+// A line wider than `box` that would be cut at a side shows the start of its paragraph, in both layouts and
+// with every `h`: a left-to-right one loses its right end, and a right-to-left one its left end.
+void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
+               const TextOptions& o, Align h = Align::Start);
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h = Align::Start);
 

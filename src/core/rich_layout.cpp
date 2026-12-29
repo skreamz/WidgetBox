@@ -411,7 +411,9 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         const int baselinePx = top + asc;
         const float baseline = static_cast<float>(baselinePx) / scale;
         const Para& para = paragraphs[ln.para];
-        float pen = (sizeW - k.width) * f;
+        const auto lineIndex = static_cast<std::uint32_t>(li);
+        const float lineX = (sizeW - k.width) * f;
+        float pen = lineX;
         const std::size_t end = ln.first + k.keep;
         blocks.clear();
         if (!para.ordered) {
@@ -469,7 +471,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             const float x = pen + lead(b);
             pen += adv;
             if (seg.item) {
-                out.inlineBoxes.push_back({seg.run, {x, baseline - seg.box.h, seg.box.w, seg.box.h}});
+                out.inlineBoxes.push_back({seg.run, {x, baseline - seg.box.h, seg.box.w, seg.box.h}, lineIndex});
                 underlined.reset();
                 continue;
             }
@@ -506,12 +508,13 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
                 const int thick = std::max(1, toPx(run.size / 16.0f, scale));
                 out.underlines.push_back({{ux, static_cast<float>(baselinePx + off) / scale, uw,
                                            static_cast<float>(thick) / scale},
-                                          run.color});
+                                          run.color, lineIndex});
             }
             if (all || !right) underlined = seg.run;
             else underlined.reset();
         }
         if (k.ellipsis && !para.rtl()) ellipsis();
+        out.lines.push_back({lineX, k.width, static_cast<std::uint32_t>(out.dst.size()), para.rtl()});
         top += std::max(0, asc + des);
     }
     // As the runs are, whatever order a line shows them in.

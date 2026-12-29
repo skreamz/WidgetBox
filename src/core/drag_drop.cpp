@@ -13,6 +13,7 @@
 
 #include "animation_detail.hpp"
 #include "gesture_arena.hpp"
+#include "icon_paint.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -119,7 +120,7 @@ protected:
         Rect in = bounds().inset(s.padding);
         if (icon_) {
             const Rect dst{in.x, in.y + (in.h - icon_->size.h) * 0.5f, icon_->size.w, icon_->size.h};
-            p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
+            paintIcon(p, *this, *icon_, dst, s.foreground);
             const float used = icon_->size.w + kIconGap;
             in.x += used;
             in.w = std::max(0.f, in.w - used);

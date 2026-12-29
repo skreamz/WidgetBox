@@ -70,10 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"BindingButton", 3}, {"Button", 3},      {"ButtonPrompt", 3}, {"Checkbox", 3},
-    {"Counter", 3},      {"Image", 3},        {"Label", 3},        {"ProgressBar", 3},
-    {"Radio", 3},        {"Separator", 3},    {"Slider", 3},       {"Switch", 3},
-    {"Toggle", 3},       {"ValueBar", 3},
     {"ScrollArea", 4},
     {"Menu", 5},         {"MenuBar", 5},      {"MenuBarItem", 5},  {"MenuItem", 5},
     {"Popup", 5},
@@ -588,4 +584,131 @@ MIRROR_CASE(splitter, "a splitter", "Splitter") {
     s.key(wb::Key::Tab, {.shift = true});
     s.key(wb::Key::Right);
     s.check("after the keys");
+}
+
+// --- text and the basic controls ---
+
+MIRROR_CASE(texts, "labels, plain and rich, wrapped and cut", "Label") {
+    const wb::StylePatch uneven{.padding = wb::Insets{16, 2, 4, 2}};
+    const auto label = [&](std::string text, wb::Align align) -> wb::Label& {
+        auto& l = s.col.add<wb::Label>(std::move(text)).setTextAlign(align);
+        l.setStylePatch(uneven);
+        return l;
+    };
+    const std::string hebrew = "\xD7\x90\xD7\x91\xD7\x92 \xD7\x93\xD7\x94";
+    label("starts", wb::Align::Start);
+    label("ends", wb::Align::End);
+    label("centred", wb::Align::Center);
+    label(hebrew, wb::Align::Start);
+    label("-5 of 12/30", wb::Align::End);
+    auto& wrapped = label("one two three four five six seven", wb::Align::Start).setWrap(true);
+    wrapped.layout().maxSize.w = 120;
+    wrapped.layout().crossAlign = wb::Align::Start;
+    auto& elided = label("a long text that ends in an ellipsis", wb::Align::Start).setElide(true);
+    elided.layout().maxSize.w = 150;
+    elided.layout().crossAlign = wb::Align::End;
+    label("", wb::Align::Start).setRichText(wb::RichText::parse("[color=#f00]red[/color]"));
+    auto& cut = label("too wide for its own box", wb::Align::Center);
+    auto& cutHebrew = label(hebrew + hebrew + hebrew, wb::Align::Start);
+    for (wb::Label* l : {&cut, &cutHebrew}) {
+        // Such a text starts inside the padding and is cut at the bounds, which is no reflection with any.
+        l->setStylePatch(wb::StylePatch{.padding = wb::Insets{0, 2, 0, 2}});
+        l->layout().preferred.w = 100;
+        l->layout().crossAlign = wb::Align::Start;
+    }
+    s.keepsStart(cut.text());
+    s.keepsStart(cutHebrew.text());
+    s.check("at rest");
+}
+
+MIRROR_CASE(buttons, "buttons with pictures, and what is built on them", "Button", "Image",
+            "BindingButton", "ButtonPrompt", "Separator") {
+    const wb::StylePatch uneven{.padding = wb::Insets{20, 4, 4, 4}};
+    auto& row = s.col.add<wb::Row>().setSpacing(6);
+    int clicks = 0;
+    for (const wb::Align a : {wb::Align::Start, wb::Align::Center, wb::Align::End}) {
+        auto& b = row.add<wb::Button>("Go").setContentAlign(a).onClick([&clicks] { ++clicks; });
+        b.setStylePatch(uneven);
+        b.layout().preferred.w = 140;
+        b.add<wb::Image>(wb::TextureId{5}, wb::Size{20, 20});
+        b.setTrailing(&b.add<wb::Image>(wb::TextureId{6}, wb::Size{12, 12}));
+    }
+    row.add<wb::Separator>(wb::Orientation::Vertical);
+    auto& picture = s.col.add<wb::Image>(wb::TextureId{7}, wb::Size{40, 20});
+    picture.setStylePatch(uneven);
+    picture.layout().crossAlign = wb::Align::Start;
+    s.col.add<wb::Separator>();
+    s.col.add<wb::BindingButton>(wb::GamepadButton::Start).setStylePatch(uneven);
+    auto& prompt = s.col.add<wb::ButtonPrompt>(*wb::Shortcut::parse("Ctrl+S"), "Save it");
+    prompt.setStylePatch(uneven);
+    s.check("at rest");
+    s.probe("the first button", {{30, 12}}, [&] { return std::to_string(clicks); });
+    row.children()[0]->focus();
+    s.key(wb::Key::Right);
+    s.check("the focus went on");
+}
+
+MIRROR_CASE(toggles, "check boxes, radios and switches", "Checkbox", "Radio", "Switch") {
+    const wb::StylePatch uneven{.padding = wb::Insets{20, 4, 4, 4}};
+    // Mixed: a tick is no reflection of itself. It keeps its shape, which test_controls_mirror.cpp checks.
+    auto& check = s.col.add<wb::Checkbox>("Check").setIndeterminate(true);
+    auto& row = s.col.add<wb::Row>().setSpacing(8);
+    for (const char* text : {"One", "Two words", "Three"}) row.add<wb::Radio>(text).setStylePatch(uneven);
+    auto& toggle = s.col.add<wb::Switch>("Switch");
+    for (wb::Widget* w : std::initializer_list<wb::Widget*>{&check, &toggle}) w->setStylePatch(uneven);
+    s.check("at rest");
+    const auto radio = [&](std::size_t i) -> wb::Radio& { return dynamic_cast<wb::Radio&>(*row.children()[i]); };
+    const auto state = [&] {
+        std::string out = std::to_string(toggle.checked());
+        for (std::size_t i = 0; i < 3; ++i) out += std::to_string(radio(i).checked());
+        return out;
+    };
+    s.probe("a radio", {radio(1).bounds().center() + Vec2{-20, 0}}, state);
+    s.probe("the switch", {{toggle.bounds().x + 24, toggle.bounds().center().y}}, state);
+    s.press(radio(0));
+    for (const wb::Key k : {wb::Key::Right, wb::Key::Right, wb::Key::Left, wb::Key::Down}) {
+        s.key(k);
+        s.same("after a key", state());
+        s.check("after a key");
+    }
+    toggle.setChecked(!toggle.checked());
+    s.check("the switch the other way");
+}
+
+MIRROR_CASE(ranges, "sliders and bars", "Slider", "ProgressBar", "ValueBar", "Counter") {
+    const wb::StylePatch uneven{.padding = wb::Insets{20, 4, 4, 4}};
+    auto& slider = s.col.add<wb::Slider>(0.f, 100.f, 30.f).setStep(1);
+    auto& bar = s.col.add<wb::ProgressBar>().setValue(0.3f);
+    auto& busy = s.col.add<wb::ProgressBar>().setIndeterminate(true);
+    auto& health = s.col.add<wb::ValueBar>().setValueImmediate(0.8f);
+    auto& up = s.col.add<wb::ValueBar>().setValueImmediate(0.4f).setFillFrom(wb::Edge::Bottom);
+    up.layout().preferred.h = 40;
+    auto& vertical = s.col.add<wb::Slider>(0.f, 100.f, 30.f).setOrientation(wb::Orientation::Vertical);
+    vertical.layout().crossAlign = wb::Align::Start;
+    // Digits keep their order, so they are alike here, and fill the counter's box.
+    auto& counter = s.col.add<wb::Counter>(777);
+    counter.layout().crossAlign = wb::Align::Start;
+    for (wb::Widget* w : std::initializer_list<wb::Widget*>{&slider, &bar, &busy, &health, &up, &vertical, &counter})
+        w->setStylePatch(uneven);
+    s.check("at rest");
+    const auto value = [&] { return std::to_string(std::lround(slider.value())); };
+    s.probe("the track", {{100, 14}, {500, 14}}, value);
+    s.probe("the vertical one", {{vertical.bounds().x + 30, vertical.bounds().y + 60}},
+            [&] { return std::to_string(std::lround(vertical.value())); });
+    slider.focus();
+    for (const wb::Key k : {wb::Key::Right, wb::Key::PageUp, wb::Key::Left, wb::Key::Home, wb::Key::Right}) {
+        s.key(k);
+        s.same("after a key", value());
+    }
+    using Pad = wb::GamepadButton;
+    for (const Pad b : {Pad::DPadRight, Pad::DPadRight, Pad::DPadLeft}) {
+        s.pad(b);
+        s.same("after the D-pad", value());
+    }
+    health.setValue(0.5f);
+    s.frame(0.2);
+    s.check("a hit, with its delayed part");
+    s.frame(2);
+    health.setValue(0.9f);
+    s.check("a gain");
 }

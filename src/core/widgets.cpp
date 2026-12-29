@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -218,22 +219,25 @@ void Button::arrange(Rect r) {
     const float spare = std::max(0.f, content.w - fixed - shown);
     const float shift = contentAlign_ == Align::Center ? spare * 0.5f : contentAlign_ == Align::End ? spare : 0.f;
 
+    // Worked out left to right, and each place reflected in r at the end.
+    const bool mirror = detail::rtl(*this);
     auto place = [&](Widget& c, float& x) {
         const Size s = detail::preferredSize(c, avail);
         // A no-op once set, so a re-layout does not mark the hover dirty.
         c.setHitTestVisible(false);
-        c.arrangeCached({x, content.y + (content.h - s.h) * 0.5f, s.w, s.h});
+        c.arrangeCached(detail::mirrorIf(mirror, r, {x, content.y + (content.h - s.h) * 0.5f, s.w, s.h}));
         x += s.w + kButtonGap;
     };
     // Shifted groups start on a whole layout unit (rounded down, so End never overflows).
     float x = shift > 0.f ? std::floor(content.x + shift) : content.x;
     for (const auto& c : children())
         if (c->visible() && c.get() != trail) place(*c, x);
-    // Without a trailing child at Start, the text runs to the content box's right edge, as it
+    // Without a trailing child at Start, the text runs to the content box's end, as it
     // always has; otherwise it takes its own width (elided to what is left).
     const float boxW = !trail && shift <= 0.f ? std::max(0.f, content.x + content.w - x) : shown;
     // Relative to the bounds' origin: a scroll may move the Button without arranging it.
-    textBox_ = {x - r.x, content.y - r.y, boxW, content.h};
+    const Rect text = detail::mirrorIf(mirror, r, {x, content.y, boxW, content.h});
+    textBox_ = {text.x - r.x, text.y - r.y, text.w, text.h};
     if (trail) {
         x += text_.empty() ? 0.f : shown + kButtonGap;
         place(*trail, x);
@@ -304,17 +308,25 @@ Image& Image::setTint(Color c) {
     return *this;
 }
 
+Image& Image::setMirrored(bool on) {
+    if (on == mirrored_) return *this;
+    mirrored_ = on;
+    invalidatePaint();
+    return *this;
+}
+
 Size Image::measure(Size) {
     const Insets pad = style().padding;
     return {natural_.w + pad.left + pad.right, natural_.h + pad.top + pad.bottom};
 }
 
 void Image::paintContent(Painter& p) {
-    const Rect box = bounds().inset(style().padding);
+    const Rect box = detail::paddedBox(*this, style().padding);
+    const bool flip = mirrored_ && detail::rtl(*this);
     if (tex_ == TextureId::Invalid || tint_.a == 0 || box.empty()) return;
     const TextureFilter filter = style().imageFilter;
     if (fit_ == ImageFit::Fill) {
-        p.image(tex_, box, uv_, tint_, filter);
+        p.image(tex_, box, flip ? detail::flippedUv(uv_) : uv_, tint_, filter);
         return;
     }
     if (natural_.w <= 0 || natural_.h <= 0) return;
@@ -330,7 +342,7 @@ void Image::paintContent(Painter& p) {
     const float fx = vis.w / shown.w, fy = vis.h / shown.h;
     const Rect uv{uv_.x + uv_.w * (1 - fx) * 0.5f, uv_.y + uv_.h * (1 - fy) * 0.5f, uv_.w * fx, uv_.h * fy};
     const Rect dst{box.x + (box.w - vis.w) * 0.5f, box.y + (box.h - vis.h) * 0.5f, vis.w, vis.h};
-    p.image(tex_, dst, uv, tint_, filter);
+    p.image(tex_, dst, flip ? detail::flippedUv(uv) : uv, tint_, filter);
 }
 
 // --- Accessibility ---------------------------------------------------------------------------

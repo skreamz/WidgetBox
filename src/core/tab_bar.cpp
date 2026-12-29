@@ -8,6 +8,7 @@
 #include <optional>
 #include <type_traits>
 
+#include "icon_paint.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -841,8 +842,7 @@ void TabBar::paint(Painter& p) {
             const float iw = positiveOr0(info.icon->size.w), ih = positiveOr0(info.icon->size.h);
             if (info.icon->texture != TextureId::Invalid && iw > 0 && ih > 0 && iw <= in.w) {
                 const Rect dst{in.x, in.y + (in.h - ih) * 0.5f, iw, ih};
-                p.image(info.icon->texture, dst, info.icon->uv,
-                        info.icon->monochrome ? ts.foreground : Color{255, 255, 255, 255});
+                detail::paintIcon(p, *this, *info.icon, dst, ts.foreground);
             }
             const float used = std::min(in.w, iw + (info.text.empty() ? 0.f : kGap));
             in.x += used;

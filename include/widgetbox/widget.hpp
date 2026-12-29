@@ -105,6 +105,8 @@ enum class Role {
     Switch
 };
 
+/// Where something goes in the room it has. Across, Start is the side where the layout starts: the left one,
+/// or the right one in a right-to-left layout (Widget::layoutDirection). Down, Start is the top.
 enum class Align { Start, Center, End, Fill };
 
 /// The side a layout starts from: LeftToRight for English, RightToLeft for Arabic or Hebrew
@@ -144,8 +146,8 @@ enum class RevealAlign : std::uint8_t {
 };
 
 /// How Widget::measureText, drawText and drawTextAt lay text out and colour it. The same spec
-/// measures and draws, so the two agree. The default is the widget's own style, starting at the
-/// left and centred down, on one line.
+/// measures and draws, so the two agree. The default is the widget's own style, starting where the
+/// layout starts and centred down, on one line.
 struct TextSpec {
     /// The style that gives the font (family, size, weight, slant), the letter spacing, the line
     /// height, the outline, the shadow and the colour. Null is the widget's own style(). A style
@@ -160,7 +162,8 @@ struct TextSpec {
     /// The glyphs' colour; unset is the style's foreground. The outline and the shadow keep theirs,
     /// and draw under a transparent colour too.
     std::optional<Color> color{};
-    /// Across: Start (left), Center or End (right). Fill counts as Start.
+    /// Across: Start (the left, or the right in a right-to-left layout), Center or End. Fill counts as
+    /// Start.
     Align align = Align::Start;
     /// Down: Start (top), Center or End (bottom). Fill counts as Start.
     Align verticalAlign = Align::Center;
@@ -1024,14 +1027,17 @@ public:
     Size measureText(std::string_view text, const TextSpec& spec = {}) const;
     /// Draws `text` in `box` (layout units) as a Label of that style does: placed by
     /// `spec.align` and `spec.verticalAlign`, and clipped to `box` when it is bigger. Each of
-    /// several lines is aligned on its own, by its glyphs. With no `spec.options.maxWidth`, text
-    /// that wraps, elides or has a line limit fits the box's width. Returns the text's own box,
-    /// before any clipping, also for text that draws nothing because it is transparent, so something can
-    /// be placed beside it. Call it while painting. A widget outside a Context and a `box` that is
-    /// not finite draw nothing and return an empty rect.
+    /// several lines is aligned on its own, by its glyphs. One wider than `box` shows the start of its
+    /// paragraph with every alignment: cut at the right when that reads left to right, else at the left.
+    /// `box` is a real place: reflect it with mirrored() for a right-to-left layout. With no
+    /// `spec.options.maxWidth`, text that wraps, elides or has a line limit fits the box's width. Returns the
+    /// text's own box, before any clipping, also for text that draws nothing because it is transparent, so
+    /// something can be placed beside it. Call it while painting. A widget outside a Context and a `box` that
+    /// is not finite draw nothing and return an empty rect.
     Rect drawText(Painter& p, std::string_view text, Rect box, const TextSpec& spec = {}) const;
     /// Draws `text` at `point`, which the alignments place on the text's box: Start puts its left
-    /// (or top) there, Center its middle, End its right (or bottom). It is never clipped. Several lines
+    /// (or top) there, Center its middle, End its right (or bottom); in a right-to-left layout Start puts
+    /// its right there and End its left. It is never clipped. Several lines
     /// are aligned one by one. Otherwise as drawText.
     Rect drawTextAt(Painter& p, std::string_view text, Vec2 point, const TextSpec& spec = {}) const;
 
