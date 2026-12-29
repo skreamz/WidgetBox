@@ -662,7 +662,7 @@ private:
     /// Lays out again every popup, open or not, and every floating dock frame or window that belongs
     /// to w's subtree (its directionSource() chain passes through w).
     void invalidatePopupsOf(const Widget& w);
-    /// p belongs to another widget now: it lays out again once any direction was set, as the new
+    /// p belongs to another widget now: it lays out again once anything is right to left, as the new
     /// one may be laid out the other way.
     void popupAnchorChanged(Popup& p);
 
@@ -2315,7 +2315,7 @@ private:
     std::shared_ptr<const Strings> strings_ = std::make_shared<const Strings>();
     Region region_{};
     LayoutDirection layoutDirection_ = LayoutDirection::LeftToRight;
-    /// A direction was set on the Context, or on a widget that is or was in one of its windows.
+    /// Right to left was set on the Context, or on a widget that is or was in one of its windows.
     /// Until then Widget::layoutDirection() answers without a walk.
     bool layoutDirectionUsed_ = false;
     std::uint64_t layoutTurns_ = 0;  ///< changes of a direction, the Context's or a widget's

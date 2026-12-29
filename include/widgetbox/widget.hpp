@@ -72,6 +72,7 @@ struct AccessOverridesDeleter {
     void operator()(AccessOverrides* o) const noexcept;
 };
 class AccessTreeBuilder;
+class SourceWalk;
 // What a queued accessibility action on a part was asked for, whatever number the part has by then
 // (Widget::accessibilityPartTarget).
 struct AccessPartTarget {
@@ -997,7 +998,7 @@ public:
     /// The direction in force: this widget's own, else that of the nearest ancestor that has one,
     /// else the Context's. The search goes the way theme()'s does, so a popup, menu or tooltip
     /// follows the widget it belongs to; a DockSpace's floating frames and windows follow it too.
-    /// Outside a Context a widget with none set is LeftToRight. Until a direction is set somewhere in
+    /// Outside a Context a widget with none set is LeftToRight. Until RightToLeft is set somewhere in
     /// the Context this costs next to nothing.
     LayoutDirection layoutDirection() const;
     /// r (in the frame of bounds(), as paint() and pointer positions are) reflected left to right
@@ -1284,7 +1285,7 @@ protected:
     /// bounds() and is read only after arrange (a Toolbar keeps its trailing padding clear).
     virtual Rect childClipRect() const { return bounds_; }
     /// Where theme() continues after this widget (instead of its parent); null means the parent.
-    /// The chain must never lead back to this widget.
+    /// A chain that leads back to this widget goes on from the parent.
     virtual const Widget* themeSource() const { return nullptr; }
     /// Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
     /// and returns false), with e as this widget's handleEvent received it. If e's pointer is
@@ -1578,6 +1579,7 @@ private:
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
+    friend class detail::SourceWalk;         // themeSource() and directionSource()
     /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
@@ -1809,8 +1811,9 @@ private:
     /// floating frames and windows of its docks.
     void layoutDirectionChanged();
     /// Where layoutDirection() continues after this widget (instead of its parent); null means the
-    /// parent. A floating dock frame gives its DockSpace, whose theme it does not take. As with
-    /// themeSource(), the chain must never lead back to this widget.
+    /// parent. A floating dock frame gives its DockSpace, whose theme it does not take. The chain can
+    /// lead back to this widget (a popup whose anchor is in a float of the dock it holds): follow it
+    /// with detail::SourceWalk, which ends such a loop with the direction of the popup's window.
     virtual const Widget* directionSource() const { return themeSource(); }
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.

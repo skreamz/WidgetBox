@@ -411,6 +411,160 @@ TEST_CASE("layout direction: a custom widget") {
     }
 }
 
+namespace {
+// A popup that holds a dock, one of whose panels floats: the frame takes the direction from the dock,
+// so a widget in it leads through the popup to the popup's anchor.
+struct PopupWithFloat {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{800, 600}});
+    wb::Button& outside = win.root().add<wb::Button>("outside");
+    wb::Popup& popup = win.overlay().add<wb::Popup>();
+    wb::DockSpace& dock = popup.add<wb::DockSpace>();
+    wb::DockPanel& docked = dock.addPanel("a", "A", {});
+    wb::DockPanel& floating = dock.addPanel("b", "B", {"a", wb::DockSide::Right});
+    wb::Button& inFloat = floating.add<wb::Button>("in");
+    PopupWithFloat() {
+        dock.layout().preferred = wb::Size{300, 200};
+        popup.open(outside);
+        ctx.update(0);
+    }
+    void floatIt() {
+        REQUIRE(dock.floatPanel(floating, {400, 300, 200, 150}));
+        ctx.update(0);
+        ctx.update(0);
+    }
+    // Every widget of the loop, and one below it, has the direction d.
+    void checkAll(LayoutDirection d) {
+        ctx.update(0);
+        CHECK(popup.isOpen());
+        CHECK(inFloat.layoutDirection() == d);
+        CHECK(floating.layoutDirection() == d);
+        CHECK(dock.layoutDirection() == d);
+        CHECK(docked.layoutDirection() == d);
+        CHECK(popup.layoutDirection() == d);
+        // The mark of each is where that direction puts it, as laid out.
+        const Rect b = inFloat.bounds();
+        CHECK(inFloat.mirrored({b.x, b.y, 1, 1}).x == (d == kRtl ? b.x + b.w - 1 : b.x));
+    }
+};
+}  // namespace
+
+TEST_CASE("layout direction: a popup opened at a widget in a float of the dock it holds") {
+    PopupWithFloat s;
+    s.floatIt();
+    SUBCASE("right to left already") {
+        s.ctx.setLayoutDirection(kRtl);
+        s.ctx.update(0);
+        s.popup.open(s.inFloat);
+        s.checkAll(kRtl);
+        s.ctx.setLayoutDirection(kLtr);
+        s.checkAll(kLtr);
+    }
+    SUBCASE("opened left to right, then turned") {
+        s.popup.open(s.inFloat);
+        s.checkAll(kLtr);
+        s.ctx.setLayoutDirection(kRtl);
+        s.checkAll(kRtl);
+    }
+    SUBCASE("a part of the loop with a direction of its own gives it to the rest") {
+        s.popup.open(s.inFloat);
+        s.dock.setLayoutDirection(kRtl);
+        s.checkAll(kRtl);
+        s.dock.setLayoutDirection(std::nullopt);
+        s.checkAll(kLtr);
+        s.popup.setLayoutDirection(kRtl);
+        s.checkAll(kRtl);
+        s.popup.setLayoutDirection(std::nullopt);
+        s.checkAll(kLtr);
+    }
+    SUBCASE("the loop ends with the direction of the popup's window") {
+        s.popup.open(s.inFloat);
+        s.win.overlay().setLayoutDirection(kRtl);
+        s.checkAll(kRtl);
+        s.win.overlay().setLayoutDirection(std::nullopt);
+        s.checkAll(kLtr);
+    }
+}
+
+TEST_CASE("layout direction: a loop made while the popup is open") {
+    PopupWithFloat s;
+    auto& holder = s.win.root().add<wb::Column>();
+    auto& anchor = holder.add<wb::Button>("anchor");
+    SUBCASE("by moving its anchor into the float") {
+        s.ctx.setLayoutDirection(kRtl);
+        s.floatIt();
+        s.popup.open(anchor);
+        s.checkAll(kRtl);
+        REQUIRE(anchor.moveTo(s.floating));
+        s.checkAll(kRtl);
+        s.ctx.setLayoutDirection(kLtr);
+        s.checkAll(kLtr);
+        REQUIRE(anchor.moveTo(holder));
+        holder.setLayoutDirection(kRtl);
+        s.checkAll(kRtl);
+    }
+    SUBCASE("by floating the panel its anchor is in") {
+        s.ctx.setLayoutDirection(kRtl);
+        s.popup.open(anchor);
+        s.ctx.update(0);
+        REQUIRE(anchor.moveTo(s.floating));  // inside the popup now: the theme's search meets it again too
+        s.ctx.update(0);
+        CHECK(anchor.layoutDirection() == kRtl);
+        CHECK(&anchor.theme() == &s.ctx.theme());
+        s.floatIt();
+        CHECK(anchor.layoutDirection() == kRtl);
+        CHECK(&anchor.theme() == &s.ctx.theme());
+        s.ctx.setLayoutDirection(kLtr);
+        s.ctx.update(0);
+        CHECK(s.popup.layoutDirection() == kLtr);
+    }
+}
+
+TEST_CASE("layout direction: docks that hold each other's floats") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{800, 600}});
+    auto& a = win.root().add<wb::DockSpace>();
+    auto& b = win.root().add<wb::DockSpace>();
+    auto& inA = a.addPanel("a", "A", {});
+    auto& inB = b.addPanel("b", "B", {});
+    ctx.update(0);
+    ctx.setLayoutDirection(kRtl);
+    REQUIRE(a.floatPanel(inA, {100, 100, 300, 200}));
+    REQUIRE(b.floatPanel(inB, {300, 200, 300, 200}));
+    ctx.update(0);
+    REQUIRE(b.moveTo(inA));
+    ctx.update(0);
+    REQUIRE(a.moveTo(inB));  // each is now in the other's float
+    ctx.update(0);
+    CHECK(inA.layoutDirection() == kRtl);
+    CHECK(inB.layoutDirection() == kRtl);
+    ctx.setLayoutDirection(kLtr);
+    ctx.update(0);
+    CHECK(inA.layoutDirection() == kLtr);
+    CHECK(inB.layoutDirection() == kLtr);
+}
+
+TEST_CASE("layout direction: a part set left to right costs no search while nothing is right to left") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& part = win.root().add<wb::Column>();
+    part.setLayoutDirection(kLtr);
+    struct Left : wb::Column {
+        Left() { setLayoutDirection(kLtr); }  // in no window yet
+    };
+    auto& leaf = win.root().add<Left>().add<wb::Button>("x");
+    ctx.update(0);
+    const std::uint64_t before = wb::detail::layoutDirectionSteps();
+    CHECK(part.layoutDirection() == kLtr);
+    CHECK(leaf.layoutDirection() == kLtr);
+    CHECK(wb::detail::layoutDirectionSteps() == before);
+    // They count once something is right to left.
+    ctx.setLayoutDirection(kRtl);
+    CHECK(part.layoutDirection() == kLtr);
+    CHECK(leaf.layoutDirection() == kLtr);
+    CHECK(win.root().layoutDirection() == kRtl);
+}
+
 TEST_CASE("layout direction: the internal helpers") {
     using namespace wb::detail;
     const Rect box{10, 20, 100, 50};

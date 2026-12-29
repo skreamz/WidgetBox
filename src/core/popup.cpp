@@ -16,6 +16,7 @@
 #include "mirror.hpp"
 #include "overlay.hpp"
 #include "popup_focus.hpp"
+#include "source_walk.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -849,14 +850,11 @@ Popup* detail::popupHoldingFocus(const Widget& editor) {
     const Window* w = editor.window();
     if (!w) return nullptr;
     Popup* nearest = nullptr;
-    for (Widget* x = w->focusedWidget(); x;) {
-        if (x == &editor) return nearest;
-        if (auto* p = dynamic_cast<Popup*>(x); p && p->isOpen()) {
-            nearest = p;
-            x = p->anchor();
-        } else {
-            x = x->parent();
-        }
+    const Widget* focused = w->focusedWidget();
+    if (!focused) return nullptr;
+    for (SourceWalk x(*focused, SourceWalk::By::Theme); x.at(); x.next()) {
+        if (x.at() == &editor) return nearest;
+        if (auto* p = dynamic_cast<const Popup*>(x.at()); p && p->isOpen()) nearest = const_cast<Popup*>(p);
     }
     return nullptr;
 }
@@ -918,21 +916,15 @@ bool Window::refusesPopup(const Widget& w) const {
 // Ignores scoped themes (theme() would stop at one), so a loop is refused even while a scoped
 // theme would hide it.
 bool Window::themeChainReaches(const Widget& from, const Widget& target) {
-    for (const Widget* w = &from; w;) {
-        if (w == &target) return true;
-        const Widget* source = w->themeSource();
-        w = source ? source : w->parent_;
-    }
+    for (detail::SourceWalk w(from, detail::SourceWalk::By::Theme); w.at(); w.next())
+        if (w.at() == &target) return true;
     return false;
 }
 
 void Window::invalidatePopupsOf(const Widget& w) {
     const auto reaches = [&w](const Widget& from) {
-        for (const Widget* x = &from; x;) {
-            if (x == &w) return true;
-            const Widget* source = x->directionSource();
-            x = source ? source : x->parent_;
-        }
+        for (detail::SourceWalk x(from, detail::SourceWalk::By::Direction); x.at(); x.next())
+            if (x.at() == &w) return true;
         return false;
     };
     const auto visit = [&reaches](const auto& self, Widget& x) -> void {

@@ -18,6 +18,7 @@
 #include "mirror.hpp"
 #include "own_text.hpp"
 #include "prompt_glyphs.hpp"
+#include "source_walk.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -392,7 +393,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 
 void Widget::setWindow(Window* w) {
     window_ = w;
-    if (w && layoutDirection_) w->ctx_->layoutDirectionUsed_ = true;
+    if (w && layoutDirection_ == LayoutDirection::RightToLeft) w->ctx_->layoutDirectionUsed_ = true;
     if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
         visual_->tickFnPending = false;
         startTicking();
@@ -1067,7 +1068,7 @@ Widget& Widget::setLayoutDirection(std::optional<LayoutDirection> d) {
     if (d == layoutDirection_) return *this;
     const LayoutDirection before = layoutDirection();
     layoutDirection_ = d;
-    if (Context* c = context(); c && d) c->layoutDirectionUsed_ = true;
+    if (Context* c = context(); c && d == LayoutDirection::RightToLeft) c->layoutDirectionUsed_ = true;
     if (layoutDirection() != before) layoutDirectionChanged();
     return *this;
 }
@@ -1077,11 +1078,10 @@ LayoutDirection Widget::layoutDirection() const {
     if (c && !c->layoutDirectionUsed_) return LayoutDirection::LeftToRight;
     std::uint64_t steps = 0;
     std::optional<LayoutDirection> found;
-    for (const Widget* w = this; w && !found;) {  // the way theme() goes, but for dock frames
+    // The way theme() goes, but for dock frames.
+    for (detail::SourceWalk w(*this, detail::SourceWalk::By::Direction); w.at() && !found; w.next()) {
         ++steps;
-        found = w->layoutDirection_;
-        const Widget* source = w->directionSource();
-        w = source ? source : w->parent_;
+        found = w.at()->layoutDirection_;
     }
     detail::layoutDirectionStepCount.fetch_add(steps, std::memory_order_relaxed);
     if (found) return *found;
@@ -1108,11 +1108,8 @@ void Widget::setTag(std::string t) {
 }
 
 const Theme& Widget::theme() const {
-    for (const Widget* w = this; w;) {
-        if (w->theme_) return *w->theme_;
-        const Widget* source = w->themeSource();
-        w = source ? source : w->parent_;
-    }
+    for (detail::SourceWalk w(*this, detail::SourceWalk::By::Theme); w.at(); w.next())
+        if (w.at()->theme_) return *w.at()->theme_;
     if (auto* c = context()) return c->theme();
     static const std::shared_ptr<const Theme> fallback = themes::dark();
     return *fallback;
