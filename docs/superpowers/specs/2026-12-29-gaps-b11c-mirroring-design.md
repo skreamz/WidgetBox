@@ -1,6 +1,6 @@
 # Gap batch 11c, mirrored layout: design
 
-Date: 2026-12-29. Status: waiting for approval. Second half of gap 34, after batches 11 (languages)
+Date: 2026-12-29. Status: approved 2026-12-29. Second half of gap 34, after batches 11 (languages)
 and 11b (right-to-left text). Batch 12 (game hosting) follows.
 
 ## Intent
