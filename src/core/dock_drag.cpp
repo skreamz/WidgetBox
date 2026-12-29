@@ -11,6 +11,7 @@
 
 #include "animation_detail.hpp"
 #include "dock_detail.hpp"
+#include "mirror.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
@@ -21,7 +22,7 @@ namespace {
 
 constexpr std::size_t kNpos = static_cast<std::size_t>(-1);
 
-// r cut to the share f on that side (Center: r).
+// r cut to the share f on that side of the screen (Center: r).
 Rect cut(Rect r, DockSide side, float f) {
     switch (side) {
     case DockSide::Left: return {r.x, r.y, r.w * f, r.h};
@@ -33,10 +34,11 @@ Rect cut(Rect r, DockSide side, float f) {
     return r;
 }
 
-// The side whose distance is the smallest (ties: Left, Right, Top, Bottom) and that distance.
-std::pair<DockSide, float> nearestSide(float l, float r, float t, float b) {
-    std::pair<DockSide, float> best{DockSide::Left, l};
-    if (r < best.second) best = {DockSide::Right, r};
+// The stored side whose distance is the smallest (ties: Left, Right, Top, Bottom) and that distance, from
+// the distances to the sides of the screen.
+std::pair<DockSide, float> nearestSide(float l, float r, float t, float b, bool fromRight) {
+    std::pair<DockSide, float> best{DockSide::Left, fromRight ? r : l};
+    if (const float after = fromRight ? l : r; after < best.second) best = {DockSide::Right, after};
     if (t < best.second) best = {DockSide::Top, t};
     if (b < best.second) best = {DockSide::Bottom, b};
     return best;
@@ -185,11 +187,15 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
     DockStack* hovered = stackAt(p);
     const float m = type == PointerType::Touch ? DockSpace::kTouchMarkerSize : DockSpace::kMarkerSize;
     const float g = DockSpace::kMarkerGap;
+    // A spot's side is the stored one. What is shown of it is at the side of the screen: seen().
+    const bool right = fromRight();
+    const auto seen = [right](DockSide s) { return detail::turnedSide(s, right); };
+    const auto towardsEnd = [right](float dx) { return right ? -dx : dx; };
     std::vector<DockDropSpot> spots;
     auto marker = [&](Vec2 c, DockDropSpot s) {
         if (!accepts(s)) return;
         out.markers.push_back({c.x - m * 0.5f, c.y - m * 0.5f, m, m});
-        out.sides.push_back(s.side);
+        out.sides.push_back(seen(s.side));
         spots.push_back(s);
     };
 
@@ -204,16 +210,18 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
         constexpr float f = DockSpace::kSplitFraction;
         if (t != ownStack)  // Center onto its own stack's content is refused (P20)
             marker(c, {t, DockSide::Center, kNpos, f, false, true, cr});
-        marker({c.x - step, c.y}, {t, DockSide::Left, kNpos, f, false, true, cut(sb, DockSide::Left, f)});
-        marker({c.x + step, c.y}, {t, DockSide::Right, kNpos, f, false, true, cut(sb, DockSide::Right, f)});
+        for (const DockSide s : {DockSide::Left, DockSide::Right})
+            marker({c.x + towardsEnd(s == DockSide::Left ? -step : step), c.y},
+                   {t, s, kNpos, f, false, true, cut(sb, seen(s), f)});
         marker({c.x, c.y - step}, {t, DockSide::Top, kNpos, f, false, true, cut(sb, DockSide::Top, f)});
         marker({c.x, c.y + step}, {t, DockSide::Bottom, kNpos, f, false, true, cut(sb, DockSide::Bottom, f)});
     }
     if (root != 0) {
         constexpr float f = DockSpace::kEdgeFraction;
         const float cx = a.x + a.w * 0.5f, cy = a.y + a.h * 0.5f, in = g + m * 0.5f;
-        marker({a.x + in, cy}, {root, DockSide::Left, kNpos, f, true, true, cut(a, DockSide::Left, f)});
-        marker({a.x + a.w - in, cy}, {root, DockSide::Right, kNpos, f, true, true, cut(a, DockSide::Right, f)});
+        for (const DockSide s : {DockSide::Left, DockSide::Right})
+            marker({seen(s) == DockSide::Left ? a.x + in : a.x + a.w - in, cy},
+                   {root, s, kNpos, f, true, true, cut(a, seen(s), f)});
         marker({cx, a.y + in}, {root, DockSide::Top, kNpos, f, true, true, cut(a, DockSide::Top, f)});
         marker({cx, a.y + a.h - in}, {root, DockSide::Bottom, kNpos, f, true, true, cut(a, DockSide::Bottom, f)});
     }
@@ -247,10 +255,10 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
     }
     // 3. The area's edge (when the area holds more than the dragged panels: the model decides).
     if (root != 0) {
-        const auto [side, d] = nearestSide(p.x - a.x, a.x + a.w - p.x, p.y - a.y, a.y + a.h - p.y);
+        const auto [side, d] = nearestSide(p.x - a.x, a.x + a.w - p.x, p.y - a.y, a.y + a.h - p.y, right);
         if (d < DockSpace::kEdgeZone) {
             const DockDropSpot s{root, side, kNpos, DockSpace::kEdgeFraction, true, false,
-                                 cut(a, side, DockSpace::kEdgeFraction)};
+                                 cut(a, seen(side), DockSpace::kEdgeFraction)};
             if (accepts(s)) {
                 out.spot = s;
                 return out;
@@ -261,11 +269,11 @@ DockArea::DropScan DockArea::scanDrop(Vec2 p, const DockDragData& data, PointerT
     // 4. The content: a side zone, else Center.
     if (!(cr.w > 0) || !(cr.h > 0) || !cr.contains(p)) return out;
     const auto [side, d] = nearestSide((p.x - cr.x) / cr.w, (cr.x + cr.w - p.x) / cr.w, (p.y - cr.y) / cr.h,
-                                       (cr.y + cr.h - p.y) / cr.h);
+                                       (cr.y + cr.h - p.y) / cr.h, right);
     DockDropSpot s{t, DockSide::Center, kNpos, DockSpace::kSplitFraction, false, false, cr};
     if (d < DockSpace::kSideZone) {
         s.side = side;
-        s.preview = cut(sb, side, DockSpace::kSplitFraction);
+        s.preview = cut(sb, seen(side), DockSpace::kSplitFraction);
     } else if (t == ownStack) {
         return out;  // P20
     }
@@ -333,6 +341,28 @@ void DockArea::windowChanged(Window* old) {
 }
 
 // ---- DockSpace: the drop.
+
+void DockSpace::noteAreaMoved() {
+    const Context* c = context();
+    const bool frameHeld = std::any_of(frames_.begin(), frames_.end(), [](const DockFrame* f) {
+        return f->gesture_ && f->gesture_->edges == 0;
+    });
+    if (!frameHeld && !(c && c->dragActive())) return;
+    dropPlacesMoved_ = true;
+    requestAfterLayout();
+}
+
+void DockSpace::renewDropPlaces() {
+    if (!dropPlacesMoved_) return;
+    if (const Window* w = window(); w && w->layoutDirty_) {
+        requestAfterLayout();  // the areas change once more
+        return;
+    }
+    dropPlacesMoved_ = false;
+    for (DockFrame* f : frames_)
+        if (f->gesture_ && f->gesture_->edges == 0) f->moveFeedback(f->gesture_->last);
+    if (Context* c = context()) c->askDragAgain(kDockPanelFormat);  // last: user code
+}
 
 void DockSpace::dockDragStarted(std::vector<std::string> ids) {
     dragging_ = std::move(ids);

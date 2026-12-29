@@ -15,6 +15,7 @@
 #include "dock_detail.hpp"
 #include "hold_hook.hpp"
 #include "menu_detail.hpp"
+#include "mirror.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/splitter.hpp"
@@ -106,6 +107,8 @@ DockFrame::~DockFrame() {
     if (space_) std::erase(space_->frames_, this);
 }
 
+const Widget* DockFrame::directionSource() const { return space_; }
+
 DockFrame& DockFrame::setFrameRect(Rect r) {
     const Rect c = window() ? window()->contentRect() : Rect{0, 0, std::numeric_limits<float>::infinity(),
                                                               std::numeric_limits<float>::infinity()};
@@ -146,6 +149,7 @@ void DockFrame::place(Rect r) {
 
 void DockFrame::noteWindow() {
     if (Window* w = window(); w && w->contentRect() != seen_) {
+        resized_ = seen_ != Rect{};  // not a new frame's first layout
         seen_ = w->contentRect();
         requestAfterLayout();  // the clamp runs there (P23)
     }
@@ -168,7 +172,10 @@ void DockFrame::arrange(Rect r) {
 void DockFrame::afterLayout() {
     Window* w = window();
     if (!w || gesture_) return;
+    const Rect was = rect_;
     place(clampRect(rect_, w->contentRect(), minimum()));  // also when only the origin moved
+    // Moved by the window, maybe from under a drag.
+    if (std::exchange(resized_, false) && rect_ != was && space_) space_->noteAreaMoved();
     if (space_) space_->frameRectChanged(*this);           // the layout follows a clamp
 }
 
@@ -214,7 +221,7 @@ bool DockFrame::handleEvent(const Event& e) {
         if (!capturePointer(*pe)) return false;
         // An edge resize held still then dragged keeps resizing.
         if (edges != 0) detail::HoldHook::continuousDrag(*this);
-        gesture_ = Gesture{pe->type, pe->pointerId, edges, pe->pos, rect_};
+        gesture_ = Gesture{pe->type, pe->pointerId, edges, pe->pos, rect_, pe->pos};
         // A move shows its markers in its own drop overlay, for the move's whole length.
         if (edges == 0)
             if (Window* w = window()) {
@@ -239,6 +246,7 @@ bool DockFrame::handleEvent(const Event& e) {
         Window* w = window();
         if (!w) return true;
         const Rect c = w->contentRect();
+        gesture_->last = pe->pos;
         const Gesture& g = *gesture_;
         const Vec2 d{pe->pos.x - g.start.x, pe->pos.y - g.start.y};
         const Size mn = minimum();
@@ -484,7 +492,21 @@ Rect DockSpace::floatRectAt(const std::vector<std::string>& ids, Vec2 at) const 
                 size = {std::max(size.w, finiteOr(m.w, 0)), std::max(size.h, finiteOr(m.h, 0))};
                 break;
             }
-    return {at.x - DockFrame::kGrabOffset.x, at.y - DockFrame::kGrabOffset.y, size.w, size.h};
+    return floatRect(size, at);
+}
+
+Rect DockSpace::floatRect(Size size, Vec2 at) const {
+    constexpr Vec2 grab = DockFrame::kGrabOffset;
+    return {detail::rtl(*this) ? at.x + grab.x - size.w : at.x - grab.x, at.y - grab.y, size.w, size.h};
+}
+
+void DockSpace::growFromRight(const std::string& id) {
+    if (!detail::rtl(*this)) return;
+    const DockPanel* p = panel(id);
+    DockFrame* f = p ? frameOfPanel(*p) : nullptr;
+    if (!f) return;
+    const Rect r = f->frameRect();
+    if (const float w = f->minimum().w; w > r.w) f->setFrameRect({r.x + r.w - w, r.y, w, r.h});
 }
 
 bool DockSpace::multipleWindows() const {
@@ -554,6 +576,19 @@ bool DockSpace::floatPanel(DockPanel& p, Rect windowRect) {
     return true;
 }
 
+void DockSpace::floatInPlace(std::string id) {
+    DockPanel* p = panel(id);
+    const auto* s = p ? dynamic_cast<const DockStack*>(p->parent()) : nullptr;
+    if (!s) return;
+    Rect r = s->bounds();
+    if (const auto it = floatSizes_.find(id); it != floatSizes_.end()) {
+        if (detail::rtl(*this)) r.x += r.w - it->second.w;  // the corner where its tabs start stays
+        r.w = it->second.w;
+        r.h = it->second.h;
+    }
+    if (floatPanel(*p, r)) growFromRight(id);
+}
+
 void DockSpace::carryFocusOf(const std::vector<std::string>& ids, bool raise) {
     // Only the panels holding focus replace an earlier carry (several dockBacks before a reconcile).
     for (const auto& id : ids) {
@@ -587,6 +622,13 @@ bool DockSpace::moveWholeFloat(Window& from, const std::vector<std::string>& ids
     if (held != dragged) return false;
     PlatformBackend* pl = from.context().platform();
     if (!pl) return false;
+    if (detail::rtl(*this)) {
+        // By its right corner, at the width it has now.
+        const float us = from.context().userScale();
+        const float more = (from.layoutSize().w - rect.w) * scaleOf(*pl, from.id()) * us;
+        desktop.x -= more;
+        if (const Window* w = window()) rect.x -= more / (scaleOf(*pl, w->id()) * us);
+    }
     try {
         if (!pl->capabilities().moveWindows) return false;
         pl->moveWindow(from.id(), desktop);  // its answer is not read (a false one still moved the model)
@@ -666,18 +708,18 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
     // An end point that cannot be mapped here (a drag whose origin window is gone): nothing floats.
     if (!at || !std::isfinite(at->x) || !std::isfinite(at->y)) return;
     Rect rect = floatRectAt(ids, *at);
-    if (size) {
-        rect.w = size->w;
-        rect.h = size->h;
-    }
+    if (size) rect = floatRect(*size, *at);
     if (floatsInOsWindow(ids)) {
-        // The window's top-left: the release's desktop point minus the grab offset in the
-        // desktop units of the window the drag started in (F3); none without positions.
+        // The window's top-left, from the release's desktop point as floatRect has it from a point
+        // in the window, in the desktop units of the window the drag started in (F3); none without
+        // positions.
         std::optional<Vec2> desktop;
         if (r.desktopPos && pl) {
             const Window* by = from ? from : r.window ? r.window : w;
             const float k = scaleOf(*pl, by->id()) * c->userScale();
-            desktop = Vec2{r.desktopPos->x - DockFrame::kGrabOffset.x * k, r.desktopPos->y - DockFrame::kGrabOffset.y * k};
+            constexpr Vec2 grab = DockFrame::kGrabOffset;
+            const float left = detail::rtl(*this) ? rect.w - grab.x : grab.x;  // of the pointer
+            desktop = Vec2{r.desktopPos->x - left * k, r.desktopPos->y - grab.y * k};
         }
         // The whole OS float it started in (its only tab, or its tab strip): that window moves
         // there instead (with moveWindows); without, the reconcile keeps the window where it is.
@@ -685,7 +727,8 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
         floatPanels(ids, current, rect, true, desktop);
         return;
     }
-    floatPanels(ids, current, rect);
+    // A copy: the reconcile runs focus handlers.
+    if (const std::string id(current); floatPanels(ids, id, rect)) growFromRight(id);
 }
 
 // ---- DockSpace: OS windows.
@@ -758,6 +801,7 @@ std::unique_ptr<DockSpace::OsFloat> DockSpace::createOsFloat(const DockFloatStat
     DockArea& a = w->root().add<DockArea>(DockArea::Passkey{});
     a.space_ = this;
     a.floating_ = true;
+    a.ownWindow_ = true;
     o->area = &a;
     OsFloat* raw = o.get();
     // The window torn down by someone else (Context::destroyWindow, ~Context): its panels die
@@ -1261,17 +1305,7 @@ void DockSpace::fillTabMenu(Menu& menu, Widget& target, Vec2 point) {
     Own::add(*m, maximized() == p ? StringId::DockMenuRestore : StringId::DockMenuMaximize, [this, id] {
          if (DockPanel* q = panel(id)) setMaximized(maximized() == q ? nullptr : q);
      }).setEnabled(!floating);
-    Own::add(*m, StringId::DockMenuFloat, [this, id] {
-         DockPanel* q = panel(id);
-         auto* st = q ? dynamic_cast<DockStack*>(q->parent()) : nullptr;
-         if (!q || !st) return;
-         Rect r = st->bounds();
-         if (const auto it = floatSizes_.find(id); it != floatSizes_.end()) {
-             r.w = it->second.w;
-             r.h = it->second.h;
-         }
-         floatPanel(*q, r);
-     }).setEnabled(p->floatable() && !floating);
+    Own::add(*m, StringId::DockMenuFloat, [this, id] { floatInPlace(id); }).setEnabled(p->floatable() && !floating);
     Own::add(*m, StringId::DockMenuDockBack, [this, id] {
          if (DockPanel* q = panel(id)) dockBack(*q);
      }).setEnabled(floating);

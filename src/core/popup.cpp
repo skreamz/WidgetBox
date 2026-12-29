@@ -927,8 +927,16 @@ bool Window::themeChainReaches(const Widget& from, const Widget& target) {
 }
 
 void Window::invalidatePopupsOf(const Widget& w) {
-    const auto visit = [&w](const auto& self, Widget& x) -> void {
-        if (x.themeSource() && themeChainReaches(x, w)) {
+    const auto reaches = [&w](const Widget& from) {
+        for (const Widget* x = &from; x;) {
+            if (x == &w) return true;
+            const Widget* source = x->directionSource();
+            x = source ? source : x->parent_;
+        }
+        return false;
+    };
+    const auto visit = [&reaches](const auto& self, Widget& x) -> void {
+        if (x.directionSource() && reaches(x)) {
             x.invalidateLayoutTree();
             return;
         }

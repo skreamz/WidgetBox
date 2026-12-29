@@ -1077,10 +1077,10 @@ LayoutDirection Widget::layoutDirection() const {
     if (c && !c->layoutDirectionUsed_) return LayoutDirection::LeftToRight;
     std::uint64_t steps = 0;
     std::optional<LayoutDirection> found;
-    for (const Widget* w = this; w && !found;) {  // the way theme() goes
+    for (const Widget* w = this; w && !found;) {  // the way theme() goes, but for dock frames
         ++steps;
         found = w->layoutDirection_;
-        const Widget* source = w->themeSource();
+        const Widget* source = w->directionSource();
         w = source ? source : w->parent_;
     }
     detail::layoutDirectionStepCount.fetch_add(steps, std::memory_order_relaxed);
@@ -1093,7 +1093,8 @@ Rect Widget::mirrored(Rect r) const { return detail::mirrorIf(detail::rtl(*this)
 void Widget::layoutDirectionChanged() {
     if (Context* c = context()) c->discardPreparedFrame();
     invalidateLayoutTree();
-    if (window_) window_->invalidatePopupsOf(*this);
+    if (!window_) return;
+    for (Window* w : window_->ctx_->windowPtrs_) w->invalidatePopupsOf(*this);  // a dock may float into others
 }
 
 void Widget::setTag(std::string t) {

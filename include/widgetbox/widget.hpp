@@ -996,7 +996,7 @@ public:
     Widget& setLayoutDirection(std::optional<LayoutDirection> d);
     /// The direction in force: this widget's own, else that of the nearest ancestor that has one,
     /// else the Context's. The search goes the way theme()'s does, so a popup, menu or tooltip
-    /// follows the widget it belongs to. Outside a Context a widget with none set is
+    /// follows the widget it belongs to; a DockSpace's floating frames and windows follow it too. Outside a Context a widget with none set is
     /// LeftToRight. Until a direction is set somewhere in the Context this costs next to nothing.
     LayoutDirection layoutDirection() const;
     /// r (in the frame of bounds(), as paint() and pointer positions are) reflected left to right
@@ -1804,8 +1804,13 @@ private:
     /// fixedTextSize() changed for this subtree: snaps its styles, invalidates its layout and owes
     /// it a themeChanged() call.
     void fixedTextSizeChanged();
-    /// layoutDirection() changed for this subtree: it lays out again, and so do its popups.
+    /// layoutDirection() changed for this subtree: it lays out again, and so do its popups and the
+    /// floating frames and windows of its docks.
     void layoutDirectionChanged();
+    /// Where layoutDirection() continues after this widget (instead of its parent); null means the
+    /// parent. A floating dock frame gives its DockSpace, whose theme it does not take. As with
+    /// themeSource(), the chain must never lead back to this widget.
+    virtual const Widget* directionSource() const { return themeSource(); }
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.
     Size resizedSize_{};

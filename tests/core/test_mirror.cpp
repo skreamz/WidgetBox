@@ -70,8 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"DockArea", 11},    {"DockFrame", 11},   {"DockPanel", 11},   {"DockSpace", 11},
-    {"DockStack", 11},
     {"Calendar", 12},    {"ColorButton", 12}, {"ColorPicker", 12}, {"DateField", 12},
     {"PropertyCategory", 12}, {"PropertyGrid", 12}, {"PropertyRow", 12}, {"TimeField", 12},
     {"Dialog", 13},      {"FileDialog", 13},  {"ScreenStack", 13}, {"Toast", 13},
@@ -1392,4 +1390,58 @@ MIRROR_CASE(tabs, "tabs with room, too many, on their way, and their pages", "Ta
     s.check("scrolled to a tab");
     s.press({628, 12});
     s.check("the menu of all tabs");
+}
+
+// --- docking ---
+
+MIRROR_CASE(dock, "a dock, its frames, a drag over it and a maximised panel", "DockSpace", "DockArea", "DockStack",
+            "DockPanel", "DockFrame") {
+    auto& space = s.col.add<wb::DockSpace>();
+    space.layout().stretch = 1;
+    const auto add = [&](const char* id, const char* title, wb::DockPlacement where) -> wb::DockPanel& {
+        auto& p = space.addPanel(id, title, std::move(where));
+        p.add<wb::Button>(std::string("on ") + id).layout().crossAlign = wb::Align::Start;
+        return p;
+    };
+    add("scene", "Scene", {});
+    auto& tree = add("tree", "Tree", {"scene", wb::DockSide::Left, 0.2f});
+    auto& log = add("log", "The log", {"scene", wb::DockSide::Bottom, 0.3f});
+    auto& find = add("find", "Find", {"log", wb::DockSide::Center});
+    s.frame();
+    s.check("docked");
+    const auto state = [&] {
+        wb::DockLayout l = space.dockLayout();
+        for (auto& f : l.floats) f.rect.x = 0;  // a place in the window
+        return wb::serializeDockLayout(l);
+    };
+    const auto stack = [](const wb::DockPanel& p) -> wb::DockStack& { return dynamic_cast<wb::DockStack&>(*p.parent()); };
+    s.probe("the tabs", {stack(log).bar().tabRect(0).center(), stack(log).bar().tabRect(1).center()}, state);
+    REQUIRE(space.restoreLayout("dock 1\nmain\n  split horizontal 0.2 0.8\n    tabs\n      panel tree\n    split vertical 0.7 0.3\n"
+                                "      tabs\n        panel scene\n      tabs current=find\n        panel log\n        panel find\n"));
+    s.frame();
+    s.check("loaded");
+    s.pointer(wb::PointerAction::Move, {320, 200});  // off the tabs: a bar that moves lights none until a move
+    const wb::Rect frame{300, 100, 220, 160};
+    REQUIRE(space.floatPanel(tree, s.rtl() ? Rect{s.win.layoutSize().w - frame.x - frame.w, frame.y, frame.w, frame.h} : frame));
+    s.frame();
+    s.check("a frame");
+    const auto lift = [&](wb::DockPanel& p) {
+        s.frame(1);
+        const Vec2 from = stack(p).bar().tabRect(stack(p).indexOfPage(p)).center();
+        s.pointer(wb::PointerAction::Down, from);
+        s.pointer(wb::PointerAction::Move, from + Vec2{0, 40});
+    };
+    lift(find);
+    const Vec2 middle = stack(*space.panel("scene")).bounds().center();
+    for (const Vec2 at : {Vec2{middle.x - 120, middle.y + 60}, Vec2{8, 300}, Vec2{330, 220}, Vec2{632, 40}}) {
+        s.pointer(wb::PointerAction::Move, at);
+        s.check("a drag");
+    }
+    s.pointer(wb::PointerAction::Move, {500, 474});  // the whole width, so that the texts stand on whole units
+    s.pointer(wb::PointerAction::Up, {500, 474});
+    s.same("dropped", state());
+    s.check("dropped at the bottom edge");
+    space.setMaximized(&log);
+    s.frame();
+    s.check("maximised");
 }

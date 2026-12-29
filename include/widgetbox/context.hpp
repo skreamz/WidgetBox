@@ -583,6 +583,7 @@ private:
     friend class Popup;
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    friend class DockSpace;  // whether a layout is due (renewDropPlaces)
     friend class TextField;  // ReturnAction::Next moves focus on as Tab does (navigateTab)
     /// @cond WB_INTERNAL
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
@@ -658,8 +659,8 @@ private:
     void closePopupsFor(const Widget& keep, bool inside);
     /// Whether theme() starting at `from` would pass through `target`.
     static bool themeChainReaches(const Widget& from, const Widget& target);
-    /// Lays out again every popup, open or not, that belongs to w's subtree (its themeSource()
-    /// chain passes through w).
+    /// Lays out again every popup, open or not, and every floating dock frame or window that belongs
+    /// to w's subtree (its directionSource() chain passes through w).
     void invalidatePopupsOf(const Widget& w);
     /// p belongs to another widget now: it lays out again once any direction was set, as the new
     /// one may be laid out the other way.
@@ -2057,6 +2058,7 @@ private:
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
+    friend class DockSpace;  // askDragAgain
     /// @endcond
 
     struct Texture {
@@ -2111,6 +2113,9 @@ private:
     /// Calls ask with the event a drop on `target` would get now, when the drag at rest has it as
     /// its target.
     void askRestingDrag(const Widget& target, const std::function<void(const DragEvent&)>& ask) const;
+    /// Asks the targets under a drag at rest that carries `format` once more, as a Move to where it is
+    /// would: what lies under the pointer moved. User code.
+    void askDragAgain(std::string_view format);
     /// A button-0 press captured by `capturer` (routePointer's Down) and handled by `consumer`
     /// (null: nobody): remembers it when the capturer or an ancestor is a drag source and the
     /// consumer, if any, is that source or one of its ancestors. One slot per Context.

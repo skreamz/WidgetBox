@@ -47,12 +47,12 @@ struct DockDragData {
     bool wholeStack = false;
 };
 
-/// Where a dock drag would land (DockArea::dropSpotAt): the layout node `target` and the side
-/// (Center: into that stack before tab `tabIndex`, counted among the stack's tabs before the move as
+/// Where a dock drag would land (DockArea::dropSpotAt): the layout node `target` and the side as the
+/// layout stores it (DockSide: right to left, a spot at the left has DockSide::Right; Center: into that stack before tab `tabIndex`, counted among the stack's tabs before the move as
 /// dockPanelsAt counts them; npos: at the end), the share `fraction` the panels take on a side,
 /// whether it is the area's edge (the whole area's root as target) and whether a marker gave it, and
-/// the preview rectangle in window units (the target's rect cut to the fraction on that side; the
-/// stack's content for Center).
+/// the preview rectangle in window units, where it shows (the target's rect cut to the fraction on that
+/// side; the stack's content for Center).
 struct DockDropSpot {
     DockNodeId target = 0;
     DockSide side = DockSide::Center;
@@ -66,6 +66,8 @@ struct DockDropSpot {
 /// Where DockSpace::addPanel puts a new panel: beside (or, Center, into the stack of) the panel
 /// `relativeTo`, the new panel taking `fraction` of the target's room. An empty (or unknown)
 /// relativeTo means: Center into the active stack, else the first; a side at the main area's edge.
+/// Left means before and Right after, as everywhere in a layout (DockSide): {"scene", DockSide::Left}
+/// is left of the scene, and right of it in a right-to-left layout.
 struct DockPlacement {
     std::string relativeTo{};
     DockSide side = DockSide::Center;
@@ -281,7 +283,7 @@ private:
 /// bar tabs the panels in at TabBar::insertionIndexAt (bars win over the edge zone); else the area
 /// edge (within kEdgeZone of its bounds) docks across the whole area at kEdgeFraction; else a
 /// stack's content: the nearest edge whose distance, as a share of the content's width or height, is
-/// below kSideZone (ties: Left, Right, Top, Bottom) splits it at kSplitFraction, otherwise Center.
+/// below kSideZone (ties: Left, Right, Top, Bottom, as stored) splits it at kSplitFraction, otherwise Center.
 /// The markers (kMarkerSize, kTouchMarkerSize for touch, kMarkerGap apart) are five around the
 /// hovered stack's content centre (Center and the four sides) and four at the area's edge midpoints,
 /// inset by the gap; a marker or zone whose result the layout refuses is skipped (a refused marker
@@ -294,6 +296,10 @@ private:
 /// drag shows NotAllowed. A drop that would change nothing (a tab on its own slot) is taken but
 /// changes nothing and emits no layoutChanged. A drop that puts panels anywhere but the maximised
 /// panel's stack ends the maximise (DockSpace).
+///
+/// A drop goes where the marker, the zone or the edge is on the screen, in either layout direction. When
+/// the direction changes under a drag, or the window is resized, the markers and the preview are worked
+/// out anew from where the pointer is.
 class DockArea : public Widget {
 public:
     /// Only DockSpace and DockFrame can make one: an area outside a DockSpace accepts nothing.
@@ -359,8 +365,15 @@ protected:
 private:
     friend class DockSpace;
     friend class DockFrame;
+    /// The DockSpace for an area that fills an OS window: laid out as its dock is.
+    const Widget* directionSource() const override;
+    /// Whether its last layout went from right to left. Drops go by what shows.
+    bool fromRight() const;
     DockSpace* space_ = nullptr;
     bool floating_ = false;
+    bool ownWindow_ = false;  ///< it fills an OS window
+    std::optional<bool> fromRight_;  ///< the direction of its last layout
+    Size laidOutIn_{};  ///< its window's size then; none for a frame's area
     struct DropScan;
     /// The spot at p and the markers to show (no user code). With `frameFloat` (a frame being
     /// moved: the float at that index), only the markers count and the spots are those
@@ -401,6 +414,9 @@ class DockDropOverlay;
 /// (kResizeZone; touch kTouchResizeZone) and corners resize it, showing Cursor::ResizeH, ResizeV,
 /// ResizeNWSE or ResizeNESW. Escape during a move or resize puts it back where it was. The new rect
 /// goes into the layout at the release (layoutChanged).
+///
+/// It is laid out in the direction of its DockSpace, unless it is given one of its own. Its rect and its
+/// edges are real places: they stay when the direction changes, and only what is inside mirrors.
 class DockFrame : public Widget {
 public:
     /// Only DockSpace can make one.
@@ -414,6 +430,8 @@ public:
 
     static constexpr float kResizeZone = 6, kTouchResizeZone = 12, kKeepVisible = 32;
     static constexpr Size kDefaultSize{320, 240};
+    /// How far the pointer is inside the top corner of a frame, or OS window, that a drag's release makes:
+    /// the left corner, or the right one in a right-to-left layout.
     static constexpr Vec2 kGrabOffset{20, 12};
 
     DockArea& area() const { return *area_; }
@@ -461,6 +479,9 @@ protected:
 
 private:
     friend class DockSpace;
+    /// The DockSpace: laid out as its dock is, wherever the window's overlay goes.
+    const Widget* directionSource() const override;
+    /// Real sides of the frame, whatever the layout direction.
     enum Edge : int { kLeft = 1, kRight = 2, kTop = 4, kBottom = 8 };
     struct Gesture {
         PointerType type;
@@ -468,6 +489,7 @@ private:
         int edges;  ///< 0: a move
         Vec2 start;
         Rect startRect;
+        Vec2 last;  ///< where the pointer is
     };
     int edgesAt(Vec2 p, PointerType type) const;
     /// Its smallest size: the content's minimum plus the border.
@@ -492,6 +514,7 @@ private:
     DockNodeId root_ = 0;  ///< the root node of the float it last showed
     Rect rect_{};
     Rect seen_{};  ///< the content rect at its last arrange
+    bool resized_ = false;  ///< that changed since the last clamp
     int hoverEdges_ = 0;
     std::optional<Gesture> gesture_;
     detail::DockDropOverlay* moveOverlay_ = nullptr;  ///< a move's own drop overlay (its markers)
@@ -559,8 +582,9 @@ enum class FloatClose { ClosePanels, DockBack };
 /// the nearest point the frame's clamp allows). The OS window is a detached Window (floatWindows())
 /// titled after its first stack's current panel (it follows that panel), of the float's size
 /// times Context::userScale, whose root holds a floating DockArea (DockArea::osWindow()) filling
-/// it; its float in the layout is osWindow, with desktopPos. Its top-left is the release's desktop
-/// point minus DockFrame::kGrabOffset in the desktop units of the window the drag started in (a drag of
+/// it; its float in the layout is osWindow, with desktopPos. Its top-left (right to left, its top right
+/// corner) is DockFrame::kGrabOffset from the release's desktop point, in the desktop units of the window
+/// the drag started in (a drag of
 /// all of an OS float's panels, its only tab or its tab strip, moves that window there instead,
 /// with PlatformCapabilities::moveWindows; without, the window stays where it is), or for floatPanel the
 /// main window's origin plus the rect's top-left in desktop units; without window positions
@@ -595,6 +619,13 @@ enum class FloatClose { ClosePanels, DockBack };
 /// click docks there; Escape or a click on no target leaves the panels where they were. "Dock
 /// To..." in the tab menu starts the pick mode on every platform, and "Dock Back" works from OS
 /// floats.
+///
+/// Layout direction (Widget::layoutDirection). In a right-to-left layout the dock is the reflection of the
+/// left-to-right one: a split's first child, and a stack's first tab, are at the right. The layout itself
+/// does not know the direction: in it, and in every call that takes a DockSide, Left means before and
+/// Right after. So the same code gives the reflected picture, and one saved text serves both directions.
+/// Frames and OS windows keep their places and their rects (window units and desktop points are real
+/// places), and what is inside them follows this widget's direction.
 class DockSpace : public DockArea {
 public:
     DockSpace();
@@ -616,10 +647,12 @@ public:
     DockPanel* panel(std::string_view id) const;
     /// In registration order.
     std::vector<DockPanel*> panels() const;
-    /// Docks p beside relativeTo (side) or into its stack (Center, at the end). False, changing
+    /// Docks p beside relativeTo (side) or into its stack (Center, at the end). Left is before it: at its
+    /// left, or at its right in a right-to-left layout; Right is after it. False, changing
     /// nothing, when either is not registered here, relativeTo is closed, or the model refuses.
     bool dockPanel(DockPanel& p, DockPanel& relativeTo, DockSide side, float fraction = 0.5f);
-    /// Docks p across the main area's edge (Center: into the main root when it is a stack).
+    /// Docks p across the main area's edge (Center: into the main root when it is a stack). Left is the
+    /// edge where the layout starts: the right one in a right-to-left layout.
     bool dockPanelAtEdge(DockPanel& p, DockSide side, float fraction = 0.25f);
     /// Asks the panel's canClose, parks it, records its place and emits its `closed`. False when
     /// it is not registered, already closed, or canClose says no.
@@ -888,6 +921,13 @@ private:
     /// it; so does the drag's end. No user code.
     void dockDragOver(const DockArea& a, bool accepted);
     void dockDragLeft(const DockArea& a);
+    /// An area turned, or its window was resized: during a drag, or while a frame is moved, the markers
+    /// are due anew (dropPlacesMoved_). No user code.
+    void noteAreaMoved();
+    /// Works the markers and the preview out anew from where the pointer is, when that is due
+    /// (dropPlacesMoved_) and the layout is done; else at the next afterLayout. User code (a drag's
+    /// targets are asked again).
+    void renewDropPlaces();
     void forgetRaise();
     void raiseRested(WindowId id);
     /// Each OS window's title follows its first stack's current panel.
@@ -918,8 +958,16 @@ private:
     void fitKeptOsFloats();
     /// The close request of the OS float window `serial` names (floatCloseAction()).
     void closeOsFloat(std::uint64_t serial);
-    /// The rect a float of these panels gets with its top-left at `at`.
+    /// The rect a float of these panels gets when released at `at` (floatRect with its size).
     Rect floatRectAt(const std::vector<std::string>& ids, Vec2 at) const;
+    /// The rect of a float of that size released at `at`: its top corner where the tabs start is
+    /// kGrabOffset from the pointer, so the pointer is on its first tab.
+    Rect floatRect(Size size, Vec2 at) const;
+    /// Right to left: p's new frame, which its content makes wider than it was asked for, grows to the
+    /// left, so that its tabs stay where they are.
+    void growFromRight(const std::string& id);
+    /// Float in the tab menu: at its stack's rect, with the size that it last floated at.
+    void floatInPlace(std::string id);
     /// The float frame f shows (npos: none).
     std::size_t floatIndexOf(const DockFrame& f) const;
     DockFrame* frameOfPanel(const DockPanel& p) const;
@@ -953,6 +1001,7 @@ private:
     const DockLayout* snap_ = nullptr;
     const std::unordered_map<std::string, DockPanel*>* snapPanels_ = nullptr;
     std::vector<Widget*> replaced_;  ///< splitters replaced during a build: removed with the dead
+    bool dropPlacesMoved_ = false;   ///< noteAreaMoved(): renewDropPlaces() is due
     bool holdEmit_ = false;          ///< layoutChanged emitted; a handler's change waits an update
     bool reconciling_ = false;
     bool dirty_ = false;          ///< layoutChanged owed

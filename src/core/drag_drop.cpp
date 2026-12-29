@@ -784,6 +784,12 @@ void Context::askRestingDrag(const Widget& target, const std::function<void(cons
                   propose(s->options.allowed, s->mods, appleModifiers_), s->type, s->mods, s->fromOs});
 }
 
+void Context::askDragAgain(std::string_view format) {
+    const std::shared_ptr<DragSession> s = drag_;
+    if (!s || s->ending || !s->placed || !s->current || !s->data.has(format)) return;
+    dragRetarget({s->current, s->pos}, s->mods);
+}
+
 void Context::dragPointer(Window& from, const PointerEvent& e) {
     const std::shared_ptr<DragSession> s = drag_;
     if (!s) return;

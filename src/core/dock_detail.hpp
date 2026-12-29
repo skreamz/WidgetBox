@@ -14,8 +14,8 @@
 
 namespace wb {
 
-// A drop scan of a DockArea (dock_drag.cpp): the spot, the markers to show and their sides, the
-// one under the pointer, and the tab bar showing its insert caret.
+// A drop scan of a DockArea (dock_drag.cpp): the spot, the markers to show and the sides of the
+// screen they stand for, the one under the pointer, and the tab bar showing its insert caret.
 struct DockArea::DropScan {
     std::optional<DockDropSpot> spot;
     std::vector<Rect> markers;
@@ -28,6 +28,14 @@ struct DockArea::DropScan {
 }  // namespace wb
 
 namespace wb::detail {
+
+// Between the side the user sees and the side the layout stores, either way: in a DockLayout Left
+// means before and Right after, which right to left (`on`) are seen at the right and at the left. The
+// only place where the dock turns a side.
+inline DockSide turnedSide(DockSide s, bool on) {
+    if (!on) return s;
+    return s == DockSide::Left ? DockSide::Right : s == DockSide::Right ? DockSide::Left : s;
+}
 
 // The drag session's internal end-of-drag notification (Context::dragEnded_): every path that
 // ends a drag (drop, release over nothing, cancel, the window closing), not the Context's
@@ -112,7 +120,7 @@ public:
     std::span<const Rect> markers() const { return markers_; }
     std::optional<std::size_t> hot() const { return hot_; }
 
-    // Shows `area`'s feedback (a marker per rect, sides[i] its glyph); `bar` (may be null) shows
+    // Shows `area`'s feedback (a marker per rect, sides[i] its glyph's side on the screen); `bar` (may be null) shows
     // its insert caret at `insert`. No user code.
     void show(DockArea& area, Rect preview, std::vector<Rect> markers, std::vector<DockSide> sides,
               std::optional<std::size_t> hot, TabBar* bar, std::optional<std::size_t> insert);

@@ -8,6 +8,7 @@
 #include <unordered_set>
 
 #include "dock_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -333,10 +334,21 @@ Size DockArea::measure(Size available) {
 }
 
 void DockArea::arrange(Rect r) {
+    const bool right = detail::rtl(*this);
+    // A frame's area is not always laid out with its window: the frame sees to that (its clamp).
+    const Size in = window() && (!floating_ || ownWindow_) ? window()->layoutSize() : Size{};
+    const bool moved = fromRight_ && (*fromRight_ != right || in != laidOutIn_);
+    fromRight_ = right;
+    laidOutIn_ = in;
     Widget::arrange(r);
     for (const auto& c : children())
         if (c->visible()) c->arrangeCached(r);
+    if (moved && space_) space_->noteAreaMoved();
 }
+
+bool DockArea::fromRight() const { return fromRight_ ? *fromRight_ : detail::rtl(*this); }
+
+const Widget* DockArea::directionSource() const { return ownWindow_ ? space_ : nullptr; }
 
 // ---- DockSpace.
 
@@ -1251,6 +1263,8 @@ void DockSpace::afterLayout() {
             if (window() != win || removalPendingFor(*this)) return;
         }
     }
+    renewDropPlaces();  // user code
+    if (window() != win || removalPendingFor(*this)) return;
     // The closed owed by panels parked when their OS float window was destroyed directly.
     for (std::vector<std::string> due = std::exchange(owedClosed_, {}); !due.empty();) {
         const std::string id = due.front();
