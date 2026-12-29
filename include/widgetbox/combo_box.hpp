@@ -36,7 +36,7 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// to choose from, filtered by the text. It is a TextField in every other respect (editing, IME,
 /// undo, clipboard); its parts are "selection", "placeholder" and "arrow" (a 10 x 6 chevron
 /// stroked 1.5 wide in that part's foreground, built-in textMuted, centred in kArrowWidth of
-/// room the text box leaves on its right: TextField::reservedInsets). The cursor is Arrow while a
+/// room the text box leaves at the layout's end: TextField::reservedInsets). The cursor is Arrow while a
 /// mouse or pen is over that room, IBeam elsewhere.
 ///
 /// The list: a Popup in the window's overlay below the field, as wide as it, holding a ListView
@@ -200,7 +200,7 @@ private:
     };
 
     bool handleKey(const KeyEvent& k);
-    /// The arrow's room: the right kArrowWidth of the padding box, to the field's right edge.
+    /// The arrow's room: from the text box to the field's edge where the layout ends.
     bool onArrow(Vec2 point) const;
     /// Closes an open list, else opens it unfiltered.
     void toggle();

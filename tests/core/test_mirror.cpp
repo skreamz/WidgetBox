@@ -70,8 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"ComboBox", 6},     {"DragLabel", 6},    {"Dropdown", 6},     {"NumberField", 6},
-    {"TextField", 6},
     {"TextEdit", 7},     {"TextFindBar", 7},
     {"GridView", 8},     {"ItemView", 8},     {"ListView", 8},     {"TreeView", 8},
     {"ViewItem", 8},
@@ -875,4 +873,100 @@ MIRROR_CASE(menus, "a menu bar, its menus and a context menu", "MenuBar", "MenuB
     s.same("its first item", state());
     s.press({620, 460}, 2);
     s.check("a context menu without room");
+}
+
+// --- text fields ---
+
+MIRROR_CASE(fields, "text fields, aligned, empty and too narrow", "TextField") {
+    const wb::StylePatch uneven{.padding = wb::Insets{18, 4, 6, 4}};
+    const std::string hebrew = "\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94";
+    const auto field = [&](std::string text, wb::Align a) -> wb::TextField& {
+        auto& f = s.col.add<wb::TextField>(std::move(text)).setTextAlign(a);
+        f.setStylePatch(uneven);
+        f.layout().preferred.w = 224;
+        f.layout().crossAlign = wb::Align::Start;
+        return f;
+    };
+    auto& start = field("starts", wb::Align::Start);
+    field("in the middle", wb::Align::Center);
+    auto& end = field("ends", wb::Align::End);
+    field(hebrew, wb::Align::Start);
+    auto& empty = field("", wb::Align::Start);
+    field("", wb::Align::Start).setPlaceholder("a hint");
+    field("hidden", wb::Align::Start).setPassword(true);
+    auto& cut = field("a text that is too wide for its field", wb::Align::Start);
+    cut.setSelection(0, 0);
+    std::string much;
+    for (int i = 0; i < 8; ++i) much += hebrew;
+    auto& cutHebrew = field(much, wb::Align::Start);
+    field("", wb::Align::Start).setPlaceholder("a hint that is too wide for its field");
+    s.keepsStart(cut.text());
+    s.keepsStart(cutHebrew.text());
+    s.keepsStart("a hint that is too wide for its field");
+    s.check("at rest");
+    const auto focused = [&] {
+        const wb::Widget* f = s.win.focusedWidget();
+        return f ? std::to_string(f->bounds().y) : std::string("none");
+    };
+    s.probe("the padding", {{start.bounds().x + 4, start.bounds().center().y}}, focused);
+    end.focus();
+    end.selectAll();
+    s.check("a selection");
+    empty.focus();
+    s.check("the caret of an empty field");
+}
+
+MIRROR_CASE(numbers, "number fields and their labels", "NumberField", "DragLabel") {
+    const wb::StylePatch uneven{.padding = wb::Insets{14, 4, 6, 4}};
+    auto& row = s.col.add<wb::Row>().setSpacing(6);
+    auto& number = row.add<wb::NumberField>(30.0).setPrefix("X").setRange(0, 100);
+    auto& plain = row.add<wb::NumberField>(-7.0).setStep(1);
+    auto& label = s.col.add<wb::DragLabel>("Speed", &plain);
+    for (wb::Widget* w : std::initializer_list<wb::Widget*>{&number, &plain, &label}) w->setStylePatch(uneven);
+    s.check("at rest");
+    const auto state = [&] { return plain.text() + (plain.hasFocus() ? " focused" : ""); };
+    s.press({label.bounds().x + 20, label.bounds().center().y});
+    s.same("the label gives the focus", state());
+    CHECK(plain.hasFocus());
+    s.key(wb::Key::Up);
+    s.same("a step", state());
+    plain.selectAll();
+    s.check("a selection");
+    number.setMixed(true);
+    s.check("a mixed one");
+}
+
+MIRROR_CASE(choices, "a combo box and a dropdown, with their lists", "ComboBox", "Dropdown") {
+    const wb::StylePatch uneven{.padding = wb::Insets{14, 4, 26, 4}};
+    const std::vector<std::string> items{"Small", "Medium", "Quite large"};
+    auto& row = s.col.add<wb::Row>().setSpacing(6);
+    auto& combo = row.add<wb::ComboBox>(items, "Medium");
+    auto& drop = row.add<wb::Dropdown>(items).setPlaceholder("Pick");
+    for (wb::Widget* w : std::initializer_list<wb::Widget*>{&combo, &drop}) w->setStylePatch(uneven);
+    s.check("at rest");
+    const auto state = [&] {
+        return combo.text() + (combo.isOpen() ? " open " : " closed ") + std::string(drop.selectedText()) +
+               (drop.isOpen() ? " open" : " closed");
+    };
+    s.probe("the combo box's arrow", {{combo.bounds().x + combo.bounds().w - 32, combo.bounds().center().y}}, state);
+    if (combo.isOpen()) s.key(wb::Key::Escape);
+    s.press({drop.bounds().x + 10, drop.bounds().center().y});
+    s.same("the dropdown opened", state());
+    REQUIRE(drop.isOpen());
+    s.check("the dropdown's list");
+    s.press({drop.bounds().x + 20, drop.bounds().y + drop.bounds().h + 50});
+    s.same("a row chosen", state());
+    CHECK(drop.selected());
+    s.check("the text chosen");
+    combo.focus();
+    combo.selectAll();
+    s.key(wb::Key::Down);
+    REQUIRE(combo.isOpen());
+    s.key(wb::Key::Down);
+    s.check("the combo box's list");
+    s.key(wb::Key::Enter);
+    s.same("its row chosen", state());
+    s.key(wb::Key::F4);
+    s.press({combo.bounds().x + 40, combo.bounds().y + combo.bounds().h + 20});
+    s.same("another", state());
 }

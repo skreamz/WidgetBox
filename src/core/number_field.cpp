@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "hold_hook.hpp"
+#include "mirror.hpp"
 #include "number_detail.hpp"
 #include "number_text.hpp"
 #include "own_text.hpp"
@@ -587,7 +588,8 @@ void NumberField::paintContent(Painter& p) {
         const Rect box = contentBox();
         if (hi > lo && box.w > 0 && box.h > 0) {
             const double f = std::clamp((value_ - lo) / (hi - lo), 0.0, 1.0);
-            const Rect span{box.x, box.y, box.w * static_cast<float>(f), box.h};
+            const Rect span = detail::mirrorIf(detail::rtl(*this), box,
+                                               {box.x, box.y, box.w * static_cast<float>(f), box.h});
             if (span.w > 0) {
                 const auto slot = static_cast<detail::PartSlot>(kFillPart + 1);
                 detail::PartEffects fx(p, *this, slot, box, fs);
@@ -599,9 +601,10 @@ void NumberField::paintContent(Painter& p) {
         const Style& ps = partStyle(kPrefixPart);
         const Rect inner = bounds().inset(style().padding);
         const float w = reservedInsets().left - ps.padding.left - ps.padding.right;
+        const Rect box = detail::mirrorIf(detail::rtl(*this), bounds(),
+                                          {inner.x + ps.padding.left, inner.y, w, inner.h});
         if (detail::drawsText(ps, ps.foreground) && w > 0)
-            detail::paintText(p, *this, ps, prefix_, {inner.x + ps.padding.left, inner.y, w, inner.h}, ps.foreground,
-                              {});
+            detail::paintText(p, *this, ps, prefix_, box, ps.foreground, {});
     }
     TextField::paintContent(p);
 }

@@ -11,6 +11,7 @@
 
 #include "caret_moves.hpp"
 #include "input_gate.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "text_drag.hpp"
@@ -19,6 +20,7 @@
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/detail/text_layout.hpp"
+#include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -80,7 +82,7 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     Rect endRect(bool caretEnd) const override {
         const Rect c = f.contentBox();
         const float lh = f.lineHeight();
-        const float x = c.x - f.scrollX_ + detail::placeX(f.stops(), f.endPlace(caretEnd));
+        const float x = f.textX() + detail::placeX(f.stops(), f.endPlace(caretEnd));
         return toWindow(f, {x, c.y + (c.h - lh) * 0.5f, kCaretWidth, lh});
     }
     Rect visibleTextBox() const override { return toWindow(f, f.contentBox().intersect(f.visibleBounds())); }
@@ -90,7 +92,7 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
         if (boxes.empty()) return std::nullopt;
         const Rect c = f.contentBox();
         const float lh = f.lineHeight();
-        return toWindow(f, {c.x - f.scrollX_ + boxes.front().first, c.y + (c.h - lh) * 0.5f,
+        return toWindow(f, {f.textX() + boxes.front().first, c.y + (c.h - lh) * 0.5f,
                             boxes.back().second - boxes.front().first, lh});
     }
     bool hasSelection() const override { return f.anchor_ != f.caret_; }
@@ -208,6 +210,14 @@ TextField& TextField::setTextDirection(TextDirection d) {
     direction_ = d;
     cache_.valid = false;
     displayCache_.valid = false;
+    ensureCaretVisible();
+    invalidatePaint();
+    return *this;
+}
+
+TextField& TextField::setTextAlign(Align a) {
+    if (a == textAlign_) return *this;
+    textAlign_ = a;
     ensureCaretVisible();
     invalidatePaint();
     return *this;
@@ -353,7 +363,38 @@ float TextField::lineHeight() const {
     return ctx->fonts().metricsFor(detail::fontKeyOf(*this), style().fontSize, scale()).lineHeight;
 }
 
-Rect TextField::contentBox() const { return bounds().inset(style().padding).inset(reservedInsets()); }
+Rect TextField::contentBox() const {
+    return detail::mirrorIf(detail::rtl(*this), bounds(), bounds().inset(style().padding).inset(reservedInsets()));
+}
+
+Align TextField::sideOfText() const {
+    return detail::sided(textAlign_ == Align::Fill ? Align::Start : textAlign_, detail::rtl(*this));
+}
+
+float TextField::alignShift(float boxWidth, float width) const {
+    const float free = std::max(0.f, boxWidth - width);
+    switch (sideOfText()) {
+    case Align::Center: return free * 0.5f;
+    case Align::End: return free;
+    default: return 0;
+    }
+}
+
+float TextField::textShift(const Rect& content) const {
+    if (sideOfText() == Align::Start) return -scrollX_;  // its width does not matter
+    return alignShift(content.w, detail::rowWidth(displayStops())) - scrollX_;
+}
+
+float TextField::textX() const {
+    const Rect c = contentBox();
+    return c.x + textShift(c);
+}
+
+bool TextField::readsRightToLeft() const {
+    return detail::readsRightToLeft(text_, lineOptions().direction);
+}
+
+bool TextField::restsAtStart() const { return !hasFocus() && (detail::rtl(*this) || readsRightToLeft()); }
 
 TextOptions TextField::lineOptions() const {
     TextOptions o;
@@ -521,7 +562,7 @@ std::size_t TextField::snapForward(std::size_t byte) const {
 }
 
 detail::CaretPlace TextField::placeAtX(float x) const {
-    return detail::placeAt(stops(), x - (contentBox().x - scrollX_), mixed());
+    return detail::placeAt(stops(), x - textX(), mixed());
 }
 
 std::size_t TextField::wordLeft(std::size_t byte) const {
@@ -584,7 +625,17 @@ std::pair<std::size_t, std::size_t> TextField::wordAt(detail::CaretPlace p) cons
     return {s[lo].byte, s[hi].byte};
 }
 
-void TextField::ensureCaretVisible() { ensureVisible(caretDisplayX()); }
+void TextField::ensureCaretVisible() {
+    scrollOwed_ = false;
+    if (!restsAtStart()) {
+        ensureVisible(caretDisplayX());
+        return;
+    }
+    const Rect c = contentBox();
+    // A provider that tells no directions lays every text out from the left.
+    const bool startsRight = readsRightToLeft() && !std::isnan(stops().front().before);
+    scrollX_ = c.w > 0 && startsRight ? std::max(0.f, detail::rowWidth(stops()) - c.w) : 0.f;
+}
 
 void TextField::ensureVisible(float x) {
     // The handles and the bar follow the caret, the anchor and the scroll at the next layout.
@@ -595,13 +646,18 @@ void TextField::ensureVisible(float x) {
         return;
     }
     const float widest = detail::rowWidth(displayStops());
-    if (x - scrollX_ > c.w - kCaretWidth) scrollX_ = x - (c.w - kCaretWidth);
+    // Text at the left leaves the caret room after its last letter. Elsewhere the text ends at the box's
+    // edge, and the caret there is drawn just inside it.
+    const float room = sideOfText() == Align::Start ? kCaretWidth : 0.f;
+    if (x - scrollX_ > c.w - room) scrollX_ = x - (c.w - room);
     if (x - scrollX_ < 0) scrollX_ = x;
-    scrollX_ = std::clamp(scrollX_, 0.f, std::max(0.f, widest + kCaretWidth - c.w));
+    scrollX_ = std::clamp(scrollX_, 0.f, std::max(0.f, widest + room - c.w));
 }
 
 std::optional<TextInputArea> TextField::textInputArea() const {
-    return TextInputArea{contentBox(), caretDisplayX() - scrollX_};
+    const Rect c = contentBox();
+    const float x = caretDisplayX() + textShift(c);
+    return TextInputArea{c, sideOfText() == Align::Start ? x : std::min(x, c.w - kCaretWidth)};
 }
 
 Size TextField::measure(Size) {
@@ -612,7 +668,8 @@ Size TextField::measure(Size) {
 
 void TextField::arrange(Rect r) {
     Widget::arrange(r);
-    ensureCaretVisible();  // the touch selection follows (afterLayout)
+    // Not under a finger whose tap will place the caret: it lands on the letter that was there.
+    if (!(scrollOwed_ && tapPending_)) ensureCaretVisible();  // the touch selection follows (afterLayout)
 }
 
 // --- Editing ----------------------------------------------------------------------------------
@@ -852,6 +909,7 @@ void TextField::focusChanged(bool gained) {
         abandonComposition();
         stopBlink();
         invalidatePaint();
+        oweScroll();
         return;
     }
     const bool visible = window() && window()->focusVisible();
@@ -862,8 +920,16 @@ void TextField::focusChanged(bool gained) {
         caret_ = text_.size();
         caretAfter_ = true;
         ensureCaretVisible();
+    } else {
+        oweScroll();
     }
     restartBlink();
+}
+
+void TextField::oweScroll() {
+    if (!detail::rtl(*this) && !readsRightToLeft()) return;
+    scrollOwed_ = true;
+    requestAfterLayout();
 }
 
 // --- Input ------------------------------------------------------------------------------------
@@ -1175,6 +1241,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
                 moveCaret(placeAtX(p.pos.x), false);
                 showCaretHandle();
             }
+            if (scrollOwed_) requestAfterLayout();
             return false;
         }
         if (!sameDrag) return false;
@@ -1183,7 +1250,10 @@ bool TextField::handlePointer(const PointerEvent& p) {
         return !touch;  // a touch Up bubbles, so a ScrollArea forgets the finger
     case PointerAction::Cancel:
         focusedByThisDown_ = false;
-        if (sameTap) tapPending_ = false;
+        if (sameTap) {
+            tapPending_ = false;
+            if (scrollOwed_) requestAfterLayout();
+        }
         if (sameDrag) dragging_ = false;
         return false;
     case PointerAction::Leave:
@@ -1201,7 +1271,7 @@ detail::TextDragState& TextField::dragState() {
 }
 
 bool TextField::overSelection(float x) const {
-    const float rel = x - (contentBox().x - scrollX_);
+    const float rel = x - textX();
     return std::ranges::any_of(selectedBoxes(), [&](const auto& b) { return rel >= b.first && rel <= b.second; });
 }
 
@@ -1372,7 +1442,9 @@ bool TextField::acceptsTouchHold(Vec2 point) const {
     const Insets pad = style().padding;
     const float x0 = r.left > 0 ? b.x + pad.left + r.left : b.x;
     const float x1 = r.right > 0 ? b.x + b.w - pad.right - r.right : b.x + b.w;
-    return point.x >= x0 && point.x < x1;
+    if (!detail::rtl(*this)) return point.x >= x0 && point.x < x1;
+    const Rect room = detail::mirrorIn(b, {x0, b.y, x1 - x0, b.h});
+    return point.x >= room.x && point.x < room.x + room.w;
 }
 
 void TextField::touchHeld(const PointerEvent& e) {
@@ -1403,7 +1475,7 @@ void TextField::touchHeld(const PointerEvent& e) {
     }
     // The cluster under the finger: none before the text, past it, or in empty text.
     const auto& s = stops();
-    const float rel = e.pos.x - (contentBox().x - scrollX_);
+    const float rel = e.pos.x - textX();
     const std::optional<std::size_t> k = detail::clusterAt(s, rel);
     bool word = false;
     if (password_ && !text_.empty()) {
@@ -1482,6 +1554,10 @@ void TextField::windowChanged(Window* old) {
 
 void TextField::afterLayout() {
     Widget::afterLayout();
+    if (scrollOwed_ && !tapPending_) {
+        ensureCaretVisible();
+        invalidatePaint();
+    }
     if (touchSel_) touchSel_->relayout();
 }
 
@@ -1495,7 +1571,7 @@ void TextField::paintContent(Painter& p) {
     if (!ctx || !(c.w > 0) || !(c.h > 0)) return;
     const float s = p.scale();
     const float lh = lineHeight();
-    const Vec2 origin{c.x - scrollX_, c.y + (c.h - lh) * 0.5f};
+    const Vec2 origin{c.x + textShift(c), c.y + (c.h - lh) * 0.5f};
     p.pushClip(c);
     const bool composing = !preedit_.empty();
     if (anchor_ != caret_ && !composing) {
@@ -1523,7 +1599,11 @@ void TextField::paintContent(Painter& p) {
         const auto run = ctx->textCache().shape(ctx->fonts(), shown, detail::fontKeyOf(*this), style().fontSize, s, o);
         // Moved by whole pixels, as the caret's own offset is rounded.
         const float shift = empty || password_ ? 0.f : glyphShift(shown, displayStops(), *run, o);
-        const float x = shift == 0 || !(s > 0) ? origin.x : (std::round(origin.x * s) + std::round(shift * s)) / s;
+        float x = shift == 0 || !(s > 0) ? origin.x : (std::round(origin.x * s) + std::round(shift * s)) / s;
+        if (empty) {  // by its own width; one that does not fit shows its paragraph's start
+            const float over = std::max(0.f, run->size.w - c.w);
+            x = c.x + alignShift(c.w, run->size.w) - (detail::readsRightToLeft(shown, o.direction) ? over : 0.f);
+        }
         p.glyphRun(*run, {x, origin.y}, col);
     }
     if (composing && col.a > 0 && s > 0) {
@@ -1540,20 +1620,25 @@ void TextField::paintContent(Painter& p) {
             if (x1 > x0) p.fillRect({x0 / s, y / s, (x1 - x0) / s, h / s}, col);
         }
     }
+    // A caret's left edge in pixels, for its x in the row. Snapped as Painter::glyphRun places glyphs: the
+    // origin rounded to whole pixels, then the stop's rounded offset. Text that is not at the left can end
+    // at the box's right edge: a caret there is drawn just inside.
+    const auto caretPx = [&](float rowX, float w) {
+        const float px = std::round(origin.x * s) + std::round(rowX * s);
+        return sideOfText() == Align::Start ? px : std::min(px, std::floor((c.x + c.w) * s + 0.01f) - w);
+    };
     if (hasFocus() && caretOn_ && (anchor_ == caret_ || composing) && style().foreground.a > 0 && s > 0) {
-        // Snapped as Painter::glyphRun places glyphs: the origin rounded to whole pixels, then the
-        // stop's rounded offset.
-        const float px = std::round(origin.x * s) + std::round(caretDisplayX() * s);
-        const float py = std::round(origin.y * s);
         const float w = std::max(1.f, std::round(kCaretWidth * s));
+        const float px = caretPx(caretDisplayX(), w);
+        const float py = std::round(origin.y * s);
         const float h = std::max(1.f, std::round(lh * s));
         p.fillRect({px / s, py / s, w / s, h / s}, style().foreground);
     }
     if (dropAt_ && style().foreground.a > 0 && s > 0) {
         // The drop caret: the caret's look at the drop stop, shown without focus and not blinking.
-        const float px = std::round(origin.x * s) + std::round(detail::placeX(stops(), {*dropAt_, dropAfter_}) * s);
-        const float py = std::round(origin.y * s);
         const float w = std::max(1.f, std::round(kCaretWidth * s));
+        const float px = caretPx(detail::placeX(stops(), {*dropAt_, dropAfter_}), w);
+        const float py = std::round(origin.y * s);
         const float h = std::max(1.f, std::round(lh * s));
         p.fillRect({px / s, py / s, w / s, h / s}, style().foreground);
     }

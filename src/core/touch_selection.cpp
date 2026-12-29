@@ -8,6 +8,7 @@
 #include <variant>
 
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -253,7 +254,7 @@ void EditBar::arrange(Rect r) {
     float x = r.x + pad.left;
     for (std::size_t i = 0; i < count_; ++i) {
         const float w = detail::measureText(*this, is, itemLabel(i), TextOptions{}).w + ip.left + ip.right;
-        rects_[i] = {x, r.y + pad.top, w, itemH};
+        rects_[i] = mirrorIf(rtl(*this), r, {x, r.y + pad.top, w, itemH});
         x += w + kSeparatorWidth;
     }
 }
@@ -280,7 +281,7 @@ void EditBar::paintContent(Painter& p) {
         detail::paintSkinOrFill(p, *this, 1, box, *st, st->radius);
         paintText(p, *this, *st, itemLabel(i), box, st->foreground, TextOptions{}, Align::Center);
         if (i + 1 < count_) {
-            const Rect line{box.x + box.w, box.y, kSeparatorWidth, box.h};
+            const Rect line{rtl(*this) ? box.x - kSeparatorWidth : box.x + box.w, box.y, kSeparatorWidth, box.h};
             detail::paintSkinOrFill(p, *this, 2, line, sep, 0);
         }
     }
@@ -783,7 +784,8 @@ void TouchSelection::barItemTapped(EditBar::Item item) {
     Context::DispatchGuard guard(*c);  // the action's handlers may remove the host: that waits
     EditBar& bar = *bar_;
     if (item == EditBar::Item::More) {
-        const Vec2 at{bar.bounds().x, bar.bounds().y};
+        // The corner the menu opens from: it goes on from there as the layout does.
+        const Vec2 at{bar.bounds().x + (rtl(w) ? bar.bounds().w : 0.f), bar.bounds().y};
         hideBar();
         host_.openMoreMenu(at);
         return;

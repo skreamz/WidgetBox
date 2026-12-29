@@ -1,0 +1,868 @@
+// TextField's alignment and a right-to-left layout: where the text, the caret, the selection and what points
+// at them stand, what a text that does not fit shows, and the parts of NumberField, ComboBox, Dropdown and the
+// touch edit bar.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "bidi_support.hpp"
+#include "test_support.hpp"
+#include "touch_selection.hpp"
+#include "widgetbox/widgetbox.hpp"
+
+namespace {
+
+using doctest::Approx;
+using wb::Align;
+using wb::Key;
+using wb::LayoutDirection;
+using wb::PointerAction;
+using wb::PointerType;
+using wb::Rect;
+using wb::Vec2;
+using wb::detail::EditBar;
+using wb::detail::SelectionHandle;
+using wb::test::bidiText;
+constexpr LayoutDirection kLtr = LayoutDirection::LeftToRight, kRtl = LayoutDirection::RightToLeft;
+constexpr LayoutDirection kBoth[] = {kLtr, kRtl};
+constexpr Align kAligns[] = {Align::Start, Align::Center, Align::End, Align::Fill};
+
+constexpr float kCell = 6;    // a character's width at size 10
+constexpr float kWidth = 160;  // the text box: 26 characters fit
+constexpr wb::Color kSel{10, 200, 30, 255};
+constexpr wb::Color kInk{250, 240, 230, 255};
+constexpr wb::Color kPrefixInk{200, 30, 90, 255};
+constexpr wb::Color kArrowInk{30, 90, 200, 255};
+
+// MonoTestFont, whose glyphs carry the byte they stand for as uv.
+class ByteFont : public wb::MonoTestFont {
+public:
+    static constexpr float kFirst = 1000;
+    wb::GlyphRun shape(std::string_view t, std::string_view family, float size, float scale,
+                       const wb::TextOptions& o) override {
+        wb::GlyphRun run = MonoTestFont::shape(t, family, size, scale, o);
+        for (std::size_t i = 0; i < run.uv.size(); ++i)
+            run.uv[i] = {kFirst + static_cast<float>(run.clusters[i]), 0, 0, 0};
+        return run;
+    }
+};
+
+struct Box {
+    float lo = 0, hi = 0;
+};
+
+// A field with a text box 160 wide and off the middle of a 500 x 300 window. All places are from the left
+// edge of that box.
+struct Rig {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window& win;
+    wb::Canvas& canvas;
+    wb::TextField* tf = nullptr;
+
+    explicit Rig(LayoutDirection d) : win(ctx.createWindow({.size = {500, 300}})), canvas(win.root().add<wb::Canvas>()) {
+        ctx.setPlatform(&platform);
+        ctx.setFontProvider(std::make_unique<ByteFont>());
+        ctx.setAppleModifiers(false);  // Ctrl is Primary
+        auto th = std::make_shared<wb::Theme>(*wb::themes::dark());
+        for (const char* type : {"TextField", "NumberField", "ComboBox", "Dropdown"}) {
+            th->rule({type}, {.foreground = kInk, .fontSize = 10.f});
+            th->rule({type, "", {}, "selection"}, {.background = kSel});
+            th->rule({type, "", {}, "placeholder"}, {.foreground = kInk});
+        }
+        th->rule({"NumberField", "", {}, "prefix"}, {.foreground = kPrefixInk, .fontSize = 10.f});
+        for (const char* type : {"ComboBox", "Dropdown"}) th->rule({type, "", {}, "arrow"}, {.foreground = kArrowInk});
+        ctx.setTheme(th);
+        ctx.setLayoutDirection(d);
+    }
+    ~Rig() { ctx.setPlatform(nullptr); }
+    template <class W, class... A>
+    W& put(float width, A&&... args) {
+        W& w = canvas.add<W>(std::forward<A>(args)...);
+        w.layout().offsets = {150, 120, 0, 0};
+        w.layout().preferred.w = width;
+        ctx.update(0);
+        return w;
+    }
+    void field(std::string_view text) {
+        tf = &put<wb::TextField>(kWidth + 20, bidiText(text));
+        tf->setStylePatch(wb::StylePatch{.padding = wb::Insets{12, 6, 8, 6}});
+        ctx.update(0);
+        REQUIRE(box().w == kWidth);
+    }
+    Rect box() const { return tf->textInputArea()->rect; }
+    float caretX() const { return tf->textInputArea()->cursorX; }
+
+    void send(PointerAction a, Vec2 p, PointerType t = PointerType::Mouse) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, t, p, 0, t == PointerType::Touch ? 1u : 0u});
+        ctx.update(0);
+    }
+    void ptr(PointerAction a, float x, PointerType t = PointerType::Mouse) {
+        send(a, {box().x + x, box().center().y}, t);
+    }
+    void click(float x) {
+        ctx.update(1);  // no double click
+        ptr(PointerAction::Down, x);
+        ptr(PointerAction::Up, x);
+    }
+    void key(Key k, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.update(0);
+    }
+    void type(std::string_view s) {
+        ctx.queueEvent(win.id(), wb::TextInputEvent{bidiText(s)});
+        ctx.update(0);
+    }
+    void compose(std::string_view s) {
+        ctx.queueEvent(win.id(), wb::TextEditingEvent{bidiText(s), -1, 0});
+        ctx.update(0);
+    }
+
+    // The glyphs in colour `c`, by the byte each stands for, in window x.
+    std::map<std::size_t, Box> glyphs(wb::Color c = kInk) {
+        std::map<std::size_t, Box> out;
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        for (const auto& cmd : dl.commands) {
+            if (cmd.effect != wb::Effect::Textured) continue;
+            for (std::uint32_t i = 0; i < cmd.indexCount; ++i) {
+                const wb::Vertex& v = dl.vertices[dl.indices[cmd.indexOffset + i]];
+                if (v.uv.x < ByteFont::kFirst || v.color != c.packABGR()) continue;
+                const auto byte = static_cast<std::size_t>(v.uv.x - ByteFont::kFirst);
+                const auto [it, isNew] = out.try_emplace(byte, Box{v.pos.x, v.pos.x});
+                it->second.lo = std::min(it->second.lo, v.pos.x);
+                it->second.hi = std::max(it->second.hi, v.pos.x);
+            }
+        }
+        return out;
+    }
+    // The glyphs' outer edges, from the box's left.
+    Box shown() {
+        Box out{1e6f, -1e6f};
+        for (const auto& [byte, b] : glyphs()) out = {std::min(out.lo, b.lo), std::max(out.hi, b.hi)};
+        return {out.lo - box().x, out.hi - box().x};
+    }
+    // The upright rectangles filled with `c`, in window x.
+    std::vector<Rect> filled(wb::Color c) {
+        std::vector<Rect> out;
+        const wb::DrawList& dl = ctx.paintWindow(win);
+        for (const auto& cmd : dl.commands) {
+            if (cmd.effect != wb::Effect::Solid) continue;
+            for (std::uint32_t i = 0; i + 5 < cmd.indexCount; i += 3) {
+                const wb::Vertex& a = dl.vertices[dl.indices[cmd.indexOffset + i]];
+                const wb::Vertex& b = dl.vertices[dl.indices[cmd.indexOffset + i + 1]];
+                const wb::Vertex& d = dl.vertices[dl.indices[cmd.indexOffset + i + 2]];
+                if (a.color != c.packABGR() || b.color != a.color || d.color != a.color) continue;
+                if (a.pos.y == b.pos.y && b.pos.x == d.pos.x && b.pos.x > a.pos.x && d.pos.y > b.pos.y)
+                    out.push_back({a.pos.x, a.pos.y, b.pos.x - a.pos.x, d.pos.y - a.pos.y});
+            }
+        }
+        return out;
+    }
+    // The left edge of each caret drawn (the field's own or the drop's).
+    std::vector<float> carets() {
+        std::vector<float> out;
+        for (const Rect& r : filled(kInk))
+            if (r.w == 1 && r.h > 5) out.push_back(r.x - box().x);
+        return out;
+    }
+    SelectionHandle* handle(bool caretEnd) {
+        for (const auto& c : win.overlay().children())
+            if (auto* h = dynamic_cast<SelectionHandle*>(c.get()); h && h->isOpen() && h->caretEnd() == caretEnd) return h;
+        return nullptr;
+    }
+    EditBar* bar() {
+        for (const auto& c : win.overlay().children())
+            if (auto* b = dynamic_cast<EditBar*>(c.get()); b && b->isOpen()) return b;
+        return nullptr;
+    }
+};
+
+// Where a line `width` wide that fits starts.
+float leftOf(Align a, LayoutDirection d, float width) {
+    const float free = kWidth - width;
+    if (a == Align::Center) return free / 2;
+    return (a == Align::End) == (d == kLtr) ? free : 0;
+}
+// Where a caret at x of the box is drawn: always inside.
+float drawn(float x) { return std::min(x, kWidth - 1); }
+
+// The characters of a line with their places, from the provider's stops.
+struct Letter {
+    float lo, hi;
+    std::size_t begin, end;
+    bool rtl;
+    std::size_t leftHalf() const { return rtl ? end : begin; }
+    std::size_t rightHalf() const { return rtl ? begin : end; }
+};
+std::vector<Letter> letters(std::string_view text) {
+    wb::MonoTestFont font;
+    const auto s = font.caretStopsFor(text, {}, 10, 1, {});
+    std::vector<Letter> out;
+    for (std::size_t i = 0; i + 1 < s.size(); ++i)
+        out.push_back({std::min(s[i].x, s[i + 1].before), std::max(s[i].x, s[i + 1].before), s[i].byte,
+                       s[i + 1].byte, s[i].rtl});
+    return out;
+}
+constexpr const char* kTexts[] = {"abcd", "ABCDE", "ab CDE fg", "AB cd"};
+
+}  // namespace
+
+TEST_CASE("text field mirror: a field aligns its text") {
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(static_cast<int>(a));
+            for (const char* t : kTexts) {
+                CAPTURE(t);
+                Rig f(d);
+                f.field(t);
+                CHECK(f.tf->textAlign() == Align::Start);
+                CHECK(&f.tf->setTextAlign(a) == f.tf);
+                CHECK(f.tf->textAlign() == a);
+                const float width = kCell * static_cast<float>(std::string_view(t).size());
+                const float x = leftOf(a, d, width);
+                CHECK(f.shown().lo == Approx(x));
+                CHECK(f.shown().hi == Approx(x + width));
+                CHECK(f.carets().empty());
+                f.tf->focus();
+                // The caret after each click, on both halves of every character.
+                const auto all = letters(bidiText(t));
+                for (const Letter& l : all) {
+                    CAPTURE(l.begin);
+                    f.click(x + l.lo + kCell / 4);
+                    CHECK(f.tf->caret() == l.leftHalf());
+                    CHECK(f.caretX() == Approx(drawn(x + l.lo)));
+                    REQUIRE(f.carets().size() == 1);
+                    CHECK(f.carets()[0] == Approx(drawn(x + l.lo)));
+                    f.click(x + l.hi - kCell / 4);
+                    CHECK(f.tf->caret() == l.rightHalf());
+                    REQUIRE(f.carets().size() == 1);
+                    CHECK(f.carets()[0] == Approx(drawn(x + l.hi)));
+                }
+                // A drag over the second character, and the box of each character alone.
+                f.ctx.update(1);
+                f.ptr(PointerAction::Down, x + all[1].lo + 1);
+                f.ptr(PointerAction::Move, x + all[1].hi - 1);
+                f.ptr(PointerAction::Up, x + all[1].hi - 1);
+                CHECK(f.tf->selectedText() == bidiText(t).substr(all[1].begin, all[1].end - all[1].begin));
+                for (const Letter& l : all) {
+                    f.tf->setSelection(l.begin, l.end);
+                    const auto sel = f.filled(kSel);
+                    REQUIRE(sel.size() == 1);
+                    CHECK(sel[0].x - f.box().x == Approx(x + l.lo));
+                    CHECK(sel[0].w == Approx(kCell));
+                }
+                // The text did not move meanwhile.
+                CHECK(f.shown().lo == Approx(x));
+            }
+        }
+}
+
+TEST_CASE("text field mirror: an empty field, a placeholder, dots and an input method's text") {
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(static_cast<int>(a));
+            Rig f(d);
+            f.field("");
+            f.tf->setTextAlign(a);
+            f.tf->focus();
+            f.ctx.update(0);
+            const float at = drawn(leftOf(a, d, 0));  // 0, the middle or the last place inside
+            REQUIRE(f.carets().size() == 1);
+            CHECK(f.carets()[0] == Approx(at));
+            CHECK(f.caretX() == Approx(at));
+            for (const char* t : {"hint", "HINT"}) {
+                f.tf->setPlaceholder(bidiText(t));
+                CHECK(f.shown().lo == Approx(leftOf(a, d, 4 * kCell)));
+                CHECK(f.shown().hi == Approx(leftOf(a, d, 4 * kCell) + 4 * kCell));
+                CHECK(f.carets()[0] == Approx(at));  // the text is still empty
+            }
+            // A composition, alone and in a text.
+            f.compose("xyz");
+            const float three = leftOf(a, d, 3 * kCell);
+            CHECK(f.shown().lo == Approx(three));
+            CHECK(f.carets().at(0) == Approx(drawn(three + 3 * kCell)));
+            CHECK(f.caretX() == Approx(drawn(three + 3 * kCell)));
+            const auto underline = [&] {
+                std::vector<Rect> out;
+                for (const Rect& r : f.filled(kInk))
+                    if (r.h == 1) out.push_back(r);
+                return out;
+            };
+            REQUIRE(underline().size() == 1);
+            CHECK(underline()[0].x - f.box().x == Approx(three));
+            CHECK(underline()[0].w == Approx(3 * kCell));
+            f.type("xyz");
+            f.tf->setSelection(1, 1);
+            f.compose("QR");  // x RQ yz
+            const float five = leftOf(a, d, 5 * kCell);
+            CHECK(f.shown().lo == Approx(five));
+            REQUIRE(underline().size() == 1);
+            CHECK(underline()[0].x - f.box().x == Approx(five + kCell));
+            CHECK(underline()[0].w == Approx(2 * kCell));
+            f.compose("");
+            // Dots read from the left whatever they hide.
+            f.tf->setPassword(true);
+            f.tf->setText(bidiText("ABCD"));
+            const float four = leftOf(a, d, 4 * kCell);
+            CHECK(f.shown().lo == Approx(four));
+            f.key(Key::Home);
+            CHECK(f.caretX() == Approx(drawn(four)));
+            f.click(four + kCell * 1.1f);
+            CHECK(f.tf->caret() == 2);
+            CHECK(f.caretX() == Approx(four + kCell));
+        }
+}
+
+TEST_CASE("text field mirror: the drop caret and the touch handles stand at the text") {
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(static_cast<int>(a));
+            Rig f(d);
+            f.field("ab CDE fg");  // shown as "ab EDC fg"
+            f.tf->setTextAlign(a);
+            f.ctx.update(0);
+            const float x = leftOf(a, d, 9 * kCell);
+            auto& src = f.canvas.add<wb::TextField>("X");
+            src.layout().offsets = {150, 220, 0, 0};
+            f.ctx.update(0);
+            src.focus();
+            src.setSelection(0, 1);
+            f.ctx.update(1);
+            const Rect from = src.textInputArea()->rect;
+            const Vec2 grab{d == kRtl ? from.x + from.w - 3 : from.x + 3, from.center().y};
+            f.send(PointerAction::Down, grab);
+            f.send(PointerAction::Move, {grab.x + 20, grab.y});
+            const auto dropCarets = [&] {
+                std::vector<float> out;
+                for (const Rect& r : f.filled(kInk))
+                    if (r.w == 1 && r.h > 5 && r.y < 200) out.push_back(r.x - f.box().x);
+                return out;
+            };
+            f.ptr(PointerAction::Move, x + kCell * 3.2f);  // E's left half
+            CHECK(f.tf->dropCaret() == std::optional<std::size_t>{9});
+            CHECK(dropCarets() == std::vector<float>{x + kCell * 3});
+            f.ptr(PointerAction::Move, x + kCell * 8.8f);  // the end
+            CHECK(f.tf->dropCaret() == std::optional<std::size_t>{12});
+            CHECK(dropCarets() == std::vector<float>{drawn(x + kCell * 9)});
+            f.ptr(PointerAction::Move, x + kCell * 0.2f);
+            f.ptr(PointerAction::Up, x + kCell * 0.2f);
+            CHECK(f.tf->text() == "X" + bidiText("ab CDE fg"));
+
+            f.tf->setText(bidiText("ab CDE fg"));
+            f.ctx.update(1);
+            f.ptr(PointerAction::Down, x + kCell * 4.5f, PointerType::Touch);
+            f.ctx.update(0.6);
+            f.ptr(PointerAction::Up, x + kCell * 4.5f, PointerType::Touch);
+            REQUIRE(f.tf->selectedText() == bidiText("CDE"));
+            REQUIRE(f.handle(false));
+            REQUIRE(f.handle(true));
+            // The start is C's right edge, the end E's left one, and each knob hangs outwards from its end.
+            const Rect start = f.handle(false)->knobRect(), end = f.handle(true)->knobRect();
+            CHECK(start.x - f.box().x == Approx(x + kCell * 6));
+            CHECK(end.x + end.w - f.box().x == Approx(x + kCell * 3));
+            // The end one character on.
+            const Vec2 knob = end.center();
+            f.send(PointerAction::Down, knob, PointerType::Touch);
+            f.send(PointerAction::Move, {knob.x + kCell * 1.1f, knob.y}, PointerType::Touch);
+            f.send(PointerAction::Up, {knob.x + kCell * 1.1f, knob.y}, PointerType::Touch);
+            CHECK(f.tf->selectedText() == bidiText("CD"));
+        }
+}
+
+TEST_CASE("text field mirror: typing across the field's width") {
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns)
+            for (const char* letter : {"a", "A"})
+                for (const bool middle : {false, true}) {
+                    CAPTURE(static_cast<int>(d));
+                    CAPTURE(static_cast<int>(a));
+                    CAPTURE(letter);
+                    CAPTURE(middle);
+                    Rig f(d);
+                    f.field(middle ? std::string(16, letter[0]) : std::string());
+                    f.tf->setTextAlign(a);
+                    f.tf->focus();
+                    if (middle) f.tf->setSelection(f.tf->text().size() / 2, f.tf->text().size() / 2);
+                    f.ctx.update(0);
+                    auto before = f.glyphs();
+                    std::size_t compared = 0;
+                    const auto step = [&] {
+                        CHECK(f.caretX() >= 0);
+                        CHECK(f.caretX() <= kWidth - 1);
+                        const auto painted = f.carets();
+                        REQUIRE(painted.size() == 1);
+                        CHECK(painted[0] == Approx(f.caretX()));
+                        // The letters before the caret keep their bytes.
+                        auto now = f.glyphs();
+                        for (const auto& [byte, b] : now) {
+                            if (byte >= f.tf->caret()) break;
+                            const auto was = before.find(byte);
+                            if (was == before.end()) continue;
+                            CHECK(std::abs(b.lo - was->second.lo) <= kCell + 0.01f);
+                            ++compared;
+                        }
+                        before = std::move(now);
+                    };
+                    for (int i = 0; i < 32; ++i) {
+                        CAPTURE(i);
+                        f.type(letter);
+                        step();
+                    }
+                    for (int i = 0; i < 32; ++i) {
+                        CAPTURE(i);
+                        f.key(Key::Backspace);
+                        step();
+                    }
+                    CHECK(compared > 300);
+                    if (middle) CHECK(f.shown().lo == Approx(leftOf(a, d, 16 * kCell)));
+                }
+}
+
+TEST_CASE("text field mirror: arrow keys still point") {
+    const wb::Modifiers word{.ctrl = true};
+    for (const char* t : kTexts) {
+        CAPTURE(t);
+        std::map<bool, std::vector<std::size_t>> went;  // the offsets, by whether the layout is right to left
+        for (const LayoutDirection d : kBoth) {
+            Rig f(d);
+            f.field(t);
+            f.tf->focus();
+            f.click(1);
+            f.click(kWidth / 2);
+            for (int i = 0; i < 12; ++i) f.key(Key::Left);
+            const float x = leftOf(Align::Start, d, kCell * static_cast<float>(std::string_view(t).size()));
+            const float right = x + kCell * static_cast<float>(std::string_view(t).size());
+            CHECK(f.caretX() == Approx(x));
+            auto& out = went[d == kRtl];
+            for (const wb::Modifiers m : {wb::Modifiers{}, word})
+                for (const Key k : {Key::Right, Key::Left}) {
+                    for (int i = 0; i < 12; ++i) {
+                        const float was = f.caretX();
+                        f.key(k, m);
+                        out.push_back(f.tf->caret());
+                        const float edge = k == Key::Right ? drawn(right) : x;
+                        if (was == Approx(edge)) CHECK(f.caretX() == Approx(edge));
+                        else if (k == Key::Right) CHECK(f.caretX() > was);
+                        else CHECK(f.caretX() < was);
+                    }
+                }
+            // Home and End go by the text.
+            f.key(Key::Home);
+            CHECK(f.tf->caret() == 0);
+            f.key(Key::End);
+            CHECK(f.tf->caret() == f.tf->text().size());
+        }
+        CHECK(went[false] == went[true]);
+    }
+}
+
+TEST_CASE("text field mirror: a text that does not fit rests at its start") {
+    const std::string latin(40, 'a'), hebrew(40, 'A');
+    constexpr float kLong = 40 * kCell;
+    // The shown line's left edge, by the letters that are drawn (all are 6 wide).
+    const auto lineX = [](Rig& f) {
+        const auto g = f.glyphs();
+        REQUIRE_FALSE(g.empty());
+        const auto& [byte, b] = *g.begin();
+        const bool rtl = f.tf->text()[0] != 'a';
+        const auto index = static_cast<float>(rtl ? 39 - byte / 2 : byte);
+        return b.lo - f.box().x - index * kCell;
+    };
+    SUBCASE("left to right a left-to-right text stays at its caret, as ever") {
+        Rig f(kLtr);
+        f.field(latin);
+        CHECK(lineX(f) == Approx(kWidth - 1 - kLong));
+        f.tf->focus();
+        f.ctx.update(0);
+        f.key(Key::Home);
+        CHECK(lineX(f) == Approx(0));
+        f.key(Key::End);
+        CHECK(lineX(f) == Approx(kWidth - 1 - kLong));
+        f.win.clearFocus();
+        f.ctx.update(0);
+        CHECK(lineX(f) == Approx(kWidth - 1 - kLong));
+    }
+    SUBCASE("the others show their paragraph's start without the focus") {
+        for (const Align a : kAligns)
+            for (const auto& [d, t] : {std::pair{kLtr, &hebrew}, {kRtl, &hebrew}, {kRtl, &latin}}) {
+                CAPTURE(static_cast<int>(a));
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(*t);
+                Rig f(d);
+                f.field(*t);
+                f.tf->setTextAlign(a);
+                const float rest = t == &hebrew ? kWidth - kLong : 0;
+                CHECK(lineX(f) == Approx(rest));
+                f.tf->focus();
+                f.ctx.update(0);
+                CHECK(lineX(f) != Approx(rest));  // the caret is at the text's end
+                CHECK(f.carets().size() == 1);
+                CHECK(f.caretX() >= 0);
+                CHECK(f.caretX() <= kWidth - 1);
+                f.win.clearFocus();
+                f.ctx.update(0);
+                CHECK(lineX(f) == Approx(rest));
+                f.tf->setText(bidiText(*t));
+                f.ctx.update(0);
+                CHECK(lineX(f) == Approx(rest));
+                // Wide enough, the alignment places it, and narrow again it rests.
+                f.tf->layout().preferred.w = 320;
+                f.tf->invalidateLayout();
+                f.ctx.update(0);
+                const float free = 300 - kLong;
+                const float x = a == Align::Center ? free / 2 : (a == Align::End) == (d == kLtr) ? free : 0;
+                CHECK(lineX(f) == Approx(x));
+                f.tf->layout().preferred.w = kWidth + 20;
+                f.tf->invalidateLayout();
+                f.ctx.update(0);
+                CHECK(lineX(f) == Approx(rest));
+            }
+    }
+    SUBCASE("the press that gives the focus lands on the letter it was on") {
+        for (const auto& [d, t] : {std::pair{kLtr, &hebrew}, {kRtl, &hebrew}, {kRtl, &latin}})
+            for (const PointerType type : {PointerType::Mouse, PointerType::Touch}) {
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(*t);
+                CAPTURE(static_cast<int>(type));
+                Rig f(d);
+                f.field(*t);
+                const bool rtl = t == &hebrew;
+                const float x = rtl ? kWidth - 5 * kCell + 1 : 5 * kCell + 1;  // just past five letters
+                f.ptr(PointerAction::Down, x, type);
+                CHECK(f.tf->hasFocus());
+                f.tf->invalidateLayout();  // as a phone's keyboard does when it comes
+                f.ctx.update(0.1);
+                f.ptr(PointerAction::Up, x, type);
+                CHECK(f.tf->caret() == (rtl ? 10u : 5u));
+                CHECK(lineX(f) == Approx(rtl ? kWidth - kLong : 0));
+            }
+    }
+    SUBCASE("a touch that pans on brings the caret into view") {
+        Rig f(kRtl);
+        f.field(latin);
+        f.ptr(PointerAction::Down, 20, PointerType::Touch);
+        CHECK(lineX(f) == Approx(0));
+        SUBCASE("the pan takes it") { f.ptr(PointerAction::Cancel, 20, PointerType::Touch); }
+        SUBCASE("it lifts outside the field") {
+            f.send(PointerAction::Up, {f.box().x + 20, 10}, PointerType::Touch);
+        }
+        CHECK(lineX(f) == Approx(kWidth - kLong));
+    }
+    SUBCASE("a placeholder and dots") {
+        for (const LayoutDirection d : kBoth)
+            for (const Align a : kAligns) {
+                Rig f(d);
+                f.field("");
+                f.tf->setTextAlign(a);
+                f.tf->setPlaceholder(latin);
+                CHECK(f.shown().lo == Approx(0));
+                f.tf->setPlaceholder(bidiText(hebrew));
+                CHECK(f.shown().hi == Approx(kWidth));
+            }
+        Rig f(kRtl);
+        f.field(hebrew);
+        f.tf->setPassword(true);
+        CHECK(f.shown().lo == Approx(0));
+    }
+}
+
+TEST_CASE("text field mirror: a provider without directions rests at the left") {
+    struct OldFont : ByteFont {
+        std::vector<wb::CaretStop> caretStopsFor(std::string_view s, const wb::FontKey&, float, float,
+                                                 const wb::TextOptions&) override {
+            std::vector<wb::CaretStop> out;
+            float x = 0;
+            for (std::size_t i = 0; i < s.size(); x += kCell) {
+                out.push_back({static_cast<std::uint32_t>(i), x});
+                wb::detail::decodeUtf8(s, i);
+            }
+            out.push_back({static_cast<std::uint32_t>(s.size()), x});
+            return out;
+        }
+    };
+    Rig f(kRtl);
+    f.ctx.setFontProvider(std::make_unique<OldFont>());
+    f.field(std::string(40, 'A'));
+    f.click(5 * kCell + 1);
+    CHECK(f.tf->caret() == 10);  // the text shows from its first letter, at the left
+}
+
+TEST_CASE("text field mirror: the caret at the right edge is whole at any scale") {
+    for (const float scale : {1.f, 1.25f, 1.5f, 1.75f, 2.f, 3.f})
+        for (const float width : {180.f, 180.4f, 181.f, 213.7f})
+            for (const char* t : {"", "abc", "ABC"}) {
+                CAPTURE(scale);
+                CAPTURE(width);
+                CAPTURE(t);
+                Rig f(kRtl);
+                f.win.setDpiScale(scale);
+                f.field(t);
+                f.tf->layout().preferred.w = width;
+                f.tf->invalidateLayout();
+                f.tf->focus();
+                f.tf->setSelection(0, 0);
+                if (t[0] == 'a') f.tf->setSelection(3, 3);
+                f.ctx.update(0);
+                const float edge = (f.box().x + f.box().w) * scale;
+                const float wide = std::max(1.f, std::round(scale));
+                int found = 0;
+                for (const Rect& r : f.filled(kInk)) {
+                    if (r.w != wide || r.h < 5) continue;
+                    ++found;
+                    CHECK(r.x + r.w <= edge + 0.02f);
+                    CHECK(r.x + r.w > edge - 1.02f);
+                    CHECK(r.x == std::round(r.x));
+                }
+                CHECK(found == 1);
+            }
+}
+
+TEST_CASE("text field mirror: the direction changes under a selection and a composition") {
+    Rig f(kLtr);
+    f.field("abcd");
+    f.tf->focus();
+    f.tf->setSelection(1, 3);
+    f.ctx.update(0);
+    for (const LayoutDirection d : {kRtl, kLtr, kRtl}) {
+        f.ctx.setLayoutDirection(d);
+        f.ctx.update(0);
+        const auto sel = f.filled(kSel);
+        REQUIRE(sel.size() == 1);
+        CHECK(sel[0].x - f.box().x == Approx(leftOf(Align::Start, d, 4 * kCell) + kCell));
+        // The padding's left is at the start.
+        CHECK(f.box().x - f.tf->bounds().x == Approx(d == kRtl ? 8 : 12));
+    }
+    f.compose("xy");
+    f.ctx.setLayoutDirection(kLtr);
+    f.ctx.update(0);
+    CHECK(f.caretX() == Approx(3 * kCell));
+    CHECK(f.shown().lo == Approx(0));
+}
+
+TEST_CASE("text field mirror: a number field's prefix, fill and number") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        auto& nf = f.put<wb::NumberField>(180, -25.0);
+        nf.setPrefix("Xy").setRange(-100, 200);
+        nf.setStylePatch(wb::StylePatch{.padding = wb::Insets{12, 6, 8, 6}});
+        f.ctx.update(0);
+        f.tf = &nf;
+        const Rect b = nf.bounds();
+        const auto prefix = f.glyphs(kPrefixInk);
+        REQUIRE(prefix.size() == 2);
+        // 12 of padding, two letters, then the built-in 6 before the number.
+        const float at = d == kRtl ? b.x + b.w - 12 - 2 * kCell : b.x + 12;
+        CHECK(prefix.at(0).lo == Approx(at));
+        CHECK(prefix.at(1).hi == Approx(at + 2 * kCell));
+        CHECK(f.box().w == Approx(180 - 12 - 8 - 2 * kCell - 6));
+        CHECK(f.box().x == Approx(d == kRtl ? b.x + 8 : b.x + 12 + 2 * kCell + 6));
+        const auto number = f.glyphs();  // "-25"
+        REQUIRE(number.size() == 3);
+        CHECK(number.at(0).lo < number.at(1).lo);
+        CHECK(number.at(1).lo < number.at(2).lo);
+        if (d == kRtl) CHECK(number.at(2).hi == Approx(f.box().x + f.box().w));
+        else CHECK(number.at(0).lo == Approx(f.box().x));
+        // A quarter of the box, from the start.
+        const auto fill = f.filled(nf.theme().resolve("NumberField", "", {}, "fill").background);
+        REQUIRE(fill.size() == 1);
+        CHECK(fill[0].w == Approx(f.box().w / 4));
+        CHECK(fill[0].x == Approx(d == kRtl ? f.box().x + f.box().w * 0.75f : f.box().x));
+        // To the right is up.
+        for (const float dx : {40.f, -40.f}) {
+            const double was = nf.value();
+            f.send(PointerAction::Down, b.center());
+            f.send(PointerAction::Move, {b.center().x + dx, b.center().y});
+            f.send(PointerAction::Up, {b.center().x + dx, b.center().y});
+            if (dx > 0) CHECK(nf.value() > was);
+            else CHECK(nf.value() < was);
+        }
+        // A hold on the prefix is not the text's.
+        f.ctx.update(1);
+        nf.focus();
+        f.ctx.update(0);
+        nf.setSelection(0, 0);
+        f.send(PointerAction::Down, {at + 4, b.center().y}, PointerType::Touch);
+        f.ctx.update(0.6);
+        f.send(PointerAction::Up, {at + 4, b.center().y}, PointerType::Touch);
+        CHECK(nf.selectedText().empty());
+        CHECK_FALSE(f.bar());
+        // Beside the number, at the field's other end, it is.
+        const float far = d == kRtl ? f.box().x + 4 : f.box().x + f.box().w - 4;
+        f.ctx.update(1);
+        f.send(PointerAction::Down, {far, b.center().y}, PointerType::Touch);
+        f.ctx.update(0.6);
+        f.send(PointerAction::Up, {far, b.center().y}, PointerType::Touch);
+        CHECK(f.bar());
+    }
+}
+
+TEST_CASE("text field mirror: dragging a number's label to the right raises it") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        auto& nf = f.put<wb::NumberField>(180, 5.0);
+        auto& label = f.canvas.add<wb::DragLabel>("Speed", &nf);
+        label.layout().offsets = {40, 20, 0, 0};
+        f.ctx.update(0);
+        const Vec2 at = label.bounds().center();
+        for (const float dx : {30.f, -30.f}) {
+            const double was = nf.value();
+            f.send(PointerAction::Down, at);
+            f.send(PointerAction::Move, {at.x + dx, at.y});
+            f.send(PointerAction::Up, {at.x + dx, at.y});
+            if (dx > 0) CHECK(nf.value() > was);
+            else CHECK(nf.value() < was);
+        }
+    }
+}
+
+TEST_CASE("text field mirror: the arrows of a combo box and a dropdown") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        const std::vector<std::string> items{"Small", "Medium", "Large"};
+        auto& combo = f.put<wb::ComboBox>(180, items, "Medium");
+        auto& drop = f.canvas.add<wb::Dropdown>(items);
+        drop.layout().offsets = {150, 20, 0, 0};
+        drop.layout().preferred.w = 180;
+        drop.setSelected(0);
+        drop.setStylePatch(wb::StylePatch{.padding = wb::Insets{16, 6, 30, 6}});
+        combo.setStylePatch(wb::StylePatch{.padding = wb::Insets{12, 6, 8, 6}});
+        f.ctx.update(0);
+        // The arrows' boxes: the only thing drawn in that colour.
+        const auto arrow = [&](const wb::Widget& w) {
+            Box out{1e6f, -1e6f};
+            const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+            for (const wb::Vertex& v : dl.vertices)
+                if ((v.color & 0xFFFFFFu) == (kArrowInk.packABGR() & 0xFFFFFFu) && w.bounds().contains(v.pos))
+                    out = {std::min(out.lo, v.pos.x), std::max(out.hi, v.pos.x)};
+            REQUIRE(out.hi > out.lo);
+            return (out.lo + out.hi) / 2;
+        };
+        const Rect cb = combo.bounds(), db = drop.bounds();
+        const float room = wb::ComboBox::kArrowWidth;
+        const float comboArrow = d == kRtl ? cb.x + 8 + room / 2 : cb.x + cb.w - 8 - room / 2;
+        CHECK(arrow(combo) == Approx(comboArrow).epsilon(0.002));
+        CHECK(arrow(drop) == Approx(d == kRtl ? db.x + 17 : db.x + db.w - 17).epsilon(0.002));
+        // The dropdown's text starts after its own padding.
+        Box text{1e6f, -1e6f};
+        for (const wb::Vertex& v : f.ctx.paintWindow(f.win).vertices)
+            if (v.uv.x >= ByteFont::kFirst && db.contains(v.pos)) text = {std::min(text.lo, v.pos.x), std::max(text.hi, v.pos.x)};
+        if (d == kRtl) CHECK(text.hi == Approx(db.x + db.w - 16));
+        else CHECK(text.lo == Approx(db.x + 16));
+        // A press on the arrow opens the list, and one at the other side goes to the text.
+        const float y = cb.center().y;
+        const float edge = d == kRtl ? cb.x + 2 : cb.x + cb.w - 2, other = d == kRtl ? cb.x + cb.w - 2 : cb.x + 2;
+        f.send(PointerAction::Move, {edge, y});
+        CHECK(combo.cursor() == wb::PlatformBackend::Cursor::Arrow);
+        f.send(PointerAction::Down, {edge, y});
+        f.send(PointerAction::Up, {edge, y});
+        CHECK(combo.isOpen());
+        CHECK(combo.highlighted() == std::optional<std::size_t>{1});
+        f.key(Key::Down);
+        CHECK(combo.highlighted() == std::optional<std::size_t>{2});
+        f.key(Key::Up);
+        f.key(Key::Enter);
+        CHECK(combo.text() == "Medium");
+        CHECK_FALSE(combo.isOpen());
+        f.send(PointerAction::Move, {other, y});
+        CHECK(combo.cursor() == wb::PlatformBackend::Cursor::IBeam);
+        f.ctx.update(1);
+        f.send(PointerAction::Down, {other, y});
+        f.send(PointerAction::Up, {other, y});
+        CHECK_FALSE(combo.isOpen());
+        CHECK(combo.caret() == (d == kRtl ? 6u : 0u));
+        // A touch hold on the arrow is not the text's.
+        combo.setSelection(0, 0);
+        f.send(PointerAction::Down, {edge, y}, PointerType::Touch);
+        f.ctx.update(0.6);
+        f.send(PointerAction::Up, {edge, y}, PointerType::Touch);
+        CHECK(combo.selectedText().empty());
+        CHECK_FALSE(f.bar());
+    }
+}
+
+TEST_CASE("text field mirror: the edit bar stands over all of a selection in both directions") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        f.field("abcdefgh IJ klmnop");  // "abcdefgh JI klmnop": the ends of "abcdefgh IJ" are at 0 and 9
+        const float x = leftOf(Align::Start, d, 18 * kCell);
+        f.ctx.update(1);
+        f.ptr(PointerAction::Down, x + kCell * 3, PointerType::Touch);
+        f.ctx.update(0.6);
+        f.ptr(PointerAction::Move, x + kCell * 9.8f, PointerType::Touch);
+        f.ptr(PointerAction::Up, x + kCell * 9.8f, PointerType::Touch);
+        REQUIRE(f.tf->selectedText() == bidiText("abcdefgh IJ"));
+        REQUIRE(f.bar());
+        CHECK(std::abs(f.bar()->bounds().center().x - (f.box().x + x + kCell * 5.5f)) < 1);
+    }
+}
+
+TEST_CASE("text field mirror: the edit bar's buttons go from the start") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        f.field("abcd efgh");
+        f.platform.clipboard = "z";
+        int more = 0;
+        auto& menu = f.win.overlay().add<wb::Menu>();
+        menu.addAction("One", [&more] { ++more; });
+        f.tf->setContextMenu(&menu);
+        const float x = leftOf(Align::Start, d, 9 * kCell);
+        const auto hold = [&] {
+            f.tf->setSelection(0, 0);  // no handle in the way
+            f.ctx.update(1);
+            f.ptr(PointerAction::Down, x + kCell * 1.5f, PointerType::Touch);
+            f.ctx.update(0.6);
+            f.ptr(PointerAction::Up, x + kCell * 1.5f, PointerType::Touch);
+            REQUIRE(f.tf->selectedText() == "abcd");
+            REQUIRE(f.bar());
+        };
+        hold();
+        EditBar& bar = *f.bar();
+        REQUIRE(bar.items().size() == 5);
+        for (std::size_t i = 0; i + 1 < 5; ++i) {
+            const Rect a = bar.itemRect(i), b = bar.itemRect(i + 1);
+            if (d == kRtl) CHECK(b.x + b.w + 1 == Approx(a.x));  // the line between is 1 wide
+            else CHECK(a.x + a.w + 1 == Approx(b.x));
+        }
+        std::vector<float> lines, between;
+        for (const Rect& r : f.filled(bar.theme().resolve("EditBar", "", {}, "separator").background))
+            if (r.w == 1) lines.push_back(r.x);
+        for (std::size_t i = 0; i + 1 < 5; ++i)
+            between.push_back(std::min(bar.itemRect(i).x, bar.itemRect(i + 1).x) + bar.itemRect(d == kRtl ? i + 1 : i).w);
+        REQUIRE(lines.size() == between.size());
+        for (std::size_t i = 0; i < lines.size(); ++i) CHECK(lines[i] == Approx(between[i]));
+        const float first = bar.itemRect(0).center().x, last = bar.itemRect(4).center().x;
+        CHECK((d == kRtl) == (first > last));
+        // The second button copies.
+        const auto tap = [&](Vec2 p) {
+            f.send(PointerAction::Down, p, PointerType::Touch);
+            f.send(PointerAction::Up, p, PointerType::Touch);
+        };
+        tap(bar.itemRect(1).center());
+        CHECK(f.platform.clipboard == "abcd");
+        // More opens the menu at the corner where the bar starts.
+        hold();
+        const Rect was = f.bar()->bounds();
+        tap(f.bar()->itemRect(4).center());
+        REQUIRE(menu.isOpen());
+        if (d == kRtl) CHECK(menu.bounds().x + menu.bounds().w == Approx(was.x + was.w));
+        else CHECK(menu.bounds().x == Approx(was.x));
+    }
+}
