@@ -70,8 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"GridView", 8},     {"ItemView", 8},     {"ListView", 8},     {"TreeView", 8},
-    {"ViewItem", 8},
     {"TableBody", 9},    {"TableHeader", 9},  {"TableView", 9},
     {"TabBar", 10},      {"TabView", 10},     {"ToolButton", 10},  {"Toolbar", 10},
     {"ToolbarOverflow", 10},
@@ -995,4 +993,231 @@ MIRROR_CASE(choices, "a combo box and a dropdown, with their lists", "ComboBox",
     s.key(wb::Key::F4);
     s.press({combo.bounds().x + 40, combo.bounds().y + combo.bounds().h + 20});
     s.same("another", state());
+}
+
+// --- lists, grids and trees ---
+
+namespace {
+
+// Rows with an icon in every other one, whose texts have different lengths.
+struct NamedRows : wb::StringListModel {
+    using StringListModel::StringListModel;
+    std::optional<wb::Icon> icon(std::size_t row, std::size_t) const override {
+        if (row % 2) return std::nullopt;
+        return wb::Icon{.texture = wb::TextureId{77}, .size = {16, 16}, .monochrome = false};
+    }
+};
+
+// Uneven padding for the rows, and the views' own.
+void unevenRows(Stage& s) {
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    for (const char* row : {"ListRow", "TreeRow", "GridCell"}) theme->rule({row}, {.padding = wb::Insets{18, 2, 6, 4}});
+    theme->rule({"GridView"}, {.padding = wb::Insets{20, 8, 6, 10}});
+    s.ctx.setTheme(theme);
+}
+
+std::string dropText(const std::optional<wb::DropPosition>& p) {
+    if (!p) return "none";
+    return std::to_string(static_cast<int>(p->kind)) + "/" + std::to_string(p->parent) + "/" + std::to_string(p->index);
+}
+
+template <class View>
+std::string viewState(const View& v) {
+    std::string out = "current " + (v.current() ? std::to_string(*v.current()) : std::string("none")) + ", selected";
+    for (const auto& r : v.selection().ranges()) out += " " + std::to_string(r.first) + "-" + std::to_string(r.last);
+    return out + ", at " + std::to_string(v.scrollOffset().x) + "," + std::to_string(v.scrollOffset().y);
+}
+
+}  // namespace
+
+MIRROR_CASE(list, "a list, its editor and a drag over it", "ListView", "ListRow") {
+    unevenRows(s);
+    const std::string wide = "a text that is much too wide for the row it stands in";
+    auto& list = s.col.add<wb::ListView>();
+    list.setModel(std::make_shared<NamedRows>(std::vector<std::string>{
+        "one", "the second", wide, "4", "\xD7\x90\xD7\x91\xD7\x92", "sixth", "seven", "eight", "nine", "ten"}));
+    list.layout().preferred = wb::Size{260, 144};
+    list.layout().crossAlign = wb::Align::Start;
+    list.setRowHeight(24).setSelectionMode(wb::SelectionMode::Multi).setEditable(true).setDragEnabled(true).setDropEnabled(true);
+    s.frame();
+    s.check("at rest");
+    const auto state = [&] { return viewState(list); };
+    const auto row = [&](std::size_t i) { return list.itemRect(i); };
+    s.probe("the rows", {{row(1).x + 30, row(1).center().y}, {row(3).x + 200, row(3).center().y}}, state);
+    list.setScrollOffset({});
+    list.focus();
+    s.key(wb::Key::Down);
+    s.check("a current row");
+    s.press({row(0).x + 40, row(0).center().y});
+    REQUIRE(list.beginEdit(1));
+    s.check("an editor");
+    s.key(wb::Key::Escape);
+    s.pointer(wb::PointerAction::Down, {row(0).x + 40, row(0).center().y});
+    s.pointer(wb::PointerAction::Move, {row(0).x + 40, row(0).center().y + 8});
+    s.pointer(wb::PointerAction::Move, {row(0).x + 50, row(3).y + 3});
+    REQUIRE(list.dropIndicator());
+    s.same("where it drops", dropText(list.dropIndicator()));
+    s.check("a drag");
+    s.key(wb::Key::Escape);
+    s.pointer(wb::PointerAction::Up, {row(0).x + 50, row(3).y + 3});
+}
+
+MIRROR_CASE(richList, "a list whose rows hold a check box, a text and an end text", "ListView", "ListRow") {
+    unevenRows(s);
+    auto& list = s.col.add<wb::ListView>();
+    std::vector<bool> done(4);
+    list.setDelegate({.create = [](wb::ViewItem& item) -> wb::Widget& {
+                          auto& row = item.add<wb::Row>().setSpacing(6);
+                          row.add<wb::Checkbox>("");
+                          row.add<wb::Label>("").layout().stretch = 1;
+                          row.add<wb::Label>("");
+                          return row;
+                      },
+                      .bind = [&](wb::ViewItem& item, wb::Widget& c) {
+                          const std::size_t i = item.index();
+                          auto& box = static_cast<wb::Checkbox&>(*c.children()[0]);
+                          box.setChecked(done[i]);
+                          static_cast<wb::Label&>(*c.children()[1]).setText(item.text());
+                          static_cast<wb::Label&>(*c.children()[2]).setText(std::to_string(i * 900) + " KB");
+                      }});
+    list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"one", "the second", "3", "fourth"}));
+    list.layout().preferred = wb::Size{300, 160};
+    list.layout().crossAlign = wb::Align::Start;
+    list.setRowSizing(wb::RowSizing::Measured);
+    s.frame();
+    s.check("at rest");
+    const auto state = [&] {
+        const auto* item = list.itemAt(1);
+        return viewState(list) + (static_cast<wb::Checkbox&>(*item->content()->children()[0]).checked() ? " done" : " to do");
+    };
+    s.probe("a check box and the row beside it", {list.itemAt(1)->content()->children()[0]->bounds().center(),
+                                                  {list.itemRect(1).x + 200, list.itemRect(1).center().y}}, state);
+    // A tick is no reflection of itself (see the check boxes' scenario).
+    static_cast<wb::Checkbox&>(*list.itemAt(1)->content()->children()[0]).setChecked(false);
+    s.check("a selected row");
+}
+
+MIRROR_CASE(cells, "a row of cells, and an editor in one", "ListView", "ListRow") {
+    // Cells as a table's rows have them.
+    struct Cells : wb::ListView {
+        void fill() {
+            for (std::size_t i = 0; i < count(); ++i) {
+                const std::string n = std::to_string(i);
+                const wb::Icon icon{.texture = wb::TextureId{77}, .size = {16, 16}, .monochrome = false};
+                std::vector<wb::ViewItem::Cell> cells(3);
+                cells[0].text = "name " + n, cells[0].icon = icon, cells[0].w = 110;
+                cells[1].text = "mid " + n, cells[1].x = 110, cells[1].w = 90, cells[1].align = wb::Align::Center;
+                cells[2].text = "9" + n, cells[2].x = 200, cells[2].w = 80, cells[2].align = wb::Align::End;
+                showCells(*itemAt(i), cells);
+            }
+        }
+        std::optional<std::pair<float, float>> editorSpan(std::size_t) const override { return std::pair{110.f, 90.f}; }
+    };
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"ListRow"}, {.padding = wb::Insets{18, 2, 6, 4}});
+    theme->rule({"TextField", "item-editor"}, {.padding = wb::Insets{14, 2, 4, 2}});
+    s.ctx.setTheme(theme);
+    auto& list = s.col.add<Cells>();
+    list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"one", "two", "three"}));
+    list.layout().preferred = wb::Size{300, 80};
+    list.layout().crossAlign = wb::Align::Start;
+    list.setRowHeight(24).setEditable(true);
+    s.frame();
+    list.fill();
+    s.check("at rest");
+    REQUIRE(list.beginEdit(1));
+    s.check("an editor in the middle cell");
+    s.key(wb::Key::Escape);
+}
+
+MIRROR_CASE(grid, "a grid, its marquee and a drop between cells", "GridView") {
+    unevenRows(s);
+    auto& grid = s.col.add<wb::GridView>();
+    std::vector<std::string> names;
+    for (int i = 0; i < 14; ++i) names.push_back("cell " + std::to_string(i));
+    names[1] = "a caption too wide for its cell";
+    grid.setModel(std::make_shared<NamedRows>(names));
+    grid.layout().preferred = wb::Size{380, 270};
+    grid.layout().crossAlign = wb::Align::Start;
+    grid.setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true).setDropEnabled(true).setEditable(true);
+    s.frame();
+    REQUIRE(grid.columns() == 3);
+    s.check("at rest");
+    const auto state = [&] { return viewState(grid); };
+    s.probe("the cells and the gap", {grid.itemRect(1).center(), {grid.itemRect(1).x - 4, grid.itemRect(1).y + 20}}, state);
+    s.key(wb::Key::Right);
+    s.same("the next cell", state());
+    s.pad(wb::GamepadButton::DPadRight);
+    s.same("and the next", state());
+    s.check("a current cell");
+    grid.setScrollOffset({});
+    s.frame();
+    const wb::Vec2 beside{grid.itemRect(2).x + 104, grid.itemRect(2).y + 10};
+    s.pointer(wb::PointerAction::Down, beside);
+    s.pointer(wb::PointerAction::Move, grid.itemRect(1).center());
+    REQUIRE(grid.marquee());
+    s.same("what the marquee takes", state());
+    s.check("a marquee");
+    s.pointer(wb::PointerAction::Up, grid.itemRect(1).center());
+    REQUIRE(grid.beginEdit(0));
+    s.check("an editor");
+    s.key(wb::Key::Escape);
+    s.press(grid.itemRect(3).center());
+    s.pointer(wb::PointerAction::Down, grid.itemRect(3).center());
+    s.pointer(wb::PointerAction::Move, grid.itemRect(3).center() + Vec2{0, 8});
+    const wb::Vec2 between{grid.itemRect(1).x + 6, grid.itemRect(1).center().y};
+    s.pointer(wb::PointerAction::Move, between);
+    REQUIRE(grid.dropIndicator());
+    s.same("where it drops", dropText(grid.dropIndicator()));
+    s.check("a drop between two cells");
+    s.key(wb::Key::Escape);
+    s.pointer(wb::PointerAction::Up, between);
+}
+
+MIRROR_CASE(tree, "a tree, its arrows and a drop in it", "TreeView") {
+    unevenRows(s);
+    auto store = std::make_shared<wb::TreeStore>();
+    const wb::ItemKey a = store->add(wb::kRootItem, "first");
+    const wb::ItemKey b = store->add(a, "a child");
+    store->add(b, "deep");
+    store->add(a, "another child");
+    const wb::ItemKey c = store->add(wb::kRootItem, "closed");
+    store->add(c, "hidden");
+    store->add(wb::kRootItem, "last");
+    auto& tree = s.col.add<wb::TreeView>();
+    tree.setModel(store);
+    tree.layout().preferred = wb::Size{280, 200};
+    tree.layout().crossAlign = wb::Align::Start;
+    tree.setRowHeight(24).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true).setDropEnabled(true).setEditable(true);
+    tree.expand(a);
+    tree.expand(b);
+    s.frame();
+    s.check("at rest");
+    const auto state = [&] { return viewState(tree) + (tree.isExpanded(c) ? " open" : " closed"); };
+    s.probe("an arrow", {{tree.itemRect(4).x + 18 + 6, tree.itemRect(4).center().y}}, state);
+    tree.collapse(c);
+    tree.focus();
+    tree.setCurrent(c);
+    for (int i = 0; i < 3; ++i) {
+        s.key(wb::Key::Right);
+        s.same("Right, " + std::to_string(i), state());
+    }
+    for (int i = 0; i < 2; ++i) {
+        s.pad(wb::GamepadButton::DPadLeft);
+        s.same("the D-pad's left, " + std::to_string(i), state());
+    }
+    REQUIRE(tree.beginEdit(b));
+    s.check("an editor");
+    s.key(wb::Key::Escape);
+    s.press(tree.itemRect(0).center());
+    const wb::Vec2 last = tree.itemRect(tree.count() - 1).center();
+    s.press(last);
+    s.pointer(wb::PointerAction::Down, last);
+    s.pointer(wb::PointerAction::Move, last + Vec2{0, -8});
+    s.pointer(wb::PointerAction::Move, {last.x, tree.itemRect(2).y + 3});
+    REQUIRE(tree.dropIndicator());
+    s.same("where it drops", dropText(tree.dropIndicator()));
+    s.check("a drop two levels in");
+    s.key(wb::Key::Escape);
+    s.pointer(wb::PointerAction::Up, last);
 }

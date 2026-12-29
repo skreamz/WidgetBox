@@ -12,6 +12,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -803,51 +804,89 @@ TEST_CASE("scroll mirror: scroll areas of two directions, one in the other") {
 
 // --- the views that place their own content ---
 
-TEST_CASE("scroll mirror: views that place their own content run right to left") {
+TEST_CASE("scroll mirror: lists, grids and trees scroll their rows from the right") {
     struct Model : wb::ListModel {
         std::size_t rowCount() const override { return 200; }
         std::string text(std::size_t row, std::size_t) const override { return "Row " + std::to_string(row); }
     };
-    wb::Context ctx;
-    auto& win = ctx.createWindow({.size{300, 200}});
-    ctx.setLayoutDirection(kRtl);
-    const auto model = std::make_shared<Model>();
-    const auto run = [&](ScrollArea& view) {
+    // Rows wider than the view.
+    struct WideList : wb::ListView {
+        wb::Size contentExtent(wb::Size v) const override { return {std::max(v.w, 500.f), ListView::contentExtent(v).h}; }
+    };
+    const auto run = [](auto kind, const auto& setModel, bool wide) {
+        using View = typename decltype(kind)::type;
+        CAPTURE(wide);
+        wb::Context ctx;
+        auto& win = ctx.createWindow({.size{300, 200}});
+        ctx.setLayoutDirection(kRtl);
+        auto& view = win.root().add<View>();
+        view.setDirections(wide, true);
+        setModel(view);
         for (const ScrollbarGutter g : {ScrollbarGutter::Overlay, ScrollbarGutter::Auto, ScrollbarGutter::StableBothEdges}) {
+            CAPTURE(static_cast<int>(g));
             view.setScrollbarGutter(g);
+            view.setScrollOffset({});
             ctx.update(0);
-            view.focus();
-            for (const Vec2 d : {Vec2{-1, -2}, Vec2{1, 0}, Vec2{-3, 1}}) {
-                ctx.queueEvent(win.id(), wb::ScrollEvent{{150, 100}, d});
+            const auto right = [&] { return view.itemRect(0).x + view.itemRect(0).w; };
+            const auto bound = [&] {  // the widgets stand where the view says
+                std::size_t n = 0;
+                for (std::size_t i = 0; i < view.count(); ++i)
+                    if (const wb::ViewItem* item = view.itemAt(i)) {
+                        CHECK(near(item->bounds(), view.itemRect(i)));
+                        ++n;
+                    }
+                CHECK(n > 0);
+            };
+            const float rest = right();
+            const Rect v = view.contentViewport();
+            CHECK(v.x == (g == ScrollbarGutter::Overlay ? 0.f : ScrollArea::kGutterSize));  // the bar is at the left
+            if (!std::is_same_v<View, wb::GridView>) CHECK(rest == doctest::Approx(v.x + v.w));
+            else CHECK(rest < v.x + v.w);  // the padding
+            CHECK(rest > v.x + v.w - 30);
+            // The wheel towards the left shows what the rows have there.
+            ctx.queueEvent(win.id(), wb::ScrollEvent{{150, 100}, {-1, -2}});
+            ctx.update(kFrame);
+            ctx.update(1);
+            ctx.update(1);
+            CHECK((view.scrollOffset().x > 0) == wide);
+            CHECK(view.scrollOffset().y > 0);
+            CHECK(right() == doctest::Approx(rest + view.scrollOffset().x));
+            bound();
+            // A finger takes the rows with it.
+            view.setScrollOffset({});
+            ctx.update(kFrame);
+            for (const auto& [a, x] : {std::pair{PointerAction::Down, 100.f}, std::pair{PointerAction::Move, 130.f},
+                                       std::pair{PointerAction::Move, 170.f}}) {
+                ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {x, 150}, 0, 1});
                 ctx.update(kFrame);
             }
-            for (const Key k : {Key::Left, Key::Down, Key::Right, Key::PageDown, Key::End, Key::Home}) {
-                ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, {}});
-                ctx.update(kFrame);
-            }
-            for (const auto& [a, x] : {std::pair{PointerAction::Down, 150.f}, std::pair{PointerAction::Move, 190.f},
-                                       std::pair{PointerAction::Move, 120.f}, std::pair{PointerAction::Up, 120.f}}) {
-                ctx.queueEvent(win.id(), wb::PointerEvent{a, PointerType::Touch, {x, x}, 0, 1});
-                ctx.update(kFrame);
-            }
-            ctx.paintWindow(win);
+            CHECK((view.scrollOffset().x > 20) == wide);
+            CHECK(right() == doctest::Approx(rest + view.scrollOffset().x));
+            bound();
+            ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Touch, {170, 150}, 0, 1});
+            ctx.update(kFrame);
+            ctx.update(2);
+            // Turned to the other direction and back.
+            const float x = view.scrollOffset().x, now = right();
             ctx.setLayoutDirection(kLtr);
             ctx.update(kFrame);
+            CHECK(view.scrollOffset().x == x);
+            CHECK(view.itemRect(0).x == doctest::Approx(300 - now));
+            bound();
             ctx.setLayoutDirection(kRtl);
             ctx.update(kFrame);
+            CHECK(right() == doctest::Approx(now));
+            bound();
             ctx.paintWindow(win);
         }
-        view.remove(wb::Transition::Immediate);
-        ctx.update(0);
     };
-    auto& list = win.root().add<wb::ListView>();
-    list.setDirections(true, true);
-    list.setModel(model);
-    run(list);
-    auto& grid = win.root().add<wb::GridView>();
-    grid.setModel(model);
-    run(grid);
-    CHECK(ctx.windows().size() == 1);
+    const auto rows = std::make_shared<Model>();
+    const auto items = std::make_shared<wb::TreeStore>();
+    for (int i = 0; i < 100; ++i) items->add(wb::kRootItem, "Item " + std::to_string(i));
+    run(std::type_identity<wb::ListView>{}, [&](wb::ListView& v) { v.setModel(rows); }, false);
+    run(std::type_identity<WideList>{}, [&](wb::ListView& v) { v.setModel(rows); }, true);
+    run(std::type_identity<wb::GridView>{}, [&](wb::GridView& v) { v.setModel(rows); }, false);
+    run(std::type_identity<wb::TreeView>{}, [&](wb::TreeView& v) { v.setModel(items); }, false);
 }
 
 TEST_CASE("scroll mirror: an editor scrolls from the right") {

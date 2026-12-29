@@ -464,46 +464,54 @@ TEST_CASE("popup mirror: a submenu's arrow points to the side it opens on") {
 }
 
 TEST_CASE("popup mirror: a picture for the arrow is turned, and one for the tick is not") {
-    for (const LayoutDirection d : kBoth) {
-        CAPTURE(static_cast<int>(d));
-        Menus m(d);
-        auto& grid = m.ctx.commands().add("grid", "Grid");
-        grid.setCheckable(true).setChecked(true);
-        auto& ticked = m.one.addCommand(grid);
-        const auto mark = [](unsigned texture) {
-            wb::NineSlice n;
-            n.texture = wb::TextureId{texture};
-            n.textureSize = {8, 8};
-            return wb::PartSkin{.mark = n};
-        };
-        wb::MenuItem& item = *itemsOf(m.one)[0];
-        item.setSkin("arrow", {}, mark(71));
-        ticked.setSkin("check", {}, mark(72));
-        m.one.showBelow(m.anchor);
-        m.ctx.update(1);
-        // Which edge of the picture is at the left, and where the picture stands.
-        const auto drawn = [&](unsigned texture) {
-            const wb::DrawList& dl = m.ctx.paintWindow(m.win);
-            std::pair<const wb::Vertex*, const wb::Vertex*> ends{nullptr, nullptr};
-            for (const wb::DrawCmd& c : dl.commands) {
-                if (c.texture != wb::TextureId{texture}) continue;
-                for (std::uint32_t i = c.indexOffset; i < c.indexOffset + c.indexCount; ++i) {
-                    const wb::Vertex& v = dl.vertices[dl.indices[i]];
-                    if (!ends.first || v.pos.x < ends.first->pos.x) ends.first = &v;
-                    if (!ends.second || v.pos.x > ends.second->pos.x) ends.second = &v;
+    for (const float scale : {1.f, 1.25f, 1.5f, 1.75f}) {
+        for (const LayoutDirection d : kBoth) {
+            CAPTURE(scale);
+            CAPTURE(static_cast<int>(d));
+            Menus m(d);
+            m.ctx.setUserScale(scale);
+            auto& grid = m.ctx.commands().add("grid", "Grid");
+            grid.setCheckable(true).setChecked(true);
+            auto& ticked = m.one.addCommand(grid);
+            const auto mark = [](unsigned texture) {
+                wb::NineSlice n;
+                n.texture = wb::TextureId{texture};
+                n.textureSize = {8, 8};
+                return wb::PartSkin{.mark = n};
+            };
+            wb::MenuItem& item = *itemsOf(m.one)[0];
+            item.setSkin("arrow", {}, mark(71));
+            ticked.setSkin("check", {}, mark(72));
+            m.one.showBelow(m.anchor);
+            m.ctx.update(1);
+            // Which edge of the picture is at the left, and where the picture stands.
+            const auto drawn = [&](unsigned texture) {
+                const wb::DrawList& dl = m.ctx.paintWindow(m.win);
+                std::pair<const wb::Vertex*, const wb::Vertex*> ends{nullptr, nullptr};
+                for (const wb::DrawCmd& c : dl.commands) {
+                    if (c.texture != wb::TextureId{texture}) continue;
+                    for (std::uint32_t i = c.indexOffset; i < c.indexOffset + c.indexCount; ++i) {
+                        const wb::Vertex& v = dl.vertices[dl.indices[i]];
+                        if (!ends.first || v.pos.x < ends.first->pos.x) ends.first = &v;
+                        if (!ends.second || v.pos.x > ends.second->pos.x) ends.second = &v;
+                    }
                 }
+                REQUIRE(ends.first);
+                return std::pair{*ends.first, *ends.second};
+            };
+            const auto [left, right] = drawn(71);
+            CHECK((left.uv.x < right.uv.x) == (d == kLtr));
+            const Rect b = item.bounds();
+            const float pad = item.style().padding.right;
+            const float middle = d == kLtr ? b.x + b.w - pad - 6 : b.x + pad + 6;
+            for (const wb::Vertex& v : {left, right}) {
+                CHECK(std::abs(v.pos.x - std::round(v.pos.x)) < 0.001f);
+                CHECK(std::abs(v.pos.y - std::round(v.pos.y)) < 0.001f);
             }
-            REQUIRE(ends.first);
-            return std::pair{*ends.first, *ends.second};
-        };
-        const auto [left, right] = drawn(71);
-        CHECK((left.uv.x < right.uv.x) == (d == kLtr));
-        const Rect b = item.bounds();
-        const float pad = item.style().padding.right;
-        const float middle = d == kLtr ? b.x + b.w - pad - 6 : b.x + pad + 6;
-        CHECK(std::abs((left.pos.x + right.pos.x) * 0.5f - middle) <= 0.5f);  // drawn on whole pixels
-        const auto [tickLeft, tickRight] = drawn(72);
-        CHECK(tickLeft.uv.x < tickRight.uv.x);
+            CHECK(std::abs((left.pos.x + right.pos.x) * 0.5f - middle * scale) <= 0.51f);  // drawn on whole pixels
+            const auto [tickLeft, tickRight] = drawn(72);
+            CHECK(tickLeft.uv.x < tickRight.uv.x);
+        }
     }
 }
 

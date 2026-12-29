@@ -32,9 +32,10 @@ class Context;
 /// cellBox() is the cell size in use. Keys are the cell indices (they shift on insert,
 /// remove and move, as a ListView's).
 /// typeName "GridView", Role::GridView, cells "GridCell" (ViewItem::Layout::Tile: the icon
-/// fitted in the top square, the text centred and elided below), parts "thumb" (ScrollArea's),
-/// "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view keeps its model
-/// alive. Drops on cells are on by default (setDropOnItems).
+/// fitted in the top square, the text centred and elided below). In a right-to-left layout the first
+/// cell is at the right, with the room left over by the last column at the left. Parts "thumb"
+/// (ScrollArea's), "marquee", "dropIndicator" (ItemView's) and "track" (ScrollArea's). The view
+/// keeps its model alive. Drops on cells are on by default (setDropOnItems).
 ///
 /// Only the grid rows meeting the viewport are materialised, plus ItemView::kOverscan cells on
 /// each side. A change of the column count (a resize, setCellSize, setCellSpacing, the padding)
@@ -42,7 +43,8 @@ class Context;
 /// code other than the minimum-width function and the height function).
 ///
 /// Keys (while the view has focus; ItemView's modifiers: Shift extends from the anchor, Primary
-/// moves the current cell only, Multi): Left/Right move by one cell, Up/Down by a grid row,
+/// moves the current cell only, Multi): Left/Right move by one cell the way they point (right to
+/// left Left goes to the next cell), Up/Down by a grid row,
 /// PageUp/PageDown by the grid rows that fit whole in the viewport (at least one), all keeping
 /// the column (a move into a partial last row that has no cell in that column goes to the last
 /// cell; at the first or last row they stay); Home/End go to the first and last cell; the
@@ -250,8 +252,11 @@ protected:
     /// ScrollArea's scrollbars and ItemView's drop indicator first, then the marquee.
     void paintOverChildren(Painter& p) override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    /// ItemView's, and after a change of the layout's direction selects again what a held marquee touches.
+    void afterLayout() override;
     /// Cells: the left and right quarters (halves without drops on items) before and after a
-    /// cell, a line in the spacing between them; a place after the last cell is the end.
+    /// cell, or right to left after and before it, a line in the spacing between them; a place after
+    /// the last cell is the end.
     std::optional<DropPlace> dropPlaceAt(Vec2 point) const override;
     /// Ends a marquee of the dragging pointer.
     void itemDragStarted(const PointerEvent& p) override;
@@ -263,10 +268,11 @@ private:
     struct Marquee {
         PointerType type;
         std::uint64_t pointerId;
-        Vec2 start;  ///< content units (from the content box's top-left)
+        Vec2 start;  ///< content units (toContent)
         Vec2 pos;    ///< the pointer, window layout units
         ItemSelection base;  ///< kept under the marquee (Primary at the press), else empty
         ItemSelection before;  ///< the selection at the press, restored by Escape
+        bool fromRight;  ///< the layout's direction when the cells were last selected
     };
     /// The column count for a content width.
     std::size_t columnsFor(float width) const;
@@ -275,8 +281,10 @@ private:
     Size cellFor(float width) const;
     /// The grid-row stride of the cell size in use as of the last layout.
     float stride() const { return cellBox().h + gap_; }
-    /// The content box's top-left in window units at the current offset.
-    Vec2 contentOrigin() const;
+    /// A window point in content units at the current offset: down from the content box's top, and
+    /// across from the side where the cells start. toWindow is its way back.
+    Vec2 toContent(Vec2 p) const;
+    Vec2 toWindow(Vec2 p) const;
     bool handleMarquee(const PointerEvent& p);
     /// Escape while the marquee's pointer is held: cancels it (user code: selectionChanged).
     bool cancelPointerGesture() override;
