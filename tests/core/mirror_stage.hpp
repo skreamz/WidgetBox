@@ -16,7 +16,8 @@
 //   text before the check(), with Stage::keepsStart("the text"). Then what is left of it must be reflected
 //   as ever, and the whole of it must stand to that as it does left to right.
 //   What a widget named by Stage::keepsInside() draws is another one (a colour area, which is a scale of its
-//   own): the widget is reflected, and what it draws stands in it as it does left to right.
+//   own): the widget is reflected, and what it draws stands in it as it does left to right. What is drawn
+//   around it is reflected as ever.
 //
 // Not compared, so a widget that has one of these needs a test of its own:
 // - the shape in a box: which way an arrow points, a tick mark, which corners are round;
@@ -495,8 +496,12 @@ public:
     // `utf8` is a single text too wide for its own box, which shows its paragraph's start in both layouts.
     // To be called before the check() that shows it cut; a text that no check() shows cut is a fault.
     void keepsStart(std::string_view utf8) { keepsStart_.try_emplace("the text \"" + std::string(utf8) + "\"", false); }
-    // `w` draws the same in both layouts, wherever it stands: a scale that is not turned.
-    void keepsInside(const Widget& w) { keepsInside_.insert(w.serial()); }
+    // `w` draws the same in both layouts, wherever it stands: a scale that is not turned. What its parent
+    // draws around it is not meant: only what lies wholly in w, or up to kInsideMargin past it.
+    // One that draws nothing at any check() is a fault.
+    void keepsInside(const Widget& w) {
+        keepsInside_.try_emplace(w.serial(), Inside{std::string(w.typeName()) + " (" + pathOf(w) + ")", false});
+    }
     // The scenario's own state is the same now in both plays (a value, a selection, an offset; not
     // a place in the window).
     void same(std::string_view name, std::string state) {
@@ -523,6 +528,9 @@ public:
         for (const auto& [name, cut] : keepsStart_)
             if (!cut && !rtl())
                 play_.faults.push_back("keepsStart(): " + name + " is cut at the side at no check(): take it out");
+        for (const auto& [serial, inside] : keepsInside_)
+            if (!inside.drawn && !rtl())
+                play_.faults.push_back("keepsInside(): " + inside.name + " draws nothing at any check(): take it out");
     }
 
 private:
@@ -641,7 +649,15 @@ private:
             const Widget* on = innermost(w.overlay(), i.rect.center());
             if (!on || on == &w.overlay()) on = innermost(w.root(), i.rect.center());
             i.where = on ? nameOf(*on, spoken) : std::string("the window");
-            if (on && keepsInside_.contains(on->serial())) i.inside = on->mapRectToWindow(on->bounds());
+            if (!on) continue;
+            const auto it = keepsInside_.find(on->serial());
+            if (it == keepsInside_.end()) continue;
+            const Rect box = on->mapRectToWindow(on->bounds()), whole = i.whole.value_or(i.rect);
+            if (whole.x < box.x - kInsideMargin || whole.y < box.y - kInsideMargin ||
+                whole.x + whole.w > box.x + box.w + kInsideMargin || whole.y + whole.h > box.y + box.h + kInsideMargin)
+                continue;  // drawn around it
+            i.inside = box;
+            it->second.drawn = true;
         }
         return shot;
     }
@@ -649,7 +665,12 @@ private:
     Play& play_;
     const Play* ltr_;
     WindowId target_ = win.id();
-    std::set<std::uint64_t> keepsInside_;     // widgets, by their serial
+    static constexpr float kInsideMargin = 6;  // a thumb's shadow on a colour strip reaches 5.5
+    struct Inside {
+        std::string name;
+        bool drawn = false;  // something of it, at a check()
+    };
+    std::map<std::uint64_t, Inside> keepsInside_;  // widgets, by their serial
     std::map<std::string, bool> keepsStart_;  // the texts as Item::what names them, and whether one was cut
 };
 

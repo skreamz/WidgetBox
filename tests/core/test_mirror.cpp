@@ -365,6 +365,51 @@ TEST_CASE("mirror: what a widget with a scale of its own draws is another except
     CHECK(faults(false, false) == 2);
     CHECK(faults(false, true) == 0);
     CHECK(faults(true, true) == 2);
+
+    // It excuses what the widget draws, not what its parent draws around it: a frame that reaches 14 before
+    // the widget and 6 after it, so that the frame's middle lies on the widget.
+    struct Framed : wb::Widget {
+        bool turns = true;
+        std::string_view typeName() const override { return "Framed"; }
+        WB_TEST_NOINLINE wb::Size measure(wb::Size) override { return {60, 20}; }
+        WB_TEST_NOINLINE void arrange(Rect r) override {
+            Widget::arrange(r);
+            for (const auto& c : children()) c->arrangeCached(mirrored({r.x + 14, r.y, 40, 20}));
+        }
+        WB_TEST_NOINLINE void paint(wb::Painter& p) override {
+            const Rect frame = bounds();
+            const Rect inner = children()[0]->bounds();
+            const Rect at{inner.x - 14, frame.y, 60, frame.h};
+            p.fillRect(turns ? frame : at, Color{90, 90, 90, 255});
+        }
+    };
+    const auto framed = [](bool frameTurns) {
+        return wb::test::mirror::play([=](Stage& s) {
+                   auto& frame = s.col.add<wb::Row>().add<Framed>();
+                   frame.turns = frameTurns;
+                   s.keepsInside(frame.add<Scale>());
+                   s.check("shown");
+               }).faults;
+    };
+    CHECK(framed(true).empty());
+    const std::vector<std::string> got = framed(false);
+    REQUIRE(got.size() == 1);
+    CHECK(anyHas(got, "a shape on "));
+
+    // It must be needed: a named widget that no check() shows is a fault.
+    const auto hidden = [](bool shown) {
+        return wb::test::mirror::play([=](Stage& s) {
+                   auto& row = s.col.add<wb::Row>();
+                   row.add<Scale>().turns = true;
+                   auto& scale = row.add<Scale>();
+                   scale.setVisible(shown, wb::Transition::Immediate);
+                   s.keepsInside(scale);
+                   s.check("shown");
+               }).faults;
+    };
+    CHECK(hidden(true).empty());
+    CHECK(hidden(false) == std::vector<std::string>{
+                               "keepsInside(): Scale (Column[0] > Row[0] > Scale[1]) draws nothing at any check(): take it out"});
 }
 
 TEST_CASE("mirror: the comparison reports a scenario that tests nothing") {
