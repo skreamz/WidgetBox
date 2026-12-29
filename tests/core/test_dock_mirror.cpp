@@ -101,6 +101,7 @@ struct Options {
     float scale = 1;
     bool osWindows = false;  // with positions, moves, previews and raising
     bool uneven = false;     // a theme with uneven padding and borders, and a dock that is not in the middle
+    bool sidebar = false;    // 300 wide, before the dock
 };
 
 // A window with a header above a dock: scene | inspector (Right 0.25), console below scene (Bottom 0.3),
@@ -158,7 +159,15 @@ struct World {
         auto& header = col.add<wb::Label>("Header");
         header.layout().preferred = Size{100, 40};
         if (o.uneven) col.setPadding(Insets{21, 3, 6, 5});
-        auto& d = col.add<DockSpace>();
+        if (!o.sidebar) {
+            auto& d = col.add<DockSpace>();
+            d.layout().stretch = 1;
+            return d;
+        }
+        auto& row = col.add<wb::Row>();
+        row.layout().stretch = 1;
+        row.add<wb::Label>("Sidebar").layout().preferred = Size{300, 100};
+        auto& d = row.add<DockSpace>();
         d.layout().stretch = 1;
         return d;
     }
@@ -1102,6 +1111,97 @@ TEST_CASE("dock mirror: a panel removed as the layout turns under a dragged one"
         w.pointer(PointerAction::Move, p);
         CHECK(markers == std::vector<Rect>(o->markers().begin(), o->markers().end()));
         w.pointer(PointerAction::Up, p);
+        w.checkNoneLost();
+    }
+}
+
+TEST_CASE("dock mirror: a window that turns around a dock with a direction of its own") {
+    enum class Turn { Window, Container, Both };
+    for (const LayoutDirection d : kBoth)
+        for (const Turn turn : {Turn::Window, Turn::Container, Turn::Both})
+            for (const bool frame : {false, true})
+                for (const bool drop : {false, true}) {
+                    CAPTURE(static_cast<int>(d));
+                    CAPTURE(static_cast<int>(turn));
+                    CAPTURE(frame);
+                    World w({.direction = d, .uneven = true, .sidebar = turn != Turn::Both});
+                    // Both: the window turns, and the dock is set to go on as before.
+                    if (turn != Turn::Both) w.space.setLayoutDirection(d);
+                    w.ctx.update(0);
+                    DockPanel& held = *w.assets;
+                    if (frame) {
+                        w.floatAt(held, {420, 420, 260, 200});
+                        w.ctx.update(1);
+                        w.pointer(PointerAction::Down, w.stripPoint(stackOf(held)));
+                    } else {
+                        w.lift(held);
+                    }
+                    // On the marker for a side of the scene.
+                    const Vec2 mid = content(stackOf(*w.scene)).center();
+                    w.pointer(PointerAction::Move, mid);
+                    w.pointer(PointerAction::Move, mid - Vec2{40, 0});
+                    const Vec2 at = mid - Vec2{40, 0};
+                    const auto* o = dropOverlay(w.win);
+                    REQUIRE(o != nullptr);
+                    REQUIRE(o->hot());
+                    const Rect was = w.space.bounds();
+                    if (turn == Turn::Container) w.col.setLayoutDirection(opposite(d));
+                    else w.ctx.setLayoutDirection(opposite(d));
+                    if (turn == Turn::Both) w.space.setLayoutDirection(d);
+                    w.ctx.update(0);
+                    REQUIRE(w.space.bounds().x != was.x);
+                    REQUIRE(w.space.layoutDirection() == d);
+                    const std::vector<Rect> markers(o->markers().begin(), o->markers().end());
+                    const Rect preview = o->preview();
+                    const auto hot = o->hot();
+                    const auto spot = w.space.dropSpotAt(at, w.data({"assets"}));
+                    if (!frame) CHECK(preview == (spot ? spot->preview : Rect{}));
+                    if (!drop) {
+                        w.pointer(PointerAction::Move, at);  // the same place: nothing to correct
+                        CHECK(markers == std::vector<Rect>(o->markers().begin(), o->markers().end()));
+                        CHECK(preview == o->preview());
+                        CHECK(hot == o->hot());
+                    }
+                    // Released there, or on a renewed marker for a side.
+                    Rect want = preview;
+                    bool into = !frame && spot && spot->side == DockSide::Center;
+                    Vec2 to = at;
+                    if (!drop) {
+                        REQUIRE(o->markers().size() > 1);
+                        to = o->markers()[1].center();
+                        w.pointer(PointerAction::Move, to);
+                        REQUIRE(o->hot());
+                        want = o->preview();
+                        into = false;
+                    }
+                    w.pointer(PointerAction::Up, to);
+                    w.ctx.update(0);
+                    // Into a stack the preview is the stack's content.
+                    if (want.w > 0) CHECK(near(into ? content(stackOf(held)) : stackOf(held).bounds(), want, 8));
+                    w.checkNoneLost();
+                }
+}
+
+TEST_CASE("dock mirror: a system window that cannot be made leaves a frame that hangs from the pointer") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        World w({.direction = d, .osWindows = true});
+        for (DockPanel* p : w.space.panels()) p->setDetachable(true);
+        w.assets->layout().minSize = {470, 100};  // wider than a new float
+        w.ctx.update(0);
+        w.plat.throwOnCreate = true;
+        w.lift(*w.assets);
+        const Vec2 at{600, 20};  // over the header, where no area is
+        w.pointer(PointerAction::Move, at);
+        w.pointer(PointerAction::Up, at);
+        w.ctx.update(0);
+        CHECK(w.space.floatWindows().empty());
+        REQUIRE(frameOf(*w.assets) != nullptr);
+        const Rect r = frameOf(*w.assets)->bounds();
+        CHECK(r.w >= 470);
+        const Vec2 grab = DockFrame::kGrabOffset;
+        if (d == kRtl) CHECK(close(r.x + r.w, at.x + grab.x));
+        else CHECK(close(r.x, at.x - grab.x));
         w.checkNoneLost();
     }
 }

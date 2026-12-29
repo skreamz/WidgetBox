@@ -48,11 +48,12 @@ struct DockDragData {
 };
 
 /// Where a dock drag would land (DockArea::dropSpotAt): the layout node `target` and the side as the
-/// layout stores it (DockSide: right to left, a spot at the left has DockSide::Right; Center: into that stack before tab `tabIndex`, counted among the stack's tabs before the move as
-/// dockPanelsAt counts them; npos: at the end), the share `fraction` the panels take on a side,
-/// whether it is the area's edge (the whole area's root as target) and whether a marker gave it, and
-/// the preview rectangle in window units, where it shows (the target's rect cut to the fraction on that
-/// side; the stack's content for Center).
+/// layout stores it (DockSide: right to left, a spot at the left has DockSide::Right; Center: into
+/// that stack before tab `tabIndex`, counted among the stack's tabs before the move as dockPanelsAt
+/// counts them; npos: at the end), the share `fraction` the panels take on a side, whether it is the
+/// area's edge (the whole area's root as target) and whether a marker gave it, and the preview
+/// rectangle in window units, where it shows (the target's rect cut to the fraction on that side; the
+/// stack's content for Center).
 struct DockDropSpot {
     DockNodeId target = 0;
     DockSide side = DockSide::Center;
@@ -374,6 +375,7 @@ private:
     bool ownWindow_ = false;  ///< it fills an OS window
     std::optional<bool> fromRight_;  ///< the direction of its last layout
     Size laidOutIn_{};  ///< its window's size then; none for a frame's area
+    std::uint64_t turns_ = 0;  ///< Context::layoutTurns_ then; none for a frame's area
     struct DropScan;
     /// The spot at p and the markers to show (no user code). With `frameFloat` (a frame being
     /// moved: the float at that index), only the markers count and the spots are those
@@ -921,8 +923,8 @@ private:
     /// it; so does the drag's end. No user code.
     void dockDragOver(const DockArea& a, bool accepted);
     void dockDragLeft(const DockArea& a);
-    /// An area turned, or its window was resized: during a drag, or while a frame is moved, the markers
-    /// are due anew (dropPlacesMoved_). No user code.
+    /// An area, or something around it, turned, or its window was resized: during a drag, or while a
+    /// frame is moved, the markers are due anew (dropPlacesMoved_). No user code.
     void noteAreaMoved();
     /// Works the markers and the preview out anew from where the pointer is, when that is due
     /// (dropPlacesMoved_) and the layout is done; else at the next afterLayout. User code (a drag's

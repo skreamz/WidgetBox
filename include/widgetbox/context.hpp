@@ -2059,6 +2059,7 @@ private:
     friend class Timer;  // timerDue
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     friend class DockSpace;  // askDragAgain
+    friend class DockArea;   // layoutTurns_
     /// @endcond
 
     struct Texture {
@@ -2317,6 +2318,7 @@ private:
     /// A direction was set on the Context, or on a widget that is or was in one of its windows.
     /// Until then Widget::layoutDirection() answers without a walk.
     bool layoutDirectionUsed_ = false;
+    std::uint64_t layoutTurns_ = 0;  ///< changes of a direction, the Context's or a widget's
     /// setStrings and setRegion: lays out and redraws, and owes every widget a call.
     void stringsOrRegionChanged();
     /// Sets `due` on every widget in every window.

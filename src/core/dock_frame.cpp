@@ -709,6 +709,7 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
     if (!at || !std::isfinite(at->x) || !std::isfinite(at->y)) return;
     Rect rect = floatRectAt(ids, *at);
     if (size) rect = floatRect(*size, *at);
+    const std::string id(current);  // a copy: the reconcile runs focus handlers
     if (floatsInOsWindow(ids)) {
         // The window's top-left, from the release's desktop point as floatRect has it from a point
         // in the window, in the desktop units of the window the drag started in (F3); none without
@@ -724,11 +725,11 @@ void DockSpace::dockDragFinished(const std::vector<std::string>& ids, std::strin
         // The whole OS float it started in (its only tab, or its tab strip): that window moves
         // there instead (with moveWindows); without, the reconcile keeps the window where it is.
         if (desktop && from && moveWholeFloat(*from, ids, rect, *desktop)) return;
-        floatPanels(ids, current, rect, true, desktop);
+        // A window that cannot be made leaves a frame.
+        if (floatPanels(ids, id, rect, true, desktop)) growFromRight(id);
         return;
     }
-    // A copy: the reconcile runs focus handlers.
-    if (const std::string id(current); floatPanels(ids, id, rect)) growFromRight(id);
+    if (floatPanels(ids, id, rect)) growFromRight(id);
 }
 
 // ---- DockSpace: OS windows.

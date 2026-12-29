@@ -335,11 +335,16 @@ Size DockArea::measure(Size available) {
 
 void DockArea::arrange(Rect r) {
     const bool right = detail::rtl(*this);
-    // A frame's area is not always laid out with its window: the frame sees to that (its clamp).
-    const Size in = window() && (!floating_ || ownWindow_) ? window()->layoutSize() : Size{};
-    const bool moved = fromRight_ && (*fromRight_ != right || in != laidOutIn_);
+    // A frame's area is not always laid out with its window: the frame sees to that (its clamp), and it
+    // stays where it is when something around the dock turns.
+    const bool placed = window() && (!floating_ || ownWindow_);
+    const Size in = placed ? window()->layoutSize() : Size{};
+    // A turn around the dock may move it, also when its own direction stays.
+    const std::uint64_t turns = placed ? context()->layoutTurns_ : 0;
+    const bool moved = fromRight_ && (*fromRight_ != right || in != laidOutIn_ || turns != turns_);
     fromRight_ = right;
     laidOutIn_ = in;
+    turns_ = turns;
     Widget::arrange(r);
     for (const auto& c : children())
         if (c->visible()) c->arrangeCached(r);

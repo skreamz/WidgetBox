@@ -1091,7 +1091,10 @@ LayoutDirection Widget::layoutDirection() const {
 Rect Widget::mirrored(Rect r) const { return detail::mirrorIf(detail::rtl(*this), bounds_, r); }
 
 void Widget::layoutDirectionChanged() {
-    if (Context* c = context()) c->discardPreparedFrame();
+    if (Context* c = context()) {
+        c->discardPreparedFrame();
+        ++c->layoutTurns_;
+    }
     invalidateLayoutTree();
     if (!window_) return;
     for (Window* w : window_->ctx_->windowPtrs_) w->invalidatePopupsOf(*this);  // a dock may float into others

@@ -996,8 +996,9 @@ public:
     Widget& setLayoutDirection(std::optional<LayoutDirection> d);
     /// The direction in force: this widget's own, else that of the nearest ancestor that has one,
     /// else the Context's. The search goes the way theme()'s does, so a popup, menu or tooltip
-    /// follows the widget it belongs to; a DockSpace's floating frames and windows follow it too. Outside a Context a widget with none set is
-    /// LeftToRight. Until a direction is set somewhere in the Context this costs next to nothing.
+    /// follows the widget it belongs to; a DockSpace's floating frames and windows follow it too.
+    /// Outside a Context a widget with none set is LeftToRight. Until a direction is set somewhere in
+    /// the Context this costs next to nothing.
     LayoutDirection layoutDirection() const;
     /// r (in the frame of bounds(), as paint() and pointer positions are) reflected left to right
     /// inside bounds() when layoutDirection() is RightToLeft; r itself otherwise. For a widget that

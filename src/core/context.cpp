@@ -953,6 +953,7 @@ void Context::setLayoutDirection(LayoutDirection d) {
     if (d == layoutDirection_) return;
     layoutDirection_ = d;
     layoutDirectionUsed_ = true;
+    ++layoutTurns_;
     discardPreparedFrame();
     for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
     requestRedraw();
