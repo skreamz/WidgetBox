@@ -44,9 +44,8 @@ enum class ReturnAction : std::uint8_t {
 /// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
 /// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
 /// between clusters). Text that fits the content box stands at the side setTextAlign says. Text that does
-/// not scrolls horizontally to keep the caret inside the box. While the field has no focus, such a text
-/// shows the start of its paragraph if it reads right to left (its right end), or if the layout does; in a
-/// left-to-right layout a left-to-right text stays scrolled to the caret.
+/// not scrolls horizontally to keep the caret inside the box, also while the field has no focus. A
+/// placeholder that does not fit shows the start of its paragraph.
 ///
 /// Right-to-left text: the line is in reading order (setTextDirection), and stands where setTextAlign says.
 /// Offsets, Home, End, Backspace, Delete, undo and what a selection holds go by the order of the
@@ -463,10 +462,6 @@ private:
     float textShift(const Rect& content) const;
     /// The same as a window x. All that goes between a place on screen and one in the line goes by it.
     float textX() const;
-    /// Whether the text's paragraph reads right to left.
-    bool readsRightToLeft() const;
-    /// Whether a text that does not fit shows its paragraph's start now, not the caret.
-    bool restsAtStart() const;
     /// The place nearest to window x.
     detail::CaretPlace placeAtX(float x) const;
     std::size_t wordLeft(std::size_t byte) const;
@@ -526,11 +521,7 @@ private:
     void emitChanged();
     /// UiFeedback::Error, then `rejected` (the caller's dispatch scope keeps this alive).
     void emitRejected();
-    /// Scrolls to the caret, or to the start of the text while it rests there (restsAtStart).
     void ensureCaretVisible();
-    /// The focus came or went: ensureCaretVisible() after the next layout, so the press that gave the
-    /// focus still finds the text where it was seen. Nothing where the text does not rest at its start.
-    void oweScroll();
     void restartBlink();
     void stopBlink();
     bool handleKey(const KeyEvent& k);
@@ -569,7 +560,6 @@ private:
     bool caretAfter_ = true;  ///< the caret's side where the direction changes (detail::CaretPlace)
     mutable std::vector<std::pair<float, float>> boxes_;  ///< scratch, so that painting allocates nothing
     float scrollX_ = 0;
-    bool scrollOwed_ = false;  ///< oweScroll()
     Align textAlign_ = Align::Start;
 
     std::vector<Snapshot> undo_, redo_;

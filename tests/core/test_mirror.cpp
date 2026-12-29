@@ -896,12 +896,8 @@ MIRROR_CASE(fields, "text fields, aligned, empty and too narrow", "TextField") {
     field("hidden", wb::Align::Start).setPassword(true);
     auto& cut = field("a text that is too wide for its field", wb::Align::Start);
     cut.setSelection(0, 0);
-    std::string much;
-    for (int i = 0; i < 8; ++i) much += hebrew;
-    auto& cutHebrew = field(much, wb::Align::Start);
     field("", wb::Align::Start).setPlaceholder("a hint that is too wide for its field");
     s.keepsStart(cut.text());
-    s.keepsStart(cutHebrew.text());
     s.keepsStart("a hint that is too wide for its field");
     s.check("at rest");
     const auto focused = [&] {

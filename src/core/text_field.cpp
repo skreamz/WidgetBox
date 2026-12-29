@@ -390,12 +390,6 @@ float TextField::textX() const {
     return c.x + textShift(c);
 }
 
-bool TextField::readsRightToLeft() const {
-    return detail::readsRightToLeft(text_, lineOptions().direction);
-}
-
-bool TextField::restsAtStart() const { return !hasFocus() && (detail::rtl(*this) || readsRightToLeft()); }
-
 TextOptions TextField::lineOptions() const {
     TextOptions o;
     o.letterSpacing = spacingOf(style());
@@ -625,17 +619,7 @@ std::pair<std::size_t, std::size_t> TextField::wordAt(detail::CaretPlace p) cons
     return {s[lo].byte, s[hi].byte};
 }
 
-void TextField::ensureCaretVisible() {
-    scrollOwed_ = false;
-    if (!restsAtStart()) {
-        ensureVisible(caretDisplayX());
-        return;
-    }
-    const Rect c = contentBox();
-    // A provider that tells no directions lays every text out from the left.
-    const bool startsRight = readsRightToLeft() && !std::isnan(stops().front().before);
-    scrollX_ = c.w > 0 && startsRight ? std::max(0.f, detail::rowWidth(stops()) - c.w) : 0.f;
-}
+void TextField::ensureCaretVisible() { ensureVisible(caretDisplayX()); }
 
 void TextField::ensureVisible(float x) {
     // The handles and the bar follow the caret, the anchor and the scroll at the next layout.
@@ -668,8 +652,7 @@ Size TextField::measure(Size) {
 
 void TextField::arrange(Rect r) {
     Widget::arrange(r);
-    // Not under a finger whose tap will place the caret: it lands on the letter that was there.
-    if (!(scrollOwed_ && tapPending_)) ensureCaretVisible();  // the touch selection follows (afterLayout)
+    ensureCaretVisible();  // the touch selection follows (afterLayout)
 }
 
 // --- Editing ----------------------------------------------------------------------------------
@@ -909,7 +892,6 @@ void TextField::focusChanged(bool gained) {
         abandonComposition();
         stopBlink();
         invalidatePaint();
-        oweScroll();
         return;
     }
     const bool visible = window() && window()->focusVisible();
@@ -920,16 +902,8 @@ void TextField::focusChanged(bool gained) {
         caret_ = text_.size();
         caretAfter_ = true;
         ensureCaretVisible();
-    } else {
-        oweScroll();
     }
     restartBlink();
-}
-
-void TextField::oweScroll() {
-    if (!detail::rtl(*this) && !readsRightToLeft()) return;
-    scrollOwed_ = true;
-    requestAfterLayout();
 }
 
 // --- Input ------------------------------------------------------------------------------------
@@ -1241,7 +1215,6 @@ bool TextField::handlePointer(const PointerEvent& p) {
                 moveCaret(placeAtX(p.pos.x), false);
                 showCaretHandle();
             }
-            if (scrollOwed_) requestAfterLayout();
             return false;
         }
         if (!sameDrag) return false;
@@ -1250,10 +1223,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
         return !touch;  // a touch Up bubbles, so a ScrollArea forgets the finger
     case PointerAction::Cancel:
         focusedByThisDown_ = false;
-        if (sameTap) {
-            tapPending_ = false;
-            if (scrollOwed_) requestAfterLayout();
-        }
+        if (sameTap) tapPending_ = false;
         if (sameDrag) dragging_ = false;
         return false;
     case PointerAction::Leave:
@@ -1554,10 +1524,6 @@ void TextField::windowChanged(Window* old) {
 
 void TextField::afterLayout() {
     Widget::afterLayout();
-    if (scrollOwed_ && !tapPending_) {
-        ensureCaretVisible();
-        invalidatePaint();
-    }
     if (touchSel_) touchSel_->relayout();
 }
 

@@ -469,135 +469,74 @@ TEST_CASE("text field mirror: arrow keys still point") {
     }
 }
 
-TEST_CASE("text field mirror: a text that does not fit rests at its start") {
-    const std::string latin(40, 'a'), hebrew(40, 'A');
+TEST_CASE("text field mirror: a text that does not fit shows its caret, focused or not") {
     constexpr float kLong = 40 * kCell;
-    // The shown line's left edge, by the letters that are drawn (all are 6 wide).
-    const auto lineX = [](Rig& f) {
-        const auto g = f.glyphs();
-        REQUIRE_FALSE(g.empty());
-        const auto& [byte, b] = *g.begin();
-        const bool rtl = f.tf->text()[0] != 'a';
-        const auto index = static_cast<float>(rtl ? 39 - byte / 2 : byte);
-        return b.lo - f.box().x - index * kCell;
+    struct Case {
+        LayoutDirection layout;
+        char letter;       // capital: Hebrew
+        float end, home;   // the line's left edge with the caret at the text's end, and at its start
     };
-    SUBCASE("left to right a left-to-right text stays at its caret, as ever") {
-        Rig f(kLtr);
-        f.field(latin);
-        CHECK(lineX(f) == Approx(kWidth - 1 - kLong));
-        f.tf->focus();
-        f.ctx.update(0);
+    // Left to right as before fields could mirror: the caret after the right end has 1 unit of room.
+    const Case cases[] = {{kLtr, 'a', kWidth - 1 - kLong, 0},
+                          {kLtr, 'A', 0, kWidth - 1 - kLong},
+                          {kRtl, 'a', kWidth - kLong, 0},
+                          {kRtl, 'A', 0, kWidth - kLong}};
+    for (const Case& c : cases) {
+        CAPTURE(static_cast<int>(c.layout));
+        CAPTURE(c.letter);
+        const std::string text(40, c.letter);
+        Rig f(c.layout);
+        f.field(text);
+        const auto lineX = [&] {
+            const auto g = f.glyphs();
+            REQUIRE_FALSE(g.empty());
+            const auto& [byte, b] = *g.begin();
+            const auto cell = static_cast<float>(c.letter == 'A' ? 39 - byte / 2 : byte);
+            return b.lo - f.box().x - cell * kCell;
+        };
+        const auto focus = [&](bool on) {
+            if (on) f.tf->focus();
+            else f.win.clearFocus();
+            f.ctx.update(0);
+        };
+        CHECK(lineX() == Approx(c.end));  // set by the app, never focused
+        focus(true);
+        CHECK(lineX() == Approx(c.end));
+        CHECK(f.carets().size() == 1);
+        focus(false);
+        CHECK(lineX() == Approx(c.end));
+        focus(true);
         f.key(Key::Home);
-        CHECK(lineX(f) == Approx(0));
-        f.key(Key::End);
-        CHECK(lineX(f) == Approx(kWidth - 1 - kLong));
-        f.win.clearFocus();
+        CHECK(lineX() == Approx(c.home));
+        CHECK(f.carets().size() == 1);
+        focus(false);
+        CHECK(lineX() == Approx(c.home));
+        f.tf->setText(bidiText(text));  // the caret goes to the end
         f.ctx.update(0);
-        CHECK(lineX(f) == Approx(kWidth - 1 - kLong));
-    }
-    SUBCASE("the others show their paragraph's start without the focus") {
-        for (const Align a : kAligns)
-            for (const auto& [d, t] : {std::pair{kLtr, &hebrew}, {kRtl, &hebrew}, {kRtl, &latin}}) {
-                CAPTURE(static_cast<int>(a));
-                CAPTURE(static_cast<int>(d));
-                CAPTURE(*t);
-                Rig f(d);
-                f.field(*t);
-                f.tf->setTextAlign(a);
-                const float rest = t == &hebrew ? kWidth - kLong : 0;
-                CHECK(lineX(f) == Approx(rest));
-                f.tf->focus();
-                f.ctx.update(0);
-                CHECK(lineX(f) != Approx(rest));  // the caret is at the text's end
-                CHECK(f.carets().size() == 1);
-                CHECK(f.caretX() >= 0);
-                CHECK(f.caretX() <= kWidth - 1);
-                f.win.clearFocus();
-                f.ctx.update(0);
-                CHECK(lineX(f) == Approx(rest));
-                f.tf->setText(bidiText(*t));
-                f.ctx.update(0);
-                CHECK(lineX(f) == Approx(rest));
-                // Wide enough, the alignment places it, and narrow again it rests.
-                f.tf->layout().preferred.w = 320;
-                f.tf->invalidateLayout();
-                f.ctx.update(0);
-                const float free = 300 - kLong;
-                const float x = a == Align::Center ? free / 2 : (a == Align::End) == (d == kLtr) ? free : 0;
-                CHECK(lineX(f) == Approx(x));
-                f.tf->layout().preferred.w = kWidth + 20;
-                f.tf->invalidateLayout();
-                f.ctx.update(0);
-                CHECK(lineX(f) == Approx(rest));
-            }
-    }
-    SUBCASE("the press that gives the focus lands on the letter it was on") {
-        for (const auto& [d, t] : {std::pair{kLtr, &hebrew}, {kRtl, &hebrew}, {kRtl, &latin}})
-            for (const PointerType type : {PointerType::Mouse, PointerType::Touch}) {
-                CAPTURE(static_cast<int>(d));
-                CAPTURE(*t);
-                CAPTURE(static_cast<int>(type));
-                Rig f(d);
-                f.field(*t);
-                const bool rtl = t == &hebrew;
-                const float x = rtl ? kWidth - 5 * kCell + 1 : 5 * kCell + 1;  // just past five letters
-                f.ptr(PointerAction::Down, x, type);
-                CHECK(f.tf->hasFocus());
-                f.tf->invalidateLayout();  // as a phone's keyboard does when it comes
-                f.ctx.update(0.1);
-                f.ptr(PointerAction::Up, x, type);
-                CHECK(f.tf->caret() == (rtl ? 10u : 5u));
-                CHECK(lineX(f) == Approx(rtl ? kWidth - kLong : 0));
-            }
-    }
-    SUBCASE("a touch that pans on brings the caret into view") {
-        Rig f(kRtl);
-        f.field(latin);
-        f.ptr(PointerAction::Down, 20, PointerType::Touch);
-        CHECK(lineX(f) == Approx(0));
-        SUBCASE("the pan takes it") { f.ptr(PointerAction::Cancel, 20, PointerType::Touch); }
-        SUBCASE("it lifts outside the field") {
-            f.send(PointerAction::Up, {f.box().x + 20, 10}, PointerType::Touch);
-        }
-        CHECK(lineX(f) == Approx(kWidth - kLong));
-    }
-    SUBCASE("a placeholder and dots") {
-        for (const LayoutDirection d : kBoth)
-            for (const Align a : kAligns) {
-                Rig f(d);
-                f.field("");
-                f.tf->setTextAlign(a);
-                f.tf->setPlaceholder(latin);
-                CHECK(f.shown().lo == Approx(0));
-                f.tf->setPlaceholder(bidiText(hebrew));
-                CHECK(f.shown().hi == Approx(kWidth));
-            }
-        Rig f(kRtl);
-        f.field(hebrew);
-        f.tf->setPassword(true);
-        CHECK(f.shown().lo == Approx(0));
+        CHECK(lineX() == Approx(c.end));
+        f.tf->setSelection(0, 0);
+        f.ctx.update(0);
+        CHECK(lineX() == Approx(c.home));
+        // A press that gives the focus lands on the letter it is on.
+        const float x = c.letter == 'A' ? kWidth - 5 * kCell - 2 : 5 * kCell + 1;
+        f.ptr(PointerAction::Down, x, PointerType::Touch);
+        f.ptr(PointerAction::Up, x, PointerType::Touch);
+        CHECK(f.tf->hasFocus());
+        CHECK(f.tf->caret() == (c.letter == 'A' ? 10u : 5u));
     }
 }
 
-TEST_CASE("text field mirror: a provider without directions rests at the left") {
-    struct OldFont : ByteFont {
-        std::vector<wb::CaretStop> caretStopsFor(std::string_view s, const wb::FontKey&, float, float,
-                                                 const wb::TextOptions&) override {
-            std::vector<wb::CaretStop> out;
-            float x = 0;
-            for (std::size_t i = 0; i < s.size(); x += kCell) {
-                out.push_back({static_cast<std::uint32_t>(i), x});
-                wb::detail::decodeUtf8(s, i);
-            }
-            out.push_back({static_cast<std::uint32_t>(s.size()), x});
-            return out;
+TEST_CASE("text field mirror: a placeholder that does not fit shows its start") {
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns) {
+            Rig f(d);
+            f.field("");
+            f.tf->setTextAlign(a);
+            f.tf->setPlaceholder(std::string(40, 'a'));
+            CHECK(f.shown().lo == Approx(0));
+            f.tf->setPlaceholder(bidiText(std::string(40, 'A')));
+            CHECK(f.shown().hi == Approx(kWidth));
         }
-    };
-    Rig f(kRtl);
-    f.ctx.setFontProvider(std::make_unique<OldFont>());
-    f.field(std::string(40, 'A'));
-    f.click(5 * kCell + 1);
-    CHECK(f.tf->caret() == 10);  // the text shows from its first letter, at the left
 }
 
 TEST_CASE("text field mirror: the caret at the right edge is whole at any scale") {
