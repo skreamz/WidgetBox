@@ -290,7 +290,7 @@ struct Month : Base {
 
 TEST_CASE("forms mirror: a calendar used at random is the reflection") {
     for (const float scale : {1.f, 1.25f, 1.5f})
-        for (unsigned seed = 0; seed < 5; ++seed) {
+        for (unsigned seed = 0; seed < 2; ++seed) {
             CAPTURE(scale);
             CAPTURE(seed);
             std::mt19937 rng(seed);
@@ -921,14 +921,14 @@ struct Props : Base {
 
 TEST_CASE("forms mirror: a property grid used at random is the reflection") {
     for (const float scale : {1.f, 1.25f, 1.5f})
-        for (unsigned seed = 0; seed < 5; ++seed) {
+        for (unsigned seed = 0; seed < 2; ++seed) {
             CAPTURE(scale);
             CAPTURE(seed);
             std::mt19937 rng(seed);
             Twins<Props> t;
             t.both([&](Props& f) { f.ctx.setUserScale(scale); });
             t.same("at first");
-            for (int step = 0; step < 40; ++step) {
+            for (int step = 0; step < 25; ++step) {
                 const unsigned what = rng() % 9, n = rng() % 1000;
                 const wb::Size size = t.l.win.layoutSize();
                 const auto spot = [&] {

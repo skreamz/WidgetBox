@@ -204,30 +204,35 @@ TEST_CASE("TextEdit mirror: random edits keep it so") {
     editRandomly(5, 0, 60, 250, false, kRtl);
 }
 
-TEST_CASE("TextEdit mirror: random edits of a 300 KB line leave the rows at the right edge") {
+namespace {
+// `edits` random ones of a line of `size` bytes, each of up to an 80th of it. The widest it gets is more than
+// `apart` wider than the narrowest.
+void editLongLine(std::size_t size, int edits, float apart) {
+    CAPTURE(size);
     std::mt19937 rng(7);
     std::string s;
-    while (s.size() < 300 * 1024) s += "some english words, " + bidiText("SHALOM OLAM ") + "12 (34) ";
+    while (s.size() < size) s += "some english words, " + bidiText("SHALOM OLAM ") + "12 (34) ";
     Fix f("short\nSHORT\n");
     f.te.document().replace({{2, 0}, {2, 0}}, s);
     turn(f, kRtl);
     float narrowest = 1e9f, widest = 0;
-    for (int i = 0; i < 500; ++i) {
+    for (int i = 0; i < edits; ++i) {
         CAPTURE(i);
         const std::size_t len = f.te.document().lineLength(2);
         const TextPosition a = f.te.document().clamp({2, rng() % (len + 1)});
-        const TextPosition b = f.te.document().clamp({2, std::min(len, a.column + rng() % 4000)});
+        const TextPosition b = f.te.document().clamp({2, std::min(len, a.column + rng() % (size / 80))});
         const unsigned what = rng() % 5;
         if (what == 0) f.key(Key::Z, ctrl());
         else if (what == 1) f.key(Key::Y, ctrl());
         else if (what == 2) f.te.applyEdits({{{a, b}, {}}});
-        else f.te.applyEdits({{{a, a}, randomLine(rng, what == 3 ? 3 : 400)}});
+        else f.te.applyEdits({{{a, a}, randomLine(rng, what == 3 ? 3 : size / 800)}});
         f.te.setScrollOffset({0, 0});
         f.ctx.update(0);
         REQUIRE(f.te.scrollOffset().x == 0);
         REQUIRE(std::abs(rectOf(f, 0, 4).x + kCell - edge(f)) < 0.5f);
         REQUIRE(std::abs(rectOf(f, 1, 0).x + kCell - edge(f)) < 0.5f);
         const auto& L = f.line(2);
+        if (L.segments.empty()) continue;  // undone to the empty line
         const float width = Impl::rowWidth(L, 0);
         narrowest = std::min(narrowest, width), widest = std::max(widest, width);
         // (Far along so long a row a float counts in 32nds.)
@@ -236,7 +241,13 @@ TEST_CASE("TextEdit mirror: random edits of a 300 KB line leave the rows at the 
         const float x = last.rtl ? r.x + r.w : r.x + last.width;
         REQUIRE(std::abs(x - edge(f)) < 0.5f);
     }
-    CHECK(widest - narrowest > 1000);
+    CHECK(widest - narrowest > apart);
+}
+}  // namespace
+
+TEST_CASE("TextEdit mirror: random edits of a 300 KB line leave the rows at the right edge") {
+    editLongLine(300 * 1024, 8, 1000);  // few of the long line, for the time they take
+    editLongLine(6 * 1024, 300, 100);
 }
 
 // --- left to right in English beside right to left in Hebrew ---

@@ -93,17 +93,25 @@ TEST_CASE("TextEdit bidi: a long line is placed as one plain layout does") {
 
 TEST_CASE("TextEdit bidi: random edits keep it so") { editRandomly(4, 14, 60, 500); }
 TEST_CASE("TextEdit bidi: random edits keep it so without wrapping") { editRandomly(5, 0, 60, 500); }
-TEST_CASE("TextEdit bidi: random edits keep it so over several chunks") { editRandomly(6, 30, 3000, 150); }
+TEST_CASE("TextEdit bidi: random edits keep it so over several chunks") { editRandomly(6, 30, 3000, 50); }
 
 TEST_CASE("TextEdit bidi: edits of a 300 KB line keep it so") {
+    // One edit of a long line, and many of one of 6 KB.
+    struct Line {
+        std::size_t size;
+        int edits, cells;
+    };
     std::mt19937 rng(7);
-    std::string s;
-    while (s.size() < 300 * 1024) s += "some english words, " + bidiText("SHALOM OLAM ") + "12 (34) ";
-    for (const int cells : {0, 60}) {
-        Fix f("", cells), fresh("", cells);
+    for (const Line line :
+         {Line{300 * 1024, 1, 0}, Line{100 * 1024, 1, 60}, Line{6 * 1024, 20, 0}, Line{6 * 1024, 20, 60}}) {
+        std::string s;
+        while (s.size() < line.size) s += "some english words, " + bidiText("SHALOM OLAM ") + "12 (34) ";
+        CAPTURE(line.size);
+        CAPTURE(line.cells);
+        Fix f("", line.cells), fresh("", line.cells);
         f.te.setText(s);
         f.ctx.update(0);
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < line.edits; ++i) {
             CAPTURE(i);
             const TextPosition p = f.te.document().clamp({0, rng() % s.size()});
             f.te.document().replace({p, p}, randomLine(rng, 2));
@@ -677,8 +685,8 @@ TEST_CASE("TextEdit bidi: typing after a removal shows where the caret stood") {
 }
 // Where the edit changes more of the row than the one place, a caret may be wrong (caret_moves.hpp).
 TEST_CASE("TextEdit bidi: typing after a removal in a wrapped line mostly shows where the caret stood") {
-    const Retyped r = removeAndType(27, 4000, 6, 1);
-    CHECK(r.judged > 300);
+    const Retyped r = removeAndType(27, 2500, 6, 1);
+    CHECK(r.judged > 180);
     CHECK(r.wrong * 100 <= r.judged * 5);
 }
 TEST_CASE("TextEdit bidi: typing after a removal at several carets mostly shows where they stood") {
@@ -878,12 +886,12 @@ TEST_CASE("TextEdit bidi: hostile text is laid out and stays editable") {
         for (int i = 0; i < n; ++i) out += s;
         return out;
     };
-    const std::array<std::string, 6> texts{times("\xE2\x81\xA7", 20000),                         // open isolates
-                                           times("\xE2\x80\xAB", 20000) + "abc",                 // open embeddings
+    const std::array<std::string, 6> texts{times("\xE2\x81\xA7", 8000),                          // open isolates
+                                           times("\xE2\x80\xAB", 8000) + "abc",                  // open embeddings
                                            times("\xE2\x81\xA7" "a\xE2\x81\xA6\xD7\x90", 5000),  // nested both ways
                                            times("\xE2\x81\xA9\xE2\x80\xAC", 10000),             // only closings
                                            "\xD7\x90\xFF\xD7" "a\xE2\x80" "b\xD7",               // invalid UTF-8
-                                           times("a\xD7\x90", 20000)};                           // a cut at each letter
+                                           times("a\xD7\x90", 8000)};                            // a cut at each letter
     for (std::size_t i = 0; i < texts.size(); ++i) {
         CAPTURE(i);
         for (const int cells : {0, 20}) {

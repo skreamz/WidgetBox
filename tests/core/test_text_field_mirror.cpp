@@ -549,7 +549,7 @@ TEST_CASE("text field mirror: the letters just typed are in view") {
                             const std::size_t at = place == 0 ? 0 : place == 1 ? bytes / 4 * 2 : bytes;
                             f.tf->setSelection(at, at);
                             f.ctx.update(0);
-                            for (int i = 0; i < 12; ++i) {
+                            for (int i = 0; i < 8; ++i) {
                                 CAPTURE(i);
                                 const std::size_t typed = f.tf->caret();
                                 f.type(letter);

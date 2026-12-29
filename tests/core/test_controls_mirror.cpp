@@ -359,7 +359,7 @@ TEST_CASE("controls mirror: a text cut at Start shows its paragraph's start, and
                         auto& label = f.at<wb::Label>(box, text).setTextAlign(a);
                         if (how == How::Rich) label.setRichText(wb::RichText::parse("[u]" + text + "[/u]"));
                     }
-                    const float left = keepsStart(a) ? (hebrew ? 160 - 96 : 100) : 100 - 36 * before(a, d);
+                    const float left = keepsStart(a) ? (hebrew ? 64.f : 100.f) : 100 - 36 * before(a, d);
                     const auto [lo, hi] = extent(f.glyphs());
                     CHECK(lo == Approx(left));
                     CHECK(hi == Approx(left + 96));

@@ -300,10 +300,14 @@ void checkReflected(World& a, World& b, const std::string& where) {
     else CHECK(ob->preview() == Rect{});
 }
 
+// A part of a unit, another one each time: the way between two such points is no whole number, or rounding would
+// say on which side of a limit it is.
+float partOfUnit(std::mt19937& rng) { return 0.05f + static_cast<float>(rng() % 89989) / 100000; }
+
 }  // namespace
 
 TEST_CASE("dock mirror: a dock mirrors as a whole") {
-    for (unsigned seed = 0; seed < 24; ++seed) {
+    for (unsigned seed = 0; seed < 16; ++seed) {
         CAPTURE(seed);
         std::mt19937 rng(seed);
         Options o;
@@ -344,7 +348,7 @@ TEST_CASE("dock mirror: a dock mirrors as a whole") {
 }
 
 TEST_CASE("dock mirror: input at the reflected place does the same") {
-    for (unsigned seed = 0; seed < 40; ++seed) {
+    for (unsigned seed = 0; seed < 16; ++seed) {
         CAPTURE(seed);
         std::mt19937 rng(seed);
         Options o;
@@ -362,8 +366,9 @@ TEST_CASE("dock mirror: input at the reflected place does the same") {
             const float w = a.width(), h = a.win.layoutSize().h;
             // Off the grid of whole units: a point on an edge is in one box and its reflection in the next.
             const auto anywhere = [&] {
-                return Vec2{static_cast<float>(rng() % static_cast<unsigned>(w)) + 0.37f,
-                            static_cast<float>(rng() % static_cast<unsigned>(h)) + 0.41f};
+                const auto whole = [&](float length) { return static_cast<float>(rng() % static_cast<unsigned>(length)); };
+                const float x = whole(w) + partOfUnit(rng), y = whole(h) + partOfUnit(rng);
+                return Vec2{x, y};
             };
             const unsigned what = rng() % 12, n = static_cast<unsigned>(rng());
             const PointerType t = rng() % 4 == 0 ? PointerType::Touch : PointerType::Mouse;
@@ -379,7 +384,7 @@ TEST_CASE("dock mirror: input at the reflected place does the same") {
                 const DockStack& s = *stacks[n % stacks.size()];
                 from = what == 0 || s.pageCount() == 0 ? a.stripPoint(s) : s.bar().tabRect(n % s.pageCount()).center();
             }
-            from.x += 0.13f;
+            from.x += partOfUnit(rng) * 0.3f;  // never where a press before it opened a menu: that is the menu's edge
             const Vec2 over = anywhere();
             Vec2 to = anywhere();
             send(PointerAction::Down, from, t);

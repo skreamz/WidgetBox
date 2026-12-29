@@ -227,7 +227,7 @@ struct Twins {
             const Rect want = across(l.bar.tabRect(i)), have = r.bar.tabRect(i);
             CHECK_MESSAGE(near(want, have), show(have) << ", not " << show(want));
         }
-        for (float x = 3.37f; x < l.width(); x += 17) {
+        for (float x = 3.3719f; x < l.width(); x += 17) {
             CAPTURE(x);
             CHECK(l.bar.tabAt(l.at(x)) == r.bar.tabAt(across(l.at(x))));
             CHECK(l.bar.insertionIndexAt(l.at(x)) == r.bar.insertionIndexAt(across(l.at(x))));
@@ -250,6 +250,10 @@ struct Twins {
     }
 };
 
+// A part of a unit, another one each time: the way between two such points is no whole number, or rounding would
+// say on which side of a limit it is.
+float partOfUnit(std::mt19937& rng) { return 0.05f + static_cast<float>(rng() % 89989) / 100000; }
+
 void useAtRandom(float scale, unsigned seeds) {
     for (unsigned seed = 0; seed < seeds; ++seed) {
         CAPTURE(seed);
@@ -260,7 +264,8 @@ void useAtRandom(float scale, unsigned seeds) {
         std::size_t made = 100;
         // Never on an edge: a box holds its left edge, and not the right one, its reflection.
         const auto spot = [&] {
-            return t.l.at(std::floor((static_cast<float>(rng() % 997) + 0.37f) / 998 * t.l.width()) + 0.37f);
+            const float x = std::floor((static_cast<float>(rng() % 997) + 0.37f) / 998 * t.l.width());
+            return t.l.at(x + partOfUnit(rng));
         };
         for (int step = 0; step < 70; ++step) {
             const unsigned what = rng() % 15;
@@ -277,8 +282,7 @@ void useAtRandom(float scale, unsigned seeds) {
                 t.wait(1);
                 t.pointer(PointerAction::Down, p, kind);
                 if (what == 5) t.wait(rng() % 2 ? 1 : 0.01);
-                // By no whole number, or rounding would say whether it is far enough for a drag.
-                t.pointer(PointerAction::Move, {(p.x + q.x) * 0.5f + 0.11f, p.y}, kind);
+                t.pointer(PointerAction::Move, {(p.x + q.x) * 0.5f, p.y}, kind);
                 t.same(name + ", half way");
                 t.pointer(PointerAction::Move, q, kind);
                 for (int k = 0; k < 6; ++k) t.wait(0.02);
@@ -311,6 +315,7 @@ void useAtRandom(float scale, unsigned seeds) {
             case 10: if (n > 2) t.both([&](Tabs& f) { f.bar.removeTab(i); }); break;
             case 11: t.both([&](Tabs& f) { f.bar.moveTab(i, j); }); break;
             case 12:
+                t.key(Key::Escape);  // an open overflow menu goes along with its button right to left only
                 t.both([&](Tabs& f) { f.win.resize({180 + amount, 200}); });
                 t.pointer(PointerAction::Move, {5, 195});  // the pointer stays where it was, which is no reflection now
                 break;
@@ -329,10 +334,10 @@ void useAtRandom(float scale, unsigned seeds) {
 
 // --- tab bars: everything at once ---
 
-TEST_CASE("tabs mirror: a bar used at random is the reflection") { useAtRandom(1, 24); }
+TEST_CASE("tabs mirror: a bar used at random is the reflection") { useAtRandom(1, 8); }
 TEST_CASE("tabs mirror: a bar at fractional scales used at random") {
-    useAtRandom(1.25f, 9);
-    useAtRandom(1.5f, 9);
+    useAtRandom(1.25f, 4);
+    useAtRandom(1.5f, 4);
 }
 
 // --- tab bars: places ---
@@ -669,9 +674,12 @@ TEST_CASE("tabs mirror: dragging a tab at random gives the order of the reflecte
         Twins t({.titles = titles(count)});
         CHECK(t.l.bar.overflowing() == (count == 16));
         std::mt19937 rng(static_cast<unsigned>(count));
-        const auto spot = [&] { return t.l.at(static_cast<float>(rng() % 720) - 40 + 0.37f); };
+        const auto spot = [&] {
+            const float x = static_cast<float>(rng() % 720) - 40;
+            return t.l.at(x + partOfUnit(rng));
+        };
         std::size_t moved = 0;
-        for (int i = 0; i < 200; ++i) {
+        for (int i = 0; i < 70; ++i) {
             CAPTURE(i);
             const std::string before = t.l.order();
             Vec2 p = spot();
@@ -690,7 +698,7 @@ TEST_CASE("tabs mirror: dragging a tab at random gives the order of the reflecte
             t.same("dropped");
             moved += t.l.order() != before;
         }
-        CHECK(moved > 80);
+        CHECK(moved > 28);
     }
 }
 

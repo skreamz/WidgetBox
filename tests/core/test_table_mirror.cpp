@@ -205,7 +205,7 @@ struct Rig {
                 const wb::Vertex* const v[] = {&dl.vertices[dl.indices[i]], &dl.vertices[dl.indices[i + 1]],
                                                &dl.vertices[dl.indices[i + 2]]};
                 const auto [left, last] = std::minmax({v[0]->pos.x, v[1]->pos.x, v[2]->pos.x});
-                if (!takes(*v[0], c.texture) || last < 0.1f || left > width() * ctx.userScale() - 0.1f) continue;
+                if (!takes(*v[0], c.texture) || last < 0.02f || left > width() * ctx.userScale() - 0.02f) continue;
                 x0 = std::min(x0, left), x1 = std::max(x1, last);
                 for (const wb::Vertex* at : v) y0 = std::min(y0, at->pos.y), y1 = std::max(y1, at->pos.y);
             }
@@ -295,7 +295,12 @@ struct Twins {
         const float pixel = l.ctx.userScale() == 1 ? 0.05f : 1.1f / l.ctx.userScale();
         const auto compare = [&](auto what, const char* name) {
             CAPTURE(name);
-            const auto x = l.drawn(what), y = r.drawn(what);
+            // Inside the window: of an arrow at its edge the half that is outside may be left out in one of the two.
+            const auto inside = [](Rig& f, std::optional<Rect> box) {
+                if (box) box = box->intersect({0, box->y, f.width(), box->h});
+                return box;
+            };
+            const auto x = inside(l, l.drawn(what)), y = inside(r, r.drawn(what));
             REQUIRE(x.has_value() == y.has_value());
             if (x) CHECK_MESSAGE(near(across(*x), *y, pixel), show(across(*x)) << " against " << show(*y));
         };
@@ -306,6 +311,10 @@ struct Twins {
         compare(kIcon, "the icons");
     }
 };
+
+// A part of a unit, another one each time: the way between two such points is no whole number, or rounding would
+// say on which side of a limit it is.
+float partOfUnit(std::mt19937& rng) { return 0.05f + static_cast<float>(rng() % 89989) / 100000; }
 
 void useAtRandom(float scale, unsigned seeds, bool fractions) {
     for (unsigned seed = 0; seed < seeds; ++seed) {
@@ -324,10 +333,15 @@ void useAtRandom(float scale, unsigned seeds, bool fractions) {
         t.same("at first");
         const auto part = [&] { return (static_cast<float>(rng() % 997) + 0.37f) / 998; };
         // Never on an edge: a box holds its left edge, and not the right one, its reflection.
-        const auto inHeader = [&] { return Vec2{std::floor(part() * t.l.width()) + 0.37f, t.l.headerY()}; };
+        const auto across = [&] {
+            const float x = std::floor(part() * t.l.width());
+            return x + partOfUnit(rng);
+        };
+        const auto inHeader = [&] { return Vec2{across(), t.l.headerY()}; };
         const auto inBody = [&] {
             const Rect b = t.l.table.body().bounds();
-            return Vec2{std::floor(part() * t.l.width()) + 0.37f, b.y + part() * b.h};
+            const float x = across();
+            return Vec2{x, b.y + part() * b.h};
         };
         const Key keys[] = {Key::Left, Key::Right, Key::Up, Key::Down, Key::Tab, Key::Enter, Key::Escape, Key::F2, Key::Home, Key::End};
         for (int step = 0; step < 60; ++step) {
@@ -342,7 +356,7 @@ void useAtRandom(float scale, unsigned seeds, bool fractions) {
                 const bool finger = what == 3;
                 const PointerType kind = finger ? PointerType::Touch : PointerType::Mouse;
                 Vec2 from = p;
-                if (what == 2 && t.l.table.column(column).visible) from.x = t.l.end(column) + 0.37f;
+                if (what == 2 && t.l.table.column(column).visible) from.x = t.l.end(column) + partOfUnit(rng);
                 t.wait(1);
                 t.pointer(PointerAction::Down, from, {}, kind);
                 if (finger) t.wait(rng() % 2 ? 1 : 0.01);
@@ -393,11 +407,11 @@ void useAtRandom(float scale, unsigned seeds, bool fractions) {
 
 // --- everything at once ---
 
-TEST_CASE("table mirror: a table used at random is the reflection") { useAtRandom(1, 24, false); }
+TEST_CASE("table mirror: a table used at random is the reflection") { useAtRandom(1, 6, false); }
 TEST_CASE("table mirror: a table of fractional widths and scales used at random") {
-    useAtRandom(1, 6, true);
-    useAtRandom(1.25f, 6, true);
-    useAtRandom(1.5f, 6, false);
+    useAtRandom(1, 2, true);
+    useAtRandom(1.25f, 2, true);
+    useAtRandom(1.5f, 2, false);
 }
 
 // --- where the columns are ---

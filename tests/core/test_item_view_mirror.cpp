@@ -183,6 +183,21 @@ struct Rig {
         ctx.setLayoutDirection(d);
         ctx.update(0);
     }
+    // Rows come (two ways), go or move, near the one at `row`; some always stay.
+    void change(unsigned how, std::size_t row) {
+        const std::string text = "New " + std::to_string(row);
+        if constexpr (std::is_base_of_v<TreeView, View>) {
+            const ItemKey item = *view.keyOfIndex(row);
+            if (how == 0) store->add(wb::kRootItem, text, {}, 0);
+            else if (how == 1) store->add(item, text);
+            else if (how == 2 && view.count() > 4 && store->childCount(item) == 0) store->remove(item);
+            else store->move(item, wb::kRootItem, 0);
+        } else {
+            if (how < 2) model->insert(how == 0 ? 0 : row, text);
+            else if (how == 2 && model->rowCount() > 4) model->remove(row);
+            else model->move(row, 1, 0);
+        }
+    }
     const wb::TextField* editor() const {
         for (const auto& c : view.children())
             if (c->tag() == "item-editor" && c->visible()) return dynamic_cast<const wb::TextField*>(c.get());
@@ -310,7 +325,7 @@ void useAtRandom(float scale, unsigned seeds) {
         const GamepadButton buttons[] = {GamepadButton::DPadLeft, GamepadButton::DPadRight, GamepadButton::DPadUp,
                                          GamepadButton::DPadDown};
         for (int step = 0; step < 60; ++step) {
-            const unsigned what = rng() % 13;
+            const unsigned what = rng() % 15;
             const Vec2 p = t.somewhere(rng), q = t.somewhere(rng);
             const Modifiers m = rng() % 3 == 0 ? kShift : rng() % 3 == 0 ? kCtrl : Modifiers{};
             const std::size_t row = rng() % t.l.view.count();
@@ -319,11 +334,20 @@ void useAtRandom(float scale, unsigned seeds) {
             case 3: t.pad(buttons[rng() % std::size(buttons)]); break;
             case 4: case 5: t.click(p, m); break;
             case 6: t.wheel(p, {static_cast<float>(rng() % 5) - 2, static_cast<float>(rng() % 5) - 2}); break;
-            case 7: {  // a drag of a row or a marquee, looked at on its way
+            case 7: case 13: case 14: {  // a drag of a row or a marquee, looked at on its way
                 t.l.ctx.update(1), t.r.ctx.update(1);
                 t.pointer(PointerAction::Down, p, m);
                 t.pointer(PointerAction::Move, (p + q) * 0.5f, m);
                 t.same("a drag half way, step " + std::to_string(step), rng);
+                if (what == 14 || rng() % 4 == 0) {  // both turn, so each is still the other's reflection
+                    t.both([](Rig<View>& f) { f.ctx.setLayoutDirection(f.ctx.layoutDirection() == kRtl ? kLtr : kRtl); });
+                    t.same("turned amid a drag, step " + std::to_string(step), rng);
+                }
+                if (what == 13 || rng() % 4 == 0) {
+                    const unsigned change = rng() % 4;
+                    t.both([&](Rig<View>& f) { f.change(change, row); });
+                    t.same("changed amid a drag, step " + std::to_string(step), rng);
+                }
                 t.pointer(PointerAction::Move, q, m);
                 t.same("a drag, step " + std::to_string(step), rng);
                 if (rng() % 3 == 0) t.key(Key::Escape);
