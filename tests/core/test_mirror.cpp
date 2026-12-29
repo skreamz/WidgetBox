@@ -222,7 +222,8 @@ struct Holder : wb::Widget {
     }
 };
 
-void playProbe(Stage& s, Wrong wrong) {
+void playProbe(Stage& s, Wrong wrong, std::string_view keepsStart = {}) {
+    if (!keepsStart.empty()) s.keepsStart(keepsStart);
     auto& holder = s.col.add<Holder>();
     holder.mirrors = wrong != Wrong::Place;
     auto& probe = holder.add<Probe>();
@@ -231,8 +232,8 @@ void playProbe(Stage& s, Wrong wrong) {
     s.probe("the mark", {probe.part(4, 10).center(), probe.part(150, 10).center()},
             [&] { return std::to_string(probe.hits) + " " + std::to_string(static_cast<int>(probe.scrolled)); });
 }
-std::vector<std::string> faultsWith(Wrong wrong) {
-    return wb::test::mirror::play([wrong](Stage& s) { playProbe(s, wrong); }).faults;
+std::vector<std::string> faultsWith(Wrong wrong, std::string_view keepsStart = {}) {
+    return wb::test::mirror::play([&](Stage& s) { playProbe(s, wrong, keepsStart); }).faults;
 }
 
 bool anyHas(const std::vector<std::string>& lines, std::string_view what) {
@@ -318,6 +319,43 @@ TEST_CASE("mirror: the comparison reports a scenario that shows nothing or goes 
     two.widgets = {one.widgets[0]};
     CHECK(wb::test::mirror::faults(one, two, 0.02f) ==
           std::vector<std::string>{"2 widgets left to right, 1 right to left; the first without a partner is B"});
+}
+
+TEST_CASE("mirror: a text that keeps its start is an exception a scenario names") {
+    // CutText starts at the left of its box in both layouts, as an English label does.
+    CHECK(faultsWith(Wrong::CutText).size() == 1);
+    CHECK(faultsWith(Wrong::CutText, "a wide text").empty());
+    // Reflected as a whole it is cut at the left, and loses its start.
+    CHECK(faultsWith(Wrong::Nothing, "a wide text") ==
+          std::vector<std::string>{
+              "\"shown\": the text \"a wide text\" on Probe (Column[0] > Holder[0] > Probe[0]), with what its clip cuts "
+              "away (it keeps its start): {x 150, y 0, w 88, h 16} left to right, so {x 450, y 0, w 88, h 16} right to "
+              "left, but it is drawn at {x 402, y 0, w 88, h 16}"});
+    // It excuses no other text, and must be needed.
+    CHECK(faultsWith(Wrong::CutText, "abcd").size() == 2);
+    CHECK(faultsWith(Wrong::Nothing, "abcd") ==
+          std::vector<std::string>{"keepsStart(): the text \"abcd\" is cut at the side at no check(): take it out"});
+
+    // A Hebrew text starts at the right of its box in both layouts. What is left of it is reflected too.
+    using wb::test::mirror::Item;
+    const auto faults = [](Rect visible, Rect whole) {
+        wb::test::mirror::Shot ltr, rtl;
+        ltr.width = rtl.width = 640;
+        const auto item = [](Rect r, Rect all) {
+            Item i;
+            i.what = "the text";
+            i.rect = r;
+            i.whole = all;
+            i.keepsStart = true;
+            return i;
+        };
+        ltr.drawn = {item({20, 0, 40, 16}, {-20, 0, 80, 16})};
+        rtl.drawn = {item(visible, whole)};
+        return wb::test::mirror::faults(ltr, rtl, 0.02f).size();
+    };
+    CHECK(faults({580, 0, 40, 16}, {540, 0, 80, 16}) == 0);
+    CHECK(faults({580, 0, 40, 16}, {580, 0, 80, 16}) == 1);  // its start is cut away
+    CHECK(faults({20, 0, 40, 16}, {-20, 0, 80, 16}) == 1);   // the box did not move
 }
 
 TEST_CASE("mirror: the comparison reports a scenario that tests nothing") {

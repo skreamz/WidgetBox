@@ -10,7 +10,11 @@
 // - the rectangle of every accessibility node, parts included;
 // - the box of everything drawn: each connected piece of the draw list's triangles, with its mean
 //   colour, and each line of a text with its text. What a clip cuts is compared twice: what is left of it,
-//   and the whole of it. So a text too wide for its box, cut at the right, must be cut at the left.
+//   and the whole of it. So a row too wide for its box, cut at the right, must be cut at the left.
+//   A single text (a label, a button's, a cell's) is an exception: too wide for its own box it shows the
+//   start of its paragraph in both layouts, an English one its left end. A scenario says so for each such
+//   text before the check(), with Stage::keepsStart("the text"). Then what is left of it must be reflected
+//   as ever, and the whole of it must stand to that as it does left to right.
 //
 // Not compared, so a widget that has one of these needs a test of its own:
 // - the shape in a box: which way an arrow points, a tick mark, which corners are round;
@@ -148,6 +152,7 @@ struct Item {
     std::array<float, 4> color{};  // drawn only: the vertices' mean, 0 to 255 each
     std::string where{};             // drawn only: the widget it lies on
     std::optional<Rect> whole{};     // drawn only: the box without the clip, where that cuts it
+    bool keepsStart = false;       // drawn only: a text named by Stage::keepsStart
 };
 
 // What one window showed at a check.
@@ -186,10 +191,17 @@ inline std::string misplaced(const std::string& name, Rect ltr, Rect want, const
     return name + ": " + text(ltr) + " left to right, so " + text(want) + " right to left, but it is " + got;
 }
 
-// A drawn thing's place in both of its boxes; the whole one is the visible one unless a clip cuts it.
+// Where the whole of a drawn thing should be; that is its visible box unless a clip cuts it.
+inline Rect wholePlaced(const Item& a, float width, As as) {
+    const Rect whole = a.whole.value_or(a.rect);
+    if (!a.keepsStart) return placed(whole, width, as);
+    const Rect visible = placed(a.rect, width, as);
+    return {visible.x + (whole.x - a.rect.x), whole.y, whole.w, whole.h};
+}
+// A drawn thing's place in both of its boxes.
 inline bool drawnThere(const Item& a, const Item& b, float width, float tolerance, As as) {
     return sameRect(placed(a.rect, width, as), b.rect, tolerance) &&
-           sameRect(placed(a.whole.value_or(a.rect), width, as), b.whole.value_or(b.rect), tolerance);
+           sameRect(wholePlaced(a, width, as), b.whole.value_or(b.rect), tolerance);
 }
 
 // Widgets or nodes: both plays have the same ones in the same order.
@@ -237,8 +249,9 @@ inline void compareDrawn(const std::vector<Item>& ltr, const std::vector<Item>& 
         } else if (!sameRect(want, b->rect, tolerance)) {
             out.push_back(misplaced(name, a->rect, want, "drawn at " + text(b->rect)));
         } else {  // the clip hides it
-            const Rect whole = a->whole.value_or(a->rect);
-            out.push_back(misplaced(name + ", with what its clip cuts away", whole, placed(whole, width, as),
+            out.push_back(misplaced(name + ", with what its clip cuts away" +
+                                        (a->keepsStart ? " (it keeps its start)" : ""),
+                                    a->whole.value_or(a->rect), wholePlaced(*a, width, as),
                                     "drawn at " + text(b->whole.value_or(b->rect))));
         }
     }
@@ -471,6 +484,9 @@ public:
         for (Window* w : ctx.windows()) step.shots.push_back(shoot(*w));
         play_.steps.push_back(std::move(step));
     }
+    // `utf8` is a single text too wide for its own box, which shows its paragraph's start in both layouts.
+    // To be called before the check() that shows it cut; a text that no check() shows cut is a fault.
+    void keepsStart(std::string_view utf8) { keepsStart_.try_emplace("the text \"" + std::string(utf8) + "\"", false); }
     // The scenario's own state is the same now in both plays (a value, a selection, an offset; not
     // a place in the window).
     void same(std::string_view name, std::string state) {
@@ -490,6 +506,13 @@ public:
         if (tryAll(name, points, state) && !rtl())
             play_.faults.push_back("\"" + std::string(name) + "\": input that should do nothing changed the state, " +
                                    "which was \"" + before + "\"");
+    }
+
+    // After the scenario: what it announced and never showed. play() calls it.
+    void finish() {
+        for (const auto& [name, cut] : keepsStart_)
+            if (!cut && !rtl())
+                play_.faults.push_back("keepsStart(): " + name + " is cut at the side at no check(): take it out");
     }
 
 private:
@@ -600,6 +623,11 @@ private:
         const DrawList& list = ctx.paintWindow(w);
         shot.drawn = drawnItems(list, w.dpiScale() * ctx.userScale(), texts);
         for (Item& i : shot.drawn) {
+            for (auto& [name, cut] : keepsStart_) {
+                if (i.what != name && !i.what.starts_with(name + ", line ")) continue;
+                i.keepsStart = true;
+                cut = cut || (i.whole && i.whole->w > i.rect.w);
+            }
             const Widget* on = innermost(w.overlay(), i.rect.center());
             if (!on || on == &w.overlay()) on = innermost(w.root(), i.rect.center());
             i.where = on ? nameOf(*on, spoken) : std::string("the window");
@@ -610,6 +638,7 @@ private:
     Play& play_;
     const Play* ltr_;
     WindowId target_ = win.id();
+    std::map<std::string, bool> keepsStart_;  // the texts as Item::what names them, and whether one was cut
 };
 
 struct Scenario {
@@ -633,10 +662,12 @@ inline Result play(const std::function<void(Stage&)>& scenario, const Setup& set
     {
         Stage s(setup, ltr, nullptr);
         scenario(s);
+        s.finish();
     }
     {
         Stage s(setup, rtl, &ltr);
         scenario(s);
+        s.finish();
     }
     Result out;
     out.types = ltr.types;
