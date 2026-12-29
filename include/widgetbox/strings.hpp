@@ -445,7 +445,8 @@ private:
 /// The direction a language is written in, for Context::setLayoutDirection: RightToLeft for Arabic,
 /// Hebrew, Persian, Urdu and the like. `language` is a tag such as "ar-EG", "he" or "fa_IR.UTF-8",
 /// in any case. A script in it decides first: "az-Arab" is RightToLeft and "ks-Deva" is not. Any
-/// other language, and what is no tag, is LeftToRight.
+/// other language, and what is no tag, is LeftToRight. LayoutDirection's values are in
+/// widgetbox/widget.hpp.
 LayoutDirection languageDirection(std::string_view language);
 
 /// One problem in a strings file.

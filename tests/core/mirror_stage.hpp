@@ -8,15 +8,23 @@
 // compared step by step. A check() compares, reflected in the window:
 // - bounds() of every visible widget;
 // - the rectangle of every accessibility node, parts included;
-// - the box of everything drawn, cut to its clip: each connected piece of the draw list's triangles, with
-//   its colour, and each run of text with its text. The shape inside a box is not compared, so a
-//   tick mark or a word may read the same both ways.
+// - the box of everything drawn: each connected piece of the draw list's triangles, with its mean
+//   colour, and each line of a text with its text. What a clip cuts is compared twice: what is left of it,
+//   and the whole of it. So a text too wide for its box, cut at the right, must be cut at the left.
 //
-//     MIRROR_CASE(slider, "a slider") {
+// Not compared, so a widget that has one of these needs a test of its own:
+// - the shape in a box: which way an arrow points, a tick mark, which corners are round;
+// - which way a gradient runs, or a picture is turned;
+// - the order of drawing, and so what covers what.
+//
+//     MIRROR_CASE(slider, "a slider", "Slider") {
 //         auto& w = s.col.add<wb::Slider>(0, 100, 50);
 //         s.check("at rest");
 //         s.probe("the track", {w.bounds().center()}, [&] { return std::to_string(w.value()); });
 //     }
+//
+// After the title come the typeName()s of the widgets that the scenario is about. Each must be visible at a
+// check(); the stage's own column is not counted. What only stands around them is not covered.
 //
 // Input is written as for left to right. The first play notes each point, and the second uses the
 // reflection of that point, whatever the scenario gives then: a press lands at the reflected
@@ -29,8 +37,9 @@
 // A point on the left edge of a box is in the box, and its reflection, on the right edge, is not: give
 // points inside a box.
 //
-// A widget that stands in the middle, or fills the window, passes whether it mirrors or not: give it
-// a place at one side, or uneven parts.
+// A widget that stands in the middle, or fills the window, looks the same whether it mirrors or not. A
+// scenario in which no check() differs between the plays fails: give it a place at one side, or
+// uneven parts.
 
 #include <algorithm>
 #include <array>
@@ -69,8 +78,8 @@ struct Setup {
     float tolerance = 0.02f;  // layout units
 };
 
-// MonoTestFont with cells of a whole, even width, whose glyphs carry as uv which text they are of and
-// their place in it. So a draw list says what was drawn.
+// MonoTestFont with cells of a whole, even width, whose glyphs carry as uv which line of which text
+// they are of, and their place in it. So a draw list says what was drawn.
 class StageFont : public MonoTestFont {
 public:
     explicit StageFont(std::vector<std::string>* texts) : texts_(texts) {}
@@ -112,11 +121,24 @@ private:
         return std::max(1.f, std::round(0.3f * size)) * 2.f / 0.6f;
     }
     void sign(GlyphRun& run, std::string text) {
-        const float n = kFirst + static_cast<float>(texts_->size());
-        texts_->push_back(std::move(text));
-        for (std::size_t i = 0; i < run.uv.size(); ++i) run.uv[i] = {n, static_cast<float>(i), 0, 0};
+        // Two glyphs are on one line when the middle of one is within the other's height: glyphs of
+        // several sizes on a line are, those of the next line are not.
+        const auto within = [](const Rect& a, const Rect& b) {
+            const float middle = a.y + a.h * 0.5f;
+            return middle > b.y && middle < b.y + b.h;
+        };
+        std::size_t line = 0;
+        for (std::size_t i = 0; i < run.uv.size(); ++i) {
+            const bool next = i > 0 && !within(run.dst[i], run.dst[i - 1]) && !within(run.dst[i - 1], run.dst[i]);
+            if (i == 0 || next) {
+                ++line;
+                texts_->push_back("\"" + text + "\"" + (line > 1 ? ", line " + std::to_string(line) : ""));
+            }
+            const float n = kFirst + static_cast<float>(texts_->size() - 1);
+            run.uv[i] = {n, static_cast<float>(i), 0, 0};
+        }
     }
-    std::vector<std::string>* texts_;
+    std::vector<std::string>* texts_;  // each line of each text, as a fault names it
 };
 
 // One thing with a place: a widget, an accessibility node, or something drawn.
@@ -124,7 +146,8 @@ struct Item {
     std::string what;  // the same in both plays
     Rect rect;         // layout units
     std::array<float, 4> color{};  // drawn only: the vertices' mean, 0 to 255 each
-    std::string where;             // drawn only: the widget it lies on
+    std::string where{};             // drawn only: the widget it lies on
+    std::optional<Rect> whole{};     // drawn only: the box without the clip, where that cuts it
 };
 
 // What one window showed at a check.
@@ -135,7 +158,9 @@ struct Shot {
 
 // --- comparing ---
 
-inline Rect reflect(Rect r, float width) { return wb::detail::mirrorIn({0, 0, width, 0}, r); }
+// How the second play should compare: as the first one's reflection, or place for place the same.
+enum class As { Reflection, Same };
+inline Rect placed(Rect r, float width, As as) { return wb::detail::mirrorIf(as == As::Reflection, {0, 0, width, 0}, r); }
 
 inline std::string text(Rect r) {
     char out[96];
@@ -161,9 +186,15 @@ inline std::string misplaced(const std::string& name, Rect ltr, Rect want, const
     return name + ": " + text(ltr) + " left to right, so " + text(want) + " right to left, but it is " + got;
 }
 
+// A drawn thing's place in both of its boxes; the whole one is the visible one unless a clip cuts it.
+inline bool drawnThere(const Item& a, const Item& b, float width, float tolerance, As as) {
+    return sameRect(placed(a.rect, width, as), b.rect, tolerance) &&
+           sameRect(placed(a.whole.value_or(a.rect), width, as), b.whole.value_or(b.rect), tolerance);
+}
+
 // Widgets or nodes: both plays have the same ones in the same order.
 inline void compareInOrder(const std::vector<Item>& ltr, const std::vector<Item>& rtl, float width, float tolerance,
-                           std::string_view kind, std::vector<std::string>& out) {
+                           As as, std::string_view kind, std::vector<std::string>& out) {
     const std::size_t n = std::min(ltr.size(), rtl.size());
     for (std::size_t i = 0; i < n; ++i) {
         const Item &a = ltr[i], &b = rtl[i];
@@ -173,7 +204,7 @@ inline void compareInOrder(const std::vector<Item>& ltr, const std::vector<Item>
             return;  // the rest are out of step
         }
         if (a.rect.empty() && b.rect.empty() && kind == "nodes") continue;  // out of view in both
-        const Rect want = reflect(a.rect, width);
+        const Rect want = placed(a.rect, width, as);
         if (!sameRect(want, b.rect, tolerance)) out.push_back(misplaced(a.what, a.rect, want, "at " + text(b.rect)));
     }
     if (ltr.size() != rtl.size())
@@ -184,46 +215,52 @@ inline void compareInOrder(const std::vector<Item>& ltr, const std::vector<Item>
 
 // What is drawn may come in another order: each box needs a partner of its own at the reflected place.
 inline void compareDrawn(const std::vector<Item>& ltr, const std::vector<Item>& rtl, float width, float tolerance,
-                         std::vector<std::string>& out) {
+                         As as, std::vector<std::string>& out) {
     std::vector<char> used(rtl.size(), 0);
-    const auto partner = [&](const Item& a, const Rect* at) -> const Item* {
+    const auto partner = [&](const Item& a, bool anywhere) -> const Item* {
         for (std::size_t i = 0; i < rtl.size(); ++i) {
-            if (used[i] || !alike(a, rtl[i]) || (at && !sameRect(*at, rtl[i].rect, tolerance))) continue;
+            if (used[i] || !alike(a, rtl[i]) || !(anywhere || drawnThere(a, rtl[i], width, tolerance, as))) continue;
             used[i] = 1;
             return &rtl[i];
         }
         return nullptr;
     };
     std::vector<const Item*> alone;
-    for (const Item& a : ltr) {
-        const Rect want = reflect(a.rect, width);
-        if (!partner(a, &want)) alone.push_back(&a);
-    }
+    for (const Item& a : ltr)
+        if (!partner(a, false)) alone.push_back(&a);
     for (const Item* a : alone) {
-        const Rect want = reflect(a->rect, width);
-        const Item* b = partner(*a, nullptr);
-        out.push_back(misplaced(a->what + " on " + a->where, a->rect, want,
-                                b ? "drawn at " + text(b->rect) : std::string("not drawn, nor another like it")));
+        const std::string name = a->what + " on " + a->where;
+        const Rect want = placed(a->rect, width, as);
+        const Item* b = partner(*a, true);
+        if (!b) {
+            out.push_back(misplaced(name, a->rect, want, "not drawn, nor another like it"));
+        } else if (!sameRect(want, b->rect, tolerance)) {
+            out.push_back(misplaced(name, a->rect, want, "drawn at " + text(b->rect)));
+        } else {  // the clip hides it
+            const Rect whole = a->whole.value_or(a->rect);
+            out.push_back(misplaced(name + ", with what its clip cuts away", whole, placed(whole, width, as),
+                                    "drawn at " + text(b->whole.value_or(b->rect))));
+        }
     }
     for (std::size_t i = 0; i < rtl.size(); ++i)
         if (!used[i])
             out.push_back(rtl[i].what + " on " + rtl[i].where + ": drawn at " + text(rtl[i].rect) +
-                          " right to left, and nothing like it left to right at " + text(reflect(rtl[i].rect, width)));
+                          " right to left, and nothing like it left to right at " + text(placed(rtl[i].rect, width, as)));
 }
 
 // What is wrong with `rtl` as the reflection of `ltr`: a line for each fault.
-inline std::vector<std::string> faults(const Shot& ltr, const Shot& rtl, float tolerance) {
+inline std::vector<std::string> faults(const Shot& ltr, const Shot& rtl, float tolerance, As as = As::Reflection) {
     std::vector<std::string> out;
-    compareInOrder(ltr.widgets, rtl.widgets, ltr.width, tolerance, "widgets", out);
-    compareInOrder(ltr.nodes, rtl.nodes, ltr.width, tolerance, "nodes", out);
-    compareDrawn(ltr.drawn, rtl.drawn, ltr.width, tolerance, out);
+    compareInOrder(ltr.widgets, rtl.widgets, ltr.width, tolerance, as, "widgets", out);
+    compareInOrder(ltr.nodes, rtl.nodes, ltr.width, tolerance, as, "nodes", out);
+    compareDrawn(ltr.drawn, rtl.drawn, ltr.width, tolerance, as, out);
     return out;
 }
 
 // --- what is drawn ---
 
 // The boxes of a draw list's connected pieces, in layout units. Triangles are connected by a vertex they
-// share. Glyphs of `texts` (StageFont's) are one box for each time a text is drawn.
+// share. Glyphs of `texts` (StageFont's) are one box for each line, each time a text is drawn.
 inline std::vector<Item> drawnItems(const DrawList& list, float scale, const std::vector<std::string>& texts) {
     std::vector<std::uint32_t> parent(list.vertices.size());
     std::iota(parent.begin(), parent.end(), 0u);
@@ -248,7 +285,7 @@ inline std::vector<Item> drawnItems(const DrawList& list, float scale, const std
         double count = 0;
         Effect effect = Effect::Solid;
         std::uint32_t texture = 0;
-        std::optional<Vec2> glyph;  // which text, and the glyph's place in it
+        std::optional<Vec2> glyph;  // which line of a text, and the glyph's place in it
     };
     std::vector<Piece> pieces;  // in the order of drawing
     std::map<std::uint32_t, std::size_t> pieceOf;
@@ -283,38 +320,52 @@ inline std::vector<Item> drawnItems(const DrawList& list, float scale, const std
         const float x = std::min(a.x, b.x), y = std::min(a.y, b.y);
         return Rect{x, y, std::max(a.x + a.w, b.x + b.w) - x, std::max(a.y + a.h, b.y + b.h) - y};
     };
-    std::vector<Item> out;
-    std::vector<double> weights;  // per item: its vertices, for the mean colour
+    // One thing drawn: a piece, or the glyphs of a line.
+    struct Drawn {
+        std::string what;
+        Rect whole;
+        Rect clip;  // of all its pieces
+        std::array<double, 4> sum{};
+        double count = 0;
+    };
+    std::vector<Drawn> all;
     std::optional<Vec2> glyphBefore;
     for (const Piece& p : pieces) {
-        const Rect px = Rect{p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0}.intersect(p.clip);
-        if (px.empty()) continue;  // cut away: this glyph's run goes on after it
-        const Rect r{px.x / scale, px.y / scale, px.w / scale, px.h / scale};
-        Item item;
-        item.rect = r;
-        for (std::size_t k = 0; k < 4; ++k) item.color[k] = static_cast<float>(p.sum[k] / p.count);
-        if (p.glyph) {
-            const bool goesOn = glyphBefore && glyphBefore->x == p.glyph->x && glyphBefore->y < p.glyph->y;
-            glyphBefore = p.glyph;
-            if (goesOn) {
-                Item& run = out.back();
-                const double w = weights.back();
-                run.rect = unite(run.rect, r);
-                for (std::size_t k = 0; k < 4; ++k)
-                    run.color[k] = static_cast<float>((run.color[k] * w + p.sum[k]) / (w + p.count));
-                weights.back() += p.count;
-                continue;
+        const Rect whole{p.x0, p.y0, p.x1 - p.x0, p.y1 - p.y0};
+        const bool goesOn = p.glyph && glyphBefore && glyphBefore->x == p.glyph->x && glyphBefore->y < p.glyph->y;
+        glyphBefore = p.glyph;
+        if (!goesOn) {
+            Drawn d;
+            d.whole = whole;
+            d.clip = p.clip;
+            if (p.glyph) {
+                const auto n = static_cast<std::size_t>(p.glyph->x - StageFont::kFirst);
+                d.what = "the text " + (n < texts.size() ? texts[n] : std::string("?"));
+            } else {
+                d.what = p.effect == Effect::Shadow  ? "a shadow"
+                         : p.effect == Effect::Solid ? "a shape"
+                                                     : "a picture (texture " + std::to_string(p.texture) + ")";
             }
-            const auto n = static_cast<std::size_t>(p.glyph->x - StageFont::kFirst);
-            item.what = "the text \"" + (n < texts.size() ? texts[n] : std::string("?")) + "\"";
-        } else {
-            glyphBefore.reset();
-            item.what = p.effect == Effect::Shadow  ? "a shadow"
-                        : p.effect == Effect::Solid ? "a shape"
-                                                    : "a picture (texture " + std::to_string(p.texture) + ")";
+            all.push_back(std::move(d));
         }
+        Drawn& d = all.back();
+        d.whole = unite(d.whole, whole);
+        d.clip = unite(d.clip, p.clip);
+        for (std::size_t k = 0; k < 4; ++k) d.sum[k] += p.sum[k];
+        d.count += p.count;
+    }
+    const auto units = [scale](Rect r) { return Rect{r.x / scale, r.y / scale, r.w / scale, r.h / scale}; };
+    std::vector<Item> out;
+    for (Drawn& d : all) {
+        // Of the line, not of its glyphs: a blank at the cut would count at one side only.
+        const Rect visible = d.whole.intersect(d.clip);
+        if (visible.empty()) continue;
+        Item item;
+        item.what = std::move(d.what);
+        item.rect = units(visible);
+        if (visible != d.whole) item.whole = units(d.whole);
+        for (std::size_t k = 0; k < 4; ++k) item.color[k] = static_cast<float>(d.sum[k] / d.count);
         out.push_back(std::move(item));
-        weights.push_back(p.count);
     }
     return out;
 }
@@ -330,7 +381,8 @@ struct Step {
 struct Play {
     std::vector<Step> steps;
     std::vector<Vec2> points;     // the points of its input
-    std::set<std::string> types;  // typeName() of every widget that was visible at a check
+    std::set<std::string> types;  // typeName() of every widget of the scenario that was visible at a check
+    std::vector<std::string> faults;  // of the scenario itself
 };
 
 class Stage {
@@ -372,40 +424,42 @@ public:
         ctx.update(dt);
         ctx.update(0);
     }
-    void pointer(PointerAction a, Vec2 p, int button = 0, PointerType kind = PointerType::Mouse) {
-        ctx.queueEvent(win.id(), PointerEvent{a, kind, at(p), button, 1, 1, {}});
+    // The window that input goes to from now on: `win` until this is called. Points are in its units.
+    void inputTo(const Window& w) { target_ = w.id(); }
+    void pointer(PointerAction a, Vec2 p, int button = 0, PointerType kind = PointerType::Mouse, Modifiers m = {}) {
+        ctx.queueEvent(target_, PointerEvent{a, kind, at(p), button, 1, 1, m});
         frame();
     }
-    void press(Vec2 p, int button = 0, PointerType kind = PointerType::Mouse) {
-        pointer(PointerAction::Down, p, button, kind);
-        pointer(PointerAction::Up, p, button, kind);
+    void press(Vec2 p, int button = 0, PointerType kind = PointerType::Mouse, Modifiers m = {}) {
+        pointer(PointerAction::Down, p, button, kind, m);
+        pointer(PointerAction::Up, p, button, kind, m);
     }
     void press(const Widget& w, int button = 0) { press(w.bounds().center(), button); }
-    void drag(Vec2 from, Vec2 to, PointerType kind = PointerType::Mouse) {
-        pointer(PointerAction::Down, from, 0, kind);
-        pointer(PointerAction::Move, (from + to) * 0.5f, 0, kind);
-        pointer(PointerAction::Move, to, 0, kind);
-        pointer(PointerAction::Up, to, 0, kind);
+    void drag(Vec2 from, Vec2 to, PointerType kind = PointerType::Mouse, Modifiers m = {}) {
+        pointer(PointerAction::Down, from, 0, kind, m);
+        pointer(PointerAction::Move, (from + to) * 0.5f, 0, kind, m);
+        pointer(PointerAction::Move, to, 0, kind, m);
+        pointer(PointerAction::Up, to, 0, kind, m);
     }
-    void wheel(Vec2 p, Vec2 delta) {
+    void wheel(Vec2 p, Vec2 delta) {  // a wheel event has no modifiers
         if (rtl()) delta.x = -delta.x;
-        ctx.queueEvent(win.id(), ScrollEvent{at(p), delta});
+        ctx.queueEvent(target_, ScrollEvent{at(p), delta});
         frame();
     }
     void key(Key k, Modifiers m = {}) {
         k = wb::detail::sided(k, rtl());
-        ctx.queueEvent(win.id(), KeyEvent{k, true, false, m});
-        ctx.queueEvent(win.id(), KeyEvent{k, false, false, m});
+        ctx.queueEvent(target_, KeyEvent{k, true, false, m});
+        ctx.queueEvent(target_, KeyEvent{k, false, false, m});
         frame();
     }
     void pad(GamepadButton b) {
         b = wb::detail::sided(b, rtl());
-        ctx.queueEvent(win.id(), GamepadEvent{b, true});
-        ctx.queueEvent(win.id(), GamepadEvent{b, false});
+        ctx.queueEvent(target_, GamepadEvent{b, true});
+        ctx.queueEvent(target_, GamepadEvent{b, false});
         frame();
     }
     void type(std::string utf8) {
-        ctx.queueEvent(win.id(), TextInputEvent{std::move(utf8)});
+        ctx.queueEvent(target_, TextInputEvent{std::move(utf8)});
         frame();
     }
 
@@ -423,13 +477,34 @@ public:
         play_.steps.push_back({std::string(name), {}, std::move(state)});
     }
     // At each point in turn: a press, a drag to each side and a notch of the wheel each way leave
-    // the same state() in both plays.
+    // the same state() in both plays. Something of it must change the state, or the points miss.
     void probe(std::string_view name, const std::vector<Vec2>& points, const std::function<std::string()>& state) {
+        if (!tryAll(name, points, state) && !rtl())
+            play_.faults.push_back("\"" + std::string(name) + "\": no input at its points changed the state from \"" +
+                                   state() + "\", so nothing was tested (probeNothing() says that nothing should)");
+    }
+    // The same input where it should do nothing: the state stays as it is.
+    void probeNothing(std::string_view name, const std::vector<Vec2>& points,
+                      const std::function<std::string()>& state) {
+        const std::string before = state();
+        if (tryAll(name, points, state) && !rtl())
+            play_.faults.push_back("\"" + std::string(name) + "\": input that should do nothing changed the state, " +
+                                   "which was \"" + before + "\"");
+    }
+
+private:
+    // Whether the state was ever another than before the first input.
+    bool tryAll(std::string_view name, const std::vector<Vec2>& points, const std::function<std::string()>& state) {
+        const std::string before = state();
+        same(std::string(name) + ", before any input", before);
+        bool changed = false;
         for (std::size_t i = 0; i < points.size(); ++i) {
             const Vec2 p = points[i];
             const auto after = [&](std::string_view deed) {
                 frame(1);  // the next press is no double click
-                same(std::string(name) + ", point " + std::to_string(i) + ", after " + std::string(deed), state());
+                const std::string now = state();
+                changed = changed || now != before;
+                same(std::string(name) + ", point " + std::to_string(i) + ", after " + std::string(deed), now);
             };
             press(p);
             after("a press");
@@ -445,9 +520,8 @@ public:
                 after(deed);
             }
         }
+        return changed;
     }
-
-private:
     // Where an input at p goes: p, or the reflection of what the first play had here.
     Vec2 at(Vec2 p) {
         const std::size_t i = play_.points.size();
@@ -455,7 +529,10 @@ private:
             REQUIRE_MESSAGE(i < ltr_->points.size(), "the scenario sends more input right to left than left to right");
             p = ltr_->points[i];
             play_.points.push_back(p);
-            return {win.layoutSize().w - p.x, p.y};
+            const auto windows = ctx.windows();
+            const auto to = std::ranges::find(windows, target_, [](const Window* w) { return w->id(); });
+            REQUIRE_MESSAGE(to != windows.end(), "the window that input goes to is closed");
+            return {(*to)->layoutSize().w - p.x, p.y};
         }
         play_.points.push_back(p);
         return p;
@@ -505,7 +582,8 @@ private:
         std::map<std::uint64_t, std::string> names;
         const std::function<void(const Widget&)> walk = [&](const Widget& x) {
             if (!x.visible()) return;
-            play_.types.insert(std::string(x.typeName()));
+            // The stage's own column and the windows' tops are not the scenario's.
+            if (&x != &col && x.parent()) play_.types.insert(std::string(x.typeName()));
             const std::string& name = names[x.serial()] = nameOf(x, spoken);
             shot.widgets.push_back({name, x.bounds(), {}, {}});
             for (const auto& c : x.children()) walk(*c);
@@ -531,11 +609,13 @@ private:
 
     Play& play_;
     const Play* ltr_;
+    WindowId target_ = win.id();
 };
 
 struct Scenario {
     std::string_view name;
     void (*play)(Stage&);
+    std::vector<std::string_view> covers{};  // the typeName()s it is about
 };
 inline std::vector<Scenario>& scenarios() {
     static std::vector<Scenario> list;
@@ -544,7 +624,7 @@ inline std::vector<Scenario>& scenarios() {
 
 struct Result {
     std::vector<std::string> faults;
-    std::set<std::string> types;  // of the widgets that were compared
+    std::set<std::string> types;  // of the scenario's widgets that were compared
 };
 
 // Plays `scenario` both ways and compares. Fails no test by itself.
@@ -560,9 +640,11 @@ inline Result play(const std::function<void(Stage&)>& scenario, const Setup& set
     }
     Result out;
     out.types = ltr.types;
+    out.faults = ltr.faults;
     // A cause low in the tree has many effects: the first lines of each check tell enough.
     constexpr std::size_t kMost = 12;
     std::size_t drawn = 0;
+    bool turned = false;  // some check() shows another picture right to left
     for (std::size_t i = 0; i < std::min(ltr.steps.size(), rtl.steps.size()); ++i) {
         const Step &a = ltr.steps[i], &b = rtl.steps[i];
         const std::string in = "\"" + a.name + "\": ";
@@ -576,6 +658,7 @@ inline Result play(const std::function<void(Stage&)>& scenario, const Setup& set
         std::vector<std::string> lines;
         for (std::size_t w = 0; w < a.shots.size(); ++w) {
             drawn += a.shots[w].drawn.size();
+            turned = turned || !faults(a.shots[w], b.shots[w], setup.tolerance, As::Same).empty();
             for (std::string& f : faults(a.shots[w], b.shots[w], setup.tolerance)) lines.push_back(in + std::move(f));
         }
         const std::size_t more = lines.size() > kMost ? lines.size() - kMost : 0;
@@ -589,26 +672,41 @@ inline Result play(const std::function<void(Stage&)>& scenario, const Setup& set
     if (ltr.points.size() != rtl.points.size()) out.faults.emplace_back("less input was sent right to left");
     // A stage that sees nothing would pass every widget.
     if (drawn == 0) out.faults.emplace_back("nothing was drawn at any check()");
+    // Only where nothing else is wrong: it would add nothing to a real fault.
+    if (out.faults.empty() && !turned)
+        out.faults.emplace_back("every check() looks the same in both directions, so it would pass without mirroring "
+                                "too: give the widget a place at one side, or uneven parts");
     return out;
 }
 
-// Plays the scenario and fails the test for each fault.
-inline Result expectMirrored(const Scenario& s, const Setup& setup = {}) {
+// play(), and a fault for each widget the scenario is about that it does not show.
+inline std::vector<std::string> judge(const Scenario& s, const Setup& setup = {}) {
     Result r = play(s.play, setup);
-    for (const std::string& f : r.faults) FAIL_CHECK(std::string(s.name) << ", " << f);
-    return r;
+    for (const std::string_view type : s.covers)
+        if (!r.types.contains(std::string(type)))
+            r.faults.push_back("it is about " + std::string(type) + ", which is visible at no check()");
+    return std::move(r.faults);
+}
+// The same, and each fault fails the test.
+inline void expectMirrored(const Scenario& s, const Setup& setup = {}) {
+    for (const std::string& f : judge(s, setup)) FAIL_CHECK(std::string(s.name) << ", " << f);
 }
 
-// Defines a scenario and its test case: MIRROR_CASE(menu, "a menu") { s.check("..."); }
-#define MIRROR_CASE(id, title)                                                                     \
+// Defines a scenario and its test case, with the typeName()s of the widgets it is about:
+// MIRROR_CASE(menu, "a menu", "Menu", "MenuItem") { s.check("open"); }
+#define MIRROR_CASE(id, title, ...)                                                                \
     static void mirror_##id(wb::test::mirror::Stage&);                                             \
+    static const wb::test::mirror::Scenario& mirror_##id##_scenario() {                            \
+        static const wb::test::mirror::Scenario s{title, &mirror_##id, {__VA_ARGS__}};             \
+        return s;                                                                                  \
+    }                                                                                              \
     static const bool mirror_##id##_listed = [] {                                                  \
-        wb::test::mirror::scenarios().push_back({title, &mirror_##id});                            \
+        wb::test::mirror::scenarios().push_back(mirror_##id##_scenario());                         \
         return true;                                                                               \
     }();                                                                                           \
     TEST_CASE("mirror: " title) {                                                                  \
         CHECK(mirror_##id##_listed);                                                               \
-        wb::test::mirror::expectMirrored({title, &mirror_##id});                                   \
+        wb::test::mirror::expectMirrored(mirror_##id##_scenario());                                \
     }                                                                                              \
     static void mirror_##id(wb::test::mirror::Stage& s)
 

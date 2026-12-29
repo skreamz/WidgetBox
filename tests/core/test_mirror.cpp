@@ -2,7 +2,7 @@
 // out left to right: its place, its parts, what is drawn, what a screen reader is given and where it
 // takes the pointer. How that is checked is in tests/core/mirror_stage.hpp.
 //
-// A new widget needs a scenario here that shows it, or a line with the reason in kNotMirrored.
+// A new widget needs a scenario here that names it (MIRROR_CASE), or a line with the reason in kNotMirrored.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -33,25 +34,6 @@ using wb::test::mirror::Stage;
 #define WB_TEST_NOINLINE
 #endif
 
-}  // namespace
-
-// Its child fills the width: a column does not mirror a narrower one yet.
-MIRROR_CASE(panel, "a panel") {
-    auto& panel = s.col.add<wb::Panel>();
-    int presses = 0;
-    auto& inside = panel.add<wb::Panel>();
-    inside.layout().preferred.h = 40;
-    inside.setInteractive(true);
-    const auto count = inside.activated.connect([&] { ++presses; });
-    s.check("with a panel inside");
-    const Rect r = inside.bounds();
-    s.probe("the panel inside", {{r.x + 6, r.y + 6}, {r.x + 6, r.y - 2}}, [&] { return std::to_string(presses); });
-    s.same("it was pressed", std::to_string(presses > 0));
-    CHECK(presses > 0);
-}
-
-namespace {
-
 // Widget classes that keep their places right to left, and why.
 struct NotMirrored {
     std::string_view type, reason;
@@ -70,7 +52,7 @@ constexpr NotMirrored kNotMirrored[] = {
     {"WorldScreenRoot", "a Canvas, which keeps its places unless asked"},
 };
 
-// Widget classes that are visible under another name only.
+// Widget classes that are visible under another name only, which is the one a scenario covers.
 struct SeenAs {
     std::string_view type, seenAs, reason;
 };
@@ -87,7 +69,8 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"Canvas", 2},       {"Column", 2},       {"FlowGrid", 2},     {"Grid", 2},
+    {"BoxLayout", 2},    {"Canvas", 2},       {"Column", 2},       {"FlowGrid", 2},
+    {"Grid", 2},         {"Panel", 2},
     {"Row", 2},          {"Spacer", 2},       {"Splitter", 2},
     {"BindingButton", 3}, {"Button", 3},      {"ButtonPrompt", 3}, {"Checkbox", 3},
     {"Counter", 3},      {"Image", 3},        {"Label", 3},        {"ProgressBar", 3},
@@ -111,58 +94,99 @@ constexpr NotYet kNotYet[] = {
     {"Dialog", 13},      {"FileDialog", 13},  {"ScreenStack", 13}, {"Toast", 13},
 };
 
+// What is wrong with the lists above for the widget classes `classes`, when the scenarios are about
+// `covered` (typeName()s). A line for each fault.
+std::vector<std::string> coverageFaults(std::set<std::string> classes, const std::set<std::string>& covered,
+                                        std::span<const NotMirrored> notMirrored, std::span<const SeenAs> seenAs,
+                                        std::span<const NotYet> notYet) {
+    std::vector<std::string> out;
+    const std::set<std::string> known = classes;
+    std::set<std::string> waiting;
+    const auto take = [&](std::string_view type, const std::string& list) {
+        const std::string name(type);
+        if (!known.contains(name)) out.push_back(name + " is in " + list + ", but there is no such widget");
+        else if (classes.erase(name) == 0) out.push_back(name + " is in " + list + " and in a list before it");
+        if (covered.contains(name)) out.push_back(name + " has a scenario: take it out of " + list);
+    };
+    for (const NotMirrored& n : notMirrored) {
+        take(n.type, "kNotMirrored");
+        if (n.reason.empty()) out.push_back(std::string(n.type) + " is in kNotMirrored without a reason");
+    }
+    for (const NotYet& n : notYet) {
+        take(n.type, "kNotYet (task " + std::to_string(n.task) + ")");
+        waiting.insert(std::string(n.type));
+    }
+    std::set<std::string> names = known;  // that a scenario may be about
+    for (const SeenAs& n : seenAs) {
+        const std::string type(n.type), shown(n.seenAs);
+        names.insert(shown);
+        if (!known.contains(type)) out.push_back(type + " is in kSeenAs, but there is no such widget");
+        if (waiting.contains(type)) {
+            if (covered.contains(shown))
+                out.push_back(type + " has a scenario, as " + shown + ": take it out of kNotYet");
+        } else if (!covered.contains(shown)) {
+            out.push_back(type + ": no scenario is about " + shown + ", as which it is seen");
+        }
+        classes.erase(type);
+    }
+    for (const std::string& type : classes)
+        if (!covered.contains(type)) out.push_back(type + ": no scenario in this file is about it");
+    for (const std::string& name : covered)
+        if (!names.contains(name)) out.push_back("a scenario is about " + name + ", which is no widget");
+    return out;
+}
+
 }  // namespace
 
 TEST_CASE("mirror: every widget has a scenario or a reason") {
-    std::set<std::string> seen;
+    std::set<std::string> covered;
     for (const auto& scenario : wb::test::mirror::scenarios())
-        seen.merge(wb::test::mirror::play(scenario.play).types);
-    std::set<std::string> classes = wb::test::marked::widgetClasses(WB_INCLUDE_DIR);
+        for (const std::string_view type : scenario.covers) covered.insert(std::string(type));
+    const std::set<std::string> classes = wb::test::marked::widgetClasses(WB_INCLUDE_DIR);
     CHECK(classes.size() > 50);  // the headers were read
-    for (const NotMirrored& n : kNotMirrored) {
-        CAPTURE(n.type);
-        CHECK_FALSE(n.reason.empty());
-        CHECK_MESSAGE(classes.erase(std::string(n.type)) == 1, "no such widget: take it out of kNotMirrored");
-    }
-    for (const NotYet& n : kNotYet) {
-        CAPTURE(n.type);
-        CAPTURE(n.task);
-        CHECK_MESSAGE(classes.erase(std::string(n.type)) == 1,
-                      "no such widget, or it is in kNotMirrored too: take it out of kNotYet");
-    }
-    for (const SeenAs& n : kSeenAs) {
-        CAPTURE(n.type);
-        if (classes.erase(std::string(n.type)) == 0) continue;  // not yet
-        CHECK_MESSAGE(seen.contains(std::string(n.seenAs)), "no scenario shows it as " << n.seenAs);
-    }
-    for (const std::string& type : classes) {
-        CAPTURE(type);
-        CHECK_MESSAGE(seen.contains(type), "a widget without a scenario in this file");
-    }
+    for (const std::string& f : coverageFaults(classes, covered, kNotMirrored, kSeenAs, kNotYet)) FAIL_CHECK(f);
 }
 
 // --- the test of the test ---
 
 namespace {
 
-enum class Wrong { Nothing, Place, Shape, Text, Colors, Part, Hit, Wheel };
+enum class Wrong { Nothing, Place, Shape, Text, CutText, Line, Colors, Part, Hit, Wheel };
 
-// A box at the left with a mark, a text, two colours and an accessibility part, which mirrors itself but for
-// the one thing that is wrong.
+// A box at the left with a mark, texts, two colours and an accessibility part, which mirrors itself but for
+// the one thing that is wrong. It draws its texts glyph by glyph: how drawText places one is not tested here.
 struct Probe : wb::Widget {
     Wrong wrong = Wrong::Nothing;
     int hits = 0;
+    bool shifted = false;  // the last press
     float scrolled = 0;  // from the start
     Probe() { setInteractive(true); }
 
     Rect turned(Rect r, Wrong as) const { return wrong == as ? r : mirrored(r); }
     Rect part(float x, float w) const { return {bounds().x + x, bounds().y, w, bounds().h}; }
     std::string_view typeName() const override { return "Probe"; }
-    WB_TEST_NOINLINE wb::Size measure(wb::Size) override { return {200, 20}; }
+    WB_TEST_NOINLINE wb::Size measure(wb::Size) override { return {240, 40}; }
     WB_TEST_NOINLINE void paint(wb::Painter& p) override {
         p.fillRect(turned(part(4, 10), Wrong::Shape), Color{255, 0, 0, 255});
-        const Rect word = turned(part(40, measureText("abcd").w), Wrong::Text);
-        drawTextAt(p, "abcd", {word.x, word.y});
+        const auto shaped = [this](std::string_view t) { return context()->fonts().shape(t, "", 14, 1, {}); };
+        const Color white{255, 255, 255, 255};
+        const wb::GlyphRun word = shaped("abcd");
+        const Rect at = turned(part(40, word.size.w), Wrong::Text);
+        p.glyphRun(word, {at.x, at.y}, white);
+        // Too wide for its box: right to left it is cut at the left.
+        const Rect box = mirrored(part(130, 40));
+        const wb::GlyphRun wide = shaped("a wide text");
+        p.pushClip(box);
+        p.glyphRun(wide, {wrong == Wrong::CutText ? box.x : mirrored(part(130, wide.size.w)).x, box.y}, white);
+        p.popClip();
+        // Two lines, the second shorter.
+        wb::GlyphRun lines = shaped("long\nab");
+        const float second = lines.dst.back().x + lines.dst.back().w;
+        if (wrong != Wrong::Line && layoutDirection() == wb::LayoutDirection::RightToLeft)
+            for (Rect& g : lines.dst)
+                if (g.y > lines.dst.front().y) g.x += lines.size.w - second;
+        const Rect block = mirrored(part(180, lines.size.w));
+        p.glyphRun(lines, {block.x, block.y}, white);
         p.fillRect(turned(part(100, 10), Wrong::Colors), Color{0, 255, 0, 255});
         p.fillRect(turned(part(110, 10), Wrong::Colors), Color{0, 0, 255, 255});
     }
@@ -174,6 +198,7 @@ struct Probe : wb::Widget {
         }
         const auto* p = std::get_if<wb::PointerEvent>(&e);
         if (!p || p->action != wb::PointerAction::Down) return false;
+        shifted = p->mods.shift;
         if (turned(part(4, 10), Wrong::Hit).contains(p->pos)) ++hits;
         return true;
     }
@@ -189,25 +214,25 @@ struct Probe : wb::Widget {
 struct Holder : wb::Widget {
     bool mirrors = true;
     std::string_view typeName() const override { return "Holder"; }
-    WB_TEST_NOINLINE wb::Size measure(wb::Size) override { return {640, 20}; }
+    WB_TEST_NOINLINE wb::Size measure(wb::Size) override { return {640, 40}; }
     WB_TEST_NOINLINE void arrange(Rect r) override {
         Widget::arrange(r);
-        const Rect at{r.x + 20, r.y, 200, 20};
+        const Rect at{r.x + 20, r.y, 240, 40};
         for (const auto& c : children()) c->arrangeCached(mirrors ? mirrored(at) : at);
     }
 };
 
+void playProbe(Stage& s, Wrong wrong) {
+    auto& holder = s.col.add<Holder>();
+    holder.mirrors = wrong != Wrong::Place;
+    auto& probe = holder.add<Probe>();
+    probe.wrong = wrong;
+    s.check("shown");
+    s.probe("the mark", {probe.part(4, 10).center(), probe.part(150, 10).center()},
+            [&] { return std::to_string(probe.hits) + " " + std::to_string(static_cast<int>(probe.scrolled)); });
+}
 std::vector<std::string> faultsWith(Wrong wrong) {
-    return wb::test::mirror::play([wrong](Stage& s) {
-               auto& holder = s.col.add<Holder>();
-               holder.mirrors = wrong != Wrong::Place;
-               auto& probe = holder.add<Probe>();
-               probe.wrong = wrong;
-               s.check("shown");
-               s.probe("the mark", {probe.part(4, 10).center(), probe.part(150, 10).center()},
-                       [&] { return std::to_string(probe.hits) + " " + std::to_string(static_cast<int>(probe.scrolled)); });
-           })
-        .faults;
+    return wb::test::mirror::play([wrong](Stage& s) { playProbe(s, wrong); }).faults;
 }
 
 bool anyHas(const std::vector<std::string>& lines, std::string_view what) {
@@ -222,28 +247,39 @@ void checkOne(Wrong wrong, std::string_view expected) {
 
 }  // namespace
 
-TEST_CASE("mirror: the comparison passes a true reflection") {
-    for (const std::string& f : faultsWith(Wrong::Nothing)) FAIL_CHECK(f);
-}
+// About no widget of the library: the comparison passes a true reflection.
+MIRROR_CASE(true_reflection, "a true reflection passes") { playProbe(s, Wrong::Nothing); }
 
 TEST_CASE("mirror: the comparison reports what is not reflected") {
     SUBCASE("a widget's place") {
         const std::vector<std::string> got = faultsWith(Wrong::Place);
         REQUIRE_FALSE(got.empty());
-        CHECK(got[0] == "\"shown\": Probe (Column[0] > Holder[0] > Probe[0]): {x 20, y 0, w 200, h 20} left to right, so "
-                        "{x 420, y 0, w 200, h 20} right to left, but it is at {x 20, y 0, w 200, h 20}");
+        CHECK(got[0] == "\"shown\": Probe (Column[0] > Holder[0] > Probe[0]): {x 20, y 0, w 240, h 40} left to right, so "
+                        "{x 380, y 0, w 240, h 40} right to left, but it is at {x 20, y 0, w 240, h 40}");
         CHECK(anyHas(got, "node Button \"mark\""));
         CHECK(anyHas(got, "the text \"abcd\""));
     }
     SUBCASE("a drawn shape") {
         checkOne(Wrong::Shape,
-                 "\"shown\": a shape on Probe (Column[0] > Holder[0] > Probe[0]): {x 24, y 0, w 10, h 20} left to right, "
-                 "so {x 606, y 0, w 10, h 20} right to left, but it is drawn at {x 424, y 0, w 10, h 20}");
+                 "\"shown\": a shape on Probe (Column[0] > Holder[0] > Probe[0]): {x 24, y 0, w 10, h 40} left to right, "
+                 "so {x 606, y 0, w 10, h 40} right to left, but it is drawn at {x 384, y 0, w 10, h 40}");
     }
     SUBCASE("a text") {
         const std::vector<std::string> got = faultsWith(Wrong::Text);
         REQUIRE(got.size() == 1);
         CHECK(anyHas(got, "the text \"abcd\" on Probe"));
+    }
+    SUBCASE("a text that starts at the wrong side of its box and is cut at the other") {
+        checkOne(Wrong::CutText,
+                 "\"shown\": the text \"a wide text\" on Probe (Column[0] > Holder[0] > Probe[0]), with what its clip cuts "
+                 "away: {x 150, y 0, w 88, h 16} left to right, so {x 402, y 0, w 88, h 16} right to left, but it is drawn "
+                 "at {x 450, y 0, w 88, h 16}");
+    }
+    SUBCASE("a line of a text that stays at the left") {
+        checkOne(Wrong::Line,
+                 "\"shown\": the text \"long\nab\", line 2 on Probe (Column[0] > Holder[0] > Probe[0]): {x 200, y 16, w 16, "
+                 "h 16} left to right, so {x 424, y 16, w 16, h 16} right to left, but it is drawn at {x 408, y 16, w 16, "
+                 "h 16}");
     }
     SUBCASE("two boxes of one size that keep their colours in place") {
         const std::vector<std::string> got = faultsWith(Wrong::Colors);
@@ -253,7 +289,7 @@ TEST_CASE("mirror: the comparison reports what is not reflected") {
     SUBCASE("an accessibility part") {
         checkOne(Wrong::Part,
                  "\"shown\": node Button \"mark\", part 1 of Probe (Column[0] > Holder[0] > Probe[0]): {x 24, y 0, w 10, "
-                 "h 20} left to right, so {x 606, y 0, w 10, h 20} right to left, but it is at {x 424, y 0, w 10, h 20}");
+                 "h 40} left to right, so {x 606, y 0, w 10, h 40} right to left, but it is at {x 384, y 0, w 10, h 40}");
     }
     SUBCASE("where a press lands") {
         const std::vector<std::string> got = faultsWith(Wrong::Hit);
@@ -282,6 +318,98 @@ TEST_CASE("mirror: the comparison reports a scenario that shows nothing or goes 
     two.widgets = {one.widgets[0]};
     CHECK(wb::test::mirror::faults(one, two, 0.02f) ==
           std::vector<std::string>{"2 widgets left to right, 1 right to left; the first without a partner is B"});
+}
+
+TEST_CASE("mirror: the comparison reports a scenario that tests nothing") {
+    using wb::test::mirror::play;
+    SUBCASE("it looks the same in both directions") {
+        const auto got = play([](Stage& s) {
+                             s.col.add<wb::Panel>().layout().preferred.h = 20;
+                             s.check("a panel as wide as the window");
+                         }).faults;
+        REQUIRE(got.size() == 1);
+        CHECK(got[0].starts_with("every check() looks the same in both directions"));
+    }
+    const auto probeAt = [](Vec2 p, bool nothing) {
+        return play([&](Stage& s) {
+                   auto& probe = s.col.add<Holder>().add<Probe>();
+                   s.check("shown");
+                   const auto hits = [&] { return std::to_string(probe.hits); };
+                   if (nothing) s.probeNothing("a point", {p}, hits);
+                   else s.probe("a point", {p}, hits);
+               }).faults;
+    };
+    const Vec2 onMark{29, 10}, away{300, 300};
+    SUBCASE("a probe that reaches nothing") {
+        CHECK(probeAt(onMark, false).empty());
+        CHECK(probeAt(away, false) ==
+              std::vector<std::string>{"\"a point\": no input at its points changed the state from \"0\", so nothing was "
+                                       "tested (probeNothing() says that nothing should)"});
+    }
+    SUBCASE("a probe that should reach nothing, and does") {
+        CHECK(probeAt(away, true).empty());
+        CHECK(probeAt(onMark, true) ==
+              std::vector<std::string>{"\"a point\": input that should do nothing changed the state, which was \"0\""});
+    }
+}
+
+TEST_CASE("mirror: a scenario must show the widgets it is about") {
+    using wb::test::mirror::judge;
+    const auto show = [](Stage& s) {
+        s.col.add<Holder>().add<Probe>();
+        s.check("shown");
+    };
+    CHECK(judge({"a probe", show, {"Probe", "Holder"}}).empty());
+    // The column is the stage's own.
+    CHECK(judge({"a probe", show, {"Probe", "Column", "Widget"}}) ==
+          std::vector<std::string>{"it is about Column, which is visible at no check()",
+                                   "it is about Widget, which is visible at no check()"});
+    CHECK(judge({"a column", [](Stage& s) {
+                     s.col.add<wb::Column>().add<Holder>().add<Probe>();
+                     s.check("shown");
+                 }, {"Column"}}).empty());
+}
+
+TEST_CASE("mirror: the lists of widgets are checked against the scenarios") {
+    using Lines = std::vector<std::string>;
+    const NotMirrored still[] = {{"Compass", "real directions"}};
+    const SeenAs as[] = {{"Base", "Row", "a base"}};
+    const NotYet later[] = {{"Later", 7}};
+    const std::set<std::string> classes{"Compass", "Base", "Row", "Later"};
+    CHECK(coverageFaults(classes, {"Row"}, still, as, later).empty());
+    auto more = classes;
+    more.insert("New");  // also when a scenario shows it inside a Row
+    CHECK(coverageFaults(more, {"Row"}, still, as, later) == Lines{"New: no scenario in this file is about it"});
+    CHECK(coverageFaults(classes, {"Row", "Later"}, still, as, later) ==
+          Lines{"Later has a scenario: take it out of kNotYet (task 7)"});
+    CHECK(coverageFaults(classes, {"Row", "Compass"}, still, as, later) ==
+          Lines{"Compass has a scenario: take it out of kNotMirrored"});
+    CHECK(coverageFaults(classes, {}, still, as, later) ==
+          Lines{"Base: no scenario is about Row, as which it is seen", "Row: no scenario in this file is about it"});
+    CHECK(coverageFaults(classes, {"Row", "Rwo"}, still, as, later) ==
+          Lines{"a scenario is about Rwo, which is no widget"});
+    const NotYet base[] = {{"Later", 7}, {"Base", 2}, {"Gone", 3}};
+    CHECK(coverageFaults(classes, {"Row"}, still, as, base) ==
+          Lines{"Gone is in kNotYet (task 3), but there is no such widget",
+                "Base has a scenario, as Row: take it out of kNotYet"});
+}
+
+TEST_CASE("mirror: input goes to another window, with modifiers") {
+    const auto r = wb::test::mirror::play([](Stage& s) {
+        wb::Window& other = s.ctx.createWindow({.title = "Other", .size = {400, 300}});
+        auto& probe = other.root().add<Holder>().add<Probe>();
+        s.check("two windows");
+        s.inputTo(other);
+        s.press({29, 10}, 0, wb::PointerType::Mouse, {.shift = true});
+        CHECK(probe.hits == 1);
+        CHECK(probe.shifted);
+        s.wheel({29, 10}, {1, 0});
+        CHECK(probe.scrolled == 1);
+        s.inputTo(s.win);
+        s.press({29, 10});
+        CHECK(probe.hits == 1);
+    });
+    for (const std::string& f : r.faults) FAIL_CHECK(f);
 }
 
 TEST_CASE("mirror: boxes are the connected pieces of the draw list") {
@@ -319,7 +447,7 @@ TEST_CASE("mirror: boxes are the connected pieces of the draw list") {
     quad({308, 0, 8, 10}, {kText, 1}, 0xFFFFFFFFu);
     command(wb::Effect::Textured, {0, 0, 304, 1000});
 
-    const auto items = wb::test::mirror::drawnItems(list, 2, {"hi"});
+    const auto items = wb::test::mirror::drawnItems(list, 2, {"\"hi\""});
     REQUIRE(items.size() == 6);
     CHECK(items[0].rect == Rect{0, 0, 5, 5});
     CHECK(items[1].rect == Rect{5, 0, 5, 5});
@@ -328,5 +456,8 @@ TEST_CASE("mirror: boxes are the connected pieces of the draw list") {
     CHECK(items[3].rect == Rect{50, 0, 8, 5});
     CHECK(items[3].what == "the text \"hi\"");
     CHECK(items[4].rect == Rect{100, 0, 8, 5});
+    CHECK_FALSE(items[4].whole);
     CHECK(items[5].rect == Rect{150, 0, 2, 5});
+    REQUIRE(items[5].whole);
+    CHECK(*items[5].whole == Rect{150, 0, 8, 5});  // with the glyph that is cut away
 }
