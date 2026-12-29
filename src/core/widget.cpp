@@ -125,12 +125,15 @@ bool Widget::startExit(bool removes) {
         return false;
     }
     detail::WidgetVisual& v = visual();
+    v.exitDirection = arrangedDirection_.value_or(layoutDirection());
     v.exiting = true;
     v.exitRemoves = removes;
     v.exit = o;
     core.exits.push_back(this);
     return true;
 }
+
+void Widget::noteArrangedDirection() { arrangedDirection_ = layoutDirection(); }
 
 void Widget::cancelExit() {
     Context* c = context();
@@ -1069,7 +1072,7 @@ Widget& Widget::setLayoutDirection(std::optional<LayoutDirection> d) {
     const LayoutDirection before = layoutDirection();
     layoutDirection_ = d;
     if (Context* c = context(); c && d == LayoutDirection::RightToLeft) c->layoutDirectionUsed_ = true;
-    if (layoutDirection() != before) layoutDirectionChanged();
+    if (exiting() || layoutDirection() != before) layoutDirectionChanged();
     return *this;
 }
 
@@ -1081,7 +1084,9 @@ LayoutDirection Widget::layoutDirection() const {
     // The way theme() goes, but for dock frames.
     for (detail::SourceWalk w(*this, detail::SourceWalk::By::Direction); w.at() && !found; w.next()) {
         ++steps;
-        found = w.at()->layoutDirection_;
+        // One that leaves with an animation is not laid out again, nor what is in it.
+        const Widget& at = *w.at();
+        found = at.exiting() ? std::optional(at.visual_->exitDirection) : at.layoutDirection_;
     }
     detail::layoutDirectionStepCount.fetch_add(steps, std::memory_order_relaxed);
     if (found) return *found;

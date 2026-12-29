@@ -1065,6 +1065,7 @@ public:
     virtual void arrange(Rect r) {
         bounds_ = r;
         if (r.w != resizedSize_.w || r.h != resizedSize_.h) sizeChanged();
+        if (style_.self.current.triggers.disappear) noteArrangedDirection();
     }
     /// Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     /// emit nothing. Children are painted afterwards by Context::paintWindow.
@@ -1659,6 +1660,9 @@ private:
     Style resolveSlot(const Theme& th, WidgetStates state, std::size_t slot) const;
     /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
+    /// Keeps the direction of this arrange, for a widget that can leave with an animation: its ghost is
+    /// painted as it was laid out last.
+    void noteArrangedDirection();
     /// arrange() gave bounds a size other than resizedSize_: with no `resized` connection it
     /// takes the size, else the widget is queued for emitResized (no user code runs here).
     void sizeChanged();
@@ -1794,6 +1798,7 @@ private:
     bool fixedTextSize_ = false;
     /// Set by setLayoutDirection (layoutDirection() is this, an ancestor's or the Context's).
     std::optional<LayoutDirection> layoutDirection_;
+    std::optional<LayoutDirection> arrangedDirection_;  ///< noteArrangedDirection
     /// setTimeScale (finite, >= 0).
     float timeScale_ = 1;
     /// subtreeTimeScale's cache. A stale widget's descendants are all stale (computing one

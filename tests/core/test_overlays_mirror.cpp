@@ -7,9 +7,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -382,6 +384,87 @@ struct Screens : Fixture {
 };
 
 }  // namespace
+
+TEST_CASE("overlays mirror: what leaves with an animation is drawn as it was laid out when the direction changes") {
+    // An exit that moves nothing: what is drawn stays where it is until it ends.
+    auto still = std::make_shared<wb::Animation>();
+    still->name = "still";
+    still->tracks.push_back({.property = wb::AnimProperty::TranslateY, .duration = 0.4f,
+                             .keys = {wb::AnimationKey{.at = 0, .value = 0.f}, wb::AnimationKey{.at = 1, .value = 0.f}}});
+    for (const LayoutDirection d : kBoth)
+        for (const bool atOnce : {false, true})  // turned in the update that closes it, or in one after
+            for (const char* what : {"dialog", "toast", "menu", "popup"}) {
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(atOnce);
+                CAPTURE(std::string(what));
+                Fixture f(d);
+                auto theme = std::make_shared<wb::Theme>(f.ctx.theme());
+                for (const char* type : {"Dialog", "Toast", "Menu", "Popup"}) theme->rule({type}, {.onDisappear = still});
+                theme->rule({"MenuItem"}, {.foreground = kTitle});
+                theme->rule({"MenuItem", "", {}, "arrow"}, {.foreground = kGrip});
+                theme->rule({"Label"}, {.foreground = kTitle});
+                f.ctx.setTheme(theme);
+                auto& at = f.win.root().add<wb::Canvas>();
+                wb::Widget* w = nullptr;
+                std::function<void()> close, open;
+                std::vector<Color> colors{kTitle};
+                const std::string_view kind = what;
+                if (kind == "dialog") {
+                    auto& dlg = f.dialog();
+                    w = &dlg;
+                    close = [&dlg] { dlg.close(0); };
+                    open = [&dlg] { dlg.open(); };
+                    colors.push_back(kGrip);
+                } else if (kind == "toast") {
+                    auto& t = wb::notify(f.win, "Saved", {.seconds = 0, .actionText = "Undo", .action = [] {}, .closable = true});
+                    w = &t;
+                    close = [&t] { t.close(); };
+                    colors = {kToastText, kX, kAccent};
+                } else if (kind == "menu") {
+                    auto& m = f.win.overlay().add<wb::Menu>();
+                    m.addAction("Leaf, longer than the other", [] {});
+                    m.addSubmenu("More").addAction("Other", [] {});
+                    m.showAt(at, {300, 200});
+                    w = &m;
+                    close = [&m] { m.close(); };
+                    open = [&m, &at] { m.showAt(at, {300, 200}); };
+                    colors.push_back(kGrip);
+                } else {
+                    auto& p = f.win.overlay().add<wb::Popup>();
+                    auto& row = p.add<wb::Row>();
+                    row.add<wb::Label>("one").layout().preferred.w = 80;
+                    row.add<wb::Label>("three");
+                    p.openAt(at, {300, 200});
+                    w = &p;
+                    close = [&p] { p.close(); };
+                    open = [&p, &at] { p.openAt(at, {300, 200}); };
+                }
+                f.ctx.update(0);
+                f.ctx.update(1);
+                std::vector<Rect> before;
+                for (const Color& c : colors) before.push_back(f.drawn(c));
+                close();
+                if (!atOnce) f.ctx.update(0.05);
+                f.ctx.setLayoutDirection(opposite(d));
+                f.ctx.update(0.05);
+                REQUIRE(w->exiting());
+                for (std::size_t i = 0; i < colors.size(); ++i) {
+                    CAPTURE(i);
+                    CHECK(near(f.drawn(colors[i]), before[i]));
+                }
+                if (!open) continue;
+                // Opened again before it has gone, it is laid out the new way.
+                open();
+                f.ctx.update(0);
+                f.ctx.update(0);
+                CHECK_FALSE(w->exiting());
+                CHECK(w->layoutDirection() == opposite(d));
+                const Rect now = f.drawn(kTitle);
+                f.ctx.setTheme(std::make_shared<wb::Theme>(*theme));  // all laid out anew
+                f.ctx.update(0);
+                CHECK(near(f.drawn(kTitle), now));
+            }
+}
 
 TEST_CASE("overlays mirror: a screen slides in from the side that is named, and out towards it") {
     CHECK(wb::ScreenTransition{}.from == SlideFrom::End);

@@ -25,6 +25,7 @@
 namespace wb {
 class Context;
 class Widget;
+enum class LayoutDirection : std::uint8_t;  // widget.hpp
 }  // namespace wb
 
 namespace wb::detail {
@@ -235,6 +236,8 @@ struct WidgetVisual {
     bool exiting = false;
     bool exitRemoves = false;
     AnimOwner exit{};
+    // The direction it was last laid out in: it, and what is in it, is painted so while `exiting`.
+    LayoutDirection exitDirection{};
     // Widget::setEffects: the code override, sanitised (nullopt: the style's effects).
     std::optional<Effects> effectsOverride{};
     // Animated effect values: bit i set when field i (kEffectFields) is animated. Each replaces
