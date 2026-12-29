@@ -51,7 +51,7 @@ public:
             if (!c->visible()) continue;
             auto* p = dynamic_cast<Popup*>(c.get());
             if (p && (p->open_ || p->anchor_)) p->place(bounds());
-            else arrangeCanvasChild(*c, bounds());
+            else arrangeCanvasChild(*c, bounds(), false);
         }
     }
 };

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -221,7 +222,11 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing) 
     return vertical ? Size{cross, main} : Size{main, cross};
 }
 
-void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, MainAlign align) {
+void arrangeBoxChildren(Widget& self, bool vertical, Rect room, float spacing, MainAlign align) {
+    // Right to left it works on the room reflected about x = 0, so what is centred starts on a whole
+    // unit there too. A room without an end has no right side to start from.
+    const bool mirror = std::isfinite(room.w) && rtl(self);
+    const Rect inner = mirrorIf(mirror, {}, room);
     const float gap = clean(spacing);
     auto items = resolveBox(self, vertical, {inner.w, inner.h}, gap);
     if (items.empty()) return;
@@ -274,7 +279,7 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing, 
             float crossPos = crossStart + c.offset;
             out = vertical ? Rect{crossPos, at, c.size, it.size} : Rect{at, crossPos, it.size, c.size};
         }
-        it.w->arrangeCached(out);
+        it.w->arrangeCached(mirrorIf(mirror, {}, out));
         previousEnd = at + it.size + it.trail + gap;
         pos += it.size + it.trail + gap;
     }
@@ -293,7 +298,9 @@ Size BoxLayout::measure(Size available) {
 void BoxLayout::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
-    detail::arrangeBoxChildren(*this, vertical_, r.inset(cleanInsets(padding_)), spacing_, mainAlign_);
+    // Reflected rather than inset by the exchanged sides: the same, but for a padding too wide for r.
+    const Rect inner = detail::mirrorIf(detail::rtl(*this), r, r.inset(cleanInsets(padding_)));
+    detail::arrangeBoxChildren(*this, vertical_, inner, spacing_, mainAlign_);
 }
 
 namespace {
@@ -465,6 +472,7 @@ void Grid::arrange(Rect rect) {
     Widget::arrange(r);
     auto g = gatherGrid(*this, columns_, rows_, {r.w, r.h});
     if (g.cells.empty()) return;
+    const bool mirror = detail::rtl(*this);  // each cell's child is reflected in r
     float gx = clean(spacing_.x), gy = clean(spacing_.y);
     const std::vector<float> colW = columnWidths(g, r.w, gx);
     measureGridRows(g, colW, gx, r.h);
@@ -492,12 +500,13 @@ void Grid::arrange(Rect rect) {
         Align a = paramsOf(*c.w).crossAlign;
         if (detail::aspectOf(paramsOf(*c.w)) > 0.f) {
             const Rect slot{colX[c0] + c.m.left, rowY[r0] + c.m.top, aw, ah};
-            c.w->arrangeCached(detail::fitAspect(slot, paramsOf(*c.w), a, a));
+            c.w->arrangeCached(detail::mirrorIf(mirror, r, detail::fitAspect(slot, paramsOf(*c.w), a, a)));
             continue;
         }
         Placed px = alignIn(aw, c.pref.w, c.lim.min.w, c.lim.max.w, a);
         Placed py = alignIn(ah, c.pref.h, c.lim.min.h, c.lim.max.h, a);
-        c.w->arrangeCached({colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size});
+        c.w->arrangeCached(detail::mirrorIf(
+            mirror, r, {colX[c0] + c.m.left + px.offset, rowY[r0] + c.m.top + py.offset, px.size, py.size}));
     }
 }
 
@@ -521,9 +530,17 @@ Canvas& Canvas::setSafeArea(bool on) {
     return *this;
 }
 
+Canvas& Canvas::setMirrored(bool on) {
+    if (on == mirrorsPlaces_) return *this;
+    mirrorsPlaces_ = on;
+    invalidateLayout();
+    return *this;
+}
+
 void Canvas::arrange(Rect rect) {
     Rect r = cleanRect(rect);
     Widget::arrange(r);
+    const bool mirror = mirrorsPlaces_ && detail::rtl(*this);
     Rect area = r;
     if (safeArea_ && window()) {
         // The safe rect is in window layout units; the children are placed in this frame.
@@ -533,16 +550,16 @@ void Canvas::arrange(Rect rect) {
         if (tl && br) {
             const Rect s = cleanRect({tl->x, tl->y, br->x - tl->x, br->y - tl->y});
             const Rect cut = r.intersect(s);
-            area = cut.w > 0.f && cut.h > 0.f ? cut : Rect{r.x, r.y, 0.f, 0.f};
+            area = cut.w > 0.f && cut.h > 0.f ? cut : detail::mirrorIf(mirror, r, {r.x, r.y, 0.f, 0.f});
         }
     }
     for (auto& c : children())
-        if (c->visible()) detail::arrangeCanvasChild(*c, area);
+        if (c->visible()) detail::arrangeCanvasChild(*c, area, mirror);
 }
 
 namespace detail {
 
-void arrangeCanvasChild(Widget& c, Rect rect) {
+void arrangeCanvasChild(Widget& c, Rect rect, bool mirror) {
     const Rect r = cleanRect(rect);
     auto f = [](float v) { return std::isfinite(v) ? v : 0.f; };
     const auto& lp = paramsOf(c);
@@ -559,7 +576,7 @@ void arrangeCanvasChild(Widget& c, Rect rect) {
     // Huge finite anchors or offsets can still overflow to inf (or inf - inf = NaN).
     Rect box = cleanRect({r.x + x0, r.y + y0, w, h});
     if (aspectOf(lp) > 0.f) box = cleanRect(fitAspect(box, lp, lp.crossAlign, lp.crossAlign));
-    c.arrangeCached(box);
+    c.arrangeCached(cleanRect(mirrorIf(mirror, r, box)));
 }
 
 float aspectOf(const LayoutParams& lp) {

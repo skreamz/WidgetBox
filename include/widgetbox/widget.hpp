@@ -182,7 +182,9 @@ struct PreferredSize {
 };
 
 /// Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
-/// (maxSize: NaN means unbounded).
+/// (maxSize: NaN means unbounded). In a right-to-left layout `left` in the margin is the right side,
+/// where the layout starts; in the anchors and offsets it is so where the parent mirrors its places
+/// (Canvas::setMirrored).
 struct LayoutParams {
     Size minSize{};
     Size maxSize{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};

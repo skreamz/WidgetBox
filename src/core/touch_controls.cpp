@@ -683,7 +683,7 @@ void TouchControls::arrange(Rect r) {
     Rect area = bounds();
     if (const Window* w = window()) area = area.intersect(w->safeRect());
     for (auto& c : children())
-        if (c->visible()) detail::arrangeCanvasChild(*c, area);
+        if (c->visible()) detail::arrangeCanvasChild(*c, area, false);  // real thumbs: never mirrored
     follow();
     if (visible() != shouldShow()) requestAfterLayout();  // arrange may not hide it
 }

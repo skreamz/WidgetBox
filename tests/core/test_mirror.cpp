@@ -6,6 +6,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -69,9 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"BoxLayout", 2},    {"Canvas", 2},       {"Column", 2},       {"FlowGrid", 2},
-    {"Grid", 2},         {"Panel", 2},
-    {"Row", 2},          {"Spacer", 2},       {"Splitter", 2},
     {"BindingButton", 3}, {"Button", 3},      {"ButtonPrompt", 3}, {"Checkbox", 3},
     {"Counter", 3},      {"Image", 3},        {"Label", 3},        {"ProgressBar", 3},
     {"Radio", 3},        {"Separator", 3},    {"Slider", 3},       {"Switch", 3},
@@ -498,4 +496,96 @@ TEST_CASE("mirror: boxes are the connected pieces of the draw list") {
     CHECK(items[5].rect == Rect{150, 0, 2, 5});
     REQUIRE(items[5].whole);
     CHECK(*items[5].whole == Rect{150, 0, 8, 5});  // with the glyph that is cut away
+}
+
+// --- containers and the splitter ---
+
+namespace {
+
+// A box to see: a panel w x h with a border, at the start of its place.
+wb::Panel& box(wb::Widget& parent, float w, float h) {
+    auto& p = parent.add<wb::Panel>();
+    p.setStylePatch(wb::StylePatch{.background = Color{40, 90, 160, 255}, .border = Color{250, 250, 250, 255}, .borderWidth = 1.f});
+    p.layout().preferred = wb::Size{w, h};
+    p.layout().crossAlign = wb::Align::Start;
+    return p;
+}
+
+}  // namespace
+
+MIRROR_CASE(boxes, "a row, a column, a panel and a spacer", "Row", "Column", "Panel", "Spacer") {
+    auto& row = s.col.add<wb::Row>().setSpacing(6).setPadding({20, 4, 2, 0});
+    box(row, 40, 30).layout().margin = {10, 0, 2, 0};
+    row.add<wb::Spacer>(24);
+    box(row, 80, 20).layout().crossAlign = wb::Align::End;
+    row.add<wb::Spacer>();
+    box(row, 30, 10);
+    auto& column = s.col.add<wb::Column>().setSpacing(4).setPadding({30, 0, 0, 0});
+    box(column, 60, 20);
+    box(column, 100, 20).layout().crossAlign = wb::Align::End;
+    auto& panel = s.col.add<wb::Panel>();
+    panel.setStylePatch(wb::StylePatch{.padding = wb::Insets{24, 6, 4, 6}});
+    box(panel, 50, 20);
+    auto& tight = box(panel, 200, 20);  // its content is cut at the end
+    for (auto* child : {&box(tight, 300, 10), &box(tight, 60, 4)}) child->layout().minSize.w = 300;
+    s.check("packed at the start");
+    row.setMainAlign(wb::MainAlign::End);
+    row.children()[3]->setVisible(false, wb::Transition::Immediate);
+    s.check("packed at the end");
+}
+
+MIRROR_CASE(grids, "a grid and a flow grid", "Grid", "FlowGrid") {
+    auto& grid = s.col.add<wb::Grid>().setColumns({0, 1, 2}).setSpacing({8, 4});
+    for (int i = 0; i < 3; ++i) box(grid, 40, 20).layout().gridColumn = i;
+    auto& wide = box(grid, 90, 20);
+    wide.layout().gridRow = 1;
+    wide.layout().gridColumnSpan = 2;
+    wide.layout().margin.left = 12;
+    auto& flow = s.col.add<wb::FlowGrid>().setMinColumnWidth(150).setSpacing(10);
+    for (int i = 0; i < 6; ++i) box(flow, 60, 16).layout().gridColumnSpan = 1 + i % 2;
+    s.check("stretched");
+    flow.setStretchColumns(false).setContentAlign(wb::Align::End);
+    s.check("the columns at the end");
+}
+
+MIRROR_CASE(canvas, "a canvas that is asked to", "Canvas") {
+    auto& canvas = s.col.add<wb::Canvas>().setMirrored(true);
+    canvas.layout().stretch = 1;
+    box(canvas, 60, 40).layout().offsets = {16, 12, 0, 0};
+    auto& band = box(canvas, 0, 0);
+    band.layout().anchors = {0.5f, 0.5f, 1, 1};
+    band.layout().offsets = {20, 0, -40, -10};
+    s.check("anchors and offsets");
+}
+
+MIRROR_CASE(splitter, "a splitter", "Splitter") {
+    auto& split = s.col.add<wb::Splitter>().setTabStop(true);
+    split.layout().stretch = 1;
+    for (int i = 0; i < 3; ++i) box(split, 100, 100).layout().minSize.w = 40;
+    split.setSizes({100, 200, 328});
+    s.check("at rest");
+    const auto sizes = [&] {
+        std::string out;
+        for (const float v : split.sizes()) out += std::to_string(std::lround(v)) + " ";
+        return out;
+    };
+    const Vec2 first{103, 100}, second{309, 100};
+    s.probe("the first handle", {first}, sizes);
+    s.drag(first, {60, 100}, wb::PointerType::Touch);
+    s.same("after a touch", sizes());
+    s.pointer(wb::PointerAction::Move, second);
+    s.check("a handle hovered");
+    s.pointer(wb::PointerAction::Down, second);
+    s.pointer(wb::PointerAction::Move, {400, 100});
+    s.check("dragging");
+    s.pointer(wb::PointerAction::Up, {400, 100});
+    s.same("after the drag", sizes());
+    split.focusHandle(1);
+    for (const wb::Key k : {wb::Key::Right, wb::Key::PageDown, wb::Key::Left, wb::Key::Home, wb::Key::PageUp, wb::Key::End}) {
+        s.key(k);
+        s.same("after a key", sizes());
+    }
+    s.key(wb::Key::Tab, {.shift = true});
+    s.key(wb::Key::Right);
+    s.check("after the keys");
 }

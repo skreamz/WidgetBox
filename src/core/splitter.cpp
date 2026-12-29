@@ -16,6 +16,7 @@
 #include "hold_hook.hpp"
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -132,6 +133,7 @@ Size Splitter::measure(Size available) {
 void Splitter::arrange(Rect r) {
     Widget::arrange(r);
     const bool horizontal = orientation_ == Orientation::Horizontal;
+    turn(horizontal && detail::rtl(*this));
     constexpr float inf = std::numeric_limits<float>::infinity();
     const float crossLen = horizontal ? r.h : r.w;
     const Size avail = horizontal ? Size{inf, crossLen} : Size{crossLen, inf};
@@ -241,7 +243,7 @@ void Splitter::arrange(Rect r) {
             at += thickness_;
         }
         const Rect pr = horizontal ? Rect{r.x + at, r.y, s[i], r.h} : Rect{r.x, r.y + at, r.w, s[i]};
-        panes[i]->arrangeCached(pr);
+        panes[i]->arrangeCached(detail::mirrorIf(mirrored_, r, pr));
         at += s[i];
     }
 
@@ -285,6 +287,19 @@ void Splitter::arrange(Rect r) {
     currentPane_ = current_ + 1 < n ? panes_[current_] : nullptr;
 }
 
+void Splitter::turn(bool on) {
+    if (on == mirrored_) return;
+    mirrored_ = on;
+    if (!drag_) return;
+    // The drag goes on from where the pointer is, keeping how far it is past the handle.
+    Drag& d = *drag_;
+    const float overshoot = d.a0 + (d.last - d.start) - d.cur;
+    d.b0 = d.a0 + d.b0 - d.cur;
+    d.a0 = d.cur;
+    d.last = -d.last;
+    d.start = d.last - overshoot;
+}
+
 void Splitter::afterLayout() {
     if (emitPending_) {
         emitPending_ = false;
@@ -306,7 +321,8 @@ void Splitter::captureDropped(PointerType type, std::uint64_t pointerId) {
 
 Rect Splitter::handleRect(std::size_t i) const {
     const Rect b = bounds();
-    if (orientation_ == Orientation::Horizontal) return {b.x + handles_[i], b.y, thickness_, b.h};
+    if (orientation_ == Orientation::Horizontal)
+        return detail::mirrorIf(mirrored_, b, {b.x + handles_[i], b.y, thickness_, b.h});
     return {b.x, b.y + handles_[i], b.w, thickness_};
 }
 
@@ -315,18 +331,19 @@ std::size_t Splitter::handleAt(Vec2 p, PointerType type) const {
     const bool horizontal = orientation_ == Orientation::Horizontal;
     const float cross = horizontal ? p.y - b.y : p.x - b.x;
     if (!(cross >= 0 && cross < (horizontal ? b.h : b.w))) return npos;
-    const float at = mainOf(p) - (horizontal ? b.x : b.y);
+    const float at = horizontal ? p.x - b.x : p.y - b.y;
     std::size_t best = npos;
     float bestDist = std::numeric_limits<float>::infinity();
     for (std::size_t i = 0; i < handles_.size(); ++i) {
-        const float centre = handles_[i] + thickness_ * 0.5f;
+        const float start = mirrored_ ? b.w - handles_[i] - thickness_ : handles_[i];  // from the left or top
+        const float centre = start + thickness_ * 0.5f;
         const float d = std::abs(at - centre);
         bool in;
         if (type == PointerType::Touch) {
             in = d <= std::max(kTouchHalf, thickness_ * 0.5f);
         } else {
-            const float lo = std::min(handles_[i], centre - kMouseHalf);
-            const float hi = std::max(handles_[i] + thickness_, centre + kMouseHalf);
+            const float lo = std::min(start, centre - kMouseHalf);
+            const float hi = std::max(start + thickness_, centre + kMouseHalf);
             in = at >= lo && at < hi;
         }
         if (in && d < bestDist) {
@@ -474,8 +491,9 @@ bool Splitter::handleKey(const KeyEvent& k) {
     float want = 0;
     const bool arrow = k.key == Key::Left || k.key == Key::Right || k.key == Key::Up || k.key == Key::Down;
     const float at = h < sizes_.size() ? sizes_[h] : 0.f;
-    if (k.key == (horizontal ? Key::Right : Key::Down)) want = at + kKeyStep;
-    else if (k.key == (horizontal ? Key::Left : Key::Up)) want = at - kKeyStep;
+    const Key key = detail::sided(k.key, mirrored_);  // Right: towards the panes after the handle
+    if (key == (horizontal ? Key::Right : Key::Down)) want = at + kKeyStep;
+    else if (key == (horizontal ? Key::Left : Key::Up)) want = at - kKeyStep;
     else if (k.key == Key::PageDown) want = at + kKeyPageStep;
     else if (k.key == Key::PageUp) want = at - kKeyPageStep;
     else if (k.key == Key::Home) want = 0;
@@ -526,8 +544,8 @@ void Splitter::describeAccessibilityPart(int index, AccessInfo& out) const {
 
 Rect Splitter::accessibilityPartRect(int index) const { return handleRect(static_cast<std::size_t>(index)); }
 
-// One key step on handle `index`, as Right/Left (Down/Up when vertical) on it: the same
-// keyMove, so the same signals. Like the keys, nothing during a drag.
+// One key step on handle `index`, as Right/Left (Down/Up when vertical) on it, left to right:
+// the same keyMove, so the same signals. Like the keys, nothing during a drag.
 bool Splitter::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
     if (action != AccessAction::Increment && action != AccessAction::Decrement) return false;
     if (!enabled() || drag_) return false;

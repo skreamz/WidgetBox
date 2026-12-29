@@ -13,6 +13,10 @@ namespace wb {
 /// @file
 /// Layout containers (Row, Column, Grid, Canvas) are not hit-test visible: a click on their empty
 /// space reaches whatever is underneath. Panel, a styled card, stays hit-test visible.
+///
+/// In a right-to-left layout (Widget::layoutDirection) Row, Column and Grid start at the right:
+/// `left` in a margin or a padding, and Align::Start, are at the side where the layout starts.
+/// Children that do not fit are cut at the other side. A Canvas keeps its places (setMirrored).
 
 /// Shared implementation of Row and Column; not meant to be used directly.
 class BoxLayout : public Widget {
@@ -31,9 +35,10 @@ private:
     bool vertical_;
 };
 
-/// Lays out its visible children left to right at their measured widths. Spare width goes to the
-/// children with a stretch (LayoutParams::stretch), by weight; a shortfall shrinks every child
-/// toward its minSize. crossAlign places each child vertically.
+/// Lays out its visible children side by side from where the layout starts (the left, or the right
+/// in a right-to-left layout) at their measured widths. Spare width goes to the children with a
+/// stretch (LayoutParams::stretch), by weight; a shortfall shrinks every child toward its minSize.
+/// crossAlign places each child vertically.
 class Row : public BoxLayout {
 public:
     Row() : BoxLayout(false) { setHitTestVisible(false); }
@@ -107,12 +112,22 @@ public:
     /// Default off.
     Canvas& setSafeArea(bool on);
     bool safeArea() const { return safeArea_; }
+    /// Whether the children's places are reflected in a right-to-left layout: `left` in anchors and
+    /// offsets then counts from the right edge, and crossAlign's Start is there. Default off: a
+    /// canvas keeps its places in both directions, as a HUD's corners are a choice of their own.
+    /// Either way the safe area stays the screen's, and what is inside the children mirrors by
+    /// itself. Left to right it changes nothing.
+    ///@{
+    Canvas& setMirrored(bool on);
+    bool mirrorsPlaces() const { return mirrorsPlaces_; }
+    ///@}
     Size measure(Size available) override;
     void arrange(Rect r) override;
     std::string_view typeName() const override { return "Canvas"; }
 
 private:
     bool safeArea_ = false;
+    bool mirrorsPlaces_ = false;
 };
 
 /// @}
