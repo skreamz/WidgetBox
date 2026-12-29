@@ -2622,6 +2622,11 @@ bool TextEdit::Impl::dropMove(TextPosition at) {
         setOne(caret, detail::kAfter);
         doc->setUndoSelectionsAfter(sels);
         revealInstant();  // edit showed one of the two
+        // The moved text ends at the caret: its last line is in view as typed text is.
+        const TextPosition end = caret.caret;
+        const std::size_t size = r.start.line == r.end.line ? r.end.column - r.start.column : end.column;
+        const TextRange moved{{end.line, end.column - size}, end};
+        revealTyped({&moved, 1});
     }
     if (!self.hasFocus()) self.focus();
     return true;

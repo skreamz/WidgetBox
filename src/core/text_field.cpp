@@ -1361,7 +1361,7 @@ bool TextField::dropInsert(std::size_t at, std::string in) {
     caret_ = anchor_ = snapForward(at + in.size());
     caretAfter_ = true;
     lastEdit_ = EditKind::Other;
-    ensureCaretVisible();
+    ensureTypedVisible();
     restartBlink();
     invalidatePaint();
     emitChanged();
@@ -1395,7 +1395,7 @@ bool TextField::dropMove(std::size_t at) {
     caretAfter_ = true;
     lastEdit_ = EditKind::Other;
     drag_->droppedOnSelf = true;
-    ensureCaretVisible();
+    ensureTypedVisible();
     restartBlink();
     invalidatePaint();
     emitChanged();

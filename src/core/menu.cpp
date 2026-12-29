@@ -758,17 +758,14 @@ bool Menu::handleEvent(const Event& e) {
     }
     if (!isOpen()) return Popup::handleEvent(e);
     MenuItem* cur = focusedItem();
-    // Towards the start, towards the end (where submenus open) and activation, shared by the keys and
-    // the D-pad. navigateOut tells the way the key points.
-    const bool turn = detail::rtl(*this);
-    auto toStart = [&] {
-        if (dynamic_cast<Menu*>(owner())) close();  // back to the parent item
-        else navigateOut.emit(turn ? NavDirection::Right : NavDirection::Left);
-        return true;
-    };
-    auto toEnd = [&] {
-        if (cur && cur->submenu_) openSubmenu(*cur, FocusOnOpen::FirstItem, true);
-        else chainRoot()->navigateOut.emit(turn ? NavDirection::Left : NavDirection::Right);
+    // Sideways and activation, shared by the keys and the D-pad. A key opens the submenu that stands
+    // where it points, at this menu's end; or closes this one, pointing back to the item it opened from,
+    // whose menu may read the other way. navigateOut tells the way the key points.
+    auto sideways = [&](bool right) {
+        const Menu* parent = dynamic_cast<const Menu*>(owner());
+        if (cur && cur->submenu_ && right != detail::rtl(*this)) openSubmenu(*cur, FocusOnOpen::FirstItem, true);
+        else if (parent && right == detail::rtl(anchor() ? *anchor() : *this)) close();  // back to the parent item
+        else chainRoot()->navigateOut.emit(right ? NavDirection::Right : NavDirection::Left);
         return true;
     };
     auto enter = [&](bool repeat) {
@@ -777,9 +774,9 @@ bool Menu::handleEvent(const Event& e) {
     };
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
         if (!g->down) return false;
-        switch (detail::sided(g->button, turn)) {
-        case GamepadButton::DPadLeft: return toStart();
-        case GamepadButton::DPadRight: return toEnd();
+        switch (g->button) {
+        case GamepadButton::DPadLeft: return sideways(false);
+        case GamepadButton::DPadRight: return sideways(true);
         case GamepadButton::A: return enter(g->repeat);
         // The Menu itself has focus (an item handles these itself).
         case GamepadButton::DPadDown: navigate(nullptr, 1, 0, 0); return true;
@@ -789,9 +786,9 @@ bool Menu::handleEvent(const Event& e) {
     }
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down) return false;
-    switch (detail::sided(k->key, turn)) {
-    case Key::Left: return toStart();
-    case Key::Right: return toEnd();
+    switch (k->key) {
+    case Key::Left: return sideways(false);
+    case Key::Right: return sideways(true);
     case Key::Enter:
     case Key::Space: return enter(k->repeat);
     case Key::Tab:

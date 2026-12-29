@@ -284,6 +284,8 @@ private:
     /// A window point in content units at the current offset: down from the content box's top, and
     /// across from the side where the cells start. toWindow is its way back.
     Vec2 toContent(Vec2 p) const;
+    /// How far a window x is from the side where the cells start: toContent()'s x, not rounded.
+    double fromStart(float x) const;
     Vec2 toWindow(Vec2 p) const;
     bool handleMarquee(const PointerEvent& p);
     /// Escape while the marquee's pointer is held: cancels it (user code: selectionChanged).

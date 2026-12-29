@@ -804,6 +804,39 @@ TEST_CASE("TextEdit mirror: a wrapped row's blanks hang with letter spacing betw
         }
 }
 
+TEST_CASE("TextEdit mirror: a row that ends in a mark without width and no blank hangs nothing") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const float spacing : {-1.f, 0.f, 2.f}) {
+            CAPTURE(d == kRtl);
+            CAPTURE(spacing);
+            const std::string mark = d == kLtr ? "\xE2\x80\x8F" : "\xE2\x80\x8E";
+            // A word too long for a row, with a mark after each letter: each row ends in one.
+            std::string word;
+            for (int i = 0; i < 25; ++i) word += bidiText(Twins::letters("a", d == kLtr)) + mark;
+            Fix f("", 9);
+            f.ctx.setFontProvider(std::make_unique<SpacedFont>());
+            auto th = std::make_shared<wb::Theme>(f.te.theme());
+            th->rule({"TextEdit"}, {.letterSpacing = spacing});
+            f.ctx.setTheme(th);
+            turn(f, d);
+            f.te.setText(word);
+            f.ctx.update(0);
+            const auto& L = f.line(0);
+            REQUIRE(L.rows > 2);
+            for (std::uint32_t r = 0; r < L.rows; ++r) {
+                CAPTURE(r);
+                const std::size_t b = Impl::rowEndCol(L, r);
+                REQUIRE(word.substr(0, b).ends_with(mark));
+                CHECK(Impl::rowHang(L, r, d == kRtl) == 0);
+                // The last letter is at the edge, inside the box.
+                std::size_t last = b - mark.size() - 1;
+                while ((static_cast<unsigned char>(word[last]) & 0xC0) == 0x80) --last;
+                const Rect at = rectOf(f, 0, last);
+                CHECK(std::abs(d == kRtl ? edge(f) - at.x - at.w : at.x - in(f).textBox().x) < 0.1f);
+            }
+        }
+}
+
 TEST_CASE("TextEdit mirror: a wrapped row of blanks only has its caret at the edge") {
     for (const LayoutDirection d : {kLtr, kRtl}) {
         CAPTURE(d == kRtl);
@@ -1115,11 +1148,11 @@ TEST_CASE("TextEdit mirror: a wave goes with its word when the row grows") {
 
 namespace {
 
-// Whether the characters [from, to) of line 0 are in the text box.
-bool inView(const Fix& f, std::size_t from, std::size_t to) {
+// Whether the characters [from, to) of a line are in the text box.
+bool inView(const Fix& f, std::size_t from, std::size_t to, std::size_t line = 0) {
     const Rect box = in(f).textBox();
     for (std::size_t i = from; i < to; ++i) {
-        const auto r = f.te.rectAt(Twins::at(f, 0, i));
+        const auto r = f.te.rectAt(Twins::at(f, line, i));
         if (!r || r->x < box.x - 0.5f || r->x + r->w > box.x + box.w + 0.5f) return false;
     }
     return true;
@@ -1170,6 +1203,46 @@ TEST_CASE("TextEdit mirror: what is typed, pasted or composed in a long line is 
                         CHECK(x > box.x - 0.5f);
                         CHECK(x < edge(f) + 0.5f);
                     }
+                }
+}
+
+TEST_CASE("TextEdit mirror: a word dragged into another long line is in view, with the caret") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const char base : {'a', 'A'})
+            for (const char put : {'x', 'X'})
+                for (const bool down : {false, true})  // to the line after it, or before it
+                for (const int to : {-1, 0, 1}) {  // the left edge of the box, near the word, the right edge
+                    CAPTURE(d == kRtl);
+                    CAPTURE(base);
+                    CAPTURE(put);
+                    CAPTURE(to);
+                    CAPTURE(down);
+                    const std::string with = std::string(100, base) + std::string(5, put) + std::string(100, base);
+                    const std::string without(200, base);
+                    Fix f(down ? with + "\n" + without : without + "\n" + with);
+                    turn(f, d);
+                    const std::size_t line = down ? 0 : 1, other = 1 - line;
+                    f.te.revealPosition(Twins::at(f, line, 102), wb::RevealAlign::Center);
+                    f.te.setSelection({Twins::at(f, line, 100), Twins::at(f, line, 105)});
+                    f.ctx.update(1);
+                    const Rect box = in(f).textBox();
+                    const auto from = f.te.rectAt(Twins::at(f, line, 102)), into = f.te.rectAt(Twins::at(f, other, 102));
+                    REQUIRE(from);
+                    REQUIRE(into);
+                    REQUIRE(box.contains(from->center()));
+                    const float y = into->center().y;
+                    const float x = to == 0 ? from->center().x + 60 : to < 0 ? box.x + 1 : box.x + box.w - 1;
+                    f.ptr(PointerAction::Down, from->center());
+                    f.ptr(PointerAction::Move, {from->center().x + 12, from->center().y});
+                    f.ptr(PointerAction::Move, {x, y});
+                    f.ptr(PointerAction::Up, {x, y});
+                    f.ctx.update(0);
+                    REQUIRE(f.te.caret().line == other);
+                    const std::size_t n = Twins::charAt(f, f.te.caret()).second;
+                    // One that reads as the line does goes in at the letter's edge nearest to the drop, which can
+                    // be outside.
+                    CHECK(inView(f, n - ((base == 'a') == (put == 'x') ? 4 : 5), n, other));
+                    CHECK(caretInView(f));
                 }
 }
 

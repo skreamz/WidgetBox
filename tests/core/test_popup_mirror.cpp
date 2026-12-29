@@ -414,6 +414,101 @@ TEST_CASE("popup mirror: a submenu opens towards the end, three deep, by the key
     }
 }
 
+TEST_CASE("popup mirror: a submenu with a direction of its own is closed by the key that points back") {
+    for (const LayoutDirection d : kBoth)
+        for (const bool pad : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(pad);
+            const bool rtl = d == kRtl;
+            Menus m(d);
+            m.two.setLayoutDirection(rtl ? kLtr : kRtl);
+            const auto press = [&](bool left) {
+                if (pad) m.pad(left ? GamepadButton::DPadLeft : GamepadButton::DPadRight);
+                else m.key(left ? Key::Left : Key::Right);
+            };
+            m.one.showBelow(m.anchor, true);
+            m.ctx.update(0);
+            press(rtl);  // it opens to the side where the first menu ends
+            REQUIRE(m.two.isOpen());
+            CHECK((m.two.bounds().x < m.one.bounds().x) == rtl);
+            press(!rtl);  // its item opens the third menu, which is where this key points
+            REQUIRE(m.three.isOpen());
+            CHECK((m.three.bounds().x > m.two.bounds().x) == rtl);
+            press(rtl);  // and back
+            CHECK_FALSE(m.three.isOpen());
+            CHECK(m.two.isOpen());
+            m.key(Key::Down);  // the leaf, which opens nothing
+            REQUIRE(m.focused() == itemsOf(m.two)[1]);
+            CHECK(m.out.empty());
+            press(rtl);  // points away from both: to a bar's next menu
+            CHECK(m.two.isOpen());
+            CHECK(m.out == std::vector{rtl ? wb::NavDirection::Left : wb::NavDirection::Right});
+            press(!rtl);
+            CHECK_FALSE(m.two.isOpen());
+            CHECK(m.one.isOpen());
+            CHECK(m.focused() == itemsOf(m.one)[0]);
+        }
+}
+
+TEST_CASE("popup mirror: menus three deep turn back at the window's edges") {
+    // By how far the first menu's starting edge is from the window's starting side.
+    std::vector<std::vector<Rect>> left;
+    for (const LayoutDirection d : kBoth) {
+        const bool rtl = d == kRtl;
+        std::size_t n = 0;
+        for (const float at : {0.f, 60.f, 130.f, 200.f, 290.f, 399.f}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(at);
+            Menus m(d);
+            m.one.showAt(m.anchor, {rtl ? 400 - at : at, 40}, true);
+            m.ctx.update(0);
+            const Key end = rtl ? Key::Left : Key::Right, start = rtl ? Key::Right : Key::Left;
+            m.key(end);
+            REQUIRE(m.two.isOpen());
+            m.key(end);
+            REQUIRE(m.three.isOpen());
+            const wb::Menu* const menus[] = {&m.one, &m.two, &m.three};
+            std::vector<Rect> boxes;
+            for (const wb::Menu* menu : menus) {
+                const Rect b = menu->bounds();
+                CHECK(b.x >= 0);
+                CHECK(b.x + b.w <= 400);
+                boxes.push_back(b);
+            }
+            for (std::size_t i = 1; i < 3; ++i) {
+                CAPTURE(i);
+                // Beside its item: at the end when it fits there, else at the start when there is more room.
+                const Rect item = itemsOf(*menus[i - 1])[0]->bounds(), b = boxes[i];
+                const float after = rtl ? item.x : 400 - item.x - item.w, before = 400 - after - item.w;
+                const bool atEnd = b.w <= after || after >= before;
+                if (b.w <= std::max(after, before))
+                    CHECK(b.x == Approx(atEnd != rtl ? item.x + item.w : item.x - b.w));
+            }
+            if (rtl) {
+                for (std::size_t i = 0; i < 3; ++i) CHECK(near(boxes[i], m.across(left[n][i])));
+            } else {
+                left.push_back(boxes);
+            }
+            ++n;
+            // The keys stay as the direction has them, whichever side a menu is on.
+            m.key(start);
+            CHECK_FALSE(m.three.isOpen());
+            m.key(start);
+            CHECK_FALSE(m.two.isOpen());
+            CHECK(m.one.isOpen());
+        }
+    }
+    // Both turns happened: the third menu back towards the end after the second went to the start, or
+    // the third alone.
+    bool second = false, third = false;
+    for (const auto& b : left) {
+        second = second || b[1].x < b[0].x;
+        third = third || (b[1].x > b[0].x && b[2].x < b[1].x);
+    }
+    CHECK(second);
+    CHECK(third);
+}
+
 TEST_CASE("popup mirror: a submenu without room at the end opens at the other side, by the same key") {
     Menus m;
     m.one.showAt(m.anchor, {70, 40}, true);

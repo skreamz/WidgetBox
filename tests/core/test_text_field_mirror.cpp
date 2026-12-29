@@ -607,6 +607,61 @@ TEST_CASE("text field mirror: a word typed into a long text is in view as a whol
                     }
 }
 
+TEST_CASE("text field mirror: a word dropped into a long text is in view as a whole, with the caret") {
+    // Taken from another app, or from the text itself (where the word stands at the start and goes to the end).
+    for (const LayoutDirection d : kBoth)
+        for (const char unit : {'a', 'A'})
+            for (const char* word : {"xyz", "XYZ"})
+                for (const bool moved : {false, true})
+                    for (const float to : {0.f, 60.f, kWidth - 1}) {
+                        CAPTURE(static_cast<int>(d));
+                        CAPTURE(unit);
+                        CAPTURE(std::string(word));
+                        CAPTURE(moved);
+                        CAPTURE(to);
+                        Rig f(d);
+                        const std::size_t size = word[0] == 'X' ? 6 : 3;
+                        const std::string text = std::string(20, unit) + word + std::string(20, unit);
+                        f.field(moved ? text : std::string(40, unit));
+                        f.tf->focus();
+                        const std::size_t begin = 20 * (unit == 'A' ? 2 : 1);
+                        if (moved) {
+                            f.tf->setSelection(begin, begin + size);
+                            f.ctx.update(0);
+                            const auto g = f.glyphs();
+                            REQUIRE(g.contains(begin));
+                            const float at = (g.at(begin).lo + g.at(begin).hi) / 2 - f.box().x;
+                            f.ptr(PointerAction::Down, at);
+                            f.ptr(PointerAction::Move, at + 10);
+                            f.ptr(PointerAction::Move, to);
+                            f.ptr(PointerAction::Up, to);
+                        } else {
+                            const Vec2 at{f.box().x + to, f.box().center().y};
+                            f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Begin, at, {}});
+                            f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Move, at, {}});
+                            f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Text, at, bidiText(word)});
+                            f.ctx.queueEvent(f.win.id(), wb::OsDropEvent{wb::OsDropAction::Complete, at, {}});
+                            f.ctx.update(0);
+                        }
+                        const std::size_t end = f.tf->caret();
+                        if (f.tf->anchor() != end) continue;  // back on itself: no move
+                        REQUIRE(f.tf->text().substr(end - size, size) == bidiText(word));
+                        // A word that reads as the text does goes in at the letter's edge nearest to the
+                        // drop, which can be half a letter outside.
+                        const float cut = (unit == 'A') == (word[0] == 'X') ? 6.f : 0.01f;
+                        const auto g = f.glyphs();
+                        for (std::size_t i = 0; i < 3; ++i) {
+                            CAPTURE(i);
+                            const auto it = g.find(end - size + i * size / 3);
+                            REQUIRE(it != g.end());
+                            CHECK(it->second.lo >= f.box().x - cut);
+                            CHECK(it->second.hi <= f.box().x + kWidth + cut);
+                        }
+                        CHECK(f.caretX() >= 0);
+                        CHECK(f.caretX() <= kWidth - 1);
+                    }
+}
+
 TEST_CASE("text field mirror: typing in the middle of a long text moves only what comes after") {
     for (const LayoutDirection d : kBoth) {
         CAPTURE(static_cast<int>(d));

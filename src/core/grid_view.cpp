@@ -348,10 +348,12 @@ void GridView::themeChanged() {
     invalidateLayout();
 }
 
-Vec2 GridView::toContent(Vec2 p) const {
+double GridView::fromStart(float x) const {
     const Rect cb = contentBox();
-    return {fromRight() ? cb.x + cb.w - p.x : p.x - cb.x, p.y - cb.y};
+    return fromRight() ? static_cast<double>(cb.x) + cb.w - x : static_cast<double>(x) - cb.x;
 }
+
+Vec2 GridView::toContent(Vec2 p) const { return {static_cast<float>(fromStart(p.x)), p.y - contentBox().y}; }
 
 Vec2 GridView::toWindow(Vec2 p) const {
     const Rect cb = contentBox();
@@ -575,9 +577,7 @@ std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
         return place;
     }
     const double sx = static_cast<double>(cell.w) + gap_;
-    // From where the cells start: the left, or right to left the right.
-    const double fromSide = fromRight() ? static_cast<double>(cb.x) + cb.w - p.x : static_cast<double>(p.x) - cb.x;
-    const double lx = fromSide - pad_.left, ly = static_cast<double>(p.y) - cb.y - pad_.top;
+    const double lx = fromStart(p.x) - pad_.left, ly = static_cast<double>(p.y) - cb.y - pad_.top;
     const double row = std::max(0.0, std::floor(ly / (static_cast<double>(cell.h) + gap_)));
     const double col = std::clamp(std::floor(lx / sx), 0.0, static_cast<double>(cols - 1));
     const double at = row * static_cast<double>(cols) + col;
