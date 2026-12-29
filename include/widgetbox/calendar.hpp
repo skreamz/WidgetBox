@@ -31,6 +31,7 @@ class Button;
 /// centred, between a previous and a next month button),
 /// a row of weekday names (part "weekday": dateNames().weekdaysShort, starting at
 /// firstWeekday()), then always 6 rows of 7 days, so the size does not change between months.
+/// In a right-to-left layout a week starts at the right, and the previous month button is there too.
 /// The first cell is the visible month's first day, or the days before it back to the first
 /// weekday. A day is drawn with part "today" when it is Date::today(), else "outside" when it
 /// lies in the month before or after the visible one, else "day". Each day cell is resolved in
@@ -50,7 +51,8 @@ class Button;
 /// shows the month of the new date:
 /// - a click on an enabled day that is not selected selects it (an outside day also turns the
 ///   month);
-/// - Left and Right move by a day, Up and Down by a week;
+/// - Left and Right move by a day the way they point (Left to the next day in a right-to-left
+///   layout), Up and Down by a week;
 /// - Page Up and Page Down move by a month (the day clamped to the new month's length), and with
 ///   Shift by a year;
 /// - Home and End go to the first and last day of the week (by firstWeekday()).
@@ -114,8 +116,9 @@ public:
     /// The visible month, 1 to 12.
     int visibleMonth() const { return visMonth_; }
 
-    /// The date of day cell `index` (0 to kCells - 1, row by row from the top left); nullopt for
-    /// an index outside that and for a cell before 0001-01-01 or after 9999-12-31.
+    /// The date of day cell `index` (0 to kCells - 1, row by row from the top, each from the
+    /// side where the layout starts); nullopt for an index outside that and for a cell before
+    /// 0001-01-01 or after 9999-12-31.
     std::optional<Date> cellDate(int index) const;
     /// Day cell `index` in the coordinates of bounds() (empty for an index outside 0 to
     /// kCells - 1).
@@ -244,6 +247,7 @@ private:
     Button* prev_ = nullptr;
     Button* next_ = nullptr;
     float headerH_ = 0, weekdayH_ = 0;  ///< set by arrange
+    bool fromRight_ = false;            ///< laid out right to left, as of the last arrange
     int hoverCell_ = -1;
     /// The day pressed, not its cell: another first weekday or month moves the days under the pointer.
     std::optional<Date> pressed_;

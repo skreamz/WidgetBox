@@ -11,6 +11,7 @@
 
 #include "access_format.hpp"
 #include "hold_hook.hpp"
+#include "mirror.hpp"
 #include "number_text.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -79,8 +80,9 @@ void paintBox(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const 
 
 // The checkerboard under translucent colours (the "checker" part, slot `slot` of w): its skin
 // over r, or else its background with its foreground on alternate kChecker squares, clipped to r.
-// A skin cross-fades with the squares as its fallback.
-void paintChecker(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const Style& s) {
+// A skin cross-fades with the squares as its fallback. The squares are counted from r's left, or from
+// its right when `fromRight`.
+void paintChecker(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, const Style& s, bool fromRight) {
     if (r.empty()) return;
     detail::PartEffects fx(p, w, slot, r, s);
     // Without a skin the squares always draw; in a cross-fade they count only when visible.
@@ -92,7 +94,7 @@ void paintChecker(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, co
         int row = 0;
         for (float y = r.y; y < r.y + r.h; y += kChecker, ++row)
             for (float x = r.x + (row % 2 ? kChecker : 0.f); x < r.x + r.w; x += 2 * kChecker)
-                p.fillRect({x, y, kChecker, kChecker}, s.foreground);
+                p.fillRect(detail::mirrorIf(fromRight, r, {x, y, kChecker, kChecker}), s.foreground);
         p.popClip();
     });
 }
@@ -294,7 +296,8 @@ private:
     std::uint64_t dragId_ = 0;
 };
 
-// The saturation-value area: saturation to the right, value upward, over the picker's hue.
+// The saturation-value area: saturation to the right, value upward, over the picker's hue. A scale
+// of its own, as the strips are: nothing in it is turned in a right-to-left layout.
 class ColorArea final : public ColorControl {
 public:
     using ColorControl::ColorControl;
@@ -459,7 +462,7 @@ protected:
         ColorPicker& pk = picker();
         float t;
         if (alpha_) {
-            paintChecker(p, *this, 2, in, partStyle(1));
+            paintChecker(p, *this, 2, in, partStyle(1), false);
             const Color c = pk.base().toColor();
             Color from = c, to = c;
             from.a = 0;
@@ -1039,12 +1042,13 @@ void ColorPicker::paintOverChildren(Painter& p) {
     // The checker (slot 2), the preview's skin or background (slot 1), then the colours over
     // them, inset by the preview's padding.
     const Style& ps = partStyle(0);
-    paintChecker(p, *this, 2, both, partStyle(1));
+    const bool mirror = detail::rtl(*this);
+    paintChecker(p, *this, 2, both, partStyle(1), mirror);
     {
         detail::PartEffects fx(p, *this, 1, both, ps);
         detail::paintSkinOrFill(p, *this, 1, both, ps, ps.radius);
     }
-    const Rect in = both.inset(ps.padding);
+    const Rect in = both.inset(detail::sided(ps.padding, mirror));
     p.fillRect(o.intersect(in), original_.toColor());
     p.fillRect(c.intersect(in), color_.toColor());
     strokeBorder(p, both, ps);
@@ -1235,7 +1239,8 @@ Size ColorButton::measure(Size) {
 std::span<const std::string_view> ColorButton::styleParts() const { return kButtonParts; }
 
 void ColorButton::paintContent(Painter& p) {
-    const Rect sw = bounds().inset(style().padding);
+    const bool mirror = detail::rtl(*this);
+    const Rect sw = detail::paddedBox(*this, style().padding);
     if (sw.empty()) return;
     // The swatch's skin or background (slot 1), then the colour over it, inset by the swatch's
     // padding (the checker is slot 2).
@@ -1245,7 +1250,7 @@ void ColorButton::paintContent(Painter& p) {
         detail::PartEffects fx(p, *this, 1, sw, ss);
         detail::paintSkinOrFill(p, *this, 1, sw, ss, ss.radius);
     }
-    const Rect in = sw.inset(ss.padding);
+    const Rect in = sw.inset(detail::sided(ss.padding, mirror));
     // (A padding covering the swatch leaves only its skin and border.)
     if (!in.empty()) {
         if (mixed_) {
@@ -1253,7 +1258,9 @@ void ColorButton::paintContent(Painter& p) {
             p.fillRect(in, cs.background);
             p.pushClip(in);
             for (float x = in.x - in.h; x < in.x + in.w; x += kChecker) {
-                const Vec2 line[] = {{x, in.y + in.h}, {x + in.h, in.y}};
+                const Rect box = detail::mirrorIf(mirror, in, {x, in.y, in.h, in.h});
+                const float foot = mirror ? box.x + box.w : box.x, top = mirror ? box.x : x + in.h;
+                const Vec2 line[] = {{foot, in.y + in.h}, {top, in.y}};
                 p.strokePolyline(line, 1.5f, cs.foreground);
             }
             p.popClip();
@@ -1263,10 +1270,10 @@ void ColorButton::paintContent(Painter& p) {
                 p.fillRect(in, c);
             } else {
                 const float half = std::floor(in.w * 0.5f);
-                p.fillRect({in.x, in.y, half, in.h}, opaque(c));
-                const Rect right{in.x + half, in.y, in.w - half, in.h};
-                paintChecker(p, *this, 2, right, cs);
-                p.fillRect(right, c);
+                p.fillRect(detail::mirrorIf(mirror, in, {in.x, in.y, half, in.h}), opaque(c));
+                const Rect clear = detail::mirrorIf(mirror, in, {in.x + half, in.y, in.w - half, in.h});
+                paintChecker(p, *this, 2, clear, cs, mirror);
+                p.fillRect(clear, c);
             }
         }
     }

@@ -15,6 +15,8 @@
 //   start of its paragraph in both layouts, an English one its left end. A scenario says so for each such
 //   text before the check(), with Stage::keepsStart("the text"). Then what is left of it must be reflected
 //   as ever, and the whole of it must stand to that as it does left to right.
+//   What a widget named by Stage::keepsInside() draws is another one (a colour area, which is a scale of its
+//   own): the widget is reflected, and what it draws stands in it as it does left to right.
 //
 // Not compared, so a widget that has one of these needs a test of its own:
 // - the shape in a box: which way an arrow points, a tick mark, which corners are round;
@@ -153,6 +155,7 @@ struct Item {
     std::string where{};             // drawn only: the widget it lies on
     std::optional<Rect> whole{};     // drawn only: the box without the clip, where that cuts it
     bool keepsStart = false;       // drawn only: a text named by Stage::keepsStart
+    std::optional<Rect> inside{};  // drawn only: the box of the widget named by Stage::keepsInside it is on
 };
 
 // What one window showed at a check.
@@ -191,16 +194,21 @@ inline std::string misplaced(const std::string& name, Rect ltr, Rect want, const
     return name + ": " + text(ltr) + " left to right, so " + text(want) + " right to left, but it is " + got;
 }
 
+// Where the visible box of a drawn thing should be.
+inline Rect visiblePlaced(const Item& a, float width, As as) {
+    if (!a.inside) return placed(a.rect, width, as);
+    return {placed(*a.inside, width, as).x + (a.rect.x - a.inside->x), a.rect.y, a.rect.w, a.rect.h};
+}
 // Where the whole of a drawn thing should be; that is its visible box unless a clip cuts it.
 inline Rect wholePlaced(const Item& a, float width, As as) {
     const Rect whole = a.whole.value_or(a.rect);
-    if (!a.keepsStart) return placed(whole, width, as);
-    const Rect visible = placed(a.rect, width, as);
+    if (!a.keepsStart && !a.inside) return placed(whole, width, as);
+    const Rect visible = visiblePlaced(a, width, as);
     return {visible.x + (whole.x - a.rect.x), whole.y, whole.w, whole.h};
 }
 // A drawn thing's place in both of its boxes.
 inline bool drawnThere(const Item& a, const Item& b, float width, float tolerance, As as) {
-    return sameRect(placed(a.rect, width, as), b.rect, tolerance) &&
+    return sameRect(visiblePlaced(a, width, as), b.rect, tolerance) &&
            sameRect(wholePlaced(a, width, as), b.whole.value_or(b.rect), tolerance);
 }
 
@@ -242,7 +250,7 @@ inline void compareDrawn(const std::vector<Item>& ltr, const std::vector<Item>& 
         if (!partner(a, false)) alone.push_back(&a);
     for (const Item* a : alone) {
         const std::string name = a->what + " on " + a->where;
-        const Rect want = placed(a->rect, width, as);
+        const Rect want = visiblePlaced(*a, width, as);
         const Item* b = partner(*a, true);
         if (!b) {
             out.push_back(misplaced(name, a->rect, want, "not drawn, nor another like it"));
@@ -487,6 +495,8 @@ public:
     // `utf8` is a single text too wide for its own box, which shows its paragraph's start in both layouts.
     // To be called before the check() that shows it cut; a text that no check() shows cut is a fault.
     void keepsStart(std::string_view utf8) { keepsStart_.try_emplace("the text \"" + std::string(utf8) + "\"", false); }
+    // `w` draws the same in both layouts, wherever it stands: a scale that is not turned.
+    void keepsInside(const Widget& w) { keepsInside_.insert(w.serial()); }
     // The scenario's own state is the same now in both plays (a value, a selection, an offset; not
     // a place in the window).
     void same(std::string_view name, std::string state) {
@@ -631,6 +641,7 @@ private:
             const Widget* on = innermost(w.overlay(), i.rect.center());
             if (!on || on == &w.overlay()) on = innermost(w.root(), i.rect.center());
             i.where = on ? nameOf(*on, spoken) : std::string("the window");
+            if (on && keepsInside_.contains(on->serial())) i.inside = on->mapRectToWindow(on->bounds());
         }
         return shot;
     }
@@ -638,6 +649,7 @@ private:
     Play& play_;
     const Play* ltr_;
     WindowId target_ = win.id();
+    std::set<std::uint64_t> keepsInside_;     // widgets, by their serial
     std::map<std::string, bool> keepsStart_;  // the texts as Item::what names them, and whether one was cut
 };
 

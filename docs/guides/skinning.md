@@ -82,9 +82,9 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `TableHeader` | `section` | box | each column's section |
 | `TableHeader` | `sortArrow` | mark | the sorted column's chevron |
 | `GridView` | `thumb`, `track`, `marquee`, `dropIndicator` | box | scrollbars, the rubber band, the drop line or cell |
-| `PropertyRow` | `arrow`, `grip` | mark | the expand chevron, a movable element's dots |
+| `PropertyRow` | `arrow`, `grip` | mark | the expand chevron (its image points right while closed, and a right-to-left layout turns it round; the open one points down in both), a movable element's dots |
 | `PropertyRow` | `insert` | box | an element drag's insertion line |
-| `PropertyCategory` | `arrow` | mark | the expand chevron |
+| `PropertyCategory` | `arrow` | mark | the expand chevron (as a `PropertyRow`'s) |
 | `ColorPicker` | `preview`, `checker` | box | the old and new swatches, the squares under translucent colours |
 | `ColorStrip` | `thumb`, `checker` | box | the handle, the squares under the alpha ramp |
 | `ColorButton` | `swatch`, `checker` | box | the swatch, the squares under a translucent colour |

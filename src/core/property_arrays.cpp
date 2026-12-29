@@ -50,10 +50,10 @@ std::optional<Rect> PropertyRow::grip() const {
     if (!array || depth_ == 0) return std::nullopt;
     const PropertyDesc& d = array->desc();
     if (!d.array || !d.array->move || !grid_->structureEditable(*array)) return std::nullopt;
-    // The indent column left of the name (the array's arrow column).
+    // The indent column before the name (the array's arrow column).
     const Rect b = bounds();
     const float x = b.x + style().padding.left + static_cast<float>(depth_ - 1) * PropertyGrid::kIndent;
-    return Rect{x, b.y, PropertyGrid::kIndent, b.h};
+    return placed({x, b.y, PropertyGrid::kIndent, b.h});
 }
 
 const detail::PropertyElementDrag* PropertyRow::elementDrag(const DragEvent& e) const {

@@ -235,8 +235,10 @@ struct PropertyEditorFactory {
 /// row), then the editor in the value column. typeName "PropertyRow", Role::PropertyRow, parts
 /// "arrow" (the expand chevron), "grip" and "insert". Its tooltip is meta.tooltip. Focusable only
 /// when expandable (a Tab stop: Left and Right collapse and expand, Enter and Space toggle; a click
-/// on the arrow toggles). A press within PropertyGrid::kDividerZone of the name column's edge
-/// drags it (the cursor there is ResizeH), and a double click there resets it.
+/// on the arrow toggles). In a right-to-left layout the name column is at the right, the closed arrow
+/// points left, and Left expands and Right collapses. A press within PropertyGrid::kDividerZone of
+/// the name column's inner edge drags it (the cursor there is ResizeH), and a double click there
+/// resets it.
 ///
 /// Drops onto the field: while a drag is over the row (or its editor) and the row is writable,
 /// meta.acceptDrop (user code) is asked for a value of the property's type; when it answers one,
@@ -250,7 +252,7 @@ struct PropertyEditorFactory {
 /// meta.acceptDrop turns them off or back on.
 ///
 /// Array elements: the element rows of an array with PropertyArray::move (in a grid that may edit
-/// its structure) show a grip (part "grip") left of their name: dragging it past kDragThreshold
+/// its structure) show a grip (part "grip") before their name: dragging it past kDragThreshold
 /// starts a drag (kPropertyElementFormat, DropAction::Move only, labelled with the element's name).
 /// Over an element row of the same array the drag shows an insertion line (part "insert",
 /// 2 units) above the row (the pointer in its upper half) or below it and its shown children
@@ -314,7 +316,7 @@ protected:
     /// (the editor's accessible value, else its name: a TextField's text, a Dropdown's choice, a
     /// ColorButton's hex, the flags Button's text; an error, an array's count or the note
     /// label's text). readOnly and mixed from context(); an expandable row has Expand while
-    /// collapsed and Collapse while expanded, as Right and Left do.
+    /// collapsed and Collapse while expanded, as the arrow keys do.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;
@@ -332,9 +334,16 @@ private:
     /// Ends the drop feedback: the tag and the value acceptDrop answered.
     void clearDrop();
 
-    /// The x of the name column's right edge (window units).
-    /// Where the name starts, from the row's left edge: the padding, the indent and the arrow.
+    /// r, worked out left to right, where the row shows it (window units).
+    Rect placed(Rect r) const;
+    /// How far x (window units) is from the row's side where the layout starts.
+    float fromStart(float x) const;
+    /// Takes the direction in force, after the row moved from `before`. The next move of a divider's
+    /// drag puts it under the pointer, also when the side it counts from is another one now, or moved.
+    void followStart(Rect before);
+    /// Where the name starts, from the row's starting edge: the padding, the indent and the arrow.
     float nameStart() const;
+    /// The x of the name column's inner edge (window units).
     float dividerX() const;
     bool nearDivider(float x) const;
     Rect arrowRect() const;
@@ -396,9 +405,11 @@ private:
         std::uint64_t id;
         float startX;
         float startFraction;
+        float hold;  ///< how far past the divider it was pressed, towards the end
     };
     std::optional<Drag> drag_;
     bool hoverDivider_ = false;
+    bool fromRight_ = false;  ///< laid out right to left, as of the last arrange
     /// A press on the grip, until it moves past kDragThreshold (the element drag starts) or ends.
     struct GripPress {
         PointerType type;
@@ -411,7 +422,7 @@ private:
 
 /// A category header in a PropertyGrid (built only by the grid): the arrow (part "arrow") and the
 /// name. typeName "PropertyCategory", Role::PropertyCategory, focusable. A click, Enter or Space
-/// toggles it, Left collapses and Right expands it.
+/// toggles it, Left collapses and Right expands it (the other way round in a right-to-left layout).
 class PropertyCategory : public Widget {
 public:
     /// Only PropertyGrid can make one, so only PropertyGrid can build categories.
@@ -436,7 +447,7 @@ public:
 
 protected:
     /// Accessibility: a TreeItem named name(), expandable, expanded(); Activate toggles (as a
-    /// click), Expand while collapsed and Collapse while expanded (as Right and Left).
+    /// click), Expand while collapsed and Collapse while expanded (as the arrow keys).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     void paintContent(Painter& p) override;

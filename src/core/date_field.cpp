@@ -12,6 +12,7 @@
 #include <variant>
 
 #include "access_tree_builder.hpp"
+#include "mirror.hpp"
 #include "named_button.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -526,8 +527,9 @@ Size DateField::measure(Size available) {
 void DateField::arrange(Rect r) {
     Widget::arrange(r);
     const float fieldW = positiveOr0(r.w - kGap - kButtonWidth);
-    text_->arrange({r.x, r.y, fieldW, r.h});
-    button_->arrange({r.x + fieldW + kGap, r.y, kButtonWidth, r.h});
+    const bool mirror = detail::rtl(*this);
+    text_->arrange(detail::mirrorIf(mirror, r, {r.x, r.y, fieldW, r.h}));
+    button_->arrange(detail::mirrorIf(mirror, r, {r.x + fieldW + kGap, r.y, kButtonWidth, r.h}));
     if (detail::textOutdated(textsFrom_, *this)) requestAfterLayout();  // made before it was in a window
 }
 
@@ -668,11 +670,20 @@ std::array<TimeField::Piece, 4> TimeField::layoutSegments() const {
     return out;
 }
 
+Rect TimeField::textBox(const std::array<Piece, 4>& pieces) const {
+    const Rect c = detail::paddedBox(*this, style().padding);
+    const Piece last = pieces[static_cast<std::size_t>(segmentCount() - 1)];
+    const float w = last.x + last.w;
+    // Without the room for all of it the hours show, in both layouts.
+    return {detail::rtl(*this) ? c.x + positiveOr0(c.w - w) : c.x, c.y, w, positiveOr0(c.h)};
+}
+
 Rect TimeField::segmentRect(int index) const {
     if (index < 0 || index >= segmentCount()) return {};
-    const Rect c = bounds().inset(style().padding);
-    const Piece pc = layoutSegments()[static_cast<std::size_t>(index)];
-    return {c.x + pc.x, c.y, pc.w, positiveOr0(c.h)};
+    const std::array<Piece, 4> pieces = layoutSegments();
+    const Rect c = textBox(pieces);
+    const Piece pc = pieces[static_cast<std::size_t>(index)];
+    return {c.x + pc.x, c.y, pc.w, c.h};
 }
 
 Size TimeField::measure(Size) {
@@ -830,7 +841,7 @@ bool TimeField::handleEvent(const Event& e) {
     const auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || !enabled()) return false;
     if (k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
-    switch (k->key) {
+    switch (k->key) {  // the hours are at the left in both layouts
     case Key::Left:
         pending_ = -1;
         setCurrentSegment(std::max(current_ - 1, 0));
@@ -866,27 +877,28 @@ const Style& TimeField::segmentStyle(WidgetStates state) const {
 
 void TimeField::paintContent(Painter& p) {
     TextOptions opts;
-    const Rect c = bounds().inset(style().padding);
     const std::array<Piece, 4> pieces = layoutSegments();
+    const Rect c = textBox(pieces);
     const WidgetStates base = state() & WidgetState::Disabled;
     const bool hasRing = hasAnyFocus();
     for (int i = 0; i < segmentCount(); ++i) {
         const Piece pc = pieces[static_cast<std::size_t>(i)];
         if (i > 0) {  // the separator before the segment
             const Piece prev = pieces[static_cast<std::size_t>(i - 1)];
-            const Rect sep{c.x + prev.x + prev.w, c.y, pc.x - prev.x - prev.w, positiveOr0(c.h)};
+            const Rect sep{c.x + prev.x + prev.w, c.y, pc.x - prev.x - prev.w, c.h};
             if (segAt(i) != Seg::AmPm)
                 detail::paintText(p, *this, style(), ":", sep, style().foreground, opts, Align::Center);
         }
         WidgetStates st = base;
         if (hasRing && i == current_) st |= WidgetState::Focused;
         const Style& s = segmentStyle(st);
-        const Rect box{c.x + pc.x, c.y, pc.w, positiveOr0(c.h)};
+        const Rect box{c.x + pc.x, c.y, pc.w, c.h};
         {
             detail::PartEffects fx(p, *this, 1, box, s);
             detail::paintSkinOrFill(p, *this, 1, box, s, s.radius);
         }
-        detail::paintText(p, *this, s, segmentText(i), box.inset(s.padding), s.foreground, opts, Align::Center);
+        detail::paintText(p, *this, s, segmentText(i), box.inset(detail::sided(s.padding, detail::rtl(*this))),
+                          s.foreground, opts, Align::Center);
     }
 }
 

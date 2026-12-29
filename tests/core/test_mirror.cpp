@@ -70,9 +70,7 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"Calendar", 12},    {"ColorButton", 12}, {"ColorPicker", 12}, {"DateField", 12},
-    {"PropertyCategory", 12}, {"PropertyGrid", 12}, {"PropertyRow", 12}, {"TimeField", 12},
-    {"Dialog", 13},      {"FileDialog", 13},  {"ScreenStack", 13}, {"Toast", 13},
+    {"Dialog", 13}, {"FileDialog", 13}, {"ScreenStack", 13}, {"Toast", 13},
 };
 
 // What is wrong with the lists above for the widget classes `classes`, when the scenarios are about
@@ -337,6 +335,36 @@ TEST_CASE("mirror: a text that keeps its start is an exception a scenario names"
     CHECK(faults({580, 0, 40, 16}, {540, 0, 80, 16}) == 0);
     CHECK(faults({580, 0, 40, 16}, {580, 0, 80, 16}) == 1);  // its start is cut away
     CHECK(faults({20, 0, 40, 16}, {-20, 0, 80, 16}) == 1);   // the box did not move
+}
+
+TEST_CASE("mirror: what a widget with a scale of its own draws is another exception a scenario names") {
+    // A widget whose place mirrors, and two colours and a text in it that do not, or do.
+    struct Scale : wb::Widget {
+        bool turns = false;
+        std::string_view typeName() const override { return "Scale"; }
+        WB_TEST_NOINLINE wb::Size measure(wb::Size) override { return {40, 20}; }
+        WB_TEST_NOINLINE void paint(wb::Painter& p) override {
+            const auto part = [this](float x) {
+                const Rect r{bounds().x + x, bounds().y, 20, bounds().h};
+                return turns ? mirrored(r) : r;
+            };
+            p.fillRect(part(0), Color{255, 0, 0, 255});
+            p.fillRect(part(20), Color{0, 0, 255, 255});
+        }
+    };
+    const auto faults = [](bool turns, bool named) {
+        return wb::test::mirror::play([=](Stage& s) {
+                   auto& row = s.col.add<wb::Row>();
+                   auto& scale = row.add<Scale>();
+                   scale.turns = turns;
+                   if (named) s.keepsInside(scale);
+                   s.check("shown");
+               }).faults.size();
+    };
+    CHECK(faults(true, false) == 0);
+    CHECK(faults(false, false) == 2);
+    CHECK(faults(false, true) == 0);
+    CHECK(faults(true, true) == 2);
 }
 
 TEST_CASE("mirror: the comparison reports a scenario that tests nothing") {
@@ -1444,4 +1472,157 @@ MIRROR_CASE(dock, "a dock, its frames, a drag over it and a maximised panel", "D
     space.setMaximized(&log);
     s.frame();
     s.check("maximised");
+}
+
+// --- dates, colours and properties ---
+
+namespace {
+
+// Uneven padding for each part of these.
+void unevenForms(Stage& s) {
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Calendar"}, {.padding = wb::Insets{14, 6, 4, 8}});
+    theme->rule({"Calendar", "", {}, "header"}, {.background = Color{60, 70, 80, 255}, .padding = wb::Insets{20, 2, 4, 2}});
+    theme->rule({"Calendar", "", {}, "weekday"}, {.padding = wb::Insets{6, 2, 0, 2}});
+    for (const char* part : {"day", "today", "outside"}) theme->rule({"Calendar", "", {}, part}, {.padding = wb::Insets{8, 0, 0, 0}});
+    theme->rule({"TimeField"}, {.padding = wb::Insets{14, 4, 4, 2}});
+    theme->rule({"TimeField", "", {}, "segment"}, {.padding = wb::Insets{6, 2, 2, 2}});
+    theme->rule({"ColorPicker", "", {}, "preview"}, {.padding = wb::Insets{6, 2, 2, 2}});
+    theme->rule({"ColorButton"}, {.padding = wb::Insets{10, 4, 4, 2}});
+    theme->rule({"ColorButton", "", {}, "swatch"}, {.padding = wb::Insets{8, 2, 2, 2}});
+    theme->rule({"PropertyRow"}, {.padding = wb::Insets{10, 4, 4, 2}});
+    theme->rule({"PropertyCategory"}, {.padding = wb::Insets{12, 2, 6, 4}});
+    s.ctx.setTheme(theme);
+}
+
+}  // namespace
+
+MIRROR_CASE(calendar, "a calendar, its month buttons, days and range", "Calendar") {
+    unevenForms(s);
+    s.col.setPadding(wb::Insets{40, 10, 0, 0});
+    auto& cal = s.col.add<wb::Calendar>(wb::Date{2026, 12, 22});
+    cal.layout().crossAlign = wb::Align::Start;
+    cal.layout().preferred.w = 368;  // days of 50
+    s.check("at rest");
+    const auto state = [&] { return cal.date().format("YYYY-MM-DD ") + std::to_string(cal.visibleMonth()); };
+    s.probe("days", {cal.cellRect(9).center(), cal.cellRect(20).center(), cal.cellRect(0).center()}, state);
+    s.probe("the month buttons", {cal.previousButton().bounds().center(), cal.nextButton().bounds().center()}, state);
+    cal.setDate(wb::Date{2026, 12, 22});
+    cal.focus();
+    for (const wb::Key k : {wb::Key::Right, wb::Key::Down, wb::Key::Home, wb::Key::Left, wb::Key::End, wb::Key::PageUp}) {
+        s.key(k);
+        s.same("a key", state());
+    }
+    s.pointer(wb::PointerAction::Move, cal.cellRect(10).center());
+    s.check("a day under the pointer, and the focus ring");
+    cal.setRange(wb::Date{2026, 11, 5}, wb::Date{2026, 11, 26}).setFirstWeekday(6);
+    s.check("a range, and weeks from Sunday");
+}
+
+MIRROR_CASE(dates, "a date field with its calendar, and a time field", "DateField", "TimeField", "Calendar") {
+    unevenForms(s);
+    s.col.setPadding(wb::Insets{40, 10, 0, 0});
+    auto& date = s.col.add<wb::DateField>(wb::Date{2026, 12, 22});
+    date.layout().crossAlign = wb::Align::Start;
+    date.layout().preferred.w = 200;
+    date.textField().setStylePatch(wb::StylePatch{.padding = wb::Insets{14, 4, 6, 4}});
+    // The parts of a time keep their order, so only a time that reads the same from both sides is its reflection.
+    auto& time = s.col.add<wb::TimeField>(wb::TimeOfDay{11, 11, 0});
+    s.check("at rest");
+    const auto state = [&] { return (date.date() ? date.date()->format("YYYY-MM-DD") : "none") + (date.isOpen() ? " open" : ""); };
+    s.press(date.button());
+    s.same("the button", state());
+    REQUIRE(date.isOpen());
+    s.check("open");
+    s.press(date.calendar()->cellRect(9).center());
+    s.same("a day", state());
+    time.focus();
+    s.press({time.bounds().x + 20, time.bounds().center().y});
+    CHECK(time.currentSegment() == (s.rtl() ? 1 : 0));  // what is there: the minutes are at the right
+}
+
+MIRROR_CASE(colors, "a colour picker and colour buttons", "ColorPicker", "ColorButton") {
+    unevenForms(s);
+    s.col.setPadding(wb::Insets{40, 10, 0, 0});
+    auto& picker = s.col.add<wb::ColorPicker>();
+    picker.layout().crossAlign = wb::Align::Start;
+    picker.layout().preferred.w = 320;
+    picker.setSwatches({{1, 1, 0, 1}, {0, 1, 1, 1}, {1, 0, 1, 1}}).setHdr(true).setOriginal({0.6f, 0.2f, 0.3f, 0.5f}).setColor({0.2f, 0.5f, 0.4f, 0.75f});
+    auto& row = s.col.add<wb::Row>().setSpacing(6);
+    auto& clear = row.add<wb::ColorButton>(wb::ColorF{0.2f, 0.4f, 0.6f, 0.5f});
+    auto& several = row.add<wb::ColorButton>(wb::ColorF{1, 0, 0, 1});
+    several.setMixed(true);
+    for (wb::ColorButton* b : {&clear, &several}) b->layout().preferred = wb::Size{62, 30};
+    s.frame();
+    // The area and the strips are scales of their own.
+    for (const auto& c : picker.children().front()->children())
+        if (c->typeName() == "ColorArea" || c->typeName() == "ColorStrip") s.keepsInside(*c);
+    s.check("at rest");
+    const auto state = [&] { return wb::formatHexColor(picker.color(), true) + wb::formatHexColor(clear.color(), true); };
+    s.press({picker.alphaRect().x + 12, picker.alphaRect().y + picker.alphaRect().h + 20});
+    s.same("the first preview", state());
+    CHECK(picker.color() == wb::ColorF{0.6f, 0.2f, 0.3f, 0.5f});
+    picker.setAlphaEnabled(false);
+    s.check("without alpha");
+}
+
+MIRROR_CASE(properties, "a property grid with branches, an array and every kind of editor", "PropertyGrid", "PropertyRow",
+            "PropertyCategory") {
+    unevenForms(s);
+    s.col.setPadding(wb::Insets{40, 10, 20, 0});
+    auto& grid = s.col.add<wb::PropertyGrid>();
+    grid.layout().stretch = 1;
+    grid.setNameFraction(0.4f);
+    std::vector<std::string> tags{"a", "b"};
+    const auto leaf = [](std::string id, wb::PropertyType type, wb::PropertyValue v, std::string category = {}) {
+        wb::PropertyDesc d;
+        d.id = std::move(id);
+        d.type = type;
+        d.meta.category = std::move(category);
+        d.get = [v](std::size_t) { return v; };
+        d.set = [](std::size_t, const wb::PropertyValue&) {};
+        return d;
+    };
+    wb::PropertyDesc inner, list;
+    inner.id = "inner";
+    inner.type = wb::PropertyType::Object;
+    inner.children = [&] {
+        return std::vector<wb::PropertyDesc>{leaf("place", wb::PropertyType::Vector, wb::PropertyVector{{1, 2, 3, 0}, 3}),
+                                             leaf("on", wb::PropertyType::Bool, false)};  // a tick keeps its shape
+    };
+    list.id = "list";
+    list.type = wb::PropertyType::Array;
+    auto array = std::make_shared<wb::PropertyArray>();
+    array->size = [&](std::size_t) { return tags.size(); };
+    array->element = [&](std::size_t i) { return leaf("", wb::PropertyType::String, tags.at(i)); };
+    array->insert = [&](std::size_t, std::size_t) { tags.push_back("c"); };
+    array->move = [](std::size_t, std::size_t, std::size_t) {};
+    list.array = array;
+    wb::PropertyDesc longName = leaf("long", wb::PropertyType::Float, 2.5);
+    longName.label = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D";
+    wb::PropertySet set;
+    set.objects = 1;
+    set.properties = {leaf("speed", wb::PropertyType::Int, std::int64_t{3}), longName, inner, list,
+                      leaf("tint", wb::PropertyType::Color, wb::ColorF{1, 0, 0, 1}, "More"),
+                      leaf("file", wb::PropertyType::Path, std::string("/a"), "More")};
+    grid.setProperties(std::move(set));
+    grid.setFileSystem(std::make_shared<wb::MemoryFileSystem>());
+    s.check("closed");
+    grid.rowFor(std::vector<std::string>{"inner"})->setExpanded(true);
+    grid.rowFor(std::vector<std::string>{"list"})->setExpanded(true);
+    s.check("open");
+    const wb::PropertyRow& first = *grid.rowFor(std::vector<std::string>{"speed"});
+    const auto state = [&] { return std::to_string(std::lround(grid.nameFraction() * 1000)); };
+    s.probe("the divider", {{first.bounds().x + 0.4f * first.bounds().w + 1, first.bounds().center().y}}, state);
+    s.check("the divider moved");
+    wb::PropertyRow& branch = *grid.rowFor(std::vector<std::string>{"inner"});
+    branch.focus();
+    s.key(wb::Key::Left);
+    s.same("closed by a key", branch.expanded() ? "open" : "closed");
+    CHECK_FALSE(branch.expanded());
+    s.check("the branch closed");
+    s.key(wb::Key::Right);
+    CHECK(branch.expanded());
+    grid.category("More")->setExpanded(false);
+    s.check("the category closed");
 }
