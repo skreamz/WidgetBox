@@ -91,10 +91,10 @@ std::optional<Rect> hull(Fix& f, wb::Color color) {
 // --- the slow reference: each row laid out alone and put at the right edge ---
 
 struct Row {
-    std::vector<CaretStop> stops;  // x from the text box's right edge, so 0 or less but for blanks that hang
+    std::vector<CaretStop> stops;  // x from the edge of the text box where the rows start
 };
 
-std::vector<Row> referenceRows(std::string_view s, float wrap, float cell) {
+std::vector<Row> referenceRows(std::string_view s, float wrap, float cell, bool fromRight) {
     const wb::detail::BidiParagraph p = levelsOf(s, TextDirection::Auto);
     std::vector<wb::detail::Cluster> cs;
     for (std::size_t i = 0; i < s.size();) {
@@ -108,29 +108,35 @@ std::vector<Row> referenceRows(std::string_view s, float wrap, float cell) {
     for (const auto& r : wb::detail::breakLines(cs, s, 0, nullptr, wrap, true, 4 * cell)) {
         const std::size_t a = cs[r.first].byte, b = r.last < cs.size() ? cs[r.last].byte : s.size();
         Row row{plainRow(s, p, a, b, wrap, cell)};
-        float right = 0;
-        for (const CaretStop& st : row.stops) right = std::max({right, st.x, st.before});
-        // Blanks past the edge hang there, and do not push the text.
-        float blanks = 0;
-        if (p.base != 1 && right > wrap)
-            for (std::size_t k = row.stops.size() - 1; k > 0; --k) {
+        float left = 1e9f, right = 0, edge = 0;
+        for (const CaretStop& st : row.stops) left = std::min({left, st.x, st.before}), right = std::max({right, st.x, st.before});
+        const bool last = r.last >= cs.size(), against = (p.base == 1) != fromRight;
+        edge = fromRight ? right : 0.f;  // (plainRow has a Hebrew row's blanks that do not fit left of 0)
+        if (against && !(last && right - left <= wrap)) {
+            // The blanks at its end hang past the edge: all of them, on a line's last row those that do not fit.
+            float blanks = 0;
+            std::size_t k = row.stops.size() - 1;
+            for (; k > 0; --k) {
                 std::size_t at = row.stops[k - 1].byte;
                 const float w = std::abs(row.stops[k].before - row.stops[k - 1].x);
                 const char32_t cp = wb::detail::decodeUtf8(s, at);
                 if (w > 0 && cp != U' ' && cp != U'\t') break;
                 blanks += w;
             }
-        right -= std::max(0.f, std::min(blanks, right - wrap));
-        for (CaretStop& st : row.stops) st.x -= right, st.before -= right;
+            if (last) blanks = std::min(blanks, right - left - wrap);
+            edge = fromRight ? right - blanks : left + blanks;
+        }
+        for (CaretStop& st : row.stops) st.x -= edge, st.before -= edge;
         out.push_back(std::move(row));
     }
     return out;
 }
 
-void compareWithReference(unsigned seed, int cells, int count) {
+void compareWithReference(unsigned seed, int cells, int count, LayoutDirection layout) {
     std::mt19937 rng(seed);
     Fix f("", cells, TextDirection::Auto, kEvenSize);
-    turn(f, kRtl);
+    turn(f, layout);
+    const bool fromRight = layout == kRtl;
     const float wrap = cells > 0 ? in(f).textBox().w : std::numeric_limits<float>::infinity();
     int hung = 0, clicks = 0;
     for (int i = 0; i < count; ++i) {
@@ -140,8 +146,9 @@ void compareWithReference(unsigned seed, int cells, int count) {
         f.te.setText(text);
         f.ctx.update(0);
         const Rect box = in(f).textBox();
+        const float from = fromRight ? edge(f) : box.x;
         for (std::size_t l = 0; l < f.te.document().lineCount(); ++l) {
-            const std::vector<Row> rows = referenceRows(f.te.document().lineText(l), wrap, kEven);
+            const std::vector<Row> rows = referenceRows(f.te.document().lineText(l), wrap, kEven, fromRight);
             REQUIRE(rows.size() == f.line(l).rows);
             for (std::size_t r = 0; r < rows.size(); ++r) {
                 const std::vector<CaretStop>& s = rows[r].stops;
@@ -149,19 +156,20 @@ void compareWithReference(unsigned seed, int cells, int count) {
                 CAPTURE(r);
                 for (std::size_t k = 0; k < s.size(); ++k) {
                     CAPTURE(k);
-                    const float x = edge(f) + s[k].x;
+                    const float x = from + s[k].x;
                     if (k + 1 == s.size()) {
                         if (r + 1 < rows.size()) continue;
                         // The line's end, drawn inside the box.
                         const Rect at = rectOf(f, l, s[k].byte);
-                        REQUIRE(at.x == Approx(std::min(x, edge(f) - 1)).epsilon(0.001));
+                        const float inside = fromRight ? std::min(x, edge(f) - 1) : levelsOf(f.te.document().lineText(l), TextDirection::Auto).base == 1 ? std::max(x, box.x) : x;
+                        REQUIRE(at.x == Approx(inside).epsilon(0.001));
                         continue;
                     }
-                    const float next = edge(f) + s[k + 1].before, lo = std::min(x, next), hi = std::max(x, next);
+                    const float next = from + s[k + 1].before, lo = std::min(x, next), hi = std::max(x, next);
                     const Rect at = rectOf(f, l, s[k].byte);
                     REQUIRE(std::abs(at.x - lo) < 0.5f);
                     REQUIRE(std::abs(at.w - (hi - lo)) < 0.5f);
-                    if (hi > edge(f) + 0.5f) ++hung;
+                    if (fromRight ? hi > edge(f) + 0.5f : lo < box.x - 0.5f) ++hung;
                     if (hi - lo < 1) continue;
                     // Either half goes to the place at that side.
                     for (const bool right : {false, true}) {
@@ -182,8 +190,13 @@ void compareWithReference(unsigned seed, int cells, int count) {
 }  // namespace
 
 TEST_CASE("TextEdit mirror: a mirrored editor is the plain one, row by row at the right") {
-    compareWithReference(1, 14, 500);
-    compareWithReference(2, 0, 500);
+    compareWithReference(1, 14, 500, kRtl);
+    compareWithReference(2, 0, 500, kRtl);
+}
+
+TEST_CASE("TextEdit mirror: rows that read against the edge are flush with it in both layouts") {
+    compareWithReference(3, 14, 500, kLtr);
+    compareWithReference(4, 10, 500, kRtl);
 }
 
 TEST_CASE("TextEdit mirror: random edits keep it so") {
@@ -471,7 +484,7 @@ void walkSame(unsigned seed, int cells, int steps) {
     // How far right of its place in `a` a row stands in `b`.
     const auto moved = [&](std::size_t line, std::uint32_t sub) {
         const auto& L = b.line(line);
-        return in(b).textBox().w - Impl::rowWidth(L, sub) + Impl::rowHang(L, sub);
+        return in(b).textBox().w - Impl::rowWidth(L, sub) + Impl::rowHang(L, sub, true) + Impl::rowHang(L, sub, false);
     };
     int clicks = 0;
     for (int i = 0; i < steps; ++i) {
@@ -525,8 +538,11 @@ void walkSame(unsigned seed, int cells, int steps) {
         const auto ca = a.te.textInputArea(), cb = b.te.textInputArea();
         REQUIRE(ca->rect.y == Approx(cb->rect.y));
         const std::uint32_t sub = Impl::rowIn(a.line(c.line), c.column, in(a).trailing[0]);
-        const float want = std::min(ca->cursorX + moved(c.line, sub), cb->rect.w - 1);
-        REQUIRE(std::abs(cb->cursorX - want) < 0.5f);
+        // From where the caret stands on the row, for either can be at the edge after blanks that hang.
+        const auto& L = a.line(c.line);
+        const float x = Impl::xOf(L, c.column, in(a).trailing[0]) - Impl::rowHang(L, sub, false);
+        REQUIRE(std::abs(ca->cursorX - (L.rtl() ? std::max(x, 0.f) : x)) < 0.5f);
+        REQUIRE(std::abs(cb->cursorX - std::min(x + moved(c.line, sub), cb->rect.w - 1)) < 0.5f);
     }
     CHECK(clicks > 0);
 }
@@ -651,6 +667,235 @@ TEST_CASE("TextEdit mirror: a folded line's arrow points to the text") {
     }
 }
 
+namespace {
+
+// How far a row's text, from the character `from` to the character before `to`, is from the edge where the rows
+// start.
+float gapAtEdge(const Fix& f, std::size_t line, std::size_t from, std::size_t to) {
+    const Rect a = rectOf(f, line, Twins::at(f, line, from).column), b = rectOf(f, line, Twins::at(f, line, to - 1).column);
+    const Rect box = in(f).textBox();
+    return f.ctx.layoutDirection() == kRtl ? box.x + box.w - std::max(a.x + a.w, b.x + b.w) : std::min(a.x, b.x) - box.x;
+}
+
+// The input method's place of the caret, from the edge where the rows start to its near side.
+float caretFromEdge(const Fix& f) {
+    const auto a = f.te.textInputArea();
+    REQUIRE(a);
+    return f.ctx.layoutDirection() == kRtl ? a->rect.w - a->cursorX - 1 : a->cursorX;
+}
+
+}  // namespace
+
+TEST_CASE("TextEdit mirror: the blanks at a wrapped row's end hang, whether they fit or not") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const int cells : {9, 10, 12}) {
+            CAPTURE(d == kRtl);
+            CAPTURE(cells);
+            const auto text = [&](std::string_view t) { return Twins::letters(t, d == kLtr); };  // against the layout
+            Fix f(text("aaaa bbbb cccc dddd"), cells);
+            turn(f, d);
+            REQUIRE(f.line(0).rows == 2);
+            CHECK(std::abs(gapAtEdge(f, 0, 0, 9)) < 0.1f);
+            CHECK(std::abs(gapAtEdge(f, 0, 10, 19)) < 0.1f);
+            // The caret after the blank, at the end of the earlier row, is inside.
+            f.te.setSelection({Twins::at(f, 0, 5), Twins::at(f, 0, 5)});
+            f.key(Key::End);
+            f.key(d == kLtr ? Key::Left : Key::Right);
+            CHECK(caretFromEdge(f) > -0.1f);
+            // A click past the edge goes to the end of the text on that row, and one on the letter beside it goes to that letter.
+            const Rect letter = rectOf(f, 0, Twins::at(f, 0, 8).column);
+            CHECK(f.te.positionAt({letter.center().x + (d == kLtr ? 2.f : -2.f), letter.center().y}) == Twins::at(f, 0, 8));
+            const float out = d == kLtr ? in(f).textBox().x - 7 : edge(f) + 7;
+            CHECK(f.te.positionAt({out, letter.center().y}) == Twins::at(f, 0, 9));
+            // The selection over the words and the blank fills the row up to the edge.
+            f.te.setSelection({Twins::at(f, 0, 5), Twins::at(f, 0, 12)});
+            f.ctx.update(0);
+            Rect all{};
+            for (const Rect& r : solids(f, kSel))
+                if (r.y < letter.y + 1) all = all.w > 0 ? Rect{std::min(all.x, r.x), r.y, std::max(all.x + all.w, r.x + r.w) - std::min(all.x, r.x), r.h} : r;
+            if (d == kLtr) CHECK(all.x <= in(f).textBox().x + 0.1f);
+            else CHECK(all.x + all.w >= edge(f) - 0.1f);
+
+            // On the line's last row a typed blank moves the caret, and the row with it.
+            f.te.setText(bidiText(text("aaaa")));
+            f.ctx.update(0);
+            f.te.setSelection({Twins::at(f, 0, 4), Twins::at(f, 0, 4)});
+            f.type(" ");
+            CHECK(std::abs(gapAtEdge(f, 0, 0, 4) - kCell) < 0.1f);
+            // It is not the last one any more, and then it is again.
+            f.type(text("bbbbbbbbb"));
+            REQUIRE(f.line(0).rows == 2);
+            CHECK(std::abs(gapAtEdge(f, 0, 0, 4)) < 0.1f);
+            for (int i = 0; i < 9; ++i) f.key(Key::Backspace);
+            REQUIRE(f.line(0).rows == 1);
+            CHECK(std::abs(gapAtEdge(f, 0, 0, 4) - kCell) < 0.1f);
+
+            // Another width.
+            f.te.setText(bidiText(text("aaaa bbbb cccc dddd")));
+            f.te.layout().margin = {0, 0, static_cast<float>(cells - 5) * kCell - 2, 0};
+            f.te.invalidateLayout();
+            f.ctx.update(0);
+            REQUIRE(f.line(0).rows == 4);
+            for (std::size_t w = 0; w < 4; ++w) CHECK(std::abs(gapAtEdge(f, 0, 5 * w, 5 * w + 4)) < 0.1f);
+
+            // Several blanks, and a tab.
+            f.te.layout().margin = {};
+            f.te.invalidateLayout();
+            for (const char* blanks : {"  ", "\t", " \t "}) {
+                CAPTURE(blanks);
+                f.te.setText(bidiText(text("aaaa") + blanks + text("bbbbbbbb")));
+                f.ctx.update(0);
+                REQUIRE(f.line(0).rows == 2);
+                CHECK(std::abs(gapAtEdge(f, 0, 0, 4)) < 0.1f);
+            }
+        }
+}
+
+namespace {
+
+// Puts the letter spacing between the characters of a text of one direction.
+class SpacedFont : public wb::MonoTestFont {
+public:
+    std::vector<CaretStop> caretStopsFor(std::string_view s, const wb::FontKey& font, float size, float scale,
+                                         const wb::TextOptions& o) override {
+        std::vector<CaretStop> out = MonoTestFont::caretStopsFor(s, font, size, scale, o);
+        if (out.size() < 3) return out;
+        const std::size_t gaps = out.size() - 2;
+        for (std::size_t i = 0; i < out.size(); ++i) {
+            const std::size_t n = std::min(i, gaps);
+            const float by = o.letterSpacing * static_cast<float>(out.front().rtl ? gaps - n : n);
+            out[i].x += by;
+            out[i].before += by;
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("TextEdit mirror: a wrapped row's blanks hang with letter spacing between them and the text") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const float spacing : {-1.f, 2.f}) {
+            CAPTURE(d == kRtl);
+            CAPTURE(spacing);
+            Fix f(Twins::letters("aaaa bbbb cccc dddd", d == kLtr), 12);
+            f.ctx.setFontProvider(std::make_unique<SpacedFont>());
+            auto th = std::make_shared<wb::Theme>(f.te.theme());
+            th->rule({"TextEdit"}, {.letterSpacing = spacing});
+            f.ctx.setTheme(th);
+            turn(f, d);
+            f.te.layout().margin = {0, 0, 2 * kCell, 0};
+            f.te.invalidateLayout();
+            f.ctx.update(0);
+            const auto& L = f.line(0);
+            REQUIRE(L.rows > 1);
+            for (std::uint32_t r = 0; r < L.rows; ++r) {
+                CAPTURE(r);
+                const std::size_t a = Impl::rowStartCol(L, r), b = Impl::rowEndCol(L, r);
+                const std::string row = f.te.document().lineText(0).substr(a, b - a);
+                const std::size_t letters = row.find_last_not_of(' ') + 1;
+                // The box of the last letter, or of the first, without what the spacing adds to it.
+                std::size_t last = a + letters - 1;
+                while (last > a && (static_cast<unsigned char>(f.te.document().lineText(0)[last]) & 0xC0) == 0x80) --last;
+                const Rect box = in(f).textBox(), at = rectOf(f, 0, last);
+                const float gap = d == kRtl ? edge(f) - at.x - kCell : at.x + at.w - kCell - box.x;
+                CHECK(std::abs(gap) < 0.1f);
+            }
+        }
+}
+
+TEST_CASE("TextEdit mirror: a wrapped row of blanks only has its caret at the edge") {
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        CAPTURE(d == kRtl);
+        Fix f("            " + Twins::letters("bbbbbbbb", d == kLtr), 10);
+        constexpr wb::Color kCaretInk{0, 200, 90, 255};
+        auto th = std::make_shared<wb::Theme>(f.ctx.theme());
+        th->rule({"TextEdit"}, {.foreground = kCaretInk});
+        f.ctx.setTheme(th);
+        turn(f, d);
+        REQUIRE(f.line(0).rows == 2);
+        for (const std::size_t col : {0u, 5u, 11u}) {
+            CAPTURE(col);
+            f.te.setSelection({{0, col}, {0, col}});
+            f.ctx.update(0);
+            CHECK(std::abs(caretFromEdge(f)) < 0.1f);
+            const auto drawn = solids(f, kCaretInk);
+            REQUIRE(drawn.size() == 1);
+            const float from = d == kRtl ? edge(f) - drawn[0].x - drawn[0].w : drawn[0].x - in(f).textBox().x;
+            CHECK(from > -0.01f);
+            CHECK(from < 1);
+        }
+        CHECK(std::abs(gapAtEdge(f, 0, 12, 20)) < 0.1f);
+    }
+}
+
+TEST_CASE("TextEdit mirror: rows keep hanging their blanks through random edits and widths") {
+    std::mt19937 rng(21);
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        Fix f("", 12), fresh("", 12);
+        turn(f, d);
+        turn(fresh, d);
+        f.te.setText(bidiText(Twins::letters("aaaa bbbb", d == kLtr)));
+        std::size_t hung = 0;
+        for (int i = 0; i < 600; ++i) {
+            CAPTURE(d == kRtl);
+            CAPTURE(i);
+            const std::size_t n = f.te.document().lineLength(0) / (d == kLtr ? 2 : 1);  // about as many characters
+            if (rng() % 12 == 0) {
+                const wb::Insets m{0, 0, static_cast<float>(rng() % 6) * kCell, 0};
+                f.te.layout().margin = m;
+                fresh.te.layout().margin = m;
+                f.te.invalidateLayout();
+                fresh.te.invalidateLayout();
+            }
+            const std::size_t at = n > 0 ? rng() % (n + 1) : 0;
+            const TextPosition a = f.te.document().clamp({0, at * (d == kLtr ? 2 : 1)});
+            const TextPosition b = f.te.document().clamp({0, a.column + (rng() % 3 == 0 || n > 60 ? rng() % 9 : 0)});
+            constexpr std::array<std::string_view, 6> kTyped{"", " ", "  ", "a", "aaaa ", "\t"};
+            f.te.applyEdits(std::vector<wb::TextReplace>{{{a, b}, bidiText(Twins::letters(kTyped[rng() % kTyped.size()], d == kLtr))}});
+            f.ctx.update(0);
+            fresh.te.setText(f.te.text());
+            fresh.ctx.update(0);
+            const auto &got = f.line(0), &want = fresh.line(0);
+            CAPTURE(f.te.text());
+            REQUIRE(got.rows == want.rows);
+            for (std::uint32_t r = 0; r < got.rows; ++r) {
+                const bool right = d == kRtl;
+                REQUIRE(std::abs(Impl::rowHang(got, r, right) - Impl::rowHang(want, r, right)) < 0.01f);
+                REQUIRE(std::abs(in(f).rowX(got, r) - in(fresh).rowX(want, r)) < 0.01f);
+                if (Impl::rowHang(got, r, right) > 0) ++hung;
+            }
+        }
+        CHECK(hung > 300);
+    }
+}
+
+TEST_CASE("TextEdit mirror: a wrapped row that reads from the edge keeps its place") {
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        CAPTURE(d == kRtl);
+        Fix f(Twins::letters("aaaa bbbb cccc dddd", d == kRtl), 12);
+        turn(f, d);
+        REQUIRE(f.line(0).rows == 2);
+        for (std::size_t n = 0; n < 10; ++n) {
+            const Rect r = rectOf(f, 0, Twins::at(f, 0, n).column);
+            const float x = static_cast<float>(n) * kCell;
+            CHECK(std::abs((d == kLtr ? r.x - in(f).textBox().x : edge(f) - r.x - r.w) - x) < 0.1f);
+        }
+    }
+}
+
+TEST_CASE("TextEdit mirror: a touch handle after a wrapped row's blank stands at the edge") {
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        CAPTURE(d == kRtl);
+        Fix f(Twins::letters("aaaa bbbb cccc dddd", d == kLtr), 10);
+        turn(f, d);
+        const auto& impl = in(f);
+        const Rect r = const_cast<Impl&>(impl).caretLine(Twins::at(f, 0, 10), wb::detail::kRowEnd);
+        CHECK(r.y == Approx(rectOf(f, 0, 0).y));
+        CHECK(std::abs(r.x - (d == kLtr ? impl.textBox().x : edge(f))) < 0.1f);
+    }
+}
+
 TEST_CASE("TextEdit mirror: a column selection is a rectangle over rows of different widths") {
     Fix f("abcdefghij\nab\nABCDEFGH\nabcdef");
     turn(f, kRtl);
@@ -674,6 +919,41 @@ TEST_CASE("TextEdit mirror: a column selection is a rectangle over rows of diffe
     CHECK(std::abs(f.caretX() - x) < 1);
     f.key(Key::Down);
     CHECK(std::abs(f.caretX() - x) < 1);
+}
+
+TEST_CASE("TextEdit mirror: places across hold on wrapped rows whose blanks hang") {
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        CAPTURE(d == kRtl);
+        Fix f(Twins::letters("aaaa   bbbb cccc dddd", d == kLtr), 10);
+        turn(f, d);
+        REQUIRE(f.line(0).rows == 3);
+        // Down and up again.
+        f.te.setSelection({Twins::at(f, 0, 2), Twins::at(f, 0, 2)});
+        const float x = f.caretX();
+        for (const Key k : {Key::Down, Key::Down, Key::Up, Key::Up}) {
+            f.key(k);
+            CHECK(std::abs(f.caretX() - x) < 1);
+        }
+        CHECK(f.te.caret() == Twins::at(f, 0, 2));
+        // A caret added on the row below.
+        const wb::Modifiers m{.shift = true, .alt = true};
+        f.key(Key::Down, m);
+        REQUIRE(f.te.selections().size() == 2);
+        CHECK(std::abs(f.caretX() - x) < 1);
+        // A column selection.
+        const auto at = [&](float cells, int row) {
+            return Vec2{d == kRtl ? edge(f) - cells * kCell : in(f).textBox().x + cells * kCell, kY + kLine * (static_cast<float>(row) + 0.5f)};
+        };
+        f.ptr(PointerAction::Down, at(1.1f, 0), m);
+        f.ptr(PointerAction::Move, at(3.1f, 1), m);
+        f.ptr(PointerAction::Up, at(3.1f, 1), m);
+        const auto rects = solids(f, kSel);
+        REQUIRE(rects.size() == 2);
+        for (const Rect& r : rects) {
+            CHECK(std::abs(r.x - at(d == kRtl ? 3.f : 1.f, 0).x) < 0.5f);
+            CHECK(std::abs(r.w - 2 * kCell) < 0.5f);
+        }
+    }
 }
 
 TEST_CASE("TextEdit mirror: a caret where the rows start is whole at every scale") {
@@ -1045,6 +1325,22 @@ TEST_CASE("TextEdit mirror: switching while editing") {
     turn(f, kRtl);
     f.key(Key::Down);
     CHECK(f.te.caret() == TextPosition{2, 8});
+    // A column selection goes on from the letter it began at.
+    for (const LayoutDirection d : {kRtl, kLtr}) {
+        CAPTURE(d == kRtl);
+        f.te.setText("abcdefghij\nabcdefghij\nabcdef");
+        turn(f, d == kRtl ? kLtr : kRtl);
+        const wb::Modifiers m{.shift = true, .alt = true};
+        const Rect a = rectOf(f, 0, 1);
+        f.ptr(PointerAction::Down, {a.x + 1, a.center().y}, m);
+        turn(f, d);
+        const Rect b = rectOf(f, 1, 4);
+        f.ptr(PointerAction::Move, {b.x + 1, b.center().y}, m);
+        REQUIRE(f.te.selections().size() == 2);
+        CHECK(f.te.selections()[0] == TextSelection{{0, 1}, {0, 4}});
+        CHECK(f.te.selections()[1] == TextSelection{{1, 1}, {1, 4}});
+        f.ptr(PointerAction::Up, {b.x + 1, b.center().y}, m);
+    }
 }
 
 TEST_CASE("TextEdit mirror: a popup at a place follows it when the row grows") {
@@ -1218,5 +1514,15 @@ TEST_CASE("TextEdit mirror: a plain document costs nothing more") {
         CHECK_FALSE(in(f).directionKnown.has_value());
         return out;
     };
-    for (const int cells : {0, 30}) CHECK(work(kLtr, cells) == work(kRtl, cells));
+    // Shown first, scrolled, typed into and a frame later. In each: lines laid out, segments shaped, wrapped lines
+    // measured, chunks measured, text bytes read and segments built.
+    const std::vector<std::uint64_t> plain{25, 24, 0, 24, 4032, 24, 42, 41, 0, 41, 6888, 41,
+                                           43, 42, 0, 42, 7058, 42, 43, 42, 0, 42, 7058, 42};
+    const std::vector<std::uint64_t> wrapped{9,  24, 9,   8,   1344,  24,  15, 41, 202, 200, 17950, 600,
+                                             24, 66, 211, 209, 19410, 627, 24, 66, 211, 209, 19410, 627};
+    for (const LayoutDirection d : {kLtr, kRtl}) {
+        CAPTURE(d == kRtl);
+        CHECK(work(d, 0) == plain);
+        CHECK(work(d, 30) == wrapped);
+    }
 }

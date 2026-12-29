@@ -206,6 +206,18 @@ TEST_CASE("TextEdit bidi: blanks that hang around an invisible mark do not push 
     }
 }
 
+namespace {
+
+// The caret's row, and its cell counted on that row: blanks that hang are left of the text box, where the caret
+// is drawn at its edge.
+std::pair<int, int> placeOnRow(const Fix& f) {
+    const auto& d = wb::TestAccess::textEdit(f.te);
+    const TextPosition c = d.sels[0].caret;
+    return {f.row(), static_cast<int>(std::lround(Impl::xOf(f.line(c.line), c.column, d.trailing[0]) / kCell))};
+}
+
+}  // namespace
+
 TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the next") {
     const std::array<std::pair<std::string_view, int>, 6> texts{{{"ab CD ef GH ij KL", 8},
                                                                  {"AB cd EF gh IJ kl", 8},
@@ -239,7 +251,7 @@ TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the 
                 return right ? edges[static_cast<std::size_t>(row)].second : edges[static_cast<std::size_t>(row)].first;
             };
             Place at{on ? 0 : last, start(on ? 0 : last)};
-            CHECK(f.place() == at);
+            CHECK(placeOnRow(f) == at);
             while (at != Place{on ? last : 0, stop(on ? last : 0)}) {
                 if (at.second == stop(at.first)) {
                     at.first += on ? 1 : -1;
@@ -250,11 +262,11 @@ TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the 
                 CAPTURE(at.first);
                 CAPTURE(at.second);
                 CAPTURE(f.row());
-                CAPTURE(f.cell());
-                REQUIRE(f.place() == at);
+                CAPTURE(placeOnRow(f).second);
+                REQUIRE(placeOnRow(f) == at);
             }
             f.key(right ? Key::Right : Key::Left);  // the end of the document
-            CHECK(f.place() == at);
+            CHECK(placeOnRow(f) == at);
         };
         // Its first place on screen is an edge, whatever the first byte is.
         f.te.setSelection({{0, 0}, {0, 0}});
@@ -767,7 +779,8 @@ TEST_CASE("TextEdit bidi: random selections cover their characters on every row"
             const std::size_t at = i;
             wb::detail::decodeUtf8(t, i);
             const float x = std::min(Impl::xOf(L, at), Impl::xOf(L, i, wb::detail::kAfter));
-            const int c = static_cast<int>(std::lround(x / kCell));
+            const std::uint32_t row = Impl::rowIn(L, at);
+            const int c = static_cast<int>(std::lround((x - Impl::rowHang(L, row, false)) / kCell));
             if (c >= 0 && c < 11) want.emplace_back(static_cast<int>(Impl::rowIn(L, at)), c);
         }
         for (const auto& [r, x0, x1] : boxesOf(f, kSel))
@@ -990,8 +1003,8 @@ TEST_CASE("TextEdit bidi: a caret steps over every row of random text") {
         // As many presses as there are characters, and the same back.
         for (const Key k : {on, back}) {
             int n = 0;
-            for (Place was{-1, -100}; n < 60 && f.place() != was; ++n) {
-                was = f.place();
+            for (Place was{-1, -100}; n < 60 && placeOnRow(f) != was; ++n) {
+                was = placeOnRow(f);
                 f.key(k);
             }
             CHECK(n == 24 + 1);

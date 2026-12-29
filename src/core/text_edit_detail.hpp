@@ -388,8 +388,10 @@ struct LineLayout {
     std::vector<std::uint32_t> visual;
     // Per row: the end of the bytes wrapping read to place it (the overflowing cluster's end, or
     // SIZE_MAX when it read to the line's end), and the widest row so far. A re-layout keeps the rows that read only
-    // unchanged chunks. `hang`: how much of a row read from the left is blanks past the wrap width (on a row
-    // read from the right they stand left of its x 0 instead).
+    // unchanged chunks. `hang`: how much of a row is blanks at its end that hang past the edge where the
+    // rows start, when the row reads against it (rowHang). All of them; on the line's last row, of a line read
+    // from the left, those past the wrap width. A row read from the right has blanks past the wrap width left of
+    // its x 0, not counted here.
     struct RowInfo {
         std::size_t scanEnd = 0;
         float widest = 0;
@@ -1443,10 +1445,10 @@ struct TextEdit::Impl {
     // top-right, moved by the scroll offset. Only rowX() tells where a row's own x 0 is.
     Vec2 origin() const;
     // The window x where row `sub`'s own x 0 stands. In a right-to-left layout every row ends at origin().x,
-    // but for the blanks that hang past the wrap width there (RowInfo::hang).
+    // but for the blanks that hang there, and in a left-to-right one it starts there but for those (rowHang).
     float rowX(const detail::LineLayout& L, std::uint32_t sub) const;
-    // The window x of a caret at x of a row. In a right-to-left layout it is inside the edge where the rows
-    // start: it would be cut there.
+    // The window x of a caret at x of a row. It is inside the edge where the rows start, where it would be cut
+    // in a right-to-left layout or after blanks that hang.
     float caretAt(const detail::LineLayout& L, std::uint32_t sub, float x) const;
     // The window x of a box `width` wide, `gap` after the end of a row: right of it, in a right-to-left
     // layout left of it.
@@ -1456,9 +1458,12 @@ struct TextEdit::Impl {
     // A row x counted from the edge where the rows start, which is the same place on rows of any width; and
     // the way back. `right`: from the right.
     static float across(const detail::LineLayout& L, std::uint32_t sub, float x, bool right);
+    static float fromAcross(const detail::LineLayout& L, std::uint32_t sub, float at, bool right);
     // Whether arrow keys go through a line from the right: it reads so, or it is empty, its direction is left to
     // the text, and the rows start there.
     bool readsFromRight(const detail::LineLayout& L) const;
+    // The same of a plain line `length` bytes long.
+    bool emptyFromRight(std::size_t length) const;
     // The rows [first, last) the text box shows at vertical offset offY.
     std::pair<std::size_t, std::size_t> visibleRows(float offY, float boxH) const;
     std::pair<std::size_t, std::size_t> visibleRows() const;
@@ -1506,8 +1511,9 @@ struct TextEdit::Impl {
     // text, is read for a mixed line only.
     void wrapLayout(detail::LineLayout& L, std::string_view s, float width, const detail::RunCache* runs);
     // Puts the segments of L's last row, from `lo` on, where a mixed line shows them, splitting them where
-    // the row's directions do. Returns the row's right edge.
-    float orderRow(detail::LineLayout& L, std::string_view s, std::size_t lo, float width);
+    // the row's directions do. Returns the row's right edge. Sets `hang` for a line read from the right
+    // (RowInfo::hang).
+    float orderRow(detail::LineLayout& L, std::string_view s, std::size_t lo, float width, bool lastRow, float& hang);
     // wrapLayout at `width` (NaN: the current wrapWidth()), keeping L's own runs.
     void rewrap(detail::LineLayout& L, std::string_view s, float width = kUnset);
 
@@ -1559,7 +1565,9 @@ struct TextEdit::Impl {
     static float rowWidth(const detail::LineLayout& L, std::uint32_t row);
     // The x of its left end: 0, or less where blanks hang there.
     static float rowLeft(const detail::LineLayout& L, std::uint32_t row);
-    static float rowHang(const detail::LineLayout& L, std::uint32_t row);
+    // How much of it hangs past the edge where the rows start: the right one when `right`. 0 for a row that
+    // reads from that edge.
+    static float rowHang(const detail::LineLayout& L, std::uint32_t row, bool right);
     // Whether a column starts a continuation row (it is also the end of the row before).
     static bool rowBreakAt(const detail::LineLayout& L, std::size_t col);
     // Whether the cluster starting at col is a space or tab.

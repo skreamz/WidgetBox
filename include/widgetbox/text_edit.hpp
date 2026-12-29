@@ -223,10 +223,12 @@ private:
 /// Direction: a line with right-to-left letters or direction marks in it, or one that reads right
 /// to left (setTextDirection), is a mixed line: its text is ordered on each row by Unicode's rules
 /// (UAX #9), also cut into chunks where the direction changes, and every row still starts at the
-/// text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left,
-/// outside the box. In a right-to-left layout (Widget::layoutDirection) every row ends at the text box's
+/// text box's left edge. In a right-to-left layout (Widget::layoutDirection) every row ends at the text box's
 /// right edge instead, whatever it reads like, and scrollOffset().x counts from there; tab stops are still
-/// counted from the row's left end. A line that does not fit is scrolled from its paragraph's start: that
+/// counted from the row's left end. Where a row that wraps ends at the edge the rows start at (a right-to-left
+/// row, or a left-to-right one in a right-to-left layout), the blanks at its end hang outside the box, so that
+/// its text is at the edge; a caret after them is drawn at the edge, inside. On the line's last row only those
+/// that do not fit hang. A line that does not fit is scrolled from its paragraph's start: that
 /// stays in view, or as far out of it, when the line or the box changes and the caret allows it.
 /// Positions, selections() and edits always count in the text's order. Where the
 /// direction changes, one position has two places on screen, and the caret keeps to the text it
