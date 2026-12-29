@@ -561,7 +561,10 @@ TEST_CASE("Image::setTexture relayouts only for a new size and does nothing when
     struct CountingImage : wb::Image {
         int measures = 0;
         using wb::Image::Image;
-        wb::Size measure(wb::Size available) override { ++measures; return wb::Image::measure(available); }
+        WB_TEST_NOINLINE wb::Size measure(wb::Size available) override {
+            ++measures;
+            return wb::Image::measure(available);
+        }
     };
     wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
     auto& img = w.root().add<wb::Row>().add<CountingImage>(kPhoto, wb::Size{40, 30}, wb::Rect{0, 0, 0.5f, 0.5f});
