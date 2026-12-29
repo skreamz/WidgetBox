@@ -67,6 +67,8 @@ TEST_CASE("text too wide for its box allocates nothing once warm, in either layo
         auto& col = win.root().add<wb::Column>();
         col.add<wb::Label>(text);
         col.add<wb::Label>(text).setTextAlign(wb::Align::Center);
+        col.add<wb::Label>(text.substr(0, 16));  // one line
+        col.add<wb::Label>(text.substr(20));
         col.add<wb::Label>("").setRichText(wb::RichText::parse("[u]" + text + "[/u]"));
         col.add<wb::Button>("Go");
         col.add<wb::Checkbox>("x", true);

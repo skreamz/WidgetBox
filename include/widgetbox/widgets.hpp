@@ -107,9 +107,9 @@ public:
     /// at a line's ends do not count. Without wrap, the single line is aligned, elided or not.
     /// Alignment never changes the measured size; setting it repaints without a re-layout.
     /// Start is the side where the layout starts (Widget::layoutDirection), whatever the text's own
-    /// direction is: the right side in a right-to-left layout. A line too wide to show whole
-    /// shows the start of its paragraph with every alignment: a left-to-right text is cut at the right, a
-    /// Hebrew or Arabic one at the left.
+    /// direction is: the right side in a right-to-left layout. With Start, a line that does not fit
+    /// shows the start of its paragraph: a left-to-right text is cut at the right, a Hebrew or Arabic one at
+    /// the left. With Center it is cut at both sides, and with End at the side where the layout starts.
     Label& setTextAlign(Align a);
     /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
     Align textAlign() const { return textAlign_; }

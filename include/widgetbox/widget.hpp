@@ -1027,8 +1027,9 @@ public:
     Size measureText(std::string_view text, const TextSpec& spec = {}) const;
     /// Draws `text` in `box` (layout units) as a Label of that style does: placed by
     /// `spec.align` and `spec.verticalAlign`, and clipped to `box` when it is bigger. Each of
-    /// several lines is aligned on its own, by its glyphs. One wider than `box` shows the start of its
-    /// paragraph with every alignment: cut at the right when that reads left to right, else at the left.
+    /// several lines is aligned on its own, by its glyphs. With Start, one that does not fit shows
+    /// the start of its paragraph: cut at the right when that reads left to right, else at the left. With
+    /// Center it is cut at both sides, and with End at the side where the layout starts.
     /// `box` is a real place: reflect it with mirrored() for a right-to-left layout. With no
     /// `spec.options.maxWidth`, text that wraps, elides or has a line limit fits the box's width. Returns the
     /// text's own box, before any clipping, also for text that draws nothing because it is transparent, so

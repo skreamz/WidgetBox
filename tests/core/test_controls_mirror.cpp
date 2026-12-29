@@ -52,13 +52,27 @@ public:
     static constexpr float kFirst = 1000;  // a picture's uv are 0 to 1
     wb::GlyphRun shape(std::string_view t, std::string_view family, float size, float scale,
                        const wb::TextOptions& o) override {
-        return marked(MonoTestFont::shape(t, family, size, scale, o));
+        wb::GlyphRun run = MonoTestFont::shape(t, family, size, scale, o);
+        if (scale != 1) {
+            run.size.w *= grow;
+            for (Rect& d : run.dst) d.x *= grow;
+        }
+        for (Rect& d : run.dst) {
+            d.x += bearing;
+            d.w -= 2 * bearing;
+        }
+        return marked(std::move(run));
     }
     wb::GlyphRun shapeRunsFor(std::span<const wb::TextRun> runs, float scale, const wb::TextOptions& o) override {
         aligns.push_back(o.align);
-        return marked(MonoTestFont::shapeRunsFor(runs, scale, o));
+        wb::GlyphRun run = MonoTestFont::shapeRunsFor(runs, scale, o);  // from shape, so with the bearings
+        if (!tellsLines) run.lines.clear();
+        return marked(std::move(run));
     }
     std::vector<Align> aligns;  // that rich text was shaped with
+    float bearing = 0;          // blank room at each side of a glyph, in its advance
+    float grow = 1;             // how much wider an advance is at another scale than 1
+    bool tellsLines = true;
 
 private:
     static wb::GlyphRun marked(wb::GlyphRun run) {
@@ -185,6 +199,9 @@ float before(Align a, LayoutDirection d) {
     if (a == Align::Center) return 0.5f;
     return (a == Align::End) == (d == kLtr) ? 1.f : 0.f;
 }
+
+// Whether a text aligned `a` shows its paragraph's start when it is cut.
+bool keepsStart(Align a) { return a == Align::Start || a == Align::Fill; }
 
 // A picture's texture coordinates are those of `want`.
 void checkUv(const Quad& q, Rect want) {
@@ -320,7 +337,7 @@ TEST_CASE("controls mirror: an ellipsis stands at the end of its paragraph") {
 
 // --- text too wide for its box ---
 
-TEST_CASE("controls mirror: a text too wide for its box shows the start of its paragraph") {
+TEST_CASE("controls mirror: a text cut at Start shows its paragraph's start, and at Center and End stays aligned") {
     enum class How { Label, Rich, Drawn };
     for (const LayoutDirection d : kBoth)
         for (const Align a : kAligns)
@@ -342,11 +359,11 @@ TEST_CASE("controls mirror: a text too wide for its box shows the start of its p
                         auto& label = f.at<wb::Label>(box, text).setTextAlign(a);
                         if (how == How::Rich) label.setRichText(wb::RichText::parse("[u]" + text + "[/u]"));
                     }
-                    const float left = hebrew ? 160 - 96 : 100;
+                    const float left = keepsStart(a) ? (hebrew ? 160 - 96 : 100) : 100 - 36 * before(a, d);
                     const auto [lo, hi] = extent(f.glyphs());
                     CHECK(lo == Approx(left));
                     CHECK(hi == Approx(left + 96));
-                    CHECK(f.glyphs().at(0).x == Approx(hebrew ? 148 : 100));
+                    CHECK(f.glyphs().at(0).x == Approx(hebrew ? left + 84 : left));
                     if (returned) CHECK(*returned == Rect{left, 23, 96, 24});
                     for (const Quad& q : f.quads(wb::Effect::Textured)) CHECK(q.clip == box);
                 }
@@ -373,7 +390,7 @@ TEST_CASE("controls mirror: a text that runs into the padding and still shows wh
                 }
 }
 
-TEST_CASE("controls mirror: each line too wide for the box shows its own paragraph's start") {
+TEST_CASE("controls mirror: each line cut at Start shows its own paragraph's start") {
     // A long English line, a short one, a long Hebrew one.
     const std::string text = "abcdefgh\nij\n" + kHebrew;
     for (const LayoutDirection d : kBoth)
@@ -394,16 +411,114 @@ TEST_CASE("controls mirror: each line too wide for the box shows its own paragra
                     if (how == 1) label.setRichText(wb::RichText::parse(text));
                 }
                 const auto g = f.glyphs();
-                CHECK(g.at(0).x == Approx(100));
-                CHECK(g.at(7).x == Approx(184));
+                const float aligned = 100 - 36 * before(a, d);  // a long line's left
+                const float english = keepsStart(a) ? 100 : aligned;
+                const float hebrew = keepsStart(a) ? 64 : aligned;
+                CHECK(g.at(0).x == Approx(english));
+                CHECK(g.at(7).x == Approx(english + 84));
                 CHECK(g.at(9).x == Approx(100 + 36 * before(a, d)));
-                CHECK(g.at(12).x == Approx(148));
-                CHECK(g.at(26).x == Approx(64));
+                CHECK(g.at(12).x == Approx(hebrew + 84));
+                CHECK(g.at(26).x == Approx(hebrew));
                 if (how == 2) {
-                    CHECK(returned.x == Approx(64));
-                    CHECK(returned.w == Approx(132));
+                    CHECK(returned.x == Approx(keepsStart(a) ? 64 : aligned));
+                    CHECK(returned.w == Approx(keepsStart(a) ? 132 : 96));
                 }
             }
+}
+
+TEST_CASE("controls mirror: the box of a text whose cut lines all read one way is where they are") {
+    for (const LayoutDirection d : kBoth)
+        for (const bool hebrew : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(hebrew);
+            Fixture f(d);
+            const std::string line = hebrew ? kHebrew : "abcdefgh";
+            Rect returned;
+            f.at<Drawing>({0, 0, 400, 300}).draw = [&](const Drawing& self, wb::Painter& p) {
+                returned = self.drawText(p, line + "\n" + line, {100, 20, 60, 100});
+            };
+            const auto [lo, hi] = extent(f.glyphs());
+            CHECK(lo == Approx(hebrew ? 64 : 100));
+            CHECK(returned == Rect{lo, 46, 96, 48});
+            CHECK(hi == Approx(lo + 96));
+        }
+}
+
+TEST_CASE("controls mirror: a text whose glyphs show whole stays aligned, however wide its advance is") {
+    enum class How { Label, Lines, Rich, Block, Drawn };
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns)
+            for (const How how : {How::Label, How::Lines, How::Rich, How::Block, How::Drawn})
+                for (const bool hebrew : {false, true})
+                    // 96 wide, with 3 blank at each side: whole at the first, half a pixel over at the
+                    // second, and really cut at the third.
+                    for (const float width : {94.f, 92.5f, 80.f}) {
+                        CAPTURE(static_cast<int>(d));
+                        CAPTURE(static_cast<int>(a));
+                        CAPTURE(static_cast<int>(how));
+                        CAPTURE(hebrew);
+                        CAPTURE(width);
+                        Fixture f(d);
+                        f.font->bearing = 3;
+                        f.font->tellsLines = how != How::Block;
+                        const std::string text = hebrew ? kHebrew : "abcdefgh";
+                        const Rect box{100, 20, width, 60};
+                        if (how == How::Drawn) {
+                            f.at<Drawing>({0, 0, 400, 300}).draw = [&](const Drawing& self, wb::Painter& p) {
+                                self.drawText(p, text, box, {.align = a});
+                            };
+                        } else {
+                            auto& label = f.at<wb::Label>(box, how == How::Lines ? text + "\n" : text).setTextAlign(a);
+                            if (how == How::Rich || how == How::Block) label.setRichText(wb::RichText::parse(text));
+                        }
+                        const bool cut = keepsStart(a) && width == 80.f;
+                        const float at = cut ? (hebrew ? 1.f : 0.f) : before(a, d);
+                        // Several lines go by their glyphs, unless they stay where the run has them.
+                        const float ink = how == How::Lines && at > 0 ? (width - 90) * at : (width - 96) * at + 3;
+                        CHECK(std::fabs(extent(f.glyphs()).first - (100 + ink)) <= 1);  // on whole pixels
+                    }
+}
+
+TEST_CASE("controls mirror: a text in its own measured box keeps its side while a transform scales it") {
+    for (const LayoutDirection d : kBoth)
+        for (const bool hebrew : {false, true})
+            for (const float scale : {1.f, 1.03f, 1.1f, 1.5f}) {
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(hebrew);
+                CAPTURE(scale);
+                Fixture f(d);
+                f.font->bearing = 2;
+                f.font->grow = 1.02f;  // 97.9 for 96
+                auto& label = f.at<wb::Label>({100, 20, 96, 30}, hebrew ? kHebrew : "abcdefgh");
+                label.setRenderTransform({.scale = {scale, scale}, .origin = {0, 0}});
+                const float advance = scale == 1.f ? 96.f : 96 * 1.02f;
+                const float left = 100 + scale * ((96 - advance) * before(Align::Start, d) + 2);
+                CHECK(std::fabs(extent(f.glyphs()).first - left) <= 1);
+                // Half the room: it is cut, and shows its start.
+                label.layout().preferred = Size{48, 30};
+                const float start = 100 + scale * ((48 - advance) * (hebrew ? 1.f : 0.f) + 2);
+                CHECK(std::fabs(extent(f.glyphs()).first - start) <= 1);
+            }
+}
+
+TEST_CASE("controls mirror: rich text without lines from its provider shows its first paragraph's start") {
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns)
+            for (const char* first : {"", "- ", "[b]1[/b]"})
+                for (const bool hebrew : {false, true}) {
+                    CAPTURE(static_cast<int>(d));
+                    CAPTURE(static_cast<int>(a));
+                    CAPTURE(first);
+                    CAPTURE(hebrew);
+                    Fixture f(d);
+                    f.font->tellsLines = false;
+                    auto& label = f.at<wb::Label>({100, 20, 60, 100}, "").setTextAlign(a);
+                    // The second paragraph reads the other way, and does not count.
+                    label.setRichText(wb::RichText::parse(first + (hebrew ? kHebrew + "\nab" : "abcdefgh\n" + kHebrew)));
+                    const auto g = f.glyphs();
+                    const auto [lo, hi] = extent(g);
+                    CHECK(lo == Approx(100 + (60 - (hi - lo)) * (keepsStart(a) ? (hebrew ? 1.f : 0.f) : before(a, d))));
+                }
 }
 
 TEST_CASE("controls mirror: a wrapped word too wide for the box shows its start, and the other lines are aligned") {
@@ -489,12 +604,13 @@ TEST_CASE("controls mirror: the first letter decides as the whole paragraph's le
 TEST_CASE("controls mirror: the line under a mnemonic stays under its letter") {
     const Color ink{10, 200, 30, 255};
     for (const LayoutDirection d : kBoth)
-        for (const float width : {200.f, 60.f})
+        for (const float width : {200.f, 94.f, 60.f})  // roomy, whole with its bearings, cut
             for (const bool hebrew : {false, true}) {
                 CAPTURE(static_cast<int>(d));
                 CAPTURE(width);
                 CAPTURE(hebrew);
                 Fixture f(d);
+                f.font->bearing = 3;
                 const std::string text = hebrew ? kHebrew : "abcdefgh";
                 const std::size_t at = hebrew ? 4 : 2;
                 f.at<Drawing>({0, 0, 400, 300}).draw = [&](const Drawing& self, wb::Painter& p) {
@@ -505,7 +621,7 @@ TEST_CASE("controls mirror: the line under a mnemonic stays under its letter") {
                 const auto lines = f.quads(wb::Effect::Solid);
                 REQUIRE(lines.size() == 1);
                 const Rect letter = f.glyphs().at(static_cast<int>(at));
-                CHECK(lines[0].box.x == Approx(letter.x));
+                CHECK(lines[0].box.x == Approx(letter.x - 3));  // the line is as wide as the advance
                 CHECK(lines[0].box.w == Approx(12));
             }
 }
@@ -863,7 +979,67 @@ TEST_CASE("controls mirror: a picture is turned only when asked, and only right 
     }
 }
 
-TEST_CASE("controls mirror: an icon is turned only when asked, wherever it is drawn") {
+namespace {
+// One row with an icon.
+class IconModel : public wb::ListModel {
+public:
+    explicit IconModel(wb::Icon icon) : icon_(std::move(icon)) {}
+    std::size_t rowCount() const override { return 1; }
+    std::string text(std::size_t, std::size_t) const override { return "x"; }
+    std::optional<wb::Icon> icon(std::size_t, std::size_t) const override { return icon_; }
+
+private:
+    wb::Icon icon_;
+};
+}  // namespace
+
+TEST_CASE("controls mirror: an icon in an item view, a gutter and a drag preview is turned only when asked") {
+    const Rect part{0.25f, 0.5f, 0.5f, 0.25f};
+    const Rect turned{0.75f, 0.5f, -0.5f, 0.25f};
+    for (const LayoutDirection d : kBoth)
+        for (const bool asked : {false, true})
+            for (const int where : {0, 1, 2, 3, 4}) {
+                CAPTURE(static_cast<int>(d));
+                CAPTURE(asked);
+                CAPTURE(where);
+                const wb::Icon icon{.texture = wb::TextureId{5}, .size = {10, 10}, .uv = part, .mirrored = asked};
+                Fixture f(d);
+                auto& col = f.win.root().add<wb::Column>();
+                const auto model = std::make_shared<IconModel>(icon);
+                if (where == 0) {
+                    col.add<wb::ListView>().setModel(model).layout().stretch = 1;
+                } else if (where == 1) {
+                    col.add<wb::GridView>().setModel(model).layout().stretch = 1;
+                } else if (where == 2) {
+                    auto& table = col.add<wb::TableView>().setModel(model);
+                    table.setColumns({{.title = "A", .width = 100}});
+                    table.layout().stretch = 1;
+                } else if (where == 3) {
+                    auto& edit = col.add<wb::TextEdit>();
+                    edit.layout().stretch = 1;
+                    edit.setText("a");
+                    edit.addGutter("g", 20);
+                    edit.setGutterMarker("g", 0, wb::GutterMarker{"mark", icon, {}, {}});
+                } else {
+                    auto& source = col.add<Drawing>();
+                    source.layout().stretch = 1;
+                    source.setDragSource([&](wb::DragData& data, wb::DragOptions& options) {
+                        data.setText("text/plain", "x");
+                        options.icon = icon;
+                        return true;
+                    });
+                    f.ctx.update(0);
+                    f.pointer(PointerAction::Down, {50, 50});
+                    f.pointer(PointerAction::Move, {80, 80});
+                }
+                f.ctx.update(0);
+                const auto drawn = f.pictures();
+                REQUIRE(drawn.size() == 1);
+                checkUv(drawn[0], d == kRtl && asked ? turned : part);
+            }
+}
+
+TEST_CASE("controls mirror: an icon in a toolbar, a tab and a menu is turned only when asked") {
     const Rect part{0.25f, 0.5f, 0.5f, 0.25f};
     const Rect turned{0.75f, 0.5f, -0.5f, 0.25f};
     for (const LayoutDirection d : kBoth)
@@ -888,6 +1064,22 @@ TEST_CASE("controls mirror: an icon is turned only when asked, wherever it is dr
             REQUIRE(drawn.size() == 3);
             for (const Quad& q : drawn) checkUv(q, d == kRtl && asked ? turned : part);
         }
+}
+
+TEST_CASE("controls mirror: the room for a slider's shadow is where the thumb goes") {
+    const auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Slider", "", {}, "thumb"}, {.shadow = wb::Shadow{{10, 0}, 0, {0, 0, 0, 255}}});
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Fixture f(d);
+        f.ctx.setTheme(theme);
+        auto& slider = f.at<wb::Slider>({100, 20, 200, 30}, 0.f, 1.f, 0.f);
+        slider.setStylePatch(wb::StylePatch{.padding = wb::Insets{40, 0, 4, 0}});
+        f.ctx.update(1);
+        // The thumb ends 4 from the right, or 40 in a right-to-left layout; its shadow is 10 further.
+        const Rect ink = slider.inkBounds();
+        CHECK(ink.x + ink.w == Approx(d == kLtr ? 306 : 300));
+    }
 }
 
 TEST_CASE("controls mirror: a skin is drawn as it is") {

@@ -73,9 +73,11 @@ struct RichPlace {
     float x = 0;
     std::span<const float> shifts;  // into the vector given to placeRich
 };
-// `h` is of the screen (Start is the left), as the TextOptions::align that `run` was shaped with. A line that
-// `clip` would cut at a side shows the start of its paragraph, whatever `h` is, if the provider told the lines.
-RichPlace placeRich(const GlyphRun& run, Rect box, Rect clip, Align h, std::vector<float>& shifts);
+// `run` is `runs` shaped at `scale` with `o`, whose align is `h` turned by the direction of `w`. With Start (or
+// Fill) a line that `clip` would cut at a side shows the start of its paragraph. When the provider tells no
+// lines, the whole text moves, by its first paragraph.
+RichPlace placeRich(const Widget& w, const GlyphRun& run, std::span<const TextRun> runs, const TextOptions& o,
+                    Rect box, Rect clip, float scale, Align h, std::vector<float>& shifts);
 
 // The text's size in layout units through the context's FontProvider, using the widget's font
 // (fontKeyOf), style().fontSize, its letter spacing (styledOptions) and its
@@ -96,8 +98,9 @@ Size measureText(const Widget& w, const Style& font, std::string_view text, cons
 // right side of `box` then, so a caller passes its alignment as it is. The caller reflects `box`, once, as
 // every other part it draws.
 //
-// A line wider than `box` that would be cut at a side shows the start of its paragraph, in both layouts and
-// with every `h`: a left-to-right one loses its right end, and a right-to-left one its left end.
+// With Start (or Fill) a line whose glyphs would be cut at a side shows the start of its paragraph, in both
+// layouts: a left-to-right one loses its right end, and a right-to-left one its left end. Center and End
+// keep their place, and are cut where they do not fit.
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
                const TextOptions& o, Align h = Align::Start);
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,

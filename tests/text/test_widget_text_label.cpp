@@ -180,3 +180,37 @@ TEST_CASE("under a pushed scale, drawText shapes sharper glyphs and its box stay
         CHECK(dl.vertices[i * 4 + 2].pos.x - dl.vertices[i * 4].pos.x == Approx(at2.dst[i].w * 2));
     }
 }
+
+TEST_CASE("a text in its own measured box keeps its side in a layout from the other one, at each scale of a transform") {
+    const std::string shalom = "\xD7\xA9\xD7\x9C\xD7\x95\xD7\x9D";
+    for (const bool hebrew : {false, true})
+        for (const float size : {13.f, 14.f, 15.f, 16.f, 20.f}) {
+            wb::Context ctx;
+            wb::text::FontSystem& fonts = wb::text::install(ctx);
+            REQUIRE(fonts.addFallbackFont(wb::test::hebrewFont()) >= 0);
+            // A text that reads against the layout, so the two rules put it at different sides.
+            ctx.setLayoutDirection(hebrew ? wb::LayoutDirection::LeftToRight : wb::LayoutDirection::RightToLeft);
+            auto& win = ctx.createWindow({.size{400, 200}});
+            auto& w = win.root().add<wb::Canvas>().add<Drawing>();
+            w.layout().offsets = wb::Insets{0, 0, 400, 200};
+            w.setStylePatch(wb::StylePatch{.fontSize = size});
+            for (const std::string& text : hebrew ? std::vector<std::string>{shalom, shalom + shalom, shalom.substr(0, 2)}
+                                                  : std::vector<std::string>{"Hello", "+", "\xC3\x97"})
+                for (const float scale : {1.f, 1.03f, 1.1f, 1.17f, 1.4f}) {
+                    CAPTURE(text);
+                    CAPTURE(size);
+                    CAPTURE(scale);
+                    w.setRenderTransform({.scale = {scale, scale}, .origin = {0, 0}});
+                    wb::Rect box, placed;
+                    w.draw = [&](const Drawing& self, wb::Painter& p) {
+                        box = {100, 20, self.measureText(text).w, 40};
+                        placed = self.drawText(p, text, box);
+                    };
+                    ctx.update(0);
+                    ctx.paintWindow(win);
+                    REQUIRE(placed.w > 0);
+                    if (hebrew) CHECK(placed.x == Approx(box.x));
+                    else CHECK(placed.x + placed.w == Approx(box.x + box.w));
+                }
+        }
+}

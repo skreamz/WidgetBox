@@ -241,7 +241,7 @@ void Label::paintContent(Painter& p) {
     r.build(*this, p.scale());
     const std::shared_ptr<const GlyphRun> shaped = ctx->textCache().shapeRuns(ctx->fonts(), r.runs, p.scale(), o);
     const GlyphRun& run = *shaped;
-    const detail::RichPlace place = detail::placeRich(run, content, bounds(), o.align, r.shifts);
+    const detail::RichPlace place = detail::placeRich(*this, run, r.runs, o, content, bounds(), p.scale(), h, r.shifts);
     const Vec2 origin{content.x + place.x, content.y + (content.h - run.size.h) * 0.5f};
     constexpr float kEps = 1e-3f;
     const bool overflow = run.size.w > content.w + kEps || run.size.h > content.h + kEps;

@@ -412,8 +412,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
         const float baseline = static_cast<float>(baselinePx) / scale;
         const Para& para = paragraphs[ln.para];
         const auto lineIndex = static_cast<std::uint32_t>(li);
-        const float lineX = (sizeW - k.width) * f;
-        float pen = lineX;
+        float pen = (sizeW - k.width) * f;
         const std::size_t end = ln.first + k.keep;
         blocks.clear();
         if (!para.ordered) {
@@ -514,7 +513,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             else underlined.reset();
         }
         if (k.ellipsis && !para.rtl()) ellipsis();
-        out.lines.push_back({lineX, k.width, static_cast<std::uint32_t>(out.dst.size()), para.rtl()});
+        out.lines.push_back({k.width, static_cast<std::uint32_t>(out.dst.size()), para.rtl()});
         top += std::max(0, asc + des);
     }
     // As the runs are, whatever order a line shows them in.

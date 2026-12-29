@@ -168,7 +168,6 @@ struct InlineBox {
 
 /// One line of rich text (GlyphRun::lines).
 struct RichLine {
-    float x = 0;                 ///< where it starts in the text box, from the left, in layout units
     float width = 0;             ///< its width in layout units, without the blanks at its end
     std::uint32_t glyphEnd = 0;  ///< the index after its last glyph; the line before ends where it starts
     bool rightToLeft = false;    ///< its paragraph reads right to left
@@ -206,8 +205,8 @@ struct GlyphRun {
     /// coverage for a paint colour. Empty when no glyph is a picture. Painter::glyphRun draws a picture
     /// with the alpha of the paint colour, or of the glyph's own in `colors`, and not its hue.
     std::vector<std::uint8_t> colorGlyphs;
-    /// Rich text only: its lines, from the top. A widget uses them to show the start of a line that is
-    /// wider than its box. A provider of your own may leave it empty: such text is then placed as one block.
+    /// Rich text only: its lines, from the top. A widget uses them to show the start of a line that
+    /// its box would cut. A provider of your own may leave it empty: such text then moves as one block.
     std::vector<RichLine> lines;
 };
 

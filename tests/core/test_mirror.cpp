@@ -608,7 +608,7 @@ MIRROR_CASE(texts, "labels, plain and rich, wrapped and cut", "Label") {
     elided.layout().maxSize.w = 150;
     elided.layout().crossAlign = wb::Align::End;
     label("", wb::Align::Start).setRichText(wb::RichText::parse("[color=#f00]red[/color]"));
-    auto& cut = label("too wide for its own box", wb::Align::Center);
+    auto& cut = label("too wide for its own box", wb::Align::Start);
     auto& cutHebrew = label(hebrew + hebrew + hebrew, wb::Align::Start);
     for (wb::Label* l : {&cut, &cutHebrew}) {
         // Such a text starts inside the padding and is cut at the bounds, which is no reflection with any.
