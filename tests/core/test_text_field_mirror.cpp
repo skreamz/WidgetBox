@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <random>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -523,6 +524,311 @@ TEST_CASE("text field mirror: a text that does not fit shows its caret, focused 
         f.ptr(PointerAction::Up, x, PointerType::Touch);
         CHECK(f.tf->hasFocus());
         CHECK(f.tf->caret() == (c.letter == 'A' ? 10u : 5u));
+    }
+}
+
+TEST_CASE("text field mirror: the letters just typed are in view") {
+    // What is typed, and whether it is typed at the text's start, in its middle or at its end.
+    for (const LayoutDirection d : kBoth)
+        for (const Align a : kAligns)
+            for (const char* unit : {"a", "A", "1"})
+                for (const std::size_t length : {std::size_t{20}, std::size_t{26}, std::size_t{40}})
+                    for (const char* letter : {"b", "B", "2"})
+                        for (const int place : {0, 1, 2}) {
+                            CAPTURE(static_cast<int>(d));
+                            CAPTURE(static_cast<int>(a));
+                            CAPTURE(unit);
+                            CAPTURE(length);
+                            CAPTURE(letter);
+                            CAPTURE(place);
+                            Rig f(d);
+                            f.field(std::string(length, unit[0]));
+                            f.tf->setTextAlign(a);
+                            f.tf->focus();
+                            const std::size_t bytes = f.tf->text().size();
+                            const std::size_t at = place == 0 ? 0 : place == 1 ? bytes / 4 * 2 : bytes;
+                            f.tf->setSelection(at, at);
+                            f.ctx.update(0);
+                            for (int i = 0; i < 12; ++i) {
+                                CAPTURE(i);
+                                const std::size_t typed = f.tf->caret();
+                                f.type(letter);
+                                const auto g = f.glyphs();
+                                const auto it = g.find(typed);
+                                REQUIRE(it != g.end());
+                                CHECK(it->second.lo >= f.box().x - 0.01f);
+                                CHECK(it->second.hi <= f.box().x + kWidth + 0.01f);
+                                CHECK(f.caretX() >= 0);
+                                CHECK(f.caretX() <= kWidth - 1);
+                            }
+                            // The same letters from an input method.
+                            const std::size_t from = f.tf->caret();
+                            for (std::size_t n = 1; n <= 6; ++n) {
+                                CAPTURE(n);
+                                f.compose(std::string(n, letter[0]));
+                                const std::size_t last = from + (letter[0] == 'B' ? 2 : 1) * (n - 1);
+                                const auto g = f.glyphs();
+                                const auto it = g.find(last);
+                                REQUIRE(it != g.end());
+                                CHECK(it->second.lo >= f.box().x - 0.01f);
+                                CHECK(it->second.hi <= f.box().x + kWidth + 0.01f);
+                            }
+                        }
+}
+
+TEST_CASE("text field mirror: a word typed into a long text is in view as a whole") {
+    for (const LayoutDirection d : kBoth)
+        for (const char unit : {'a', 'A'})
+            for (const char* word : {"xyz", "XYZ"})
+                for (const bool home : {false, true})
+                    for (const bool composed : {false, true}) {
+                        CAPTURE(static_cast<int>(d));
+                        CAPTURE(unit);
+                        CAPTURE(word);
+                        CAPTURE(home);
+                        CAPTURE(composed);
+                        Rig f(d);
+                        f.field(std::string(40, unit));
+                        f.tf->focus();
+                        f.key(home ? Key::Home : Key::End);
+                        const std::size_t from = f.tf->caret();
+                        for (std::size_t n = 1; n <= 3; ++n) {
+                            if (composed) f.compose(std::string(word, n));
+                            else f.type(std::string(1, word[n - 1]));
+                        }
+                        const auto g = f.glyphs();
+                        for (std::size_t i = 0; i < 3; ++i) {
+                            CAPTURE(i);
+                            const auto it = g.find(from + i * (word[0] == 'X' ? 2 : 1));
+                            REQUIRE(it != g.end());
+                            CHECK(it->second.lo >= f.box().x - 0.01f);
+                            CHECK(it->second.hi <= f.box().x + kWidth + 0.01f);
+                        }
+                    }
+}
+
+TEST_CASE("text field mirror: typing in the middle of a long text moves only what comes after") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        f.field(std::string(60, 'A'));
+        f.tf->focus();
+        f.tf->setSelection(30, 30);
+        f.tf->setSelection(60, 60);
+        f.key(Key::Right);
+        f.key(Key::Right);
+        for (int i = 0; i < 8; ++i) f.key(Key::Right);
+        const float at = f.caretX();
+        REQUIRE(at > 4 * kCell);
+        for (std::size_t n = 1; n <= 3; ++n) {
+            f.compose(std::string(n, 'B'));
+            CHECK(f.caretX() == Approx(at - kCell * static_cast<float>(n)));
+        }
+        f.compose("");
+        CHECK(f.caretX() == Approx(at));
+        // English longer than the box in a Hebrew paragraph: the caret stays, what it comes after moves.
+        f.tf->setText(bidiText("A" + std::string(80, 'b')));
+        f.tf->setSelection(30, 30);
+        f.tf->setSelection(60, 60);
+        for (int i = 0; i < 10; ++i) f.key(Key::Left);
+        const float in = f.caretX();
+        REQUIRE(in > 4 * kCell);
+        REQUIRE(in < kWidth - 4 * kCell);
+        f.type("c");
+        CHECK(f.caretX() == Approx(in));
+    }
+}
+
+TEST_CASE("text field mirror: a letter that turns the paragraph is in view") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        f.field(std::string(30, '1') + std::string(20, 'A'));  // the digits are at the right, from the left
+        f.tf->focus();
+        f.tf->setSelection(29, 29);
+        f.key(Key::Home);
+        REQUIRE(f.caretX() == Approx(0));
+        f.type("b");  // the paragraph reads left to right now
+        const auto g = f.glyphs();
+        REQUIRE(g.contains(0));
+        CHECK(g.at(0).lo >= f.box().x - 0.01f);
+        CHECK(f.caretX() == Approx(kCell));
+    }
+}
+
+TEST_CASE("text field mirror: English one way is Hebrew the other way at every step") {
+    const wb::Modifiers shift{.shift = true}, ctrl{.ctrl = true};
+    std::mt19937 rng(11);
+    int cut = 0;  // steps with a text that does not fit
+    for (const char left : {'a', 'A'})  // the letter of the left-to-right field; the other field has the other
+        for (int run = 0; run < 40; ++run) {
+            CAPTURE(left);
+            CAPTURE(run);
+            const char right = left == 'a' ? 'A' : 'a';
+            Rig l(kLtr), r(kRtl);
+            const auto units = [](Rig& f) {  // characters, of one or two bytes
+                return f.tf->text().size() / (f.tf->text().starts_with('a') ? 1 : 2);
+            };
+            const auto set = [](Rig& f, char c, std::size_t n) { f.tf->setText(bidiText(std::string(n, c))); };
+            const std::size_t start = rng() % 45;
+            const Align align = kAligns[rng() % 4];
+            l.field(std::string(start, left));
+            r.field(std::string(start, right));
+            for (Rig* f : {&l, &r}) {
+                f->tf->setTextAlign(align);
+                f->tf->focus();
+            }
+            std::string log = std::to_string(start);
+            for (int i = 0; i < 40; ++i) {
+                const std::size_t op = rng() % 11, n = 1 + rng() % 12;
+                log += " " + std::to_string(op) + "x" + std::to_string(n);
+                CAPTURE(log);
+                const auto both = [&](Key a, Key b, wb::Modifiers m = {}) {
+                    for (std::size_t k = 0; k < n; ++k) {
+                        l.key(a, m);
+                        r.key(b, m);
+                    }
+                };
+                switch (op) {
+                case 0: both(Key::Left, Key::Right); break;
+                case 1: both(Key::Right, Key::Left); break;
+                case 2: both(Key::Home, Key::Home); break;
+                case 3: both(Key::End, Key::End); break;
+                case 4:
+                    for (std::size_t k = 0; k < n; ++k) {
+                        l.type(std::string(1, left));
+                        r.type(std::string(1, right));
+                    }
+                    break;
+                case 5: both(Key::Backspace, Key::Backspace); break;
+                case 6: both(Key::Delete, Key::Delete); break;
+                case 7: both(Key::Left, Key::Right, shift); break;
+                case 8:
+                    l.platform.clipboard = bidiText(std::string(3 * n, left));
+                    r.platform.clipboard = bidiText(std::string(3 * n, right));
+                    l.key(Key::V, ctrl);
+                    r.key(Key::V, ctrl);
+                    break;
+                case 9:
+                    for (Rig* f : {&l, &r}) {
+                        f->tf->layout().preferred.w = 90 + 10 * static_cast<float>(n);
+                        f->tf->invalidateLayout();
+                        f->ctx.update(0);
+                    }
+                    break;
+                default:
+                    set(l, left, 4 * n);
+                    set(r, right, 4 * n);
+                    l.ctx.update(0);
+                    r.ctx.update(0);
+                }
+                REQUIRE(units(l) == units(r));
+                const float width = l.box().w;
+                REQUIRE(r.box().w == width);
+                const auto cl = l.carets(), cr = r.carets();
+                REQUIRE(cl.size() == cr.size());
+                if (!cl.empty()) CHECK(std::abs(cl[0] - (width - 1 - cr[0])) <= 1.01f);
+                if (units(l) == 0) continue;
+                const Box a = l.shown(), b = r.shown();
+                CHECK(std::abs(a.lo - (width - b.hi)) <= 1.01f);
+                CHECK(std::abs(a.hi - (width - b.lo)) <= 1.01f);
+                if (a.hi - a.lo > width) ++cut;
+            }
+        }
+    CHECK(cut > 500);
+}
+
+TEST_CASE("text field mirror: a narrower box keeps the paragraph's start in view while the caret is") {
+    for (const LayoutDirection d : kBoth)
+        for (const char letter : {'a', 'A'}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(letter);
+            Rig f(d);
+            f.field(std::string(26, letter));
+            f.tf->focus();
+            f.tf->setSelection(f.tf->text().size() / 2, f.tf->text().size() / 2);
+            for (const float width : {140.f, 120.f, 160.f}) {
+                CAPTURE(width);
+                f.tf->layout().preferred.w = width + 20;
+                f.tf->invalidateLayout();
+                f.ctx.update(0);
+                REQUIRE(f.box().w == width);
+                if (letter == 'a') CHECK(f.shown().lo >= 0);
+                else CHECK(f.shown().hi <= width);
+            }
+        }
+}
+
+TEST_CASE("text field mirror: the caret keeps its place when the paragraph turns") {
+    const std::string half(40, 'a');
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        f.field(half + std::string(40, 'A'));
+        f.tf->focus();
+        f.tf->setSelection(30, 30);
+        f.tf->setSelection(12, 12);
+        f.tf->setSelection(20, 20);
+        f.ctx.update(0);
+        const float at = f.caretX();
+        REQUIRE(at > 20);
+        REQUIRE(at < 140);
+        for (const wb::TextDirection t : {wb::TextDirection::RightToLeft, wb::TextDirection::LeftToRight}) {
+            f.tf->setTextDirection(t);
+            f.ctx.update(0);
+            CHECK(f.caretX() == Approx(at));
+        }
+        // By an edit: the first letter of the text decides.
+        f.tf->setTextDirection(wb::TextDirection::Auto);
+        f.tf->setText(std::string(40, '1') + half);
+        f.tf->setSelection(20, 20);
+        f.tf->setSelection(40, 40);
+        for (int i = 0; i < 8; ++i) f.key(Key::Right);
+        f.tf->setSelection(40, 40);
+        f.ctx.update(0);
+        const float was = f.caretX();
+        REQUIRE(was > 20);
+        REQUIRE(was < 140);
+        f.type("B");
+        CHECK(f.caretX() == Approx(was));
+        f.key(Key::Backspace);
+        CHECK(f.caretX() == Approx(was));
+    }
+}
+
+TEST_CASE("text field mirror: a provider without directions scrolls from the left") {
+    // Its stops go from the left whatever the letters are, and so does what the field keeps in view.
+    struct Plain : wb::MonoTestFont {
+        std::vector<wb::CaretStop> caretStops(std::string_view t, std::string_view, float size, float) override {
+            std::vector<wb::CaretStop> out;
+            float x = 0;
+            for (std::size_t i = 0; i < t.size(); x += 0.6f * size) {
+                out.push_back({static_cast<std::uint32_t>(i), x});
+                wb::detail::decodeUtf8(t, i);
+            }
+            out.push_back({static_cast<std::uint32_t>(t.size()), x});
+            return out;
+        }
+    };
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Rig f(d);
+        f.ctx.setFontProvider(std::make_unique<Plain>());
+        f.field(std::string(40, 'A'));
+        f.tf->focus();
+        f.key(Key::Home);
+        CHECK(f.caretX() == Approx(0));
+        for (int i = 1; i <= 4; ++i) {
+            f.type("B");
+            CHECK(f.caretX() == Approx(kCell * static_cast<float>(i)));
+        }
+        // In the middle, further on than the box is wide, what is before the caret stays.
+        f.key(Key::End);
+        f.tf->setSelection(60, 60);
+        const float at = f.caretX();
+        REQUIRE(at < kWidth - 2 * kCell);
+        f.type("B");
+        CHECK(f.caretX() == Approx(at + kCell));
     }
 }
 

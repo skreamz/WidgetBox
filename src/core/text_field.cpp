@@ -47,6 +47,11 @@ std::vector<CaretStop> codePointStops(std::string_view s) {
     return out;
 }
 
+// Whether the line's paragraph starts at its right end. Stops that tell no directions go from the left.
+bool startsAtRight(const std::vector<CaretStop>& stops, std::string_view shown, TextDirection d) {
+    return !std::isnan(stops.front().before) && detail::readsRightToLeft(shown, d);
+}
+
 // The last stop at or before byte.
 const CaretStop& stopAtOrBefore(const std::vector<CaretStop>& stops, std::size_t byte) {
     auto it = std::upper_bound(stops.begin(), stops.end(), byte,
@@ -380,9 +385,18 @@ float TextField::alignShift(float boxWidth, float width) const {
     }
 }
 
+float TextField::caretRoom() const { return sideOfText() == Align::Start ? kCaretWidth : 0.f; }
+
+float TextField::insideRight(float x, float right, float width) const {
+    return caretRoom() > 0 ? x : std::min(x, right - width);
+}
+
 float TextField::textShift(const Rect& content) const {
-    if (sideOfText() == Align::Start) return -scrollX_;  // its width does not matter
-    return alignShift(content.w, detail::rowWidth(displayStops())) - scrollX_;
+    // Read from the left, at the left: the line's width does not matter.
+    if (!scrollFromRight_ && sideOfText() == Align::Start) return -scroll_;
+    const float width = detail::rowWidth(displayStops());
+    const float most = std::max(0.f, width + caretRoom() - content.w);
+    return alignShift(content.w, width) - (scrollFromRight_ ? std::max(0.f, most - scroll_) : scroll_);
 }
 
 float TextField::textX() const {
@@ -431,6 +445,7 @@ const std::vector<CaretStop>& TextField::stops() const {
         return c.stops;
     computeStops(c.stops, text_);
     c.mixed = detail::isMixed(c.stops);
+    c.fromRight = startsAtRight(c.stops, text_, lineOptions().direction);
     c.provider = provider;
     c.textRevision = textRevision_;
     c.family.assign(font.family);
@@ -467,6 +482,7 @@ const std::vector<CaretStop>& TextField::displayStops() const {
         return c.stops;
     computeStops(c.stops, shown);
     c.mixed = detail::isMixed(c.stops);
+    c.fromRight = startsAtRight(c.stops, shown, lineOptions().direction);
     c.provider = provider;
     c.text = std::move(shown);
     c.family.assign(font.family);
@@ -621,27 +637,57 @@ std::pair<std::size_t, std::size_t> TextField::wordAt(detail::CaretPlace p) cons
 
 void TextField::ensureCaretVisible() { ensureVisible(caretDisplayX()); }
 
+void TextField::ensureTypedVisible() {
+    const bool turned = scrollFromRight_ != paragraphFromRight();
+    ensureCaretVisible();
+    const auto& s = displayStops();
+    const float boxWidth = contentBox().w;
+    const std::size_t byte = preedit_.empty() ? caret_ : std::min(anchor_, caret_) + preeditCursor_;
+    const auto at = std::upper_bound(s.begin(), s.end(), byte,
+                                     [](std::size_t b, const CaretStop& st) { return b < st.byte; });
+    const auto i = static_cast<std::size_t>(at - s.begin()) - 1;
+    if (i == 0 || (!turned && s[i - 1].rtl == scrollFromRight_)) return;
+    // The letters before the caret that read the same way: all of them when they fit, or the last one.
+    const float caret = caretDisplayX();
+    std::size_t first = i - 1;
+    while (first > 0 && s[first - 1].rtl == s[i - 1].rtl) --first;
+    if (!(std::abs(s[first].x - caret) <= boxWidth - kCaretWidth)) first = i - 1;
+    ensureVisible(s[first].x);
+    ensureVisible(caret);
+}
+
+bool TextField::paragraphFromRight() const {
+    displayStops();  // fills the cache
+    return preedit_.empty() ? cache_.fromRight : displayCache_.fromRight;
+}
+
 void TextField::ensureVisible(float x) {
     // The handles and the bar follow the caret, the anchor and the scroll at the next layout.
     if (touchSelectionShown()) requestAfterLayout();
+    const bool fromRight = paragraphFromRight();
     const Rect c = contentBox();
     if (!(c.w > 0)) {
-        scrollX_ = 0;
+        scroll_ = 0;
+        scrollFromRight_ = fromRight;
         return;
     }
-    const float widest = detail::rowWidth(displayStops());
-    // Text at the left leaves the caret room after its last letter. Elsewhere the text ends at the box's
-    // edge, and the caret there is drawn just inside it.
-    const float room = sideOfText() == Align::Start ? kCaretWidth : 0.f;
-    if (x - scrollX_ > c.w - room) scrollX_ = x - (c.w - room);
-    if (x - scrollX_ < 0) scrollX_ = x;
-    scrollX_ = std::clamp(scrollX_, 0.f, std::max(0.f, widest + room - c.w));
+    const float width = detail::rowWidth(displayStops());
+    const float aligned = alignShift(c.w, width), room = caretRoom();
+    const float most = std::max(0.f, width + room - c.w);
+    // From the left edge here. When the paragraph has turned, the caret stays where it was in the box.
+    float left = fromRight ? most - scroll_ : scroll_;
+    if (fromRight != scrollFromRight_) left = std::clamp(caretDisplayX() + aligned - caretInBox_, 0.f, most);
+    if (x - left > c.w - room) left = x - (c.w - room);
+    if (x - left < 0) left = x;
+    left = std::clamp(left, 0.f, most);
+    scroll_ = fromRight ? most - left : left;
+    scrollFromRight_ = fromRight;
+    caretInBox_ = caretDisplayX() + aligned - left;
 }
 
 std::optional<TextInputArea> TextField::textInputArea() const {
     const Rect c = contentBox();
-    const float x = caretDisplayX() + textShift(c);
-    return TextInputArea{c, sideOfText() == Align::Start ? x : std::min(x, c.w - kCaretWidth)};
+    return TextInputArea{c, insideRight(caretDisplayX() + textShift(c), c.w, kCaretWidth)};
 }
 
 Size TextField::measure(Size) {
@@ -723,7 +769,8 @@ bool TextField::replaceSelection(std::string_view in, EditKind kind, bool compos
     // With the text typed, where the direction changes after it.
     caretAfter_ = !insert.empty() || detail::sideAfterRemoval(stops(), caret_, retyped, caretAfter_);
     lastEdit_ = kind;
-    ensureCaretVisible();
+    if (insert.empty()) ensureCaretVisible();
+    else ensureTypedVisible();
     restartBlink();
     invalidatePaint();
     emitChanged();
@@ -951,7 +998,7 @@ bool TextField::handleEvent(const Event& e) {
             for (int i = 0; i < t->cursor && at < preedit_.size(); ++i) detail::decodeUtf8(preedit_, at);
             preeditCursor_ = at;
         }
-        ensureCaretVisible();
+        ensureTypedVisible();
         restartBlink();
         invalidatePaint();
         return true;
@@ -1587,11 +1634,11 @@ void TextField::paintContent(Painter& p) {
         }
     }
     // A caret's left edge in pixels, for its x in the row. Snapped as Painter::glyphRun places glyphs: the
-    // origin rounded to whole pixels, then the stop's rounded offset. Text that is not at the left can end
-    // at the box's right edge: a caret there is drawn just inside.
+    // origin rounded to whole pixels, then the stop's rounded offset. The box's right edge is its last whole
+    // pixel.
     const auto caretPx = [&](float rowX, float w) {
         const float px = std::round(origin.x * s) + std::round(rowX * s);
-        return sideOfText() == Align::Start ? px : std::min(px, std::floor((c.x + c.w) * s + 0.01f) - w);
+        return insideRight(px, std::floor((c.x + c.w) * s + 0.01f), w);
     };
     if (hasFocus() && caretOn_ && (anchor_ == caret_ || composing) && style().foreground.a > 0 && s > 0) {
         const float w = std::max(1.f, std::round(kCaretWidth * s));

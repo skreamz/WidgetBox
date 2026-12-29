@@ -44,8 +44,10 @@ enum class ReturnAction : std::uint8_t {
 /// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
 /// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
 /// between clusters). Text that fits the content box stands at the side setTextAlign says. Text that does
-/// not scrolls horizontally to keep the caret inside the box, also while the field has no focus. A
-/// placeholder that does not fit shows the start of its paragraph.
+/// not scrolls horizontally to keep the caret inside the box, also while the field has no focus. When the
+/// text or the box changes, what is shown keeps its distance from the paragraph's start (its right end
+/// when it reads right to left) as far as the caret allows. A placeholder that does not fit shows the start
+/// of its paragraph.
 ///
 /// Right-to-left text: the line is in reading order (setTextDirection), and stands where setTextAlign says.
 /// Offsets, Home, End, Backspace, Delete, undo and what a selection holds go by the order of the
@@ -460,6 +462,14 @@ private:
     /// Where the 0 of the line shown is, from the left of `content` (contentBox()): the alignment and
     /// the scroll.
     float textShift(const Rect& content) const;
+    /// The room kept free for the caret after the line's right end. Text at the left has it; elsewhere the
+    /// line may end at the box's right edge, and a caret there is drawn over its last unit (insideRight).
+    float caretRoom() const;
+    /// `x` for a caret `width` wide in a box that ends at `right`, moved left where the line has no
+    /// caretRoom(). In any unit.
+    float insideRight(float x, float right, float width) const;
+    /// Whether the paragraph shown, the preedit included, starts at the line's right end.
+    bool paragraphFromRight() const;
     /// The same as a window x. All that goes between a place on screen and one in the line goes by it.
     float textX() const;
     /// The place nearest to window x.
@@ -504,6 +514,9 @@ private:
     void replaceAllAsPaste(std::string_view text);
     /// Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
     void ensureVisible(float x);
+    /// ensureCaretVisible after typing. Letters that read against the paragraph push the line away from its
+    /// start, so the ones just typed are brought into view too.
+    void ensureTypedVisible();
     /// The touch selection, created at its first use.
     detail::TouchSelection& touchSelection();
     /// Hides the handles, the caret handle and the bar (no signal; a no-op before the first use).
@@ -559,7 +572,9 @@ private:
     std::size_t caret_ = 0, anchor_ = 0;
     bool caretAfter_ = true;  ///< the caret's side where the direction changes (detail::CaretPlace)
     mutable std::vector<std::pair<float, float>> boxes_;  ///< scratch, so that painting allocates nothing
-    float scrollX_ = 0;
+    float scroll_ = 0;              ///< how far the paragraph's start is out of the box
+    bool scrollFromRight_ = false;  ///< scroll_ is for a paragraph that starts at the right
+    float caretInBox_ = 0;          ///< the caret's x in the box after the last scroll
     Align textAlign_ = Align::Start;
 
     std::vector<Snapshot> undo_, redo_;
@@ -579,6 +594,7 @@ private:
         bool password = false;
         bool valid = false;
         bool mixed = false;  ///< the caret goes by places on screen (detail::isMixed)
+        bool fromRight = false;  ///< the paragraph starts at the line's right end
         std::vector<CaretStop> stops;
     };
     mutable StopCache cache_;
@@ -602,6 +618,7 @@ private:
         bool password = false;
         bool valid = false;
         bool mixed = false;  ///< the caret goes by places on screen (detail::isMixed)
+        bool fromRight = false;  ///< the paragraph starts at the line's right end
         std::vector<CaretStop> stops;
     };
     mutable DisplayCache displayCache_;
