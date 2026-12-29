@@ -949,6 +949,15 @@ void Context::setStrings(Strings s) {
     stringsOrRegionChanged();
 }
 
+void Context::setLayoutDirection(LayoutDirection d) {
+    if (d == layoutDirection_) return;
+    layoutDirection_ = d;
+    layoutDirectionUsed_ = true;
+    discardPreparedFrame();
+    for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    requestRedraw();
+}
+
 void Context::setRegion(Region r) {
     r = checkedRegion(std::move(r));
     if (r == region_) return;

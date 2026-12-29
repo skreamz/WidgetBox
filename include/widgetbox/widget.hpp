@@ -107,6 +107,10 @@ enum class Role {
 
 enum class Align { Start, Center, End, Fill };
 
+/// The side a layout starts from: LeftToRight for English, RightToLeft for Arabic or Hebrew
+/// (Context::setLayoutDirection, Widget::setLayoutDirection, languageDirection).
+enum class LayoutDirection : std::uint8_t { LeftToRight, RightToLeft };
+
 /// Where a Row, Column or Panel places its children along its own direction when they leave
 /// space over (setMainAlign). Center floors where the group starts to a whole layout unit (never
 /// before the leading edge), the children following at the exact spacing; SpaceBetween floors the
@@ -981,6 +985,20 @@ public:
     /// style(), partStyle(), resolveStyle() and TextSpec::fontSize already include it; a custom
     /// widget scaling a font size of its own multiplies by it.
     float fontFactor() const;
+    /// Gives this subtree a layout direction of its own; nullopt: inherited again. When that changes
+    /// layoutDirection() here, the subtree lays out again and is redrawn, and so do the popups
+    /// that belong to it. Styles are not resolved again. The same value again does nothing.
+    Widget& setLayoutDirection(std::optional<LayoutDirection> d);
+    /// The direction in force: this widget's own, else that of the nearest ancestor that has one,
+    /// else the Context's. The search goes the way theme()'s does, so a popup, menu or tooltip
+    /// follows the widget it belongs to. Outside a Context a widget with none set is
+    /// LeftToRight. Until a direction is set somewhere in the Context this costs next to nothing.
+    LayoutDirection layoutDirection() const;
+    /// r (in the frame of bounds(), as paint() and pointer positions are) reflected left to right
+    /// inside bounds() when layoutDirection() is RightToLeft; r itself otherwise. For a widget that
+    /// draws or hit-tests parts of its own: work a part's place out as for left to right, and
+    /// reflect it once, where both paint() and handleEvent() get it from.
+    Rect mirrored(Rect r) const;
     /// The current, animated style. The first call resolves it. A theme mutated in place (or
     /// a different theme object) is picked up, without animating, on the next Context::update().
     /// A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
@@ -1762,6 +1780,8 @@ private:
     void markThemeChanged(bool signal = true);
     /// Set by setFixedTextSize (fixedTextSize() is this or an ancestor's).
     bool fixedTextSize_ = false;
+    /// Set by setLayoutDirection (layoutDirection() is this, an ancestor's or the Context's).
+    std::optional<LayoutDirection> layoutDirection_;
     /// setTimeScale (finite, >= 0).
     float timeScale_ = 1;
     /// subtreeTimeScale's cache. A stale widget's descendants are all stale (computing one
@@ -1775,6 +1795,8 @@ private:
     /// fixedTextSize() changed for this subtree: snaps its styles, invalidates its layout and owes
     /// it a themeChanged() call.
     void fixedTextSizeChanged();
+    /// layoutDirection() changed for this subtree: it lays out again, and so do its popups.
+    void layoutDirectionChanged();
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.
     Size resizedSize_{};

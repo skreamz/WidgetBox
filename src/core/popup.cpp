@@ -252,6 +252,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     const bool wasOpen = open_;
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
+        win->popupAnchorChanged(*this);
         anchorGone_ = anchor.destroyed.connect([this, gone = &anchor] {
             close();
             // A `closed` handler may have re-opened against another anchor: keep that one.
@@ -901,6 +902,22 @@ bool Window::themeChainReaches(const Widget& from, const Widget& target) {
         w = source ? source : w->parent_;
     }
     return false;
+}
+
+void Window::invalidatePopupsOf(const Widget& w) {
+    const auto visit = [&w](const auto& self, Widget& x) -> void {
+        if (x.themeSource() && themeChainReaches(x, w)) {
+            x.invalidateLayoutTree();
+            return;
+        }
+        for (const auto& c : x.children_) self(self, *c);
+    };
+    visit(visit, *rootPtr_);
+    visit(visit, *overlayPtr_);
+}
+
+void Window::popupAnchorChanged(Popup& p) {
+    if (ctx_->layoutDirectionUsed_) p.invalidateLayoutTree();
 }
 
 }  // namespace wb

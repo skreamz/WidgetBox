@@ -16,6 +16,8 @@
 
 namespace wb {
 
+enum class LayoutDirection : std::uint8_t;  // widget.hpp
+
 /// @cond WB_INTERNAL
 namespace detail {
 struct StringsInto;
@@ -439,6 +441,12 @@ private:
     std::uint8_t ruleGroup_ = 0;  // a detail::PluralGroup; 0 is English's
     std::function<PluralForm(std::uint64_t)> rule_;
 };
+
+/// The direction a language is written in, for Context::setLayoutDirection: RightToLeft for Arabic,
+/// Hebrew, Persian, Urdu and the like. `language` is a tag such as "ar-EG", "he" or "fa_IR.UTF-8",
+/// in any case. A script in it decides first: "az-Arab" is RightToLeft and "ks-Deva" is not. Any
+/// other language, and what is no tag, is LeftToRight.
+LayoutDirection languageDirection(std::string_view language);
 
 /// One problem in a strings file.
 struct StringsDiagnostic {

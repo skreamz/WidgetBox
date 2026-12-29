@@ -4,9 +4,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "strings_detail.hpp"
+#include "widgetbox/widget.hpp"
 
 namespace wb {
 
@@ -791,6 +795,35 @@ void detail::StringsInto::plural(std::string& out, const Strings& s, StringId id
 PluralForm Strings::formFor(std::uint64_t count) const {
     if (rule_) return rule_(count);
     return detail::pluralFormFor(static_cast<detail::PluralGroup>(ruleGroup_), count);
+}
+
+LayoutDirection languageDirection(std::string_view language) {
+    // Written from the right unless the tag names another script.
+    static constexpr std::string_view kLanguages[] = {
+        "ar", "arz", "azb", "ckb", "dv", "fa", "he", "iw", "ji", "ks", "lrc",
+        "mzn", "nqo", "pnb", "prs", "ps", "sd", "syr", "ug", "ur", "yi"};
+    static constexpr std::string_view kScripts[] = {"adlm", "arab", "aran", "hebr", "mand", "nkoo",
+                                                    "rohg", "samr", "syrc", "thaa", "yezi"};
+    // The next part in lower case; false at the tag's end. ".UTF-8" and "@..." end a tag.
+    std::string_view rest = language.substr(0, language.find_first_of(".@"));
+    std::string part;
+    const auto next = [&] {
+        if (rest.empty()) return false;
+        const std::size_t n = std::min(rest.find_first_of("-_"), rest.size());
+        part.clear();
+        for (const char c : rest.substr(0, n)) part += c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+        rest.remove_prefix(std::min(n + 1, rest.size()));
+        return true;
+    };
+    if (!next() || part.empty()) return LayoutDirection::LeftToRight;
+    bool rightToLeft = std::ranges::find(kLanguages, part) != std::end(kLanguages);
+    // The script has four letters and follows the language, or its extensions of three letters
+    // ("zh-yue-Hant"). Anything later is no script: "nu-arab" asks for Arabic digits.
+    const auto letters = [&](std::size_t n) { return part.size() == n && !(part[0] >= '0' && part[0] <= '9'); };
+    bool more = next();
+    while (more && letters(3)) more = next();
+    if (more && letters(4)) rightToLeft = std::ranges::find(kScripts, part) != std::end(kScripts);
+    return rightToLeft ? LayoutDirection::RightToLeft : LayoutDirection::LeftToRight;
 }
 
 void Strings::setLanguage(std::string_view tag) {

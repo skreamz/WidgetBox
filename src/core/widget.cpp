@@ -15,6 +15,7 @@
 
 #include "animation_detail.hpp"
 #include "focus_nav.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "tree_detail.hpp"
@@ -173,12 +174,14 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     auto it = std::find_if(old->children_.begin(), old->children_.end(),
                            [this](const auto& u) { return u.get() == this; });
     const bool wasFixed = fixedTextSize();
+    const LayoutDirection wasDirection = layoutDirection();
     auto self = std::move(*it);
     old->children_.erase(it);
     if (hasHitSlop()) slopChildLinked(*old, false);
     old->invalidateLayout();
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (fixedTextSize() != wasFixed) fixedTextSizeChanged();  // no user code
+    if (layoutDirection() != wasDirection) layoutDirectionChanged();  // no user code
     if (old != &newParent) old->childDetached(*this);  // no user code
 }
 
@@ -389,6 +392,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 
 void Widget::setWindow(Window* w) {
     window_ = w;
+    if (w && layoutDirection_) w->ctx_->layoutDirectionUsed_ = true;
     if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
         visual_->tickFnPending = false;
         startTicking();
@@ -1049,6 +1053,47 @@ void Widget::fixedTextSizeChanged() {
     snapStyleTree(*this);
     invalidateLayoutTree();
     markThemeChanged(false);
+}
+
+namespace detail {
+namespace {
+std::atomic<std::uint64_t> layoutDirectionStepCount{0};
+}  // namespace
+// How many widgets layoutDirection() has asked for a direction of their own (for tests).
+std::uint64_t layoutDirectionSteps() { return layoutDirectionStepCount.load(std::memory_order_relaxed); }
+}  // namespace detail
+
+Widget& Widget::setLayoutDirection(std::optional<LayoutDirection> d) {
+    if (d == layoutDirection_) return *this;
+    const LayoutDirection before = layoutDirection();
+    layoutDirection_ = d;
+    if (Context* c = context(); c && d) c->layoutDirectionUsed_ = true;
+    if (layoutDirection() != before) layoutDirectionChanged();
+    return *this;
+}
+
+LayoutDirection Widget::layoutDirection() const {
+    const Context* c = context();
+    if (c && !c->layoutDirectionUsed_) return LayoutDirection::LeftToRight;
+    std::uint64_t steps = 0;
+    std::optional<LayoutDirection> found;
+    for (const Widget* w = this; w && !found;) {  // the way theme() goes
+        ++steps;
+        found = w->layoutDirection_;
+        const Widget* source = w->themeSource();
+        w = source ? source : w->parent_;
+    }
+    detail::layoutDirectionStepCount.fetch_add(steps, std::memory_order_relaxed);
+    if (found) return *found;
+    return c ? c->layoutDirection() : LayoutDirection::LeftToRight;
+}
+
+Rect Widget::mirrored(Rect r) const { return detail::mirrorIf(detail::rtl(*this), bounds_, r); }
+
+void Widget::layoutDirectionChanged() {
+    if (Context* c = context()) c->discardPreparedFrame();
+    invalidateLayoutTree();
+    if (window_) window_->invalidatePopupsOf(*this);
 }
 
 void Widget::setTag(std::string t) {

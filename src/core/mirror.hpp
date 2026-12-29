@@ -1,0 +1,46 @@
+#pragma once
+// Reflecting places and sides for a right-to-left layout (not installed). A widget works its places
+// out left to right and reflects each once, in the function that both paint() and hit-testing call.
+#include "widgetbox/event.hpp"
+#include "widgetbox/geometry.hpp"
+#include "widgetbox/widget.hpp"
+
+namespace wb::detail {
+
+/// Whether w is laid out from right to left.
+inline bool rtl(const Widget& w) { return w.layoutDirection() == LayoutDirection::RightToLeft; }
+
+/// r reflected left to right inside box. Done twice it is r again.
+inline Rect mirrorIn(Rect box, Rect r) { return {2 * box.x + box.w - r.x - r.w, r.y, r.w, r.h}; }
+inline Rect mirrorIf(bool on, Rect box, Rect r) { return on ? mirrorIn(box, r) : r; }
+
+// Each of these gives its argument back unless `on`.
+
+/// Left and right exchanged.
+inline Insets sided(Insets i, bool on) { return on ? Insets{i.right, i.top, i.left, i.bottom} : i; }
+
+/// Start and End exchanged; Center and Fill kept.
+inline Align sided(Align a, bool on) {
+    if (!on) return a;
+    return a == Align::Start ? Align::End : a == Align::End ? Align::Start : a;
+}
+
+/// Left and Right exchanged; other keys kept.
+inline Key sided(Key k, bool on) {
+    if (!on) return k;
+    return k == Key::Left ? Key::Right : k == Key::Right ? Key::Left : k;
+}
+
+/// The D-pad's left and right exchanged, and the two shoulders; other buttons kept.
+inline GamepadButton sided(GamepadButton b, bool on) {
+    if (!on) return b;
+    switch (b) {
+    case GamepadButton::DPadLeft: return GamepadButton::DPadRight;
+    case GamepadButton::DPadRight: return GamepadButton::DPadLeft;
+    case GamepadButton::LeftShoulder: return GamepadButton::RightShoulder;
+    case GamepadButton::RightShoulder: return GamepadButton::LeftShoulder;
+    default: return b;
+    }
+}
+
+}  // namespace wb::detail

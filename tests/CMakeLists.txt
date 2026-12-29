@@ -68,7 +68,7 @@ foreach(_wb_file IN ITEMS
     ${_wb_macro}="${${_wb_fetch}_SOURCE_DIR}/${_wb_name}.txt")
 endforeach()
 # The headers, which name every widget class.
-set_property(SOURCE core/test_marked_language.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+set_property(SOURCE core/test_marked_language.cpp core/test_mirror.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   WB_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/include/widgetbox")
 # The internal headers (src/core/*_detail.hpp) are reachable for white-box tests.
 target_include_directories(widgetbox_core_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"

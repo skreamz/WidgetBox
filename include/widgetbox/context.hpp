@@ -239,9 +239,9 @@ public:
     void setDpiScale(float s);
     /// Changes (to a value no other window of the Context has had) whenever every widget of the
     /// window must measure and arrange again: Context::setTheme, setUserScale, setFontProvider,
-    /// setDpiScale, setWordBreaker, and a change of the provider's fontsGeneration() seen by
-    /// Context::update. Widget::measureCached and arrangeCached miss when it differs from their
-    /// entries'.
+    /// setLayoutDirection, setDpiScale, setWordBreaker, and a change of the provider's
+    /// fontsGeneration() seen by Context::update. Widget::measureCached and arrangeCached miss when
+    /// it differs from their entries'.
     std::uint64_t layoutEpoch() const { return layoutEpoch_; }
     /// How many times Context::paintWindow has painted this window (read-only): a widget that
     /// animates a skin stops asking for redraws once its window painted a frame without it.
@@ -658,6 +658,12 @@ private:
     void closePopupsFor(const Widget& keep, bool inside);
     /// Whether theme() starting at `from` would pass through `target`.
     static bool themeChainReaches(const Widget& from, const Widget& target);
+    /// Lays out again every popup, open or not, that belongs to w's subtree (its themeSource()
+    /// chain passes through w).
+    void invalidatePopupsOf(const Widget& w);
+    /// p belongs to another widget now: it lays out again once any direction was set, as the new
+    /// one may be laid out the other way.
+    void popupAnchorChanged(Popup& p);
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     /// Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
@@ -1648,6 +1654,15 @@ public:
     void setRegion(Region r);
     const Region& region() const { return region_; }
     ///@}
+    /// The side every window's layout starts from, unless a widget has a direction of its own
+    /// (Widget::setLayoutDirection). LeftToRight by default. RightToLeft is for languages such as
+    /// Arabic and Hebrew. setStrings does not set it: the app does, for example with
+    /// languageDirection(). A change lays out and redraws every window; the same value again does
+    /// nothing. It can change at any time, with menus and dialogs open.
+    ///@{
+    void setLayoutDirection(LayoutDirection d);
+    LayoutDirection layoutDirection() const { return layoutDirection_; }
+    ///@}
     /// Emitted by update() after setStrings or setRegion, once however many of them came before
     /// it. Before it, still in that update, Widget::stringsChanged() runs once on every widget in
     /// every window, parents first. Both run right after the theme-change step (see
@@ -1954,8 +1969,8 @@ public:
     /// While suspended or device-lost it does nothing.
     /// The prepared frame is discarded (render() then paints itself) by update(), createWindow,
     /// destroying a window, Window::resize and Window::setDpiScale, setUserScale (each when the
-    /// value changes), setTheme, setFontProvider, setStrings, setRegion (when the region changes),
-    /// suspend() and deviceLost().
+    /// value changes), setTheme, setFontProvider, setStrings, setRegion and setLayoutDirection (when
+    /// the value changes), Widget::setLayoutDirection (the same), suspend() and deviceLost().
     void prepareFrame();
     /// Whether a prepared frame is waiting for render().
     bool framePrepared() const { return framePrepared_; }
@@ -2293,6 +2308,10 @@ private:
     /// Never null; the table it points to is never changed.
     std::shared_ptr<const Strings> strings_ = std::make_shared<const Strings>();
     Region region_{};
+    LayoutDirection layoutDirection_ = LayoutDirection::LeftToRight;
+    /// A direction was set on the Context, or on a widget that is or was in one of its windows.
+    /// Until then Widget::layoutDirection() answers without a walk.
+    bool layoutDirectionUsed_ = false;
     /// setStrings and setRegion: lays out and redraws, and owes every widget a call.
     void stringsOrRegionChanged();
     /// Sets `due` on every widget in every window.
