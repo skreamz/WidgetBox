@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "mirror_stage.hpp"
+#include "widgetbox/dialog.hpp"
 
 namespace {
 
@@ -63,7 +64,13 @@ void playAbout(Stage& s, unsigned seed, int turns, std::vector<std::string>& fau
         wb::Window& w = window();
         s.ctx.queueEvent(w.id(), wb::PointerEvent{a, type, somewhere(w), 0, 1, 1});
     };
+    // Most inputs in a dialog close it before long, and a closed one shows nothing.
+    const auto reopen = [&s] {
+        for (const auto& c : s.win.overlay().children())
+            if (auto* d = dynamic_cast<wb::Dialog*>(c.get()); d && !d->isOpen()) d->open();
+    };
     for (int done = 0; done < turns;) {
+        reopen();
         const auto type = upTo(4) == 0 ? wb::PointerType::Touch : wb::PointerType::Mouse;
         const wb::Modifiers m{.shift = upTo(4) == 0, .ctrl = false, .alt = upTo(8) == 0};
         switch (upTo(9)) {
@@ -98,6 +105,8 @@ void playAbout(Stage& s, unsigned seed, int turns, std::vector<std::string>& fau
             s.ctx.queueEvent(w->id(), wb::PointerEvent{wb::PointerAction::Cancel, type, {}, 0, 1, 1});
             s.ctx.queueEvent(w->id(), wb::PointerEvent{wb::PointerAction::Leave, type, {-50, -50}, 0, 1, 1});
         }
+    s.frame();
+    reopen();
     for (int i = 0; i < 4; ++i) s.frame(2);
     const auto compare = [&](const std::vector<Drawing>& want, std::string_view how) {
         const std::vector<Drawing> got = s.drawings();
@@ -111,6 +120,11 @@ void playAbout(Stage& s, unsigned seed, int turns, std::vector<std::string>& fau
         s.ctx.setLayoutDirection(s.ctx.layoutDirection() == kRtl ? kLtr : kRtl);
         s.frame();
         const std::vector<Drawing> turned = s.drawings();
+        // An empty picture, or one without sides, would be the same whatever went wrong.
+        const bool alike = std::ranges::equal(before, turned, [](const Drawing& a, const Drawing& b) {
+            return wb::test::mirror::difference(a, b).empty();
+        });
+        if (alike) faults.push_back("what is left at the end looks the same in both directions");
         s.ctx.setTheme(std::make_shared<wb::Theme>(s.ctx.theme()));
         s.frame();  // no time passes, so a caret keeps its phase
         compare(turned, "laid out afresh");
@@ -166,13 +180,52 @@ TEST_CASE("switching live") {
 TEST_CASE("switching live amid random input") {
     for (const auto& s : wb::test::mirror::scenarios()) {
         const Setup setup;
-        const std::size_t checks = wb::test::mirror::playOnce(s.play, setup, nullptr, {}).steps.size();
+        const std::size_t checks = wb::test::mirror::playOnce(s.play, setup, nullptr, {}).checks;
+        REQUIRE_MESSAGE(checks > 0, s.name << " has no check()");
         // Half of the changes in the middle of the scenario, half at its end.
-        for (const std::size_t at : {checks / 2, checks - 1}) {
+        for (const bool end : {false, true}) {
+            const std::size_t at = end ? checks - 1 : checks / 2;
+            const unsigned seed = static_cast<unsigned>(at) + (end ? 101 : 1);
             std::vector<std::string> faults;
-            const auto random = [&](Stage& stage) { playAbout(stage, static_cast<unsigned>(at) + 1, 50, faults); };
-            wb::test::mirror::playOnce(s.play, setup, nullptr, {.randomAt = at, .random = random});
+            const auto random = [&](Stage& stage) { playAbout(stage, seed, 50, faults); };
+            const wb::test::mirror::Play play =
+                wb::test::mirror::playOnce(s.play, setup, nullptr, {.randomAt = at, .random = random});
+            if (!play.ranRandom) FAIL_CHECK(s.name << ", check " << at << ": the random input never ran");
             for (const std::string& f : faults) FAIL_CHECK(s.name << ", check " << at << ", " << f);
         }
     }
+}
+
+TEST_CASE("switching live tells of random input that never ran, and of an exception that nobody needs") {
+    using namespace wb::test::mirror;
+    const auto scenario = [](Stage& s) {
+        auto& box = s.col.add<wb::Row>().add<wb::Panel>();
+        box.setStylePatch(wb::StylePatch{.background = wb::Color{200, 0, 0, 255}});
+        box.layout().preferred = wb::Size{60, 20};
+        s.same("no check", "1");
+        s.check("first");
+        s.probe("places", {{10, 10}, {300, 10}}, [] { return std::string("1"); });
+        s.check("second");
+        s.same("nor this", "2");
+    };
+    CHECK(playOnce(scenario, {}, nullptr, {}).checks == 2);
+    CHECK(playOnce(scenario, {}, nullptr, {}).steps.size() > 2);
+    for (const std::size_t at : {0, 1, 2, 3}) {
+        int ran = 0;
+        const Play p = playOnce(scenario, {}, nullptr, {.randomAt = at, .random = [&ran](Stage&) { ++ran; }});
+        CHECK(p.ranRandom == (at < 2));
+        CHECK(ran == (at < 2 ? 1 : 0));
+    }
+    // Each kind, on a check() that needs none and on a name that no check() has.
+    for (const float kind : {Otherwise::kRests, Otherwise::kStill, Otherwise::kApart, 30.f})
+        for (const std::string_view check : {"first", "nowhere"}) {
+            const Otherwise needless[] = {{"scenario", check, kind, "none"}};
+            std::array<int, 1> used{};
+            CHECK(switchFaults("scenario", scenario, needless, used).empty());
+            CHECK(used[0] == 0);
+        }
+    // Without a check() nothing would be compared.
+    const auto none = [](Stage& s) { s.same("only this", "1"); };
+    CHECK(switchFaults("none", none).size() == 1);
+    CHECK_FALSE(nestedFaults(none).empty());
 }

@@ -42,7 +42,8 @@ bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
            a.states == b.states && a.actions == b.actions && a.live == b.live &&
            a.selectionStart == b.selectionStart && a.selectionEnd == b.selectionEnd &&
            a.rowCount == b.rowCount && a.columnCount == b.columnCount && a.rowIndex == b.rowIndex &&
-           a.columnIndex == b.columnIndex && a.level == b.level && a.labeledBy == b.labeledBy;
+           a.columnIndex == b.columnIndex && a.level == b.level && a.labeledBy == b.labeledBy &&
+           a.scrollsFromRight == b.scrollsFromRight;
 }
 
 // The value text is the same: by the stamp when both have the same nonzero one (TextEdit's
@@ -241,6 +242,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
     out.labeledBy.reset();
+    out.scrollsFromRight = false;
 }
 
 std::uint32_t AccessTreeBuilder::newSlot(WindowTree& wt) {

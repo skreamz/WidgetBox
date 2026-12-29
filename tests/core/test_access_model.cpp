@@ -167,6 +167,7 @@ TEST_CASE("the default description of a plain widget uses label tooltip and stat
     reused.range = wb::AccessRange{0, 1, 0.5, 0.1};
     reused.rowCount = 3;
     reused.states.selected = true;
+    reused.scrollsFromRight = true;
     button.describeAccessibilityInto(reused);
     CHECK(reused.role == wb::AccessRole::Button);
     CHECK(reused.name == "OK");  // a Button is named by its text (Task 3)
@@ -174,6 +175,7 @@ TEST_CASE("the default description of a plain widget uses label tooltip and stat
     CHECK_FALSE(reused.range.has_value());
     CHECK(reused.rowCount == -1);
     CHECK_FALSE(reused.states.selected);
+    CHECK_FALSE(reused.scrollsFromRight);
 }
 
 TEST_CASE("an accessible name override wins over the description") {

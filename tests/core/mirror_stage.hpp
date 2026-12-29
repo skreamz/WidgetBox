@@ -427,6 +427,8 @@ struct Turn {
 };
 struct Play {
     std::vector<Step> steps;
+    std::size_t checks = 0;     // how many check()s it came to
+    bool ranRandom = false;     // Mode::random ran, and ended it
     std::vector<Turn> turns;
     std::vector<Vec2> points;     // the points of its input
     std::set<std::string> types;  // typeName() of every widget of the scenario that was visible at a check
@@ -523,7 +525,8 @@ public:
         if (!mouse_ || still) return;
         const auto windows = ctx.windows();
         const auto w = std::ranges::find(windows, target_, [](const Window* x) { return x->id(); });
-        if (w != windows.end()) send(PointerAction::Move, {(*w)->layoutSize().w - mouse_->x, mouse_->y});
+        REQUIRE_MESSAGE(w != windows.end(), "the window that the mouse is in is closed");
+        send(PointerAction::Move, {(*w)->layoutSize().w - mouse_->x, mouse_->y});
     }
     std::vector<Drawing> drawings() {
         std::vector<Drawing> out;
@@ -570,8 +573,9 @@ public:
     // Everything visible now is the reflection of the left-to-right play's.
     void check(std::string_view state) {
         frame();
-        if (checks_++ == mode_.randomAt) {
+        if (play_.checks++ == mode_.randomAt) {
             mode_.random(*this);
+            play_.ranRandom = true;
             throw Ended{};
         }
         if (mode_.turns) {
@@ -755,7 +759,6 @@ private:
     Mode mode_;
     WindowId target_ = win.id();
     std::optional<Vec2> mouse_;  // where the mouse is, in the window as it is
-    std::size_t checks_ = 0;     // so far
     static constexpr float kInsideMargin = 6;  // a thumb's shadow on a colour strip reaches 5.5
     struct Inside {
         std::string name;
@@ -850,6 +853,7 @@ inline std::vector<std::string> nestedFaults(const std::function<void(Stage&)>& 
     constexpr LayoutDirection kLtr = LayoutDirection::LeftToRight, kRtl = LayoutDirection::RightToLeft;
     const Play plain = playOnce(scenario, setup, nullptr, {});
     std::vector<std::string> out;
+    if (plain.checks == 0) out.emplace_back("it has no check(), so nothing was compared");
     for (std::string& f : compare(plain, playOnce(scenario, setup, &plain, {.direction = kRtl, .window = kLtr}),
                                   setup.tolerance, As::Reflection))
         out.push_back("right to left inside left to right, " + std::move(f));
@@ -872,14 +876,12 @@ struct Otherwise {
 };
 
 // The first difference between two drawings, empty when they are the same. What is `stays` further left or
-// right is the same too, and sets `moved`.
-inline std::string difference(const Drawing& a, const Drawing& b, float stays = 0, bool* moved = nullptr) {
+// right is the same too.
+inline std::string difference(const Drawing& a, const Drawing& b, float stays = 0) {
     const DrawList &x = a.list, &y = b.list;
     const auto same = [&](float u, float v) {
         if (u == v) return true;
-        const bool by = stays > 0 && std::abs(std::abs(u - v) - stays) < 0.01f;
-        if (by && moved) *moved = true;
-        return by;
+        return stays > 0 && std::abs(std::abs(u - v) - stays) < 0.01f;
     };
     // A clip or a shadow may be cut by the window or by what stands still: its sides are looked at one by one.
     const auto alike = [&](const Rect& u, const Rect& v) {
@@ -905,47 +907,51 @@ inline std::string difference(const Drawing& a, const Drawing& b, float stays = 
         const DrawCmd &c = x.commands[i], &d = y.commands[i];
         if (c.texture != d.texture || c.effect != d.effect || !alike(c.clip, d.clip) || c.indexOffset != d.indexOffset ||
             c.indexCount != d.indexCount || c.shadowParams != d.shadowParams || !alike(c.shadowRect, d.shadowRect) ||
-            c.layer != d.layer || c.filter != d.filter)
+            c.layer != d.layer || c.ref != d.ref || c.filter != d.filter)
             return "command " + std::to_string(i) + " has another clip, texture or shadow";
     }
     if (x.layers.size() != y.layers.size()) return "other layers";
     return {};
 }
 
-// What differs when the direction of the running scenario `name` is changed at each check(), and changed back:
-// it draws as one that was built in that direction, and then as it did. `otherwise` names what does not;
-// `used` counts how often each of them was needed.
-inline std::vector<std::string> switchFaults(std::string_view name, const std::function<void(Stage&)>& scenario,
-                                             std::span<const Otherwise> otherwise = {}, std::span<int> used = {}) {
+// What differs at one check() of a scenario whose direction is changed there.
+struct SwitchFault {
+    std::string check, text;
+};
+inline std::vector<SwitchFault> switchFaultsAt(std::string_view name, const std::function<void(Stage&)>& scenario,
+                                               std::span<const Otherwise> otherwise) {
     const Setup setup;
     std::vector<std::string> still;
-    for (std::size_t i = 0; i < otherwise.size(); ++i)
-        if (otherwise[i].scenario == name && otherwise[i].stays == Otherwise::kStill) {
-            still.emplace_back(otherwise[i].check);
-            ++used[i];
-        }
+    for (const Otherwise& o : otherwise)
+        if (o.scenario == name && o.stays == Otherwise::kStill) still.emplace_back(o.check);
     const Play ltr = playOnce(scenario, setup, nullptr, {.turns = true, .still = still});
     const Play rtl =
         playOnce(scenario, setup, &ltr, {.direction = LayoutDirection::RightToLeft, .turns = true, .still = still});
-    std::vector<std::string> out;
-    if (ltr.turns.size() != rtl.turns.size()) return {"the plays went different ways"};
+    std::vector<SwitchFault> out;
+    if (ltr.turns.empty()) return {{"", "it has no check(), so the direction was never changed"}};
+    if (ltr.turns.size() != rtl.turns.size()) return {{"", "the plays went different ways"}};
     for (std::size_t i = 0; i < ltr.turns.size(); ++i) {
         const Turn &l = ltr.turns[i], &r = rtl.turns[i];
         const auto it = std::ranges::find_if(
             otherwise, [&](const Otherwise& o) { return o.scenario == name && l.name.starts_with(o.check); });
         const float stays = it == otherwise.end() ? 0 : it->stays;
         const bool rests = it != otherwise.end() && stays == Otherwise::kRests;
-        if (rests) {
-            ++used[static_cast<std::size_t>(it - otherwise.begin())];
-            if (i + 1 == ltr.turns.size()) return {"no check() after \"" + l.name + "\", at rest"};
+        const auto add = [&](std::string text) { out.push_back({l.name, "\"" + l.name + "\", " + std::move(text)}); };
+        if (l.name != r.name) {
+            add("the plays went different ways");
+            return out;
+        }
+        if (rests && i + 1 == ltr.turns.size()) {
+            add("no check() after it, at rest");
+            return out;
         }
         const auto same = [&](const std::vector<Drawing>& want, const std::vector<Drawing>& got, float by, std::string_view how) {
-            if (want.size() != got.size()) return out.push_back("\"" + l.name + "\", " + std::string(how) + ": other windows");
-            bool moved = false;
-            for (std::size_t w = 0; by != Otherwise::kApart && w < want.size(); ++w)
-                if (const std::string d = difference(want[w], got[w], by, &moved); !d.empty())
-                    return out.push_back("\"" + l.name + "\", " + std::string(how) + ": " + d);
-            if (moved || by == Otherwise::kApart) ++used[static_cast<std::size_t>(it - otherwise.begin())];
+            if (by == Otherwise::kApart) return;
+            if (want.size() != got.size()) return add(std::string(how) + ": other windows");
+            if (want.empty()) return add(std::string(how) + ": no window");
+            for (std::size_t w = 0; w < want.size(); ++w)
+                if (const std::string d = difference(want[w], got[w], by); !d.empty())
+                    return add(std::string(how) + ": " + d);
         };
         const Turn &wantL = rests ? ltr.turns[i + 1] : l, &wantR = rests ? rtl.turns[i + 1] : r;
         same(wantR.before, l.turned, stays, "changed to right to left, against one built so");
@@ -953,6 +959,23 @@ inline std::vector<std::string> switchFaults(std::string_view name, const std::f
         same(wantL.before, r.turned, stays, "changed to left to right, against one built so");
         same(wantR.before, r.back, 0, "changed to left to right and back");
     }
+    return out;
+}
+
+// What differs when the direction of the running scenario `name` is changed at each check(), and changed back:
+// it draws as one that was built in that direction, and then as it did. `otherwise` names what does not.
+// `used` counts, for each of them, the faults that there are at its check() without it.
+inline std::vector<std::string> switchFaults(std::string_view name, const std::function<void(Stage&)>& scenario,
+                                             std::span<const Otherwise> otherwise = {}, std::span<int> used = {}) {
+    std::vector<std::string> out;
+    for (SwitchFault& f : switchFaultsAt(name, scenario, otherwise)) out.push_back(std::move(f.text));
+    if (std::ranges::contains(otherwise, name, &Otherwise::scenario))
+        for (const SwitchFault& f : switchFaultsAt(name, scenario, {}))
+            for (std::size_t i = 0; i < otherwise.size(); ++i) {
+                const Otherwise& o = otherwise[i];
+                if (o.scenario == name && (o.stays == Otherwise::kStill ? f.check == o.check : f.check.starts_with(o.check)))
+                    ++used[i];
+            }
     return out;
 }
 

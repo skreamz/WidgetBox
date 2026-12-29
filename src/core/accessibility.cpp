@@ -230,6 +230,7 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
     out.selectionStart = out.selectionEnd = -1;
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
     out.labeledBy.reset();
+    out.scrollsFromRight = false;
     describeAccessibility(out);
     // Set here, so no describeAccessibility override can drop it.
     if (state().has(WidgetState::Invalid) || !invalidReason().empty()) out.states.invalid = true;
