@@ -955,3 +955,29 @@ TEST_CASE("scroll mirror: an editor scrolls from the right") {
         }
     }
 }
+
+TEST_CASE("an area says that it goes on to the left when it pages sideways right to left") {
+    for (const LayoutDirection d : {kLtr, kRtl})
+        for (const bool down : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(down);
+            wb::Context ctx;
+            ctx.setLayoutDirection(d);
+            wb::Window& win = ctx.createWindow({.size = {300, 200}});
+            auto& area = win.root().add<ScrollArea>();
+            area.setDirections(!down, down);
+            area.layout().stretch = 1;
+            area.add<wb::Panel>().layout().preferred = wb::Size{down ? 100.f : 900.f, down ? 900.f : 50.f};
+            ctx.update(0);
+            const auto told = [&area] {
+                wb::AccessInfo info;
+                area.describeAccessibilityInto(info);
+                CHECK(info.actions.has(wb::AccessAction::ScrollForward));
+                return info.scrollsFromRight;
+            };
+            CHECK(told() == (d == kRtl && !down));
+            ctx.setLayoutDirection(d == kRtl ? kLtr : kRtl);
+            ctx.update(0);
+            CHECK(told() == (d == kLtr && !down));
+        }
+}

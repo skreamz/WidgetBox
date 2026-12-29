@@ -115,7 +115,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `DockPanel` (a panel's box over its stack; transparent in the built-in rules) | none | |
 | `DockFrame` (a floating frame in the window's overlay: background, border, radius and shadow; its area fills it inside the border) | none | |
 | `DockDropOverlay` (a dock drag's feedback over the window; never hit) | `preview` (where the panels would land: background, border, radius), `marker` (the explicit drop targets: a card with its border, radius and shadow, the arrow or square in its foreground), `markerHot` (the marker in use) | |
-| `Dialog` (its own background is the scrim over the window; `$scrim` in the built-in rules) | `card`, `title`, `grip` (a resizable card's bottom-right grip, three diagonal lines in its foreground) | |
+| `Dialog` (its own background is the scrim over the window; `$scrim` in the built-in rules) | `card`, `title`, `grip` (a resizable card's grip at the bottom right, or at the bottom left in a right-to-left layout: three diagonal lines in its foreground) | |
 | `ColorPicker` (a composite of the widgets below and NumberFields, DragLabels, a TextField and a Dropdown) | `preview` (the old and new colour swatches: border, radius), `checker` (the squares under translucent colours: background and foreground are the light and dark squares) | |
 | `ColorArea` (the picker's saturation-value area; focusable, with a focus ring) | `marker` (the ring at the chosen point: border, radius, shadow) | |
 | `ColorStrip` (the picker's strips; tags `hue` and `alpha`; focusable, with a focus ring) | `thumb` (the handle), `checker` (as ColorPicker's, under the alpha ramp) | |

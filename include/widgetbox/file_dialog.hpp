@@ -48,7 +48,7 @@ class FileListModel;
 /// New Folder in Save and SelectFolder modes, and a "Show hidden" Checkbox); a horizontal Splitter
 /// of the places ListView (FileSystem::places(), 160 wide, or the width the user dragged it to, but
 /// at most 30 % of the splitter) and the TableView of the folder (Name, stretched to the table's
-/// width wherever it is moved; Size, 80, right-aligned; Modified, 140, FileSystem::formatTime,
+/// width wherever it is moved; Size, 80, aligned to its end; Modified, 140, FileSystem::formatTime,
 /// where a text of its default form "YYYY-MM-DD HH:MM" shows the date in Region::dateFormat, and
 /// any other is shown as it is; while Name would be narrower than 100, Modified gives way down to
 /// 80 and then Size down to 48, and they get their widths back when there is room); a row with "Name:"
@@ -79,7 +79,8 @@ class FileListModel;
 ///   that file in the Open modes, and in Save mode takes its name and saves to it (asking
 ///   before replacing it, as below).
 /// - Backspace, or Alt+Up, with focus in the table goes up; Alt+Left and Alt+Right (anywhere in
-///   the dialog) go back and forward.
+///   the dialog) go back and forward, and the other way round right to left, where Back is the
+///   button at the right.
 /// - The path field shows the folder listed, unless the user edited it since it was last set (an
 ///   answer that lands while typing keeps the text). Enter commits the text and resolves it
 ///   against the folder shown: it is stat()ed first: a file is accepted in the Open and Save

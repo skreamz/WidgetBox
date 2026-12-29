@@ -79,10 +79,24 @@
 
 namespace wb::test::mirror {
 
+class Stage;
+
 struct Setup {
     float width = 640, height = 480;
     float scale = 1;  // physical pixels for a layout unit
     float tolerance = 0.02f;  // layout units
+};
+
+// How a scenario is played.
+struct Mode {
+    LayoutDirection direction = LayoutDirection::LeftToRight;  // the scenario's
+    std::optional<LayoutDirection> window{};  // the window's, where that is another one
+    // At each check() the direction is changed and changed back, and Play::turns tells what was drawn.
+    bool turns = false;
+    std::vector<std::string> still{};  // the check()s where the pointer does not go to the reflected place then
+    // At check() number n in place of comparing: random(stage) runs, and the play ends there.
+    std::size_t randomAt = static_cast<std::size_t>(-1);
+    std::function<void(Stage&)> random{};
 };
 
 // MonoTestFont with cells of a whole, even width, whose glyphs carry as uv which line of which text
@@ -400,8 +414,20 @@ struct Step {
     std::vector<Shot> shots;  // a check()'s, one for each window
     std::string state;
 };
+// What a window drew, with each text named by itself and not by when it was shaped: two of them are equal
+// when the same was drawn, in the same order.
+struct Drawing {
+    DrawList list;
+    std::vector<std::string> texts;  // for each vertex of a glyph, which line of which text; else empty
+};
+// A check() of a play with Mode::turns: every window as it was, after the change and after the change back.
+struct Turn {
+    std::string name;
+    std::vector<Drawing> before, turned, back;
+};
 struct Play {
     std::vector<Step> steps;
+    std::vector<Turn> turns;
     std::vector<Vec2> points;     // the points of its input
     std::set<std::string> types;  // typeName() of every widget of the scenario that was visible at a check
     std::vector<std::string> faults;  // of the scenario itself
@@ -418,10 +444,14 @@ public:
 
     // Plays left to right without `ltr`, and right to left with the play it is compared with.
     Stage(const Setup& setup, Play& play, const Play* ltr)
+        : Stage(setup, play, ltr, {.direction = ltr ? LayoutDirection::RightToLeft : LayoutDirection::LeftToRight}) {}
+    // `ltr` gives the points of a play right to left. A play left to right needs none.
+    Stage(const Setup& setup, Play& play, const Play* ltr, Mode mode)
         : win(ctx.createWindow({.title = "Window", .size = {setup.width, setup.height}})),
           col(win.root().add<Column>()),
           play_(play),
-          ltr_(ltr) {
+          ltr_(ltr),
+          mode_(std::move(mode)) {
         ctx.setPlatform(&platform);
         ctx.setFontProvider(std::make_unique<StageFont>(&texts));
         ctx.setAccessibilityBridge(&bridge);
@@ -429,7 +459,8 @@ public:
         ctx.setAppleModifiers(false);
         ctx.setReducedMotionOverride(true);  // nothing is on its way at a check
         win.setDpiScale(setup.scale);
-        if (ltr) ctx.setLayoutDirection(LayoutDirection::RightToLeft);
+        ctx.setLayoutDirection(mode_.window.value_or(mode_.direction));
+        if (mode_.window) col.setLayoutDirection(mode_.direction);
         frame();
     }
     ~Stage() {
@@ -439,7 +470,7 @@ public:
     Stage(const Stage&) = delete;
     Stage& operator=(const Stage&) = delete;
 
-    bool rtl() const { return ltr_ != nullptr; }
+    bool rtl() const { return mode_.direction == LayoutDirection::RightToLeft; }
 
     // --- driving: every point and direction as for left to right ---
     void frame(double dt = 0) {
@@ -449,8 +480,7 @@ public:
     // The window that input goes to from now on: `win` until this is called. Points are in its units.
     void inputTo(const Window& w) { target_ = w.id(); }
     void pointer(PointerAction a, Vec2 p, int button = 0, PointerType kind = PointerType::Mouse, Modifiers m = {}) {
-        ctx.queueEvent(target_, PointerEvent{a, kind, at(p), button, 1, 1, m});
-        frame();
+        send(a, at(p), button, kind, m);
     }
     void press(Vec2 p, int button = 0, PointerType kind = PointerType::Mouse, Modifiers m = {}) {
         pointer(PointerAction::Down, p, button, kind, m);
@@ -462,6 +492,57 @@ public:
         pointer(PointerAction::Move, (from + to) * 0.5f, 0, kind, m);
         pointer(PointerAction::Move, to, 0, kind, m);
         pointer(PointerAction::Up, to, 0, kind, m);
+    }
+    // The pointer event itself, at a point of the window as it is.
+    void send(PointerAction a, Vec2 p, int button = 0, PointerType kind = PointerType::Mouse, Modifiers m = {}) {
+        if (kind == PointerType::Mouse) mouse_ = a == PointerAction::Leave ? std::nullopt : std::optional(p);
+        ctx.queueEvent(target_, PointerEvent{a, kind, p, button, 1, 1, m});
+        frame();
+    }
+    // Where an input at p goes: p, or the reflection of what the first play had here.
+    Vec2 at(Vec2 p) {
+        const std::size_t i = play_.points.size();
+        if (ltr_) {
+            REQUIRE_MESSAGE(i < ltr_->points.size(), "the scenario sends more input right to left than left to right");
+            p = ltr_->points[i];
+            play_.points.push_back(p);
+            const auto windows = ctx.windows();
+            const auto to = std::ranges::find(windows, target_, [](const Window* w) { return w->id(); });
+            REQUIRE_MESSAGE(to != windows.end(), "the window that input goes to is closed");
+            return {(*to)->layoutSize().w - p.x, p.y};
+        }
+        play_.points.push_back(p);
+        return p;
+    }
+    // Changes the direction, with the mouse at the reflected place as it would be in a window built so:
+    // what it lights or holds waits for its next move. `still`: it stays.
+    void turn(bool still = false) {
+        const LayoutDirection now = ctx.layoutDirection();
+        ctx.setLayoutDirection(now == LayoutDirection::RightToLeft ? LayoutDirection::LeftToRight : LayoutDirection::RightToLeft);
+        frame();
+        if (!mouse_ || still) return;
+        const auto windows = ctx.windows();
+        const auto w = std::ranges::find(windows, target_, [](const Window* x) { return x->id(); });
+        if (w != windows.end()) send(PointerAction::Move, {(*w)->layoutSize().w - mouse_->x, mouse_->y});
+    }
+    std::vector<Drawing> drawings() {
+        std::vector<Drawing> out;
+        for (Window* w : ctx.windows()) {
+            Drawing d{ctx.paintWindow(*w), {}};
+            d.texts.resize(d.list.vertices.size());
+            for (const DrawCmd& c : d.list.commands) {
+                if (c.effect != Effect::Textured) continue;
+                for (std::uint32_t i = c.indexOffset; i < c.indexOffset + c.indexCount; ++i) {
+                    const std::uint32_t v = d.list.indices[i];
+                    Vec2& uv = d.list.vertices[v].uv;
+                    if (uv.x < StageFont::kFirst) continue;
+                    d.texts[v] = texts[static_cast<std::size_t>(uv.x - StageFont::kFirst)];
+                    uv.x = 0;
+                }
+            }
+            out.push_back(std::move(d));
+        }
+        return out;
     }
     void wheel(Vec2 p, Vec2 delta) {  // a wheel event has no modifiers
         if (rtl()) delta.x = -delta.x;
@@ -489,6 +570,22 @@ public:
     // Everything visible now is the reflection of the left-to-right play's.
     void check(std::string_view state) {
         frame();
+        if (checks_++ == mode_.randomAt) {
+            mode_.random(*this);
+            throw Ended{};
+        }
+        if (mode_.turns) {
+            // What the pointer lights waits for its next move.
+            const bool still = std::ranges::contains(mode_.still, state);
+            if (mouse_ && !still) send(PointerAction::Move, *mouse_);
+            Turn t{std::string(state), drawings(), {}, {}};
+            turn(still);
+            t.turned = drawings();
+            turn(still);
+            t.back = drawings();
+            play_.turns.push_back(std::move(t));
+            return;
+        }
         Step step{std::string(state), {}, {}};
         for (Window* w : ctx.windows()) step.shots.push_back(shoot(*w));
         play_.steps.push_back(std::move(step));
@@ -501,6 +598,11 @@ public:
     // One that draws nothing at any check() is a fault.
     void keepsInside(const Widget& w) {
         keepsInside_.try_emplace(w.serial(), Inside{std::string(w.typeName()) + " (" + pathOf(w) + ")", false});
+    }
+    // `w`, in the window's overlay, belongs to no widget of the scenario (a dialog, a stack of toasts), so
+    // it would take the window's direction where a play gives the scenario another one.
+    void standsAlone(Widget& w) {
+        if (mode_.window) w.setLayoutDirection(mode_.direction);
     }
     // The scenario's own state is the same now in both plays (a value, a selection, an offset; not
     // a place in the window).
@@ -522,6 +624,8 @@ public:
             play_.faults.push_back("\"" + std::string(name) + "\": input that should do nothing changed the state, " +
                                    "which was \"" + before + "\"");
     }
+
+    struct Ended {};  // thrown by the check() that Mode::randomAt names, after its random input
 
     // After the scenario: what it announced and never showed. play() calls it.
     void finish() {
@@ -563,22 +667,6 @@ private:
         }
         return changed;
     }
-    // Where an input at p goes: p, or the reflection of what the first play had here.
-    Vec2 at(Vec2 p) {
-        const std::size_t i = play_.points.size();
-        if (ltr_) {
-            REQUIRE_MESSAGE(i < ltr_->points.size(), "the scenario sends more input right to left than left to right");
-            p = ltr_->points[i];
-            play_.points.push_back(p);
-            const auto windows = ctx.windows();
-            const auto to = std::ranges::find(windows, target_, [](const Window* w) { return w->id(); });
-            REQUIRE_MESSAGE(to != windows.end(), "the window that input goes to is closed");
-            return {(*to)->layoutSize().w - p.x, p.y};
-        }
-        play_.points.push_back(p);
-        return p;
-    }
-
     static std::string pathOf(const Widget& w) {
         std::string out;
         for (const Widget* x = &w; x->parent(); x = x->parent()) {
@@ -664,7 +752,10 @@ private:
 
     Play& play_;
     const Play* ltr_;
+    Mode mode_;
     WindowId target_ = win.id();
+    std::optional<Vec2> mouse_;  // where the mouse is, in the window as it is
+    std::size_t checks_ = 0;     // so far
     static constexpr float kInsideMargin = 6;  // a thumb's shadow on a colour strip reaches 5.5
     struct Inside {
         std::string name;
@@ -689,57 +780,179 @@ struct Result {
     std::set<std::string> types;  // of the scenario's widgets that were compared
 };
 
-// Plays `scenario` both ways and compares. Fails no test by itself.
-inline Result play(const std::function<void(Stage&)>& scenario, const Setup& setup = {}) {
-    Play ltr, rtl;
-    {
-        Stage s(setup, ltr, nullptr);
+// Plays `scenario` once.
+inline Play playOnce(const std::function<void(Stage&)>& scenario, const Setup& setup, const Play* ltr, Mode mode) {
+    Play out;
+    Stage s(setup, out, ltr, std::move(mode));
+    try {
         scenario(s);
         s.finish();
+    } catch (const Stage::Ended&) {
     }
-    {
-        Stage s(setup, rtl, &ltr);
-        scenario(s);
-        s.finish();
-    }
-    Result out;
-    out.types = ltr.types;
-    out.faults = ltr.faults;
+    return out;
+}
+
+// What is wrong with `b` as the reflection of the left-to-right play `a`, or as the same play. `turned`: whether
+// some check() shows another picture in the two.
+inline std::vector<std::string> compare(const Play& a, const Play& b, float tolerance, As as, bool* turned = nullptr) {
+    std::vector<std::string> out;
     // A cause low in the tree has many effects: the first lines of each check tell enough.
     constexpr std::size_t kMost = 12;
-    std::size_t drawn = 0;
-    bool turned = false;  // some check() shows another picture right to left
-    for (std::size_t i = 0; i < std::min(ltr.steps.size(), rtl.steps.size()); ++i) {
-        const Step &a = ltr.steps[i], &b = rtl.steps[i];
-        const std::string in = "\"" + a.name + "\": ";
-        if (a.name != b.name || a.shots.size() != b.shots.size()) {
-            out.faults.push_back(in + "the plays went different ways: right to left it is \"" + b.name + "\" with " +
-                                 std::to_string(b.shots.size()) + " windows, not " + std::to_string(a.shots.size()));
+    for (std::size_t i = 0; i < std::min(a.steps.size(), b.steps.size()); ++i) {
+        const Step &x = a.steps[i], &y = b.steps[i];
+        const std::string in = "\"" + x.name + "\": ";
+        if (x.name != y.name || x.shots.size() != y.shots.size()) {
+            out.push_back(in + "the plays went different ways: right to left it is \"" + y.name + "\" with " +
+                          std::to_string(y.shots.size()) + " windows, not " + std::to_string(x.shots.size()));
             break;
         }
-        if (a.state != b.state)
-            out.faults.push_back(in + "\"" + a.state + "\" left to right, \"" + b.state + "\" right to left");
+        if (x.state != y.state) out.push_back(in + "\"" + x.state + "\" left to right, \"" + y.state + "\" right to left");
         std::vector<std::string> lines;
-        for (std::size_t w = 0; w < a.shots.size(); ++w) {
-            drawn += a.shots[w].drawn.size();
-            turned = turned || !faults(a.shots[w], b.shots[w], setup.tolerance, As::Same).empty();
-            for (std::string& f : faults(a.shots[w], b.shots[w], setup.tolerance)) lines.push_back(in + std::move(f));
+        for (std::size_t w = 0; w < x.shots.size(); ++w) {
+            if (turned) *turned = *turned || !faults(x.shots[w], y.shots[w], tolerance, As::Same).empty();
+            for (std::string& f : faults(x.shots[w], y.shots[w], tolerance, as)) lines.push_back(in + std::move(f));
         }
         const std::size_t more = lines.size() > kMost ? lines.size() - kMost : 0;
         lines.resize(lines.size() - more);
         if (more > 0) lines.push_back(in + "and " + std::to_string(more) + " more");
-        out.faults.insert(out.faults.end(), lines.begin(), lines.end());
+        out.insert(out.end(), lines.begin(), lines.end());
     }
-    if (ltr.steps.size() != rtl.steps.size())
-        out.faults.push_back(std::to_string(ltr.steps.size()) + " steps left to right, " +
-                             std::to_string(rtl.steps.size()) + " right to left");
-    if (ltr.points.size() != rtl.points.size()) out.faults.emplace_back("less input was sent right to left");
+    if (a.steps.size() != b.steps.size())
+        out.push_back(std::to_string(a.steps.size()) + " steps left to right, " + std::to_string(b.steps.size()) +
+                      " right to left");
+    if (a.points.size() != b.points.size()) out.emplace_back("less input was sent right to left");
+    return out;
+}
+
+// Plays `scenario` both ways and compares. Fails no test by itself.
+inline Result play(const std::function<void(Stage&)>& scenario, const Setup& setup = {}) {
+    const Play ltr = playOnce(scenario, setup, nullptr, {});
+    const Play rtl = playOnce(scenario, setup, &ltr, {.direction = LayoutDirection::RightToLeft});
+    Result out;
+    out.types = ltr.types;
+    out.faults = ltr.faults;
+    bool turned = false;  // some check() shows another picture right to left
+    for (std::string& f : compare(ltr, rtl, setup.tolerance, As::Reflection, &turned)) out.faults.push_back(std::move(f));
     // A stage that sees nothing would pass every widget.
-    if (drawn == 0) out.faults.emplace_back("nothing was drawn at any check()");
+    const bool drew = std::ranges::any_of(ltr.steps, [](const Step& s) {
+        return std::ranges::any_of(s.shots, [](const Shot& shot) { return !shot.drawn.empty(); });
+    });
+    if (!drew) out.faults.emplace_back("nothing was drawn at any check()");
     // Only where nothing else is wrong: it would add nothing to a real fault.
     if (out.faults.empty() && !turned)
         out.faults.emplace_back("every check() looks the same in both directions, so it would pass without mirroring "
                                 "too: give the widget a place at one side, or uneven parts");
+    return out;
+}
+
+// What differs when `scenario` is played in one direction inside a window of the other one.
+inline std::vector<std::string> nestedFaults(const std::function<void(Stage&)>& scenario, const Setup& setup = {}) {
+    constexpr LayoutDirection kLtr = LayoutDirection::LeftToRight, kRtl = LayoutDirection::RightToLeft;
+    const Play plain = playOnce(scenario, setup, nullptr, {});
+    std::vector<std::string> out;
+    for (std::string& f : compare(plain, playOnce(scenario, setup, &plain, {.direction = kRtl, .window = kLtr}),
+                                  setup.tolerance, As::Reflection))
+        out.push_back("right to left inside left to right, " + std::move(f));
+    for (std::string& f : compare(plain, playOnce(scenario, setup, nullptr, {.direction = kLtr, .window = kRtl}),
+                                  setup.tolerance, As::Same))
+        out.push_back("left to right inside right to left (told as \"right to left\"), " + std::move(f));
+    return out;
+}
+
+// A check() that a change of direction leaves otherwise than a scenario built in that direction, and why.
+struct Otherwise {
+    static constexpr float kRests = 0, kStill = -1, kApart = -2;
+    std::string_view scenario;
+    std::string_view check;  // how its name begins
+    // What was put at a place of the window stays there: this far from where the other play has it, to either
+    // side. kRests: what was moving is at rest instead, as at the next check(). kStill: the pointer does not go
+    // to the reflected place, as what it holds would go by that way too. kApart: only the change back is compared.
+    float stays = 0;
+    std::string_view reason;
+};
+
+// The first difference between two drawings, empty when they are the same. What is `stays` further left or
+// right is the same too, and sets `moved`.
+inline std::string difference(const Drawing& a, const Drawing& b, float stays = 0, bool* moved = nullptr) {
+    const DrawList &x = a.list, &y = b.list;
+    const auto same = [&](float u, float v) {
+        if (u == v) return true;
+        const bool by = stays > 0 && std::abs(std::abs(u - v) - stays) < 0.01f;
+        if (by && moved) *moved = true;
+        return by;
+    };
+    // A clip or a shadow may be cut by the window or by what stands still: its sides are looked at one by one.
+    const auto alike = [&](const Rect& u, const Rect& v) {
+        return u == v || (stays > 0 && u.y == v.y && u.h == v.h && (same(u.x, v.x) || same(u.x + u.w, v.x + v.w)));
+    };
+    for (std::size_t i = 0; i < std::min(x.vertices.size(), y.vertices.size()); ++i) {
+        const Vertex &v = x.vertices[i], &w = y.vertices[i];
+        // What stands elsewhere may be off by a float's rounding upwards too.
+        const bool level = v.pos.y == w.pos.y || (stays > 0 && std::abs(v.pos.y - w.pos.y) < 0.01f);
+        if (level && same(v.pos.x, w.pos.x) && v.uv == w.uv && v.color == w.color && a.texts[i] == b.texts[i]) continue;
+        char out[200];
+        std::snprintf(out, sizeof out, "vertex %u of %u and %u: at %.9g, %.9g in %08x, not at %.9g, %.9g in %08x ",
+                      static_cast<unsigned>(i), static_cast<unsigned>(x.vertices.size()),
+                      static_cast<unsigned>(y.vertices.size()), static_cast<double>(w.pos.x), static_cast<double>(w.pos.y),
+                      w.color, static_cast<double>(v.pos.x), static_cast<double>(v.pos.y), v.color);
+        return out + b.texts[i] + (a.texts[i] == b.texts[i] ? "" : ", not " + a.texts[i]);
+    }
+    if (x.vertices.size() != y.vertices.size())
+        return std::to_string(y.vertices.size()) + " vertices, not " + std::to_string(x.vertices.size());
+    if (x.indices != y.indices) return "other triangles";
+    if (x.commands.size() != y.commands.size()) return "other commands";
+    for (std::size_t i = 0; i < x.commands.size(); ++i) {
+        const DrawCmd &c = x.commands[i], &d = y.commands[i];
+        if (c.texture != d.texture || c.effect != d.effect || !alike(c.clip, d.clip) || c.indexOffset != d.indexOffset ||
+            c.indexCount != d.indexCount || c.shadowParams != d.shadowParams || !alike(c.shadowRect, d.shadowRect) ||
+            c.layer != d.layer || c.filter != d.filter)
+            return "command " + std::to_string(i) + " has another clip, texture or shadow";
+    }
+    if (x.layers.size() != y.layers.size()) return "other layers";
+    return {};
+}
+
+// What differs when the direction of the running scenario `name` is changed at each check(), and changed back:
+// it draws as one that was built in that direction, and then as it did. `otherwise` names what does not;
+// `used` counts how often each of them was needed.
+inline std::vector<std::string> switchFaults(std::string_view name, const std::function<void(Stage&)>& scenario,
+                                             std::span<const Otherwise> otherwise = {}, std::span<int> used = {}) {
+    const Setup setup;
+    std::vector<std::string> still;
+    for (std::size_t i = 0; i < otherwise.size(); ++i)
+        if (otherwise[i].scenario == name && otherwise[i].stays == Otherwise::kStill) {
+            still.emplace_back(otherwise[i].check);
+            ++used[i];
+        }
+    const Play ltr = playOnce(scenario, setup, nullptr, {.turns = true, .still = still});
+    const Play rtl =
+        playOnce(scenario, setup, &ltr, {.direction = LayoutDirection::RightToLeft, .turns = true, .still = still});
+    std::vector<std::string> out;
+    if (ltr.turns.size() != rtl.turns.size()) return {"the plays went different ways"};
+    for (std::size_t i = 0; i < ltr.turns.size(); ++i) {
+        const Turn &l = ltr.turns[i], &r = rtl.turns[i];
+        const auto it = std::ranges::find_if(
+            otherwise, [&](const Otherwise& o) { return o.scenario == name && l.name.starts_with(o.check); });
+        const float stays = it == otherwise.end() ? 0 : it->stays;
+        const bool rests = it != otherwise.end() && stays == Otherwise::kRests;
+        if (rests) {
+            ++used[static_cast<std::size_t>(it - otherwise.begin())];
+            if (i + 1 == ltr.turns.size()) return {"no check() after \"" + l.name + "\", at rest"};
+        }
+        const auto same = [&](const std::vector<Drawing>& want, const std::vector<Drawing>& got, float by, std::string_view how) {
+            if (want.size() != got.size()) return out.push_back("\"" + l.name + "\", " + std::string(how) + ": other windows");
+            bool moved = false;
+            for (std::size_t w = 0; by != Otherwise::kApart && w < want.size(); ++w)
+                if (const std::string d = difference(want[w], got[w], by, &moved); !d.empty())
+                    return out.push_back("\"" + l.name + "\", " + std::string(how) + ": " + d);
+            if (moved || by == Otherwise::kApart) ++used[static_cast<std::size_t>(it - otherwise.begin())];
+        };
+        const Turn &wantL = rests ? ltr.turns[i + 1] : l, &wantR = rests ? rtl.turns[i + 1] : r;
+        same(wantR.before, l.turned, stays, "changed to right to left, against one built so");
+        same(wantL.before, l.back, 0, "changed to right to left and back");
+        same(wantL.before, r.turned, stays, "changed to left to right, against one built so");
+        same(wantR.before, r.back, 0, "changed to left to right and back");
+    }
     return out;
 }
 

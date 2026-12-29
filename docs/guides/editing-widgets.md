@@ -209,7 +209,7 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 - **Vertical Slider.** `Slider::setOrientation(wb::Orientation::Vertical)` puts the minimum at the bottom. Up and Down step the value.
 - **Movable and resizable dialogs.**
   - `Dialog::setMovable(true)` moves the card by its title.
-  - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner.
+  - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner (the bottom-left one in a right-to-left layout).
   - `setCardSize` and `resetPlacement` set the size and the placement from code.
   - Escape during a move or resize restores the card.
 
@@ -855,7 +855,7 @@ Cancel, Escape and closing the dialog answer `accepted = false`.
 | Enter, a double click or a double tap | a folder's row | enters it |
 | Enter, a double click or a double tap | a file's row | accepts it (Open modes); takes its name and saves (Save) |
 | Backspace, Alt+Up | the table | goes up (the folder it came from is selected) |
-| Alt+Left, Alt+Right | anywhere in the dialog | back, forward |
+| Alt+Left, Alt+Right | anywhere in the dialog | back, forward (forward, back in a right-to-left layout) |
 | letters and digits | the table | type-ahead: jumps to the next row whose name starts with the typed prefix (ItemView's) |
 | Enter | the path field | `stat`s the path: a file is accepted (Open and Save modes); a folder, or a path `stat` cannot answer for, is listed, and a listing error such as "No such folder: /nope" shows in the status line while the folder is kept |
 | Enter | the name field | accepts, as the default button does (a name that is a folder is entered instead) |

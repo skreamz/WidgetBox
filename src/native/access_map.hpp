@@ -164,8 +164,9 @@ inline constexpr int kPrevious = 6;
 // accessibilityScroll:'s action. The vertical directions name the way the scroll bar moves and
 // the horizontal ones the way the finger moves (VoiceOver's three-finger swipes), so Down, Left
 // and Next reveal what follows (ScrollForward); Up, Right and Previous ScrollBackward. Nullopt
-// for any other value.
-std::optional<AccessAction> iosScrollAction(int direction);
+// for any other value. `fromRight` (AccessInfo::scrollsFromRight): what follows is further left, so
+// Left and Right change places.
+std::optional<AccessAction> iosScrollAction(int direction, bool fromRight = false);
 // The node an action asked of element `from` goes to: `from` when it has the action, else its
 // nearest ancestor that has it (a scroll of a row reaches its list, an escape inside a dialog the
 // dialog: the containers are not elements). Nullopt when none has it or `from` is not found.
@@ -186,6 +187,9 @@ ElementPress pressElement(Context& c, const wb::detail::AccessBinding& element);
 // asked (a scroll still reaches the list, an escape the dialog around it), never another row, and not
 // for an action that the row had itself.
 bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, AccessAction action);
+// accessibilityScroll: of the element: as requestElementUp, with the action that the direction means for
+// each node on the way (iosScrollAction with its scrollsFromRight). False for an unknown direction.
+bool scrollElement(Context& c, const wb::detail::AccessBinding& element, int direction);
 // The element's custom actions (iosCustomActionTargets), each bound to what it goes to. When its row is
 // gone: those of the containers that are left, from its widget up.
 struct ElementAction {

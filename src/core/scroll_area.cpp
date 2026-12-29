@@ -1214,6 +1214,7 @@ void ScrollArea::describeAccessibility(AccessInfo& out) const {
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
     if (pullToRefresh_ && !refreshing_ && enabled()) out.actions.add(AccessAction::Refresh);
     if (pageAxis() < 0 || !enabled()) return;
+    out.scrollsFromRight = pageAxis() == 0 && fromRight();
     // Whether a page that way would move the offset (clamped to the content as last laid out).
     if (clampOffset(pageOffset(1)) != offset_) out.actions.add(AccessAction::ScrollForward);
     if (clampOffset(pageOffset(-1)) != offset_) out.actions.add(AccessAction::ScrollBackward);

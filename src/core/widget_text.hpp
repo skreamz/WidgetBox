@@ -110,6 +110,8 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 // to its bounds, not its content box).
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h, Rect overflowClip);
+void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
+               const TextOptions& o, Align h, Rect overflowClip);
 
 // Draws the line under a mnemonic: the character at byte `at` of `text`, one line that paintText drew
 // in `box` with no options. It is as wide as the character without its letter spacing, wherever the

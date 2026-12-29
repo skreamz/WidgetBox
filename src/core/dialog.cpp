@@ -17,6 +17,7 @@
 #include "animation_detail.hpp"
 #include "dialog_detail.hpp"
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "number_text.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -44,7 +45,7 @@ constexpr float kCardFraction = 0.9f;  // of the dialog's bounds, on each axis
 constexpr float kSpacing = 8;          // between the card's children, and between buttons
 constexpr float kInf = std::numeric_limits<float>::infinity();
 constexpr std::string_view kButtonRowTag = "dialog-buttons";
-constexpr float kGripZone = 10;  // the bottom-right corner's resize zone inside the card (the grip)
+constexpr float kGripZone = 10;  // the resize zone of the grip's corner, inside the card
 
 using Cursor = PlatformBackend::Cursor;
 
@@ -409,6 +410,8 @@ float Dialog::titleBandHeight() const {
     return std::min(card_.h, cleanInsets(partStyle(0).padding).top + titleH_);
 }
 
+Insets Dialog::cardPadding() const { return detail::sided(cleanInsets(partStyle(0).padding), fromRight_); }
+
 Size Dialog::maxCardSize() const {
     const Rect b = bounds();
     return {clean(b.w * kCardFraction), clean(b.h * kCardFraction)};
@@ -435,11 +438,12 @@ unsigned Dialog::edgesAt(Vec2 p, PointerType type) const {
     if (!(p.x >= c.x - z && p.x <= right + z && p.y >= c.y - z && p.y <= bottom + z)) return 0;
     // Inside the card a zone reaches no further than that side's padding, so it never covers
     // the children (a compact card's buttons).
-    const Insets pad = cleanInsets(partStyle(0).padding);
+    const Insets pad = cardPadding();
     // The grip's corner.
-    if (p.x >= right - std::min(kGripZone, pad.right) && p.x < right &&
-        p.y >= bottom - std::min(kGripZone, pad.bottom) && p.y < bottom)
-        return kRight | kBottom;
+    const bool onGrip = fromRight_ ? p.x >= c.x && p.x < c.x + std::min(kGripZone, pad.left)
+                                   : p.x >= right - std::min(kGripZone, pad.right) && p.x < right;
+    if (onGrip && p.y >= bottom - std::min(kGripZone, pad.bottom) && p.y < bottom)
+        return (fromRight_ ? kLeft : kRight) | kBottom;
     // How far p lies from an edge, or infinity when it is inside the card past that side's reach.
     auto reach = [z](float outside, float side) {
         if (outside >= 0) return outside <= z ? outside : kInf;          // outside the card
@@ -583,8 +587,9 @@ Size Dialog::measure(Size /*available*/) { return {0, 0}; }
 void Dialog::arrange(Rect r) {
     Widget::arrange(r);
     if (textsOutdated()) requestAfterLayout();  // no texts change during a layout
+    fromRight_ = detail::rtl(*this);
     const Rect b = bounds();
-    const Insets pad = cleanInsets(partStyle(0).padding);
+    const Insets pad = cardPadding();
     const float padW = pad.left + pad.right, padH = pad.top + pad.bottom;
     const float maxW = clean(b.w * kCardFraction), maxH = clean(b.h * kCardFraction);
     const Size title = titleSize();
@@ -642,10 +647,12 @@ void Dialog::paint(Painter& p) {
         if (c.borderWidth > 0 && c.border.a > 0) p.strokeRoundedRect(card, c.radius, c.borderWidth, c.border);
     }
     if (resizable_) {
-        // The grip: three diagonal lines in the bottom-right corner, part "grip"'s mark.
+        // The grip: three diagonal lines in the bottom corner at the end, part "grip"'s mark. They are drawn
+        // for the right corner, and turned round for the left one.
         const Style& g = partStyle(2);
-        const float right = card.x + card.w - 3, bottom = card.y + card.h - 3;
-        detail::paintMark(p, *this, 3, {right - 9, bottom - 9, 9, 9}, g, [&] {
+        const Rect box = detail::mirrorIf(fromRight_, card, {card.x + card.w - 3 - 9, card.y + card.h - 3 - 9, 9, 9});
+        const float right = fromRight_ ? box.x + box.w : card.x + card.w - 3, bottom = card.y + card.h - 3;
+        detail::paintEndArrow(p, *this, 3, box, g, [&] {
             if (g.foreground.a == 0) return;
             for (const float len : {3.f, 6.f, 9.f}) {
                 const Vec2 line[] = {{right - len, bottom}, {right, bottom - len}};
@@ -654,21 +661,13 @@ void Dialog::paint(Painter& p) {
         });
     }
 
-    Context* ctx = context();
     const Style& t = partStyle(1);
-    if (title_.empty() || !ctx || !detail::drawsText(t, t.foreground)) return;
-    const Insets cp = cleanInsets(c.padding), tp = cleanInsets(t.padding);
+    const Insets cp = cardPadding(), tp = detail::sided(cleanInsets(t.padding), fromRight_);
     const Rect box{card.x + cp.left + tp.left, card.y + cp.top + tp.top,
                    std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
                    std::max(0.f, titleH_ - tp.top - tp.bottom)};
-    const detail::TextShape shape{title_, detail::fontKeyOf(*this, t), t.fontSize, detail::styledOptions(t, {})};
-    const std::shared_ptr<const GlyphRun> run =
-        ctx->textCache().shape(ctx->fonts(), title_, shape.font, shape.size, p.scale(), shape.opts);
-    constexpr float kEps = 1e-3f;
-    const bool overflow = run->size.w > box.w + kEps || run->size.h > box.h + kEps;
-    if (overflow) p.pushClip(box.intersect(card));
-    detail::drawDecoratedRun(p, *ctx, t, shape, *run, {box.x, box.y + (box.h - run->size.h) * 0.5f}, t.foreground);
-    if (overflow) p.popClip();
+    // Cut where it leaves its box, or the card when that has no room for the box.
+    detail::paintText(p, *this, t, title_, box, t.foreground, {}, Align::Start, box.intersect(card));
 }
 
 Dialog& detail::DialogTexts::openMessage(Window& w, Dialog& d, std::function<void(int)> done) {

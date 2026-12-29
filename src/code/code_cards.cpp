@@ -57,21 +57,33 @@ public:
 private:
     Size flow(float width, const Rect* place) {
         constexpr float kInf = std::numeric_limits<float>::infinity();
+        // Laid out right to left the pieces keep their order, as the text they make up does, and each line of
+        // them ends at the right edge: it is moved there once it is complete.
+        const bool toEnd = place && layoutDirection() == LayoutDirection::RightToLeft;
+        std::vector<std::pair<Widget*, Rect>> line;
+        const auto endLine = [&](float lineW) {
+            for (const auto& [w, at] : line) w->arrangeCached({at.x + std::max(0.f, width - lineW), at.y, at.w, at.h});
+            line.clear();
+        };
         float x = 0, y = 0, lineH = 0, widest = 0;
         for (const auto& c : children()) {
             if (!c->visible()) continue;
             Size s = c->measureCached({kInf, kInf});
             if (s.w > width) s = c->measureCached({width, kInf});
             if (x > 0 && x + s.w > width) {
+                endLine(x);
                 y += lineH;
                 x = 0;
                 lineH = 0;
             }
-            if (place) c->arrangeCached({place->x + x, place->y + y, s.w, s.h});
+            const Rect at = place ? Rect{place->x + x, place->y + y, s.w, s.h} : Rect{};
+            if (toEnd) line.emplace_back(c.get(), at);
+            else if (place) c->arrangeCached(at);
             x += s.w;
             lineH = std::max(lineH, s.h);
             widest = std::max(widest, x);
         }
+        endLine(x);
         return {widest, y + lineH};
     }
 };
@@ -606,7 +618,7 @@ Size detail::MixedLabel::measure(Size available) {
 
 void detail::MixedLabel::paintContent(Painter& p) {
     if (lines_.empty()) return Label::paintContent(p);
-    const Rect content = bounds().inset(style().padding);
+    const Rect content = mirrored(bounds().inset(style().padding));
     float y = content.y;
     std::size_t at = 0;
     for (const Lines& l : lines_) {

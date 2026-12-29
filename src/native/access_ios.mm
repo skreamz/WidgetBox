@@ -256,9 +256,8 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
 }
 
 - (BOOL)accessibilityScroll:(UIAccessibilityScrollDirection)direction {
-  const std::optional<wb::AccessAction> action =
-      wb::native::detail::iosScrollAction(static_cast<int>(direction));
-  return action ? [self wbRequestUp:*action] : NO;
+  wb::Context* ctx = [self wbContext];
+  return ctx && wb::native::detail::scrollElement(*ctx, _binding, static_cast<int>(direction)) ? YES : NO;
 }
 
 - (BOOL)accessibilityPerformEscape {

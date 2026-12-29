@@ -69,7 +69,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `ToolbarOverflow` | `""` | mark | the chevron (its image points right, and a right-to-left layout turns it round; a vertical toolbar draws the same image as it is) |
 | `Toast` | `accent`, `close` | box, mark | the accent strip, the close cross |
 | `Dialog` | `""`, `card` | box | the scrim, the card |
-| `Dialog` | `grip` | mark | the resize grip |
+| `Dialog` | `grip` | mark | the resize grip (its image is for the bottom right corner; a right-to-left layout turns it round, for the bottom left one) |
 | `Splitter` | `handle` | box and mark | box: each handle; mark: over the centre line's own rect (not squared) |
 | `Image` | `""` | (its texture) | draws its own texture with `image-rendering` |
 

@@ -453,6 +453,11 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
     paintRun(p, w, w.style(), text, box, c, o, h, overflowClip);
 }
 
+void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
+               const TextOptions& o, Align h, Rect overflowClip) {
+    paintRun(p, w, font, text, box, c, o, h, overflowClip);
+}
+
 std::string singleLineText(std::string_view in) {
     std::string out;
     out.reserve(in.size());

@@ -59,28 +59,18 @@ struct SeenAs {
 };
 constexpr SeenAs kSeenAs[] = {
     {"BoxLayout", "Panel", "the base of Row, Column and Panel"},
+    {"FileDialog", "Dialog", "its typeName is Dialog's, whose theme rules it takes"},
     {"ItemView", "ListView", "the base of the views"},
     {"Toggle", "Checkbox", "the base of Checkbox, Radio and Switch"},
     {"ViewItem", "ListRow", "its typeName says which view it is a row of"},
 };
 
-// Widget classes that do not mirror yet, and the task of batch 11c that does it.
-struct NotYet {
-    std::string_view type;
-    int task;
-};
-constexpr NotYet kNotYet[] = {
-    {"Dialog", 13}, {"FileDialog", 13}, {"ScreenStack", 13}, {"Toast", 13},
-};
-
 // What is wrong with the lists above for the widget classes `classes`, when the scenarios are about
 // `covered` (typeName()s). A line for each fault.
 std::vector<std::string> coverageFaults(std::set<std::string> classes, const std::set<std::string>& covered,
-                                        std::span<const NotMirrored> notMirrored, std::span<const SeenAs> seenAs,
-                                        std::span<const NotYet> notYet) {
+                                        std::span<const NotMirrored> notMirrored, std::span<const SeenAs> seenAs) {
     std::vector<std::string> out;
     const std::set<std::string> known = classes;
-    std::set<std::string> waiting;
     const auto take = [&](std::string_view type, const std::string& list) {
         const std::string name(type);
         if (!known.contains(name)) out.push_back(name + " is in " + list + ", but there is no such widget");
@@ -91,21 +81,12 @@ std::vector<std::string> coverageFaults(std::set<std::string> classes, const std
         take(n.type, "kNotMirrored");
         if (n.reason.empty()) out.push_back(std::string(n.type) + " is in kNotMirrored without a reason");
     }
-    for (const NotYet& n : notYet) {
-        take(n.type, "kNotYet (task " + std::to_string(n.task) + ")");
-        waiting.insert(std::string(n.type));
-    }
     std::set<std::string> names = known;  // that a scenario may be about
     for (const SeenAs& n : seenAs) {
         const std::string type(n.type), shown(n.seenAs);
         names.insert(shown);
         if (!known.contains(type)) out.push_back(type + " is in kSeenAs, but there is no such widget");
-        if (waiting.contains(type)) {
-            if (covered.contains(shown))
-                out.push_back(type + " has a scenario, as " + shown + ": take it out of kNotYet");
-        } else if (!covered.contains(shown)) {
-            out.push_back(type + ": no scenario is about " + shown + ", as which it is seen");
-        }
+        if (!covered.contains(shown)) out.push_back(type + ": no scenario is about " + shown + ", as which it is seen");
         classes.erase(type);
     }
     for (const std::string& type : classes)
@@ -123,7 +104,7 @@ TEST_CASE("mirror: every widget has a scenario or a reason") {
         for (const std::string_view type : scenario.covers) covered.insert(std::string(type));
     const std::set<std::string> classes = wb::test::marked::widgetClasses(WB_INCLUDE_DIR);
     CHECK(classes.size() > 50);  // the headers were read
-    for (const std::string& f : coverageFaults(classes, covered, kNotMirrored, kSeenAs, kNotYet)) FAIL_CHECK(f);
+    for (const std::string& f : coverageFaults(classes, covered, kNotMirrored, kSeenAs)) FAIL_CHECK(f);
 }
 
 // --- the test of the test ---
@@ -466,24 +447,20 @@ TEST_CASE("mirror: the lists of widgets are checked against the scenarios") {
     using Lines = std::vector<std::string>;
     const NotMirrored still[] = {{"Compass", "real directions"}};
     const SeenAs as[] = {{"Base", "Row", "a base"}};
-    const NotYet later[] = {{"Later", 7}};
-    const std::set<std::string> classes{"Compass", "Base", "Row", "Later"};
-    CHECK(coverageFaults(classes, {"Row"}, still, as, later).empty());
+    const std::set<std::string> classes{"Compass", "Base", "Row"};
+    CHECK(coverageFaults(classes, {"Row"}, still, as).empty());
     auto more = classes;
     more.insert("New");  // also when a scenario shows it inside a Row
-    CHECK(coverageFaults(more, {"Row"}, still, as, later) == Lines{"New: no scenario in this file is about it"});
-    CHECK(coverageFaults(classes, {"Row", "Later"}, still, as, later) ==
-          Lines{"Later has a scenario: take it out of kNotYet (task 7)"});
-    CHECK(coverageFaults(classes, {"Row", "Compass"}, still, as, later) ==
+    CHECK(coverageFaults(more, {"Row"}, still, as) == Lines{"New: no scenario in this file is about it"});
+    CHECK(coverageFaults(classes, {"Row", "Compass"}, still, as) ==
           Lines{"Compass has a scenario: take it out of kNotMirrored"});
-    CHECK(coverageFaults(classes, {}, still, as, later) ==
+    CHECK(coverageFaults(classes, {}, still, as) ==
           Lines{"Base: no scenario is about Row, as which it is seen", "Row: no scenario in this file is about it"});
-    CHECK(coverageFaults(classes, {"Row", "Rwo"}, still, as, later) ==
-          Lines{"a scenario is about Rwo, which is no widget"});
-    const NotYet base[] = {{"Later", 7}, {"Base", 2}, {"Gone", 3}};
-    CHECK(coverageFaults(classes, {"Row"}, still, as, base) ==
-          Lines{"Gone is in kNotYet (task 3), but there is no such widget",
-                "Base has a scenario, as Row: take it out of kNotYet"});
+    CHECK(coverageFaults(classes, {"Row", "Rwo"}, still, as) == Lines{"a scenario is about Rwo, which is no widget"});
+    const NotMirrored gone[] = {{"Compass", "real directions"}, {"Gone", "a reason"}, {"Row", ""}};
+    CHECK(coverageFaults(classes, {"Row"}, gone, as) ==
+          Lines{"Gone is in kNotMirrored, but there is no such widget", "Row has a scenario: take it out of kNotMirrored",
+                "Row is in kNotMirrored without a reason"});
 }
 
 TEST_CASE("mirror: input goes to another window, with modifiers") {
@@ -837,7 +814,7 @@ MIRROR_CASE(popups, "popups on each side, at a point and as tooltips", "Popup") 
     anchor.invalidateLayout();
     p.setAlign(wb::Align::Start).open(anchor, wb::Placement::End);
     s.check("without room at the end");
-    p.openAt(anchor, {s.rtl() ? 540.f : 100.f, 50});
+    p.openAt(anchor, s.at({100, 50}));
     s.check("at a point");
     int closed = 0;
     p.onClosed([&closed] { ++closed; });
@@ -1506,9 +1483,10 @@ MIRROR_CASE(dock, "a dock, its frames, a drag over it and a maximised panel", "D
     };
     lift(find);
     const Vec2 middle = stack(*space.panel("scene")).bounds().center();
+    // The first and the third are over the frame, or would be were it at the other side.
     for (const Vec2 at : {Vec2{middle.x - 120, middle.y + 60}, Vec2{8, 300}, Vec2{330, 220}, Vec2{632, 40}}) {
         s.pointer(wb::PointerAction::Move, at);
-        s.check("a drag");
+        s.check(at.y == 300 || at.y == 40 ? "a drag" : "over the frame");
     }
     s.pointer(wb::PointerAction::Move, {500, 474});  // the whole width, so that the texts stand on whole units
     s.pointer(wb::PointerAction::Up, {500, 474});
@@ -1670,4 +1648,146 @@ MIRROR_CASE(properties, "a property grid with branches, an array and every kind 
     CHECK(branch.expanded());
     grid.category("More")->setExpanded(false);
     s.check("the category closed");
+}
+
+// --- dialogs, toasts, screens and the file dialog ---
+
+namespace {
+
+// Uneven padding for a dialog's card and title, a toast and its action.
+void unevenOverlays(Stage& s) {
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    theme->rule({"Dialog", "", {}, "card"}, {.padding = wb::Insets{24, 12, 8, 14}});
+    theme->rule({"Dialog", "", {}, "title"}, {.padding = wb::Insets{10, 2, 4, 6}});
+    theme->rule({"Toast"}, {.padding = wb::Insets{20, 10, 6, 8}});
+    theme->rule({"Button", "toast-action"}, {.padding = wb::Insets{12, 2, 4, 2}});
+    s.ctx.setTheme(theme);
+}
+
+}  // namespace
+
+MIRROR_CASE(dialog, "a dialog, its buttons, a move and a resize", "Dialog") {
+    unevenOverlays(s);
+    auto& d = s.win.overlay().add<wb::Dialog>("A title");
+    s.standsAlone(d);
+    d.setMovable(true).setResizable(true).setCardSize(wb::Size{360, 200});
+    box(d, 80, 20);
+    int answer = -1;
+    d.addButton("Cancel", 0);
+    d.addButton("Keep it", 1);
+    d.addButton("OK", 2, true);
+    d.onFinished([&answer](int r) { answer = r; });
+    d.open();
+    s.check("open");
+    const auto state = [&] {
+        const Rect c = d.cardRect();
+        return std::to_string(std::lround(c.y)) + " " + std::to_string(std::lround(c.w)) + "x" + std::to_string(std::lround(c.h));
+    };
+    const Rect c = d.cardRect();
+    s.probe("the title", {{c.x + 60, c.y + 14}}, state);
+    s.check("moved");
+    d.resetPlacement();
+    s.frame();
+    // The end side's edge, the grip, and the corner at the starting side.
+    s.probe("the edges", {{c.x + c.w - 2, c.y + 100}, {c.x + c.w - 4, c.y + c.h - 4}, {c.x + 2, c.y + c.h - 2}}, state);
+    s.check("resized");
+    d.setCardSize(wb::Size{360, 200}).resetPlacement();
+    d.setTitle("a title that is far too long for the card of this dialog, whichever way");
+    s.keepsStart(d.title());
+    s.check("a title that is cut");
+    s.press(*d.children().back()->children()[1]);
+    s.same("a button", std::to_string(answer));
+    CHECK(answer == 1);
+}
+
+MIRROR_CASE(toasts, "toasts, their actions and their places", "Toast") {
+    unevenOverlays(s);
+    std::string log;
+    wb::Toast& plain = wb::notify(s.win, "Saved", {.seconds = 0});
+    s.standsAlone(*plain.parent());
+    wb::Toast& asks = wb::notify(s.win, "one two three four five six seven eight nine ten eleven twelve",
+               {.kind = wb::ToastKind::Error, .seconds = 0, .actionText = "Undo", .action = [&log] { log += "undo "; }});
+    wb::notify(s.win, "no x on this one", {.seconds = 0, .closable = false});
+    plain.onClosed([&log] { log += "closed "; });
+    for (const wb::Align across : {wb::Align::End, wb::Align::Start, wb::Align::Center}) {
+        // The insets are the window's own sides, so they are alike here.
+        wb::setToastPlacement(s.win, {.horizontal = across, .vertical = across, .inset = {20, 10, 20, 30}});
+        s.check("across and down, " + std::to_string(static_cast<int>(across)));
+    }
+    const Rect b = plain.bounds();
+    s.press({b.x + 60, b.center().y});
+    s.same("its text", log);
+    CHECK(log.empty());
+    s.press({b.x + b.w - 6 - 8, b.y + 18});
+    s.same("its x", log);
+    CHECK(log == "closed ");
+    s.press(*asks.children()[0]);
+    s.same("the action", log);
+    CHECK(log == "closed undo ");
+    s.check("one is left");
+}
+
+MIRROR_CASE(screens, "screens over one another, with their focus", "ScreenStack") {
+    auto& stack = s.col.add<wb::ScreenStack>();
+    stack.layout().stretch = 1;
+    const auto fill = [](wb::Widget& screen, const char* name) {
+        screen.setStylePatch(wb::StylePatch{.background = Color{30, 60, 90, 255}});
+        screen.add<wb::Button>(name).layout().crossAlign = wb::Align::Start;
+        box(screen, 90, 20);
+    };
+    fill(stack.push<wb::Column>(), "first");
+    s.check("one");
+    stack.setTransition({.kind = wb::ScreenTransition::Kind::Slide, .seconds = 1});
+    fill(stack.push<wb::Column>(), "the second");
+    s.frame(5);
+    s.check("another over it");
+    const auto state = [&] { return std::to_string(stack.depth()); };
+    s.key(wb::Key::Escape);
+    s.frame(5);
+    s.same("back", state());
+    CHECK(stack.depth() == 1);
+    s.check("the first again");
+    // On its way it has moved and is half clear: with reduced motion off, in this scenario only.
+    s.ctx.setReducedMotionOverride(false);
+    for (const wb::SlideFrom from : {wb::SlideFrom::End, wb::SlideFrom::Start, wb::SlideFrom::Top}) {
+        fill(stack.pushWith<wb::Column>({.coversBelow = false,
+                                         .enter = wb::ScreenTransition{.kind = wb::ScreenTransition::Kind::Slide,
+                                                                       .seconds = 1, .ease = wb::Ease::Linear, .from = from}}),
+             "sliding");
+        s.frame(0.5);
+        s.check("on its way from " + std::to_string(static_cast<int>(from)));
+        s.frame(5);
+        s.check("there");
+        stack.pop();
+        s.frame(0.5);
+        s.check("on its way out");
+        s.frame(5);
+        s.check("gone");
+    }
+}
+
+MIRROR_CASE(files, "the file dialog, its places, columns and names", "Dialog") {
+    unevenOverlays(s);
+    auto fs = std::make_shared<wb::MemoryFileSystem>();
+    fs->addDirectory("/home/u/art/old").addDirectory("/home/u/code").addFile("/home/u/notes.txt", 12).addFile("/home/u/shot.png", 2048);
+    fs->setPlaces({{"Home", "/home/u", wb::PlaceKind::Home}, {"Art", "/home/u/art"}});
+    // The buttons with the longest texts in the bar, a card of whole units.
+    auto& d = s.win.overlay().add<wb::FileDialog>(fs, wb::FileDialogOptions{.mode = wb::FileDialogMode::Save,
+                                                                          .defaultName = "new.txt",
+                                                                          .filters = {{"Pictures", {"*.png"}}, {"All", {}}},
+                                                                          .filterIndex = 1});
+    s.standsAlone(d);
+    d.setCardSize(wb::Size{800, 400});
+    d.open();
+    s.frame();
+    s.check("open");
+    d.navigate("/home/u/art");
+    s.frame();
+    s.check("another folder");
+    s.key(wb::Key::Left, {.alt = true});
+    s.same("Alt and the arrow of the start side", d.directory());
+    CHECK(d.directory() == "/home/u");
+    s.key(wb::Key::Right, {.alt = true});
+    s.same("Alt and the arrow of the end side", d.directory());
+    CHECK(d.directory() == "/home/u/art");
 }
