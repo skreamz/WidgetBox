@@ -56,8 +56,8 @@ void titleInto(std::string& out, const Strings& strings, int year, int month) {
                                 {{"month", detail::monthName(dateNames(), month, false)}, {"year", number.text()}});
 }
 
-// The previous or next month button: a chevron pointing out of the header, flat (typeName "CalendarButton"), that leaves
-// focus where it is when clicked.
+// The previous or next month button: a chevron pointing out of the header, flat (typeName "CalendarButton"),
+// that leaves focus where it is when clicked.
 class CalendarButton final : public detail::NamedButton {
 public:
     explicit CalendarButton(bool next)

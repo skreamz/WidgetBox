@@ -308,6 +308,7 @@ Everything that WidgetBox lays out, unless the list below names it. In a right-t
 | `left` and `right` in a margin, in padding and in a theme's `padding` | `left` is the side where the layout starts, so the right one |
 | `DockSide::Left` and `DockSide::Right` | before and after: `Left` is the right side |
 | `Placement::Left`, `SlideFrom::Left`, `Edge::Left`, `NavDirection::Left`, a swipe to the left | the left side of the screen |
+| The anchor and the offset of a child of a `Canvas` | the same as before, or reflected in a canvas with `setMirrored(true)` |
 | Positions, `bounds()`, pointer events, the safe area, `ToastPlacement::inset` | the screen's own, from its left |
 
 So an indent needs no change. This one is at the right in a right-to-left layout:
@@ -381,7 +382,7 @@ private:
 
 - **Text turns by itself inside its box.** `drawText` with `Align::Start` starts at the right, so reflect the box and leave the alignment alone. `drawTextAt` with `Start` puts the text's right end at the point.
 - **Padding:** take the box inside it with `mirrored(bounds().inset(style().padding))`.
-- **Children** that your own `arrange` places need `mirrored` as well.
+- **Children** that your own `arrange(r)` places need `mirrored` as well. Call `Widget::arrange(r)` first: `mirrored` reflects inside `bounds()`, which are the old ones until then.
 - **Arrow keys** that you handle yourself: ask `layoutDirection()`, and let Left mean "next" when it is `RightToLeft`.
 - **A chart with a time axis** sets `LeftToRight` on itself, so its labels stay where they belong.
 

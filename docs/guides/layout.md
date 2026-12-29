@@ -12,8 +12,9 @@ editor's own scrolling is in the [TextEdit guide](text-edit.md), section 5.
 Sizes are layout units, the units of `Widget::bounds()`.
 
 In a right-to-left layout ([languages guide](languages.md#9-right-to-left-layout)) everything here
-is reflected: where this guide says left it is the right side, and the other way round, and sideways
-offsets count from the right.
+but the places in a `Canvas` is reflected: where this guide says left it is the right side, and the
+other way round, and sideways offsets count from the right. A `Canvas` keeps its children's places
+unless you call `setMirrored(true)`.
 
 ## Revealing
 

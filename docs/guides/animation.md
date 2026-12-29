@@ -257,7 +257,7 @@ damage.onClick([&] { health.setValue(health.value() - 17); });
 
 - **A hit** (a decrease): the fill eases to the value over `fillSeconds` (default 0.15); the trailing **lag** bar holds at the higher of its value and the fill's until `fillSeconds + lagDelay` (0.4) after the latest hit, then eases down over `lagSeconds` (0.5). Every hit restarts that hold, so frequent hits keep the lag held at its highest until they stop: what a burst took shows as one block.
 - **A heal** (an increase): the trailing **gain** bar jumps to the value; the fill holds for `lagDelay`, then eases up over `lagSeconds`. Only hits restart a hold: regeneration (a heal every frame while the fill already heads up) keeps the fill moving on its curve, and a heal while the fill still drains keeps the drain's pace.
-- `setTiming(fill, lagDelay, lag)`, `setEasing(e)` (default `OutCubic`; an overshooting easing such as `OutBack` may push the fill past the trailing bar for a few frames) and `setFillFrom(edge)` (default `Left`; `Top` and `Bottom` fill vertically). `displayedValue()` and `trailingValue()` read the bars.
+- `setTiming(fill, lagDelay, lag)`, `setEasing(e)` (default `OutCubic`; an overshooting easing such as `OutBack` may push the fill past the trailing bar for a few frames) and `setFillFrom(edge)` (by default the side where the layout starts: `Left`, or `Right` in a right-to-left layout; `Top` and `Bottom` fill vertically). `displayedValue()` and `trailingValue()` read the bars.
 - Theme parts `fill`, `lag` and `gain` over the widget's own background (the track); built-in rules: track `$border`, fill `$primary`, lag `$warning`, gain `$success`, radius 3.
 
 **Counter** counts to each new value: a score, a coin total, a percentage, a timer.

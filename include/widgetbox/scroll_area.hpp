@@ -356,8 +356,9 @@ protected:
     /// The overscroll stretch (Overscroll::Stretch while overscroll() is not {0, 0}).
     std::optional<Affine2> childrenPaintTransform() const override;
     /// The offset the content is placed at: scrollOffset(), plus overscroll() under
-    /// Overscroll::Bounce, less the pull-to-refresh room's height on y. A subclass that places its content (translatesOnScroll() false) and
-    /// maps points through the offset reads this.
+    /// Overscroll::Bounce, less the pull-to-refresh room's height on y. Its x counts from the right in a
+    /// right-to-left layout, so a subclass that places its content (translatesOnScroll() false) or maps
+    /// points to it takes the place from contentBox(), which is right in both.
     Vec2 placementOffset() const;
     /// Where the content stands now, in window layout units, contentSize() large: the content viewport
     /// (contentViewport) moved by placementOffset(), overscroll and the pull-to-refresh room included.
