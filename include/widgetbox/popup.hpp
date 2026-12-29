@@ -19,8 +19,10 @@ namespace detail {
 class Overlay;
 }
 
-/// Which side of its anchor a popup opens on.
-enum class Placement { Below, Above, Right, Left };
+/// Which side of its anchor a popup opens on. Right and Left are the screen's. Start and End are the
+/// sides where the anchor's layout starts and ends (Widget::layoutDirection): left and right, or right
+/// and left in a right-to-left layout.
+enum class Placement { Below, Above, Right, Left, Start, End };
 
 /// A Panel that floats in its window's overlay layer (Window::overlay()), placed next to an
 /// anchor widget of the same window. It starts hidden; open() shows it. Always show it with
@@ -32,13 +34,16 @@ enum class Placement { Below, Above, Right, Left };
 /// not fit below and there is more room above, it flips to Above (and Above flips to Below the
 /// same way). The height is clamped to the room on the chosen side, and the popup is clamped
 /// into the overlay rect (Window::contentRect()). Right and Left are the same with the axes
-/// swapped. align() positions it along the anchor's edge: Start (left or top edges line up),
-/// Center or End; Fill behaves as Start. A popup never leaves its window.
+/// swapped, and Start and End are one or the other. align() positions it along the anchor's edge:
+/// Start (the top edges line up, or the edges where the layout starts: the left ones), Center or
+/// End; Fill behaves as Start. A popup never leaves its window. Where the layout starts and ends goes
+/// by the anchor's Widget::layoutDirection(), not by one set on the popup, which turns its content only.
 ///
-/// Opening at a point: openAt() puts the popup's top-left at a point (window layout units)
-/// instead of next to the anchor. When it does not fit to the right of (below) the point and there
-/// is more room on the other side, it flips so its right (bottom) edge is at the point; then it is
-/// clamped into the overlay rect. The point stays fixed while the popup is open, even when the
+/// Opening at a point: openAt() puts the popup's top-left at a point (window layout units) instead
+/// of next to the anchor. When it does not fit to the right of (below) the point and there is more
+/// room on the other side, it flips so its right (bottom) edge is at the point; then it is clamped
+/// into the overlay rect. In a right-to-left layout it is the same with left and right exchanged:
+/// its top-right is at the point. The point stays fixed while the popup is open, even when the
 /// anchor moves; the anchor still supplies the theme, focus return and auto-close. gap(), align()
 /// and matchAnchorWidth() do not apply there.
 ///
@@ -107,9 +112,9 @@ public:
     /// - the anchor is the popup or inside it, or inside another popup anchored (in turn) inside
     ///   this one, since the theme lookup would never end.
     Popup& open(Widget& anchor, Placement p = Placement::Below);
-    /// Like open(), with the same refusals and throws, but places the popup's top-left at
-    /// `windowPoint` (window layout units), flipping and clamping as described above. A later
-    /// open() goes back to placing the popup next to its anchor.
+    /// Like open(), with the same refusals and throws, but places the popup's top-left (right to
+    /// left its top-right) at `windowPoint` (window layout units), flipping and clamping as
+    /// described above. A later open() goes back to placing the popup next to its anchor.
     Popup& openAt(Widget& anchor, Vec2 windowPoint);
     /// Like open(), with the same refusals, throws, raise, auto-close (when the anchor's
     /// visibleBounds() is empty), flip and clamp, but placed against `windowRect` (window layout
@@ -153,8 +158,8 @@ public:
     /// When true, the popup is exactly as wide as its anchor (still clamped into the window).
     Popup& setMatchAnchorWidth(bool m);
     bool matchAnchorWidth() const { return matchAnchorWidth_; }
-    /// The placement asked for by the last open() or openNear() (before any flip). openAt() leaves
-    /// it as it was.
+    /// The placement asked for by the last open() or openNear() (before any flip; Start and End as
+    /// they are). openAt() leaves it as it was.
     Placement placement() const { return placement_; }
 
     /// Makes this popup part of `owner`'s chain (null clears). Throws std::logic_error when

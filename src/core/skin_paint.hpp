@@ -4,6 +4,7 @@
 #include <optional>
 #include <utility>
 
+#include "mirror.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/skin.hpp"
@@ -132,6 +133,17 @@ void paintMark(Painter& p, const Widget& w, PartSlot slot, Rect markBox, const S
 template <class Shape>
 void paintMark(Painter& p, const Widget& w, PartSlot slot, Rect markBox, const Style& s, Shape&& shape) {
     paintMark(p, w, slot, markBox, s, MarkShown{}, shape);
+}
+
+// paintMark for an arrow that points to the layout's end. `markBox` is where it goes on the screen;
+// shape() draws it there pointing right, as an image does. Both are turned round for a widget laid out
+// right to left.
+template <class Shape>
+void paintEndArrow(Painter& p, const Widget& w, PartSlot slot, Rect markBox, const Style& s, Shape&& shape) {
+    const bool turn = rtl(w);
+    if (turn) p.pushTransform({-1, 0, 0, 1, 2 * markBox.x + markBox.w, 0});
+    paintMark(p, w, slot, markBox, s, shape);
+    if (turn) p.popTransform();
 }
 
 // Draws the part's skin over `box` (with the cross-fade, tinted by s.skinTint, sampled with

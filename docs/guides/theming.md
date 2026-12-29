@@ -101,7 +101,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `Separator` | none | |
 | `Tooltip`, `Popup` (a rich tooltip's text is a Label child styled by `Label.tooltip-text`) | none | |
 | `Menu` (a popup: the raised box around the items) | none | |
-| `MenuItem` (a command, action or submenu row of a Menu) | `check` (the tick or radio dot), `shortcut` (the right-aligned shortcut text), `arrow` (the submenu arrow) | hover, focus, disabled. The mnemonic underline uses the item's foreground |
+| `MenuItem` (a command, action or submenu row of a Menu) | `check` (the tick or radio dot), `shortcut` (the shortcut text, at the end side), `arrow` (the submenu arrow) | hover, focus, disabled. The mnemonic underline uses the item's foreground |
 | `MenuBar` | none | |
 | `MenuBarItem` (a title of the bar) | none | hover, focus, checked (its menu is open) |
 | `Toolbar` | none | |

@@ -60,7 +60,7 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `NumberField` | `fill` | box with span | box: the field; span: the value's fraction |
 | `ValueBar` | `""` | box | the track |
 | `ValueBar` | `fill`, `lag`, `gain` | box with span | box: the bar; span: each extent |
-| `MenuItem` | `check`, `arrow` | mark | the tick (or radio dot), the submenu arrow |
+| `MenuItem` | `check`, `arrow` | mark | the tick (or radio dot), the submenu arrow (its image points right; a right-to-left layout turns it round) |
 | `Calendar` | `header`, `weekday`, `day`, `today`, `outside` | box | the header strip, each weekday name's cell, each day's box (its cell inset 1; a day uses one of the last three parts) |
 | `TimeField` | `segment` | box | each segment's box (hours, minutes, seconds, AM/PM) |
 | `TabBar` | `""`, `tab`, `indicator`, `insert` | box | the strip, each tab, the current tab's bar, the reorder caret |

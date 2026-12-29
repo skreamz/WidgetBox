@@ -14,6 +14,7 @@
 #include "animation_detail.hpp"
 #include "gesture_arena.hpp"
 #include "icon_paint.hpp"
+#include "mirror.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/context.hpp"
@@ -74,10 +75,11 @@ struct DragHooks {
 
 void DragHooksDeleter::operator()(DragHooks* h) const noexcept { delete h; }
 
-// The drag's preview: the options' icon and label on a raised card, 12 right of and 16 below the
-// pointer, in the window's overlay. Never hit-test visible. Tagged "refused" while nothing
-// accepts the drag. In a preview window (`inWindow`) it fills the window's root instead, tagged
-// "window" for good (outside every window nothing accepts).
+// The drag's preview: the options' icon and label on a raised card, 12 beside the pointer (right of
+// it, or left of it in a right-to-left layout) and 16 below it, in the window's overlay. Never
+// hit-test visible. Tagged "refused" while nothing accepts the drag. In a preview window
+// (`inWindow`) it fills the window's root instead, tagged "window" for good (outside every window
+// nothing accepts).
 class DragPreview final : public Widget {
 public:
     static constexpr float kOffsetX = 12, kOffsetY = 16, kIconGap = 6;
@@ -89,6 +91,18 @@ public:
         if (inWindow_) setTag("window");
     }
     std::string_view typeName() const override { return "DragPreview"; }
+
+    // Laid out as the drag's source is; without one, as the Context is.
+    void layOutAs(const Widget* source) {
+        std::optional<LayoutDirection> d;
+        if (const Context* c = context(); c && source && source->layoutDirection() != c->layoutDirection())
+            d = source->layoutDirection();
+        setLayoutDirection(d);
+    }
+    // Where the left edge of a preview w wide goes for a pointer at x, `unit` to a layout unit.
+    static float besidePointer(float x, float w, bool turn, float unit = 1) {
+        return turn ? x - (kOffsetX + w) * unit : x + kOffsetX * unit;
+    }
 
     void follow(Vec2 pointer) {
         if (pointer.x == pointer_.x && pointer.y == pointer_.y) return;
@@ -111,21 +125,22 @@ public:
     // In a preview window the root gives it the whole window.
     void arrange(Rect r) override {
         if (inWindow_) Widget::arrange(r);
-        else Widget::arrange({pointer_.x + kOffsetX, pointer_.y + kOffsetY, r.w, r.h});
+        else Widget::arrange({besidePointer(pointer_.x, r.w, rtl(*this)), pointer_.y + kOffsetY, r.w, r.h});
     }
 
 protected:
     void paintContent(Painter& p) override {
         const Style& s = style();
-        Rect in = bounds().inset(s.padding);
+        Rect in = bounds().inset(s.padding);  // left to right, and each part turned as it is drawn
+        const auto turned = [&, turn = rtl(*this)](Rect r) { return mirrorIf(turn, bounds(), r); };
         if (icon_) {
             const Rect dst{in.x, in.y + (in.h - icon_->size.h) * 0.5f, icon_->size.w, icon_->size.h};
-            paintIcon(p, *this, *icon_, dst, s.foreground);
+            paintIcon(p, *this, *icon_, turned(dst), s.foreground);
             const float used = icon_->size.w + kIconGap;
             in.x += used;
             in.w = std::max(0.f, in.w - used);
         }
-        if (!text_.empty()) paintText(p, *this, text_, in, s.foreground, {});
+        if (!text_.empty()) paintText(p, *this, text_, turned(in), s.foreground, {});
     }
 
 private:
@@ -576,6 +591,7 @@ void Context::dragShowPreview(DragSession& s) {
     auto& preview = s.current->overlayPtr_->add<detail::DragPreview>(s.options.label, s.options.icon);
     s.preview = &preview;
     s.previewGone = preview.destroyed.connect([raw = &s] { raw->preview = nullptr; });
+    preview.layOutAs(s.source);
     preview.follow(s.pos);
     preview.setRefused(!s.target);
 }
@@ -601,7 +617,13 @@ void Context::dragPlaceGhost(DragSession& s) {
     // where dragLocate found no other window), with window positions, on a platform that can
     // show and move one.
     std::optional<Vec2> at;
-    float k = 1;
+    // The preview window's size in layout units: the options', else the overlay preview's measured size.
+    const auto layoutSize = [&s] {
+        constexpr float kAny = std::numeric_limits<float>::infinity();
+        if (s.options.previewSize) return *s.options.previewSize;
+        if (s.ghost) return s.ghost->layoutSize();
+        return s.preview ? s.preview->measure({kAny, kAny}) : Size{0, 0};
+    };
     if (!s.sticky && !s.fromOs && !s.ghostFailed && s.placed && platform_ &&
         (!s.options.label.empty() || s.options.icon)) {
         const Size ls = s.current->layoutSize();
@@ -611,8 +633,9 @@ void Context::dragPlaceGhost(DragSession& s) {
             if (caps.previewWindows && caps.moveWindows && multipleWindows(*platform_))
                 if (const auto pl = placementOf(*platform_, s.current->id(), userScale())) {
                     const Vec2 d = pl->toDesktop(s.pos);
-                    k = pl->k;
-                    at = Vec2{d.x + detail::DragPreview::kOffsetX * k, d.y + detail::DragPreview::kOffsetY * k};
+                    const bool turn = s.source ? detail::rtl(*s.source) : layoutDirection_ == LayoutDirection::RightToLeft;
+                    at = Vec2{detail::DragPreview::besidePointer(d.x, turn ? layoutSize().w : 0, turn, pl->k),
+                              d.y + detail::DragPreview::kOffsetY * pl->k};
                 }
         }
     }
@@ -630,10 +653,7 @@ void Context::dragPlaceGhost(DragSession& s) {
         }
         return;
     }
-    // The window's size: the options', else the overlay preview's measured size.
-    Size size{0, 0};
-    if (s.options.previewSize) size = *s.options.previewSize;
-    else if (s.preview) size = s.preview->measure({std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()});
+    Size size = layoutSize();
     size = {size.w * userScale(), size.h * userScale()};
     if (!std::isfinite(size.w) || !std::isfinite(size.h) || !(size.w > 0) || !(size.h > 0)) return;
     Window* g = nullptr;
@@ -656,6 +676,7 @@ void Context::dragPlaceGhost(DragSession& s) {
     auto& pv = g->root().add<detail::DragPreview>(s.options.label, s.options.icon, true);
     s.ghostPreview = &pv;
     s.ghostPreviewGone = pv.destroyed.connect([raw = &s] { raw->ghostPreview = nullptr; });
+    pv.layOutAs(s.source);
     // The overlay preview gives way to the window.
     if (detail::DragPreview* old = std::exchange(s.preview, nullptr)) {
         s.previewGone.disconnect();
@@ -739,6 +760,7 @@ void Context::dragRetarget(DragSpot spot, Modifiers mods) {
         }
     }
     if (s->preview) {
+        s->preview->layOutAs(s->source);
         s->preview->follow(pos);
         s->preview->setRefused(!s->target);
     }

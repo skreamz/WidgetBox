@@ -12,6 +12,7 @@
 
 #include "icon_paint.hpp"
 #include "menu_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -283,7 +284,9 @@ bool MenuItem::performAccessibilityAction(AccessAction action, const AccessArgs&
 
 void MenuItem::paintContent(Painter& p) {
     const Style& st = style();
+    // The columns are worked out left to right, and each part's box is turned as it is drawn.
     const Rect c = bounds().inset(st.padding);
+    const auto turned = [&, turn = detail::rtl(*this)](Rect r) { return detail::mirrorIf(turn, bounds(), r); };
     const float cy = c.y + c.h * 0.5f;
     const Menu* m = menu();
     float x = c.x;
@@ -293,7 +296,7 @@ void MenuItem::paintContent(Painter& p) {
         // state fades it in or out.
         const Style& cs = partStyle(0);
         const Color col = cs.foreground;
-        const float cx = x + kCheckWidth * 0.5f;
+        const float cx = turned({x, c.y, kCheckWidth, c.h}).x + kCheckWidth * 0.5f;
         const detail::MarkShown shown{.from = detail::SkinClocks::transitionFrom(*this).has(WidgetState::Checked),
                                       .to = state().has(WidgetState::Checked)};
         if (radio_) {
@@ -308,7 +311,7 @@ void MenuItem::paintContent(Painter& p) {
     x += kCheckWidth;
     if (m && m->hasIcons()) {
         if (icon_ && icon_->texture != TextureId::Invalid) {
-            const Rect dst{x, cy - kIconWidth * 0.5f, kIconWidth, kIconWidth};
+            const Rect dst = turned({x, cy - kIconWidth * 0.5f, kIconWidth, kIconWidth});
             detail::paintIcon(p, *this, *icon_, dst, st.foreground);
         }
         x += kIconWidth + kIconGap;
@@ -317,19 +320,19 @@ void MenuItem::paintContent(Painter& p) {
     float labelRight = right;
     if (const std::string sc = shortcutText(); !sc.empty()) {
         const float w = detail::measureText(*this, sc, {}).w;
-        detail::paintText(p, *this, sc, {right - w, c.y, w, c.h}, partStyle(1).foreground, {});
+        detail::paintText(p, *this, sc, turned({right - w, c.y, w, c.h}), partStyle(1).foreground, {});
         labelRight = right - w - kShortcutGap;
     }
-    const Rect label{x, c.y, std::max(0.f, labelRight - x), c.h};
+    const Rect label = turned({x, c.y, std::max(0.f, labelRight - x), c.h});
     detail::paintText(p, *this, text_, label, st.foreground, {});
     if (m && m->mnemonicsShown() && mnemonicAt_ != std::string::npos)
         detail::paintMnemonicLine(p, *this, text_, mnemonicAt_, label, st.foreground);
     if (submenu_) {
-        const float ax = right + kArrowWidth * 0.5f;
+        const float ax = turned({right, c.y, kArrowWidth, c.h}).x + kArrowWidth * 0.5f;
         const Vec2 pts[] = {{ax - 2, cy - 4}, {ax + 2, cy}, {ax - 2, cy + 4}};
         const Style& as = partStyle(2);
-        detail::paintMark(p, *this, 3, detail::markBox({ax - 2, cy - 4, 4, 8}), as,
-                          [&] { p.strokePolyline(pts, 1.5f, as.foreground); });
+        detail::paintEndArrow(p, *this, 3, detail::markBox({ax - 2, cy - 4, 4, 8}), as,
+                              [&] { p.strokePolyline(pts, 1.5f, as.foreground); });
     }
 }
 
@@ -426,7 +429,7 @@ void Menu::clear() {
 
 Menu& Menu::showBelow(Widget& anchor, bool fromKeyboard) {
     const Rect r = anchor.mapRectToWindow(anchor.bounds());  // the drawn box
-    show(anchor, std::nullopt, Placement::Below, {r.x, r.y + r.h},
+    show(anchor, std::nullopt, Placement::Below, {detail::rtl(anchor) ? r.x + r.w : r.x, r.y + r.h},
          fromKeyboard ? FocusOnOpen::FirstItem : FocusOnOpen::Self, fromKeyboard);
     return *this;
 }
@@ -629,7 +632,7 @@ void Menu::openSubmenu(MenuItem& it, FocusOnOpen focus, bool fromKeyboard) {
     if (Context* c = context()) guard.emplace(*c);
     closeOtherSubmenus(&it);  // another item's open submenu closes first
     const Rect r = it.bounds();
-    sub->show(it, std::nullopt, Placement::Right, {r.x + r.w, r.y}, focus, fromKeyboard);
+    sub->show(it, std::nullopt, Placement::End, {detail::rtl(it) ? r.x : r.x + r.w, r.y}, focus, fromKeyboard);
 }
 
 void Menu::hoverItem(MenuItem& it) {
@@ -755,15 +758,17 @@ bool Menu::handleEvent(const Event& e) {
     }
     if (!isOpen()) return Popup::handleEvent(e);
     MenuItem* cur = focusedItem();
-    // Left, Right and activation, shared by the keys and the D-pad.
-    auto left = [&] {
+    // Towards the start, towards the end (where submenus open) and activation, shared by the keys and
+    // the D-pad. navigateOut tells the way the key points.
+    const bool turn = detail::rtl(*this);
+    auto toStart = [&] {
         if (dynamic_cast<Menu*>(owner())) close();  // back to the parent item
-        else navigateOut.emit(NavDirection::Left);
+        else navigateOut.emit(turn ? NavDirection::Right : NavDirection::Left);
         return true;
     };
-    auto right = [&] {
+    auto toEnd = [&] {
         if (cur && cur->submenu_) openSubmenu(*cur, FocusOnOpen::FirstItem, true);
-        else chainRoot()->navigateOut.emit(NavDirection::Right);
+        else chainRoot()->navigateOut.emit(turn ? NavDirection::Left : NavDirection::Right);
         return true;
     };
     auto enter = [&](bool repeat) {
@@ -772,9 +777,9 @@ bool Menu::handleEvent(const Event& e) {
     };
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
         if (!g->down) return false;
-        switch (g->button) {
-        case GamepadButton::DPadLeft: return left();
-        case GamepadButton::DPadRight: return right();
+        switch (detail::sided(g->button, turn)) {
+        case GamepadButton::DPadLeft: return toStart();
+        case GamepadButton::DPadRight: return toEnd();
         case GamepadButton::A: return enter(g->repeat);
         // The Menu itself has focus (an item handles these itself).
         case GamepadButton::DPadDown: navigate(nullptr, 1, 0, 0); return true;
@@ -784,9 +789,9 @@ bool Menu::handleEvent(const Event& e) {
     }
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down) return false;
-    switch (k->key) {
-    case Key::Left: return left();
-    case Key::Right: return right();
+    switch (detail::sided(k->key, turn)) {
+    case Key::Left: return toStart();
+    case Key::Right: return toEnd();
     case Key::Enter:
     case Key::Space: return enter(k->repeat);
     case Key::Tab:

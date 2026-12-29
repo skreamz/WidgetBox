@@ -13,6 +13,7 @@
 #include "access_tree_builder.hpp"
 #include "animation_detail.hpp"
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "overlay.hpp"
 #include "popup_focus.hpp"
 #include "tree_detail.hpp"
@@ -128,7 +129,7 @@ protected:
     }
     void paintContent(Painter& p) override {
         if (childMode_) return;
-        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground,
+        paintText(p, *this, text_, paddedBox(*this, style().padding), style().foreground,
                   multiLineOptions(style(), options(wrapWidth_)), Align::Start, bounds());
     }
 
@@ -389,15 +390,26 @@ void Popup::place(Rect area) {
         return;
     }
     // The anchor's drawn box (its bounds through its render transforms): popups are not its
-    // children, so they are not transformed with it.
-    const Rect a = nearRect_ ? *nearRect_ : anchor_->mapRectToWindow(anchor_->bounds());
+    // children, so they are not transformed with it. The place is worked out left to right: for an
+    // anchor laid out right to left everything is reflected in the overlay, and the result back.
+    const bool turn = detail::rtl(*anchor_);
+    const Rect a =
+        detail::mirrorIf(turn, area, nearRect_ ? *nearRect_ : anchor_->mapRectToWindow(anchor_->bounds()));
     std::optional<float> fixedWidth;
     if (matchAnchorWidth_) fixedWidth = a.w;
     Size size = detail::preferredSize(*this, {area.w, area.h}, fixedWidth);
 
     // Main axis: the direction the popup opens in. Cross axis: along the anchor's edge.
     const bool vertical = placement_ == Placement::Below || placement_ == Placement::Above;
-    bool forward = placement_ == Placement::Below || placement_ == Placement::Right;
+    bool forward = false;
+    switch (placement_) {
+    case Placement::Below:
+    case Placement::End: forward = true; break;
+    case Placement::Above:
+    case Placement::Start: break;
+    case Placement::Right: forward = !turn; break;
+    case Placement::Left: forward = turn; break;
+    }
     const float aMain = vertical ? a.y : a.x, aMainLen = vertical ? a.h : a.w;
     const float aCross = vertical ? a.x : a.y, aCrossLen = vertical ? a.w : a.h;
     const float areaMain = vertical ? area.y : area.x, areaMainLen = vertical ? area.h : area.w;
@@ -422,7 +434,9 @@ void Popup::place(Rect area) {
     else if (align_ == Align::End) crossPos = aCross + aCrossLen - crossLen;
     crossPos = std::clamp(crossPos, areaCross, std::max(areaCross, areaCross + areaCrossLen - crossLen));
 
-    arrange(vertical ? Rect{crossPos, mainPos, crossLen, mainLen} : Rect{mainPos, crossPos, mainLen, crossLen});
+    arrange(detail::mirrorIf(turn, area,
+                             vertical ? Rect{crossPos, mainPos, crossLen, mainLen}
+                                      : Rect{mainPos, crossPos, mainLen, crossLen}));
 }
 
 void Popup::placeAtPoint(Rect area) {
@@ -437,9 +451,11 @@ void Popup::placeAtPoint(Rect area) {
         pos = std::clamp(pos, lo, std::max(lo, lo + len - extent));
         return std::pair{pos, extent};
     };
-    const auto [x, w] = axis(point_->x, size.w, area.x, area.w);
+    // Left to right, as in place().
+    const bool turn = detail::rtl(*anchor_);
+    const auto [x, w] = axis(detail::mirrorIf(turn, area, {point_->x, 0, 0, 0}).x, size.w, area.x, area.w);
     const auto [y, h] = axis(point_->y, size.h, area.y, area.h);
-    arrange({x, y, w, h});
+    arrange(detail::mirrorIf(turn, area, {x, y, w, h}));
 }
 
 // Window's tooltip.

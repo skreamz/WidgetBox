@@ -70,8 +70,6 @@ struct NotYet {
     int task;
 };
 constexpr NotYet kNotYet[] = {
-    {"Menu", 5},         {"MenuBar", 5},      {"MenuBarItem", 5},  {"MenuItem", 5},
-    {"Popup", 5},
     {"ComboBox", 6},     {"DragLabel", 6},    {"Dropdown", 6},     {"NumberField", 6},
     {"TextField", 6},
     {"TextEdit", 7},     {"TextFindBar", 7},
@@ -753,4 +751,128 @@ MIRROR_CASE(ranges, "sliders and bars", "Slider", "ProgressBar", "ValueBar", "Co
     s.frame(2);
     health.setValue(0.9f);
     s.check("a gain");
+}
+
+// --- popups and menus ---
+
+MIRROR_CASE(popups, "popups on each side, at a point and as tooltips", "Popup") {
+    const wb::StylePatch uneven{.padding = wb::Insets{18, 4, 6, 4}};
+    auto& canvas = s.col.add<wb::Canvas>().setMirrored(true);
+    canvas.layout().stretch = 1;
+    auto& anchor = box(canvas, 90, 30);
+    anchor.layout().offsets = {200, 180, 0, 0};
+    auto& p = s.win.overlay().add<wb::Popup>();
+    p.setStylePatch(uneven);
+    box(p, 120, 20);
+    box(p, 40, 20);
+    for (const wb::Placement side : {wb::Placement::Below, wb::Placement::Above, wb::Placement::Start, wb::Placement::End})
+        for (const wb::Align a : {wb::Align::Start, wb::Align::Center, wb::Align::End}) {
+            p.setAlign(a).open(anchor, side);
+            s.check("side " + std::to_string(static_cast<int>(side)) + ", align " + std::to_string(static_cast<int>(a)));
+        }
+    anchor.layout().offsets = {560, 440, 0, 0};
+    anchor.invalidateLayout();
+    p.setAlign(wb::Align::Start).open(anchor, wb::Placement::End);
+    s.check("without room at the end");
+    p.openAt(anchor, {s.rtl() ? 540.f : 100.f, 50});
+    s.check("at a point");
+    int closed = 0;
+    p.onClosed([&closed] { ++closed; });
+    const auto state = [&] { return std::to_string(closed) + (p.isOpen() ? " open" : " closed"); };
+    s.probeNothing("inside", {{110, 60}}, state);
+    s.press({90, 60});  // just beside it
+    s.same("after a press outside", state());
+    anchor.setTooltip("a tooltip");
+    s.win.showTooltip(anchor);
+    s.win.overlay().children().back()->setStylePatch(uneven);
+    s.check("a tooltip");
+    anchor.setTooltip(wb::RichText::parse("a [color=#f00]rich[/color] one"));
+    s.win.showTooltip(anchor);
+    s.check("a rich tooltip");
+}
+
+MIRROR_CASE(menus, "a menu bar, its menus and a context menu", "MenuBar", "MenuBarItem", "Menu", "MenuItem") {
+    // A mnemonic is the middle letter: the line under another one is no reflection, as its letter is none.
+    auto& bar = s.col.add<wb::MenuBar>();
+    const wb::StylePatch uneven{.padding = wb::Insets{14, 4, 6, 4}};
+    bar.setStylePatch(uneven);
+    std::string log;
+    const auto run = [&log](std::string what) { return [&log, what] { log += what + " "; }; };
+    auto& commands = s.ctx.commands();
+    auto& grid = commands.add("grid", "Gr&ids", wb::Shortcut{.key = wb::Key::G, .ctrl = true});
+    grid.setCheckable(true).setChecked(true).setIcon(wb::Icon{.texture = wb::TextureId{5}, .size = {16, 16}});
+    grid.onTriggered(run("grid"));
+    auto& large = commands.add("large", "Large");
+    auto& small = commands.add("small", "Small");
+    for (wb::Command* c : {&large, &small}) c->setCheckable(true).setGroup("size");
+    large.setChecked(true);
+    auto& file = bar.addMenu("Fi&les");
+    file.addAction("New", run("new"), wb::Shortcut{.key = wb::Key::N, .ctrl = true, .shift = true});
+    auto& more = file.addSubmenu("Ot&her");
+    file.addSeparator();
+    // The tick keeps its shape, which is not quite even: a picture for it shows where it stands.
+    wb::NineSlice tick;
+    tick.texture = wb::TextureId{8};
+    tick.textureSize = {8, 8};
+    file.addCommand(grid).setSkin("check", {}, wb::PartSkin{.mark = tick});
+    more.addCommand(large);
+    more.addCommand(small);
+    auto& deep = more.addSubmenu("Deeper");
+    deep.addAction("Deep", run("deep"));
+    auto& edit = bar.addMenu("Ed&its");
+    edit.addAction("Undo", run("undo"));
+    s.frame();
+    for (const auto& c : bar.children()) c->setStylePatch(uneven);
+    const auto patch = [&](wb::Menu& m) {
+        m.setStylePatch(uneven);
+        for (const auto& c : m.children()[0]->children())
+            if (c->typeName() == "MenuItem") c->setStylePatch(uneven);
+    };
+    for (wb::Menu* m : {&file, &more, &deep, &edit}) patch(*m);
+    const auto state = [&] {
+        std::string out = log;
+        for (const auto& [name, m] : {std::pair<std::string, wb::Menu*>{"file", &file}, {"more", &more}, {"deep", &deep},
+                                      {"edit", &edit}})
+            if (m->isOpen()) out += name + " ";
+        if (const wb::Widget* f = s.win.focusedWidget()) out += "at " + std::to_string(f->bounds().y);
+        return out;
+    };
+    s.check("closed");
+    s.press({30, 12});
+    s.check("the first menu");
+    s.press({30, 12});
+    s.same("closed again", state());
+    s.key(wb::Key::F10);
+    s.check("the bar has the keyboard");
+    s.key(wb::Key::Right);
+    s.same("the next title", state());
+    s.key(wb::Key::Left);
+    for (const wb::Key k : {wb::Key::Down, wb::Key::Down, wb::Key::Right, wb::Key::End, wb::Key::Right}) {
+        s.key(k);
+        s.same("after a key", state());
+    }
+    REQUIRE(deep.isOpen());
+    s.check("three deep");
+    s.key(wb::Key::Left);
+    s.same("back", state());
+    s.key(wb::Key::Up);
+    s.key(wb::Key::Right);  // a leaf: the next menu of the bar
+    s.check("the next menu");
+    s.pad(wb::GamepadButton::DPadLeft);
+    s.same("the D-pad", state());
+    s.key(wb::Key::Escape);
+    s.key(wb::Key::Escape);
+    s.probe("the titles", {{30, 12}, {100, 12}}, state);
+    s.key(wb::Key::Escape);
+    s.key(wb::Key::Escape);
+    auto& context = s.win.overlay().add<wb::Menu>();
+    context.addAction("Copy", run("copy"));
+    context.addSubmenu("Paste as").addAction("Text", run("text"));
+    s.win.root().setContextMenu(&context);
+    s.press({200, 300}, 2);
+    s.check("a context menu");
+    s.press({210, 312});
+    s.same("its first item", state());
+    s.press({620, 460}, 2);
+    s.check("a context menu without room");
 }

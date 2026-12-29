@@ -39,21 +39,21 @@
 ///   session has ended (so dragActive() is false there). A destroyed target is forgotten (no leave);
 ///   a destroyed source reads as null in DragEvent::source.
 /// - Feedback. A DragPreview (an overlay child, typeName "DragPreview", never hit-test visible)
-///   shows the options' icon and label 12 right of and 16 below the pointer, tagged "refused"
-///   while nothing accepts. With neither a label nor an icon there is no preview (only the
-///   cursor). A mouse or pen drag shows Cursor::Arrow over a target and
-///   Cursor::NotAllowed elsewhere; at the end the hovered widget's cursor returns.
-///   Outside every window (window positions known for the window reporting the pointer, the
-///   point outside its area and outside every other window: PlatformBackend::windowAt) on a
-///   platform with multiple windows, PlatformCapabilities::previewWindows and moveWindows, the
+///   shows the options' icon and label 12 right of and 16 below the pointer (12 left of it when the
+///   source is laid out right to left), tagged "refused" while nothing accepts. With neither a
+///   label nor an icon there is no preview (only the cursor). A mouse or pen drag shows
+///   Cursor::Arrow over a target and Cursor::NotAllowed elsewhere; at the end the hovered widget's
+///   cursor returns. Outside every window (window positions known for the window reporting the
+///   pointer, the point outside its area and outside every other window: PlatformBackend::windowAt)
+///   on a platform with multiple windows, PlatformCapabilities::previewWindows and moveWindows, the
 ///   preview leaves the overlay for a WindowKind::Preview window of DragOptions::previewSize
-///   (layout units, times Context::userScale; default: the overlay preview's measured size),
-///   whose top-left is the pointer's desktop point plus 12 right and 16 down in that window's
-///   desktop units, moved with PlatformBackend::moveWindow on each Move (its answer is not
-///   read: a false one does not hide the window). Its DragPreview fills the window and is
-///   tagged "window" (never "refused": outside every window nothing accepts). Re-entering a
-///   window destroys it and the overlay preview returns; so does the drag's end (also through
-///   ~Context, which makes no platform call). A Preview window that fails to be created (a
+///   (layout units, times Context::userScale; default: the overlay preview's measured size), whose
+///   top-left is the pointer's desktop point plus 12 right and 16 down in that window's desktop
+///   units (right to left its top-right, 12 left), moved with PlatformBackend::moveWindow on each
+///   Move (its answer is not read: a false one does not hide the window). Its DragPreview fills the
+///   window and is tagged "window" (never "refused": outside every window nothing accepts).
+///   Re-entering a window destroys it and the overlay preview returns; so does the drag's end (also
+///   through ~Context, which makes no platform call). A Preview window that fails to be created (a
 ///   throwing createWindow) means no OS preview for the rest of that drag (a throwing
 ///   capabilities() or moveWindow reads as unsupported); one left on a platform without these
 ///   capabilities by Context::setPlatform is destroyed. Sticky and OS drags never show one.

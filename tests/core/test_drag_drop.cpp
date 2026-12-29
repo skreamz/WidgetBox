@@ -1651,6 +1651,30 @@ TEST_CASE("a drag outside every window shows its preview in a preview window tha
     CHECK(f.results[0].cancelled);
 }
 
+TEST_CASE("right to left the preview window is at the left of the pointer") {
+    GhostWindows f;
+    f.a.setLayoutDirection(wb::LayoutDirection::RightToLeft);  // the source's direction counts
+    f.ctx.setUserScale(2);
+    f.previewSize = wb::Size{60, 40};
+    f.ctx.update(0);
+    f.ptr(A::Down, {100, 60});
+    f.ptr(A::Move, {120, 60});
+    f.ptr(A::Move, {450, 100});
+    REQUIRE(f.plat.previews.size() == 1);
+    const wb::WindowDesc& d = f.plat.createdDescs.back();
+    CHECK(d.size.w == doctest::Approx(120));
+    REQUIRE(d.desktopPos);
+    CHECK(d.desktopPos->x == doctest::Approx(450 - 24 - 120));
+    REQUIRE(ghostWindow(f.ctx) != nullptr);
+    REQUIRE(ghostPreview(*ghostWindow(f.ctx)) != nullptr);
+    CHECK(ghostPreview(*ghostWindow(f.ctx))->layoutDirection() == wb::LayoutDirection::RightToLeft);
+    CHECK(d.desktopPos->y == doctest::Approx(100 + 32));
+    f.ptr(A::Move, {455, 110});
+    REQUIRE(f.plat.moves.size() == 1);
+    CHECK(f.plat.moves[0].second.x == doctest::Approx(455 - 24 - 120));
+    CHECK(f.plat.moves[0].second.y == doctest::Approx(110 + 32));
+}
+
 TEST_CASE("the preview window defaults to the in-window preview's size and scales with the user scale") {
     GhostWindows f;
     f.dragOut({450, 100});
