@@ -33,12 +33,12 @@ class ChatPanel;
 enum class ScreenId { MainMenu, Lobby, Settings, Loading, Hud, Pause, Inventory };
 
 struct GameUiOptions {
-    // The .wbtheme's source, parsed once (the phones: an APK asset or a bundle resource is not
-    // watched), reporting through themeFile.onDiagnostics. Empty, with no themePath, keeps the
-    // default theme (the tests that do not look at styling).
+    // A theme for a Context without wb::App (the program loads its own with App::loadTheme). The
+    // .wbtheme's source, parsed once, reporting through themeFile.onDiagnostics. Empty, with no
+    // themePath, keeps the Context's theme.
     std::string_view themeText{};
     // Instead of themeText: the .wbtheme file a ThemeFile loads with themeFile's options. With
-    // themeFile.watch (the desktop hosts) saving that file reloads the theme.
+    // themeFile.watch saving that file reloads the theme.
     std::string themePath{};
     wb::ThemeFileOptions themeFile{};
     bool tour = false;

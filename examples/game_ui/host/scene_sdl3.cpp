@@ -1,13 +1,15 @@
 #include "host/scene_sdl3.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
+#include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_log.h>
-
-#include <widgetbox/sdl3.hpp>
 
 namespace game::host {
 
@@ -23,7 +25,7 @@ struct SceneUniforms {
 static_assert(sizeof(SceneUniforms) == 160);
 
 // perspectiveVk is Vulkan's clip space (y down). SDL_GPU's normalized device coordinates have y up
-// on every backend (SDL flips Vulkan's viewport itself), so the SDL host flips y back. The image
+// on every backend (SDL flips Vulkan's viewport itself), so this scene flips y back. The image
 // is then upright, and the world's counter-clockwise faces are counter-clockwise on screen.
 Mat4 sdlClip(const Mat4& vkViewProj) {
     Mat4 flip = Mat4::identity();
@@ -66,12 +68,8 @@ SDL_GPUShader* loadShader(SDL_GPUDevice* device, const ShaderFormat& f, const ch
     return s;
 }
 
-bool plainUnorm(SDL_GPUTextureFormat f) {
-    return f == SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM || f == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
-}
-
 // Uploads `bytes` into a new buffer of `usage` through a transfer buffer, on a command buffer of
-// its own (startup only).
+// its own (before the first frame only).
 SDL_GPUBuffer* upload(SDL_GPUDevice* device, SDL_GPUBufferUsageFlags usage, const void* bytes, Uint32 size) {
     SDL_GPUBufferCreateInfo bi{};
     bi.usage = usage;
@@ -109,22 +107,50 @@ SDL_GPUBuffer* upload(SDL_GPUDevice* device, SDL_GPUBufferUsageFlags usage, cons
     return buffer;
 }
 
-}  // namespace
+// The SceneMesh in one vertex and one index buffer, two pipelines (lit vertex colours; the terminal
+// quad sampling the terminal's texture) and the depth buffer, made on one device.
+class SceneSdl3 {
+public:
+    // Everything but the depth buffer: the shaders in the format the device takes (SPIR-V, else
+    // DXIL, else MSL, read from shaders/<name>.<ext>), both pipelines and the uploaded mesh.
+    // Throws std::runtime_error, with the reason logged, when that fails.
+    SceneSdl3(SDL_GPUDevice* device, SceneView& view) : device_(device), view_(view) {
+        if (build()) return;
+        release();
+        throw std::runtime_error("the scene could not be created");
+    }
+    ~SceneSdl3() { release(); }
+    SceneSdl3(const SceneSdl3&) = delete;
+    SceneSdl3& operator=(const SceneSdl3&) = delete;
 
-std::unique_ptr<SceneRendererSdl3> SceneRendererSdl3::create(SDL_GPUDevice* device, SDL_GPUTextureFormat swapFormat,
-                                                             const SceneMesh& mesh) {
-    std::unique_ptr<SceneRendererSdl3> r(new SceneRendererSdl3(device));
-    if (!r->build(swapFormat, mesh)) return nullptr;
-    return r;
-}
+    // The depth buffer, made anew when the size changed. Without one (logged) nothing is drawn.
+    void resize(std::uint32_t w, std::uint32_t h);
+    // Clears `scene.color` and draws the world as it is now.
+    void record(const wb::sdl3::SceneFrame& scene);
 
-bool SceneRendererSdl3::build(SDL_GPUTextureFormat swapFormat, const SceneMesh& mesh) {
+private:
+    bool build();
+    void release();
+
+    SDL_GPUDevice* device_;
+    SceneView& view_;
+    SceneFrame frame_;
+    SDL_GPUGraphicsPipeline* lit_ = nullptr;
+    SDL_GPUGraphicsPipeline* textured_ = nullptr;
+    SDL_GPUBuffer* vertices_ = nullptr;
+    SDL_GPUBuffer* indices_ = nullptr;
+    SDL_GPUSampler* sampler_ = nullptr;
+    SDL_GPUTexture* depth_ = nullptr;
+    SDL_GPUTextureFormat depthFormat_ = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    std::uint32_t w_ = 0, h_ = 0;
+};
+
+bool SceneSdl3::build() {
     const std::optional<ShaderFormat> fmt = pickFormat(device_);
     if (!fmt) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game-ui: the device takes no SPIR-V, DXIL or MSL");
         return false;
     }
-    colorFormat_ = plainUnorm(swapFormat) ? swapFormat : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     const SDL_GPUTextureUsageFlags depthUsage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
     if (SDL_GPUTextureSupportsFormat(device_, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D, depthUsage))
         depthFormat_ = SDL_GPU_TEXTUREFORMAT_D32_FLOAT;
@@ -146,7 +172,7 @@ bool SceneRendererSdl3::build(SDL_GPUTextureFormat swapFormat, const SceneMesh& 
         attrs[2] = {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, static_cast<Uint32>(offsetof(SceneVertex, color))};
         attrs[3] = {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, static_cast<Uint32>(offsetof(SceneVertex, uv))};
         SDL_GPUColorTargetDescription target{};
-        target.format = colorFormat_;
+        target.format = wb::sdl3::Renderer::kSceneFormat;
 
         SDL_GPUGraphicsPipelineCreateInfo pi{};
         pi.vertex_shader = vert;
@@ -160,7 +186,8 @@ bool SceneRendererSdl3::build(SDL_GPUTextureFormat swapFormat, const SceneMesh& 
         pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_BACK;
         // Upright through sdlClip: the world's counter-clockwise faces stay counter-clockwise.
         pi.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
-        // The device has no depth clamping (createGpuDevice in host_sdl3.cpp): clip instead.
+        // The renderer's device has no depth clamping (Mali GPUs lack features SDL asks for by
+        // default, so WidgetBox turns the optional ones off): clip instead.
         pi.rasterizer_state.enable_depth_clip = true;
         pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
         pi.depth_stencil_state.enable_depth_test = true;
@@ -187,10 +214,10 @@ bool SceneRendererSdl3::build(SDL_GPUTextureFormat swapFormat, const SceneMesh& 
     si.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     si.address_mode_u = si.address_mode_v = si.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     sampler_ = SDL_CreateGPUSampler(device_, &si);
-    vertices_ = upload(device_, SDL_GPU_BUFFERUSAGE_VERTEX, mesh.vertices.data(),
-                       static_cast<Uint32>(mesh.vertices.size() * sizeof(SceneVertex)));
-    indices_ = upload(device_, SDL_GPU_BUFFERUSAGE_INDEX, mesh.indices.data(),
-                      static_cast<Uint32>(mesh.indices.size() * sizeof(std::uint32_t)));
+    vertices_ = upload(device_, SDL_GPU_BUFFERUSAGE_VERTEX, view_.mesh.vertices.data(),
+                       static_cast<Uint32>(view_.mesh.vertices.size() * sizeof(SceneVertex)));
+    indices_ = upload(device_, SDL_GPU_BUFFERUSAGE_INDEX, view_.mesh.indices.data(),
+                      static_cast<Uint32>(view_.mesh.indices.size() * sizeof(std::uint32_t)));
     if (!sampler_ || !vertices_ || !indices_) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game-ui: scene buffers: %s", SDL_GetError());
         return false;
@@ -198,55 +225,42 @@ bool SceneRendererSdl3::build(SDL_GPUTextureFormat swapFormat, const SceneMesh& 
     return true;
 }
 
-SceneRendererSdl3::~SceneRendererSdl3() {
-    releaseImages();
+void SceneSdl3::release() {
     if (lit_) SDL_ReleaseGPUGraphicsPipeline(device_, lit_);
     if (textured_) SDL_ReleaseGPUGraphicsPipeline(device_, textured_);
     if (vertices_) SDL_ReleaseGPUBuffer(device_, vertices_);
     if (indices_) SDL_ReleaseGPUBuffer(device_, indices_);
     if (sampler_) SDL_ReleaseGPUSampler(device_, sampler_);
-}
-
-void SceneRendererSdl3::releaseImages() {
-    if (color_) SDL_ReleaseGPUTexture(device_, color_);
     if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
-    color_ = depth_ = nullptr;
-    w_ = h_ = 0;
 }
 
-bool SceneRendererSdl3::resize(std::uint32_t w, std::uint32_t h) {
-    if (w == w_ && h == h_ && color_ && depth_) return true;
-    releaseImages();
-    if (w == 0 || h == 0) return false;
+void SceneSdl3::resize(std::uint32_t w, std::uint32_t h) {
+    if (w == w_ && h == h_ && depth_) return;
+    if (depth_) SDL_ReleaseGPUTexture(device_, depth_);
     SDL_GPUTextureCreateInfo ci{};
     ci.type = SDL_GPU_TEXTURETYPE_2D;
-    ci.format = colorFormat_;
-    // Rendered here, sampled by WidgetBox's backdrop blur (RenderTarget::sceneTexture), blitted to
-    // the swapchain.
-    ci.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    ci.format = depthFormat_;
+    ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
     ci.width = w;
     ci.height = h;
     ci.layer_count_or_depth = 1;
     ci.num_levels = 1;
-    color_ = SDL_CreateGPUTexture(device_, &ci);
-    ci.format = depthFormat_;
-    ci.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
     depth_ = SDL_CreateGPUTexture(device_, &ci);
-    if (!color_ || !depth_) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game-ui: scene images %ux%u: %s", w, h, SDL_GetError());
-        releaseImages();
-        return false;
+    if (!depth_) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game-ui: scene depth %ux%u: %s", w, h, SDL_GetError());
+        return;
     }
     w_ = w;
     h_ = h;
-    ++recreations_;
-    return true;
+    ++view_.resizes;
 }
 
-void SceneRendererSdl3::record(SDL_GPUCommandBuffer* cmd, const SceneFrame& frame, SDL_GPUTexture* terminalTex) {
-    if (!color_ || !depth_) return;
+void SceneSdl3::record(const wb::sdl3::SceneFrame& scene) {
+    if (!depth_) return;
+    SDL_GPUTexture* terminal = view_.terminal ? scene.renderer.worldTexture(*view_.terminal) : nullptr;
+    frame_.build(view_.world, view_.mesh, {static_cast<float>(scene.width), static_cast<float>(scene.height)});
     SDL_GPUColorTargetInfo color{};
-    color.texture = color_;
+    color.texture = scene.color;
     color.clear_color = {0.42f, 0.55f, 0.68f, 1};  // the sky
     color.load_op = SDL_GPU_LOADOP_CLEAR;
     color.store_op = SDL_GPU_STOREOP_STORE;
@@ -257,38 +271,57 @@ void SceneRendererSdl3::record(SDL_GPUCommandBuffer* cmd, const SceneFrame& fram
     depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
     depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
     depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
-    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &color, 1, &depth);
+    SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(scene.cmd, &color, 1, &depth);
     if (!pass) return;
+    ++view_.drawn;
+    view_.width = scene.width;
+    view_.height = scene.height;
+    view_.terminalSampled = terminal != nullptr;
     const SDL_GPUBufferBinding vb{vertices_, 0};
     SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
     const SDL_GPUBufferBinding ib{indices_, 0};
     SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
 
     SceneUniforms u{};
-    const Mat4 vp = sdlClip(frame.viewProj);
+    const Mat4 vp = sdlClip(frame_.viewProj);
     std::memcpy(u.viewProj, vp.m, sizeof u.viewProj);
-    u.lightDir[0] = frame.lightDir.x;
-    u.lightDir[1] = frame.lightDir.y;
-    u.lightDir[2] = frame.lightDir.z;
+    u.lightDir[0] = frame_.lightDir.x;
+    u.lightDir[1] = frame_.lightDir.y;
+    u.lightDir[2] = frame_.lightDir.z;
     SDL_GPUGraphicsPipeline* bound = nullptr;
-    for (const SceneDraw& d : frame.draws()) {
+    for (const SceneDraw& d : frame_.draws()) {
         if (d.range.indexCount == 0) continue;
-        if (d.textured && !terminalTex) continue;
+        if (d.textured && !terminal) continue;
         SDL_GPUGraphicsPipeline* want = d.textured ? textured_ : lit_;
         if (want != bound) {
             SDL_BindGPUGraphicsPipeline(pass, want);
             bound = want;
         }
         if (d.textured) {
-            const SDL_GPUTextureSamplerBinding tb{terminalTex, sampler_};
+            const SDL_GPUTextureSamplerBinding tb{terminal, sampler_};
             SDL_BindGPUFragmentSamplers(pass, 0, &tb, 1);
         }
         std::memcpy(u.model, d.model.m, sizeof u.model);
         std::memcpy(u.tint, d.tint, sizeof u.tint);
-        SDL_PushGPUVertexUniformData(cmd, 0, &u, sizeof u);
+        SDL_PushGPUVertexUniformData(scene.cmd, 0, &u, sizeof u);
         SDL_DrawGPUIndexedPrimitives(pass, d.range.indexCount, 1, d.range.firstIndex, 0, 0);
     }
     SDL_EndGPURenderPass(pass);
+}
+
+}  // namespace
+
+void setSceneSdl3(wb::sdl3::Renderer& renderer, wb::WindowId window, SceneView& view) {
+    // Made in the first `prepare`, and again in the first one after a lost device.
+    const auto scene = std::make_shared<std::unique_ptr<SceneSdl3>>();
+    renderer.setScene(window, {
+        .prepare = [scene, &renderer, &view](std::uint32_t w, std::uint32_t h) {
+            if (!*scene) *scene = std::make_unique<SceneSdl3>(renderer.device(), view);
+            (*scene)->resize(w, h);
+        },
+        .record = [scene](const wb::sdl3::SceneFrame& frame) { (*scene)->record(frame); },
+        .deviceLost = [scene] { scene->reset(); },
+    });
 }
 
 }  // namespace game::host

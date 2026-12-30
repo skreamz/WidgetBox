@@ -100,7 +100,9 @@ struct Tour::State {
     wb::Vec2 lobbyClick{};                    // where the lobby step clicked the Ping header
     wb::Size seenPixels{};                    // Android: the window size the tour last logged
     float cameraYaw = 0, cameraFov = 0;  // the camera step's start
+    std::size_t hits = 0;                // the fired step's damage numbers
     std::uint64_t recreationsBefore = 0;
+    std::uint64_t scenesBefore = 0;  // the terminal step's: the scenes drawn before its new texture
     std::uint64_t resumesBefore = 0;
     Uint64 lifecycleStart = 0;  // Android: when the lifecycle step began to wait for the device
     // Frames the tour ran, and where the current step began.
@@ -165,7 +167,7 @@ struct Tour::State {
         }));
     }
 
-    // Review Focus 1, mid game, at the HUD. The desktop sends a background and a foreground in
+    // A background and a return, mid game, at the HUD. The desktop sends a background and a foreground in
     // one event pump itself; on Android the step holds the tour here until the device's own HOME
     // and return (the smoke script's). The same screen and focus come back and nothing stays
     // paused.
@@ -201,9 +203,9 @@ struct Tour::State {
         steps.push_back(std::move(s));
     }
 
-    // Review Focus 2: the scene's images follow the window's new pixel size (re-created once,
-    // never stretched) and the name plates stay on their enemies. The desktop resizes the window;
-    // on Android the step logs "game-ui waiting-for-rotation pixels=<w>x<h>" and waits for the
+    // The scene follows the window's new pixel size (its depth buffer re-created once, never
+    // stretched) and the name plates stay on their enemies. The desktop resizes the window; on
+    // Android the step logs "game-ui waiting-for-rotation pixels=<w>x<h>" and waits for the
     // rotation's size change instead. That runs in the frame that logs "game-tour lifecycle ok"
     // (operations run until one waits), so a rotation the script starts after the line is the one
     // it measures.
@@ -255,7 +257,7 @@ struct Tour::State {
                 SDL_Log("game-ui rotated pixels=%dx%d size-changes=%d scene-recreations=%llu", static_cast<int>(px.w),
                         static_cast<int>(px.h), sizeChanges, static_cast<unsigned long long>(made));
             if (kDeviceLifecycle ? (made < 1 || made > static_cast<std::uint64_t>(sizeChanges)) : made != 1)
-                return "the scene's images were re-created " + std::to_string(made) + " times for " +
+                return "the scene's depth buffer was re-created " + std::to_string(made) + " times for " +
                        std::to_string(sizeChanges) + " window sizes";
             HudScreen* hud = ui.hud();
             const wb::Widget* plate = hud ? hud->plate(0) : nullptr;
@@ -274,6 +276,37 @@ struct Tour::State {
         }));
         log(s.ops, [] { return std::string("game-tour resized ok"); });
         steps.push_back(std::move(s));
+    }
+
+    // The scene shows the terminal of its own frame, not of the one before. A new density gives the
+    // terminal a new texture, which holds nothing until it is drawn: the first scene after the change
+    // samples it only when the terminal is drawn before the scene. A frame that misses the window
+    // draws no scene, so it only delays the check.
+    void addSameFrame(std::vector<Op>& ops) {
+        const auto density = [this](float scale) {
+            return act([this, scale] {
+                HudScreen* hud = h.ui.hud();
+                if (!hud) return std::string("the hud is gone");
+                if (!h.terminalSample().sampled) return std::string("the scene does not show the terminal");
+                wb::Window& w = hud->terminal().window();
+                w.setDpiScale(w.dpiScale() * scale);
+                scenesBefore = h.terminalSample().scenes;
+                return std::string();
+            });
+        };
+        const auto drawn = [this] {
+            return until([this] { return h.terminalSample().scenes > scenesBefore; },
+                         "no scene was drawn after the terminal's texture changed");
+        };
+        const auto fresh = [this] {
+            return require([this] { return h.terminalSample().sampled; },
+                           "the scene did not show the terminal drawn in the same frame");
+        };
+        for (const float scale : {0.5f, 2.f}) {  // and back
+            ops.push_back(density(scale));
+            ops.push_back(drawn());
+            ops.push_back(fresh());
+        }
     }
 
     // ---- The script ----
@@ -481,11 +514,15 @@ struct Tour::State {
                 aimAt(world, 0);
                 return world.enemies()[0].health < 100;
             }, "holding fire on enemy 0 did not hit it", 240));
+            // Counted in the hit's own frame: the numbers fade in real time, which on a slow device is
+            // only a frame or two.
+            s.ops.push_back(act([this, &ui] {
+                hits = ui.hud() ? ui.hud()->liveTransients() : 0;
+                return hits > 0 ? std::string() : std::string("the hit spawned no damage number");
+            }));
             s.ops.push_back(act0([this, centre] { mouse(wb::PointerAction::Up, centre()); }));
             s.ops.push_back(wait(2));
-            s.ops.push_back(require([&ui] { return ui.hud() && ui.hud()->liveTransients() > 0; },
-                                    "the hit spawned no damage number"));
-            log(s.ops, [&ui] { return "game-tour fired hits=" + std::to_string(ui.hud()->liveTransients()); });
+            log(s.ops, [this] { return "game-tour fired hits=" + std::to_string(hits); });
             steps.push_back(std::move(s));
         }
         {
@@ -573,7 +610,7 @@ struct Tour::State {
             steps.push_back(std::move(s));
         }
         {
-            // A click on the terminal's button through the host's ray input.
+            // A click on the terminal's button through the program's ray input.
             Step s{"terminal", {}};
             s.ops.push_back(act0([&world] {
                 const wb::Vec3 t = world.terminalPos();
@@ -611,6 +648,7 @@ struct Tour::State {
             s.ops.push_back(require([&ui] {
                 return ui.top() == ScreenId::Hud && ui.hud() && !ui.hud()->terminal().hasFocus() && ui.gameInputActive();
             }, "Escape did not leave the terminal"));
+            if (h.terminalSample) addSameFrame(s.ops);
             log(s.ops, [] { return std::string("game-tour terminal clicked"); });
             steps.push_back(std::move(s));
         }

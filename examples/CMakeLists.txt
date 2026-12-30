@@ -22,26 +22,20 @@ wb_set_warnings(widgetbox_game_ui_core)
 
 # The game UI (Layer 3g): a 3D arena (the example's own scene shaders) with menus, a lobby, the
 # HUD, the chat, the inventory and an in-world terminal over it. The core library above holds
-# everything GPU-free; host/ is the program: an SDL3 host (an SDL_GPU device drawing the scene,
-# a borrowing wb::sdl3::Renderer drawing the UI over it in the same frame), a headless host, and
-# --tour, a scripted walkthrough the smoke tests run (docs: decisions "The tour").
+# everything GPU-free; host/ is the program on wb::App: the scene under the UI, on SDL's renderer or
+# with --vulkan on wb::vulkan, and --tour, a scripted walkthrough the smoke tests run.
 wb_add_app(widgetbox_game_ui
-  SOURCES game_ui/host/main.cpp game_ui/host/host_sdl3.cpp game_ui/host/scene_sdl3.cpp
-    game_ui/host/host_headless.cpp game_ui/host/tour.cpp
+  SOURCES game_ui/host/main.cpp game_ui/host/run.cpp game_ui/host/scene_sdl3.cpp game_ui/host/tour.cpp
   BUNDLE_ID org.widgetbox.gameui ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets
   DISPLAY_NAME "WidgetBox Game UI" ICON game_ui/icon.svg ICON_BACKGROUND "#14161C"
   ANDROID_SOFT_INPUT pan)
 target_link_libraries(widgetbox_game_ui PRIVATE widgetbox_game_ui_core)
-# The SDL3 host attaches the native module (sdl3::NativeLink) where widgetbox::sdl3 has it.
-if(TARGET widgetbox_native)
-  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::native)
-endif()
-# The Vulkan host (--vulkan): the example's own swapchain, render pass and scene, with an embedded
-# wb::vulkan::Renderer. Without the module --vulkan answers 77. Not on iOS (the user's ruling: the
-# ios job only compiles widgetbox_vulkan, and the simulator runs the headless tour).
-if(TARGET widgetbox_vulkan AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  target_sources(widgetbox_game_ui PRIVATE game_ui/host/host_vulkan.cpp game_ui/host/scene_vulkan.cpp)
-  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::vulkan)
+# --vulkan: the scene's own render pass under the App's wb::vulkan UI. Without the module it answers
+# 77. Not on iOS (the ios job only compiles widgetbox_vulkan, and the simulator runs the headless
+# tour).
+if(TARGET widgetbox_app_vulkan AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  target_sources(widgetbox_game_ui PRIVATE game_ui/host/scene_vulkan.cpp)
+  target_link_libraries(widgetbox_game_ui PRIVATE widgetbox::app_vulkan)
   target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=1)
 else()
   target_compile_definitions(widgetbox_game_ui PRIVATE WB_GAME_UI_VULKAN=0)
@@ -187,9 +181,8 @@ if(WIDGETBOX_BUILD_TESTS)
   # accessibility tree once at the end and logs "wb::App: a11y: <role> at <path> has no name" for
   # each focusable or actionable node without a name (exit code 3). The examples that drive
   # iterate() themselves return their own code, so the log line fails every test through
-  # _wb_a11y_fail. The examples that run without wb::App (game_ui's own hosts, embedded,
-  # vulkan_embedded) ignore the variable; game_ui's tree is walked in-process by
-  # tests/examples/game_ui/test_accessibility.cpp.
+  # _wb_a11y_fail. The examples that run without wb::App (embedded, vulkan_embedded) ignore the
+  # variable. tests/examples/game_ui/test_accessibility.cpp also walks each of game_ui's screens.
   set(_wb_a11y_fail "wb::App: a11y: ")
   foreach(_wb_ex IN ITEMS hello_world theme_switcher editor_shell data_views hud_demo)
     add_test(NAME example_${_wb_ex}_smoke COMMAND widgetbox_${_wb_ex})
@@ -243,9 +236,10 @@ endif()
 # --exit), both with the effects' draw data checked: headless, and on a Vulkan device under the
 # offscreen video driver (label gpu, 77 without one).
 include(WidgetBoxEmbed)
-# What fails a --vulkan smoke of the galleries and the game menu besides its own checks: the App's
-# warning about a frame that Vulkan refused or a window that it cannot draw (one missed image is
-# not logged), and a validation message, also one that comes only while the App is destroyed.
+# What fails a --vulkan smoke of the galleries, the game menu and the game UI besides its own
+# checks: the App's warning about a frame that Vulkan refused or a window that it cannot draw (one
+# missed image is not logged), and a validation message, also one that comes only while the App is
+# destroyed.
 set(_wb_vk_app_fail "cannot be drawn|VUID-")
 set(_wb_gallery_sources effects_gallery/main.cpp)
 foreach(_wb_fmt IN ITEMS spv dxil msl)
@@ -551,8 +545,8 @@ endif()
 if(WIDGETBOX_BUILD_TESTS)
   # One ordered pattern over the tour's markers (a pass regex matches anywhere, so the order needs
   # a single regex); a pass regex makes ctest ignore the exit code, so failures and sanitizer
-  # reports fail through the fail regex. The headless tour has no window to resize and no
-  # lifecycle. ".*" between the markers, never "(.|\n)*": CMake's "." already matches a newline,
+  # reports fail through the fail regex. The headless tour has no resize and no
+  # lifecycle step. ".*" between the markers, never "(.|\n)*": CMake's "." already matches a newline,
   # and the ambiguous alternation backtracks exponentially over a long output that does not
   # match (a sanitizer report), so ctest would hang instead of failing.
   set(_wb_gu_fail "${_wb_a11y_fail}|game-ui-check-failed|\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|ThreadSanitizer|AddressSanitizer|LeakSanitizer|runtime error|Validation Error")
@@ -573,24 +567,25 @@ if(WIDGETBOX_BUILD_TESTS)
     set(_wb_gu_pass_${_wb_gu_kind} "${_wb_gu_pass}")
   endforeach()
   add_test(NAME example_game_ui_smoke COMMAND widgetbox_game_ui --headless --tour --exit)
-  set_tests_properties(example_game_ui_smoke PROPERTIES ENVIRONMENT "WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
+  set_tests_properties(example_game_ui_smoke PROPERTIES ENVIRONMENT
+    "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_headless}"
     ${_wb_sdl3_tsan_env})
   add_test(NAME example_game_ui_sdl3_smoke COMMAND widgetbox_game_ui --tour --exit)
   set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
-    FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_sdl3}"
+    FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}|cannot be drawn" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_sdl3}"
     SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
   # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
     set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT_MODIFICATION
       "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")
   endif()
-  if(TARGET widgetbox_vulkan)
+  if(TARGET widgetbox_app_vulkan)
     add_test(NAME example_game_ui_vulkan_smoke COMMAND widgetbox_game_ui --vulkan --tour --exit)
     set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
-      FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_vulkan}"
+      FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}|${_wb_vk_app_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_vulkan}"
       SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
