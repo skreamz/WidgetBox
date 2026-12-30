@@ -11,11 +11,12 @@
 #include "widgetbox/animation.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widget.hpp"
 
 // Style transitions of a widget that is not drawn (Widget::drawn): they advance with time, and ask
-// for no redraw and no layout pass.
+// for no redraw and no layout pass, unless a layout still counts their size.
 
 using doctest::Approx;
 
@@ -192,6 +193,23 @@ TEST_CASE("a hidden widget whose parent keeps its room still lays out while it g
     CHECK(reserve.bounds().h == Approx(20));
     CHECK(f.asks(1));
     CHECK(reserve.bounds().h == Approx(30));
+    CHECK_FALSE(f.asks(0.1));
+}
+
+TEST_CASE("a TabView's hidden page still lays out while it grows") {
+    Rig f(true);
+    auto& tabs = f.page.add<wb::TabView>();
+    tabs.addPage<Box>(wb::TabInfo{.text = "One"});
+    auto& hidden = tabs.addPage<Box>(wb::TabInfo{.text = "Two"});
+    f.ctx.update(1);  // the tab bar's own transitions end
+    REQUIRE_FALSE(hidden.visible());
+    REQUIRE_FALSE(f.asks(0.1));
+    const float h = tabs.bounds().h;
+    hidden.setEnabled(false);
+    CHECK(f.asks(0.25));
+    CHECK(tabs.bounds().h - h == Approx(5));
+    CHECK(f.asks(1));
+    CHECK(tabs.bounds().h - h == Approx(20));
     CHECK_FALSE(f.asks(0.1));
 }
 

@@ -1700,7 +1700,8 @@ private:
     void clearStyleOverride(std::uint8_t field);
     bool hasStyleOverride(std::uint8_t field) const;
     /// Starts a transition when the state changed, then advances it. Returns true while something
-    /// that is drawn() animates: one that is not advances too, but requests no redraw.
+    /// that is drawn() animates. One that is not advances too, but requests a redraw only when its
+    /// size changes and a layout still counts it (invalidateUndrawnLayout).
     /// `th` must be theme(). `frozen`: its subtree's time scale is 0, so a running transition
     /// holds (no advance, no redraw) unless reduced motion snaps it.
     bool updateStyle(float dt, const Theme& th, bool frozen = false);
