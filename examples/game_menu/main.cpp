@@ -37,6 +37,7 @@
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
+#include <SDL3/SDL_timer.h>
 
 #include <widgetbox/app.hpp>
 #include <widgetbox/button_prompt.hpp>
@@ -398,8 +399,10 @@ int run(const Options& o) {
         const std::uint64_t& presented = wb::vulkan::presenterOf(app)->stats().framesPresented;
         if (presented < (o.frames + 1) / 2) return failCheck("fewer than half of the frames reached the window");
         // The driven menu on the GPU too (every screen and the touch layer were drawn).
+        // A display that stalls for a moment gives no image: up to ten tries in about a second.
         const std::uint64_t before = presented;
         for (int tries = 0; tries < 10 && presented == before; ++tries) {
+            if (tries > 0) SDL_Delay(100);
             app.context().requestRedraw();
             app.iterate(false);
         }
