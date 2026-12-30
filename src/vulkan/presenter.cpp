@@ -805,6 +805,9 @@ bool Presenter::Impl::presentImages() {
     } else if (presented == VK_SUCCESS && w.injectedPresentSurfaceLost > 0) {
       --w.injectedPresentSurfaceLost;
       presented = VK_ERROR_SURFACE_LOST_KHR;
+    } else if (presented == VK_SUCCESS && w.injectedPresentOutOfMemory > 0) {
+      --w.injectedPresentOutOfMemory;
+      presented = VK_ERROR_OUT_OF_HOST_MEMORY;
     } else if (presented == VK_SUCCESS && w.injectedSuboptimal > 0) {
       --w.injectedSuboptimal;
       presented = VK_SUBOPTIMAL_KHR;
@@ -815,6 +818,7 @@ bool Presenter::Impl::presentImages() {
       w.outOfDate = true;  // recreated before the next frame
       w.status = Status::OutOfDate;
     } else if (presented != VK_SUCCESS && presented != VK_SUBOPTIMAL_KHR) {
+      w.outOfDate = true;  // the image was not taken back: it goes with its swapchain
       w.status = Status::Failed;
     } else {
       // Recreated before the next frame only if the extent changed (never a storm while rotated).
@@ -853,6 +857,7 @@ Presenter::Status Presenter::Impl::frameStatus() const {
   };
   if (any(Status::Failed)) return Status::Failed;
   if (any(Status::Presented)) return Status::Presented;
+  if (const PresentedWindow* w = find(info.window)) return w->status;
   return windows.empty() ? Status::Skipped : windows.front()->status;
 }
 
@@ -868,9 +873,11 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
 
   std::string error;  // only filled on failures, which may allocate
   showing.clear();
+  // A window is left out when the frame does not have it, but for the only one, which is presented
+  // cleared (Failed); and a frame from another renderer is for prepare to refuse, whatever it has.
+  const bool leaveOut = windows.size() > 1 && detail::RendererAccess::owns(renderer, frame);
   for (const auto& w : windows) {
-    // The only window is drawn whatever the frame holds: cleared, and Failed, when it is not in it.
-    if (!w->surface || (windows.size() > 1 && !contains(frame, w->id))) continue;
+    if (!w->surface || (leaveOut && !contains(frame, w->id))) continue;
     if (w->resized.exchange(false, std::memory_order_acquire)) w->checkExtent = true;
     switch (refresh(*w, error)) {
       case Refresh::Ready:
@@ -1125,21 +1132,28 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
     const auto index = static_cast<std::size_t>(t.target);
     if (ok && (t.renderPass || p.rs.targets[index].retired)) ok = p.rs.rebuildTarget(t.target, t.renderPass, error);
   }
+  // A window whose swapchain cannot be made does not stop the others: present tries it again. With
+  // none rebuilt it is the device's failure, not a window's.
+  bool anyBuilt = false;
+  bool anyFailed = false;
   for (const auto& w : p.windows) {
     ok = ok && p.createAcquireSemaphores(*w, error);
     if (!ok) break;
     if (!w->surface) continue;
     switch (p.refresh(*w, error)) {
       case Impl::Refresh::Ready:
-      case Impl::Refresh::ZeroExtent: break;
+      case Impl::Refresh::ZeroExtent: anyBuilt = true; break;
       case Impl::Refresh::Failed:
+        anyFailed = true;
+        w->status = Status::Failed;
+        break;
       case Impl::Refresh::DeviceLost: ok = false; break;
       case Impl::Refresh::SurfaceLost:
         p.surfaceGone(*w);  // the device is fine: present skips it until setSurface
         break;
     }
   }
-  if (!ok) {
+  if (!ok || (anyFailed && !anyBuilt)) {
     releaseDevice();
     return false;
   }
@@ -1199,6 +1213,10 @@ void PresenterAccess::injectAcquireTimeout(Presenter& presenter, std::uint32_t n
 
 void PresenterAccess::injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n, Window window) {
   if (PresentedWindow* w = presenter.impl_->findOrMain(window)) w->injectedPresentSurfaceLost += n;
+}
+
+void PresenterAccess::injectPresentOutOfMemory(Presenter& presenter, std::uint32_t n, Window window) {
+  if (PresentedWindow* w = presenter.impl_->findOrMain(window)) w->injectedPresentOutOfMemory += n;
 }
 
 void PresenterAccess::injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n, Window window) {

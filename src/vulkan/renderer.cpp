@@ -371,6 +371,9 @@ VkViewport flippedViewport(VkExtent2D extent) {
 
 const RendererState& RendererAccess::state(const Renderer& renderer) { return renderer.impl_->state; }
 RendererState& RendererAccess::state(Renderer& renderer) { return renderer.impl_->state; }
+bool RendererAccess::owns(const Renderer& renderer, const Frame& frame) {
+  return renderer.impl_->frameOf(frame) != nullptr;
+}
 void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.impl_->failNextRecreate = true; }
 void RendererAccess::injectLayerExtentLimit(Renderer& renderer, int px) {
   renderer.impl_->state.injectedExtentLimit = std::max(px, 0);

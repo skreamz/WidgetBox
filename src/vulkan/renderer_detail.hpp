@@ -537,6 +537,9 @@ struct RendererState {
 struct RendererAccess {
   static const RendererState& state(const Renderer& renderer);
   static RendererState& state(Renderer& renderer);
+  // Whether the renderer made the (non-empty) frame, since its last recreate: prepare and draw
+  // refuse any other.
+  static bool owns(const Renderer& renderer, const Frame& frame);
   // The next recreate fails after destroying the old device's objects, as if a Vulkan object
   // could not be built on the new device.
   static void injectRecreateFailure(Renderer& renderer);
@@ -575,6 +578,8 @@ struct PresenterAccess {
   static std::uint64_t lastAcquireTimeout(const Presenter& presenter, Window window = std::nullopt);
   // The window's next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
   static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n presents report VK_ERROR_OUT_OF_HOST_MEMORY (after presenting).
+  static void injectPresentOutOfMemory(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The window's next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
   static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The window's later format choices see only the surface formats `keep` accepts (all when empty).

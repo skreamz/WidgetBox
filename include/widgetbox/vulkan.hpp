@@ -626,7 +626,7 @@ class Presenter {
     /// Its windows, in the order they were added.
     std::vector<WindowId> windows() const;
     /// What the last present did for the window; Skipped before the first, and for a window it does
-    /// not have.
+    /// not have. Failed after a recreate that could not make its swapchain.
     Status status(WindowId window) const;
 
     /// PresenterCreateInfo::vsync for every window, from the next frame on (a change rebuilds each
@@ -665,8 +665,9 @@ class Presenter {
     /// After Renderer::recreate: makes its objects on `device` (its current VkDevice) again,
     /// rebuilds its targets under their ids and creates each window's swapchain on its surface.
     /// False when `renderer` is not the one it was created with, is lost or is on another VkDevice,
-    /// or when an object or a swapchain cannot be made (it stays lost; a later recreate may
-    /// succeed).
+    /// or when an object, or the swapchain of every window that has a surface, cannot be made (it
+    /// stays lost; a later recreate may succeed). When only some windows' swapchains fail it is
+    /// true: status says Failed for those, and each present tries them again.
     bool recreate(Device& device, Renderer& renderer);
     /// Waits for every frame it submitted.
     void waitIdle();

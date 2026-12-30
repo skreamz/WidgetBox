@@ -65,6 +65,7 @@ struct PresentedWindow {
   std::uint32_t injectedAcquireSurfaceLost = 0;
   std::uint32_t injectedAcquireTimeouts = 0;
   std::uint32_t injectedPresentSurfaceLost = 0;
+  std::uint32_t injectedPresentOutOfMemory = 0;
   std::uint32_t injectedFormatsSurfaceLost = 0;
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;
   bool onlyFifo = false;

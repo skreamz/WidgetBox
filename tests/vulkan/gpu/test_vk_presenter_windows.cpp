@@ -424,6 +424,14 @@ TEST_CASE("presenter windows: the return value puts a failure first and the crea
     CHECK(f.frame(0) == Status::OutOfDate);
     CHECK(p.status(f.second) == Status::Skipped);
     f.bothPresented(3);
+    // Also once it was removed and added again, which makes it the newest one.
+    p.removeWindow(f.first);
+    REQUIRE(p.addWindow({f.surface1.surface, f.first, {}}));
+    PresenterAccess::injectOutOfDate(p, 1, f.second);
+    CHECK(f.frame(0) == Status::Skipped);
+    CHECK(p.status(f.second) == Status::OutOfDate);
+    p.resize(kFirst);
+    f.bothPresented(3);
     // Paused: nothing for any window.
     p.setPaused(true);
     CHECK(f.frame(0) == Status::Skipped);
@@ -453,6 +461,92 @@ TEST_CASE("presenter windows: a window the frame does not have is left out") {
     p.removeWindow(kNoSuchWindow);  // before `extra` destroys its surface
     CHECK(f.frame(1) == Status::Skipped);
     CHECK(p.windows().empty());
+}
+
+TEST_CASE("presenter windows: a frame from another renderer fails, whatever windows it has") {
+    TwoWindows f;
+    if (!f.run()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    std::string error;
+    const std::unique_ptr<Renderer> other = Renderer::create(f.dev.rendererInfo(2), &error);
+    REQUIRE_MESSAGE(other != nullptr, error);
+    const wb::DrawList nothing;
+    for (const WindowId window : {f.first, kNoSuchWindow}) {
+        CAPTURE(static_cast<int>(window));
+        const wb::FrameOutput output = vt::RenderFixture::frame(nothing, window);
+        other->render({&output, 1});
+        Frame foreign = other->takeFrame();
+        REQUIRE_FALSE(foreign.empty());
+        CHECK(p.present(foreign) == Status::Failed);
+        CHECK(p.status(f.first) == Status::Failed);
+        CHECK(p.status(f.second) == Status::Failed);
+        f.bothPresented(3);
+    }
+    p.waitIdle();
+}
+
+TEST_CASE("presenter windows: a present that runs out of memory rebuilds the swapchain") {
+    TwoWindows f;
+    if (!f.run()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    const std::uint64_t made = p.stats().swapchainsCreated;
+    SUBCASE("one of two windows") {
+        PresenterAccess::injectPresentOutOfMemory(p, 1, f.second);
+        CHECK(f.frame(0) == Status::Failed);
+        CHECK(p.status(f.first) == Status::Presented);
+        CHECK(p.status(f.second) == Status::Failed);
+        f.bothPresented(3);
+    }
+    SUBCASE("the only window") {
+        p.removeWindow(f.second);
+        PresenterAccess::injectPresentOutOfMemory(p, 1);
+        CHECK(f.frame(0) == Status::Failed);
+        for (int i = 0; i < 3; ++i) CHECK(f.frame(i) == Status::Presented);
+    }
+    // The image it did not take back goes with its swapchain.
+    CHECK(p.stats().swapchainsCreated == made + 1);
+    p.waitIdle();
+}
+
+TEST_CASE("presenter windows: recreate goes on without a window it cannot rebuild") {
+    WB_VK_EACH_PASS(dynamic)
+    TwoWindows f(vt::device(), dynamic);
+    if (!f.run()) return;
+    if (dynamic && !f.dev.dynamicRendering()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    const auto nothing = [](const VkSurfaceFormatKHR&) { return false; };
+    for (const bool firstFails : {true, false}) {
+        CAPTURE(firstFails);
+        const WindowId bad = firstFails ? f.first : f.second;
+        const WindowId good = firstFails ? f.second : f.first;
+        PresenterAccess::setFormatFilter(p, nothing, bad);
+        REQUIRE(p.recreate(f.dev, *f.renderer));
+        CHECK(p.status(bad) == Status::Failed);
+        CHECK_FALSE(p.target(bad).has_value());
+        CHECK(p.target(good).has_value());
+        CHECK(f.frame(0) == Status::Failed);  // tried again, in vain
+        CHECK(p.status(bad) == Status::Failed);
+        CHECK(p.status(good) == Status::Presented);
+        PresenterAccess::setFormatFilter(p, {}, bad);
+        f.bothPresented(3);
+    }
+    // None could be rebuilt: lost, until a later recreate.
+    PresenterAccess::setFormatFilter(p, nothing, f.first);
+    PresenterAccess::setFormatFilter(p, nothing, f.second);
+    CHECK_FALSE(p.recreate(f.dev, *f.renderer));
+    CHECK(p.windows() == std::vector<WindowId>{f.first, f.second});
+    PresenterAccess::setFormatFilter(p, {}, f.first);
+    PresenterAccess::setFormatFilter(p, {}, f.second);
+    REQUIRE(p.recreate(f.dev, *f.renderer));
+    f.bothPresented(3);
+    // The only window: as ever.
+    p.removeWindow(f.second);
+    PresenterAccess::setFormatFilter(p, nothing, f.first);
+    CHECK_FALSE(p.recreate(f.dev, *f.renderer));
+    p.waitIdle();
 }
 
 TEST_CASE("presenter windows: windows come and go") {
