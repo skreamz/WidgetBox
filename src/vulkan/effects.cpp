@@ -199,6 +199,12 @@ VkDescriptorSet RendererState::compositeSet(Slot& slot, const std::array<VkImage
     e.layerSets.push_back(ref);
   }
   const VkDescriptorSet set = e.layerSets[e.layerSetsUsed++].set;
+  writeLayerSet(set, views, layouts);
+  return set;
+}
+
+void RendererState::writeLayerSet(VkDescriptorSet set, const std::array<VkImageView, 3>& views,
+                                  const std::array<VkImageLayout, 3>& layouts) const {
   const VkDescriptorImageInfo images[3]{{sampler, views[0], layouts[0]},
                                         {sampler, views[1], layouts[1]},
                                         {sampler, views[2], layouts[2]}};
@@ -210,7 +216,26 @@ VkDescriptorSet RendererState::compositeSet(Slot& slot, const std::array<VkImage
   write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   write.pImageInfo = images;
   dfn.vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
-  return set;
+}
+
+wb::detail::LayerUniforms opaqueUniforms(VkExtent2D extent, wb::detail::OutputMode output, float whiteScale) {
+  const float w = static_cast<float>(extent.width), h = static_cast<float>(extent.height);
+  wb::detail::LayerUniforms u{};
+  u.rect[2] = u.frame[2] = w;
+  u.rect[3] = u.frame[3] = h;
+  u.mode = static_cast<std::int32_t>(wb::detail::LayerMode::Layer);  // texel for texel
+  u.output = static_cast<std::int32_t>(output);
+  u.colorKind = -1;
+  u.params2[0] = whiteScale;
+  u.params3[0] = 1.f;
+  // Under the layer goes a drop shadow of opaque black: (rgb, a) + (1 - a) (0, 0, 0, 1) = (rgb, 1),
+  // before the output conversion, which divides by alpha. Its shape is the white texture, one texel
+  // that covers everything. The offset, less than the half texel from a pixel's centre to its
+  // edge, has it sampled with the clamping sampler: without one it is fetched, by pixel.
+  u.spreadKind = static_cast<std::int32_t>(SpreadKind::DropShadow);
+  u.spreadColor[3] = 1.f;
+  u.params2[2] = u.params2[3] = 0.25f;
+  return u;
 }
 
 std::pair<VkImageView, VkImageLayout> RendererState::sampledView(TextureId id) const {
@@ -536,8 +561,9 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   const std::size_t quadBase = list.vertices.size();
   const VkDeviceSize vertexBytes = (list.vertices.size() + 8) * sizeof(Vertex);
   const VkDeviceSize indexBytes = (list.indices.size() + 6) * sizeof(std::uint32_t);
-  // Uniform records: [0] the unit viewport, [1] the scene draw's FragmentUniforms, then one per
-  // pass (its VertexUniforms, or a blur's BlurUniforms), then one per planned draw.
+  // Uniform records: [0] the unit viewport, [1] the scene draw's FragmentUniforms (LayerUniforms for
+  // the Presenter's own scene), then one per pass (its VertexUniforms, or a blur's BlurUniforms),
+  // then one per planned draw.
   const auto passCount = static_cast<std::uint32_t>(fx.plan.passes.size());
   const auto records = static_cast<VkDeviceSize>(2 + passCount + fx.draws.size());
   const VkDeviceSize stride = alignUp(kFragmentUniformRange, s.uniformAlign);
@@ -572,7 +598,12 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   sceneUniforms.mode = static_cast<std::int32_t>(FragMode::TextureRGBA);
   sceneUniforms.output = static_cast<std::int32_t>(OutputMode::Encoded);
   sceneUniforms.params[2] = 1.f;
-  std::memcpy(base + stride, &sceneUniforms, sizeof sceneUniforms);
+  if (under && under->set) {
+    const wb::detail::LayerUniforms opaque = opaqueUniforms(under->extent, OutputMode::Encoded, 1.f);
+    std::memcpy(base + stride, &opaque, sizeof opaque);
+  } else {
+    std::memcpy(base + stride, &sceneUniforms, sizeof sceneUniforms);
+  }
   using Kind = EffectPass::Kind;
   for (std::uint32_t p = 0; p < passCount; ++p) {
     const EffectPass& pass = fx.plan.passes[p];
@@ -710,14 +741,14 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
           // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
           const VkDescriptorSet set = under->set ? under->set : s.sceneSet(slot, under->view);
           if (set) {
-            f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.offscreenUi);
+            const VkPipelineLayout layout = under->set ? s.layerPipelineLayout : s.pipelineLayout;
+            f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, under->set ? s.offscreenLayer : s.offscreenUi);
             const std::uint32_t vertexOffset = record(2 + p);
-            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 1, 1,
-                                      &u.vertexSet.set, 1, &vertexOffset);
+            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &u.vertexSet.set, 1,
+                                      &vertexOffset);
             const VkDescriptorSet sets[2]{set, u.fragmentSet.set};
             const std::uint32_t fragmentOffset = record(1);
-            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 2, 2, sets, 1,
-                                      &fragmentOffset);
+            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 2, sets, 1, &fragmentOffset);
             f.vkCmdDrawIndexed(cmd, 6, 1, quadIndex, static_cast<std::int32_t>(quadBase + 4), 0);
             ++s.stats.drawCalls;
           }

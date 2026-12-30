@@ -67,6 +67,9 @@ bool SceneHost::resize(Image& image, const FrameOutput& frame) {
   if (image.texture && image.width == w && image.height == h) return true;
   retire(image);
   if (w == 0 || h == 0) return false;
+  // SDL_GPU's limit for 2D textures, which it asserts on a debug device only.
+  constexpr std::uint32_t kMaxExtent = 16384;
+  const bool fits = w <= kMaxExtent && h <= kMaxExtent;
   SDL_GPUTextureCreateInfo ti{};
   ti.type = SDL_GPU_TEXTURETYPE_2D;
   ti.format = Renderer::kSceneFormat;
@@ -75,8 +78,15 @@ bool SceneHost::resize(Image& image, const FrameOutput& frame) {
   ti.height = h;
   ti.layer_count_or_depth = 1;
   ti.num_levels = 1;
-  // Null when it fails (SDL_GetError() says why): tried again in the next frame.
-  if (SDL_GPUTexture* texture = SDL_CreateGPUTexture(device_, &ti)) image = {texture, w, h};
+  // Null when it fails: tried again in the next frame, and said once until it works.
+  if (SDL_GPUTexture* texture = fits ? SDL_CreateGPUTexture(device_, &ti) : nullptr) {
+    image = {texture, w, h};
+    failing_.erase(frame.window);
+  } else if (failing_.insert(frame.window).second) {
+    SDL_LogError(SDL_LOG_CATEGORY_GPU,
+                 "wb::sdl3: the texture of a scene or world screen cannot be made (window %u, %u x %u): %s",
+                 static_cast<unsigned>(frame.window), w, h, fits ? SDL_GetError() : "too large");
+  }
   return false;
 }
 

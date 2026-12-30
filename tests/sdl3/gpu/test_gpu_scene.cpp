@@ -986,6 +986,76 @@ TEST_CASE("a scene changed from its own callbacks") {
     CHECK_FALSE(recorded);
     CHECK(h.read(image, 50, 40).at(5, 5) == kBlack);
   }
+  SUBCASE("one scene removes another that has a picture: it is shown once more") {
+    wb::Window& other = h.ctx.createWindow({.size{50, 40}});
+    SDL_GPUTexture* image = h.show(other.id(), 50, 40);
+    bool remove = false;
+    int recorded = 0;
+    r.setScene(id, {.record = [&](const SceneFrame& f) {
+      clear(f.cmd, f.color, first);
+      if (remove) r.setScene(other.id(), {});
+    }});
+    r.setScene(other.id(), {.record = [&](const SceneFrame& f) {
+      clear(f.cmd, f.color, second);
+      ++recorded;
+    }});
+    CHECK(h.shot().at(60, 60) == px(first));
+    CHECK(h.read(image, 50, 40).at(5, 5) == px(second));
+    remove = true;
+    CHECK(h.shot().at(60, 60) == px(first));
+    CHECK(h.read(image, 50, 40).at(5, 5) == px(second));
+    CHECK(recorded == 1);
+    CHECK(h.shot().at(60, 60) == px(first));
+    CHECK(h.read(image, 50, 40).at(5, 5) != px(second));
+  }
+}
+
+TEST_CASE("a scene image that cannot be made is said once") {
+  Host h;
+  // The errors SDL logs, until the end of the scope.
+  struct Log {
+    std::vector<std::string> said;
+    SDL_LogOutputFunction before = nullptr;
+    void* data = nullptr;
+    Log() {
+      SDL_GetLogOutputFunction(&before, &data);
+      SDL_SetLogOutputFunction(
+          [](void* self, int, SDL_LogPriority priority, const char* message) {
+            if (priority == SDL_LOG_PRIORITY_ERROR) static_cast<Log*>(self)->said.emplace_back(message);
+          },
+          this);
+    }
+    ~Log() { SDL_SetLogOutputFunction(before, data); }
+    Log(const Log&) = delete;
+    Log& operator=(const Log&) = delete;
+  } log;
+  const wb::WindowId id = h.main->id();
+  const wb::Color color{70, 80, 90, 255};
+  int prepared = 0;
+  h.renderer->setScene(id, {.prepare = [&](std::uint32_t, std::uint32_t) { ++prepared; },
+                            .record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); }});
+  place(h.canvas->add<Fill>(), 0, 0, 10, 10).color = {1, 2, 3, 255};
+  // The window is wider than any texture; the image it is drawn into is not. The UI is drawn over
+  // black, and no callback runs.
+  const auto without = [&] {
+    h.main->resize({20000, kH});
+    const int before = prepared;
+    for (int i = 0; i < 3; ++i) {
+      const Shot s = h.shot();
+      CHECK(s.at(5, 5) == Px{1, 2, 3, 255});
+      CHECK(s.at(60, 60) == kBlack);
+    }
+    CHECK(prepared == before);
+  };
+  without();
+  REQUIRE(log.said.size() == 1);
+  CHECK(log.said[0].find("20000 x 96") != std::string::npos);
+  h.main->resize({kW, kH});
+  CHECK(h.shot().at(60, 60) == px(color));
+  CHECK(prepared == 1);
+  CHECK(log.said.size() == 1);
+  without();
+  CHECK(log.said.size() == 2);
 }
 
 TEST_CASE("what a scene's callbacks may ask of the renderer") {

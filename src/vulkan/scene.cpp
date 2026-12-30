@@ -47,16 +47,27 @@ void SceneHost::retire(PoolImage& image) {
   rs_.retireImage(image);
 }
 
+void SceneHost::noImage(WindowId window, int w, int h) {
+  if (!failing_.insert(window).second) return;
+  rs_.warn("wb::vulkan: the image of a scene or world screen cannot be made (window " +
+           std::to_string(static_cast<std::uint32_t>(window)) + ", " + std::to_string(w) + " x " + std::to_string(h) +
+           (w > rs_.imageExtentLimit || h > rs_.imageExtentLimit ? ": larger than the device's images)"
+                                                                 : ": out of memory)"));
+}
+
 bool SceneHost::resize(PoolImage& image, const WindowSnapshot& window, VkImageUsageFlags usage) {
   const int w = static_cast<int>(std::lround(std::clamp(window.pixelSize.w, 0.f, 65536.f)));
   const int h = static_cast<int>(std::lround(std::clamp(window.pixelSize.h, 0.f, 65536.f)));
   if (image.texture.image && image.w == w && image.h == h) return true;
   retire(image);
-  if (w <= 0 || h <= 0 || w > rs_.imageExtentLimit || h > rs_.imageExtentLimit) return false;
+  if (w <= 0 || h <= 0) return false;
   // No image when this fails: tried again in the next frame.
-  if (rs_.createTexture({w, h, PixelFormat::RGBA8}, image.texture, usage, Presenter::kSceneFormat)) {
+  if (w <= rs_.imageExtentLimit && h <= rs_.imageExtentLimit &&
+      rs_.createTexture({w, h, PixelFormat::RGBA8}, image.texture, usage, Presenter::kSceneFormat)) {
     image.w = w;
     image.h = h;
+  } else {
+    noImage(window.window, w, h);
   }
   return false;
 }
@@ -81,8 +92,9 @@ void SceneHost::setScene(WindowId window, Scene scene) {
 }
 
 void SceneHost::setWorldScreen(WindowId window) {
-  worlds_.try_emplace(window);
-  ensureWorldTarget();  // now, not in the frame that first draws one
+  // Now, not in the frame that first draws one. Not again for a screen it has: a host may set it in
+  // every frame.
+  if (worlds_.try_emplace(window).second) ensureWorldTarget();
 }
 
 void SceneHost::removeWorldScreen(WindowId window) {
@@ -107,7 +119,9 @@ void SceneHost::ensureWorldTarget() {
   if (worlds_.empty() || worldTarget_ || renderer_.deviceLost()) return;
   TargetDesc desc;
   desc.format = Presenter::kSceneFormat;
-  worldTarget_ = renderer_.addTarget(desc);
+  std::string error;
+  worldTarget_ = renderer_.addTarget(desc, &error);
+  if (!worldTarget_) rs_.warn("wb::vulkan: world screens cannot be drawn: " + error);
   if (worldTarget_) rs_.targets[static_cast<std::size_t>(*worldTarget_)].presenterOwned = true;
 }
 
@@ -174,6 +188,7 @@ void SceneHost::sizeWorldScreen(const WindowSnapshot& window) {
   world.hash = window.contentHash;
   world.inFrame = false;
   if (!resize(world.image, window, kWorldUsage)) world.drawn = false;
+  if (world.image.texture.image) failing_.erase(window.window);
 }
 
 void SceneHost::addScene(const WindowSnapshot& window) {
@@ -183,26 +198,17 @@ void SceneHost::addScene(const WindowSnapshot& window) {
   if (!resize(entry->image, window, kSceneUsage)) entry->fresh = true;
   GpuTexture& texture = entry->image.texture;
   if (!texture.image) return;
-  if (!texture.nearestSet.set) {
-    // Shown and blurred through a view that reads alpha as 1: ui.frag un-premultiplies the colour
-    // for linear targets, so one that the scene left translucent would come out wrong.
-    VkImageViewCreateInfo vi{};
-    vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vi.image = texture.image;
-    vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = Presenter::kSceneFormat;
-    vi.components.a = VK_COMPONENT_SWIZZLE_ONE;
-    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (rs_.dfn.vkCreateImageView(rs_.device(), &vi, rs_.allocator(), &texture.opaqueView) != VK_SUCCESS)
-      texture.opaqueView = VK_NULL_HANDLE;
-    else
-      texture.nearestSet = rs_.allocateSet(rs_.textureLayout);
-    if (!texture.nearestSet.set) {
+  if (!texture.layerSet.set) {
+    texture.layerSet = rs_.allocateSet(rs_.layerTextureLayout);
+    if (!texture.layerSet.set) {
+      noImage(window.window, entry->image.w, entry->image.h);
       rs_.destroyPoolImage(entry->image);  // never used: tried again in the next frame
       return;
     }
-    rs_.writeImageSet(texture.nearestSet, texture.opaqueView, kRead, rs_.nearestSampler);
+    const VkImageView white = rs_.fallbackWhite.view;
+    rs_.writeLayerSet(texture.layerSet.set, {texture.view, white, white}, {kRead, kRead, kRead});
   }
+  failing_.erase(window.window);
   frame_.push_back(entry);
 }
 
@@ -220,9 +226,7 @@ void SceneHost::prepare() {
 
 void SceneHost::drawWorldScreens(const Frame& frame, const FrameData& data, VkCommandBuffer cmd,
                                  std::uint32_t slot) {
-  if (worlds_.empty()) return;
-  ensureWorldTarget();
-  if (!worldTarget_) return;
+  if (!worldTarget_) return;  // none, or its pipelines failed (see ensureWorldTarget)
   auto& renderer = RendererAccess::impl(renderer_);
   for (const WindowSnapshot& w : data.captured()) {
     const auto it = worlds_.find(w.window);
@@ -268,11 +272,7 @@ void SceneHost::clearImage(VkCommandBuffer cmd, VkImage image, VkImageLayout nex
 }
 
 void SceneHost::recordScene(VkCommandBuffer cmd, std::uint32_t slot, SceneEntry& entry) {
-  // Removed since the frame began, there is nothing to show; replaced, the new scene starts in the
-  // next frame, and this one shows the last picture.
-  const bool runs = !entry.removed;
-  if (!runs && !hasScene(entry.window)) return;
-  entry.shown = true;
+  const bool runs = !entry.removed;  // if not, the last picture is shown
   const VkImage image = entry.image.texture.image;
   if (entry.fresh) {
     // Never the memory's old content, when `record` draws nothing or not everywhere.
@@ -303,7 +303,7 @@ void SceneHost::recordScene(VkCommandBuffer cmd, std::uint32_t slot, SceneEntry&
 std::optional<UnderImage> SceneHost::sceneImage(WindowId window) const {
   const SceneEntry* entry = inFrame(window);
   if (!entry || !entry->shown) return std::nullopt;
-  return UnderImage{VK_NULL_HANDLE, entry->image.texture.nearestSet.set, extentOf(entry->image)};
+  return UnderImage{VK_NULL_HANDLE, entry->image.texture.layerSet.set, extentOf(entry->image)};
 }
 
 void SceneHost::submitted(bool ok) {

@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -48,7 +49,8 @@ class SceneHost {
   // the world screens' target.
   void clear();
   // Makes the pipelines the world screens need, when there are any (a target of kSceneFormat, one
-  // for all; Renderer::recreate rebuilds it).
+  // for all; Renderer::recreate rebuilds it). Says it when that fails; not for a frame to call,
+  // which would try again every time.
   void ensureWorldTarget();
 
   class FrameScope {
@@ -90,8 +92,12 @@ class SceneHost {
   // SHADER_READ_ONLY_OPTIMAL. An exception waits for rethrow().
   template <class Shows>
   void record(VkCommandBuffer cmd, std::uint32_t slot, Shows&& shows) {
+    // A scene removed in `prepare` is not shown; one replaced there is, with its last picture, for
+    // the new one starts in the next frame. What a `record` removes is still shown.
     for (const std::shared_ptr<SceneEntry>& entry : frame_)
-      if (shows(entry->window)) recordScene(cmd, slot, *entry);
+      entry->shown = shows(entry->window) && (!entry->removed || hasScene(entry->window));
+    for (const std::shared_ptr<SceneEntry>& entry : frame_)
+      if (entry->shown && shows(entry->window)) recordScene(cmd, slot, *entry);
   }
   // What to show under a window, once `record` is done with it: also the last picture of a scene
   // that its frame's `prepare` replaced. nullopt for none.
@@ -129,6 +135,8 @@ class SceneHost {
   void addScene(const WindowSnapshot& window);
   // Makes `image` the window's size, with `usage`. False when it is no longer the same image.
   bool resize(PoolImage& image, const WindowSnapshot& window, VkImageUsageFlags usage);
+  // The window's image could not be made: says so, once until it could.
+  void noImage(WindowId window, int w, int h);
   void retire(PoolImage& image);
   void recordScene(VkCommandBuffer cmd, std::uint32_t slot, SceneEntry& entry);
   void clearImage(VkCommandBuffer cmd, VkImage image, VkImageLayout next);
@@ -144,6 +152,7 @@ class SceneHost {
   Presenter* presenter_ = nullptr;
   std::map<WindowId, std::shared_ptr<SceneEntry>> scenes_;
   std::map<WindowId, WorldEntry> worlds_;
+  std::set<WindowId> failing_;  // the windows whose image could not be made the last time
   std::optional<TargetId> worldTarget_;
   std::uint64_t lastFrame_ = 0;                      // the newest frame seen: one presented again is no other
   std::vector<std::shared_ptr<SceneEntry>> frame_;   // this frame's scenes; keeps its capacity

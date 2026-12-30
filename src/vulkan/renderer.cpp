@@ -519,7 +519,7 @@ bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer 
                                VkExtent2D extent, VkSurfaceTransformFlagBitsKHR transform, std::uint32_t slotIndex) {
   detail::RendererState& s = state;
   const std::optional<detail::Turn> turn = detail::turnFor(transform);
-  if (!turn || !target.pipeline) return false;
+  if (!turn || !target.layerPipeline) return false;
   detail::Slot& slot = s.slots[slotIndex];
   const float w = static_cast<float>(under.extent.width), h = static_cast<float>(under.extent.height);
   const Vertex quad[4]{{{0, 0}, {0, 0}, 0xffffffffu},
@@ -527,7 +527,7 @@ bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer 
                        {{0, h}, {0, 1}, 0xffffffffu},
                        {{w, h}, {1, 1}, 0xffffffffu}};
   const std::uint32_t indices[6]{0, 1, 2, 2, 1, 3};
-  const VkDeviceSize stride = alignUp(std::max(kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
+  const VkDeviceSize stride = alignUp(kVertexUniformBytes, s.uniformAlign);
   const VkDeviceSize uniformBytes = stride + kFragmentUniformRange;
   detail::Reservation v, i, u;
   if (!s.reserve(slot, slot.vertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, sizeof quad, kGeometryAlign, false, v) ||
@@ -539,10 +539,7 @@ bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer 
   wb::detail::VertexUniforms vu{
       .viewport = {static_cast<float>(upright.width), static_cast<float>(upright.height), 0, 0}};
   std::ranges::copy(turn->m, vu.turn);
-  wb::detail::FragmentUniforms fu{};
-  fu.mode = static_cast<std::int32_t>(wb::detail::FragMode::TextureRGBA);
-  fu.output = static_cast<std::int32_t>(target.output);
-  fu.params[2] = target.desc.sdrWhiteScale;
+  const wb::detail::LayerUniforms fu = detail::opaqueUniforms(under.extent, target.output, target.desc.sdrWhiteScale);
   std::memcpy(v.buffer.mapped + v.offset, quad, sizeof quad);
   std::memcpy(i.buffer.mapped + i.offset, indices, sizeof indices);
   std::memcpy(u.buffer.mapped + u.offset, &vu, sizeof vu);
@@ -552,7 +549,7 @@ bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer 
   s.flush(u.buffer, u.offset, uniformBytes);
 
   const detail::DeviceFns& f = s.dfn;
-  f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target.pipeline);
+  f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target.layerPipeline);
   const VkViewport vp = detail::flippedViewport(extent);
   f.vkCmdSetViewport(cmd, 0, 1, &vp);
   const VkRect2D scissor{{0, 0}, extent};
@@ -561,7 +558,7 @@ bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer 
   f.vkCmdBindIndexBuffer(cmd, i.buffer.buffer, i.offset, VK_INDEX_TYPE_UINT32);
   const VkDescriptorSet sets[3]{u.vertexSet.set, under.set, u.fragmentSet.set};
   const std::uint32_t offsets[2]{static_cast<std::uint32_t>(u.offset), static_cast<std::uint32_t>(u.offset + stride)};
-  f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 1, 3, sets, 2, offsets);
+  f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.layerPipelineLayout, 1, 3, sets, 2, offsets);
   f.vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
   ++s.stats.drawCalls;
   return true;

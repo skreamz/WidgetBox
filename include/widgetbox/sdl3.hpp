@@ -221,7 +221,10 @@ struct SceneFrame {
 struct Scene {
     /// Called every frame, before the command buffer is acquired, with the scene image's size:
     /// create and resize depth buffers and other textures here. Also in a frame whose window then
-    /// gets no swapchain image (a minimised one). Not for a window without an area. May be empty.
+    /// gets no swapchain image (a minimised one). Not for a window without an area, and not while
+    /// its scene image cannot be made (out of memory, or a window larger than a texture can be):
+    /// neither `prepare` nor `record` is called then, the UI is drawn over black, and the log gets
+    /// one error. Every frame tries again. May be empty.
     std::function<void(std::uint32_t width, std::uint32_t height)> prepare{};
     /// Draws the scene into SceneFrame::color. Required. The image still holds what the last frame
     /// drew, or black when it is new: begin with a clear, or leave it to show the same again.

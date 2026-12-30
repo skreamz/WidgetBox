@@ -146,15 +146,15 @@ struct DescriptorRef {
 
 // A texture's GPU side: a device-local image kept in SHADER_READ_ONLY_OPTIMAL, its view and its
 // set-2 descriptor sets: `set` samples it linearly; `nearestSet` with the nearest sampler (3d),
-// for a host texture (allocated by its Create op) and a scene image; null for pool images and the
-// fallback. `opaqueView`, for a scene image only: with alpha read as 1, what `nearestSet` samples.
+// for a host texture only (allocated by its Create op; null for pool images and the fallback).
+// `layerSet`, for a scene image only: what opaqueUniforms draws it with, as a layer.
 struct GpuTexture {
   VkImage image = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;
-  VkImageView opaqueView = VK_NULL_HANDLE;
   DescriptorRef set{};
   DescriptorRef nearestSet{};
+  DescriptorRef layerSet{};
   TextureDesc desc{0, 0, PixelFormat::RGBA8};
 };
 
@@ -538,6 +538,8 @@ struct RendererState {
   // The per-slot descriptor sets of a composite (layer, spread, backdrop views) and of a scene
   // image: handed out from the slot's sets (allocated on first need), written now. Null when no
   // set can be allocated.
+  void writeLayerSet(VkDescriptorSet set, const std::array<VkImageView, 3>& views,
+                     const std::array<VkImageLayout, 3>& layouts) const;
   VkDescriptorSet layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop);
   // The same for a custom shader's composite: the layer, then each view in its own layout.
   VkDescriptorSet compositeSet(Slot& slot, const std::array<VkImageView, 3>& views,
@@ -662,12 +664,18 @@ struct PresenterAccess {
 };
 
 // The picture under a window's UI, for its backdrop captures: the host's (a SceneImage: `view`) or
-// the Presenter's own scene (`set`, a GpuTexture::nearestSet), as large as the window and opaque.
+// the Presenter's own scene (`set`, a GpuTexture::layerSet), as large as the window and drawn opaque
+// with layer.frag and opaqueUniforms.
 struct UnderImage {
   VkImageView view = VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
   VkExtent2D extent{};
 };
+
+// The LayerUniforms that show a scene image of `extent` texel for texel, with its alpha read as 1
+// (its colour is not premultiplied by it). No view may swizzle: a portability-subset device need
+// not support it.
+wb::detail::LayerUniforms opaqueUniforms(VkExtent2D extent, wb::detail::OutputMode output, float whiteScale);
 
 // One window's geometry and uniforms written into a slot's rings, ready for recordDraws.
 struct StagedWindow {

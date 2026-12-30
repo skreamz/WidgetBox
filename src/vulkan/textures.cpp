@@ -235,8 +235,8 @@ void RendererState::destroyTexture(GpuTexture& texture) {
   const VkDevice d = device();
   freeSet(texture.set);
   freeSet(texture.nearestSet);
-  for (VkImageView view : {texture.view, texture.opaqueView})
-    if (view) dfn.vkDestroyImageView(d, view, allocator());
+  freeSet(texture.layerSet);
+  if (texture.view) dfn.vkDestroyImageView(d, texture.view, allocator());
   if (texture.image) dfn.vkDestroyImage(d, texture.image, allocator());
   if (texture.memory) dfn.vkFreeMemory(d, texture.memory, allocator());
   texture = {};

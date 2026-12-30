@@ -123,16 +123,21 @@ struct Setup {
     std::uint32_t frames = 2;  // in flight
     bool hdr = false;
 };
-// A case with subcases of its own after this returns when none of them was entered: doctest runs
-// the case once more for each of these.
-#define WB_VK_EACH_SETUP(setup)                                              \
-    Setup setup;                                                            \
-    SUBCASE("dynamic rendering, 1 frame in flight") { setup = {true, 1}; }  \
-    SUBCASE("dynamic rendering, 2 frames in flight") { setup = {true, 2}; } \
-    SUBCASE("dynamic rendering, 3 frames in flight") { setup = {true, 3}; } \
-    SUBCASE("render pass, 1 frame in flight") { setup = {false, 1}; }       \
-    SUBCASE("render pass, 2 frames in flight") { setup = {false, 2}; }      \
-    SUBCASE("render pass, 3 frames in flight") { setup = {false, 3}; }
+// A TEST_CASE whose body, given `setup`, runs in every combination, its own subcases too. They are
+// nested for that: of two subcases side by side doctest enters only one in a run.
+#define WB_VK_SCENE_CASE(name) WB_VK_SCENE_CASE_IN(name, DOCTEST_ANONYMOUS(sceneCase))
+#define WB_VK_SCENE_CASE_IN(name, body)                                      \
+    static void body(Setup setup);                                          \
+    TEST_CASE(name) {                                                       \
+        if (!presents()) return;                                            \
+        SUBCASE("dynamic rendering, 1 frame in flight") body({true, 1});    \
+        SUBCASE("dynamic rendering, 2 frames in flight") body({true, 2});   \
+        SUBCASE("dynamic rendering, 3 frames in flight") body({true, 3});   \
+        SUBCASE("render pass, 1 frame in flight") body({false, 1});         \
+        SUBCASE("render pass, 2 frames in flight") body({false, 2});        \
+        SUBCASE("render pass, 3 frames in flight") body({false, 3});        \
+    }                                                                       \
+    static void body(Setup setup)
 
 // Whether this GPU has headless surfaces; if not the case is skipped, before anything is built.
 bool presents() {
@@ -558,9 +563,7 @@ float toLinear(int encoded) {
 #define WB_CHECK_PX(actual, expected, tolerance) \
     CHECK_MESSAGE(pxNear((actual), (expected), (tolerance)), "got " << vt::str(actual) << ", want " << vt::str(expected))
 
-TEST_CASE("vk scene: world, scene, UI show what this frame drew before them") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: world, scene, UI show what this frame drew before them") {
     Host h(setup);
     const Terminal terminal(h.ctx, 64, 48, {});
     h.presenter->setWorldScreen(*terminal.screen);
@@ -600,9 +603,7 @@ TEST_CASE("vk scene: world, scene, UI show what this frame drew before them") {
     CHECK(slots == wantSlots);
 }
 
-TEST_CASE("vk scene: the scene is shown exactly") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: the scene is shown exactly") {
     Host h(setup);
     Pixels pixels(h);
     std::mt19937 random(12);
@@ -620,9 +621,7 @@ TEST_CASE("vk scene: the scene is shown exactly") {
     CHECK(wrong == 0);
 }
 
-TEST_CASE("vk scene: a scene takes the background's place, and gives it back") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a scene takes the background's place, and gives it back") {
     Host h(setup);
     const WindowId id = h.main->id();
     const Px background = h.shot().at(60, 60);
@@ -661,9 +660,7 @@ TEST_CASE("vk scene: a scene takes the background's place, and gives it back") {
     }
 }
 
-TEST_CASE("vk scene: a new scene image is black") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a new scene image is black") {
     Host h(setup);
     int recorded = 0;
     h.presenter->setScene(h.main->id(), {.record = [&](const SceneFrame&) { ++recorded; }});
@@ -673,10 +670,8 @@ TEST_CASE("vk scene: a new scene image is black") {
     CHECK(recorded == 1);
 }
 
-TEST_CASE("vk scene: a still world screen is drawn once") {
+WB_VK_SCENE_CASE("vk scene: a still world screen is drawn once") {
     // No scene uses it: it is drawn all the same.
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
     Host h(setup);
     const wb::Color color{10, 200, 30, 255}, stain{255, 0, 255, 255};
     Terminal t(h.ctx, 40, 30, color);
@@ -723,9 +718,7 @@ TEST_CASE("vk scene: a still world screen is drawn once") {
     }
 }
 
-TEST_CASE("vk scene: a world screen draws its own effects") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a world screen draws its own effects") {
     Host h(setup);
     Terminal t(h.ctx, 40, 30, {0, 0, 255, 255});
     place(t.screen->content().add<wb::Widget>(), 10, 8, 30, 22).setEffects(glass(2, {255, 0, 0, 128}));
@@ -736,9 +729,7 @@ TEST_CASE("vk scene: a world screen draws its own effects") {
     WB_CHECK_PX(s.at(20, 15), (Px{128, 0, 127, 255}), 2);
 }
 
-TEST_CASE("vk scene: a world screen whose effects failed is drawn again") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a world screen whose effects failed is drawn again") {
     Host h(setup);
     const wb::Color blue{0, 0, 255, 255}, stain{0, 255, 0, 255};
     Terminal t(h.ctx, 40, 30, blue);
@@ -765,9 +756,7 @@ TEST_CASE("vk scene: a world screen whose effects failed is drawn again") {
     }
 }
 
-TEST_CASE("vk scene: a world screen's pipelines are made before its first frame") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a world screen's pipelines are made before its first frame") {
     Host h(setup);
     std::vector<std::uint32_t> spirv(vt::custom_tint_frag_spv_size / 4);
     std::memcpy(spirv.data(), vt::custom_tint_frag_spv, spirv.size() * 4);
@@ -801,9 +790,7 @@ TEST_CASE("vk scene: a world screen's pipelines are made before its first frame"
     CHECK(made() == before);
 }
 
-TEST_CASE("vk scene: a world screen made while a frame is painted") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a world screen made while a frame is painted") {
     Host h(setup);
     auto& maker = place(h.canvas->add<MakesScreen>(), 0, 0, 10, 10);
     maker.presenter = h.presenter.get();
@@ -843,9 +830,7 @@ TEST_CASE("vk scene: a world screen made while a frame is painted") {
     }
 }
 
-TEST_CASE("vk scene: the scene follows the window's size, and is drawn 1:1 whatever the image's") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: the scene follows the window's size, and is drawn 1:1 whatever the image's") {
     Host h(setup);
     Pixels pixels(h);
     std::vector<std::string> log;
@@ -895,9 +880,7 @@ TEST_CASE("vk scene: the scene follows the window's size, and is drawn 1:1 whate
                                           "prepare 160x120", "record 160x120"});
 }
 
-TEST_CASE("vk scene: the scene under a turned window") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: the scene under a turned window") {
     Host h(setup);
     Pixels pixels(h);
     h.presenter->setScene(h.main->id(), {.prepare = [&](VkExtent2D e) { pixels.set(positions(e)); },
@@ -922,9 +905,7 @@ TEST_CASE("vk scene: the scene under a turned window") {
     }
 }
 
-TEST_CASE("vk scene: a scene and a second window") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a scene and a second window") {
     Host h(setup);
     wb::Window& second = h.ctx.createWindow({.size{50, 40}, .clearBackground = true});
     const WindowId id = h.main->id(), other = second.id();
@@ -975,9 +956,7 @@ TEST_CASE("vk scene: a scene and a second window") {
     }
 }
 
-TEST_CASE("vk scene: no image, no record") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: no image, no record") {
     Host h(setup);
     const WindowId id = h.main->id();
     int prepared = 0, recorded = 0;
@@ -1029,7 +1008,7 @@ TEST_CASE("vk scene: no image, no record") {
         notPrepared = 1;
         want = Status::Skipped;
     }
-    if (!want) return;
+    REQUIRE(want);
     CHECK(h.frame() == *want);
     CHECK(prepared == 2 - notPrepared);
     CHECK(recorded == 1);
@@ -1049,9 +1028,7 @@ TEST_CASE("vk scene: no image, no record") {
     CHECK(s.at(90, 70) == Px{255, 0, 0, 255});
 }
 
-TEST_CASE("vk scene: a frame whose submit failed") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a frame whose submit failed") {
     Host h(setup);
     const WindowId id = h.main->id();
     Terminal t(h.ctx, 40, 30, {10, 200, 30, 255});
@@ -1096,9 +1073,7 @@ TEST_CASE("vk scene: a frame whose submit failed") {
     }
 }
 
-TEST_CASE("vk scene: a throw from prepare or record") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a throw from prepare or record") {
     Host h(setup);
     const wb::Color color{70, 80, 90, 255};
     std::string bad;
@@ -1135,9 +1110,7 @@ TEST_CASE("vk scene: a throw from prepare or record") {
     }
 }
 
-TEST_CASE("vk scene: device loss") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: device loss") {
     Host h(setup);
     const wb::Color color{70, 80, 90, 255};
     Terminal t(h.ctx, 40, 30, {10, 200, 30, 255});
@@ -1207,9 +1180,7 @@ TEST_CASE("vk scene: device loss") {
     mine.reset();
 }
 
-TEST_CASE("vk scene: what deviceLost may do with windows") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: what deviceLost may do with windows") {
     Host h(setup);
     Presenter& p = *h.presenter;
     const wb::Color color{70, 80, 90, 255};
@@ -1279,7 +1250,6 @@ TEST_CASE("vk scene: what deviceLost may do with windows") {
         };
         left = {id, other};
     }
-    if (!mainLost && !otherLost) return;  // doctest's extra pass
     h.recover();
     CHECK(p.windows() == left);
     CHECK(h.shot().at(60, 60) == px(color));
@@ -1295,9 +1265,7 @@ TEST_CASE("vk scene: what deviceLost may do with windows") {
     CHECK(h.shot().at(60, 60) == px(color));
 }
 
-TEST_CASE("vk scene: a throw from deviceLost does not stop the recovery") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a throw from deviceLost does not stop the recovery") {
     Host h(setup);
     std::vector<std::string> said;
     RendererAccess::state(*h.renderer).warnings = &said;
@@ -1311,9 +1279,7 @@ TEST_CASE("vk scene: a throw from deviceLost does not stop the recovery") {
     RendererAccess::state(*h.renderer).warnings = nullptr;
 }
 
-TEST_CASE("vk scene: a scene changed from its own callbacks") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: a scene changed from its own callbacks") {
     Host h(setup);
     const wb::Color first{70, 80, 90, 255}, second{1, 100, 200, 255};
     auto token = std::make_shared<int>(7);
@@ -1422,11 +1388,196 @@ TEST_CASE("vk scene: a scene changed from its own callbacks") {
         CHECK_FALSE(recorded);
         CHECK(h.read(other.id()).at(5, 5) == kBlack);
     }
+    SUBCASE("one scene removes another that has a picture: it is shown once more") {
+        wb::Window& other = h.ctx.createWindow({.size{50, 40}});
+        h.show(other.id(), 50, 40);
+        bool remove = false;
+        int recorded = 0;
+        p.setScene(id, {.record = [&](const SceneFrame& f) {
+            h.clear(f, first);
+            if (remove) p.setScene(other.id(), {});
+        }});
+        p.setScene(other.id(), {.record = [&](const SceneFrame& f) {
+            h.clear(f, second);
+            ++recorded;
+        }});
+        CHECK(h.shot().at(60, 60) == px(first));
+        CHECK(h.read(other.id()).at(5, 5) == px(second));
+        remove = true;
+        CHECK(h.shot().at(60, 60) == px(first));
+        CHECK(h.read(other.id()).at(5, 5) == px(second));
+        CHECK(recorded == 1);
+        CHECK(h.shot().at(60, 60) == px(first));
+        CHECK(h.read(other.id()).at(5, 5) != px(second));
+    }
 }
 
-TEST_CASE("vk scene: what a scene's callbacks may do with windows") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+// Makes the renderer's next calls of a device function fail (its own function table is changed),
+// counting them. One at a time.
+template <class Fn>
+struct Failing;
+template <class... Args>
+struct Failing<VkResult(VKAPI_PTR*)(Args...)> {
+    using Fn = VkResult(VKAPI_PTR*)(Args...);
+    static inline Fn real = nullptr;
+    static inline int failures = 0, calls = 0;
+    Fn& entry;
+    explicit Failing(Fn& f) : entry(f) {
+        real = f;
+        failures = calls = 0;
+        entry = [](Args... args) -> VkResult {
+            ++calls;
+            if (failures == 0) return real(args...);
+            --failures;
+            return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+        };
+    }
+    ~Failing() { entry = real; }
+    Failing(const Failing&) = delete;
+    Failing& operator=(const Failing&) = delete;
+};
+
+WB_VK_SCENE_CASE("vk scene: an image that cannot be made is said once") {
+    std::vector<std::string> said;  // outlives the renderer, which writes to it
+    Host h(setup);
+    auto& state = RendererAccess::state(*h.renderer);
+    state.warnings = &said;
+    const WindowId id = h.main->id();
+    const wb::Color color{70, 80, 90, 255};
+    place(h.canvas->add<Fill>(), 0, 0, 10, 10).color = {1, 2, 3, 255};
+    CHECK(h.frame() == Status::Presented);  // the UI's own texture is made
+    int prepared = 0;
+    const auto scene = [&] {
+        return Scene{.prepare = [&](VkExtent2D) { ++prepared; }, .record = [&](const SceneFrame& f) { h.clear(f, color); }};
+    };
+    h.presenter->setScene(id, scene());
+    // The UI is drawn over black, and no callback runs.
+    const auto without = [&] {
+        const int before = prepared;
+        for (int i = 0; i < 3; ++i) {
+            const Shot s = h.shot();
+            CHECK(s.at(5, 5) == Px{1, 2, 3, 255});
+            CHECK(s.at(60, 60) == kBlack);
+        }
+        CHECK(prepared == before);
+    };
+    SUBCASE("too large") {
+        const int limit = state.imageExtentLimit;
+        state.imageExtentLimit = 100;
+        without();
+        REQUIRE(said.size() == 1);
+        CHECK(said[0].find("128 x 96") != std::string::npos);
+        h.presenter->setScene(id, scene());  // still the same trouble
+        without();
+        CHECK(said.size() == 1);
+        state.imageExtentLimit = limit;
+        CHECK(h.shot().at(60, 60) == px(color));
+        CHECK(said.size() == 1);
+        h.change(id, {120, 90});
+        h.main->resize({120, 90});
+        state.imageExtentLimit = 100;
+        without();
+        CHECK(said.size() == 2);
+    }
+    SUBCASE("no memory") {
+        Failing<PFN_vkCreateImage> images(state.dfn.vkCreateImage);
+        images.failures = 3;
+        without();
+        CHECK(images.failures == 0);
+        CHECK(said.size() == 1);
+        CHECK(h.shot().at(60, 60) == px(color));
+        CHECK(said.size() == 1);
+    }
+    SUBCASE("a world screen's") {
+        CHECK(h.shot().at(60, 60) == px(color));
+        Terminal t(h.ctx, 40, 30, {10, 200, 30, 255});
+        h.presenter->setWorldScreen(*t.screen);
+        state.imageExtentLimit = 35;
+        h.presenter->setScene(id, {});
+        for (int i = 0; i < 3; ++i) CHECK(h.frame() == Status::Presented);
+        CHECK_FALSE(h.hasWorld(t.id));
+        CHECK(said.size() == 1);
+    }
+}
+
+WB_VK_SCENE_CASE("vk scene: a world screen's pipelines that cannot be made are not tried in every frame") {
+    std::vector<std::string> said;  // outlives the renderer, which writes to it
+    Host h(setup);
+    auto& state = RendererAccess::state(*h.renderer);
+    state.warnings = &said;
+    Terminal t(h.ctx, 40, 30, {10, 200, 30, 255}), other(h.ctx, 20, 20, {10, 200, 30, 255});
+    CHECK(h.frame() == Status::Presented);
+    {
+        Failing<PFN_vkCreateGraphicsPipelines> pipelines(state.dfn.vkCreateGraphicsPipelines);
+        pipelines.failures = 1;
+        h.presenter->setWorldScreen(*t.screen);
+        CHECK(pipelines.calls == 1);
+        CHECK(said.size() == 1);
+        for (int i = 0; i < 3; ++i) {
+            h.presenter->setWorldScreen(*t.screen);  // the same one: changes nothing
+            CHECK(h.frame() == Status::Presented);
+        }
+        CHECK(pipelines.calls == 1);
+        CHECK(said.size() == 1);
+        CHECK_FALSE(h.hasWorld(t.id));
+    }
+    bool again = false;
+    SUBCASE("again with another screen") {
+        h.presenter->setWorldScreen(*other.screen);
+        again = true;
+    }
+    SUBCASE("again with the same one after its removal") {
+        h.presenter->removeWorldScreen(t.id);
+        h.presenter->setWorldScreen(*t.screen);
+        again = true;
+    }
+    SUBCASE("again on a new device") {
+        h.dev.waitIdle();  // without a scene releaseDevice does not
+        h.recover();
+        again = true;
+    }
+    if (!again) {
+        CHECK(h.frame() == Status::Presented);
+        CHECK_FALSE(h.hasWorld(t.id));
+        return;
+    }
+    CHECK(h.frame() == Status::Presented);
+    CHECK(h.world(t.id).at(5, 5) == Px{10, 200, 30, 255});
+    CHECK(said.size() == 1);
+}
+
+WB_VK_SCENE_CASE("vk scene: no image view swizzles") {
+    // A portability-subset device may refuse one (imageViewFormatSwizzle, VUID 04465).
+    static PFN_vkCreateImageView real;
+    static int views, swizzled;
+    Host h(setup);
+    views = swizzled = 0;
+    PFN_vkCreateImageView& entry = RendererAccess::state(*h.renderer).dfn.vkCreateImageView;
+    real = entry;
+    entry = [](VkDevice device, const VkImageViewCreateInfo* info, const VkAllocationCallbacks* allocator,
+               VkImageView* view) -> VkResult {
+        const auto is = [](VkComponentSwizzle s, VkComponentSwizzle own) {
+            return s == VK_COMPONENT_SWIZZLE_IDENTITY || s == own;
+        };
+        const VkComponentMapping& c = info->components;
+        ++views;
+        if (!is(c.r, VK_COMPONENT_SWIZZLE_R) || !is(c.g, VK_COMPONENT_SWIZZLE_G) || !is(c.b, VK_COMPONENT_SWIZZLE_B) ||
+            !is(c.a, VK_COMPONENT_SWIZZLE_A))
+            ++swizzled;
+        return real(device, info, allocator, view);
+    };
+    Terminal t(h.ctx, 40, 30, {10, 200, 30, 255});
+    h.presenter->setWorldScreen(*t.screen);
+    const wb::Color color{70, 80, 90, 0};
+    h.presenter->setScene(h.main->id(), h.plain(color));
+    place(h.canvas->add<wb::Widget>(), 16, 12, 48, 36).setEffects(glass(2));
+    CHECK(h.shot().at(60, 60) == Px{70, 80, 90, 255});
+    CHECK(views > 2);
+    CHECK(swizzled == 0);
+    entry = real;
+}
+
+WB_VK_SCENE_CASE("vk scene: what a scene's callbacks may do with windows") {
     Host h(setup);
     Presenter& p = *h.presenter;
     const wb::Color color{70, 80, 90, 255}, blue{0, 0, 200, 255};
@@ -1503,7 +1654,6 @@ TEST_CASE("vk scene: what a scene's callbacks may do with windows") {
     // Its own window, last.
     SUBCASE("its own, in prepare") { when = "prepare"; }
     SUBCASE("its own, in record") { when = "record"; }
-    if (when.empty()) return;
     act = [&] {
         p.removeWindow(id);
         h.views.erase(id);
@@ -1514,9 +1664,7 @@ TEST_CASE("vk scene: what a scene's callbacks may do with windows") {
     CHECK(h.read(other).at(49, 39) == px(blue));
 }
 
-TEST_CASE("vk scene: what a scene's callbacks may ask of the renderer") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: what a scene's callbacks may ask of the renderer") {
     Host h(setup);
     const wb::Color color{70, 80, 90, 255};
     Presenter& p = *h.presenter;
@@ -1602,10 +1750,8 @@ TEST_CASE("vk scene: what a scene's callbacks may ask of the renderer") {
     }
 }
 
-TEST_CASE("vk scene: images go when the frames that used them are done") {
+WB_VK_SCENE_CASE("vk scene: images go when the frames that used them are done") {
     // No frame is waited for in here: validation reports an image destroyed too early.
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
     Host h(setup);
     Presenter& p = *h.presenter;
     const WindowId id = h.main->id();
@@ -1638,10 +1784,8 @@ TEST_CASE("vk scene: images go when the frames that used them are done") {
     CHECK(h.shot().at(60, 60) == px(color));
 }
 
-TEST_CASE("vk scene: a scene stays when the surface goes") {
+WB_VK_SCENE_CASE("vk scene: a scene stays when the surface goes") {
     // An Android pause and return.
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
     Host h(setup);
     const WindowId id = h.main->id();
     const wb::Color color{70, 80, 90, 255};
@@ -1670,9 +1814,7 @@ TEST_CASE("vk scene: a scene stays when the surface goes") {
     CHECK(lost == 0);
 }
 
-TEST_CASE("vk scene: HDR") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: HDR") {
     setup.hdr = true;
     std::string skipped;
     {
@@ -1769,6 +1911,10 @@ TEST_CASE("vk scene: opaque and in its colour on every target format") {
                 if (to.format != VK_FORMAT_R16G16B16A16_SFLOAT) {
                     const Px got = Shot{bytes, kW}.at(60, 60);
                     WB_CHECK_PX(got, (Px{200, 100, 30, 255}), to.format == VK_FORMAT_R8G8B8A8_SRGB ? 1 : 0);
+                    CHECK(Shot{bytes, kW}.at(0, 0) == got);
+                    CHECK(Shot{bytes, kW}.at(kW - 1, 0) == got);
+                    CHECK(Shot{bytes, kW}.at(0, kH - 1) == got);
+                    CHECK(Shot{bytes, kW}.at(kW - 1, kH - 1) == got);
                     continue;
                 }
                 std::array<std::uint16_t, 4> texel;
@@ -1783,11 +1929,9 @@ TEST_CASE("vk scene: opaque and in its colour on every target format") {
     if (!skipped.empty()) vt::skipCase(skipped);
 }
 
-TEST_CASE("vk scene: the pixels of SDL's renderer") {
-    if (!presents()) return;
+WB_VK_SCENE_CASE("vk scene: the pixels of SDL's renderer") {
     const vt::ParitySession session;  // skipped where two devices in one process do not work
     if (!session.run()) return;
-    WB_VK_EACH_SETUP(setup)
     Host h(setup, session.dev);
     Pixels pixels(h);
     // The same window and world screen in a Context on SDL's renderer.
@@ -1871,9 +2015,7 @@ TEST_CASE("vk scene: the pixels of SDL's renderer") {
     other.setRenderer(nullptr);
 }
 
-TEST_CASE("vk scene: the callbacks go while the device exists") {
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
+WB_VK_SCENE_CASE("vk scene: the callbacks go while the device exists") {
     Host h(setup);
     auto pixels = std::make_shared<Pixels>(h);  // validation reports it if it outlives the device
     pixels->set(positions({kW, kH}));
@@ -1888,11 +2030,9 @@ TEST_CASE("vk scene: the callbacks go while the device exists") {
     CHECK_FALSE(told);
 }
 
-TEST_CASE("vk scene: the UI painted on another thread") {
+WB_VK_SCENE_CASE("vk scene: the UI painted on another thread") {
     // hasScene is asked while the render thread presents and changes the scenes. Run it under
     // ThreadSanitizer by hand: the suite is not built with it.
-    if (!presents()) return;
-    WB_VK_EACH_SETUP(setup)
     Host h(setup);
     const WindowId id = h.main->id();
     const wb::Color color{70, 80, 90, 255};

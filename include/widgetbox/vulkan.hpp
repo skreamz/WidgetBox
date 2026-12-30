@@ -614,7 +614,10 @@ struct Scene {
     /// Called every frame, before anything is recorded or acquired, with the scene image's size:
     /// create and resize depth buffers here. Also in a frame whose window then gets no swapchain
     /// image. Not for a window that is not shown at all (without an area, a surface or a
-    /// swapchain, or not in the frame). May be empty.
+    /// swapchain, or not in the frame), and not while its scene image cannot be made (out of
+    /// memory, or a window larger than the device's images): neither `prepare` nor `record` is
+    /// called then, the UI is drawn over black, and stderr gets one line. Every frame tries again.
+    /// May be empty.
     std::function<void(VkExtent2D extent)> prepare{};
     /// Draws the scene into SceneFrame::image. Required. The image's contents are undefined: begin
     /// with a clear, or draw every pixel. (They are never another image's: a new one is black.)
@@ -823,6 +826,10 @@ class Presenter {
     /// one, as when it is made while a frame is painted, and is forgotten with the second. The
     /// screen's window must exist. The screen may be destroyed at any time. Setting it again
     /// changes nothing. Between frames or from a Scene's callback.
+    ///
+    /// The first one builds the pipelines for kSceneFormat, here and not in a frame. When that
+    /// fails, stderr gets a line and no world screen is drawn. It is tried again when another
+    /// screen is set (or this one after removeWorldScreen), and by recreate().
     void setWorldScreen(WorldScreen& screen);
     /// Forgets a world screen, by its window's id; its texture goes once the frames that used it are
     /// done. Unknown ids are ignored. Between frames or from a Scene's callback.

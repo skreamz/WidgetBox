@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -134,6 +135,7 @@ private:
   SDL_GPUDevice* device_ = nullptr;
   std::map<WindowId, std::shared_ptr<SceneEntry>> scenes_;
   std::map<WindowId, WorldEntry> worlds_;
+  std::set<WindowId> failing_;  // the windows whose texture could not be made the last time
   std::vector<std::shared_ptr<SceneEntry>> frame_;   // this frame's scenes; keeps its capacity
   std::vector<std::shared_ptr<SceneEntry>> ending_;  // endFrame's scratch, the same
   std::vector<SDL_GPUTexture*> retired_;             // released at the end of the frame
