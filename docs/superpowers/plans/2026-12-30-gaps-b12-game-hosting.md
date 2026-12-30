@@ -108,7 +108,7 @@ VkRect2D turnedRect(VkRect2D upright, VkExtent2D uprightSize, VkSurfaceTransform
   - `"a refused transform records nothing"`.
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** Effects stay planned and drawn upright; only `draw`'s final pass turns, viewport and scissors included. `renderToImage` is always upright.
-- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^(vk|vkgpu|gpu): |shader' --output-on-failure -j10`, then the AMD run. Expect PASS, with the existing parity cases unchanged.
+- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^(vk|vkgpu|gpu):|shader' --output-on-failure -j10`, then the AMD run. Expect PASS, with the existing parity cases unchanged.
 - [ ] **Step 5: Commit** `feat(vulkan): draw into a pre-rotated swapchain`.
 
 ### Task 3: A Presenter for several windows
@@ -145,7 +145,7 @@ bool Presenter::vsync() const;                      // as sdl3::Renderer::vsync:
   - `"vsync"`: switched while running; and `"two windows allocate nothing in a steady frame"`.
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** Move the per-window state first, with every existing case green, and commit that alone (`refactor(vulkan): the presenter's per-window state`). Then add the rest. Fault injection hooks take an optional window.
-- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^(vk|vkgpu): ' --output-on-failure -j10`, then the AMD run. Expect PASS.
+- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^(vk|vkgpu):' --output-on-failure -j10`, then the AMD run. Expect PASS.
 - [ ] **Step 5: Commit** `feat(vulkan): one Presenter for several windows`.
 
 ### Task 4: The Presenter's pre-rotation
@@ -224,7 +224,7 @@ Owning mode only: in borrowing mode the calls fail with `SDL_SetError`. `prepare
   - `"a steady scene frame allocates nothing"`.
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** `GpuCore::record` gets the passes in order: one copy pass, the world screens with their effects, the scene callback, the rest. The scene goes into the window's pass as the first quad, over opaque black, and is what `sceneTexture` is to a backdrop; that capture also starts from opaque black. Windows under the offscreen driver, which cannot be claimed, are drawn into a texture through the test access, as the gpu tests do today.
-- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^gpu: |world|render|context' --output-on-failure -j10`. Expect PASS.
+- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^gpu:|world|render|context' --output-on-failure -j10`. Expect PASS.
 - [ ] **Step 5: Commit** `feat(sdl3): a scene under the UI, and world screens drawn by the renderer`.
 
 ### Task 6: World screens and the scene on Vulkan
@@ -268,7 +268,7 @@ WorldImage Presenter::worldTexture(WindowId window) const;   // SHADER_READ_ONLY
   - Every case without dynamic rendering too, and with 1, 2 and 3 frames in flight.
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** `prepareEffects` becomes begin, one call per window, and end, so the Presenter can put the world screens and the scene between the textures and the OS windows' effects. `Renderer::prepare` calls the three in a row, so embedded hosts see no change. Images are acquired before anything that depends on them is recorded.
-- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^(vk|vkgpu|gpu): ' --output-on-failure -j10`, then the AMD run. Expect PASS.
+- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^(vk|vkgpu|gpu):' --output-on-failure -j10`, then the AMD run. Expect PASS.
 - [ ] **Step 5: Commit** `feat(vulkan): a scene under the UI, and world screens drawn by the Presenter`.
 
 ### Task 7: The App's loop for games
@@ -341,7 +341,7 @@ public:
 - [ ] **Step 1: Write the failing tests** with `FakeAppRenderer`, which records its calls: `"start and end"` (flags before the window, open before the first claim, released before the SDL window goes), `"background and foreground"`, `"device loss steps"`, `"an off-thread pause"`, `"a claim that throws rolls the window back"`, `"an open that throws leaves SDL as it was"`.
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** `App::Impl` holds an `AppRenderer`. `App::renderer()` returns SDL's, else null. The Platform takes extra window flags through its access struct.
-- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R 'App|app|device|platform|^gpu: ' --output-on-failure -j10`. Expect PASS with `test_app.cpp` untouched.
+- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R 'App|app|device|platform|^gpu:' --output-on-failure -j10`. Expect PASS with `test_app.cpp` untouched.
 - [ ] **Step 5: Commit** `refactor(app): the App talks to its renderer through one interface`.
 
 ### Task 9: `widgetbox::app_vulkan`
@@ -383,7 +383,7 @@ The library is built when both the SDL3 and the Vulkan modules are, and installs
   - The cases of `test_app.cpp` that do not need the SDL renderer, built a second time with this renderer (a macro chooses the options; no copied cases).
 - [ ] **Step 2: Run to see them fail.**
 - [ ] **Step 3: Implement.** `open` creates the Device on the main window's surface, then the Renderer and the Presenter. Later windows get a surface from `SDL_Vulkan_CreateSurface` and `addWindow`. A window that is hidden or minimised is not presented. `present()` takes the frame and maps the status; `Failed` counts as a failed frame, `DeviceLost` starts the App's device-loss step at once.
-- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^appvk: |App|consumer' --output-on-failure -j10`, then the AMD run. Expect PASS. Check that `nm -C build-gcc/examples/widgetbox_hello_world | grep -c wb::vulkan` prints 0, and report the text section's size.
+- [ ] **Step 4: Run** `ctest --test-dir build-gcc -R '^appvk:|App|consumer' --output-on-failure -j10`, then the AMD run. Expect PASS. Check that `nm -C build-gcc/examples/widgetbox_hello_world | grep -c wb::vulkan` prints 0, and report the text section's size.
 - [ ] **Step 5: Commit** `feat(app): wb::App on Vulkan, as its own library`.
 
 ### Task 10: Lifecycle and device loss on Vulkan
