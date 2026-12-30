@@ -167,7 +167,8 @@ struct TurnedWindows {
     wb::DrawList list1 = picture({30, 40, 60, 255}), list2 = picture({90, 20, 50, 255});
     std::unique_ptr<Presenter> presenter;
 
-    explicit TurnedWindows(bool dynamicRendering = true, bool preRotate = true) {
+    // `requested` is the size the host gives for the first window.
+    explicit TurnedWindows(bool dynamicRendering = true, bool preRotate = true, VkExtent2D requested = kSize) {
         if (!surface1.skipped.empty()) return;
         vk.emplace();
         copy1.emplace(*vk);
@@ -180,7 +181,7 @@ struct TurnedWindows {
         PresenterCreateInfo pi;
         pi.surface = surface1.surface;
         pi.window = kFirst;
-        pi.extent = kSize;
+        pi.extent = requested;
         pi.preRotate = preRotate;
         presenter = Presenter::create(vk->dev, *renderer, pi, &error);
         REQUIRE_MESSAGE(presenter != nullptr, error);
@@ -266,24 +267,41 @@ TEST_CASE("a turned swapchain") {
     CHECK(vt::maxDiff(upright1, upright2, kSize.width).diff > 1);  // the windows can be told apart
 
     for (const VkSurfaceTransformFlagBitsKHR t : {k90, k180, k270}) {
-        for (const bool reportedTurned : {false, true}) {
-            CAPTURE(static_cast<int>(t));
-            CAPTURE(reportedTurned);
-            const VkExtent2D attachment = uprightExtent(kSize, t);
-            f.turn({reportedTurned ? attachment : kSize, t});
-            f.present();
-            f.presenter->waitIdle();
-            CHECK(same(f.presenter->extent(), attachment));
-            const wb::vulkan::detail::SwapchainShape shape = PresenterAccess::shape(*f.presenter);
-            CHECK(same(shape.upright, kSize));
-            CHECK(static_cast<int>(shape.transform) == static_cast<int>(t));
-            const vt::PixelDiff d = vt::maxDiff(upright1, turnedBack(f.copy1->read(), t), kSize.width);
-            CHECK_MESSAGE(d.diff <= 1, "upright vs turned back: " << vt::str(d));
-            // The other window's display did not turn.
-            CHECK(same(f.presenter->extent(kSecond), kSize));
-            const vt::PixelDiff other = vt::maxDiff(upright2, f.copy2->read(), kSize.width);
-            CHECK_MESSAGE(other.diff == 0, "the other window: " << vt::str(other));
-        }
+        CAPTURE(static_cast<int>(t));
+        f.turn({kSize, t});
+        f.present();
+        f.presenter->waitIdle();
+        CHECK(same(f.presenter->extent(), uprightExtent(kSize, t)));
+        const wb::vulkan::detail::SwapchainShape shape = PresenterAccess::shape(*f.presenter);
+        CHECK(same(shape.upright, kSize));
+        CHECK(static_cast<int>(shape.transform) == static_cast<int>(t));
+        const vt::PixelDiff d = vt::maxDiff(upright1, turnedBack(f.copy1->read(), t), kSize.width);
+        CHECK_MESSAGE(d.diff <= 1, "upright vs turned back: " << vt::str(d));
+        // The other window's display did not turn.
+        CHECK(same(f.presenter->extent(kSecond), kSize));
+        const vt::PixelDiff other = vt::maxDiff(upright2, f.copy2->read(), kSize.width);
+        CHECK_MESSAGE(other.diff == 0, "the other window: " << vt::str(other));
+    }
+}
+
+TEST_CASE("a turned swapchain needs no resize from the host") {
+    TurnedWindows f(true, true, kExchanged);  // the first window's size before the turn
+    if (!f.run()) return;
+    f.present();
+    f.presenter->waitIdle();
+    const Pixels upright = f.copy1->read();  // its surface has kSize by now
+    for (const VkSurfaceTransformFlagBitsKHR t : {k90, k270}) {
+        CAPTURE(static_cast<int>(t));
+        f.turn({kExchanged, kIdentity});  // held upright, then on its side
+        f.present();
+        CHECK(same(f.presenter->extent(), kExchanged));
+        f.turn({kSize, t});
+        f.present();
+        f.presenter->waitIdle();
+        CHECK(same(f.presenter->extent(), kExchanged));
+        CHECK(same(PresenterAccess::shape(*f.presenter).upright, kSize));
+        const vt::PixelDiff d = vt::maxDiff(upright, turnedBack(f.copy1->read(), t), kSize.width);
+        CHECK_MESSAGE(d.diff <= 1, "upright vs turned back: " << vt::str(d));
     }
 }
 
@@ -335,9 +353,6 @@ TEST_CASE("a turned swapchain is rebuilt only when it must be") {
     CHECK(rebuilt() == 1);
     CHECK(same(f.presenter->extent(), kExchanged));
     suboptimalFrames();
-    CHECK(rebuilt() == 0);
-    f.turn({kExchanged, k90});  // the same, reported the other way
-    f.present();
     CHECK(rebuilt() == 0);
     f.turn({kSize, k270});  // from one side to the other: the same size
     f.present();

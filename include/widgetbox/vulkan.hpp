@@ -500,8 +500,7 @@ struct PresenterCreateInfo {
     WindowId window{};
     /// The swapchain's pixel size when the surface leaves it to the application (Wayland,
     /// headless); zero there skips frames until resize() gives one. A surface that defines its
-    /// own current extent (Win32, X11, Android) uses that, so it may stay zero there, except on
-    /// Android with preRotate.
+    /// own current extent (Win32, X11, Android) uses that, so it may stay zero.
     VkExtent2D extent{};
     /// FIFO; otherwise MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
     bool vsync = true;
@@ -515,10 +514,8 @@ struct PresenterCreateInfo {
     /// is and draw into it turned, so the compositor need not turn every frame. The picture is the
     /// same, and nothing else turns: the windows, their input and resize() stay upright. Only
     /// Presenter::extent() shows it: after a quarter turn it is the window's size with width and
-    /// height exchanged. Give the window's upright pixel size here in `extent` and to resize()
-    /// whenever it changes: some drivers report a size that is already turned, which only the
-    /// window's own size can tell. A display that is mirrored, or whose surface cannot have the
-    /// turned swapchain, is left to the compositor, as every one is when this is false.
+    /// height exchanged. A display that is mirrored, or whose surface cannot have the turned
+    /// swapchain, is left to the compositor, as every one is when this is false.
     bool preRotate = true;
 };
 

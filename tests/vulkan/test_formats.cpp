@@ -140,10 +140,9 @@ TEST_CASE("swapchainShape: a phone upright, on its side and upside down") {
     for (const VkSurfaceTransformFlagBitsKHR side : {k90, k270}) {
         CAPTURE(static_cast<int>(side));
         const SwapchainShape onItsSide{kPortrait, kLandscape, side, side};
-        // Reported as the window has it, and by a driver that has turned it already.
         checkShape(swapchainShape(caps(kLandscape, side), kLandscape, true), onItsSide);
-        checkShape(swapchainShape(caps(kPortrait, side), kLandscape, true), onItsSide);
-        // A size the window does not have in either orientation says nothing: the surface's counts.
+        // The surface's own size counts, whatever was requested: also a size from before the turn.
+        checkShape(swapchainShape(caps(kLandscape, side), kPortrait, true), onItsSide);
         checkShape(swapchainShape(caps(kLandscape, side), {640, 480}, true), onItsSide);
     }
     checkShape(swapchainShape(caps(kPortrait, k180), kPortrait, true), {kPortrait, kPortrait, k180, k180});
@@ -153,7 +152,7 @@ TEST_CASE("swapchainShape: a phone upright, on its side and upside down") {
                {kPortrait, kPortrait, kIdentity, kIdentity});
 }
 
-TEST_CASE("swapchainShape: the surface's size is upright when none is requested") {
+TEST_CASE("swapchainShape: no requested size, and a surface that leaves the size open") {
     checkShape(swapchainShape(caps(kLandscape, k90), {0, 0}, true), {kPortrait, kLandscape, k90, k90});
     checkShape(swapchainShape(caps(kPortrait, k180), {0, 0}, true), {kPortrait, kPortrait, k180, k180});
     // A surface that leaves the size open: the requested one, or nothing yet.

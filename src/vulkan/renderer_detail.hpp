@@ -54,11 +54,11 @@ struct SwapchainShape {
   // DrawTarget::transform: `transform`, or IDENTITY when the compositor turns the picture.
   VkSurfaceTransformFlagBitsKHR drawn = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 };
-// The shape a swapchain gets. With `preRotate`, the surface's current transform when it is a plain
-// rotation the surface supports and the turned size is within its limits. Otherwise drawn upright
-// at swapchainExtent, with IDENTITY (the current transform where IDENTITY is not supported).
-// `requested`, the window's own size, tells a driver that reports the size already turned; without
-// it the surface's size counts as upright.
+// The shape a swapchain gets; `upright` is swapchainExtent's, since a turned surface reports the
+// window's upright size (Android's loader takes it from the window). With `preRotate`, the
+// surface's current transform when it is a plain rotation the surface supports and the turned size
+// is within its limits. Otherwise drawn upright with IDENTITY (the current transform where IDENTITY
+// is not supported).
 SwapchainShape swapchainShape(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested, bool preRotate);
 
 // How a pre-rotated attachment (DrawTarget::transform) is drawn: ui.vert's `turn`, a column-major
