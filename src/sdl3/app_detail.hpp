@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,9 @@ struct AppAccess {
   static native::Platform* nativePlatform(App& app);
   // The token App::fileSystem()'s answers are posted through (the native dialog tests).
   static std::shared_ptr<sdl3::detail::ContextLink> contextLink(App& app);
+  // Gives a headless App an owning renderer (the GPU tests: its window drawn into a stand-in, see
+  // sdl3::detail::RendererAccess, where the video driver has no swapchain). Between iterates.
+  static void setRenderer(App& app, std::unique_ptr<sdl3::Renderer> renderer);
 };
 
 // The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window
@@ -126,6 +130,35 @@ inline std::optional<Lifecycle> lifecycleOf(Uint32 type) {
     case SDL_EVENT_LOW_MEMORY: return Lifecycle::LowMemory;
     case SDL_EVENT_TERMINATING: return Lifecycle::Terminating;
     default: return std::nullopt;
+  }
+}
+
+// A stick or trigger below this is at rest: the level at which the Context releases the direction
+// or button it had pressed for it (kRelease in src/core/gamepad_state.cpp and input_capture.cpp).
+inline constexpr float kAxisAtRest = 0.35f;
+
+// Whether App::setEventFilter's `true` keeps `e` from the UI. Only input can be kept, and none that
+// ends something the UI may have seen begin: it would stay pressed, repeat, compose or be hovered.
+// (Window::letGoOf in src/core/input.cpp lets the same events through to a blocked window.)
+inline bool filterMayKeep(const SDL_Event& e) {
+  switch (e.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: return e.key.down;  // what translateEvent goes by
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_PEN_DOWN:
+    case SDL_EVENT_PEN_MOTION:
+    case SDL_EVENT_PEN_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: return true;
+    case SDL_EVENT_TEXT_EDITING: return e.edit.text && *e.edit.text;  // an empty one ends it
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return std::fabs(static_cast<float>(e.gaxis.value) / 32767.f) >= kAxisAtRest;
+    // Releases, a pen that leaves, a gamepad that comes (the Platform opens it) or goes, and what is
+    // not input. The other input events are nothing to the UI.
+    default: return false;
   }
 }
 
@@ -203,7 +236,8 @@ inline std::optional<double> capWait(std::optional<double> timerSeconds, std::op
   return timerSeconds && *timerSeconds < retry ? *timerSeconds : retry;
 }
 
-// wb::App's frame limit (App::setFrameLimit). Pure: the caller passes the time in seconds.
+// When wb::App's next frame may come: the frame limit (App::setFrameLimit), and the wait after a
+// frame that no window showed. Pure: the caller passes the time in seconds.
 class FramePacer {
 public:
   // Frames per second; 0, negative or not finite: no limit.
@@ -211,10 +245,13 @@ public:
   double limit() const { return fps_; }
   // Whether a frame may be rendered at `now`.
   bool due(double now) const { return fps_ == 0 || !slot_ || now >= *slot_ + 1 / fps_; }
+  // The frame after one that reached no window waits this long, as vsync does not hold it back.
+  static constexpr double kMissedWait = 0.016;
   // A frame is rendered at `now`. One a little late (the wait's whole milliseconds) keeps the
   // beat, so the average holds the limit; a later one starts a new beat, so lost time is never
   // made up with a burst.
   void onFrame(double now) {
+    missed_.reset();
     if (fps_ > 0 && slot_) {
       const double interval = 1 / fps_, planned = *slot_ + interval;
       if (now >= planned && now - planned < interval / 2) {
@@ -224,21 +261,29 @@ public:
     }
     slot_ = now;
   }
+  // After onFrame: the frame of `now` reached no window (minimised without telling, no swapchain
+  // image, a failed frame). Only waitMs heeds it: an event that ends the wait may draw.
+  void onMissed(double now) { missed_ = now; }
   // The next frame is due at once.
-  void reset() { slot_.reset(); }
+  void reset() {
+    slot_.reset();
+    missed_.reset();
+  }
   // The loop's wait: waitTimeoutMs, except that a redraw of a visible window which is not due yet
-  // waits for its turn, or for a sooner timer.
+  // waits for its turn, or for a sooner timer. So does one after a frame that reached no window.
   int waitMs(bool needsRedraw, bool anyWindowVisible, std::optional<double> nextTimerSeconds, double now) const {
-    if (!needsRedraw || !anyWindowVisible || due(now))
+    double left = due(now) ? 0 : *slot_ + 1 / fps_ - now;
+    if (missed_) left = std::max(left, *missed_ + kMissedWait - now);
+    if (!needsRedraw || !anyWindowVisible || left <= 0)
       return waitTimeoutMs(needsRedraw, anyWindowVisible, nextTimerSeconds);
-    double left = *slot_ + 1 / fps_ - now;
     if (nextTimerSeconds && !(*nextTimerSeconds >= left)) left = *nextTimerSeconds;
     return waitTimeoutMs(false, anyWindowVisible, left);
   }
 
 private:
   double fps_ = 0;
-  std::optional<double> slot_;  // when the last frame was planned
+  std::optional<double> slot_;    // when the last frame was planned
+  std::optional<double> missed_;  // when the last frame was drawn, if it reached no window
 };
 
 // wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the

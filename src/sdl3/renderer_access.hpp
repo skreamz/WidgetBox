@@ -8,8 +8,9 @@
 
 namespace wb::sdl3::detail {
 
-// Fault-injection hooks of an sdl3::Renderer for the test suite (Renderer befriends it). Not
-// public API: they may change or go with any release.
+// What wb::App asks an sdl3::Renderer beyond its public API (reachedWindow), and fault-injection
+// hooks for the test suite (Renderer befriends it). Not public API: they may change or go with any
+// release.
 struct RendererAccess {
   // The next `n` owning render() calls that would acquire a command buffer (not paused, not in
   // the failed state) behave as if SDL_AcquireGPUCommandBuffer returned null (each counts as a
@@ -43,6 +44,11 @@ struct RendererAccess {
   // Owning mode, inside a Scene's callback: the scene and world screen textures given up in this
   // frame, which its end releases. 0 between frames.
   static std::size_t retiredTextures(const Renderer& renderer);
+  // Owning mode: whether the last render() submitted a picture for at least one window; a world
+  // screen is none. False when no window had a swapchain image, and when the frame failed, threw
+  // before anything was drawn, was paused or had no device: then nothing (vsync, the GPU) held the
+  // caller back, and wb::App waits before its next frame.
+  static bool reachedWindow(const Renderer& renderer) { return renderer.reachedWindow_; }
   // How many world screens are registered, drawn or not.
   static std::size_t worldScreens(const Renderer& renderer);
   // Owning mode: `window` counts as claimed under `id`, though SDL's device has not claimed it (the

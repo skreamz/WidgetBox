@@ -217,7 +217,8 @@ struct SceneFrame {
 /// from `record` the rest of the frame is still drawn and submitted, with the scene image as
 /// `record` left it, and then render() throws it (the first one, when two scenes throw). `record`
 /// must end every pass it began before it throws, as before it returns. Either way the next frame
-/// is an ordinary one; ask for it with Context::requestRedraw.
+/// is an ordinary one; ask for it with Context::requestRedraw. (wb::App does not: iterate() passes
+/// the exception on. Only a continuous one, App::setContinuous, draws again by itself.)
 struct Scene {
     /// Called every frame, before the command buffer is acquired, with the scene image's size:
     /// create and resize depth buffers and other textures here. Also in a frame whose window then
@@ -595,6 +596,7 @@ private:
     /// RendererAccess::standIn: windows drawn into a texture instead of a swapchain image.
     std::map<WindowId, RenderTarget> standIns_;
     std::atomic<bool> paused_{false};
+    bool reachedWindow_ = false;  ///< RendererAccess::reachedWindow
 };
 
 // Lifecycle on phones:

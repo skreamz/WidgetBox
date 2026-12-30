@@ -164,7 +164,7 @@ target_include_directories(widgetbox_alloc_tests PRIVATE "${CMAKE_CURRENT_SOURCE
   "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/core")
 wb_set_warnings(widgetbox_alloc_tests)
 if(TARGET widgetbox_sdl3)
-  # The SDL3 halves of test_alloc_effects.cpp and test_alloc_scene.cpp: a renderer on a device of its own (skipped without one).
+  # The SDL3 halves of test_alloc_app.cpp, test_alloc_effects.cpp and test_alloc_scene.cpp: a renderer on a device of its own (skipped without one).
   target_link_libraries(widgetbox_alloc_tests PRIVATE widgetbox::sdl3)
   target_include_directories(widgetbox_alloc_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/sdl3")  # renderer_access.hpp
   target_compile_definitions(widgetbox_alloc_tests PRIVATE WB_HAS_SDL3_GPU=1)

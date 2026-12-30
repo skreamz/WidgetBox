@@ -1,7 +1,7 @@
 # Windows, frame pacing and file dialogs
 
 This guide covers what an app controls about its windows from code: the state (fullscreen,
-maximised, minimised), size limits, vsync and a frame limit, keeping the screen awake, the
+maximised, minimised), size limits, vsync, a frame limit and a game's loop, keeping the screen awake, the
 orientation on phones, and the system's own file dialogs on the desktop. Everything here goes
 through `wb::Window` and `wb::App`; no app needs `platform().sdlWindow()` for it.
 
@@ -55,6 +55,37 @@ w.setWindowSize({1280, 800});  // resizes without moving the window
   `Renderer::setVsync`.
 - `App::setFrameLimit(double fps)`, 0 for none (the default). The loop sleeps until the next frame
   is due, but handles input, posts and timers at once. An idle app still renders nothing.
+- After a frame that no window could show (no swapchain image, a failed frame) the loop waits up to
+  16 ms before the next, since vsync does not hold such frames back. Events still end the wait.
+
+### The loop of a game
+
+An App draws when the UI asks for it. A game wants a frame all the time, its own step before each,
+and first look at the input:
+
+```cpp
+app.setContinuous(true);
+app.setUpdateHandler([&](double dt) { world.update(std::min(dt, 0.1)); });
+app.setEventFilter([&](const SDL_Event& e) {
+    // true keeps the event from the UI
+    return e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && world.click(e.button.x, e.button.y);
+});
+```
+
+- **`setContinuous(true)`** draws a frame in every step of the loop, held back by vsync and the frame
+  limit. It draws nothing, and the loop sleeps, while no window is visible or the app is suspended.
+- **`setUpdateHandler`** runs before every `Context::update`, also in a step that draws nothing and
+  while the user drags a window's edge. `dt` is real seconds, 0 at first. Time in the background of a
+  phone is left out, but time spent minimised is not: **clamp `dt`**.
+- **`setEventFilter`** sees each SDL event first. It can keep presses, motion, the wheel and text. It
+  can't keep releases, so that nothing in the UI stays pressed, nor window events. A kept key still types
+  its text unless `SDL_EVENT_TEXT_INPUT` is kept too.
+- **Let motion through**, also over the game's own area, and keep only the press: the UI needs it to
+  end a hover. Keep motion only while the game has the mouse to itself (relative mouse mode).
+- `App::suspended()` is true between `DidEnterBackground` and `WillEnterForeground`.
+- An exception from any of them, or from a scene's callbacks, comes out of `iterate()` (or `run()`).
+  The loop can go on after it. When the app is not continuous and a scene threw, request the next
+  frame yourself (`Context::requestRedraw`).
 
 ## 4. Keeping the screen awake
 
@@ -128,4 +159,4 @@ A custom `FileSystem` with a picker of its own that needs the parent window over
 
 A host that owns its SDL window and gives it to `sdl3::Platform::attachWindow` gets all of
 sections 1, 2 and 6 for it; see the [embedding guide](embedding-sdl3.md), section 1. Frame pacing,
-keep-awake and orientation are the host's own: its loop and its SDL calls decide them.
+the game loop, keep-awake and orientation are the host's own: its loop and its SDL calls decide them.

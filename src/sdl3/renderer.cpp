@@ -150,6 +150,7 @@ bool Renderer::recreateDevice() {
   releaseDevice();
   frameFailures_ = 0;
   submittedFrames_ = 0;
+  reachedWindow_ = false;
   if (std::exchange(injectedRecreateFailure_, false))
     return SDL_SetError("wb::sdl3: re-creation failure injected by RendererAccess::injectRecreateFailure()");
   return createDevice();
@@ -374,6 +375,7 @@ void Renderer::render(std::span<const FrameOutput> frames) {
       SDL_SetError("wb::sdl3: render: called from a Scene's callback");
       return;
     }
+    reachedWindow_ = false;
     // Paused: nothing acquired, the uploads stay queued. Failed state: no device.
     if (!paused_ && core_) renderOwning(frames);
     return;
@@ -421,9 +423,13 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
       return;  // the uploads stay queued for the next frame
     }
     targets_.clear();
+    bool anyWindow = false;
     for (const FrameOutput& frame : frames) {
       if (targetFor(frame.window)) continue;
-      if (const auto target = acquireTarget(cmd, frame.window)) targets_.emplace_back(frame.window, *target);
+      if (const auto target = acquireTarget(cmd, frame.window)) {
+        targets_.emplace_back(frame.window, *target);
+        anyWindow = anyWindow || !scenes_->isWorldScreen(frame.window);
+      }
     }
     core_->record(cmd, frames, [this](WindowId id) { return targetFor(id); }, scenes_.get());
     targets_.clear();
@@ -433,6 +439,7 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
     if (submitted) {
       frameFailures_ = 0;
       ++submittedFrames_;
+      reachedWindow_ = anyWindow;
     } else {
       ++frameFailures_;
     }
