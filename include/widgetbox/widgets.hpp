@@ -501,16 +501,28 @@ enum class ImageFit { Contain, Cover, Fill, Natural };
 /// A textured quad. `natural` is the size in layout units the image measures at (plus the
 /// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}). It samples
 /// with style().imageFilter (a theme's image-rendering).
+///
+/// An image can show a texture by name instead (Context, "Texture names"): it shows what the
+/// name is bound to, at the region's size over the density (the whole texture's when the region
+/// is empty), and follows the binding, relayouting when that size changes. While the name is
+/// unresolved, and outside a Context, it measures as its padding and draws nothing.
 class Image : public Widget {
 public:
     Image(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
     /// Image(a.texture(), a.size()). It does not own the texture: keep the asset alive while the
     /// Image is drawn.
     explicit Image(const ImageAsset& a);
+    /// Shows the named texture, as setTextureName.
+    explicit Image(std::string textureName);
     /// Shows another texture; the arguments are as the constructor's. Relayouts when the natural
     /// size changes, repaints when only the texture or the uv does, and does nothing when all
-    /// three are unchanged.
+    /// three are unchanged. It ends the following of a name.
     Image& setTexture(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
+    /// Shows the named texture in the Context the image is in; "" shows nothing. A name not asked
+    /// for before resolves in the next Context::update(). Does nothing when the name is unchanged.
+    Image& setTextureName(std::string name);
+    /// The name followed, or "" for an image set by id.
+    const std::string& textureName() const { return textureName_; }
     Image& setFit(ImageFit f);
     /// Multiplies the image's colours (default opaque white: unchanged). A tint with alpha 0
     /// draws nothing. Does nothing when the colour is unchanged.
@@ -520,7 +532,8 @@ public:
     Image& setMirrored(bool on);
     /// Whether setMirrored(true) is in effect.
     bool mirrorsPicture() const { return mirrored_; }
-    TextureId texture() const { return tex_; }
+    /// The texture shown. For a named image, the one its name is bound to (Invalid while unresolved).
+    TextureId texture() const;
     ImageFit fit() const { return fit_; }
     Color tint() const { return tint_; }
     Size measure(Size available) override;
@@ -543,9 +556,23 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
 
 private:
-    TextureId tex_;
-    Size natural_;
-    Rect uv_;
+    /// What is drawn: the members set by id, or the followed name's binding.
+    struct Picture {
+        TextureId tex;
+        Size natural;
+        Rect uv;
+    };
+    Picture picture() const;
+    /// Interns the name in the Context the image is in and watches it for a change of size.
+    void followName();
+    void joinedWindow() override { followName(); }
+
+    TextureId tex_ = TextureId::Invalid;  ///< unused with a name, as natural_ and uv_
+    Size natural_{};
+    Rect uv_{0, 0, 1, 1};
+    std::string textureName_;
+    TextureName nameId_ = TextureName::Invalid;  ///< textureName_ in the Context it is in
+    ScopedConnection sizeChanged_;
     ImageFit fit_ = ImageFit::Contain;
     Color tint_{255, 255, 255, 255};
     bool mirrored_ = false;

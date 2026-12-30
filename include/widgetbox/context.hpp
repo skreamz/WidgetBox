@@ -1915,7 +1915,9 @@ public:
     /// - The result is sanitised: an invalid id or a non-positive or non-finite size counts as
     ///   unresolved, the region is clamped to the texture (empty after clamping, or not finite,
     ///   means the whole texture) and a density that is not a positive finite number becomes 1.
-    /// - A changed binding requests a redraw, never a relayout (skins never change layout).
+    /// - A changed binding requests a redraw. Skins never change layout. An Image that shows the
+    ///   name also relayouts, when its displayed size (the region, or the whole texture, over the
+    ///   density) changes.
     /// - textureNameUnresolved is emitted once per failed resolution inside update() (a
     ///   resolveTextureName reports through its result instead). Without a resolver, update()
     ///   unbinds the pending names, asking nothing and emitting nothing.
@@ -2060,6 +2062,7 @@ private:
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     friend class DockSpace;  // askDragAgain
     friend class DockArea;   // layoutTurns_
+    friend class Image;      // textureSizeChanged_ and imageNamePending_
     /// @endcond
 
     struct Texture {
@@ -2095,6 +2098,9 @@ private:
     /// stores the result, requesting a redraw when the binding changes. Returns whether it
     /// resolved. A throw leaves the entry unbound and propagates.
     bool resolveTextureEntry(std::size_t i);
+    /// Stores entry i's binding. A change requests a redraw, and emits textureSizeChanged_ when the
+    /// displayed size changes.
+    void bindTextureName(std::size_t i, const std::optional<TextureRef>& next);
     void markTextureNamesPending();
     /// update()'s step: resolves the pending names, then emits windowScalesChanged when due.
     void resolvePendingTextureNames();
@@ -2475,6 +2481,10 @@ private:
     /// string_view, and keyed by textureNameIds_) never moves when a name is interned.
     std::deque<TextureNameEntry> textureNames_;
     std::map<std::string_view, TextureName> textureNameIds_;
+    /// A name's displayed size changed: the Images that show it relayout. Its slots run no user code.
+    Signal<TextureName> textureSizeChanged_;
+    /// An Image follows a name not resolved yet: render() keeps asking for the update that will.
+    bool imageNamePending_ = false;
     TextureResolver textureResolver_;
     bool resolvingTextureNames_ = false;  ///< a resolver call is running (re-entrant calls do nothing)
     bool textureNamesPending_ = false;    ///< some entry may be pending (update() scans only then)

@@ -1638,6 +1638,9 @@ private:
     /// their order, until it returns true. Skips pending removals (see findChild).
     void visitFindable(std::string_view tag, bool recursive, bool (*fn)(Widget&, void*), void* out) const;
     void setWindow(Window* w);
+    /// Called by setWindow for each widget put in a window, also one just added (which gets no
+    /// windowChanged). Inside an attach, so an override runs no user code.
+    virtual void joinedWindow() {}
     void removeNow();
     void setState(WidgetStates s) { state_ = s; }
     void setStateFlag(WidgetState flag, bool on);

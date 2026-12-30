@@ -52,6 +52,20 @@ struct TestAccess {
     static std::size_t compactions(const Signal<A...>& s) { return s.block_->compactions; }
     static void paintTree(Widget& w, Painter& p, Rect clip) { Widget::paintTree(w, p, clip); }
     static bool skipsTab(const Widget& w) { return w.skipsTab(); }
+    // Makes a widget built outside a Context a child of `parent`.
+    static void adopt(Widget& parent, std::unique_ptr<Widget> child) {
+        parent.attach(std::move(child), Widget::npos);
+    }
+    // Moves a child to a parent of any Context, which moveTo refuses.
+    static void transfer(Widget& child, Widget& parent) {
+        Widget& old = *child.parent_;
+        auto& list = old.children_;
+        const auto it = std::ranges::find_if(list, [&](const auto& u) { return u.get() == &child; });
+        std::unique_ptr<Widget> self = std::move(*it);
+        list.erase(it);
+        old.invalidateLayout();
+        adopt(parent, std::move(self));
+    }
     // How many queued, not yet routed, pointer events for `window` have action `a`.
     static int queuedPointers(const Context& c, WindowId window, PointerAction a) {
         int n = 0;
@@ -118,6 +132,8 @@ inline std::size_t ownedWindows(const Context& c) { return TestAccess::ownedWind
 inline std::size_t registeredTextures(const Context& c) { return TestAccess::textureCount(c); }
 // Widget::skipsTab (protected).
 inline bool skipsTab(const Widget& w) { return TestAccess::skipsTab(w); }
+inline void adopt(Widget& parent, std::unique_ptr<Widget> child) { TestAccess::adopt(parent, std::move(child)); }
+inline void transfer(Widget& child, Widget& parent) { TestAccess::transfer(child, parent); }
 
 // Counts measure and arrange calls and measures a settable size.
 struct CountingLeaf : Widget {

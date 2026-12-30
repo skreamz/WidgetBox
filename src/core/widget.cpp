@@ -401,6 +401,7 @@ void Widget::setWindow(Window* w) {
         visual_->tickFnPending = false;
         startTicking();
     }
+    if (w) joinedWindow();
     for (auto& c : children_) c->setWindow(w);
 }
 

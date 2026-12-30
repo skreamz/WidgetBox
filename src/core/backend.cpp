@@ -372,9 +372,10 @@ void Context::render() {
             // Cleared before the call so a renderer that invalidates something asks for another frame.
             // A prepared frame keeps the requests made since it was painted.
             // A notice still owed keeps it too: a host that sleeps must run the update that tells it.
-            // So does an update that an exception left before its end (not one that is running now).
+            // So does an update that an exception left before its end (not one that is running now),
+            // and an Image whose name has not been resolved.
             needsRedraw_ = (usePrepared && redrawGeneration_ != preparedGeneration_) || noticeOwed() ||
-                           (updateUnfinished_ && !draining_);
+                           (updateUnfinished_ && !draining_) || imageNamePending_;
             if (renderer_) renderer_->render(outputs);
         } else {
             needsRedraw_ = false;  // resume() asks again
