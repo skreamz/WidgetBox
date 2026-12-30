@@ -78,8 +78,9 @@ public:
   virtual bool vsync() const = 0;
 
   // While paused no new frame is acquired, recorded or submitted. Any thread; does not wait and
-  // throws nothing. When it comes during render() or present(), that frame may still be finished:
-  // enterBackground comes after it, and waits for it.
+  // throws nothing. When it comes during render() or present(), that frame may still be finished. The
+  // App's duty is to call enterBackground after it, never from inside it, also when a callback of the
+  // frame runs App::iterate(); enterBackground then waits for the frame.
   virtual void setPaused(bool on) = 0;
   virtual bool paused() const = 0;
   // Into the background, after Context::suspend() and setPaused(true): no GPU work is left when it
