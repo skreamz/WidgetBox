@@ -330,7 +330,7 @@ TEST_CASE("the App's renderer: background and foreground") {
   });
   SUBCASE("while the App is idle, at once") {
     sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
-    CHECK(d.fake.take() == Calls{"pause", "background"});
+    CHECK(d.fake.take() == Calls{"pause", "pause", "background"});
     CHECK(states == std::vector<std::pair<std::string, bool>>{{"background", true}});
     CHECK(seen == std::vector{Lifecycle::DidEnterBackground});
     // Nothing is drawn or presented meanwhile.
@@ -349,17 +349,18 @@ TEST_CASE("the App's renderer: background and foreground") {
     d.app.iterate(false);
     CHECK(d.fake.take() == Calls{"render", "present"});
   }
-  SUBCASE("raised during a step: paused at once, the rest at its end") {
-    bool raise = true;
+  SUBCASE("raised during a step: paused and the GPU idle at once, the rest at its end") {
+    bool once = true;
     d.app.setUpdateHandler([&](double) {
-      if (!std::exchange(raise, false)) return;
+      if (!std::exchange(once, false)) return;
       sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+      CHECK(d.fake.take() == Calls{"pause", "wait"});  // before the watch returns
       CHECK(d.fake.paused);
       CHECK_FALSE(d.ctx.suspended());
     });
     d.app.iterate(false);
-    CHECK_FALSE(raise);
-    CHECK(d.fake.take() == Calls{"pause", "pause", "background"});
+    CHECK_FALSE(once);
+    CHECK(d.fake.take() == Calls{"pause", "background"});
     CHECK(d.ctx.suspended());
   }
 }
@@ -474,9 +475,9 @@ TEST_CASE("the App's renderer: windows and vsync change from inside present") {
 TEST_CASE("the App's renderer: an off-thread pause") {
   Drawn d;
   // Raised on another thread while the owner thread is inside the renderer (present).
-  bool raise = true;
+  bool once = true;
   d.fake.during = [&](const std::string& call) {
-    if (call != "present" || !std::exchange(raise, false)) return;
+    if (call != "present" || !std::exchange(once, false)) return;
     std::thread([] {
       SDL_Event e{};
       e.type = SDL_EVENT_DID_ENTER_BACKGROUND;
@@ -486,7 +487,7 @@ TEST_CASE("the App's renderer: an off-thread pause") {
   };
   d.ctx.requestRedraw();
   d.app.iterate(false);
-  CHECK_FALSE(raise);
+  CHECK_FALSE(once);
   // Only the pause came from there. The rest waits for the next step, on the owner thread (the fake
   // checks the thread).
   CHECK(d.fake.take() == Calls{"render", "present", "pause"});
@@ -510,12 +511,12 @@ void checkNested(const std::string& where, bool throws, RaisedBy by) {
   bool once = true;
   d.fake.during = [&](const std::string& call) {
     if (call != where || !std::exchange(once, false)) return;
-    const auto raise = [](void*) { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); };
-    if (by == RaisedBy::Thread) std::thread([&] { raise(nullptr); }).join();
+    const auto toBackground = [](void*) { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); };
+    if (by == RaisedBy::Thread) std::thread([&] { toBackground(nullptr); }).join();
     // SDL's pump raises it on this thread, as on phones.
-    if (by == RaisedBy::InnerPump) std::thread([&] { SDL_RunOnMainThread(raise, nullptr, false); }).join();
+    if (by == RaisedBy::InnerPump) std::thread([&] { SDL_RunOnMainThread(toBackground, nullptr, false); }).join();
     d.app.iterate(false);
-    if (by == RaisedBy::OuterStep) raise(nullptr);
+    if (by == RaisedBy::OuterStep) toBackground(nullptr);
     CHECK(d.fake.paused);  // at once, wherever it comes from
     const int renders = d.fake.renders;
     d.ctx.requestRedraw();
@@ -546,6 +547,7 @@ void checkNested(const std::string& where, bool throws, RaisedBy by) {
   CHECK(calls.back() == "background");
   CHECK(std::count(calls.begin(), calls.end(), "background") == 1);
   CHECK(recreates(calls) == (where == "recreate" ? 1 : 0));
+  CHECK(std::count(calls.begin(), calls.end(), "wait") == 0);  // the frame around it was still open
   sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
   d.app.iterate(false);
   CHECK(d.fake.take() == Calls{"foreground", "unpause", "render", "present"});
@@ -573,8 +575,8 @@ TEST_CASE("the App's renderer: a loop in the DeviceReset handler is inside no fr
   d.app.setLifecycleHandler([&](Lifecycle l) {
     if (l != Lifecycle::DeviceReset) return;
     reset = true;
-    const auto raise = [](void*) { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); };
-    std::thread([&] { SDL_RunOnMainThread(raise, nullptr, false); }).join();
+    const auto toBackground = [](void*) { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); };
+    std::thread([&] { SDL_RunOnMainThread(toBackground, nullptr, false); }).join();
     d.app.iterate(false);
     CHECK(d.app.suspended());
     CHECK(d.ctx.suspended());
@@ -583,6 +585,54 @@ TEST_CASE("the App's renderer: a loop in the DeviceReset handler is inside no fr
   d.app.iterate(false);
   CHECK(reset);
   CHECK(d.app.suspended());
+}
+
+TEST_CASE("the App's renderer: a background event while the lifecycle handler runs waits for the GPU") {
+  Drawn d;
+  d.app.setLifecycleHandler([&](Lifecycle l) {
+    if (l != Lifecycle::LowMemory) return;
+    d.fake.take();
+    sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(d.fake.take() == Calls{"pause", "wait"});
+  });
+  sendAppEvent(SDL_EVENT_LOW_MEMORY);
+  d.app.iterate(false);
+  CHECK(d.fake.take() == Calls{"pause", "background"});
+  CHECK(d.app.suspended());
+}
+
+TEST_CASE("the App's renderer: a queued event's handler does not overtake the background") {
+  for (const bool returns : {false, true}) {
+    CAPTURE(returns);
+    Drawn d;
+    std::vector<Lifecycle> seen;
+    d.app.setLifecycleHandler([&](Lifecycle l) {
+      seen.push_back(l);
+      if (l != Lifecycle::LowMemory) return;
+      CHECK(d.fake.paused);  // at once
+      if (returns)
+        std::thread([] {
+          SDL_RunOnMainThread([](void*) { sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND); }, nullptr, false);
+        }).join();
+      d.ctx.requestRedraw();
+      d.app.iterate(false);
+    });
+    std::thread([] { sendAppEvent(SDL_EVENT_LOW_MEMORY); }).join();
+    CHECK(seen.empty());
+    d.fake.take();
+    sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    // All of it before the watch returns.
+    std::vector<Lifecycle> expected{Lifecycle::LowMemory, Lifecycle::DidEnterBackground};
+    if (returns) expected.push_back(Lifecycle::WillEnterForeground);
+    CHECK(seen == expected);
+    CHECK(d.ctx.suspended() == !returns);
+    CHECK(d.fake.paused == !returns);
+    const Calls calls = d.fake.take();
+    const auto background = std::find(calls.begin(), calls.end(), "background");
+    CHECK(background != calls.end());
+    CHECK(std::find(calls.begin(), calls.end(), "render") >= background);  // no frame before it
+    if (!returns) CHECK(std::find(calls.begin(), calls.end(), "render") == calls.end());
+  }
 }
 
 TEST_CASE("the App's renderer: a loop inside a frame keeps the events' order") {
@@ -616,7 +666,7 @@ TEST_CASE("the App's renderer: the App is still busy after a loop inside its ste
     d.fake.take();
     sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
     CHECK_FALSE(d.ctx.suspended());
-    CHECK(d.fake.take() == Calls{"pause"});
+    CHECK(d.fake.take() == Calls{"pause", "wait"});
   });
   d.app.iterate(false);
   CHECK(d.fake.take() == Calls{"pause", "background"});

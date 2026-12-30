@@ -17,12 +17,14 @@
 #include "app_renderer.hpp"
 #include "gpu_support.hpp"
 #include "renderer_access.hpp"
+#include "../sdl_support.hpp"
 #include "widgetbox/app.hpp"
 #include "widgetbox/world_screen.hpp"
 
 using wb::sdl3::Renderer;
 using wb::sdl3::SceneFrame;
 using wb::sdl3::detail::RendererAccess;
+using wb::sdl3::test::sendAppEvent;
 using wb::sdl3::test::ValidationScope;
 
 namespace {
@@ -263,6 +265,48 @@ TEST_CASE("app loop: a device found lost while the scene's prepare throws is mad
   }
   CHECK(seen == std::vector{wb::Lifecycle::DeviceReset});
   CHECK(g.renderer->consecutiveFrameFailures() == 0);
+}
+
+TEST_CASE("app loop: a background event in the update handler returns with the GPU idle") {
+  Game g;
+  SDL_GPUDevice* const device = g.renderer->device();
+  const SDL_GPUTextureCreateInfo info{.type = SDL_GPU_TEXTURETYPE_2D,
+                                      .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                                      .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                                      .width = 2048,
+                                      .height = 2048,
+                                      .layer_count_or_depth = 1,
+                                      .num_levels = 1,
+                                      .sample_count = SDL_GPU_SAMPLECOUNT_1,
+                                      .props = 0};
+  SDL_GPUTexture* const from = SDL_CreateGPUTexture(device, &info);
+  SDL_GPUTexture* const to = SDL_CreateGPUTexture(device, &info);
+  REQUIRE(from != nullptr);
+  REQUIRE(to != nullptr);
+  bool once = true;
+  g.app.setUpdateHandler([&](double) {
+    if (!std::exchange(once, false)) return;
+    // Much for the GPU to do, as a frame before may have left it.
+    SDL_GPUCommandBuffer* const cmd = SDL_AcquireGPUCommandBuffer(device);
+    REQUIRE(cmd != nullptr);
+    SDL_GPUCopyPass* const pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureLocation a{}, b{};
+    a.texture = from;
+    b.texture = to;
+    for (int i = 0; i < 300; ++i) SDL_CopyGPUTextureToTexture(pass, &a, &b, 2048, 2048, 1, false);
+    SDL_EndGPUCopyPass(pass);
+    SDL_GPUFence* const fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    REQUIRE(fence != nullptr);
+    sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(SDL_QueryGPUFence(device, fence));
+    SDL_ReleaseGPUFence(device, fence);
+    CHECK_FALSE(g.app.suspended());
+  });
+  g.app.iterate(false);
+  CHECK_FALSE(once);
+  CHECK(g.app.suspended());
+  SDL_ReleaseGPUTexture(device, from);
+  SDL_ReleaseGPUTexture(device, to);
 }
 
 TEST_CASE("app loop: continuous frames stop while the renderer is paused") {

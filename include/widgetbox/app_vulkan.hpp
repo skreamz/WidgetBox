@@ -74,13 +74,20 @@ struct Unavailable : std::runtime_error {
 /// goes on without, the App tries again less and less often, down to four times a second, and the
 /// other windows keep their speed. SDL's log gets one warning when a window starts to fail: a frame
 /// that Vulkan refused, or a swapchain or surface that stays away for three frames. The next one comes
-/// only after the window got 300 frames in a row. A window that only lacks an image is not logged.
+/// only after the window got 300 frames in a row, or was well for 10 seconds (a still UI draws none).
+/// A window that only lacks an image is not logged.
 ///
 /// On phones the App waits for the GPU before it lets the system have the background. On Android it
 /// also lets go of every window's swapchain and surface there, and makes new ones on the way back, or
 /// before the first frame that finds another native window (an activity made anew). Until the system
 /// has given a window its native window it is not drawn, which is no failure. Textures, scenes and
 /// the device stay. A device lost in the background is made again after the return.
+///
+/// It cannot do that for a background event that comes inside a frame: on phones, do not run the App's
+/// loop, or pump SDL events, from a scene's callback (prepare, record, deviceLost). On iOS the frame
+/// around it is then submitted in the background, for which the system may end the app. On Android SDL's
+/// pump stops inside the callback until the app is back, with the surfaces not let go of. Nor may a
+/// callback loop until App::suspended(): the event waits for the outer frame, so that never comes.
 ///
 /// A game draws its scene with Presenter::setScene, for the window ids of the App (also of a window
 /// that is not shown yet).

@@ -128,6 +128,11 @@ public:
     state_.log(on ? "pause" : "unpause");
   }
   bool paused() const override { return state_.paused; }
+  void waitForGpu() override {
+    CHECK(state_.paused);
+    CHECK_FALSE(busy());
+    owner("wait");
+  }
   void enterBackground() override {
     CHECK(state_.paused);
     CHECK_FALSE(busy());

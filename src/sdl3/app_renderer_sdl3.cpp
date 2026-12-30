@@ -41,7 +41,8 @@ public:
   bool vsync() const override { return renderer_->vsync(); }
   void setPaused(bool on) override { renderer_->setPaused(on); }
   bool paused() const override { return renderer_->paused(); }
-  void enterBackground() override { renderer_->waitIdle(); }
+  void waitForGpu() override { renderer_->waitIdle(); }
+  void enterBackground() override { waitForGpu(); }
   void enterForeground() override {}  // a new surface is claimed at the next frame (reclaimMovedSurfaces)
   std::uint32_t missedFrames() override { return 0; }  // it does not tell which window went without
   std::uint32_t failures() override { return renderer_->consecutiveFrameFailures(); }

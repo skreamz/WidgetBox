@@ -85,6 +85,11 @@ public:
   // from inside them either.)
   virtual void setPaused(bool on) = 0;
   virtual bool paused() const = 0;
+  // Waits until the GPU has done all that was submitted. Only on the owner thread, outside render(),
+  // present() and recreate(), also while paused and before enterBackground: for a background event that
+  // comes while the App is busy, whose watch must not return with a frame on the GPU. A device found
+  // lost counts in failures(). Must not throw.
+  virtual void waitForGpu() = 0;
   // Into the background, after Context::suspend() and setPaused(true): no GPU work is left when it
   // returns. It may come again without an enterForeground between. Must not throw.
   virtual void enterBackground() = 0;
@@ -98,8 +103,8 @@ public:
   // picture (or nothing): of the window with the fewest where there are several, 0 when each has the
   // last frame. A hidden, minimised or occluded window, one without an area or (Android) a native
   // window, a paused renderer, a lost device and a call from inside render() or present() count as 0;
-  // a window that missed frames
-  // only while it was off the screen counts as 1 once it is back. A new size starts a window's count
+  // a window that missed frames only while it was off the screen counts as 1 once it is back, and one
+  // whose native window is another since the last frame as 1 too. A new size starts a window's count
   // again. The App asks before each wait and each frame. While it is not 0 the App asks for frames by
   // itself, at once after the first and then further and further apart (FramePacer::retryDelay): the
   // UI may be still, and nothing else would bring the picture.

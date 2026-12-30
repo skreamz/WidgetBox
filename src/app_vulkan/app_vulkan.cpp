@@ -222,14 +222,19 @@ bool VulkanAppRenderer::onScreen(const Claimed& w) {
   return w.extent.width > 0 && w.extent.height > 0 && wb::detail::countsAsVisible(SDL_GetWindowFlags(w.window));
 }
 
+double VulkanAppRenderer::logTime() const { return static_cast<double>(SDL_GetTicksNS()) / 1e9 + logTimeSkipped_; }
+
 void VulkanAppRenderer::noteFrame(Claimed& w, Presenter::Status status) {
-  // So many frames in a row end a failure for the log: one that comes and goes is one line, not one
-  // every second frame.
+  // So many frames in a row, or so many seconds with the picture (a still UI draws no frames), end a
+  // failure for the log: one that comes and goes is one line, not one every second frame.
   constexpr std::uint32_t kWell = 300;
+  constexpr double kWellSeconds = 10;
+  if (w.failing && w.shown > 0 && logTime() - w.wellSince >= kWellSeconds) w.failing = false;
   if (status == Presenter::Status::Presented) {
     w.stale = false;
     w.missed = 0;
-    if (w.failing && ++w.shown >= kWell) w.failing = false;
+    if (w.failing && ++w.shown == 1) w.wellSince = logTime();
+    if (w.shown >= kWell) w.failing = false;
     return;
   }
   w.stale = true;
@@ -268,7 +273,7 @@ std::uint32_t VulkanAppRenderer::missedFrames() {
   std::uint32_t fewest = 0;
   for (Claimed& w : windows_) {
     if (!onScreen(w) || !hasNativeWindow(w)) w.missed = 0;  // it starts over when it comes back
-    else if (w.stale) {
+    else if (w.stale || nativeWindowMoved(w)) {
       const std::uint32_t missed = std::max<std::uint32_t>(w.missed, 1);
       if (fewest == 0 || missed < fewest) fewest = missed;
     }
@@ -320,8 +325,12 @@ bool VulkanAppRenderer::present() {
   return o.reached;
 }
 
-void VulkanAppRenderer::enterBackground() {
+void VulkanAppRenderer::waitForGpu() {
   static_cast<void>(device_->waitIdle());  // a device found lost here is made again on the way back
+}
+
+void VulkanAppRenderer::enterBackground() {
+  waitForGpu();
   if (!nativeWindowOf_) return;
   for (Claimed& w : windows_) dropSurface(w);
 }

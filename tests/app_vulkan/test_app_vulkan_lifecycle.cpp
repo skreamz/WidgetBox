@@ -211,6 +211,19 @@ TEST_CASE("lifecycle: a re-created activity") {
     CHECK(p.presented());  // this very frame
     CHECK(p.swapchains() == swapchains + 2);
   }
+  SUBCASE("without, and the UI is still") {
+    REQUIRE_FALSE(p.ctx.needsRedraw());
+    CHECK(p.r.missedFrames() == 0);
+    p.newWindows();
+    CHECK(p.r.missedFrames() == 1);
+    p.app.iterate(false);  // the App sees to it
+    CHECK(p.presented());
+    CHECK(p.swapchains() == swapchains + 2);
+    CHECK(p.r.missedFrames() == 0);
+    const std::uint64_t frames = p.app.frameCount();
+    p.still(0.1);
+    CHECK(p.app.frameCount() == frames);  // once
+  }
   SUBCASE("one window's only") {
     const VkSurfaceKHR other = p.r.surface(p.tool);
     p.newWindow(p.main);
@@ -290,6 +303,8 @@ TEST_CASE("lifecycle: a surface that cannot be made on the way back is made with
   PresenterAccess::injectFormatsSurfaceLost(*p.presenter, 1, p.tool);
   Phone::foreground();
   CHECK_FALSE(p.app.suspended());
+  CHECK(p.hasSurface(p.main));
+  CHECK_FALSE(p.hasSurface(p.tool));  // the injected loss hit it
   CHECK_NOTHROW(p.app.iterate(false));
   CHECK(p.presented());
   CHECK(p.r.failures() == 0);
@@ -328,6 +343,35 @@ TEST_CASE("lifecycle: the background comes while a scene runs the App's loop") {
   }
 }
 
+TEST_CASE("lifecycle: the background comes while the App is busy, outside a frame") {
+  for (const bool android : {true, false}) {
+    CAPTURE(android);
+    Phone p(android);
+    p.step(2);  // the last ones are still in flight
+    bool once = true;
+    p.app.setUpdateHandler([&](double) {
+      if (!std::exchange(once, false)) return;
+      DeviceAccess::injectLossAtNextWait(*p.device);
+      Phone::background();
+      CHECK(p.device->lost());  // it waited for the GPU before the watch returned
+      CHECK(p.presenter->paused());
+      CHECK_FALSE(p.app.suspended());
+      CHECK(p.hasSurface(p.main));  // the rest comes at the step's end
+    });
+    p.app.iterate(false);
+    REQUIRE_FALSE(once);
+    CHECK(p.app.suspended());
+    CHECK(p.hasSurface(p.main) == !android);
+    CHECK(p.resets() == 0);
+    if (android) p.newWindows();
+    Phone::foreground();
+    p.app.iterate(false);
+    CHECK(p.resets() == 1);
+    p.app.iterate(false);
+    CHECK(p.presented());
+  }
+}
+
 TEST_CASE("lifecycle: device loss") {
   Phone p;
   wb::WorldScreen screen(p.ctx, wb::WorldScreenDesc{.size{32, 24}, .pixelsPerUnit = 1});
@@ -350,11 +394,10 @@ TEST_CASE("lifecycle: device loss") {
     const auto sceneLost = [&](const char* name) {
       return [&, name] {
         steps.emplace_back(name);
-        // The Context knows (it reaches the renderer with nothing), and the old device is there yet.
+        // The old device is there yet. (That the Context knows by then: "device loss steps", with the fake.)
         CHECK(p.device->device() == old);
         CHECK(p.renderer->hasTexture(p.texture));
         CHECK(p.presenter->target().has_value());
-        CHECK(p.ctx.trimMemory().rendererBytes == 0);
       };
     };
     p.presenter->setScene(p.main, {.record = [](const SceneFrame&) {}, .deviceLost = sceneLost("a scene")});

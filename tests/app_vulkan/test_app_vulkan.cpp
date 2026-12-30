@@ -662,6 +662,32 @@ TEST_CASE("a window that fails now and then: one line in the log until it has be
   CHECK(log.lines.size() == 2);
 }
 
+TEST_CASE("a window that fails now and then: some seconds of being well end it for the log too") {
+  OnVulkan g;
+  auto& r = static_cast<wb::vulkan::detail::VulkanAppRenderer&>(g.inner());
+  const SdlLog log;
+  const auto failOnce = [&] {
+    PresenterAccess::injectPresentOutOfMemory(*g.presenter, 1, g.main);
+    g.step();
+    REQUIRE(g.presenter->status(g.main) == Status::Failed);
+  };
+  failOnce();
+  CHECK(log.lines.size() == 1);
+  // Failing all the while is no being well, however long.
+  r.skipLogTime(60);
+  failOnce();
+  CHECK(log.lines.size() == 1);
+  g.step();
+  r.skipLogTime(5);
+  failOnce();
+  CHECK(log.lines.size() == 1);
+  // A still UI: one good frame, and then nothing for a while.
+  g.step();
+  r.skipLogTime(11);
+  failOnce();
+  CHECK(log.lines.size() == 2);
+}
+
 TEST_CASE("a window that only lacks an image is not logged") {
   OnVulkan g;
   const SdlLog log;

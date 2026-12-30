@@ -55,6 +55,9 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   // renderer, which windowFlags sees to), and only the test suite calls this.
   void followNativeWindows(std::function<void*(SDL_Window*)> of);
 
+  // For the test suite: the log's clock (noteFrame) goes on by so many seconds.
+  void skipLogTime(double seconds) { logTimeSkipped_ += seconds; }
+
   const void* kind() const override;
   SDL_WindowFlags windowFlags() const override { return SDL_WINDOW_VULKAN; }
   void open(WindowId main, SDL_Window* window, bool vsync) override;
@@ -66,6 +69,7 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   bool vsync() const override { return presenter_->vsync(); }
   void setPaused(bool on) override { presenter_->setPaused(on); }
   bool paused() const override { return presenter_->paused(); }
+  void waitForGpu() override;
   // Waits for the GPU, and where native windows are followed lets go of every swapchain and surface.
   void enterBackground() override;
   // New surfaces for the windows that have a native window again. It does not throw: one that cannot be
@@ -110,6 +114,7 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
     std::uint32_t missed = 0;               // so many in a row, while it was on the screen
     bool failing = false;                   // the log has it, and it has not been well for long since
     std::uint32_t shown = 0;                // frames it got in a row, while failing
+    double wellSince = 0;                   // when it got the first of them (logTime)
   };
 
   Claimed* find(WindowId id);
@@ -117,6 +122,10 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   // Whether the window can have a surface now. One that cannot misses nothing: it is drawn once the
   // system gives it a native window.
   bool hasNativeWindow(const Claimed& w) const { return !nativeWindowOf_ || nativeWindowOf_(w.window); }
+  // Whether it has another native window than the one its surface was made for, and so shows nothing.
+  bool nativeWindowMoved(const Claimed& w) const {
+    return nativeWindowOf_ && hasNativeWindow(w) && nativeWindowOf_(w.window) != w.native;
+  }
   // Lets go of the surface, and of the swapchain on it.
   void dropSurface(Claimed& w);
   // Drops a surface whose native window is gone or another by now.
@@ -131,6 +140,7 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   // Presenter's windows was in.
   Outcome settle(bool presented);
   void noteFrame(Claimed& w, Presenter::Status status);
+  double logTime() const;  // seconds
   // Destroys the window's surface if the Presenter has let go of it: the next frame makes another.
   void dropLostSurface(Claimed& w);
   // Before a frame, and on the way back from the background: the windows' sizes, and a surface or a
@@ -148,6 +158,7 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   std::unique_ptr<Renderer> renderer_;
   std::unique_ptr<Presenter> presenter_;
   std::function<void*(SDL_Window*)> nativeWindowOf_;  // empty: they stay
+  double logTimeSkipped_ = 0;
   std::vector<Claimed> windows_;  // a scene's callback changes it during present() and recreate()
   Backend backend_{*this};
   bool rendering_ = false, presenting_ = false;  // inside render(), present() or recreate()

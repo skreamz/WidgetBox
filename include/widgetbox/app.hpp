@@ -215,16 +215,23 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// DID_ENTER_FOREGROUND and TERMINATING the wake event is pushed, so a blocking iterate() returns
 /// to draw or quit.
 /// Such an event raised while the App is busy (inside its own processEvent, update, render or
-/// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND),
-/// pushes the wake event and is applied at the end of that iterate() (or by the next one, when
-/// raised outside iterate()). One raised on another thread pauses the renderer the same way,
-/// pushes the wake event and is applied at the start of the next iterate(). Events apply in the
+/// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND) and
+/// waits for the GPU before the watch returns (not inside a frame, see below), pushes the wake event and is applied at the end of that iterate() (or by the next one, when
+/// raised outside iterate()). One raised on another thread pauses the renderer the same way
+/// but does not wait for the GPU (phones raise theirs on the UI thread), pushes the wake event and is applied at the start of the next iterate(). Events apply in the
 /// order they were raised: one on the UI thread while the App is idle first applies every
 /// deferred one.
-/// An iterate() that a scene's callback runs applies none: the frame around it still submits GPU
-/// work. The renderer is paused at once all the same, the inner loop draws no further frame, and the
-/// event is applied when the outer iterate() has finished its frame (or by the next one, when the
-/// frame threw).
+/// On phones, do not run the App's loop, or pump SDL events, from a scene's callback (prepare, record,
+/// deviceLost), to load something, say. A background event that comes in there finds the frame
+/// around it open:
+///   - iOS: the watch returns with the GPU not idle, and the frame is submitted in the background,
+///     for which the system may end the app.
+///   - Android: SDL's pump stops inside the callback until the app is back, with the frame open; on
+///     Vulkan the windows' surfaces are not let go of meanwhile.
+/// An iterate() in there applies no lifecycle event and, while one waits, draws no further frame. The
+/// renderer is paused at once all the same, and the event is applied when the outer iterate() has
+/// finished its frame (or by the next one, when the frame threw). So a callback must not loop until
+/// suspended() either: it would never end.
 /// While suspended no frame is rendered or counted, and the update handler is not called.
 ///
 /// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed

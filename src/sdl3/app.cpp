@@ -766,25 +766,28 @@ struct App::Impl {
   // The owner thread. Idle: applied before the watch returns (iOS: no GPU work after
   // DID_ENTER_BACKGROUND's watch), after every earlier deferred event (raised off the owner
   // thread, or deferred by a watch frame), so the events apply in the order they were raised.
-  // Busy or in a watch frame (SDL pumped inside the App's own processing): only the pause now,
-  // the rest at the end of this iterate (or at the start of the next one, outside iterate); the
-  // wake event makes a wait in progress return.
+  // Busy or in a watch frame (SDL pumped inside the App's own processing): only the pause now, and
+  // the wait for the GPU, which may still have the frame before. The rest comes at the end of this
+  // iterate (or at the start of the next one, outside iterate); the wake event makes a wait in
+  // progress return. Inside a frame there is no wait either: that frame still submits.
   void lifecycleOnOwner(Lifecycle l) {
     const Raised raised{l, SDL_GetTicksNS()};
+    const bool toBackground = l == Lifecycle::DidEnterBackground && renderer;
+    if (toBackground) renderer->setPaused(true);
+    // Queued also when it is applied now: the handler of an earlier event may run iterate(), which then
+    // applies this one before it draws, and before what it pumps itself.
+    takeOffThreadLifecycle();  // raised before
+    pendingLifecycle.push_back(raised);
     if (busy || inWatch || rendering) {
-      if (l == Lifecycle::DidEnterBackground && renderer) renderer->setPaused(true);
-      takeOffThreadLifecycle();  // raised before
-      pendingLifecycle.push_back(raised);
       wake();
+      if (toBackground && !rendering) renderer->waitForGpu();
       return;
     }
-    bool wakes = detail::lifecycleWakes(l);
+    bool wakes = false;
+    for (const Raised& each : pendingLifecycle) wakes = wakes || detail::lifecycleWakes(each.what);
     {
       ScopedFlag watching(inWatch, true);  // an event raised by the lifecycle handler is deferred
-      takeOffThreadLifecycle();
-      for (const Raised& earlier : pendingLifecycle) wakes = wakes || detail::lifecycleWakes(earlier.what);
       applyPending();
-      applyLifecycle(raised);
     }
     if (wakes) wake();
   }
