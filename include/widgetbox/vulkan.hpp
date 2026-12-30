@@ -607,8 +607,11 @@ class Presenter {
     /// With several windows it returns DeviceLost or Failed if either happened (a failed submit
     /// fails every window that had an image), else Presented if any window was, else the status of
     /// the window given at create (of the oldest one left once that is removed, and Skipped with no
-    /// window). It waits for an image a quarter of a second at most once: after a window that got
-    /// none, the others take one only if it is ready.
+    /// window). It waits for an image a quarter of a second at most once a frame, and for a window
+    /// that got none not again until it has one: until then, and for the windows after it in that
+    /// first frame, an image is taken only if it is ready. The only window to show is always
+    /// waited for. With several windows and an image for none, present may therefore return Skipped
+    /// at once: a host whose loop is paced by present waits by itself then.
     Status present(Frame& frame);
 
     /// Presents one more window from the next frame that has it. False, with the reason in *error

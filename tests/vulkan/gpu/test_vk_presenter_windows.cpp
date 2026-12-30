@@ -302,8 +302,7 @@ TEST_CASE("presenter windows: one window's trouble stays its own") {
         CHECK(p.status(good) == Status::Presented);
         // The quarter of a second is waited once a frame: a window after one that timed out takes
         // an image only if there is one.
-        if (firstInTrouble) CHECK(PresenterAccess::lastAcquireTimeout(p) == 0);
-        else CHECK(PresenterAccess::lastAcquireTimeout(p) > 0);
+        CHECK((PresenterAccess::lastAcquireTimeout(p, good) == 0) == firstInTrouble);
         f.bothPresented(3);
         CHECK(p.stats().swapchainsCreated == made + 2);  // a timeout keeps the swapchain
 
@@ -346,6 +345,58 @@ TEST_CASE("presenter windows: one window's trouble stays its own") {
     CHECK_FALSE(f.renderer->deviceLost());
     CHECK(p.stats().swapchainsCreated > swapchains);
     CHECK(p.stats().framesPresented > presented);
+    p.waitIdle();
+}
+
+TEST_CASE("presenter windows: a window that keeps timing out costs the others one wait") {
+    TwoWindows f;
+    if (!f.run()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    const auto waited = [&p](WindowId w) { return PresenterAccess::lastAcquireTimeout(p, w); };
+    const std::uint64_t whole = waited(f.first);
+    CHECK(whole > 0);
+    for (const bool firstStuck : {true, false}) {
+        CAPTURE(firstStuck);
+        const WindowId stuck = firstStuck ? f.first : f.second;
+        const WindowId good = firstStuck ? f.second : f.first;
+        PresenterAccess::injectAcquireTimeout(p, 6, stuck);
+        for (int i = 0; i < 6; ++i) {
+            CAPTURE(i);
+            CHECK(f.frame(i) == Status::Presented);
+            CHECK(p.status(good) == Status::Presented);
+            CHECK(p.status(stuck) == Status::Skipped);
+            CHECK(waited(stuck) == (i == 0 ? whole : 0));
+            // The good one waits as ever, but for the frame that has already waited.
+            CHECK(waited(good) == (i == 0 && firstStuck ? 0 : whole));
+        }
+        // An image at last, taken without a wait: from then on it is waited for again.
+        f.bothPresented(1);
+        CHECK(waited(stuck) == 0);
+        f.bothPresented(2);
+        CHECK(waited(stuck) == whole);
+        CHECK(waited(good) == whole);
+    }
+
+    // Both stuck: one wait in all, not one a frame.
+    PresenterAccess::injectAcquireTimeout(p, 4, f.first);
+    PresenterAccess::injectAcquireTimeout(p, 6, f.second);
+    for (int i = 0; i < 4; ++i) {
+        CAPTURE(i);
+        CHECK(f.frame(i) == Status::Skipped);
+        CHECK(waited(f.first) == (i == 0 ? whole : 0));
+        CHECK(waited(f.second) == 0);
+    }
+    // The only window to show waits in full, however often it timed out.
+    p.resize({0, 0});
+    for (int i = 0; i < 2; ++i) {
+        CHECK(f.frame(i) == Status::Skipped);
+        CHECK(waited(f.second) == whole);
+    }
+    p.resize(kFirst);
+    f.bothPresented(2);
+    CHECK(waited(f.first) == whole);
+    CHECK(waited(f.second) == whole);
     p.waitIdle();
 }
 

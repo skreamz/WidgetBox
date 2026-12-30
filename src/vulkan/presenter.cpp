@@ -131,7 +131,6 @@ struct Presenter::Impl {
   std::atomic<bool> paused{false};
   bool lost = false;
   std::uint32_t injectedSubmitFailures = 0;  // PresenterAccess
-  std::uint64_t lastAcquireTimeout = 0;      // PresenterAccess: the last real acquire's
   Stats stats{};
 
   // Takes the device's handles, functions and allocator (from the renderer's create info).
@@ -652,6 +651,7 @@ VkResult Presenter::Impl::submit(const VkSubmitInfo& si, VkFence fence) {
 }
 
 void Presenter::Impl::acquire(PresentedWindow& w, std::uint32_t slotIndex, std::uint64_t timeout) {
+  w.lastAcquireTimeout = timeout;
   if (w.injectedOutOfDate > 0) {
     --w.injectedOutOfDate;
     w.acquireResult = VK_ERROR_OUT_OF_DATE_KHR;
@@ -662,7 +662,6 @@ void Presenter::Impl::acquire(PresentedWindow& w, std::uint32_t slotIndex, std::
     --w.injectedAcquireTimeouts;
     w.acquireResult = VK_TIMEOUT;
   } else {
-    lastAcquireTimeout = timeout;
     w.acquireResult = dfn.vkAcquireNextImageKHR(device, w.swapchain, timeout, w.acquireSemaphores[slotIndex],
                                                 VK_NULL_HANDLE, &w.image);
   }
@@ -833,7 +832,7 @@ bool Presenter::Impl::settleWithoutImage(PresentedWindow& w, bool submitted) {
     w.status = surfaceGone(w);
   } else if (!submitted) {
     w.status = Status::Failed;
-  } else if (w.acquireResult == VK_TIMEOUT || w.acquireResult == VK_NOT_READY) {
+  } else if (w.timedOut()) {
     w.status = Status::Skipped;
   } else if (w.acquireResult != VK_ERROR_OUT_OF_DATE_KHR) {
     w.status = Status::Failed;
@@ -911,15 +910,22 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
 
   // No image in time: some Android drivers block in dequeueBuffer for good when the surface goes at
   // the wrong moment, and an unbounded wait would stop the app's event pump with it. The time is
-  // spent once a frame: while one window waited, any image the others are due has come back.
-  bool timedOut = false;
+  // spent once a frame: while one window waited, any image the others are due has come back. And
+  // once a window: one that never gets an image (covered, say) must not slow the others down frame
+  // after frame, so it is only asked, without a wait, until it has one again.
+  bool waited = false;
   batch.clear();
   for (PresentedWindow* w : showing) {
-    acquire(*w, slotIndex, timedOut ? 0 : kAcquireTimeoutNs);
+    const bool wait = !waited && (!w->stuck || showing.size() == 1);
+    acquire(*w, slotIndex, wait ? kAcquireTimeoutNs : 0);
     if (w->acquireResult == VK_ERROR_DEVICE_LOST) return frameLost();
-    if (w->acquireResult == VK_TIMEOUT || w->acquireResult == VK_NOT_READY) timedOut = true;
+    if (w->timedOut()) {
+      w->stuck = true;
+      waited = waited || wait;
+    }
     if (w->acquireResult == VK_ERROR_OUT_OF_DATE_KHR) w->outOfDate = true;  // even if the submit fails
     if (!w->acquired()) continue;  // nothing was signalled
+    w->stuck = false;
     recordPass(*w, slot.cmd, frame, slotIndex);
     batch.add(*w, slotIndex);
   }
@@ -1203,8 +1209,9 @@ void PresenterAccess::injectSubmitFailure(Presenter& presenter, std::uint32_t n)
   presenter.impl_->injectedSubmitFailures += n;
 }
 
-std::uint64_t PresenterAccess::lastAcquireTimeout(const Presenter& presenter) {
-  return presenter.impl_->lastAcquireTimeout;
+std::uint64_t PresenterAccess::lastAcquireTimeout(const Presenter& presenter, Window window) {
+  const PresentedWindow* w = presenter.impl_->findOrMain(window);
+  return w ? w->lastAcquireTimeout : 0;
 }
 
 void PresenterAccess::setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep,

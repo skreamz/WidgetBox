@@ -53,7 +53,9 @@ struct PresentedWindow {
   Presenter::Status status = Presenter::Status::Skipped;  // kept until the next one
   VkResult acquireResult = VK_NOT_READY;
   std::uint32_t image = 0;  // the acquired one
+  bool stuck = false;       // no image came in time, and none has since: kept until one does
   bool drawn = false;
+  bool timedOut() const { return acquireResult == VK_TIMEOUT || acquireResult == VK_NOT_READY; }
   bool acquired() const { return acquireResult == VK_SUCCESS || acquireResult == VK_SUBOPTIMAL_KHR; }
 
   // PresenterAccess: how many of the next acquires, presents or format queries report what.
@@ -66,6 +68,7 @@ struct PresentedWindow {
   std::uint32_t injectedFormatsSurfaceLost = 0;
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;
   bool onlyFifo = false;
+  std::uint64_t lastAcquireTimeout = 0;  // chosen for the last acquire, an injected one too
 };
 
 }  // namespace wb::vulkan::detail
