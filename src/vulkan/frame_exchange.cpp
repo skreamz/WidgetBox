@@ -128,6 +128,7 @@ void FrameExchange::capture(std::span<const FrameOutput> outputs) {
     snap.window = out.window;
     snap.pixelSize = out.pixelSize;
     snap.scale = out.scale;
+    snap.contentHash = out.contentHash;
     if (out.drawList) {
       // assign keeps the capacity a pooled frame already has.
       snap.list.vertices.assign(out.drawList->vertices.begin(), out.drawList->vertices.end());

@@ -56,6 +56,7 @@ struct WindowSnapshot {
   Size pixelSize{};
   float scale = 1.0f;
   DrawList list;
+  std::uint64_t contentHash = 0;  // a world screen's: it changes when the screen must be drawn again
 };
 
 // The pooled storage behind a Frame.

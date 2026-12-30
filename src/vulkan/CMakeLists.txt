@@ -27,6 +27,7 @@ add_library(widgetbox_vulkan STATIC
   pipelines.cpp
   presenter.cpp
   renderer.cpp
+  scene.cpp
   shaders.cpp
   textures.cpp
   ${_wb_shader_sources})

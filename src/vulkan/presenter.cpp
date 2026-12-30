@@ -14,7 +14,9 @@
 // one command buffer, one submit and one fence whatever the number of windows. An acquire semaphore
 // (per window and slot) that an acquire signals is waited by the submit of the same present, or
 // replaced when no submit reached the queue: nothing between two presents holds an acquired image
-// or a pending semaphore, so a window may be removed or its surface lost there.
+// or a pending semaphore, so a window may be removed or its surface lost there. A scene's callback
+// may do that in the middle of a present too: `record` runs after the acquires, but no command yet
+// uses a swapchain image, so the window just leaves the frame (leaveFrame).
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +32,9 @@
 
 #include "presenter_window.hpp"
 #include "renderer_detail.hpp"
+#include "scene.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/world_screen.hpp"
 
 namespace wb::vulkan {
 
@@ -91,7 +96,7 @@ struct Presenter::Impl {
   // can be presented), or nothing.
   enum class Sent : std::uint8_t { Frame, WorkOnly, Nothing, DeviceLost };
 
-  Impl(Renderer& r, detail::RendererState& s) : renderer(r), rs(s), ifn(s.ifn) {}
+  Impl(Renderer& r, detail::RendererState& s) : renderer(r), rs(s), ifn(s.ifn), scenes(r) {}
   Impl(const Impl&) = delete;
   Impl& operator=(const Impl&) = delete;
   ~Impl();
@@ -124,6 +129,7 @@ struct Presenter::Impl {
   std::vector<PresentedWindow*> showing;  // present: the windows this frame acquires for
   Batch batch;
   std::vector<FormatTarget> targets;
+  detail::SceneHost scenes;
   // Query results, reused so a recreation does not allocate once they have grown.
   std::vector<VkSurfaceFormatKHR> surfaceFormats;
   std::vector<VkPresentModeKHR> presentModes;
@@ -142,14 +148,24 @@ struct Presenter::Impl {
   PresentedWindow* find(WindowId id) const;
   // The same, for nullopt the window given at create (PresenterAccess).
   PresentedWindow* findOrMain(std::optional<WindowId> id) const { return find(id.value_or(info.window)); }
+  // Adds a window, with nothing made for it yet.
+  PresentedWindow& add(const PresenterWindow& given);
   // Adds a window, with its semaphores and swapchain; Ready and ZeroExtent keep it, otherwise
   // `error` says why not.
   Refresh open(const PresenterWindow& given, std::string& error);
   // Removes a window, once its frames are done, with everything made for it.
   void close(PresentedWindow& w);
   bool createAcquireSemaphores(PresentedWindow& w, std::string& error);
+  // The window's surface or swapchain changed, between presents or in a scene's callback: the
+  // present in progress, if there is one, goes on without the window.
+  void leaveFrame(PresentedWindow& w);
+  // For an acquire semaphore of the slot that was signalled, or will be, and that no submit waits:
+  // the queue must be idle. A failure is the device's.
+  void replaceAcquireSemaphore(PresentedWindow& w, std::uint32_t slotIndex);
   // Destroys everything made for the window, without waiting.
   void destroyWindowObjects(PresentedWindow& w);
+  // releaseDevice, without telling the scenes.
+  void release();
   // Destroys everything it made on the device, without waiting; keeps the targets' formats and ids.
   void destroyObjects();
   // Retires the renderer targets declared with its render passes (before those are destroyed),
@@ -193,18 +209,24 @@ struct Presenter::Impl {
   Status frameStatus() const;
   // deviceLost() during a present: every window's status says so.
   Status frameLost();
-  Status present(Frame& frame);
+  // present, within the scenes' FrameScope.
+  Status presentFrame(Frame& frame);
 };
 
 Presenter::Impl::~Impl() {
   if (!released) {
     if (device) idle();
+    scenes.clear();  // while the device exists: the callbacks may hold objects on it
     retireTargets(true);
     destroyObjects();
   } else {
+    scenes.clear();
     retireTargets(true);  // the render-pass ones already are
   }
-  if (attached) rs.presenterAttached = false;
+  if (attached) {
+    rs.presenterAttached = false;
+    rs.scenes = nullptr;
+  }
 }
 
 void Presenter::Impl::adopt(Device& d) {
@@ -255,7 +277,7 @@ PresentedWindow* Presenter::Impl::find(WindowId id) const {
   return nullptr;
 }
 
-Presenter::Impl::Refresh Presenter::Impl::open(const PresenterWindow& given, std::string& error) {
+PresentedWindow& Presenter::Impl::add(const PresenterWindow& given) {
   auto made = std::make_unique<PresentedWindow>();
   PresentedWindow& w = *made;
   w.id = given.window;
@@ -271,6 +293,11 @@ Presenter::Impl::Refresh Presenter::Impl::open(const PresenterWindow& given, std
     const std::lock_guard lock(windowsMutex);
     windows.push_back(std::move(made));
   }
+  return w;
+}
+
+Presenter::Impl::Refresh Presenter::Impl::open(const PresenterWindow& given, std::string& error) {
+  PresentedWindow& w = add(given);
   const Refresh r = createAcquireSemaphores(w, error) ? refresh(w, error) : Refresh::Failed;
   if (r == Refresh::Ready || r == Refresh::ZeroExtent) return r;
   if (r == Refresh::DeviceLost) error = "wb::vulkan: the device was lost creating the swapchain";
@@ -280,6 +307,7 @@ Presenter::Impl::Refresh Presenter::Impl::open(const PresenterWindow& given, std
 }
 
 void Presenter::Impl::close(PresentedWindow& w) {
+  std::erase(showing, &w);
   if (!released) {
     idle();
     destroyWindowObjects(w);
@@ -299,6 +327,22 @@ bool Presenter::Impl::createAcquireSemaphores(PresentedWindow& w, std::string& e
     return false;
   }
   return true;
+}
+
+void Presenter::Impl::replaceAcquireSemaphore(PresentedWindow& w, std::uint32_t slotIndex) {
+  VkSemaphoreCreateInfo si{};
+  si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+  VkSemaphore& semaphore = w.acquireSemaphores[slotIndex];
+  dfn.vkDestroySemaphore(device, semaphore, allocator);
+  if (dfn.vkCreateSemaphore(device, &si, allocator, &semaphore) == VK_SUCCESS) return;
+  semaphore = VK_NULL_HANDLE;
+  deviceLost();  // the slot is unusable; recovery is the device-loss path
+}
+
+void Presenter::Impl::leaveFrame(PresentedWindow& w) {
+  if (std::erase(showing, &w) == 0 || !w.acquired()) return;
+  idle();
+  replaceAcquireSemaphore(w, nextSlot);
 }
 
 void Presenter::Impl::destroyWindowObjects(PresentedWindow& w) {
@@ -681,6 +725,7 @@ void Presenter::Impl::recordPass(PresentedWindow& w, VkCommandBuffer cmd, const 
                                  std::uint32_t slotIndex) {
   VkClearValue clear{};
   clear.color = info.clearColor;
+  if (scenes.covers(w.id)) clear.color = {{0, 0, 0, 1}};
   const VkRect2D area{{0, 0}, w.shape.extent};
   if (dynamicRendering) {
     VkImageMemoryBarrier toAttachment{};
@@ -721,7 +766,11 @@ void Presenter::Impl::recordPass(PresentedWindow& w, VkCommandBuffer cmd, const 
     bi.pClearValues = &clear;
     dfn.vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
   }
-  w.drawn = renderer.draw(frame, w.id, cmd, {w.current->target, w.shape.extent, slotIndex, w.shape.drawn});
+  bool drewScene = true;
+  if (const std::optional<detail::UnderImage> under = scenes.sceneImage(w.id))
+    drewScene = detail::RendererAccess::impl(renderer).drawUnder(
+        *under, cmd, rs.targets[static_cast<std::size_t>(w.current->target)], w.shape.extent, w.shape.drawn, slotIndex);
+  w.drawn = drewScene && renderer.draw(frame, w.id, cmd, {w.current->target, w.shape.extent, slotIndex, w.shape.drawn});
   if (dynamicRendering) {
     dfn.vkCmdEndRendering(cmd);
     VkImageMemoryBarrier toPresent{};
@@ -779,17 +828,7 @@ Presenter::Impl::Sent Presenter::Impl::submitFrame(std::uint32_t slotIndex) {
   idle();
   rs.unapplySlot(slotIndex);
   // Nothing waits on the acquire semaphores: replace them, now that the queue is idle.
-  VkSemaphoreCreateInfo sci{};
-  sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-  for (PresentedWindow* w : batch.windows) {
-    VkSemaphore& semaphore = w->acquireSemaphores[slotIndex];
-    dfn.vkDestroySemaphore(device, semaphore, allocator);
-    semaphore = VK_NULL_HANDLE;
-    if (dfn.vkCreateSemaphore(device, &sci, allocator, &semaphore) != VK_SUCCESS) {
-      semaphore = VK_NULL_HANDLE;
-      deviceLost();  // the slot is unusable; recovery is the device-loss path
-    }
-  }
+  for (PresentedWindow* w : batch.windows) replaceAcquireSemaphore(*w, slotIndex);
   return Sent::Nothing;
 }
 
@@ -877,9 +916,12 @@ Presenter::Status Presenter::Impl::frameLost() {
   return deviceLost();
 }
 
-Presenter::Status Presenter::Impl::present(Frame& frame) {
+Presenter::Status Presenter::Impl::presentFrame(Frame& frame) {
   if (lost || dev->lost()) return frameLost();
-  for (const auto& w : windows) w->status = Status::Skipped;
+  for (const auto& w : windows) {
+    w->status = Status::Skipped;
+    w->acquireResult = VK_NOT_READY;
+  }
   if (paused.load(std::memory_order_relaxed) || frame.empty()) return Status::Skipped;
 
   std::string error;  // only filled on failures, which may allocate
@@ -915,16 +957,23 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
     if (r == VK_ERROR_DEVICE_LOST) return frameLost();
     if (r != VK_SUCCESS) return failed();
   }
+  // Before the callbacks and the acquires: a frame from another renderer is refused without
+  // touching a swapchain.
+  auto& preparing = detail::RendererAccess::impl(renderer);
+  const detail::FrameData* data = preparing.preparable(frame);
+  if (!data) return failed();
+  scenes.beginFrame(*data, [this](WindowId id) {
+    return std::ranges::any_of(showing, [id](const PresentedWindow* w) { return w->id == id; });
+  });
+  scenes.prepare();
+  if (lost) return frameLost();
+  if (showing.empty()) return frameStatus();  // the callbacks closed them all
+
   if (dfn.vkResetCommandPool(device, slot.pool, 0) != VK_SUCCESS) return failed();
   VkCommandBufferBeginInfo bi{};
   bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
   bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   if (dfn.vkBeginCommandBuffer(slot.cmd, &bi) != VK_SUCCESS) return failed();
-  // Before the acquires: a frame from another renderer is refused without touching a swapchain.
-  if (!renderer.prepare(frame, slot.cmd, slotIndex)) {
-    dfn.vkEndCommandBuffer(slot.cmd);  // never submitted; the next use resets the pool
-    return failed();
-  }
 
   // No image in time: some Android drivers block in dequeueBuffer for good when the surface goes at
   // the wrong moment, and an unbounded wait would stop the app's event pump with it. The time is
@@ -932,7 +981,6 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
   // once a window: one that never gets an image (covered, say) must not slow the others down frame
   // after frame, so it is only asked, without a wait, until it has one again.
   bool waited = false;
-  batch.clear();
   for (PresentedWindow* w : showing) {
     const bool wait = !waited && (!w->stuck || showing.size() == 1);
     acquire(*w, slotIndex, wait ? kAcquireTimeoutNs : 0);
@@ -942,15 +990,34 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
       waited = waited || wait;
     }
     if (w->acquireResult == VK_ERROR_OUT_OF_DATE_KHR) w->outOfDate = true;  // even if the submit fails
+    if (w->acquired()) w->stuck = false;
+  }
+
+  // Without any image the texture work and the world screens are recorded and submitted all the
+  // same: they count as done (or, when the submit fails, are done again with a later frame).
+  preparing.prepareTextures(*data, slot.cmd, slotIndex);
+  preparing.beginEffects(*data, slotIndex);
+  scenes.drawWorldScreens(frame, *data, slot.cmd, slotIndex);
+  const auto gotImage = [this](WindowId id) {
+    return std::ranges::any_of(showing, [id](const PresentedWindow* w) { return w->id == id && w->acquired(); });
+  };
+  scenes.record(slot.cmd, slotIndex, gotImage);
+  if (lost) return frameLost();
+  for (const detail::WindowSnapshot& w : data->captured()) {
+    if (!gotImage(w.window)) continue;
+    const std::optional<detail::UnderImage> under = scenes.sceneImage(w.window);
+    preparing.prepareWindowEffects(w, slot.cmd, slotIndex, under ? &*under : nullptr);
+  }
+  preparing.endEffects(slotIndex);
+  batch.clear();
+  for (PresentedWindow* w : showing) {
     if (!w->acquired()) continue;  // nothing was signalled
-    w->stuck = false;
     recordPass(*w, slot.cmd, frame, slotIndex);
     batch.add(*w, slotIndex);
   }
 
-  // Without any image the texture work prepare recorded is submitted all the same: the renderer
-  // counts it as applied (or, when the submit fails, applies it again with a later frame).
   const Sent sent = submitFrame(slotIndex);
+  scenes.submitted(sent == Sent::Frame || sent == Sent::WorkOnly);
   if (sent == Sent::DeviceLost) return frameLost();
   if (sent != Sent::Frame) {
     for (PresentedWindow* w : batch.windows) {
@@ -998,6 +1065,7 @@ std::unique_ptr<Presenter> Presenter::create(Device& device, Renderer& renderer,
   impl->adopt(device);
   impl->info = info;
   rs.presenterAttached = true;
+  rs.scenes = &impl->scenes;
   impl->attached = true;
   impl->targets.reserve(8);
   impl->surfaceFormats.reserve(16);
@@ -1009,10 +1077,23 @@ std::unique_ptr<Presenter> Presenter::create(Device& device, Renderer& renderer,
   // with a zero info.extent) leaves the swapchain to the first frame with a non-zero one.
   const Impl::Refresh opened = impl->open({info.surface, info.window, info.extent}, why);
   if (opened != Impl::Refresh::Ready && opened != Impl::Refresh::ZeroExtent) return fail(why);
-  return std::unique_ptr<Presenter>(new Presenter(std::move(impl)));
+  auto presenter = std::unique_ptr<Presenter>(new Presenter(std::move(impl)));
+  presenter->impl_->scenes.setPresenter(*presenter);
+  return presenter;
 }
 
-Presenter::Status Presenter::present(Frame& frame) { return impl_->present(frame); }
+Presenter::Status Presenter::present(Frame& frame) {
+  Impl& p = *impl_;
+  if (p.scenes.busy()) return Status::Skipped;  // from a scene's callback
+  Status status{};
+  {
+    const detail::SceneHost::FrameScope scope(p.scenes);
+    status = p.presentFrame(frame);
+    p.showing.clear();  // the frame is over: leaveFrame has nothing to do
+  }
+  p.scenes.rethrow();
+  return status;
+}
 
 bool Presenter::addWindow(const PresenterWindow& w, std::string* error) {
   Impl& p = *impl_;
@@ -1022,6 +1103,10 @@ bool Presenter::addWindow(const PresenterWindow& w, std::string* error) {
   };
   if (w.surface == VK_NULL_HANDLE) return fail("wb::vulkan: PresenterWindow::surface is null");
   if (p.find(w.window)) return fail("wb::vulkan: the presenter already has this window");
+  if (p.scenes.losing()) {  // Scene::deviceLost: recreate makes its swapchain
+    p.add(w);
+    return true;
+  }
   if (p.released || p.lost) return fail("wb::vulkan: the presenter is lost (recreate it first)");
   if (!canPresent(p.ifn, p.physicalDevice, p.rs.info.queueFamily, w.surface))
     return fail("wb::vulkan: the Device's queue family cannot present to the surface");
@@ -1033,6 +1118,7 @@ bool Presenter::addWindow(const PresenterWindow& w, std::string* error) {
 }
 
 void Presenter::removeWindow(WindowId window) {
+  impl_->scenes.setScene(window, {});
   if (PresentedWindow* w = impl_->find(window)) impl_->close(*w);
 }
 
@@ -1084,6 +1170,7 @@ void Presenter::surfaceLost() { surfaceLost(impl_->info.window); }
 void Presenter::surfaceLost(WindowId window) {
   PresentedWindow* w = impl_->find(window);
   if (!w) return;
+  impl_->leaveFrame(*w);
   if (impl_->released) w->surface = VK_NULL_HANDLE;  // its swapchain is gone already
   else impl_->surfaceGone(*w);
 }
@@ -1093,8 +1180,15 @@ bool Presenter::setSurface(VkSurfaceKHR surface) { return setSurface(impl_->info
 bool Presenter::setSurface(WindowId window, VkSurfaceKHR surface) {
   Impl& p = *impl_;
   PresentedWindow* w = p.find(window);
-  if (!w || surface == VK_NULL_HANDLE || p.released || p.lost) return false;
+  if (!w || surface == VK_NULL_HANDLE) return false;
+  if (p.scenes.losing()) {  // Scene::deviceLost: recreate makes its swapchain
+    p.dropSwapchain(*w);
+    w->surface = surface;
+    return true;
+  }
+  if (p.released || p.lost) return false;
   if (!canPresent(p.ifn, p.physicalDevice, p.rs.info.queueFamily, surface)) return false;
+  p.leaveFrame(*w);
   // A swapchain on another surface cannot be the new one's oldSwapchain: it goes first.
   p.dropSwapchain(*w);
   w->surface = surface;
@@ -1109,19 +1203,27 @@ bool Presenter::setSurface(WindowId window, VkSurfaceKHR surface) {
   return false;
 }
 
+void Presenter::Impl::release() {
+  if (released) return;
+  retireTargets();
+  destroyObjects();
+  child.reset();
+  released = true;
+  lost = true;
+}
+
 void Presenter::releaseDevice() {
   Impl& p = *impl_;
-  if (p.released) return;
-  p.retireTargets();
-  p.destroyObjects();
-  p.child.reset();
-  p.released = true;
+  if (p.released || p.scenes.busy()) return;
   p.lost = true;
+  if (!p.scenes.empty()) p.idle();
+  p.scenes.loseDevice();
+  p.release();
 }
 
 bool Presenter::recreate(Device& device, Renderer& renderer) {
   Impl& p = *impl_;
-  if (&renderer != &p.renderer || renderer.deviceLost() || p.rs.info.device != device.device() ||
+  if (p.scenes.busy() || &renderer != &p.renderer || renderer.deviceLost() || p.rs.info.device != device.device() ||
       p.rs.info.queueFamily != device.queueFamily())
     return false;
   // Anything still on the old device goes first (nothing when already released), once its frames
@@ -1165,12 +1267,18 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
     }
   }
   if (!ok || (anyFailed && !anyBuilt)) {
-    releaseDevice();
+    p.release();  // the scenes know, and have made nothing since
     return false;
   }
+  p.scenes.ensureWorldTarget();
   p.lost = false;
   return true;
 }
+
+void Presenter::setScene(WindowId window, Scene scene) { impl_->scenes.setScene(window, std::move(scene)); }
+void Presenter::setWorldScreen(WorldScreen& screen) { impl_->scenes.setWorldScreen(screen.window().id()); }
+void Presenter::removeWorldScreen(WindowId window) { impl_->scenes.removeWorldScreen(window); }
+WorldImage Presenter::worldTexture(WindowId window) const { return impl_->scenes.worldTexture(window); }
 
 VkFormat Presenter::format() const { return format(impl_->info.window); }
 VkFormat Presenter::format(WindowId window) const {
@@ -1282,6 +1390,18 @@ SwapchainRequest PresenterAccess::requested(const Presenter& presenter, Window w
 VkPresentModeKHR PresenterAccess::presentMode(const Presenter& presenter, Window window) {
   const PresentedWindow* w = presenter.impl_->findOrMain(window);
   return w ? w->presentMode : VK_PRESENT_MODE_FIFO_KHR;
+}
+
+std::size_t PresenterAccess::worldScreens(const Presenter& presenter) {
+  return presenter.impl_->scenes.worldScreens();
+}
+
+VkImage PresenterAccess::worldImage(const Presenter& presenter, WindowId window) {
+  return presenter.impl_->scenes.worldImage(window);
+}
+
+std::optional<UnderImage> PresenterAccess::sceneImage(const Presenter& presenter, WindowId window) {
+  return presenter.impl_->scenes.sceneImage(window);
 }
 
 }  // namespace detail

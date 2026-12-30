@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "renderer_detail.hpp"
+#include "scene.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb::vulkan {
@@ -65,6 +66,7 @@ void RendererState::releaseObjects() {
   replayArena.clear();
   if (dfn.vkDestroyBuffer) {  // otherwise the device functions never loaded: nothing was created
     const VkDevice d = device();
+    if (scenes) scenes->dropImages();
     for (Slot& slot : slots) destroySlot(slot);
     releaseEffects();
     for (auto& [id, texture] : textures) destroyTexture(texture);
@@ -136,9 +138,9 @@ bool RendererState::initDevice(const RendererCreateInfo& devInfo, std::string& e
   ifn.vkGetPhysicalDeviceMemoryProperties(devInfo.physicalDevice, &memory);
   // Offscreen layer images: kMaxLayerExtent, or less where the device's images or framebuffers
   // cannot be that large.
-  layerExtentLimit = static_cast<int>(std::min<std::uint32_t>(
-      {static_cast<std::uint32_t>(kMaxLayerExtent), props.limits.maxImageDimension2D,
-       props.limits.maxFramebufferWidth, props.limits.maxFramebufferHeight}));
+  imageExtentLimit = toInt(std::min(
+      {props.limits.maxImageDimension2D, props.limits.maxFramebufferWidth, props.limits.maxFramebufferHeight}));
+  layerExtentLimit = std::min(kMaxLayerExtent, imageExtentLimit);
 
   if (!createPipelineObjects(error)) return false;
   // Registered custom shaders (a recreate): their modules and offscreen pipelines again; the
@@ -374,6 +376,10 @@ RendererState& RendererAccess::state(Renderer& renderer) { return renderer.impl_
 bool RendererAccess::owns(const Renderer& renderer, const Frame& frame) {
   return renderer.impl_->frameOf(frame) != nullptr;
 }
+Renderer::Impl& RendererAccess::impl(Renderer& renderer) { return *renderer.impl_; }
+void RendererAccess::injectLayerImageFailures(Renderer& renderer, std::uint32_t n) {
+  renderer.impl_->state.injectedImageFailures = n;
+}
 void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.impl_->failNextRecreate = true; }
 void RendererAccess::injectLayerExtentLimit(Renderer& renderer, int px) {
   renderer.impl_->state.injectedExtentLimit = std::max(px, 0);
@@ -509,6 +515,58 @@ void Renderer::Impl::recordDraws(VkCommandBuffer cmd, const detail::Target& targ
   s.stats.drawCalls += plan.size();
 }
 
+bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer cmd, const detail::Target& target,
+                               VkExtent2D extent, VkSurfaceTransformFlagBitsKHR transform, std::uint32_t slotIndex) {
+  detail::RendererState& s = state;
+  const std::optional<detail::Turn> turn = detail::turnFor(transform);
+  if (!turn || !target.pipeline) return false;
+  detail::Slot& slot = s.slots[slotIndex];
+  const float w = static_cast<float>(under.extent.width), h = static_cast<float>(under.extent.height);
+  const Vertex quad[4]{{{0, 0}, {0, 0}, 0xffffffffu},
+                       {{w, 0}, {1, 0}, 0xffffffffu},
+                       {{0, h}, {0, 1}, 0xffffffffu},
+                       {{w, h}, {1, 1}, 0xffffffffu}};
+  const std::uint32_t indices[6]{0, 1, 2, 2, 1, 3};
+  const VkDeviceSize stride = alignUp(std::max(kFragmentUniformBytes, kVertexUniformBytes), s.uniformAlign);
+  const VkDeviceSize uniformBytes = stride + kFragmentUniformRange;
+  detail::Reservation v, i, u;
+  if (!s.reserve(slot, slot.vertices, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, sizeof quad, kGeometryAlign, false, v) ||
+      !s.reserve(slot, slot.indices, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, sizeof indices, kGeometryAlign, false, i) ||
+      !s.reserve(slot, slot.uniforms, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, uniformBytes, s.uniformAlign, true, u) ||
+      u.offset + uniformBytes > UINT32_MAX)
+    return false;
+  const VkExtent2D upright = detail::uprightExtent(extent, transform);
+  wb::detail::VertexUniforms vu{
+      .viewport = {static_cast<float>(upright.width), static_cast<float>(upright.height), 0, 0}};
+  std::ranges::copy(turn->m, vu.turn);
+  wb::detail::FragmentUniforms fu{};
+  fu.mode = static_cast<std::int32_t>(wb::detail::FragMode::TextureRGBA);
+  fu.output = static_cast<std::int32_t>(target.output);
+  fu.params[2] = target.desc.sdrWhiteScale;
+  std::memcpy(v.buffer.mapped + v.offset, quad, sizeof quad);
+  std::memcpy(i.buffer.mapped + i.offset, indices, sizeof indices);
+  std::memcpy(u.buffer.mapped + u.offset, &vu, sizeof vu);
+  std::memcpy(u.buffer.mapped + u.offset + stride, &fu, sizeof fu);
+  s.flush(v.buffer, v.offset, sizeof quad);
+  s.flush(i.buffer, i.offset, sizeof indices);
+  s.flush(u.buffer, u.offset, uniformBytes);
+
+  const detail::DeviceFns& f = s.dfn;
+  f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target.pipeline);
+  const VkViewport vp = detail::flippedViewport(extent);
+  f.vkCmdSetViewport(cmd, 0, 1, &vp);
+  const VkRect2D scissor{{0, 0}, extent};
+  f.vkCmdSetScissor(cmd, 0, 1, &scissor);
+  f.vkCmdBindVertexBuffers(cmd, 0, 1, &v.buffer.buffer, &v.offset);
+  f.vkCmdBindIndexBuffer(cmd, i.buffer.buffer, i.offset, VK_INDEX_TYPE_UINT32);
+  const VkDescriptorSet sets[3]{u.vertexSet.set, under.set, u.fragmentSet.set};
+  const std::uint32_t offsets[2]{static_cast<std::uint32_t>(u.offset), static_cast<std::uint32_t>(u.offset + stride)};
+  f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 1, 3, sets, 2, offsets);
+  f.vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
+  ++s.stats.drawCalls;
+  return true;
+}
+
 Renderer::Renderer(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 Renderer::~Renderer() = default;
@@ -530,13 +588,23 @@ std::unique_ptr<Renderer> Renderer::create(const RendererCreateInfo& info, std::
   return std::unique_ptr<Renderer>(new Renderer(std::move(impl)));
 }
 
-std::size_t Renderer::trimMemory() { return deviceLost() ? 0 : impl_->state.trimEffects(); }
+std::size_t Renderer::trimMemory() {
+  detail::RendererState& s = impl_->state;
+  return deviceLost() || (s.scenes && s.scenes->busy()) ? 0 : s.trimEffects();
+}
+
+bool Renderer::hasScene(WindowId window) const {
+  const detail::RendererState& s = impl_->state;
+  const std::lock_guard lock(s.sceneWindowsMutex);
+  return std::ranges::find(s.sceneWindows, window) != s.sceneWindows.end();
+}
 
 void Renderer::setDeviceLost() { impl_->lost.store(true, std::memory_order_relaxed); }
 
 bool Renderer::deviceLost() const { return impl_->lost.load(std::memory_order_relaxed); }
 
 void Renderer::releaseDevice() {
+  if (impl_->state.scenes && impl_->state.scenes->busy()) return;
   impl_->lost.store(true, std::memory_order_relaxed);
   impl_->state.releaseObjects();
 }
@@ -549,6 +617,7 @@ bool Renderer::recreate(const RendererCreateInfo& info, std::string* error) {
     return false;
   };
   if (!why.empty()) return fail(why);
+  if (s.scenes && s.scenes->busy()) return fail("wb::vulkan: recreate: called from a Scene's callback");
   // info.targets lists the host's live targets (declared at create or with addTarget; not a
   // Presenter's, nor a retired one) in id order, each with its render pass on the new device.
   std::size_t hostTargets = 0;
@@ -654,51 +723,63 @@ void Renderer::render(std::span<const FrameOutput> outputs) { impl_->exchange.ca
 
 Frame Renderer::takeFrame() { return impl_->exchange.take(); }
 
-bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot, const PrepareInfo& info) {
-  detail::RendererState& s = impl_->state;
-  if (deviceLost()) return false;
-  const detail::FrameData* data = impl_->frameOf(frame);
-  if (!data || cmd == VK_NULL_HANDLE || slot >= s.slots.size()) return false;
-  if (data->number < impl_->lastPrepared) return false;
+const detail::FrameData* Renderer::Impl::preparable(const Frame& frame) const {
+  if (lost.load(std::memory_order_relaxed)) return nullptr;
+  const detail::FrameData* data = frameOf(frame);
+  return data && data->number >= lastPrepared ? data : nullptr;
+}
 
+void Renderer::Impl::prepareTextures(const detail::FrameData& data, VkCommandBuffer cmd, std::uint32_t slot) {
+  detail::RendererState& s = state;
   detail::Slot& sl = s.slots[slot];
-  // The fallback white and the ops of a command buffer that never reached the queue
-  // (unapplySlot): they precede every op the exchange still holds.
-  const auto applyPending = [&] {
-    if (!s.fallbackUploaded) {
-      const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
-      s.fallbackUploaded = s.upload(sl, cmd, s.fallbackWhite, 0, 0, 1, 1, white, true);
-      sl.journalFallback = s.fallbackUploaded;
-    }
-    for (detail::ReplayOp& r : s.replay) {
-      r.op.pixels = std::span<const std::byte>(s.replayArena).subspan(r.offset, r.bytes);
-      s.apply(sl, cmd, r.op);
-    }
-    s.replay.clear();
-    s.replayArena.clear();
-  };
   // A redraw of the last frame (the idle path) begins a new use of the slot too.
-  s.beginSlot(slot, data->number, true);
-  if (data->number == impl_->lastPrepared) {
-    // Already prepared: nothing again, unless that prepare's command buffer never reached the
-    // queue (a frame presented again after Presenter::present returned Failed).
-    if (!s.replay.empty() || !s.fallbackUploaded) applyPending();
-    impl_->prepareEffects(*data, cmd, slot, info);
-    return true;
+  s.beginSlot(slot, data.number, true);
+  // The fallback white and the ops of a command buffer that never reached the queue
+  // (unapplySlot): they precede every op the exchange still holds. For a frame already prepared
+  // this does nothing, unless that prepare's command buffer never reached the queue (a frame
+  // presented again after Presenter::present returned Failed).
+  if (!s.fallbackUploaded) {
+    const std::byte white[4]{std::byte{255}, std::byte{255}, std::byte{255}, std::byte{255}};
+    s.fallbackUploaded = s.upload(sl, cmd, s.fallbackWhite, 0, 0, 1, 1, white, true);
+    sl.journalFallback = s.fallbackUploaded;
   }
-
-  applyPending();
-  impl_->exchange.drainOps(data->opSequence, [&](const detail::TextureOp& op) { s.apply(sl, cmd, op); });
-  impl_->exchange.markPrepared(data->number);
-  impl_->lastPrepared = data->number;
+  for (detail::ReplayOp& r : s.replay) {
+    r.op.pixels = std::span<const std::byte>(s.replayArena).subspan(r.offset, r.bytes);
+    s.apply(sl, cmd, r.op);
+  }
+  s.replay.clear();
+  s.replayArena.clear();
+  if (data.number == lastPrepared) return;
+  exchange.drainOps(data.opSequence, [&](const detail::TextureOp& op) { s.apply(sl, cmd, op); });
+  exchange.markPrepared(data.number);
+  lastPrepared = data.number;
   ++s.stats.framesPrepared;
-  impl_->prepareEffects(*data, cmd, slot, info);
+}
+
+bool Renderer::prepare(Frame& frame, VkCommandBuffer cmd, std::uint32_t slot, const PrepareInfo& info) {
+  const detail::RendererState& s = impl_->state;
+  if (s.scenes && s.scenes->calling()) return false;
+  const detail::FrameData* data = impl_->preparable(frame);
+  if (!data || cmd == VK_NULL_HANDLE || slot >= s.slots.size()) return false;
+  impl_->prepareTextures(*data, cmd, slot);
+  impl_->beginEffects(*data, slot);
+  for (const detail::WindowSnapshot& w : data->captured()) {
+    detail::UnderImage under;
+    for (const SceneImage& si : info.scenes) {
+      if (si.window == w.window && si.view != VK_NULL_HANDLE && si.extent.width > 0 && si.extent.height > 0) {
+        under = {si.view, VK_NULL_HANDLE, si.extent};
+        break;
+      }
+    }
+    impl_->prepareWindowEffects(w, cmd, slot, under.view ? &under : nullptr);
+  }
+  impl_->endEffects(slot);
   return true;
 }
 
 bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target) {
   detail::RendererState& s = impl_->state;
-  if (deviceLost()) return false;
+  if (deviceLost() || (s.scenes && s.scenes->calling())) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
   if (!data || cmd == VK_NULL_HANDLE || target.slot >= s.slots.size()) return false;
   const auto targetIndex = static_cast<std::size_t>(target.target);

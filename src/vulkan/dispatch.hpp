@@ -95,6 +95,7 @@
   X(vkCmdBeginRenderPass)                 \
   X(vkCmdEndRenderPass)                   \
   X(vkCmdClearAttachments)                \
+  X(vkCmdClearColorImage)                 \
   X(vkCmdBindPipeline)                    \
   X(vkCmdBindDescriptorSets)              \
   X(vkCmdBindVertexBuffers)               \

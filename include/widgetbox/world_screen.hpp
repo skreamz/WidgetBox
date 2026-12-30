@@ -55,9 +55,10 @@ private:
 /// dpiScale pixelsPerUnit, so its texture is pixelSize() pixels. It fills itself with the theme
 /// background when clearBackground is set.
 ///
-/// A renderer with setWorldScreen (sdl3::Renderer in owning mode, so wb::App) keeps the screen's
-/// texture and draws it by itself; the scene asks for it with worldTexture. Then needsRender() and
-/// markRendered() are not needed. Any other host draws the screen itself.
+/// A renderer with setWorldScreen (sdl3::Renderer in owning mode, so wb::App, or a
+/// vulkan::Presenter) keeps the screen's texture and draws it by itself; the scene asks for it with
+/// worldTexture. Then needsRender() and markRendered() are not needed. Any other host draws the
+/// screen itself.
 ///
 /// Host order, each frame, for a host that draws the screen itself:
 ///   1. ctx.update(dt).

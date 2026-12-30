@@ -98,6 +98,10 @@ int RendererState::acquireLayerImage(int w, int h) {
     return static_cast<int>(i);
   }
   // A pool miss: growth, counted. Outside any pass (prepare).
+  if (injectedImageFailures > 0) {
+    --injectedImageFailures;
+    return -1;
+  }
   PoolImage p;
   p.w = w;
   p.h = h;
@@ -142,6 +146,12 @@ void RendererState::destroyPoolImage(PoolImage& image) {
   image = {};
 }
 
+void RendererState::retireImage(PoolImage& image) {
+  if (lastSlot < slots.size()) slots[lastSlot].poolReleases.push_back(image);
+  else destroyPoolImage(image);
+  image = {};
+}
+
 void RendererState::invalidateLayerCache() {
   for (auto& [key, entry] : layerCache) entry.state = {};
 }
@@ -167,14 +177,7 @@ std::size_t RendererState::trimEffects() {
   for (PoolImage& image : layerPool) {
     if (!image.texture.image || image.inUse) continue;
     bytes += static_cast<std::size_t>(image.w) * static_cast<std::size_t>(image.h) * kLayerTexelBytes;
-    // A frame in flight may still sample it: the slot recorded with last retires after every
-    // earlier use (the slot promise, one queue in recording order).
-    if (lastSlot < slots.size()) {
-      slots[lastSlot].poolReleases.push_back(image);
-      image = {};
-    } else {
-      destroyPoolImage(image);
-    }
+    retireImage(image);  // a frame in flight may still sample it
     --stats.layerTexturesLive;
   }
   // The prepared frames' effects name released images: no later draw composites from them.
@@ -297,6 +300,7 @@ void planWindow(RendererState& s, WindowEffects& fx, const DrawList& list,
   fx.images.assign(n, {-1, -1, -1});
   fx.flags.assign(n, 0);
   fx.compositeCmd.assign(n, UINT32_MAX);
+  fx.failed = false;
   wb::detail::planDraws(list, fx.width, fx.height, OutputMode::Encoded, 1.f, formatOf, fx.draws, true);
 
   for (std::size_t ci = 0; ci < list.commands.size(); ++ci) {
@@ -358,7 +362,10 @@ void planWindow(RendererState& s, WindowEffects& fx, const DrawList& list,
         }
         break;
     }
-    if (!ok) degrade(fx, i);
+    if (!ok) {
+      degrade(fx, i);
+      fx.failed = true;
+    }
   }
 
   // Each layer's planned draws, then each subtree's (contiguous by the ordering contract).
@@ -507,10 +514,11 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
 // Stages `list`'s geometry and the passes' uniforms in `slot`'s rings and records every pass of
 // fx.plan in order. Degrades every layer when the rings cannot hold them.
 void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffects& fx, const DrawList& list,
-                  const SceneImage* scene) {
+                  const UnderImage* under) {
   const std::size_t n = list.layers.size();
   const auto degradeAll = [&] {
     for (std::size_t i = 0; i < n; ++i) degrade(fx, i);
+    fx.failed = true;
   };
   if (fx.plan.passes.empty()) return;
   // Every descriptor set the passes may use, up front: a composite is drawn in its parent's pass
@@ -518,7 +526,7 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   std::size_t composites = 0, captures = 0;
   for (const PlannedDraw& d : fx.draws) composites += isComposite(d) ? 1 : 0;
   for (const EffectPass& pass : fx.plan.passes) captures += pass.kind == EffectPass::Kind::Capture ? 1 : 0;
-  if (!s.reserveEffectSets(slot, composites * (1 + captures), scene ? captures : 0)) {
+  if (!s.reserveEffectSets(slot, composites * (1 + captures), under && !under->set ? captures : 0)) {
     degradeAll();
     return;
   }
@@ -545,8 +553,8 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   slot.used = true;  // a later prepare with this slot begins its next use
 
   std::memcpy(v.buffer.mapped + v.offset, list.vertices.data(), list.vertices.size() * sizeof(Vertex));
-  const float sw = scene ? static_cast<float>(scene->extent.width) : 0.f;
-  const float sh = scene ? static_cast<float>(scene->extent.height) : 0.f;
+  const float sw = under ? static_cast<float>(under->extent.width) : 0.f;
+  const float sh = under ? static_cast<float>(under->extent.height) : 0.f;
   const Vertex quads[8]{{{0, 0}, {0, 0}, 0xffffffffu},  {{1, 0}, {1, 0}, 0xffffffffu},
                         {{0, 1}, {0, 1}, 0xffffffffu},  {{1, 1}, {1, 1}, 0xffffffffu},
                         {{0, 0}, {0, 0}, 0xffffffffu},  {{sw, 0}, {1, 0}, 0xffffffffu},
@@ -698,9 +706,9 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
           continue;
         }
         begin(dst, t);
-        if (scene) {
+        if (under) {
           // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
-          const VkDescriptorSet set = s.sceneSet(slot, scene->view);
+          const VkDescriptorSet set = under->set ? under->set : s.sceneSet(slot, under->view);
           if (set) {
             f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.offscreenUi);
             const std::uint32_t vertexOffset = record(2 + p);
@@ -732,45 +740,48 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
 
 namespace wb::vulkan {
 
-void Renderer::Impl::prepareEffects(const detail::FrameData& data, VkCommandBuffer cmd, std::uint32_t slotIndex,
-                                    const PrepareInfo& info) {
+void Renderer::Impl::beginEffects(const detail::FrameData& data, std::uint32_t slotIndex) {
   detail::RendererState& s = state;
-  detail::Slot& slot = s.slots[slotIndex];
-  detail::SlotEffects& se = slot.effects;
+  detail::SlotEffects& se = s.slots[slotIndex].effects;
   ++s.effectFrame;
   se.frameNumber = data.number;
   se.prepareSerial = s.effectFrame;
   se.windowCount = 0;
-  for (const detail::WindowSnapshot& w : data.captured()) {
-    const DrawList& list = w.list;
-    if (list.layers.empty() || !detail::indicesInRange(list)) continue;
-    // Planned at the window's pixel size (the size the host draws it at, normally).
-    const int width = static_cast<int>(std::lround(std::clamp(w.pixelSize.w, 0.f, 65536.f)));
-    const int height = static_cast<int>(std::lround(std::clamp(w.pixelSize.h, 0.f, 65536.f)));
-    if (width <= 0 || height <= 0) continue;
-    if (se.windows.size() <= se.windowCount) se.windows.emplace_back();  // growth
-    detail::WindowEffects& fx = se.windows[se.windowCount++];
-    fx.window = w.window;
-    fx.width = width;
-    fx.height = height;
-    detail::planWindow(s, fx, list, formatOf);
-    // What the composites sample (the layer image, its spread result and the blurred backdrop),
-    // known before any pass is recorded: sub-layer composites and captures' replays use it.
-    for (std::size_t i = 0; i < list.layers.size(); ++i) {
-      const DrawLayer& l = list.layers[i];
-      fx.images[i][0] = detail::slotRef(fx, list, i, wb::detail::kSlotLayer);
-      fx.images[i][1] = l.fx.spread == 0xff ? -1 : detail::slotRef(fx, list, i, detail::spreadResultSlot(l));
-      fx.images[i][2] = fx.slots[i][wb::detail::kSlotBackdrop];
-    }
-    const SceneImage* scene = nullptr;
-    for (const SceneImage& si : info.scenes) {
-      if (si.window == w.window && si.view != VK_NULL_HANDLE && si.extent.width > 0 && si.extent.height > 0) {
-        scene = &si;
-        break;
-      }
-    }
-    detail::recordWindow(s, slot, cmd, fx, list, scene);
+}
+
+bool Renderer::Impl::prepareWindowEffects(const detail::WindowSnapshot& w, VkCommandBuffer cmd,
+                                          std::uint32_t slotIndex, const detail::UnderImage* under) {
+  detail::RendererState& s = state;
+  detail::Slot& slot = s.slots[slotIndex];
+  detail::SlotEffects& se = slot.effects;
+  const DrawList& list = w.list;
+  if (list.layers.empty() || !detail::indicesInRange(list)) return true;
+  // Planned at the window's pixel size (the size the host draws it at, normally).
+  const int width = static_cast<int>(std::lround(std::clamp(w.pixelSize.w, 0.f, 65536.f)));
+  const int height = static_cast<int>(std::lround(std::clamp(w.pixelSize.h, 0.f, 65536.f)));
+  if (width <= 0 || height <= 0) return true;
+  if (se.windows.size() <= se.windowCount) se.windows.emplace_back();  // growth
+  detail::WindowEffects& fx = se.windows[se.windowCount++];
+  fx.window = w.window;
+  fx.width = width;
+  fx.height = height;
+  detail::planWindow(s, fx, list, formatOf);
+  // What the composites sample (the layer image, its spread result and the blurred backdrop),
+  // known before any pass is recorded: sub-layer composites and captures' replays use it.
+  for (std::size_t i = 0; i < list.layers.size(); ++i) {
+    const DrawLayer& l = list.layers[i];
+    fx.images[i][0] = detail::slotRef(fx, list, i, wb::detail::kSlotLayer);
+    fx.images[i][1] = l.fx.spread == 0xff ? -1 : detail::slotRef(fx, list, i, detail::spreadResultSlot(l));
+    fx.images[i][2] = fx.slots[i][wb::detail::kSlotBackdrop];
   }
+  detail::recordWindow(s, slot, cmd, fx, list, under);
+  return !fx.failed;
+}
+
+void Renderer::Impl::endEffects(std::uint32_t slotIndex) {
+  detail::RendererState& s = state;
+  detail::Slot& slot = s.slots[slotIndex];
+  detail::SlotEffects& se = slot.effects;
   // Scratch goes back to the pool once every window is recorded (their composites run in the
   // draws that follow, so no later pass of this prepare may reuse it). A later prepare reuses it
   // after these commands in submission order.

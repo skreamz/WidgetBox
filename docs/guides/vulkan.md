@@ -176,6 +176,31 @@ For apps without an engine, `Presenter::create(device, renderer, info)` presents
 - **One Presenter per Renderer.** A second `Presenter::create` on the same renderer fails, because each Presenter waits only for its own fences and the slot promise would break. For several windows, give them all to the one Presenter.
 - **Several windows.** `addWindow({surface, window, extent})` adds a window between frames. `removeWindow(window)` waits for its frames and lets go of the surface, which you then destroy. One `present(frame)` draws them all, with one submit and one fence. A window's trouble stays its own: one without a surface or an image is left out, the others are drawn, and `status(window)` says what happened to each. `present` returns `DeviceLost` or `Failed` if either happened, else `Presented` if any window was, else the status of the window given at `create`. `resize`, `surfaceLost`, `setSurface` and the getters take a `WindowId` first; without one they mean the window given at `create`. All windows share the options, and `setVsync` changes vsync for all of them.
 
+### A scene under the UI
+
+`presenter->setScene(window, scene)` draws your own picture under a window's UI, in place of its background. The Presenter owns the image (`Presenter::kSceneFormat`, sRGB-encoded, the window's size in pixels), and backdrop blurs show it.
+
+```cpp
+presenter->setScene(window, {
+    .prepare = [&](VkExtent2D extent) { game.resizeDepth(extent); },
+    .record = [&](const vulkan::SceneFrame& f) {
+        // f.image is in COLOR_ATTACHMENT_OPTIMAL: draw with f.view as the colour attachment, clear
+        // first, end every pass, and leave the layout as it was.
+        const vulkan::WorldImage terminal = f.presenter.worldTexture(terminalId);
+        game.draw(f.cmd, f.view, f.extent, f.slot, terminal);  // terminal.view is null until it was drawn
+    },
+    .deviceLost = [&] { game.destroyVulkanObjects(); },
+});
+presenter->setWorldScreen(terminal);  // a WorldScreen: its texture, drawn when its content changed
+```
+
+- **Order.** World screens, scene, UI: everything shows the current frame. `prepare` runs first, before the swapchain images are acquired. A window without an image in this frame gets no `record`.
+- **Your objects.** `f.slot` is below `framesInFlight`, and the GPU is done with every earlier frame of that slot when `record` gets it: destroy what such a frame used then, or after `waitIdle()`.
+- **Alpha does not count.** The scene lies over opaque black and is shown opaque. On an HDR swapchain its white is `sdrWhiteScale`.
+- **A turned display.** The scene stays upright, and the Presenter turns the picture.
+- **Device loss.** `releaseDevice()` calls `deviceLost` while the old device still exists. Scenes and world screens stay registered.
+- **Threads.** The callbacks run on the thread that calls `present`. Call `setScene` and `setWorldScreen` there too, while no `present` runs. The comment of `vulkan::Scene` lists what a callback may call.
+
 ## 10. Device loss
 
 Vulkan reports a loss from submits, waits and presents. In embedded mode those are your calls; in standalone mode the `Presenter` makes them.
