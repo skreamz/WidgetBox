@@ -13,6 +13,8 @@ layout(location = 2) out vec2 vPos;   // physical px (ui.frag no longer reads it
 layout(set = 1, binding = 0) uniform VertexUniforms {
     vec4 viewport; // xy: target size in px; zw: the target's origin in inPos's pixel space (an
                    // offscreen layer's or capture's window-pixel origin; 0 for a window)
+    vec4 turn;     // a column-major 2x2 applied to clip-space xy: the identity, or the turn of a
+                   // pre-rotated target (viewport is then its upright size; vPos stays upright)
 };
 
 void main() {
@@ -20,5 +22,6 @@ void main() {
     vColor = inColor;
     vPos = inPos;
     vec2 p = inPos - viewport.zw;
-    gl_Position = vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
+    vec2 ndc = vec2(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0);
+    gl_Position = vec4(mat2(turn.xy, turn.zw) * ndc, 0.0, 1.0);
 }

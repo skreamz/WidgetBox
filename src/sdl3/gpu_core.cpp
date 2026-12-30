@@ -466,7 +466,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
   };
   passes_.clear();
   extraVertices_.clear();
-  // The unit quad: with a viewport uniform of (1, 1, 0, 0) it covers the whole viewport.
+  // The unit quad: with VertexUniforms::viewport (1, 1, 0, 0) it covers the whole viewport.
   for (const Vec2 c : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}}) extraVertices_.push_back({c, c, 0xffffffffu});
   bool anyEffects = false;
   std::uint64_t vertexCount = 0, indexCount = 0;

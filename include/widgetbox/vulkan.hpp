@@ -118,6 +118,13 @@ struct DrawTarget {
     TargetId target{};
     VkExtent2D extent{};
     std::uint32_t slot = 0;
+    /// The attachment's pre-rotation: pass the swapchain's preTransform and the window is drawn
+    /// turned, so the display shows it upright. `extent` stays the attachment's own size: for
+    /// ROTATE_90 and ROTATE_270 the window's pixel size with width and height swapped. IDENTITY,
+    /// ROTATE_90, ROTATE_180 or ROTATE_270; draw returns false and records nothing for any other.
+    /// Only the drawing turns: the window, its input, its effects, PrepareInfo's scene images and a
+    /// custom shader's wbPos stay in upright window pixels.
+    VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 };
 
 /// Where Renderer::renderToImage draws a window: a declared target with a null renderPass and 1
@@ -270,10 +277,10 @@ class Renderer final : public RendererBackend {
     /// Render thread, inside the host's pass: records `window` of the frame. True when recorded
     /// (an empty draw list records nothing and is true); false, recording nothing, while the
     /// renderer is lost, and for an empty, foreign or pre-recreate frame, a window not in the
-    /// frame, an unknown or retired target (see recreate), a zero extent, a slot >=
-    /// framesInFlight, a null-renderPass target on a device without dynamic rendering, before the
-    /// first prepare, a draw list whose indices reach past its vertices, or when buffer memory runs
-    /// out.
+    /// frame, an unknown or retired target (see recreate), a zero extent, a transform
+    /// DrawTarget::transform refuses, a slot >= framesInFlight, a null-renderPass target on a
+    /// device without dynamic rendering, before the first prepare, a draw list whose indices reach
+    /// past its vertices, or when buffer memory runs out.
     bool draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, const DrawTarget& target);
     /// Render thread, outside any render pass and after prepare of the same frame: draws `window`
     /// into target.image. Transitions it from oldLayout to COLOR_ATTACHMENT_OPTIMAL (after all

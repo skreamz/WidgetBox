@@ -576,7 +576,7 @@ if(TARGET widgetbox_sdl3)
     # the custom-shader cases.
     include(WidgetBoxEmbed)
     set(_wb_vk_stage_sources "")
-    foreach(_wb_stem IN ITEMS hash_noise custom_tint)
+    foreach(_wb_stem IN ITEMS custom_position hash_noise custom_tint)
       set(_wb_vk_in "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compiled/${_wb_stem}.frag.spv")
       set(_wb_vk_out "${CMAKE_CURRENT_BINARY_DIR}/generated/vk_${_wb_stem}_frag_spv.cpp")
       wb_embed_file(INPUT "${_wb_vk_in}" SYMBOL ${_wb_stem}_frag_spv OUTPUT "${_wb_vk_out}"

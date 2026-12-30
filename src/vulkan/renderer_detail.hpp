@@ -46,6 +46,22 @@ std::optional<VkSurfaceFormatKHR> chooseSurfaceFormat(std::span<const VkSurfaceF
 // the surface leaves it to the application and `requested` is zero.
 VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested);
 
+// How a pre-rotated attachment (DrawTarget::transform) is drawn: ui.vert's `turn`, a column-major
+// 2 x 2 matrix applied to clip-space xy (+y up).
+struct Turn {
+  float m[4];
+};
+// The matrix of IDENTITY, ROTATE_90, ROTATE_180 or ROTATE_270; nullopt (refused) for any other.
+std::optional<Turn> turnFor(VkSurfaceTransformFlagBitsKHR t);
+// The upright pixel size of what an attachment shows: its own, swapped for a quarter turn.
+VkExtent2D uprightExtent(VkExtent2D attachment, VkSurfaceTransformFlagBitsKHR t);
+// The attachment pixels a rect of the upright image (`uprightSize` large) is drawn to.
+VkRect2D turnedRect(VkRect2D upright, VkExtent2D uprightSize, VkSurfaceTransformFlagBitsKHR t);
+
+// The viewport of a window's pass over an attachment of `extent`: flipped (core since 1.1), since
+// ui.vert writes D3D-style NDC, +y up, as the SDL3 GPU API's Vulkan backend expects.
+VkViewport flippedViewport(VkExtent2D extent);
+
 // "unsupported target format <n>" or "target format <n> does not support blending" when `format`
 // cannot be a target on `physicalDevice`; empty when it can.
 std::string targetFormatError(const InstanceFns& fns, VkPhysicalDevice physicalDevice, VkFormat format);
@@ -75,11 +91,11 @@ class ChildToken {
   std::shared_ptr<DeviceChildren> children_;
 };
 
-// The uniform blocks: VertexUniforms (vec4 viewport), and the range every set-3 descriptor covers:
+// The uniform blocks: VertexUniforms, and the range every set-3 descriptor covers:
 // the largest fragment block a draw binds (CustomUniforms; LayerUniforms, FragmentUniforms and
 // BlurUniforms are smaller). Every uniform reservation ends with that many spare bytes, so a dynamic offset plus
 // the range stays inside the buffer.
-inline constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
+inline constexpr VkDeviceSize kVertexUniformBytes = sizeof(wb::detail::VertexUniforms);
 
 // The offscreen layer and scratch image format (R19): premultiplied, sRGB-encoded colour in half
 // floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
@@ -568,7 +584,9 @@ struct StagedWindow {
   Reservation vertices{}, indices{}, uniforms{};
   VkDeviceSize uniformStride = 0;
   const DrawList* list = nullptr;
-  int width = 0, height = 0;
+  int width = 0, height = 0;  // the window's upright pixel size
+  VkExtent2D attachment{};    // the attachment's: swapped for a quarter turn
+  VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
   bool empty = true;  // nothing to draw
 };
 
@@ -583,12 +601,14 @@ struct Renderer::Impl {
 
   // The frame's data when it is non-empty and this renderer's, else null.
   const detail::FrameData* frameOf(const Frame& frame) const;
-  // Plans `window` of `data` for `target` at `extent` and writes its vertices, indices and
+  // Plans `window` of `data` for `target` and an attachment of `extent` pre-rotated by `transform`
+  // (one turnFor accepts; the plan itself is upright) and writes its vertices, indices and
   // uniforms into `slot`'s rings (CPU copies only). False, with nothing to record, for a window
   // not in the frame, indices past its vertices, or when buffer memory runs out.
   // With `fx` (the window's prepared effects), composites are planned and get LayerUniforms.
   bool stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target, VkExtent2D extent,
-                   std::uint32_t slot, detail::StagedWindow& out, const detail::WindowEffects* fx = nullptr);
+                   std::uint32_t slot, detail::StagedWindow& out, const detail::WindowEffects* fx = nullptr,
+                   VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
   // Binds `target`'s pipeline and records the staged draws (inside a pass).
   void recordDraws(VkCommandBuffer cmd, const detail::Target& target, const detail::StagedWindow& staged);
 

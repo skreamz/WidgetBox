@@ -571,8 +571,8 @@ TEST_CASE("the GPU hashNoise matches the CPU reference") {
   SDL_BindGPUGraphicsPipeline(pass, pipeline);
   const SDL_GPUViewport vp{0, 0, 4, 1, 0, 1};
   SDL_SetGPUViewport(pass, &vp);
-  const float unit[4]{1, 1, 0, 0};
-  SDL_PushGPUVertexUniformData(cmd, 0, unit, sizeof unit);
+  const wb::detail::VertexUniforms unit{.viewport = {1, 1, 0, 0}};
+  SDL_PushGPUVertexUniformData(cmd, 0, &unit, sizeof unit);
   const SDL_GPUBufferBinding vbb{vb, 0};
   SDL_BindGPUVertexBuffers(pass, 0, &vbb, 1);
   for (std::size_t i = 0; i < triples.size(); ++i) {

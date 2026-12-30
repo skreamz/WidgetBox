@@ -6,6 +6,7 @@ using namespace metal;
 struct VertexUniforms
 {
     float4 viewport;
+    float4 turn;
 };
 
 struct main0_out
@@ -30,7 +31,8 @@ vertex main0_out main0(main0_in in [[stage_in]], constant VertexUniforms& _27 [[
     out.vColor = in.inColor;
     out.vPos = in.inPos;
     float2 p = in.inPos - _27.viewport.zw;
-    out.gl_Position = float4(((p.x / _27.viewport.x) * 2.0) - 1.0, 1.0 - ((p.y / _27.viewport.y) * 2.0), 0.0, 1.0);
+    float2 ndc = float2(((p.x / _27.viewport.x) * 2.0) - 1.0, 1.0 - ((p.y / _27.viewport.y) * 2.0));
+    out.gl_Position = float4(float2x2(float2(_27.turn.xy), float2(_27.turn.zw)) * ndc, 0.0, 1.0);
     return out;
 }
 

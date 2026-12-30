@@ -70,6 +70,7 @@ struct DrawContext {
   VkPipeline ui = VK_NULL_HANDLE, layer = VK_NULL_HANDLE;
   const Target* target = nullptr;  // custom shaders' pipelines: the target's, or offscreen when null
   int x = 0, y = 0, w = 0, h = 0;
+  VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;  // the attachment's
   const Reservation* uniforms = nullptr;
   VkDeviceSize stride = 0;
   std::uint32_t vertexRecord = 0;     // the record holding the pass's VertexUniforms
@@ -425,8 +426,10 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
     const int x1 = std::min(d.scissor.x + d.scissor.w, ctx.x + ctx.w);
     const int y1 = std::min(d.scissor.y + d.scissor.h, ctx.y + ctx.h);
     if (x1 <= x0 || y1 <= y0) continue;
-    const VkRect2D scissor{{x0 - ctx.x, y0 - ctx.y},
-                           {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}};
+    const VkRect2D scissor =
+        turnedRect({{x0 - ctx.x, y0 - ctx.y},
+                    {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}},
+                   {static_cast<std::uint32_t>(ctx.w), static_cast<std::uint32_t>(ctx.h)}, ctx.transform);
     const std::uint32_t fragmentOffset = record(ctx.firstDrawRecord + k);
 
     if (composite) {
@@ -555,8 +558,8 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
               sizeof quadIndices);
 
   std::byte* const base = u.buffer.mapped + u.offset;
-  const float unit[4]{1, 1, 0, 0};
-  std::memcpy(base, unit, sizeof unit);
+  const wb::detail::VertexUniforms unit{.viewport = {1, 1, 0, 0}};
+  std::memcpy(base, &unit, sizeof unit);
   wb::detail::FragmentUniforms sceneUniforms{};
   sceneUniforms.mode = static_cast<std::int32_t>(FragMode::TextureRGBA);
   sceneUniforms.output = static_cast<std::int32_t>(OutputMode::Encoded);
@@ -567,9 +570,10 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
     const EffectPass& pass = fx.plan.passes[p];
     std::byte* rec = base + stride * (2 + p);
     if (pass.kind == Kind::LayerContent || pass.kind == Kind::Capture) {
-      const float vu[4]{static_cast<float>(pass.target.w), static_cast<float>(pass.target.h),
-                        static_cast<float>(pass.target.x), static_cast<float>(pass.target.y)};
-      std::memcpy(rec, vu, sizeof vu);
+      const wb::detail::VertexUniforms vu{
+          .viewport = {static_cast<float>(pass.target.w), static_cast<float>(pass.target.h),
+                       static_cast<float>(pass.target.x), static_cast<float>(pass.target.y)}};
+      std::memcpy(rec, &vu, sizeof vu);
     } else {
       wb::detail::BlurUniforms bu;
       wb::detail::blurUniforms(pass, bu);
@@ -827,8 +831,7 @@ void Renderer::Impl::recordEffectDraws(VkCommandBuffer cmd, const detail::Target
   if (staged.empty) return;
   detail::RendererState& s = state;
   const detail::DeviceFns& f = s.dfn;
-  const VkViewport vp{0.0f, static_cast<float>(staged.height), static_cast<float>(staged.width),
-                      -static_cast<float>(staged.height), 0.0f, 1.0f};
+  const VkViewport vp = detail::flippedViewport(staged.attachment);
   f.vkCmdSetViewport(cmd, 0, 1, &vp);
   f.vkCmdBindVertexBuffers(cmd, 0, 1, &staged.vertices.buffer.buffer, &staged.vertices.offset);
   f.vkCmdBindIndexBuffer(cmd, staged.indices.buffer.buffer, staged.indices.offset, VK_INDEX_TYPE_UINT32);
@@ -838,6 +841,7 @@ void Renderer::Impl::recordEffectDraws(VkCommandBuffer cmd, const detail::Target
   ctx.target = &target;
   ctx.w = staged.width;
   ctx.h = staged.height;
+  ctx.transform = staged.transform;
   ctx.uniforms = &staged.uniforms;
   ctx.stride = staged.uniformStride;
   ctx.vertexRecord = 0;

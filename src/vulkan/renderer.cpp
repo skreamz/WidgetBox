@@ -335,6 +335,40 @@ namespace wb::vulkan {
 
 namespace detail {
 
+// In an upright W x H image, ROTATE_90 takes the point (x, y) to (H - y, x), ROTATE_180 to
+// (W - x, H - y) and ROTATE_270 to (y, W - x), y down. In clip space, y up, those are (y, -x),
+// (-x, -y) and (-y, x).
+std::optional<Turn> turnFor(VkSurfaceTransformFlagBitsKHR t) {
+  if (t == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) return Turn{{1, 0, 0, 1}};
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) return Turn{{0, -1, 1, 0}};
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) return Turn{{-1, 0, 0, -1}};
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) return Turn{{0, 1, -1, 0}};
+  return std::nullopt;
+}
+
+VkExtent2D uprightExtent(VkExtent2D attachment, VkSurfaceTransformFlagBitsKHR t) {
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR || t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR)
+    return {attachment.height, attachment.width};
+  return attachment;
+}
+
+VkRect2D turnedRect(VkRect2D upright, VkExtent2D uprightSize, VkSurfaceTransformFlagBitsKHR t) {
+  const auto [x, y] = upright.offset;
+  const auto [w, h] = upright.extent;
+  // The gaps to the upright image's right and bottom edges.
+  const std::int32_t right = static_cast<std::int32_t>(uprightSize.width) - x - static_cast<std::int32_t>(w);
+  const std::int32_t bottom = static_cast<std::int32_t>(uprightSize.height) - y - static_cast<std::int32_t>(h);
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR) return {{bottom, x}, {h, w}};
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR) return {{right, bottom}, {w, h}};
+  if (t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR) return {{y, right}, {h, w}};
+  return upright;
+}
+
+VkViewport flippedViewport(VkExtent2D extent) {
+  const float w = static_cast<float>(extent.width), h = static_cast<float>(extent.height);
+  return {0.0f, h, w, -h, 0.0f, 1.0f};
+}
+
 const RendererState& RendererAccess::state(const Renderer& renderer) { return renderer.impl_->state; }
 RendererState& RendererAccess::state(Renderer& renderer) { return renderer.impl_->state; }
 void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.impl_->failNextRecreate = true; }
@@ -361,9 +395,11 @@ const detail::FrameData* Renderer::Impl::frameOf(const Frame& frame) const {
 
 bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target,
                                  VkExtent2D extent, std::uint32_t slotIndex, detail::StagedWindow& out,
-                                 const detail::WindowEffects* fx) {
+                                 const detail::WindowEffects* fx, VkSurfaceTransformFlagBitsKHR transform) {
   detail::RendererState& s = state;
   out = {};
+  const std::optional<detail::Turn> turn = detail::turnFor(transform);
+  if (!turn) return false;
   const detail::WindowSnapshot* snapshot = nullptr;
   for (const detail::WindowSnapshot& w : data.captured())
     if (w.window == window) snapshot = &w;
@@ -372,8 +408,11 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   if (!indicesInRange(list)) return false;
   out.list = &list;
 
-  out.width = toInt(extent.width);
-  out.height = toInt(extent.height);
+  const VkExtent2D upright = detail::uprightExtent(extent, transform);
+  out.width = toInt(upright.width);
+  out.height = toInt(upright.height);
+  out.attachment = extent;
+  out.transform = transform;
   // The slot is begun even for an empty plan: render to image records with its framebuffer (and
   // marks the slot as its last user) either way, so a later reset of the slot within this frame
   // would release what this command buffer uses.
@@ -404,8 +443,9 @@ bool Renderer::Impl::stageWindow(const detail::FrameData& data, WindowId window,
   // CPU copies into persistently mapped memory: legal inside the host's pass.
   std::memcpy(v.buffer.mapped + v.offset, list.vertices.data(), vertexBytes);
   std::memcpy(i.buffer.mapped + i.offset, list.indices.data(), indexBytes);
-  const float viewport[4]{static_cast<float>(out.width), static_cast<float>(out.height), 0, 0};
-  std::memcpy(u.buffer.mapped + u.offset, viewport, sizeof viewport);
+  wb::detail::VertexUniforms vu{.viewport = {static_cast<float>(out.width), static_cast<float>(out.height), 0, 0}};
+  std::ranges::copy(turn->m, vu.turn);
+  std::memcpy(u.buffer.mapped + u.offset, &vu, sizeof vu);
   for (std::size_t k = 0; k < plan.size(); ++k) {
     std::byte* record = u.buffer.mapped + u.offset + out.uniformStride * (k + 1);
     const wb::detail::PlannedDraw& d = plan[k];
@@ -442,10 +482,7 @@ void Renderer::Impl::recordDraws(VkCommandBuffer cmd, const detail::Target& targ
   const detail::Reservation& v = staged.vertices;
   const detail::Reservation& u = staged.uniforms;
   f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target.pipeline);
-  // Flipped (core since 1.1): ui.vert writes D3D-style NDC, +y up, as the SDL3 GPU API's Vulkan
-  // backend expects.
-  const VkViewport vp{0.0f, static_cast<float>(staged.height), static_cast<float>(staged.width),
-                      -static_cast<float>(staged.height), 0.0f, 1.0f};
+  const VkViewport vp = detail::flippedViewport(staged.attachment);
   f.vkCmdSetViewport(cmd, 0, 1, &vp);
   f.vkCmdBindVertexBuffers(cmd, 0, 1, &v.buffer.buffer, &v.offset);
   f.vkCmdBindIndexBuffer(cmd, staged.indices.buffer.buffer, staged.indices.offset, VK_INDEX_TYPE_UINT32);
@@ -454,8 +491,10 @@ void Renderer::Impl::recordDraws(VkCommandBuffer cmd, const detail::Target& targ
                             &vertexOffset);
   for (std::size_t k = 0; k < plan.size(); ++k) {
     const wb::detail::PlannedDraw& d = plan[k];
-    const VkRect2D scissor{{d.scissor.x, d.scissor.y},
-                           {static_cast<std::uint32_t>(d.scissor.w), static_cast<std::uint32_t>(d.scissor.h)}};
+    const VkRect2D scissor = detail::turnedRect(
+        {{d.scissor.x, d.scissor.y},
+         {static_cast<std::uint32_t>(d.scissor.w), static_cast<std::uint32_t>(d.scissor.h)}},
+        {static_cast<std::uint32_t>(staged.width), static_cast<std::uint32_t>(staged.height)}, staged.transform);
     f.vkCmdSetScissor(cmd, 0, 1, &scissor);
     // planDraws names an unregistered texture only for kWhiteTexture.
     const VkDescriptorSet texture = s.textureSet(d.texture, d.filter);
@@ -672,7 +711,7 @@ bool Renderer::draw(const Frame& frame, WindowId window, VkCommandBuffer cmd, co
   // when the frame was not prepared with this slot or a later prepare ran.
   const detail::WindowEffects* fx = impl_->effectsForDraw(target.slot, data->number, window);
   detail::StagedWindow staged;
-  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx)) return false;
+  if (!impl_->stageWindow(*data, window, t, target.extent, target.slot, staged, fx, target.transform)) return false;
   if (fx) impl_->recordEffectDraws(cmd, t, staged, *staged.list, *fx, target.slot);
   else impl_->recordDraws(cmd, t, staged);
   return true;

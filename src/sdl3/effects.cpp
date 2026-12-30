@@ -340,8 +340,8 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
           continue;
         }
         SDL_BindGPUGraphicsPipeline(rp, layerPipelines_->blur);
-        const float unit[4]{1, 1, 0, 0};
-        SDL_PushGPUVertexUniformData(cmd, 0, unit, sizeof unit);
+        const wb::detail::VertexUniforms unit{.viewport = {1, 1, 0, 0}};
+        SDL_PushGPUVertexUniformData(cmd, 0, &unit, sizeof unit);
         const SDL_GPUTextureSamplerBinding binding{src, sampler_};
         SDL_BindGPUFragmentSamplers(rp, 0, &binding, 1);
         wb::detail::BlurUniforms u;
@@ -368,9 +368,9 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
         if (p.sceneVertex != UINT64_MAX && target.sceneTexture) {
           // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
           SDL_BindGPUGraphicsPipeline(rp, layerPipelines_->ui);
-          const float vu[4]{static_cast<float>(t.w), static_cast<float>(t.h), static_cast<float>(t.x),
-                            static_cast<float>(t.y)};
-          SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
+          const wb::detail::VertexUniforms vu{.viewport = {static_cast<float>(t.w), static_cast<float>(t.h),
+                                                           static_cast<float>(t.x), static_cast<float>(t.y)}};
+          SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
           const SDL_GPUTextureSamplerBinding binding{target.sceneTexture, sampler_};
           SDL_BindGPUFragmentSamplers(rp, 0, &binding, 1);
           FragmentUniforms u{};
@@ -414,15 +414,15 @@ void GpuCore::drawRange(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const 
     }
     return false;
   };
-  const float vu[4]{static_cast<float>(ctx.w), static_cast<float>(ctx.h), static_cast<float>(ctx.x),
-                    static_cast<float>(ctx.y)};
+  const wb::detail::VertexUniforms vu{.viewport = {static_cast<float>(ctx.w), static_cast<float>(ctx.h),
+                                                   static_cast<float>(ctx.x), static_cast<float>(ctx.y)}};
   SDL_GPUGraphicsPipeline* bound = nullptr;
   SDL_GPUTexture* boundTex = nullptr;
   SDL_GPUSampler* boundSampler = nullptr;
   const auto bind = [&](SDL_GPUGraphicsPipeline* pipeline) {
     if (bound == pipeline) return;
     SDL_BindGPUGraphicsPipeline(rp, pipeline);
-    SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
+    SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
     bound = pipeline;
     boundTex = nullptr;
   };
