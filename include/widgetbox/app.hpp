@@ -34,7 +34,9 @@ class AppRenderer;  // what the App asks of a renderer (src/sdl3/app_renderer.hp
 }  // namespace detail
 
 /// `headless` means no GPU renderer: the window and the loop run, frames are painted but not
-/// presented. `installText` installs wb::text (when it is built) as the font provider.
+/// presented. No window appears either: on the desktop such an App starts SDL on a video driver
+/// without a display (see "SDL" at App). `installText` installs wb::text (when it is built) as the
+/// font provider.
 struct AppOptions {
     std::string title = "WidgetBox";
     Size size{960, 640};
@@ -169,6 +171,15 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// also initialized SDL itself (audio, say) keeps its subsystems. SDL_Quit resets every SDL hint:
 /// a hint set before the App (such as SDL_HINT_VIDEO_DRIVER) is gone after the App is destroyed
 /// unless another subsystem kept SDL alive.
+///
+/// A headless App on the desktop starts SDL's video on the driver "offscreen", else "dummy", else
+/// the one SDL picks itself. SDL_HINT_VIDEO_DRIVER is set for that alone and unset afterwards, so a
+/// later App that is not headless gets the real driver. A driver that was chosen is kept: the hint,
+/// SDL_VIDEO_DRIVER or SDL_VIDEODRIVER in the environment, or video that is up already. Without a
+/// display the App has nothing of the user's desktop: the clipboard is its own, the one display is
+/// made up (1024x768 at scale 1), the system's appearance is unknown and no input method takes part.
+/// The accessibility bridge and the gamepads do not go through the video driver and stay as they are.
+/// Phones keep their one driver.
 ///
 /// Display sleep: the App lets the display sleep and the screen saver start, unless
 /// AppOptions::keepAwake or setKeepAwake asks otherwise. (SDL alone keeps the display on for every

@@ -238,8 +238,25 @@ bool isMobilePlatform() {
   return p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0);
 }
 
-}  // namespace
+constexpr SDL_InitFlags kAppSubsystems = SDL_INIT_VIDEO | SDL_INIT_GAMEPAD;
 
+// SDL_Init for the App. A headless one shows nothing, so it takes a video driver without a display
+// (no window on the desktop, and it runs where there is none), unless a driver was chosen (a hint or
+// the environment, which SDL_GetHint reads too) or video is up. The hint is set for the init alone:
+// a later App that is not headless gets the real driver. Not on phones, whose lifecycle events, safe
+// areas and OS views come with the real one.
+bool initSdl(bool headless) {
+  if (headless && !isMobilePlatform() && SDL_WasInit(SDL_INIT_VIDEO) == 0 && !SDL_GetHint(SDL_HINT_VIDEO_DRIVER)) {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen,dummy");
+    const bool ok = SDL_Init(kAppSubsystems);
+    SDL_ResetHint(SDL_HINT_VIDEO_DRIVER);
+    if (ok) return true;
+    // An SDL built without them: its own choice, below.
+  }
+  return SDL_Init(kAppSubsystems);
+}
+
+}  // namespace
 
 struct App::Impl {
   bool sdlUp = false;
@@ -394,7 +411,7 @@ struct App::Impl {
     if (sdlUp) {
       if (hostScreenSaver) setScreenSaver(*hostScreenSaver);
       // Only what App initialized: a host that also uses SDL (audio, say) keeps its subsystems.
-      SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+      SDL_QuitSubSystem(kAppSubsystems);
       // Child processes still alive (a language server's transport finishing on a detached
       // thread) lose their pipes first: SDL_Quit destroys what those are found through.
       if (SDL_WasInit(0) == 0) sdl3::detail::quitWithChildProcesses([] { SDL_Quit(); });
@@ -433,7 +450,7 @@ struct App::Impl {
       // TextField draws the composition inline; the OS draws only the candidate list.
       SDL_SetHint(SDL_HINT_IME_IMPLEMENTED_UI, "composition");
       if (!hostSaverHint) SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, o.keepAwake ? "0" : "1");
-      initialized = SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD);
+      initialized = initSdl(o.headless);
       if (!hostSaverHint) SDL_ResetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER);
     });
     if (!initialized) throwSdlError();
