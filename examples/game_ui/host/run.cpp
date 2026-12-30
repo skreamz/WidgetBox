@@ -8,10 +8,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 
 #include <SDL3/SDL_events.h>
-#include <SDL3/SDL_hints.h>
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_video.h>
@@ -95,9 +93,17 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
     const char* rendererName = app.renderer() ? "sdl3" : "headless";
 #if WB_GAME_UI_VULKAN
     if (wb::vulkan::presenterOf(app)) rendererName = "vulkan";
-    bool refused = false;  // a frame that Vulkan refused to draw
 #endif
     const bool onGpu = std::string_view(rendererName) != "headless";
+    // Whether the renderer refused the last frame: an error, unlike a frame the window had no image for.
+    const auto frameRefused = [&] {
+#if WB_GAME_UI_VULKAN
+        if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app))
+            return p->status(main.id()) == wb::vulkan::Presenter::Status::Failed;
+#endif
+        return app.renderer() && app.renderer()->consecutiveFrameFailures() != 0;
+    };
+    bool refused = false;  // any frame of the run
 
     GameUi ui(ctx, main, world, GameUiOptions{.tour = o.tour});
     app.loadTheme("game_ui.wbtheme");  // after GameUi, which names the theme's textures
@@ -105,7 +111,7 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
     // The lifecycle as the App applied it.
     std::uint64_t suspends = 0, resumes = 0;
     std::string lastResumed;  // "screen=<s> focus=<w>" of the last resume
-    bool resumed = false;     // until a scene is drawn after it
+    std::optional<std::uint64_t> drawnAtResume;  // the scenes drawn by then, until one more is
     const auto where = [&] { return std::string("screen=") + screenName(ui.top()) + " focus=" + focusName(main); };
     app.setLifecycleHandler([&](wb::Lifecycle event) {
         if (event == wb::Lifecycle::DidEnterBackground) {
@@ -113,7 +119,7 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
             SDL_Log("game-ui suspended screen=%s", screenName(ui.top()));
         } else if (event == wb::Lifecycle::WillEnterForeground) {
             ++resumes;
-            resumed = true;
+            drawnAtResume = view.drawn;
             lastResumed = where();
             SDL_Log("game-ui resumed %s", lastResumed.c_str());
         } else if (event == wb::Lifecycle::DeviceReset && o.exitAfter) {
@@ -142,8 +148,8 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
                 return wb::Size{static_cast<float>(w), static_cast<float>(h)};
             };
             host.sceneImage = [&] { return wb::Size{static_cast<float>(view.width), static_cast<float>(view.height)}; };
-            host.sceneRecreations = [&] { return view.resizes; };
-            host.terminalSample = [&] { return TerminalSample{view.drawn, view.terminalSampled}; };
+            host.sceneSizes = [&] { return SceneSizes{view.sizes, view.resizes}; };
+            host.terminalSample = [&] { return TerminalSample{view.drawn, view.terminalSampled, view.terminalPixels}; };
             host.lifecycleBegin = [&](bool inject) {
                 expectResumed = where();
                 suspendsBefore = suspends;
@@ -205,21 +211,23 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
         const std::uint64_t frames = app.frameCount();
         const bool newFrame = framesSeen != frames;
         if (newFrame && framesSeen && onGpu) {
-            const bool reached = view.drawn != scenesSeen;
+            const bool failed = frameRefused();
+            refused = refused || failed;
+            const bool reached = view.drawn != scenesSeen && !failed;
             const GpuCounts now = gpuCounts(app);
             if (reached) {
                 lastFrame.layerPasses = now.layerPasses - countsBefore.layerPasses;
                 lastFrame.blurPasses = now.blurPasses - countsBefore.blurPasses;
                 lastFrame.backdropCaptures = now.backdropCaptures - countsBefore.backdropCaptures;
-                if (std::exchange(resumed, false)) SDL_Log("game-ui frame-after-resume");
+                // The resume may have come after this frame (SDL's events are read between the two).
+                if (drawnAtResume && view.drawn > *drawnAtResume) {
+                    drawnAtResume.reset();
+                    SDL_Log("game-ui frame-after-resume");
+                }
             }
             countsBefore = now;
             scenesSeen = view.drawn;
             drawn.frame(reached);
-#if WB_GAME_UI_VULKAN
-            if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app))
-                refused = refused || p->status(main.id()) == wb::vulkan::Presenter::Status::Failed;
-#endif
         }
         framesSeen = frames;
         if (o.frames && frames >= o.frames) {
@@ -255,12 +263,17 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
         SDL_Log("game-ui-check-failed tour the frame limit came before the tour's end");
         return 1;
     }
-#if WB_GAME_UI_VULKAN
     if (o.exitAfter && refused) {
-        SDL_Log("game-ui-check-failed vulkan a frame was refused");
+        SDL_Log("game-ui-check-failed gpu a frame was refused");
         return 1;
     }
-#endif
+    // Single frames may miss the window, and the first comes while it is still hidden. (The tour
+    // checks this for each step.)
+    if (o.exitAfter && !tour && onGpu && view.drawn < app.frameCount() / 2) {
+        SDL_Log("game-ui-check-failed gpu %llu of %llu frames reached the window",
+                static_cast<unsigned long long>(view.drawn), static_cast<unsigned long long>(app.frameCount()));
+        return 1;
+    }
     return code;
 }
 
@@ -276,11 +289,7 @@ int run(const Options& o) {
         .frameLimit = o.tour ? 60.0 : 0.0,
         .keepAwake = true,
     };
-    if (o.headless) {
-        // Nothing is drawn, so no window opens either, and the size is the one asked for. (SDL on
-        // Android has neither driver: there the app's own window stays, without a picture.)
-        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen,dummy,android");
-    } else if (o.vulkan) {
+    if (o.vulkan && !o.headless) {
 #if WB_GAME_UI_VULKAN
         options.title += " (Vulkan)";
         // Where the layer is installed; every message fails an --exit run.
@@ -295,7 +304,7 @@ int run(const Options& o) {
         SDL_Log("game-ui no-vulkan (built without widgetbox::app_vulkan)");
         return 77;
 #endif
-    } else if (o.exitAfter) {
+    } else if (o.exitAfter && !o.headless) {
         SDL_SetLogOutputFunction(&countGpuWarnings, nullptr);
         SDL_SetLogPriority(SDL_LOG_CATEGORY_GPU, SDL_LOG_PRIORITY_WARN);
     }

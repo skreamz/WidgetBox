@@ -27,7 +27,7 @@ class ChatPanel;
 // the quest's bearing, the crosshair, a name plate with a health bar over each living enemy
 // (Hide mode) and the quest marker (Edge mode) in a WorldAnchorLayer, damage numbers in a
 // TransientLayer, the touch controls (stick, Fire, Jump), a prompt bar, the chat, and the in-world
-// terminal (a WorldScreen the host renders onto the terminal quad).
+// terminal (a WorldScreen the program draws on the terminal quad).
 //
 // The HUD keeps its own text size, as games often do: it and the terminal's window are laid out
 // for fixed glyphs, so both call Widget::setFixedTextSize(true) and follow only the scale

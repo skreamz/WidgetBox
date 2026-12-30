@@ -64,17 +64,16 @@ inline constexpr float kFixedDt = 1.f / 60;
 // The frames the CPU may be ahead of the GPU with --vulkan.
 inline constexpr std::uint32_t kFramesInFlight = 2;
 
-// The host's ray input: `point` on the main window's
-// viewport (same units as `viewport`, origin top-left) becomes a camera ray, the terminal's uv
-// where it meets the quad, and GameUi::routeTerminalPointer for `pointer`. True when the terminal
-// took the event: the main window does not get it. `layout` is the main window's
-// layoutSize(): a point over a HUD control (the touch controls, the open chat) is the UI's, so
-// the terminal behind it does not take it.
+// The program's ray input: `point` on the main window's viewport (same units as `viewport`, origin
+// top-left) becomes a camera ray, the terminal's uv where it meets the quad, and
+// GameUi::routeTerminalPointer for `pointer`. True when the terminal took the event: the main window
+// does not get it. `layout` is the main window's layoutSize(): a point over a HUD control (the touch
+// controls, the open chat) is the UI's, so the terminal behind it does not take it.
 bool routeTerminalRay(GameUi& ui, const GameWorld& world, wb::Vec2 point, wb::Size viewport, wb::Size layout, bool down,
                       bool up, TerminalPointer pointer = {});
-// The App's event filter: the mouse's motion and left
-// button, and each finger's down, motion, up and cancel (by its SDL finger id), go through
-// routeTerminalRay with `window`'s size as the viewport. True when the terminal took the event.
+// The App's event filter: the mouse's motion and left button, and each finger's down, motion, up and
+// cancel (by its SDL finger id), go through routeTerminalRay with `window`'s size as the viewport.
+// True when the terminal took the event.
 bool routeTerminalEvent(GameUi& ui, const GameWorld& world, const SDL_Event& e, SDL_Window* window, wb::Size layout);
 
 const char* screenName(ScreenId id);

@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Terminal-textured scene fragment shader, Vulkan host layout: the sampler is set 0, binding 1.
+// Terminal-textured scene fragment shader, the Vulkan layout: the sampler is set 0, binding 1.
 #include "scene_common.glsl"
 
 layout(location = 0) in vec4 vColor;

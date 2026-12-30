@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Scene vertex shader, Vulkan host layout: set 0, binding 0 is a UNIFORM_BUFFER_DYNAMIC (one
+// Scene vertex shader, the Vulkan layout: set 0, binding 0 is a UNIFORM_BUFFER_DYNAMIC (one
 // 256-byte-aligned entry per draw).
 #include "scene_common.glsl"
 

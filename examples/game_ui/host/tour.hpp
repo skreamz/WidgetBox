@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "core/game_ui.hpp"
@@ -19,6 +20,12 @@ namespace game::host {
 struct TerminalSample {
     std::uint64_t scenes = 0;
     bool sampled = false;
+    std::optional<wb::Size> pixels{};  // the sampled texture's size, where the renderer tells it
+};
+
+struct SceneSizes {
+    std::uint64_t sizes = 0;      // that the scene was prepared for
+    std::uint64_t recreated = 0;  // its depth buffer
 };
 
 // What the tour needs from the program (run.cpp).
@@ -32,13 +39,13 @@ struct TourHost {
     // path a real mouse press takes (routeTerminalRay, then the window if the terminal did not
     // take it).
     std::function<void(wb::Vec2 point, bool down, bool up)> rayPointer{};
-    // Runs that draw: the window's size in pixels, the last drawn scene's size and how often the
-    // scene's depth buffer was re-created; the tour resizes the window (Window::setWindowSize).
+    // Runs that draw: the window's size in pixels, the last drawn scene's size, and the sizes the
+    // scene had with the depth buffers made for them; the tour resizes the window (Window::setWindowSize).
     // Unset when headless: the tour then skips the resize step. On Android (kDeviceLifecycle) the
     // tour never resizes: it waits for the rotation's size change.
     std::function<wb::Size()> windowPixels{};
     std::function<wb::Size()> sceneImage{};
-    std::function<std::uint64_t()> sceneRecreations{};
+    std::function<SceneSizes()> sceneSizes{};
     // Runs that draw: the scenes drawn so far, and whether the last one sampled the terminal's
     // texture. Unset: the terminal step does not check it.
     std::function<TerminalSample()> terminalSample{};

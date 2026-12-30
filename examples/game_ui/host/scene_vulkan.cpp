@@ -582,6 +582,7 @@ void SceneVulkan::record(const wb::vulkan::SceneFrame& scene) {
     view_.width = scene.extent.width;
     view_.height = scene.extent.height;
     view_.terminalSampled = terminal.view != VK_NULL_HANDLE;
+    view_.terminalPixels = wb::Size{static_cast<float>(terminal.extent.width), static_cast<float>(terminal.extent.height)};
     frame_.build(view_.world, view_.mesh,
                  {static_cast<float>(scene.extent.width), static_cast<float>(scene.extent.height)});
 
@@ -642,6 +643,7 @@ void setSceneVulkan(wb::vulkan::Device& device, wb::vulkan::Presenter& presenter
     presenter.setScene(window, {
         .prepare = [scene, &device, &presenter, &view, framesInFlight](VkExtent2D size) {
             if (!*scene) *scene = std::make_unique<SceneVulkan>(device, framesInFlight, view);
+            view.prepared(size.width, size.height);
             (*scene)->resize(presenter, size);
         },
         .record = [scene](const wb::vulkan::SceneFrame& frame) { (*scene)->record(frame); },

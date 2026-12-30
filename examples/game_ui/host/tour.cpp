@@ -96,12 +96,12 @@ struct Tour::State {
     std::string sentText;
     wb::ScopedConnection sentConn;
     wb::Size pixelsBefore{}, lastPixels{};
-    int sizeChanges = 0, stableFrames = 0;  // the resized step's window sizes, and frames at the last
+    int stableFrames = 0;                     // the resized step's frames at the window's last size
     wb::Vec2 lobbyClick{};                    // where the lobby step clicked the Ping header
     wb::Size seenPixels{};                    // Android: the window size the tour last logged
     float cameraYaw = 0, cameraFov = 0;  // the camera step's start
     std::size_t hits = 0;                // the fired step's damage numbers
-    std::uint64_t recreationsBefore = 0;
+    SceneSizes sizesBefore{};
     std::uint64_t scenesBefore = 0;  // the terminal step's: the scenes drawn before its new texture
     std::uint64_t resumesBefore = 0;
     Uint64 lifecycleStart = 0;  // Android: when the lifecycle step began to wait for the device
@@ -219,8 +219,8 @@ struct Tour::State {
             world.camera().position = {t.x + 4.f, 6.f, t.z + 12.f};
             aimAt(world, 0);
             pixelsBefore = lastPixels = h.windowPixels();
-            sizeChanges = stableFrames = 0;
-            recreationsBefore = h.sceneRecreations();
+            stableFrames = 0;
+            sizesBefore = h.sceneSizes();
             if (!kDeviceLifecycle) h.main.setWindowSize({static_cast<float>(kResizeW), static_cast<float>(kResizeH)});
             // The smoke script rotates the other way from this (the return from HOME may already
             // have rotated the display to the launcher's portrait).
@@ -235,7 +235,6 @@ struct Tour::State {
             const wb::Size px = h.windowPixels();
             if (px.w != lastPixels.w || px.h != lastPixels.h) {
                 lastPixels = px;
-                ++sizeChanges;
                 stableFrames = 0;
             } else {
                 ++stableFrames;
@@ -251,14 +250,16 @@ struct Tour::State {
             if (scene.w != px.w || scene.h != px.h)
                 return "scene image " + std::to_string(scene.w) + "x" + std::to_string(scene.h) +
                        " != window " + std::to_string(px.w) + "x" + std::to_string(px.h);
-            // Once per size the window took (the desktop's resize: exactly once), never more.
-            const std::uint64_t made = h.sceneRecreations() - recreationsBefore;
+            // Once per size the scene was drawn at (the desktop's resize: one).
+            const std::uint64_t sizes = h.sceneSizes().sizes - sizesBefore.sizes;
+            const std::uint64_t made = h.sceneSizes().recreated - sizesBefore.recreated;
             if (kDeviceLifecycle)
-                SDL_Log("game-ui rotated pixels=%dx%d size-changes=%d scene-recreations=%llu", static_cast<int>(px.w),
-                        static_cast<int>(px.h), sizeChanges, static_cast<unsigned long long>(made));
-            if (kDeviceLifecycle ? (made < 1 || made > static_cast<std::uint64_t>(sizeChanges)) : made != 1)
+                SDL_Log("game-ui rotated pixels=%dx%d size-changes=%llu scene-recreations=%llu", static_cast<int>(px.w),
+                        static_cast<int>(px.h), static_cast<unsigned long long>(sizes),
+                        static_cast<unsigned long long>(made));
+            if (made != sizes || (kDeviceLifecycle ? sizes < 1 : sizes != 1))
                 return "the scene's depth buffer was re-created " + std::to_string(made) + " times for " +
-                       std::to_string(sizeChanges) + " window sizes";
+                       std::to_string(sizes) + " scene sizes";
             HudScreen* hud = ui.hud();
             const wb::Widget* plate = hud ? hud->plate(0) : nullptr;
             if (!plate || !hud->anchors().onScreen(*plate)) return std::string("enemy 0's plate is not on screen");
@@ -280,8 +281,12 @@ struct Tour::State {
 
     // The scene shows the terminal of its own frame, not of the one before. A new density gives the
     // terminal a new texture, which holds nothing until it is drawn: the first scene after the change
-    // samples it only when the terminal is drawn before the scene. A frame that misses the window
-    // draws no scene, so it only delays the check.
+    // gets it only when the terminal is drawn before the scene.
+    //   Vulkan tells the texture's size: it must be the new one, so an old texture fails.
+    //   SDL_GPU does not: there the check proves that the scene got a texture at all, and it is the
+    //   new one only by worldTexture's contract (null until the screen is drawn at its size).
+    // A frame that misses the window draws no scene, so it delays the check. On Vulkan it does draw
+    // the terminal, so the next scene finds it ready: after a miss the order is not proved.
     void addSameFrame(std::vector<Op>& ops) {
         const auto density = [this](float scale) {
             return act([this, scale] {
@@ -299,8 +304,16 @@ struct Tour::State {
                          "no scene was drawn after the terminal's texture changed");
         };
         const auto fresh = [this] {
-            return require([this] { return h.terminalSample().sampled; },
-                           "the scene did not show the terminal drawn in the same frame");
+            return act([this] {
+                HudScreen* hud = h.ui.hud();
+                if (!hud) return std::string("the hud is gone");
+                const TerminalSample shown = h.terminalSample();
+                if (!shown.sampled) return std::string("the scene did not show the terminal drawn in the same frame");
+                const wb::Size want = hud->terminal().pixelSize();
+                if (shown.pixels && (shown.pixels->w != want.w || shown.pixels->h != want.h))
+                    return "the scene showed a terminal of " + sizeText(*shown.pixels) + ", not " + sizeText(want);
+                return std::string();
+            });
         };
         for (const float scale : {0.5f, 2.f}) {  // and back
             ops.push_back(density(scale));

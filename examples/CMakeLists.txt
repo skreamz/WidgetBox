@@ -571,11 +571,12 @@ if(WIDGETBOX_BUILD_TESTS)
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_headless}"
     ${_wb_sdl3_tsan_env})
+  # The tour takes about 900 frames; the GPU ones wait for each: 240 s are enough at 4 a second.
   add_test(NAME example_game_ui_sdl3_smoke COMMAND widgetbox_game_ui --tour --exit)
   set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}|cannot be drawn" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_sdl3}"
-    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 240 ${_wb_sdl3_tsan_env})
   # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
     set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT_MODIFICATION
@@ -586,7 +587,7 @@ if(WIDGETBOX_BUILD_TESTS)
     set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
       FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}|${_wb_vk_app_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_vulkan}"
-      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 240 ${_wb_sdl3_tsan_env})
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
         "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")

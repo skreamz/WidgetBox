@@ -317,6 +317,7 @@ void setSceneSdl3(wb::sdl3::Renderer& renderer, wb::WindowId window, SceneView& 
     renderer.setScene(window, {
         .prepare = [scene, &renderer, &view](std::uint32_t w, std::uint32_t h) {
             if (!*scene) *scene = std::make_unique<SceneSdl3>(renderer.device(), view);
+            view.prepared(w, h);
             (*scene)->resize(w, h);
         },
         .record = [scene](const wb::sdl3::SceneFrame& frame) { (*scene)->record(frame); },

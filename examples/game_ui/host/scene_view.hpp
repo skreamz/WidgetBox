@@ -24,8 +24,21 @@ struct SceneView {
     // The last one: its size, and whether it sampled the terminal.
     std::uint32_t width = 0, height = 0;
     bool terminalSampled = false;
-    // How often the depth buffer was made for a new size (the first one included).
-    std::uint64_t resizes = 0;
+    // The sampled image's size in pixels, where the renderer tells it (Vulkan).
+    std::optional<wb::Size> terminalPixels{};
+
+    // The scene's sizes, each counted when `prepare` first gets it, and how often the depth buffer
+    // was made. A run that keeps its device makes one per size.
+    std::uint64_t sizes = 0, resizes = 0;
+    void prepared(std::uint32_t w, std::uint32_t h) {
+        if (w == preparedW_ && h == preparedH_) return;
+        preparedW_ = w;
+        preparedH_ = h;
+        ++sizes;
+    }
+
+private:
+    std::uint32_t preparedW_ = 0, preparedH_ = 0;
 };
 
 }  // namespace game::host
