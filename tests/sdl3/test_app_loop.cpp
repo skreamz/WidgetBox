@@ -752,6 +752,29 @@ TEST_CASE("the update handler: a throw loses none of the Context's time") {
   }
 }
 
+TEST_CASE("the update handler: an iterate inside it counts no time twice") {
+  Game g;
+  bool nested = false;
+  g.app.setUpdateHandler([&](double) {
+    if (!std::exchange(nested, false)) return;
+    SDL_Delay(20);
+    g.app.iterate(false);  // as a game's own modal loop does
+  });
+  g.app.iterate(false);
+  const double before = g.ctx.time(), start = seconds();
+  SDL_Delay(60);
+  nested = true;
+  g.app.iterate(false);
+  CHECK_FALSE(nested);
+  CHECK(g.ctx.time() - before >= 0.079);
+  CHECK(g.ctx.time() - before <= seconds() - start + 0.02);  // the first step began before `start`
+  // Nor does a later one.
+  SDL_Delay(20);
+  g.app.iterate(false);
+  CHECK(g.ctx.time() - before >= 0.099);
+  CHECK(g.ctx.time() - before <= seconds() - start + 0.02);
+}
+
 TEST_CASE("the update handler: one that throws every time does not spin") {
   Game g;
   bool fail = true;
@@ -954,7 +977,7 @@ TEST_CASE("the event filter: a kept press whose release passes leaves nothing pr
       g.app.iterate(false);
     };
     const auto waitForRepeats = [&] {  // past the delay of a held direction's first one
-      SDL_Delay(450);
+      g.ctx.update(0.45);              // the repeats go by the Context's time, so nothing sleeps
       g.app.iterate(false);
     };
     const SDL_Event down = kind.down(g.window), up = kind.up(g.window);

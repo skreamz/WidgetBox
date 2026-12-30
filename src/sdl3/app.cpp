@@ -956,7 +956,6 @@ struct App::Impl {
   void frame(bool forceRedraw) {
     if (forceRedraw) ctx->requestRedraw();
     const Uint64 now = SDL_GetTicksNS();
-    const double dt = static_cast<double>(now - lastTicks) / 1e9;
     try {
       try {
         callUpdateHandler(now);
@@ -964,7 +963,9 @@ struct App::Impl {
         updateOwed = true;  // with this step's time, as lastTicks stays
         throw;
       }
-      lastTicks = now;
+      // An iterate inside the handler may have given the Context the time up to later than `now`.
+      const double dt = now > lastTicks ? static_cast<double>(now - lastTicks) / 1e9 : 0;
+      lastTicks = std::max(lastTicks, now);
       connectPendingBack();  // before update routes the drained events
       ctx->update(dt);
     } catch (...) {

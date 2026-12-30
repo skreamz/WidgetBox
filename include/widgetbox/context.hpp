@@ -1483,7 +1483,8 @@ public:
     void queueEvent(WindowId window, Event e);
     /// For input that the host keeps for itself: in the same queue, and routed to nothing. It only
     /// sets the input family and activeGamepad(), by the rules and in the cases that queueEvent
-    /// would (see inputFamily), so prompts show what the user holds.
+    /// would (see inputFamily), so prompts show what the user holds. For presses, motion and text
+    /// only: a release still goes to queueEvent, or what the UI saw pressed would stay so.
     void queueKeptInput(WindowId window, Event e);
     /// A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     /// first button). UI-thread only, like queueEvent. An "added" for a known id updates its type

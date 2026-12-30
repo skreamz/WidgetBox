@@ -130,7 +130,8 @@ TEST_CASE("app loop: a window's first frame after it is shown is not held back")
   SUBCASE("continuous") { continuous = true; }
   SUBCASE("not continuous") {}
   double quickest = 1;
-  // The best of up to 20: a loaded machine takes longer now and then, a held frame always does.
+  // The best of up to 20: a loaded machine takes longer now and then, a held frame always does, once
+  // the events of the show are gone: any of them would end the wait.
   for (int i = 0; i < 20 && quickest >= 0.010; ++i) {
     // No image while the window is hidden, as SDL gives none.
     Game g(false);
@@ -140,6 +141,8 @@ TEST_CASE("app loop: a window's first frame after it is shown is not held back")
     CHECK_FALSE(RendererAccess::reachedWindow(*g.renderer));
     CHECK(g.ctx.needsRedraw());
     g.show();
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     const double start = seconds();
     g.app.iterate(true);
     quickest = std::min(quickest, seconds() - start);

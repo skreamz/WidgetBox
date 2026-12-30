@@ -92,22 +92,24 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// Loop step, iterate(mayBlock):
 ///   1. Platform::syncWindows.
 ///   2. A continuous App (setContinuous) requests a redraw. If mayBlock and no quit was requested,
-///      wait for an event, up to waitTimeoutMs(needsRedraw, any window visible, timeUntilNextTimer).
-///      A window not yet shown counts as visible; a minimized, occluded or hidden one does not. The wait never consumes the event. With a
-///      frame limit (setFrameLimit) a pending redraw waits until the next frame is due, and an
-///      event, a post or a sooner timer still ends the wait at once. So does a redraw after a frame
-///      that no window showed (none had a swapchain image, or the frame failed), for up to 16 ms
-///      from that frame: vsync does not hold such frames back. That never delays a window's first
-///      frame after it is shown, and a headless App never waits for it. After an exception
-///      from the update handler, or one that left events not yet given to Context::update, the
-///      next iterate does not wait; when its step throws too, the one after waits up to 16 ms.
+///      wait for an event, up to waitTimeoutMs(needsRedraw, any window visible,
+///      timeUntilNextTimer). A window not yet shown counts as visible; a minimized, occluded or
+///      hidden one does not. The wait never consumes the event. With a frame limit (setFrameLimit)
+///      a pending redraw waits until the next frame is due, and an event, a post or a sooner timer
+///      still ends the wait at once. So does a redraw after a frame that no window showed (none had
+///      a swapchain image, or the frame failed), for up to 16 ms from that frame: vsync does not
+///      hold such frames back. That never delays a window's first frame after it is shown, and a
+///      headless App never waits for it. After an exception from the update handler, or one that
+///      left events not yet given to Context::update, the next iterate does not wait; when its step
+///      throws too, the one after waits up to 16 ms.
 ///   3. Drain every pending SDL event: the event filter (setEventFilter) first, then
-///      Platform::processEvent, or Platform::noteKeptInput when the filter kept it. SDL_EVENT_QUIT closes the
-///      main window (see below) on the desktop and calls quit(0) on phones.
+///      Platform::processEvent, or Platform::noteKeptInput when the filter kept it.
+///      SDL_EVENT_QUIT closes the main window (see below) on the desktop and calls quit(0) on
+///      phones.
 ///   4. The update handler (setUpdateHandler), unless suspended. Then Context::update with the real
-///      elapsed time, and Platform::syncWindows again, so a
-///      window created during update has the display's scale before its first frame (if that
-///      changed anything, one more frame is requested to lay it out).
+///      elapsed time, and Platform::syncWindows again, so a window created during update has the
+///      display's scale before its first frame (if that changed anything, one more frame is
+///      requested to lay it out).
 ///   5. Context::render if a redraw is needed and, with a frame limit, the next frame is due
 ///      (otherwise the request stays for a later iterate). The main window and detached windows
 ///      (Platform::setCreateHidden) are created hidden and shown after their first rendered frame.
@@ -117,17 +119,16 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// Returns false once quit() has been called.
 ///
 /// Live resize: on Windows and macOS the OS runs a modal loop while the user drags a window edge,
-/// so iterate() is stalled inside SDL's event pump. An SDL event watch then draws from inside
-/// that loop: for each SDL_EVENT_WINDOW_EXPOSED with data1 == 1 it runs Platform::syncWindows,
-/// requests a redraw and runs steps 4-5 (the update handler, update with the real elapsed time,
-/// render, show). It
-/// acts only on the thread that constructed the App, only while the App is idle (outside
+/// so iterate() is stalled inside SDL's event pump. An SDL event watch then draws from inside that
+/// loop: for each SDL_EVENT_WINDOW_EXPOSED with data1 == 1 it runs Platform::syncWindows, requests
+/// a redraw and runs steps 4-5 (the update handler, update with the real elapsed time, render,
+/// show). It acts only on the thread that constructed the App, only while the App is idle (outside
 /// iterate, or inside its SDL wait or poll, never during processEvent, update, render or the show
 /// step) and never re-entrantly; any other expose, thread or moment is left to the loop. Such an
 /// event pushed by the host on the UI thread outside iterate is drawn the same way. An exception
 /// from a watch frame never unwinds through SDL: the next iterate() rethrows it (the first one,
-/// after draining the pending events, before its own update), or ~App logs it with SDL_LogError
-/// if no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
+/// after draining the pending events, before its own update), or ~App logs it with SDL_LogError if
+/// no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
 /// never 1.
 ///
 /// Closing a window calls Window::requestClose(): its close handler decides what closing means

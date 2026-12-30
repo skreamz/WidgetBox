@@ -88,8 +88,9 @@ app.setEventFilter([&](const SDL_Event& e) {
   end a hover. Keep motion only while the game has the mouse to itself (relative mouse mode).
 - `App::suspended()` is true between `DidEnterBackground` and `WillEnterForeground`.
 - An exception from any of them, or from a scene's callbacks, comes out of `iterate()` (or `run()`).
-  The loop can go on after it; while every step throws, it waits up to 16 ms between them. When the app is not continuous and a scene threw, request the next
-  frame yourself (`Context::requestRedraw`).
+  The loop can go on after it; while every step throws, it waits up to 16 ms between them. When the
+  app is not continuous and a scene threw, request the next frame yourself
+  (`Context::requestRedraw`).
 
 ## 4. Keeping the screen awake
 
