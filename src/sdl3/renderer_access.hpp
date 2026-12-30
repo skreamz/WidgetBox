@@ -54,8 +54,9 @@ struct RendererAccess {
   // before anything was drawn, was paused or had no device: then nothing (vsync, the GPU) held the
   // caller back, and wb::App waits before its next frame.
   static bool reachedWindow(const Renderer& renderer) { return renderer.reachedWindow_; }
-  // Owning mode: what a claimed window got in the last frame that was submitted. None: it was not in
-  // the frame. Missing: no image, and SDL calls it no error. Refused: refusal() says why.
+  // Owning mode: what a claimed window got in the last render(). None: it was not in the frame, or
+  // that render() was paused, failed or had no device. Missing: no image, and SDL calls it no error.
+  // Refused: refusal() says why.
   using Image = Renderer::Image;
   static Image image(const Renderer& renderer, WindowId id) {
     const auto it = renderer.notes_.find(id);

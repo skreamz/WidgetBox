@@ -218,8 +218,9 @@ struct SceneFrame {
 /// `record` left it, and then render() throws it (the first one, when two scenes throw). `record`
 /// must end every pass it began before it throws, as before it returns. Either way the next frame
 /// is an ordinary one; ask for it with Context::requestRedraw. (wb::App does not: iterate() passes
-/// the exception on. It draws again by itself only when it is continuous, App::setContinuous, when
-/// a window had missed its picture before, or when the callback ran iterate().)
+/// the exception on. A next frame comes by itself when the App is continuous (setContinuous), when a
+/// window had missed its picture before or its surface was just replaced, when the callback ran
+/// iterate(), and when `prepare` threw with the device lost, which is then made again.)
 struct Scene {
     /// Called every frame, before the command buffer is acquired, with the scene image's size:
     /// create and resize depth buffers and other textures here. Also in a frame whose window then

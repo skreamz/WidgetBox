@@ -217,7 +217,7 @@ void Renderer::reclaimMovedSurfaces() {
     if (!now || now == note.surface) continue;
     SDL_GPUDevice* device = core_->device();
     SDL_WaitForGPUIdle(device);
-    SDL_ReleaseWindowFromGPUDevice(device, window);  // an error when the last claim failed
+    SDL_ReleaseWindowFromGPUDevice(device, window);  // does nothing when the last claim failed
     note.surface = nullptr;  // at once: the next ANativeWindow may have the address of the old one
     bool claimed = true;
     if (reclaim_ == Reclaim::Real) claimed = SDL_ClaimWindowForGPUDevice(device, window);
