@@ -34,12 +34,13 @@ struct FakeAppRendererState {
   bool reaches = true;           // present
   std::uint32_t failures = 0;
   bool submitted = true;
-  int failRecreates = 0;  // so many attempts fail
+  int failRecreates = 0;  // so many attempts fail, and leave it without a device
   std::size_t trimmed = 0;
   // Called in each logged function on the owner thread, with its log entry.
   std::function<void(const std::string&)> during;
 
   std::map<WindowId, SDL_Window*> windows;  // the claimed ones
+  std::vector<WindowId> recorded;           // of them, those that wait for a device
   int alive = 0;                            // renderers that exist
   int renders = 0;                          // of the backend
   std::atomic<bool> paused{false};
@@ -99,15 +100,23 @@ public:
     CHECK(isWindow(window));
     owner("claim " + name(id));
     state_.windows[id] = window;
+    if (!device_) state_.recorded.push_back(id);
   }
   void releaseWindow(WindowId id) override {
     if (const auto it = state_.windows.find(id); it != state_.windows.end()) CHECK(isWindow(it->second));
     state_.windows.erase(id);
+    std::erase(state_.recorded, id);
     owner("release " + name(id));
   }
   bool present() override {
+    // One inside another presents nothing, as the interface says.
+    struct Depth {
+      int& n;
+      explicit Depth(int& d) : n(d) { ++n; }
+      ~Depth() { --n; }
+    } const inside(presenting_);
     owner("present");
-    return state_.reaches;
+    return presenting_ == 1 && state_.reaches;
   }
   void setVsync(bool on) override {
     vsync_ = on;
@@ -128,10 +137,13 @@ public:
   bool frameSubmitted() override { return state_.submitted; }
   bool recreate() override {
     owner("recreate");
-    if (state_.failRecreates > 0) {
+    device_ = state_.failRecreates == 0;
+    if (!device_) {
       --state_.failRecreates;
       return false;
     }
+    for (const WindowId id : state_.recorded) CHECK(isWindow(state_.windows.at(id)));
+    state_.recorded.clear();
     state_.failures = 0;
     return true;
   }
@@ -168,6 +180,8 @@ private:
   SDL_ThreadID owner_ = SDL_GetCurrentThreadID();
   Backend backend_{*this};
   bool opened_ = false;
+  bool device_ = true;
+  int presenting_ = 0;
   bool vsync_ = false;
 };
 

@@ -67,6 +67,26 @@ int sdlWindows() {
   return n;
 }
 
+// Collects SDL's log while it lives.
+struct LogCapture {
+  std::string text;
+  LogCapture() {
+    SDL_GetLogOutputFunction(&before_, &data_);
+    SDL_SetLogOutputFunction(
+        [](void* self, int, SDL_LogPriority, const char* message) {
+          static_cast<LogCapture*>(self)->text.append(message).append("\n");
+        },
+        this);
+  }
+  ~LogCapture() { SDL_SetLogOutputFunction(before_, data_); }
+  LogCapture(const LogCapture&) = delete;
+  LogCapture& operator=(const LogCapture&) = delete;
+
+private:
+  SDL_LogOutputFunction before_ = nullptr;
+  void* data_ = nullptr;
+};
+
 std::string hint(const char* name) {
   const char* value = SDL_GetHint(name);
   return value ? value : "(none)";
@@ -256,6 +276,113 @@ TEST_CASE("the App's renderer: background and foreground") {
   }
 }
 
+TEST_CASE("the App's renderer: a foreground that throws does not leave the App suspended") {
+  Drawn d;
+  bool deferred = false, handlerThrows = false;
+  SUBCASE("at once") {}
+  SUBCASE("at once, and the handler throws too") { handlerThrows = true; }
+  SUBCASE("raised on another thread") { deferred = true; }
+  SUBCASE("raised on another thread, and the handler throws too") { deferred = handlerThrows = true; }
+  std::vector<Lifecycle> seen;
+  d.app.setLifecycleHandler([&](Lifecycle l) {
+    seen.push_back(l);
+    if (l != Lifecycle::WillEnterForeground) return;
+    CHECK_FALSE(d.app.suspended());
+    CHECK_FALSE(d.ctx.suspended());
+    CHECK_FALSE(d.fake.paused);
+    if (handlerThrows) throw std::runtime_error("the handler");
+  });
+  sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+  REQUIRE(d.ctx.suspended());
+  d.fake.take();
+  // What the App logs, and what it says if no iterate comes any more.
+  LogCapture log;
+  d.fake.throwIn = "foreground";
+  if (deferred) {
+    std::thread([] {
+      SDL_Event e{};
+      e.type = SDL_EVENT_WILL_ENTER_FOREGROUND;
+      SDL_PushEvent(&e);
+    }).join();
+    CHECK(d.fake.take().empty());
+  } else {
+    sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    CHECK(d.fake.take() == Calls{"foreground", "unpause"});
+    CHECK(seen.size() == 2);
+  }
+  // The renderer's error leaves the next iterate, also when the handler's came after it.
+  CHECK_THROWS_WITH_AS(d.app.iterate(false), "foreground", std::runtime_error);
+  if (deferred) CHECK(d.fake.take() == Calls{"foreground", "unpause"});
+  CHECK(seen == std::vector{Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground});
+  CHECK_FALSE(d.ctx.suspended());
+  CHECK_FALSE(d.app.suspended());
+  CHECK_FALSE(d.fake.paused);
+  CHECK((log.text.find("the lifecycle handler threw: the handler (dropped") != std::string::npos) == handlerThrows);
+  // And the App draws again.
+  d.fake.throwIn.clear();
+  const std::uint64_t before = d.app.frameCount();
+  CHECK_NOTHROW(d.app.iterate(false));
+  CHECK(d.fake.take() == Calls{"render", "present"});
+  CHECK(d.app.frameCount() == before + 1);
+}
+
+TEST_CASE("the App's renderer: a foreground error that no iterate rethrew is logged as the renderer's") {
+  LogCapture log;
+  {
+    Drawn d;
+    sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    d.fake.throwIn = "foreground";
+    sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  }
+  CHECK(log.text.find("the renderer's return to the foreground threw: foreground") != std::string::npos);
+  CHECK(log.text.find("the lifecycle handler threw") == std::string::npos);
+}
+
+TEST_CASE("the App's renderer: windows and vsync change from inside present") {
+  Drawn d;
+  const Window& tool = d.ctx.createWindow({.title = "Tool", .size{120, 80}, .detached = true});
+  const WindowId toolId = tool.id();
+  d.app.iterate(false);
+  d.app.iterate(false);
+  SDL_Window* toolSdl = d.app.platform().sdlWindow(toolId);
+  REQUIRE(toolSdl != nullptr);
+  d.fake.take();
+  Window* opened = nullptr;
+  const std::string expectRelease = "release " + std::to_string(static_cast<std::uint32_t>(toolId));
+  bool once = true;
+  d.fake.during = [&](const std::string& call) {
+    if (call != "present" || !std::exchange(once, false)) return;
+    // At once, not after present: the SDL window is gone when this returns.
+    for (Window* w : d.ctx.windows())
+      if (w->id() == toolId) {
+        d.ctx.destroyWindow(*w);
+        break;
+      }
+    CHECK_FALSE(d.fake.windows.contains(toolId));
+    CHECK(SDL_GetWindowID(toolSdl) == 0);
+    opened = &d.ctx.createWindow({.title = "New", .size{120, 80}, .detached = true});
+    CHECK(d.fake.windows.contains(opened->id()));
+    d.app.setVsync(false);
+    // A step of the App: a frame inside the frame.
+    d.ctx.requestRedraw();
+    d.app.iterate(false);
+  };
+  const std::uint64_t before = d.app.frameCount();
+  d.ctx.requestRedraw();
+  d.app.iterate(false);
+  REQUIRE(opened != nullptr);
+  CHECK(d.fake.take() ==
+        Calls{"render", "present", expectRelease, "claim " + idOf(*opened), "vsync off", "render", "present"});
+  CHECK(d.app.frameCount() == before + 2);
+  CHECK_FALSE(d.app.vsync());
+  d.fake.during = nullptr;
+  // The new window is an ordinary one from here on.
+  d.settle();
+  CHECK((SDL_GetWindowFlags(d.app.platform().sdlWindow(opened->id())) & SDL_WINDOW_HIDDEN) == 0);
+  CHECK(sdlWindows() == 2);
+  CHECK_FALSE(d.ctx.needsRedraw());
+}
+
 TEST_CASE("the App's renderer: an off-thread pause") {
   Drawn d;
   // Raised on another thread while the owner thread is inside the renderer (present).
@@ -323,6 +450,28 @@ TEST_CASE("the App's renderer: device loss steps") {
     CHECK(seconds() - start >= 0.99);
     CHECK(recreates(d.fake.take()) == 1);
     CHECK(seen == std::vector{Lifecycle::DeviceReset});
+  }
+  SUBCASE("a window opened while there is no device waits for it") {
+    d.fake.failures = 3;
+    d.fake.failRecreates = 1;
+    d.app.iterate(false);
+    REQUIRE(d.fake.take() == Calls{"recreate"});
+    Window* tool = nullptr;
+    CHECK_NOTHROW(tool = &d.ctx.createWindow({.title = "Tool", .size{120, 80}, .detached = true}));
+    REQUIRE(tool != nullptr);
+    Window& gone = d.ctx.createWindow({.title = "Gone", .size{120, 80}, .detached = true});
+    CHECK(d.fake.recorded == std::vector{tool->id(), gone.id()});
+    d.ctx.destroyWindow(gone);
+    d.fake.take();
+    const double start = seconds();
+    while (seen.empty() && seconds() - start < 5) d.app.iterate(true);
+    REQUIRE(seen == std::vector{Lifecycle::DeviceReset});
+    // recreate took it: the App claims nothing again.
+    const Calls calls = d.fake.take();
+    CHECK(std::none_of(calls.begin(), calls.end(), [](const std::string& c) { return c.starts_with("claim"); }));
+    CHECK(d.fake.recorded.empty());
+    CHECK(d.fake.windows.size() == 2);
+    CHECK(d.fake.windows.contains(tool->id()));
   }
   SUBCASE("none while paused") {
     sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);

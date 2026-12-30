@@ -21,6 +21,10 @@ namespace wb::detail {
 // App) is anywhere in the App, also inside another function of this object: a lifecycle event raised
 // elsewhere pauses at once. Every other function is called on the owner thread only.
 //
+// From inside: what a scene's callback does during the backend's render() or present() comes in at
+// once, before that call goes on, and so does all that a nested App::iterate() does. The Context puts
+// off closing a window until its render() has returned, but not during present(). See each function.
+//
 // Life: AppOptions::renderer makes it once SDL is up and before any window exists. Then come
 // windowFlags, the main window, open, claimWindow for that window, backend. Its destructor runs also
 // when one of those threw, or was never reached: after the Context is gone, and while SDL and every
@@ -46,42 +50,61 @@ public:
 
   // Presents `window` under `id` from now on: the main window right after open (which may have taken
   // it already), and each OS window opened later, which is hidden still or a drag's preview. Throws
-  // when it cannot, with nothing of the window kept: the window is then destroyed again.
+  // when it cannot, with nothing of the window kept: the window is then destroyed again. With no
+  // device (after a recreate that failed) it does not throw for that: it records the window, and the
+  // recreate that succeeds claims it. From inside render() or present() it either takes the window,
+  // for the next frame, or throws (SDL's does, from a scene's `prepare` and `record`).
   virtual void claimWindow(WindowId id, SDL_Window* window) = 0;
-  // Lets go of the window, which is destroyed next. Ignores an id it does not have: one whose claim
-  // threw comes here too.
+  // Lets go of the window, which is destroyed as soon as this returns: nothing may use it or its
+  // surface afterwards. That holds from inside present() too, where the frame may have an image of the
+  // window: present() goes on without it. Ignores an id it does not have: one whose claim threw comes
+  // here too. Must not throw.
   virtual void releaseWindow(WindowId id) = 0;
 
-  // Right after each Context::render() of a frame, also one that threw (then there may be no new
-  // frame to present). Returns whether any window got the frame. When none did, nothing (vsync, the
-  // GPU) held the caller back, and the App waits before its next frame. What a scene's callback
-  // throws may leave from here or from the backend's render(): either way it leaves App::iterate(),
-  // the frame is not counted, and no window is shown for it. A throw from here counts as no window.
+  // Right after each Context::render() of a frame, also one that threw or that came while the device
+  // was gone (then there may be no new frame to present). Returns whether any window got the frame.
+  // When none did, nothing (vsync, the GPU) held the caller back, and the App waits before its next
+  // frame. What a scene's callback throws may leave from here or from the backend's render(): either
+  // way it leaves App::iterate(), the frame is not counted, and no window is shown for it. A throw
+  // from here counts as no window.
+  // A nested one (a callback that runs App::iterate) finds the frame half recorded: like a nested
+  // render() it draws and presents nothing, and returns false.
   virtual bool present() = 0;
 
-  // App::setVsync and vsync(): what was asked for, and what is in use.
+  // App::setVsync and vsync(): what was asked for, and what is in use. From inside render() or
+  // present() it applies from the next frame on, or is refused (SDL's, from a scene's callback):
+  // vsync() tells.
   virtual void setVsync(bool on) = 0;
   virtual bool vsync() const = 0;
 
-  // While paused nothing is acquired, recorded or submitted. Any thread; does not wait and throws
-  // nothing.
+  // While paused no new frame is acquired, recorded or submitted. Any thread; does not wait and
+  // throws nothing. When it comes during render() or present(), that frame may still be finished:
+  // enterBackground comes after it, and waits for it.
   virtual void setPaused(bool on) = 0;
   virtual bool paused() const = 0;
   // Into the background, after Context::suspend() and setPaused(true): no GPU work is left when it
-  // returns. It may come again without an enterForeground between.
+  // returns. It may come again without an enterForeground between. Must not throw.
   virtual void enterBackground() = 0;
   // Back, before setPaused(false) and Context::resume(). It may come without an enterBackground.
+  // When it throws the App goes on all the same: it unpauses, resumes and tells the lifecycle handler,
+  // and the error leaves the next App::iterate(). What is missing is then made at a later frame, or
+  // counts as failures().
   virtual void enterForeground() = 0;
 
-  // Device loss (stepDeviceLoss): asked after every step of the loop.
-  // The consecutive failed frames; 0 after a frame was submitted and after recreate.
+  // Device loss (stepDeviceLoss): asked at the end of each App::iterate() that nothing left with an
+  // exception, unless suspended or paused.
+  // The consecutive failed frames; 0 after a frame was submitted and after recreate. One that knows
+  // that its device is lost may return DeviceLossPolicy::kFailedFrames (app_detail.hpp) or more, and
+  // the device is made again at once.
   virtual std::uint32_t failures() = 0;
   // Whether a frame was submitted on the current device.
   virtual bool frameSubmitted() = 0;
   // Makes the device again, between Context::deviceLost() and resume(). The claimed windows stay
   // claimed: the App does not claim them again. False when it failed; it is then called again later.
+  // Also false, with nothing done, from inside render() or present() (a nested App::iterate).
   virtual bool recreate() = 0;
-  // Why the last recreate failed.
+  // Why the last recreate or the last frame failed. It ends the message with which the App gives up,
+  // which also comes after re-creations that succeeded but never submitted a frame.
   virtual std::string error() = 0;
 };
 

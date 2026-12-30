@@ -227,11 +227,12 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// failed frames it calls Context::deviceLost() and Renderer::recreateDevice(); on success
 /// Context::resume() re-creates every texture (the font atlas included) and the lifecycle handler
 /// receives DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the
-/// loop's wait is capped at the next attempt). After 5 attempts with no frame submitted on a new device
-/// (failed re-creations, or devices that fail every frame) iterate() throws std::runtime_error
-/// ("wb::App: the GPU device was lost and could not be re-created: " + SDL_GetError()). While
-/// suspended (or the renderer is paused) no attempt is made and the loop is not woken for one;
-/// recovery continues after the app returns to the foreground.
+/// loop's wait is capped at the next attempt). After 5 attempts with no frame submitted on a new
+/// device (failed re-creations, or devices that fail every frame) iterate() throws
+/// std::runtime_error("wb::App: the GPU device was lost and could not be re-created: " + the
+/// renderer's error text), which is SDL_GetError() with SDL's renderer. While suspended (or the
+/// renderer is paused) no attempt is made and the loop is not woken for one; recovery continues
+/// after the app returns to the foreground.
 /// External textures after DeviceReset: each one was created on the destroyed device. Drop the
 /// old handles and never call SDL_ReleaseGPUTexture on them (their device is gone). For each id
 /// still in use, create a new texture on renderer()->device() and call
@@ -248,7 +249,8 @@ class App {
 public:
     /// Throw std::runtime_error with SDL_GetError() if SDL, the window or (unless headless) the GPU
     /// device or its claim of the window fails, and whatever AppOptions::renderer or the renderer
-    /// that it made throws. Then nothing of the App is left behind, and another one may be made.
+    /// that it made throws. Then the App's windows are gone, SDL's subsystems and hints are as they
+    /// were (all hints are reset if nothing else kept SDL up), and another App may be made.
     ///@{
     explicit App(std::string title, Size size = {960, 640});
     explicit App(AppOptions options);

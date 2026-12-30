@@ -7,6 +7,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -201,24 +202,28 @@ private:
   bool value_;
 };
 
-// Puts an SDL hint back, unless keep() was called: an App that could not start leaves it as it was.
-class ScopedHint {
+// Puts SDL hints back, unless keep() was called: an App that could not start leaves them as they were.
+class ScopedHints {
 public:
-  explicit ScopedHint(const char* name) : name_(name) {
-    if (const char* value = SDL_GetHint(name)) value_ = value;
+  explicit ScopedHints(std::initializer_list<const char*> names) {
+    for (const char* name : names) {
+      const char* value = SDL_GetHint(name);
+      hints_.emplace_back(name, value ? std::optional<std::string>(value) : std::nullopt);
+    }
   }
-  ~ScopedHint() {
+  ~ScopedHints() {
     if (keep_) return;
-    if (value_) SDL_SetHint(name_, value_->c_str());
-    else SDL_ResetHint(name_);
+    for (const auto& [name, value] : hints_) {
+      if (value) SDL_SetHint(name, value->c_str());
+      else SDL_ResetHint(name);
+    }
   }
-  ScopedHint(const ScopedHint&) = delete;
-  ScopedHint& operator=(const ScopedHint&) = delete;
+  ScopedHints(const ScopedHints&) = delete;
+  ScopedHints& operator=(const ScopedHints&) = delete;
   void keep() { keep_ = true; }
 
 private:
-  const char* name_;
-  std::optional<std::string> value_;
+  std::vector<std::pair<const char*, std::optional<std::string>>> hints_;
   bool keep_ = false;
 };
 
@@ -400,9 +405,14 @@ struct App::Impl {
     // does not take it for the host's.
     const bool hostSaverHint = SDL_GetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER) != nullptr;
     if (SDL_WasInit(SDL_INIT_VIDEO) != 0) hostScreenSaver = SDL_ScreenSaverEnabled();
+    // Those set below for as long as the App lives.
+    ScopedHints hints{
+#ifdef SDL_PLATFORM_ANDROID
+        SDL_HINT_ANDROID_TRAP_BACK_BUTTON, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY,
+#endif
+        SDL_HINT_IME_IMPLEMENTED_UI};
     // Under the child-process lock: a child released by an earlier App's quit may be destroyed
     // on another thread right now (see quitWithChildProcesses).
-    ScopedHint imeHint(SDL_HINT_IME_IMPLEMENTED_UI);
     sdl3::detail::initWithChildProcesses([&] {
 #ifdef SDL_PLATFORM_ANDROID
       // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
@@ -515,7 +525,7 @@ struct App::Impl {
     owner = SDL_GetCurrentThreadID();
     if (!SDL_AddEventWatch(&Impl::eventWatch, this))
       SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
-    imeHint.keep();
+    hints.keep();
   }
 
   // The native module: created after the Context, woken through the Platform's wake event (any
@@ -783,11 +793,15 @@ struct App::Impl {
           }
           break;
         case Lifecycle::WillEnterForeground:
-          // Every path unpauses before resuming: the renderer is never left paused while the
-          // Context runs.
+          // Every path unpauses before resuming, also when the renderer throws: it is never left
+          // paused while the Context runs, nor the App suspended in the foreground.
           leaveBackground(raised.at);
           if (renderer) {
-            renderer->enterForeground();
+            try {
+              renderer->enterForeground();
+            } catch (...) {
+              keepWatchError("the renderer's return to the foreground");
+            }
             renderer->setPaused(false);
           }
           ctx->resume();
