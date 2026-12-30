@@ -267,7 +267,8 @@ private:
 
 /// A Canvas for touch controls: its children are placed by their anchors and offsets inside the
 /// part of its bounds that lies in Window::safeRect() (whether or not the window respects the
-/// safe area), and its empty space passes the pointer through (it is not hit-test visible).
+/// safe area), and its empty space passes the pointer through (it is not hit-test visible). They lie
+/// under real thumbs, so their places are never mirrored: setMirrored has no effect here.
 ///
 /// It is visible only while Context::inputFamily() is Touch, unless setAlwaysVisible(true): it
 /// hides and shows itself with setVisible(v, Transition::Immediate) when the family changes, and

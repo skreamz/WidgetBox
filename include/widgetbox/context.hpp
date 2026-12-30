@@ -239,9 +239,9 @@ public:
     void setDpiScale(float s);
     /// Changes (to a value no other window of the Context has had) whenever every widget of the
     /// window must measure and arrange again: Context::setTheme, setUserScale, setFontProvider,
-    /// setDpiScale, setWordBreaker, and a change of the provider's fontsGeneration() seen by
-    /// Context::update. Widget::measureCached and arrangeCached miss when it differs from their
-    /// entries'.
+    /// setLayoutDirection, setDpiScale, setWordBreaker, and a change of the provider's
+    /// fontsGeneration() seen by Context::update. Widget::measureCached and arrangeCached miss when
+    /// it differs from their entries'.
     std::uint64_t layoutEpoch() const { return layoutEpoch_; }
     /// How many times Context::paintWindow has painted this window (read-only): a widget that
     /// animates a skin stops asking for redraws once its window painted a frame without it.
@@ -583,6 +583,7 @@ private:
     friend class Popup;
     friend class Dialog;
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
+    friend class DockSpace;  // whether a layout is due (renewDropPlaces)
     friend class TextField;  // ReturnAction::Next moves focus on as Tab does (navigateTab)
     /// @cond WB_INTERNAL
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
@@ -658,6 +659,12 @@ private:
     void closePopupsFor(const Widget& keep, bool inside);
     /// Whether theme() starting at `from` would pass through `target`.
     static bool themeChainReaches(const Widget& from, const Widget& target);
+    /// Lays out again every popup, open or not, and every floating dock frame or window that belongs
+    /// to w's subtree (its directionSource() chain passes through w).
+    void invalidatePopupsOf(const Widget& w);
+    /// p belongs to another widget now: it lays out again once anything is right to left, as the new
+    /// one may be laid out the other way.
+    void popupAnchorChanged(Popup& p);
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     /// Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
@@ -1648,6 +1655,15 @@ public:
     void setRegion(Region r);
     const Region& region() const { return region_; }
     ///@}
+    /// The side every window's layout starts from, unless a widget has a direction of its own
+    /// (Widget::setLayoutDirection). LeftToRight by default. RightToLeft is for languages such as
+    /// Arabic and Hebrew. setStrings does not set it: the app does, for example with
+    /// languageDirection(). A change lays out and redraws every window; the same value again does
+    /// nothing. It can change at any time, with menus and dialogs open.
+    ///@{
+    void setLayoutDirection(LayoutDirection d);
+    LayoutDirection layoutDirection() const { return layoutDirection_; }
+    ///@}
     /// Emitted by update() after setStrings or setRegion, once however many of them came before
     /// it. Before it, still in that update, Widget::stringsChanged() runs once on every widget in
     /// every window, parents first. Both run right after the theme-change step (see
@@ -1954,8 +1970,8 @@ public:
     /// While suspended or device-lost it does nothing.
     /// The prepared frame is discarded (render() then paints itself) by update(), createWindow,
     /// destroying a window, Window::resize and Window::setDpiScale, setUserScale (each when the
-    /// value changes), setTheme, setFontProvider, setStrings, setRegion (when the region changes),
-    /// suspend() and deviceLost().
+    /// value changes), setTheme, setFontProvider, setStrings, setRegion and setLayoutDirection (when
+    /// the value changes), Widget::setLayoutDirection (the same), suspend() and deviceLost().
     void prepareFrame();
     /// Whether a prepared frame is waiting for render().
     bool framePrepared() const { return framePrepared_; }
@@ -2042,6 +2058,8 @@ private:
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
+    friend class DockSpace;  // askDragAgain
+    friend class DockArea;   // layoutTurns_
     /// @endcond
 
     struct Texture {
@@ -2096,6 +2114,9 @@ private:
     /// Calls ask with the event a drop on `target` would get now, when the drag at rest has it as
     /// its target.
     void askRestingDrag(const Widget& target, const std::function<void(const DragEvent&)>& ask) const;
+    /// Asks the targets under a drag at rest that carries `format` once more, as a Move to where it is
+    /// would: what lies under the pointer moved. User code.
+    void askDragAgain(std::string_view format);
     /// A button-0 press captured by `capturer` (routePointer's Down) and handled by `consumer`
     /// (null: nobody): remembers it when the capturer or an ancestor is a drag source and the
     /// consumer, if any, is that source or one of its ancestors. One slot per Context.
@@ -2293,6 +2314,11 @@ private:
     /// Never null; the table it points to is never changed.
     std::shared_ptr<const Strings> strings_ = std::make_shared<const Strings>();
     Region region_{};
+    LayoutDirection layoutDirection_ = LayoutDirection::LeftToRight;
+    /// Right to left was set on the Context, or on a widget that is or was in one of its windows.
+    /// Until then Widget::layoutDirection() answers without a walk.
+    bool layoutDirectionUsed_ = false;
+    std::uint64_t layoutTurns_ = 0;  ///< changes of a direction, the Context's or a widget's
     /// setStrings and setRegion: lays out and redraws, and owes every widget a call.
     void stringsOrRegionChanged();
     /// Sets `due` on every widget in every window.

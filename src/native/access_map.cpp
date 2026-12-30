@@ -231,8 +231,10 @@ std::string iosHintText(const AccessInfo& info, const Strings& strings) {
     return strings.format(StringId::AccessDescriptionInvalid, {{"description", info.description}});
 }
 
-std::optional<AccessAction> iosScrollAction(int direction) {
+std::optional<AccessAction> iosScrollAction(int direction, bool fromRight) {
     namespace is = ios_scroll;
+    if (fromRight && direction == is::kLeft) direction = is::kRight;
+    else if (fromRight && direction == is::kRight) direction = is::kLeft;
     switch (direction) {
         case is::kDown:
         case is::kLeft:
@@ -244,16 +246,26 @@ std::optional<AccessAction> iosScrollAction(int direction) {
     }
 }
 
-std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, const AccessLookup& lookup) {
+namespace {
+
+// `from`, or its nearest ancestor for which `takes` holds.
+template <class Takes>
+std::optional<AccessNodeId> nearest(AccessNodeId from, const AccessLookup& lookup, const Takes& takes) {
     // Bounded: a malformed lookup whose parents loop ends the walk.
     constexpr int kMaxDepth = 1 << 16;
     const AccessNode* n = lookup(from);
     for (int depth = 0; n && depth < kMaxDepth; ++depth) {
-        if (n->info.actions.has(a)) return n->id;
+        if (takes(n->info)) return n->id;
         if (n->parent == AccessNodeId{}) break;
         n = lookup(n->parent);
     }
     return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<AccessNodeId> iosActionTarget(AccessNodeId from, AccessAction a, const AccessLookup& lookup) {
+    return nearest(from, lookup, [a](const AccessInfo& info) { return info.actions.has(a); });
 }
 
 std::optional<AccessNodeId> iosActionTarget(AccessTree& tree, AccessNodeId from, AccessAction a) {
@@ -370,6 +382,26 @@ bool requestElementUp(Context& c, const wb::detail::AccessBinding& element, Acce
         from.reset();
     }
     return at && bindingAt(c, element, from, *at).request(c, action);
+}
+
+bool scrollElement(Context& c, const wb::detail::AccessBinding& element, int direction) {
+    const std::optional<AccessAction> action = iosScrollAction(direction), turned = iosScrollAction(direction, true);
+    if (!action) return false;
+    AccessTree* tree = c.accessibilityTree();
+    if (action == turned || !tree) return requestElementUp(c, element, *action);
+    // Whichever comes first on the way up takes the action that the direction means for it. A row that is
+    // gone has its widget looked at first (requestElementUp does the same).
+    const std::optional<AccessNodeId> node = element.node(c), from = node ? node : element.owner(c);
+    if (!from) return false;
+    const AccessLookup lookup = node ? AccessLookup([tree](AccessNodeId id) { return tree->node(id); }) : widgetsOf(*tree);
+    const auto meant = [&](const AccessInfo& info) { return info.scrollsFromRight ? *turned : *action; };
+    const std::optional<AccessNodeId> at =
+        nearest(*from, lookup, [&](const AccessInfo& info) { return info.actions.has(meant(info)); });
+    const AccessNode* n = at ? lookup(*at) : nullptr;
+    if (!n) return false;
+    const AccessAction asked = meant(n->info);
+    if (!node && element.listed(asked)) return false;
+    return bindingAt(c, element, node, *at).request(c, asked);
 }
 
 std::vector<ElementAction> elementActions(Context& c, const wb::detail::AccessBinding& element) {

@@ -106,6 +106,10 @@ public:
     /// as Start. With wrap on, each line is aligned on its own by its glyphs' extent, so spaces
     /// at a line's ends do not count. Without wrap, the single line is aligned, elided or not.
     /// Alignment never changes the measured size; setting it repaints without a re-layout.
+    /// Start is the side where the layout starts (Widget::layoutDirection), whatever the text's own
+    /// direction is: the right side in a right-to-left layout. With Start, a line that does not fit
+    /// shows the start of its paragraph: a left-to-right text is cut at the right, a Hebrew or Arabic one at
+    /// the left. With Center it is cut at both sides, and with End at the side where the layout starts.
     Label& setTextAlign(Align a);
     /// The alignment as set by setTextAlign (Fill is kept as Fill); defaults to Align::Start.
     Align textAlign() const { return textAlign_; }
@@ -165,7 +169,7 @@ private:
 class ButtonGroup;
 
 /// A clickable text button. It draws its own text in style().foreground. Children the user adds
-/// (icons) are laid out left to right before the text, 6 apart and vertically centred, each at its
+/// (icons) are laid out from the start side before the text, 6 apart and vertically centred, each at its
 /// preferred size; one child marked by setTrailing goes after the text. Laying a child out makes
 /// it not hit-test visible, so a click on an icon lands on the Button. Only the direct children:
 /// an icon's own hit-test visible descendants still take the click (make them not hit-test
@@ -192,11 +196,12 @@ public:
     Size measure(Size available) override;
     /// Lays the children out in child order (trailing() last, after the text), 6 apart and
     /// centred vertically, as one group placed in the content box by contentAlign(). A group
-    /// wider than the content box starts at its left edge and the text elides.
+    /// wider than the content box starts at its starting edge and the text elides. In a right-to-left
+    /// layout all of it is reflected.
     void arrange(Rect r) override;
-    /// Where the icon-and-text group sits in the content box: Start (the default, flush left),
-    /// Center or End (flush right); Fill counts as Start. A shifted group starts on a whole layout
-    /// unit, rounded down. The measured size does not change.
+    /// Where the icon-and-text group sits in the content box: Start (the default, flush with
+    /// the side where the layout starts), Center or End; Fill counts as Start. A shifted group starts on
+    /// a whole layout unit, rounded towards the start. The measured size does not change.
     /// Relayouts when it changes.
     Button& setContentAlign(Align a);
     /// The alignment set by setContentAlign; Align::Start by default.
@@ -342,11 +347,11 @@ private:
 /// As Checkbox, in a group of the Radio siblings under the same parent: at most one is checked.
 /// Checking one unchecks the others. Activating a checked Radio does nothing.
 ///
-/// Keys: Left/Up and Right/Down (no modifiers) move focus to the previous or next enabled,
-/// visible Radio sibling, wrapping, and check it (as a click would, emitting toggled); with no
-/// other such sibling, or when focus does not land there (a focus handler moved it on), they
-/// check nothing and are not used, so spatial navigation moves on. Tab enters a group at
-/// its checked radio and then leaves the group: an unchecked Radio skips Tab while an enabled,
+/// Keys: Left/Up and Right/Down (no modifiers; Left and Right exchanged when the parent is laid out right to
+/// left) move focus to the previous or next enabled, visible Radio sibling, wrapping, and check it (as a
+/// click would, emitting toggled); with no other such sibling, or when focus does not land there (a focus
+/// handler moved it on), they check nothing and are not used, so spatial navigation moves on. Tab enters a
+/// group at its checked radio and then leaves the group: an unchecked Radio skips Tab while an enabled,
 /// visible sibling is checked (with none checked, Tab visits every radio).
 class Radio : public detail::Toggle {
 public:
@@ -389,9 +394,10 @@ private:
 
 /// An on/off switch: a 36 x 20 track (the part "track") with a 16 x 16 thumb (the part "thumb")
 /// inset 2 from its left end while off and from its right end while on, then an 8 gap and the
-/// text, drawn in style().foreground. Clicking, Space, Enter, gamepad A or the accessibility
-/// Activate action flips it and emits toggled; setChecked emits nothing. It measures
-/// {36 + 8 + text width, max(20, text height)} plus the padding, the track centred down.
+/// text (all of it reflected in a right-to-left layout, so the thumb is at the right while off), drawn in
+/// style().foreground. Clicking, Space, Enter, gamepad A or the accessibility Activate action flips it and
+/// emits toggled; setChecked emits nothing. It measures {36 + 8 + text width, max(20, text height)} plus the
+/// padding, the track centred down.
 ///
 /// The thumb slides on its own clock each time Checked flips (setChecked or a user toggle), over
 /// the thumb part's transitionSeconds and transitionEase in Context::time(), from wherever it
@@ -421,8 +427,8 @@ public:
     /// {36 + 8 + text width, max(20, text height)} plus the padding.
     Size measure(Size available) override;
     /// Where the thumb is drawn now, in the coordinates of bounds(): 16 x 16, 2 below the
-    /// track's top, and 2 + 16 * p from its left, p running from 0 (off) to 1 (on) as the
-    /// thumb slides.
+    /// track's top, and 2 + 16 * p from its left (its right in a right-to-left layout), p running from 0
+    /// (off) to 1 (on) as the thumb slides.
     Rect thumbRect() const;
     /// Widget::inkBounds grown by the thumb's shadow at either end of its travel.
     Rect inkBounds() const override;
@@ -509,6 +515,11 @@ public:
     /// Multiplies the image's colours (default opaque white: unchanged). A tint with alpha 0
     /// draws nothing. Does nothing when the colour is unchanged.
     Image& setTint(Color c);
+    /// Turns the picture round left to right while the layout is right to left (layoutDirection): for one
+    /// that points, such as a "back" arrow. Off by default: a picture looks the same in both.
+    Image& setMirrored(bool on);
+    /// Whether setMirrored(true) is in effect.
+    bool mirrorsPicture() const { return mirrored_; }
     TextureId texture() const { return tex_; }
     ImageFit fit() const { return fit_; }
     Color tint() const { return tint_; }
@@ -537,6 +548,7 @@ private:
     Rect uv_;
     ImageFit fit_ = ImageFit::Contain;
     Color tint_{255, 255, 255, 255};
+    bool mirrored_ = false;
 };
 
 /// A value slider (parts "track", "fill", "thumb"), horizontal by default. Horizontal, it
@@ -548,8 +560,9 @@ private:
 /// are not consumed. Vertical (setOrientation), it measures {20, 160} plus the padding, the
 /// minimum is at the bottom (the fill runs up from it), the thumb's centre spans the content box
 /// inset by 8 at the top and bottom, a press sets the value from y, Up/Down and the D-pad's
-/// up/down step (Up increases), and Left/Right are not consumed. Values are always finite and
-/// inside [minimum(), maximum()].
+/// up/down step (Up increases), and Left/Right are not consumed. In a right-to-left layout a horizontal
+/// slider is reflected: the minimum is at the right, and Left and the D-pad's left raise the value. Values
+/// are always finite and inside [minimum(), maximum()].
 class Slider : public Widget {
 public:
     /// Non-finite bounds fall back to 0 and 1, and reversed bounds are swapped.
@@ -593,8 +606,8 @@ protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
     /// Named by label(); range {minimum, maximum, value, step} and the value as text (up to 3
-    /// decimals, trailing zeros trimmed). Increment and Decrement step as Right and Left do
-    /// (Up and Down when vertical), emitting changed. No Activate.
+    /// decimals, trailing zeros trimmed). Increment and Decrement step up and down as the
+    /// arrow keys do, emitting changed. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
@@ -616,11 +629,11 @@ private:
     std::uint64_t dragId_ = 0;
 };
 
-/// A read-only fraction bar (part "fill"): the widget's own background is the track. It measures
-/// {160, 6} plus the padding.
+/// A read-only fraction bar (part "fill"): the widget's own background is the track. It fills from the
+/// side where the layout starts, and measures {160, 6} plus the padding.
 ///
 /// Indeterminate (setIndeterminate(true), work of unknown length): the value is not drawn;
-/// instead a fill segment 0.3 of the track's width sweeps from left to right every kSweepSeconds
+/// instead a fill segment 0.3 of the track's width sweeps from the start to the end every kSweepSeconds
 /// (its position follows Context::time()), clipped to the track. A repeating Context timer at
 /// 1/60 s repaints it. The timer runs only while the bar is in a window and effectively visible
 /// (it and every ancestor visible): it is started or stopped by setIndeterminate, windowChanged

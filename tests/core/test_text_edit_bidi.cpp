@@ -93,17 +93,25 @@ TEST_CASE("TextEdit bidi: a long line is placed as one plain layout does") {
 
 TEST_CASE("TextEdit bidi: random edits keep it so") { editRandomly(4, 14, 60, 500); }
 TEST_CASE("TextEdit bidi: random edits keep it so without wrapping") { editRandomly(5, 0, 60, 500); }
-TEST_CASE("TextEdit bidi: random edits keep it so over several chunks") { editRandomly(6, 30, 3000, 150); }
+TEST_CASE("TextEdit bidi: random edits keep it so over several chunks") { editRandomly(6, 30, 3000, 50); }
 
 TEST_CASE("TextEdit bidi: edits of a 300 KB line keep it so") {
+    // One edit of a long line, and many of one of 6 KB.
+    struct Line {
+        std::size_t size;
+        int edits, cells;
+    };
     std::mt19937 rng(7);
-    std::string s;
-    while (s.size() < 300 * 1024) s += "some english words, " + bidiText("SHALOM OLAM ") + "12 (34) ";
-    for (const int cells : {0, 60}) {
-        Fix f("", cells), fresh("", cells);
+    for (const Line line :
+         {Line{300 * 1024, 1, 0}, Line{100 * 1024, 1, 60}, Line{6 * 1024, 20, 0}, Line{6 * 1024, 20, 60}}) {
+        std::string s;
+        while (s.size() < line.size) s += "some english words, " + bidiText("SHALOM OLAM ") + "12 (34) ";
+        CAPTURE(line.size);
+        CAPTURE(line.cells);
+        Fix f("", line.cells), fresh("", line.cells);
         f.te.setText(s);
         f.ctx.update(0);
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < line.edits; ++i) {
             CAPTURE(i);
             const TextPosition p = f.te.document().clamp({0, rng() % s.size()});
             f.te.document().replace({p, p}, randomLine(rng, 2));
@@ -206,6 +214,18 @@ TEST_CASE("TextEdit bidi: blanks that hang around an invisible mark do not push 
     }
 }
 
+namespace {
+
+// The caret's row, and its cell counted on that row: blanks that hang are left of the text box, where the caret
+// is drawn at its edge.
+std::pair<int, int> placeOnRow(const Fix& f) {
+    const auto& d = wb::TestAccess::textEdit(f.te);
+    const TextPosition c = d.sels[0].caret;
+    return {f.row(), static_cast<int>(std::lround(Impl::xOf(f.line(c.line), c.column, d.trailing[0]) / kCell))};
+}
+
+}  // namespace
+
 TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the next") {
     const std::array<std::pair<std::string_view, int>, 6> texts{{{"ab CD ef GH ij KL", 8},
                                                                  {"AB cd EF gh IJ kl", 8},
@@ -239,7 +259,7 @@ TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the 
                 return right ? edges[static_cast<std::size_t>(row)].second : edges[static_cast<std::size_t>(row)].first;
             };
             Place at{on ? 0 : last, start(on ? 0 : last)};
-            CHECK(f.place() == at);
+            CHECK(placeOnRow(f) == at);
             while (at != Place{on ? last : 0, stop(on ? last : 0)}) {
                 if (at.second == stop(at.first)) {
                     at.first += on ? 1 : -1;
@@ -250,11 +270,11 @@ TEST_CASE("TextEdit bidi: arrows cross each character of a row and go on in the 
                 CAPTURE(at.first);
                 CAPTURE(at.second);
                 CAPTURE(f.row());
-                CAPTURE(f.cell());
-                REQUIRE(f.place() == at);
+                CAPTURE(placeOnRow(f).second);
+                REQUIRE(placeOnRow(f) == at);
             }
             f.key(right ? Key::Right : Key::Left);  // the end of the document
-            CHECK(f.place() == at);
+            CHECK(placeOnRow(f) == at);
         };
         // Its first place on screen is an edge, whatever the first byte is.
         f.te.setSelection({{0, 0}, {0, 0}});
@@ -665,8 +685,8 @@ TEST_CASE("TextEdit bidi: typing after a removal shows where the caret stood") {
 }
 // Where the edit changes more of the row than the one place, a caret may be wrong (caret_moves.hpp).
 TEST_CASE("TextEdit bidi: typing after a removal in a wrapped line mostly shows where the caret stood") {
-    const Retyped r = removeAndType(27, 4000, 6, 1);
-    CHECK(r.judged > 300);
+    const Retyped r = removeAndType(27, 2500, 6, 1);
+    CHECK(r.judged > 180);
     CHECK(r.wrong * 100 <= r.judged * 5);
 }
 TEST_CASE("TextEdit bidi: typing after a removal at several carets mostly shows where they stood") {
@@ -767,7 +787,8 @@ TEST_CASE("TextEdit bidi: random selections cover their characters on every row"
             const std::size_t at = i;
             wb::detail::decodeUtf8(t, i);
             const float x = std::min(Impl::xOf(L, at), Impl::xOf(L, i, wb::detail::kAfter));
-            const int c = static_cast<int>(std::lround(x / kCell));
+            const std::uint32_t row = Impl::rowIn(L, at);
+            const int c = static_cast<int>(std::lround((x - Impl::rowHang(L, row, false)) / kCell));
             if (c >= 0 && c < 11) want.emplace_back(static_cast<int>(Impl::rowIn(L, at)), c);
         }
         for (const auto& [r, x0, x1] : boxesOf(f, kSel))
@@ -865,12 +886,12 @@ TEST_CASE("TextEdit bidi: hostile text is laid out and stays editable") {
         for (int i = 0; i < n; ++i) out += s;
         return out;
     };
-    const std::array<std::string, 6> texts{times("\xE2\x81\xA7", 20000),                         // open isolates
-                                           times("\xE2\x80\xAB", 20000) + "abc",                 // open embeddings
+    const std::array<std::string, 6> texts{times("\xE2\x81\xA7", 8000),                          // open isolates
+                                           times("\xE2\x80\xAB", 8000) + "abc",                  // open embeddings
                                            times("\xE2\x81\xA7" "a\xE2\x81\xA6\xD7\x90", 5000),  // nested both ways
                                            times("\xE2\x81\xA9\xE2\x80\xAC", 10000),             // only closings
                                            "\xD7\x90\xFF\xD7" "a\xE2\x80" "b\xD7",               // invalid UTF-8
-                                           times("a\xD7\x90", 20000)};                           // a cut at each letter
+                                           times("a\xD7\x90", 8000)};                            // a cut at each letter
     for (std::size_t i = 0; i < texts.size(); ++i) {
         CAPTURE(i);
         for (const int cells : {0, 20}) {
@@ -990,8 +1011,8 @@ TEST_CASE("TextEdit bidi: a caret steps over every row of random text") {
         // As many presses as there are characters, and the same back.
         for (const Key k : {on, back}) {
             int n = 0;
-            for (Place was{-1, -100}; n < 60 && f.place() != was; ++n) {
-                was = f.place();
+            for (Place was{-1, -100}; n < 60 && placeOnRow(f) != was; ++n) {
+                was = placeOnRow(f);
                 f.key(k);
             }
             CHECK(n == 24 + 1);

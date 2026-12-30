@@ -144,7 +144,7 @@ std::optional<TextPosition> TextEdit::Impl::clusterAt(Vec2 w) {
     const LineLayout& L = layout(line);
     if (sub >= L.rows) return std::nullopt;
     const auto row = static_cast<std::uint32_t>(sub);
-    const float x = w.x - o.x;
+    const float x = w.x - rowX(L, row);
     if (L.mixed()) {
         const std::optional<std::size_t> over = clusterAtX(L, row, x);
         return over ? std::optional<TextPosition>({line, *over}) : std::nullopt;

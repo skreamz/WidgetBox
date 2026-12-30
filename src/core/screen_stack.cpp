@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "access_tree_builder.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/popup.hpp"
@@ -85,8 +86,11 @@ Transition showMode(const ScreenTransition& t) {
     return t.kind == ScreenTransition::Kind::Theme ? Transition::Animated : Transition::Immediate;
 }
 
-Edge edgeOf(SlideFrom from) {
+// The side of the screen that `from` names in a layout from the right, or from the left.
+Edge edgeOf(SlideFrom from, bool rtl) {
     switch (from) {
+        case SlideFrom::Start: return rtl ? Edge::Right : Edge::Left;
+        case SlideFrom::End: return rtl ? Edge::Left : Edge::Right;
         case SlideFrom::Left: return Edge::Left;
         case SlideFrom::Top: return Edge::Top;
         case SlideFrom::Bottom: return Edge::Bottom;
@@ -328,11 +332,11 @@ void ScreenStack::playTransition(const Move& m, const ScreenTransition& t) {
     if (m.fromStays) {
         // A translucent screen pushed: `from` stays shown below it, and only `to` moves.
         if (t.kind == ScreenTransition::Kind::Theme || !timed || !window() || to.window() != window()) return;
-        running_ = {nullptr, &to, false, true, {}, true, 0};
+        running_ = {nullptr, &to, false, true, {}, true, 0, t.kind == ScreenTransition::Kind::Slide, detail::rtl(*this)};
         transitionActive_ = true;
         AnimationBuilder b = animate(to);
         b.duration(t.seconds).ease(t.ease);
-        if (t.kind == ScreenTransition::Kind::Slide) b.slideFrom(edgeOf(t.from));
+        if (t.kind == ScreenTransition::Kind::Slide) b.slideFrom(edgeOf(t.from, running_.fromRight));
         b.fade(0, 1).onFinish(std::move(done));
         running_.handle = b.start();
         return;
@@ -356,15 +360,16 @@ void ScreenStack::playTransition(const Move& m, const ScreenTransition& t) {
     }
     // Drawn, but neither hit nor focused until it hides.
     from->setInputExcluded(true);
-    running_ = {from, &to, m.fromOwned, true, {}, m.fromCovers, m.fromIndex};
+    running_ = {from, &to, m.fromOwned, true, {}, m.fromCovers, m.fromIndex, t.kind == ScreenTransition::Kind::Slide,
+                detail::rtl(*this)};
     transitionActive_ = true;
     if (t.kind == ScreenTransition::Kind::Slide) {
         // Push: the new screen slides in from `t.from` over the old one, fading in. Pop: the
         // popped screen (above the one below) slides out towards that side, fading out.
         AnimationBuilder b = animate(m.forward ? to : *from);
         b.duration(t.seconds).ease(t.ease);
-        if (m.forward) b.slideFrom(edgeOf(t.from)).fade(0, 1);
-        else b.slideTo(edgeOf(t.from)).fade(1, 0);
+        if (m.forward) b.slideFrom(edgeOf(t.from, running_.fromRight)).fade(0, 1);
+        else b.slideTo(edgeOf(t.from, running_.fromRight)).fade(1, 0);
         b.onFinish(std::move(done));
         running_.handle = b.start();
     } else if (m.toShown) {
@@ -415,6 +420,12 @@ void ScreenStack::arrange(Rect r) {
     // exit ends.
     syncPause();
     Widget::arrange(r);
+    // The direction changed under a slide: it ends at rest, after this layout (hiding a screen may run
+    // user code).
+    if (transitionActive_ && running_.slides && running_.fromRight != detail::rtl(*this)) {
+        endPending_ = true;
+        requestAfterLayout();
+    }
     for (const auto& c : children())
         if (c->visible()) c->arrangeCached(r);
 }

@@ -525,6 +525,11 @@ TEST_CASE("iOS actions: activate, scroll, escape and custom actions") {
     CHECK(nd::iosScrollAction(is::kPrevious) == AccessAction::ScrollBackward);
     CHECK_FALSE(nd::iosScrollAction(0));
     CHECK_FALSE(nd::iosScrollAction(7));
+    // An area that goes on to the left: the sideways swipes change places, the others do not.
+    CHECK(nd::iosScrollAction(is::kLeft, true) == AccessAction::ScrollBackward);
+    CHECK(nd::iosScrollAction(is::kRight, true) == AccessAction::ScrollForward);
+    for (const int d : {0, is::kUp, is::kDown, is::kNext, is::kPrevious, 7})
+        CHECK(nd::iosScrollAction(d, true) == nd::iosScrollAction(d));
 
     // Scroll and Dismiss go to the element or its nearest ancestor that has the action.
     FakeTree t;

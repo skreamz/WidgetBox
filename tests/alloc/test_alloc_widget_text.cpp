@@ -6,9 +6,12 @@
 #include "alloc_counter.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/widget.hpp"
+#include "widgetbox/widgets.hpp"
 
 namespace {
 
@@ -51,6 +54,37 @@ TEST_CASE("text drawn by a widget allocates nothing once warm") {
     CHECK(after - before == 0);
     CHECK(vertices > 50 * 100);
     CHECK(w.measured > 0);
+}
+
+TEST_CASE("text too wide for its box allocates nothing once warm, in either layout direction") {
+    // A long line of each script, and a short one.
+    const std::string text = "abcdefghijklmnop\nqr\n\xD7\x90\xD7\x91\xD7\x92\xD7\x93\xD7\x94\xD7\x95\xD7\x96\xD7\x97";
+    for (const auto d : {wb::LayoutDirection::LeftToRight, wb::LayoutDirection::RightToLeft}) {
+        CAPTURE(static_cast<int>(d));
+        wb::Context ctx;
+        ctx.setLayoutDirection(d);
+        auto& win = ctx.createWindow({.size{40, 300}});
+        auto& col = win.root().add<wb::Column>();
+        col.add<wb::Label>(text);
+        col.add<wb::Label>(text).setTextAlign(wb::Align::Center);
+        col.add<wb::Label>(text.substr(0, 16));  // one line
+        col.add<wb::Label>(text.substr(20));
+        col.add<wb::Label>("").setRichText(wb::RichText::parse("[u]" + text + "[/u]"));
+        col.add<wb::Button>("Go");
+        col.add<wb::Checkbox>("x", true);
+        for (int i = 0; i < 3; ++i) {
+            ctx.update(1.0 / 60);
+            ctx.paintWindow(win);
+        }
+        const std::size_t before = wb::test::allocations();
+        std::size_t vertices = 0;
+        for (int i = 0; i < 20; ++i) {
+            ctx.update(1.0 / 60);
+            vertices += ctx.paintWindow(win).vertices.size();
+        }
+        CHECK(wb::test::allocations() - before == 0);
+        CHECK(vertices > 20 * 100);
+    }
 }
 
 TEST_CASE("a text found in the cache allocates nothing, also right after one that was not") {

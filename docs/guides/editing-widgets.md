@@ -183,9 +183,11 @@ The picker is a composite:
 
 A drag in the area or a strip is one session. The arrow keys move the focused area (S and V by 0.01, with Shift 0.1) or strip, and each press is a session. Each channel field's own session is forwarded as the picker's. No eyedropper is provided, because no platform call reads the screen.
 
+In a right-to-left layout the rows start at the right. The area and the strips are scales of their own and are not turned: their gradients, clicks and arrow keys are the same in both layouts.
+
 ### ColorButton
 
-A `ColorButton` is a swatch that opens a `ColorPicker` in a popup below it. A translucent colour shows half opaque and half over a checkerboard.
+A `ColorButton` is a swatch that opens a `ColorPicker` in a popup below it. A translucent colour shows its first half (the right one in a right-to-left layout) opaque and the other over a checkerboard.
 
 The popup is one session. The first change emits `editBegun`, and every change emits `colorChanged`, so the edit previews live.
 
@@ -207,7 +209,7 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 - **Vertical Slider.** `Slider::setOrientation(wb::Orientation::Vertical)` puts the minimum at the bottom. Up and Down step the value.
 - **Movable and resizable dialogs.**
   - `Dialog::setMovable(true)` moves the card by its title.
-  - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner.
+  - `setResizable(true)` resizes the card by its edges and corners, with a grip (part `grip`) at the bottom-right corner (the bottom-left one in a right-to-left layout).
   - `setCardSize` and `resetPlacement` set the size and the placement from code.
   - Escape during a move or resize restores the card.
 
@@ -254,7 +256,7 @@ The `widgetbox_editor_shell` example's Edit > Rename (F2) needs no dialog: it ed
 
 ### Buttons: alignment, trailing icons, checkable buttons and groups
 
-- **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right. The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button starts at the left and the text elides.
+- **Content alignment.** A Button lays its icons and text out as one group. `setContentAlign(wb::Align::Center)` centres the group in a button wider than it (a stretched toolbar or form button), and `Align::End` puts it flush right (flush left in a right-to-left layout). The default, `Align::Start`, is the layout Button always had. Alignment never changes the measured size; a group wider than the button stands as with `Start` and the text elides.
 - **Trailing icon.** `setTrailing(&child)` marks one child, already added to the button, to go after the text: a drop-down chevron, a shortcut badge, an external-link mark. The other children stay before the text. `setTrailing(nullptr)` clears the mark, and so does removing or moving the child. The accessible name is still the text.
 - **Checkable buttons.** `setCheckable(true)` turns a Button into a toggle button, such as a Like or Mute button:
   - a click, Enter, Space, gamepad A or the screen reader's Activate flips it and emits `toggled(bool)`, then `clicked`, then `activated`;
@@ -323,6 +325,7 @@ wb::TimeOfDay::parse("2:05 pm", "h:mm A");      // 14:05:00
 - The header shows the month and year between previous and next month buttons, which turn the page only. Below are the weekday names and always 6 rows of 7 days, so the size never jumps between months.
 - The user changes the date with a click on a day (a day of the month before or after turns the page), the arrows (a day, a week), Page Up and Page Down (a month; with Shift, a year) and Home and End (the ends of the week). Each change emits `dateChanged` once. Days outside the range are disabled: a move stops at the end of the range.
 - Enter, Space, gamepad A and a click on the selected day emit `dateActivated` (a date picker's "done"); `Widget::activated` follows. Inside a `Dialog` with a default button, Enter clicks that button instead, while Space still emits `dateActivated`. The gamepad D-pad moves focus between widgets, as elsewhere, not the selection.
+- In a right-to-left layout a week starts at the right and the previous month button is there too. Left and Right go the way they point, so Left is the next day; the other keys keep their meaning.
 - While focused, the selected day draws the focus ring; when the page shows another month, the first selectable day of that month draws it.
 - Parts `header`, `weekday`, `day`, `today` and `outside`, each day drawn in its own states: `:checked` for the selection, `:hover`, `:pressed` and `:disabled` (outside the range). The buttons are `CalendarButton`s.
 - Screen readers get a `Grid` of `Cell`s, each named with its full date ("Tuesday 22 December 2026") and marked selected or disabled.
@@ -344,12 +347,13 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 - Text that does not parse, or a date out of range, commits nothing. The field gets `WidgetState::Invalid` (`:invalid`: the built-in themes draw its border in the danger colour), and its accessibility description says why: "Not a date (expected 2026-12-31)" (an example in the field's format), "Before the earliest date 2026-01-01" or "After the latest date 2026-12-31".
 - Down, Alt+Down, F4 (ComboBox's keys) or the button opens the calendar on the field's date (else today), with the field's range, and gives it focus; a read-only text field never opens it. The arrows only move the selection there; Enter, Space or a click on a day commits that day and closes the popup. Escape, F4, Alt+Up, Alt+Down or a press outside closes it and commits nothing. Focus goes back to the text field. Screen readers see the text field as expandable, with `Expand` and `Collapse`.
 - When the strings or the region change while it shows, the date is written again and stays the same; typed text is kept, and is read in the format it was typed in. The reason for a refused text follows too, unless the app set one.
+- In a right-to-left layout the button is at the left, and the date stands at the right of its field but still reads from left to right.
 - The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
 `TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
 
-- Left and Right move between the segments, and a click picks one. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
+- Left and Right move to the segment on that side, and a click picks one. The hours are at the left in both layouts; in a right-to-left one the whole time stands at the right of a wider field. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
 - Digits type into the current segment: two digits fill it and move to the next one, and a digit no two-digit value can start (a minute's 7) moves on at once. After a pause of `TimeField::kTypePause` seconds, or Left or Right, the next digit starts the segment afresh.
 - Each user change fires `timeChanged` once. `setTime` and the other setters emit nothing.
 - The current segment is drawn with the `segment` part's `:focus` rule while the field has focus. Screen readers get one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment` and `Decrement` step it.
@@ -851,7 +855,7 @@ Cancel, Escape and closing the dialog answer `accepted = false`.
 | Enter, a double click or a double tap | a folder's row | enters it |
 | Enter, a double click or a double tap | a file's row | accepts it (Open modes); takes its name and saves (Save) |
 | Backspace, Alt+Up | the table | goes up (the folder it came from is selected) |
-| Alt+Left, Alt+Right | anywhere in the dialog | back, forward |
+| Alt+Left, Alt+Right | anywhere in the dialog | back, forward (forward, back in a right-to-left layout) |
 | letters and digits | the table | type-ahead: jumps to the next row whose name starts with the typed prefix (ItemView's) |
 | Enter | the path field | `stat`s the path: a file is accepted (Open and Save modes); a folder, or a path `stat` cannot answer for, is listed, and a listing error such as "No such folder: /nope" shows in the status line while the folder is kept |
 | Enter | the name field | accepts, as the default button does (a name that is a folder is entered instead) |

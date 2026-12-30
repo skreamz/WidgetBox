@@ -25,7 +25,9 @@
 //     keeps Amount clear of the vertical scrollbar.
 //   - Languages: a text field and a wrapped label with Hebrew, Arabic and Japanese, from small Noto
 //     fonts built in (dashboard/fonts) and added with FontSystem::addFallbackFont, and with emoji
-//     where the system has a font for them (wb::text::addSystemEmoji; not in an --exit run).
+//     where the system has a font for them (wb::text::addSystemEmoji; not in an --exit run). A
+//     switch mirrors the whole window (Context::setLayoutDirection), with its English texts; the
+//     bars and the donut's legend reflect themselves (Widget::mirrored), and the time axis stays.
 // - The data advances in fixed ticks of simulated time, 4 a second. In a normal run a repeating
 //   wb::Timer on the app clock ticks it every 0.25 s of real time (drift-free, so a 144 Hz
 //   display ticks no faster than a 60 Hz one), and frames are drawn only while something
@@ -62,7 +64,9 @@
 //                   --tooltip, the theme (light only with --light), typing in the Languages field
 //                   and a font for every character of that card, and that every label shows
 //                   its whole text and every card holds its content (checked at each width, so
-//                   a --font-scale 1.5 run checks that the larger text fits). Then it starts
+//                   a --font-scale 1.5 run checks that the larger text fits). At each width it
+//                   also turns that card's switch on and off: right to left every widget is on
+//                   the other side and fits, and the first layout comes back. Then it starts
 //                   the normal run's clock and, after a second of updates, checks that the data
 //                   ticked on it and the header's "updated" label changed. A failed check
 //                   prints "dashboard-check-failed: <why>" and exits with 1.
@@ -386,6 +390,10 @@ public:
     // The Languages card, worked as a user would: what is typed in each script goes in at the end, and every
     // character shown there has a font (empty when right).
     std::string checkLanguages();
+    // The Languages card's switch, on and off again as a user would: right to left every widget is on the other
+    // side of the window and the time axis still runs to the right, everything fits, and the way back gives the
+    // first layout again (empty when right).
+    std::string checkMirrored();
     // The --tooltip card: shown, its text current, above its point (empty when right).
     std::string checkCard() const;
     // A normal run's clock: one data tick every kTickSeconds of the app clock (Context::time).
@@ -660,6 +668,7 @@ void Dashboard::buildCards() {
     traffic_ = &traffic.add<dashboard::LineChart>();
     traffic_->setAccessibleName("Traffic chart");
     traffic_->layout().stretch = 1;
+    traffic_->setLayoutDirection(wb::LayoutDirection::LeftToRight);  // time runs to the right in every layout
     traffic_->setLabels([this](std::size_t i) { return metrics_.axisLabel(i); },
                         [this](std::size_t i) { return metrics_.pointLabel(i); });
 
@@ -729,9 +738,18 @@ void Dashboard::buildCards() {
     // The field and the label side by side, or the label below where the card is narrow.
     auto& languages = addCard("Languages", "Hebrew, Arabic and Japanese", 4).add<wb::FlowGrid>();
     languages.setMinColumnWidth(250).setColumnLimits(1, 2).setSpacing(16);
-    greeting_ = &languages.add<wb::Column>().add<wb::TextField>();
+    auto& greeting = languages.add<wb::Column>();
+    greeting.setSpacing(12);
+    greeting_ = &greeting.add<wb::TextField>();
     greeting_->setText(std::string(kGreeting) + (emoji_ ? " \U0001F44B" : ""));  // a waving hand
     greeting_->setAccessibleName("Greeting");
+    // Mirrors the whole window at once. An app sets the direction with the language it shows
+    // (wb::languageDirection); here the texts stay English.
+    auto& rightToLeft = greeting.add<wb::Switch>("Right-to-left layout");
+    rightToLeft.layout().crossAlign = wb::Align::Start;
+    rightToLeft.onToggle([this](bool on) {
+        ctx_.setLayoutDirection(on ? wb::LayoutDirection::RightToLeft : wb::LayoutDirection::LeftToRight);
+    });
     std::string report;
     for (const std::string_view text : kReport) {
         if (!report.empty()) report += '\n';
@@ -1026,7 +1044,8 @@ std::string Dashboard::check(std::uint64_t frames) {
     if (ctx_.scalePreset().fontScale != opts_.fontScale)
         return "the font scale is not " + std::to_string(opts_.fontScale);
     if (std::string wrong = checkLanguages(); !wrong.empty()) return wrong;
-    return checkFit();
+    if (std::string wrong = checkFit(); !wrong.empty()) return wrong;
+    return checkMirrored();
 }
 
 std::string Dashboard::checkLanguages() {
@@ -1045,6 +1064,67 @@ std::string Dashboard::checkLanguages() {
         for (const wb::text::ShapedGlyph& g : fonts_.shapeLine(line, {}, 14, 1))
             if (g.glyph == 0) return "no font has the character at byte " + std::to_string(g.cluster) + " of '" + line + "'";
 #endif
+    return {};
+}
+
+std::string Dashboard::checkMirrored() {
+    wb::TestDriver ui(win_);
+    const auto places = [this] {
+        std::vector<std::pair<std::string, wb::Rect>> out;
+        const auto walk = [&](const auto& self, const wb::Widget& w) -> void {
+            if (!w.visible()) return;
+            out.emplace_back(w.typeName(), w.bounds());
+            for (const auto& c : w.children()) self(self, *c);
+        };
+        walk(walk, win_.root());
+        return out;
+    };
+    const auto close = [](wb::Rect a, wb::Rect b) {
+        return std::fabs(a.x - b.x) <= kFitSlack && std::fabs(a.y - b.y) <= kFitSlack &&
+               std::fabs(a.w - b.w) <= kFitSlack && std::fabs(a.h - b.h) <= kFitSlack;
+    };
+    wb::Widget& sidebar = *nav_.front()->parent();
+    const wb::TestTarget turn = ui.find("Right-to-left layout", wb::AccessRole::Switch);
+    // The cards scrolled the same way before both looks: past the charts, then to the switch.
+    ui.hover(*traffic_);
+    ui.hover(turn);
+    const auto before = places();
+    const wb::Vec2 bar = bars_->barCentre(kProbedBar);
+    const float width = win_.root().bounds().w, point = traffic_->pointRect(kPinned).x - traffic_->bounds().x;
+
+    ui.click(turn);
+    if (ctx_.layoutDirection() != wb::LayoutDirection::RightToLeft) return "the switch did not turn the layout";
+    if (sidebar.bounds().x + sidebar.bounds().w != width) return "right to left the sidebar is not at the right edge";
+    const auto turned = places();
+    if (turned.size() != before.size()) return "right to left there are other widgets";
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        wb::Rect want = before[i].second;
+        want.x = width - want.x - want.w;
+        if (!close(turned[i].second, want))
+            return "right to left a " + before[i].first + " is at x " + std::to_string(turned[i].second.x) + ", not " +
+                   std::to_string(want.x);
+    }
+    if (std::string why = checkFit(); !why.empty()) return "right to left " + why;
+    if (std::fabs(bars_->barCentre(kProbedBar).x - (width - bar.x)) > kFitSlack)
+        return "right to left the bars do not start at the right";
+    if (std::fabs(traffic_->pointRect(kPinned).x - traffic_->bounds().x - point) > kFitSlack)
+        return "right to left the traffic chart's time does not run to the right";
+    ui.hover(*traffic_);  // what is out of view is not painted
+    ctx_.paintWindow(win_);
+    if (!traffic_->axisLabelsClear()) return "right to left the traffic chart's y labels are over its plot";
+    ui.hover(*donut_);
+    ctx_.paintWindow(win_);
+    const wb::Rect ring = donut_->bounds(), legend = donut_->legendExtent();
+    if (legend.empty() || legend.x < ring.x - kFitSlack || legend.x + legend.w > ring.x + ring.w + kFitSlack)
+        return "right to left the donut's legend leaves the chart";
+
+    ui.click(turn);
+    const auto after = places();
+    if (ctx_.layoutDirection() != wb::LayoutDirection::LeftToRight || after.size() != before.size())
+        return "the switch did not turn the layout back";
+    for (std::size_t i = 0; i < before.size(); ++i)
+        if (after[i].second != before[i].second) return "back left to right a " + before[i].first + " is not where it was";
+    ui.hover(*kpis_.front().card);  // the cards' top is in view again, as the rest of the run has it
     return {};
 }
 
@@ -1114,6 +1194,8 @@ int run(const Options& o) {
                               std::to_string(kResizes[nextResize - 1].columns);
                     else if (std::string fit = d.checkFit(); !fit.empty())
                         why = at + " " + fit;
+                    else if (std::string turned = d.checkMirrored(); !turned.empty())
+                        why = at + " " + turned;
                 }
                 resizeWindow(app, kResizes[nextResize].width);
                 ++nextResize;

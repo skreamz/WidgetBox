@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "text_edit_detail.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -319,25 +320,26 @@ Size TextFindBar::measure(Size available) {
 void TextFindBar::arrange(Rect r) {
     Widget::arrange(r);
     if (textsOutdated()) requestAfterLayout();  // no texts change during a layout
-    const Rect box = r.inset(style().padding);
+    const Rect box = detail::paddedBox(*this, style().padding);
+    const auto place = [&](Widget& w, Rect at) { w.arrangeCached(detail::mirrorIf(detail::rtl(*this), box, at)); };
     const Size a = sizeOf(findRow_), n = sizeOf(navRow_);
     const float gap = findRow_ && navRow_ ? kGap : 0.f;
     const bool inl = navInline(box.w);
     const float row1 = inl ? std::max(a.h, n.h) : a.h;
     if (inl) {
         const float navW = std::min(n.w, box.w);  // less only where it is alone
-        if (findRow_) findRow_->arrangeCached({box.x, box.y, std::max(0.f, box.w - gap - navW), row1});
-        if (navRow_) navRow_->arrangeCached({box.x + box.w - navW, box.y, navW, row1});
+        if (findRow_) place(*findRow_, {box.x, box.y, std::max(0.f, box.w - gap - navW), row1});
+        if (navRow_) place(*navRow_, {box.x + box.w - navW, box.y, navW, row1});
     } else {
-        findRow_->arrangeCached({box.x, box.y, box.w, row1});
+        place(*findRow_, {box.x, box.y, box.w, row1});
     }
     float y = box.y + row1 + kGap;
     if (replaceShown()) {
         const Size rs = sizeOf(replaceRow_);
-        replaceRow_->arrangeCached({box.x, y, box.w, rs.h});
+        place(*replaceRow_, {box.x, y, box.w, rs.h});
         y += rs.h + kGap;
     }
-    if (!inl) navRow_->arrangeCached({box.x, y, box.w, n.h});
+    if (!inl) place(*navRow_, {box.x, y, box.w, n.h});
 }
 
 bool TextFindBar::handleEvent(const Event& e) {

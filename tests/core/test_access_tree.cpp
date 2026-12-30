@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -1115,4 +1116,74 @@ TEST_CASE("hidden children join the part accessibilityPartOfChild names") {
           "      Button \"A\" [focusable]\n"
           "    ListItem \"Part 2\"\n"
           "      Button \"B\" [focusable]\n");
+}
+
+namespace {
+
+// Offers ScrollForward, and says that it goes on to the left only when it is told to.
+struct PagerProbe : wb::Widget {
+    bool fromRight = false;
+    wb::Size measure(wb::Size) override { return {40, 10}; }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = wb::AccessRole::ScrollArea;
+        out.name = "Pager";
+        out.actions.add(wb::AccessAction::ScrollForward);
+        if (fromRight) out.scrollsFromRight = true;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a node that takes the slot of a sideways area does not keep that it goes on to the left") {
+    for (const bool parts : {false, true}) {  // a widget in its place, or the parts of one
+        CAPTURE(parts);
+        Fixture f;
+        f.ctx.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        std::vector<wb::ScrollArea*> areas;
+        for (int i = 0; i < 4; ++i) {
+            const float y = 40.f * static_cast<float>(i);
+            auto& area = place(f.canvas, {10, y, 110, y + 30}, f.canvas.add<wb::ScrollArea>());
+            area.setDirections(true, false);
+            area.add<wb::Panel>().layout().preferred = wb::Size{900, 20};
+            areas.push_back(&area);
+        }
+        f.settleActive();
+        for (const wb::ScrollArea* a : areas) CHECK(f.tree().node(idOf(*a))->info.scrollsFromRight);
+        for (wb::ScrollArea* a : areas) a->remove(wb::Transition::Immediate);
+        std::vector<wb::Widget*> now;
+        if (parts) now.push_back(&place(f.canvas, {10, 0, 110, 100}, f.canvas.add<PartsProbe>()));
+        else
+            for (int i = 0; i < 4; ++i) {
+                const float y = 40.f * static_cast<float>(i);
+                now.push_back(&place(f.canvas, {10, y, 110, y + 30}, f.canvas.add<PagerProbe>()));
+            }
+        // The trees of two builds take turns.
+        for (int build = 0; build < 4; ++build) {
+            CAPTURE(build);
+            for (wb::Widget* w : now) w->invalidatePaint();
+            f.frame();
+            for (const wb::Widget* w : now) {
+                CHECK_FALSE(f.tree().node(idOf(*w))->info.scrollsFromRight);
+                for (std::uint32_t part = 1; parts && part <= 2; ++part)
+                    CHECK_FALSE(f.tree().node({w->serial(), part})->info.scrollsFromRight);
+            }
+        }
+    }
+}
+
+TEST_CASE("a node that only goes on to the other side emits one NodeChanged") {
+    Fixture f;
+    auto& pager = place(f.canvas, {10, 10, 110, 30}, f.canvas.add<PagerProbe>());
+    f.settleActive();
+    for (const bool fromRight : {true, false}) {
+        f.bridge.clear();
+        pager.fromRight = fromRight;
+        pager.invalidatePaint();
+        f.frame();
+        REQUIRE(f.bridge.events.size() == 1);
+        CHECK(f.bridge.events[0].kind == Kind::NodeChanged);
+        CHECK(f.bridge.events[0].node == idOf(pager));
+        CHECK(f.tree().node(idOf(pager))->info.scrollsFromRight == fromRight);
+    }
 }

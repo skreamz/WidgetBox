@@ -20,6 +20,7 @@
 
 #include "caret_moves.hpp"
 #include "input_gate.hpp"
+#include "mirror.hpp"
 #include "text_drag.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
@@ -387,10 +388,14 @@ struct LineLayout {
     std::vector<std::uint32_t> visual;
     // Per row: the end of the bytes wrapping read to place it (the overflowing cluster's end, or
     // SIZE_MAX when it read to the line's end), and the widest row so far. A re-layout keeps the rows that read only
-    // unchanged chunks.
+    // unchanged chunks. `hang`: how much of a row is blanks at its end that hang past the edge where the
+    // rows start, when the row reads against it (rowHang). All of them; on the line's last row, of a line read
+    // from the left, those past the wrap width. A row read from the right has blanks past the wrap width left of
+    // its x 0, not counted here.
     struct RowInfo {
         std::size_t scanEnd = 0;
         float widest = 0;
+        float hang = 0;
     };
     std::vector<RowInfo> rowInfo;
     std::uint32_t rows = 1;
@@ -445,7 +450,8 @@ struct TextEdit::Impl {
     std::shared_ptr<TextDocument> doc;
     ScopedConnection adjustConn, resetConn;
 
-    // Selections (sorted, never overlapping, at least one) with each one's sticky x (NaN: none).
+    // Selections (sorted, never overlapping, at least one) with each one's sticky x (NaN: none), an
+    // across() place.
     std::vector<TextSelection> sels{TextSelection{}};
     std::vector<float> sticky{kUnset};
     // The side of its byte each selection's caret stands on (detail::kBefore, kRowEnd, kAfter). kRowEnd: at
@@ -542,6 +548,8 @@ struct TextEdit::Impl {
         bool preedit = false;
         RevealAlign align = RevealAlign::Nearest;
         bool animate = false;  // revealPosition's: smooth scrolling may animate it
+        // Where the text that was just put in before pos starts: shown too (showTyped).
+        std::optional<TextPosition> typedFrom = std::nullopt;
     };
     std::optional<Reveal> reveal;
     // Wrapping: whether the row map holds wrapped counts, and the text box width they are for.
@@ -565,6 +573,14 @@ struct TextEdit::Impl {
     };
     std::optional<Anchor> anchor;
     bool placed = false;      // arranged at least once (the offset means something)
+    float placedWidth = 0;    // the text box's width in the last arrange
+    // The primary caret's line in the last arrange, not wrapped (keepAcross).
+    struct PlacedLine {
+        std::size_t line = 0;
+        bool fromRight = false;    // the paragraph's direction
+        float end = 0, caret = 0;  // across() places: farEnd, and the caret's box
+    };
+    std::optional<PlacedLine> placedLine;
     bool arranging = false;   // inside prepareArrange (no invalidateLayout)
     bool rowsChanged = false; // a row count changed (prepareArrange's passes)
     bool rowsPending = false; // placeContent met a line whose rows are not the map's
@@ -654,7 +670,7 @@ struct TextEdit::Impl {
     void clearDropCaret();
     std::size_t colLine = 0;
     std::uint32_t colSub = 0;
-    float colX = 0;
+    float colX = 0;  // an across() place
     TimerId autoTimer = TimerId::Invalid;
     double autoLast = 0;
     bool tapPending = false, tapPanned = false;
@@ -1024,7 +1040,8 @@ struct TextEdit::Impl {
                           std::span<const std::pair<std::size_t, std::size_t>> cols, std::vector<Rect>& scratch);
     // The rects of the columns [from, to) (as shown) on row `sub` of L at y, one per run of
     // touching segments, on a mixed line only of those in view (shownSegments); an empty range covers the
-    // cluster at `from`, or 4 units at the line's end (on a mixed line, right of the row).
+    // cluster at `from`, or 4 units at the line's end (on a mixed line, right of the row; in a
+    // right-to-left layout left of every row).
     // `lineBreak` adds the line-break cell (one space advance past the line's last row), as the
     // selection shows it.
     void columnRects(const detail::LineLayout& L, std::uint32_t sub, std::size_t from, std::size_t to, float y,
@@ -1054,7 +1071,7 @@ struct TextEdit::Impl {
     std::vector<Gutter> gutters;  // in the order added
     bool lineNumbers = false;
     // One column of the gutter as laid out: a marker column (`gutter` its index in gutters), the
-    // line numbers (kLineNumbers) or the folding column (kFolding), x from the gutter's left.
+    // line numbers (kLineNumbers) or the folding column (kFolding), x from the side where the gutter starts.
     struct GutterColumn {
         static constexpr std::size_t kLineNumbers = static_cast<std::size_t>(-1);
         static constexpr std::size_t kFolding = static_cast<std::size_t>(-2);
@@ -1075,8 +1092,10 @@ struct TextEdit::Impl {
     // The line numbers' column width (0 while they are off).
     float lineNumbersWidth() const;
     float gutterWidth() const;
-    // The gutter's strip: from the left padding, gutterWidth() wide, as high as the text box.
+    // The gutter's strip: between the padding and the text box, gutterWidth() wide, as high as the text box.
     Rect gutterBox() const;
+    // The box of column `c` in the gutter `gb`, as high as it.
+    Rect columnBox(const GutterColumn& c, Rect gb) const;
     // Each marker class's foreground, for the theme object and generation it was resolved against.
     std::unordered_map<std::string, Color> markerLooks;
     const Theme* markerTheme = nullptr;
@@ -1393,6 +1412,22 @@ struct TextEdit::Impl {
     float resolveAnchor();
     // The least scroll from `off` that shows the reveal target.
     Vec2 revealOffset(const Reveal& rv, Vec2 off, float vw, float vh);
+    // `offX` scrolled as little as shows the letters [from, to) of a line, the last one when they are wider
+    // than the view. A caret after letters that push the text to its other side does not show them.
+    float showTyped(const detail::LineLayout& L, std::size_t from, std::size_t to, float offX, float vw);
+    // The sideways offset after an edit, or for a text box now `boxW` wide, not wrapped. The caret's paragraph
+    // may start at the edge where the rows end: its start keeps its distance from that edge, or stays in
+    // view. When an edit turned the paragraph its caret keeps its place, and when the layout's direction
+    // changed, a caret in view stays in view. nullopt: as it is. `revealing`: a reveal is pending, as after
+    // every edit.
+    std::optional<float> keepAcross(float boxW, bool revealing);
+    static float caretAcross(const detail::LineLayout& L, float x, bool right);
+    // Where an unwrapped row ends, with a caret's room.
+    static float farEnd(const detail::LineLayout& L, bool right);
+    // Notes what keepAcross goes by; `inView`: the rows this arrange shows.
+    void notePlaced(float boxW, std::pair<std::size_t, std::size_t> inView);
+    // Has the pending reveal of the primary caret show the text of `inserted` that ends there.
+    void revealTyped(std::span<const TextRange> inserted);
     // Reveals the primary caret (inside the preedit while composing) at the next arrange.
     void revealCaret();
     // The editor's own reveal of the primary caret, on its side (an edit, undo, a plug-in edit,
@@ -1402,12 +1437,33 @@ struct TextEdit::Impl {
     void dropLayouts();
     float scale() const;
     float lineHeight() const;
-    // The style's padding, its left grown by the gutter's width.
+    // The style's padding, its left (the side where the layout starts) grown by the gutter's width.
     Insets padding() const;
-    // bounds() inset by the padding.
+    // The content viewport inset by the padding.
     Rect textBox() const;
-    // Window units of row 0's top-left (the text box's top-left minus the scroll offset).
+    // Window units of the corner where row 0 starts: the text box's top-left, in a right-to-left layout its
+    // top-right, moved by the scroll offset. Only rowX() tells where a row's own x 0 is.
     Vec2 origin() const;
+    // The window x where row `sub`'s own x 0 stands. In a right-to-left layout every row ends at origin().x,
+    // but for the blanks that hang there, and in a left-to-right one it starts there but for those (rowHang).
+    float rowX(const detail::LineLayout& L, std::uint32_t sub) const;
+    // The window x of a caret at x of a row. It is inside the edge where the rows start, where it would be cut
+    // in a right-to-left layout or after blanks that hang.
+    float caretAt(const detail::LineLayout& L, std::uint32_t sub, float x) const;
+    // The window x of a box `width` wide, `gap` after the end of a row: right of it, in a right-to-left
+    // layout left of it.
+    float afterRow(const detail::LineLayout& L, std::uint32_t sub, float gap, float width) const;
+    // The row x at the text box's left edge.
+    float viewLeft(const detail::LineLayout& L, std::uint32_t sub) const;
+    // A row x counted from the edge where the rows start, which is the same place on rows of any width; and
+    // the way back. `right`: from the right.
+    static float across(const detail::LineLayout& L, std::uint32_t sub, float x, bool right);
+    static float fromAcross(const detail::LineLayout& L, std::uint32_t sub, float at, bool right);
+    // Whether arrow keys go through a line from the right: it reads so, or it is empty, its direction is left to
+    // the text, and the rows start there.
+    bool readsFromRight(const detail::LineLayout& L) const;
+    // The same of a plain line `length` bytes long.
+    bool emptyFromRight(std::size_t length) const;
     // The rows [first, last) the text box shows at vertical offset offY.
     std::pair<std::size_t, std::size_t> visibleRows(float offY, float boxH) const;
     std::pair<std::size_t, std::size_t> visibleRows() const;
@@ -1455,8 +1511,9 @@ struct TextEdit::Impl {
     // text, is read for a mixed line only.
     void wrapLayout(detail::LineLayout& L, std::string_view s, float width, const detail::RunCache* runs);
     // Puts the segments of L's last row, from `lo` on, where a mixed line shows them, splitting them where
-    // the row's directions do. Returns the row's right edge.
-    float orderRow(detail::LineLayout& L, std::string_view s, std::size_t lo, float width);
+    // the row's directions do. Returns the row's right edge. Sets `hang` for a line read from the right
+    // (RowInfo::hang).
+    float orderRow(detail::LineLayout& L, std::string_view s, std::size_t lo, float width, bool lastRow, float& hang);
     // wrapLayout at `width` (NaN: the current wrapWidth()), keeping L's own runs.
     void rewrap(detail::LineLayout& L, std::string_view s, float width = kUnset);
 
@@ -1506,6 +1563,11 @@ struct TextEdit::Impl {
     static std::size_t rowStartCol(const detail::LineLayout& L, std::uint32_t row);
     static std::size_t rowEndCol(const detail::LineLayout& L, std::uint32_t row);
     static float rowWidth(const detail::LineLayout& L, std::uint32_t row);
+    // The x of its left end: 0, or less where blanks hang there.
+    static float rowLeft(const detail::LineLayout& L, std::uint32_t row);
+    // How much of it hangs past the edge where the rows start: the right one when `right`. 0 for a row that
+    // reads from that edge.
+    static float rowHang(const detail::LineLayout& L, std::uint32_t row, bool right);
     // Whether a column starts a continuation row (it is also the end of the row before).
     static bool rowBreakAt(const detail::LineLayout& L, std::size_t col);
     // Whether the cluster starting at col is a space or tab.
@@ -1526,11 +1588,11 @@ struct TextEdit::Impl {
     // Whether a point is on a selection's text.
     bool hitInside(const PointHit& h, TextRange r) const;
     // The row under a window point (clamped into the text box) as its line and row in it, and
-    // the point's x from the rows' origin. Needs at least one row and the layouts sized.
+    // the point's x on that row, and as an across() place. Needs at least one row and the layouts sized.
     struct RowPoint {
         std::size_t line = 0;
         std::uint32_t sub = 0;
-        float x = 0;
+        float x = 0, across = 0;
     };
     RowPoint rowPointAt(Vec2 windowPoint);
     // Selection i's row ends for End and Home (P9).

@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "list_edit.hpp"
+#include "mirror.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -337,6 +338,7 @@ void GridView::arrange(Rect r) {
     arranging_ = true;
     ItemView::arrange(r);
     arranging_ = false;
+    if (marquee_ && marquee_->fromRight != fromRight()) requestAfterLayout();  // to select again there
 }
 
 void GridView::themeChanged() {
@@ -346,10 +348,16 @@ void GridView::themeChanged() {
     invalidateLayout();
 }
 
-Vec2 GridView::contentOrigin() const {
-    const Rect b = contentViewport();  // past a both-edges gutter's leading room
-    const Vec2 off = placementOffset();  // a bounce's overscroll included
-    return {b.x - off.x, b.y - off.y};
+double GridView::fromStart(float x) const {
+    const Rect cb = contentBox();
+    return fromRight() ? static_cast<double>(cb.x) + cb.w - x : static_cast<double>(x) - cb.x;
+}
+
+Vec2 GridView::toContent(Vec2 p) const { return {static_cast<float>(fromStart(p.x)), p.y - contentBox().y}; }
+
+Vec2 GridView::toWindow(Vec2 p) const {
+    const Rect cb = contentBox();
+    return {fromRight() ? cb.x + cb.w - p.x : cb.x + p.x, cb.y + p.y};
 }
 
 // ---- Keys ----
@@ -373,7 +381,8 @@ bool GridView::handleItemKey(const KeyEvent& k) {
         return std::min(last, r * cols + col);
     };
     std::optional<std::size_t> to;
-    switch (k.key) {
+    // Left and Right go the way they point: in a right-to-left layout the next cell is at the left.
+    switch (detail::sided(k.key, fromRight())) {
     case Key::Left: to = cur && c > 0 ? c - 1 : c; break;
     case Key::Right: to = cur ? std::min(c + 1, last) : 0; break;
     case Key::Up: to = cur ? byRows(false, 1) : 0; break;
@@ -435,8 +444,8 @@ bool GridView::handleMarquee(const PointerEvent& p) {
             if (window() != win || removalPendingFor(*this)) return true;
         }
         if (!capturePointer(p)) return false;
-        marquee_ = Marquee{p.type, p.pointerId, p.pos - contentOrigin(), p.pos,
-                           p.mods.primary ? selection() : ItemSelection{}, selection()};
+        marquee_ = Marquee{p.type, p.pointerId, toContent(p.pos), p.pos,
+                           p.mods.primary ? selection() : ItemSelection{}, selection(), fromRight()};
         invalidatePaint();
         applyMarquee();
         return true;
@@ -471,7 +480,7 @@ bool GridView::handleMarquee(const PointerEvent& p) {
 
 std::optional<Rect> GridView::marquee() const {
     if (!marquee_) return std::nullopt;
-    return spanning(contentOrigin() + marquee_->start, marquee_->pos);
+    return spanning(toWindow(marquee_->start), marquee_->pos);
 }
 
 void GridView::applyMarquee() {
@@ -480,7 +489,7 @@ void GridView::applyMarquee() {
     const std::size_t n = count();
     if (n > 0) {
         // The marquee in content units.
-        const Rect r = spanning(marquee_->start, marquee_->pos - contentOrigin());
+        const Rect r = spanning(marquee_->start, toContent(marquee_->pos));
         const std::size_t cols = columnsFor(contentSize().w);
         const Size cell = cellFor(contentSize().w);
         const double lastRow = static_cast<double>((n - 1) / cols);
@@ -506,6 +515,17 @@ void GridView::applyMarquee() {
         }
     }
     if (next != selection()) ItemView::setSelection(std::move(next));  // user code
+}
+
+void GridView::afterLayout() {
+    // Its start went to the other side with the cell it is on: other cells are between it and the pointer.
+    if (marquee_ && marquee_->fromRight != fromRight()) {
+        marquee_->fromRight = fromRight();
+        Window* const win = window();
+        applyMarquee();  // user code
+        if (window() != win || removalPendingFor(*this)) return;
+    }
+    ItemView::afterLayout();
 }
 
 void GridView::paintOverChildren(Painter& p) {
@@ -543,22 +563,21 @@ void GridView::itemDragStarted(const PointerEvent& p) {
 std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
     if (!bounds().contains(p)) return std::nullopt;
     const std::size_t n = count();
-    const Vec2 o = contentOrigin();
-    const std::size_t cols = columnsFor(contentSize().w);
-    const Size cell = cellFor(contentSize().w);
-    const Rect cb{o.x, o.y, contentSize().w, contentSize().h};
-    // A vertical line in the spacing before cell i's left edge, or after its right edge.
+    const Rect cb = contentBox();
+    const std::size_t cols = columnsFor(cb.w);
+    const Size cell = cellFor(cb.w);
+    // A vertical line in the spacing before cell i, or after it.
     auto lineAt = [&](std::size_t i, bool after) {
         const Rect b = itemBox(i, cb);
-        return Rect{after ? b.x + b.w + gap_ * 0.5f : b.x - gap_ * 0.5f, b.y, 0, b.h};
+        return placed(cb, {after ? b.x + b.w + gap_ * 0.5f : b.x - gap_ * 0.5f, b.y, 0, b.h});
     };
     DropPlace place;
     if (n == 0) {
-        place.box = {o.x + pad_.left, o.y + pad_.top, 0, cell.h};
+        place.box = placed(cb, {cb.x + pad_.left, cb.y + pad_.top, 0, cell.h});
         return place;
     }
     const double sx = static_cast<double>(cell.w) + gap_;
-    const double lx = static_cast<double>(p.x) - o.x - pad_.left, ly = static_cast<double>(p.y) - o.y - pad_.top;
+    const double lx = fromStart(p.x) - pad_.left, ly = static_cast<double>(p.y) - cb.y - pad_.top;
     const double row = std::max(0.0, std::floor(ly / (static_cast<double>(cell.h) + gap_)));
     const double col = std::clamp(std::floor(lx / sx), 0.0, static_cast<double>(cols - 1));
     const double at = row * static_cast<double>(cols) + col;
@@ -585,7 +604,7 @@ std::optional<ItemView::DropPlace> GridView::dropPlaceAt(Vec2 p) const {
         place.position.kind = DropPosition::Kind::OnItem;
         place.position.index = i;
         place.position.item = keyAt(i);
-        place.box = itemBox(i, cb);
+        place.box = placed(cb, itemBox(i, cb));
         break;
     }
     return place;

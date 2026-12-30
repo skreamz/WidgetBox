@@ -864,7 +864,7 @@ float TreeView::leadingInset(const ViewItem& item) const {
 Rect TreeView::branchRect(const ViewItem& item) const {
     const Rect b = item.bounds().inset(item.style().padding);
     const float x = b.x + static_cast<float>(item.depth()) * effectiveIndent();
-    return {x, b.y + (b.h - kBranchSize) * 0.5f, kBranchSize, kBranchSize};
+    return placedInRow(item, {x, b.y + (b.h - kBranchSize) * 0.5f, kBranchSize, kBranchSize});
 }
 
 // ---- Input ----
@@ -876,7 +876,7 @@ bool TreeView::arrow(bool right) {
     const ItemKey key = rows_[i].key;
     const std::uint32_t d = rows_[i].depth;
     const bool open = expanded_.contains(key);
-    if (right) {
+    if (right != fromRight()) {  // towards the end: into the item
         if (open) {
             // To the first child; an expanded item without children declines (the key bubbles).
             if (i + 1 >= rows_.size() || rows_[i + 1].depth != d + 1) return false;
@@ -1026,7 +1026,7 @@ std::optional<ItemView::DropPlace> TreeView::dropPlaceAt(Vec2 p) const {
             r.y += r.h;
         }
         const float in = std::min(r.w, static_cast<float>(depth) * indent);
-        return Rect{r.x + in, r.y, r.w - in, 0};
+        return placed(r, {r.x + in, r.y, r.w - in, 0});
     };
     DropPlace place;
     if (hit->index >= n) {

@@ -130,6 +130,8 @@ void CodeEditor::Impl::setUp() {
     if (opts.lineNumbers) t.setLineNumbers(true);
     // Code reads as its bytes do: from the left, and no hidden mark turns a part of it around.
     t.setTextDirection(TextDirection::LeftToRight);
+    // Its rows, gutter, bars and popups stay too, in an app laid out from the right.
+    t.setLayoutDirection(LayoutDirection::LeftToRight);
     t.setDirectionMarksShown(true);
     followDocument();
     if (opts.lexer) highlighter = std::make_unique<Highlighter>(t, opts.lexer);

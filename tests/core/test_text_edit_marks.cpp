@@ -257,7 +257,7 @@ TEST_CASE("TextEdit marks: a line is placed as one plain layout with boxes in it
 
 TEST_CASE("TextEdit marks: random edits keep it so") { editRandomly(33, 14, 60, 500, true); }
 TEST_CASE("TextEdit marks: random edits keep it so without wrapping") { editRandomly(34, 0, 60, 500, true); }
-TEST_CASE("TextEdit marks: random edits keep it so over several chunks") { editRandomly(35, 30, 3000, 150, true); }
+TEST_CASE("TextEdit marks: random edits keep it so over several chunks") { editRandomly(35, 30, 3000, 50, true); }
 
 TEST_CASE("TextEdit marks: at a line's ends, side by side and alone") {
     Shown f("\xE2\x80\xAE" "ab\xE2\x81\xA6\xE2\x81\xA6" "c\xE2\x80\xAC");

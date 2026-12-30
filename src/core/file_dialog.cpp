@@ -19,6 +19,7 @@
 
 #include "dialog_detail.hpp"
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
@@ -937,11 +938,13 @@ bool FileDialog::handleEvent(const Event& e) {
         const Modifiers& m = k->mods;
         const bool plain = !m.shift && !m.ctrl && !m.alt && !m.super;
         const bool altOnly = m.alt && !m.shift && !m.ctrl && !m.super;
-        if (altOnly && k->key == Key::Left) {
+        // The arrows go as they point: Back stands at the side where the layout starts.
+        const Key key = detail::sided(k->key, detail::rtl(*this));
+        if (altOnly && key == Key::Left) {
             back();
             return true;
         }
-        if (altOnly && k->key == Key::Right) {
+        if (altOnly && key == Key::Right) {
             forward();
             return true;
         }

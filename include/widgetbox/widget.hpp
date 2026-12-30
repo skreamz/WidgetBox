@@ -72,6 +72,7 @@ struct AccessOverridesDeleter {
     void operator()(AccessOverrides* o) const noexcept;
 };
 class AccessTreeBuilder;
+class SourceWalk;
 // What a queued accessibility action on a part was asked for, whatever number the part has by then
 // (Widget::accessibilityPartTarget).
 struct AccessPartTarget {
@@ -105,7 +106,13 @@ enum class Role {
     Switch
 };
 
+/// Where something goes in the room it has. Across, Start is the side where the layout starts: the left one,
+/// or the right one in a right-to-left layout (Widget::layoutDirection). Down, Start is the top.
 enum class Align { Start, Center, End, Fill };
+
+/// The side a layout starts from: LeftToRight for English, RightToLeft for Arabic or Hebrew
+/// (Context::setLayoutDirection, Widget::setLayoutDirection, languageDirection).
+enum class LayoutDirection : std::uint8_t { LeftToRight, RightToLeft };
 
 /// Where a Row, Column or Panel places its children along its own direction when they leave
 /// space over (setMainAlign). Center floors where the group starts to a whole layout unit (never
@@ -140,8 +147,8 @@ enum class RevealAlign : std::uint8_t {
 };
 
 /// How Widget::measureText, drawText and drawTextAt lay text out and colour it. The same spec
-/// measures and draws, so the two agree. The default is the widget's own style, starting at the
-/// left and centred down, on one line.
+/// measures and draws, so the two agree. The default is the widget's own style, starting where the
+/// layout starts and centred down, on one line.
 struct TextSpec {
     /// The style that gives the font (family, size, weight, slant), the letter spacing, the line
     /// height, the outline, the shadow and the colour. Null is the widget's own style(). A style
@@ -156,7 +163,8 @@ struct TextSpec {
     /// The glyphs' colour; unset is the style's foreground. The outline and the shadow keep theirs,
     /// and draw under a transparent colour too.
     std::optional<Color> color{};
-    /// Across: Start (left), Center or End (right). Fill counts as Start.
+    /// Across: Start (the left, or the right in a right-to-left layout), Center or End. Fill counts as
+    /// Start.
     Align align = Align::Start;
     /// Down: Start (top), Center or End (bottom). Fill counts as Start.
     Align verticalAlign = Align::Center;
@@ -178,7 +186,9 @@ struct PreferredSize {
 };
 
 /// Non-finite or negative sizes, margins and stretch are treated as 0 by the layouts
-/// (maxSize: NaN means unbounded).
+/// (maxSize: NaN means unbounded). In a right-to-left layout `left` in the margin is the right side,
+/// where the layout starts; in the anchors and offsets it is so where the parent mirrors its places
+/// (Canvas::setMirrored).
 struct LayoutParams {
     Size minSize{};
     Size maxSize{std::numeric_limits<float>::infinity(), std::numeric_limits<float>::infinity()};
@@ -981,6 +991,21 @@ public:
     /// style(), partStyle(), resolveStyle() and TextSpec::fontSize already include it; a custom
     /// widget scaling a font size of its own multiplies by it.
     float fontFactor() const;
+    /// Gives this subtree a layout direction of its own; nullopt: inherited again. When that changes
+    /// layoutDirection() here, the subtree lays out again and is redrawn, and so do the popups
+    /// that belong to it. Styles are not resolved again. The same value again does nothing.
+    Widget& setLayoutDirection(std::optional<LayoutDirection> d);
+    /// The direction in force: this widget's own, else that of the nearest ancestor that has one,
+    /// else the Context's. The search goes the way theme()'s does, so a popup, menu or tooltip
+    /// follows the widget it belongs to; a DockSpace's floating frames and windows follow it too.
+    /// Outside a Context a widget with none set is LeftToRight. Until RightToLeft is set somewhere in
+    /// the Context this costs next to nothing.
+    LayoutDirection layoutDirection() const;
+    /// r (in the frame of bounds(), as paint() and pointer positions are) reflected left to right
+    /// inside bounds() when layoutDirection() is RightToLeft; r itself otherwise. For a widget that
+    /// draws or hit-tests parts of its own: work a part's place out as for left to right, and
+    /// reflect it once, where both paint() and handleEvent() get it from.
+    Rect mirrored(Rect r) const;
     /// The current, animated style. The first call resolves it. A theme mutated in place (or
     /// a different theme object) is picked up, without animating, on the next Context::update().
     /// A Hovered rule that changes layout (padding, font size or family) re-lays out the window,
@@ -1004,14 +1029,18 @@ public:
     Size measureText(std::string_view text, const TextSpec& spec = {}) const;
     /// Draws `text` in `box` (layout units) as a Label of that style does: placed by
     /// `spec.align` and `spec.verticalAlign`, and clipped to `box` when it is bigger. Each of
-    /// several lines is aligned on its own, by its glyphs. With no `spec.options.maxWidth`, text
-    /// that wraps, elides or has a line limit fits the box's width. Returns the text's own box,
-    /// before any clipping, also for text that draws nothing because it is transparent, so something can
-    /// be placed beside it. Call it while painting. A widget outside a Context and a `box` that is
-    /// not finite draw nothing and return an empty rect.
+    /// several lines is aligned on its own, by its glyphs. With Start, one that does not fit shows
+    /// the start of its paragraph: cut at the right when that reads left to right, else at the left. With
+    /// Center it is cut at both sides, and with End at the side where the layout starts.
+    /// `box` is a real place: reflect it with mirrored() for a right-to-left layout. With no
+    /// `spec.options.maxWidth`, text that wraps, elides or has a line limit fits the box's width. Returns the
+    /// text's own box, before any clipping, also for text that draws nothing because it is transparent, so
+    /// something can be placed beside it. Call it while painting. A widget outside a Context and a `box` that
+    /// is not finite draw nothing and return an empty rect.
     Rect drawText(Painter& p, std::string_view text, Rect box, const TextSpec& spec = {}) const;
     /// Draws `text` at `point`, which the alignments place on the text's box: Start puts its left
-    /// (or top) there, Center its middle, End its right (or bottom). It is never clipped. Several lines
+    /// (or top) there, Center its middle, End its right (or bottom); in a right-to-left layout Start puts
+    /// its right there and End its left. It is never clipped. Several lines
     /// are aligned one by one. Otherwise as drawText.
     Rect drawTextAt(Painter& p, std::string_view text, Vec2 point, const TextSpec& spec = {}) const;
 
@@ -1036,6 +1065,7 @@ public:
     virtual void arrange(Rect r) {
         bounds_ = r;
         if (r.w != resizedSize_.w || r.h != resizedSize_.h) sizeChanged();
+        if (style_.self.current.triggers.disappear) noteArrangedDirection();
     }
     /// Shadow, background (skin or rounded fill), border, then paintContent. Transparent colors
     /// emit nothing. Children are painted afterwards by Context::paintWindow.
@@ -1256,7 +1286,7 @@ protected:
     /// bounds() and is read only after arrange (a Toolbar keeps its trailing padding clear).
     virtual Rect childClipRect() const { return bounds_; }
     /// Where theme() continues after this widget (instead of its parent); null means the parent.
-    /// The chain must never lead back to this widget.
+    /// A chain that leads back to this widget goes on from the parent.
     virtual const Widget* themeSource() const { return nullptr; }
     /// Call from handleEvent while a pointer event is routed (elsewhere it asserts in debug builds
     /// and returns false), with e as this widget's handleEvent received it. If e's pointer is
@@ -1550,6 +1580,7 @@ private:
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
+    friend class detail::SourceWalk;         // themeSource() and directionSource()
     /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
@@ -1629,6 +1660,9 @@ private:
     Style resolveSlot(const Theme& th, WidgetStates state, std::size_t slot) const;
     /// After a setSkin or clearSkins change: re-resolves without animating and repaints.
     void skinsChanged();
+    /// Keeps the direction of this arrange, for a widget that can leave with an animation: its ghost is
+    /// painted as it was laid out last.
+    void noteArrangedDirection();
     /// arrange() gave bounds a size other than resizedSize_: with no `resized` connection it
     /// takes the size, else the widget is queued for emitResized (no user code runs here).
     void sizeChanged();
@@ -1762,6 +1796,9 @@ private:
     void markThemeChanged(bool signal = true);
     /// Set by setFixedTextSize (fixedTextSize() is this or an ancestor's).
     bool fixedTextSize_ = false;
+    /// Set by setLayoutDirection (layoutDirection() is this, an ancestor's or the Context's).
+    std::optional<LayoutDirection> layoutDirection_;
+    std::optional<LayoutDirection> arrangedDirection_;  ///< noteArrangedDirection
     /// setTimeScale (finite, >= 0).
     float timeScale_ = 1;
     /// subtreeTimeScale's cache. A stale widget's descendants are all stale (computing one
@@ -1775,6 +1812,14 @@ private:
     /// fixedTextSize() changed for this subtree: snaps its styles, invalidates its layout and owes
     /// it a themeChanged() call.
     void fixedTextSizeChanged();
+    /// layoutDirection() changed for this subtree: it lays out again, and so do its popups and the
+    /// floating frames and windows of its docks.
+    void layoutDirectionChanged();
+    /// Where layoutDirection() continues after this widget (instead of its parent); null means the
+    /// parent. A floating dock frame gives its DockSpace, whose theme it does not take. The chain can
+    /// lead back to this widget (a popup whose anchor is in a float of the dock it holds): follow it
+    /// with detail::SourceWalk, which ends such a loop with the direction of the popup's window.
+    virtual const Widget* directionSource() const { return themeSource(); }
     Rect arrangedRect_{};
     /// The size `resized` last reported, or the last arranged size while it had no connection.
     Size resizedSize_{};

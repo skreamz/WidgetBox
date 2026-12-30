@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "block_move.hpp"
+#include "icon_paint.hpp"
 #include "layout_detail.hpp"
 #include "row_heights.hpp"
 #include "skin_paint.hpp"
@@ -144,13 +145,16 @@ void ViewItem::swapCells(std::vector<Cell>& cells) {
     arrangeCells(bounds());
 }
 
+bool ViewItem::cellsFromRight() const { return view_ ? view_->fromRight() : fromRight_; }
+
 Rect ViewItem::cellBox(Rect r, const Cell& c) const {
-    return {r.x + finiteOr0(c.x), r.y, positiveOr0(c.w), r.h};
+    return detail::mirrorIf(cellsFromRight(), r, {r.x + finiteOr0(c.x), r.y, positiveOr0(c.w), r.h});
 }
 
 Rect ViewItem::cellInner(Rect r, const Cell& c) const {
-    const Rect b = cellBox(r, c).inset(style().padding);
-    return {b.x, b.y, std::max(0.f, b.w), std::max(0.f, b.h)};
+    const Rect box = cellBox(r, c);
+    const Rect in = box.inset(style().padding);  // left to right
+    return detail::mirrorIf(cellsFromRight(), box, {in.x, in.y, std::max(0.f, in.w), std::max(0.f, in.h)});
 }
 
 void ViewItem::arrangeCells(Rect r) {
@@ -175,7 +179,11 @@ void ViewItem::focusWithinChanged(bool inside) {
     }
 }
 
-Rect ViewItem::innerBox(Rect r) const {
+Rect ViewItem::placed(Rect row, Rect r) const { return detail::mirrorIf(fromRight_, row, r); }
+
+Rect ViewItem::innerBox(Rect r) const { return placed(r, innerFromLeft(r)); }
+
+Rect ViewItem::innerFromLeft(Rect r) const {
     const Rect b = r.inset(style().padding);
     const float inset = view_ ? positiveOr0(view_->leadingInset(*this)) : 0.f;
     return {b.x + inset, b.y, std::max(0.f, b.w - inset), std::max(0.f, b.h)};
@@ -193,6 +201,7 @@ Size ViewItem::measure(Size available) {
 
 void ViewItem::arrange(Rect r) {
     Widget::arrange(r);
+    fromRight_ = detail::rtl(*this);
     if (content_ && content_->visible()) content_->arrangeCached(innerBox(r));
     arrangeCells(r);
 }
@@ -222,41 +231,46 @@ void ViewItem::paint(Painter& p) {
 
 void ViewItem::paintContent(Painter& p) {
     if (branch_ != Branch::Leaf && view_) {
-        // A chevron: pointing right while collapsed, down while expanded.
+        // A chevron: pointing to the row's end while collapsed, down while expanded.
         const Rect r = view_->branchRect(*this);
         if (r.w > 0 && r.h > 0) {
             const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
             // Part "branch"'s mark, over the square around the chevron (2a either way round).
             const Style& bs = partStyle(0);
             const Color c = bs.foreground;
-            detail::paintMark(p, *this, 1, {cx - a, cy - a, 2 * a, 2 * a}, bs, [&] {
-                if (branch_ == Branch::Collapsed) {
+            const Rect box{cx - a, cy - a, 2 * a, 2 * a};
+            if (branch_ == Branch::Collapsed) {
+                detail::paintEndArrow(p, *this, 1, box, bs, [&] {
                     const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
                     p.strokePolyline(pts, 1.5f, c);
-                } else {
+                });
+            } else {
+                detail::paintMark(p, *this, 1, box, bs, [&] {
                     const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
                     p.strokePolyline(pts, 1.5f, c);
-                }
-            });
+                });
+            }
         }
     }
     if (content_) return;
     const Style& s = style();
     if (!cells_.empty()) {
         const Rect b = bounds();
+        const bool right = cellsFromRight();
+        // In a row that reads another way than its view, icons and texts turn as the view does.
+        const Widget& reader = view_ && right != detail::rtl(*this) ? static_cast<const Widget&>(*view_) : *this;
         for (const Cell& c : cells_) {
             if (c.widget) continue;
             const Rect clip = cellBox(b, c);
             if (!(clip.w > 0) || !(clip.h > 0)) continue;
             const Rect in = cellInner(b, c);
-            float x = in.x, w = in.w;
+            float x = in.x, w = in.w;  // left to right inside `in`
             p.pushClip(clip);
             if (c.icon) {
                 const float size = ItemView::kIconSize;
                 if (c.icon->texture != TextureId::Invalid) {
-                    const Rect dst{x, in.y + (in.h - size) * 0.5f, size, size};
-                    p.image(c.icon->texture, dst, c.icon->uv,
-                            c.icon->monochrome ? s.foreground : Color{255, 255, 255, 255});
+                    const Rect dst = detail::mirrorIf(right, in, {x, in.y + (in.h - size) * 0.5f, size, size});
+                    detail::paintIcon(p, reader, *c.icon, dst, s.foreground);
                 }
                 x += size + kIconGap;
                 w = std::max(0.f, in.x + in.w - x);
@@ -265,7 +279,8 @@ void ViewItem::paintContent(Painter& p) {
             opts.maxWidth = w;
             opts.elide = true;
             opts.direction = direction_;
-            detail::paintText(p, *this, c.text, {x, in.y, w, in.h}, s.foreground, opts, c.align);
+            detail::paintText(p, reader, s, c.text, detail::mirrorIf(right, in, {x, in.y, w, in.h}), s.foreground, opts,
+                              c.align);
             p.popClip();
         }
         return;
@@ -275,10 +290,10 @@ void ViewItem::paintContent(Painter& p) {
         return;
     }
     if (icon_ && icon_->texture != TextureId::Invalid) {
-        const Rect box = innerBox(bounds());
+        const Rect box = innerFromLeft(bounds());
         const float size = ItemView::kIconSize;
-        const Rect dst{box.x, box.y + (box.h - size) * 0.5f, size, size};
-        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
+        const Rect dst = placed(bounds(), {box.x, box.y + (box.h - size) * 0.5f, size, size});
+        detail::paintIcon(p, *this, *icon_, dst, s.foreground);
     }
     const Rect box = textBox(bounds());
     TextOptions opts;
@@ -291,20 +306,22 @@ void ViewItem::paintContent(Painter& p) {
 Rect ViewItem::textBox(Rect r) const {
     if (itemLayout_ == Layout::Tile) {
         // One line below the top square (paintTile).
-        const Rect in = r.inset(style().padding);
+        const Rect in = tileBox(r);
         const float w = std::max(0.f, in.w), h = std::max(0.f, in.h);
         const float side = std::min(w, h);
         return {in.x, in.y + side, w, h - side};
     }
-    const Rect box = innerBox(r);
+    const Rect box = innerFromLeft(r);
     const float x = icon_ ? box.x + ItemView::kIconSize + kIconGap : box.x;
-    return {x, box.y, std::max(0.f, box.x + box.w - x), box.h};
+    return placed(r, {x, box.y, std::max(0.f, box.x + box.w - x), box.h});
 }
+
+Rect ViewItem::tileBox(Rect r) const { return placed(r, r.inset(style().padding)); }
 
 void ViewItem::paintTile(Painter& p) {
     const Style& s = style();
     const Rect b = bounds();
-    const Rect in = b.inset(s.padding);
+    const Rect in = tileBox(b);
     if (!(in.w > 0)) return;
     const float inH = std::max(0.f, in.h);
     // The top square: as wide as the content box (as tall, at most, as the box).
@@ -318,7 +335,7 @@ void ViewItem::paintTile(Painter& p) {
             h = n.h * k;
         }
         const Rect dst{in.x + (in.w - w) * 0.5f, in.y + (side - h) * 0.5f, w, h};
-        p.image(icon_->texture, dst, icon_->uv, icon_->monochrome ? s.foreground : Color{255, 255, 255, 255});
+        detail::paintIcon(p, *this, *icon_, dst, s.foreground);
     }
     // The text on one line below the square, centred; it may run into the bottom padding.
     const Rect box = textBox(b);
@@ -451,17 +468,23 @@ ItemView& ItemView::setDelegate(ItemDelegate d) {
 }
 
 Rect ItemView::contentBoxNow() const {
-    const Rect b = contentViewport();  // past a both-edges gutter's leading room
-    const Vec2 off = placementOffset();  // a bounce's overscroll included
-    const Size c = contentSize();
+    Rect cb = contentBox();
     // Rows of different heights have the places the next arrange gives them already: the ones on
     // screen stay under the pointer while rows above them change.
     if (heights_ && heights_->anchor)
-        return {b.x - off.x, b.y - (off.y - scrollOffset().y + anchoredOffset()), c.w, c.h};
-    return {b.x - off.x, b.y - off.y, c.w, c.h};
+        cb.y = contentViewport().y - (placementOffset().y - scrollOffset().y + anchoredOffset());
+    return cb;
 }
 
-Rect ItemView::itemRect(std::size_t index) const { return itemBox(index, contentBoxNow()); }
+Rect ItemView::placed(Rect box, Rect r) const { return detail::mirrorIf(fromRight(), box, r); }
+
+Rect ItemView::placedInRow(const ViewItem& item, Rect r) { return item.placed(item.bounds(), r); }
+
+Rect ItemView::placedItem(std::size_t index, Rect contentBox) const {
+    return placed(contentBox, itemBox(index, contentBox));
+}
+
+Rect ItemView::itemRect(std::size_t index) const { return placedItem(index, contentBoxNow()); }
 
 std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
     if (!bounds().contains(p) || count_ == 0) return std::nullopt;
@@ -473,7 +496,7 @@ std::optional<std::size_t> ItemView::indexAt(Vec2 p) const {
     auto [first, last] = visibleRange(cb, {p.x, p.y, 0, 0});
     last = std::min(std::max(last, first + 1), count_);
     for (std::size_t i = first; i < last; ++i)
-        if (itemBox(i, cb).contains(p)) return i;
+        if (placedItem(i, cb).contains(p)) return i;
     return std::nullopt;
 }
 
@@ -614,6 +637,7 @@ Size ItemView::measure(Size available) {
 }
 
 Rect ItemView::revealBox(const Reveal& rv, Rect contentBox) const {
+    // Not reflected: the offsets it is for count from the side where the content starts.
     Rect box = itemBox(rv.index, contentBox);
     if (rv.column)
         if (const auto span = editorSpan(*rv.column)) {
@@ -712,7 +736,7 @@ void ItemView::placeContent(Rect contentBox) {
     for (ViewItem* it : pool_) {
         const bool hasRow = it->index_ < count_;
         if (hasRow && it->index_ >= range_.first && it->index_ < range_.second) {
-            it->arrangeCached(itemBox(it->index_, contentBox));
+            it->arrangeCached(placedItem(it->index_, contentBox));
             // A pinned stale item keeps its old content until it lets go (never rebound).
             if (!it->stale_ || pinned(*it)) ++ready;
             continue;
@@ -1896,7 +1920,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
         if (!has) return false;
         const Rect r = itemRect(cur_);
         const Rect b = bounds();
-        const Vec2 at{std::clamp(r.x, b.x, b.x + std::max(0.f, b.w)),
+        const Vec2 at{std::clamp(fromRight() ? r.x + r.w : r.x, b.x, b.x + std::max(0.f, b.w)),
                       std::clamp(r.y + r.h, b.y, b.y + std::max(0.f, b.h))};
         return showContextMenuAt(mapToWindow(at));  // the drawn point
     }

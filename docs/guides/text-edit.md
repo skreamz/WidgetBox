@@ -256,7 +256,7 @@ Each line is laid out as **chunks**:
 
 **Direction.** A line with Hebrew or Arabic letters or a direction mark in it is a *mixed line*. Each of its rows is put in reading order by Unicode's rules (UAX #9), as a `Label`'s lines are. The line's first letter that has a direction gives the line its own, or `setTextDirection` gives one to every line: `LeftToRight` suits code and logs. In a mixed line:
 
-- Rows still start at the text box's left edge. Blanks that hang at the end of a right-to-left row stand on its left, outside the box.
+- Every row starts at the same edge of the text box, whichever way its text reads: the left one, or the right one in a right-to-left layout ([languages guide](languages.md#9-right-to-left-layout)). Blanks that hang at the end of a right-to-left row stand on its left.
 - Positions, selections, Home, End, Backspace, Delete and every edit go by the order of the text. Left and Right go the way they point, and past a row's edge into the row before or after.
 - Where the direction changes, one position has two places on the screen. The caret stands at the one beside the text it came from. `rectAt(p)` and `rectAt(p, true)` give the two.
 - A selection, a match, a decoration or a span's background over such a place is one box for each part.
@@ -371,7 +371,7 @@ Limits:
 
 ## 7. The find bar
 
-`openFind(withReplace)` (Primary+F; Primary+H with the replace row) creates the bar on first use, over the viewport's top-right corner. If the primary selection is non-empty, on one line and at most 1000 bytes, it becomes the find text (escaped when the regex toggle is on). The find field is focused with its text selected.
+`openFind(withReplace)` (Primary+F; Primary+H with the replace row) creates the bar on first use, over the viewport's top-right corner (top left in a right-to-left layout). If the primary selection is non-empty, on one line and at most 1000 bytes, it becomes the find text (escaped when the regex toggle is on). The find field is focused with its text selected.
 
 The bar:
 
@@ -503,7 +503,7 @@ Paint order per row: the current line, Highlight decorations (by layer priority,
 
 ## 11. Gutters
 
-The gutter is a strip between the left padding and the text box, `gutterWidth()` wide. It scrolls vertically with the text and never horizontally. Its columns, left to right by order (ties in the order added, the built-in ones first):
+The gutter is a strip between the padding and the text box, on the side where the layout starts (the left, or the right in a right-to-left layout), `gutterWidth()` wide. It scrolls vertically with the text and never horizontally. Its columns, from that side by order (ties in the order added, the built-in ones first):
 
 1. the host's marker columns (`addGutter(id, width, order)`, default order -100);
 2. the line numbers (order 0, while `setLineNumbers(true)`; off by default);
@@ -519,7 +519,7 @@ edit.onGutterPressed([&](std::string_view column, std::size_t line, const wb::Po
 });
 ```
 
-**Line numbers.** The column is as wide as the digits of the line count (at least 2) times the advance of `"0"`, plus the `gutter` part's left and right padding. Each line's 1-based number is drawn on its first row only, right-aligned, in the `line-number` part's foreground, or `line-number-current`'s for a line holding a caret.
+**Line numbers.** The column is as wide as the digits of the line count (at least 2) times the advance of `"0"`, plus the `gutter` part's left and right padding. Each line's 1-based number is drawn on its first row only, against the text's side of the column (right-aligned, or left-aligned in a right-to-left layout, where the gutter is at the right), in the `line-number` part's foreground, or `line-number-current`'s for a line holding a caret.
 
 **Markers.** `setGutterMarker(column, line, marker)` sets or (with `std::nullopt`) removes a line's marker; one per line and column. `GutterMarker{cls, icon, text, tooltip}` is drawn centred in its line's first row: the icon (scaled down to fit, and tinted with `resolve("GutterMarker", cls, {}).foreground` when monochrome), else the text in that foreground, else a filled circle 0.6 of the smaller of the column's width and the line height. A non-empty tooltip answers `tooltipAt` over the cell. `clearGutterMarkers(column)` empties a column, `removeGutter(id)` removes it and returns whether it existed.
 
@@ -547,7 +547,7 @@ edit.onFoldsChanged([&] { saveFoldState(); });
 
 **Hidden lines** have no rows. Painting, Up and Down, PageUp and PageDown, clicks and every row geometry skip them, and Left and Right step over them. A folded start line is followed, one space advance after its text, by a box showing U+2026 (the `fold` part: background, radius, padding, foreground). A press on the box unfolds the region. The box counts in the content width (wrapping off), and a folded line wraps that much short of the edge (wrapping on).
 
-**Input.** The folding column shows an arrow on each region's start line (the `fold-marker` part's foreground), down while unfolded and right while folded; a primary press or a touch tap toggles it. Primary+Shift+`[` folds the innermost region holding the primary caret's line; Primary+Shift+`]` unfolds it. Copying a selection across a folded region copies the hidden text too.
+**Input.** The folding column shows an arrow on each region's start line (the `fold-marker` part's foreground), down while unfolded and to the text while folded (right, or left in a right-to-left layout); a primary press or a touch tap toggles it. Primary+Shift+`[` folds the innermost region holding the primary caret's line; Primary+Shift+`]` unfolds it. Copying a selection across a folded region copies the hidden text too.
 
 **What unfolds.** A selection placed or extended into a hidden line, by code, the find bar, undo, Primary+D or a drag, unfolds every region hiding it. So:
 

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -409,6 +410,23 @@ BidiParagraph resolveBidi(std::string_view paragraph, TextDirection base, bool o
         return p;
     }
     return Resolver(paragraph, base, obeyControls).result(obeyControls);
+}
+
+std::optional<bool> firstLetterRightToLeft(std::string_view text, std::size_t& open) {
+    for (std::size_t i = 0; i < text.size();) {
+        const BidiClass c = unicode::bidiClass(unicode::bidiEntry(decodeUtf8(text, i)));
+        if (isInitiator(c)) ++open;
+        else if (c == BidiClass::PDI) open -= open > 0 ? 1 : 0;
+        else if (c == BidiClass::B) open = 0;
+        else if (open == 0 && (c == BidiClass::L || c == BidiClass::R || c == BidiClass::AL)) return c != BidiClass::L;
+    }
+    return std::nullopt;
+}
+
+bool readsRightToLeft(std::string_view paragraph, TextDirection base) {
+    if (base != TextDirection::Auto) return base == TextDirection::RightToLeft;
+    std::size_t open = 0;
+    return firstLetterRightToLeft(paragraph, open).value_or(false);
 }
 
 std::vector<BidiRun> visualRuns(const BidiParagraph& p, std::string_view paragraph, std::uint32_t begin,

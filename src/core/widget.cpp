@@ -15,8 +15,10 @@
 
 #include "animation_detail.hpp"
 #include "focus_nav.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "prompt_glyphs.hpp"
+#include "source_walk.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
@@ -123,12 +125,15 @@ bool Widget::startExit(bool removes) {
         return false;
     }
     detail::WidgetVisual& v = visual();
+    v.exitDirection = arrangedDirection_.value_or(layoutDirection());
     v.exiting = true;
     v.exitRemoves = removes;
     v.exit = o;
     core.exits.push_back(this);
     return true;
 }
+
+void Widget::noteArrangedDirection() { arrangedDirection_ = layoutDirection(); }
 
 void Widget::cancelExit() {
     Context* c = context();
@@ -173,12 +178,14 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     auto it = std::find_if(old->children_.begin(), old->children_.end(),
                            [this](const auto& u) { return u.get() == this; });
     const bool wasFixed = fixedTextSize();
+    const LayoutDirection wasDirection = layoutDirection();
     auto self = std::move(*it);
     old->children_.erase(it);
     if (hasHitSlop()) slopChildLinked(*old, false);
     old->invalidateLayout();
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (fixedTextSize() != wasFixed) fixedTextSizeChanged();  // no user code
+    if (layoutDirection() != wasDirection) layoutDirectionChanged();  // no user code
     if (old != &newParent) old->childDetached(*this);  // no user code
 }
 
@@ -389,6 +396,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
 
 void Widget::setWindow(Window* w) {
     window_ = w;
+    if (w && layoutDirection_ == LayoutDirection::RightToLeft) w->ctx_->layoutDirectionUsed_ = true;
     if (w && visual_ && visual_->tickFnPending) {  // onTick before the widget was in a window
         visual_->tickFnPending = false;
         startTicking();
@@ -1051,6 +1059,52 @@ void Widget::fixedTextSizeChanged() {
     markThemeChanged(false);
 }
 
+namespace detail {
+namespace {
+std::atomic<std::uint64_t> layoutDirectionStepCount{0};
+}  // namespace
+// How many widgets layoutDirection() has asked for a direction of their own (for tests).
+std::uint64_t layoutDirectionSteps() { return layoutDirectionStepCount.load(std::memory_order_relaxed); }
+}  // namespace detail
+
+Widget& Widget::setLayoutDirection(std::optional<LayoutDirection> d) {
+    if (d == layoutDirection_) return *this;
+    const LayoutDirection before = layoutDirection();
+    layoutDirection_ = d;
+    if (Context* c = context(); c && d == LayoutDirection::RightToLeft) c->layoutDirectionUsed_ = true;
+    if (exiting() || layoutDirection() != before) layoutDirectionChanged();
+    return *this;
+}
+
+LayoutDirection Widget::layoutDirection() const {
+    const Context* c = context();
+    if (c && !c->layoutDirectionUsed_) return LayoutDirection::LeftToRight;
+    std::uint64_t steps = 0;
+    std::optional<LayoutDirection> found;
+    // The way theme() goes, but for dock frames.
+    for (detail::SourceWalk w(*this, detail::SourceWalk::By::Direction); w.at() && !found; w.next()) {
+        ++steps;
+        // One that leaves with an animation is not laid out again, nor what is in it.
+        const Widget& at = *w.at();
+        found = at.exiting() ? std::optional(at.visual_->exitDirection) : at.layoutDirection_;
+    }
+    detail::layoutDirectionStepCount.fetch_add(steps, std::memory_order_relaxed);
+    if (found) return *found;
+    return c ? c->layoutDirection() : LayoutDirection::LeftToRight;
+}
+
+Rect Widget::mirrored(Rect r) const { return detail::mirrorIf(detail::rtl(*this), bounds_, r); }
+
+void Widget::layoutDirectionChanged() {
+    if (Context* c = context()) {
+        c->discardPreparedFrame();
+        ++c->layoutTurns_;
+    }
+    invalidateLayoutTree();
+    if (!window_) return;
+    for (Window* w : window_->ctx_->windowPtrs_) w->invalidatePopupsOf(*this);  // a dock may float into others
+}
+
 void Widget::setTag(std::string t) {
     if (t == tag_) return;
     tag_ = std::move(t);
@@ -1059,11 +1113,8 @@ void Widget::setTag(std::string t) {
 }
 
 const Theme& Widget::theme() const {
-    for (const Widget* w = this; w;) {
-        if (w->theme_) return *w->theme_;
-        const Widget* source = w->themeSource();
-        w = source ? source : w->parent_;
-    }
+    for (detail::SourceWalk w(*this, detail::SourceWalk::By::Theme); w.at(); w.next())
+        if (w.at()->theme_) return *w.at()->theme_;
     if (auto* c = context()) return c->theme();
     static const std::shared_ptr<const Theme> fallback = themes::dark();
     return *fallback;

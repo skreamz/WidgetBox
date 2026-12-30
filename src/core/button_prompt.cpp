@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "skin_paint.hpp"
@@ -195,13 +196,14 @@ void ButtonPrompt::paintContent(Painter& p) {
     const Style& st = style();
     const Rect content = bounds().inset(st.padding);
     const float h = kIconHeightEm * st.fontSize;
-    const Rect box{content.x, content.y + (content.h - h) / 2, iconW_, h};
+    const Rect box{content.x, content.y + (content.h - h) / 2, iconW_, h};  // left to right, as `content`
     const ThemeTokens& tk = theme().tokens();
     const TextOptions none;
-    detail::paintPromptIcon(p, *this, st, s, keyText_, box);
+    detail::paintPromptIcon(p, *this, st, s, keyText_, mirrored(box));
     if (!label().empty()) {
         const float x = box.x + box.w + tk.controlPadX / 2;
-        detail::paintText(p, *this, label(), {x, content.y, std::max(0.f, content.x + content.w - x), content.h},
+        detail::paintText(p, *this, label(),
+                          mirrored({x, content.y, std::max(0.f, content.x + content.w - x), content.h}),
                           st.foreground, none, Align::Start);
     }
 }

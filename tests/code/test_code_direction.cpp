@@ -2,7 +2,10 @@
 // everything the editor shows beside it.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -356,4 +359,129 @@ TEST_CASE("the code in a signature's documentation reads from the left") {
     const wb::DrawList& dl = f.ctx.paintWindow(f.win);
     CHECK(wb::test::paintedRows(dl, labels[3]->bounds()) == Rows{"docBA", "BA=b;"});
     CHECK(wb::test::paintedRows(dl, labels[4]->bounds()) == Rows{"BA=b;", "docBA"});
+}
+
+TEST_CASE("the code editor stays") {
+    // The same steps in a window of either direction: what is drawn is the same, moved with the editor's box.
+    const auto run = [](wb::LayoutDirection d) {
+        CodeFixture f("int f(int a) {\n    return a + 1;\n}\n// " + text({kHebrew}) + "\nint value = f(2);\n");
+        f.ctx.setLayoutDirection(d);
+        auto svc = std::make_shared<HostService>();
+        CodeEditor ed(f.te, cpp());
+        ed.addService(svc);
+        f.te.setLineNumbers(true);
+        f.ctx.update(1);
+        f.ctx.update(1);
+        std::vector<std::string> shots;
+        const auto shot = [&] {
+            const wb::Rect box = f.te.bounds();
+            const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+            std::string out;
+            for (const wb::Vertex& v : dl.vertices)
+                out += std::to_string(std::lround((v.pos.x - box.x) * 16)) + "," +
+                       std::to_string(std::lround((v.pos.y - box.y) * 16)) + "," + std::to_string(v.color) + " ";
+            shots.push_back(out);
+        };
+        CHECK(f.te.layoutDirection() == wb::LayoutDirection::LeftToRight);
+        shot();
+        f.caret({1, 4});
+        f.ctx.update(1);
+        shot();
+        f.te.setSelection({{0, 4}, {1, 8}});
+        f.ctx.update(0);
+        shot();
+        f.te.openFind(true);
+        f.ctx.update(0);
+        shot();
+        f.te.closeFind();
+        f.caret({1, 4});
+        REQUIRE(ed.triggerSignatureHelp());
+        REQUIRE(svc->signatureReplies.size() == 1);
+        SignatureInfo s;
+        s.label = "f(int a)";
+        s.documentation = "what it does";
+        s.parameters = {ParameterInfo{2, 7, "a number", {}}};
+        SignatureHelpInfo h;
+        h.signatures.push_back(s);
+        svc->signatureReplies[0](h);
+        f.ctx.update(1);
+        f.ctx.update(1);
+        shot();
+        return shots;
+    };
+    const auto ltr = run(wb::LayoutDirection::LeftToRight), rtl = run(wb::LayoutDirection::RightToLeft);
+    REQUIRE(ltr.size() == rtl.size());
+    for (std::size_t i = 0; i < ltr.size(); ++i) {
+        CAPTURE(i);
+        CHECK(ltr[i].size() > 1000);
+        CHECK(ltr[i] == rtl[i]);
+    }
+}
+
+TEST_CASE("an app can turn the code editor round") {
+    CodeFixture f("int a;\n");
+    f.ctx.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    CodeEditor ed(f.te, cpp());
+    f.te.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    f.ctx.update(1);
+    const auto r = f.te.rectAt({0, 5});
+    REQUIRE(r);
+    CHECK(r->x > f.te.bounds().center().x);
+}
+
+TEST_CASE("the signature hint of an editor that an app turns round stands at its right edge, its code as it reads") {
+    for (const bool round : {false, true}) {
+        CAPTURE(round);
+        CodeFixture f("int f() {\n    \n}\n");
+        f.ctx.setFontProvider(std::make_unique<wb::test::NamedGlyphs>());
+        const auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+        theme->rule({"Label"}, {.fontSize = 15.f});
+        f.ctx.setTheme(theme);
+        auto svc = std::make_shared<HostService>();
+        CodeEditor ed(f.te, cpp());
+        ed.addService(svc);
+        if (round) {
+            f.ctx.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+            f.te.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        }
+        f.ctx.update(0);
+        f.caret({1, 4});
+        REQUIRE(ed.triggerSignatureHelp());
+        REQUIRE(svc->signatureReplies.size() == 1);
+        SignatureInfo s;
+        s.label = "f(int first, " + std::string(40, 'x') + ")";
+        s.parameters = {ParameterInfo{2, 11, "", {}}};
+        const std::string code = "a = b;";
+        s.documentation = code + "\nthe docs, which are a good deal longer than the code of the hint is, all of it in one line";
+        s.documentationCode = {{0, code.size()}};
+        SignatureHelpInfo h;
+        h.signatures.push_back(s);
+        svc->signatureReplies[0](h);
+        f.ctx.update(1);
+        f.ctx.update(1);
+        const auto labels = labelsIn(f.win, "code-signature");
+        REQUIRE(labels.size() == 4);
+        labels[3]->setStylePatch(wb::StylePatch{.padding = wb::Insets{30, 0, 4, 0}});
+        f.ctx.update(0);
+        const wb::Rect row = labels[0]->parent()->bounds(), before = labels[0]->bounds(), param = labels[1]->bounds(),
+                       after = labels[2]->bounds(), doc = labels[3]->bounds();
+        // The parts follow one another from the left in both.
+        CHECK(param.x == doctest::Approx(before.x + before.w));
+        if (after.y == param.y) CHECK(after.x == doctest::Approx(param.x + param.w));
+        const float end = after.y == param.y ? after.x + after.w : param.x + param.w;
+        if (round) CHECK(end == doctest::Approx(row.x + row.w));
+        else CHECK(before.x == doctest::Approx(row.x));
+        // The documentation keeps clear of the padding, whose left is at its right side then.
+        float left = 1e6f, right = 0;
+        const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+        for (const wb::DrawCmd& c : dl.commands)
+            for (std::uint32_t i = c.indexOffset; c.texture == wb::test::NamedGlyphs::kAtlas && i < c.indexOffset + c.indexCount; ++i)
+                // Its first glyphs' upper edge is left out: the hint's code ends about there.
+                if (const wb::Vec2 p = dl.vertices[dl.indices[i]].pos; p.y > doc.y + 10 && p.y < doc.y + doc.h - 1) {
+                    left = std::min(left, p.x);
+                    right = std::max(right, p.x);
+                }
+        if (round) CHECK(std::abs(right - (doc.x + doc.w - 30)) <= 1);
+        else CHECK(std::abs(left - (doc.x + 30)) <= 1);
+    }
 }

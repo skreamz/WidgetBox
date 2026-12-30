@@ -107,6 +107,8 @@ public:
     wb::Rect pointRect(std::size_t i) const;
     // The span of the x-axis labels last painted (window layout units).
     wb::Rect labelExtent() const { return labelExtent_; }
+    // Whether the y-axis labels last painted end before the plot starts.
+    bool axisLabelsClear() const { return yLabelsEnd_ <= plot().x; }
     // The tooltip text of bucket i: its label and both values.
     std::string pointText(std::size_t i) const;
     // The axis margins (axisRoom) around a plot of at least kMinPlot.
@@ -144,6 +146,7 @@ private:
     std::optional<std::size_t> hover_, pinned_;
     wb::Tween slide_{};  // 1 -> 0 buckets after a shift
     wb::Rect labelExtent_{};
+    float yLabelsEnd_ = 0;  // the right edge of the y-axis labels last painted
     std::vector<wb::Vec2> pts_;
     AxisRoom room_{};  // axisRoom() at the last arrange
 };
@@ -189,6 +192,8 @@ class DonutChart : public Chart {
 public:
     void setSegments(std::vector<std::string> names, std::span<const float> values);
     std::size_t segmentCount() const { return values_.size(); }
+    // The span of the legend's dots and shares last painted (window layout units).
+    wb::Rect legendExtent() const { return legendExtent_; }
     // A ring at least kMinRing across with the legend below it (the taller of its two
     // placements).
     wb::Size measure(wb::Size) override;
@@ -205,7 +210,7 @@ private:
     struct Geometry {
         wb::Vec2 centre;
         float radius, thickness;
-        wb::Rect legend;
+        wb::Rect legend;  // as for left to right
         bool legendBelow;
     };
     static constexpr float kMinRing = 100, kLegendGap = 14;
@@ -219,6 +224,7 @@ private:
     std::vector<std::string> names_;
     std::vector<float> values_, shown_;
     std::optional<std::size_t> hover_;
+    wb::Rect legendExtent_{};
     float row_ = 22;  // legendRow() at the last arrange
 };
 

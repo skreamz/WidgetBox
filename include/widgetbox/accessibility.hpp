@@ -123,6 +123,10 @@ struct AccessInfo {
     /// with setAccessibleName, or the label's is empty (Widget::labeledBy still gives the label).
     /// It may have no node: a hidden label, or one in no window or in another one.
     std::optional<AccessNodeId> labeledBy;
+    /// ScrollForward reveals what is further left (and ScrollBackward what is further right): an area
+    /// that pages sideways and is laid out right to left (ScrollArea). For a bridge whose scroll
+    /// gestures name a side of the screen: iOS's do. The two actions themselves go in reading order.
+    bool scrollsFromRight = false;
     bool operator==(const AccessInfo&) const = default;
 };
 

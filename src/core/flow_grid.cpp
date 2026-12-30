@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 
 namespace wb {
 
@@ -76,7 +77,7 @@ Plan planFlow(const FlowGrid& g, float width) {
     const float gaps = gap * static_cast<float>(n - 1);
     p.colW = bounded && g.stretchColumns() ? std::max(0.f, (width - gaps) / static_cast<float>(n)) : minW;
     p.groupW = p.colW * static_cast<float>(n) + gaps;
-    // A group wider than the grid starts at its left edge.
+    // A group wider than the grid starts where the grid does.
     if (bounded && !g.stretchColumns()) p.x0 = alignIn(std::max(0.f, width - p.groupW), 0.f, 0.f, 0.f, g.contentAlign()).offset;
 
     int col = 0, row = 0;
@@ -164,12 +165,16 @@ Size FlowGrid::measure(Size available) {
 }
 
 void FlowGrid::arrange(Rect rect) {
-    const Rect r{std::isfinite(rect.x) ? rect.x : 0.f, std::isfinite(rect.y) ? rect.y : 0.f, clean(rect.w), clean(rect.h)};
-    Widget::arrange(r);
+    const Rect box{std::isfinite(rect.x) ? rect.x : 0.f, std::isfinite(rect.y) ? rect.y : 0.f, clean(rect.w), clean(rect.h)};
+    Widget::arrange(box);
+    // Right to left it works on the box reflected about x = 0, so a centred group starts on a whole
+    // unit there too.
+    const bool mirror = detail::rtl(*this);
+    const Rect r = detail::mirrorIf(mirror, {}, box);
     const Plan p = planFlow(*this, r.w);
     columns_ = p.columns;
     const float gap = clean(spacing_);
-    // A centred or end-aligned group starts on a whole layout unit (never left of the grid).
+    // A centred or end-aligned group starts on a whole layout unit (never before the grid does).
     const float left = p.x0 > 0.f ? std::max(r.x, std::floor(r.x + p.x0)) : r.x;
     std::vector<float> rowY(p.rowH.size(), r.y);
     for (std::size_t i = 1; i < rowY.size(); ++i) rowY[i] = rowY[i - 1] + p.rowH[i - 1] + gap;
@@ -182,13 +187,13 @@ void FlowGrid::arrange(Rect rect) {
                         std::max(0.f, p.rowH[row] - it.m.top - it.m.bottom)};
         const Align a = lp.crossAlign;
         if (detail::aspectOf(lp) > 0.f) {
-            it.w->arrangeCached(detail::fitAspect(slot, lp, a, a));
+            it.w->arrangeCached(detail::mirrorIf(mirror, {}, detail::fitAspect(slot, lp, a, a)));
             continue;
         }
         const Limits l = limitsOf(lp);
         const detail::Placed px = alignIn(slot.w, it.width, it.width, it.width, a);
         const detail::Placed py = alignIn(slot.h, it.height, l.min.h, l.max.h, a);
-        it.w->arrangeCached({slot.x + px.offset, slot.y + py.offset, px.size, py.size});
+        it.w->arrangeCached(detail::mirrorIf(mirror, {}, {slot.x + px.offset, slot.y + py.offset, px.size, py.size}));
     }
 }
 

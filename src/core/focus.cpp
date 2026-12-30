@@ -13,6 +13,7 @@
 #include "focus_nav.hpp"
 #include "gesture_arena.hpp"
 #include "menu_detail.hpp"
+#include "source_walk.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
 #include "widgetbox/context.hpp"
@@ -638,11 +639,10 @@ bool Window::bindingChain(std::vector<const Widget*>& chain) const {
 
 void Window::appendBindingChain(const Widget* start, std::vector<const Widget*>& chain) const {
     const bool modal = !modals_.empty();
-    for (const Widget* w = start; w;) {
-        if (modal && !inModalRegion(*w)) break;
-        chain.push_back(w);
-        const Widget* source = w->themeSource();
-        w = source ? source : w->parent();
+    if (!start) return;
+    for (detail::SourceWalk w(*start, detail::SourceWalk::By::Theme); w.at(); w.next()) {
+        if (modal && !inModalRegion(*w.at())) break;
+        chain.push_back(w.at());
     }
 }
 

@@ -34,9 +34,11 @@ class DateCalendar;
 /// typeName "DateField"; the field is a TextField (typeName "TextField", so the TextField rules
 /// style it) and the button a Button with typeName "DateFieldButton" (a calendar glyph in its
 /// foreground). The DateField itself takes no focus, so Widget::focus() on it does nothing: focus
-/// it with `textField().focus()` (Tab reaches the text field by itself). The button stays out of
-/// the Tab order (the keys below open the popup). It measures the text field's size
-/// plus kGap and kButtonWidth across; the button is as tall as the field.
+/// it with `textField().focus()` (Tab reaches the text field by itself). In a right-to-left
+/// layout the button is at the left and the text at the right of its field; the date itself still
+/// reads from left to right. The button stays out of the Tab order (the keys below open the
+/// popup). It measures the text field's size plus kGap and kButtonWidth across; the button is as
+/// tall as the field.
 ///
 /// The value is `std::optional<Date>`: nullopt while the field is empty. setDate, setFormat and
 /// setRange emit nothing. A user commit emits dateChanged once, when the date differs from the
@@ -168,7 +170,8 @@ public:
     std::string_view typeName() const override { return "DateField"; }
     /// The text field's size, plus kGap and kButtonWidth across.
     Size measure(Size available) override;
-    /// The text field on the left, the button at the right edge, both the full height.
+    /// The text field first, the button at the end edge (the right one, or the left one in a
+    /// right-to-left layout), both the full height.
     void arrange(Rect r) override;
 
 protected:
@@ -234,12 +237,13 @@ private:
 /// disabled. Each number segment is as wide as "00" (or its text, when wider) and the AM/PM
 /// segment as its wider name, plus the segment part's padding; the separators (":" and a space
 /// before AM/PM) are drawn in the field's own style. It measures the segments in a row plus the
-/// padding.
+/// padding. A wider field has them where the layout starts, so at the right in a right-to-left
+/// layout; their order stays, the hours at the left.
 ///
 /// setTime, setShowSeconds and setTwelveHour emit nothing. Each user change of the time emits
 /// timeChanged once. While focused:
-/// - Left and Right move to the previous or next segment (used at the ends too). A click on a
-///   segment makes it the current one.
+/// - Left and Right move to the segment on that side, in both layouts (used at the ends too). A
+///   click on a segment makes it the current one.
 /// - Up and Down step the current segment by one, wrapping within it with no carry: minute 59
 ///   goes to 0 and the hour stays; the 12-hour hour runs 12, 1, ..., 11 and keeps AM or PM. On
 ///   the AM/PM segment they switch the half (the hour moves by 12). The mouse wheel steps the
@@ -360,11 +364,13 @@ private:
     bool setTyped(int v, TimeOfDay& t) const;
     /// The segment style in `state` (Focused, Disabled), cached.
     const Style& segmentStyle(WidgetStates state) const;
-    /// The layout of the text: each segment's and separator's box from the content box's left.
+    /// The layout of the text: each segment's box from the text's left.
     struct Piece {
         float x = 0, w = 0;
     };
     std::array<Piece, 4> layoutSegments() const;
+    /// The box of the whole text, segments and separators, which stands where the layout starts.
+    Rect textBox(const std::array<Piece, 4>& pieces) const;
 
     TimeOfDay time_{};
     bool seconds_ = false, twelve_ = false;

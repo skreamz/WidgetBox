@@ -14,6 +14,7 @@
 
 #include "hold_hook.hpp"
 #include "menu_detail.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "property_grid_internal.hpp"
 #include "skin_paint.hpp"
@@ -68,20 +69,23 @@ bool containsNoCase(std::string_view hay, std::string_view needle) {
     return false;
 }
 
-// A chevron in `r`: pointing right while collapsed, down while expanded, in s.foreground; or
-// the part's mark (style s, slot `slot` of w) over the square around it (2a either way round).
+// A chevron in `r`: pointing to the layout's end while collapsed, down while expanded, in s.foreground;
+// or the part's mark (style s, slot `slot` of w) over the square around it (2a either way round).
 void paintChevron(Painter& p, const Widget& w, detail::PartSlot slot, Rect r, bool expanded, const Style& s) {
     const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
     const Color c = s.foreground;
-    detail::paintMark(p, w, slot, {cx - a, cy - a, 2 * a, 2 * a}, s, [&] {
-        if (expanded) {
+    const Rect box{cx - a, cy - a, 2 * a, 2 * a};
+    if (expanded) {
+        detail::paintMark(p, w, slot, box, s, [&] {
             const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
             p.strokePolyline(pts, 1.5f, c);
-        } else {
+        });
+    } else {
+        detail::paintEndArrow(p, w, slot, box, s, [&] {
             const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
             p.strokePolyline(pts, 1.5f, c);
-        }
-    });
+        });
+    }
 }
 
 // The widget itself when focusable, else its first focusable descendant (visible, enabled).
@@ -198,7 +202,7 @@ void PropertyRow::describeAccessibility(AccessInfo& out) const {
     }
 }
 
-// Expand and Collapse are Right and Left on the focused row: setExpanded.
+// Expand and Collapse are the keys that point to the end and to the start on the focused row: setExpanded.
 bool PropertyRow::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     if (action != AccessAction::Expand && action != AccessAction::Collapse)
         return Widget::performAccessibilityAction(action, args);
@@ -232,8 +236,34 @@ Size PropertyRow::measure(Size available) {
     return {w, h + s.padding.top + s.padding.bottom};
 }
 
+Rect PropertyRow::placed(Rect r) const { return detail::mirrorIf(fromRight_, bounds(), r); }
+
+float PropertyRow::fromStart(float x) const {
+    const Rect b = bounds();
+    return fromRight_ ? b.x + b.w - x : x - b.x;
+}
+
+void PropertyRow::followStart(Rect before) {
+    const Rect b = bounds();
+    const bool turned = fromRight_ != detail::rtl(*this);
+    if (turned) {
+        fromRight_ = !fromRight_;
+        if (hoverDivider_ && !drag_) {  // no longer under the pointer, which a drag would bring it to
+            hoverDivider_ = false;
+            refreshCursor();
+        }
+    }
+    // Right to left a resized window moves the side that the name column stands at.
+    const bool moved = fromRight_ && (before.x + before.w != b.x + b.w || before.w != b.w);
+    if (!drag_ || !(turned || moved) || !(b.w > 0)) return;
+    // From here on the pointer has the divider as far from it as at the press.
+    drag_->startFraction = (fromStart(drag_->startX) - drag_->hold) / b.w;
+}
+
 void PropertyRow::arrange(Rect r) {
+    const Rect before = bounds();
     Widget::arrange(r);
+    followStart(before);
     const Style& s = style();
     const float inf = std::numeric_limits<float>::infinity();
     const float nameW = grid_->nameWidth(r.w);
@@ -246,16 +276,19 @@ void PropertyRow::arrange(Rect r) {
         const Size m = c.measureCached({w, inf});
         const float cw = c.layout().crossAlign == Align::Fill ? w : std::min(m.w, w);
         const float ch = std::min(m.h, h);
-        c.arrangeCached({x, top + (h - ch) * 0.5f, std::max(0.f, cw), ch});
+        c.arrangeCached(placed({x, top + (h - ch) * 0.5f, std::max(0.f, cw), ch}));
     };
     const float x0 = nameStart();
     if (name_) place(*name_, r.x + x0, std::max(0.f, nameW - x0 - kNameGap));
     for (Widget* c : {editor_.get(), bar_.get(), static_cast<Widget*>(note_), static_cast<Widget*>(error_)})
         if (c && c->visible()) place(*c, r.x + nameW, valueW);
-    if (noteH > 0) refusal_->arrangeCached({r.x + nameW, top + h, valueW, noteH});
+    if (noteH > 0) refusal_->arrangeCached(placed({r.x + nameW, top + h, valueW, noteH}));
 }
 
-float PropertyRow::dividerX() const { return bounds().x + grid_->nameWidth(bounds().w); }
+float PropertyRow::dividerX() const {
+    const Rect b = bounds();
+    return placed({b.x + grid_->nameWidth(b.w), b.y, 0, b.h}).x;
+}
 
 bool PropertyRow::nearDivider(float x) const {
     return std::abs(x - dividerX()) <= PropertyGrid::kDividerZone;
@@ -264,7 +297,7 @@ bool PropertyRow::nearDivider(float x) const {
 Rect PropertyRow::arrowRect() const {
     const Rect b = bounds();
     const float x = b.x + style().padding.left + static_cast<float>(depth_) * PropertyGrid::kIndent;
-    return {x, b.y, PropertyGrid::kIndent, b.h};
+    return placed({x, b.y, PropertyGrid::kIndent, b.h});
 }
 
 bool PropertyRow::claimsPointerAt(Vec2 p, PointerType) const { return nearDivider(p.x); }
@@ -284,7 +317,7 @@ bool PropertyRow::handleEvent(const Event& e) {
         if (!k->down || !expandable() || !hasFocus() || k->mods.ctrl || k->mods.alt || k->mods.super ||
             k->mods.shift)
             return false;
-        switch (k->key) {
+        switch (detail::sided(k->key, detail::rtl(*this))) {  // they go the way they point
         case Key::Left:
             if (!expanded()) return false;
             setExpanded(false);
@@ -313,7 +346,8 @@ bool PropertyRow::handleEvent(const Event& e) {
             }
             capturePointer(*p);
             detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
-            drag_ = Drag{p->type, p->pointerId, p->pos.x, grid_->nameFraction()};
+            drag_ = Drag{p->type, p->pointerId, p->pos.x, grid_->nameFraction(),
+                         fromStart(p->pos.x) - fromStart(dividerX())};
             refreshCursor();
             return true;
         }
@@ -345,8 +379,8 @@ bool PropertyRow::handleEvent(const Event& e) {
             return true;
         }
         if (ours) {
-            const float w = bounds().w;
-            if (w > 0) grid_->dragNameFraction(drag_->startFraction + (p->pos.x - drag_->startX) / w);
+            const float w = bounds().w, dx = p->pos.x - drag_->startX;
+            if (w > 0) grid_->dragNameFraction(drag_->startFraction + (fromRight_ ? -dx : dx) / w);
             return true;
         }
         if (!drag_) {
@@ -527,7 +561,7 @@ void PropertyCategory::describeAccessibility(AccessInfo& out) const {
     if (enabled()) out.actions.add(open ? AccessAction::Collapse : AccessAction::Expand);
 }
 
-// Activate is Widget's (activate(): a click toggles). Expand and Collapse are Right and Left.
+// Activate is Widget's (activate(): a click toggles). Expand and Collapse are the arrow keys'.
 bool PropertyCategory::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     if (action != AccessAction::Expand && action != AccessAction::Collapse)
         return Widget::performAccessibilityAction(action, args);
@@ -540,11 +574,12 @@ bool PropertyCategory::performAccessibilityAction(AccessAction action, const Acc
 bool PropertyCategory::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
-    if (k->key == Key::Left && expanded()) {
+    const Key key = detail::sided(k->key, detail::rtl(*this));  // they go the way they point
+    if (key == Key::Left && expanded()) {
         setExpanded(false);
         return true;
     }
-    if (k->key == Key::Right && !expanded()) {
+    if (key == Key::Right && !expanded()) {
         setExpanded(true);
         return true;
     }
@@ -553,8 +588,8 @@ bool PropertyCategory::handleEvent(const Event& e) {
 
 void PropertyCategory::paintContent(Painter& p) {
     const Rect c = bounds().inset(style().padding);
-    paintChevron(p, *this, 1, {c.x, c.y, PropertyGrid::kIndent, c.h}, shownExpanded_, partStyle(0));
-    const Rect text{c.x + PropertyGrid::kIndent, c.y, std::max(0.f, c.w - PropertyGrid::kIndent), c.h};
+    paintChevron(p, *this, 1, mirrored({c.x, c.y, PropertyGrid::kIndent, c.h}), shownExpanded_, partStyle(0));
+    const Rect text = mirrored({c.x + PropertyGrid::kIndent, c.y, std::max(0.f, c.w - PropertyGrid::kIndent), c.h});
     detail::paintText(p, *this, name_, text, style().foreground, {}, Align::Start, bounds());
 }
 

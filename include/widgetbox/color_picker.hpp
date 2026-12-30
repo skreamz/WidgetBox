@@ -75,6 +75,8 @@ std::string formatHexColor(ColorF c, bool withAlpha);
 /// - an "Intensity" NumberField in stops [-10, 10] while HDR is on (setHdr);
 /// - the host's swatches (setSwatches): Buttons (accessibility label "Swatch") that apply a
 ///   colour.
+/// In a right-to-left layout the rows start at the right. The area and the strips are not turned:
+/// their gradients, clicks and arrow keys are the same in both layouts.
 ///
 /// Value: color(), sRGB-encoded floats with straight alpha. Without HDR every component is in
 /// [0, 1]; with it the colour channels may exceed 1: the controls show the base colour, the
@@ -296,9 +298,10 @@ private:
 
 /// A swatch button (typeName "ColorButton", Role::Button, focusable) that edits a colour in a
 /// ColorPicker shown in a Popup below it. It draws the colour in the part "swatch" (inside the
-/// padding); a translucent colour shows its left half opaque and its right half over the part
-/// "checker" (as most editors do). setMixed(true) draws a diagonal hatch instead (several objects
-/// with different colours) until a colour is set. It measures {40, 22} plus the padding.
+/// padding); a translucent colour shows its first half (the left one, or the right one in a
+/// right-to-left layout) opaque and the other over the part "checker" (as most editors do).
+/// setMixed(true) draws a diagonal hatch instead (several objects with different colours) until a
+/// colour is set. It measures {40, 22} plus the padding.
 ///
 /// A click, Enter, Space or gamepad A opens the popup (the picker created on the first open,
 /// showing the colour, which is also its old preview). Opened from the keyboard or a gamepad

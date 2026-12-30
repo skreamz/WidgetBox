@@ -24,7 +24,11 @@ namespace wb {
 /// operations below, which leave the layout normalised; DockSpace rebuilds its widgets from it.
 
 /// Where a panel goes relative to a target node: into it as a tab (Center, stacks only) or
-/// beside it.
+/// beside it. Left means before the target and Right after it, in the order of the split's children; Top
+/// and Bottom are what they say. A layout does not know the layout direction. Left to right, before is
+/// the left side. In a right-to-left layout (Widget::layoutDirection) the first child is at the right,
+/// so before is the right side: dockPanelAt(layout, "tree", scene, DockSide::Left) puts the tree left of
+/// the scene in one and right of it in the other, and the saved text is the same.
 enum class DockSide { Center, Left, Right, Top, Bottom };
 
 /// A runtime node identity, unique within a layout (DockLayout::nextId), never saved: parsing
@@ -40,7 +44,8 @@ struct DockNode {
     enum class Kind { Tabs, Split };
     Kind kind = Kind::Tabs;
     DockNodeId id = 0;
-    /// Split: Horizontal lays the children side by side, Vertical stacks them.
+    /// Split: Horizontal lays the children side by side, from the side where the layout starts; Vertical
+    /// stacks them.
     Orientation orientation = Orientation::Horizontal;
     /// Split: the children and one weight per child (normalised: positive, summing to 1).
     std::vector<DockNode> children;
@@ -50,7 +55,8 @@ struct DockNode {
     std::string current;
 };
 
-/// A floating area: its tree and rect in main-window layout units. osWindow and desktopPos: an
+/// A floating area: its tree and rect in main-window layout units, a real place in either layout
+/// direction. osWindow and desktopPos: an
 /// OS-window float and its desktop position, kept through parse, serialise and operations.
 struct DockFloatState {
     DockNode root;

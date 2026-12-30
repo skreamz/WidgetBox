@@ -151,7 +151,7 @@ Only a touch pan, and a fling that reaches an edge, overscroll, and only along a
 - **Release.** Lifting on an overscrolled axis springs back from rest: no fling. The spring is critically damped on the fling's timer, `o(t) = (o0 + (v0 + w * o0) * t) * e^(-w * t)` with `w = kOverscrollSpring = 12` per second. A fling that reaches an edge hands its remaining velocity to the spring (from `o0 = 0`), so the bounce does not fight the fling. It ends when `|o| < kOverscrollRest` (0.5) and the speed is below the fling stop speed.
 - **A touch during the bounce catches it.** `flinging()` is true while the spring runs, so a Down stops it and the tap clicks nothing, like a tap on a fling. A new pan continues from the current offset with no jump. `stopFling()` snaps the overscroll to 0.
 - **Bounce** moves the children by the overscroll (so hit-testing follows). **Stretch** is paint only: it scales the children along the axis about the pulled edge by `1 + kStretchRatio * |o| / d` (`kStretchRatio = 0.25`), through the protected `Widget::childrenPaintTransform()`. **Hit-testing ignores the stretch**; the finger that pulls is captured anyway.
-- Subclasses that place their content (`ItemView`, `GridView`, `TextEdit`) use `placementOffset()`, which includes the bounce.
+- Subclasses that place their content (`ItemView`, `GridView`, `TextEdit`) go by `placementOffset()`, which includes the bounce. `contentBox()` is where the content stands with it, from the right in a right-to-left layout.
 
 ## 8. Haptics
 

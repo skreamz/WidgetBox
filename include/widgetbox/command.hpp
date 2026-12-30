@@ -31,12 +31,15 @@ struct UndoBindingAccess;
 }
 
 /// An image for a command (menus, toolbars). A monochrome icon is drawn tinted with the
-/// widget's foreground colour; otherwise it is drawn as is.
+/// widget's foreground colour; otherwise it is drawn as is. A picture looks the same in both layout
+/// directions, unless `mirrored` is set.
 struct Icon {
     TextureId texture{TextureId::Invalid};
     Size size{16, 16};
     Rect uv{0, 0, 1, 1};
     bool monochrome = true;
+    /// Turned round left to right in a right-to-left layout: for a picture that points, such as "back".
+    bool mirrored = false;
     friend bool operator==(const Icon&, const Icon&) = default;
 };
 

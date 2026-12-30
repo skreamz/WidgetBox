@@ -213,7 +213,7 @@ void TextEdit::Impl::paintDecorations(Painter& p, std::span<const ShownLayer> sh
                         const float left = std::max(b.x, view.x - 2 * kHalf);
                         const float right = std::min(b.x + b.w, view.x + view.w + 2 * kHalf);
                         if (!(left < right)) break;
-                        const double along = double{left} - double{origin().x};
+                        const double along = double{left} - double{rowX(L, sub)};
                         const double first = std::floor(along / kHalf), lead = along / kHalf - first;
                         const bool even = std::fmod(first, 2.0) == 0;
                         const auto peak = [&](std::size_t k) { return (k % 2 == 0) == even ? low : high; };
@@ -390,8 +390,12 @@ std::optional<TooltipSpot> TextEdit::tooltipAt(Vec2 w) const {
     const float y = o.y + static_cast<float>(static_cast<double>(row) * lh);
     // The cluster under the point: the nearest stop's, or the one before it (or the line's end).
     std::vector<Rect> rects;
-    const std::size_t nearest = L.mixed() ? Impl::clusterAtX(L, sub32, w.x - o.x).value_or(Impl::lineLength(L))
-                                          : Impl::stopAtX(L, sub32, w.x - o.x);
+    const float at = w.x - d.rowX(L, sub32);
+    // Beside a row that stands at the right is its line's end.
+    const bool beside = d.self.fromRight() && at < 0;
+    const std::size_t nearest = L.mixed() ? Impl::clusterAtX(L, sub32, at).value_or(Impl::lineLength(L))
+                                : beside  ? Impl::lineLength(L)
+                                          : Impl::stopAtX(L, sub32, at);
     std::optional<std::size_t> hit;
     Rect anchor;
     for (const std::optional<std::size_t> col : {std::optional<std::size_t>(nearest), Impl::prevStop(L, nearest)}) {

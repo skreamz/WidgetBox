@@ -13,8 +13,10 @@
 #include "access_tree_builder.hpp"
 #include "animation_detail.hpp"
 #include "layout_detail.hpp"
+#include "mirror.hpp"
 #include "overlay.hpp"
 #include "popup_focus.hpp"
+#include "source_walk.hpp"
 #include "tree_detail.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
@@ -51,7 +53,7 @@ public:
             if (!c->visible()) continue;
             auto* p = dynamic_cast<Popup*>(c.get());
             if (p && (p->open_ || p->anchor_)) p->place(bounds());
-            else arrangeCanvasChild(*c, bounds());
+            else arrangeCanvasChild(*c, bounds(), false);
         }
     }
 };
@@ -128,7 +130,7 @@ protected:
     }
     void paintContent(Painter& p) override {
         if (childMode_) return;
-        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground,
+        paintText(p, *this, text_, paddedBox(*this, style().padding), style().foreground,
                   multiLineOptions(style(), options(wrapWidth_)), Align::Start, bounds());
     }
 
@@ -235,6 +237,12 @@ Popup& Popup::moveNear(Rect windowRect) {
     return *this;
 }
 
+void Popup::movePoint(Vec2 windowPoint) {
+    if (!isOpen() || !point_ || *point_ == windowPoint) return;
+    point_ = windowPoint;
+    invalidateLayout();
+}
+
 Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, std::optional<Rect> rect) {
     Window* win = window();
     // During teardown (destroyed handlers) the popup stays closed, and nothing here may throw.
@@ -252,6 +260,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     const bool wasOpen = open_;
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
+        win->popupAnchorChanged(*this);
         anchorGone_ = anchor.destroyed.connect([this, gone = &anchor] {
             close();
             // A `closed` handler may have re-opened against another anchor: keep that one.
@@ -388,15 +397,26 @@ void Popup::place(Rect area) {
         return;
     }
     // The anchor's drawn box (its bounds through its render transforms): popups are not its
-    // children, so they are not transformed with it.
-    const Rect a = nearRect_ ? *nearRect_ : anchor_->mapRectToWindow(anchor_->bounds());
+    // children, so they are not transformed with it. The place is worked out left to right: for an
+    // anchor laid out right to left everything is reflected in the overlay, and the result back.
+    const bool turn = detail::rtl(*anchor_);
+    const Rect a =
+        detail::mirrorIf(turn, area, nearRect_ ? *nearRect_ : anchor_->mapRectToWindow(anchor_->bounds()));
     std::optional<float> fixedWidth;
     if (matchAnchorWidth_) fixedWidth = a.w;
     Size size = detail::preferredSize(*this, {area.w, area.h}, fixedWidth);
 
     // Main axis: the direction the popup opens in. Cross axis: along the anchor's edge.
     const bool vertical = placement_ == Placement::Below || placement_ == Placement::Above;
-    bool forward = placement_ == Placement::Below || placement_ == Placement::Right;
+    bool forward = false;
+    switch (placement_) {
+    case Placement::Below:
+    case Placement::End: forward = true; break;
+    case Placement::Above:
+    case Placement::Start: break;
+    case Placement::Right: forward = !turn; break;
+    case Placement::Left: forward = turn; break;
+    }
     const float aMain = vertical ? a.y : a.x, aMainLen = vertical ? a.h : a.w;
     const float aCross = vertical ? a.x : a.y, aCrossLen = vertical ? a.w : a.h;
     const float areaMain = vertical ? area.y : area.x, areaMainLen = vertical ? area.h : area.w;
@@ -421,7 +441,9 @@ void Popup::place(Rect area) {
     else if (align_ == Align::End) crossPos = aCross + aCrossLen - crossLen;
     crossPos = std::clamp(crossPos, areaCross, std::max(areaCross, areaCross + areaCrossLen - crossLen));
 
-    arrange(vertical ? Rect{crossPos, mainPos, crossLen, mainLen} : Rect{mainPos, crossPos, mainLen, crossLen});
+    arrange(detail::mirrorIf(turn, area,
+                             vertical ? Rect{crossPos, mainPos, crossLen, mainLen}
+                                      : Rect{mainPos, crossPos, mainLen, crossLen}));
 }
 
 void Popup::placeAtPoint(Rect area) {
@@ -436,9 +458,11 @@ void Popup::placeAtPoint(Rect area) {
         pos = std::clamp(pos, lo, std::max(lo, lo + len - extent));
         return std::pair{pos, extent};
     };
-    const auto [x, w] = axis(point_->x, size.w, area.x, area.w);
+    // Left to right, as in place().
+    const bool turn = detail::rtl(*anchor_);
+    const auto [x, w] = axis(detail::mirrorIf(turn, area, {point_->x, 0, 0, 0}).x, size.w, area.x, area.w);
     const auto [y, h] = axis(point_->y, size.h, area.y, area.h);
-    arrange({x, y, w, h});
+    arrange(detail::mirrorIf(turn, area, {x, y, w, h}));
 }
 
 // Window's tooltip.
@@ -826,14 +850,11 @@ Popup* detail::popupHoldingFocus(const Widget& editor) {
     const Window* w = editor.window();
     if (!w) return nullptr;
     Popup* nearest = nullptr;
-    for (Widget* x = w->focusedWidget(); x;) {
-        if (x == &editor) return nearest;
-        if (auto* p = dynamic_cast<Popup*>(x); p && p->isOpen()) {
-            nearest = p;
-            x = p->anchor();
-        } else {
-            x = x->parent();
-        }
+    const Widget* focused = w->focusedWidget();
+    if (!focused) return nullptr;
+    for (SourceWalk x(*focused, SourceWalk::By::Theme); x.at(); x.next()) {
+        if (x.at() == &editor) return nearest;
+        if (auto* p = dynamic_cast<const Popup*>(x.at()); p && p->isOpen()) nearest = const_cast<Popup*>(p);
     }
     return nullptr;
 }
@@ -895,12 +916,30 @@ bool Window::refusesPopup(const Widget& w) const {
 // Ignores scoped themes (theme() would stop at one), so a loop is refused even while a scoped
 // theme would hide it.
 bool Window::themeChainReaches(const Widget& from, const Widget& target) {
-    for (const Widget* w = &from; w;) {
-        if (w == &target) return true;
-        const Widget* source = w->themeSource();
-        w = source ? source : w->parent_;
-    }
+    for (detail::SourceWalk w(from, detail::SourceWalk::By::Theme); w.at(); w.next())
+        if (w.at() == &target) return true;
     return false;
+}
+
+void Window::invalidatePopupsOf(const Widget& w) {
+    const auto reaches = [&w](const Widget& from) {
+        for (detail::SourceWalk x(from, detail::SourceWalk::By::Direction); x.at(); x.next())
+            if (x.at() == &w) return true;
+        return false;
+    };
+    const auto visit = [&reaches](const auto& self, Widget& x) -> void {
+        if (x.directionSource() && reaches(x)) {
+            x.invalidateLayoutTree();
+            return;
+        }
+        for (const auto& c : x.children_) self(self, *c);
+    };
+    visit(visit, *rootPtr_);
+    visit(visit, *overlayPtr_);
+}
+
+void Window::popupAnchorChanged(Popup& p) {
+    if (ctx_->layoutDirectionUsed_) p.invalidateLayoutTree();
 }
 
 }  // namespace wb

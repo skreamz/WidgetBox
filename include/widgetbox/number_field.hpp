@@ -45,14 +45,15 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// integer field) is how many decimals the text shows, trailing zeros trimmed (values of 1e15 and
 /// more show as m.mmmmme+N). setValue, setRange, setStep, setInteger and setDecimals emit nothing.
 ///
-/// Text: the formatted value, and a prefix (setPrefix, e.g. "X") drawn inside the field on the
-/// left in the part "prefix" (built-in: textMuted, 6 to its right), in room the text box leaves
-/// for it (TextField::reservedInsets). While mixed (setMixed(true): several objects with
-/// different values, for multi-object editing) the text is empty and the placeholder is an em
-/// dash (U+2014); setValue clears mixed. With a finite minimum and maximum (as set: an integer
-/// field's +-2^53 does not count), the part "fill" (built-in: the theme's primary at alpha 0x33)
-/// fills the value's fraction of the text box under the text (Blender's slider look); nothing
-/// while mixed.
+/// Text: the formatted value, and a prefix (setPrefix, e.g. "X") drawn inside the field where the
+/// layout starts, in the part "prefix" (built-in: textMuted, 6 between it and the number), in room
+/// the text box leaves for it (TextField::reservedInsets). While mixed (setMixed(true): several
+/// objects with different values, for multi-object editing) the text is empty and the placeholder
+/// is an em dash (U+2014); setValue clears mixed. With a finite minimum and maximum (as set: an
+/// integer field's +-2^53 does not count), the part "fill" (built-in: the theme's primary at alpha
+/// 0x33) fills the value's fraction of the text box under the text, from the side where the layout
+/// starts (Blender's slider look); nothing while mixed. The number itself always reads left to
+/// right.
 ///
 /// Edit sessions: every gesture is reported as editBegun, any number of valueChanged, then
 /// editEnded(committed), so an inspector makes one undo entry of it. Every signal is emitted after
@@ -156,7 +157,8 @@ public:
     /// Value change per layout unit of a scrub (0, the default: the rule in the class comment).
     NumberField& setDragSpeed(double s);
     double dragSpeed() const { return dragSpeed_; }
-    /// A short text drawn inside the field on the left (see Text in the class description).
+    /// A short text drawn inside the field at its start: the left, or the right in a right-to-left layout
+    /// (see Text in the class description).
     ///@{
     NumberField& setPrefix(std::string p);
     const std::string& prefix() const { return prefix_; }

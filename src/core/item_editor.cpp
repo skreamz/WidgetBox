@@ -15,6 +15,7 @@
 #include <variant>
 
 #include "list_edit.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "popup_focus.hpp"
 #include "widget_text.hpp"
@@ -536,18 +537,18 @@ void ItemView::placeEditor() {
         return;
     }
     Rect row = itemRect(*index);
-    if (const auto span = editorSpan(edit_->column)) {
-        row.x += span->first;
-        row.w = span->second;
-    }
+    if (const auto span = editorSpan(edit_->column))
+        row = placed(row, {row.x + span->first, row.y, span->second, row.h});
     const Rect text = editorBox(*index, edit_->column);
-    const Insets pad = edit_->field->style().padding;
+    const Insets pad = detail::sided(edit_->field->style().padding, fromRight());
     const float x0 = std::max(row.x, text.x - positiveOr0(pad.left));
     const float x1 = std::min(row.x + row.w, text.x + text.w + positiveOr0(pad.right));
     const float line = edit_->field->measureCached({std::max(0.f, x1 - x0), row.h}).h;
     const float h = std::min(std::max(text.h, positiveOr0(line)), row.h);
     const float y = std::max(row.y, std::min(text.y + (text.h - h) * 0.5f, row.y + row.h - h));
-    edit_->field->arrangeCached({x0, y, std::max(0.f, x1 - x0), h});
+    // A cell with no room for a field gives it no width, at the side where its text starts.
+    const float x = fromRight() ? std::min(x0, x1) : x0;
+    edit_->field->arrangeCached({x, y, std::max(0.f, x1 - x0), h});
 }
 
 void ItemView::raiseEditor() {

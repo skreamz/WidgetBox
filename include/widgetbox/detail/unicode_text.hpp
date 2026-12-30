@@ -4,6 +4,7 @@
 // are in bytes and texts are shorter than 4 GiB.
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -42,6 +43,15 @@ bool isBidiControl(char32_t cp);
 /// that shows them. An invisible character without a level of its own gets that of the character before
 /// it. Time and memory are linear in the length.
 BidiParagraph resolveBidi(std::string_view paragraph, TextDirection base, bool obeyControls = true);
+
+/// Whether resolveBidi would make `paragraph` a right-to-left one (its base is 1). It stops at the first
+/// letter that decides and allocates nothing.
+bool readsRightToLeft(std::string_view paragraph, TextDirection base);
+
+/// The same for a paragraph that comes in pieces: whether its first letter that decides reads right to left,
+/// or nothing when `text` has none. `open` counts the isolates left open, whose letters do not count: 0 for
+/// the first piece, and passed on to the next.
+std::optional<bool> firstLetterRightToLeft(std::string_view text, std::size_t& open);
 
 /// The runs of [begin, end) as one line, left to right: rule L1 (trailing blanks go to the
 /// paragraph's end), then L2. `p` is resolveBidi's answer for `paragraph`. The time is linear in the

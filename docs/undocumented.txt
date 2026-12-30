@@ -1,6 +1,5 @@
 Member Accepted (variable) of class wb::Dialog is not documented.
 Member AccessTree(Context &ctx) (function) of class wb::AccessTree is not documented.
-Member Align (enumeration) of namespace wb is not documented.
 Member AnimationBuilder(AnimationBuilder &&o) noexcept (function) of class wb::AnimationBuilder is not documented.
 Member AnimationEnd (enumeration) of namespace wb is not documented.
 Member Array (typedef) of class wb::code::Json is not documented.
@@ -180,8 +179,6 @@ Member background (variable) of struct wb::StylePatch is not documented.
 Member background (variable) of struct wb::TextSpanStyle is not documented.
 Member background (variable) of struct wb::ThemeTokens::[struct].palette is not documented.
 Member backgroundMix (variable) of struct wb::StylePatch is not documented.
-Member bar() (function) of class wb::TabView is not documented.
-Member bar() const (function) of class wb::TabView is not documented.
 Member before (variable) of struct wb::TextChange is not documented.
 Member begin (variable) of struct wb::LineMatch is not documented.
 Member begin (variable) of struct wb::TextSpan is not documented.
@@ -501,7 +498,6 @@ Member fileSystem() const (function) of class wb::PropertyGrid is not documented
 Member files() const (function) of class wb::DragData is not documented.
 Member fill (variable) of struct wb::Animation is not documented.
 Member fill(AnimFill f) (function) of class wb::AnimationBuilder is not documented.
-Member fillFrom() const (function) of class wb::ValueBar is not documented.
 Member filter (variable) of struct wb::DrawCmd is not documented.
 Member filter (variable) of struct wb::NineSliceDraw is not documented.
 Member filter() const (function) of class wb::ComboBox is not documented.
@@ -752,7 +748,6 @@ Member kFlingMinSpeed (variable) of class wb::ScrollArea is not documented.
 Member kFlingSampleWindow (variable) of class wb::ScrollArea is not documented.
 Member kFlingStopSpeed (variable) of class wb::ScrollArea is not documented.
 Member kFlingTimeConstant (variable) of class wb::ScrollArea is not documented.
-Member kGrabOffset (variable) of class wb::DockFrame is not documented.
 Member kHitMarkerSeconds (variable) of class wb::Crosshair is not documented.
 Member kHoverSeconds (variable) of class wb::TextEdit is not documented.
 Member kIconSize (variable) of class wb::ItemView is not documented.

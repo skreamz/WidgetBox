@@ -43,9 +43,13 @@ enum class ReturnAction : std::uint8_t {
 /// A single-line text field (typeName "TextField"). It measures a content box kMinContentWidth
 /// wide and one line high, plus the padding. The text is UTF-8. The caret and the selection anchor
 /// are byte offsets, always on a caret stop from FontProvider::caretStops (a code-point boundary
-/// between clusters). The text scrolls horizontally to keep the caret inside the content box.
+/// between clusters). Text that fits the content box stands at the side setTextAlign says. Text that does
+/// not scrolls horizontally to keep the caret inside the box, also while the field has no focus. When the
+/// text or the box changes, what is shown keeps its distance from the paragraph's start (its right end
+/// when it reads right to left) as far as the caret allows. A placeholder that does not fit shows the start
+/// of its paragraph.
 ///
-/// Right-to-left text: the line is in reading order (setTextDirection), and stays at the box's left.
+/// Right-to-left text: the line is in reading order (setTextDirection), and stands where setTextAlign says.
 /// Offsets, Home, End, Backspace, Delete, undo and what a selection holds go by the order of the
 /// text; Left and Right go the way they point. Where the direction changes, one offset has two places
 /// on screen: the caret stands beside the character it crossed, was clicked beside or was typed after,
@@ -178,15 +182,24 @@ public:
     TextField& setPlaceholder(std::string text);
     const std::string& placeholder() const { return placeholder_; }
 
-    /// The direction the text reads in. Auto, the default, takes it from the text's first letter that
-    /// has one. LeftToRight suits a file path or a code, whatever letters it holds (a NumberField and
-    /// a DateField's text start with it). It orders the words of the line, but does not move the line
-    /// in the box. The placeholder always follows its own letters. A password field reads left to
-    /// right whatever is set, so that its dots tell nothing of the text; the direction set is kept and
-    /// applies when password mode is off. Emits nothing.
+    /// The direction the text reads in. Auto, the default, takes it from the text's first letter that has
+    /// one. LeftToRight suits a file path or a code, whatever letters it holds (a NumberField and a
+    /// DateField's text start with it). It orders the words of the line, but does not move a line that fits
+    /// in the box: that is setTextAlign's. The placeholder always follows its own letters. A password field
+    /// reads left to right whatever is set, so that its dots tell nothing of the text; the direction set is
+    /// kept and applies when password mode is off. Emits nothing.
     TextField& setTextDirection(TextDirection d);
     /// The direction set by setTextDirection.
     TextDirection textDirection() const { return direction_; }
+
+    /// Aligns the text in the text box while it is narrower than that: Start (the default: the side where
+    /// the layout starts, whichever way the text reads), Center or End; Fill counts as Start. It moves the
+    /// placeholder, a password's dots and an input method's text too, and the caret of an empty field.
+    /// Text that ends at the box's right edge has the caret after its last letter drawn just inside that
+    /// edge. Emits nothing.
+    TextField& setTextAlign(Align a);
+    /// The alignment as set by setTextAlign (Fill is kept as Fill).
+    Align textAlign() const { return textAlign_; }
 
     std::size_t caret() const { return caret_; }
     std::size_t anchor() const { return anchor_; }
@@ -337,10 +350,12 @@ protected:
     void focusChanged(bool gained) override;
     std::span<const std::string_view> styleParts() const override;
     /// Room kept inside the padding for a subclass's own drawing (default none): the text box is
-    /// bounds() inset by the padding, then by this. It must be cheap, run no user code and not
+    /// bounds() inset by the padding, then by this. `left` is, as the padding's, at the side where the
+    /// layout starts. It must be cheap, run no user code and not
     /// throw (measure, arrange, paint and hit-testing ask it).
     virtual Insets reservedInsets() const { return {}; }
-    /// The text box: bounds() inset by the padding and reservedInsets().
+    /// The text box: bounds() inset by the padding and reservedInsets(), reflected in a right-to-left
+    /// layout.
     Rect contentBox() const;
     /// For a subclass: a filter of its own (null, the default: none) that every code point a
     /// user edit inserts must pass as well as the app's setInputFilter, so the app's filter can
@@ -440,6 +455,23 @@ private:
     const std::vector<std::pair<float, float>>& selectedBoxes() const;
     std::size_t snapBack(std::size_t byte) const;
     std::size_t snapForward(std::size_t byte) const;
+    /// The side of the box a text that fits stands at, on screen: Start is the left.
+    Align sideOfText() const;
+    /// How far from the left of a box `boxWidth` wide a line `width` wide stands (0 when it does not fit).
+    float alignShift(float boxWidth, float width) const;
+    /// Where the 0 of the line shown is, from the left of `content` (contentBox()): the alignment and
+    /// the scroll.
+    float textShift(const Rect& content) const;
+    /// The room kept free for the caret after the line's right end. Text at the left has it; elsewhere the
+    /// line may end at the box's right edge, and a caret there is drawn over its last unit (insideRight).
+    float caretRoom() const;
+    /// `x` for a caret `width` wide in a box that ends at `right`, moved left where the line has no
+    /// caretRoom(). In any unit.
+    float insideRight(float x, float right, float width) const;
+    /// Whether the paragraph shown, the preedit included, starts at the line's right end.
+    bool paragraphFromRight() const;
+    /// The same as a window x. All that goes between a place on screen and one in the line goes by it.
+    float textX() const;
     /// The place nearest to window x.
     detail::CaretPlace placeAtX(float x) const;
     std::size_t wordLeft(std::size_t byte) const;
@@ -482,6 +514,9 @@ private:
     void replaceAllAsPaste(std::string_view text);
     /// Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
     void ensureVisible(float x);
+    /// ensureCaretVisible after typing. Letters that read against the paragraph push the line away from its
+    /// start, so the ones just typed are brought into view too.
+    void ensureTypedVisible();
     /// The touch selection, created at its first use.
     detail::TouchSelection& touchSelection();
     /// Hides the handles, the caret handle and the bar (no signal; a no-op before the first use).
@@ -537,7 +572,10 @@ private:
     std::size_t caret_ = 0, anchor_ = 0;
     bool caretAfter_ = true;  ///< the caret's side where the direction changes (detail::CaretPlace)
     mutable std::vector<std::pair<float, float>> boxes_;  ///< scratch, so that painting allocates nothing
-    float scrollX_ = 0;
+    float scroll_ = 0;              ///< how far the paragraph's start is out of the box
+    bool scrollFromRight_ = false;  ///< scroll_ is for a paragraph that starts at the right
+    float caretInBox_ = 0;          ///< the caret's x in the box after the last scroll
+    Align textAlign_ = Align::Start;
 
     std::vector<Snapshot> undo_, redo_;
     EditKind lastEdit_ = EditKind::Idle;
@@ -556,6 +594,7 @@ private:
         bool password = false;
         bool valid = false;
         bool mixed = false;  ///< the caret goes by places on screen (detail::isMixed)
+        bool fromRight = false;  ///< the paragraph starts at the line's right end
         std::vector<CaretStop> stops;
     };
     mutable StopCache cache_;
@@ -579,6 +618,7 @@ private:
         bool password = false;
         bool valid = false;
         bool mixed = false;  ///< the caret goes by places on screen (detail::isMixed)
+        bool fromRight = false;  ///< the paragraph starts at the line's right end
         std::vector<CaretStop> stops;
     };
     mutable DisplayCache displayCache_;

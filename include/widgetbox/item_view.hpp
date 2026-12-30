@@ -48,7 +48,8 @@ struct ItemHeights;
 /// fitted in the top square of its content box and the text centred below). With content (ItemDelegate::create)
 /// it paints only its background and places the content in that box with arrangeCached. With
 /// cells (setCells: a table row's columns) it paints each text cell in its own box and places
-/// each cell widget there with arrangeCached, instead of the text and icon. The
+/// each cell widget there with arrangeCached, instead of the text and icon. All of this starts at
+/// the left, or in a right-to-left layout at the right, the padding's `left` there too. The
 /// view's current row draws its focus ring (style().focusRing, or its focusRingSkin) while the
 /// view has focus and its window shows focus (Window::focusVisible). The expander is part
 /// "branch"'s mark when it has one.
@@ -80,10 +81,10 @@ public:
     /// with the "branch" part's foreground at the view's branch rect (ItemView::branchRect).
     enum class Branch { Leaf, Collapsed, Expanded };
     Branch branch() const { return branch_; }
-    /// How the item lays out its text and icon, set by the view: Row (the icon, then the text,
-    /// left to right) or Tile (a grid's cell: the icon fitted, keeping its aspect, in the top
-    /// square of the content box, as wide as the cell less its padding, and the text centred
-    /// below it on one elided line).
+    /// How the item lays out its text and icon, set by the view: Row (the icon, then the text, from
+    /// the side where the layout starts) or Tile (a grid's cell: the icon fitted, keeping its
+    /// aspect, in the top square of the content box, as wide as the cell less its padding, and the
+    /// text centred below it on one elided line).
     enum class Layout { Row, Tile };
     Layout itemLayout() const { return itemLayout_; }
 
@@ -104,12 +105,12 @@ public:
     /// The delegate's widget (null without a delegate).
     Widget* content() const { return content_; }
 
-    /// One column of a row with cells (a table's). `x` is relative to the row's left edge and
-    /// `w` is the cell's width, in layout units; the cell's box is the row's height. A text cell
-    /// shows its icon and its text, elided and aligned by `align` inside the box less the row's
-    /// padding, clipped to the box. A cell with a widget (a child of the row, made by a column's
-    /// delegate) shows only the widget, arranged in that inner box; a widget destroyed by user
-    /// code leaves the cell empty.
+    /// One column of a row with cells (a table's). `x` counts from the row's left edge, or in a
+    /// right-to-left layout from its right edge to the cell's right edge, and `w` is the cell's
+    /// width, in layout units; the cell's box is the row's height. A text cell shows its icon
+    /// and its text, elided and aligned by `align` inside the box less the row's padding, clipped to
+    /// the box. A cell with a widget (a child of the row, made by a column's delegate) shows only
+    /// the widget, arranged in that inner box; a widget destroyed by user code leaves the cell empty.
     struct Cell {
         std::string text;
         std::optional<Icon> icon;
@@ -144,8 +145,17 @@ private:
     void swapCells(std::vector<Cell>& cells);
     /// The current row's ring: current, the view focused, focus visible, a visible ring style.
     bool ringShows() const;
-    /// The content box after the view's leading inset.
+    /// r, worked out left to right inside the row rect `row`, where it stands in the row's layout. All
+    /// that the row draws or places, and all that hits a part of it, goes through here, but for cells.
+    Rect placed(Rect row, Rect r) const;
+    /// The content box after the view's leading inset, and the same before it is reflected.
     Rect innerBox(Rect r) const;
+    Rect innerFromLeft(Rect r) const;
+    /// A tile's content box.
+    Rect tileBox(Rect r) const;
+    /// Whether the cells go from the right: as in the view, whose columns they are, also in a row with a
+    /// direction of its own.
+    bool cellsFromRight() const;
     /// Cell i's box in window units for the row rect r, and that box less the padding.
     Rect cellBox(Rect r, const Cell& c) const;
     Rect cellInner(Rect r, const Cell& c) const;
@@ -173,6 +183,7 @@ private:
     TextDirection direction_ = TextDirection::Auto;
     bool binding_ = false;  ///< ItemView::bindOne repaints for a changed direction
     bool current_ = false;
+    bool fromRight_ = false;  ///< laid out from right to left by the last arrange
     bool stale_ = false;  ///< bound, but its row changed: bind again
     bool keyDropped_ = false;  ///< shiftKeys dropped key_: the next itemsReordered parks a pinned item
     std::string text_;
@@ -203,6 +214,12 @@ private:
 /// icon() were filled from the model. Both are user code, run from the view's afterLayout() or
 /// event handlers, never from a layout pass. The item's tag belongs to the view (see ViewItem):
 /// tag the content, not the item.
+///
+/// Right to left the content gets the reflected box, past the padding and the indent at the right. A
+/// layout (a Row, a Column) or another widget of the library mirrors its own inside. A widget of the
+/// app's that paints or hit-tests parts itself works each part's rectangle out as for left to right
+/// and passes it once through Widget::mirrored(Rect), which leaves it alone left to right; one that
+/// does not is placed right and looks as it does left to right.
 struct ItemDelegate {
     std::function<Widget&(ViewItem& item)> create;
     std::function<void(ViewItem& item, Widget& content)> bind;
@@ -337,12 +354,13 @@ enum class RowSizing : std::uint8_t {
 ///   consumed whenever the view has rows. Space selects the current row, Primary+Space toggles it
 ///   (Multi), Primary+A selects every row (Multi). Enter and gamepad A emit activated for the
 ///   current row. The Menu key and Shift+F10 open the context menu at the current row's bottom-left
-///   (clamped into the viewport); with no current row the view declines them (the window opens the
-///   menu below the view). Letters and digits without Ctrl, Alt or Super are type-ahead: keys typed
-///   within kTypeAheadSeconds form a prefix and the next row (wrapping) whose column-0 text starts
-///   with it, ASCII case-insensitively, becomes current and selected; repeating one letter cycles
-///   through its matches (it reads the model's text per row: O(rows) per key at worst). Every
-///   keyboard move reveals the current row. Other keys go to ScrollArea.
+///   (bottom-right in a right-to-left layout, clamped into the viewport); with no current row the
+///   view declines them (the window opens the menu below the view). Letters and digits without Ctrl,
+///   Alt or Super are type-ahead: keys typed within kTypeAheadSeconds form a prefix and the next row
+///   (wrapping) whose column-0 text starts with it, ASCII case-insensitively, becomes current and
+///   selected; repeating one letter cycles through its matches (it reads the model's text per row:
+///   O(rows) per key at worst). Every keyboard move reveals the current row. Other keys go to
+///   ScrollArea.
 /// - Model changes: list keys (keysShiftWithRows) shift with inserts and removes, as do the
 ///   current row and the anchor; removed keys leave the selection (stable keys: the removed rows'
 ///   keys a subclass passes). A removed current row moves to the row now at its index, else the
@@ -719,9 +737,10 @@ protected:
     /// tall enough for a line, within the row. Runs no user code (asked during layout). Default:
     /// the row's text, without its icon and indent (a tile's caption).
     virtual Rect editorBox(std::size_t index, std::size_t column) const;
-    /// Where a column's cells are in a row: their x from the row's left edge and their width. The
-    /// editor stays inside, and an edit that starts scrolls the cell into view sideways too. None
-    /// (the default): the whole row. Runs no user code (asked during layout).
+    /// Where a column's cells are in a row: their x from the edge where the row starts (the left, or
+    /// right to left the right) and their width. The editor stays inside, and an edit that starts
+    /// scrolls the cell into view sideways too. None (the default): the whole row. Runs no user code
+    /// (asked during layout).
     virtual std::optional<std::pair<float, float>> editorSpan(std::size_t /*column*/) const { return std::nullopt; }
     /// The cell Tab goes to from this one (Shift+Tab: backwards), none past the last. Asked before
     /// the commit; the view keeps the key on its row through it. Default: the next row, in view
@@ -778,10 +797,11 @@ protected:
     static void showCells(ViewItem& item, std::vector<ViewItem::Cell>& cells) { item.swapCells(cells); }
     /// The nesting depth of a row (a tree's; 0 by default). Runs no user code.
     virtual std::size_t depthAt(std::size_t /*index*/) const { return 0; }
-    /// The space before a row's content inside its padding (a tree's indent; 0 by default).
+    /// The space before a row's content inside its padding, at the side where the row starts (a tree's
+    /// indent; 0 by default).
     virtual float leadingInset(const ViewItem& /*item*/) const { return 0; }
-    /// Where a row's expander is drawn, in window units (a tree's; empty by default). Runs no
-    /// user code.
+    /// Where a row's expander is drawn and pressed, in window units (a tree's; empty by default). An
+    /// override works it out left to right and gives it through placedInRow. Runs no user code.
     virtual Rect branchRect(const ViewItem& /*item*/) const { return {}; }
     /// Sets a row's expander (repaints on a change).
     static void setItemBranch(ViewItem& item, ViewItem::Branch b);
@@ -939,8 +959,14 @@ protected:
     /// The content height that shows `rows` rows (setVisibleRows, rows > 0) for a content width,
     /// after a measure (it reads the cached row height). Default rows * rowHeight().
     virtual float visibleRowsExtent(float rows, float width) const;
-    /// A row's rect in the content box (default: a full-width row).
+    /// A row's rect in the content box (default: a full-width row), worked out left to right in every
+    /// layout: the view reflects it in the content box (placedItem) for a right-to-left one.
     virtual Rect itemBox(std::size_t index, Rect contentBox) const;
+    /// r, worked out left to right inside `box` (the content box, a row), where it stands in this view's
+    /// layout, as of the last arrange. An override of dropPlaceAt gives its lines through it.
+    Rect placed(Rect box, Rect r) const;
+    /// The same for a part of an item, inside its bounds.
+    static Rect placedInRow(const ViewItem& item, Rect r);
     /// The rows that meet the viewport, half-open, before the overscan.
     virtual std::pair<std::size_t, std::size_t> visibleRange(Rect contentBox, Rect viewport) const;
 
@@ -1111,6 +1137,9 @@ private:
     bool pinned(const ViewItem& item) const;
     /// The content box at the current offset, as of the last layout.
     Rect contentBoxNow() const;
+    /// Where item `index` stands for a content box: itemBox, reflected in a right-to-left layout.
+    /// Everything that places an item or finds one goes through here.
+    Rect placedItem(std::size_t index, Rect contentBox) const;
     /// The rows to materialise: visibleRange plus the overscan, clamped to count().
     std::pair<std::size_t, std::size_t> wantedRange(Rect contentBox) const;
     /// The rows bound by the last layout (range_), clamped to count().
@@ -1512,7 +1541,8 @@ private:
         std::uint64_t gen = 0;        ///< gen_ at the last arrange that placed it
     };
     std::optional<Reveal> reveal_;
-    /// The box to reveal, in a content box: the row's or, for an edit, its cell's.
+    /// The box to reveal, in a content box: the row's or, for an edit, its cell's. In x as itemBox, not
+    /// reflected.
     Rect revealBox(const Reveal& rv, Rect contentBox) const;
     /// From arrange, in a view that knows its rows' heights: puts the reveal's row in its place, or
     /// bends the animation under way there. False without one that can be carried out.

@@ -18,8 +18,10 @@ namespace wb {
 /// @{
 
 /// The side a ScreenTransition::Kind::Slide brings a pushed screen in from (a popped screen
-/// slides out towards the same side). Right is the default.
-enum class SlideFrom : std::uint8_t { Right, Left, Top, Bottom };
+/// slides out towards the same side). Start and End follow the stack's layout direction
+/// (Widget::layoutDirection): End, the default, is the right side, and the left one right to left.
+/// Right and Left are the screen's own sides in both.
+enum class SlideFrom : std::uint8_t { Right, Left, Top, Bottom, Start, End };
 
 /// How ScreenStack moves between screens.
 /// - Theme plays only the screens' own appear and disappear triggers (Style::triggers): the
@@ -37,8 +39,8 @@ struct ScreenTransition {
     enum class Kind : std::uint8_t { Theme, Fade, Slide } kind = Kind::Theme;
     float seconds = 0.25f;
     Easing ease = Ease::OutCubic;
-    /// Slide only: the side a pushed screen comes in from (default Right).
-    SlideFrom from = SlideFrom::Right;
+    /// Slide only: the side a pushed screen comes in from (default End).
+    SlideFrom from = SlideFrom::End;
 };
 
 /// How one screen sits on a ScreenStack (pushWith, push(Widget&, ScreenOptions), replace).
@@ -99,7 +101,8 @@ struct ScreenOptions {
 /// one removed) when its animation ends, its transform and opacity reset. A push or pop during a
 /// transition finishes the running one first, synchronously, as does a replace. A push or
 /// replace plays the new screen's ScreenOptions::enter, a pop or popTo the leaving top's
-/// ScreenOptions::exit, each else the stack's transition().
+/// ScreenOptions::exit, each else the stack's transition(). A Slide under way when the stack's layout
+/// direction changes ends at once.
 ///
 /// Screens are children of the stack. A child that is not on the stack is laid out and painted
 /// as the stack's other children are (it fills the stack while visible); keep such children
@@ -226,6 +229,8 @@ private:
         /// shown until the transition ends.
         bool exitingCovers = true;
         std::size_t exitingIndex = 0;
+        bool slides = false;     ///< a Slide
+        bool fromRight = false;  ///< the stack was laid out right to left when it began
     };
 
     void pushScreen(Widget& screen, bool owned, ScreenOptions options);

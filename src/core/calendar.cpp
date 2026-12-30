@@ -13,6 +13,7 @@
 
 #include "access_format.hpp"
 #include "date_names.hpp"
+#include "mirror.hpp"
 #include "named_button.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -55,8 +56,8 @@ void titleInto(std::string& out, const Strings& strings, int year, int month) {
                                 {{"month", detail::monthName(dateNames(), month, false)}, {"year", number.text()}});
 }
 
-// The previous or next month button: a chevron, flat (typeName "CalendarButton"), that leaves
-// focus where it is when clicked.
+// The previous or next month button: a chevron pointing out of the header, flat (typeName "CalendarButton"),
+// that leaves focus where it is when clicked.
 class CalendarButton final : public detail::NamedButton {
 public:
     explicit CalendarButton(bool next)
@@ -68,7 +69,7 @@ protected:
     bool focusOnPress() const override { return false; }
     void paintContent(Painter& p) override {
         const Vec2 c = bounds().center();
-        const float dx = next_ ? kChevron * 0.5f : -kChevron * 0.5f;
+        const float dx = next_ != detail::rtl(*this) ? kChevron * 0.5f : -kChevron * 0.5f;
         const Vec2 pts[] = {{c.x - dx, c.y - kChevron}, {c.x + dx, c.y}, {c.x - dx, c.y + kChevron}};
         p.strokePolyline(pts, kStroke, style().foreground);
     }
@@ -217,15 +218,19 @@ void Calendar::arrange(Rect r) {
     const Metrics m = metrics();
     headerH_ = m.header;
     weekdayH_ = m.weekday;
+    if (fromRight_ != detail::rtl(*this)) {
+        fromRight_ = !fromRight_;
+        setHoverCell(-1);  // another day is under the pointer now: its next move tells
+    }
     const Rect h = headerRect();
     const float y = h.y + (h.h - kNavSize) * 0.5f;
-    prev_->arrange({h.x, y, kNavSize, kNavSize});
-    next_->arrange({h.x + std::max(0.f, h.w - kNavSize), y, kNavSize, kNavSize});
+    prev_->arrange(detail::mirrorIf(fromRight_, h, {h.x, y, kNavSize, kNavSize}));
+    next_->arrange(detail::mirrorIf(fromRight_, h, {h.x + std::max(0.f, h.w - kNavSize), y, kNavSize, kNavSize}));
 }
 
 Rect Calendar::headerRect() const {
     const Rect c = bounds().inset(style().padding);
-    return {c.x, c.y, positiveOr0(c.w), headerH_};
+    return detail::mirrorIf(fromRight_, bounds(), {c.x, c.y, positiveOr0(c.w), headerH_});
 }
 
 Rect Calendar::cellRect(int index) const {
@@ -234,7 +239,8 @@ Rect Calendar::cellRect(int index) const {
     const float top = c.y + headerH_ + weekdayH_;
     const float w = positiveOr0(c.w) / static_cast<float>(kColumns);
     const float h = positiveOr0(c.y + c.h - top) / static_cast<float>(kRows);
-    return {c.x + static_cast<float>(index % kColumns) * w, top + static_cast<float>(index / kColumns) * h, w, h};
+    return detail::mirrorIf(fromRight_, bounds(), {c.x + static_cast<float>(index % kColumns) * w,
+                                                   top + static_cast<float>(index / kColumns) * h, w, h});
 }
 
 std::optional<int> Calendar::cellAt(Vec2 point) const {
@@ -337,7 +343,7 @@ bool Calendar::handleEvent(const Event& e) {
     const bool shift = k->mods.shift;
     const int intoWeek = (date_.weekday() - firstWeekday() + kColumns) % kColumns;
     Date target = date_;
-    switch (k->key) {
+    switch (detail::sided(k->key, detail::rtl(*this))) {  // they go the way they point
     case Key::Left: target = date_.addDays(-1); break;
     case Key::Right: target = date_.addDays(1); break;
     case Key::Up: target = date_.addDays(-kColumns); break;
@@ -405,6 +411,7 @@ void Calendar::paintContent(Painter& p) {
     Rect title = hr.inset(hs.padding);
     title.x += kNavSize;
     title.w = positiveOr0(title.w - 2 * kNavSize);
+    title = detail::mirrorIf(fromRight_, hr, title);
     if (title.w > 0 && visMonth_ >= 1 && visMonth_ <= 12) {
         opts.maxWidth = title.w;
         std::string text;
@@ -414,15 +421,15 @@ void Calendar::paintContent(Painter& p) {
 
     // The weekday names, from the first weekday.
     const Style& ws = partStyle(1);
-    const Rect c0 = cellRect(0);
     const int first = firstWeekday();
     for (int col = 0; col < kColumns; ++col) {
-        const Rect wr{c0.x + static_cast<float>(col) * c0.w, hr.y + hr.h, c0.w, weekdayH_};
+        const Rect column = cellRect(col);
+        const Rect wr{column.x, hr.y + hr.h, column.w, weekdayH_};
         {
             detail::PartEffects fx(p, *this, 2, wr, ws);
             detail::paintSkinOrFill(p, *this, 2, wr, ws, ws.radius);
         }
-        const Rect in = wr.inset(ws.padding);
+        const Rect in = wr.inset(detail::sided(ws.padding, fromRight_));
         if (in.w <= 0) continue;
         opts.maxWidth = in.w;
         detail::paintText(p, *this, ws, names.weekdaysShort[static_cast<std::size_t>((first + col) % kColumns)],
@@ -457,7 +464,8 @@ void Calendar::paintContent(Painter& p) {
             detail::paintSkinOrFill(p, *this, slot, box, s, s.radius);
             if (s.border.a > 0 && s.borderWidth > 0) p.strokeRoundedRect(box, s.radius, s.borderWidth, s.border);
         }
-        detail::paintText(p, *this, s, std::to_string(d->day), box.inset(s.padding), s.foreground, opts, Align::Center);
+        detail::paintText(p, *this, s, std::to_string(d->day), box.inset(detail::sided(s.padding, fromRight_)),
+                          s.foreground, opts, Align::Center);
         const FocusRing& fr = s.focusRing;
         if (ringCell == i && (fr.color.a > 0 || s.focusRingSkin) && fr.width > 0)
             detail::paintFocusRing(p, *this, slot, box, s.radius, s);

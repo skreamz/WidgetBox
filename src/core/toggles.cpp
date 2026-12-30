@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -73,9 +74,10 @@ Size Toggle::measure(Size) {
 
 void Toggle::paintContent(Painter& p) {
     const Rect content = bounds().inset(style().padding);
+    const bool mirror = rtl(*this);
     const std::size_t index = indicatorPart();
     const Style& part = partStyle(index);
-    const Rect box = indicatorBox(content);
+    const Rect box = mirrorIf(mirror, bounds(), indicatorBox(content));  // the mark in it keeps its shape
     {
         // The box, then its mark (the tick, dash or dot) over the whole indicator box.
         const auto slot = static_cast<PartSlot>(index + 1);
@@ -94,7 +96,8 @@ void Toggle::paintContent(Painter& p) {
     TextOptions opts;
     opts.maxWidth = std::max(0.f, content.x + content.w - x);
     opts.elide = true;
-    paintText(p, *this, text_, {x, content.y, opts.maxWidth, content.h}, style().foreground, opts);
+    paintText(p, *this, text_, mirrorIf(mirror, bounds(), {x, content.y, opts.maxWidth, content.h}),
+              style().foreground, opts);
 }
 
 }  // namespace detail
@@ -186,7 +189,8 @@ bool Radio::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down || k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
     int step = 0;
-    switch (k->key) {
+    // The parent placed the radios: in a right-to-left row the one before this stands at its right.
+    switch (detail::sided(k->key, parent() && detail::rtl(*parent()))) {
     case Key::Left: case Key::Up: step = -1; break;
     case Key::Right: case Key::Down: step = 1; break;
     default: return false;
@@ -243,7 +247,8 @@ Size Switch::measure(Size) {
 
 Rect Switch::trackRect() const {
     const Rect content = bounds().inset(style().padding);
-    return {content.x, content.y + (content.h - kTrackH) * 0.5f, kTrackW, kTrackH};
+    return detail::mirrorIf(detail::rtl(*this), bounds(),
+                            {content.x, content.y + (content.h - kTrackH) * 0.5f, kTrackW, kTrackH});
 }
 
 float Switch::slideProgress() const {
@@ -284,7 +289,8 @@ bool Switch::tick(float dt) {
 Rect Switch::thumbRect() const {
     const Rect track = trackRect();
     const float travel = kTrackW - 2 * kThumbInset - kThumb;
-    return {track.x + kThumbInset + travel * thumbAt(), track.y + kThumbInset, kThumb, kThumb};
+    return detail::mirrorIf(detail::rtl(*this), track,
+                            {track.x + kThumbInset + travel * thumbAt(), track.y + kThumbInset, kThumb, kThumb});
 }
 
 Rect Switch::inkBounds() const {
@@ -325,7 +331,7 @@ void Switch::paintContent(Painter& p) {
     TextOptions opts;
     opts.maxWidth = std::max(0.f, content.x + content.w - x);
     opts.elide = true;
-    detail::paintText(p, *this, text(), {x, content.y, opts.maxWidth, content.h}, style().foreground, opts);
+    detail::paintText(p, *this, text(), mirrored({x, content.y, opts.maxWidth, content.h}), style().foreground, opts);
 }
 
 void Checkbox::describeAccessibility(AccessInfo& out) const {

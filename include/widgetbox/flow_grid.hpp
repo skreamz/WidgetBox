@@ -10,10 +10,11 @@ namespace wb {
 /// @addtogroup layout
 /// @{
 
-/// A responsive grid of widgets: lays its visible children out left to right in rows of equal
-/// columns, as many columns as fit at minColumnWidth (clamped by setColumnLimits). With
-/// stretchColumns on, the columns widen to fill the width; off, they stay at the minimum width
-/// and contentAlign places the group across.
+/// A responsive grid of widgets: lays its visible children out in rows of equal columns, from the
+/// left (from the right in a right-to-left layout, where a margin's `left` is at the right too), as
+/// many columns as fit at minColumnWidth (clamped by setColumnLimits). With stretchColumns on, the
+/// columns widen to fill the width; off, they stay at the minimum width and contentAlign places the
+/// group across.
 ///
 /// A child's layout().gridColumnSpan is honoured, clamped to [1, columns()]; a child that does
 /// not fit the rest of its row starts the next one. A row is as tall as its tallest child
@@ -71,7 +72,7 @@ public:
 
     /// Where the group of columns sits across the width when not stretching: Start (the default),
     /// Center or End; Fill counts as Start. A centred or end-aligned group starts on a whole layout
-    /// unit; a group wider than the grid starts at its left edge.
+    /// unit; a group wider than the grid starts where the grid does.
     ///@{
     FlowGrid& setContentAlign(Align a);
     Align contentAlign() const { return contentAlign_; }

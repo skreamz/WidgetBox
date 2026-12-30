@@ -6,11 +6,13 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "caret_moves.hpp"
+#include "mirror.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/painter.hpp"
@@ -53,6 +55,7 @@ std::size_t lineOfQuad(const Rect& d, float lineH, std::size_t lines) {
 // allocates nothing (painting runs no user code that could re-enter it).
 struct LineScratch {
     std::vector<float> lo, hi, shifts;
+    std::vector<std::uint32_t> byte;  // of a glyph on each line
     GlyphRun run;
 };
 LineScratch& lineScratch() {
@@ -60,26 +63,137 @@ LineScratch& lineScratch() {
     return s;
 }
 
-// For a multi-line `run`: how far each line's quads move so that the line's extent (its leftmost
-// quad's left to its rightmost quad's right) sits at `f` (0.5 centre, 1 end) of `boxW`. A glyph
-// belongs to the line whose band (lineCount equal bands of size.h) holds its quad's centre, so
-// glyphs of one line that sit at different heights (descenders, marks) stay together. A line
-// with no quads moves by 0. The result is valid until the next call.
-std::span<const float> lineShifts(const GlyphRun& run, float boxW, float f) {
+constexpr float kEps = 1e-3f;  // a text this much wider than its box still fits
+
+// Which paragraphs of a text read right to left. It remembers the last one it was asked about, so asking
+// for each line in turn reads the text once.
+class ParagraphDirections {
+public:
+    ParagraphDirections(std::string_view text, const TextOptions& o) : text_(text), options_(o) {}
+    // The paragraph that holds byte `at`; a line break belongs to the one before it.
+    bool rightToLeft(std::size_t at) {
+        if (options_.singleRun || options_.direction != TextDirection::Auto)
+            return options_.direction == TextDirection::RightToLeft;
+        at = std::min(at, text_.size());
+        if (!known_ || at < begin_ || at > end_) {
+            const std::size_t before = at > 0 ? text_.rfind('\n', at - 1) : std::string_view::npos;
+            begin_ = before == std::string_view::npos ? 0 : before + 1;
+            end_ = std::min(text_.find('\n', at), text_.size());
+            rtl_ = readsRightToLeft(text_.substr(begin_, end_ - begin_), TextDirection::Auto);
+            known_ = true;
+        }
+        return rtl_;
+    }
+
+private:
+    std::string_view text_;
+    const TextOptions& options_;
+    std::size_t begin_ = 0, end_ = 0;
+    bool known_ = false, rtl_ = false;
+};
+
+// Where a text goes across in its box: `at` is the fraction of the free room before it, from the left of the
+// screen. One that `starts` (Align::Start and Fill) shows the start of its paragraph when it is cut.
+struct Across {
+    float at = 0;
+    bool starts = false;
+};
+
+// What the clip shows, from the box's left edge.
+struct Room {
+    float left = 0, right = 0;
+    float pixel = 0;
+
+    Room(Rect box, Rect clip, float scale)
+        : left(clip.x - box.x), right(clip.x + clip.w - box.x), pixel(scale > 0 ? 1 / scale : 0.0f) {}
+    // Whether the glyphs from `lo` to `hi` are cut at a side: by more than a pixel, as a glyph's quad is
+    // rounded to whole ones.
+    bool cuts(float lo, float hi) const { return lo < left - pixel || hi > right + pixel; }
+};
+
+// From where to where glyphs and pictures reach across. An advance is wider: it has the blank room of its glyph.
+struct Ink {
+    float lo = std::numeric_limits<float>::infinity(), hi = -std::numeric_limits<float>::infinity();
+
+    void add(std::span<const Rect> quads) {
+        for (const Rect& d : quads)
+            if (d.w > 0) add(d);
+    }
+    void add(const Rect& d) {
+        lo = std::min(lo, d.x);
+        hi = std::max(hi, d.x + d.w);
+    }
+};
+
+// The fraction of the free room before a line of text that shows the start of its paragraph.
+float startFraction(bool rightToLeft) { return rightToLeft ? 1.0f : 0.0f; }
+
+// The fraction for the one line of `run`, which is `text` shaped with `o`. The glyphs are looked at only when
+// the advance is too wide and the text reads against the side it stands at.
+float lineFraction(const GlyphRun& run, std::string_view text, const TextOptions& o, float boxW, const Room& room,
+                   Across across) {
+    if (!across.starts || !(run.size.w > boxW + kEps)) return across.at;
+    const float start = startFraction(ParagraphDirections(text, o).rightToLeft(0));
+    if (start == across.at) return across.at;
+    Ink ink;
+    ink.add(run.dst);
+    const float x = (boxW - run.size.w) * across.at;
+    return room.cuts(x + ink.lo, x + ink.hi) ? start : across.at;
+}
+
+// How the lines of a run of several move, and the room that they take in the box and beside it.
+struct LinePlaces {
+    std::span<const float> shifts;         // empty: no line moves
+    bool cut = false;                      // a line shows its paragraph's start and not its alignment
+    bool atLeft = false, atRight = false;  // a line wider than the box stands at this side of it
+    float left = 0, right = 0;
+};
+
+// For a multi-line `run` of `text`: how far each line's quads move so that the line's extent (its leftmost
+// quad's left to its rightmost quad's right) sits at `across` (0.5 centre, 1 end) of `boxW`. At 0 a line stays
+// where the run has it. With `keepStart` a line that `room` would cut shows its paragraph's start. A glyph
+// belongs to the line whose band (lineCount equal bands of size.h) holds its quad's centre, so glyphs of one
+// line that sit at different heights (descenders, marks) stay together. A line with no quads moves by 0. The
+// shifts are valid until the next call.
+LinePlaces placeLines(const GlyphRun& run, std::string_view text, const TextOptions& o, float boxW,
+                      const Room& room, float across, bool keepStart) {
+    LinePlaces places;
     const std::size_t lines = static_cast<std::size_t>(run.lineCount);
     const float lineH = run.size.h / static_cast<float>(run.lineCount);
-    auto& [lo, hi, out, unused] = lineScratch();
+    auto& [lo, hi, out, byte, unused] = lineScratch();
     lo.assign(lines, std::numeric_limits<float>::infinity());
     hi.assign(lines, -std::numeric_limits<float>::infinity());
-    for (const Rect& d : run.dst) {
+    byte.assign(lines, 0);
+    for (std::size_t i = 0; i < run.dst.size(); ++i) {
+        const Rect& d = run.dst[i];
         const std::size_t li = lineOfQuad(d, lineH, lines);
+        if (i < run.clusters.size()) byte[li] = run.clusters[i];
         lo[li] = std::min(lo[li], d.x);
         hi[li] = std::max(hi[li], d.x + d.w);
     }
     out.assign(lines, 0.0f);
-    for (std::size_t li = 0; li < lines; ++li)
-        if (lo[li] <= hi[li]) out[li] = (boxW - (hi[li] - lo[li])) * f - lo[li];
-    return out;
+    ParagraphDirections directions(text, o);
+    bool moves = false;
+    for (std::size_t li = 0; li < lines; ++li) {
+        if (!(lo[li] <= hi[li])) continue;
+        const float width = hi[li] - lo[li];
+        const auto shiftAt = [&](float f) { return f > 0 ? (boxW - width) * f - lo[li] : 0.0f; };
+        float at = across;
+        if (keepStart && hi[li] > boxW + kEps) {
+            const float start = startFraction(directions.rightToLeft(byte[li]));
+            if (start != at && room.cuts(lo[li] + shiftAt(at), hi[li] + shiftAt(at))) {
+                at = start;
+                places.cut = true;
+            }
+            (at > 0 ? places.atRight : places.atLeft) = true;
+        }
+        out[li] = shiftAt(at);
+        moves = moves || out[li] != 0;
+        places.left = std::min(places.left, lo[li] + out[li]);
+        places.right = std::max(places.right, hi[li] + out[li]);
+    }
+    if (moves) places.shifts = out;
+    return places;
 }
 
 // A copy of `run` (laid out as the run `shifts` came from: the same size and lineCount) with each
@@ -92,6 +206,17 @@ const GlyphRun& shifted(const GlyphRun& run, std::span<const float> shifts) {
     return out;
 }
 
+// As shifted, for rich text, whose lines (GlyphRun::lines) have heights of their own.
+const GlyphRun& richShifted(const GlyphRun& run, std::span<const float> shifts) {
+    if (shifts.empty()) return run;
+    GlyphRun& out = lineScratch().run;
+    out = run;
+    std::size_t i = 0;
+    for (std::size_t li = 0; li < std::min(shifts.size(), run.lines.size()); ++li)
+        for (; i < std::min<std::size_t>(run.lines[li].glyphEnd, out.dst.size()); ++i) out.dst[i].x += shifts[li];
+    return out;
+}
+
 bool outlineShows(const Style& s) { return s.textOutline && s.textOutline->width > 0 && s.textOutline->color.a > 0; }
 bool shadowShows(const Style& s) {
     return s.textShadow && s.textShadow->color.a > 0 && std::isfinite(s.textShadow->offset.x) &&
@@ -100,26 +225,42 @@ bool shadowShows(const Style& s) {
 
 // The fraction of the free room before the text.
 float alignFraction(Align a) { return a == Align::Center ? 0.5f : a == Align::End ? 1.0f : 0.0f; }
+// Where `a` puts a text in `w`: Start is at the right in a right-to-left layout.
+Across acrossIn(const Widget& w, Align a) {
+    const bool starts = a == Align::Start || a == Align::Fill;
+    return {alignFraction(sided(starts ? Align::Start : a, rtl(w))), starts};
+}
 
 // Shapes `shape` and draws it in `box` (an empty one at a point works too: the text then hangs off
-// it by the fractions), in `c` with the decorations of `deco`; clipped to `overflowClip`, if any,
-// when it is bigger than `box`. Returns the text's box.
-Rect paintShape(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, Color c, Rect box, float fx,
+// it by the fractions), in `c` with the decorations of `deco`. With an `overflowClip`, a text bigger than
+// `box` is clipped to it, and a line that starts and would be cut at a side shows the start of its paragraph.
+// Returns the text's box.
+Rect paintShape(Painter& p, Context& ctx, const Style& deco, const TextShape& shape, Color c, Rect box, Across across,
                 float fy, const Rect* overflowClip) {
     const std::shared_ptr<const GlyphRun> shaped =
         ctx.textCache().shape(ctx.fonts(), shape.text, shape.font, shape.size, p.scale(), shape.opts);
     const GlyphRun& run = *shaped;
-    const Rect placed{box.x + (box.w - run.size.w) * fx, box.y + (box.h - run.size.h) * fy, run.size.w, run.size.h};
+    const bool tooWide = overflowClip && run.size.w > box.w + kEps;
+    const bool several = run.lineCount > 1;
+    const bool keepStart = tooWide && across.starts;
+    const Room room(box, overflowClip ? *overflowClip : box, p.scale());
+    const float fx = keepStart && !several ? lineFraction(run, shape.text, shape.opts, box.w, room, across) : across.at;
+    const bool perLine = several && (fx > 0 || keepStart);
+    LinePlaces places;
+    if (perLine) places = placeLines(run, shape.text, shape.opts, box.w, room, fx, keepStart);
+    Rect placed{box.x + (box.w - run.size.w) * fx, box.y + (box.h - run.size.h) * fy, run.size.w, run.size.h};
+    if (places.cut && places.atLeft && places.atRight) {
+        placed.x = box.x + places.left;
+        placed.w = places.right - places.left;
+    } else if (places.cut) {
+        placed.x = places.atLeft ? box.x : box.x + box.w - run.size.w;
+    }
     if (shape.text.empty() || !drawsText(deco, c)) return placed;
-    const bool perLine = fx > 0 && run.lineCount > 1;
     // One line moves as a whole; several lines are aligned one by one, in a copy of the cached run.
     const Vec2 origin{perLine ? box.x : placed.x, placed.y};
-    constexpr float kEps = 1e-3f;
-    const bool clip = overflowClip && (run.size.w > box.w + kEps || run.size.h > box.h + kEps);
+    const bool clip = tooWide || (overflowClip && run.size.h > box.h + kEps);
     if (clip) p.pushClip(*overflowClip);
-    std::span<const float> shifts;
-    if (perLine) shifts = lineShifts(run, box.w, fx);
-    drawDecoratedRun(p, ctx, deco, shape, run, origin, c, shifts);
+    drawDecoratedRun(p, ctx, deco, shape, run, origin, c, places.shifts);
     if (clip) p.popClip();
     return placed;
 }
@@ -129,7 +270,7 @@ void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view 
     Context* ctx = w.context();
     if (!ctx || text.empty() || !drawsText(style, c)) return;
     paintShape(p, *ctx, style, {text, fontKeyOf(w, style), style.fontSize, styledOptions(style, o)}, c, box,
-               alignFraction(h), 0.5f, &overflowClip);
+               acrossIn(w, h), 0.5f, &overflowClip);
 }
 
 const Style& styleOf(const Widget& w, const TextSpec& spec) { return spec.style ? *spec.style : w.style(); }
@@ -158,7 +299,7 @@ Rect drawSpec(Painter& p, const Widget& w, std::string_view text, Rect box, cons
         return {};
     const Style& style = styleOf(w, spec);
     return paintShape(p, *ctx, style, shapeOf(w, text, spec, boxWidth), spec.color.value_or(style.foreground), box,
-                      alignFraction(spec.align), alignFraction(spec.verticalAlign), overflowClip);
+                      acrossIn(w, spec.align), alignFraction(spec.verticalAlign), overflowClip);
 }
 
 // The scale a widget's text is measured at: its window's, with no transform.
@@ -218,21 +359,72 @@ void drawDecoratedRun(Painter& p, Context& ctx, const Style& deco, const TextSha
 
 void drawDecoratedRuns(Painter& p, Context& ctx, const Style& deco, std::span<const TextRun> runs,
                        const TextOptions& opts, const GlyphRun& run, Vec2 origin, Color fill,
-                       std::vector<Color>& colorScratch) {
+                       std::vector<Color>& colorScratch, std::span<const float> shifts) {
     if (shadowShows(deco) || outlineShows(deco)) {
         TextCache& cache = ctx.textCache();
         FontProvider& fonts = ctx.fonts();
         const auto variant = [&](GlyphVariant v) { return cache.shapeRunsVariant(fonts, runs, p.scale(), opts, v); };
-        const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) { p.glyphRun(r, at, col); };
+        const auto draw = [&](const GlyphRun& r, Vec2 at, Color col) { p.glyphRun(richShifted(r, shifts), at, col); };
         drawShadowAndOutline(deco, run, origin, 1.0f, variant, draw);
     }
+    const GlyphRun& shown = richShifted(run, shifts);
     if (run.colors.size() == run.dst.size() && !run.colors.empty()) {
         colorScratch.resize(run.colors.size());
         for (std::size_t i = 0; i < run.colors.size(); ++i) colorScratch[i] = run.colors[i].value_or(fill);
-        p.glyphRun(run, origin, std::span<const Color>(colorScratch));
+        p.glyphRun(shown, origin, std::span<const Color>(colorScratch));
     } else if (fill.a > 0) {
-        p.glyphRun(run, origin, fill);
+        p.glyphRun(shown, origin, fill);
     }
+}
+
+namespace {
+
+// Whether the first paragraph of rich text reads right to left. It may go through several runs.
+bool firstParagraphRightToLeft(std::span<const TextRun> runs, const TextOptions& o) {
+    if (o.singleRun || o.direction != TextDirection::Auto) return o.direction == TextDirection::RightToLeft;
+    std::size_t isolates = 0;
+    for (const TextRun& r : runs) {
+        const std::size_t end = r.utf8.find('\n');
+        if (const auto rtl = firstLetterRightToLeft(r.utf8.substr(0, end), isolates)) return *rtl;
+        if (end != std::string_view::npos) break;
+    }
+    return false;
+}
+
+}  // namespace
+
+RichPlace placeRich(const Widget& w, const GlyphRun& run, std::span<const TextRun> runs, const TextOptions& o,
+                    Rect box, Rect clip, float scale, Align h, std::vector<float>& shifts) {
+    const Across across = acrossIn(w, h);
+    RichPlace place{(box.w - run.size.w) * across.at, {}};
+    if (!across.starts || !(run.size.w > box.w + kEps)) return place;
+    const Room room(box, clip, scale);
+    const auto cut = [&](const Ink& ink) { return room.cuts(place.x + ink.lo, place.x + ink.hi); };
+    if (run.lines.empty()) {
+        const float start = startFraction(firstParagraphRightToLeft(runs, o));
+        if (start == across.at) return place;
+        Ink ink;
+        ink.add(run.dst);
+        for (const InlineBox& b : run.inlineBoxes) ink.add(b.rect);
+        if (cut(ink)) place.x = (box.w - run.size.w) * start;
+        return place;
+    }
+    shifts.assign(run.lines.size(), 0.0f);
+    std::size_t first = 0;  // the line's first glyph
+    for (std::size_t li = 0; li < run.lines.size(); ++li) {
+        const RichLine& l = run.lines[li];
+        const std::size_t begin = std::exchange(first, std::clamp<std::size_t>(l.glyphEnd, first, run.dst.size()));
+        const float start = startFraction(l.rightToLeft);
+        if (start == across.at || !(l.width > box.w + kEps)) continue;
+        Ink ink;
+        ink.add(std::span<const Rect>(run.dst).subspan(begin, first - begin));
+        for (const InlineBox& b : run.inlineBoxes)
+            if (b.line == li) ink.add(b.rect);
+        if (!cut(ink)) continue;
+        shifts[li] = (box.w - l.width) * (start - across.at);
+        place.shifts = shifts;
+    }
+    return place;
 }
 
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
@@ -259,6 +451,11 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h, Rect overflowClip) {
     paintRun(p, w, w.style(), text, box, c, o, h, overflowClip);
+}
+
+void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
+               const TextOptions& o, Align h, Rect overflowClip) {
+    paintRun(p, w, font, text, box, c, o, h, overflowClip);
 }
 
 std::string singleLineText(std::string_view in) {
@@ -325,8 +522,14 @@ void paintMnemonicLine(Painter& p, const Widget& w, std::string_view text, std::
     if (!ctx) return;
     const Style& st = w.style();
     const FontKey font = fontKeyOf(w);
-    const auto [from, to] = characterEdges(ctx->fonts(), text, at, font, st.fontSize, p.scale(), styledOptions(st, {}));
-    const float left = std::max(from, 0.f), right = std::min(to, box.w);
+    const TextOptions o = styledOptions(st, {});
+    const auto [from, to] = characterEdges(ctx->fonts(), text, at, font, st.fontSize, p.scale(), o);
+    // Where paintText puts the text.
+    const std::shared_ptr<const GlyphRun> run =
+        ctx->textCache().shape(ctx->fonts(), text, font, st.fontSize, p.scale(), o);
+    const float f = lineFraction(*run, text, o, box.w, Room(box, box, p.scale()), acrossIn(w, Align::Start));
+    const float start = (box.w - run->size.w) * f;
+    const float left = std::max(from + start, 0.f), right = std::min(to + start, box.w);
     if (!(right > left)) return;
     const float top = box.y + (box.h - measureText(w, text, {}).h) * 0.5f;
     const float ascent = ctx->fonts().metricsFor(font, st.fontSize, p.scale()).ascent;

@@ -1556,3 +1556,86 @@ TEST_CASE("an element's custom actions are named in the app's language now") {
     REQUIRE(actions.size() == 1);
     CHECK(actions[0].name == "<Menu>");
 }
+
+TEST_CASE("a sideways swipe on an area laid out right to left goes the way that the finger does") {
+    namespace is = nd::ios_scroll;
+    for (const bool rtl : {false, true}) {
+        CAPTURE(rtl);
+        Rig f;
+        f.ctx.setLayoutDirection(rtl ? LayoutDirection::RightToLeft : LayoutDirection::LeftToRight);
+        // A strip that pages sideways inside an area that pages down.
+        auto& page = at(f.canvas.add<ScrollArea>(), 0, 0);
+        page.layout().preferred = Size{200, 150};
+        auto& strip = page.add<ScrollArea>();
+        strip.setDirections(true, false);
+        strip.layout().preferred = Size{200, 50};
+        auto& row = strip.add<Row>();
+        auto& first = row.add<Button>("first");
+        first.layout().preferred = Size{900, 40};
+        auto& below = page.add<Button>("below");
+        below.layout().preferred = Size{100, 900};
+        f.activate();
+        f.frame();
+        f.frame();
+        const auto bound = [&](AccessNodeId id) {
+            wb::detail::AccessBinding b;
+            b.bind(f.ctx, id);
+            return b;
+        };
+        const auto inStrip = bound(idOf(first)), inPage = bound(idOf(below));
+        const auto swipe = [&](const wb::detail::AccessBinding& on, int direction) {
+            const bool asked = nd::scrollElement(f.ctx, on, direction);
+            f.frame();
+            f.frame();
+            return asked;
+        };
+        const int onwards = rtl ? is::kRight : is::kLeft, back = rtl ? is::kLeft : is::kRight;
+        CHECK(swipe(inStrip, onwards));
+        const float x = strip.scrollOffset().x;
+        CHECK(x > 0);
+        CHECK(page.scrollOffset().y == 0);
+        CHECK(swipe(inStrip, back));
+        CHECK(strip.scrollOffset().x < x);
+        CHECK(swipe(inStrip, is::kNext));  // reading order in both
+        CHECK(strip.scrollOffset().x == x);
+        CHECK(swipe(inStrip, is::kPrevious));
+        // At its start the strip does not take the swipe back, and the area around it is one that pages
+        // down: there a swipe to the left goes on in both directions.
+        CHECK(strip.scrollOffset().x == 0);
+        CHECK(swipe(inStrip, is::kLeft));
+        CHECK((page.scrollOffset().y > 0) == rtl);
+        CHECK((strip.scrollOffset().x > 0) == !rtl);
+        CHECK(swipe(inPage, is::kRight) == rtl);
+        CHECK(swipe(inPage, is::kLeft));
+        CHECK(page.scrollOffset().y > 0);
+        CHECK(swipe(inPage, is::kRight));
+        CHECK(page.scrollOffset().y == 0);
+        CHECK(swipe(inPage, is::kDown));
+        CHECK(page.scrollOffset().y > 0);
+        CHECK(swipe(inPage, is::kUp));
+        CHECK_FALSE(swipe(inPage, 0));
+        CHECK_FALSE(swipe(inPage, 7));
+    }
+}
+
+TEST_CASE("a swipe on a row that is gone still scrolls its list") {
+    namespace is = nd::ios_scroll;
+    Rig f;
+    f.ctx.setLayoutDirection(LayoutDirection::RightToLeft);
+    std::vector<std::string> names;
+    for (int i = 0; i < 40; ++i) names.push_back("row " + std::to_string(i));
+    const auto model = std::make_shared<StringListModel>(names);
+    auto& list = at(f.canvas.add<ListView>(), 0, 0);
+    list.layout().preferred = Size{200, 60};
+    list.setModel(model);
+    f.activate();
+    f.frame();
+    f.frame();
+    wb::detail::AccessBinding row;
+    row.bind(f.ctx, {list.serial(), 2});
+    model->remove(1);
+    CHECK(nd::scrollElement(f.ctx, row, is::kLeft));  // it pages down
+    f.frame();
+    f.frame();
+    CHECK(list.scrollOffset().y > 0);
+}

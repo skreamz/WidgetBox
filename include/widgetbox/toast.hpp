@@ -30,7 +30,7 @@ struct ToastOptions {
     /// then closes the toast.
     std::string actionText{};
     std::function<void()> action{};
-    /// Whether the close part (an x, top right) shows and closes the toast.
+    /// Whether the close part (an x, at the top of the end side) shows and closes the toast.
     bool closable = true;
 };
 
@@ -43,17 +43,19 @@ struct ToastOptions {
 /// or a key-binding scope while the modal is up).
 ///
 /// Layout: the window's ToastPlacement (setToastPlacement) anchors the stack; by default it is
-/// the bottom-right corner with an inset of 16. Toasts are 360 wide (the inset area's width, by
-/// default the window's width minus 32, when narrower), 8 apart, at the left, centre or right of
+/// the bottom corner at the end side (the right one, and the left one right to left:
+/// Widget::layoutDirection) with an inset of 16. Toasts are 360 wide (the inset area's width, by
+/// default the window's width minus 32, when narrower), 8 apart, at the start, centre or end of
 /// the inset area. Anchored at the bottom they stack upward, newest at the bottom; at the top they
 /// stack downward, newest at the top; centred vertically they form one centred block, newest at
 /// its bottom. At most 4 show; the others wait, hidden, in order, and show as shown ones close or
 /// are removed (a toast the application hides keeps its place).
 ///
 /// Look: typeName "Toast", Role::Toast, tags "info" (the default), "success", "warning" and
-/// "error". The part "accent" is a 3-unit bar inside the left padding, full content height; the
-/// part "close" is an x, 16 square, at the top right inside the padding (drawn in its
-/// foreground), when closable. The text wraps between them. The parts are resolved with the
+/// "error". The part "accent" is a 3-unit bar inside the starting side's padding, full content
+/// height; the part "close" is an x, 16 square, at the top of the end side inside the padding (drawn
+/// in its foreground), when closable. The text wraps between them, before the action button. Right
+/// to left all of it is reflected in the toast, its padding too. The parts are resolved with the
 /// toast's own state, so `Toast::close:hover` applies while the toast itself is the hovered
 /// widget: over the x, and also over its text, accent and padding (not only over the x), but not
 /// while the pointer is over the action button (the button is then the hovered widget).
@@ -142,14 +144,15 @@ private:
 
 /// Where a window's toasts show: the stack's anchor on each axis and its inset in the window.
 struct ToastPlacement {
-    /// Start (left), Center or End (right) of the inset area. Fill counts as End.
+    /// Start, Center or End of the inset area: Start is its left side, and its right side in a
+    /// window laid out right to left. Fill counts as End.
     Align horizontal = Align::End;
     /// Start (top: toasts stack downward, newest at the top), Center (one centred block, newest
     /// at its bottom) or End (bottom: toasts stack upward, newest at the bottom). Fill counts as
     /// End.
     Align vertical = Align::End;
     /// The stack's distance in from each edge of the window, for example to keep toasts off touch
-    /// controls. Values that are negative or not finite count as 0.
+    /// controls: left is the window's own left in both directions. Values that are negative or not finite count as 0.
     Insets inset{16, 16, 16, 16};
 };
 

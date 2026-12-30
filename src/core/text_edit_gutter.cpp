@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "icon_paint.hpp"
 #include "skin_paint.hpp"
 #include "text_edit_detail.hpp"
 #include "widget_text.hpp"
@@ -20,21 +21,24 @@ constexpr std::string_view kLineNumbersId = "line-numbers", kFoldingId = "foldin
 // styleParts() indices.
 constexpr std::size_t kGutterPart = 6, kLineNumberPart = 7, kLineNumberCurrentPart = 8, kFoldMarkerPart = 9;
 
-// A chevron centred in `r`: pointing right while folded, down otherwise, in s.foreground; or
+// A chevron centred in `r`: pointing to the layout's end while folded, down otherwise, in s.foreground; or
 // part "fold-marker"'s mark (style s) over the square around it (2a either way round).
-void paintChevron(Painter& p, const Widget& w, Rect r, bool right, const Style& s) {
+void paintChevron(Painter& p, const Widget& w, Rect r, bool toEnd, const Style& s) {
     const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f, a = std::min(r.w, r.h) * 0.25f;
     const Color c = s.foreground;
     constexpr auto slot = static_cast<detail::PartSlot>(kFoldMarkerPart + 1);
-    detail::paintMark(p, w, slot, {cx - a, cy - a, 2 * a, 2 * a}, s, [&] {
-        if (right) {
+    const auto shape = [&] {
+        if (toEnd) {
             const Vec2 pts[] = {{cx - a * 0.5f, cy - a}, {cx + a * 0.5f, cy}, {cx - a * 0.5f, cy + a}};
             p.strokePolyline(pts, 1.5f, c);
         } else {
             const Vec2 pts[] = {{cx - a, cy - a * 0.5f}, {cx, cy + a * 0.5f}, {cx + a, cy - a * 0.5f}};
             p.strokePolyline(pts, 1.5f, c);
         }
-    });
+    };
+    const Rect box{cx - a, cy - a, 2 * a, 2 * a};
+    if (toEnd) detail::paintEndArrow(p, w, slot, box, s, shape);
+    else detail::paintMark(p, w, slot, box, s, shape);
 }
 
 // Whether a marker entry is on a line before `line` (for partition_point).
@@ -113,7 +117,11 @@ std::vector<TextEdit::Impl::GutterColumn> TextEdit::Impl::gutterColumns() const 
 Rect TextEdit::Impl::gutterBox() const {
     const Rect box = textBox();
     const float w = gutterWidth();
-    return {box.x - w, box.y, w, box.h};
+    return {self.fromRight() ? box.x + box.w : box.x - w, box.y, w, box.h};
+}
+
+Rect TextEdit::Impl::columnBox(const GutterColumn& c, Rect gb) const {
+    return detail::mirrorIf(self.fromRight(), gb, {gb.x + c.x, gb.y, c.width, gb.h});
 }
 
 std::string TextEdit::Impl::columnId(const GutterColumn& c) const {
@@ -135,9 +143,10 @@ std::optional<TextEdit::Impl::GutterHit> TextEdit::Impl::gutterAt(Vec2 w) const 
     const std::vector<GutterColumn> cols = gutterColumns();
     for (std::size_t i = 0; i < cols.size(); ++i) {
         const GutterColumn& c = cols[i];
-        if (!(w.x >= gb.x + c.x && w.x < gb.x + c.x + c.width)) continue;
+        const Rect at = columnBox(c, gb);
+        if (!(w.x >= at.x && w.x < at.x + at.w)) continue;
         const auto top = static_cast<float>(static_cast<double>(rows.firstRow(line)) * lh);
-        return GutterHit{i, line, {gb.x + c.x, o.y + top, c.width, lh}};
+        return GutterHit{i, line, {at.x, o.y + top, c.width, lh}};
     }
     return std::nullopt;
 }
@@ -280,11 +289,13 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
     TextCache& cache = ctx->textCache();
     FontProvider& fonts = ctx->fonts();
     for (const GutterColumn& col : gutterColumns()) {
-        const float x = gb.x + col.x;
+        const Rect at = columnBox(col, gb);
+        const float x = at.x;
         if (col.gutter == GutterColumn::kLineNumbers) {
             const Color plain = self.partStyle(kLineNumberPart).foreground;
             const Color current = self.partStyle(kLineNumberCurrentPart).foreground;
-            const float right = x + col.width - self.partStyle(kGutterPart).padding.right;
+            // The numbers end at the text's side.
+            const float inner = x + col.width - self.partStyle(kGutterPart).padding.right;
             // The lines in view holding a caret (sels is sorted and never overlaps).
             std::vector<std::size_t> carets;
             auto it = std::partition_point(sels.begin(), sels.end(),
@@ -298,12 +309,13 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
                 if (c.a == 0) continue;
                 num = std::to_string(line + 1);
                 const auto run = cache.shape(fonts, num, keyFont(), keySize, keyScale, pitchOptions());
-                p.glyphRun(*run, {right - run->size.w, *y}, c);
+                const Rect number{inner - run->size.w, *y, run->size.w, lh};
+                p.glyphRun(*run, {detail::mirrorIf(self.fromRight(), at, number).x, *y}, c);
             }
             continue;
         }
         if (col.gutter == GutterColumn::kFolding) {
-            // An arrow on each region's start line: down while unfolded, right while folded.
+            // An arrow on each region's start line: down while unfolded, to the layout's end while folded.
             const Style& fm = self.partStyle(kFoldMarkerPart);
             if (fm.foreground.a == 0 && !fm.mark && !fm.markFrom) continue;
             for (std::size_t i = foldsFrom(firstLine); i < folds.size() && folds[i].startLine <= lastLine; ++i)
@@ -328,7 +340,7 @@ void TextEdit::Impl::paintGutter(Painter& p, std::size_t first, std::size_t last
                 const float w = icon.size.w * k, h = icon.size.h * k;
                 const Color tint = icon.monochrome ? fg : Color{255, 255, 255, 255};
                 if (tint.a > 0)
-                    p.image(icon.texture, {cell.x + (cell.w - w) / 2, cell.y + (cell.h - h) / 2, w, h}, icon.uv, tint);
+                    detail::paintIcon(p, self, icon, {cell.x + (cell.w - w) / 2, cell.y + (cell.h - h) / 2, w, h}, fg);
             } else if (fg.a == 0) {
                 continue;
             } else if (!m.text.empty()) {

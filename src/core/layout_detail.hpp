@@ -41,8 +41,9 @@ inline Placed alignIn(float avail, float pref, float lo, float hi, Align a) {
     return {off, size};
 }
 
-// Places c inside r as Canvas::arrange places each visible child (anchors, offsets, limits).
-void arrangeCanvasChild(Widget& c, Rect r);
+// Places c inside r as Canvas::arrange places each visible child (anchors, offsets, limits). With
+// `mirror` the place is reflected in r.
+void arrangeCanvasChild(Widget& c, Rect r, bool mirror);
 
 // lp.aspectRatio when it is a positive finite number, else 0 (none).
 float aspectOf(const LayoutParams& lp);
@@ -70,7 +71,9 @@ float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l);
 Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing);
 
 // A Column's or Row's arrange of self's visible children inside `inner`, through arrangeCached.
-// `align` places them where they leave space over along the main axis.
+// `align` places them where they leave space over along the main axis. When self is laid out right to
+// left the children are reflected in `inner`: the caller passes it with the padding's left at the
+// right, and reflects no child itself.
 void arrangeBoxChildren(Widget& self, bool vertical, Rect inner, float spacing,
                         MainAlign align = MainAlign::Start);
 

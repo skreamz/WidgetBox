@@ -60,16 +60,16 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `NumberField` | `fill` | box with span | box: the field; span: the value's fraction |
 | `ValueBar` | `""` | box | the track |
 | `ValueBar` | `fill`, `lag`, `gain` | box with span | box: the bar; span: each extent |
-| `MenuItem` | `check`, `arrow` | mark | the tick (or radio dot), the submenu arrow |
+| `MenuItem` | `check`, `arrow` | mark | the tick (or radio dot), the submenu arrow (its image points right; a right-to-left layout turns it round) |
 | `Calendar` | `header`, `weekday`, `day`, `today`, `outside` | box | the header strip, each weekday name's cell, each day's box (its cell inset 1; a day uses one of the last three parts) |
 | `TimeField` | `segment` | box | each segment's box (hours, minutes, seconds, AM/PM) |
 | `TabBar` | `""`, `tab`, `indicator`, `insert` | box | the strip, each tab, the current tab's bar, the reorder caret |
 | `TabBar` | `close` | box and mark | each close button |
 | `TabBar` | `overflow` | mark | the overflow chevron |
-| `ToolbarOverflow` | `""` | mark | the chevron |
+| `ToolbarOverflow` | `""` | mark | the chevron (its image points right, and a right-to-left layout turns it round; a vertical toolbar draws the same image as it is) |
 | `Toast` | `accent`, `close` | box, mark | the accent strip, the close cross |
 | `Dialog` | `""`, `card` | box | the scrim, the card |
-| `Dialog` | `grip` | mark | the resize grip |
+| `Dialog` | `grip` | mark | the resize grip (its image is for the bottom right corner; a right-to-left layout turns it round, for the bottom left one) |
 | `Splitter` | `handle` | box and mark | box: each handle; mark: over the centre line's own rect (not squared) |
 | `Image` | `""` | (its texture) | draws its own texture with `image-rendering` |
 
@@ -82,9 +82,9 @@ Every image part and mark. **Box** means the part's skin (or its background fill
 | `TableHeader` | `section` | box | each column's section |
 | `TableHeader` | `sortArrow` | mark | the sorted column's chevron |
 | `GridView` | `thumb`, `track`, `marquee`, `dropIndicator` | box | scrollbars, the rubber band, the drop line or cell |
-| `PropertyRow` | `arrow`, `grip` | mark | the expand chevron, a movable element's dots |
+| `PropertyRow` | `arrow`, `grip` | mark | the expand chevron (its image points right while closed, and a right-to-left layout turns it round; the open one points down in both), a movable element's dots |
 | `PropertyRow` | `insert` | box | an element drag's insertion line |
-| `PropertyCategory` | `arrow` | mark | the expand chevron |
+| `PropertyCategory` | `arrow` | mark | the expand chevron (as a `PropertyRow`'s) |
 | `ColorPicker` | `preview`, `checker` | box | the old and new swatches, the squares under translucent colours |
 | `ColorStrip` | `thumb`, `checker` | box | the handle, the squares under the alpha ramp |
 | `ColorButton` | `swatch`, `checker` | box | the swatch, the squares under a translucent colour |

@@ -11,6 +11,7 @@
 #include <variant>
 
 #include "animation_detail.hpp"
+#include "mirror.hpp"
 #include "skin_paint.hpp"
 #include "toast_detail.hpp"
 #include "tree_detail.hpp"
@@ -156,9 +157,11 @@ public:
         Widget::arrange(r);
         const Rect b = bounds();
         const float w = std::min(kWidth, b.w);
-        const float x = placement_.horizontal == Align::Start    ? b.x
-                        : placement_.horizontal == Align::Center ? b.x + (b.w - w) * 0.5f
-                                                                 : b.x + b.w - w;  // End, Fill
+        const Align across = placement_.horizontal == Align::Fill ? Align::End : placement_.horizontal;
+        const Align side = detail::sided(across, detail::rtl(*this));
+        const float x = side == Align::Start    ? b.x
+                        : side == Align::Center ? b.x + (b.w - w) * 0.5f
+                                                : b.x + b.w - w;
         bool waiting = false;
         const auto kids = children();
         for (const auto& c : kids)
@@ -370,17 +373,19 @@ void Toast::arrange(Rect r) {
     const Rect b = bounds();
     const Insets pad = cleanInsets(style().padding);
     const float contentH = std::max(0.f, b.h - pad.top - pad.bottom);
-    accent_ = {pad.left, pad.top, kAccentWidth, contentH};
-    close_ = closable_ ? Rect{b.w - pad.right - kCloseSize, pad.top, kCloseSize, kCloseSize} : Rect{};
+    // Worked out left to right, then reflected in the toast.
+    const auto placed = [turn = detail::rtl(*this), w = b.w](Rect at) { return detail::mirrorIf(turn, {0, 0, w, 0}, at); };
+    accent_ = placed({pad.left, pad.top, kAccentWidth, contentH});
+    close_ = closable_ ? placed({b.w - pad.right - kCloseSize, pad.top, kCloseSize, kCloseSize}) : Rect{};
     float right = b.w - pad.right - (closable_ ? kCloseSize + kGap : 0.f);
     if (Widget* a = actionOf(*this)) {
         const Size act = a->measureCached({kInf, kInf});
         const float aw = clean(act.w), ah = std::min(clean(act.h), contentH);
-        a->arrangeCached({b.x + right - aw, b.y + pad.top + (contentH - ah) * 0.5f, aw, ah});
+        a->arrangeCached(mirrored({b.x + right - aw, b.y + pad.top + (contentH - ah) * 0.5f, aw, ah}));
         right -= aw + kGap;
     }
     const float left = pad.left + kAccentWidth + kGap;
-    textBox_ = {left, pad.top, std::max(0.f, right - left), contentH};
+    textBox_ = placed({left, pad.top, std::max(0.f, right - left), contentH});
 }
 
 void Toast::paintContent(Painter& p) {

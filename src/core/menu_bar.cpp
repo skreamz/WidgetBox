@@ -9,6 +9,7 @@
 
 #include "layout_detail.hpp"
 #include "menu_detail.hpp"
+#include "mirror.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -43,7 +44,7 @@ MenuBarItem::MenuBarItem(Passkey, std::string text, Menu& menu) : menu_(&menu) {
         setCheckedState(false);
     });
     outConn_ = menu.navigateOut.connect([this](NavDirection dir) {
-        if (MenuBar* b = bar()) b->navigateOut(*this, dir == NavDirection::Left ? -1 : 1);
+        if (MenuBar* b = bar()) b->navigateOut(*this, (dir == NavDirection::Left) != detail::rtl(*b) ? -1 : 1);
     });
 }
 
@@ -126,7 +127,7 @@ bool MenuBarItem::handleEvent(const Event& e) {
     };
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
         if (!g->down) return false;
-        switch (g->button) {
+        switch (detail::sided(g->button, detail::rtl(*b))) {
         case GamepadButton::DPadLeft: return step(-1);
         case GamepadButton::DPadRight: return step(1);
         case GamepadButton::DPadDown:
@@ -137,7 +138,7 @@ bool MenuBarItem::handleEvent(const Event& e) {
     auto* k = std::get_if<KeyEvent>(&e);
     if (!k || !k->down) return false;
     if (k->mods.ctrl || k->mods.alt || k->mods.super) return false;
-    switch (k->key) {
+    switch (detail::sided(k->key, detail::rtl(*b))) {
     case Key::Left: return step(-1);
     case Key::Right: return step(1);
     case Key::Down:
@@ -176,7 +177,7 @@ bool MenuBarItem::performAccessibilityAction(AccessAction action, const AccessAr
 
 void MenuBarItem::paintContent(Painter& p) {
     const Style& st = style();
-    const Rect c = bounds().inset(st.padding);
+    const Rect c = detail::paddedBox(*this, st.padding);
     detail::paintText(p, *this, text_, c, st.foreground, {});
     const MenuBar* b = bar();
     if (b && b->mnemonicsShown() && mnemonicAt_ != std::string::npos)
@@ -222,11 +223,12 @@ Size MenuBar::measure(Size available) {
 void MenuBar::arrange(Rect r) {
     Widget::arrange(r);
     const Rect inner = r.inset(style().padding);
+    const bool turn = detail::rtl(*this);
     float x = inner.x;
     for (const auto& c : children()) {
         if (!c->visible()) continue;
         const Size s = detail::preferredSize(*c, {std::numeric_limits<float>::infinity(), inner.h});
-        c->arrangeCached({x, inner.y, s.w, std::max(0.f, inner.h)});
+        c->arrangeCached(detail::mirrorIf(turn, r, {x, inner.y, s.w, std::max(0.f, inner.h)}));
         x += s.w;
     }
 }

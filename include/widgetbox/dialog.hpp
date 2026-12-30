@@ -43,7 +43,7 @@ class OwnTextList;
 ///
 /// Layout: the user's children are laid out as a Column (spacing 8, through measureCached and
 /// arrangeCached) inside the card's padding, below the title. addButton() adds to a trailing Row
-/// tagged "dialog-buttons" (right-aligned, spacing 8), creating it when the last child is not
+/// tagged "dialog-buttons" (at the end side, spacing 8), creating it when the last child is not
 /// one; no pointer to it is kept. The card is as wide as its content, at least 320 when that
 /// fits and at most 90 % of the dialog's bounds on each axis (the cap wins: below about 356 wide
 /// the card is 90 % of the window); it is as tall as its content up to that cap, and centred.
@@ -68,13 +68,17 @@ class OwnTextList;
 ///   side's padding (of the part "card"), so it never covers the children. The cursors are
 ///   ResizeH, ResizeV, ResizeNWSE and ResizeNESW. A dragged edge stays inside the bounds (a
 ///   right or bottom edge at least kKeepVisible from the left or top), and the size follows the
-///   explicit size's limits above. A grip (part "grip": three
-///   diagonal lines in its foreground) marks the bottom-right corner, whose zone covers it (up
-///   to 10 units in from each edge, at most that side's padding).
+///   explicit size's limits above. A grip (part "grip": three diagonal lines in its foreground)
+///   marks the bottom corner at the end side, whose zone covers it (up to 10 units in from each
+///   edge, at most that side's padding).
 /// - Escape (a key-down, not a repeat) during a move or resize restores the placement and size
 ///   from before the press, is consumed (the dialog stays open) and ignores the rest of the
 ///   gesture. A dropped capture (the dialog hidden, removed or a modal pushed above it) or a
 ///   Cancel keeps the rect reached. Moving and resizing run no user code and emit no signal.
+///
+/// Right to left (Widget::layoutDirection) the card's content, its paddings' left and right, the
+/// title, the buttons and the grip are reflected in the card. The card itself is not: where the user
+/// put it, and which edge is dragged, are places in the window.
 ///
 /// Modality: a new Dialog is hidden (as a Popup is), so it neither covers the window nor takes
 /// input. open() makes the window modal on it (Window::pushModal): pointer input outside the
@@ -248,6 +252,8 @@ private:
     bool onTitleBand(Vec2 p) const;
     /// The cursor a press at p would show (Arrow when it would neither move nor resize).
     PlatformBackend::Cursor cursorAt(Vec2 p, PointerType type) const;
+    /// The card's padding, its left and right as they are on the screen.
+    Insets cardPadding() const;
     /// The title band's height: the card's top padding plus the title's.
     float titleBandHeight() const;
     /// The smallest and largest card size in the current bounds.
@@ -280,6 +286,7 @@ private:
     std::string title_;
     bool escapeRejects_ = true;
     Rect card_{};   ///< relative to bounds()' origin
+    bool fromRight_ = false;  ///< as last arranged: laid out right to left
     float titleH_ = 0;
     Widget* returnFocus_ = nullptr;
     ScopedConnection returnGone_;

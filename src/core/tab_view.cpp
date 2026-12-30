@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "mirror.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/tab_bar.hpp"
@@ -178,10 +179,13 @@ bool TabView::handleEvent(const Event& e) {
         // A shoulder bubbled from inside (the innermost TabView gets it first). Repeats never
         // occur for shoulders.
         if (!shoulders_ || !g->down || pages_.empty()) return false;
-        if (g->button != GamepadButton::LeftShoulder && g->button != GamepadButton::RightShoulder) return false;
+        // As they point along the tabs.
+        const Widget& tabs = bar_ ? static_cast<const Widget&>(*bar_) : *this;
+        const GamepadButton button = detail::sided(g->button, detail::rtl(tabs));
+        if (button != GamepadButton::LeftShoulder && button != GamepadButton::RightShoulder) return false;
         const std::size_t n = pages_.size();
         const std::size_t cur = current().value_or(0);
-        const std::size_t next = g->button == GamepadButton::RightShoulder ? (cur + 1) % n : (cur + n - 1) % n;
+        const std::size_t next = button == GamepadButton::RightShoulder ? (cur + 1) % n : (cur + n - 1) % n;
         if (current() != next) userSwitch(next, false);
         return true;
     }

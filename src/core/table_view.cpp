@@ -9,6 +9,7 @@
 
 #include "block_move.hpp"
 #include "list_edit.hpp"
+#include "mirror.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -379,19 +380,25 @@ std::optional<std::pair<float, float>> TableBody::editorSpan(std::size_t column)
     return std::pair{table_->xs_[*v], table_->ws_[*v]};
 }
 
+Rect TableBody::columnBox(std::size_t shown, Rect box, float shift) const {
+    const TableView& t = *table_;
+    if (shown >= t.xs_.size() || shown >= t.ws_.size()) return {};
+    return placed(box, {box.x + t.xs_[shown] - shift, box.y, t.ws_[shown], box.h});
+}
+
 Rect TableBody::editorBox(std::size_t index, std::size_t column) const {
     const std::optional<std::size_t> v = shownAt(column);
     if (!v) return itemRect(index);
     const Rect cell = accessibilityCellRect(index, *v);
     const ViewItem* item = itemAt(index);
     if (!item) return cell;  // out of view: where exactly the text would be does not matter
-    // As ViewItem paints the cell: inside the row's padding, after the icon.
+    // As ViewItem paints the cell: inside the row's padding, after the icon. Left to right first.
     Rect box = cell.inset(item->style().padding);
     if (*v < item->cells().size() && item->cells()[*v].icon) {
         box.x += kIconSize + kIconGap;
         box.w -= kIconSize + kIconGap;
     }
-    return {box.x, box.y, std::max(0.f, box.w), std::max(0.f, box.h)};
+    return placed(cell, {box.x, box.y, std::max(0.f, box.w), std::max(0.f, box.h)});
 }
 
 std::optional<std::pair<ItemKey, std::size_t>> TableBody::nextEditable(ItemKey key, std::size_t column,
@@ -423,9 +430,16 @@ std::optional<std::pair<ItemKey, std::size_t>> TableBody::nextEditable(ItemKey k
 
 std::optional<std::size_t> TableBody::editColumn(std::size_t index, std::optional<Vec2> point) const {
     if (point) {
-        const float x = point->x - itemRect(index).x;
-        for (const std::size_t id : shownColumns())
-            if (const auto span = editorSpan(id); span && x >= span->first && x < span->first + span->second) return id;
+        const bool right = fromRight();
+        const Rect row = itemRect(index);
+        const float x = right ? row.x + row.w - point->x : point->x - row.x;  // from the row's start
+        for (const std::size_t id : shownColumns()) {
+            const auto span = editorSpan(id);
+            if (!span) continue;
+            // A cell holds its left edge, not its right one.
+            const float end = span->first + span->second;
+            if (right ? x > span->first && x <= end : x >= span->first && x < end) return id;
+        }
         return std::nullopt;
     }
     if (hasItemDelegate() || behindModel() || index >= count()) return std::nullopt;
@@ -508,10 +522,7 @@ int TableBody::accessibilityPartOfChild(const Widget& descendant) const {
 }
 
 Rect TableBody::accessibilityCellRect(std::size_t index, std::size_t cell) const {
-    const TableView& t = *table_;
-    if (cell >= t.xs_.size() || cell >= t.ws_.size()) return {};
-    const Rect r = itemRect(index);
-    return {r.x + t.xs_[cell], r.y, t.ws_[cell], r.h};
+    return columnBox(cell, itemRect(index), 0);
 }
 
 Size TableBody::contentExtent(Size viewport) const {
@@ -555,6 +566,7 @@ void TableBody::rowWidths(std::vector<std::pair<std::uint64_t, float>>& out) con
 void TableBody::placeContent(Rect contentBox) {
     placeColumns(contentViewportSize().w);
     const TableView& t = *table_;
+    t.header_->followStart();
     ItemView::placeContent(contentBox);
     const float x = scrollOffset().x;
     if (x != lastScrollX_) {

@@ -23,7 +23,9 @@ namespace wb {
 
 /// Panes side by side (Horizontal) or stacked (Vertical), with a draggable handle between each
 /// two visible panes. typeName "Splitter", Role::Splitter, part "handle". The panes are its
-/// children; a hidden pane takes no space and drops its handle.
+/// children; a hidden pane takes no space and drops its handle. In a right-to-left layout the first
+/// pane of a Horizontal one is at the right; sizes() keep their order, so sizes saved in one
+/// direction fit the other.
 ///
 /// Layout: each visible pane gets its main size (along the orientation) and the full cross size;
 /// the handles, handleThickness() thick, sit between them. Each pane has a desired size, kept
@@ -86,15 +88,15 @@ namespace wb {
 /// unless setTabStop(true); a pointer press on a handle makes it the current handle without taking
 /// focus (so resizing never blurs the widget being typed in), and focusHandle(i) focuses the
 /// splitter with handle i current. While focused, Left/Right (Up/Down when vertical) move the
-/// current handle by kKeyStep, PageUp/PageDown (PageDown grows the pane before the handle) by
-/// kKeyPageStep and Home/End to the limits (pane before the handle at its minimum, pane after it at
-/// its minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the next
-/// (previous) handle before leaving, and Shift+Tab into the splitter starts at the last handle. An
-/// arrow key that cannot move the handle is not consumed (spatial navigation goes on). The current
-/// handle follows its pane when panes are hidden, shown, added or removed. Each key that changed the
-/// sizes emits handleMoved then sizesChanged (a key at a limit is consumed and emits nothing); keys
-/// are ignored during a drag. The current handle of a focused splitter is painted with the part's
-/// Focused state.
+/// current handle that way by kKeyStep, PageUp/PageDown (PageDown grows the pane before the handle)
+/// by kKeyPageStep and Home/End to the limits (pane before the handle at its minimum, pane after it
+/// at its minimum), within the two panes' minimums; with a tab stop, Tab (Shift+Tab) moves to the
+/// next (previous) handle before leaving, and Shift+Tab into the splitter starts at the last
+/// handle. An arrow key that cannot move the handle is not consumed (spatial navigation goes on).
+/// The current handle follows its pane when panes are hidden, shown, added or removed. Each key
+/// that changed the sizes emits handleMoved then sizesChanged (a key at a limit is consumed and
+/// emits nothing); keys are ignored during a drag. The current handle of a focused splitter is
+/// painted with the part's Focused state.
 class Splitter : public Widget {
 public:
     explicit Splitter(Orientation o = Orientation::Horizontal) : orientation_(o) {}
@@ -173,8 +175,9 @@ protected:
     /// Accessibility: one part per handle (as of the last layout), each a Slider named
     /// "Splitter handle N" (1-based) with the range {0, total, position, kKeyStep}: the handle's
     /// start and the splitter's length along its axis, in layout units, and the value "NN%" of
-    /// that length. Increment and Decrement move the handle by kKeyStep as Right and Left (Down
-    /// and Up when vertical) do on it: handleMoved, then sizesChanged, when it moved.
+    /// that length. Both count from where the first pane starts. Increment and Decrement grow and
+    /// shrink the pane before the handle by kKeyStep, as the arrow keys do: handleMoved, then
+    /// sizesChanged, when it moved.
     void describeAccessibility(AccessInfo& out) const override;
     int accessibilityPartCount() const override;
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
@@ -207,15 +210,23 @@ private:
         const Widget* b = nullptr;
         PointerType type = PointerType::Mouse;
         std::uint64_t id = 0;
-        float start = 0;      ///< the pointer's main coordinate at the press (or the last rebase)
-        float last = 0;       ///< the pointer's main coordinate at its last event
+        float start = 0;      ///< the pointer's mainOf() at the press (or the last rebase)
+        float last = 0;       ///< the pointer's mainOf() at its last event
         float a0 = 0, b0 = 0; ///< the two panes' sizes then
         float cur = 0;        ///< pane a's size now
         std::vector<float> begin;  ///< sizes() when the drag began
         bool moved = false;        ///< a move changed the sizes
     };
 
-    float mainOf(Vec2 p) const { return orientation_ == Orientation::Horizontal ? p.x : p.y; }
+    /// The pointer's place along the axis, growing towards the last pane.
+    float mainOf(Vec2 p) const {
+        if (orientation_ == Orientation::Vertical) return p.y;
+        return mirrored_ ? -p.x : p.x;
+    }
+    /// In an arrange: sets mirrored_. When it changed, a live drag goes on from the pointer's
+    /// place, and without one no handle is lit any more. When only the side moved that the first pane stands at, the held
+    /// handle stays under the pointer.
+    void followStart(bool on, Rect before);
     /// The handle whose hit zone holds p for that pointer type, or npos.
     std::size_t handleAt(Vec2 p, PointerType type) const;
     Rect handleRect(std::size_t i) const;
@@ -253,7 +264,8 @@ private:
     /// Those panes' serials: handle i is the one between panes i and i + 1.
     std::vector<std::uint64_t> paneSerials_;
     std::uint64_t handlesChange_ = 1;  ///< bumped when a layout has other panes, or another order
-    std::vector<float> handles_;        ///< each handle's start, relative to bounds()
+    std::vector<float> handles_;  ///< each handle's start, from where the first pane starts
+    bool mirrored_ = false;       ///< the last layout put the first pane at the right
     std::optional<Drag> drag_;
     std::size_t hover_ = Widget::npos;   ///< the handle under the pointer, from its last event
     std::size_t active_ = Widget::npos;  ///< the handle hovered or dragged last (animated style)

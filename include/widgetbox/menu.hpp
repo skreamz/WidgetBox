@@ -37,9 +37,10 @@ struct OwnMenuItem;
 /// addAction, addSubmenu). typeName "MenuItem", Role::MenuItem, focusable, parts "check",
 /// "shortcut" and "arrow".
 ///
-/// Columns, left to right inside the padding: the check mark (16; a tick for a checkable command,
-/// a dot for one in a radio group), the icon (16 + 6, only when an item of the menu has one), the
-/// label, then 24 of gap, the shortcut text right-aligned, and the submenu arrow (12).
+/// Columns, from the layout's start inside the padding (the left, or the right in a right-to-left
+/// layout): the check mark (16; a tick for a checkable command, a dot for one in a radio group),
+/// the icon (16 + 6, only when an item of the menu has one), the label, then 24 of gap, the
+/// shortcut text at the end, and the submenu arrow (12), which points to the layout's end.
 ///
 /// A command item follows its command's label, shortcut, enabled, checked, group and icon. When
 /// the command is removed, the item disables itself, keeps its last text and command() reads
@@ -134,11 +135,12 @@ private:
 /// window's overlay (`win.overlay().add<Menu>()`). typeName "Menu", Role::Menu, focusable.
 ///
 /// Opening: showBelow() and showAt() emit aboutToOpen(target, point) (so the host can fill the
-/// menu), run every command item's Command::update(), then open the menu (below the anchor, or
-/// with its top-left at the point, flipping and clamping into the window; a menu taller than the
-/// window scrolls). Opened from the keyboard, the first enabled item takes focus and the mnemonics
-/// show (not with Context::appleModifiers()); opened by the mouse, the Menu itself takes focus, so
-/// the arrows work. Every opening starts scrolled to the top (then reveals the focused item).
+/// menu), run every command item's Command::update(), then open the menu (below the anchor, or with
+/// its top-left, or right to left its top-right, at the point, flipping and clamping into the
+/// window; a menu taller than the window scrolls). Opened from the keyboard, the first enabled item
+/// takes focus and the mnemonics show (not with Context::appleModifiers()); opened by the mouse,
+/// the Menu itself takes focus, so the arrows work. Every opening starts scrolled to the top (then
+/// reveals the focused item).
 ///
 /// Focus return: when a menu with no owner (the chain root) opens, it records the window's focused
 /// widget (unless it is inside this menu's chain); closing returns focus there, else to the
@@ -151,6 +153,7 @@ private:
 /// Submenus (addSubmenu) are Menus of the same overlay owned by this one (Popup::setOwner): they
 /// go when their item or this menu goes, and move with this menu to another window. Hovering a
 /// submenu item opens it after kSubmenuDelay seconds; hovering another item closes it at once.
+/// A submenu opens beside its item, towards the layout's end (Placement::End).
 ///
 /// Closing plays a theme's "Menu" on-disappear as an exit, as Popup's Exit animation describes:
 /// a whole chain closes with each menu's ghost, and a secondary press that closes it still opens
@@ -164,6 +167,8 @@ private:
 /// Super is a mnemonic: one matching enabled item is activated (a submenu item opens), several
 /// take focus in turn. The D-pad and A follow the arrows and Enter. While focus is inside an open
 /// Menu, no key binding fires (so an Alt mnemonic does not switch menu bar menus then).
+/// In a right-to-left layout submenus open to the left, and Left and Right change places: Left opens
+/// one, Right closes it. navigateOut always tells the way the key points.
 ///
 /// Press-drag-release: when a pointer press opens a menu (a MenuBar title, a context click, or
 /// any handler of the Down calling showBelow or showAt), the window hands that press's capture
@@ -197,7 +202,8 @@ public:
 
     /// Opens below `anchor` (flipping above when there is more room there).
     Menu& showBelow(Widget& anchor, bool fromKeyboard = false);
-    /// Opens with its top-left at `windowPoint` (window layout units); `target` is the anchor.
+    /// Opens with its top-left (right to left its top-right) at `windowPoint` (window layout
+    /// units); `target` is the anchor.
     Menu& showAt(Widget& target, Vec2 windowPoint, bool fromKeyboard = false);
     /// Whether the mnemonics are underlined: opened from the keyboard, not in Apple mode.
     bool mnemonicsShown() const { return mnemonicsShown_; }
@@ -208,10 +214,11 @@ public:
     Role role() const override { return Role::Menu; }
 
     /// Emitted before the menu opens, with the anchor and the point (the anchor's bottom-left for
-    /// showBelow, the item's top-right for a submenu).
+    /// showBelow, the item's top-right for a submenu; right to left the bottom-right and the top-left).
     Signal<Widget&, Vec2> aboutToOpen;
     /// NavDirection::Left (Left on the root) or NavDirection::Right (Right on an item without a
-    /// submenu), emitted by the chain root. Never Up or Down.
+    /// submenu), emitted by the chain root. Right to left it is Right on the root, and Left on an item
+    /// without a submenu. Never Up or Down.
     Signal<NavDirection> navigateOut;
     /// Connects fn to aboutToOpen.
     Menu& onAboutToOpen(std::function<void(Widget&, Vec2)> fn) {
@@ -404,6 +411,9 @@ private:
 /// passes on. Being Fallback bindings, an application or window binding of the same key (an
 /// Alt+F command) wins. While focus is inside an open Menu no binding fires, so Alt+mnemonic
 /// does not switch menus then (use Left and Right).
+///
+/// In a right-to-left layout the titles go from the right to the left, and Left and Right go the way
+/// they point: Left is the next title.
 ///
 /// The menus are created in the window's overlay and belong to their titles: removing a title
 /// (or the bar) removes its menu and its submenus. Moving the bar to another window (moveTo)

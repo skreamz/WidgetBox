@@ -26,7 +26,9 @@ namespace wb {
 /// are the model's ids, so the selection survives rows moving. typeName "TreeView",
 /// Role::TreeView, rows "TreeRow" (part "branch": the expander); a row's content starts at
 /// (depth + 1) * indent inside its padding, and its branch arrow is a 12-unit square at
-/// depth * indent there (indent: the effective one, at least kBranchSize). The view keeps its model alive; a model may be shared by several views.
+/// depth * indent there (indent: the effective one, at least kBranchSize). In a right-to-left layout
+/// both count from the right, and the arrow of a collapsed item points left. The view
+/// keeps its model alive; a model may be shared by several views.
 ///
 /// Expansion is remembered per key, also for items not shown yet: they show expanded when their
 /// parent expands. `expanding` is emitted before an item's children are read (so a lazy model
@@ -85,7 +87,8 @@ namespace wb {
 /// and the current row; setModel also forgets the expansion.
 ///
 /// Input (besides ItemView's): Right expands a collapsed parent, else moves to the first child;
-/// Left collapses an expanded parent, else moves to the parent (D-pad left and right too). They
+/// Left collapses an expanded parent, else moves to the parent (D-pad left and right too). In a
+/// right-to-left layout Left and Right change places, so they go the way the tree does. They
 /// are declined when they would do nothing (Right on a leaf, Left on a collapsed top-level row),
 /// so they bubble (spatial navigation). A press on a branch arrow (a mouse or pen Down, a touch
 /// tap's release) toggles it without changing the selection or activating (a double click on
@@ -386,8 +389,9 @@ private:
     void rebuild(bool keepExpansion, Reading* resumed = nullptr, bool keepKeys = false);
     void changed() { ++epoch_; }
     float effectiveIndent() const { return indent_ > kBranchSize ? indent_ : kBranchSize; }
-    /// Right (expand, else to the first child) or Left (collapse, else to the parent) on the
-    /// current row. False without a current row.
+    /// The arrow key or D-pad button for right or left on the current row: towards the end of the layout
+    /// it expands, else goes to the first child, and towards the start it collapses, else goes to the
+    /// parent. False without a current row, or with nothing to do.
     bool arrow(bool right);
 
     void onInserted(ItemKey parent, std::size_t first, std::size_t n);

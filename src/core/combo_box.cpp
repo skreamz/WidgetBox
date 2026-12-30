@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "mirror.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -300,8 +301,9 @@ void ComboBox::commitText() {
 bool ComboBox::onArrow(Vec2 windowPoint) const {
     const Rect b = bounds();
     const Rect c = contentBox();
-    const float left = c.x + c.w;
-    return windowPoint.x >= left && windowPoint.x < b.x + b.w && windowPoint.y >= b.y && windowPoint.y < b.y + b.h;
+    const float x0 = detail::rtl(*this) ? b.x : c.x + c.w;  // from the text box to the field's end
+    const float x1 = detail::rtl(*this) ? c.x : b.x + b.w;
+    return windowPoint.x >= x0 && windowPoint.x < x1 && windowPoint.y >= b.y && windowPoint.y < b.y + b.h;
 }
 
 bool ComboBox::handleEvent(const Event& e) {
@@ -436,7 +438,7 @@ std::span<const std::string_view> ComboBox::styleParts() const { return kParts; 
 void ComboBox::paintContent(Painter& p) {
     TextField::paintContent(p);
     const Rect c = contentBox();
-    const float cx = c.x + c.w + kArrowWidth * 0.5f;
+    const float cx = detail::rtl(*this) ? c.x - kArrowWidth * 0.5f : c.x + c.w + kArrowWidth * 0.5f;
     const float cy = c.y + c.h * 0.5f;
     const Vec2 pts[] = {{cx - kChevronWidth * 0.5f, cy - kChevronHeight * 0.5f},
                         {cx, cy + kChevronHeight * 0.5f},

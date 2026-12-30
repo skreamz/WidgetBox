@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -23,7 +24,7 @@ namespace wb {
 namespace {
 constexpr std::array<std::string_view, 2> kParts{"arrow", "placeholder"};
 constexpr float kArrowWidth = 10, kArrowHeight = 6;
-constexpr float kArrowInset = 12;  // from the Dropdown's right edge to the arrow's
+constexpr float kArrowInset = 12;  // from the edge where the layout ends to the arrow
 constexpr float kArrowStroke = 1.5f;
 constexpr float kListMaxHeight = 320;
 
@@ -112,7 +113,7 @@ protected:
         if (Dropdown* d = owner()) d->choose(index_);
     }
     void paintContent(Painter& p) override {
-        paintText(p, *this, text_, bounds().inset(style().padding), style().foreground, {});
+        paintText(p, *this, text_, detail::paddedBox(*this, style().padding), style().foreground, {});
     }
     // A list item named by its text, selected (not checked) while it is the Dropdown's
     // selection; Activate chooses it, as Enter does (Widget's default runs activate()).
@@ -384,13 +385,13 @@ Size Dropdown::measure(Size) {
 std::span<const std::string_view> Dropdown::styleParts() const { return kParts; }
 
 void Dropdown::paintContent(Painter& p) {
-    const Rect content = bounds().inset(style().padding);
+    const Rect content = detail::paddedBox(*this, style().padding);
     if (selected_)
         detail::paintText(p, *this, items_[*selected_], content, style().foreground, {});
     else if (!placeholder_.empty())
         detail::paintText(p, *this, placeholder_, content, partStyle(1).foreground, {});
     const Rect b = bounds();
-    const float right = b.x + b.w - kArrowInset;
+    const float right = detail::rtl(*this) ? b.x + kArrowInset + kArrowWidth : b.x + b.w - kArrowInset;
     const float cy = content.y + content.h * 0.5f;
     const Vec2 pts[] = {{right - kArrowWidth, cy - kArrowHeight * 0.5f},
                         {right - kArrowWidth * 0.5f, cy + kArrowHeight * 0.5f},

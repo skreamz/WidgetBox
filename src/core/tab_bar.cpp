@@ -8,6 +8,8 @@
 #include <optional>
 #include <type_traits>
 
+#include "icon_paint.hpp"
+#include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
@@ -25,7 +27,7 @@ namespace {
 constexpr std::array<std::string_view, 5> kParts{"tab", "close", "indicator", "overflow", "insert"};
 constexpr float kCloseSize = 16;     // the close button's square
 constexpr float kGap = 4;            // between the icon, the text and the close button
-constexpr float kOverflowWidth = 24; // the chevron at the right of an overflowing strip
+constexpr float kOverflowWidth = 24; // the chevron at the end of an overflowing strip
 constexpr float kIndicatorH = 2;     // the current tab's bar
 constexpr float kInsertW = 2;        // the insert caret
 constexpr float kStroke = 1.5f;
@@ -226,10 +228,44 @@ Size TabBar::measure(Size) {
 }
 
 void TabBar::arrange(Rect r) {
+    const Rect was = bounds();
     Widget::arrange(r);
     if (r.w != laidOutWidth_) revealPending_ = true;
     laidOutWidth_ = r.w;
+    const bool right = detail::rtl(*this);
+    const bool turned = fromRight_ && *fromRight_ != right;
+    const bool startMoved = fromRight_ && right && was.x + was.w != r.x + r.w;
+    fromRight_ = right;
     layoutTabs();
+    if (turned || startMoved) followStart();
+    // An open menu goes along with its button, which hangs from the window's right edge right to left.
+    if (menu_ && menu_->isOpen() && (turned || (right && overflowMenuPoint() != menuAt_))) requestAfterLayout();
+}
+
+void TabBar::afterLayout() {
+    if (!menu_ || !menu_->isOpen()) return;
+    menuAt_ = overflowMenuPoint();
+    menu_->movePoint(menuAt_);
+}
+
+// The strip hangs from its starting side. When that side changed or moved, other tabs are under a pointer
+// that rests in the window; a tab it holds stays under it, held as far from the tab's start as before.
+void TabBar::followStart() {
+    setHover(std::nullopt, false, false);  // the pointer's next move tells
+    if (!press_) return;
+    Press& pr = *press_;
+    pr.scroll0 = scroll_;
+    if (pr.swiped) {
+        pr.start.x = pr.lastX;
+        return;
+    }
+    const std::size_t index = indexOfId(pr.tab);
+    if (index >= ws_.size()) return;
+    const float hold = restX(index) - scroll_ + std::min(pr.fromStart, ws_[index]);
+    pr.grabX = placed({bounds().x + hold, 0, 0, 0}).x;
+    if (!pr.dragging) return;
+    updateReorder();
+    armAutoScroll();
 }
 
 void TabBar::layoutTabs() {
@@ -264,23 +300,37 @@ void TabBar::placeTabs() {
     xs_.assign(n, 0.f);
     const std::size_t from = press_ && press_->dragging ? indexOfId(press_->tab) : npos;
     float x = 0;
-    std::size_t placed = 0;  // tabs placed so far, the dragged one excluded
+    std::size_t done = 0;  // tabs placed so far, the dragged one excluded
     for (std::size_t i = 0; i < n; ++i) {
         if (i == from) continue;
-        if (from < n && placed == press_->slot) {
+        if (from < n && done == press_->slot) {
             xs_[from] = x;
             x += ws_[from];
         }
         xs_[i] = x;
         x += ws_[i];
-        ++placed;
+        ++done;
     }
-    if (from < n && placed <= press_->slot) xs_[from] = x;
+    if (from < n && done <= press_->slot) xs_[from] = x;
+}
+
+float TabBar::restX(std::size_t index) const {
+    return std::accumulate(ws_.begin(), ws_.begin() + static_cast<std::ptrdiff_t>(std::min(index, ws_.size())), 0.f);
 }
 
 float TabBar::contentWidth() const { return std::accumulate(ws_.begin(), ws_.end(), 0.f); }
 
-Rect TabBar::stripRect() const {
+// The bar's places are worked out left to right (tabPlace, stripPlace) and reflected here.
+
+bool TabBar::fromRight() const { return fromRight_ ? *fromRight_ : detail::rtl(*this); }
+
+Rect TabBar::placed(Rect r) const { return detail::mirrorIf(fromRight(), bounds(), r); }
+
+float TabBar::towardsEnd(float dx) const { return fromRight() ? -dx : dx; }
+
+Rect TabBar::stripRect() const { return placed(stripPlace()); }
+
+Rect TabBar::stripPlace() const {
     const Rect b = bounds();
     return {b.x, b.y, overflowing_ ? std::max(0.f, b.w - kOverflowWidth) : b.w, b.h};
 }
@@ -289,7 +339,7 @@ Rect TabBar::overflowRect() const {
     if (!overflowing_) return {};
     const Rect b = bounds();
     const float w = std::min(kOverflowWidth, b.w);
-    return {b.x + b.w - w, b.y, w, std::max(0.f, b.h - positiveOr0(style().borderWidth))};
+    return placed({b.x + b.w - w, b.y, w, std::max(0.f, b.h - positiveOr0(style().borderWidth))});
 }
 
 void TabBar::clampScroll() {
@@ -311,15 +361,23 @@ void TabBar::revealTab(std::size_t index) {
 
 Rect TabBar::tabRect(std::size_t index) const {
     if (index >= tabs_.size() || index >= xs_.size() || index >= ws_.size()) return {};
+    return placed(tabPlace(index));
+}
+
+Rect TabBar::tabPlace(std::size_t index) const {
     const Rect b = bounds();
     return {b.x + xs_[index] - scroll_, b.y, ws_[index], std::max(0.f, b.h - positiveOr0(style().borderWidth))};
 }
 
 Rect TabBar::closeRect(std::size_t index) const {
     if (index >= tabs_.size() || !tabs_[index].info.closable) return {};
-    const Rect r = tabRect(index);
-    const Rect in = r.inset(tabPartStyle(0, {}).padding);
-    return {in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
+    return closeIn(tabRect(index), tabPartStyle(0, {}).padding);
+}
+
+Rect TabBar::closeIn(Rect tab, const Insets& padding) const {
+    const Rect in = tab.inset(padding);
+    return detail::mirrorIf(fromRight(), tab,
+                            {in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize});
 }
 
 std::optional<std::size_t> TabBar::tabAt(Vec2 p) const {
@@ -334,7 +392,7 @@ std::size_t TabBar::insertionIndexAt(Vec2 p) const {
     std::size_t n = 0;
     for (std::size_t i = 0; i < tabs_.size(); ++i) {
         const Rect r = tabRect(i);
-        if (r.x + r.w * 0.5f < p.x) ++n;
+        if (fromRight() ? r.x + r.w * 0.5f > p.x : r.x + r.w * 0.5f < p.x) ++n;
     }
     return n;
 }
@@ -343,9 +401,7 @@ std::size_t TabBar::slotFor(std::size_t from, float dx) const {
     // Against the tabs' places without the drag, so the slot does not flip back and forth.
     const std::size_t n = std::min(tabs_.size(), ws_.size());
     if (from >= n || !std::isfinite(dx)) return from;
-    float x = 0, centre = 0;
-    for (std::size_t i = 0; i < from; ++i) x += ws_[i];
-    centre = x + ws_[from] * 0.5f + dx;
+    const float centre = restX(from) + ws_[from] * 0.5f + dx;
     std::size_t slot = 0;
     float at = 0;
     for (std::size_t i = 0; i < n; ++i) {
@@ -486,7 +542,7 @@ bool TabBar::tryDragOut(const PointerEvent& p) {
 void TabBar::updateReorder() {
     if (!press_ || !press_->dragging) return;
     Press& pr = *press_;
-    const float dx = (pr.lastX - pr.start.x) + (scroll_ - pr.scroll0);
+    const float dx = towardsEnd(pr.lastX - pr.grabX) + (scroll_ - pr.scroll0);
     if (std::isfinite(dx)) pr.dx = dx;
     const std::size_t slot = slotFor(indexOfId(pr.tab), pr.dx);
     if (slot != pr.slot) {
@@ -496,7 +552,7 @@ void TabBar::updateReorder() {
     invalidatePaint();
 }
 
-// A reorder held within ScrollArea::kAutoScrollMargin of the strip's left or right edge (or past
+// A reorder held within ScrollArea::kAutoScrollMargin of either end of the strip (or past
 // it) scrolls an overflowing strip from a 1/60 s Context timer; the tab stays under the pointer.
 void TabBar::armAutoScroll() {
     if (static_cast<std::uint64_t>(timer_) != 0 || !press_ || !press_->dragging || !overflowing_) return;
@@ -527,8 +583,9 @@ void TabBar::autoScrollStep() {
     const Rect strip = stripRect();
     constexpr float m = ScrollArea::kAutoScrollMargin;
     const float x = press_->lastX;
-    const float toStart = std::clamp(m - (x - strip.x), 0.f, m);
-    const float toEnd = std::clamp(m - (strip.x + strip.w - x), 0.f, m);
+    float toStart = std::clamp(m - (x - strip.x), 0.f, m);
+    float toEnd = std::clamp(m - (strip.x + strip.w - x), 0.f, m);
+    if (fromRight()) std::swap(toStart, toEnd);
     if (toStart == toEnd) return;
     const float step = ScrollArea::kAutoScrollMaxSpeed * dt * std::min(1.f, std::max(toStart, toEnd) / m);
     const float before = scroll_;
@@ -565,6 +622,9 @@ bool TabBar::handlePointer(const PointerEvent& p) {
         pr.time = context() ? context()->time() : 0.0;
         pr.onClose = p.button == 0 && closeRect(*t).contains(p.pos);
         pr.scroll0 = scroll_;
+        pr.grabX = p.pos.x;
+        const Rect held = tabRect(*t);
+        pr.fromStart = fromRight() ? held.x + held.w - p.pos.x : p.pos.x - held.x;
         pr.slot = *t;
         press_ = pr;
         invalidatePaint();
@@ -591,8 +651,9 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             setHover(hoverTab_, i != npos && closeRect(i).contains(p.pos), false);
             return true;
         }
+        press_->lastX = p.pos.x;
         if (press_->swiped) {
-            scroll_ = press_->scroll0 + (press_->start.x - p.pos.x);
+            scroll_ = press_->scroll0 + towardsEnd(press_->start.x - p.pos.x);
             clampScroll();
             invalidatePaint();
             return true;
@@ -606,7 +667,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             if (!(held >= (context() ? context()->gestureSettings().longPressSeconds : kLongPressSeconds))) {
                 press_->swiped = true;
                 press_->scroll0 = scroll_;
-                scroll_ = scroll_ + (press_->start.x - p.pos.x);
+                scroll_ = scroll_ + towardsEnd(press_->start.x - p.pos.x);
                 clampScroll();
                 invalidatePaint();
                 return true;
@@ -632,7 +693,6 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             pr.slot = indexOfId(pr.tab);
         }
         if (pr.dragging) {
-            pr.lastX = p.pos.x;
             updateReorder();
             armAutoScroll();
         }
@@ -702,15 +762,15 @@ bool TabBar::handleKey(const KeyEvent& k) {
     };
     if (k.key == Key::W && primaryOnly) return requestClose();
     if (!plain) return false;
-    switch (k.key) {
-    case Key::Left: userSelect(current_ ? (cur + n - 1) % n : 0, true); return true;
+    switch (detail::sided(k.key, fromRight())) {
+    case Key::Left: userSelect(current_ ? (cur + n - 1) % n : 0, true); return true;  // to the start
     case Key::Right: userSelect(current_ ? (cur + 1) % n : 0, true); return true;
     case Key::Home: userSelect(0, true); return true;
     case Key::End: userSelect(n - 1, true); return true;
     case Key::Delete: return requestClose();
     case Key::Menu: {
         const Rect r = current_ ? tabRect(*current_) : bounds();
-        return showContextMenuAt(mapToWindow({r.x, r.y + r.h}));  // the drawn point
+        return showContextMenuAt(mapToWindow({fromRight() ? r.x + r.w : r.x, r.y + r.h}));  // the drawn point
     }
     default: return false;
     }
@@ -722,18 +782,19 @@ bool TabBar::handleEvent(const Event& e) {
     if (auto* g = std::get_if<GamepadEvent>(&e)) {
         // A bare bar takes the shoulders like Left and Right; inside a TabView the view takes
         // them (it moves focus into the page and may have switching off).
-        const bool left = g->button == GamepadButton::LeftShoulder, right = g->button == GamepadButton::RightShoulder;
-        if (!g->down || !(left || right) || tabs_.empty() || dynamic_cast<const TabView*>(parent())) return false;
+        const GamepadButton button = detail::sided(g->button, fromRight());
+        const bool back = button == GamepadButton::LeftShoulder, on = button == GamepadButton::RightShoulder;
+        if (!g->down || !(back || on) || tabs_.empty() || dynamic_cast<const TabView*>(parent())) return false;
         const std::size_t n = tabs_.size();
         const std::size_t cur = current_.value_or(0);
-        userSelect(current_ ? (left ? (cur + n - 1) % n : (cur + 1) % n) : 0, true);
+        userSelect(current_ ? (back ? (cur + n - 1) % n : (cur + 1) % n) : 0, true);
         return true;
     }
     if (auto* s = std::get_if<ScrollEvent>(&e)) {
         if (!overflowing_ || !std::isfinite(s->delta.x) || !std::isfinite(s->delta.y)) return false;
         const float before = scroll_;
         // A vertical wheel scrolls along the strip: down (negative) towards its end.
-        scroll_ += (s->delta.x - s->delta.y) * ScrollArea::kWheelStep;
+        scroll_ += (towardsEnd(s->delta.x) - s->delta.y) * ScrollArea::kWheelStep;
         clampScroll();
         if (scroll_ == before) return false;
         invalidatePaint();
@@ -758,8 +819,17 @@ void TabBar::openOverflowMenu() {
         });
         menuFill_ = menu_->aboutToOpen.connect([this](Widget&, Vec2) { fillOverflowMenu(); });
     }
-    const Rect o = overflowRect();
-    menu_->showAt(*this, mapToWindow({o.x + o.w, o.y + o.h}));
+    menuAt_ = overflowMenuPoint();
+    menu_->showAt(*this, menuAt_);
+}
+
+// The button's lower corner at the strip's end: the menu opens onwards from it, or back from it at the
+// window's edge. When the tabs fit, a menu that is still open stays at the bar's end.
+Vec2 TabBar::overflowMenuPoint() const {
+    const Rect b = bounds();
+    const Rect o = overflowing_ ? overflowRect()
+                                : placed({b.x + b.w, b.y, 0, std::max(0.f, b.h - positiveOr0(style().borderWidth))});
+    return mapToWindow({fromRight() ? o.x : o.x + o.w, o.y + o.h});
 }
 
 void TabBar::fillOverflowMenu() {
@@ -794,6 +864,7 @@ void TabBar::paint(Painter& p) {
     const Rect b = bounds();
     detail::paintSkinOrFill(p, *this, 0, backgroundRect(), s, 0);
     const Rect strip = stripRect();
+    const bool right = fromRight();
     const WidgetStates base = state() & WidgetState::Disabled;
     const bool hovered = state().has(WidgetState::Hovered);
     const std::size_t pressed = press_ && !press_->swiped && press_->button == 0 && !press_->onClose
@@ -819,10 +890,10 @@ void TabBar::paint(Painter& p) {
             detail::PartEffects fx(p, *this, 3, bar, indicator);
             detail::paintSkinOrFill(p, *this, 3, bar, indicator, 0);
         }
-        Rect in = r.inset(ts.padding);
+        Rect in = r.inset(ts.padding);  // left to right, as what is worked out from it
         const TabInfo& info = tabs_[i].info;
         if (info.closable && in.w > kCloseSize) {
-            const Rect c{in.x + in.w - kCloseSize, in.y + (in.h - kCloseSize) * 0.5f, kCloseSize, kCloseSize};
+            const Rect c = closeIn(r, ts.padding);
             const bool overClose = hovered && dragged == npos && hoverTab_ == i && hoverClose_;
             const Style& cs = tabPartStyle(1, overClose ? base | WidgetState::Hovered : base);
             detail::PartEffects fx(p, *this, 2, c, cs);
@@ -840,9 +911,8 @@ void TabBar::paint(Painter& p) {
         if (info.icon) {
             const float iw = positiveOr0(info.icon->size.w), ih = positiveOr0(info.icon->size.h);
             if (info.icon->texture != TextureId::Invalid && iw > 0 && ih > 0 && iw <= in.w) {
-                const Rect dst{in.x, in.y + (in.h - ih) * 0.5f, iw, ih};
-                p.image(info.icon->texture, dst, info.icon->uv,
-                        info.icon->monochrome ? ts.foreground : Color{255, 255, 255, 255});
+                const Rect dst = detail::mirrorIf(right, r, {in.x, in.y + (in.h - ih) * 0.5f, iw, ih});
+                detail::paintIcon(p, *this, *info.icon, dst, ts.foreground);
             }
             const float used = std::min(in.w, iw + (info.text.empty() ? 0.f : kGap));
             in.x += used;
@@ -852,7 +922,7 @@ void TabBar::paint(Painter& p) {
             TextOptions opts;
             opts.maxWidth = in.w;
             opts.elide = true;
-            detail::paintText(p, *this, ts, info.text, in, ts.foreground, opts);
+            detail::paintText(p, *this, ts, info.text, detail::mirrorIf(right, r, in), ts.foreground, opts);
         }
         const FocusRing& fr = ts.focusRing;
         if (ring && current_ == i && (fr.color.a > 0 || ts.focusRingSkin) && fr.width > 0 &&
@@ -864,21 +934,23 @@ void TabBar::paint(Painter& p) {
         if (i != dragged) drawTab(i, tabRect(i));
     if (dragged != npos && dragged < ws_.size()) {
         // The dragged tab follows the pointer, over the others, kept inside the strip.
-        float x0 = 0;
-        for (std::size_t i = 0; i < dragged; ++i) x0 += ws_[i];
-        Rect r = tabRect(dragged);
-        const float x = b.x + x0 + press_->dx - scroll_;
-        r.x = std::clamp(x, strip.x, std::max(strip.x, strip.x + strip.w - r.w));
-        drawTab(dragged, r);
+        const Rect all = stripPlace();
+        Rect r = tabPlace(dragged);
+        const float x = b.x + restX(dragged) + press_->dx - scroll_;
+        r.x = std::clamp(x, all.x, std::max(all.x, all.x + all.w - r.w));
+        drawTab(dragged, placed(r));
     }
     if (insert_) {
-        const std::size_t n = tabs_.size();
-        float x = strip.x;
-        if (*insert_ < n) x = tabRect(*insert_).x;
-        else if (n > 0) x = tabRect(n - 1).x + tabRect(n - 1).w;
-        x = std::clamp(x, strip.x + kInsertW * 0.5f, std::max(strip.x, strip.x + strip.w - kInsertW * 0.5f));
+        const std::size_t n = std::min(xs_.size(), ws_.size());
+        const Rect all = stripPlace();
+        float x = all.x;
+        if (*insert_ < n) x = tabPlace(*insert_).x;
+        else if (n > 0) x = tabPlace(n - 1).x + ws_[n - 1];
+        const float least = all.x + kInsertW * 0.5f;
+        x = std::clamp(x, least, std::max(least, all.x + all.w - kInsertW * 0.5f));  // a strip may have no width
         const Style& is = partStyle(4);
-        const Rect caret{x - kInsertW * 0.5f, b.y, kInsertW, std::max(0.f, b.h - positiveOr0(s.borderWidth))};
+        const Rect caret =
+            placed({x - kInsertW * 0.5f, b.y, kInsertW, std::max(0.f, b.h - positiveOr0(s.borderWidth))});
         if (caret.h > 0) {
             detail::PartEffects fx(p, *this, 5, caret, is);
             detail::paintSkinOrFill(p, *this, 5, caret, is, 0);

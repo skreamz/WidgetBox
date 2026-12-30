@@ -53,9 +53,10 @@ struct CodeOptions {
 ///   blocks the changes since the last one touched (from the last line before them with no
 ///   indentation to the first one after them) and keeps the other regions as TextEdit mapped
 ///   them; after a reset, a replacement or a tabWidth() change it scans the whole document.
-/// - Direction: the TextEdit reads from the left (setTextDirection LeftToRight) and shows Unicode's
+/// - Direction: the TextEdit reads from the left (setTextDirection LeftToRight), stands as it does left to
+///   right in an app laid out from the right too (setLayoutDirection LeftToRight), and shows Unicode's
 ///   invisible direction marks as boxes without obeying them (setDirectionMarksShown), so that code reads
-///   as the compiler reads it ("Trojan Source"). An app that wants otherwise sets either on the TextEdit
+///   as the compiler reads it ("Trojan Source"). An app that wants otherwise sets any of them on the TextEdit
 ///   after the editor is made. In the hover card, the signature hint, the completion list and the
 ///   diagnostics' messages a mark is written out ("[U+202E]"), and signatures, completion items and
 ///   the code in hovers and in signatures' documentation (HoverInfo::codeParts) read from the left, while prose

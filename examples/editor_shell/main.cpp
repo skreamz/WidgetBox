@@ -5,12 +5,14 @@
 //   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an
 //   UndoStack; Rename on F2: the selected object's name is edited in place in the Hierarchy, whose
 //   model refuses an empty name and another object's), View (a checkable Show Toolbar, Save Layout,
-//   Load Layout, Reset Layout, a radio group of four themes and Language) and Window (a checkable item per
-//   panel: checked shows it, unchecked closes it; and Dock To... for the active panel: move into
-//   any window and click a dock target).
+//   Load Layout, Reset Layout, a radio group of four themes, Language and Right-to-left Layout) and Window
+//   (a checkable item per panel: checked shows it, unchecked closes it; and Dock To... for the
+//   active panel: move into any window and click a dock target).
 // - View > Language shows WidgetBox's own texts (dialogs, the find bar, the inspector's menus) in
 //   English or French, from assets/fr.strings, with French numbers, dates and month names. The
 //   shell's own menus stay English: docs/guides/languages.md says how an app translates its own.
+// - View > Right-to-left Layout mirrors the whole shell while it runs (Context::setLayoutDirection),
+//   with its English texts; the code in Script goes on reading from the left.
 // - An emoji typed or pasted anywhere shows in colour where the system has an emoji font that apps
 //   can read (wb::text::addSystemEmoji; the smoke run goes without).
 // - A toolbar of the same commands, so menus, toolbar buttons and shortcuts share one state. It
@@ -644,6 +646,13 @@ int main(int, char*[]) try {
         ctx.setStrings(std::move(french.strings));
     });
 
+    // The whole shell from right to left and back, whatever the language: its texts stay English.
+    wb::Command& rightToLeftCmd = reg.add("view.right-to-left", "Right-to-le&ft Layout");
+    rightToLeftCmd.setCheckable(true).onTriggered([&ctx, &rightToLeftCmd] {
+        ctx.setLayoutDirection(rightToLeftCmd.checked() ? wb::LayoutDirection::RightToLeft
+                                                        : wb::LayoutDirection::LeftToRight);
+    });
+
     const wb::UndoBinding undoBinding = wb::bindUndoCommands(history, undoCmd, redoCmd);
 
     // The page: menu bar, the toolbar row, the dock space, a status line.
@@ -675,6 +684,7 @@ int main(int, char*[]) try {
     wb::Menu& languageMenu = viewMenu.addSubmenu("Lan&guage");
     languageMenu.addCommand(englishCmd);
     languageMenu.addCommand(frenchCmd);
+    viewMenu.addCommand(rightToLeftCmd);
     wb::Menu& windowMenu = bar.addMenu("&Window");
 
     // The toolbar in a narrow panel: what does not fit goes to its overflow menu.
@@ -1226,7 +1236,8 @@ int main(int, char*[]) try {
     // dialog resized by its corner (the dialogs and Mesh's browse over the in-memory file
     // system). Then the TextEdits by real input: Notes' tab clicked, text typed, Enter, Primary+Z,
     // a second caret by Alt+click, the find bar (Primary+F, a typed pattern, Enter, Escape), then
-    // View > Language: French with the bar open, and English again; the
+    // View > Language: French with the bar open, and English again; View > Right-to-left
+    // Layout and back; the
     // Console's tab clicked, Primary+End and Primary+C with nothing selected (the clipboard of the
     // offscreen platform holds the newest message and its line break). Between them, Notes'
     // hooks: an outline typed, a bookmark by a press on its gutter, a fold arrow pressed and
@@ -2131,6 +2142,53 @@ int main(int, char*[]) try {
             notesEdit.focus();
             if (wb::PropertyRow* lightRow = grid.rowFor(Path{"light"})) lightRow->setExpanded(false);
             ui.wait(0);
+        }
+
+        // View > Right-to-left Layout by the mouse: every widget is on the other side of the window, as wide as
+        // before, so nothing is cut off that was not; then the same entry, where it is now, brings the first
+        // layout back.
+        {
+            auto turnLayout = [&] {
+                ui.click(ui.find("View", wb::AccessRole::MenuItem));
+                ui.click(ui.find("Right-to-left Layout", wb::AccessRole::MenuItem));
+                ui.moveTo(wb::Vec2{550, 300});  // no tooltip
+                ui.wait(0.5);
+            };
+            const auto places = [&] {
+                std::vector<wb::Rect> out;
+                const auto walk = [&](const auto& self, const wb::Widget& w) -> void {
+                    if (!w.visible()) return;
+                    out.push_back(w.bounds());
+                    for (const auto& c : w.children()) self(self, *c);
+                };
+                walk(walk, win.root());
+                return out;
+            };
+            const float width = win.root().bounds().w;
+            const std::vector<wb::Rect> before = places();
+            check(hierarchy.bounds().x < width / 4 && inspector.bounds().x > width / 2,
+                  "Hierarchy and Inspector are not at the left and right at the start");
+            turnLayout();
+            check(ctx.layoutDirection() == wb::LayoutDirection::RightToLeft && hierarchy.bounds().x > width / 2 &&
+                      inspector.bounds().x < width / 4,
+                  "View > Right-to-left Layout did not bring Hierarchy to the right and Inspector to the left");
+            const std::vector<wb::Rect> turned = places();
+            bool reflected = turned.size() == before.size();
+            for (std::size_t i = 0; reflected && i < before.size(); ++i) {
+                const wb::Rect& a = before[i];
+                const wb::Rect& b = turned[i];
+                reflected = std::fabs(width - a.x - a.w - b.x) <= 0.5f && std::fabs(a.w - b.w) <= 0.5f &&
+                            a.y == b.y && a.h == b.h;
+            }
+            check(reflected, "right to left a widget is not the reflection of where it was");
+            ui.click(ui.find("Hero", wb::AccessRole::TreeItem));
+            check(inspected.size() == 1 && inspected.front() == &playerObject,
+                  "right to left a click on Hero in the Hierarchy did not select it");
+            ui.click(ui.find("Directional Light"));
+            notesEdit.focus();
+            turnLayout();
+            check(ctx.layoutDirection() == wb::LayoutDirection::LeftToRight && places() == before,
+                  "View > Right-to-left Layout did not bring the first layout back");
         }
 
         // Notes' hooks by real input: Primary+A and an outline typed over the text (taller than
