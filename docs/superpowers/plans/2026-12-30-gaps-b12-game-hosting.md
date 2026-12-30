@@ -157,17 +157,17 @@ bool Presenter::vsync() const;                      // as sdl3::Renderer::vsync:
 **Interfaces (produces):** `bool PresenterCreateInfo::preRotate = true;` and
 
 ```cpp
-struct SwapchainShape { VkExtent2D extent; VkExtent2D upright; VkSurfaceTransformFlagBitsKHR transform; };
+struct SwapchainShape { VkExtent2D extent; VkExtent2D upright; VkSurfaceTransformFlagBitsKHR transform; VkSurfaceTransformFlagBitsKHR drawn; };
 SwapchainShape swapchainShape(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested, bool preRotate);
 ```
 
 The rule, in order:
 1. The transform is `currentTransform` when `preRotate` is on and it is a plain rotation in `supportedTransforms`; else IDENTITY if supported; else `currentTransform`, drawn upright.
-2. The upright size is what `swapchainExtent` gives today. When the transform is a quarter turn and `requested` is that size with its sides exchanged, it is `requested`.
+2. The upright size is what `swapchainExtent` gives today. (Corrected during the build: no rule for a size that is reported already turned; Android's loader reports it in the window's orientation.)
 3. The extent is the upright size, with its sides exchanged for a quarter turn. If that is outside the surface's minimum and maximum, the shape falls back to IDENTITY.
 
 - [ ] **Step 1: Write the failing tests:**
-  - `"swapchainShape"`: a portrait phone; the same phone in landscape with the size reported in the window's orientation, and by a driver that reports it already turned (both give the same shape); a half turn; no requested size; a turned size out of range; mirrored and INHERIT; `preRotate` off equals today.
+  - `"swapchainShape"`: a portrait phone; the same phone in landscape, also with a requested size from before the turn (the surface's size wins); a half turn; no requested size; a turned size out of range; mirrored and INHERIT; `preRotate` off equals today.
   - `"a turned swapchain"`, with injected capabilities: the drawn image turned back equals the upright one; `extent()` is the attachment's.
   - `"rebuilt only when it must be"`: SUBOPTIMAL for 60 frames at the same shape creates no swapchain; a half turn, which keeps the size, creates one; a quarter turn one.
 - [ ] **Step 2: Run to see them fail.**

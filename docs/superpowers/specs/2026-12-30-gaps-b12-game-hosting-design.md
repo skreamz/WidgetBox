@@ -80,9 +80,12 @@ Four things are missing:
 - **Embedded hosts: `DrawTarget::transform`**, a `VkSurfaceTransformFlagBitsKHR`, `IDENTITY` by
   default. The host passes its swapchain's `preTransform`. `extent` stays the attachment's size.
   Mirrored transforms are refused.
-- The upright size comes from the window, not from the surface: some drivers report a surface size
-  that is already turned. The swapchain is rebuilt only when the size or the rotation has changed,
-  including a half turn, which leaves the size the same.
+- The upright size is the one the surface reports (the window's own where the surface leaves it
+  open). Corrected during the build: this section first said that some drivers report a size that is
+  already turned. Android's loader, not the driver, computes it, in the window's orientation, and a
+  rule for the other case drew a wrong size after a turn for hosts that never call `resize()`. The
+  swapchain is rebuilt only when the size or the rotation has changed, including a half turn, which
+  leaves the size the same.
 - Clicks, layout, clips, effects and an app's custom shaders keep working in upright window pixels.
 - **SDL's renderer cannot do this:** SDL fixes the rotation on Android itself. A landscape phone game
   that wants the saving uses Vulkan. The mobile guide will say so.
@@ -119,7 +122,7 @@ gives today's behaviour. This goes in the release notes.
 
 Written first, including:
 - pre-rotation: for each quarter turn, the picture turned back must equal the upright one, with
-  clips, effects, blurs, a custom shader and a scene; also the driver that reports a turned size;
+  clips, effects, blurs, a custom shader and a scene;
 - the scene hook on both renderers: order, resize, device loss, a throw from a callback, a window
   closed during a frame, and that blur and terminal show this frame;
 - the App's own tests run on both renderers, headless where there is no GPU;
