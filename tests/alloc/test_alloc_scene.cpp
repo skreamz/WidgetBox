@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 #include "alloc_counter.hpp"
 #include "widgetbox/widgetbox.hpp"
@@ -27,16 +28,18 @@ struct Fill : wb::Widget {
 
 // A game's frame on an owning wb::sdl3::Renderer: a world screen that changes every frame, a scene
 // that shows it, and a backdrop blur over the scene. The whole of render() is counted, acquiring
-// and submitting too. Skipped (with a message) without a GPU device, unless WB_REQUIRE_GPU is set.
+// and submitting too. Skipped without a GPU device (exit code 77 under ctest), unless WB_REQUIRE_GPU
+// is set.
 TEST_CASE("a steady scene frame allocates nothing") {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
     const bool video = SDL_InitSubSystem(SDL_INIT_VIDEO);
     auto renderer = video ? wb::sdl3::Renderer::createOwning() : nullptr;
     if (!renderer) {
         const char* require = std::getenv("WB_REQUIRE_GPU");
-        if (require && *require) FAIL("no SDL_GPU device: " << SDL_GetError());
-        MESSAGE("skipped: no SDL_GPU device (" << SDL_GetError() << ")");
+        if (require && *require) FAIL("no SDL_GPU device: " << std::string(SDL_GetError()));
+        MESSAGE("skipped: no SDL_GPU device (" << std::string(SDL_GetError()) << ")");
         if (video) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        if (const char* exits = std::getenv("WB_ALLOC_SKIP_EXITS"); exits && *exits) std::exit(77);
         return;
     }
     {

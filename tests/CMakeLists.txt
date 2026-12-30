@@ -177,7 +177,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
   target_compile_options(widgetbox_alloc_tests PRIVATE "-Wno-#warnings")
 endif()
-doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: ")
+# WB_ALLOC_SKIP_EXITS: a case that cannot run here exits 77, so ctest reports it Not Run; a run of
+# the whole binary keeps going.
+doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: "
+  PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT WB_ALLOC_SKIP_EXITS=1)
 add_test(NAME widgetbox_alloc_all COMMAND widgetbox_alloc_tests)
 endif()
 
@@ -551,9 +554,11 @@ if(TARGET widgetbox_sdl3)
   # RESOURCE_LOCK: GPU cases never run concurrently under ctest -j. There is no whole-suite
   # backstop entry: it would double GPU contention, and the configure-time ';' check already
   # guarantees discovery sees every case.
+  # WB_GPU_SKIP_EXITS: a case that cannot run here exits 77, so ctest reports it Not Run; direct
+  # runs of the binary keep going.
   # TIMEOUT: a hung driver fails the case instead of holding the gpu lock for ctest's 1500 s.
   doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
-    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ENVIRONMENT WB_GPU_SKIP_EXITS=1)
   # The no-device gate: no backend skips (77), unless WB_REQUIRE_GPU turns it into a failure (1).
   add_test(NAME widgetbox_sdl3_gpu_gate_skips_without_backend
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF

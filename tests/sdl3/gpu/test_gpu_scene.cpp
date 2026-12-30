@@ -197,6 +197,31 @@ struct Host {
     frame();
     return read(image);
   }
+  // Leaves magenta in the memory that the next texture of this size, format and usage is made in,
+  // so that one shown before anything was drawn into it is seen.
+  void stain(int w, int h, SDL_GPUTextureUsageFlags usage) {
+    SDL_GPUTextureCreateInfo ti{};
+    ti.type = SDL_GPU_TEXTURETYPE_2D;
+    ti.format = Renderer::kSceneFormat;
+    ti.usage = usage;
+    ti.width = static_cast<Uint32>(w);
+    ti.height = static_cast<Uint32>(h);
+    ti.layer_count_or_depth = 1;
+    ti.num_levels = 1;
+    SDL_GPUDevice* device = renderer->device();
+    SDL_GPUTexture* t = SDL_CreateGPUTexture(device, &ti);
+    REQUIRE_MESSAGE(t != nullptr, SDL_GetError());
+    std::vector<std::uint8_t> magenta;
+    for (int i = 0; i < w * h; ++i) magenta.insert(magenta.end(), {255, 0, 255, 255});
+    Pixels pixels(device);
+    pixels.set(magenta);
+    onGpu([&](SDL_GPUCommandBuffer* cmd) {
+      pixels.copyTo({cmd, t, ti.width, ti.height, wb::WindowId{}, *renderer});
+    });
+    SDL_WaitForGPUIdle(device);
+    SDL_ReleaseGPUTexture(device, t);
+    SDL_WaitForGPUIdle(device);
+  }
   void onGpu(const std::function<void(SDL_GPUCommandBuffer*)>& work) {
     SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(renderer->device());
     REQUIRE_MESSAGE(cmd != nullptr, SDL_GetError());
@@ -221,6 +246,17 @@ struct Terminal {
         id(screen->window().id()) {
     fill->layout().anchors = {0, 0, 1, 1};
     fill->color = color;
+  }
+};
+
+// Makes a world screen and hands it to the renderer when it is first painted.
+struct MakesScreen : wb::Widget {
+  Renderer* renderer = nullptr;
+  std::unique_ptr<Terminal> terminal;
+  void paintContent(wb::Painter&) override {
+    if (terminal) return;
+    terminal = std::make_unique<Terminal>(*context(), 40.f, 30.f, wb::Color{10, 200, 30, 255});
+    renderer->setWorldScreen(*terminal->screen);
   }
 };
 
@@ -307,6 +343,7 @@ TEST_CASE("a new scene image is black, and later keeps what was drawn") {
   h.renderer->setScene(h.main->id(), {.record = [&](const SceneFrame& f) {
     if (draw) clear(f.cmd, f.color, color);
   }});
+  h.stain(kW, kH, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
   CHECK(h.shot().at(5, 5) == kBlack);
   draw = true;
   CHECK(h.shot().at(5, 5) == px(color));
@@ -378,6 +415,69 @@ TEST_CASE("a world screen draws its own effects") {
   const Shot s = h.read(h.renderer->worldTexture(t.id), 40, 30);
   CHECK(s.at(2, 2) == Px{0, 0, 255, 255});
   WB_CHECK_PX(s.at(20, 15), (Px{128, 0, 127, 255}), 2);
+}
+
+TEST_CASE("a world screen whose effects failed is drawn again") {
+  Host h;
+  const wb::Color blue{0, 0, 255, 255}, stain{0, 255, 0, 255};
+  Terminal t(h.ctx, 40, 30, blue);
+  place(t.screen->content().add<wb::Widget>(), 10, 8, 30, 22)
+      .setEffects(wb::Effects{.backdrop = wb::BackdropBlur{.radius = 2, .tint = {255, 0, 0, 128}}});
+  h.renderer->setWorldScreen(*t.screen);
+  const auto middle = [&] {
+    h.frame();
+    return h.read(h.renderer->worldTexture(t.id), 40, 30).at(20, 15);
+  };
+  const auto stained = [&] {
+    h.onGpu([&](SDL_GPUCommandBuffer* cmd) { clear(cmd, h.renderer->worldTexture(t.id), stain); });
+    return middle();
+  };
+  SUBCASE("a pass that could not begin: in the next frame, then no more") {
+    RendererAccess::injectEffectPassFailures(*h.renderer, 1);
+    CHECK(middle() == px(blue));
+    WB_CHECK_PX(middle(), (Px{128, 0, 127, 255}), 2);
+    CHECK(stained() == px(stain));
+  }
+  SUBCASE("a layer that is too large stays plain: drawn once") {
+    RendererAccess::injectLayerExtentLimit(*h.renderer, 8);
+    CHECK(middle() == px(blue));
+    CHECK(stained() == px(stain));
+  }
+}
+
+TEST_CASE("a world screen's pipelines are made before its first frame") {
+  Host h;
+  h.hide(h.main->id());  // its image has the same format
+  Terminal t(h.ctx, 40, 30, {10, 200, 30, 255});
+  const auto made = [&] { return h.renderer->stats().pipelinesCreated; };
+  auto before = made();
+  h.renderer->setWorldScreen(*t.screen);
+  CHECK(made() > before);
+  before = made();
+  h.frame();
+  CHECK(h.renderer->worldTexture(t.id) != nullptr);
+  CHECK(made() == before);
+
+  h.dropImages();
+  h.ctx.deviceLost();
+  REQUIRE_MESSAGE(h.renderer->recreateDevice(), SDL_GetError());
+  h.ctx.resume();
+  before = made();
+  h.frame();
+  CHECK(h.renderer->worldTexture(t.id) != nullptr);
+  CHECK(made() == before);
+}
+
+TEST_CASE("a world screen made while a frame is painted") {
+  Host h;
+  auto& maker = place(h.canvas->add<MakesScreen>(), 0, 0, 10, 10);
+  maker.renderer = h.renderer.get();
+  h.frame();  // without the new window
+  REQUIRE(maker.terminal != nullptr);
+  h.frame();
+  SDL_GPUTexture* texture = h.renderer->worldTexture(maker.terminal->id);
+  REQUIRE(texture != nullptr);
+  CHECK(h.read(texture, 40, 30).at(39, 29) == Px{10, 200, 30, 255});
 }
 
 TEST_CASE("a resize: the scene follows the window, and is drawn 1:1 whatever the image's size") {
@@ -624,15 +724,61 @@ TEST_CASE("a scene changed from its own callbacks") {
     CHECK(h.shot().at(60, 60) != px(first));
   }
   SUBCASE("prepare removes it: black, and record is not called") {
-    bool recorded = false;
-    r.setScene(id, {.prepare = [&r, id, held = std::move(token)](std::uint32_t, std::uint32_t) {
-                      r.setScene(id, {});
-                      CHECK(*held == 7);
-                    },
-                    .record = [&](const SceneFrame&) { recorded = true; }});
+    int recorded = 0;
+    bool remove = false;
+    r.setScene(id, {.prepare =
+                        [&r, &remove, id, held = std::move(token)](std::uint32_t, std::uint32_t) {
+                          if (!remove) return;
+                          r.setScene(id, {});
+                          CHECK(*held == 7);
+                        },
+                    .record =
+                        [&](const SceneFrame& f) {
+                          ++recorded;
+                          clear(f.cmd, f.color, first);
+                        }});
+    CHECK(h.shot().at(60, 60) == px(first));
+    remove = true;
     CHECK(h.shot().at(60, 60) == kBlack);
-    CHECK_FALSE(recorded);
+    CHECK(recorded == 1);
     CHECK(alive.expired());
+  }
+  SUBCASE("prepare replaces it") {
+    int frame = 0, recorded = 0, replaceIn = 0;
+    bool removeFirst = false;
+    r.setScene(id, {.prepare =
+                        [&](std::uint32_t, std::uint32_t) {
+                          if (++frame != replaceIn) return;
+                          if (removeFirst) r.setScene(id, {});
+                          r.setScene(id, plain(second));
+                        },
+                    .record =
+                        [&](const SceneFrame& f) {
+                          ++recorded;
+                          clear(f.cmd, f.color, first);
+                        }});
+    SUBCASE("the frame shows the last picture") {
+      replaceIn = 2;
+      SUBCASE("at once") {}
+      SUBCASE("removed, then set") { removeFirst = true; }
+      CHECK(h.shot().at(60, 60) == px(first));
+      CHECK(h.shot().at(60, 60) == px(first));
+      CHECK(recorded == 1);
+    }
+    SUBCASE("in its first frame there is none: black") {
+      replaceIn = 1;
+      h.stain(kW, kH, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+      CHECK(h.shot().at(60, 60) == kBlack);
+      CHECK(recorded == 0);
+    }
+    SUBCASE("resized in that frame: black") {
+      replaceIn = 2;
+      CHECK(h.shot().at(60, 60) == px(first));
+      h.main->resize({100, 80});
+      CHECK(h.shot().at(60, 60) == kBlack);
+      CHECK(recorded == 1);
+    }
+    CHECK(h.shot().at(60, 60) == px(second));
   }
   SUBCASE("record replaces it: the new one is prepared first") {
     std::string log;
@@ -679,9 +825,11 @@ TEST_CASE("what a scene's callbacks may ask of the renderer") {
       SDL_GPUTexture* texture = r.worldTexture(t.id);
       if (!texture) return;
       r.removeWorldScreen(t.id);
+      CHECK(RendererAccess::retiredTextures(r) == 1);  // kept: SDL would free the handle at once
       blit(f.cmd, texture, f.color, 40, 30);
     }});
     CHECK(h.shot().at(5, 5) == Px{10, 200, 30, 255});
+    CHECK(RendererAccess::retiredTextures(r) == 0);
     CHECK(h.shot().at(5, 5) == px(color));
   }
   SUBCASE("textures") {
@@ -717,6 +865,7 @@ TEST_CASE("what a scene's callbacks may ask of the renderer") {
       CHECK(h.shot().at(20, 20) == Px{99, 0, 0, 255});
     }
     SUBCASE("replaced in record: not drawn, then the new one") {
+      h.stain(1, 1, SDL_GPU_TEXTUREUSAGE_SAMPLER);
       CHECK(next("record", "replace") == px(color));
       CHECK(h.shot().at(20, 20) == Px{99, 0, 0, 255});
     }
@@ -740,6 +889,10 @@ TEST_CASE("what a scene's callbacks may ask of the renderer") {
       CHECK_FALSE(r.setVsync(false));
       CHECK(r.vsync());
       CHECK(r.trimMemory() == 0);
+      SDL_ClearError();
+      r.releaseWindow(id);
+      CHECK(std::string(SDL_GetError()).find("releaseWindow") != std::string::npos);
+      CHECK(r.hasScene(id));
       r.render({});
     };
     r.setScene(id, {.prepare = [&](std::uint32_t, std::uint32_t) { refused(); },
@@ -773,33 +926,37 @@ TEST_CASE("what a scene's callbacks may ask of the renderer") {
 
 TEST_CASE("a scene in a claimed window") {
   // On a real swapchain where the offscreen video driver has one; its picture cannot be read.
-  ValidationScope v;
-  auto r = Renderer::createOwning({.debug = true});
-  REQUIRE_MESSAGE(r != nullptr, SDL_GetError());
-  SDL_Window* window = SDL_CreateWindow("wb scene test", 64, 48, SDL_WINDOW_HIDDEN);
-  REQUIRE_MESSAGE(window != nullptr, SDL_GetError());
-  if (!r->claimWindow(wb::WindowId{1}, window)) {
-    MESSAGE("this driver cannot present to an offscreen window: " << std::string(SDL_GetError()));
-  } else {
-    int recorded = 0;
-    r->setScene(wb::WindowId{1}, {.record = [&](const SceneFrame& f) {
-      ++recorded;
-      CHECK(f.width == 64);
-      CHECK(f.height == 48);
-      clear(f.cmd, f.color, {1, 2, 3, 255});
-      if (recorded == 2) throw std::runtime_error("with a swapchain image");
-    }});
-    SDL_ShowWindow(window);
-    wb::DrawList dl;
-    const wb::FrameOutput fo{wb::WindowId{1}, {64.f, 48.f}, 1, &dl};
-    r->render({&fo, 1});
-    CHECK_THROWS_WITH(r->render({&fo, 1}), "with a swapchain image");
-    r->render({&fo, 1});
-    CHECK(recorded == 3);
-    CHECK(r->submittedFrames() == 3);
+  std::string skipped;
+  {
+    ValidationScope v;
+    auto r = Renderer::createOwning({.debug = true});
+    REQUIRE_MESSAGE(r != nullptr, SDL_GetError());
+    SDL_Window* window = SDL_CreateWindow("wb scene test", 64, 48, SDL_WINDOW_HIDDEN);
+    REQUIRE_MESSAGE(window != nullptr, SDL_GetError());
+    if (!r->claimWindow(wb::WindowId{1}, window)) {
+      skipped = std::string("skipped: this driver cannot present to an offscreen window: ") + SDL_GetError();
+    } else {
+      int recorded = 0;
+      r->setScene(wb::WindowId{1}, {.record = [&](const SceneFrame& f) {
+        ++recorded;
+        CHECK(f.width == 64);
+        CHECK(f.height == 48);
+        clear(f.cmd, f.color, {1, 2, 3, 255});
+        if (recorded == 2) throw std::runtime_error("with a swapchain image");
+      }});
+      SDL_ShowWindow(window);
+      wb::DrawList dl;
+      const wb::FrameOutput fo{wb::WindowId{1}, {64.f, 48.f}, 1, &dl};
+      r->render({&fo, 1});
+      CHECK_THROWS_WITH(r->render({&fo, 1}), "with a swapchain image");
+      r->render({&fo, 1});
+      CHECK(recorded == 3);
+      CHECK(r->submittedFrames() == 3);
+    }
+    r.reset();
+    SDL_DestroyWindow(window);
   }
-  r.reset();
-  SDL_DestroyWindow(window);
+  if (!skipped.empty()) wb::sdl3::test::skipCase(skipped);
 }
 
 TEST_CASE("the callbacks go while the device exists") {

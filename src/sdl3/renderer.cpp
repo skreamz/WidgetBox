@@ -115,6 +115,7 @@ bool Renderer::createDevice() {
   scenes_->setDevice(device);
   for (const auto& [id, window] : windows_) surfaces_[id] = surfaceOf(window);
   core_->setLayerExtentLimit(extentLimit_);
+  if (scenes_->hasWorldScreens()) core_->preparePipelines(kSceneFormat);  // as setWorldScreen does
   // The custom shaders, again under their ids (one that fails on the new device is dropped).
   for (auto it = shaders_.begin(); it != shaders_.end();) {
     const StoredShader& stored = it->second;
@@ -183,6 +184,10 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
 }
 
 void Renderer::releaseWindow(WindowId id) {
+  if (scenes_ && scenes_->busy()) {
+    SDL_SetError("wb::sdl3: releaseWindow: called from a Scene's callback");
+    return;
+  }
   unclaimWindow(id);
   if (scenes_) scenes_->setScene(id, {});
 }
@@ -475,6 +480,10 @@ void RendererAccess::injectEffectPassFailures(Renderer& renderer, std::uint32_t 
 
 void RendererAccess::injectPipelineFailures(Renderer& renderer, std::uint32_t n, std::uint32_t after) {
   if (renderer.core_) renderer.core_->injectPipelineFailures(n, after);
+}
+
+std::size_t RendererAccess::retiredTextures(const Renderer& renderer) {
+  return renderer.scenes_ ? renderer.scenes_->retiredTextures() : 0;
 }
 
 }  // namespace wb::sdl3::detail

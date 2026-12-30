@@ -30,7 +30,10 @@ void Renderer::setScene(WindowId window, Scene scene) {
 bool Renderer::hasScene(WindowId window) const { return scenes_ && scenes_->hasScene(window); }
 
 void Renderer::setWorldScreen(WorldScreen& screen) {
-  if (!refuseBorrowing(scenes_.get(), "setWorldScreen")) scenes_->setWorldScreen(screen.window().id());
+  if (refuseBorrowing(scenes_.get(), "setWorldScreen")) return;
+  scenes_->setWorldScreen(screen.window().id());
+  // Now, not in the frame that first draws one; createDevice does it for a later device.
+  if (core_) core_->preparePipelines(kSceneFormat);
 }
 
 void Renderer::removeWorldScreen(WindowId window) {
@@ -53,8 +56,8 @@ SceneHost::~SceneHost() {
 void SceneHost::retire(Image& image) {
   SDL_GPUTexture* texture = std::exchange(image, {}).texture;
   if (!texture) return;
-  // Inside a frame the app or a later pass may still use it, and SDL knows only of the uses
-  // recorded so far.
+  // Inside a frame the handle must stay valid: a `record` that fetched it before may still use it,
+  // and so may a later pass. SDL defers only the GPU memory; it frees the handle at once.
   if (busy_) retired_.push_back(texture);
   else SDL_ReleaseGPUTexture(device_, texture);
 }
@@ -84,7 +87,7 @@ void SceneHost::setScene(WindowId window, Scene scene) {
     old = std::move(it->second);
     scenes_.erase(it);
     old->removed = true;
-    // The frame still shows the image of a scene removed by a `record`: endFrame releases it.
+    // The frame may still show its image (see sceneImage): endFrame releases it.
     if (inFrame(window) != old.get()) retire(old->image);
   }
   if (!scene.record) return;
@@ -133,7 +136,8 @@ void SceneHost::loseDevice() {
 
 void SceneHost::forgetGoneWorldScreens(std::span<const FrameOutput> frames) {
   for (auto it = worlds_.begin(); it != worlds_.end();) {
-    if (std::ranges::any_of(frames, [&](const FrameOutput& f) { return f.window == it->first; })) {
+    // One set while the frame was painted has a window that is not in it yet.
+    if (!it->second.seen || std::ranges::any_of(frames, [&](const FrameOutput& f) { return f.window == it->first; })) {
       ++it;
       continue;
     }
@@ -144,6 +148,7 @@ void SceneHost::forgetGoneWorldScreens(std::span<const FrameOutput> frames) {
 
 void SceneHost::sizeWorldScreen(const FrameOutput& frame) {
   WorldEntry& world = worlds_.at(frame.window);
+  world.seen = true;
   world.hash = frame.contentHash;
   world.inFrame = false;
   if (!resize(world.image, frame)) world.drawn = false;
@@ -172,21 +177,26 @@ std::optional<RenderTarget> SceneHost::worldTarget(WindowId window) const {
   const auto it = worlds_.find(window);
   if (it == worlds_.end()) return std::nullopt;
   const WorldEntry& world = it->second;
-  if (!world.image.texture || (world.drawn && world.drawnHash == world.hash)) return std::nullopt;
+  if (!world.image.texture || (world.drawn && !world.incomplete && world.drawnHash == world.hash)) return std::nullopt;
   return RenderTarget{world.image.texture, Renderer::kSceneFormat, world.image.width, world.image.height, true,
                       {0, 0, 0, 0}};
 }
 
 const SceneHost::Image* SceneHost::sceneImage(WindowId window) const {
   const SceneEntry* entry = inFrame(window);
-  return entry && !entry->removed ? &entry->image : nullptr;
+  if (!entry) return nullptr;
+  // Replaced in `prepare`: the new scene starts in the next frame, and this one shows the last
+  // picture (recordScene makes a fresh image black).
+  if (entry->removed && !hasScene(window)) return nullptr;
+  return &entry->image;
 }
 
-void SceneHost::worldScreenDrawn(WindowId window) {
+void SceneHost::worldScreenDrawn(WindowId window, bool complete) {
   const auto it = worlds_.find(window);
   if (it == worlds_.end()) return;
   WorldEntry& world = it->second;
   world.drawn = world.inFrame = true;
+  world.incomplete = !complete;
   world.drawnHash = world.hash;
 }
 

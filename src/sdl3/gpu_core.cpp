@@ -651,7 +651,8 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
 
   // 4. The world screens, the scenes that show them, then the windows over their scenes.
   for (std::size_t k = 0; k < worldPasses; ++k)
-    if (recordPass(cmd, k)) scenes->worldScreenDrawn(passes_[k].window);
+    if (recordPass(cmd, k))
+      scenes->worldScreenDrawn(passes_[k].window, !effects_[k].active || !effects_[k].failed);
   for (std::size_t k = worldPasses; k < passes_.size(); ++k)
     if (passes_[k].ownScene) scenes->recordScene(cmd, passes_[k].window);
   for (std::size_t k = worldPasses; k < passes_.size(); ++k) recordPass(cmd, k);

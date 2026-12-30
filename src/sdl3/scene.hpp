@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <map>
@@ -44,6 +45,7 @@ public:
   void setWorldScreen(WindowId window) { worlds_.try_emplace(window); }
   void removeWorldScreen(WindowId window);
   bool isWorldScreen(WindowId window) const { return worlds_.contains(window); }
+  bool hasWorldScreens() const { return !worlds_.empty(); }
   SDL_GPUTexture* worldTexture(WindowId window) const;
 
   class FrameScope {
@@ -62,8 +64,9 @@ public:
   // Within a FrameScope or loseDevice: a callback may be running.
   bool busy() const { return busy_; }
 
-  // Forgets the world screens whose window is in no frame, and gives every world screen, and every
-  // scene whose window `shows`, a texture of its frame's size. No command buffer may be open.
+  // Forgets the world screens whose window is no longer in the frames, and gives every world
+  // screen, and every scene whose window `shows`, a texture of its frame's size. No command buffer
+  // may be open.
   template <class Shows>
   void beginFrame(std::span<const FrameOutput> frames, Shows&& shows) {
     forgetGoneWorldScreens(frames);
@@ -77,10 +80,12 @@ public:
   // Where a world screen that must be drawn in this frame is drawn; nullopt for any other window.
   std::optional<RenderTarget> worldTarget(WindowId window) const;
 
-  // For GpuCore::record. The image to show under a window, null for none.
+  // For GpuCore::record. The image to show under a window, null for none: also the last picture of
+  // a scene that its frame's `prepare` replaced.
   const Image* sceneImage(WindowId window) const;
-  // The world screen's pass was recorded.
-  void worldScreenDrawn(WindowId window);
+  // The world screen's pass was recorded. Not `complete`: without an effect that may work the next
+  // time, so the next frame draws it again.
+  void worldScreenDrawn(WindowId window, bool complete);
   // Calls the window's `record`; an exception waits for rethrow().
   void recordScene(SDL_GPUCommandBuffer* cmd, WindowId window);
   // `record` is being called: the command buffer is open.
@@ -88,6 +93,8 @@ public:
 
   // Whether the frame reached the GPU. If not, its textures hold nothing.
   void submitted(bool ok);
+  // The textures given up in this frame, which its end releases.
+  std::size_t retiredTextures() const { return retired_.size(); }
   // Throws the first exception of the frame's `record` calls.
   void rethrow();
 
@@ -103,8 +110,10 @@ private:
     Image image;
     std::uint64_t hash = 0;  // FrameOutput::contentHash of this frame
     std::uint64_t drawnHash = 0;
-    bool drawn = false;    // the texture holds drawnHash's content
-    bool inFrame = false;  // drawn by this frame, not submitted yet
+    bool seen = false;        // its window has been in a frame
+    bool drawn = false;       // the texture holds drawnHash's content
+    bool incomplete = false;  // but without an effect that failed
+    bool inFrame = false;     // drawn by this frame, not submitted yet
   };
 
   void forgetGoneWorldScreens(std::span<const FrameOutput> frames);

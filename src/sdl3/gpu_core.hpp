@@ -167,6 +167,9 @@ private:
     std::vector<std::array<std::uint32_t, 2>> range;  // [first, last) planned draws of a subtree
     std::vector<std::uint32_t> capture;         // captureCommands scratch
     bool active = false;                        // the list has layers and they are planned
+    // A layer is degraded because a texture or a pass could not be had, which may work the next
+    // time (not because it is too large).
+    bool failed = false;
   };
   // How one render pass draws: its format's pipelines, output, and the target's rect in the
   // draw list's (window) pixels.

@@ -27,6 +27,12 @@ int noDeviceExitCode(bool backendAvailable, bool required);
 std::uintmax_t validationLogSize();
 std::string validationLogSince(std::uintmax_t offset);
 
+// For a case that cannot run here, called with its own objects gone: under ctest (one case per
+// process, WB_GPU_SKIP_EXITS set by the registration) the process ends with 77 after main's
+// teardown, so the case is "Not Run", or with 1 when it logged validation messages. A direct run
+// of the whole binary keeps going, with the message.
+void skipCase(const std::string& why);
+
 // Fails the test if the Vulkan validation layer logged anything while it was alive.
 struct ValidationScope {
   std::uintmax_t start = validationLogSize();

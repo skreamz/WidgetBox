@@ -195,8 +195,10 @@ struct SceneFrame {
 /// All three run on the thread that calls render(). What they may do with the renderer:
 ///   - setScene, setWorldScreen and removeWorldScreen, also for their own window. A removed or
 ///     replaced scene's callbacks are not called again, and are destroyed at the end of the frame
-///     at the latest. A new scene or world screen starts in the next frame. A window whose scene
-///     `prepare` removed shows black under the UI in this frame.
+///     at the latest. A new scene or world screen starts in the next frame. In this one, a window
+///     whose scene was removed in `prepare` shows black under the UI. One whose scene was replaced
+///     there shows the last frame's picture again, or black when it has none at this size. After
+///     either in `record` the image is shown as it is by then.
 ///   - In `prepare`: createTexture, updateTexture and destroyTexture, normally through the
 ///     Context. The new pixels are in this frame. In `record` they are safe too, but the pixels
 ///     come in the next frame, a destroyed texture is no longer drawn in this one, and creating a
@@ -205,7 +207,8 @@ struct SceneFrame {
 ///   - Context::destroyWindow, which waits for the end of Context::render().
 ///   - Not: Context::update, paintWindow, prepareFrame or render, claimWindow, releaseWindow,
 ///     setVsync, recreateDevice, registerShader, releaseShader, or destroying the renderer. A
-///     nested render() draws nothing, and claimWindow, setVsync and recreateDevice fail.
+///     nested render() draws nothing, releaseWindow does nothing, and claimWindow, setVsync and
+///     recreateDevice fail; each sets SDL_GetError().
 ///
 /// An exception from `prepare` leaves render() at once: nothing of the frame is drawn. After one
 /// from `record` the rest of the frame is still drawn and submitted, with the scene image as
@@ -390,6 +393,7 @@ public:
     bool claimWindow(WindowId id, SDL_Window* window);
     /// Releases the window claimed under `id` from the device; ignores unknown ids. Call before
     /// destroying the SDL window. The window's scene goes with it, also when it was not claimed.
+    /// From a Scene's callback it does nothing but SDL_SetError: the frame still uses the window.
     void releaseWindow(WindowId id);
     std::vector<WindowId> claimedWindows() const;
 
@@ -407,8 +411,10 @@ public:
     bool hasScene(WindowId window) const override;
     /// Owning mode: keeps a texture of the screen (of its pixelSize(), following it) and draws it
     /// whenever its content changed or WorldScreen::invalidateRender asked, before any scene,
-    /// also when none uses it. The renderer remembers the window's id only, until a frame comes
-    /// without that window (it was destroyed) or removeWorldScreen. The screen's window must
+    /// also when none uses it, and again in the next frame after an effect of it failed. The
+    /// renderer remembers the window's id only, until removeWorldScreen, or until a frame comes
+    /// without that window after one that had it (it was destroyed). So a screen may be made and
+    /// set while a frame is painted: it is drawn from the next one on. The screen's window must
     /// exist. The screen may be destroyed at any time. Setting it again changes nothing. In
     /// borrowing mode it fails with SDL_SetError.
     void setWorldScreen(WorldScreen& screen);

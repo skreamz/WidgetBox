@@ -104,6 +104,7 @@ bool GpuCore::ensureSlot(FrameEffects& fe, const DrawList& list, std::size_t lay
 void GpuCore::planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId window, int tw, int th) {
   const std::size_t n = list.layers.size();
   fe.active = n > 0;
+  fe.failed = false;
   if (!fe.active) return;
   ++stamp_;
   fe.cached.assign(n, {});
@@ -172,7 +173,10 @@ void GpuCore::planFrameEffects(FrameEffects& fe, const DrawList& list, WindowId 
         }
         break;
     }
-    if (!ok) degrade(i);
+    if (!ok) {
+      degrade(i);
+      fe.failed = true;
+    }
   }
   endPlanning(fe);
 }
@@ -299,6 +303,7 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
   // its parent's pass, and nothing samples a texture the pass did not write.
   const auto degrade = [&](std::size_t i) {
     fe.flags[i] |= kDegraded;
+    fe.failed = true;
     if (CacheEntry* e = fe.entries[i]) e->state = {};
     routePasses(fe, list);
   };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 
@@ -39,6 +40,9 @@ struct RendererAccess {
   // fail as if SDL_CreateGPUGraphicsPipeline returned null. The device's current core only:
   // recreateDevice clears it.
   static void injectPipelineFailures(Renderer& renderer, std::uint32_t n, std::uint32_t after = 0);
+  // Owning mode, inside a Scene's callback: the scene and world screen textures given up in this
+  // frame, which its end releases. 0 between frames.
+  static std::size_t retiredTextures(const Renderer& renderer);
 };
 
 }  // namespace wb::sdl3::detail
