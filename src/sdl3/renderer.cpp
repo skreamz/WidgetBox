@@ -411,13 +411,20 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
     // own (prepare), then the offscreen layers' (prepareFrame() may already have made them; then
     // this only plans).
     scenes_->beginFrame(frames, [this](WindowId id) { return windows_.contains(id) || standIns_.contains(id); });
-    scenes_->prepare();
-    core_->prepareEffects(frames);
-    SDL_GPUCommandBuffer* cmd = nullptr;
-    if (injectedFrameFailures_ > 0)
+    const auto injected = [this] {
+      if (injectedFrameFailures_ == 0) return false;
       --injectedFrameFailures_;
-    else
-      cmd = SDL_AcquireGPUCommandBuffer(core_->device());
+      return true;
+    };
+    try {
+      scenes_->prepare();
+    } catch (...) {
+      // Perhaps because the device is lost, and with nothing submitted no frame would ever tell.
+      if (injected() || !SDL_WaitForGPUIdle(core_->device())) ++frameFailures_;
+      throw;
+    }
+    core_->prepareEffects(frames);
+    SDL_GPUCommandBuffer* cmd = injected() ? nullptr : SDL_AcquireGPUCommandBuffer(core_->device());
     if (!cmd) {
       ++frameFailures_;
       return;  // the uploads stay queued for the next frame

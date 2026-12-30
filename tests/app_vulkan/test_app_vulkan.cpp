@@ -15,6 +15,7 @@
 #include "alloc_counter.hpp"
 #include "app_detail.hpp"
 #include "app_renderer_vulkan.hpp"
+#include "on_vulkan.hpp"
 #include "renderer_detail.hpp"
 #include "sdl_support.hpp"
 #include "widgetbox/dock.hpp"
@@ -37,67 +38,6 @@ using wb::vulkan::detail::RendererAccess;
 using Status = wb::vulkan::Presenter::Status;
 
 namespace {
-
-double seconds() { return static_cast<double>(SDL_GetTicksNS()) / 1e9; }
-
-struct Fill : wb::Widget {
-  wb::Color color{200, 40, 40, 255};
-  void paintContent(wb::Painter& p) override { p.fillRect(bounds(), color); }
-};
-
-struct OnVulkan {
-  App app;
-  wb::Context& ctx = app.context();
-  WindowId main = app.window().id();
-  wb::vulkan::Device* device = wb::vulkan::deviceOf(app);
-  wb::vulkan::Renderer* renderer = wb::vulkan::rendererOf(app);
-  Presenter* presenter = wb::vulkan::presenterOf(app);
-
-  explicit OnVulkan(AppRendererOptions r = {}, AppOptions o = {.size{320, 200}, .installText = false})
-      : app(onVulkan(std::move(o), std::move(r))) {
-    REQUIRE(device != nullptr);
-    REQUIRE(renderer != nullptr);
-    REQUIRE(presenter != nullptr);
-    app.window().root().add<Fill>();
-    step(3);  // hidden for the first, then shown
-  }
-  // Frames, whether or not the UI changed.
-  void step(int n = 1) {
-    for (int i = 0; i < n; ++i) {
-      ctx.requestRedraw();
-      app.iterate(false);
-    }
-  }
-  // Lets the App go on by itself until the window has the picture, at most three seconds.
-  void untilShown(WindowId id) {
-    bool late = false;
-    const wb::TimerId guard = ctx.addTimer(3, [&] { late = true; });
-    while (!late && presenter->status(id) != Status::Presented) app.iterate(true);
-    ctx.cancelTimer(guard);
-  }
-  // Lets it run for so long, with nothing asked of it.
-  void still(double time) {
-    bool over = false;
-    ctx.addTimer(time, [&] { over = true; });
-    while (!over) app.iterate(true);
-  }
-  wb::Window& open(const char* title, wb::Size size = {160, 120}) {
-    wb::Window& w = ctx.createWindow({.title = title, .size = size, .detached = true});
-    w.root().add<Fill>();
-    return w;
-  }
-  void close(WindowId id) {
-    for (wb::Window* w : ctx.windows())
-      if (w->id() == id) return ctx.destroyWindow(*w);
-  }
-  SDL_Window* sdl(WindowId id) { return app.platform().sdlWindow(id); }
-  bool has(WindowId id) const { return std::ranges::contains(presenter->windows(), id); }
-  wb::detail::AppRenderer& inner() { return *wb::detail::AppAccess::renderer(app); }
-};
-
-bool sameExtent(VkExtent2D a, int w, int h) {
-  return a.width == static_cast<std::uint32_t>(w) && a.height == static_cast<std::uint32_t>(h);
-}
 
 // An App's constructor on Vulkan: what Unavailable says, or why it was not thrown.
 std::string unavailable(const AppRendererOptions& r = {}) {

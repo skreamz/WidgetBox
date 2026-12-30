@@ -36,9 +36,10 @@
 // on SDL 3.4.18 internals: SDLActivity.onDestroy skipping its quit while mBrokenLibraries is set,
 // SDL.initialize() nulling mSDLThread, nativeSetupJNI replacing the native lifecycle semaphore
 // (Android_LifecycleEventSem) but not its event queue, Android_SendLifecycleEvent's pause/resume
-// cancellation and wake/low-memory deduplication, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, and
-// SDL_GPU's Vulkan surface handling (Renderer::reclaimMovedSurfaces). Re-verify on a device (the extended Android smoke's
-// re-creation step) before changing SDL.
+// cancellation and wake/low-memory deduplication, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY,
+// SDL_GPU's Vulkan surface handling (Renderer::reclaimMovedSurfaces), and the native window property
+// that app_vulkan follows (null from surfaceDestroyed to surfaceCreated). Re-verify on a device (the
+// extended Android smoke's re-creation step) before changing SDL.
 static_assert(SDL_VERSION == SDL_VERSIONNUM(3, 4, 18),
               "re-verify Android activity re-creation (Layer 4d Task 6) for this SDL version");
 #endif
@@ -189,17 +190,18 @@ bool envIs(const char* name, const char* value) {
 
 [[noreturn]] void throwSdlError() { throw std::runtime_error(SDL_GetError()); }
 
-// Sets `flag` to `value` for the guard's scope, then back to !value, even on a throw.
+// Sets `flag` to `value` for the guard's scope, then back to what it was, even on a throw. (An
+// iterate() inside another leaves the outer one's flags as they were.)
 class ScopedFlag {
 public:
-  ScopedFlag(bool& flag, bool value) : flag_(flag), value_(value) { flag_ = value_; }
-  ~ScopedFlag() { flag_ = !value_; }
+  ScopedFlag(bool& flag, bool value) : flag_(flag), before_(std::exchange(flag, value)) {}
+  ~ScopedFlag() { flag_ = before_; }
   ScopedFlag(const ScopedFlag&) = delete;
   ScopedFlag& operator=(const ScopedFlag&) = delete;
 
 private:
   bool& flag_;
-  bool value_;
+  bool before_;
 };
 
 // Puts SDL hints back, unless keep() was called: an App that could not start leaves them as they were.
@@ -253,10 +255,15 @@ struct App::Impl {
   int exitCode = 0;
   std::uint64_t frames = 0;
   Uint64 lastTicks = 0;
-  // Event watch state. owner and wake are written before the watch is added; busy, inWatch,
-  // watchError, pendingLifecycle and lifecycleHandler are only touched on the owner thread.
+  // Event watch state. owner and wake are written before the watch is added; busy, rendering,
+  // inWatch, watchError, pendingLifecycle and lifecycleHandler are only touched on the owner thread.
   SDL_ThreadID owner = 0;
   bool busy = false;     // inside iterate, except in its SDL wait and polls
+  // Inside Context::render(), AppRenderer::present() or a re-creation of the device, whose callbacks
+  // (a scene's) may run iterate(). No lifecycle event is applied meanwhile, however it arrives:
+  // enterBackground would come inside the frame, which still submits, and phones forbid that. The
+  // events stay queued for the outer iterate, or the next one.
+  bool rendering = false;
   bool inWatch = false;  // inside a watch frame or a lifecycle event applied by the watch
   std::exception_ptr watchError;  // thrown in the watch (or by the lifecycle handler), rethrown by iterate
   const char* watchErrorSource = "";  // what threw it, for ~Impl's log
@@ -696,6 +703,8 @@ struct App::Impl {
   //     processEvent, update, render or show step, and not already in a watch frame): a frame;
   //   - the six lifecycle events (see app.hpp): applied at once on the owner thread while idle,
   //     otherwise deferred (pendingLifecycle on the owner thread, offThreadLifecycle elsewhere).
+  //     Inside a frame the App is never idle for them, also not in the wait or poll of an iterate
+  //     that a scene's callback runs.
   // Everything else is left to the loop. An exception is kept for the next iterate: it never
   // unwinds through SDL.
   static bool SDLCALL eventWatch(void* userdata, SDL_Event* e) {
@@ -762,8 +771,9 @@ struct App::Impl {
   // wake event makes a wait in progress return.
   void lifecycleOnOwner(Lifecycle l) {
     const Raised raised{l, SDL_GetTicksNS()};
-    if (busy || inWatch) {
+    if (busy || inWatch || rendering) {
       if (l == Lifecycle::DidEnterBackground && renderer) renderer->setPaused(true);
+      takeOffThreadLifecycle();  // raised before
       pendingLifecycle.push_back(raised);
       wake();
       return;
@@ -846,8 +856,10 @@ struct App::Impl {
                 n(r.total()), n(r.textLayoutBytes), n(r.glyphBytes), n(r.imagePixelBytes), n(r.rendererBytes));
   }
 
-  // Applies the deferred events in order, also any a handler defers meanwhile.
+  // Applies the deferred events in order, also any a handler defers meanwhile. Nothing inside a frame:
+  // the outer iterate or the next one does.
   void applyPending() {
+    if (rendering) return;
     while (!pendingLifecycle.empty()) {
       const Raised raised = pendingLifecycle.front();
       pendingLifecycle.pop_front();
@@ -965,7 +977,21 @@ struct App::Impl {
     // which pauses the renderer until the new surface is up. Only `reattached` decides: it can
     // come without `any` (NativeLink::Polled).
     pollNative();
-    if (!std::exchange(activityRebound, false)) frame(false);
+    if (!std::exchange(activityRebound, false)) {
+      try {
+        frame(false);
+      } catch (...) {
+        // A scene that throws in every frame, perhaps because the device is lost, must not keep the
+        // device from being made again. Its exception is the one that leaves; this step's own (it
+        // gave up) leaves the next iterate.
+        try {
+          stepDeviceLoss();
+        } catch (...) {
+          keepWatchError("the device's recovery");
+        }
+        throw;
+      }
+    }
     applyPending();  // raised during this iterate's processing
     stepDeviceLoss();
     rethrowWatchError();
@@ -986,11 +1012,17 @@ struct App::Impl {
   }
 
   // Every iterate, not only after a render: a failed re-creation is retried while the UI idles.
-  // After applyPending, so a background raised during this iterate is seen first.
+  // After applyPending, so a background raised during this iterate is seen first (after a frame that
+  // threw it is still pending, and the renderer paused, which ends the step as well). An iterate inside
+  // a frame leaves it to the outer one: nothing can be made again there.
   void stepDeviceLoss() {
-    if (!renderer) return;
+    if (!renderer || rendering) return;
+    const ScopedFlag recreating(rendering, true);
     const double now = nowSeconds();
-    detail::AppDeviceLossHost host(*ctx, *renderer, [this] { applyLifecycle({Lifecycle::DeviceReset, SDL_GetTicksNS()}); });
+    detail::AppDeviceLossHost host(*ctx, *renderer, [this] {
+      const ScopedFlag made(rendering, false);  // the handler comes after it
+      applyLifecycle({Lifecycle::DeviceReset, SDL_GetTicksNS()});
+    });
     const std::optional<double> wait = detail::stepDeviceLoss(deviceLoss, host, lastFrameFailures, now);
     deviceLossRetryAt = wait ? std::optional<double>(now + *wait) : std::nullopt;
   }
@@ -1017,6 +1049,21 @@ struct App::Impl {
       throw;
     }
     lastPresent = nowSeconds();
+  }
+
+  void renderAndPresent(double now) {
+    const ScopedFlag inFrame(rendering, true);
+    try {
+      ctx->render();
+    } catch (...) {  // a Scene's callback, say: a window may have got the frame all the same
+      try {
+        present(now);
+      } catch (...) {
+        logError(std::current_exception(), "the renderer", " (dropped: the frame threw already)");
+      }
+      throw;
+    }
+    present(now);
   }
 
   // Loop steps 4-5 (see app.hpp), shared by iterate and the live-resize watch. forceRedraw
@@ -1056,19 +1103,15 @@ struct App::Impl {
     // Not due yet under the frame limit: the request stays, and the loop's wait ends when it is.
     const double nowS = static_cast<double>(now) / 1e9;
     retryMissed(nowS);
+    if (rendering && !pendingLifecycle.empty()) {
+      // In a scene's callback, with events that wait for the outer frame's end: no further frame before
+      // they are applied. The request stays, and a loop in the callback does not spin on it.
+      pacer.onMissed(nowS);
+      return;
+    }
     if (ctx->needsRedraw() && (forceRedraw || pacer.due(nowS))) {
       pacer.onFrame(nowS);
-      try {
-        ctx->render();
-      } catch (...) {  // a Scene's callback, say: a window may have got the frame all the same
-        try {
-          present(nowS);
-        } catch (...) {
-          logError(std::current_exception(), "the renderer", " (dropped: the frame threw already)");
-        }
-        throw;
-      }
-      present(nowS);
+      renderAndPresent(nowS);
       if (resynced) ctx->requestRedraw();
       ++frames;
       bool showed = platform->showPendingWindows();

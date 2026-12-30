@@ -348,7 +348,8 @@ struct Scene {
 /// Device loss: SDL_GPU has no device-lost event or query (a lost Vulkan surface is re-created
 /// by SDL_GPU itself and is not a device loss), so a loss is detected by counting:
 ///   - An owning renderer counts consecutive frames whose SDL_AcquireGPUCommandBuffer returned
-///     null or whose SDL_SubmitGPUCommandBuffer failed (consecutiveFrameFailures()). A
+///     null or whose SDL_SubmitGPUCommandBuffer failed (consecutiveFrameFailures()), and those
+///     whose Scene::prepare threw while SDL_WaitForGPUIdle fails too. A
 ///     successful submit resets the count. A null swapchain texture (a hidden or minimized
 ///     window) and a paused render() are not failures. Borrowing mode counts nothing.
 ///   - wb::App re-creates the device after 3 failed frames (up to 5 attempts, 1 s apart; see

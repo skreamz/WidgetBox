@@ -80,7 +80,9 @@ public:
   // While paused no new frame is acquired, recorded or submitted. Any thread; does not wait and
   // throws nothing. When it comes during render() or present(), that frame may still be finished. The
   // App's duty is to call enterBackground after it, never from inside it, also when a callback of the
-  // frame runs App::iterate(); enterBackground then waits for the frame.
+  // frame runs App::iterate(); enterBackground then waits for the frame. (The App holds every lifecycle
+  // event back during render(), present() and recreate(), so trimMemory and enterForeground never come
+  // from inside them either.)
   virtual void setPaused(bool on) = 0;
   virtual bool paused() const = 0;
   // Into the background, after Context::suspend() and setPaused(true): no GPU work is left when it
@@ -94,17 +96,19 @@ public:
 
   // How many frames in a row a window on the screen did not get, so that it still shows an older
   // picture (or nothing): of the window with the fewest where there are several, 0 when each has the
-  // last frame. A hidden, minimised or occluded window, one without an area, a paused renderer, a
-  // lost device and a call from inside render() or present() count as 0; a window that missed frames
+  // last frame. A hidden, minimised or occluded window, one without an area or (Android) a native
+  // window, a paused renderer, a lost device and a call from inside render() or present() count as 0;
+  // a window that missed frames
   // only while it was off the screen counts as 1 once it is back. A new size starts a window's count
   // again. The App asks before each wait and each frame. While it is not 0 the App asks for frames by
   // itself, at once after the first and then further and further apart (FramePacer::retryDelay): the
   // UI may be still, and nothing else would bring the picture.
   virtual std::uint32_t missedFrames() = 0;
 
-  // Device loss (stepDeviceLoss): asked at the end of each App::iterate() that nothing left with an
-  // exception, unless suspended or paused.
-  // The consecutive failed frames; 0 after a frame was submitted and after recreate. One that knows
+  // Device loss (stepDeviceLoss): asked at the end of each App::iterate(), also after a frame that
+  // threw, unless suspended or paused. Not by an iterate inside a frame.
+  // The consecutive failed frames (one whose callback threw before anything was submitted counts when
+  // the device turns out to be lost); 0 after a frame was submitted and after recreate. One that knows
   // that its device is lost may return DeviceLossPolicy::kFailedFrames (app_detail.hpp) or more, and
   // the device is made again at once.
   virtual std::uint32_t failures() = 0;

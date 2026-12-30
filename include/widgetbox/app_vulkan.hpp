@@ -76,6 +76,12 @@ struct Unavailable : std::runtime_error {
 /// that Vulkan refused, or a swapchain or surface that stays away for three frames. The next one comes
 /// only after the window got 300 frames in a row. A window that only lacks an image is not logged.
 ///
+/// On phones the App waits for the GPU before it lets the system have the background. On Android it
+/// also lets go of every window's swapchain and surface there, and makes new ones on the way back, or
+/// before the first frame that finds another native window (an activity made anew). Until the system
+/// has given a window its native window it is not drawn, which is no failure. Textures, scenes and
+/// the device stay. A device lost in the background is made again after the return.
+///
 /// A game draws its scene with Presenter::setScene, for the window ids of the App (also of a window
 /// that is not shown yet).
 ///

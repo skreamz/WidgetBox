@@ -240,6 +240,31 @@ TEST_CASE("app loop: failed frames and a lost device do not spin") {
   CHECK(g.steps(10).all >= 0.12);
 }
 
+TEST_CASE("app loop: a device found lost while the scene's prepare throws is made again") {
+  Game g;
+  std::vector<wb::Lifecycle> seen;
+  g.app.setLifecycleHandler([&](wb::Lifecycle l) { seen.push_back(l); });
+  g.renderer->setScene(g.id, {.prepare = [](std::uint32_t, std::uint32_t) { throw std::runtime_error("scene"); },
+                              .record = [](const SceneFrame&) {}});
+  const auto fails = [&] {
+    g.ctx.requestRedraw();
+    CHECK_THROWS_WITH_AS(g.app.iterate(false), "scene", std::runtime_error);
+  };
+  // On a device that works, it is only the scene's trouble.
+  for (int i = 0; i < 5; ++i) fails();
+  CHECK(g.renderer->consecutiveFrameFailures() == 0);
+  // Its last images go with the device.
+  g.hide();
+  g.dropImage();
+  RendererAccess::injectFrameFailures(*g.renderer, 3);
+  for (int i = 0; i < 3; ++i) {
+    CHECK(seen.empty());
+    fails();
+  }
+  CHECK(seen == std::vector{wb::Lifecycle::DeviceReset});
+  CHECK(g.renderer->consecutiveFrameFailures() == 0);
+}
+
 TEST_CASE("app loop: continuous frames stop while the renderer is paused") {
   Game g;
   g.app.setContinuous(true);

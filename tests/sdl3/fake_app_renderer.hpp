@@ -112,11 +112,7 @@ public:
   }
   bool present() override {
     // One inside another presents nothing, as the interface says.
-    struct Depth {
-      int& n;
-      explicit Depth(int& d) : n(d) { ++n; }
-      ~Depth() { --n; }
-    } const inside(presenting_);
+    const Depth inside(presenting_);
     owner("present");
     if (presenting_ == 1) state_.missed = state_.missNext > 0 ? state_.missed + 1 : 0;
     if (presenting_ == 1 && state_.missNext > 0) --state_.missNext;
@@ -134,9 +130,13 @@ public:
   bool paused() const override { return state_.paused; }
   void enterBackground() override {
     CHECK(state_.paused);
+    CHECK_FALSE(busy());
     owner("background");
   }
-  void enterForeground() override { owner("foreground"); }
+  void enterForeground() override {
+    CHECK_FALSE(busy());
+    owner("foreground");
+  }
   std::uint32_t missedFrames() override {
     CHECK(SDL_GetCurrentThreadID() == owner_);
     return presenting_ > 0 || state_.paused ? 0 : state_.missed;
@@ -144,6 +144,8 @@ public:
   std::uint32_t failures() override { return state_.failures; }
   bool frameSubmitted() override { return state_.submitted; }
   bool recreate() override {
+    CHECK_FALSE(busy());
+    const Depth inside(recreating_);
     owner("recreate");
     device_ = state_.failRecreates == 0;
     if (!device_) {
@@ -158,16 +160,28 @@ public:
   std::string error() override { return "the fake's error"; }
 
 private:
+  struct Depth {
+    int& n;
+    explicit Depth(int& d) : n(d) { ++n; }
+    ~Depth() { --n; }
+    Depth(const Depth&) = delete;
+    Depth& operator=(const Depth&) = delete;
+  };
+  // Inside a call that no lifecycle event may come into.
+  bool busy() const { return rendering_ + presenting_ + recreating_ > 0; }
+
   struct Backend final : RendererBackend {
     explicit Backend(FakeAppRenderer& r) : renderer(r) {}
     void createTexture(TextureId, const TextureDesc&, std::span<const std::byte>) override {}
     void updateTexture(TextureId, int, int, int, int, std::span<const std::byte>) override {}
     void destroyTexture(TextureId) override {}
     void render(std::span<const FrameOutput>) override {
+      const Depth inside(renderer.rendering_);
       ++renderer.state_.renders;
       renderer.owner("render");
     }
     std::size_t trimMemory() override {
+      CHECK(renderer.rendering_ + renderer.presenting_ == 0);
       renderer.owner("trim");
       return renderer.state_.trimmed;
     }
@@ -189,7 +203,7 @@ private:
   Backend backend_{*this};
   bool opened_ = false;
   bool device_ = true;
-  int presenting_ = 0;
+  int rendering_ = 0, presenting_ = 0, recreating_ = 0;
   bool vsync_ = false;
 };
 

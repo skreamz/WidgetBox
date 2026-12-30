@@ -199,7 +199,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///     and submits nothing) and the App waits for the GPU to go idle. On the UI thread, while
 ///     the App is idle, all of this is done before the watch returns, which iOS requires: no GPU
 ///     work once DID_ENTER_BACKGROUND has been handled.
-///   - WILL_ENTER_FOREGROUND: the renderer is unpaused, then Context::resume().
+///   - WILL_ENTER_FOREGROUND: the renderer is unpaused, then Context::resume(). (On Android a window
+///     gets a new surface. One that has no native window yet is drawn once it has.)
 ///   - DID_ENTER_FOREGROUND: a redraw is requested. TERMINATING: quit(0).
 ///   - LOW_MEMORY: Context::trimMemory() (text layouts, unused glyph pages, reloadable image
 ///     copies, the renderer's layer textures; see context.hpp), logged at INFO as "wb::App: low
@@ -220,6 +221,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// pushes the wake event and is applied at the start of the next iterate(). Events apply in the
 /// order they were raised: one on the UI thread while the App is idle first applies every
 /// deferred one.
+/// An iterate() that a scene's callback runs applies none: the frame around it still submits GPU
+/// work. The renderer is paused at once all the same, the inner loop draws no further frame, and the
+/// event is applied when the outer iterate() has finished its frame (or by the next one, when the
+/// frame threw).
 /// While suspended no frame is rendered or counted, and the update handler is not called.
 ///
 /// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed
@@ -233,7 +238,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// std::runtime_error("wb::App: the GPU device was lost and could not be re-created: " + the
 /// renderer's error text), which is SDL_GetError() with SDL's renderer. While suspended (or the
 /// renderer is paused) no attempt is made and the loop is not woken for one; recovery continues
-/// after the app returns to the foreground.
+/// after the app returns to the foreground. A frame whose scene threw does not stop the recovery:
+/// the scene's exception leaves that iterate(), and an App that gives up in it says so in the next.
+/// (Such a frame also counts as failed when the device turns out to be lost.) On Vulkan
+/// (widgetbox/app_vulkan.hpp) a lost device is known at once, without 3 failed frames.
 /// External textures after DeviceReset: each one was created on the destroyed device. Drop the
 /// old handles and never call SDL_ReleaseGPUTexture on them (their device is gone). For each id
 /// still in use, create a new texture on renderer()->device() and call

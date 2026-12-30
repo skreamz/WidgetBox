@@ -609,6 +609,8 @@ struct DeviceAccess {
   // needs every queue of the device externally synchronised: call it on the render thread, or while no
   // thread submits.
   static void injectDeviceLost(Device& device);
+  // For the test suite: the device is lost, and nobody knows until the next waitIdle reports it.
+  static void injectLossAtNextWait(Device& device);
 };
 
 // The part of a swapchain's create info that PresenterAccess::setCapabilities keeps from the driver.

@@ -68,6 +68,11 @@ VulkanAppRenderer::VulkanAppRenderer(AppRendererOptions options) : options_(std:
   if (options_.onMessage) createInfo_.onMessage = options_.onMessage;
   else createInfo_.onMessage = logMessage;
   createInfo_.preferredDeviceName = options_.preferredDeviceName;
+#if defined(SDL_PLATFORM_ANDROID)
+  followNativeWindows([](SDL_Window* window) {
+    return SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr);
+  });
+#endif
   std::string why;
   device_ = DeviceAccess::begin(createInfo_, why);
   if (!device_) throwUnavailable(why);
@@ -88,6 +93,12 @@ VkSurfaceKHR VulkanAppRenderer::surface(WindowId id) const {
   return it == windows_.end() ? VK_NULL_HANDLE : it->surface;
 }
 
+void VulkanAppRenderer::followNativeWindows(std::function<void*(SDL_Window*)> of) {
+  nativeWindowOf_ = std::move(of);
+  if (!nativeWindowOf_) return;
+  for (Claimed& w : windows_) w.native = nativeWindowOf_(w.window);
+}
+
 const void* VulkanAppRenderer::kind() const { return &vulkanKind; }
 
 VulkanAppRenderer::Claimed* VulkanAppRenderer::find(WindowId id) {
@@ -104,6 +115,7 @@ bool VulkanAppRenderer::deviceGone() const { return gone_ || device_->lost() || 
 
 void VulkanAppRenderer::open(WindowId main, SDL_Window* window, bool vsync) {
   Claimed w{.id = main, .window = window, .extent = pixelSize(window)};
+  if (nativeWindowOf_) w.native = nativeWindowOf_(window);  // before the surface: one that comes between is found
   createInfo_.createSurface = [&](VkInstance instance) {
     return SDL_Vulkan_CreateSurface(window, instance, nullptr, &w.surface) ? w.surface : VK_NULL_HANDLE;
   };
@@ -130,7 +142,13 @@ void VulkanAppRenderer::open(WindowId main, SDL_Window* window, bool vsync) {
 
 void VulkanAppRenderer::claimWindow(WindowId id, SDL_Window* window) {
   if (find(id)) return;  // the main window: open took it
-  Claimed w{.id = id, .window = window, .surface = makeSurface(window), .extent = pixelSize(window)};
+  Claimed w{.id = id, .window = window, .extent = pixelSize(window)};
+  if (nativeWindowOf_ && !(w.native = nativeWindowOf_(window))) {
+    w.waiting = true;  // for its native window (repair)
+    windows_.push_back(w);
+    return;
+  }
+  w.surface = makeSurface(window);
   if (!w.surface) throw std::runtime_error(SDL_GetError());
   std::string why;
   if (!presenter_->addWindow({.surface = w.surface, .window = id, .extent = w.extent}, &why)) {
@@ -153,16 +171,32 @@ void VulkanAppRenderer::releaseWindow(WindowId id) {
   device_->destroySurface(surface);
 }
 
+void VulkanAppRenderer::dropSurface(Claimed& w) {
+  if (!w.waiting) presenter_->surfaceLost(w.id);  // waits for its frames; the swapchain goes first
+  device_->destroySurface(std::exchange(w.surface, VK_NULL_HANDLE));
+}
+
+void VulkanAppRenderer::followNativeWindow(Claimed& w) {
+  if (!nativeWindowOf_) return;
+  // The surface holds on to its native window, so another one never has the same address.
+  if (void* const now = nativeWindowOf_(w.window); now != w.native) {
+    if (w.surface) dropSurface(w);
+    w.native = now;
+  }
+}
+
 void VulkanAppRenderer::repair(Claimed& w) {
-  if (!w.waiting && w.surface) return;
+  followNativeWindow(w);
+  if ((!w.waiting && w.surface) || (nativeWindowOf_ && !w.native)) return;
   if (!w.surface) w.surface = makeSurface(w.window);
   if (!w.surface) return;  // tried again with the next frame
   if (w.waiting) {
     w.waiting = !presenter_->addWindow({.surface = w.surface, .window = w.id, .extent = w.extent});
     if (w.waiting) device_->destroySurface(std::exchange(w.surface, VK_NULL_HANDLE));  // it may be the surface
   } else {
-    // Failed: present tries the swapchain again, or settle finds the surface lost.
-    static_cast<void>(presenter_->setSurface(w.id, w.surface));
+    // Failed: the surface was lost at once, and the next frame makes another, or present tries the
+    // swapchain again.
+    if (!presenter_->setSurface(w.id, w.surface)) dropLostSurface(w);
   }
 }
 
@@ -200,7 +234,7 @@ void VulkanAppRenderer::noteFrame(Claimed& w, Presenter::Status status) {
   }
   w.stale = true;
   w.shown = 0;
-  if (!onScreen(w)) {
+  if (!onScreen(w) || !hasNativeWindow(w)) {
     w.missed = 0;
     return;
   }
@@ -233,7 +267,7 @@ std::uint32_t VulkanAppRenderer::missedFrames() {
   if (presenting_ || rendering_ || presenter_->paused() || deviceGone()) return 0;
   std::uint32_t fewest = 0;
   for (Claimed& w : windows_) {
-    if (!onScreen(w)) w.missed = 0;  // it starts over when it comes back
+    if (!onScreen(w) || !hasNativeWindow(w)) w.missed = 0;  // it starts over when it comes back
     else if (w.stale) {
       const std::uint32_t missed = std::max<std::uint32_t>(w.missed, 1);
       if (fewest == 0 || missed < fewest) fewest = missed;
@@ -248,8 +282,16 @@ bool VulkanAppRenderer::hasShownWindow(const Frame& frame) const {
   });
 }
 
+void VulkanAppRenderer::noteLoss() {
+  if (!gone_) error_ = "the device was lost while a frame was drawn (VK_ERROR_DEVICE_LOST)";
+}
+
 bool VulkanAppRenderer::present() {
-  if (presenting_ || rendering_ || presenter_->paused() || deviceGone()) return false;
+  if (presenting_ || rendering_ || presenter_->paused()) return false;
+  if (deviceGone()) {
+    noteLoss();  // also when it was found between frames
+    return false;
+  }
   const Inside inside(presenting_);
   Frame frame = renderer_->takeFrame();
   refreshWindows();
@@ -262,12 +304,15 @@ bool VulkanAppRenderer::present() {
     o = settle(true);
   } catch (...) {  // from a scene's callback: what the frame did besides counts all the same
     if (settle(true).reached) failed_ = 0;
+    // Perhaps it threw because the device is lost, and with nothing submitted no frame would ever tell.
+    else static_cast<void>(device_->waitIdle());
+    if (deviceGone()) noteLoss();
     throw;
   }
   if (o.reached) {
     failed_ = 0;
   } else if (deviceGone()) {
-    error_ = "the device was lost while a frame was drawn (VK_ERROR_DEVICE_LOST)";
+    noteLoss();
   } else if (o.failed) {
     ++failed_;
     error_ = "Vulkan failed to draw or to present a frame";
@@ -275,7 +320,15 @@ bool VulkanAppRenderer::present() {
   return o.reached;
 }
 
-void VulkanAppRenderer::enterBackground() { static_cast<void>(device_->waitIdle()); }
+void VulkanAppRenderer::enterBackground() {
+  static_cast<void>(device_->waitIdle());  // a device found lost here is made again on the way back
+  if (!nativeWindowOf_) return;
+  for (Claimed& w : windows_) dropSurface(w);
+}
+
+void VulkanAppRenderer::enterForeground() {
+  if (nativeWindowOf_ && !deviceGone()) refreshWindows();  // else recreate does it
+}
 
 std::uint32_t VulkanAppRenderer::failures() {
   // A lost device draws nothing more: enough of them for the App to make it again now.
@@ -288,6 +341,8 @@ bool VulkanAppRenderer::recreate() {
   gone_ = true;
   presenter_->releaseDevice();
   renderer_->releaseDevice();
+  // No swapchain on a surface whose native window went: it would fail, and the device with it.
+  for (Claimed& w : windows_) followNativeWindow(w);
   if (!device_->recreateDevice(&error_)) return false;
   // The app's own targets come back as they were declared. A render pass went with the old device,
   // and with it the target.

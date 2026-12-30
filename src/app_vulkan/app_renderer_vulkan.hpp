@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -47,6 +48,13 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   // The surface it made for the window, null for one it does not have (or whose surface is lost).
   VkSurfaceKHR surface(WindowId id) const;
 
+  // The native window behind an SDL window, null while it has none, is `of`'s answer from now on. On
+  // Android the constructor sets it: the system takes the native windows away in the background and
+  // when it makes the activity anew, and brings others. Elsewhere a window keeps its native window,
+  // and so its surface, for life (SDL makes another only when the window's flags do not fit its
+  // renderer, which windowFlags sees to), and only the test suite calls this.
+  void followNativeWindows(std::function<void*(SDL_Window*)> of);
+
   const void* kind() const override;
   SDL_WindowFlags windowFlags() const override { return SDL_WINDOW_VULKAN; }
   void open(WindowId main, SDL_Window* window, bool vsync) override;
@@ -58,10 +66,11 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   bool vsync() const override { return presenter_->vsync(); }
   void setPaused(bool on) override { presenter_->setPaused(on); }
   bool paused() const override { return presenter_->paused(); }
+  // Waits for the GPU, and where native windows are followed lets go of every swapchain and surface.
   void enterBackground() override;
-  // A desktop window keeps its native window, and so its surface, for life: SDL makes another only when
-  // the window's flags do not fit its renderer, which windowFlags sees to.
-  void enterForeground() override {}
+  // New surfaces for the windows that have a native window again. It does not throw: one that cannot be
+  // made is tried again before each frame, and logged like any other (noteFrame).
+  void enterForeground() override;
   std::uint32_t missedFrames() override;
   std::uint32_t failures() override;
   bool frameSubmitted() override { return submitted_; }
@@ -94,8 +103,9 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
     WindowId id{};
     SDL_Window* window = nullptr;
     VkSurfaceKHR surface = VK_NULL_HANDLE;  // null once lost, until the next frame makes another
+    void* native = nullptr;                 // where followed: the native window it had last (see above)
     VkExtent2D extent{};                    // what the Presenter was told
-    bool waiting = false;                   // the Presenter does not have it yet: there was no device
+    bool waiting = false;                   // the Presenter does not have it yet: no device or native window
     bool stale = false;                     // it did not get the last frame
     std::uint32_t missed = 0;               // so many in a row, while it was on the screen
     bool failing = false;                   // the log has it, and it has not been well for long since
@@ -104,6 +114,13 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
 
   Claimed* find(WindowId id);
   static bool onScreen(const Claimed& w);
+  // Whether the window can have a surface now. One that cannot misses nothing: it is drawn once the
+  // system gives it a native window.
+  bool hasNativeWindow(const Claimed& w) const { return !nativeWindowOf_ || nativeWindowOf_(w.window); }
+  // Lets go of the surface, and of the swapchain on it.
+  void dropSurface(Claimed& w);
+  // Drops a surface whose native window is gone or another by now.
+  void followNativeWindow(Claimed& w);
   VkSurfaceKHR makeSurface(SDL_Window* window) const;
   bool deviceGone() const;
   // What the last present did.
@@ -116,10 +133,13 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   void noteFrame(Claimed& w, Presenter::Status status);
   // Destroys the window's surface if the Presenter has let go of it: the next frame makes another.
   void dropLostSurface(Claimed& w);
-  // Before a frame: the windows' sizes, and a surface or a swapchain for those without.
+  // Before a frame, and on the way back from the background: the windows' sizes, and a surface or a
+  // swapchain for those without.
   void refreshWindows();
   void repair(Claimed& w);
   bool hasShownWindow(const Frame& frame) const;
+  // error() for a device that was lost while it drew.
+  void noteLoss();
 
   AppRendererOptions options_;
   Loader loader_;  // before the Device: its functions come from it
@@ -127,6 +147,7 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   std::unique_ptr<Device> device_;
   std::unique_ptr<Renderer> renderer_;
   std::unique_ptr<Presenter> presenter_;
+  std::function<void*(SDL_Window*)> nativeWindowOf_;  // empty: they stay
   std::vector<Claimed> windows_;  // a scene's callback changes it during present() and recreate()
   Backend backend_{*this};
   bool rendering_ = false, presenting_ = false;  // inside render(), present() or recreate()

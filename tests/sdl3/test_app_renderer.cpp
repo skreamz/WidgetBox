@@ -496,6 +496,189 @@ TEST_CASE("the App's renderer: an off-thread pause") {
   CHECK(d.ctx.suspended());
 }
 
+// The App's loop run from inside its renderer, as a scene's callback may: phones forbid GPU work after
+// the background event, and the frame around it still has some to do.
+namespace {
+
+enum class RaisedBy { InnerPump, Thread, OuterStep };
+
+void checkNested(const std::string& where, bool throws, RaisedBy by) {
+  Drawn d;
+  std::vector<Lifecycle> seen;
+  d.app.setLifecycleHandler([&](Lifecycle l) { seen.push_back(l); });
+  if (where == "recreate") d.fake.failures = 3;
+  bool once = true;
+  d.fake.during = [&](const std::string& call) {
+    if (call != where || !std::exchange(once, false)) return;
+    const auto raise = [](void*) { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); };
+    if (by == RaisedBy::Thread) std::thread([&] { raise(nullptr); }).join();
+    // SDL's pump raises it on this thread, as on phones.
+    if (by == RaisedBy::InnerPump) std::thread([&] { SDL_RunOnMainThread(raise, nullptr, false); }).join();
+    d.app.iterate(false);
+    if (by == RaisedBy::OuterStep) raise(nullptr);
+    CHECK(d.fake.paused);  // at once, wherever it comes from
+    const int renders = d.fake.renders;
+    d.ctx.requestRedraw();
+    d.app.iterate(false);
+    const double start = seconds();
+    for (int i = 0; i < 5; ++i) d.app.iterate(true);
+    CHECK(seconds() - start >= 0.03);  // it sleeps
+    CHECK(seconds() - start < 1);      // but not for good
+    CHECK(d.fake.renders == renders);  // no frame before the event is applied
+    CHECK_FALSE(d.ctx.suspended());
+    CHECK_FALSE(d.app.suspended());
+    CHECK(seen.empty());
+    if (throws) throw std::runtime_error("the scene");
+  };
+  d.ctx.requestRedraw();
+  if (throws) CHECK_THROWS_WITH_AS(d.app.iterate(false), "the scene", std::runtime_error);
+  else d.app.iterate(false);
+  REQUIRE_FALSE(once);
+  // Applied by the next step at the latest, before a frame.
+  d.app.iterate(false);
+  CHECK(d.ctx.suspended());
+  CHECK(d.app.suspended());
+  std::vector<Lifecycle> expected{Lifecycle::DidEnterBackground};
+  if (where == "recreate") expected.insert(expected.begin(), Lifecycle::DeviceReset);
+  CHECK(seen == expected);
+  const Calls calls = d.fake.take();
+  REQUIRE_FALSE(calls.empty());
+  CHECK(calls.back() == "background");
+  CHECK(std::count(calls.begin(), calls.end(), "background") == 1);
+  CHECK(recreates(calls) == (where == "recreate" ? 1 : 0));
+  sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+  d.app.iterate(false);
+  CHECK(d.fake.take() == Calls{"foreground", "unpause", "render", "present"});
+}
+
+}  // namespace
+
+TEST_CASE("the App's renderer: a loop inside a frame applies no lifecycle event") {
+  for (const RaisedBy by : {RaisedBy::InnerPump, RaisedBy::Thread, RaisedBy::OuterStep}) {
+    CAPTURE(static_cast<int>(by));
+    for (const char* where : {"render", "present"}) {
+      for (const bool throws : {false, true}) {
+        CAPTURE(where);
+        CAPTURE(throws);
+        checkNested(where, throws, by);
+      }
+    }
+    checkNested("recreate", false, by);
+  }
+}
+
+TEST_CASE("the App's renderer: a loop in the DeviceReset handler is inside no frame") {
+  Drawn d;
+  bool reset = false;
+  d.app.setLifecycleHandler([&](Lifecycle l) {
+    if (l != Lifecycle::DeviceReset) return;
+    reset = true;
+    const auto raise = [](void*) { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); };
+    std::thread([&] { SDL_RunOnMainThread(raise, nullptr, false); }).join();
+    d.app.iterate(false);
+    CHECK(d.app.suspended());
+    CHECK(d.ctx.suspended());
+  });
+  d.fake.failures = 3;
+  d.app.iterate(false);
+  CHECK(reset);
+  CHECK(d.app.suspended());
+}
+
+TEST_CASE("the App's renderer: a loop inside a frame keeps the events' order") {
+  Drawn d;
+  std::vector<Lifecycle> seen;
+  d.app.setLifecycleHandler([&](Lifecycle l) { seen.push_back(l); });
+  bool once = true;
+  d.fake.during = [&](const std::string& call) {
+    if (call != "present" || !std::exchange(once, false)) return;
+    sendAppEvent(SDL_EVENT_LOW_MEMORY);
+    std::thread([] { sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); }).join();
+    sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    d.app.iterate(false);
+    CHECK(seen.empty());
+    sendAppEvent(SDL_EVENT_DID_ENTER_FOREGROUND);
+  };
+  d.ctx.requestRedraw();
+  d.app.iterate(false);
+  CHECK(seen == std::vector{Lifecycle::LowMemory, Lifecycle::DidEnterBackground, Lifecycle::WillEnterForeground,
+                            Lifecycle::DidEnterForeground});
+  CHECK_FALSE(d.ctx.suspended());
+  CHECK_FALSE(d.fake.paused);
+}
+
+TEST_CASE("the App's renderer: the App is still busy after a loop inside its step") {
+  Drawn d;
+  bool once = true;
+  d.app.setUpdateHandler([&](double) {
+    if (!std::exchange(once, false)) return;
+    d.app.iterate(false);
+    d.fake.take();
+    sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK_FALSE(d.ctx.suspended());
+    CHECK(d.fake.take() == Calls{"pause"});
+  });
+  d.app.iterate(false);
+  CHECK(d.fake.take() == Calls{"pause", "background"});
+}
+
+TEST_CASE("the App's renderer: a loop inside a frame leaves the lost device to the outer one") {
+  Drawn d;
+  bool once = true;
+  d.fake.during = [&](const std::string& call) {
+    if (call != "present" || !std::exchange(once, false)) return;
+    d.fake.failures = 3;
+    d.app.iterate(false);
+    CHECK(recreates(d.fake.calls()) == 0);
+  };
+  d.ctx.requestRedraw();
+  d.app.iterate(false);
+  CHECK(recreates(d.fake.take()) == 1);
+}
+
+TEST_CASE("the App's renderer: a lost device is made again also when every frame throws") {
+  for (const char* where : {"render", "present"}) {
+    CAPTURE(where);
+    const auto lost = [&](const auto& then) {
+      Drawn d;
+      std::vector<Lifecycle> seen;
+      d.app.setLifecycleHandler([&](Lifecycle l) { seen.push_back(l); });
+      d.fake.throwIn = where;
+      d.fake.failures = 3;
+      then(d, seen, [&] {
+        d.ctx.requestRedraw();
+        CHECK_THROWS_WITH_AS(d.app.iterate(false), where, std::runtime_error);
+      });
+    };
+    lost([](Drawn& d, const std::vector<Lifecycle>& seen, const auto& fails) {
+      fails();
+      CHECK(recreates(d.fake.take()) == 1);
+      CHECK(seen == std::vector{Lifecycle::DeviceReset});
+    });
+    // Not once the background was raised.
+    lost([&](Drawn& d, const std::vector<Lifecycle>& seen, const auto& fails) {
+      d.fake.during = [&](const std::string& call) {
+        if (call == where && !d.fake.paused) sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+      };
+      fails();
+      CHECK(recreates(d.fake.take()) == 0);
+      CHECK(seen.empty());
+    });
+    // It never comes back: the scene's error is not hidden, and the App's is the next.
+    lost([](Drawn& d, const std::vector<Lifecycle>&, const auto& fails) {
+      d.fake.submitted = false;
+      for (int i = 0; i < 6; ++i) {
+        d.fake.failures = 3;
+        fails();
+      }
+      CHECK(recreates(d.fake.take()) == 5);
+      CHECK_THROWS_WITH_AS(d.app.iterate(false),
+                           "wb::App: the GPU device was lost and could not be re-created: the fake's error",
+                           std::runtime_error);
+    });
+  }
+}
+
 TEST_CASE("the App's renderer: device loss steps") {
   Drawn d;
   std::vector<Lifecycle> seen;

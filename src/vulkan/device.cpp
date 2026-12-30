@@ -168,6 +168,7 @@ struct Device::Impl {
   // Renderers and Presenters holding objects on `device` (detail::ChildToken).
   std::shared_ptr<detail::DeviceChildren> children = std::make_shared<detail::DeviceChildren>();
   std::atomic<bool> lost{false};
+  bool lossAtNextWait = false;  // DeviceAccess
 
   Impl() = default;
   Impl(const Impl&) = delete;
@@ -495,7 +496,8 @@ RendererCreateInfo Device::rendererInfo(std::uint32_t framesInFlight) const {
 
 bool Device::waitIdle() {
   if (!impl_->device) return false;
-  const VkResult r = impl_->dfn.vkDeviceWaitIdle(impl_->device);
+  VkResult r = impl_->dfn.vkDeviceWaitIdle(impl_->device);
+  if (std::exchange(impl_->lossAtNextWait, false)) r = VK_ERROR_DEVICE_LOST;
   if (r == VK_ERROR_DEVICE_LOST) impl_->lost.store(true, std::memory_order_relaxed);
   return r == VK_SUCCESS && !lost();
 }
@@ -558,5 +560,7 @@ void DeviceAccess::injectDeviceLost(Device& device) {
   if (d.device) d.dfn.vkDeviceWaitIdle(d.device);
   d.lost.store(true, std::memory_order_relaxed);
 }
+
+void DeviceAccess::injectLossAtNextWait(Device& device) { device.impl_->lossAtNextWait = true; }
 
 }  // namespace wb::vulkan::detail
