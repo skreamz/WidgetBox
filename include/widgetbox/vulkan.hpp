@@ -515,7 +515,8 @@ struct PresenterCreateInfo {
     /// same, and nothing else turns: the windows, their input and resize() stay upright. Only
     /// Presenter::extent() shows it: after a quarter turn it is the window's size with width and
     /// height exchanged. A display that is mirrored, or whose surface cannot have the turned
-    /// swapchain, is left to the compositor, as every one is when this is false.
+    /// swapchain, is left to the compositor, as every one is when this is false (a surface without
+    /// IDENTITY then shows the picture unturned).
     bool preRotate = true;
 };
 

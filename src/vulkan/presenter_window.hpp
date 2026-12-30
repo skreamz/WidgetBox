@@ -71,6 +71,7 @@ struct PresentedWindow {
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;
   bool onlyFifo = false;
   std::function<void(VkSurfaceCapabilitiesKHR&)> changeCapabilities;
+  SwapchainRequest swapchainRequest{};  // with changeCapabilities: what it replaced
   std::function<void(VkCommandBuffer, VkImage)> onDrawn;
   std::uint64_t lastAcquireTimeout = 0;  // chosen for the last acquire, an injected one too
 };

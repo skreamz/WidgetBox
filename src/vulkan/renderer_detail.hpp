@@ -51,7 +51,8 @@ struct SwapchainShape {
   VkExtent2D extent{};   // the images' own: `upright`, its sides exchanged when drawn a quarter turned
   VkExtent2D upright{};  // the window's
   VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;  // the preTransform
-  // DrawTarget::transform: `transform`, or IDENTITY when the compositor turns the picture.
+  // DrawTarget::transform: `transform`, or IDENTITY when the turn is left to the compositor (which
+  // makes none when `transform` is not IDENTITY then: the surface does not support that).
   VkSurfaceTransformFlagBitsKHR drawn = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 };
 // The shape a swapchain gets; `upright` is swapchainExtent's, since a turned surface reports the
@@ -573,6 +574,12 @@ struct DeviceAccess {
   static void injectDeviceLost(Device& device);
 };
 
+// The part of a swapchain's create info that PresenterAccess::setCapabilities keeps from the driver.
+struct SwapchainRequest {
+  VkExtent2D imageExtent{};
+  VkSurfaceTransformFlagBitsKHR preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+};
+
 // Fault-injection hooks of a Presenter for the test suite (Presenter befriends it). Those with a
 // `window` act on that one, by default the window given at create; nothing for one it does not have.
 struct PresenterAccess {
@@ -615,6 +622,8 @@ struct PresenterAccess {
                       Window window = std::nullopt);
   // The shape of the window's current (or last) swapchain.
   static SwapchainShape shape(const Presenter& presenter, Window window = std::nullopt);
+  // What that swapchain would have been created with, but for setCapabilities (only with it).
+  static SwapchainRequest requested(const Presenter& presenter, Window window = std::nullopt);
   // The present mode of the window's current (or last) swapchain.
   static VkPresentModeKHR presentMode(const Presenter& presenter, Window window = std::nullopt);
 };

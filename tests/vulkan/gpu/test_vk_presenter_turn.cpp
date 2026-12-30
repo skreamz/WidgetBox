@@ -266,12 +266,24 @@ TEST_CASE("a turned swapchain") {
     CHECK(vt::nonZeroTexels(upright1) == std::size_t{kSize.width} * kSize.height);
     CHECK(vt::maxDiff(upright1, upright2, kSize.width).diff > 1);  // the windows can be told apart
 
+    VkSurfaceTransformFlagBitsKHR before = kIdentity;
     for (const VkSurfaceTransformFlagBitsKHR t : {k90, k180, k270}) {
         CAPTURE(static_cast<int>(t));
+        // The frame in which the display turns still has the swapchain, and the picture, from before.
         f.turn({kSize, t});
+        f.presenter->waitIdle();
+        CHECK(same(f.presenter->extent(), uprightExtent(kSize, before)));
+        const vt::PixelDiff turning = vt::maxDiff(upright1, turnedBack(f.copy1->read(), before), kSize.width);
+        CHECK_MESSAGE(turning.diff <= 1, "while it turns: " << vt::str(turning));
+        before = t;
+
         f.present();
         f.presenter->waitIdle();
         CHECK(same(f.presenter->extent(), uprightExtent(kSize, t)));
+        // The hook makes the swapchain with IDENTITY; a real one is created with these.
+        const wb::vulkan::detail::SwapchainRequest request = PresenterAccess::requested(*f.presenter);
+        CHECK(same(request.imageExtent, uprightExtent(kSize, t)));
+        CHECK(static_cast<int>(request.preTransform) == static_cast<int>(t));
         const wb::vulkan::detail::SwapchainShape shape = PresenterAccess::shape(*f.presenter);
         CHECK(same(shape.upright, kSize));
         CHECK(static_cast<int>(shape.transform) == static_cast<int>(t));

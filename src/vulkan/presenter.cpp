@@ -566,6 +566,7 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
   ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   ci.preTransform = shape.transform;
   if (w.changeCapabilities) {
+    w.swapchainRequest = {ci.imageExtent, ci.preTransform};
     ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
   }
@@ -1271,6 +1272,11 @@ void PresenterAccess::onDrawn(Presenter& presenter, std::function<void(VkCommand
 SwapchainShape PresenterAccess::shape(const Presenter& presenter, Window window) {
   const PresentedWindow* w = presenter.impl_->findOrMain(window);
   return w ? w->shape : SwapchainShape{};
+}
+
+SwapchainRequest PresenterAccess::requested(const Presenter& presenter, Window window) {
+  const PresentedWindow* w = presenter.impl_->findOrMain(window);
+  return w ? w->swapchainRequest : SwapchainRequest{};
 }
 
 VkPresentModeKHR PresenterAccess::presentMode(const Presenter& presenter, Window window) {
