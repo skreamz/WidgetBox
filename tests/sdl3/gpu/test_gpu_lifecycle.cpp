@@ -4,9 +4,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "app_detail.hpp"
+#include "app_renderer.hpp"
 #include "gpu_support.hpp"
 #include "renderer_access.hpp"
 #if defined(WB_SDL3_HAS_TEXT) && WB_SDL3_HAS_TEXT
@@ -270,16 +272,19 @@ TEST_CASE("a renderer whose re-creation failed is inert and destructs cleanly") 
 
 TEST_CASE("App's device-loss host recovers a Context and an owning renderer through the injection seams") {
   ValidationScope v;
+  std::unique_ptr<wb::detail::AppRenderer> app;  // before the scene: the Context goes first
   OwningScene s;
+  Renderer& renderer = *s.renderer;
+  app = wb::detail::wrapSdl3Renderer(std::move(s.renderer));
   std::vector<wb::Lifecycle> seen;
-  wb::detail::AppDeviceLossHost host(s.ctx, *s.renderer, [&] { seen.push_back(wb::Lifecycle::DeviceReset); });
+  wb::detail::AppDeviceLossHost host(s.ctx, *app, [&] { seen.push_back(wb::Lifecycle::DeviceReset); });
   wb::detail::DeviceLossPolicy policy;
   std::uint32_t last = 0;
   renderFrame(s.ctx);
-  const std::size_t n = s.renderer->textureCount();
+  const std::size_t n = renderer.textureCount();
 
   // Each failed frame requests the next one, so detection never waits for an input event.
-  wb::sdl3::detail::RendererAccess::injectFrameFailures(*s.renderer, 3);
+  wb::sdl3::detail::RendererAccess::injectFrameFailures(renderer, 3);
   for (int i = 0; i < 2; ++i) {
     renderFrame(s.ctx);
     CHECK_FALSE(wb::detail::stepDeviceLoss(policy, host, last, 0).has_value());
@@ -288,27 +293,27 @@ TEST_CASE("App's device-loss host recovers a Context and an owning renderer thro
   CHECK(seen.empty());
 
   // The third failure re-creates; the first attempt fails, the context stays device-lost.
-  wb::sdl3::detail::RendererAccess::injectRecreateFailure(*s.renderer);
+  wb::sdl3::detail::RendererAccess::injectRecreateFailure(renderer);
   renderFrame(s.ctx);
   const auto wait = wb::detail::stepDeviceLoss(policy, host, last, 0);
   REQUIRE(wait.has_value());
   CHECK(*wait == doctest::Approx(1.0));
-  CHECK(s.renderer->device() == nullptr);
+  CHECK(renderer.device() == nullptr);
   CHECK(seen.empty());
 
   // Backgrounded meanwhile: the attempt waits for the foreground, with no wake.
   s.ctx.suspend();
-  s.renderer->setPaused(true);
+  renderer.setPaused(true);
   CHECK_FALSE(wb::detail::stepDeviceLoss(policy, host, last, 2).has_value());
-  CHECK(s.renderer->device() == nullptr);
-  s.renderer->setPaused(false);
+  CHECK(renderer.device() == nullptr);
+  renderer.setPaused(false);
   s.ctx.resume();
 
   CHECK_FALSE(wb::detail::stepDeviceLoss(policy, host, last, 2).has_value());
   CHECK(seen == std::vector<wb::Lifecycle>{wb::Lifecycle::DeviceReset});
-  CHECK(s.renderer->device() != nullptr);
-  CHECK(s.renderer->textureCount() == n);
+  CHECK(renderer.device() != nullptr);
+  CHECK(renderer.textureCount() == n);
   CHECK_FALSE(s.ctx.suspended());
   renderFrame(s.ctx);
-  CHECK(s.renderer->consecutiveFrameFailures() == 0);
+  CHECK(renderer.consecutiveFrameFailures() == 0);
 }

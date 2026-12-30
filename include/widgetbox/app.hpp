@@ -29,8 +29,9 @@ class Renderer;
 }  // namespace sdl3
 
 namespace detail {
-struct AppAccess;  // test access (src/sdl3/app_detail.hpp)
-}
+struct AppAccess;   // test access (src/sdl3/app_detail.hpp)
+class AppRenderer;  // what the App asks of a renderer (src/sdl3/app_renderer.hpp)
+}  // namespace detail
 
 /// `headless` means no GPU renderer: the window and the loop run, frames are painted but not
 /// presented. `installText` installs wb::text (when it is built) as the font provider.
@@ -68,6 +69,10 @@ struct AppOptions {
     /// Whether file dialogs (openFileDialog with fileSystem()) are the system's own on Windows,
     /// macOS and Linux (sdl3::FileSystem::setNativeDialogs). Ignored when headless, and on phones.
     bool nativeFileDialogs = false;
+    /// Makes the renderer that draws the App's windows. Empty (the default): SDL's, which
+    /// App::renderer() returns and gpuDebug applies to. Not called when headless. The type is
+    /// internal: only a WidgetBox library makes one.
+    std::function<std::unique_ptr<detail::AppRenderer>()> renderer{};
 };
 
 /// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App
@@ -242,7 +247,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 class App {
 public:
     /// Throw std::runtime_error with SDL_GetError() if SDL, the window or (unless headless) the GPU
-    /// device or its claim of the window fails.
+    /// device or its claim of the window fails, and whatever AppOptions::renderer or the renderer
+    /// that it made throws. Then nothing of the App is left behind, and another one may be made.
     ///@{
     explicit App(std::string title, Size size = {960, 640});
     explicit App(AppOptions options);
@@ -437,7 +443,7 @@ public:
     /// The child-process launcher (an sdl3::ProcessLauncher, created on the first call); every
     /// call returns the same instance. supported() is false on Android and iOS.
     std::shared_ptr<wb::ProcessLauncher> processLauncher();
-    /// Null when headless.
+    /// SDL's renderer. Null when headless, and when AppOptions::renderer made another one.
     sdl3::Renderer* renderer();
     /// Number of frames the App rendered: frames with a redraw requested while the Context was
     /// not suspended, each painted and handed to the renderer (Context::render), including

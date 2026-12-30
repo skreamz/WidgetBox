@@ -8,9 +8,9 @@
 
 namespace wb::sdl3::detail {
 
-// What wb::App asks an sdl3::Renderer beyond its public API (reachedWindow), and fault-injection
-// hooks for the test suite (Renderer befriends it). Not public API: they may change or go with any
-// release.
+// What wb::App's renderer asks an sdl3::Renderer beyond its public API (reachedWindow), and
+// fault-injection hooks for the test suite (Renderer befriends it). Not public API: they may change
+// or go with any release.
 struct RendererAccess {
   // The next `n` owning render() calls that would acquire a command buffer (not paused, not in
   // the failed state) behave as if SDL_AcquireGPUCommandBuffer returned null (each counts as a

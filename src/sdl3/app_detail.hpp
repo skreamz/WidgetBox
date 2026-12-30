@@ -21,9 +21,6 @@ namespace wb {
 class AccessTree;
 class Context;
 }
-namespace wb::sdl3 {
-class Renderer;
-}
 namespace wb::native {
 class Platform;
 }
@@ -56,9 +53,10 @@ struct AppAccess {
   static native::Platform* nativePlatform(App& app);
   // The token App::fileSystem()'s answers are posted through (the native dialog tests).
   static std::shared_ptr<sdl3::detail::ContextLink> contextLink(App& app);
-  // Gives a headless App an owning renderer (the GPU tests: its window drawn into a stand-in, see
-  // sdl3::detail::RendererAccess, where the video driver has no swapchain). Between iterates.
-  static void setRenderer(App& app, std::unique_ptr<sdl3::Renderer> renderer);
+  // Gives a headless App an open renderer (the GPU tests: wrapSdl3Renderer, its window drawn into a
+  // stand-in, see sdl3::detail::RendererAccess, where the video driver has no swapchain). It claims
+  // no window. Between iterates.
+  static void setRenderer(App& app, std::unique_ptr<AppRenderer> renderer);
 };
 
 // The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window
@@ -304,12 +302,12 @@ private:
   std::optional<double> failedAgain_;  // when, if the one before it did too
 };
 
-// wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the
+// wb::App's DeviceLossHost: `ctx` and the App's `renderer`. suspended() is also true while the
 // renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the
-// Context is suspended). notifyReset() calls `onReset`; error() is SDL_GetError().
+// Context is suspended). notifyReset() calls `onReset`; error() is the renderer's.
 class AppDeviceLossHost final : public DeviceLossHost {
 public:
-  AppDeviceLossHost(Context& ctx, sdl3::Renderer& renderer, std::function<void()> onReset)
+  AppDeviceLossHost(Context& ctx, AppRenderer& renderer, std::function<void()> onReset)
       : ctx_(ctx), renderer_(renderer), onReset_(std::move(onReset)) {}
 
   std::uint32_t failures() override;
@@ -324,7 +322,7 @@ public:
 
 private:
   Context& ctx_;
-  sdl3::Renderer& renderer_;
+  AppRenderer& renderer_;
   std::function<void()> onReset_;
 };
 

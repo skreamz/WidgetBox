@@ -19,9 +19,10 @@
 #include <widgetbox/sdl3.hpp>
 
 #include "app_detail.hpp"
+#include "app_renderer.hpp"
 #include "file_picker.hpp"
+#include "platform_access.hpp"
 #include "platform_math.hpp"
-#include "renderer_access.hpp"  // reachedWindow
 
 #if WB_SDL3_HAS_NATIVE
 #include <widgetbox/native.hpp>
@@ -104,17 +105,17 @@ std::optional<double> stepDeviceLoss(DeviceLossPolicy& policy, DeviceLossHost& h
   return std::max(0.0, policy.nextAttempt() - now);
 }
 
-std::uint32_t AppDeviceLossHost::failures() { return renderer_.consecutiveFrameFailures(); }
+std::uint32_t AppDeviceLossHost::failures() { return renderer_.failures(); }
 bool AppDeviceLossHost::suspended() const { return ctx_.suspended() || renderer_.paused(); }
-bool AppDeviceLossHost::frameSubmitted() { return renderer_.submittedFrames() > 0; }
-bool AppDeviceLossHost::recreate() { return renderer_.recreateDevice(); }
+bool AppDeviceLossHost::frameSubmitted() { return renderer_.frameSubmitted(); }
+bool AppDeviceLossHost::recreate() { return renderer_.recreate(); }
 void AppDeviceLossHost::deviceLost() { ctx_.deviceLost(); }
 void AppDeviceLossHost::resume() { ctx_.resume(); }
 void AppDeviceLossHost::notifyReset() {
   if (onReset_) onReset_();
 }
 void AppDeviceLossHost::requestRedraw() { ctx_.requestRedraw(); }
-std::string AppDeviceLossHost::error() { return SDL_GetError(); }
+std::string AppDeviceLossHost::error() { return renderer_.error(); }
 
 namespace {
 
@@ -200,6 +201,27 @@ private:
   bool value_;
 };
 
+// Puts an SDL hint back, unless keep() was called: an App that could not start leaves it as it was.
+class ScopedHint {
+public:
+  explicit ScopedHint(const char* name) : name_(name) {
+    if (const char* value = SDL_GetHint(name)) value_ = value;
+  }
+  ~ScopedHint() {
+    if (keep_) return;
+    if (value_) SDL_SetHint(name_, value_->c_str());
+    else SDL_ResetHint(name_);
+  }
+  ScopedHint(const ScopedHint&) = delete;
+  ScopedHint& operator=(const ScopedHint&) = delete;
+  void keep() { keep_ = true; }
+
+private:
+  const char* name_;
+  std::optional<std::string> value_;
+  bool keep_ = false;
+};
+
 }  // namespace
 
 namespace {
@@ -215,7 +237,7 @@ bool isMobilePlatform() {
 struct App::Impl {
   bool sdlUp = false;
   std::unique_ptr<sdl3::Platform> platform;
-  std::unique_ptr<sdl3::Renderer> renderer;
+  std::unique_ptr<detail::AppRenderer> renderer;  // null when headless
   std::unique_ptr<Context> ctx;
   Window* main = nullptr;
   WindowId mainId{};
@@ -353,7 +375,7 @@ struct App::Impl {
     themeFiles.clear();
     if (contextLink) contextLink->detach();
     ctx.reset();
-    renderer.reset();
+    renderer.reset();  // lets go of its windows, which the Platform then destroys
     platform.reset();
     if (sdlUp) {
       if (hostScreenSaver) setScreenSaver(*hostScreenSaver);
@@ -380,6 +402,7 @@ struct App::Impl {
     if (SDL_WasInit(SDL_INIT_VIDEO) != 0) hostScreenSaver = SDL_ScreenSaverEnabled();
     // Under the child-process lock: a child released by an earlier App's quit may be destroyed
     // on another thread right now (see quitWithChildProcesses).
+    ScopedHint imeHint(SDL_HINT_IME_IMPLEMENTED_UI);
     sdl3::detail::initWithChildProcesses([&] {
 #ifdef SDL_PLATFORM_ANDROID
       // Back arrives as SDLK_AC_BACK instead of going to the activity; systemBack() passes it on.
@@ -426,6 +449,12 @@ struct App::Impl {
       main->resized.connect(fit);
     }
     connectBack(*main);
+    // Before the window, which may need flags for it.
+    if (!o.headless) {
+      renderer = o.renderer ? o.renderer() : detail::makeSdl3AppRenderer(o.gpuDebug);
+      if (!renderer) throw std::runtime_error("wb::App: AppOptions::renderer made no renderer");
+      sdl3::detail::PlatformAccess::setWindowFlags(*platform, renderer->windowFlags());
+    }
     mainSdl = platform->openWindow(*main);
     if (!mainSdl) throwSdlError();
     ctx->setPlatform(platform.get());
@@ -435,16 +464,14 @@ struct App::Impl {
     pacer.setLimit(o.frameLimit);
     headless = o.headless;
     nativeFileDialogs = o.nativeFileDialogs && !o.headless;
-    if (!o.headless) {
-      renderer = sdl3::Renderer::createOwning({.debug = o.gpuDebug});
-      if (!renderer) throwSdlError();
-      renderer->setVsync(o.vsync);
-      if (!renderer->claimWindow(mainId, mainSdl)) throwSdlError();
-      ctx->setRenderer(renderer.get());
+    if (renderer) {
+      renderer->open(mainId, mainSdl, o.vsync);
+      renderer->claimWindow(mainId, mainSdl);
+      ctx->setRenderer(&renderer->backend());
     }
     // A throw makes Platform::createWindow destroy the SDL window and Context roll back.
     platform->setWindowCreatedHandler([this](WindowId id, SDL_Window* s) {
-      if (renderer && !renderer->claimWindow(id, s)) throwSdlError();
+      if (renderer) renderer->claimWindow(id, s);
       backPending.push_back(id);
       attachNative(id);
     });
@@ -488,6 +515,7 @@ struct App::Impl {
     owner = SDL_GetCurrentThreadID();
     if (!SDL_AddEventWatch(&Impl::eventWatch, this))
       SDL_LogWarn(SDL_LOG_CATEGORY_VIDEO, "wb::App: SDL_AddEventWatch failed: %s", SDL_GetError());
+    imeHint.keep();
   }
 
   // The native module: created after the Context, woken through the Platform's wake event (any
@@ -664,8 +692,8 @@ struct App::Impl {
     const std::optional<Lifecycle> lifecycle = detail::lifecycleOf(e->type);
     if (SDL_GetCurrentThreadID() != self->owner) {
       // First: off the owner thread it touches only `renderer` (set before the watch is added,
-      // reset after it is removed; recreateDevice keeps the object), lifecycleMutex/
-      // offThreadLifecycle and the wake hook.
+      // reset after it is removed; recreate keeps the object; setPaused may come from any thread),
+      // lifecycleMutex/offThreadLifecycle and the wake hook.
       if (lifecycle) self->deferOffThread(*lifecycle);
       return true;
     }
@@ -704,7 +732,7 @@ struct App::Impl {
     }
   }
 
-  // Any thread but the owner: the renderer is paused at once (an atomic), the event waits for
+  // Any thread but the owner: the renderer is paused at once, the event waits for
   // the start of the next iterate, which the wake event starts.
   void deferOffThread(Lifecycle l) {
     if (l == Lifecycle::DidEnterBackground && renderer) renderer->setPaused(true);
@@ -751,14 +779,17 @@ struct App::Impl {
           ctx->suspend();
           if (renderer) {
             renderer->setPaused(true);
-            renderer->waitIdle();
+            renderer->enterBackground();
           }
           break;
         case Lifecycle::WillEnterForeground:
           // Every path unpauses before resuming: the renderer is never left paused while the
           // Context runs.
           leaveBackground(raised.at);
-          if (renderer) renderer->setPaused(false);
+          if (renderer) {
+            renderer->enterForeground();
+            renderer->setPaused(false);
+          }
           ctx->resume();
           break;
         case Lifecycle::DidEnterForeground:
@@ -946,9 +977,16 @@ struct App::Impl {
     (*handler)(dt);
   }
 
-  // After the frame of `now`: without a window that shows it nothing holds the next one back.
-  void notePresented(double now) {
-    if (renderer && !sdl3::detail::RendererAccess::reachedWindow(*renderer)) pacer.onMissed(now);
+  // Right after Context::render(), for the frame of `now`: without a window that shows it nothing
+  // holds the next one back.
+  void present(double now) {
+    if (!renderer) return;
+    try {
+      if (!renderer->present()) pacer.onMissed(now);
+    } catch (...) {
+      pacer.onMissed(now);
+      throw;
+    }
   }
 
   // Loop steps 4-5 (see app.hpp), shared by iterate and the live-resize watch. forceRedraw
@@ -991,11 +1029,15 @@ struct App::Impl {
       pacer.onFrame(nowS);
       try {
         ctx->render();
-      } catch (...) {  // a Scene's callback, say
-        notePresented(nowS);
+      } catch (...) {  // a Scene's callback, say: a window may have got the frame all the same
+        try {
+          present(nowS);
+        } catch (...) {
+          logError(std::current_exception(), "the renderer", " (dropped: the frame threw already)");
+        }
         throw;
       }
-      notePresented(nowS);
+      present(nowS);
       if (resynced) ctx->requestRedraw();
       ++frames;
       bool showed = platform->showPendingWindows();
@@ -1188,16 +1230,18 @@ std::shared_ptr<wb::ProcessLauncher> App::processLauncher() {
   return impl_->processLauncher;
 }
 
-sdl3::Renderer* App::renderer() { return impl_->renderer.get(); }
+sdl3::Renderer* App::renderer() {
+  return impl_->renderer ? detail::sdl3RendererOf(*impl_->renderer) : nullptr;
+}
 std::uint64_t App::frameCount() const { return impl_->frames; }
 
 MemoryTrimReport App::lastTrim() const { return impl_->lastTrim; }
 
 std::shared_ptr<sdl3::detail::ContextLink> detail::AppAccess::contextLink(App& app) { return app.impl_->contextLink; }
 
-void detail::AppAccess::setRenderer(App& app, std::unique_ptr<sdl3::Renderer> renderer) {
+void detail::AppAccess::setRenderer(App& app, std::unique_ptr<AppRenderer> renderer) {
   app.impl_->renderer = std::move(renderer);
-  app.impl_->ctx->setRenderer(app.impl_->renderer.get());
+  app.impl_->ctx->setRenderer(&app.impl_->renderer->backend());
 }
 
 native::Platform* detail::AppAccess::nativePlatform([[maybe_unused]] App& app) {

@@ -268,6 +268,8 @@ SDL_Window* Platform::makeWindow(const WindowDesc& desc, bool shown, float& fact
   const Size logical = limited ? detail::withinLimits(desc.size, desc.limits) : desc.size;
   const SDL_PropertiesID props = SDL_CreateProperties();
   if (!props) return nullptr;
+  if (windowFlags_ != 0)  // SDL adds the properties below to them
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, static_cast<Sint64>(windowFlags_));
   SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, desc.title.c_str());
   SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, detail::sdlCoord(logical.w, 1.0f / scale));
   SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, detail::sdlCoord(logical.h, 1.0f / scale));

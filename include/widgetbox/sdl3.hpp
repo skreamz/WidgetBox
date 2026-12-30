@@ -87,8 +87,8 @@ class ContextLink;
 class PickerImpl;
 class SceneHost;
 struct PickerAnswer;
-struct PlatformAccess;  // test hooks (src/sdl3/platform_access.hpp)
-struct RendererAccess;  // test hooks (src/sdl3/renderer_access.hpp)
+struct PlatformAccess;  // for wb::App and the tests (src/sdl3/platform_access.hpp)
+struct RendererAccess;  // likewise (src/sdl3/renderer_access.hpp)
 }  // namespace detail
 
 /// Pointer id bits for touch and pen streams (see the conventions in event.hpp).
@@ -898,7 +898,7 @@ public:
 
 private:
     /// @cond WB_INTERNAL
-    friend struct detail::PlatformAccess;  // test access (src/sdl3/platform_access.hpp)
+    friend struct detail::PlatformAccess;  // src/sdl3/platform_access.hpp
     /// @endcond
     struct Entry {
         SDL_Window* window = nullptr;
@@ -958,6 +958,7 @@ private:
     std::function<void(WindowId, SDL_Window*)> windowCreated_, windowDestroying_;
     std::function<void(WindowId)> closeRequested_;
     bool createHidden_ = false;
+    SDL_WindowFlags windowFlags_ = 0;  ///< PlatformAccess::setWindowFlags
     std::optional<float> displayScale_;  ///< setDisplayScaleOverride's value
 };
 

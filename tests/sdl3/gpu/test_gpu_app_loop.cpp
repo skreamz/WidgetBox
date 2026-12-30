@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "app_detail.hpp"
+#include "app_renderer.hpp"
 #include "gpu_support.hpp"
 #include "renderer_access.hpp"
 #include "widgetbox/app.hpp"
@@ -46,7 +47,7 @@ struct Game {
     std::unique_ptr<Renderer> r = Renderer::createOwning({.debug = true});
     REQUIRE_MESSAGE(r != nullptr, SDL_GetError());
     renderer = r.get();
-    wb::detail::AppAccess::setRenderer(app, std::move(r));
+    wb::detail::AppAccess::setRenderer(app, wb::detail::wrapSdl3Renderer(std::move(r)));
     SDL_GPUTextureCreateInfo ti{};
     ti.type = SDL_GPU_TEXTURETYPE_2D;
     ti.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -57,6 +58,7 @@ struct Game {
     ti.num_levels = 1;
     image = SDL_CreateGPUTexture(renderer->device(), &ti);
     REQUIRE_MESSAGE(image != nullptr, SDL_GetError());
+    REQUIRE(app.renderer() == renderer);
     if (!started) return;
     show();
     for (int i = 0; i < 5; ++i) app.iterate(false);
@@ -150,6 +152,58 @@ TEST_CASE("app loop: a window's first frame after it is shown is not held back")
     CHECK(g.app.frameCount() == 2);
   }
   CHECK(quickest < 0.010);
+}
+
+TEST_CASE("app loop: an App makes, uses and lets go of SDL's renderer itself") {
+  // On a real swapchain, where the offscreen video driver has one.
+  std::string skipped;
+  {
+    const ValidationScope v;
+    const auto windows = [] {
+      int n = 0;
+      SDL_free(SDL_GetWindows(&n));
+      return n;
+    };
+    const int before = windows();
+    std::optional<wb::App> app;
+    try {
+      app.emplace(wb::AppOptions{.size{64, 48}, .installText = false, .gpuDebug = true, .vsync = false});
+    } catch (const std::runtime_error& e) {
+      // The device is there (gpu_main.cpp), so it is the claim; and it left nothing.
+      skipped = std::string("skipped: this driver cannot present to an offscreen window: ") + e.what();
+      CHECK(windows() == before);
+    }
+    if (app) {
+      wb::Context& ctx = app->context();
+      Renderer* r = app->renderer();
+      REQUIRE(r != nullptr);
+      CHECK(r->owning());
+      CHECK(r->claimedWindows() == std::vector{app->window().id()});
+      CHECK(app->vsync() == r->vsync());
+      for (int i = 0; i < 3; ++i) app->iterate(false);
+      CHECK(r->submittedFrames() >= 2);
+      CHECK(RendererAccess::reachedWindow(*r));
+      wb::Window& tool = ctx.createWindow({.title = "Tool", .size{40, 30}, .detached = true});
+      CHECK(r->claimedWindows().size() == 2);
+      app->iterate(false);
+      // The device made again, by the loop's own step: the windows stay claimed.
+      std::vector<wb::Lifecycle> seen;
+      app->setLifecycleHandler([&](wb::Lifecycle l) { seen.push_back(l); });
+      RendererAccess::injectFrameFailures(*r, 3);
+      ctx.requestRedraw();
+      for (int i = 0; i < 6; ++i) app->iterate(false);
+      CHECK(seen == std::vector{wb::Lifecycle::DeviceReset});
+      CHECK(app->renderer() == r);
+      CHECK(r->claimedWindows().size() == 2);
+      CHECK(RendererAccess::reachedWindow(*r));
+      ctx.destroyWindow(tool);
+      CHECK(r->claimedWindows() == std::vector{app->window().id()});
+      app->iterate(false);
+    }
+    app.reset();
+    CHECK(windows() == before);
+  }
+  if (!skipped.empty()) wb::sdl3::test::skipCase(skipped);
 }
 
 TEST_CASE("app loop: a world screen's picture reaches no window") {

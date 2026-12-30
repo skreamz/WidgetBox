@@ -465,6 +465,13 @@ if(TARGET widgetbox_sdl3)
     target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")
   endif()
   doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: " ${_wb_sdl3_test_props})
+  # A program that includes app.hpp only.
+  add_executable(widgetbox_app_only_test sdl3/app_only/main.cpp)
+  target_link_libraries(widgetbox_app_only_test PRIVATE widgetbox::sdl3)
+  wb_set_warnings(widgetbox_app_only_test)
+  add_test(NAME app_header_alone COMMAND widgetbox_app_only_test)
+  set_tests_properties(app_header_alone PROPERTIES TIMEOUT 120 ENVIRONMENT SDL_VIDEO_DRIVER=offscreen
+    ${_wb_sdl3_tsan_env})
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
   # The whole suite under TSan can exceed the per-case 120 s.
   set_tests_properties(widgetbox_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})

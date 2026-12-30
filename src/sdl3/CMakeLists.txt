@@ -33,6 +33,7 @@ endif()
 
 add_library(widgetbox_sdl3 STATIC
   app.cpp
+  app_renderer_sdl3.cpp
   ${_wb_app_text}
   draw_plan.cpp
   effects.cpp
