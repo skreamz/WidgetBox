@@ -650,6 +650,7 @@ class Presenter {
     /// there skips frames until a non-zero one; a minimised window whose surface reports a zero
     /// extent skips by itself.
     void resize(VkExtent2D extent);
+    /// The same for one window; the overload without it is for the window given at create.
     void resize(WindowId window, VkExtent2D extent);
     /// While paused, present skips without recording; texture ops stay queued in the renderer.
     void setPaused(bool paused);
@@ -657,6 +658,7 @@ class Presenter {
     /// The surface is going away (an Android pause): waits for every frame it submitted and
     /// destroys the swapchain; present skips until setSurface. The host then destroys the surface.
     void surfaceLost();
+    /// The same for one window's surface; the others are presented as before.
     void surfaceLost(WindowId window);
     /// Presents to `surface` from now on (the host owns it): waits for every frame it submitted,
     /// destroys the current swapchain (the previous surface is then no longer referenced) and
@@ -665,6 +667,7 @@ class Presenter {
     /// to or without a usable format, or a failed swapchain creation (present then skips until a
     /// setSurface succeeds).
     bool setSurface(VkSurfaceKHR surface);
+    /// The same for one window. False also for a window it does not have.
     bool setSurface(WindowId window, VkSurfaceKHR surface);
     /// Destroys everything it made on the device (swapchain, views, command pools, fences,
     /// semaphores, render passes) without waiting for the GPU, retires the renderer targets
@@ -682,18 +685,23 @@ class Presenter {
     void waitIdle();
 
     VkFormat format() const;
+    /// The format of the window's swapchain.
     VkFormat format(WindowId window) const;
     VkColorSpaceKHR colorSpace() const;
+    /// The colour space of the window's swapchain.
     VkColorSpaceKHR colorSpace(WindowId window) const;
     /// The swapchain images' own size. On a display turned a quarter (preRotate) that is the
     /// window's pixel size with width and height exchanged: take the window's size from the window.
     VkExtent2D extent() const;
+    /// The size of the window's swapchain images, turned as extent() says.
     VkExtent2D extent(WindowId window) const;
     bool hdrActive() const;
+    /// Whether the window's swapchain is an HDR one.
     bool hdrActive(WindowId window) const;
     /// The renderer target of the current swapchain's format; nullopt while there is no swapchain
     /// (before the first non-zero extent, after surfaceLost or a lost surface, while released).
     std::optional<TargetId> target() const;
+    /// The renderer target of the window's swapchain; nullopt also for a window it does not have.
     std::optional<TargetId> target(WindowId window) const;
 
     /// Counts of the presenter's frames, swapchains and fence waits, over all windows (stats()).
