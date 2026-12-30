@@ -17,8 +17,9 @@
 //     texture the visible widgets name, the code skin's and the SVG badge's, some with nearest
 //     filtering; the flame flipbook showed more than one frame (wb::App steps real time, so the
 //     check also updates 0.15 s on after the loop);
-//   - --vulkan: the renderer created its two samplers and no pipeline once the App ran, and
-//     validation (where the layer is installed) reported nothing.
+//   - --vulkan: at least half of the frames reached the window; the renderer created its two
+//     samplers and no pipeline once the App ran, and validation (where the layer is installed)
+//     reported nothing.
 // A failed check prints "gallery-check-failed: <why>" and exits with 1. Without Vulkan or a device
 // that presents to the window, --vulkan prints why and exits with 77 (1 with WB_REQUIRE_GPU set). A
 // theme diagnostic is logged as "<file>:<line>:<column>: error: ..." (or "warning:"), which the
@@ -522,14 +523,6 @@ int failCheck(const std::string& why) {
     return 1;
 }
 
-// The frames that count: those that reached the window on Vulkan, else those the App drew.
-std::uint64_t framesShown(wb::App& app) {
-#if WB_SKIN_GALLERY_VULKAN
-    if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app)) return p->stats().framesPresented;
-#endif
-    return app.frameCount();
-}
-
 int run(const Options& o) {
     wb::AppOptions options{.title = "WidgetBox skin gallery", .size = kWindowSize};
     if (o.vulkan) {
@@ -544,6 +537,11 @@ int run(const Options& o) {
 #endif
     }
     wb::App app{std::move(options)};
+    // The App would go on with a new device; a smoke run fails instead (iterate() throws this).
+    if (o.exitAfter)
+        app.setLifecycleHandler([](wb::Lifecycle e) {
+            if (e == wb::Lifecycle::DeviceReset) throw std::runtime_error("the GPU device was lost during the run");
+        });
     // The art and the resolver before the theme, so its texture() names resolve while it parses.
     const ArtSet art(app.context());
     app.context().setTextureResolver(art.resolver());
@@ -558,10 +556,7 @@ int run(const Options& o) {
     while (app.iterate(true)) {
         if (o.exitAfter) {
             flipbook.sample(app.context().paintWindow(app.window()), flame);
-            if (app.frameCount() >= o.frames && framesShown(app) + 1 >= o.frames) {
-                app.context().requestRedraw();  // the iterate that ends the loop draws one more
-                app.quit(0);
-            }
+            if (app.frameCount() >= o.frames) app.quit(0);
         }
     }
     std::string why;
@@ -570,7 +565,7 @@ int run(const Options& o) {
         // update 0.15 s on (more than a frame at 10 a second) shows the flipbook move on.
         app.context().update(0.15);
         flipbook.sample(app.context().paintWindow(app.window()), flame);
-        if (framesShown(app) < o.frames) why = "the app quit before its frames";
+        if (app.frameCount() < o.frames) why = "the app quit before its frames";
         else why = checkRun(app.context(), app.window(), file, art, g, flipbook);
     }
     // The resolver captures `art`: drop it before `art` goes (the App's Context outlives it).
@@ -580,18 +575,22 @@ int run(const Options& o) {
 #if WB_SKIN_GALLERY_VULKAN
     if (o.vulkan) {
         if (!vk) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
+        // The App draws again after a frame that the window missed, so a few may be missing.
+        const std::uint64_t& presented = wb::vulkan::presenterOf(app)->stats().framesPresented;
+        if (presented < (o.frames + 1) / 2) return failCheck("fewer than half of the frames reached the window");
         const wb::vulkan::Renderer::Stats& s = vk->stats();
         // The linear and the nearest sampler, made with the device's renderer: never mid-frame.
         if (s.samplersCreated != 2) return failCheck("expected 2 samplers, got " + std::to_string(s.samplersCreated));
         if (s.pipelinesCreated != pipelines) return failCheck("a pipeline was created while the App ran");
-        wb::vulkan::presenterOf(app)->waitIdle();
-        const wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (!device.waitIdle()) return failCheck("the GPU device was lost");
         if (device.messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
             return failCheck("Vulkan validation reported messages");
-        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %llu flipbook frames seen, %llu draw calls)",
-                static_cast<unsigned long long>(framesShown(app)), static_cast<int>(device.deviceName().size()),
-                device.deviceName().data(), static_cast<unsigned long long>(flipbook.seen.size()),
-                static_cast<unsigned long long>(s.drawCalls));
+        SDL_Log("gallery-ready (%llu frames, %llu presented, wb::vulkan on %.*s: %llu flipbook frames seen, "
+                "%llu draw calls)",
+                static_cast<unsigned long long>(app.frameCount()), static_cast<unsigned long long>(presented),
+                static_cast<int>(device.deviceName().size()), device.deviceName().data(),
+                static_cast<unsigned long long>(flipbook.seen.size()), static_cast<unsigned long long>(s.drawCalls));
         return 0;
     }
 #endif

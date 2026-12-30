@@ -243,6 +243,10 @@ endif()
 # --exit), both with the effects' draw data checked: headless, and on a Vulkan device under the
 # offscreen video driver (label gpu, 77 without one).
 include(WidgetBoxEmbed)
+# What fails a --vulkan smoke of the galleries and the game menu besides its own checks: the App's
+# warning about a frame that Vulkan refused or a window that it cannot draw (one missed image is
+# not logged), and a validation message, also one that comes only while the App is destroyed.
+set(_wb_vk_app_fail "cannot be drawn|VUID-")
 set(_wb_gallery_sources effects_gallery/main.cpp)
 foreach(_wb_fmt IN ITEMS spv dxil msl)
   set(_wb_in "${PROJECT_SOURCE_DIR}/tests/shaders/compiled/custom_tint.frag.${_wb_fmt}")
@@ -276,7 +280,7 @@ if(WIDGETBOX_BUILD_TESTS)
       COMMAND widgetbox_effects_gallery --vulkan --frames 120 --exit)
     set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES
       ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
-      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}|${_wb_vk_app_fail}" SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
@@ -313,7 +317,7 @@ if(WIDGETBOX_BUILD_TESTS)
       COMMAND widgetbox_skin_gallery --vulkan --frames 120 --exit)
     set_tests_properties(example_skin_gallery_vulkan_smoke PROPERTIES
       ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
-      FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}"
+      FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}|${_wb_vk_app_fail}"
       SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
@@ -534,7 +538,7 @@ if(WIDGETBOX_BUILD_TESTS)
     add_test(NAME example_game_menu_vulkan_smoke COMMAND widgetbox_game_menu --vulkan --frames 120 --exit)
     set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES
       ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
-      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
+      FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}|${_wb_vk_app_fail}" SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ${_wb_sdl3_tsan_env})
     # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION

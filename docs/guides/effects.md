@@ -348,7 +348,7 @@ Counted, never timed, on a reference effect screen of 12 widgets, all animating:
 - A steady-state frame allocates nothing on either renderer (paint, plan, render, prepare and draw; the allocation tests). Growth (a new layer key, a bigger layer, a new shader) may allocate.
 - No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader`, and on SDL3 at `setTarget`, `claimWindow` and device re-creation for a new target format (`Stats::pipelinesCreated`).
 
-The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 40 layer passes and 1400 cache hits (a few more or fewer in each run: `wb::App` steps real time). The first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
+The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 1400 cache hits and only 20 to 50 layer passes (`wb::App` steps real time, so the number follows how long the run takes). The first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
 
 ## 11. Phones
 

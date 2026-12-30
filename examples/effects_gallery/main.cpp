@@ -12,9 +12,9 @@
 // checks the run (the smoke tests run "--frames 120 --exit" under the offscreen video driver):
 //   - always: the last frame's draw data holds a layer composite for every tile, each slot kind
 //     in its layers, and one backdrop; the widgets' time moved on;
-//   - --vulkan: the renderer ran layer passes, blur passes and backdrop captures, registered the
-//     custom shader, created no pipeline once the App ran, and validation (where the layer
-//     is installed) reported nothing.
+//   - --vulkan: at least half of the frames reached the window; the renderer ran layer passes, blur
+//     passes and backdrop captures, registered the custom shader, created no pipeline once the App
+//     ran, and validation (where the layer is installed) reported nothing.
 // A failed check prints "gallery-check-failed: <why>" and exits with 1. Without Vulkan or a device
 // that presents to the window, --vulkan prints why and exits with 77 (1 with WB_REQUIRE_GPU set).
 // Under WIDGETBOX_APP_HEADLESS (the SDL3 smoke test) wb::App has no renderer, so the custom shader
@@ -275,14 +275,6 @@ int failCheck(const std::string& why) {
     return 1;
 }
 
-// The frames that count: those that reached the window on Vulkan, else those the App drew.
-std::uint64_t framesShown(wb::App& app) {
-#if WB_GALLERY_VULKAN
-    if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app)) return p->stats().framesPresented;
-#endif
-    return app.frameCount();
-}
-
 int run(const Options& o) {
     wb::AppOptions options{.title = "WidgetBox effects gallery", .size = kWindowSize};
     if (o.vulkan) {
@@ -297,6 +289,11 @@ int run(const Options& o) {
 #endif
     }
     wb::App app{std::move(options)};
+    // The App would go on with a new device; a smoke run fails instead (iterate() throws this).
+    if (o.exitAfter)
+        app.setLifecycleHandler([](wb::Lifecycle e) {
+            if (e == wb::Lifecycle::DeviceReset) throw std::runtime_error("the GPU device was lost during the run");
+        });
     wb::ShaderId shader = wb::ShaderId::Invalid;
     if (wb::sdl3::Renderer* r = app.renderer()) {
         wb::sdl3::CustomShaderDesc desc;
@@ -321,16 +318,17 @@ int run(const Options& o) {
     const std::uint64_t pipelines = vk ? vk->stats().pipelinesCreated : 0;
 #endif
     const Gallery g = buildGallery(app.window(), shader);
-    while (app.iterate(true)) {
-        // The iterate that ends the loop draws one more: the stripes always move.
-        if (o.exitAfter && app.frameCount() >= o.frames && framesShown(app) + 1 >= o.frames) app.quit(0);
-    }
+    while (app.iterate(true))
+        if (o.exitAfter && app.frameCount() >= o.frames) app.quit(0);
     if (!o.exitAfter) return 0;
-    if (framesShown(app) < o.frames) return failCheck("the app quit before its frames");
+    if (app.frameCount() < o.frames) return failCheck("the app quit before its frames");
     if (const std::string why = checkDrawData(app.context(), app.window(), g); !why.empty()) return failCheck(why);
 #if WB_GALLERY_VULKAN
     if (o.vulkan) {
         if (!vk) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
+        // The App draws again after a frame that the window missed, so a few may be missing.
+        const std::uint64_t& presented = wb::vulkan::presenterOf(app)->stats().framesPresented;
+        if (presented < (o.frames + 1) / 2) return failCheck("fewer than half of the frames reached the window");
         const wb::vulkan::Renderer::Stats& s = vk->stats();
         if (s.layerPasses < kTiles) return failCheck("fewer layer passes than tiles");
         if (s.blurPasses == 0) return failCheck("no blur pass");
@@ -342,16 +340,16 @@ int run(const Options& o) {
             shaderLayer = shaderLayer || l.fx.shader == shader;
         if (!shaderLayer) return failCheck("no layer names the registered custom shader");
         if (s.pipelinesCreated != pipelines) return failCheck("a pipeline was created while the App ran");
-        wb::vulkan::presenterOf(app)->waitIdle();
-        const wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (!device.waitIdle()) return failCheck("the GPU device was lost");
         if (device.messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
             return failCheck("Vulkan validation reported messages");
-        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %llu layer passes, %llu cache hits, %llu blur "
-                "passes, %llu backdrop captures)",
-                static_cast<unsigned long long>(framesShown(app)), static_cast<int>(device.deviceName().size()),
-                device.deviceName().data(), static_cast<unsigned long long>(s.layerPasses),
-                static_cast<unsigned long long>(s.layerCacheHits), static_cast<unsigned long long>(s.blurPasses),
-                static_cast<unsigned long long>(s.backdropCaptures));
+        SDL_Log("gallery-ready (%llu frames, %llu presented, wb::vulkan on %.*s: %llu layer passes, %llu cache "
+                "hits, %llu blur passes, %llu backdrop captures)",
+                static_cast<unsigned long long>(app.frameCount()), static_cast<unsigned long long>(presented),
+                static_cast<int>(device.deviceName().size()), device.deviceName().data(),
+                static_cast<unsigned long long>(s.layerPasses), static_cast<unsigned long long>(s.layerCacheHits),
+                static_cast<unsigned long long>(s.blurPasses), static_cast<unsigned long long>(s.backdropCaptures));
         return 0;
     }
 #endif

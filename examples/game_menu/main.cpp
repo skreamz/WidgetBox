@@ -17,11 +17,11 @@
 // offscreen video driver): D-pad down moves focus, A pushes the settings, RB and LB switch tabs, a
 // preset applies, B pops back to the main menu with focus on the item it left, the touch demo shows
 // the touch controls (the stack, focused for back input, draws no focus ring) and its stick moves
-// focus through the virtual pad. --vulkan also draws the driven menu once more, and checks that
-// validation (where the layer is installed) reported nothing until then. A failed check prints
-// "game-menu-check-failed: <why>" and exits with 1; success prints "game-menu-ready (...)". Without
-// Vulkan or a device that presents to the window, --vulkan prints why and exits with 77 (1 with
-// WB_REQUIRE_GPU set).
+// focus through the virtual pad. --vulkan also checks that at least half of the frames reached the
+// window, presents the driven menu, and checks that validation (where the layer is installed)
+// reported nothing until then. A failed check prints "game-menu-check-failed: <why>" and exits with
+// 1; success prints "game-menu-ready (...)". Without Vulkan or a device that presents to the
+// window, --vulkan prints why and exits with 77 (1 with WB_REQUIRE_GPU set).
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -363,14 +363,6 @@ int failCheck(const std::string& why) {
     return 1;
 }
 
-// The frames that count: those that reached the window on Vulkan, else those the App drew.
-std::uint64_t framesShown(wb::App& app) {
-#if WB_GAME_MENU_VULKAN
-    if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app)) return p->stats().framesPresented;
-#endif
-    return app.frameCount();
-}
-
 int run(const Options& o) {
     wb::AppOptions options{.title = "WidgetBox game menu", .size = kWindowSize};
     if (o.vulkan) {
@@ -385,37 +377,41 @@ int run(const Options& o) {
 #endif
     }
     wb::App app{std::move(options)};
+    // The App would go on with a new device; a smoke run fails instead (iterate() throws this).
+    if (o.exitAfter)
+        app.setLifecycleHandler([](wb::Lifecycle e) {
+            if (e == wb::Lifecycle::DeviceReset) throw std::runtime_error("the GPU device was lost during the run");
+        });
+    app.setContinuous(o.exitAfter);  // a smoke run draws every frame; an idle menu waits for input
     GameMenu menu(app.context(), app.window());
-    while (app.iterate(true)) {
-        if (menu.quitRequested()) app.quit(0);
-        if (o.exitAfter) {
-            // A smoke run draws every frame (an idle menu would otherwise wait for input).
-            app.context().requestRedraw();
-            // The iterate that ends the loop draws one more.
-            if (app.frameCount() >= o.frames && framesShown(app) + 1 >= o.frames) app.quit(0);
-        }
-    }
+    while (app.iterate(true))
+        if (menu.quitRequested() || (o.exitAfter && app.frameCount() >= o.frames)) app.quit(0);
     if (!o.exitAfter) return 0;
-    if (framesShown(app) < o.frames) return failCheck("the app quit before its frames");
+    if (app.frameCount() < o.frames) return failCheck("the app quit before its frames");
     std::string ring;
     if (const std::string why = drive(app.context(), app.window(), menu, ring); !why.empty()) return failCheck(why);
     std::string where = "wb::App";
 #if WB_GAME_MENU_VULKAN
     if (o.vulkan) {
-        wb::vulkan::Presenter* presenter = wb::vulkan::presenterOf(app);
-        if (!presenter) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
-        const std::uint64_t before = framesShown(app);
-        app.context().requestRedraw();
-        app.iterate(false);  // the driven menu on the GPU too (every screen and the touch layer were drawn)
-        if (framesShown(app) != before + 1) return failCheck("the driven menu was not presented");
-        presenter->waitIdle();
-        const wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (!wb::vulkan::presenterOf(app)) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
+        // The App draws again after a frame that the window missed, so a few may be missing.
+        const std::uint64_t& presented = wb::vulkan::presenterOf(app)->stats().framesPresented;
+        if (presented < (o.frames + 1) / 2) return failCheck("fewer than half of the frames reached the window");
+        // The driven menu on the GPU too (every screen and the touch layer were drawn).
+        const std::uint64_t before = presented;
+        for (int tries = 0; tries < 10 && presented == before; ++tries) {
+            app.context().requestRedraw();
+            app.iterate(false);
+        }
+        if (presented == before) return failCheck("the driven menu was not presented");
+        wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (!device.waitIdle()) return failCheck("the GPU device was lost");
         if (device.messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
             return failCheck("Vulkan validation reported messages");
-        where = "wb::vulkan on " + std::string(device.deviceName());
+        where = std::to_string(presented) + " presented, wb::vulkan on " + std::string(device.deviceName());
     }
 #endif
-    SDL_Log("game-menu-ready (%llu frames, %s; touch demo: %s)", static_cast<unsigned long long>(framesShown(app)),
+    SDL_Log("game-menu-ready (%llu frames, %s; touch demo: %s)", static_cast<unsigned long long>(app.frameCount()),
             where.c_str(), ring.c_str());
     return 0;
 }
