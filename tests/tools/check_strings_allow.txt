@@ -90,3 +90,4 @@ match | sdl3/app_notext.cpp | fonts need a loader: '|' is not loaded | the text 
 match | sdl3/app_text.cpp | fonts need a loader: '|the font file '|' is not loaded|' was rejected | the text of an exception
 line | sdl3/process.cpp | fail\(.*" | why a program did not start, for the host that started it
 match | sdl3/renderer.cpp | wb::sdl3: .* | errors of the renderer
+file | sdl3/scene.cpp | - | errors of the renderer, for developers

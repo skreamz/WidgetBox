@@ -104,7 +104,7 @@ The example draws its own 3D scene and puts WidgetBox over it, in the same comma
 
 An in-world screen is a surface the player looks at from a distance, so its content trailing by 16 ms is invisible, and it keeps the host's order simple: no pass needs another pass's output from the same frame. If you need the content to be current, render the terminal first and accept an extra pass ordering constraint.
 
-**Rendering a window into a texture needs a borrowing SDL3 renderer or the Vulkan renderer.** `wb::App`'s owning renderer ignores `setTarget`; that is why the example is an embedded host and not a `wb::App`. A hook on `App` to render world screens is still open ([HUD guide](hud.md), section 8).
+**`wb::App` can do this too.** Its renderer draws your scene under the UI (`Renderer::setScene`) and keeps the textures of your world screens (`Renderer::setWorldScreen`, `worldTexture`), in the order world screens, scene, UI, so all of them show the current frame. `setTarget` is ignored there. The example is still an embedded host, which draws both itself.
 
 **y-up on SDL_GPU.** Vulkan's clip space has y down; SDL_GPU's has y up on every backend (SDL flips the Vulkan viewport itself). The SDL host therefore flips y in the scene's uniforms only (`sdlClip`, `host/scene_sdl3.cpp:25-32`) and draws counter-clockwise faces front with back-face culling. `projectPoint` and the camera's rays keep the Vulkan convention, which is the one WidgetBox's UI uses, so anchors and clicks need no flip.
 

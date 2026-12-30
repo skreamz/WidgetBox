@@ -10,6 +10,7 @@
 
 #include "gesture_arena.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/world_screen.hpp"
 
 namespace wb {
 
@@ -333,7 +334,8 @@ void Context::paintFrame(std::vector<FrameOutput>& outputs) {
     for (Window* w : wins) {
         const DrawList& dl = paintWindow(*w);
         const float dpi = w->dpiScale();
-        outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl});
+        outputs.push_back({w->id(), {w->size().w * dpi, w->size().h * dpi}, dpi * scaleFactor, &dl,
+                           w->worldScreen_ ? w->worldScreen_->frameHash() : 0});
     }
     wins.clear();
 }

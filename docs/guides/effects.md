@@ -284,6 +284,7 @@ The scene image is your 3D scene, so a glass panel blurs the game:
 
 - **SDL3:** `RenderTarget::sceneTexture`, a texture on the renderer's device with `SDL_GPU_TEXTUREUSAGE_SAMPLER`, the size of the target, sampled 1:1 in window pixels. If you render into it in the same command buffer, do so before `Context::render()`.
 - **Vulkan:** `prepare(frame, cmd, slot, PrepareInfo{.scenes = scenes})`, with a `SceneImage {window, view, extent}` per window that has one: a view of the window's pixels from its origin, in `SHADER_READ_ONLY_OPTIMAL` when `prepare`'s commands run. See the [Vulkan guide](vulkan.md), section 3.
+- **`wb::App`, or an owning SDL3 renderer:** nothing to do. The scene of `Renderer::setScene` is the scene image. It lies over opaque black, so there the capture starts opaque black, and an alpha below 1 in the scene does not show.
 - In both, the image holds premultiplied, sRGB-encoded colour in a non-sRGB format, like an external texture.
 
 Without a scene image the capture holds only WidgetBox's content.

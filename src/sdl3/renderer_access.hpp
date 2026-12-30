@@ -17,6 +17,10 @@ struct RendererAccess {
   // The next recreateDevice() tears the device down, then fails with SDL_SetError, leaving the
   // renderer in the failed state.
   static void injectRecreateFailure(Renderer& renderer);
+  // Owning mode: `window` counts as claimed, and its frames go into `target` instead of a
+  // swapchain image (the offscreen video driver has none on every GPU). A target without a
+  // texture is a window that gets no image. The device's current one only: recreateDevice drops it.
+  static void standIn(Renderer& renderer, WindowId window, const RenderTarget& target);
   // Layers (and backdrop captures) wider or taller than `px` pixels degrade to plain content, as
   // one whose texture cannot be created does. The default is kMaxLayerExtent; kept across
   // device re-creation.

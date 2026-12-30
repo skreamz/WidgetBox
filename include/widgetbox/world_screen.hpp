@@ -55,7 +55,11 @@ private:
 /// dpiScale pixelsPerUnit, so its texture is pixelSize() pixels. It fills itself with the theme
 /// background when clearBackground is set.
 ///
-/// Host order, each frame:
+/// A renderer with setWorldScreen (sdl3::Renderer in owning mode, so wb::App) keeps the screen's
+/// texture and draws it by itself; the scene asks for it with worldTexture. Then needsRender() and
+/// markRendered() are not needed. Any other host draws the screen itself.
+///
+/// Host order, each frame, for a host that draws the screen itself:
 ///   1. ctx.update(dt).
 ///   2. ctx.prepareFrame() (which paints every window), or ctx.paintWindow(screen.window()).
 ///   3. For each screen whose needsRender() is true: render its window into the screen's texture
@@ -187,14 +191,17 @@ public:
 
     bool needsRender() const;
     void markRendered();
-    /// Makes needsRender() true until the next markRendered(): for a change the hash cannot see
-    /// (a texture it draws updated in place, an external image's new frame).
+    /// Makes needsRender() true until the next markRendered(), and has a renderer that draws the
+    /// screen itself (setWorldScreen) draw it in the next frame: for a change the hash cannot see
+    /// (a texture it draws updated in place, an external image's new frame). It asks for no frame
+    /// (Context::requestRedraw does).
     void invalidateRender();
 
 private:
     /// @cond WB_INTERNAL
     friend class detail::WorldScreenRoot;
     friend class detail::AccessTreeBuilder;  // reads the projection
+    friend class Context;                    // frameHash
     /// @endcond
     static constexpr int kMaxPointers = 4;
     struct Ray {
@@ -208,6 +215,8 @@ private:
     Ray* findRay(std::uint64_t id);
     Ray* claimRay(std::uint64_t id);
     void send(PointerAction a, const Ray& r, int button);
+    /// FrameOutput::contentHash: the window's contentHash mixed with invalidations_, never 0.
+    std::uint64_t frameHash() const;
     /// A leave: the window's focus clears, then `left` fires (when the screen had focus).
     void noteLeft();
 
@@ -220,6 +229,7 @@ private:
     bool focusHeld_ = false;  ///< this screen held the redirect (for `left`)
     bool rendered_ = false;
     std::uint64_t renderedHash_ = 0;
+    std::uint64_t invalidations_ = 0;  ///< invalidateRender() calls
     ScopedConnection redirectWatch_;
     ScopedConnection rootWatch_;
     ScopedConnection windowWatch_;

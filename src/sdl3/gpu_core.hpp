@@ -24,6 +24,15 @@ namespace wb::sdl3::detail {
 inline constexpr SDL_GPUTextureFormat kLayerFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
 inline constexpr std::size_t kLayerTexelBytes = 8;  // one kLayerFormat texel
 
+class SceneHost;
+
+// A window's size in whole pixels, as its offscreen textures and scene image are made; at most
+// 65536 a side, 0 for a size that is not positive or not a number.
+struct PixelExtent {
+  std::uint32_t w, h;
+};
+PixelExtent pixelExtent(Size pixels);
+
 // The device-level half of the renderer, shared by the owning and borrowing front-ends: GPU
 // textures, the staged uploads, the vertex/index/transfer buffers, the pipelines (one per
 // target format) and the recording of a frame into a caller's command buffer.
@@ -97,13 +106,17 @@ public:
   // render pass into its target. Frames whose target is null or has no texture are skipped.
   // A clearing target is always cleared, even when its geometry cannot be recorded (zero size,
   // no pipeline, buffer or vertex-count failure). No pass may be open on `cmd`.
+  // With `scenes` (an owning Renderer's) the order is: the copy pass, the world screens
+  // with their effects, the scenes' `record` calls, then the other frames, each over its scene
+  // image. A `record` may call back into this object (Scene in sdl3.hpp says what it may do).
   void record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
-              const std::function<const RenderTarget*(WindowId)>& targetOf);
+              const std::function<const RenderTarget*(WindowId)>& targetOf, SceneHost* scenes = nullptr);
 
 private:
   struct Texture {
     TextureDesc desc;
     SDL_GPUTexture* gpu;
+    bool uploaded = false;  // its first pixels were recorded: not drawn before
   };
   struct Buffer {
     SDL_GPUBuffer* buffer = nullptr;
@@ -174,18 +187,30 @@ private:
     const Pipelines* pipelines;
     std::span<const PlannedDraw> draws;  // into plans_[index in passes_]
     std::uint64_t firstIndex, firstVertex;
-    std::uint64_t sceneVertex;  // the window quad for the scene image (extra geometry), if any
+    WindowId window{};
+    // What lies behind the window's content (null for none), for its backdrop captures, and the
+    // quad that shows it 1:1 in window pixels (extra geometry).
+    SDL_GPUTexture* scene = nullptr;
+    std::uint64_t sceneVertex = 0;
+    bool ownScene = false;  // the renderer's scene image: drawn into the window too, over black
   };
 
   explicit GpuCore(SDL_GPUDevice* device) : device_(device) {}
   void clearOnly(SDL_GPUCommandBuffer*, std::span<const FrameOutput>,
-                 const std::function<const RenderTarget*(WindowId)>&);
+                 const std::function<const RenderTarget*(WindowId)>&, const SceneHost* scenes);
+  // Records passes_[k]: its effect passes, then its render pass. False when that cannot begin.
+  bool recordPass(SDL_GPUCommandBuffer* cmd, std::size_t k);
+  // Draws `p`'s scene image into the open pass `rp`, whose format's ui pipeline is `ui` and whose
+  // target shows the window pixels `view` (x, y, w, h).
+  void drawScene(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const Pass& p, SDL_GPUGraphicsPipeline* ui,
+                 const IRect& view, OutputMode output);
   const Pipelines* pipelinesFor(SDL_GPUTextureFormat);
   // A graphics pipeline of ui.vert and `fragment` for `format` (premultiplied source-over), or
   // null (SDL_GetError() says why). Counted in Stats::pipelinesCreated.
   SDL_GPUGraphicsPipeline* makePipeline(SDL_GPUTextureFormat format, SDL_GPUShader* fragment);
   bool reserve(Buffer&, SDL_GPUBufferUsageFlags, std::uint64_t bytes);
   bool reserveTransfer(std::uint64_t bytes);
+  // The texture to draw for an id: null when it is unknown or has no pixels yet.
   SDL_GPUTexture* textureFor(TextureId) const;
   SDL_GPUSampler* samplerFor(TextureFilter f) const {
     return f == TextureFilter::Nearest ? nearestSampler_ : sampler_;
@@ -246,7 +271,7 @@ private:
   std::vector<FrameEffects> effects_;  // parallel to plans_
   std::vector<Pass> passes_;
   std::vector<std::uint64_t> uploadOffsets_;
-  std::vector<Vertex> extraVertices_;  // the unit quad, then one scene quad per frame that has one
+  std::vector<Vertex> extraVertices_;  // the unit quad, then one scene quad per pass that has one
   std::uint64_t extraVertexBase_ = 0, extraIndexBase_ = 0;  // where they start in this record()
   const Pipelines* layerPipelines_ = nullptr;  // kLayerFormat's: offscreen passes
   Buffer vertices_, indices_;

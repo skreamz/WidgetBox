@@ -8,6 +8,7 @@
 #include <optional>
 #include <utility>
 
+#include "fnv.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -250,7 +251,18 @@ bool WorldScreen::needsRender() const {
     return !rendered_ || window_->contentHash() != renderedHash_;
 }
 
-void WorldScreen::invalidateRender() { rendered_ = false; }
+void WorldScreen::invalidateRender() {
+    rendered_ = false;
+    ++invalidations_;
+}
+
+std::uint64_t WorldScreen::frameHash() const {
+    if (!window_) return 0;
+    detail::Fnv h;
+    h.u64(window_->contentHash());
+    h.u64(invalidations_);
+    return h.h == 0 ? 1 : h.h;
+}
 
 void WorldScreen::markRendered() {
     if (!window_) return;

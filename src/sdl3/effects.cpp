@@ -2,7 +2,6 @@
 // frame's effect passes and recording them. Each pass is a render pass of its own on the frame's
 // command buffer, before the frame's own pass, in the order wb::detail::planEffects gives.
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 
 #include "gpu_core.hpp"
@@ -220,10 +219,9 @@ void GpuCore::prepareEffects(std::span<const FrameOutput> frames) {
   FrameEffects& fe = effects_.front();  // scratch: record() plans again
   for (const FrameOutput& frame : frames) {
     if (!frame.drawList || frame.drawList->layers.empty()) continue;
-    const int w = static_cast<int>(std::lround(std::clamp(frame.pixelSize.w, 0.f, 65536.f)));
-    const int h = static_cast<int>(std::lround(std::clamp(frame.pixelSize.h, 0.f, 65536.f)));
-    if (w <= 0 || h <= 0) continue;
-    planFrameEffects(fe, *frame.drawList, frame.window, w, h);
+    const auto [w, h] = pixelExtent(frame.pixelSize);
+    if (w == 0 || h == 0) continue;
+    planFrameEffects(fe, *frame.drawList, frame.window, static_cast<int>(w), static_cast<int>(h));
   }
   fe.active = false;
 }
@@ -268,7 +266,6 @@ void GpuCore::drawUnitQuad(SDL_GPURenderPass* rp) {
 
 void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffects& fe) {
   const DrawList& list = *p.list;
-  const RenderTarget& target = *p.target;
   const SDL_GPUBufferBinding vb{vertices_.buffer, 0};
   const SDL_GPUBufferBinding ib{indices_.buffer, 0};
   const auto begin = [&](SDL_GPUTexture* tex, SDL_FColor clear, const IRect& t) -> SDL_GPURenderPass* {
@@ -296,7 +293,8 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
   };
   // A capture starts transparent (R21): the host's clear colour is not WidgetBox content, and
   // the Vulkan renderer cannot know it; the scene image, then WidgetBox's content, go over it.
-  constexpr SDL_FColor captureClear{0, 0, 0, 0};
+  // The renderer's own scene lies over opaque black, in the window and so here.
+  const SDL_FColor captureClear{0, 0, 0, p.ownScene ? 1.f : 0.f};
   // A pass that cannot run degrades its layer, as planning does: its content draws plainly in
   // its parent's pass, and nothing samples a texture the pass did not write.
   const auto degrade = [&](std::size_t i) {
@@ -365,22 +363,8 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
           degrade(i);
           continue;
         }
-        if (p.sceneVertex != UINT64_MAX && target.sceneTexture) {
-          // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
-          SDL_BindGPUGraphicsPipeline(rp, layerPipelines_->ui);
-          const wb::detail::VertexUniforms vu{.viewport = {static_cast<float>(t.w), static_cast<float>(t.h),
-                                                           static_cast<float>(t.x), static_cast<float>(t.y)}};
-          SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
-          const SDL_GPUTextureSamplerBinding binding{target.sceneTexture, sampler_};
-          SDL_BindGPUFragmentSamplers(rp, 0, &binding, 1);
-          FragmentUniforms u{};
-          u.mode = static_cast<std::int32_t>(FragMode::TextureRGBA);
-          u.output = static_cast<std::int32_t>(OutputMode::Encoded);
-          u.params[2] = 1.f;
-          SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
-          SDL_DrawGPUIndexedPrimitives(rp, 6, 1, static_cast<Uint32>(extraIndexBase_),
-                                       static_cast<Sint32>(extraVertexBase_ + p.sceneVertex), 0);
-        }
+        // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
+        if (p.scene) drawScene(rp, cmd, p, layerPipelines_->ui, t, OutputMode::Encoded);
         wb::detail::captureCommands(list, fe.compositeCmd[i], fe.capture);
         PassContext cap = ctx;
         cap.capture = true;
@@ -507,7 +491,12 @@ void GpuCore::drawRange(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const 
     bind(ctx.pipelines->ui);
     SDL_SetGPUScissor(rp, &scissor);
     SDL_GPUTexture* tex = textureFor(d.texture);
-    if (!tex) tex = fallbackWhite_;  // planDraws only names unregistered textures for kWhiteTexture
+    if (!tex) {
+      // planDraws names an unregistered texture only for kWhiteTexture. Any other was there when
+      // the frame was planned: a Scene's `record` destroyed or replaced it.
+      if (d.texture != kWhiteTexture) continue;
+      tex = fallbackWhite_;
+    }
     SDL_GPUSampler* smp = samplerFor(d.filter);
     if (tex != boundTex || smp != boundSampler) {
       const SDL_GPUTextureSamplerBinding binding{tex, smp};

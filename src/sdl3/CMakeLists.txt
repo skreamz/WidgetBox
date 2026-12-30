@@ -43,6 +43,7 @@ add_library(widgetbox_sdl3 STATIC
   platform.cpp
   process.cpp
   renderer.cpp
+  scene.cpp
   shaders.cpp
   ${_wb_shader_sources})
 add_library(widgetbox::sdl3 ALIAS widgetbox_sdl3)

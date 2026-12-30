@@ -64,6 +64,40 @@ inline MakesTexture& addAt(wb::Widget& canvas, wb::Insets edges) {
   return m;
 }
 
+// Reads back a w x h colour target of `device` as RGBA bytes (any 4-byte RGBA format).
+inline std::vector<std::uint8_t> downloadTexture(SDL_GPUDevice* device, SDL_GPUTexture* t, int w, int h) {
+  const Uint32 size = static_cast<Uint32>(w * h * 4);
+  SDL_GPUTransferBufferCreateInfo bi{};
+  bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
+  bi.size = size;
+  SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(device, &bi);
+  REQUIRE_MESSAGE(tb != nullptr, SDL_GetError());
+  SDL_GPUCommandBuffer* cmd = SDL_AcquireGPUCommandBuffer(device);
+  REQUIRE_MESSAGE(cmd != nullptr, SDL_GetError());
+  SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
+  SDL_GPUTextureRegion src{};
+  src.texture = t;
+  src.w = static_cast<Uint32>(w);
+  src.h = static_cast<Uint32>(h);
+  src.d = 1;
+  SDL_GPUTextureTransferInfo dst{};
+  dst.transfer_buffer = tb;
+  SDL_DownloadFromGPUTexture(cp, &src, &dst);
+  SDL_EndGPUCopyPass(cp);
+  SDL_GPUFence* fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+  REQUIRE_MESSAGE(fence != nullptr, SDL_GetError());
+  const bool signalled = SDL_WaitForGPUFences(device, true, &fence, 1);
+  SDL_ReleaseGPUFence(device, fence);
+  REQUIRE_MESSAGE(signalled, SDL_GetError());
+  std::vector<std::uint8_t> out(size);
+  const void* mapped = SDL_MapGPUTransferBuffer(device, tb, false);
+  REQUIRE_MESSAGE(mapped != nullptr, SDL_GetError());
+  std::memcpy(out.data(), mapped, size);
+  SDL_UnmapGPUTransferBuffer(device, tb);
+  SDL_ReleaseGPUTransferBuffer(device, tb);
+  return out;
+}
+
 struct GpuFixture {
   SDL_GPUDevice* device = gpuDevice();
   std::unique_ptr<wb::sdl3::Renderer> renderer;
@@ -142,32 +176,8 @@ struct GpuFixture {
 
   // Reads back a w x h colour target as RGBA bytes (any 4-byte RGBA format).
   std::vector<std::uint8_t> download(SDL_GPUTexture* t, int w = 64, int h = 64) {
-    const Uint32 size = static_cast<Uint32>(w * h * 4);
-    SDL_GPUTransferBufferCreateInfo bi{};
-    bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
-    bi.size = size;
-    SDL_GPUTransferBuffer* tb = SDL_CreateGPUTransferBuffer(device, &bi);
-    REQUIRE_MESSAGE(tb != nullptr, SDL_GetError());
-    SDL_GPUCommandBuffer* cmd = acquire();
-    SDL_GPUCopyPass* cp = SDL_BeginGPUCopyPass(cmd);
-    SDL_GPUTextureRegion src{};
-    src.texture = t;
-    src.w = static_cast<Uint32>(w);
-    src.h = static_cast<Uint32>(h);
-    src.d = 1;
-    SDL_GPUTextureTransferInfo dst{};
-    dst.transfer_buffer = tb;
-    SDL_DownloadFromGPUTexture(cp, &src, &dst);
-    SDL_EndGPUCopyPass(cp);
-    wait(submit(cmd));
-    std::vector<std::uint8_t> out(size);
-    const void* mapped = SDL_MapGPUTransferBuffer(device, tb, false);
-    REQUIRE_MESSAGE(mapped != nullptr, SDL_GetError());
-    std::memcpy(out.data(), mapped, size);
-    SDL_UnmapGPUTransferBuffer(device, tb);
-    SDL_ReleaseGPUTransferBuffer(device, tb);
     width_ = w;
-    return out;
+    return downloadTexture(device, t, w, h);
   }
 
   // Renders `dl` as window 1 into a fresh cleared target and reads it back.

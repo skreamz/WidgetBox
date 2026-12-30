@@ -217,7 +217,9 @@ const DrawList& Context::paintWindow(Window& w) {
             Rect view{0, 0, sz.w, sz.h};
             Painter p(dl, w.dpiScale() * userScale(), view, *w.painterScratch_);
             p.time_ = static_cast<float>(time());
-            if (w.clearBackground_) p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
+            // A scene under the window (a game's) takes the background's place.
+            if (w.clearBackground_ && !(renderer_ && renderer_->hasScene(w.id())))
+                p.fillRect(view, w.rootPtr_->theme().tokens().palette.background);
             Widget::paintTree(*w.rootPtr_, p, view);
             Widget::paintTree(*w.overlayPtr_, p, view);  // the view is the overlay's only clip
         }
