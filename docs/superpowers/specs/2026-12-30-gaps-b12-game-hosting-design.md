@@ -1,6 +1,6 @@
 # Gap batch 12, game hosting: design
 
-Date: 2026-12-30. Status: waiting for approval. Gaps 32, 42, 45 and 52 of the v1.0 audit. The last
+Date: 2026-12-30. Status: approved 2026-12-30. Gaps 32, 42, 45 and 52 of the v1.0 audit. The last
 batch; the final gap audit and bug review follow.
 
 ## Intent
