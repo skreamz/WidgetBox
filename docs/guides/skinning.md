@@ -8,7 +8,7 @@ WidgetBox lets every part of every widget be drawn from an image, including the 
 - name textures the host resolves, by name, so a theme can draw an engine's assets, its `VkImage`s or SDL textures (sections 9 and 10);
 - render identically on `wb::sdl3` and `wb::vulkan`, crisp at every scale, on desktop and phones (section 11).
 
-An unskinned widget paints exactly as before: the shapes are the fallback whenever no image is set. The types are in `<widgetbox/skin.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_skin_gallery` example (`examples/skin_gallery`) skins every game-facing widget from one theme file, on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
+An unskinned widget paints exactly as before: the shapes are the fallback whenever no image is set. The types are in `<widgetbox/skin.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_skin_gallery` example (`examples/skin_gallery`) skins every game-facing widget from one theme file, through `wb::App` on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
 
 ```wbtheme
 Button { skin: nine-slice(texture("ui/button"), 4); image-rendering: pixelated; transition: 0.15 }

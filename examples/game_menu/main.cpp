@@ -9,31 +9,31 @@
 //   family is Touch. The stick drives the virtual pad's left stick, so it moves focus like a real
 //   one; the buttons press A and B.
 //
-// By default it runs through wb::App (the SDL3 renderer). With --vulkan the same window runs on
-// wb::vulkan: an SDL Vulkan window, wb::vulkan::Device, Renderer and Presenter.
+// By default it runs through wb::App with SDL's renderer. --vulkan makes the same App draw with
+// wb::vulkan (AppOptions::renderer = wb::vulkan::appRenderer()).
 //
 // Flags: --vulkan; --frames <n> (default 120) and --exit, which quits after n frames and then
 // drives the menu headlessly and checks it (the smoke tests run "--frames 120 --exit" under the
-// offscreen video driver): D-pad down moves focus, A pushes the settings, RB and LB switch tabs,
-// a preset applies, B pops back to the main menu with focus on the item it left, the touch demo
-// shows the touch controls (the stack, focused for back input, draws no focus ring) and its
-// stick moves focus through the virtual pad. --vulkan also
-// checks that validation (where the layer is installed) reported nothing. A failed check prints
-// "game-menu-check-failed: <why>" and exits with 1; success prints "game-menu-ready (...)".
-// Without a Vulkan loader or a device that presents to the window, --vulkan prints why and exits
-// with 77 (1 with WB_REQUIRE_GPU set).
+// offscreen video driver): D-pad down moves focus, A pushes the settings, RB and LB switch tabs, a
+// preset applies, B pops back to the main menu with focus on the item it left, the touch demo shows
+// the touch controls (the stack, focused for back input, draws no focus ring) and its stick moves
+// focus through the virtual pad. --vulkan also draws the driven menu once more, and checks that
+// validation (where the layer is installed) reported nothing until then. A failed check prints
+// "game-menu-check-failed: <why>" and exits with 1; success prints "game-menu-ready (...)". Without
+// Vulkan or a device that presents to the window, --vulkan prints why and exits with 77 (1 with
+// WB_REQUIRE_GPU set).
 #include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
@@ -49,12 +49,7 @@
 #include <widgetbox/touch_controls.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_GAME_MENU_VULKAN
-#include <widgetbox/vulkan.hpp>
-#if WB_SDL3_HAS_TEXT
-#include <widgetbox/text.hpp>
-#endif
-// After vulkan.hpp: SDL then uses <vulkan/vulkan_core.h>'s handle types.
-#include <SDL3/SDL_vulkan.h>
+#include <widgetbox/app_vulkan.hpp>
 #endif
 
 namespace {
@@ -368,217 +363,73 @@ int failCheck(const std::string& why) {
     return 1;
 }
 
-int runApp(const Options& o) {
-    wb::App app{wb::AppOptions{.title = "WidgetBox game menu", .size = kWindowSize}};
+// The frames that count: those that reached the window on Vulkan, else those the App drew.
+std::uint64_t framesShown(wb::App& app) {
+#if WB_GAME_MENU_VULKAN
+    if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app)) return p->stats().framesPresented;
+#endif
+    return app.frameCount();
+}
+
+int run(const Options& o) {
+    wb::AppOptions options{.title = "WidgetBox game menu", .size = kWindowSize};
+    if (o.vulkan) {
+#if WB_GAME_MENU_VULKAN
+        options.title += " (Vulkan)";
+        // Validation where the layer is installed. SDL's log gets each message, also those of the
+        // App's constructor and destructor.
+        options.renderer = wb::vulkan::appRenderer({.validation = true});
+#else
+        SDL_Log("built without widgetbox::app_vulkan (it needs WIDGETBOX_BACKEND_VULKAN=ON)");
+        return 77;
+#endif
+    }
+    wb::App app{std::move(options)};
     GameMenu menu(app.context(), app.window());
     while (app.iterate(true)) {
         if (menu.quitRequested()) app.quit(0);
         if (o.exitAfter) {
             // A smoke run draws every frame (an idle menu would otherwise wait for input).
             app.context().requestRedraw();
-            if (app.frameCount() >= o.frames) app.quit(0);
+            // The iterate that ends the loop draws one more.
+            if (app.frameCount() >= o.frames && framesShown(app) + 1 >= o.frames) app.quit(0);
         }
     }
     if (!o.exitAfter) return 0;
-    if (app.frameCount() < o.frames) return failCheck("the app quit before its frames");
+    if (framesShown(app) < o.frames) return failCheck("the app quit before its frames");
     std::string ring;
     if (const std::string why = drive(app.context(), app.window(), menu, ring); !why.empty()) return failCheck(why);
-    SDL_Log("game-menu-ready (%llu frames, wb::App; touch demo: %s)", static_cast<unsigned long long>(app.frameCount()),
-            ring.c_str());
+    std::string where = "wb::App";
+#if WB_GAME_MENU_VULKAN
+    if (o.vulkan) {
+        wb::vulkan::Presenter* presenter = wb::vulkan::presenterOf(app);
+        if (!presenter) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
+        const std::uint64_t before = framesShown(app);
+        app.context().requestRedraw();
+        app.iterate(false);  // the driven menu on the GPU too (every screen and the touch layer were drawn)
+        if (framesShown(app) != before + 1) return failCheck("the driven menu was not presented");
+        presenter->waitIdle();
+        const wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (device.messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
+            return failCheck("Vulkan validation reported messages");
+        where = "wb::vulkan on " + std::string(device.deviceName());
+    }
+#endif
+    SDL_Log("game-menu-ready (%llu frames, %s; touch demo: %s)", static_cast<unsigned long long>(framesShown(app)),
+            where.c_str(), ring.c_str());
     return 0;
 }
 
-#if WB_GAME_MENU_VULKAN
-
-// No usable Vulkan here (exit 77), as opposed to a failure (1).
-struct Unavailable : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-// SDL, the loader and the window, released in reverse order.
-struct SdlSession {
-    bool loader = false;
-    SDL_Window* window = nullptr;
-    SdlSession() {
-        if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) throw Unavailable(std::string("SDL_Init: ") + SDL_GetError());
-    }
-    ~SdlSession() {
-        if (window) SDL_DestroyWindow(window);
-        if (loader) SDL_Vulkan_UnloadLibrary();
-        SDL_Quit();
-    }
-    SdlSession(const SdlSession&) = delete;
-    SdlSession& operator=(const SdlSession&) = delete;
-};
-
-// The same menu on wb::vulkan: SDL's Vulkan window, a Device (validation where the layer is
-// installed), a Renderer and a Presenter. Members are destroyed bottom up: the menu, the
-// Presenter, then the Context (after detaching the renderer), the Platform, the Renderer, the
-// Device and SDL.
-class VulkanMenu {
-public:
-    ~VulkanMenu() {
-        if (presenter_) presenter_->waitIdle();
-        menu_.reset();
-        presenter_.reset();
-        ctx_.setRenderer(nullptr);
-    }
-
-    int run(const Options& o) {
-        if (!SDL_Vulkan_LoadLibrary(nullptr)) throw Unavailable(std::string("no Vulkan loader: ") + SDL_GetError());
-        sdl_.loader = true;
-        auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
-        if (!gipa) throw Unavailable(std::string("no vkGetInstanceProcAddr: ") + SDL_GetError());
-        Uint32 extensionCount = 0;
-        const char* const* extensions = SDL_Vulkan_GetInstanceExtensions(&extensionCount);
-        if (!extensions) throw Unavailable(std::string("no surface instance extensions: ") + SDL_GetError());
-        sdl_.window = SDL_CreateWindow("WidgetBox game menu (Vulkan)", static_cast<int>(kWindowSize.w),
-                                       static_cast<int>(kWindowSize.h),
-                                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-        if (!sdl_.window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
-
-        wb::vulkan::DeviceCreateInfo di;
-        di.getInstanceProcAddr = gipa;
-        for (Uint32 i = 0; i < extensionCount; ++i) di.instanceExtensions.emplace_back(extensions[i]);
-        di.validation = true;  // where the layer is installed; every message fails the --exit check
-        di.onMessage = [](wb::vulkan::MessageSeverity, std::string_view text) {
-            SDL_Log("validation: %.*s", static_cast<int>(text.size()), text.data());
-        };
-        SDL_Window* sdlWindow = sdl_.window;
-        di.createSurface = [sdlWindow](VkInstance instance) {
-            VkSurfaceKHR s = VK_NULL_HANDLE;
-            if (!SDL_Vulkan_CreateSurface(sdlWindow, instance, nullptr, &s)) return VkSurfaceKHR{VK_NULL_HANDLE};
-            return s;
-        };
-        std::string error;
-        device_ = wb::vulkan::Device::create(di, &error);
-        if (!device_) throw Unavailable("no Vulkan device for the window's surface: " + error);
-        if (device_->surface() == VK_NULL_HANDLE) throw Unavailable(std::string("no surface: ") + SDL_GetError());
-        renderer_ = wb::vulkan::Renderer::create(device_->rendererInfo(2), &error);
-        if (!renderer_) throw std::runtime_error("Renderer::create: " + error);
-
-        wb::Window& w = ctx_.createWindow({.title = "WidgetBox game menu", .size = kWindowSize,
-                                           .clearBackground = true});
-        platform_.attachWindow(w, sdl_.window);
-        ctx_.setPlatform(&platform_);
-        ctx_.setRenderer(renderer_.get());
-        ctx_.setWakeHook(platform_.wakeHook());
-#if WB_SDL3_HAS_TEXT
-        wb::text::install(ctx_);
-#endif
-        platform_.syncWindows(ctx_);
-
-        VkExtent2D px = pixelSize();
-        wb::vulkan::PresenterCreateInfo pi;
-        pi.surface = device_->surface();
-        pi.window = w.id();
-        pi.extent = px;
-        presenter_ = wb::vulkan::Presenter::create(*device_, *renderer_, pi, &error);
-        if (!presenter_) throw std::runtime_error("Presenter::create: " + error);
-        menu_ = std::make_unique<GameMenu>(ctx_, w);
-
-        std::uint64_t presented = 0;
-        Uint64 last = SDL_GetTicksNS();
-        bool running = true;
-        // Renders and presents one frame; false when the run must stop.
-        const auto frame = [&](double dt) {
-            ctx_.update(dt);
-            ctx_.render();
-            wb::vulkan::Frame f = renderer_->takeFrame();
-            switch (presenter_->present(f)) {
-                case wb::vulkan::Presenter::Status::Presented: ++presented; break;
-                case wb::vulkan::Presenter::Status::Skipped:
-                case wb::vulkan::Presenter::Status::OutOfDate: SDL_WaitEventTimeout(nullptr, 10); break;
-                case wb::vulkan::Presenter::Status::DeviceLost: throw std::runtime_error("the device was lost");
-                case wb::vulkan::Presenter::Status::SurfaceLost: throw std::runtime_error("the surface was lost");
-                case wb::vulkan::Presenter::Status::Failed: throw std::runtime_error("Presenter::present failed");
-            }
-        };
-        while (running) {
-            SDL_Event e;
-            while (SDL_PollEvent(&e)) {
-                if (e.type == SDL_EVENT_QUIT) running = false;
-                platform_.processEvent(ctx_, e);
-            }
-            if (!running || menu_->quitRequested()) break;
-            platform_.syncWindows(ctx_);
-            if (const VkExtent2D now = pixelSize(); now.width != px.width || now.height != px.height) {
-                px = now;
-                presenter_->resize(px);
-            }
-            // --exit steps a fixed 1/60 s, so a smoke run is the same on every machine.
-            const Uint64 ticks = SDL_GetTicksNS();
-            const double dt = o.exitAfter ? 1.0 / 60 : static_cast<double>(ticks - last) * 1e-9;
-            last = ticks;
-            frame(dt);
-            if (o.exitAfter && presented >= o.frames) running = false;
-        }
-        if (!o.exitAfter) {
-            presenter_->waitIdle();
-            return 0;
-        }
-        if (presented < o.frames) return failCheck("the window closed before its frames");
-        std::string ring;
-        if (const std::string why = drive(ctx_, w, *menu_, ring); !why.empty()) return failCheck(why);
-        frame(0);  // the driven menu on the GPU too (every screen and the touch layer were drawn)
-        presenter_->waitIdle();
-        if (device_->messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
-            return failCheck("Vulkan validation reported messages");
-        SDL_Log("game-menu-ready (%llu frames, wb::vulkan on %.*s; touch demo: %s)",
-                static_cast<unsigned long long>(presented), static_cast<int>(device_->deviceName().size()),
-                device_->deviceName().data(), ring.c_str());
-        return 0;
-    }
-
-private:
-    VkExtent2D pixelSize() const {
-        int pw = 0, ph = 0;
-        SDL_GetWindowSizeInPixels(sdl_.window, &pw, &ph);
-        return {static_cast<std::uint32_t>(pw > 0 ? pw : 0), static_cast<std::uint32_t>(ph > 0 ? ph : 0)};
-    }
-
-    SdlSession sdl_;
-    std::unique_ptr<wb::vulkan::Device> device_;
-    std::unique_ptr<wb::vulkan::Renderer> renderer_;
-    wb::sdl3::Platform platform_;
-    wb::Context ctx_;
-    std::unique_ptr<wb::vulkan::Presenter> presenter_;
-    std::unique_ptr<GameMenu> menu_;
-};
-
-int runVulkan(const Options& o) {
-    try {
-        auto menu = std::make_unique<VulkanMenu>();
-        return menu->run(o);
-    } catch (const Unavailable& e) {
-        SDL_Log("Vulkan unavailable: %s", e.what());
-        const char* require = SDL_getenv("WB_REQUIRE_GPU");
-        return (require && *require) ? 1 : 77;
-    }
-}
-
-#else
-
-int runVulkan(const Options&) {
-    SDL_Log("built without widgetbox::vulkan (WIDGETBOX_BACKEND_VULKAN=OFF)");
-    return 77;
-}
-
-#endif
-
 }  // namespace
 
-#if WB_GAME_MENU_VULKAN && defined(__GNUC__)
-// LeakSanitizer builds: third-party leaks of SDL video init and the Vulkan driver, as in
-// tests/mobile/vulkan_smoke_app.cpp.
-extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
-    return "leak:libdbus-1.so\nleak:pthread_once\n";
-}
-#endif
-
 int main(int argc, char* argv[]) try {
-    const Options o = parseOptions(argc, argv);
-    return o.vulkan ? runVulkan(o) : runApp(o);
+    return run(parseOptions(argc, argv));
+#if WB_GAME_MENU_VULKAN
+} catch (const wb::vulkan::Unavailable& e) {
+    SDL_Log("Vulkan unavailable: %s", e.what());
+    const char* require = SDL_getenv("WB_REQUIRE_GPU");
+    return (require && *require) ? 1 : 77;
+#endif
 } catch (const wb::TestDriverError& e) {  // something a player could not do
     std::fprintf(stderr, "game_menu smoke: %s\n", e.what());
     return 1;

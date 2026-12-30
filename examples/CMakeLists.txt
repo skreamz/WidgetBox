@@ -238,9 +238,10 @@ endif()
 
 # The Layer 3c effects gallery: every built-in effect, a backdrop blur over a moving pattern and
 # the test custom shader (tests/shaders/custom_tint.frag, embedded in every format), through
-# wb::App, or with --vulkan the same window on wb::vulkan's Presenter. Its smoke tests run 120
-# frames and exit (--frames 120 --exit): headless through wb::App (the effects' draw data is
-# checked), and on a Vulkan device under the offscreen video driver (label gpu, 77 without one).
+# wb::App, on SDL's renderer or with --vulkan on wb::vulkan (widgetbox::app_vulkan; without it
+# --vulkan says so and exits with 77). Its smoke tests run 120 frames and exit (--frames 120
+# --exit), both with the effects' draw data checked: headless, and on a Vulkan device under the
+# offscreen video driver (label gpu, 77 without one).
 include(WidgetBoxEmbed)
 set(_wb_gallery_sources effects_gallery/main.cpp)
 foreach(_wb_fmt IN ITEMS spv dxil msl)
@@ -258,8 +259,8 @@ foreach(_wb_fmt IN ITEMS spv dxil msl)
 endforeach()
 add_executable(widgetbox_effects_gallery ${_wb_gallery_sources})
 target_link_libraries(widgetbox_effects_gallery PRIVATE widgetbox::sdl3)
-if(TARGET widgetbox_vulkan)
-  target_link_libraries(widgetbox_effects_gallery PRIVATE widgetbox::vulkan)
+if(TARGET widgetbox_app_vulkan)
+  target_link_libraries(widgetbox_effects_gallery PRIVATE widgetbox::app_vulkan)
   target_compile_definitions(widgetbox_effects_gallery PRIVATE WB_GALLERY_VULKAN=1)
 else()
   target_compile_definitions(widgetbox_effects_gallery PRIVATE WB_GALLERY_VULKAN=0)
@@ -270,7 +271,7 @@ if(WIDGETBOX_BUILD_TESTS)
   set_tests_properties(example_effects_gallery_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1"
     FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" TIMEOUT 120 ${_wb_sdl3_tsan_env})
-  if(TARGET widgetbox_vulkan)
+  if(TARGET widgetbox_app_vulkan)
     add_test(NAME example_effects_gallery_vulkan_smoke
       COMMAND widgetbox_effects_gallery --vulkan --frames 120 --exit)
     set_tests_properties(example_effects_gallery_vulkan_smoke PROPERTIES
@@ -287,16 +288,16 @@ endif()
 # The Layer 3d skin gallery: every game-facing widget skinned from skins.wbtheme (read in place,
 # hot reload on): pixel-art buttons with per-state skins, a tick mark, an 8-frame flame flipbook and
 # the other textures generated at startup and named through a TextureResolver, and badge.svg drawn
-# at the window's scale. Through wb::App, or with --vulkan the same window on wb::vulkan's
-# Presenter. Its smoke tests run 120 frames and exit (--frames 120 --exit), as the effects
-# gallery's: headless through wb::App (the skins' draw data is checked), and on a Vulkan device
-# under the offscreen video driver (label gpu, 77 without one). A theme diagnostic fails them.
+# at the window's scale. Through wb::App, on either renderer as the effects gallery is. Its smoke
+# tests run 120 frames and exit (--frames 120 --exit), as the effects gallery's: headless, and on
+# a Vulkan device under the offscreen video driver (label gpu, 77 without one). Both check the
+# skins' draw data, and a theme diagnostic fails them.
 add_executable(widgetbox_skin_gallery skin_gallery/main.cpp)
 target_link_libraries(widgetbox_skin_gallery PRIVATE widgetbox::sdl3)
 target_compile_definitions(widgetbox_skin_gallery PRIVATE
   WB_SKIN_GALLERY_DIR="${CMAKE_CURRENT_SOURCE_DIR}/skin_gallery")
-if(TARGET widgetbox_vulkan)
-  target_link_libraries(widgetbox_skin_gallery PRIVATE widgetbox::vulkan)
+if(TARGET widgetbox_app_vulkan)
+  target_link_libraries(widgetbox_skin_gallery PRIVATE widgetbox::app_vulkan)
   target_compile_definitions(widgetbox_skin_gallery PRIVATE WB_SKIN_GALLERY_VULKAN=1)
 else()
   target_compile_definitions(widgetbox_skin_gallery PRIVATE WB_SKIN_GALLERY_VULKAN=0)
@@ -307,7 +308,7 @@ if(WIDGETBOX_BUILD_TESTS)
   set_tests_properties(example_skin_gallery_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "\\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
-  if(TARGET widgetbox_vulkan)
+  if(TARGET widgetbox_app_vulkan)
     add_test(NAME example_skin_gallery_vulkan_smoke
       COMMAND widgetbox_skin_gallery --vulkan --frames 120 --exit)
     set_tests_properties(example_skin_gallery_vulkan_smoke PROPERTIES
@@ -511,13 +512,14 @@ if(WIDGETBOX_BUILD_TESTS)
 endif()
 
 # Game menu (Layer 3e): a ScreenStack of menus driven by a pad, the keyboard or touch, with
-# button prompts and touch controls. Its smoke tests drive it headlessly after the frames (D-pad,
-# A, LB/RB, a preset, B, the touch demo and the virtual stick) through wb::App, and on a Vulkan
-# device under the offscreen video driver (label gpu, 77 without one).
+# button prompts and touch controls, through wb::App on either renderer as the effects gallery is.
+# Its smoke tests drive it with synthetic input after the frames (D-pad, A, LB/RB, a preset, B, the
+# touch demo and the virtual stick): headless, and on a Vulkan device under the offscreen video
+# driver (label gpu, 77 without one).
 add_executable(widgetbox_game_menu game_menu/main.cpp)
 target_link_libraries(widgetbox_game_menu PRIVATE widgetbox::sdl3)
-if(TARGET widgetbox_vulkan)
-  target_link_libraries(widgetbox_game_menu PRIVATE widgetbox::vulkan)
+if(TARGET widgetbox_app_vulkan)
+  target_link_libraries(widgetbox_game_menu PRIVATE widgetbox::app_vulkan)
   target_compile_definitions(widgetbox_game_menu PRIVATE WB_GAME_MENU_VULKAN=1)
 else()
   target_compile_definitions(widgetbox_game_menu PRIVATE WB_GAME_MENU_VULKAN=0)
@@ -528,7 +530,7 @@ if(WIDGETBOX_BUILD_TESTS)
   set_tests_properties(example_game_menu_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "game-menu-check-failed|${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
-  if(TARGET widgetbox_vulkan)
+  if(TARGET widgetbox_app_vulkan)
     add_test(NAME example_game_menu_vulkan_smoke COMMAND widgetbox_game_menu --vulkan --frames 120 --exit)
     set_tests_properties(example_game_menu_vulkan_smoke PROPERTIES
       ENVIRONMENT "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"

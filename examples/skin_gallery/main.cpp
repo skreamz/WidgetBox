@@ -7,22 +7,22 @@
 // window's scale, so it stays sharp where the pixel art is chunky. One button also gets a code
 // skin (Widget::setSkin) on top of the theme. See docs/guides/skinning.md.
 //
-// By default it runs through wb::App (the SDL3 renderer). With --vulkan the same window runs on
-// wb::vulkan: an SDL Vulkan window, wb::vulkan::Device, Renderer and Presenter. The theme file is
-// read in place with hot reload (WIDGETBOX_THEME_DIR overrides the folder).
+// By default it runs through wb::App with SDL's renderer. --vulkan makes the same App draw with
+// wb::vulkan (AppOptions::renderer = wb::vulkan::appRenderer()). The theme file is read in place
+// with hot reload (WIDGETBOX_THEME_DIR overrides the folder).
 //
 // Flags: --vulkan; --frames <n> (default 120) and --exit, which quits after n frames and then
 // checks the run (the smoke tests run "--frames 120 --exit" under the offscreen video driver):
 //   - always: the theme file parsed with no diagnostic; the last frame's draw data samples every
 //     texture the visible widgets name, the code skin's and the SVG badge's, some with nearest
-//     filtering; the flame flipbook showed more than one frame (wb::App steps real time, so its
+//     filtering; the flame flipbook showed more than one frame (wb::App steps real time, so the
 //     check also updates 0.15 s on after the loop);
-//   - --vulkan: the renderer created its two samplers and no pipeline after the first frame, and
+//   - --vulkan: the renderer created its two samplers and no pipeline once the App ran, and
 //     validation (where the layer is installed) reported nothing.
-// A failed check prints "gallery-check-failed: <why>" and exits with 1. Without a Vulkan loader or
-// a device that presents to the window, --vulkan prints why and exits with 77 (1 with
-// WB_REQUIRE_GPU set). A theme diagnostic is logged as "<file>:<line>:<column>: error: ..." (or
-// "warning:"), which the smoke tests also fail on.
+// A failed check prints "gallery-check-failed: <why>" and exits with 1. Without Vulkan or a device
+// that presents to the window, --vulkan prints why and exits with 77 (1 with WB_REQUIRE_GPU set). A
+// theme diagnostic is logged as "<file>:<line>:<column>: error: ..." (or "warning:"), which the
+// smoke tests also fail on.
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -33,10 +33,8 @@
 #include <cstdlib>
 #include <exception>
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -65,12 +63,7 @@
 #include <widgetbox/toolbar.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_SKIN_GALLERY_VULKAN
-#include <widgetbox/vulkan.hpp>
-#if WB_SDL3_HAS_TEXT
-#include <widgetbox/text.hpp>
-#endif
-// After vulkan.hpp: SDL then uses <vulkan/vulkan_core.h>'s handle types.
-#include <SDL3/SDL_vulkan.h>
+#include <widgetbox/app_vulkan.hpp>
 #endif
 
 namespace {
@@ -529,8 +522,28 @@ int failCheck(const std::string& why) {
     return 1;
 }
 
-int runApp(const Options& o) {
-    wb::App app{wb::AppOptions{.title = "WidgetBox skin gallery", .size = kWindowSize}};
+// The frames that count: those that reached the window on Vulkan, else those the App drew.
+std::uint64_t framesShown(wb::App& app) {
+#if WB_SKIN_GALLERY_VULKAN
+    if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app)) return p->stats().framesPresented;
+#endif
+    return app.frameCount();
+}
+
+int run(const Options& o) {
+    wb::AppOptions options{.title = "WidgetBox skin gallery", .size = kWindowSize};
+    if (o.vulkan) {
+#if WB_SKIN_GALLERY_VULKAN
+        options.title += " (Vulkan)";
+        // Validation where the layer is installed. SDL's log gets each message, also those of the
+        // App's constructor and destructor.
+        options.renderer = wb::vulkan::appRenderer({.validation = true});
+#else
+        SDL_Log("built without widgetbox::app_vulkan (it needs WIDGETBOX_BACKEND_VULKAN=ON)");
+        return 77;
+#endif
+    }
+    wb::App app{std::move(options)};
     // The art and the resolver before the theme, so its texture() names resolve while it parses.
     const ArtSet art(app.context());
     app.context().setTextureResolver(art.resolver());
@@ -538,238 +551,65 @@ int runApp(const Options& o) {
     const Gallery g = buildGallery(app.context(), app.window(), art);
     FlipbookWatch flipbook;
     const wb::TextureId flame = art.id("ui/flame");
+#if WB_SKIN_GALLERY_VULKAN
+    const wb::vulkan::Renderer* vk = wb::vulkan::rendererOf(app);
+    const std::uint64_t pipelines = vk ? vk->stats().pipelinesCreated : 0;
+#endif
     while (app.iterate(true)) {
         if (o.exitAfter) {
             flipbook.sample(app.context().paintWindow(app.window()), flame);
-            if (app.frameCount() >= o.frames) app.quit(0);
+            if (app.frameCount() >= o.frames && framesShown(app) + 1 >= o.frames) {
+                app.context().requestRedraw();  // the iterate that ends the loop draws one more
+                app.quit(0);
+            }
         }
     }
     std::string why;
     if (o.exitAfter) {
-        // wb::App steps real time, and a headless run takes a fraction of a second: one more
+        // wb::App steps real time, and a smoke run takes a fraction of a second: one more
         // update 0.15 s on (more than a frame at 10 a second) shows the flipbook move on.
         app.context().update(0.15);
         flipbook.sample(app.context().paintWindow(app.window()), flame);
-        if (app.frameCount() < o.frames) why = "the app quit before its frames";
+        if (framesShown(app) < o.frames) why = "the app quit before its frames";
         else why = checkRun(app.context(), app.window(), file, art, g, flipbook);
     }
     // The resolver captures `art`: drop it before `art` goes (the App's Context outlives it).
     app.context().setTextureResolver({});
     if (!o.exitAfter) return 0;
     if (!why.empty()) return failCheck(why);
+#if WB_SKIN_GALLERY_VULKAN
+    if (o.vulkan) {
+        if (!vk) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
+        const wb::vulkan::Renderer::Stats& s = vk->stats();
+        // The linear and the nearest sampler, made with the device's renderer: never mid-frame.
+        if (s.samplersCreated != 2) return failCheck("expected 2 samplers, got " + std::to_string(s.samplersCreated));
+        if (s.pipelinesCreated != pipelines) return failCheck("a pipeline was created while the App ran");
+        wb::vulkan::presenterOf(app)->waitIdle();
+        const wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (device.messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
+            return failCheck("Vulkan validation reported messages");
+        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %llu flipbook frames seen, %llu draw calls)",
+                static_cast<unsigned long long>(framesShown(app)), static_cast<int>(device.deviceName().size()),
+                device.deviceName().data(), static_cast<unsigned long long>(flipbook.seen.size()),
+                static_cast<unsigned long long>(s.drawCalls));
+        return 0;
+    }
+#endif
     SDL_Log("gallery-ready (%llu frames, wb::App, %llu flipbook frames seen)",
             static_cast<unsigned long long>(app.frameCount()), static_cast<unsigned long long>(flipbook.seen.size()));
     return 0;
 }
 
-#if WB_SKIN_GALLERY_VULKAN
-
-// No usable Vulkan here (exit 77), as opposed to a failure (1).
-struct Unavailable : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-// SDL, the loader and the window, released in reverse order.
-struct SdlSession {
-    bool loader = false;
-    SDL_Window* window = nullptr;
-    SdlSession() {
-        if (!SDL_Init(SDL_INIT_VIDEO)) throw Unavailable(std::string("SDL_Init: ") + SDL_GetError());
-    }
-    ~SdlSession() {
-        if (window) SDL_DestroyWindow(window);
-        if (loader) SDL_Vulkan_UnloadLibrary();
-        SDL_Quit();
-    }
-    SdlSession(const SdlSession&) = delete;
-    SdlSession& operator=(const SdlSession&) = delete;
-};
-
-// The same window on wb::vulkan: SDL's Vulkan window, a Device (validation where the layer is
-// installed), a Renderer and a Presenter. Members are destroyed bottom up: the ThemeFile, the
-// Presenter, then the Context (after detaching the renderer and the resolver), the art, the
-// Platform, the Renderer, the Device and SDL.
-class VulkanGallery {
-public:
-    ~VulkanGallery() {
-        if (presenter_) presenter_->waitIdle();
-        file_.reset();
-        presenter_.reset();
-        ctx_.setTextureResolver({});
-        ctx_.setRenderer(nullptr);
-    }
-
-    int run(const Options& o) {
-        if (!SDL_Vulkan_LoadLibrary(nullptr)) throw Unavailable(std::string("no Vulkan loader: ") + SDL_GetError());
-        sdl_.loader = true;
-        auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
-        if (!gipa) throw Unavailable(std::string("no vkGetInstanceProcAddr: ") + SDL_GetError());
-        Uint32 extensionCount = 0;
-        const char* const* extensions = SDL_Vulkan_GetInstanceExtensions(&extensionCount);
-        if (!extensions) throw Unavailable(std::string("no surface instance extensions: ") + SDL_GetError());
-        sdl_.window = SDL_CreateWindow("WidgetBox skin gallery (Vulkan)", static_cast<int>(kWindowSize.w),
-                                       static_cast<int>(kWindowSize.h),
-                                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-        if (!sdl_.window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
-
-        wb::vulkan::DeviceCreateInfo di;
-        di.getInstanceProcAddr = gipa;
-        for (Uint32 i = 0; i < extensionCount; ++i) di.instanceExtensions.emplace_back(extensions[i]);
-        di.validation = true;  // where the layer is installed; every message fails the --exit check
-        di.onMessage = [](wb::vulkan::MessageSeverity, std::string_view text) {
-            SDL_Log("validation: %.*s", static_cast<int>(text.size()), text.data());
-        };
-        SDL_Window* sdlWindow = sdl_.window;
-        di.createSurface = [sdlWindow](VkInstance instance) {
-            VkSurfaceKHR s = VK_NULL_HANDLE;
-            if (!SDL_Vulkan_CreateSurface(sdlWindow, instance, nullptr, &s)) return VkSurfaceKHR{VK_NULL_HANDLE};
-            return s;
-        };
-        std::string error;
-        device_ = wb::vulkan::Device::create(di, &error);
-        if (!device_) throw Unavailable("no Vulkan device for the window's surface: " + error);
-        if (device_->surface() == VK_NULL_HANDLE) throw Unavailable(std::string("no surface: ") + SDL_GetError());
-        renderer_ = wb::vulkan::Renderer::create(device_->rendererInfo(2), &error);
-        if (!renderer_) throw std::runtime_error("Renderer::create: " + error);
-
-        wb::Window& w = ctx_.createWindow({.title = "WidgetBox skin gallery", .size = kWindowSize,
-                                           .clearBackground = true});
-        platform_.attachWindow(w, sdl_.window);
-        ctx_.setPlatform(&platform_);
-        ctx_.setRenderer(renderer_.get());
-        ctx_.setWakeHook(platform_.wakeHook());
-#if WB_SDL3_HAS_TEXT
-        wb::text::install(ctx_);
-#endif
-        platform_.syncWindows(ctx_);
-
-        VkExtent2D px = pixelSize();
-        wb::vulkan::PresenterCreateInfo pi;
-        pi.surface = device_->surface();
-        pi.window = w.id();
-        pi.extent = px;
-        presenter_ = wb::vulkan::Presenter::create(*device_, *renderer_, pi, &error);
-        if (!presenter_) throw std::runtime_error("Presenter::create: " + error);
-
-        // The art and the resolver before the theme, as in runApp. The window's scale is known
-        // (syncWindows), so the ThemeFile rasterises badge.svg at it.
-        art_.emplace(ctx_);
-        ctx_.setTextureResolver(art_->resolver());
-        wb::ThemeFileOptions fo;
-        fo.onDiagnostics = [](std::span<const wb::ThemeDiagnostic> ds) {
-            for (const wb::ThemeDiagnostic& d : ds) SDL_Log("%s", d.format().c_str());
-        };
-        file_ = std::make_unique<wb::ThemeFile>(ctx_, themeDir() + "/skins.wbtheme", std::move(fo));
-        ctx_.setTheme(file_->theme());
-        const Gallery g = buildGallery(ctx_, w, *art_);
-        FlipbookWatch flipbook;
-        const wb::TextureId flame = art_->id("ui/flame");
-
-        std::uint64_t presented = 0, pipelinesAfterFirst = 0;
-        Uint64 last = SDL_GetTicksNS();
-        bool running = true;
-        while (running) {
-            SDL_Event e;
-            while (SDL_PollEvent(&e)) {
-                if (e.type == SDL_EVENT_QUIT) running = false;
-                platform_.processEvent(ctx_, e);
-            }
-            if (!running) break;
-            platform_.syncWindows(ctx_);
-            if (const VkExtent2D now = pixelSize(); now.width != px.width || now.height != px.height) {
-                px = now;
-                presenter_->resize(px);
-            }
-            // --exit steps a fixed 1/60 s, so a smoke run is the same on every machine.
-            const Uint64 ticks = SDL_GetTicksNS();
-            const double dt = o.exitAfter ? 1.0 / 60 : static_cast<double>(ticks - last) * 1e-9;
-            last = ticks;
-            ctx_.update(dt);
-            ctx_.render();
-            wb::vulkan::Frame f = renderer_->takeFrame();
-            switch (presenter_->present(f)) {
-                case wb::vulkan::Presenter::Status::Presented:
-                    if (++presented == 1) pipelinesAfterFirst = renderer_->stats().pipelinesCreated;
-                    break;
-                case wb::vulkan::Presenter::Status::Skipped:
-                case wb::vulkan::Presenter::Status::OutOfDate: SDL_WaitEventTimeout(nullptr, 10); break;
-                case wb::vulkan::Presenter::Status::DeviceLost: throw std::runtime_error("the device was lost");
-                case wb::vulkan::Presenter::Status::SurfaceLost: throw std::runtime_error("the surface was lost");
-                case wb::vulkan::Presenter::Status::Failed: throw std::runtime_error("Presenter::present failed");
-            }
-            if (o.exitAfter) {
-                flipbook.sample(ctx_.paintWindow(w), flame);
-                if (presented >= o.frames) running = false;
-            }
-        }
-        presenter_->waitIdle();
-        if (!o.exitAfter) return 0;
-
-        if (presented < o.frames) return failCheck("the window closed before its frames");
-        if (const std::string why = checkRun(ctx_, w, *file_, *art_, g, flipbook); !why.empty())
-            return failCheck(why);
-        const wb::vulkan::Renderer::Stats& s = renderer_->stats();
-        // The linear and the nearest sampler, made with the device's renderer: never mid-frame.
-        if (s.samplersCreated != 2) return failCheck("expected 2 samplers, got " + std::to_string(s.samplersCreated));
-        if (s.pipelinesCreated != pipelinesAfterFirst) return failCheck("a pipeline was created after the first frame");
-        if (device_->messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
-            return failCheck("Vulkan validation reported messages");
-        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %llu flipbook frames seen, %llu draw calls)",
-                static_cast<unsigned long long>(presented), static_cast<int>(device_->deviceName().size()),
-                device_->deviceName().data(), static_cast<unsigned long long>(flipbook.seen.size()), static_cast<unsigned long long>(s.drawCalls));
-        return 0;
-    }
-
-private:
-    VkExtent2D pixelSize() const {
-        int pw = 0, ph = 0;
-        SDL_GetWindowSizeInPixels(sdl_.window, &pw, &ph);
-        return {static_cast<std::uint32_t>(pw > 0 ? pw : 0), static_cast<std::uint32_t>(ph > 0 ? ph : 0)};
-    }
-
-    SdlSession sdl_;
-    std::unique_ptr<wb::vulkan::Device> device_;
-    std::unique_ptr<wb::vulkan::Renderer> renderer_;
-    wb::sdl3::Platform platform_;
-    std::optional<ArtSet> art_;
-    wb::Context ctx_;
-    std::unique_ptr<wb::vulkan::Presenter> presenter_;
-    std::unique_ptr<wb::ThemeFile> file_;
-};
-
-int runVulkan(const Options& o) {
-    try {
-        auto gallery = std::make_unique<VulkanGallery>();
-        return gallery->run(o);
-    } catch (const Unavailable& e) {
-        SDL_Log("Vulkan unavailable: %s", e.what());
-        const char* require = SDL_getenv("WB_REQUIRE_GPU");
-        return (require && *require) ? 1 : 77;
-    }
-}
-
-#else
-
-int runVulkan(const Options&) {
-    SDL_Log("built without widgetbox::vulkan (WIDGETBOX_BACKEND_VULKAN=OFF)");
-    return 77;
-}
-
-#endif
-
 }  // namespace
 
-#if WB_SKIN_GALLERY_VULKAN && defined(__GNUC__)
-// LeakSanitizer builds: third-party leaks of SDL video init and the Vulkan driver, as in
-// tests/mobile/vulkan_smoke_app.cpp.
-extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
-    return "leak:libdbus-1.so\nleak:pthread_once\n";
-}
-#endif
-
 int main(int argc, char* argv[]) try {
-    const Options o = parseOptions(argc, argv);
-    return o.vulkan ? runVulkan(o) : runApp(o);
+    return run(parseOptions(argc, argv));
+#if WB_SKIN_GALLERY_VULKAN
+} catch (const wb::vulkan::Unavailable& e) {
+    SDL_Log("Vulkan unavailable: %s", e.what());
+    const char* require = SDL_getenv("WB_REQUIRE_GPU");
+    return (require && *require) ? 1 : 77;
+#endif
 } catch (const std::exception& e) {
     std::fprintf(stderr, "skin_gallery: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
     return 1;

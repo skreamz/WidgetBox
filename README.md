@@ -518,7 +518,7 @@ Panel.glass { backdrop-blur: 12 alpha(black, 20%); radius: 14 }
 Button:hover { glow: $primary 10; shine: alpha(white, 60%) 30 24 0.8 }
 ```
 
-The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
+The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, on SDL's renderer or with `--vulkan` on `wb::vulkan`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
 
 ### Full skinning
 
@@ -549,7 +549,7 @@ ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRe
 play.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
 ```
 
-The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
+The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, on SDL's renderer or with `--vulkan` on `wb::vulkan`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
 
 ### Game navigation and input
 

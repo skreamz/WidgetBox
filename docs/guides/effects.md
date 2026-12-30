@@ -7,7 +7,7 @@ WidgetBox draws a widget's subtree into an offscreen **layer** and composites it
 - is reused while unchanged: a layer is rendered again only when its content changes (section 8);
 - degrades to the plain content on a renderer or a frame that cannot draw it (section 6).
 
-The types are in `<widgetbox/effects.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader, on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
+The types are in `<widgetbox/effects.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader, through `wb::App` on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
 
 ```cpp
 #include <widgetbox/effects.hpp>
@@ -348,7 +348,7 @@ Counted, never timed, on a reference effect screen of 12 widgets, all animating:
 - A steady-state frame allocates nothing on either renderer (paint, plan, render, prepare and draw; the allocation tests). Growth (a new layer key, a bigger layer, a new shader) may allocate.
 - No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader`, and on SDL3 at `setTarget`, `claimWindow` and device re-creation for a new target format (`Stats::pipelinesCreated`).
 
-The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 47 layer passes and 1400 cache hits: the first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
+The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 40 layer passes and 1400 cache hits (a few more or fewer in each run: `wb::App` steps real time). The first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
 
 ## 11. Phones
 
