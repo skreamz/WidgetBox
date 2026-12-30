@@ -578,6 +578,7 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
   if (w.swapchain) dfn.vkDestroySwapchainKHR(device, w.swapchain, allocator);
   w.swapchain = VK_NULL_HANDLE;
   w.current = nullptr;
+  w.outOfDate = true;  // until the new one is complete: a failure below is tried again by the next present
   if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
   if (r == VK_ERROR_SURFACE_LOST_KHR) return Refresh::SurfaceLost;
   if (r != VK_SUCCESS) {
@@ -585,6 +586,7 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
     return Refresh::Failed;
   }
   w.swapchain = created;
+  w.stuck = false;  // that was the old one's
   w.extent = newExtent;
   w.format = chosen.format;
   w.colorSpace = chosen.colorSpace;
@@ -593,9 +595,14 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
   ++stats.swapchainsCreated;
 
   std::uint32_t count = 0;
-  dfn.vkGetSwapchainImagesKHR(device, w.swapchain, &count, nullptr);
-  w.images.resize(count);
-  if (dfn.vkGetSwapchainImagesKHR(device, w.swapchain, &count, w.images.data()) < VK_SUCCESS) {
+  VkResult listed = VK_ERROR_OUT_OF_HOST_MEMORY;
+  if (w.injectedImagesFailure > 0) --w.injectedImagesFailure;
+  else listed = dfn.vkGetSwapchainImagesKHR(device, w.swapchain, &count, nullptr);
+  if (listed == VK_SUCCESS) {
+    w.images.resize(count);
+    listed = dfn.vkGetSwapchainImagesKHR(device, w.swapchain, &count, w.images.data());
+  }
+  if (listed < VK_SUCCESS) {
     error = "wb::vulkan: vkGetSwapchainImagesKHR failed";
     return Refresh::Failed;
   }
@@ -1221,6 +1228,10 @@ void PresenterAccess::injectPresentOutOfMemory(Presenter& presenter, std::uint32
 
 void PresenterAccess::injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n, Window window) {
   if (PresentedWindow* w = presenter.impl_->findOrMain(window)) w->injectedFormatsSurfaceLost += n;
+}
+
+void PresenterAccess::injectImagesFailure(Presenter& presenter, std::uint32_t n, Window window) {
+  if (PresentedWindow* w = presenter.impl_->findOrMain(window)) w->injectedImagesFailure += n;
 }
 
 void PresenterAccess::injectSubmitFailure(Presenter& presenter, std::uint32_t n) {

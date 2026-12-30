@@ -582,6 +582,8 @@ struct PresenterAccess {
   static void injectPresentOutOfMemory(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The window's next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
   static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n swapchain-image queries (swapchain creation) report VK_ERROR_OUT_OF_HOST_MEMORY.
+  static void injectImagesFailure(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The window's later format choices see only the surface formats `keep` accepts (all when empty).
   static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep,
                               Window window = std::nullopt);

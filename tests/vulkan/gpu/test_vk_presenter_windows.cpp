@@ -400,6 +400,49 @@ TEST_CASE("presenter windows: a window that keeps timing out costs the others on
     p.waitIdle();
 }
 
+TEST_CASE("presenter windows: a new swapchain is waited for, whatever its window did before") {
+    TwoWindows f;
+    if (!f.run()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    const std::uint64_t whole = PresenterAccess::lastAcquireTimeout(p, f.first);
+    CHECK(whole > 0);
+    enum class How { SetSurface, Recreate, Resize };
+    for (const How how : {How::SetSurface, How::Recreate, How::Resize}) {
+        CAPTURE(static_cast<int>(how));
+        PresenterAccess::injectAcquireTimeout(p, 1, f.second);
+        CHECK(f.frame(0) == Status::Presented);
+        CHECK(p.status(f.second) == Status::Skipped);
+        const std::uint64_t swapchains = p.stats().swapchainsCreated;
+        if (how == How::SetSurface) CHECK(p.setSurface(f.second, f.surface2.surface));
+        if (how == How::Recreate) REQUIRE(p.recreate(f.dev, *f.renderer));
+        if (how == How::Resize) p.resize(f.second, {200, 100});
+        f.bothPresented(1);
+        CHECK(p.stats().swapchainsCreated > swapchains);
+        CHECK(PresenterAccess::lastAcquireTimeout(p, f.second) == whole);
+        f.bothPresented(2);
+    }
+    p.waitIdle();
+}
+
+TEST_CASE("presenter windows: a swapchain that gave no images is made again by the next present") {
+    WB_VK_EACH_PASS(dynamic)
+    TwoWindows f(vt::device(), dynamic);
+    if (!f.run()) return;
+    if (dynamic && !f.dev.dynamicRendering()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    PresenterAccess::injectImagesFailure(p, 1, f.second);
+    p.resize(f.second, {200, 100});  // the only reason for the rebuild
+    CHECK(f.frame(0) == Status::Failed);
+    CHECK(p.status(f.first) == Status::Presented);
+    CHECK(p.status(f.second) == Status::Failed);
+    CHECK_FALSE(p.target(f.second).has_value());
+    f.bothPresented(3);
+    CHECK(same(p.extent(f.second), {200, 100}));
+    p.waitIdle();
+}
+
 TEST_CASE("presenter windows: the return value puts a failure first and the create window last") {
     TwoWindows f;
     if (!f.run()) return;

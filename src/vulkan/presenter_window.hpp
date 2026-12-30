@@ -53,12 +53,12 @@ struct PresentedWindow {
   Presenter::Status status = Presenter::Status::Skipped;  // kept until the next one
   VkResult acquireResult = VK_NOT_READY;
   std::uint32_t image = 0;  // the acquired one
-  bool stuck = false;       // no image came in time, and none has since: kept until one does
+  bool stuck = false;       // the swapchain gave no image in time, and none since: kept until it does
   bool drawn = false;
   bool timedOut() const { return acquireResult == VK_TIMEOUT || acquireResult == VK_NOT_READY; }
   bool acquired() const { return acquireResult == VK_SUCCESS || acquireResult == VK_SUBOPTIMAL_KHR; }
 
-  // PresenterAccess: how many of the next acquires, presents or format queries report what.
+  // PresenterAccess: how many of the next acquires, presents, format or image queries report what.
   std::uint32_t injectedOutOfDate = 0;
   std::uint32_t injectedSuboptimal = 0;
   std::uint32_t injectedPresentOutOfDate = 0;
@@ -67,6 +67,7 @@ struct PresentedWindow {
   std::uint32_t injectedPresentSurfaceLost = 0;
   std::uint32_t injectedPresentOutOfMemory = 0;
   std::uint32_t injectedFormatsSurfaceLost = 0;
+  std::uint32_t injectedImagesFailure = 0;
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;
   bool onlyFifo = false;
   std::uint64_t lastAcquireTimeout = 0;  // chosen for the last acquire, an injected one too
