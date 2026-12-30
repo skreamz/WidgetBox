@@ -218,7 +218,8 @@ struct SceneFrame {
 /// `record` left it, and then render() throws it (the first one, when two scenes throw). `record`
 /// must end every pass it began before it throws, as before it returns. Either way the next frame
 /// is an ordinary one; ask for it with Context::requestRedraw. (wb::App does not: iterate() passes
-/// the exception on. Only a continuous one, App::setContinuous, draws again by itself.)
+/// the exception on. It draws again by itself only when it is continuous, App::setContinuous, when
+/// a window had missed its picture before, or when the callback ran iterate().)
 struct Scene {
     /// Called every frame, before the command buffer is acquired, with the scene image's size:
     /// create and resize depth buffers and other textures here. Also in a frame whose window then
@@ -565,6 +566,7 @@ private:
     const RenderTarget* targetFor(WindowId id) const;
     void releaseDevice();
     bool createDevice();
+    void forgetImages();
     void reclaimMovedSurfaces();  ///< where surfaceOf_ is set (renderOwning)
     /// The window's native surface now; null for none, and where surfaceOf_ is not set.
     void* surfaceNow(SDL_Window* window) const { return surfaceOf_ ? surfaceOf_(window) : nullptr; }
@@ -578,7 +580,8 @@ private:
     std::uint64_t submittedFrames_ = 0;
     std::uint32_t injectedFrameFailures_ = 0;
     bool injectedRecreateFailure_ = false;
-    bool failReclaims_ = false;  ///< RendererAccess::failReclaims
+    enum class Reclaim : std::uint8_t { Real, Fails, NotKept };
+    Reclaim reclaim_ = Reclaim::Real;  ///< RendererAccess::injectReclaim
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  ///< the frame-order message is logged once
     int extentLimit_ = kMaxLayerExtent;  ///< RendererAccess::injectLayerExtentLimit, kept across re-creation
@@ -593,20 +596,22 @@ private:
     /// The ANativeWindow of a window, null between surfaceDestroyed and surfaceCreated. Set on Android
     /// only (and by RendererAccess::followSurfaces): elsewhere a window keeps its native window.
     std::function<void*(SDL_Window*)> surfaceOf_;
-    /// Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
-    /// elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
-    std::map<WindowId, void*> surfaces_;
-    /// The ANativeWindow whose claim last failed, per window: that failure is logged once.
-    std::map<WindowId, void*> reclaimFailedSurfaces_;
+    enum class Image : std::uint8_t { None, Got, Missing, Refused };
+    struct WindowNote {
+        /// The ANativeWindow that the swapchain was made for (Android; null elsewhere, and while SDL does
+        /// not have the window). A window with another one (a re-created activity) is claimed again.
+        void* surface = nullptr;
+        void* failedSurface = nullptr;  ///< the one whose claim last failed: that is logged once
+        Image image = Image::None;      ///< what it got in the last render() (RendererAccess::image)
+    };
+    std::map<WindowId, WindowNote> notes_;  ///< owning mode: about the windows in windows_
     std::map<ShaderId, StoredShader> shaders_;  ///< registered custom shaders (owning mode)
     std::unique_ptr<detail::SceneHost> scenes_;  ///< scenes and world screens; null in borrowing mode
     /// RendererAccess::standIn: windows drawn into a texture instead of a swapchain image.
     std::map<WindowId, RenderTarget> standIns_;
     std::atomic<bool> paused_{false};
     bool reachedWindow_ = false;  ///< RendererAccess::reachedWindow
-    enum class Image : std::uint8_t { None, Got, Missing, Refused };
-    std::map<WindowId, Image> images_;  ///< RendererAccess::image: what each claimed window got
-    std::string refusal_;               ///< why SDL last refused one
+    std::string refusal_;         ///< why SDL last refused a window its image
 };
 
 // Lifecycle on phones:

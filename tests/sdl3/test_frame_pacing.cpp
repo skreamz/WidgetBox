@@ -330,8 +330,8 @@ TEST_CASE("window misses: the count") {
   using Frame = WindowMisses::Frame;
   WindowMisses w;
   CHECK(w.count(true, false) == 0);
-  CHECK(w.count(true, true) == 1);
   CHECK(w.count(false, true) == 0);
+  CHECK(w.count(true, true) == 1);
   for (std::uint32_t i = 1; i <= 3; ++i) {
     w.onFrame(Frame::Missed, true, 0);
     CHECK(w.count(true, false) == i);
@@ -343,6 +343,19 @@ TEST_CASE("window misses: the count") {
   CHECK(w.count(false, false) == 0);
   CHECK(w.count(true, false) == 1);  // back: from the start
   w.onFrame(Frame::Missed, false, 0);
+  CHECK(w.count(true, false) == 1);
+  // A frame that threw before any window got an image: a miss only for one that lacks the picture.
+  w.onNoFrame(true);
+  w.onNoFrame(true);
+  CHECK(w.count(true, false) == 2);
+  w.onNoFrame(false);
+  CHECK(w.count(true, false) == 2);
+  w.onFrame(Frame::Shown, true, 0);
+  CHECK(w.count(true, false) == 0);
+  w.onNoFrame(true);
+  CHECK(w.count(true, false) == 0);
+  // Another native window lacks it until it was shown, also once it is claimed.
+  CHECK(w.count(true, true) == 1);
   CHECK(w.count(true, false) == 1);
   w.onFrame(Frame::Shown, true, 0);
   CHECK(w.count(true, false) == 0);

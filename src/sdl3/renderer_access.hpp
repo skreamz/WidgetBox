@@ -58,8 +58,8 @@ struct RendererAccess {
   // the frame. Missing: no image, and SDL calls it no error. Refused: refusal() says why.
   using Image = Renderer::Image;
   static Image image(const Renderer& renderer, WindowId id) {
-    const auto it = renderer.images_.find(id);
-    return it == renderer.images_.end() ? Image::None : it->second;
+    const auto it = renderer.notes_.find(id);
+    return it == renderer.notes_.end() ? Image::None : it->second.image;
   }
   static const std::string& refusal(const Renderer& renderer) { return renderer.refusal_; }
   // The claimed windows, without a copy.
@@ -75,13 +75,16 @@ struct RendererAccess {
   static bool surfaceMoved(const Renderer& renderer, WindowId id, SDL_Window* window);
   // Whether the claim of the window's new surface failed, which the log has.
   static bool reclaimFailed(const Renderer& renderer, WindowId id) {
-    return renderer.reclaimFailedSurfaces_.contains(id);
+    const auto it = renderer.notes_.find(id);
+    return it != renderer.notes_.end() && it->second.failedSurface;
   }
   // Elsewhere than on Android, for the test suite: windows have the surfaces that `of` gives them, as
   // there. Those they have now count as claimed.
   static void followSurfaces(Renderer& renderer, std::function<void*(SDL_Window*)> of);
-  // While on, a window's new surface cannot be claimed: SDL has let go of the window, and its claim fails.
-  static void failReclaims(Renderer& renderer, bool on) { renderer.failReclaims_ = on; }
+  // What becomes of the claim of a window's new surface, once SDL has let go of the window: it fails, or SDL
+  // says that it went well and does not keep the window (as while the surface is 0x0).
+  using Reclaim = Renderer::Reclaim;
+  static void injectReclaim(Renderer& renderer, Reclaim how) { renderer.reclaim_ = how; }
   // How many world screens are registered, drawn or not.
   static std::size_t worldScreens(const Renderer& renderer);
   // Owning mode: `window` counts as claimed under `id`, though SDL's device has not claimed it (the

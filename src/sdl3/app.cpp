@@ -1059,8 +1059,16 @@ struct App::Impl {
     // One inside another (a scene's callback runs iterate()) takes the redraw request but reaches no
     // window: what changed for it comes in a frame after the outer one.
     frameInFrame = rendering;
-    renderAndPresentOnce(now);
-    if (!rendering && frameInFrame) ctx->requestRedraw();
+    const auto follow = [this] {
+      if (!rendering && frameInFrame) ctx->requestRedraw();
+    };
+    try {
+      renderAndPresentOnce(now);
+    } catch (...) {
+      follow();
+      throw;
+    }
+    follow();
   }
 
   void renderAndPresentOnce(double now) {

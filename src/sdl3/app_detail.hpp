@@ -347,14 +347,21 @@ public:
     failing_ = true;
     return true;
   }
+  // A frame ended before any window could get it (a scene's `prepare` threw): one more miss for a window
+  // that lacks the picture already, so that the tries for it spread out. For another it is none.
+  void onNoFrame(bool onScreen) {
+    if (stale_ && onScreen) ++missed_;
+  }
   // So many frames in a row it did not get while it was on the screen; at least 1 when it shows an
-  // older picture, or nothing (`moved`: its native window is another by now).
+  // older picture, or nothing (`moved`: its native window is another by now, and lacks the picture
+  // until a frame is shown on it).
   std::uint32_t count(bool onScreen, bool moved) {
     if (!onScreen) {
       missed_ = 0;  // it starts over when it comes back
       return 0;
     }
-    return stale_ || moved ? std::max<std::uint32_t>(missed_, 1) : 0;
+    if (moved) stale_ = true;
+    return stale_ ? std::max<std::uint32_t>(missed_, 1) : 0;
   }
   // A new size, or a new device: the next tries come soon again.
   void restart() { missed_ = 0; }

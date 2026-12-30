@@ -1,9 +1,10 @@
 // wb::App on SDL's renderer.
 #include "app_renderer.hpp"
 
-#include <map>
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <widgetbox/sdl3.hpp>
 
@@ -40,7 +41,7 @@ public:
   }
   void releaseWindow(WindowId id) override {
     renderer_->releaseWindow(id);
-    windows_.erase(id);
+    std::erase_if(windows_, [id](const Window& w) { return w.id == id; });
   }
   // Context::render() has presented it.
   bool present() override {
@@ -54,14 +55,20 @@ public:
   void waitForGpu() override { renderer_->waitIdle(); }
   void enterBackground() override { waitForGpu(); }
   void enterForeground() override {}  // a new surface is claimed at the next frame (reclaimMovedSurfaces)
-  // A frame that failed as a whole counts in failures(), and the App asks for the next one then. SDL
-  // does not tell when a frame that had an image was not presented after all (VK_ERROR_OUT_OF_DATE_KHR
-  // from the present): the new size that goes with it brings the next frame.
+  // A frame that failed as a whole counts in failures(), and the App asks for the next one then.
+  // SDL does not tell when a frame that had an image was not presented after all (from Vulkan's present
+  // VK_ERROR_OUT_OF_DATE_KHR or VK_ERROR_SURFACE_LOST_KHR): when neither a new size nor (Android) another
+  // surface comes with it, the older picture stays until something else asks for a frame.
+  // The tries may meet two defects of SDL 3.4.18, after a driver failure that is rare: D3D12 frees the
+  // swapchain's texture containers before ResizeBuffers, and when that fails the next acquire frees them
+  // again (SDL_gpu_d3d12.c:6931-6952); Vulkan destroys a lost surface, and when it cannot make another
+  // the next acquire destroys the old handle again (SDL_gpu_vulkan.c:10174-10186). To let go of the window
+  // instead destroys the same objects, so nothing here can avoid it.
   std::uint32_t missedFrames() override {
     if (renderer_->paused() || !renderer_->device() || Access::busy(*renderer_)) return 0;
     std::uint32_t fewest = 0;
     for (const auto& [id, window] : Access::windows(*renderer_)) {
-      Window& w = windows_[id];
+      Window& w = of(id);
       fewest = WindowMisses::fewest(
           fewest, w.misses.count(onScreen(w, window), Access::surfaceMoved(*renderer_, id, window)));
     }
@@ -71,16 +78,21 @@ public:
   bool frameSubmitted() override { return renderer_->submittedFrames() > 0; }
   bool recreate() override {
     if (!renderer_->recreateDevice()) return false;
-    for (auto& [id, w] : windows_) w.misses.restart();
+    for (Window& w : windows_) w.misses.restart();
     return true;
   }
   std::string error() override { return SDL_GetError(); }
 
 private:
   struct Window {
+    WindowId id{};
     int width = 0, height = 0;  // in pixels, in the last frame
-    WindowMisses misses;
+    WindowMisses misses{};
   };
+  Window& of(WindowId id) {
+    const auto it = std::ranges::find(windows_, id, &Window::id);
+    return it != windows_.end() ? *it : windows_.emplace_back(Window{.id = id});
+  }
 
   // Whether the window is on the screen, with an area (that of the last frame) and a surface to draw in.
   bool onScreen(const Window& w, SDL_Window* window) const {
@@ -88,21 +100,26 @@ private:
            Access::hasSurface(*renderer_, window);
   }
 
-  // Which windows got the frame that Context::render() has just drawn. None did, and none counts, when
-  // it failed, was paused or threw in a scene's `prepare` (Scene: no frame comes by itself then).
+  // Which windows got the frame that Context::render() has just drawn. The renderer has no image noted
+  // for any of them when it was paused, had no device, failed, or a scene's `prepare` threw. That makes
+  // no window lack the picture (Scene: no frame comes by itself then); one that lacks it already is tried
+  // later each time, but for the first two, where nothing was tried.
   void noteFrame() {
     using Image = Access::Image;
     using Got = WindowMisses::Frame;
     for (const auto& [id, window] : Access::windows(*renderer_)) {
       const Image image = Access::image(*renderer_, id);
-      if (image == Image::None) continue;
-      Window& w = windows_[id];
+      Window& w = of(id);
       int width = 0, height = 0;
       SDL_GetWindowSizeInPixels(window, &width, &height);
       if (width != w.width || height != w.height) {
         w.width = width;
         w.height = height;
         w.misses.restart();
+      }
+      if (image == Image::None) {
+        if (!renderer_->paused() && renderer_->device()) w.misses.onNoFrame(onScreen(w, window));
+        continue;
       }
       Got got = Got::Missed;
       if (image == Image::Got) got = Got::Shown;
@@ -117,7 +134,7 @@ private:
 
   bool debug_ = false;
   std::unique_ptr<sdl3::Renderer> renderer_;  // null until open
-  std::map<WindowId, Window> windows_;        // those that were in a frame
+  std::vector<Window> windows_;               // those that were in a frame
 };
 
 }  // namespace

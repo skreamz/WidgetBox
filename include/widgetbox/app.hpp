@@ -242,8 +242,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///
 /// A window on the screen that did not get a frame (it had no swapchain image, or Android gave it
 /// another surface) gets the next one, which the App asks for by itself, also while the UI is still:
-/// at once, then less and less often, down to four times a second. One whose swapchain or surface
-/// stays away for three frames is logged once.
+/// at once, then less and less often, down to four times a second. On SDL's renderer this holds as
+/// far as SDL reports it: it does not when a frame that had an image was not presented after all.
+/// One whose swapchain or surface stays away for three frames is logged once; on SDL's renderer only
+/// when SDL gives an error, not when an image is merely missing.
 ///
 /// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed
 /// frames (Renderer::consecutiveFrameFailures(), see "Device loss" in sdl3.hpp) on every

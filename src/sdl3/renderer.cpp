@@ -110,7 +110,7 @@ bool Renderer::createDevice() {
   }
   core_ = std::move(core);
   scenes_->setDevice(device);
-  for (const auto& [id, window] : windows_) surfaces_[id] = surfaceNow(window);
+  for (const auto& [id, window] : windows_) notes_[id] = {.surface = surfaceNow(window)};
   core_->setLayerExtentLimit(extentLimit_);
   if (scenes_->worldScreens() > 0) core_->preparePipelines(kSceneFormat);  // as setWorldScreen does
   // The custom shaders, again under their ids (one that fails on the new device is dropped).
@@ -179,7 +179,7 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   // fails its frames' geometry, as before).
   core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
   windows_[id] = window;
-  surfaces_[id] = surfaceNow(window);
+  notes_[id] = {.surface = surfaceNow(window)};
   return true;
 }
 
@@ -199,10 +199,8 @@ void Renderer::unclaimWindow(WindowId id) {
     SDL_ReleaseWindowFromGPUDevice(core_->device(), it->second);
   }
   windows_.erase(it);
-  surfaces_.erase(id);
   presentModes_.erase(id);
-  reclaimFailedSurfaces_.erase(id);
-  images_.erase(id);
+  notes_.erase(id);
 }
 
 // Android: SDL_GPU keeps the VkSurfaceKHR of the ANativeWindow it was claimed with. After an
@@ -215,24 +213,36 @@ void Renderer::reclaimMovedSurfaces() {
   if (!surfaceOf_) return;
   for (const auto& [id, window] : windows_) {
     void* now = surfaceNow(window);
-    if (!now || now == surfaces_[id]) continue;
+    WindowNote& note = notes_[id];
+    if (!now || now == note.surface) continue;
     SDL_GPUDevice* device = core_->device();
     SDL_WaitForGPUIdle(device);
     SDL_ReleaseWindowFromGPUDevice(device, window);  // an error when the last claim failed
-    if (failReclaims_ ? !SDL_SetError("wb::sdl3: claim failure injected by RendererAccess::failReclaims()")
-                      : !SDL_ClaimWindowForGPUDevice(device, window)) {
-      if (reclaimFailedSurfaces_[id] != now) {
+    note.surface = nullptr;  // at once: the next ANativeWindow may have the address of the old one
+    bool claimed = true;
+    if (reclaim_ == Reclaim::Real) claimed = SDL_ClaimWindowForGPUDevice(device, window);
+    else if (reclaim_ == Reclaim::Fails)
+      claimed = SDL_SetError("wb::sdl3: claim failure injected by RendererAccess::injectReclaim()");
+    // SDL also says that it claimed a window whose surface is 0x0, but does not keep it: then its
+    // swapchain parameters cannot be set.
+    if (!claimed || !applySwapchain(device, id, window)) {
+      if (note.failedSurface != now) {
         SDL_LogError(SDL_LOG_CATEGORY_RENDER, "wb::sdl3: cannot claim window %u's new surface: %s",
                      static_cast<unsigned>(id), SDL_GetError());
-        reclaimFailedSurfaces_[id] = now;
+        note.failedSurface = now;
       }
+      if (claimed) SDL_ReleaseWindowFromGPUDevice(device, window);
+      presentModes_.erase(id);
       continue;
     }
-    reclaimFailedSurfaces_.erase(id);
-    applySwapchain(device, id, window);
     core_->preparePipelines(SDL_GetGPUSwapchainTextureFormat(device, window));
-    surfaces_[id] = now;
+    note.surface = now;
+    note.failedSurface = nullptr;
   }
+}
+
+void Renderer::forgetImages() {
+  for (auto& [id, note] : notes_) note.image = Image::None;
 }
 
 std::vector<WindowId> Renderer::claimedWindows() const {
@@ -372,6 +382,7 @@ void Renderer::render(std::span<const FrameOutput> frames) {
       return;
     }
     reachedWindow_ = false;
+    forgetImages();
     // Paused: nothing acquired, the uploads stay queued. Failed state: no device.
     if (!paused_ && core_) renderOwning(frames);
     return;
@@ -398,10 +409,6 @@ namespace wb::sdl3 {
 // prepareFrame(), and record() creates only buffers (and, for a frame prepareFrame did not see,
 // counted pool textures). (SDL_CreateGPUTexture submits an internal command buffer on Vulkan.)
 void Renderer::renderOwning(std::span<const FrameOutput> frames) {
-  const auto noImages = [this] {
-    for (auto& [id, image] : images_) image = Image::None;
-  };
-  noImages();
   reclaimMovedSurfaces();
   {
     const detail::SceneHost::FrameScope scope(*scenes_);
@@ -447,7 +454,7 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
       reachedWindow_ = anyWindow;
     } else {
       ++frameFailures_;
-      noImages();
+      forgetImages();
     }
   }
   for (const WindowId id : releases_) unclaimWindow(id);
@@ -458,13 +465,13 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
 std::optional<RenderTarget> Renderer::acquireTarget(SDL_GPUCommandBuffer* cmd, WindowId id) {
   if (scenes_->isWorldScreen(id)) return scenes_->worldTarget(id);
   if (const auto it = standIns_.find(id); it != standIns_.end()) {
-    if (windows_.contains(id)) images_[id] = it->second.texture ? Image::Got : Image::Missing;
+    if (windows_.contains(id)) notes_[id].image = it->second.texture ? Image::Got : Image::Missing;
     return it->second.texture ? std::optional(it->second) : std::nullopt;
   }
   const auto it = windows_.find(id);
   if (it == windows_.end()) return std::nullopt;
   SDL_Window* window = it->second;
-  Image& image = images_[id];
+  Image& image = notes_[id].image;
   image = Image::Missing;
   // No ANativeWindow (Android, between surfaceDestroyed and surfaceCreated: HOME, an activity
   // re-creation): no acquire. SDL 3.4.18's Vulkan backend, once it saw the surface lost,
@@ -493,14 +500,14 @@ void RendererAccess::injectRecreateFailure(Renderer& renderer) { renderer.inject
 
 void RendererAccess::followSurfaces(Renderer& renderer, std::function<void*(SDL_Window*)> of) {
   renderer.surfaceOf_ = std::move(of);
-  for (const auto& [id, window] : renderer.windows_) renderer.surfaces_[id] = renderer.surfaceNow(window);
+  for (const auto& [id, window] : renderer.windows_) renderer.notes_[id].surface = renderer.surfaceNow(window);
 }
 
 bool RendererAccess::surfaceMoved(const Renderer& renderer, WindowId id, SDL_Window* window) {
   if (!renderer.surfaceOf_) return false;
   void* const now = renderer.surfaceNow(window);
-  const auto it = renderer.surfaces_.find(id);
-  return now && (it == renderer.surfaces_.end() || it->second != now);
+  const auto it = renderer.notes_.find(id);
+  return now && (it == renderer.notes_.end() || it->second.surface != now);
 }
 
 bool RendererAccess::busy(const Renderer& renderer) { return renderer.scenes_ && renderer.scenes_->busy(); }

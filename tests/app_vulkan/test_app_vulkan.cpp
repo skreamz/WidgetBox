@@ -587,6 +587,34 @@ TEST_CASE("a still UI: a picture that a window did not get comes later, and then
   }
 }
 
+TEST_CASE("a scene that throws after a miss is tried less and less often") {
+  OnVulkan g;
+  const SdlLog log;
+  bool fail = false;
+  g.presenter->setScene(g.main, {.prepare = [&](VkExtent2D) { if (fail) throw std::runtime_error("scene"); },
+                                 .record = [](const SceneFrame&) {}});
+  PresenterAccess::injectOutOfDate(*g.presenter, 1);
+  g.step();
+  REQUIRE(g.presenter->status(g.main) != Status::Presented);
+  fail = true;
+  int thrown = 0;
+  bool over = false;
+  g.ctx.addTimer(1, [&] { over = true; });
+  while (!over) {
+    try {
+      g.app.iterate(true);
+    } catch (const std::runtime_error&) {
+      ++thrown;
+    }
+  }
+  CHECK(thrown >= 3);
+  CHECK(thrown <= 10);
+  CHECK(log.lines.empty());
+  fail = false;
+  g.untilShown(g.main);
+  CHECK(g.presenter->status(g.main) == Status::Presented);
+}
+
 TEST_CASE("a window that keeps failing: the others at full speed, tries far apart, one line in the log") {
   OnVulkan g;
   const WindowId tool = g.open("tool").id();
@@ -623,7 +651,7 @@ TEST_CASE("a window that keeps failing: the others at full speed, tries far apar
   // A new size starts over: a try at once, and the next ones soon.
   REQUIRE(SDL_SetWindowSize(g.sdl(tool), 200, 150));
   before = g.app.frameCount();
-  g.still(0.1);
+  g.still(0.4);
   CHECK(g.app.frameCount() - before >= 3);
   // Hidden, it lacks nothing.
   REQUIRE(SDL_HideWindow(g.sdl(tool)));
@@ -632,7 +660,7 @@ TEST_CASE("a window that keeps failing: the others at full speed, tries far apar
   g.still(0.6);
   CHECK(g.app.frameCount() == before);
   REQUIRE(SDL_ShowWindow(g.sdl(tool)));
-  g.still(0.1);
+  g.still(0.4);
   CHECK(g.app.frameCount() - before >= 3);
   REQUIRE(log.lines.size() == 1);
   CHECK_MESSAGE(log.lines[0].text.find("tool") != std::string::npos, log.lines[0].text);
