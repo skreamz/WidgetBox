@@ -46,6 +46,21 @@ std::optional<VkSurfaceFormatKHR> chooseSurfaceFormat(std::span<const VkSurfaceF
 // the surface leaves it to the application and `requested` is zero.
 VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested);
 
+// A swapchain's size and rotation.
+struct SwapchainShape {
+  VkExtent2D extent{};   // the images' own: `upright`, its sides exchanged when drawn a quarter turned
+  VkExtent2D upright{};  // the window's
+  VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;  // the preTransform
+  // DrawTarget::transform: `transform`, or IDENTITY when the compositor turns the picture.
+  VkSurfaceTransformFlagBitsKHR drawn = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+};
+// The shape a swapchain gets. With `preRotate`, the surface's current transform when it is a plain
+// rotation the surface supports and the turned size is within its limits. Otherwise drawn upright
+// at swapchainExtent, with IDENTITY (the current transform where IDENTITY is not supported).
+// `requested`, the window's own size, tells a driver that reports the size already turned; without
+// it the surface's size counts as upright.
+SwapchainShape swapchainShape(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested, bool preRotate);
+
 // How a pre-rotated attachment (DrawTarget::transform) is drawn: ui.vert's `turn`, a column-major
 // 2 x 2 matrix applied to clip-space xy (+y up).
 struct Turn {
@@ -589,6 +604,17 @@ struct PresenterAccess {
                               Window window = std::nullopt);
   // The window's surface offers no present mode but FIFO from now on.
   static void offerOnlyFifo(Presenter& presenter, Window window = std::nullopt);
+  // What the window's surface reports goes through `change` from now on, starting with a new
+  // swapchain. That one is created with IDENTITY whatever its shape says (a headless surface
+  // supports no other), and its images can be copied from.
+  static void setCapabilities(Presenter& presenter, std::function<void(VkSurfaceCapabilitiesKHR&)> change,
+                              Window window = std::nullopt);
+  // Called with each image drawn for the window, in PRESENT_SRC_KHR, to record a copy of it (with
+  // setCapabilities) after its pass; it leaves the image in that layout.
+  static void onDrawn(Presenter& presenter, std::function<void(VkCommandBuffer, VkImage)> record,
+                      Window window = std::nullopt);
+  // The shape of the window's current (or last) swapchain.
+  static SwapchainShape shape(const Presenter& presenter, Window window = std::nullopt);
   // The present mode of the window's current (or last) swapchain.
   static VkPresentModeKHR presentMode(const Presenter& presenter, Window window = std::nullopt);
 };

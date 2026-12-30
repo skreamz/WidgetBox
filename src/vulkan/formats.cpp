@@ -44,6 +44,25 @@ VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requ
           std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
 }
 
+SwapchainShape swapchainShape(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested, bool preRotate) {
+  const VkExtent2D reported = swapchainExtent(caps, requested);
+  const VkSurfaceTransformFlagBitsKHR current = caps.currentTransform;
+  if (preRotate && (caps.supportedTransforms & current) && turnFor(current)) {
+    // `reported` with its sides exchanged for a quarter turn: what the window asked for when the
+    // driver has turned the size already.
+    const VkExtent2D exchanged = uprightExtent(reported, current);
+    const bool turnedAlready = requested.width == exchanged.width && requested.height == exchanged.height;
+    const VkExtent2D upright = turnedAlready ? requested : reported;
+    const VkExtent2D extent = turnedAlready ? reported : exchanged;
+    if (extent.width >= caps.minImageExtent.width && extent.width <= caps.maxImageExtent.width &&
+        extent.height >= caps.minImageExtent.height && extent.height <= caps.maxImageExtent.height)
+      return {extent, upright, current, current};
+  }
+  const bool identity = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0;
+  return {reported, reported, identity ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : current,
+          VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR};
+}
+
 std::string targetFormatError(const InstanceFns& fns, VkPhysicalDevice physicalDevice, VkFormat format) {
   const std::string n = std::to_string(static_cast<int>(format));
   if (!outputModeFor(format)) return "unsupported target format " + n;

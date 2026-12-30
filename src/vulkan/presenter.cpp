@@ -173,10 +173,10 @@ struct Presenter::Impl {
   const FormatTarget* targetFor(VkFormat f, bool hdrFormat, std::string& error);
   // vkQueueSubmit, or an injected VK_ERROR_OUT_OF_HOST_MEMORY.
   VkResult submit(const VkSubmitInfo& si, VkFence fence);
-  // Recreates the swapchain when out of date, or when checkExtent and the extent changed.
+  // Recreates the swapchain when out of date, or when checkShape and its size or rotation changed.
   Refresh refresh(PresentedWindow& w, std::string& error);
-  Refresh createSwapchain(PresentedWindow& w, const VkSurfaceCapabilitiesKHR& caps, VkExtent2D newExtent,
-                          std::string& error);
+  Refresh createSwapchain(PresentedWindow& w, const VkSurfaceCapabilitiesKHR& caps,
+                          const detail::SwapchainShape& shape, std::string& error);
   // The window's acquire, into its acquireResult and image, or an injected result.
   void acquire(PresentedWindow& w, std::uint32_t slotIndex, std::uint64_t timeout);
   // Draws the window into its acquired image.
@@ -508,7 +508,7 @@ VkRenderPass Presenter::Impl::createRenderPass(VkFormat f) {
 }
 
 Presenter::Impl::Refresh Presenter::Impl::refresh(PresentedWindow& w, std::string& error) {
-  if (!w.outOfDate && !w.checkExtent) return Refresh::Ready;
+  if (!w.outOfDate && !w.checkShape) return Refresh::Ready;
   VkSurfaceCapabilitiesKHR caps{};
   const VkResult r = ifn.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, w.surface, &caps);
   if (r == VK_ERROR_DEVICE_LOST) return Refresh::DeviceLost;
@@ -517,17 +517,20 @@ Presenter::Impl::Refresh Presenter::Impl::refresh(PresentedWindow& w, std::strin
     error = "wb::vulkan: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed (VkResult " + std::to_string(r) + ")";
     return Refresh::Failed;
   }
-  const VkExtent2D next = detail::swapchainExtent(caps, unpack(w.requested.load(std::memory_order_relaxed)));
-  if (zeroExtent(next)) return Refresh::ZeroExtent;
-  if (!w.outOfDate && w.swapchain && sameExtent(next, w.extent)) {
-    w.checkExtent = false;  // SUBOPTIMAL at the same extent (a rotated surface): keep the swapchain
+  if (w.changeCapabilities) w.changeCapabilities(caps);
+  const detail::SwapchainShape next =
+      detail::swapchainShape(caps, unpack(w.requested.load(std::memory_order_relaxed)), info.preRotate);
+  if (zeroExtent(next.extent)) return Refresh::ZeroExtent;
+  // A turn that keeps the size counts when it is drawn; one left to the compositor does not.
+  if (!w.outOfDate && w.swapchain && sameExtent(next.extent, w.shape.extent) && next.drawn == w.shape.drawn) {
+    w.checkShape = false;  // SUBOPTIMAL for a swapchain that would come out the same: keep it
     return Refresh::Ready;
   }
   return createSwapchain(w, caps, next, error);
 }
 
 Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, const VkSurfaceCapabilitiesKHR& caps,
-                                                          VkExtent2D newExtent, std::string& error) {
+                                                          const detail::SwapchainShape& shape, std::string& error) {
   // The old swapchain's images, views and semaphores may still be in use by earlier frames and
   // presents.
   idle();
@@ -550,11 +553,6 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
       break;
     }
   }
-  // IDENTITY even when the surface is rotated (Android then reports SUBOPTIMAL, handled by
-  // checkExtent); the current transform only where IDENTITY is not supported.
-  const VkSurfaceTransformFlagBitsKHR transform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
-                                                      ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
-                                                      : caps.currentTransform;
 
   VkSwapchainCreateInfoKHR ci{};
   ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
@@ -562,11 +560,15 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
   ci.minImageCount = imageCount;
   ci.imageFormat = chosen.format;
   ci.imageColorSpace = chosen.colorSpace;
-  ci.imageExtent = newExtent;
+  ci.imageExtent = shape.extent;
   ci.imageArrayLayers = 1;
   ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  ci.preTransform = transform;
+  ci.preTransform = shape.transform;
+  if (w.changeCapabilities) {
+    ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  }
   ci.compositeAlpha = alpha;
   ci.presentMode = choosePresentMode(w);
   ci.clipped = VK_TRUE;
@@ -587,7 +589,7 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
   }
   w.swapchain = created;
   w.stuck = false;  // that was the old one's
-  w.extent = newExtent;
+  w.shape = shape;
   w.format = chosen.format;
   w.colorSpace = chosen.colorSpace;
   w.presentMode = ci.presentMode;
@@ -628,8 +630,8 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
       fi.renderPass = target->renderPass;
       fi.attachmentCount = 1;
       fi.pAttachments = &view;
-      fi.width = newExtent.width;
-      fi.height = newExtent.height;
+      fi.width = shape.extent.width;
+      fi.height = shape.extent.height;
       fi.layers = 1;
       VkFramebuffer fb = VK_NULL_HANDLE;
       ok = dfn.vkCreateFramebuffer(device, &fi, allocator, &fb) == VK_SUCCESS;
@@ -645,7 +647,7 @@ Presenter::Impl::Refresh Presenter::Impl::createSwapchain(PresentedWindow& w, co
   }
   w.current = target;
   w.outOfDate = false;
-  w.checkExtent = false;
+  w.checkShape = false;
   return Refresh::Ready;
 }
 
@@ -678,7 +680,7 @@ void Presenter::Impl::recordPass(PresentedWindow& w, VkCommandBuffer cmd, const 
                                  std::uint32_t slotIndex) {
   VkClearValue clear{};
   clear.color = info.clearColor;
-  const VkRect2D area{{0, 0}, w.extent};
+  const VkRect2D area{{0, 0}, w.shape.extent};
   if (dynamicRendering) {
     VkImageMemoryBarrier toAttachment{};
     toAttachment.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -718,7 +720,7 @@ void Presenter::Impl::recordPass(PresentedWindow& w, VkCommandBuffer cmd, const 
     bi.pClearValues = &clear;
     dfn.vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
   }
-  w.drawn = renderer.draw(frame, w.id, cmd, {w.current->target, w.extent, slotIndex});
+  w.drawn = renderer.draw(frame, w.id, cmd, {w.current->target, w.shape.extent, slotIndex, w.shape.drawn});
   if (dynamicRendering) {
     dfn.vkCmdEndRendering(cmd);
     VkImageMemoryBarrier toPresent{};
@@ -737,6 +739,7 @@ void Presenter::Impl::recordPass(PresentedWindow& w, VkCommandBuffer cmd, const 
   } else {
     dfn.vkCmdEndRenderPass(cmd);
   }
+  if (w.onDrawn) w.onDrawn(cmd, w.images[w.image]);
 }
 
 Presenter::Impl::Sent Presenter::Impl::submitFrame(std::uint32_t slotIndex) {
@@ -828,8 +831,8 @@ bool Presenter::Impl::presentImages() {
       w.outOfDate = true;  // the image was not taken back: it goes with its swapchain
       w.status = Status::Failed;
     } else {
-      // Recreated before the next frame only if the extent changed (never a storm while rotated).
-      if (presented == VK_SUBOPTIMAL_KHR || w.acquireResult == VK_SUBOPTIMAL_KHR) w.checkExtent = true;
+      // Recreated before the next frame only if its shape changed (never a storm while rotated).
+      if (presented == VK_SUBOPTIMAL_KHR || w.acquireResult == VK_SUBOPTIMAL_KHR) w.checkShape = true;
       ++stats.framesPresented;
       w.status = w.drawn ? Status::Presented : Status::Failed;
     }
@@ -885,7 +888,7 @@ Presenter::Status Presenter::Impl::present(Frame& frame) {
   const bool leaveOut = windows.size() > 1 && detail::RendererAccess::owns(renderer, frame);
   for (const auto& w : windows) {
     if (!w->surface || (leaveOut && !contains(frame, w->id))) continue;
-    if (w->resized.exchange(false, std::memory_order_acquire)) w->checkExtent = true;
+    if (w->resized.exchange(false, std::memory_order_acquire)) w->checkShape = true;
     switch (refresh(*w, error)) {
       case Refresh::Ready:
         if (w->swapchain && w->current) showing.push_back(w.get());
@@ -1181,7 +1184,7 @@ VkColorSpaceKHR Presenter::colorSpace(WindowId window) const {
 VkExtent2D Presenter::extent() const { return extent(impl_->info.window); }
 VkExtent2D Presenter::extent(WindowId window) const {
   const PresentedWindow* w = impl_->find(window);
-  return w ? w->extent : VkExtent2D{};
+  return w ? w->shape.extent : VkExtent2D{};
 }
 bool Presenter::hdrActive() const { return hdrActive(impl_->info.window); }
 bool Presenter::hdrActive(WindowId window) const {
@@ -1250,6 +1253,24 @@ void PresenterAccess::setFormatFilter(Presenter& presenter, std::function<bool(c
 
 void PresenterAccess::offerOnlyFifo(Presenter& presenter, Window window) {
   if (PresentedWindow* w = presenter.impl_->findOrMain(window)) w->onlyFifo = true;
+}
+
+void PresenterAccess::setCapabilities(Presenter& presenter, std::function<void(VkSurfaceCapabilitiesKHR&)> change,
+                                      Window window) {
+  PresentedWindow* w = presenter.impl_->findOrMain(window);
+  if (!w) return;
+  w->changeCapabilities = std::move(change);
+  w->outOfDate = true;
+}
+
+void PresenterAccess::onDrawn(Presenter& presenter, std::function<void(VkCommandBuffer, VkImage)> record,
+                              Window window) {
+  if (PresentedWindow* w = presenter.impl_->findOrMain(window)) w->onDrawn = std::move(record);
+}
+
+SwapchainShape PresenterAccess::shape(const Presenter& presenter, Window window) {
+  const PresentedWindow* w = presenter.impl_->findOrMain(window);
+  return w ? w->shape : SwapchainShape{};
 }
 
 VkPresentModeKHR PresenterAccess::presentMode(const Presenter& presenter, Window window) {

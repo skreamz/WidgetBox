@@ -30,7 +30,7 @@ struct PresentedWindow {
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
   VkColorSpaceKHR colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-  VkExtent2D extent{};
+  SwapchainShape shape{};
   VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
   bool hdr = false;
   const FormatTarget* current = nullptr;  // into the presenter's targets, which never reallocate (reserved)
@@ -47,7 +47,7 @@ struct PresentedWindow {
   std::atomic<std::uint64_t> requested{0};
   std::atomic<bool> resized{false};
   bool outOfDate = true;     // recreate before the next frame
-  bool checkExtent = false;  // recreate before the next frame if the extent changed
+  bool checkShape = false;   // recreate before the next frame if the size or the rotation changed
 
   // The frame being presented.
   Presenter::Status status = Presenter::Status::Skipped;  // kept until the next one
@@ -70,6 +70,8 @@ struct PresentedWindow {
   std::uint32_t injectedImagesFailure = 0;
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;
   bool onlyFifo = false;
+  std::function<void(VkSurfaceCapabilitiesKHR&)> changeCapabilities;
+  std::function<void(VkCommandBuffer, VkImage)> onDrawn;
   std::uint64_t lastAcquireTimeout = 0;  // chosen for the last acquire, an injected one too
 };
 

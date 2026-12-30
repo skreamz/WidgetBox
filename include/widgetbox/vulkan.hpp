@@ -500,7 +500,8 @@ struct PresenterCreateInfo {
     WindowId window{};
     /// The swapchain's pixel size when the surface leaves it to the application (Wayland,
     /// headless); zero there skips frames until resize() gives one. A surface that defines its
-    /// own current extent (Win32, X11, Android) uses that, so it may stay zero.
+    /// own current extent (Win32, X11, Android) uses that, so it may stay zero there, except on
+    /// Android with preRotate.
     VkExtent2D extent{};
     /// FIFO; otherwise MAILBOX, then IMMEDIATE, then FIFO, whichever the surface offers first.
     bool vsync = true;
@@ -510,6 +511,15 @@ struct PresenterCreateInfo {
     /// What SDR white maps to on an HDR swapchain (paperWhiteNits / 80); see TargetDesc.
     float sdrWhiteScale = 1.0f;
     VkClearColorValue clearColor{{0, 0, 0, 1}};
+    /// On a turned display (an Android phone on its side), make the swapchain turned as the display
+    /// is and draw into it turned, so the compositor need not turn every frame. The picture is the
+    /// same, and nothing else turns: the windows, their input and resize() stay upright. Only
+    /// Presenter::extent() shows it: after a quarter turn it is the window's size with width and
+    /// height exchanged. Give the window's upright pixel size here in `extent` and to resize()
+    /// whenever it changes: some drivers report a size that is already turned, which only the
+    /// window's own size can tell. A display that is mirrored, or whose surface cannot have the
+    /// turned swapchain, is left to the compositor, as every one is when this is false.
+    bool preRotate = true;
 };
 
 /// One more window for Presenter::addWindow.
@@ -540,10 +550,10 @@ struct PresenterWindow {
 /// nothing and return false, VK_FORMAT_UNDEFINED, SRGB_NONLINEAR, a zero extent or nullopt.
 ///
 /// SDR swapchains are B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR (sRGB-encoded values
-/// written as they are, like the SDL3 renderer's swapchain). Swapchains use the IDENTITY
-/// pre-transform, so a rotated Android surface reports SUBOPTIMAL; a SUBOPTIMAL result recreates
-/// the swapchain only when the surface's extent (or the requested one) differs from the
-/// swapchain's.
+/// written as they are, like the SDL3 renderer's swapchain). On a turned display the swapchain is
+/// turned too and drawn into turned (PresenterCreateInfo::preRotate). A SUBOPTIMAL result recreates
+/// the swapchain only when its size or its rotation would come out different: with preRotate off, a
+/// turned display may report SUBOPTIMAL for every frame, and the swapchain is kept.
 ///
 /// Android lifecycle (decisions "Android lifecycle"): entering the background,
 /// presenter.setPaused(true), ctx.suspend(), presenter.surfaceLost(), device.destroySurface(old);
@@ -637,7 +647,8 @@ class Presenter {
     bool vsync() const;
 
     /// The swapchain is recreated at this extent before the next frame (where the surface leaves
-    /// the extent to the application; elsewhere it rechecks the surface's own). A zero extent
+    /// the extent to the application; elsewhere it rechecks the surface's own). Always the window's
+    /// upright pixel size, never extent()'s on a turned display. A zero extent
     /// there skips frames until a non-zero one; a minimised window whose surface reports a zero
     /// extent skips by itself.
     void resize(VkExtent2D extent);
@@ -676,6 +687,8 @@ class Presenter {
     VkFormat format(WindowId window) const;
     VkColorSpaceKHR colorSpace() const;
     VkColorSpaceKHR colorSpace(WindowId window) const;
+    /// The swapchain images' own size. On a display turned a quarter (preRotate) that is the
+    /// window's pixel size with width and height exchanged: take the window's size from the window.
     VkExtent2D extent() const;
     VkExtent2D extent(WindowId window) const;
     bool hdrActive() const;
