@@ -113,6 +113,7 @@ void SceneHost::loseDevice() {
   if (!device_) return;
   {
     const FrameScope scope(*this);
+    losing_ = true;
     frame_.clear();
     for (const auto& [window, entry] : scenes_) frame_.push_back(entry);
     for (const auto& entry : frame_) {
@@ -136,8 +137,8 @@ void SceneHost::loseDevice() {
 
 void SceneHost::forgetGoneWorldScreens(std::span<const FrameOutput> frames) {
   for (auto it = worlds_.begin(); it != worlds_.end();) {
-    // One set while the frame was painted has a window that is not in it yet.
-    if (!it->second.seen || std::ranges::any_of(frames, [&](const FrameOutput& f) { return f.window == it->first; })) {
+    const bool there = std::ranges::any_of(frames, [&](const FrameOutput& f) { return f.window == it->first; });
+    if (there || it->second.grace-- > 0) {
       ++it;
       continue;
     }
@@ -148,7 +149,7 @@ void SceneHost::forgetGoneWorldScreens(std::span<const FrameOutput> frames) {
 
 void SceneHost::sizeWorldScreen(const FrameOutput& frame) {
   WorldEntry& world = worlds_.at(frame.window);
-  world.seen = true;
+  world.grace = 0;
   world.hash = frame.contentHash;
   world.inFrame = false;
   if (!resize(world.image, frame)) world.drawn = false;
@@ -243,7 +244,7 @@ void SceneHost::endFrame() {
   ending_.clear();
   for (SDL_GPUTexture* texture : retired_) SDL_ReleaseGPUTexture(device_, texture);
   retired_.clear();
-  busy_ = false;
+  busy_ = losing_ = false;
 }
 
 }  // namespace wb::sdl3::detail

@@ -260,6 +260,29 @@ struct MakesScreen : wb::Widget {
   }
 };
 
+// Real SDL windows for the detached windows of a Host's Context, claimed by its renderer as wb::App
+// does it. Where the driver cannot present to them the renderer only counts them as claimed.
+struct Windows {
+  Host& h;
+  wb::sdl3::Platform platform;
+  bool presents = false;  // the driver can present to the last window
+  explicit Windows(Host& host) : h(host) {
+    platform.setWindowCreatedHandler([this](wb::WindowId id, SDL_Window* w) {
+      presents = h.renderer->claimWindow(id, w);
+      if (!presents) RendererAccess::recordWindow(*h.renderer, id, w);
+    });
+    platform.setWindowDestroyingHandler([this](wb::WindowId id, SDL_Window*) { h.renderer->releaseWindow(id); });
+    h.ctx.setPlatform(&platform);
+  }
+  ~Windows() {
+    while (h.ctx.windows().size() > 1) h.ctx.destroyWindow(*h.ctx.windows().back());
+    h.ctx.setPlatform(nullptr);
+  }
+  Windows(const Windows&) = delete;
+  Windows& operator=(const Windows&) = delete;
+  wb::Window& open() { return h.ctx.createWindow({.size{50, 40}, .detached = true}); }
+};
+
 }  // namespace
 
 #define WB_CHECK_PX(actual, expected, tolerance) \
@@ -480,6 +503,33 @@ TEST_CASE("a world screen made while a frame is painted") {
   CHECK(h.read(texture, 40, 30).at(39, 29) == Px{10, 200, 30, 255});
 }
 
+TEST_CASE("a world screen destroyed before any frame had it is forgotten") {
+  Host h;
+  auto& maker = place(h.canvas->add<MakesScreen>(), 0, 0, 10, 10);
+  maker.renderer = h.renderer.get();
+  h.frame();  // without the new window
+  REQUIRE(maker.terminal != nullptr);
+  CHECK(RendererAccess::worldScreens(*h.renderer) == 1);
+  SUBCASE("kept while it lives") {
+    for (int i = 0; i < 3; ++i) h.frame();
+    CHECK(RendererAccess::worldScreens(*h.renderer) == 1);
+  }
+  SUBCASE("destroyed after that frame") {
+    maker.terminal->screen.reset();
+    h.frame();
+    CHECK(RendererAccess::worldScreens(*h.renderer) == 0);
+  }
+  SUBCASE("set and destroyed between frames") {
+    {
+      Terminal t(h.ctx, 40, 30, {});
+      h.renderer->setWorldScreen(*t.screen);
+    }
+    h.frame();
+    h.frame();
+    CHECK(RendererAccess::worldScreens(*h.renderer) == 1);  // the first one
+  }
+}
+
 TEST_CASE("a resize: the scene follows the window, and is drawn 1:1 whatever the image's size") {
   Host h;
   Pixels pixels(h.renderer->device());
@@ -691,6 +741,133 @@ TEST_CASE("device loss") {
   SDL_ReleaseGPUTexture(h.renderer->device(), mine);
 }
 
+TEST_CASE("what deviceLost may do with windows") {
+  Host h;
+  Windows windows(h);
+  Renderer& r = *h.renderer;
+  const wb::WindowId id = h.main->id();
+  const wb::Color color{70, 80, 90, 255};
+  wb::Window* other = &windows.open();
+  const wb::WindowId otherId = other->id();
+  REQUIRE(r.claimedWindows() == std::vector<wb::WindowId>{otherId});
+  std::function<void()> mainLost, otherLost;
+  r.setScene(id, {.record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); },
+                  .deviceLost = [&] {
+                    h.dropImages();
+                    if (mainLost) mainLost();
+                  }});
+  r.setScene(otherId, {.record = [](const SceneFrame&) {},
+                       .deviceLost = [&] {
+                         if (otherLost) otherLost();
+                       }});
+  const auto close = [&] {
+    h.ctx.destroyWindow(*other);
+    CHECK(r.claimedWindows().empty());
+    CHECK_FALSE(r.hasScene(otherId));
+  };
+  const bool presents = windows.presents;
+  std::vector<wb::WindowId> left;
+  bool vsync = true;
+
+  SUBCASE("destroy its own window") { otherLost = close; }
+  SUBCASE("destroy another scene's window") { mainLost = close; }
+  SUBCASE("destroy a window without a scene") {
+    r.setScene(otherId, {});
+    mainLost = close;
+  }
+  SUBCASE("open a window") {
+    otherLost = [&] {
+      close();
+      wb::Window& made = windows.open();
+      CHECK(windows.presents);  // it says so: the new device claims it
+      left = {made.id()};
+      CHECK(r.claimedWindows() == left);
+      if (presents) return;
+      // Where the new device cannot: closed again.
+      left.clear();
+      h.ctx.destroyWindow(made);
+      CHECK(r.claimedWindows().empty());
+    };
+  }
+  SUBCASE("turn vsync off") {
+    otherLost = [&] {
+      close();
+      CHECK(r.setVsync(false));
+    };
+    vsync = false;
+  }
+  SUBCASE("change scenes and world screens") {
+    otherLost = [&] {
+      close();
+      Terminal t(h.ctx, 40, 30, color);
+      r.setWorldScreen(*t.screen);
+      r.removeWorldScreen(t.id);
+      const wb::TextureId texture{4000};
+      const std::vector<std::byte> white(4, std::byte{255});
+      r.createTexture(texture, {1, 1, wb::PixelFormat::RGBA8}, white);
+      r.destroyTexture(texture);
+      r.setScene(id, {.record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); }});
+    };
+  }
+  h.ctx.deviceLost();
+  REQUIRE_MESSAGE(r.recreateDevice(), SDL_GetError());
+  CHECK(r.claimedWindows() == left);
+  h.ctx.resume();
+  h.image = h.show(id, kW, kH);
+  CHECK(h.shot().at(60, 60) == px(color));
+  CHECK(r.vsync() == vsync);
+  // In a frame it is refused again.
+  r.setScene(id, {.prepare = [&](std::uint32_t, std::uint32_t) { CHECK_FALSE(r.setVsync(vsync)); },
+                  .record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); }});
+  h.frame();
+}
+
+TEST_CASE("a window released in a frame") {
+  Host h;
+  Renderer& r = *h.renderer;
+  const wb::Color color{70, 80, 90, 255};
+  const wb::WindowId other{4000};
+  SDL_Window* window = SDL_CreateWindow("wb scene test", 50, 40, SDL_WINDOW_HIDDEN);
+  REQUIRE_MESSAGE(window != nullptr, SDL_GetError());
+  if (!r.claimWindow(other, window)) RendererAccess::recordWindow(r, other, window);
+  r.setScene(other, {.record = [](const SceneFrame&) {}});
+  SUBCASE("in prepare: at once, so the host may destroy it") {
+    r.setScene(h.main->id(), {.prepare =
+                                  [&](std::uint32_t, std::uint32_t) {
+                                    if (!window) return;
+                                    r.releaseWindow(other);
+                                    CHECK(r.claimedWindows().empty());
+                                    CHECK_FALSE(r.hasScene(other));
+                                    SDL_DestroyWindow(std::exchange(window, nullptr));
+                                  },
+                              .record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); }});
+    CHECK(h.shot().at(60, 60) == px(color));
+  }
+  SUBCASE("in record: at the end of the frame, also after a throw") {
+    bool fail = false;
+    SUBCASE("") {}
+    SUBCASE("thrown") { fail = true; }
+    r.setScene(h.main->id(), {.record = [&](const SceneFrame& f) {
+      clear(f.cmd, f.color, color);
+      r.releaseWindow(other);
+      CHECK_FALSE(r.hasScene(other));
+      CHECK(r.claimedWindows() == std::vector<wb::WindowId>{other});  // its image may be in this frame
+      if (fail) throw std::runtime_error("record");
+    }});
+    if (fail) CHECK_THROWS_WITH(h.frame(), "record");
+    else h.frame();
+    CHECK(r.claimedWindows().empty());
+    SDL_DestroyWindow(std::exchange(window, nullptr));
+    r.setScene(h.main->id(), plain(color));
+  }
+  CHECK(h.shot().at(60, 60) == px(color));
+  // Nothing of the window is left to claim again.
+  h.dropImages();
+  h.ctx.deviceLost();
+  CHECK_MESSAGE(r.recreateDevice(), SDL_GetError());
+  h.ctx.resume();
+}
+
 TEST_CASE("a throw from deviceLost does not stop the re-creation") {
   Host h;
   h.renderer->setScene(h.main->id(), {.record = [](const SceneFrame&) {},
@@ -889,10 +1066,6 @@ TEST_CASE("what a scene's callbacks may ask of the renderer") {
       CHECK_FALSE(r.setVsync(false));
       CHECK(r.vsync());
       CHECK(r.trimMemory() == 0);
-      SDL_ClearError();
-      r.releaseWindow(id);
-      CHECK(std::string(SDL_GetError()).find("releaseWindow") != std::string::npos);
-      CHECK(r.hasScene(id));
       r.render({});
     };
     r.setScene(id, {.prepare = [&](std::uint32_t, std::uint32_t) { refused(); },

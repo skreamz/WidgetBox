@@ -43,6 +43,11 @@ struct RendererAccess {
   // Owning mode, inside a Scene's callback: the scene and world screen textures given up in this
   // frame, which its end releases. 0 between frames.
   static std::size_t retiredTextures(const Renderer& renderer);
+  // How many world screens are registered, drawn or not.
+  static std::size_t worldScreens(const Renderer& renderer);
+  // Owning mode: `window` counts as claimed under `id`, though SDL's device has not claimed it (the
+  // offscreen video driver's windows cannot be on every GPU). recreateDevice claims it for real.
+  static void recordWindow(Renderer& renderer, WindowId id, SDL_Window* window) { renderer.windows_[id] = window; }
 };
 
 }  // namespace wb::sdl3::detail

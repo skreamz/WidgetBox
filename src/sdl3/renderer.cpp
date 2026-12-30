@@ -61,7 +61,11 @@ bool Renderer::applySwapchain(SDL_GPUDevice* device, WindowId id, SDL_Window* wi
 
 bool Renderer::setVsync(bool on) {
   if (!owning_) return SDL_SetError("wb::sdl3: setVsync needs an owning renderer");
-  if (scenes_->busy()) return SDL_SetError("wb::sdl3: setVsync: called from a Scene's callback");
+  if (scenes_->losing()) {  // for the next device
+    vsync_ = on;
+    return true;
+  }
+  if (scenes_->busy()) return SDL_SetError("wb::sdl3: setVsync: called from a Scene's prepare or record");
   if (on != vsync_) {
     vsync_ = on;
     // Without a device (the failed state) the next successful recreateDevice() applies it.
@@ -115,7 +119,7 @@ bool Renderer::createDevice() {
   scenes_->setDevice(device);
   for (const auto& [id, window] : windows_) surfaces_[id] = surfaceOf(window);
   core_->setLayerExtentLimit(extentLimit_);
-  if (scenes_->hasWorldScreens()) core_->preparePipelines(kSceneFormat);  // as setWorldScreen does
+  if (scenes_->worldScreens() > 0) core_->preparePipelines(kSceneFormat);  // as setWorldScreen does
   // The custom shaders, again under their ids (one that fails on the new device is dropped).
   for (auto it = shaders_.begin(); it != shaders_.end();) {
     const StoredShader& stored = it->second;
@@ -158,13 +162,15 @@ std::uint64_t Renderer::submittedFrames() const { return submittedFrames_; }
 bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
   if (!owning_) return SDL_SetError("wb::sdl3: claimWindow needs an owning renderer");
   if (!window) return SDL_SetError("wb::sdl3: claimWindow needs a window");
-  if (scenes_->busy()) return SDL_SetError("wb::sdl3: claimWindow: called from a Scene's callback");
+  if (scenes_->busy() && !scenes_->losing())
+    return SDL_SetError("wb::sdl3: claimWindow: called from a Scene's prepare or record");
   const auto existing = windows_.find(id);
   if (existing != windows_.end()) {
     if (existing->second == window) return true;
     unclaimWindow(id);
   }
-  if (!core_) {  // the failed state: claimed by the next successful recreateDevice()
+  // The failed state, or the device is about to go: claimed by the next successful recreateDevice().
+  if (!core_ || scenes_->losing()) {
     windows_[id] = window;
     return true;
   }
@@ -184,12 +190,10 @@ bool Renderer::claimWindow(WindowId id, SDL_Window* window) {
 }
 
 void Renderer::releaseWindow(WindowId id) {
-  if (scenes_ && scenes_->busy()) {
-    SDL_SetError("wb::sdl3: releaseWindow: called from a Scene's callback");
-    return;
-  }
-  unclaimWindow(id);
   if (scenes_) scenes_->setScene(id, {});
+  // The open command buffer may hold its swapchain image: renderOwning releases it after the submit.
+  if (scenes_ && scenes_->recording()) releases_.push_back(id);
+  else unclaimWindow(id);
 }
 
 void Renderer::unclaimWindow(WindowId id) {
@@ -433,6 +437,8 @@ void Renderer::renderOwning(std::span<const FrameOutput> frames) {
       ++frameFailures_;
     }
   }
+  for (const WindowId id : releases_) unclaimWindow(id);
+  releases_.clear();
   scenes_->rethrow();
 }
 
@@ -484,6 +490,10 @@ void RendererAccess::injectPipelineFailures(Renderer& renderer, std::uint32_t n,
 
 std::size_t RendererAccess::retiredTextures(const Renderer& renderer) {
   return renderer.scenes_ ? renderer.scenes_->retiredTextures() : 0;
+}
+
+std::size_t RendererAccess::worldScreens(const Renderer& renderer) {
+  return renderer.scenes_ ? renderer.scenes_->worldScreens() : 0;
 }
 
 }  // namespace wb::sdl3::detail

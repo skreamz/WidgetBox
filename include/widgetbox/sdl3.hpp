@@ -192,7 +192,8 @@ struct SceneFrame {
 ///   4. the windows' UI, with their effects and backdrop blurs.
 /// So the scene, the world screens in it and the blurs over it all show this frame.
 ///
-/// All three run on the thread that calls render(). What they may do with the renderer:
+/// `prepare` and `record` run on the thread that calls render(). What they may do with the
+/// renderer (`deviceLost` runs outside a frame: see there):
 ///   - setScene, setWorldScreen and removeWorldScreen, also for their own window. A removed or
 ///     replaced scene's callbacks are not called again, and are destroyed at the end of the frame
 ///     at the latest. A new scene or world screen starts in the next frame. In this one, a window
@@ -205,10 +206,12 @@ struct SceneFrame {
 ///     texture, with SDL_CreateGPUTexture too, may submit while the command buffer is open (see
 ///     "Frame order" at Renderer): do that in `prepare`.
 ///   - Context::destroyWindow, which waits for the end of Context::render().
-///   - Not: Context::update, paintWindow, prepareFrame or render, claimWindow, releaseWindow,
-///     setVsync, recreateDevice, registerShader, releaseShader, or destroying the renderer. A
-///     nested render() draws nothing, releaseWindow does nothing, and claimWindow, setVsync and
-///     recreateDevice fail; each sets SDL_GetError().
+///   - releaseWindow. From `record` the window stays claimed until the frame is submitted, so do not
+///     destroy its SDL window before render() has returned. (Context::destroyWindow sees to that.)
+///   - Not: Context::update, paintWindow, prepareFrame or render, claimWindow, setVsync,
+///     recreateDevice, registerShader, releaseShader, or destroying the renderer. A nested
+///     render() draws nothing, and claimWindow, setVsync and recreateDevice fail; each sets
+///     SDL_GetError().
 ///
 /// An exception from `prepare` leaves render() at once: nothing of the frame is drawn. After one
 /// from `record` the rest of the frame is still drawn and submitted, with the scene image as
@@ -228,6 +231,14 @@ struct Scene {
     /// or at least forget them; Renderer::device() is the old device. `prepare` then comes with the
     /// new one. An exception is logged and dropped. May be empty. Not called when the renderer is
     /// destroyed: the callbacks themselves are, while the device still exists.
+    ///
+    /// Windows may be opened and closed here. Context::destroyWindow does not wait (unless
+    /// recreateDevice was called from one of the Context's own handlers): the window, this scene's
+    /// too, is released and gone when it returns, and the re-creation goes on without it. A window
+    /// claimed here (claimWindow) and setVsync take effect on the new device. The scenes and world
+    /// screens may change as in `prepare`; a scene removed here before its own deviceLost ran gets
+    /// none. Still not: recreateDevice, which fails, render, which draws nothing, and destroying the
+    /// renderer.
     std::function<void()> deviceLost{};
 };
 
@@ -386,14 +397,15 @@ public:
 
     /// Owning mode: claims `window` for presentation under `id` (SDR, setVsync). False, with the SDL
     /// error kept, if claiming fails or in borrowing mode. In the failed state (see "Device
-    /// loss") it records the window and returns true. Claiming an id again replaces its window:
-    /// the old window is released first, so if the new claim fails the id is left unclaimed. The
-    /// id's scene stays.
+    /// loss") and from Scene::deviceLost it records the window and returns true. Claiming an id
+    /// again replaces its window: the old window is released first, so if the new claim fails the
+    /// id is left unclaimed. The id's scene stays.
     /// The window must stay alive until releaseWindow() or the renderer's destruction.
     bool claimWindow(WindowId id, SDL_Window* window);
     /// Releases the window claimed under `id` from the device; ignores unknown ids. Call before
     /// destroying the SDL window. The window's scene goes with it, also when it was not claimed.
-    /// From a Scene's callback it does nothing but SDL_SetError: the frame still uses the window.
+    /// From a Scene's `record` the scene goes at once, but the window stays claimed until the frame
+    /// is submitted: keep the SDL window until render() has returned.
     void releaseWindow(WindowId id);
     std::vector<WindowId> claimedWindows() const;
 
@@ -413,8 +425,8 @@ public:
     /// whenever its content changed or WorldScreen::invalidateRender asked, before any scene,
     /// also when none uses it, and again in the next frame after an effect of it failed. The
     /// renderer remembers the window's id only, until removeWorldScreen, or until a frame comes
-    /// without that window after one that had it (it was destroyed). So a screen may be made and
-    /// set while a frame is painted: it is drawn from the next one on. The screen's window must
+    /// without that window (it was destroyed). A screen may be made and set while a frame is
+    /// painted: that frame does not count, and the next one draws it. The screen's window must
     /// exist. The screen may be destroyed at any time. Setting it again changes nothing. In
     /// borrowing mode it fails with SDL_SetError.
     void setWorldScreen(WorldScreen& screen);
@@ -565,6 +577,7 @@ private:
     /// This frame's targets (borrowing: setTarget; owning: the acquired swapchain textures),
     /// cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
+    std::vector<WindowId> releases_;           ///< releaseWindow calls of this frame's `record`s
     std::map<WindowId, SDL_Window*> windows_;  ///< owning mode
     bool vsync_ = true;                        ///< what setVsync asked for
     /// How each window claimed on the current device presents.

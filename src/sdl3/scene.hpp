@@ -45,7 +45,7 @@ public:
   void setWorldScreen(WindowId window) { worlds_.try_emplace(window); }
   void removeWorldScreen(WindowId window);
   bool isWorldScreen(WindowId window) const { return worlds_.contains(window); }
-  bool hasWorldScreens() const { return !worlds_.empty(); }
+  std::size_t worldScreens() const { return worlds_.size(); }
   SDL_GPUTexture* worldTexture(WindowId window) const;
 
   class FrameScope {
@@ -63,6 +63,9 @@ public:
   };
   // Within a FrameScope or loseDevice: a callback may be running.
   bool busy() const { return busy_; }
+  // Within loseDevice: outside a frame, with the old device idle. What is asked of the renderer
+  // there is for the next device.
+  bool losing() const { return losing_; }
 
   // Forgets the world screens whose window is no longer in the frames, and gives every world
   // screen, and every scene whose window `shows`, a texture of its frame's size. No command buffer
@@ -110,7 +113,9 @@ private:
     Image image;
     std::uint64_t hash = 0;  // FrameOutput::contentHash of this frame
     std::uint64_t drawnHash = 0;
-    bool seen = false;        // its window has been in a frame
+    // The frames that may still come without its window: one until the window has been in a frame,
+    // because a screen set while a frame is painted is in the next one's list.
+    int grace = 1;
     bool drawn = false;       // the texture holds drawnHash's content
     bool incomplete = false;  // but without an effect that failed
     bool inFrame = false;     // drawn by this frame, not submitted yet
@@ -134,6 +139,7 @@ private:
   std::vector<SDL_GPUTexture*> retired_;             // released at the end of the frame
   std::exception_ptr error_;
   bool busy_ = false;
+  bool losing_ = false;
   bool recording_ = false;
 };
 
