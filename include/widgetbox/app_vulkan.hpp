@@ -88,6 +88,9 @@ struct Unavailable : std::runtime_error {
 /// around it is then submitted in the background, for which the system may end the app. On Android SDL's
 /// pump stops inside the callback until the app is back, with the surfaces not let go of. Nor may a
 /// callback loop until App::suspended(): the event waits for the outer frame, so that never comes.
+/// An update or event handler that pumps SDL events is no better on Android: the GPU is idle, but the
+/// pump stops inside the handler until the app is back, and until then the surfaces are not let go of
+/// and the lifecycle handler has not had DidEnterBackground.
 ///
 /// A game draws its scene with Presenter::setScene, for the window ids of the App (also of a window
 /// that is not shown yet).

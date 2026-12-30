@@ -216,11 +216,17 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// to draw or quit.
 /// Such an event raised while the App is busy (inside its own processEvent, update, render or
 /// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND) and
-/// waits for the GPU before the watch returns (not inside a frame, see below), pushes the wake event and is applied at the end of that iterate() (or by the next one, when
-/// raised outside iterate()). One raised on another thread pauses the renderer the same way
-/// but does not wait for the GPU (phones raise theirs on the UI thread), pushes the wake event and is applied at the start of the next iterate(). Events apply in the
-/// order they were raised: one on the UI thread while the App is idle first applies every
-/// deferred one.
+/// waits for the GPU before the watch returns (not inside a frame, see below), pushes the wake event
+/// and is applied at the end of that iterate() (or by the next one, when raised outside iterate()).
+/// One raised on another thread pauses the renderer the same way but does not wait for the GPU
+/// (phones raise theirs on the UI thread), pushes the wake event and is applied at the start of the
+/// next iterate(). Events apply in the order they were raised: one on the UI thread while the App is
+/// idle first applies every deferred one.
+/// On Android, do not pump SDL events in an update handler, an event handler or any other callback of
+/// the App either. The GPU is idle then, but SDL's pump stops inside the handler until the app is
+/// back, and the rest of the event waits for the handler: until then the lifecycle handler has not
+/// had DidEnterBackground (state that it saves is lost when the system ends the process meanwhile),
+/// and on Vulkan the windows' surfaces are not let go of. (An iterate() in there applies it at once.)
 /// On phones, do not run the App's loop, or pump SDL events, from a scene's callback (prepare, record,
 /// deviceLost), to load something, say. A background event that comes in there finds the frame
 /// around it open:
