@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -67,6 +68,19 @@ struct OnVulkan {
       app.iterate(false);
     }
   }
+  // Lets the App go on by itself until the window has the picture, at most three seconds.
+  void untilShown(WindowId id) {
+    bool late = false;
+    const wb::TimerId guard = ctx.addTimer(3, [&] { late = true; });
+    while (!late && presenter->status(id) != Status::Presented) app.iterate(true);
+    ctx.cancelTimer(guard);
+  }
+  // Lets it run for so long, with nothing asked of it.
+  void still(double time) {
+    bool over = false;
+    ctx.addTimer(time, [&] { over = true; });
+    while (!over) app.iterate(true);
+  }
   wb::Window& open(const char* title, wb::Size size = {160, 120}) {
     wb::Window& w = ctx.createWindow({.title = title, .size = size, .detached = true});
     w.root().add<Fill>();
@@ -101,10 +115,6 @@ std::string unavailable(const AppRendererOptions& r = {}) {
 
 static_assert(std::is_base_of_v<std::runtime_error, Unavailable>);
 static_assert(std::is_aggregate_v<AppRendererOptions>);
-// The offscreen driver cannot minimise a window.
-static_assert(wb::vulkan::detail::getsFrames(SDL_WINDOW_VULKAN | SDL_WINDOW_OCCLUDED));
-static_assert(!wb::vulkan::detail::getsFrames(SDL_WINDOW_VULKAN | SDL_WINDOW_MINIMIZED));
-static_assert(!wb::vulkan::detail::getsFrames(SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN));
 
 TEST_CASE("an App on Vulkan draws") {
   needWindows();
@@ -577,28 +587,132 @@ TEST_CASE("a scene that throws, and one that runs the App's loop") {
   }
 }
 
-TEST_CASE("a still picture survives a swapchain or a surface that goes") {
+TEST_CASE("a still UI: a picture that a window did not get comes later, and then nothing more") {
   OnVulkan g;
   const WindowId tool = g.open("tool").id();
   g.step(3);
-  WindowId hit = g.main;
-  SUBCASE("the main window's") {}
-  SUBCASE("another's") { hit = tool; }
-  const auto once = [&] {
-    g.ctx.requestRedraw();
-    g.app.iterate(false);  // one request, one frame
-    CHECK_FALSE(g.ctx.needsRedraw());
-    CHECK(g.presenter->status(g.main) == Status::Presented);
-    CHECK(g.presenter->status(tool) == Status::Presented);
-    CHECK(g.inner().failures() == 0);
+  Presenter& p = *g.presenter;
+  struct Row {
+    const char* what;
+    int frames;  // with the first
+    std::function<void(WindowId)> spoil;
   };
-  SUBCASE("out of date at acquire") { PresenterAccess::injectOutOfDate(*g.presenter, 1, hit); }
-  SUBCASE("out of date at present") { PresenterAccess::injectPresentOutOfDate(*g.presenter, 1, hit); }
-  SUBCASE("surface lost at acquire") { PresenterAccess::injectAcquireSurfaceLost(*g.presenter, 1, hit); }
-  SUBCASE("surface lost at present") { PresenterAccess::injectPresentSurfaceLost(*g.presenter, 1, hit); }
-  SUBCASE("a failed present") { PresenterAccess::injectPresentOutOfMemory(*g.presenter, 1, hit); }
-  once();
-  once();
+  const std::vector<Row> rows{
+      {"no image in time", 2, [&](WindowId w) { PresenterAccess::injectAcquireTimeout(p, 1, w); }},
+      {"out of date at acquire", 2, [&](WindowId w) { PresenterAccess::injectOutOfDate(p, 1, w); }},
+      {"out of date at acquire, twice", 3, [&](WindowId w) { PresenterAccess::injectOutOfDate(p, 2, w); }},
+      {"out of date at present", 2, [&](WindowId w) { PresenterAccess::injectPresentOutOfDate(p, 1, w); }},
+      {"out of date at present, twice", 3, [&](WindowId w) { PresenterAccess::injectPresentOutOfDate(p, 2, w); }},
+      {"surface lost at acquire", 2, [&](WindowId w) { PresenterAccess::injectAcquireSurfaceLost(p, 1, w); }},
+      {"surface lost at acquire, twice", 3, [&](WindowId w) { PresenterAccess::injectAcquireSurfaceLost(p, 2, w); }},
+      {"surface lost at present, twice", 3, [&](WindowId w) { PresenterAccess::injectPresentSurfaceLost(p, 2, w); }},
+      {"the next surface is lost at once", 3,
+       [&](WindowId w) {
+         PresenterAccess::injectAcquireSurfaceLost(p, 1, w);
+         PresenterAccess::injectFormatsSurfaceLost(p, 1, w);
+       }},
+      {"a failed present", 2, [&](WindowId w) { PresenterAccess::injectPresentOutOfMemory(p, 1, w); }},
+      {"a failed present, twice", 3, [&](WindowId w) { PresenterAccess::injectPresentOutOfMemory(p, 2, w); }},
+  };
+  const auto check = [&](const Row& row, WindowId hit) {
+    CAPTURE(row.what);
+    CAPTURE((hit == tool));
+    int recorded = 0;
+    p.setScene(hit, {.record = [&](const SceneFrame&) { ++recorded; }});
+    row.spoil(hit);
+    const std::uint64_t want = g.app.frameCount() + static_cast<std::uint64_t>(row.frames);
+    g.ctx.requestRedraw();  // the only one
+    g.app.iterate(false);
+    CHECK(p.status(hit) != Status::Presented);
+    CHECK(recorded <= 1);
+    g.untilShown(hit);
+    CHECK(p.status(hit) == Status::Presented);
+    CHECK(g.app.frameCount() == want);
+    CHECK(g.inner().failures() == 0);
+    const std::uint64_t frames = g.app.frameCount();
+    g.still(0.3);
+    CHECK(g.app.frameCount() == frames);
+    p.setScene(hit, {});
+  };
+  SUBCASE("one of two windows") {
+    for (const Row& row : rows)
+      for (const WindowId hit : {g.main, tool}) {
+        check(row, hit);
+        CHECK(p.status(hit == tool ? g.main : tool) == Status::Presented);
+      }
+  }
+  SUBCASE("the only window on the screen") {
+    REQUIRE(SDL_HideWindow(g.sdl(tool)));
+    for (const Row& row : rows) check(row, g.main);
+  }
+}
+
+TEST_CASE("a window that keeps failing: the others at full speed, tries far apart, one line in the log") {
+  OnVulkan g;
+  const WindowId tool = g.open("tool").id();
+  g.step(3);
+  const SdlLog log;
+  int recorded = 0;
+  g.presenter->setScene(g.main, {.record = [&](const SceneFrame&) { ++recorded; }});
+  PresenterAccess::injectPresentOutOfMemory(*g.presenter, 1000000, tool);
+  const std::uint64_t presented = g.presenter->stats().framesPresented;
+  g.step(50);
+  CHECK(recorded == 50);
+  CHECK(g.presenter->stats().framesPresented == presented + 50);
+  CHECK(g.presenter->status(tool) == Status::Failed);
+  CHECK(g.inner().failures() == 0);
+  // One that has just missed its first is not held up by it. (A third is shown, or the frame would
+  // count as failed, for which the App asks for another by itself.)
+  const WindowId third = g.open("third").id();
+  g.step(3);
+  PresenterAccess::injectOutOfDate(*g.presenter, 1);
+  g.step();
+  REQUIRE(g.presenter->status(third) == Status::Presented);
+  REQUIRE(g.presenter->status(g.main) != Status::Presented);
+  const double start = seconds();
+  g.untilShown(g.main);
+  CHECK(seconds() - start < 0.15);
+  g.close(third);
+  g.step();
+  // The UI is still now.
+  std::uint64_t before = g.app.frameCount();
+  g.still(1.1);
+  const std::uint64_t tries = g.app.frameCount() - before;
+  CHECK(tries >= 3);
+  CHECK(tries <= 5);
+  // A new size starts over: a try at once, and the next ones soon.
+  REQUIRE(SDL_SetWindowSize(g.sdl(tool), 200, 150));
+  before = g.app.frameCount();
+  g.still(0.1);
+  CHECK(g.app.frameCount() - before >= 3);
+  // Hidden, it lacks nothing.
+  REQUIRE(SDL_HideWindow(g.sdl(tool)));
+  g.still(0.05);
+  before = g.app.frameCount();
+  g.still(0.6);
+  CHECK(g.app.frameCount() == before);
+  REQUIRE(SDL_ShowWindow(g.sdl(tool)));
+  g.still(0.1);
+  CHECK(g.app.frameCount() - before >= 3);
+  REQUIRE(log.lines.size() == 1);
+  CHECK_MESSAGE(log.lines[0].text.find("tool") != std::string::npos, log.lines[0].text);
+}
+
+TEST_CASE("the only window gets no image: one wait, then it is only asked") {
+  OnVulkan g;
+  g.app.setContinuous(true);
+  PresenterAccess::injectAcquireTimeout(*g.presenter, 6);
+  std::vector<std::uint64_t> asked;
+  for (int i = 0; i < 6; ++i) {
+    g.app.iterate(false);
+    asked.push_back(PresenterAccess::lastAcquireTimeout(*g.presenter));
+  }
+  CHECK(asked == std::vector<std::uint64_t>{250'000'000, 0, 0, 0, 0, 0});
+  const double start = seconds();
+  while (g.presenter->status(g.main) != Status::Presented && seconds() - start < 2) g.app.iterate(false);
+  CHECK(g.presenter->status(g.main) == Status::Presented);
+  g.app.iterate(false);
+  CHECK(PresenterAccess::lastAcquireTimeout(*g.presenter) == 250'000'000);  // as any other window again
 }
 
 TEST_CASE("failed frames") {
@@ -710,6 +824,28 @@ TEST_CASE("a lost device is made again at once") {
     CHECK(g.presenter->status(g.main) == Status::Presented);
     CHECK(g.presenter->status(tool) == Status::Presented);
   }
+  SUBCASE("a window whose surface is lost while the device is made, after failed frames") {
+    PresenterAccess::injectSubmitFailure(*g.presenter, 6);  // two for each frame
+    // Not before: a failed frame makes the swapchains anew too.
+    const auto loseSurface = [&] { PresenterAccess::injectFormatsSurfaceLost(*g.presenter, 1, tool); };
+    g.presenter->setScene(g.main, {.record = [](const SceneFrame&) {}, .deviceLost = loseSurface});
+    g.step(3);
+    CHECK(resets == 1);
+    CHECK(g.presenter->status(g.main) == Status::Skipped);  // no frame yet, not Failed as before
+    CHECK(g.presenter->status(tool) == Status::SurfaceLost);
+    g.untilShown(tool);
+    CHECK(g.presenter->status(tool) == Status::Presented);
+  }
+  SUBCASE("a window whose surface is lost while the device is not made") {
+    PresenterAccess::injectImagesFailure(*g.presenter, 1);
+    PresenterAccess::injectFormatsSurfaceLost(*g.presenter, 1, tool);
+    lose();
+    CHECK(resets == 0);
+    g.untilShown(tool);
+    CHECK(resets == 1);
+    CHECK(g.presenter->status(tool) == Status::Presented);
+    CHECK(g.presenter->status(g.main) == Status::Presented);
+  }
   SUBCASE("a window opened in Scene::deviceLost") {
     WindowId late{};
     const auto openOne = [&] { late = g.open("late").id(); };
@@ -800,10 +936,13 @@ TEST_CASE("Vulkan's messages go to SDL's log by default") {
   data.pMessage = "50% wrong";
   submit(instance, VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT, VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
          &data);
-  REQUIRE(log.lines.size() == 1);
-  CHECK(log.lines[0].category == SDL_LOG_CATEGORY_GPU);
+  submit(instance, VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT, VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
+         &data);
+  REQUIRE(log.lines.size() == 2);
+  CHECK(log.lines[0].category == SDL_LOG_CATEGORY_APPLICATION);
   CHECK(log.lines[0].priority == SDL_LOG_PRIORITY_ERROR);
   CHECK(log.lines[0].text == "50% wrong");
+  CHECK(log.lines[1].priority == SDL_LOG_PRIORITY_WARN);
 }
 
 TEST_CASE("a steady frame allocates nothing") {

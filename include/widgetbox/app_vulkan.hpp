@@ -33,7 +33,9 @@ struct AppRendererOptions {
     bool preRotate = true;
     /// Gets each warning and error of Vulkan's debug messenger, from any thread
     /// (DeviceCreateInfo::onMessage). Empty: SDL's log, as a warning or an error of
-    /// SDL_LOG_CATEGORY_GPU.
+    /// SDL_LOG_CATEGORY_APPLICATION. The driver calls it, through C: it must not throw. It is also called
+    /// while App's constructor and destructor run, so what it uses must exist before the App and
+    /// outlive it.
     std::function<void(MessageSeverity, std::string_view)> onMessage{};
 };
 
@@ -66,7 +68,11 @@ struct Unavailable : std::runtime_error {
 /// window's surface offers nothing else. AppOptions::gpuDebug is for SDL's renderer only: use
 /// AppRendererOptions::validation.
 ///
-/// A window that is hidden or minimised is not presented, so the loop never waits for it.
+/// A window that is hidden, minimised or occluded is not presented, so the loop never waits for it.
+/// A window on the screen that did not get a frame (its swapchain, its surface or an image was
+/// missing) gets the next one, which the App asks for by itself, also while the UI is still. While it
+/// goes on without, the App tries again less and less often, down to four times a second, and the
+/// other windows keep their speed. SDL's log gets one warning when a window starts to fail.
 ///
 /// A game draws its scene with Presenter::setScene, for the window ids of the App (also of a window
 /// that is not shown yet).

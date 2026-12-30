@@ -32,6 +32,8 @@ struct FakeAppRendererState {
   std::string throwIn;           // the function that throws its own name, while set
   std::optional<bool> vsyncInUse;  // instead of what was asked for
   bool reaches = true;           // present
+  int missNext = 0;              // a window on the screen does not get so many of the next frames
+  std::uint32_t missed = 0;      // so many it did not get in a row (missedFrames)
   std::uint32_t failures = 0;
   bool submitted = true;
   int failRecreates = 0;  // so many attempts fail, and leave it without a device
@@ -64,7 +66,7 @@ private:
   std::vector<std::string> calls_;
 };
 
-// An AppRenderer without a device. It logs its calls; paused(), vsync(), failures(), frameSubmitted(),
+// An AppRenderer without a device. It logs its calls; paused(), vsync(), missedFrames(), failures(), frameSubmitted(),
 // kind() and backend(), which only ask, are left out of the log.
 class FakeAppRenderer final : public wb::detail::AppRenderer {
 public:
@@ -116,6 +118,8 @@ public:
       ~Depth() { --n; }
     } const inside(presenting_);
     owner("present");
+    if (presenting_ == 1) state_.missed = state_.missNext > 0 ? state_.missed + 1 : 0;
+    if (presenting_ == 1 && state_.missNext > 0) --state_.missNext;
     return presenting_ == 1 && state_.reaches;
   }
   void setVsync(bool on) override {
@@ -133,6 +137,10 @@ public:
     owner("background");
   }
   void enterForeground() override { owner("foreground"); }
+  std::uint32_t missedFrames() override {
+    CHECK(SDL_GetCurrentThreadID() == owner_);
+    return presenting_ > 0 || state_.paused ? 0 : state_.missed;
+  }
   std::uint32_t failures() override { return state_.failures; }
   bool frameSubmitted() override { return state_.submitted; }
   bool recreate() override {

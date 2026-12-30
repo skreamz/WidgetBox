@@ -34,13 +34,6 @@ class Loader {
   PFN_vkGetInstanceProcAddr proc_ = nullptr;
 };
 
-// Whether a window with these flags gets frames: not a hidden or minimised one, whose swapchain may
-// have no image to give for as long as that lasts. (An occluded one does: some drivers go on giving
-// images, and the Presenter waits for one that does not only once.)
-constexpr bool getsFrames(SDL_WindowFlags flags) {
-  return (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_MINIMIZED)) == 0;
-}
-
 class VulkanAppRenderer final : public wb::detail::AppRenderer {
  public:
   // Loads the loader and makes the instance: throws Unavailable when there is none, or no device.
@@ -69,13 +62,19 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
   // A desktop window keeps its native window, and so its surface, for life: SDL makes another only when
   // the window's flags do not fit its renderer, which windowFlags sees to.
   void enterForeground() override {}
+  std::uint32_t missedFrames() override;
   std::uint32_t failures() override;
   bool frameSubmitted() override { return submitted_; }
   bool recreate() override;
   std::string error() override { return error_; }
 
  private:
-  // What the Context draws with: the Renderer, without the windows that get no frames.
+  // What the Context draws with: the Renderer, without the windows that are not on the screen
+  // (countsAsVisible). Their swapchains may have no image to give for as long as that lasts. The end
+  // of an occlusion is an SDL_EVENT_WINDOW_EXPOSED on every system, which asks for a redraw; and one
+  // that missed a frame meanwhile says so (missedFrames).
+  // A window that shows and yet gets no image is waited for once, a quarter of a second, and then
+  // only asked until it has one: the App paces itself.
   class Backend final : public RendererBackend {
    public:
     explicit Backend(VulkanAppRenderer& owner) : owner_(owner) {}
@@ -97,16 +96,25 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
     VkSurfaceKHR surface = VK_NULL_HANDLE;  // null once lost, until the next frame makes another
     VkExtent2D extent{};                    // what the Presenter was told
     bool waiting = false;                   // the Presenter does not have it yet: there was no device
+    bool stale = false;                     // it did not get the last frame
+    std::uint32_t missed = 0;               // so many in a row, while it was on the screen
+    bool failing = false;                   // the log has it, since its last frame
   };
 
   Claimed* find(WindowId id);
+  static bool onScreen(const Claimed& w);
   VkSurfaceKHR makeSurface(SDL_Window* window) const;
   bool deviceGone() const;
   // What the last present did.
   struct Outcome {
-    bool reached = false, failed = false, stale = false;
+    bool reached = false, failed = false;
   };
-  Outcome settle();
+  // Notes for each window whether it got the frame. `presented` is false for a frame that none of the
+  // Presenter's windows was in.
+  Outcome settle(bool presented);
+  void noteFrame(Claimed& w, Presenter::Status status);
+  // Destroys the window's surface if the Presenter has let go of it: the next frame makes another.
+  void dropLostSurface(Claimed& w);
   // Before a frame: the windows' sizes, and a surface or a swapchain for those without.
   void refreshWindows();
   void repair(Claimed& w);

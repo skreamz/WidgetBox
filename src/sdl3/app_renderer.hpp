@@ -92,6 +92,16 @@ public:
   // counts as failures().
   virtual void enterForeground() = 0;
 
+  // How many frames in a row a window on the screen did not get, so that it still shows an older
+  // picture (or nothing): of the window with the fewest where there are several, 0 when each has the
+  // last frame. A hidden, minimised or occluded window, one without an area, a paused renderer, a
+  // lost device and a call from inside render() or present() count as 0; a window that missed frames
+  // only while it was off the screen counts as 1 once it is back. A new size starts a window's count
+  // again. The App asks before each wait and each frame. While it is not 0 the App asks for frames by
+  // itself, at once after the first and then further and further apart (FramePacer::retryDelay): the
+  // UI may be still, and nothing else would bring the picture.
+  virtual std::uint32_t missedFrames() = 0;
+
   // Device loss (stepDeviceLoss): asked at the end of each App::iterate() that nothing left with an
   // exception, unless suspended or paused.
   // The consecutive failed frames; 0 after a frame was submitted and after recreate. One that knows

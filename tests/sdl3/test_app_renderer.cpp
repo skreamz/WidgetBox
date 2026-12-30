@@ -174,6 +174,94 @@ TEST_CASE("the App's renderer: a frame that reaches no window holds the next one
   CHECK(seconds() - start >= 0.12);  // 10 x 16 ms, less what the steps themselves took
 }
 
+TEST_CASE("the App's renderer: a window that did not get the picture gets another frame") {
+  Drawn d;
+  // Lets the App go on by itself for so long on its own clock, waiting as in run(). Returns the
+  // frames, and when each came.
+  std::vector<double> at;
+  const auto frames = [&](double time) {
+    at.clear();
+    bool over = false;
+    d.ctx.addTimer(time, [&] { over = true; });
+    const double start = seconds();
+    int iterates = 0;
+    while (!over) {
+      const int before = d.fake.renders;
+      d.app.iterate(true);
+      if (d.fake.renders != before) at.push_back(seconds() - start);
+      ++iterates;
+    }
+    CHECK(iterates <= static_cast<int>(at.size()) * 2 + 3);  // it sleeps between them
+    return at.size();
+  };
+  d.ctx.requestRedraw();  // the only one
+  SUBCASE("one frame missed") {
+    d.fake.missNext = 1;
+    CHECK(frames(0.5) == 2);
+  }
+  SUBCASE("three, with other windows shown") {
+    d.fake.missNext = 3;
+    CHECK(frames(0.5) == 4);
+  }
+  SUBCASE("three, and no window shown") {
+    d.fake.missNext = 3;
+    d.fake.reaches = false;
+    CHECK(frames(0.5) == 4);
+    CHECK(at.back() >= 0.05);  // 16 ms after the first, which nothing else holds back, then 16 and 32
+  }
+  SUBCASE("for good") {
+    d.fake.missNext = 1000000;
+    CHECK(frames(1.5) <= 12);  // at 0, 0, 16, 48, 112, 240 ms, then every quarter of a second
+    REQUIRE(at.size() >= 7);
+    CHECK(at.back() - at[at.size() - 2] >= 0.24);
+    // A picture ends it.
+    d.fake.missNext = 0;
+    CHECK(frames(0.6) == 1);
+    // And the next time starts over.
+    d.fake.missNext = 2;
+    d.ctx.requestRedraw();
+    CHECK(frames(0.2) == 3);
+  }
+  SUBCASE("other frames meanwhile come as asked for") {
+    d.fake.missNext = 1000000;
+    frames(0.6);
+    const int before = d.fake.renders;
+    for (int i = 0; i < 20; ++i) {
+      d.ctx.requestRedraw();
+      d.app.iterate(false);
+    }
+    CHECK(d.fake.renders == before + 20);
+  }
+  SUBCASE("a host that never blocks") {
+    d.fake.missNext = 3;
+    const int before = d.fake.renders;
+    d.app.iterate(false);
+    d.app.iterate(false);
+    CHECK(d.fake.renders == before + 2);
+    const double start = seconds();
+    while (d.fake.missed > 0 && seconds() - start < 2) d.app.iterate(false);
+    CHECK(d.fake.renders == before + 4);
+  }
+  SUBCASE("not while the app has suspended the Context") {
+    d.fake.missNext = 1000000;
+    d.app.iterate(false);
+    d.ctx.suspend();
+    d.fake.take();
+    CHECK(frames(0.2) == 0);
+    CHECK(d.fake.take() == Calls{});  // nothing presented either
+    d.ctx.resume();
+    CHECK(frames(0.1) >= 2);
+  }
+  SUBCASE("not in the background") {
+    d.fake.missNext = 1000000;
+    d.app.iterate(false);
+    sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(frames(0.4) == 0);
+    sendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    CHECK(frames(0.1) >= 2);
+  }
+}
+
 TEST_CASE("the App's renderer: an exception from render or present leaves iterate") {
   Drawn d;
   const std::uint64_t frames = d.app.frameCount();

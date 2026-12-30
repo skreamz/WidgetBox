@@ -310,6 +310,7 @@ struct App::Impl {
   // Whether the screen saver was allowed on a video subsystem that was up before the App, which
   // gets it back; nullopt when the App brought video up.
   std::optional<bool> hostScreenSaver;
+  double lastPresent = 0;  // when the last AppRenderer::present was over (nowSeconds())
   std::uint32_t lastFrameFailures = 0;
   std::optional<double> deviceLossRetryAt;
   // App::loadTheme's files. Cleared right before the Context: each cancels its poll timer and
@@ -916,7 +917,8 @@ struct App::Impl {
     if (drawsContinuously()) ctx->requestRedraw();
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
       const double now = nowSeconds();
-      const std::optional<double> next = detail::capWait(ctx->timeUntilNextTimer(), deviceLossRetryAt, now);
+      std::optional<double> next = detail::capWait(ctx->timeUntilNextTimer(), deviceLossRetryAt, now);
+      next = detail::capWait(next, retryMissed(now), now);
       int timeout = updateOwed ? 0 : pacer.waitMs(ctx->needsRedraw(), anyWindowVisible(), next, now);
       if (timeout >= 0) timeout = std::max(timeout, pacer.retryMs(now));
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
@@ -971,6 +973,18 @@ struct App::Impl {
     return !quitRequested;
   }
 
+  // For a window on the screen that did not get the last frame (AppRenderer::missedFrames): asks for
+  // another once it is due, else returns when that is.
+  std::optional<double> retryMissed(double now) {
+    if (!renderer || ctx->suspended()) return std::nullopt;
+    const std::uint32_t missed = renderer->missedFrames();
+    if (missed == 0) return std::nullopt;
+    const double due = lastPresent + detail::FramePacer::retryDelay(missed);
+    if (now < due) return due;
+    ctx->requestRedraw();
+    return std::nullopt;
+  }
+
   // Every iterate, not only after a render: a failed re-creation is retried while the UI idles.
   // After applyPending, so a background raised during this iterate is seen first.
   void stepDeviceLoss() {
@@ -999,8 +1013,10 @@ struct App::Impl {
       if (!renderer->present()) pacer.onMissed(now);
     } catch (...) {
       pacer.onMissed(now);
+      lastPresent = nowSeconds();
       throw;
     }
+    lastPresent = nowSeconds();
   }
 
   // Loop steps 4-5 (see app.hpp), shared by iterate and the live-resize watch. forceRedraw
@@ -1039,6 +1055,7 @@ struct App::Impl {
     }
     // Not due yet under the frame limit: the request stays, and the loop's wait ends when it is.
     const double nowS = static_cast<double>(now) / 1e9;
+    retryMissed(nowS);
     if (ctx->needsRedraw() && (forceRedraw || pacer.due(nowS))) {
       pacer.onFrame(nowS);
       try {

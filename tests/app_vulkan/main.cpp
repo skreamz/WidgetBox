@@ -20,7 +20,7 @@ namespace {
 
 std::mutex g_mutex;
 std::vector<std::string> g_messages;
-bool g_failed = false;         // a case left a message
+bool g_failed = false;         // a case failed or left a message
 std::string g_noWindows;       // why no device presents to a window, or empty
 
 bool envSet(const char* name) {
@@ -28,7 +28,22 @@ bool envSet(const char* name) {
   return value && *value;
 }
 
+// Prints the messages nobody took: a failure.
+void reportMessages() {
+  for (const std::string& m : wb::vulkan::test::takeMessages()) {
+    std::fprintf(stderr, "Vulkan validation:\n%s\n", m.c_str());
+    g_failed = true;
+  }
+}
+
 [[noreturn]] void exitSkipped(const std::string& why) {
+  // The process ends here for the cases before too: a failure among them is not skipped.
+  reportMessages();
+  if (g_failed) {
+    std::fprintf(stderr, "failing (an earlier case failed), not skipping: %s\n", why.c_str());
+    std::fflush(stderr);
+    std::exit(1);
+  }
   const bool required = envSet("WB_REQUIRE_GPU");
   std::fprintf(stderr, "%s: %s\n", required ? "failing (WB_REQUIRE_GPU is set)" : "skipping", why.c_str());
   std::fflush(stderr);
@@ -77,11 +92,9 @@ struct Gate final : doctest::IReporter {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
   }
 
-  void test_case_end(const doctest::CurrentTestCaseStats&) override {
-    for (const std::string& m : wb::vulkan::test::takeMessages()) {
-      std::fprintf(stderr, "Vulkan validation:\n%s\n", m.c_str());
-      g_failed = true;
-    }
+  void test_case_end(const doctest::CurrentTestCaseStats& st) override {
+    if (!st.testCaseSuccess) g_failed = true;
+    reportMessages();
   }
 
   void report_query(const doctest::QueryData&) override {}
@@ -91,7 +104,9 @@ struct Gate final : doctest::IReporter {
   void test_case_exception(const doctest::TestCaseException&) override {}
   void subcase_start(const doctest::SubcaseSignature&) override {}
   void subcase_end() override {}
-  void log_assert(const doctest::AssertData&) override {}
+  void log_assert(const doctest::AssertData& a) override {
+    if (a.m_failed && (a.m_at & doctest::assertType::is_warn) == 0) g_failed = true;
+  }
   void log_message(const doctest::MessageData&) override {}
   void test_case_skipped(const doctest::TestCaseData&) override {}
 };

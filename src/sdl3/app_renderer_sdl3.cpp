@@ -43,6 +43,7 @@ public:
   bool paused() const override { return renderer_->paused(); }
   void enterBackground() override { renderer_->waitIdle(); }
   void enterForeground() override {}  // a new surface is claimed at the next frame (reclaimMovedSurfaces)
+  std::uint32_t missedFrames() override { return 0; }  // it does not tell which window went without
   std::uint32_t failures() override { return renderer_->consecutiveFrameFailures(); }
   bool frameSubmitted() override { return renderer_->submittedFrames() > 0; }
   bool recreate() override { return renderer_->recreateDevice(); }

@@ -136,6 +136,7 @@ struct Presenter::Impl {
 
   std::atomic<bool> paused{false};
   bool lost = false;
+  bool waitForOnly = true;  // the only window to show is waited for in every frame (neverWaitAgain)
   std::uint32_t injectedSubmitFailures = 0;  // PresenterAccess
   Stats stats{};
 
@@ -982,7 +983,7 @@ Presenter::Status Presenter::Impl::presentFrame(Frame& frame) {
   // after frame, so it is only asked, without a wait, until it has one again.
   bool waited = false;
   for (PresentedWindow* w : showing) {
-    const bool wait = !waited && (!w->stuck || showing.size() == 1);
+    const bool wait = !waited && (!w->stuck || (waitForOnly && showing.size() == 1));
     acquire(*w, slotIndex, wait ? kAcquireTimeoutNs : 0);
     if (w->acquireResult == VK_ERROR_DEVICE_LOST) return frameLost();
     if (w->timedOut()) {
@@ -1249,6 +1250,7 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
   // none rebuilt it is the device's failure, not a window's.
   bool anyBuilt = false;
   bool anyFailed = false;
+  for (const auto& w : p.windows) w->status = Status::Skipped;  // none has a frame of this device
   for (const auto& w : p.windows) {
     ok = ok && p.createAcquireSemaphores(*w, error);
     if (!ok) break;
@@ -1262,7 +1264,7 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
         break;
       case Impl::Refresh::DeviceLost: ok = false; break;
       case Impl::Refresh::SurfaceLost:
-        p.surfaceGone(*w);  // the device is fine: present skips it until setSurface
+        w->status = p.surfaceGone(*w);  // the device is fine: present skips it until setSurface
         break;
     }
   }
@@ -1393,6 +1395,13 @@ VkPresentModeKHR PresenterAccess::presentMode(const Presenter& presenter, Window
 }
 
 const PresenterCreateInfo& PresenterAccess::info(const Presenter& presenter) { return presenter.impl_->info; }
+
+bool PresenterAccess::hasSurface(const Presenter& presenter, WindowId window) {
+  const PresentedWindow* w = presenter.impl_->find(window);
+  return w && w->surface;
+}
+
+void PresenterAccess::neverWaitAgain(Presenter& presenter) { presenter.impl_->waitForOnly = false; }
 
 std::size_t PresenterAccess::worldScreens(const Presenter& presenter) {
   return presenter.impl_->scenes.worldScreens();

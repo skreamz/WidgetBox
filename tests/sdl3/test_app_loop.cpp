@@ -396,6 +396,16 @@ TEST_CASE("frame pacing: after a frame that reached no window the next waits 16 
   CHECK(about(p.waitMs(true, true, std::nullopt, 20), 16));
 }
 
+TEST_CASE("frame pacing: tries for a window that goes without a picture come further and further apart") {
+  CHECK(FramePacer::retryDelay(0) == 0);
+  CHECK(FramePacer::retryDelay(1) == 0);  // the first at once
+  CHECK(FramePacer::retryDelay(2) == doctest::Approx(0.016));
+  CHECK(FramePacer::retryDelay(3) == doctest::Approx(0.032));
+  CHECK(FramePacer::retryDelay(5) == doctest::Approx(0.128));
+  CHECK(FramePacer::retryDelay(6) == 0.25);
+  CHECK(FramePacer::retryDelay(0xFFFFFFFFu) == 0.25);
+}
+
 TEST_CASE("frame pacing: only a second failed step in a row waits") {
   FramePacer p;
   const auto about = [](int ms, int want) { return ms == want || ms == want + 1; };

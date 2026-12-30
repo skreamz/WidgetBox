@@ -21,8 +21,9 @@ char vulkanKind = 0;  // not const: a linker may fold equal constants
 
 [[noreturn]] void throwUnavailable(const std::string& why) { throw Unavailable("wb::App on Vulkan: " + why); }
 
+// The App's category: SDL shows no warning of SDL_LOG_CATEGORY_GPU unless it is told to.
 void logMessage(MessageSeverity severity, std::string_view text) {
-  SDL_LogMessage(SDL_LOG_CATEGORY_GPU,
+  SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION,
                  severity == MessageSeverity::Error ? SDL_LOG_PRIORITY_ERROR : SDL_LOG_PRIORITY_WARN, "%.*s",
                  static_cast<int>(text.size()), text.data());
 }
@@ -71,7 +72,8 @@ VulkanAppRenderer::VulkanAppRenderer(AppRendererOptions options) : options_(std:
   device_ = DeviceAccess::begin(createInfo_, why);
   if (!device_) throwUnavailable(why);
   if (options_.validation && !device_->validationActive())
-    SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "wb::App on Vulkan: the validation layer is not installed; running without it");
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "wb::App on Vulkan: the validation layer is not installed; running without it");
 }
 
 VulkanAppRenderer::~VulkanAppRenderer() {
@@ -123,6 +125,7 @@ void VulkanAppRenderer::open(WindowId main, SDL_Window* window, bool vsync) {
   info.preRotate = options_.preRotate;
   presenter_ = Presenter::create(*device_, *renderer_, info, &why);
   if (!presenter_) throwUnavailable(why);
+  PresenterAccess::neverWaitAgain(*presenter_);
 }
 
 void VulkanAppRenderer::claimWindow(WindowId id, SDL_Window* window) {
@@ -154,8 +157,18 @@ void VulkanAppRenderer::repair(Claimed& w) {
   if (!w.waiting && w.surface) return;
   if (!w.surface) w.surface = makeSurface(w.window);
   if (!w.surface) return;  // tried again with the next frame
-  if (w.waiting) w.waiting = !presenter_->addWindow({.surface = w.surface, .window = w.id, .extent = w.extent});
-  else static_cast<void>(presenter_->setSurface(w.id, w.surface));  // present tries a swapchain that failed again
+  if (w.waiting) {
+    w.waiting = !presenter_->addWindow({.surface = w.surface, .window = w.id, .extent = w.extent});
+    if (w.waiting) device_->destroySurface(std::exchange(w.surface, VK_NULL_HANDLE));  // it may be the surface
+  } else {
+    // Failed: present tries the swapchain again, or settle finds the surface lost.
+    static_cast<void>(presenter_->setSurface(w.id, w.surface));
+  }
+}
+
+void VulkanAppRenderer::dropLostSurface(Claimed& w) {
+  if (!w.waiting && w.surface && !PresenterAccess::hasSurface(*presenter_, w.id))
+    device_->destroySurface(std::exchange(w.surface, VK_NULL_HANDLE));
 }
 
 void VulkanAppRenderer::refreshWindows() {
@@ -163,31 +176,65 @@ void VulkanAppRenderer::refreshWindows() {
     // Where the surface leaves its size to the app (Wayland), and also elsewhere: it is checked again.
     if (const VkExtent2D now = pixelSize(w.window); !sameExtent(now, w.extent)) {
       w.extent = now;
+      w.missed = 0;
       presenter_->resize(w.id, now);
     }
     repair(w);
   }
 }
 
-VulkanAppRenderer::Outcome VulkanAppRenderer::settle() {
+// Whether the window is on the screen, with an area to draw in.
+bool VulkanAppRenderer::onScreen(const Claimed& w) {
+  return w.extent.width > 0 && w.extent.height > 0 && wb::detail::countsAsVisible(SDL_GetWindowFlags(w.window));
+}
+
+void VulkanAppRenderer::noteFrame(Claimed& w, Presenter::Status status) {
+  if (status == Presenter::Status::Presented) {
+    w.stale = w.failing = false;
+    w.missed = 0;
+    return;
+  }
+  w.stale = true;
+  if (!onScreen(w)) {
+    w.missed = 0;
+    return;
+  }
+  ++w.missed;
+  // One frame that a swapchain or a surface went with is nothing unusual, nor is a missing image.
+  constexpr std::uint32_t kFrames = 3;
+  const bool broken = !w.surface || w.waiting || status == Presenter::Status::OutOfDate;
+  if (w.failing || !(status == Presenter::Status::Failed || (broken && w.missed >= kFrames))) return;
+  w.failing = true;
+  SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+              "wb::App on Vulkan: the window \"%s\" cannot be drawn; the App keeps trying",
+              SDL_GetWindowTitle(w.window));
+}
+
+VulkanAppRenderer::Outcome VulkanAppRenderer::settle(bool presented) {
   Outcome o;
   for (Claimed& w : windows_) {
-    if (w.waiting) continue;
-    switch (presenter_->status(w.id)) {
-      case Presenter::Status::Presented: o.reached = true; break;
-      case Presenter::Status::Skipped: break;
-      case Presenter::Status::OutOfDate: o.stale = true; break;
-      case Presenter::Status::SurfaceLost:
-        // The Presenter has let go of it.
-        device_->destroySurface(std::exchange(w.surface, VK_NULL_HANDLE));
-        o.stale = true;
-        break;
-      case Presenter::Status::Failed: o.failed = true; break;
-      case Presenter::Status::DeviceLost: break;  // deviceGone
-    }
+    const Presenter::Status status =
+        presented && !w.waiting ? presenter_->status(w.id) : Presenter::Status::Skipped;
+    if (status == Presenter::Status::Presented) o.reached = true;
+    if (status == Presenter::Status::Failed) o.failed = true;
+    dropLostSurface(w);
+    noteFrame(w, status);
   }
   if (o.reached) submitted_ = true;
   return o;
+}
+
+std::uint32_t VulkanAppRenderer::missedFrames() {
+  if (presenting_ || rendering_ || presenter_->paused() || deviceGone()) return 0;
+  std::uint32_t fewest = 0;
+  for (Claimed& w : windows_) {
+    if (!onScreen(w)) w.missed = 0;  // it starts over when it comes back
+    else if (w.stale) {
+      const std::uint32_t missed = std::max<std::uint32_t>(w.missed, 1);
+      if (fewest == 0 || missed < fewest) fewest = missed;
+    }
+  }
+  return fewest;
 }
 
 bool VulkanAppRenderer::hasShownWindow(const Frame& frame) const {
@@ -201,24 +248,15 @@ bool VulkanAppRenderer::present() {
   const Inside inside(presenting_);
   Frame frame = renderer_->takeFrame();
   refreshWindows();
+  if (frame.empty()) return false;
   // The Presenter would clear a window that is its only one and not in the frame: a hidden one, here.
-  if (frame.empty() || !hasShownWindow(frame)) return false;
+  if (!hasShownWindow(frame)) return settle(false).reached;
   Outcome o;
   try {
     presenter_->present(frame);
-    o = settle();
-    // The UI may not draw again for long, so a window whose swapchain or surface went gets the same
-    // frame once more, and so does one that failed while others were shown. (One that failed alone
-    // counts, and the App asks for a frame then.)
-    if (!deviceGone() && (o.stale || (o.failed && o.reached))) {
-      refreshWindows();
-      const bool reached = o.reached;
-      presenter_->present(frame);
-      o = settle();
-      o.reached = o.reached || reached;
-    }
+    o = settle(true);
   } catch (...) {  // from a scene's callback: what the frame did besides counts all the same
-    if (settle().reached) failed_ = 0;
+    if (settle(true).reached) failed_ = 0;
     throw;
   }
   if (o.reached) {
@@ -263,12 +301,8 @@ bool VulkanAppRenderer::recreate() {
   submitted_ = false;
   failed_ = 0;
   for (Claimed& w : windows_) {
-    // The Presenter forgets a surface that was lost meanwhile, and does not say so.
-    if (!w.waiting && w.extent.width > 0 && !presenter_->target(w.id) &&
-        presenter_->status(w.id) != Presenter::Status::Failed) {
-      presenter_->surfaceLost(w.id);
-      device_->destroySurface(std::exchange(w.surface, VK_NULL_HANDLE));
-    }
+    w.missed = 0;
+    dropLostSurface(w);
     repair(w);
   }
   return true;
@@ -293,7 +327,7 @@ void VulkanAppRenderer::Backend::render(std::span<const FrameOutput> outputs) {
   for (const FrameOutput& o : outputs) {
     // One that is not claimed is a world screen's: always drawn.
     const Claimed* w = owner_.find(o.window);
-    if (!w || getsFrames(SDL_GetWindowFlags(w->window))) shown_.push_back(o);
+    if (!w || wb::detail::countsAsVisible(SDL_GetWindowFlags(w->window))) shown_.push_back(o);
   }
   owner_.renderer_->render(shown_);
   shown_.clear();

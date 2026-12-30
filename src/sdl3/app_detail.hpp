@@ -264,6 +264,16 @@ public:
   // After onFrame: the frame of `now` reached no window (minimised without telling, no swapchain
   // image, a failed frame). Only waitMs heeds it: an event that ends the wait may draw.
   void onMissed(double now) { missed_ = now; }
+  // How long after a frame the next try comes for a window that has missed `missed` frames in a row
+  // (AppRenderer::missedFrames): at once after the first, then doubling up to a quarter of a second,
+  // so one that never works costs a still UI four frames a second.
+  static constexpr double kLongestRetry = 0.25;
+  static double retryDelay(std::uint32_t missed) {
+    if (missed < 2) return 0;
+    double delay = kMissedWait;
+    for (std::uint32_t i = 2; i < missed && delay < kLongestRetry; ++i) delay *= 2;
+    return std::min(delay, kLongestRetry);
+  }
   // The step of `now` threw before the Context's update was done: the next one makes up for it at
   // once, but when that throws too, the one after waits kMissedWait, or the loop would spin for as
   // long as a caller catches and goes on.

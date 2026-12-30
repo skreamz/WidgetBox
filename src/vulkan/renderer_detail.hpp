@@ -665,6 +665,12 @@ struct PresenterAccess {
   static VkPresentModeKHR presentMode(const Presenter& presenter, Window window = std::nullopt);
   // The options it was created with, and vsync as it is asked for now.
   static const PresenterCreateInfo& info(const Presenter& presenter);
+  // Whether the window has a surface: not since it was lost, whoever noticed. False for a window it
+  // does not have.
+  static bool hasSurface(const Presenter& presenter, WindowId window);
+  // From now on a window that got no image in time is only asked, also when it is the only one to
+  // show: for a host that waits by itself after a present that returned Skipped.
+  static void neverWaitAgain(Presenter& presenter);
   // How many world screens the presenter keeps, with a texture or without.
   static std::size_t worldScreens(const Presenter& presenter);
   // The image of worldTexture's view (its usage includes TRANSFER_SRC), or null.
