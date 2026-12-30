@@ -766,6 +766,11 @@ public:
     /// processEvent call, for any event, applies the recorded state first. While
     /// manageLifecycle() is false both ignore the lifecycle events (processEvent returns false).
     bool processEvent(Context& ctx, const SDL_Event& e);
+    /// For an input event that the host keeps for itself instead of giving it to processEvent (a
+    /// key, press or stick the game takes): the UI does not get it, but the input family still
+    /// follows it (Context::queueKeptInput). wb::App calls it for what its event filter keeps. Any
+    /// event that translateEvent does not map does nothing. Give every release to processEvent.
+    void noteKeptInput(Context& ctx, const SDL_Event& e);
 
     /// Whether the Platform applies DID_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND (see
     /// processEvent). Default true, for embedded hosts; wb::App sets it to false because it

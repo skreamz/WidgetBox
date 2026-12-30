@@ -126,12 +126,16 @@ TEST_CASE("app loop: a frame that reaches no window holds the next one back") {
 }
 
 TEST_CASE("app loop: a window's first frame after it is shown is not held back") {
+  bool continuous = false;
+  SUBCASE("continuous") { continuous = true; }
+  SUBCASE("not continuous") {}
   double quickest = 1;
-  for (int i = 0; i < 3; ++i) {
+  // The best of up to 20: a loaded machine takes longer now and then, a held frame always does.
+  for (int i = 0; i < 20 && quickest >= 0.010; ++i) {
     // No image while the window is hidden, as SDL gives none.
     Game g(false);
     g.hide();
-    g.app.setContinuous(i == 0);
+    g.app.setContinuous(continuous);
     g.app.iterate(true);  // draws, then shows the window
     CHECK_FALSE(RendererAccess::reachedWindow(*g.renderer));
     CHECK(g.ctx.needsRedraw());
@@ -142,7 +146,7 @@ TEST_CASE("app loop: a window's first frame after it is shown is not held back")
     CHECK(RendererAccess::reachedWindow(*g.renderer));
     CHECK(g.app.frameCount() == 2);
   }
-  CHECK(quickest < 0.012);
+  CHECK(quickest < 0.010);
 }
 
 TEST_CASE("app loop: a world screen's picture reaches no window") {

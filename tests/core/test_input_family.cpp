@@ -1,9 +1,11 @@
 #include <doctest/doctest.h>
 
+#include <memory>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -180,4 +182,31 @@ TEST_CASE("a family change redraws every window") {
     wb::test::clearRedraw(f.ctx);
     f.ctx.setInputFamily(InputFamily::Xbox);
     CHECK_FALSE(f.ctx.needsRedraw());
+}
+
+TEST_CASE("kept input sets the family and the active pad, and reaches nothing") {
+    Fixture f;
+    const auto keep = [&](wb::Event e) {
+        f.ctx.queueKeptInput(f.win->id(), std::move(e));
+        f.ctx.update(0);
+        return f.ctx.inputFamily();
+    };
+    f.ctx.queueGamepadDevice({5, true, wb::GamepadType::Xbox, "pad"});
+    int captured = 0;
+    f.ctx.captureNextInput({}, [&](const wb::CapturedInput&) { ++captured; });
+    // In queue order: a pad that connected just before is known by its type.
+    CHECK(keep(wb::GamepadEvent{wb::GamepadButton::A, true, 5}) == InputFamily::Xbox);
+    CHECK(f.ctx.activeGamepad() == 5);
+    CHECK(keep(wb::KeyEvent{wb::Key::A, true}) == InputFamily::KeyboardMouse);
+    CHECK(keep(wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Touch, {10, 10}, 0, 5}) == InputFamily::Touch);
+    CHECK(captured == 0);  // the game's input is no binding for the UI
+    // A window that is gone, and one behind a system dialog, as for any event.
+    f.ctx.queueKeptInput(wb::WindowId{}, wb::KeyEvent{wb::Key::A, true});
+    f.ctx.update(0);
+    CHECK(f.ctx.inputFamily() == InputFamily::Touch);
+    const auto owner = std::make_shared<int>(0);
+    wb::detail::InputBlockHook::block(*f.win, owner, {});
+    CHECK(keep(wb::KeyEvent{wb::Key::A, true}) == InputFamily::Touch);
+    wb::detail::InputBlockHook::release(*f.win, owner.get());
+    CHECK(keep(wb::KeyEvent{wb::Key::A, true}) == InputFamily::KeyboardMouse);
 }

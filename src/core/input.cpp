@@ -41,6 +41,11 @@ std::uint32_t buttonBit(int button) {
 
 }  // namespace
 
+void Context::queueKeptInput(WindowId window, Event e) {
+    queueEvent(window, std::move(e));
+    eventQueue_.back().kept = true;
+}
+
 void Context::queueEvent(WindowId window, Event e) {
     // The value is clamped here, once, so no widget sees NaN or an out-of-range axis.
     if (auto* a = std::get_if<GamepadAxisEvent>(&e)) {
@@ -258,6 +263,15 @@ void Context::routeEvents() {
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
+                if (routing_[i].kept) {  // the family only, where the event itself would set it
+                    if (it == windowPtrs_.end()) continue;
+                    const Event& ev = std::get<Event>(routing_[i].event);
+                    Window* const target = inputRedirect_ && redirectable(ev) ? inputRedirect_ : *it;
+                    DispatchGuard guard(*this);
+                    if ((*it)->inputBlocks_.empty() && target->inputBlocks_.empty())
+                        target->noteInputFamily(ev, 1.0f / userScale());
+                    continue;
+                }
                 if (it == windowPtrs_.end()) {
                     // The window is gone, but the up that ends a swallowed press (or a swallowed
                     // axis's release, or a taken key's text) still clears its swallow.

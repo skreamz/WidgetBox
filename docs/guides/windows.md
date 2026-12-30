@@ -79,12 +79,16 @@ app.setEventFilter([&](const SDL_Event& e) {
   phone is left out, but time spent minimised is not: **clamp `dt`**.
 - **`setEventFilter`** sees each SDL event first. It can keep presses, motion, the wheel and text. It
   can't keep releases, so that nothing in the UI stays pressed, nor window events. A kept key still types
-  its text unless `SDL_EVENT_TEXT_INPUT` is kept too.
+  its text unless `SDL_EVENT_TEXT_INPUT` is kept too. Stick and trigger values below 0.35 always reach
+  the UI, since it lets go of them there.
+- **Kept input still sets the input family**, so a `ButtonPrompt` in the HUD shows the pad's buttons
+  while the game keeps the pad's input. A host with its own loop calls `Platform::noteKeptInput` with
+  what it keeps.
 - **Let motion through**, also over the game's own area, and keep only the press: the UI needs it to
   end a hover. Keep motion only while the game has the mouse to itself (relative mouse mode).
 - `App::suspended()` is true between `DidEnterBackground` and `WillEnterForeground`.
 - An exception from any of them, or from a scene's callbacks, comes out of `iterate()` (or `run()`).
-  The loop can go on after it. When the app is not continuous and a scene threw, request the next
+  The loop can go on after it; while every step throws, it waits up to 16 ms between them. When the app is not continuous and a scene threw, request the next
   frame yourself (`Context::requestRedraw`).
 
 ## 4. Keeping the screen awake

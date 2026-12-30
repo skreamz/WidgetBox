@@ -1481,6 +1481,10 @@ public:
     /// direction or A that the built-in navigation or activation did not use goes on to the
     /// button bindings.
     void queueEvent(WindowId window, Event e);
+    /// For input that the host keeps for itself: in the same queue, and routed to nothing. It only
+    /// sets the input family and activeGamepad(), by the rules and in the cases that queueEvent
+    /// would (see inputFamily), so prompts show what the user holds.
+    void queueKeptInput(WindowId window, Event e);
     /// A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     /// first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
     /// and name silently; a "removed" for an unknown id is ignored.
@@ -2359,6 +2363,7 @@ private:
     struct QueuedEvent {
         WindowId window;
         std::variant<Event, GamepadDeviceEvent> event;
+        bool kept = false;  ///< queueKeptInput
     };
     std::vector<QueuedEvent> eventQueue_;
     std::vector<QueuedEvent> routing_;  ///< the pass being routed; both keep their capacity

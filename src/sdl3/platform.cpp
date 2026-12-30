@@ -585,6 +585,11 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
   return true;
 }
 
+void Platform::noteKeptInput(Context& ctx, const SDL_Event& e) {
+  if (auto t = translateEvent(e, [&](SDL_WindowID id) { return lookupWindow(ctx, id); }))
+    ctx.queueKeptInput(t->window, std::move(t->event));
+}
+
 bool Platform::supportsMultipleWindows() const {
   const char* p = SDL_GetPlatform();
   return !(p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0));

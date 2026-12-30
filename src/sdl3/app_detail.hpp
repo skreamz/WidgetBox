@@ -236,8 +236,8 @@ inline std::optional<double> capWait(std::optional<double> timerSeconds, std::op
   return timerSeconds && *timerSeconds < retry ? *timerSeconds : retry;
 }
 
-// When wb::App's next frame may come: the frame limit (App::setFrameLimit), and the wait after a
-// frame that no window showed. Pure: the caller passes the time in seconds.
+// When wb::App's next frame may come: the frame limit (App::setFrameLimit), the wait after a frame
+// that no window showed, and the wait after steps that failed. Pure: the caller passes the time in seconds.
 class FramePacer {
 public:
   // Frames per second; 0, negative or not finite: no limit.
@@ -264,6 +264,22 @@ public:
   // After onFrame: the frame of `now` reached no window (minimised without telling, no swapchain
   // image, a failed frame). Only waitMs heeds it: an event that ends the wait may draw.
   void onMissed(double now) { missed_ = now; }
+  // The step of `now` threw before the Context's update was done: the next one makes up for it at
+  // once, but when that throws too, the one after waits kMissedWait, or the loop would spin for as
+  // long as a caller catches and goes on.
+  void onFailedStep(double now) {
+    if (failedOnce_) failedAgain_ = now;
+    failedOnce_ = true;
+  }
+  void onStep() {
+    failedOnce_ = false;
+    failedAgain_.reset();
+  }
+  // The least time the loop waits (for an event) before the next step.
+  int retryMs(double now) const {
+    const double left = failedAgain_ ? *failedAgain_ + kMissedWait - now : 0;
+    return left > 0 ? waitTimeoutMs(false, true, left) : 0;
+  }
   // The next frame is due at once.
   void reset() {
     slot_.reset();
@@ -284,6 +300,8 @@ private:
   double fps_ = 0;
   std::optional<double> slot_;    // when the last frame was planned
   std::optional<double> missed_;  // when the last frame was drawn, if it reached no window
+  bool failedOnce_ = false;       // the last step threw
+  std::optional<double> failedAgain_;  // when, if the one before it did too
 };
 
 // wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the

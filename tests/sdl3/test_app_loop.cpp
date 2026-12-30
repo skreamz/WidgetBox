@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <widgetbox/app.hpp>
+#include <widgetbox/button_prompt.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
@@ -395,6 +396,22 @@ TEST_CASE("frame pacing: after a frame that reached no window the next waits 16 
   CHECK(about(p.waitMs(true, true, std::nullopt, 20), 16));
 }
 
+TEST_CASE("frame pacing: only a second failed step in a row waits") {
+  FramePacer p;
+  const auto about = [](int ms, int want) { return ms == want || ms == want + 1; };
+  CHECK(p.retryMs(10) == 0);
+  p.onFailedStep(10);
+  CHECK(p.retryMs(10) == 0);
+  p.onFailedStep(10.001);
+  CHECK(about(p.retryMs(10.001), 16));
+  CHECK(about(p.retryMs(10.011), 6));
+  CHECK(p.retryMs(10.018) == 0);
+  p.onStep();
+  CHECK(p.retryMs(10.001) == 0);
+  p.onFailedStep(10.002);
+  CHECK(p.retryMs(10.002) == 0);
+}
+
 // ---- The update handler ----
 
 TEST_CASE("the update handler: before every Context::update, also one that draws nothing") {
@@ -679,6 +696,103 @@ TEST_CASE("the update handler: a throw leaves iterate, and loses no event, post 
   CHECK(g.blocked(0.1) >= 0.08);  // and it is done now
 }
 
+TEST_CASE("the update handler: a throw loses none of the Context's time") {
+  Game g;
+  bool fail = false;
+  g.app.setUpdateHandler([&](double) {
+    if (std::exchange(fail, false)) throw std::runtime_error("step");
+  });
+  SUBCASE("a timer fires on time") {
+    // Nothing visible or queued: only the timer wakes the loop, into the step that throws.
+    REQUIRE(SDL_HideWindow(g.sdl()));
+    SDL_SyncWindow(g.sdl());
+    g.settle();
+    double fired = 0;
+    const double start = seconds();
+    g.ctx.addTimer(0.5, [&] { fired = seconds() - start; });
+    g.app.iterate(false);
+    fail = true;
+    const auto step = [&] {
+      try {
+        g.app.iterate(true);
+      } catch (const std::runtime_error&) {
+        CHECK_FALSE(fail);
+      }
+    };
+    while (fired == 0 && seconds() - start < 3) step();
+    CHECK_FALSE(fail);
+    CHECK(fired >= 0.49);
+    CHECK(fired < 0.8);
+  }
+  SUBCASE("in the loop") {
+    g.app.iterate(false);
+    const double before = g.ctx.time(), start = seconds();
+    fail = true;
+    SDL_Delay(60);
+    CHECK_THROWS_WITH_AS(g.app.iterate(false), "step", std::runtime_error);
+    CHECK(g.ctx.time() == before);
+    SDL_Delay(20);
+    g.app.iterate(false);
+    CHECK(g.ctx.time() - before >= 0.079);
+    CHECK(g.ctx.time() - before <= seconds() - start + 0.02);  // the first step began before `start`
+  }
+  SUBCASE("in a live-resize frame") {
+    g.app.iterate(false);
+    const double before = g.ctx.time(), start = seconds();
+    fail = true;
+    SDL_Delay(60);
+    g.liveResize();
+    CHECK_FALSE(fail);
+    CHECK(g.ctx.time() == before);
+    SDL_Delay(20);
+    g.liveResize();
+    CHECK(g.ctx.time() - before >= 0.079);
+    CHECK(g.ctx.time() - before <= seconds() - start + 0.02);
+    CHECK_THROWS_WITH_AS(g.app.iterate(false), "step", std::runtime_error);
+  }
+}
+
+TEST_CASE("the update handler: one that throws every time does not spin") {
+  Game g;
+  bool fail = true;
+  int calls = 0;
+  g.app.setUpdateHandler([&](double) {
+    ++calls;
+    if (fail) throw std::runtime_error("step");
+  });
+  SUBCASE("continuous") { g.app.setContinuous(true); }
+  SUBCASE("a still UI") {}
+  SUBCASE("no window visible") {
+    REQUIRE(SDL_HideWindow(g.sdl()));
+    SDL_SyncWindow(g.sdl());
+  }
+  g.ctx.post([] {});
+  const double start = seconds();
+  while (seconds() - start < 0.4) CHECK_THROWS_WITH_AS(g.app.iterate(true), "step", std::runtime_error);
+  CHECK(calls >= 3);
+  CHECK(calls <= 40);  // 25 waits of 16 ms, and what ended a wait early
+  // An event ends the wait at once.
+  double quickest = 1;
+  for (int i = 0; i < 20; ++i) {
+    g.push(ofType(SDL_EVENT_USER));
+    const double from = seconds();
+    CHECK_THROWS_WITH_AS(g.app.iterate(true), "step", std::runtime_error);
+    quickest = std::min(quickest, seconds() - from);
+  }
+  CHECK(quickest < 0.010);
+  // Over once a step succeeds: a single throw holds nothing back.
+  fail = false;
+  g.app.iterate(false);
+  quickest = 1;
+  for (int i = 0; i < 20; ++i) {
+    fail = true;
+    CHECK_THROWS_WITH_AS(g.app.iterate(false), "step", std::runtime_error);
+    fail = false;
+    quickest = std::min(quickest, g.blocked(0.1));
+  }
+  CHECK(quickest < 0.010);
+}
+
 TEST_CASE("the update handler: it may quit, turn continuous on and close windows") {
   Game g;
   SUBCASE("quit") {
@@ -893,6 +1007,45 @@ TEST_CASE("the event filter: a stick is at rest where the UI lets go of it") {
   g.push(axis(SDL_GAMEPAD_AXIS_LEFTX, -0.34f));  // let go, though a real stick never reads 0
   g.app.iterate(false);
   CHECK(count(hears.heard, "pad up") == 1);
+}
+
+TEST_CASE("the event filter: kept input still sets the input family") {
+  Game g;
+  auto& hears = corner<Hears>(g);
+  hears.focus();
+  auto& prompt = g.app.window().root().add<ButtonPrompt>(GamepadButton::A);
+  g.ctx.queueGamepadDevice({9, true, GamepadType::PlayStation, "pad"});
+  g.settle();
+  hears.heard.clear();
+  std::vector<InputFamily> changes;
+  const ScopedConnection changed = g.ctx.inputFamilyChanged.connect([&](InputFamily f) { changes.push_back(f); });
+  g.app.setEventFilter([](const SDL_Event&) { return true; });
+  const auto after = [&](const SDL_Event& e) {
+    g.push(e);
+    g.app.iterate(false);
+    CHECK(prompt.shownFamily() == g.ctx.inputFamily());
+    return g.ctx.inputFamily();
+  };
+  REQUIRE(prompt.shownFamily() == InputFamily::KeyboardMouse);
+  CHECK(after(pad(SDL_GAMEPAD_BUTTON_SOUTH, true)) == InputFamily::PlayStation);
+  CHECK(g.ctx.activeGamepad() == 9);
+  CHECK(after(key(g.window, SDLK_W, true)) == InputFamily::KeyboardMouse);
+  CHECK(after(finger(g.window, SDL_EVENT_FINGER_DOWN)) == InputFamily::Touch);
+  CHECK(after(axis(SDL_GAMEPAD_AXIS_LEFTX, 0.45f)) == InputFamily::Touch);  // the UI's own threshold
+  CHECK(after(axis(SDL_GAMEPAD_AXIS_LEFTX, 0.9f)) == InputFamily::PlayStation);
+  CHECK(after(button(g.window, 200, 150, true)) == InputFamily::KeyboardMouse);
+  CHECK(changes == std::vector<InputFamily>{InputFamily::PlayStation, InputFamily::KeyboardMouse, InputFamily::Touch,
+                                            InputFamily::PlayStation, InputFamily::KeyboardMouse});
+  CHECK(joined(hears.heard) == "");  // and the UI hears nothing of it
+  // What the app sets holds until the next input, as without a filter; a pinned prompt stays.
+  g.ctx.setInputFamily(InputFamily::Xbox);
+  g.app.iterate(false);
+  CHECK(prompt.shownFamily() == InputFamily::Xbox);
+  prompt.setFamily(InputFamily::Nintendo);
+  g.push(key(g.window, SDLK_W, true));
+  g.app.iterate(false);
+  CHECK(prompt.shownFamily() == InputFamily::Nintendo);
+  CHECK(g.ctx.inputFamily() == InputFamily::KeyboardMouse);
 }
 
 TEST_CASE("the event filter: the end of a composition and a pen that leaves cannot be kept") {

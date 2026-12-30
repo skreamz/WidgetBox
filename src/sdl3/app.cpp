@@ -258,8 +258,9 @@ struct App::Impl {
   // by each background's length.
   std::optional<Uint64> updatedTo;
   bool continuous = false;
-  // Events were drained that no finished Context::update has seen: after an exception the next
-  // iterate must not block before it did (the wake event of a post is consumed by then).
+  // An exception kept the Context from an update that was due: events were drained that no finished
+  // one has seen, or the update handler threw. The next iterate must not block as for a still UI
+  // (the wake event of a post is consumed by then, and a timer that ended the wait is still due).
   bool updateOwed = false;
   MemoryTrimReport lastTrim;  // the last LowMemory's (App::lastTrim)
   // OS windows created since the last frame: the Platform's window-created handler fires before
@@ -868,10 +869,11 @@ struct App::Impl {
     applyPending();
     platform->syncWindows(*ctx);
     if (drawsContinuously()) ctx->requestRedraw();
-    if (mayBlock && !quitRequested && !updateOwed) {  // a requested quit never blocks
+    if (mayBlock && !quitRequested) {  // a requested quit never blocks
       const double now = nowSeconds();
       const std::optional<double> next = detail::capWait(ctx->timeUntilNextTimer(), deviceLossRetryAt, now);
-      const int timeout = pacer.waitMs(ctx->needsRedraw(), anyWindowVisible(), next, now);
+      int timeout = updateOwed ? 0 : pacer.waitMs(ctx->needsRedraw(), anyWindowVisible(), next, now);
+      if (timeout >= 0) timeout = std::max(timeout, pacer.retryMs(now));
       // Null event: the wait never consumes the event (the wake event must reach processEvent).
       if (timeout != 0) {
         ScopedFlag idle(busy, false);  // a modal resize loop may run in here
@@ -898,8 +900,8 @@ struct App::Impl {
         if (isMobilePlatform()) requestQuit(0);
         else closeMain();
       } else if (keptByFilter(e)) {
-        // From NativeLink too: kept means that no part of WidgetBox sees it. (It acts on settings
-        // events only, which cannot be kept.)
+        // From NativeLink too, which acts on settings events only: those cannot be kept.
+        platform->noteKeptInput(*ctx, e);
         continue;
       }
       platform->processEvent(*ctx, e);
@@ -955,11 +957,22 @@ struct App::Impl {
     if (forceRedraw) ctx->requestRedraw();
     const Uint64 now = SDL_GetTicksNS();
     const double dt = static_cast<double>(now - lastTicks) / 1e9;
-    lastTicks = now;
-    callUpdateHandler(now);
-    connectPendingBack();  // before update routes the drained events
-    ctx->update(dt);
+    try {
+      try {
+        callUpdateHandler(now);
+      } catch (...) {
+        updateOwed = true;  // with this step's time, as lastTicks stays
+        throw;
+      }
+      lastTicks = now;
+      connectPendingBack();  // before update routes the drained events
+      ctx->update(dt);
+    } catch (...) {
+      pacer.onFailedStep(static_cast<double>(now) / 1e9);
+      throw;
+    }
     updateOwed = false;
+    pacer.onStep();
     // Windows created during update (jobs, timers, handlers) get the display's scale and size
     // before their first frame. Layout only runs in update(), so a change here is laid out and
     // drawn again in the next frame.
