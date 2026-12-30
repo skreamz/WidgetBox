@@ -4,32 +4,50 @@
 
 #include <SDL3/SDL.h>
 
+#include <array>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <widgetbox/app.hpp>
+
+#include "scratch.hpp"
 
 using namespace wb;
 
 namespace {
 
 // No video driver chosen, as in an ordinary run (test_main.cpp chooses offscreen for the suite, so that
-// no test opens a visible window). Put back at the end. Only headless Apps may start inside it.
+// no test opens a visible window), and no display to reach: an App that asks for the real driver fails
+// to start instead of opening a window on the desktop. Everything is put back at the end.
 struct NoDriverChosen {
   NoDriverChosen() {
     SDL_Quit();  // a hint of any priority goes
-    SDL_unsetenv_unsafe("SDL_VIDEO_DRIVER");
-    SDL_unsetenv_unsafe("SDL_VIDEODRIVER");
+    for (auto& [name, value] : saved) {
+      if (const char* v = SDL_getenv_unsafe(name)) value = v;
+      SDL_unsetenv_unsafe(name);
+    }
+    // Without WAYLAND_DISPLAY a client tries "wayland-0" in the runtime folder: one without sockets.
+    SDL_setenv_unsafe("XDG_RUNTIME_DIR", wb::test::scratchDir().c_str(), 1);
     REQUIRE(SDL_GetHint(SDL_HINT_VIDEO_DRIVER) == nullptr);
   }
   ~NoDriverChosen() {
     SDL_Quit();
-    SDL_unsetenv_unsafe("SDL_VIDEODRIVER");
-    SDL_setenv_unsafe("SDL_VIDEO_DRIVER", "offscreen", 1);
+    for (const auto& [name, value] : saved) {
+      if (value) SDL_setenv_unsafe(name, value->c_str(), 1);
+      else SDL_unsetenv_unsafe(name);
+    }
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
   }
   NoDriverChosen(const NoDriverChosen&) = delete;
   NoDriverChosen& operator=(const NoDriverChosen&) = delete;
+
+  std::array<std::pair<const char*, std::optional<std::string>>, 5> saved{{{"SDL_VIDEO_DRIVER", {}},
+                                                                           {"SDL_VIDEODRIVER", {}},
+                                                                           {"DISPLAY", {}},
+                                                                           {"WAYLAND_DISPLAY", {}},
+                                                                           {"XDG_RUNTIME_DIR", {}}}};
 };
 
 std::string videoDriver() {

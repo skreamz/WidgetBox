@@ -178,7 +178,10 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// SDL_VIDEO_DRIVER or SDL_VIDEODRIVER in the environment, or video that is up already. Without a
 /// display the App has nothing of the user's desktop: the clipboard is its own, the one display is
 /// made up (1024x768 at scale 1), the system's appearance is unknown and no input method takes part.
-/// The accessibility bridge and the gamepads do not go through the video driver and stay as they are.
+/// Its windows have no system handle either, so on Windows and macOS a screen reader finds nothing in it;
+/// on Linux the accessibility bridge does not need one and still runs. Gamepads work, except that on macOS
+/// those that come through the system's GameController framework, and changes of the reduced motion
+/// setting, may not arrive (the offscreen driver does not run the system's event loop).
 /// Phones keep their one driver.
 ///
 /// Display sleep: the App lets the display sleep and the screen saver start, unless
