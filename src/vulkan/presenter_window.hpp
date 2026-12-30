@@ -31,12 +31,16 @@ struct PresentedWindow {
   VkFormat format = VK_FORMAT_UNDEFINED;
   VkColorSpaceKHR colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
   VkExtent2D extent{};
+  VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
   bool hdr = false;
   const FormatTarget* current = nullptr;  // into the presenter's targets, which never reallocate (reserved)
   std::vector<VkImage> images;
   std::vector<VkImageView> views;
   std::vector<VkSemaphore> presentSemaphores;  // one per image: signalled by the submit, waited by the present
   std::vector<VkFramebuffer> framebuffers;     // one per image, without dynamic rendering
+  // One per frame-in-flight slot: signalled by the slot's acquire, and waited by the submit of the
+  // same frame, so never signalled or pending when the slot is used again.
+  std::vector<VkSemaphore> acquireSemaphores;
 
   // The extent resize() asked for, packed. Written before `resized` is set (release) and read
   // after it is taken (acquire), so a resize is never seen with the old extent.
@@ -44,6 +48,13 @@ struct PresentedWindow {
   std::atomic<bool> resized{false};
   bool outOfDate = true;     // recreate before the next frame
   bool checkExtent = false;  // recreate before the next frame if the extent changed
+
+  // The frame being presented.
+  Presenter::Status status = Presenter::Status::Skipped;  // kept until the next one
+  VkResult acquireResult = VK_NOT_READY;
+  std::uint32_t image = 0;  // the acquired one
+  bool drawn = false;
+  bool acquired() const { return acquireResult == VK_SUCCESS || acquireResult == VK_SUBOPTIMAL_KHR; }
 
   // PresenterAccess: how many of the next acquires, presents or format queries report what.
   std::uint32_t injectedOutOfDate = 0;
@@ -54,6 +65,7 @@ struct PresentedWindow {
   std::uint32_t injectedPresentSurfaceLost = 0;
   std::uint32_t injectedFormatsSurfaceLost = 0;
   std::function<bool(const VkSurfaceFormatKHR&)> formatFilter;
+  bool onlyFifo = false;
 };
 
 }  // namespace wb::vulkan::detail

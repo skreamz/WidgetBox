@@ -555,28 +555,35 @@ struct DeviceAccess {
   static void injectDeviceLost(Device& device);
 };
 
-// Fault-injection hooks of a Presenter for the test suite (Presenter befriends it).
+// Fault-injection hooks of a Presenter for the test suite (Presenter befriends it). Those with a
+// `window` act on that one, by default the window given at create; nothing for one it does not have.
 struct PresenterAccess {
-  // The next n acquires report VK_ERROR_OUT_OF_DATE_KHR.
-  static void injectOutOfDate(Presenter& presenter, std::uint32_t n);
-  // The next n presents report VK_SUBOPTIMAL_KHR.
-  static void injectSuboptimal(Presenter& presenter, std::uint32_t n);
-  // The next n presents report VK_ERROR_OUT_OF_DATE_KHR (after presenting).
-  static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n);
+  using Window = std::optional<WindowId>;
+  // The window's next n acquires report VK_ERROR_OUT_OF_DATE_KHR.
+  static void injectOutOfDate(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n presents report VK_SUBOPTIMAL_KHR.
+  static void injectSuboptimal(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n presents report VK_ERROR_OUT_OF_DATE_KHR (after presenting).
+  static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The next n frame submits fail with VK_ERROR_OUT_OF_HOST_MEMORY without reaching the queue.
   static void injectSubmitFailure(Presenter& presenter, std::uint32_t n);
-  // The next n acquires report VK_ERROR_SURFACE_LOST_KHR (instead of acquiring).
-  static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n);
-  // The next n acquires report VK_TIMEOUT (instead of acquiring).
-  static void injectAcquireTimeout(Presenter& presenter, std::uint32_t n);
+  // The window's next n acquires report VK_ERROR_SURFACE_LOST_KHR (instead of acquiring).
+  static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n acquires report VK_TIMEOUT (instead of acquiring).
+  static void injectAcquireTimeout(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The timeout (ns) the last real acquire passed to the driver; 0 before the first.
   static std::uint64_t lastAcquireTimeout(const Presenter& presenter);
-  // The next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
-  static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n);
-  // The next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
-  static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n);
-  // Later format choices see only the surface formats `keep` accepts (all when empty).
-  static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep);
+  // The window's next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
+  static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
+  static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's later format choices see only the surface formats `keep` accepts (all when empty).
+  static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep,
+                              Window window = std::nullopt);
+  // The window's surface offers no present mode but FIFO from now on.
+  static void offerOnlyFifo(Presenter& presenter, Window window = std::nullopt);
+  // The present mode of the window's current (or last) swapchain.
+  static VkPresentModeKHR presentMode(const Presenter& presenter, Window window = std::nullopt);
 };
 
 // One window's geometry and uniforms written into a slot's rings, ready for recordDraws.

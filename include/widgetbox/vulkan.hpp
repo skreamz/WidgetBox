@@ -495,7 +495,8 @@ struct PresenterCreateInfo {
     /// The surface to present to (the Device's queue family must present to it). The host owns it
     /// and destroys it after the Presenter.
     VkSurfaceKHR surface = VK_NULL_HANDLE;
-    /// The window present() draws.
+    /// The window present() draws. Presenter::addWindow adds more; the calls without a WindowId go
+    /// on meaning this one.
     WindowId window{};
     /// The swapchain's pixel size when the surface leaves it to the application (Wayland,
     /// headless); zero there skips frames until resize() gives one. A surface that defines its
@@ -511,11 +512,32 @@ struct PresenterCreateInfo {
     VkClearColorValue clearColor{{0, 0, 0, 1}};
 };
 
-/// Presents one window of a Renderer's frames to a surface, for standalone apps: the swapchain,
-/// its image views, and per frame-in-flight slot (the renderer's framesInFlight) a command pool, a
-/// command buffer, a fence and an acquire semaphore, plus a present semaphore per swapchain image.
-/// It declares its own target on the renderer (and another whenever the swapchain's format
-/// changes). One Presenter per Renderer; the Renderer and the Device outlive it.
+/// One more window for Presenter::addWindow.
+struct PresenterWindow {
+    /// The surface to present to (the Device's queue family must present to it). The host owns it
+    /// and destroys it after removeWindow, or after the Presenter.
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    /// The window's id in the Renderer's frames; one the Presenter does not have yet.
+    WindowId window{};
+    /// As PresenterCreateInfo::extent.
+    VkExtent2D extent{};
+};
+
+/// Presents the windows of a Renderer's frames, each to its own surface, for standalone apps: the
+/// one given at create, and those added with addWindow. Per window it has the swapchain, its image
+/// views, a present semaphore per swapchain image and an acquire semaphore per frame-in-flight
+/// slot (the renderer's framesInFlight); per slot, whatever the number of windows, a command pool,
+/// a command buffer and a fence. It declares its own target on the renderer, and another for every
+/// other format a swapchain gets; windows of one format share it. One Presenter per Renderer; the
+/// Renderer and the Device outlive it.
+///
+/// Several windows: a present records them all into one command buffer, submits it once and
+/// presents every image with one call. A window's trouble stays its own: one that has no surface or
+/// a zero extent, is not in the frame, or gets no image is left out, the others are drawn, and
+/// status(window) says what happened to each. All share the options of PresenterCreateInfo. Of
+/// resize, surfaceLost, setSurface, format, colorSpace, extent, hdrActive and target, the form
+/// without a WindowId means the window given at create. For a window it does not have they do
+/// nothing and return false, VK_FORMAT_UNDEFINED, SRGB_NONLINEAR, a zero extent or nullopt.
 ///
 /// SDR swapchains are B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR (sRGB-encoded values
 /// written as they are, like the SDL3 renderer's swapchain). Swapchains use the IDENTITY
@@ -537,18 +559,20 @@ struct PresenterCreateInfo {
 /// most a quarter of a second for a swapchain image and otherwise returns Skipped, keeping the
 /// host's event pump running (Android 10 and later: earlier versions ignore the bound).
 ///
-/// Threads: present, waitIdle, surfaceLost, setSurface, releaseDevice, recreate, stats and the
-/// inject hooks on the render thread (the one that prepares and draws the renderer's frames);
-/// resize, setPaused and paused from any thread. A host with a separate render thread hands
+/// Threads: everything on the render thread (the one that prepares and draws the renderer's
+/// frames), except resize, setPaused and paused, which any thread may call at any time while
+/// the Presenter exists: resize also while the render thread adds or removes windows, the one it
+/// names included (it does nothing for a window that is gone). A host with a separate render thread hands
 /// surfaceLost and setSurface to it, or stops it first: setPaused(true) does not wait for a present
 /// that has already started.
 class Presenter {
    public:
     enum class Status : std::uint8_t {
         Presented,  ///< drawn and queued for presentation
-        /// Paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded. Also
-        /// when no swapchain image came within a quarter of a second (the prepared texture work is
-        /// still submitted): present the next frame as usual.
+        /// Paused, no surface or swapchain, a zero extent or an empty frame: nothing recorded. With
+        /// several windows, also one the frame does not have. Also when no swapchain image came
+        /// within a quarter of a second (the prepared texture work is still submitted): present the
+        /// next frame as usual.
         Skipped,
         OutOfDate,  ///< the swapchain was out of date and has been recreated; present the next frame
         DeviceLost,  ///< the device is lost (the renderer is set lost too): recover as Device::recreateDevice says
@@ -557,9 +581,10 @@ class Presenter {
         /// until setSurface. Nothing else is lost (textures, pipelines, the device). On Android this
         /// is the expected result of a present racing the surface's destruction (see above).
         SurfaceLost,
-        /// A frame from another renderer, a window not in the frame, or a Vulkan failure. When the
-        /// submit failed, the frame's texture work went back to the renderer, which records it
-        /// again with the next prepare: present the next frame (or this one again) as usual.
+        /// A frame from another renderer, the only window not in the frame (its image is presented
+        /// cleared), or a Vulkan failure. When the submit failed, the frame's texture work went back
+        /// to the renderer, which records it again with the next prepare: present the next frame (or
+        /// this one again) as usual.
         Failed,
     };
 
@@ -574,22 +599,53 @@ class Presenter {
     Presenter(const Presenter&) = delete;
     Presenter& operator=(const Presenter&) = delete;
 
-    /// Waits for its slot's previous frame, records prepare and a clear-and-draw pass of the
-    /// window into the acquired image, submits and presents. Out-of-date at acquire recreates the
+    /// Waits for its slot's previous frame, records prepare and a clear-and-draw pass of each
+    /// window into its acquired image, submits and presents. Out-of-date at acquire recreates the
     /// swapchain and returns OutOfDate (the frame's texture work is still submitted); out-of-date
     /// at present recreates before the next frame.
+    ///
+    /// With several windows it returns DeviceLost or Failed if either happened (a failed submit
+    /// fails every window that had an image), else Presented if any window was, else the status of
+    /// the window given at create (of the oldest one left once that is removed, and Skipped with no
+    /// window). It waits for an image a quarter of a second at most once: after a window that got
+    /// none, the others take one only if it is ready.
     Status present(Frame& frame);
+
+    /// Presents one more window from the next frame that has it. False, with the reason in *error
+    /// when given and nothing changed, for a null surface, a window it has already, a lost device,
+    /// a surface the queue family cannot present to or without a usable format, or a Vulkan object
+    /// that failed. A zero extent waits for resize, as at create. Between frames.
+    bool addWindow(const PresenterWindow& w, std::string* error = nullptr);
+    /// Forgets the window (the one given at create too): waits for every frame it submitted and
+    /// destroys the window's swapchain. The host may then destroy the surface. Nothing for a window
+    /// it does not have. Works on a lost device and after releaseDevice.
+    void removeWindow(WindowId window);
+    /// Its windows, in the order they were added.
+    std::vector<WindowId> windows() const;
+    /// What the last present did for the window; Skipped before the first, and for a window it does
+    /// not have.
+    Status status(WindowId window) const;
+
+    /// PresenterCreateInfo::vsync for every window, from the next frame on (a change rebuilds each
+    /// swapchain before it).
+    void setVsync(bool on);
+    /// What is in use: true while vsync is asked for, and also while the surface of any window
+    /// offers nothing but FIFO.
+    bool vsync() const;
+
     /// The swapchain is recreated at this extent before the next frame (where the surface leaves
     /// the extent to the application; elsewhere it rechecks the surface's own). A zero extent
     /// there skips frames until a non-zero one; a minimised window whose surface reports a zero
     /// extent skips by itself.
     void resize(VkExtent2D extent);
+    void resize(WindowId window, VkExtent2D extent);
     /// While paused, present skips without recording; texture ops stay queued in the renderer.
     void setPaused(bool paused);
     bool paused() const;
     /// The surface is going away (an Android pause): waits for every frame it submitted and
     /// destroys the swapchain; present skips until setSurface. The host then destroys the surface.
     void surfaceLost();
+    void surfaceLost(WindowId window);
     /// Presents to `surface` from now on (the host owns it): waits for every frame it submitted,
     /// destroys the current swapchain (the previous surface is then no longer referenced) and
     /// creates one on `surface`. Textures and pipelines are kept (a new pipeline only for a new
@@ -597,33 +653,40 @@ class Presenter {
     /// to or without a usable format, or a failed swapchain creation (present then skips until a
     /// setSurface succeeds).
     bool setSurface(VkSurfaceKHR surface);
+    bool setSurface(WindowId window, VkSurfaceKHR surface);
     /// Destroys everything it made on the device (swapchain, views, command pools, fences,
     /// semaphores, render passes) without waiting for the GPU, retires the renderer targets
     /// declared with its render passes, and leaves it lost (present returns DeviceLost).
     /// Idempotent. The first call of the standalone recovery (decisions "Device loss").
     void releaseDevice();
     /// After Renderer::recreate: makes its objects on `device` (its current VkDevice) again,
-    /// rebuilds its targets under their ids and creates the swapchain on its surface. False when
-    /// `renderer` is not the one it was created with, is lost or is on another VkDevice, or when an
-    /// object or the swapchain cannot be made (it stays lost; a later recreate may succeed).
+    /// rebuilds its targets under their ids and creates each window's swapchain on its surface.
+    /// False when `renderer` is not the one it was created with, is lost or is on another VkDevice,
+    /// or when an object or a swapchain cannot be made (it stays lost; a later recreate may
+    /// succeed).
     bool recreate(Device& device, Renderer& renderer);
     /// Waits for every frame it submitted.
     void waitIdle();
 
     VkFormat format() const;
+    VkFormat format(WindowId window) const;
     VkColorSpaceKHR colorSpace() const;
+    VkColorSpaceKHR colorSpace(WindowId window) const;
     VkExtent2D extent() const;
+    VkExtent2D extent(WindowId window) const;
     bool hdrActive() const;
+    bool hdrActive(WindowId window) const;
     /// The renderer target of the current swapchain's format; nullopt while there is no swapchain
     /// (before the first non-zero extent, after surfaceLost or a lost surface, while released).
     std::optional<TargetId> target() const;
+    std::optional<TargetId> target(WindowId window) const;
 
-    /// Counts of the presenter's frames, swapchains and fence waits (stats()).
+    /// Counts of the presenter's frames, swapchains and fence waits, over all windows (stats()).
     struct Stats {
         /// Images queued for presentation, including a cleared image whose draw failed (Failed).
         std::uint64_t framesPresented = 0;
         std::uint64_t swapchainsCreated = 0;
-        std::uint64_t fenceWaits = 0;  ///< waits on a slot's fence from an earlier present
+        std::uint64_t fenceWaits = 0;  ///< waits on a slot's fence from an earlier present (one a frame)
     };
     const Stats& stats() const;
 
