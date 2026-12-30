@@ -1606,6 +1606,9 @@ private:
     /// Changes to a widget that is not drawn request no redraw. O(depth). ownTransform false
     /// leaves this widget's own transform out (an animation may be growing it from scale 0).
     bool drawn(bool ownTransform = true) const;
+    /// invalidateLayout() for a widget that is not drawn(): no layout pass (so no redraw) when it is
+    /// hidden and no parent measures it all the same. One under a singular transform keeps its room.
+    void invalidateUndrawnLayout();
     /// Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
     /// Queues this subtree's appear triggers for the next appear phase (Context::update).
@@ -1696,7 +1699,8 @@ private:
     void setStyleOverride(std::uint8_t field, Color c, float r);
     void clearStyleOverride(std::uint8_t field);
     bool hasStyleOverride(std::uint8_t field) const;
-    /// Starts a transition when the state changed, then advances it. Returns true while animating.
+    /// Starts a transition when the state changed, then advances it. Returns true while something
+    /// that is drawn() animates: one that is not advances too, but requests no redraw.
     /// `th` must be theme(). `frozen`: its subtree's time scale is 0, so a running transition
     /// holds (no advance, no redraw) unless reduced motion snaps it.
     bool updateStyle(float dt, const Theme& th, bool frozen = false);

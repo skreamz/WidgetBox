@@ -1411,7 +1411,7 @@ bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
         s.elapsed = 0;
         s.animating = true;
         s.themeSeconds = 0;  // a theme transition hands over to the state's own
-        if (Context* c = context()) c->requestRedraw();
+        if (Context* c = context(); c && drawn()) c->requestRedraw();
     }
     if (!s.animating) return false;
     const Context* ctx = context();
@@ -1448,6 +1448,10 @@ bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
     }
     s.animating = any;
     if (!any) s.themeSeconds = 0;
+    if (!drawn()) {  // it goes on with time, unseen
+        if (relayout) invalidateUndrawnLayout();
+        return false;
+    }
     if (relayout) invalidateLayout();
     if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
     return s.animating;
@@ -1481,6 +1485,17 @@ void Widget::invalidateLayout() {
     }
     if (auto* c = context()) c->requestRedraw();
     else tellLabeled();
+}
+
+// setVisible(false) marked the hidden widget, and only a measure takes the mark away: while it is
+// there, no layout has asked for its size since. The mark on the way up is enough for when it is
+// shown, which invalidates from the shown widget on.
+void Widget::invalidateUndrawnLayout() {
+    for (Widget* w = this; w; w = w->parent_) {
+        if (!w->visible_ && w->measureStale_) return;
+        w->measureStale_ = w->arrangeStale_ = true;
+    }
+    invalidateLayout();
 }
 
 void Widget::invalidateLayoutTree() {
