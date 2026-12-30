@@ -182,6 +182,8 @@ struct Device::Impl {
   }
 
   bool createInstance(const DeviceCreateInfo& info, std::string& error);
+  bool start(const DeviceCreateInfo& info, std::string& error);  // what needs no surface: the instance
+  bool createSurface(const DeviceCreateInfo& info, std::string& error);
   bool pickPhysicalDevice(const DeviceCreateInfo& info, std::string& error);
   bool createDevice(std::string& error);
   // Waits for the device to be idle (a lost one returns at once) and destroys it.
@@ -294,18 +296,21 @@ bool Device::Impl::createInstance(const DeviceCreateInfo& info, std::string& err
     }
   }
 
-  if (info.createSurface) {
-    if (!ifn.vkGetPhysicalDeviceSurfaceSupportKHR || !ifn.vkDestroySurfaceKHR) {
-      error = "DeviceCreateInfo::createSurface is set, but VK_KHR_surface is not in instanceExtensions";
-      return false;
-    }
-    surface = info.createSurface(instance);
-    if (surface == VK_NULL_HANDLE) {
-      error = "DeviceCreateInfo::createSurface returned VK_NULL_HANDLE";
-      return false;
-    }
-  }
   apiVersion = instanceVersion;
+  return true;
+}
+
+bool Device::Impl::createSurface(const DeviceCreateInfo& info, std::string& error) {
+  if (!info.createSurface) return true;
+  if (!ifn.vkGetPhysicalDeviceSurfaceSupportKHR || !ifn.vkDestroySurfaceKHR) {
+    error = "DeviceCreateInfo::createSurface is set, but VK_KHR_surface is not in instanceExtensions";
+    return false;
+  }
+  surface = info.createSurface(instance);
+  if (surface == VK_NULL_HANDLE) {
+    error = "DeviceCreateInfo::createSurface returned VK_NULL_HANDLE";
+    return false;
+  }
   return true;
 }
 
@@ -437,20 +442,22 @@ bool Device::Impl::createDevice(std::string& error) {
   return true;
 }
 
+bool Device::Impl::start(const DeviceCreateInfo& info, std::string& error) {
+  sink.onMessage = info.onMessage;
+  surfaceFactory = info.createSurface;
+  if (info.getInstanceProcAddr) return createInstance(info, error);
+  error = "DeviceCreateInfo::getInstanceProcAddr is null: pass the loader's vkGetInstanceProcAddr";
+  return false;
+}
+
 Device::Device(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 Device::~Device() = default;
 
 std::unique_ptr<Device> Device::create(const DeviceCreateInfo& info, std::string* error) {
   std::string why;
-  auto impl = std::make_unique<Impl>();
-  impl->sink.onMessage = info.onMessage;
-  impl->surfaceFactory = info.createSurface;
-  if (!info.getInstanceProcAddr) {
-    why = "DeviceCreateInfo::getInstanceProcAddr is null: pass the loader's vkGetInstanceProcAddr";
-  } else if (impl->createInstance(info, why) && impl->pickPhysicalDevice(info, why) && impl->createDevice(why)) {
-    return std::unique_ptr<Device>(new Device(std::move(impl)));
-  }
+  auto device = std::unique_ptr<Device>(new Device(std::make_unique<Impl>()));
+  if (device->impl_->start(info, why) && detail::DeviceAccess::finish(*device, info, why)) return device;
   if (error) *error = why;
   return nullptr;
 }
@@ -528,6 +535,23 @@ bool Device::lost() const { return impl_->lost.load(std::memory_order_relaxed); 
 }  // namespace wb::vulkan
 
 namespace wb::vulkan::detail {
+
+std::unique_ptr<Device> DeviceAccess::begin(const DeviceCreateInfo& info, std::string& error) {
+  auto device = std::unique_ptr<Device>(new Device(std::make_unique<Device::Impl>()));
+  Device::Impl& d = *device->impl_;
+  if (!d.start(info, error)) return nullptr;
+  const std::uint32_t instanceVersion = d.apiVersion;
+  if (!d.pickPhysicalDevice(info, error)) return nullptr;
+  // finish picks again, for the surface.
+  d.physicalDevice = VK_NULL_HANDLE;
+  d.apiVersion = instanceVersion;
+  return device;
+}
+
+bool DeviceAccess::finish(Device& device, const DeviceCreateInfo& info, std::string& error) {
+  Device::Impl& d = *device.impl_;
+  return d.createSurface(info, error) && d.pickPhysicalDevice(info, error) && d.createDevice(error);
+}
 
 void DeviceAccess::injectDeviceLost(Device& device) {
   Device::Impl& d = *device.impl_;

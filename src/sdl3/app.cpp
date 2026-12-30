@@ -1258,6 +1258,8 @@ void detail::AppAccess::setRenderer(App& app, std::unique_ptr<AppRenderer> rende
   app.impl_->ctx->setRenderer(&app.impl_->renderer->backend());
 }
 
+detail::AppRenderer* detail::AppAccess::renderer(App& app) { return app.impl_->renderer.get(); }
+
 native::Platform* detail::AppAccess::nativePlatform([[maybe_unused]] App& app) {
 #if WB_SDL3_HAS_NATIVE
   return app.impl_->nativePlatform.get();

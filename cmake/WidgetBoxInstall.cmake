@@ -1,6 +1,7 @@
 # Install rules and the WidgetBox CMake package: find_package(WidgetBox CONFIG COMPONENTS ...)
-# with the components core, native, text, sdl3, code and vulkan as widgetbox::core,
-# widgetbox::native, widgetbox::text, widgetbox::sdl3, widgetbox::code and widgetbox::vulkan.
+# with the components core, native, text, sdl3, code, vulkan and app_vulkan as widgetbox::core,
+# widgetbox::native, widgetbox::text, widgetbox::sdl3, widgetbox::code, widgetbox::vulkan and
+# widgetbox::app_vulkan.
 # Included at the end of the root CMakeLists.txt when WIDGETBOX_INSTALL is ON.
 #
 # A dependency can be exported only if the installed package can provide it again:
@@ -181,17 +182,33 @@ if(TARGET widgetbox_vulkan)
   endif()
 endif()
 
+# app_vulkan: links sdl3 and vulkan, so it is installed whenever both are.
+if(TARGET widgetbox_app_vulkan)
+  set(_wb_missing sdl3 vulkan)
+  list(REMOVE_ITEM _wb_missing ${WB_INSTALLED_COMPONENTS})
+  if(_wb_missing)
+    list(JOIN _wb_missing " and " _wb_missing)
+    message(STATUS "WidgetBox: not installing app_vulkan: it needs ${_wb_missing}, which is not installed")
+  else()
+    list(APPEND WB_INSTALLED_COMPONENTS app_vulkan)
+    list(APPEND _wb_install_targets widgetbox_app_vulkan)
+  endif()
+endif()
+
 install(TARGETS ${_wb_install_targets} EXPORT WidgetBoxTargets
   ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
-# The code and vulkan modules' headers go only with their libraries (-DWIDGETBOX_CODE=OFF, code
-# skipped above, -DWIDGETBOX_BACKEND_VULKAN=OFF), so a consumer never includes <widgetbox/code.hpp>
-# or <widgetbox/vulkan.hpp> only to fail at link time.
+# The code, vulkan and app_vulkan modules' headers go only with their libraries (-DWIDGETBOX_CODE=OFF,
+# code skipped above, -DWIDGETBOX_BACKEND_VULKAN=OFF), so a consumer never includes
+# <widgetbox/code.hpp> or <widgetbox/vulkan.hpp> only to fail at link time.
 set(_wb_header_excludes "")
 if(NOT "code" IN_LIST WB_INSTALLED_COMPONENTS)
   list(APPEND _wb_header_excludes PATTERN "code" EXCLUDE PATTERN "code.hpp" EXCLUDE)
 endif()
 if(NOT "vulkan" IN_LIST WB_INSTALLED_COMPONENTS)
   list(APPEND _wb_header_excludes PATTERN "vulkan.hpp" EXCLUDE)
+endif()
+if(NOT "app_vulkan" IN_LIST WB_INSTALLED_COMPONENTS)
+  list(APPEND _wb_header_excludes PATTERN "app_vulkan.hpp" EXCLUDE)
 endif()
 if(NOT "native" IN_LIST WB_INSTALLED_COMPONENTS)
   list(APPEND _wb_header_excludes PATTERN "native.hpp" EXCLUDE)

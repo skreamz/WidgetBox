@@ -5,7 +5,7 @@
 - **Embedded mode.** It records into the engine's command buffers and render passes. The engine keeps its swapchain, its queue and its frame structure.
 - **Render to image.** It can draw any window into an image the engine owns, for an in-world screen, say.
 - **External images.** Widgets can show the engine's own images.
-- **Standalone mode.** A `Presenter` owns a swapchain, for apps without an engine.
+- **Standalone mode.** A `Presenter` owns a swapchain, for apps without an engine. `wb::App` can run on it (section 9).
 
 The working example is `examples/vulkan_embedded/main.cpp`, built as `widgetbox_vulkan_embedded`. The reference is the header, `include/widgetbox/vulkan.hpp`. Every rule below is stated there too.
 
@@ -201,6 +201,26 @@ presenter->setWorldScreen(terminal);  // a WorldScreen: its texture, drawn when 
 - **Device loss.** `releaseDevice()` calls `deviceLost` while the old device still exists. Scenes and world screens stay registered.
 - **Threads.** The callbacks run on the thread that calls `present`. Call `setScene` and `setWorldScreen` there too, while no `present` runs. The comment of `vulkan::Scene` lists what a callback may call.
 
+### `wb::App` on Vulkan
+
+`widgetbox::app_vulkan` (`<widgetbox/app_vulkan.hpp>`) runs `wb::App` on this renderer. The App then makes the `Device`, the `Renderer` and one `Presenter` for all its windows, and does the presenting, the resizing and the recovery of section 10 itself.
+
+```cpp
+wb::AppOptions options{.title = "My game"};
+options.renderer = wb::vulkan::appRenderer({.validation = kDebugBuild});
+wb::App app(options);
+wb::vulkan::presenterOf(app)->setScene(app.window().id(), {.record = drawWorld});
+app.setContinuous(true);
+return app.run();
+```
+
+- **CMake.** Link `widgetbox::app_vulkan`. It is built when both `WIDGETBOX_BACKEND_SDL3` and `WIDGETBOX_BACKEND_VULKAN` are on, and brings `widgetbox::sdl3` and `widgetbox::vulkan`. With `find_package` the component is `app_vulkan`. It is a library of its own, so an app that stays on SDL's renderer links nothing of Vulkan. You need no Vulkan loader at build time: SDL loads it.
+- **No Vulkan here.** The App's constructor throws `wb::vulkan::Unavailable`, with the reason, when there is no loader, driver or device that can show the window. SDL is then as it was, so catch it and make the App again without `renderer`: it runs on SDL's renderer.
+- **Your objects.** `deviceOf(app)`, `rendererOf(app)` and `presenterOf(app)` give the App's own, for scenes, world screens, external images and shaders. They are null for an App on another renderer. The comment in the header lists the calls that stay the App's. `App::renderer()`, SDL's, is null.
+- **Options.** `AppRendererOptions` has validation, HDR with its white scale, a preferred device, the frames in flight and `preRotate`. Validation messages go to SDL's log, or to `onMessage`.
+- **Windows.** A hidden or minimised window is not presented, so it never holds the loop up. While no window is shown at all, new texture contents wait in the renderer (an update of a whole texture replaces the one before).
+- **Device loss.** The App makes the device again at once and sends `Lifecycle::DeviceReset`. Textures, scenes and world screens are there again. Bind external images again, and make what a scene owns anew in `prepare`, after `deviceLost`.
+
 ## 10. Device loss
 
 Vulkan reports a loss from submits, waits and presents. In embedded mode those are your calls; in standalone mode the `Presenter` makes them.
@@ -269,6 +289,8 @@ The SDL3 renderer (Metal through SDL_GPU) stays the tested iOS path, and `wb::Ap
 ## 14. Validation and testing
 
 The GPU tests (`vkgpu:` in ctest, label `gpu`) run on the installed drivers with `VK_LAYER_KHRONOS_validation` when it is installed. Any WARNING or ERROR fails the case, and destroying the test device must log nothing. With `WB_REQUIRE_VALIDATION=1` (the `lavapipe` CI job), a missing layer fails the run. The cases that need a surface use `VK_EXT_headless_surface`, which the NVIDIA proprietary driver lacks, so they skip there. Run them with RADV or lavapipe forced, for example `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json WB_REQUIRE_VALIDATION=1 ctest --test-dir build-clang -R "vkgpu:" --output-on-failure`.
+
+`wb::App` on Vulkan has cases of its own (`appvk:`, label `gpu`), and runs the App's own tests a second time. They need windows, so they skip on that driver too.
 
 The harness keeps **one wb::vulkan `Device` alive at a time**. The NVIDIA proprietary driver 615.78.08 corrupts rendered images when two `VkDevice`s are alive in one process, and the same row-block corruption has been seen with one device in the process. The parity cases, which need SDL's device beside WidgetBox's, prefer a device that is not on the NVIDIA proprietary driver, and skip with a message where only that driver exists. Your own tests on that driver should expect it too.
 

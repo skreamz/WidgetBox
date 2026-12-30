@@ -70,8 +70,9 @@ struct AppOptions {
     /// macOS and Linux (sdl3::FileSystem::setNativeDialogs). Ignored when headless, and on phones.
     bool nativeFileDialogs = false;
     /// Makes the renderer that draws the App's windows. Empty (the default): SDL's, which
-    /// App::renderer() returns and gpuDebug applies to. Not called when headless. The type is
-    /// internal: only a WidgetBox library makes one.
+    /// App::renderer() returns and gpuDebug applies to. For Vulkan: wb::vulkan::appRenderer()
+    /// (app_vulkan.hpp, widgetbox::app_vulkan). Not called when headless. The type is internal: only
+    /// a WidgetBox library makes one.
     std::function<std::unique_ptr<detail::AppRenderer>()> renderer{};
 };
 

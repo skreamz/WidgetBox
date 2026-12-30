@@ -639,6 +639,41 @@ if(TARGET widgetbox_sdl3)
       widgetbox_vulkan_gpu_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
   endif()
 
+  # wb::App on wb::vulkan, on SDL's offscreen driver, with validation as an assertion. Exits 77
+  # (skipped) without a loader or a physical device, or fails when WB_REQUIRE_GPU is set. A case that
+  # needs a window exits 77 where the device presents to no headless surface (NVIDIA's driver).
+  # sdl3/test_app.cpp is built a second time in it (test_app_on_vulkan.cpp). The allocation counter:
+  # as for widgetbox_vulkan_gpu_tests.
+  if(TARGET widgetbox_app_vulkan AND NOT "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    file(GLOB WB_APP_VULKAN_TEST_SOURCES CONFIGURE_DEPENDS app_vulkan/*.cpp)
+    wb_reject_semicolon_test_names(${WB_APP_VULKAN_TEST_SOURCES})
+    add_executable(widgetbox_app_vulkan_tests ${WB_APP_VULKAN_TEST_SOURCES} alloc/alloc_counter.cpp)
+    target_link_libraries(widgetbox_app_vulkan_tests PRIVATE widgetbox::app_vulkan doctest::doctest)
+    target_include_directories(widgetbox_app_vulkan_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app_vulkan"
+      "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${PROJECT_SOURCE_DIR}/src/sdl3"
+      "${PROJECT_SOURCE_DIR}/src/vulkan" "${PROJECT_SOURCE_DIR}/src/app_vulkan" "${CMAKE_CURRENT_SOURCE_DIR}/common")
+    target_compile_definitions(widgetbox_app_vulkan_tests PRIVATE VK_NO_PROTOTYPES)
+    if(TARGET widgetbox_native)  # test_app.cpp, as widgetbox_sdl3_tests
+      target_link_libraries(widgetbox_app_vulkan_tests PRIVATE widgetbox::native)
+      target_include_directories(widgetbox_app_vulkan_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+    endif()
+    wb_set_warnings(widgetbox_app_vulkan_tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+      target_compile_options(widgetbox_app_vulkan_tests PRIVATE "-Wno-#warnings")
+    endif()
+    doctest_discover_tests(widgetbox_app_vulkan_tests TEST_PREFIX "appvk: "
+      PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+    add_test(NAME widgetbox_app_vulkan_gate_skips_without_device
+      COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_app_vulkan_tests> -DEXPECT=77 -DREQUIRE=OFF
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
+    add_test(NAME widgetbox_app_vulkan_gate_fails_when_required
+      COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_app_vulkan_tests> -DEXPECT=1 -DREQUIRE=ON
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
+    set_tests_properties(widgetbox_app_vulkan_gate_skips_without_device
+      widgetbox_app_vulkan_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
+  endif()
+
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
   # the pinned shader tools (network, several minutes on first run), so it is opt-in.
   option(WIDGETBOX_CHECK_SHADERS "Add a test that the committed shader bytecode is up to date" OFF)
@@ -697,7 +732,7 @@ endif()
 # widgetbox_native_dbus on its private bus.
 foreach(_wb_target IN ITEMS widgetbox_core_tests widgetbox_alloc_tests widgetbox_code_tests widgetbox_native_tests
     widgetbox_vulkan_tests widgetbox_text_tests widgetbox_sdl3_tests widgetbox_code_sdl3_tests
-    widgetbox_sdl3_gpu_tests widgetbox_vulkan_gpu_tests)
+    widgetbox_sdl3_gpu_tests widgetbox_vulkan_gpu_tests widgetbox_app_vulkan_tests)
   if(TARGET ${_wb_target})
     wb_no_real_dbus_discovered(${_wb_target})
   endif()

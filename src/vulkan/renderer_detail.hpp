@@ -594,11 +594,19 @@ struct RendererAccess {
   static void injectLayerImageFailures(Renderer& renderer, std::uint32_t n);
 };
 
-// Fault-injection hooks of a Device for the test suite (Device befriends it).
+// Parts of a Device (which befriends it) for widgetbox::app_vulkan, and a hook for the test suite.
 struct DeviceAccess {
-  // Waits for the device to be idle (a lost device runs nothing more), then reports it lost
-  // (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle needs every
-  // queue of the device externally synchronised: call it on the render thread, or while no
+  // Device::create in two steps, for a host that must know whether there is a usable device before it
+  // has a window for createSurface. begin makes the instance, and is null, with the reason in `error`,
+  // also when no physical device would do whatever the surface; `info.createSurface` is not called
+  // yet. Until finish has made the device, only instance() and destruction are allowed.
+  static std::unique_ptr<Device> begin(const DeviceCreateInfo& info, std::string& error);
+  // Calls createSurface, picks the physical device and makes the device, with the `info` that begin
+  // got. After false, with the reason in `error`, the Device can only be destroyed.
+  static bool finish(Device& device, const DeviceCreateInfo& info, std::string& error);
+  // For the test suite: waits for the device to be idle (a lost device runs nothing more), then
+  // reports it lost (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle
+  // needs every queue of the device externally synchronised: call it on the render thread, or while no
   // thread submits.
   static void injectDeviceLost(Device& device);
 };
@@ -655,6 +663,8 @@ struct PresenterAccess {
   static SwapchainRequest requested(const Presenter& presenter, Window window = std::nullopt);
   // The present mode of the window's current (or last) swapchain.
   static VkPresentModeKHR presentMode(const Presenter& presenter, Window window = std::nullopt);
+  // The options it was created with, and vsync as it is asked for now.
+  static const PresenterCreateInfo& info(const Presenter& presenter);
   // How many world screens the presenter keeps, with a texture or without.
   static std::size_t worldScreens(const Presenter& presenter);
   // The image of worldTexture's view (its usage includes TRANSFER_SRC), or null.

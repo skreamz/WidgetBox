@@ -1392,6 +1392,8 @@ VkPresentModeKHR PresenterAccess::presentMode(const Presenter& presenter, Window
   return w ? w->presentMode : VK_PRESENT_MODE_FIFO_KHR;
 }
 
+const PresenterCreateInfo& PresenterAccess::info(const Presenter& presenter) { return presenter.impl_->info; }
+
 std::size_t PresenterAccess::worldScreens(const Presenter& presenter) {
   return presenter.impl_->scenes.worldScreens();
 }

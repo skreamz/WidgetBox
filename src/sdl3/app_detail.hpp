@@ -57,6 +57,8 @@ struct AppAccess {
   // stand-in, see sdl3::detail::RendererAccess, where the video driver has no swapchain). It claims
   // no window. Between iterates.
   static void setRenderer(App& app, std::unique_ptr<AppRenderer> renderer);
+  // Null when headless. A library that made one knows it by AppRenderer::kind.
+  static AppRenderer* renderer(App& app);
 };
 
 // The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window

@@ -36,7 +36,19 @@
 
 using namespace wb;
 
+// The options of every App below. tests/app_vulkan builds this file a second time, where they give the
+// App a renderer: WB_TEST_APP_RENDERER is 1 there.
+#ifndef WB_TEST_APP_OPTIONS
+#define WB_TEST_APP_OPTIONS(...) \
+  AppOptions{__VA_ARGS__}
+#define WB_TEST_APP_RENDERER 0
+#endif
+
 namespace {
+
+// The frames until a new App rests: with a renderer one more, as the first came while the window was
+// still hidden.
+constexpr std::uint64_t kFirstFrames = WB_TEST_APP_RENDERER ? 2 : 1;
 
 using Clock = std::chrono::steady_clock;
 
@@ -141,7 +153,7 @@ TEST_CASE("waitTimeoutMs") {
 
 TEST_CASE("App creates a titled main window that clears its background") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.title = "Hello", .size{400, 300}, .headless = true});
+  App app(WB_TEST_APP_OPTIONS(.title = "Hello", .size{400, 300}, .headless = true));
   CHECK(std::string_view(SDL_GetCurrentVideoDriver()) == "offscreen");
   CHECK(app.renderer() == nullptr);
   Window& w = app.window();
@@ -168,7 +180,7 @@ TEST_CASE("App creates a titled main window that clears its background") {
 TEST_CASE("App installs wb::text when it is built, unless told not to") {
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
 #if WB_SDL3_HAS_TEXT
     REQUIRE(wb::text::installed(app.context()) != nullptr);
     CHECK(wb::text::installed(app.context()) == &app.context().fonts());
@@ -178,7 +190,7 @@ TEST_CASE("App installs wb::text when it is built, unless told not to") {
   }
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.installText = false, .headless = true});
+    App app(WB_TEST_APP_OPTIONS(.installText = false, .headless = true));
     CHECK(dynamic_cast<wb::MonoTestFont*>(&app.context().fonts()) != nullptr);
   }
 }
@@ -190,7 +202,7 @@ TEST_CASE("the App installs native haptics unless the app replaced them") {
   };
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
 #if WB_SDL3_HAS_NATIVE
     REQUIRE(app.context().haptics() != nullptr);
     // The offscreen window has no native handle: nothing is attached and the request is dropped.
@@ -203,7 +215,7 @@ TEST_CASE("the App installs native haptics unless the app replaced them") {
   {
     OffscreenDriver offscreen;
     Recording mine;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.context().setHaptics(&mine);
     app.iterate(false);
     CHECK(app.context().haptics() == &mine);
@@ -220,7 +232,7 @@ TEST_CASE("the App installs and clears the bridge") {
   };
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.iterate(false);
 #if WB_SDL3_HAS_NATIVE
     // The native Platform's bridge (wb::native::Platform::accessibility()), reached through the
@@ -254,7 +266,7 @@ TEST_CASE("the App installs and clears the bridge") {
   {
     OffscreenDriver offscreen;
     Mine mine;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.context().setAccessibilityBridge(&mine);
     app.context().setScreenReaderActive(true);
     app.iterate(false);
@@ -270,7 +282,7 @@ TEST_CASE("the App installs and clears the bridge") {
 TEST_CASE("the App test access forces the screen reader through the native Platform") {
 #if WB_SDL3_HAS_NATIVE
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   native::Platform* platform = detail::AppAccess::nativePlatform(app);
   REQUIRE(platform != nullptr);
@@ -284,7 +296,7 @@ TEST_CASE("the App test access forces the screen reader through the native Platf
   CHECK_FALSE(app.context().screenReaderActive());
 #else
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
 #endif
 }
@@ -294,7 +306,7 @@ TEST_CASE("a display density the native Platform reports becomes the main window
   // Android reports the density on every configuration change (SDL 3.4.18 reads it only at
   // startup); here it is posted as WidgetBoxNative would.
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   native::Platform* platform = detail::AppAccess::nativePlatform(app);
   REQUIRE(platform != nullptr);
@@ -315,7 +327,7 @@ TEST_CASE("a display density the native Platform reports becomes the main window
   CHECK(app.frameCount() == frames + 1);
 #else
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   CHECK(detail::AppAccess::nativePlatform(app) == nullptr);
 #endif
 }
@@ -463,7 +475,7 @@ TEST_CASE("wb::App draws no frame in the iterate whose poll re-attached, even wi
   const int first = 0, second = 0;
   FakeActivity activity(&first);
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   const std::uint64_t frames = app.frameCount();
   activity.current = &second;
@@ -486,7 +498,7 @@ TEST_CASE("wb::App applies background and foreground itself when SDL gave none f
   const int first = 0, second = 0;
   FakeActivity activity(&first);
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   std::vector<Lifecycle> seen;
   app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
   app.iterate(false);
@@ -511,7 +523,7 @@ TEST_CASE("wb::App adds nothing when SDL gives a re-creation its background and 
   const int first = 0, second = 0;
   FakeActivity activity(&first);
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   std::vector<Lifecycle> seen;
   app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
   app.iterate(false);
@@ -598,7 +610,7 @@ TEST_CASE("wb::App: two re-creations close together give one pair, after the sec
   const int first = 0, second = 0, third = 0;
   FakeActivity activity(&first);
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   std::vector<Lifecycle> seen;
   app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
   app.iterate(false);
@@ -624,7 +636,7 @@ TEST_CASE("wb::App: a missed pair while suspended (re-created in the background,
   const int first = 0, second = 0;
   FakeActivity activity(&first);
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   std::vector<Lifecycle> seen;
   app.setLifecycleHandler([&seen](Lifecycle l) { seen.push_back(l); });
   app.iterate(false);
@@ -676,16 +688,17 @@ TEST_CASE("NativeLink: an unmapped window is not attached, and settings events r
 
 TEST_CASE("iterate renders only on demand") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   CHECK(app.iterate(false));
   CHECK(app.frameCount() == 1);
   CHECK(app.iterate(false));
-  CHECK(app.frameCount() == 1);
+  CHECK(app.iterate(false));
+  CHECK(app.frameCount() == kFirstFrames);
   app.window().root().invalidatePaint();
   CHECK(app.iterate(false));
-  CHECK(app.frameCount() == 2);
+  CHECK(app.frameCount() == kFirstFrames + 1);
   CHECK(app.iterate(false));
-  CHECK(app.frameCount() == 2);
+  CHECK(app.frameCount() == kFirstFrames + 1);
   // A resize of the SDL window is picked up by syncWindows and redraws.
   SDL_Window* s = app.platform().sdlWindow(app.window().id());
   REQUIRE(s != nullptr);
@@ -693,12 +706,12 @@ TEST_CASE("iterate renders only on demand") {
   SDL_SyncWindow(s);
   CHECK(app.iterate(false));
   CHECK(app.window().size().w == doctest::Approx(500));
-  CHECK(app.frameCount() == 3);
+  CHECK(app.frameCount() == kFirstFrames + 2);
 }
 
 TEST_CASE("designSize keeps the user scale fitted to the main window") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.size{1920, 1080}, .headless = true, .designSize = Size{1280, 720}});
+  App app(WB_TEST_APP_OPTIONS(.size{1920, 1080}, .headless = true, .designSize = Size{1280, 720}));
   Context& ctx = app.context();
   CHECK(ctx.userScale() == doctest::Approx(1.5f).epsilon(1e-4));  // from the start
   CHECK(app.iterate(false));
@@ -725,12 +738,12 @@ TEST_CASE("designSize keeps the user scale fitted to the main window") {
 TEST_CASE("designFit picks the axis, and without designSize the user scale is left alone") {
   OffscreenDriver offscreen;
   {
-    App app(AppOptions{.size{1000, 1000}, .headless = true, .designSize = Size{1280, 720},
-                       .designFit = ScaleFit::Cover});
+    App app(WB_TEST_APP_OPTIONS(.size{1000, 1000}, .headless = true, .designSize = Size{1280, 720},
+                       .designFit = ScaleFit::Cover));
     CHECK(app.context().userScale() == doctest::Approx(1000.f / 720.f).epsilon(1e-4));
   }
   {
-    App app(AppOptions{.size{1000, 1000}, .headless = true});
+    App app(WB_TEST_APP_OPTIONS(.size{1000, 1000}, .headless = true));
     app.context().setUserScale(2);
     SDL_Window* s = app.platform().sdlWindow(app.window().id());
     REQUIRE(SDL_SetWindowSize(s, 800, 600));
@@ -742,7 +755,7 @@ TEST_CASE("designFit picks the axis, and without designSize the user scale is le
 
 TEST_CASE("a still App renders no frames over 200 iterations") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   // A still window: widgets, nothing focused, no animation started.
   auto& page = app.window().root().add<wb::Column>();
   page.add<wb::Label>("still");
@@ -762,7 +775,7 @@ TEST_CASE("a still App renders no frames over 200 iterations") {
 
 TEST_CASE("post from another thread wakes a blocking iterate") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);  // consume the initial redraw
   // Showing the main window queued events (shown, focus); drain them so only the post can end
   // the wait.
@@ -789,7 +802,7 @@ TEST_CASE("post from another thread wakes a blocking iterate") {
 
 TEST_CASE("a timer wakes a blocking iterate") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   // Drain the events showing the main window queued, so only the timer can end the wait.
   app.iterate(false);
@@ -807,14 +820,14 @@ TEST_CASE("a timer wakes a blocking iterate") {
 TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it with 3") {
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.iterate(false);
     pushCloseRequest(app.platform().sdlWindow(app.window().id()));
     CHECK(app.run() == 0);
   }
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     App* p = &app;
     app.context().post([p] { p->quit(3); });
     CHECK(app.run() == 3);
@@ -824,7 +837,7 @@ TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it w
     // the job's quit(3) runs one iterate before the later main-window close, SDL_EVENT_QUIT
     // and quit(5), none of which may overwrite it.
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     App* p = &app;
     app.context().post([p] { p->quit(3); });
     CHECK_FALSE(app.iterate(false));
@@ -841,7 +854,7 @@ TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it w
   {
     // SDL_EVENT_QUIT ends the loop too.
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     SDL_Event e;
     SDL_zero(e);
     e.type = SDL_EVENT_QUIT;
@@ -852,7 +865,7 @@ TEST_CASE("closing the main window ends run with 0, quit(3) from a job ends it w
 
 TEST_CASE("closing a detached window destroys it") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
   const WindowId id = tool.id();
@@ -867,7 +880,7 @@ TEST_CASE("closing a detached window destroys it") {
 
 TEST_CASE("closing a detached window with a close handler runs it instead of destroying the window") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
   const WindowId id = tool.id();
@@ -896,7 +909,7 @@ TEST_CASE("closing a detached window with a close handler runs it instead of des
 
 TEST_CASE("without a handler it is destroyed as before") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   Window& tool = app.context().createWindow({.title = "Tool", .size{200, 100}, .detached = true});
   const WindowId id = tool.id();
@@ -915,7 +928,7 @@ TEST_CASE("without a handler it is destroyed as before") {
 
 TEST_CASE("closing the main window with a close handler runs it and quits only if it does") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   SDL_Window* s = app.platform().sdlWindow(app.window().id());
   REQUIRE(s != nullptr);
@@ -982,7 +995,7 @@ TEST_CASE("destroying an App with detached windows tears down cleanly") {
   int destroyed = 0;
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     for (int i = 0; i < 3; ++i) {
       Window& w = app.context().createWindow({.title = "Tool", .size{120, 80}, .detached = true});
       w.root().destroyed.connect([&] { ++destroyed; });
@@ -998,7 +1011,7 @@ TEST_CASE("destroying an App with detached windows tears down cleanly") {
 
 TEST_CASE("an iterate with nothing to do after a minimize does not spin") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   SDL_Window* s = app.platform().sdlWindow(app.window().id());
   REQUIRE(s != nullptr);
@@ -1025,7 +1038,7 @@ TEST_CASE("only shown, unminimized, unoccluded windows count as visible") {
 
 TEST_CASE("a detached window created in update is painted hidden at the display scale, then shown") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   PaintProbe* probe = nullptr;
   WindowId id{};
@@ -1048,7 +1061,7 @@ TEST_CASE("a detached window created in update is painted hidden at the display 
 
 TEST_CASE("a detached window waiting for its first frame counts as visible") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   SDL_HideWindow(app.platform().sdlWindow(app.window().id()));
   app.iterate(false);
@@ -1070,10 +1083,11 @@ TEST_CASE("WIDGETBOX_APP_SMOKE_ITERATIONS bounds run") {
   REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS", "3", 1) == 0);
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
-    // Returns without a quit: three non-blocking iterations, only the first of which renders.
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
+    // Returns without a quit: three non-blocking iterations, only the first of which renders (with a
+    // renderer the second too).
     CHECK(app.run() == 0);
-    CHECK(app.frameCount() == 1);
+    CHECK(app.frameCount() == kFirstFrames);
   }
   SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
 }
@@ -1119,7 +1133,7 @@ TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless nod
   REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_A11Y_CHECK", "1", 1) == 0);
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     // The checking bridge holds the slot, with the reader active, from the constructor on.
     CHECK(app.context().accessibilityBridge() != nullptr);
     CHECK(app.context().screenReaderActive());
@@ -1131,7 +1145,7 @@ TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless nod
   }
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.window().root().add<Slider>(0.f, 1.f, 0.5f);
     CHECK(app.run() == 3);
   }
@@ -1140,7 +1154,7 @@ TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless nod
     // A platform's report of no reader (macOS's refresh posts VoiceOver off; AT-SPI's status
     // turning off) never clears the check's reader: the App forces it through the Platform.
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     native::Platform* platform = detail::AppAccess::nativePlatform(app);
     REQUIRE(platform != nullptr);
     native::detail::PlatformAccess::shared(*platform).postScreenReader(false);
@@ -1155,7 +1169,7 @@ TEST_CASE("WIDGETBOX_APP_A11Y_CHECK fails run with exit code 3 on a nameless nod
     // An app driving iterate() itself: the walk runs when iterate() returns false.
     SDL_unsetenv_unsafe("WIDGETBOX_APP_SMOKE_ITERATIONS");
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.window().root().add<Slider>(0.f, 1.f, 0.5f);
     app.iterate(false);
     app.quit(0);
@@ -1169,7 +1183,7 @@ TEST_CASE("WIDGETBOX_APP_HEADLESS forces headless") {
   REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_HEADLESS", "1", 1) == 0);
   {
     OffscreenDriver offscreen;
-    App app(AppOptions{.headless = false});
+    App app(WB_TEST_APP_OPTIONS(.headless = false));
     CHECK(app.renderer() == nullptr);
     app.iterate(false);
     CHECK(app.frameCount() == 1);
@@ -1181,7 +1195,7 @@ TEST_CASE("~App leaves SDL subsystems a host initialized itself") {
   OffscreenDriver offscreen;
   REQUIRE(SDL_InitSubSystem(SDL_INIT_EVENTS));
   {
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.iterate(false);
   }
   CHECK(SDL_WasInit(SDL_INIT_EVENTS) != 0);
@@ -1196,7 +1210,7 @@ TEST_CASE("~App leaves SDL subsystems a host initialized itself") {
 
 TEST_CASE("a live-resize expose on the UI thread renders a frame from the event watch") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   const auto f0 = app.frameCount();
   SDL_Event e = live(mainSdlId(app));
@@ -1206,7 +1220,7 @@ TEST_CASE("a live-resize expose on the UI thread renders a frame from the event 
 
 TEST_CASE("an ordinary expose or one pushed from another thread is left to the loop") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   const auto f0 = app.frameCount();
   SDL_Event ordinary = exposeEvent(mainSdlId(app), 0);
@@ -1229,7 +1243,7 @@ TEST_CASE("an ordinary expose or one pushed from another thread is left to the l
 
 TEST_CASE("an expose raised during the App's own update is not handled re-entrantly") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   const auto f0 = app.frameCount();
   const SDL_WindowID id = mainSdlId(app);
@@ -1251,7 +1265,7 @@ TEST_CASE("an expose raised during the App's own update is not handled re-entran
 
 TEST_CASE("posts from worker threads during live-resize frames never deadlock") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   const auto f0 = app.frameCount();
   const SDL_WindowID id = mainSdlId(app);
@@ -1293,7 +1307,7 @@ TEST_CASE("posts from worker threads during live-resize frames never deadlock") 
 
 TEST_CASE("an exception from a live-resize frame is rethrown by the next iterate") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   app.context().post([] { throw std::runtime_error("job failed"); });
   SDL_Event e = live(mainSdlId(app));
@@ -1308,7 +1322,7 @@ TEST_CASE("an exception from a live-resize frame is rethrown by the next iterate
 
 TEST_CASE("an event dequeued by the poll a watch frame threw in is still processed") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.iterate(false);
   app.iterate(false);  // drain the show and focus events
   const SDL_WindowID id = mainSdlId(app);
@@ -1366,7 +1380,7 @@ TEST_CASE("~App logs a live-resize frame error no iterate rethrew") {
       },
       nullptr);
   {
-    App app(AppOptions{.headless = true});
+    App app(WB_TEST_APP_OPTIONS(.headless = true));
     app.iterate(false);
     app.context().post([] { throw std::runtime_error("job failed"); });
     SDL_Event e = live(mainSdlId(app));
@@ -1428,7 +1442,7 @@ struct LogCapture {
 
 TEST_CASE("a resize while suspended is laid out before the first frame after resume") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.size{400, 800}, .headless = true});
+  App app(WB_TEST_APP_OPTIONS(.size{400, 800}, .headless = true));
   auto& probe = app.window().root().add<RootWidthProbe>();
   app.iterate(false);
   REQUIRE(probe.paints == 1);
@@ -1457,7 +1471,7 @@ TEST_CASE("a resize while suspended is laid out before the first frame after res
 
 TEST_CASE("an unhandled Back reaches the App's Back handler, a handled one does not") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   int count = 0;
   bool result = true;
   Window* from = nullptr;
@@ -1498,7 +1512,7 @@ TEST_CASE("an unhandled Back reaches the App's Back handler, a handled one does 
 
 TEST_CASE("Back from a detached OS window reaches the App's Back handler with that window") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   REQUIRE(app.supportsMultipleWindows());
   int count = 0;
   Window* from = nullptr;
@@ -1533,7 +1547,7 @@ namespace {
 // frames drained, so only what a test sends is queued.
 struct LifecycleApp {
   OffscreenDriver offscreen;
-  App app{AppOptions{.headless = true}};
+  App app{WB_TEST_APP_OPTIONS(.headless = true)};
   std::vector<Lifecycle> seen;
   LifecycleApp() {
     CHECK(&app.setLifecycleHandler([this](Lifecycle l) { seen.push_back(l); }) == &app);
@@ -1720,7 +1734,7 @@ TEST_CASE("TERMINATING quits and wakes, LOW_MEMORY only notifies") {
 #if WB_SDL3_HAS_TEXT
 TEST_CASE("LowMemory trims before the lifecycle handler") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   app.window().root().add<Label>("Some text to lay out");
   app.iterate(false);
   app.iterate(false);
@@ -1748,7 +1762,7 @@ TEST_CASE("LowMemory trims before the lifecycle handler") {
 
 TEST_CASE("the App logs a texture whose reload failed") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   Context& ctx = app.context();
   const std::vector<std::byte> px(16, std::byte{9});
   const TextureId id = ctx.createTexture({2, 2, PixelFormat::RGBA8}, px);
@@ -1843,14 +1857,14 @@ TEST_CASE("lifecycle events on the UI thread while workers post never deadlock")
 
 TEST_CASE("App is not mobile on the desktop") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   CHECK_FALSE(app.mobile());
   CHECK(app.supportsMultipleWindows());
 }
 
 TEST_CASE("App logs its first frame once") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.size{400, 300}, .headless = true});
+  App app(WB_TEST_APP_OPTIONS(.size{400, 300}, .headless = true));
   LogCapture log;
   for (int i = 0; i < 3; ++i) {
     app.window().root().invalidatePaint();
@@ -1871,7 +1885,7 @@ TEST_CASE("App logs its first frame once") {
 
 TEST_CASE("isLiveResizeExpose") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.headless = true});
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
   const SDL_WindowID id = mainSdlId(app);
   CHECK(detail::isLiveResizeExpose(exposeEvent(id, 1)));
   CHECK_FALSE(detail::isLiveResizeExpose(exposeEvent(id, 0)));
@@ -1890,7 +1904,7 @@ TEST_CASE("setOrientation: SDL's hint text names both ways up") {
 
 TEST_CASE("setOrientation does nothing on the desktop") {
   OffscreenDriver offscreen;
-  App app(AppOptions{.size = {320, 200}, .headless = true});
+  App app(WB_TEST_APP_OPTIONS(.size = {320, 200}, .headless = true));
   REQUIRE_FALSE(app.mobile());
   app.setOrientation(ScreenOrientation::Portrait);
   CHECK(SDL_GetHint(SDL_HINT_ORIENTATIONS) == nullptr);

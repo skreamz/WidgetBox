@@ -54,7 +54,8 @@
 /// The SDL3 platform and SDL_GPU renderer (`widgetbox::sdl3`).
 
 /// @namespace wb::vulkan
-/// The Vulkan renderer for hosts that own a Vulkan device (`widgetbox::vulkan`).
+/// The Vulkan renderer for hosts that own a Vulkan device (`widgetbox::vulkan`), and wb::App on it
+/// (`widgetbox::app_vulkan`, app_vulkan.hpp).
 
 /// @namespace wb::code
 /// The optional code module (`widgetbox::code`): lexers, highlighting, editing plug-ins, language
