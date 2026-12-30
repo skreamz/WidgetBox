@@ -314,6 +314,71 @@ private:
   std::optional<double> failedAgain_;  // when, if the one before it did too
 };
 
+// What became of one window in the App's frames: the count for AppRenderer::missedFrames, and when the
+// log says that the window fails. Pure: the caller passes the time in seconds. The same rules for each
+// renderer.
+class WindowMisses {
+public:
+  enum class Frame {
+    Shown,
+    Missed,   // nothing unusual: no image, or its swapchain or surface went just now
+    Broken,   // its swapchain or surface is away: logged when it stays so for three frames
+    Refused,  // logged at once
+  };
+  // A frame was drawn. `onScreen`: visible, with an area and (Android) a native window. Returns whether
+  // the log should say now that the window fails.
+  bool onFrame(Frame frame, bool onScreen, double now) {
+    if (failing_ && well_ > 0 && now - wellSince_ >= kWellSeconds) failing_ = false;
+    if (frame == Frame::Shown) {
+      stale_ = false;
+      missed_ = 0;
+      if (failing_ && ++well_ == 1) wellSince_ = now;
+      if (well_ >= kWellFrames) failing_ = false;
+      return false;
+    }
+    stale_ = true;
+    well_ = 0;
+    if (!onScreen) {
+      missed_ = 0;
+      return false;
+    }
+    ++missed_;
+    if (failing_ || !(frame == Frame::Refused || (frame == Frame::Broken && missed_ >= kBrokenFrames))) return false;
+    failing_ = true;
+    return true;
+  }
+  // So many frames in a row it did not get while it was on the screen; at least 1 when it shows an
+  // older picture, or nothing (`moved`: its native window is another by now).
+  std::uint32_t count(bool onScreen, bool moved) {
+    if (!onScreen) {
+      missed_ = 0;  // it starts over when it comes back
+      return 0;
+    }
+    return stale_ || moved ? std::max<std::uint32_t>(missed_, 1) : 0;
+  }
+  // A new size, or a new device: the next tries come soon again.
+  void restart() { missed_ = 0; }
+  // Of two windows' counts the smaller that is not 0.
+  static std::uint32_t fewest(std::uint32_t a, std::uint32_t b) {
+    if (a == 0 || b == 0) return std::max(a, b);
+    return std::min(a, b);
+  }
+
+private:
+  // One frame that a swapchain or a surface went with is nothing unusual, nor is a missing image.
+  static constexpr std::uint32_t kBrokenFrames = 3;
+  // So many frames in a row, or so many seconds with the picture (a still UI draws no frames), end a
+  // failure for the log: one that comes and goes is one line, not one every second frame.
+  static constexpr std::uint32_t kWellFrames = 300;
+  static constexpr double kWellSeconds = 10;
+
+  bool stale_ = false;        // it did not get the last frame
+  std::uint32_t missed_ = 0;  // so many in a row, while it was on the screen
+  bool failing_ = false;      // the log has it, and it has not been well for long since
+  std::uint32_t well_ = 0;    // frames it got in a row, while failing
+  double wellSince_ = 0;      // when it got the first of them
+};
+
 // wb::App's DeviceLossHost: `ctx` and the App's `renderer`. suspended() is also true while the
 // renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the
 // Context is suspended). notifyReset() calls `onReset`; error() is the renderer's.

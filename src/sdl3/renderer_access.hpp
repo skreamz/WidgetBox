@@ -2,14 +2,17 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <optional>
+#include <string>
 
 #include "widgetbox/sdl3.hpp"
 
 namespace wb::sdl3::detail {
 
-// What wb::App's renderer asks an sdl3::Renderer beyond its public API (reachedWindow), and
-// fault-injection hooks for the test suite (Renderer befriends it). Not public API: they may change
+// What wb::App's renderer asks an sdl3::Renderer beyond its public API (what the last frame reached),
+// and fault-injection hooks for the test suite (Renderer befriends it). Not public API: they may change
 // or go with any release.
 struct RendererAccess {
   // The next `n` owning render() calls that would acquire a command buffer (not paused, not in
@@ -23,6 +26,8 @@ struct RendererAccess {
   // swapchain image (the offscreen video driver has none on every GPU). A target without a
   // texture is a window that gets no image. The device's current one only: recreateDevice drops it.
   static void standIn(Renderer& renderer, WindowId window, const RenderTarget& target);
+  // `window` is drawn into its own swapchain again.
+  static void dropStandIn(Renderer& renderer, WindowId window) { renderer.standIns_.erase(window); }
   // Layers (and backdrop captures) wider or taller than `px` pixels degrade to plain content, as
   // one whose texture cannot be created does. The default is kMaxLayerExtent; kept across
   // device re-creation.
@@ -49,6 +54,34 @@ struct RendererAccess {
   // before anything was drawn, was paused or had no device: then nothing (vsync, the GPU) held the
   // caller back, and wb::App waits before its next frame.
   static bool reachedWindow(const Renderer& renderer) { return renderer.reachedWindow_; }
+  // Owning mode: what a claimed window got in the last frame that was submitted. None: it was not in
+  // the frame. Missing: no image, and SDL calls it no error. Refused: refusal() says why.
+  using Image = Renderer::Image;
+  static Image image(const Renderer& renderer, WindowId id) {
+    const auto it = renderer.images_.find(id);
+    return it == renderer.images_.end() ? Image::None : it->second;
+  }
+  static const std::string& refusal(const Renderer& renderer) { return renderer.refusal_; }
+  // The claimed windows, without a copy.
+  static const std::map<WindowId, SDL_Window*>& windows(const Renderer& renderer) { return renderer.windows_; }
+  // Inside a Scene's callback.
+  static bool busy(const Renderer& renderer);
+  // Android: whether the window can have a swapchain now (it has an ANativeWindow), and whether that
+  // is another than the one its swapchain was made for, which the next frame claims. Elsewhere true
+  // and false.
+  static bool hasSurface(const Renderer& renderer, SDL_Window* window) {
+    return !renderer.surfaceOf_ || renderer.surfaceNow(window);
+  }
+  static bool surfaceMoved(const Renderer& renderer, WindowId id, SDL_Window* window);
+  // Whether the claim of the window's new surface failed, which the log has.
+  static bool reclaimFailed(const Renderer& renderer, WindowId id) {
+    return renderer.reclaimFailedSurfaces_.contains(id);
+  }
+  // Elsewhere than on Android, for the test suite: windows have the surfaces that `of` gives them, as
+  // there. Those they have now count as claimed.
+  static void followSurfaces(Renderer& renderer, std::function<void*(SDL_Window*)> of);
+  // While on, a window's new surface cannot be claimed: SDL has let go of the window, and its claim fails.
+  static void failReclaims(Renderer& renderer, bool on) { renderer.failReclaims_ = on; }
   // How many world screens are registered, drawn or not.
   static std::size_t worldScreens(const Renderer& renderer);
   // Owning mode: `window` counts as claimed under `id`, though SDL's device has not claimed it (the

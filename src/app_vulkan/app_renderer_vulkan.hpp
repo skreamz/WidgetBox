@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "app_detail.hpp"
 #include "app_renderer.hpp"
 #include "widgetbox/app_vulkan.hpp"
 #include "widgetbox/backend.hpp"
@@ -110,11 +111,7 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
     void* native = nullptr;                 // where followed: the native window it had last (see above)
     VkExtent2D extent{};                    // what the Presenter was told
     bool waiting = false;                   // the Presenter does not have it yet: no device or native window
-    bool stale = false;                     // it did not get the last frame
-    std::uint32_t missed = 0;               // so many in a row, while it was on the screen
-    bool failing = false;                   // the log has it, and it has not been well for long since
-    std::uint32_t shown = 0;                // frames it got in a row, while failing
-    double wellSince = 0;                   // when it got the first of them (logTime)
+    wb::detail::WindowMisses misses{};      // the frames it did not get, and what the log has of it
   };
 
   Claimed* find(WindowId id);

@@ -565,7 +565,9 @@ private:
     const RenderTarget* targetFor(WindowId id) const;
     void releaseDevice();
     bool createDevice();
-    void reclaimMovedSurfaces();  ///< Android only (renderOwning)
+    void reclaimMovedSurfaces();  ///< where surfaceOf_ is set (renderOwning)
+    /// The window's native surface now; null for none, and where surfaceOf_ is not set.
+    void* surfaceNow(SDL_Window* window) const { return surfaceOf_ ? surfaceOf_(window) : nullptr; }
     /// Sets a claimed window's swapchain parameters: the only place that does.
     bool applySwapchain(SDL_GPUDevice* device, WindowId id, SDL_Window* window);
 
@@ -576,6 +578,7 @@ private:
     std::uint64_t submittedFrames_ = 0;
     std::uint32_t injectedFrameFailures_ = 0;
     bool injectedRecreateFailure_ = false;
+    bool failReclaims_ = false;  ///< RendererAccess::failReclaims
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  ///< the frame-order message is logged once
     int extentLimit_ = kMaxLayerExtent;  ///< RendererAccess::injectLayerExtentLimit, kept across re-creation
@@ -587,6 +590,9 @@ private:
     bool vsync_ = true;                        ///< what setVsync asked for
     /// How each window claimed on the current device presents.
     std::map<WindowId, SDL_GPUPresentMode> presentModes_;
+    /// The ANativeWindow of a window, null between surfaceDestroyed and surfaceCreated. Set on Android
+    /// only (and by RendererAccess::followSurfaces): elsewhere a window keeps its native window.
+    std::function<void*(SDL_Window*)> surfaceOf_;
     /// Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
     /// elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
     std::map<WindowId, void*> surfaces_;
@@ -598,6 +604,9 @@ private:
     std::map<WindowId, RenderTarget> standIns_;
     std::atomic<bool> paused_{false};
     bool reachedWindow_ = false;  ///< RendererAccess::reachedWindow
+    enum class Image : std::uint8_t { None, Got, Missing, Refused };
+    std::map<WindowId, Image> images_;  ///< RendererAccess::image: what each claimed window got
+    std::string refusal_;               ///< why SDL last refused one
 };
 
 // Lifecycle on phones:

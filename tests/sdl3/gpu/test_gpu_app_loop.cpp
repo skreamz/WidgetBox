@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -364,4 +365,250 @@ TEST_CASE("app loop: after a scene threw, the app asks for the next frame itself
   const double start = seconds();
   for (int i = 0; i < 10; ++i) CHECK_THROWS_WITH_AS(g.app.iterate(true), "scene", std::runtime_error);
   if (inPrepare) CHECK(seconds() - start >= 0.12);
+}
+
+namespace {
+
+// A Game whose windows are on the screen, as wb::App's own renderer has them: claimed in name only, as
+// the offscreen video driver has no swapchains on some GPUs.
+struct Still : Game {
+  std::vector<std::string> lines;  // what the log has at WARN and above
+  wb::detail::AppRenderer& inner = *wb::detail::AppAccess::renderer(app);
+  SDL_LogOutputFunction before = nullptr;
+  void* data = nullptr;
+
+  Still() {
+    RendererAccess::recordWindow(*renderer, id, sdl(id));
+    REQUIRE((SDL_GetWindowFlags(sdl(id)) & SDL_WINDOW_HIDDEN) == 0);
+    ctx.requestRedraw();
+    app.iterate(false);
+    still(0.05);
+    SDL_GetLogOutputFunction(&before, &data);
+    SDL_SetLogOutputFunction(
+        [](void* self, int, SDL_LogPriority priority, const char* message) {
+          if (priority >= SDL_LOG_PRIORITY_WARN) static_cast<Still*>(self)->lines.emplace_back(message);
+        },
+        this);
+  }
+  ~Still() { SDL_SetLogOutputFunction(before, data); }
+  SDL_Window* sdl(wb::WindowId w) { return app.platform().sdlWindow(w); }
+  // Lets the App run for so long with nothing asked of it, and returns the frames it drew.
+  std::uint64_t still(double time) {
+    const std::uint64_t first = app.frameCount();
+    bool over = false;
+    ctx.addTimer(time, [&] { over = true; });
+    while (!over) app.iterate(true);
+    return app.frameCount() - first;
+  }
+  void frame() {
+    ctx.requestRedraw();
+    app.iterate(false);
+  }
+  // Another window on the screen, which SDL's device lets go of behind the renderer's back: each acquire
+  // of it is refused. Throws where the device cannot claim it to begin with.
+  wb::WindowId refused() {
+    const wb::WindowId other = ctx.createWindow({.title = "tool", .size{40, 30}, .detached = true}).id();
+    SDL_ReleaseWindowFromGPUDevice(renderer->device(), sdl(other));
+    return other;
+  }
+  void draw(wb::WindowId w) {
+    RendererAccess::standIn(*renderer, w, {image, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 64, 48, true, {0, 0, 0, 1}});
+  }
+};
+
+}  // namespace
+
+TEST_CASE("app loop: a still UI gets the picture that a window without an image missed") {
+  Still g;
+  REQUIRE(g.still(0.05) == 0);
+  g.hide();
+  g.frame();
+  CHECK(g.renderer->consecutiveFrameFailures() == 0);  // the frame went well otherwise
+  CHECK(g.inner.missedFrames() == 1);
+  g.show();
+  CHECK(g.still(0.05) == 1);  // one, and then nothing more
+  CHECK(RendererAccess::reachedWindow(*g.renderer));
+  CHECK(g.inner.missedFrames() == 0);
+  CHECK(g.lines.empty());
+}
+
+TEST_CASE("app loop: a still UI tries a window that stays without an image less and less often") {
+  Still g;
+  g.hide();
+  g.frame();
+  g.still(1);
+  const std::uint64_t tries = g.still(1.1);
+  CHECK(tries >= 3);
+  CHECK(tries <= 5);
+  CHECK(g.lines.empty());  // it only lacks an image
+  SUBCASE("a new size starts over") {
+    REQUIRE(SDL_SetWindowSize(g.sdl(g.id), 80, 60));
+    CHECK(g.still(0.1) >= 3);
+  }
+  SUBCASE("hidden, minimised or occluded it lacks nothing, and starts over when it is back") {
+    REQUIRE(SDL_HideWindow(g.sdl(g.id)));
+    g.still(0.05);
+    CHECK(g.inner.missedFrames() == 0);
+    CHECK(g.still(0.6) == 0);
+    REQUIRE(SDL_ShowWindow(g.sdl(g.id)));
+    CHECK(g.still(0.1) >= 3);
+  }
+  SUBCASE("paused it asks for nothing") {
+    g.renderer->setPaused(true);
+    CHECK(g.inner.missedFrames() == 0);
+    CHECK(g.still(0.6) == 0);
+    g.renderer->setPaused(false);
+    g.show();
+    CHECK(g.still(0.3) >= 1);
+    CHECK(RendererAccess::reachedWindow(*g.renderer));
+  }
+}
+
+namespace {
+
+void refusedWindow(Still& g, wb::WindowId tool) {  g.frame();
+  g.frame();
+  CHECK(g.renderer->consecutiveFrameFailures() == 0);
+  CHECK(RendererAccess::reachedWindow(*g.renderer));  // the other has it
+  CHECK(g.inner.missedFrames() > 0);
+  g.still(1);
+  const std::uint64_t tries = g.still(1.1);
+  CHECK(tries >= 3);
+  CHECK(tries <= 5);
+  // One line of the App's; SDL's debug mode adds its own.
+  const auto ours = [&] {
+    return std::ranges::count_if(g.lines, [](const std::string& l) { return l.starts_with("wb::App"); });
+  };
+  CHECK(ours() == 1);
+  const auto line = std::ranges::find_if(g.lines, [](const std::string& l) { return l.starts_with("wb::App"); });
+  REQUIRE(line != g.lines.end());
+  CHECK_MESSAGE(line->find("tool") != std::string::npos, *line);
+  CHECK_MESSAGE(line->find("unclaimed") != std::string::npos, *line);  // SDL's reason
+  g.draw(tool);
+  g.still(0.3);
+  CHECK(g.inner.missedFrames() == 0);
+  CHECK(g.still(0.1) == 0);
+  CHECK(ours() == 1);
+  // A window that is gone is not asked about.
+  RendererAccess::standIn(*g.renderer, tool, {});
+  g.frame();
+  REQUIRE(g.inner.missedFrames() == 1);
+  for (wb::Window* w : g.ctx.windows())
+    if (w->id() == tool) {
+      g.ctx.destroyWindow(*w);
+      break;
+    }
+  g.still(0.05);
+  CHECK(g.inner.missedFrames() == 0);
+}
+
+}  // namespace
+
+TEST_CASE("app loop: one window of two that SDL refuses an image") {
+  std::string skipped;
+  {
+    Still g;
+    wb::WindowId tool{};
+    try {
+      tool = g.refused();
+    } catch (const std::runtime_error& e) {
+      skipped = std::string("skipped: this driver cannot present to an offscreen window: ") + e.what();
+    }
+    if (skipped.empty()) refusedWindow(g, tool);
+  }
+  if (!skipped.empty()) wb::sdl3::test::skipCase(skipped);
+}
+
+TEST_CASE("app loop: a picture that changes while a scene runs the App's loop comes after the frame") {
+  Still g;
+  bool once = true;
+  g.renderer->setScene(g.id, {.prepare = [&](std::uint32_t, std::uint32_t) {
+                                if (!std::exchange(once, false)) return;
+                                g.ctx.requestRedraw();
+                                g.app.iterate(false);
+                              },
+                              .record = [](const SceneFrame&) {}});
+  g.frame();
+  REQUIRE_FALSE(once);
+  CHECK(g.still(0.05) == 1);
+}
+
+TEST_CASE("app loop: a surface that was replaced without a lifecycle event is claimed on a still UI") {
+  // On real swapchains, where the offscreen video driver has them.
+  std::string skipped;
+  {
+    const ValidationScope v;
+    std::map<SDL_Window*, void*> native;
+    int first = 0, second = 0;
+    std::optional<wb::App> app;
+    try {
+      app.emplace(wb::AppOptions{.size{64, 48}, .installText = false, .gpuDebug = true, .vsync = false});
+    } catch (const std::runtime_error& e) {
+      skipped = std::string("skipped: this driver cannot present to an offscreen window: ") + e.what();
+    }
+    if (app) {
+      Renderer& r = *app->renderer();
+      wb::detail::AppRenderer& inner = *wb::detail::AppAccess::renderer(*app);
+      SDL_Window* const main = app->platform().sdlWindow(app->window().id());
+      const auto still = [&](double time) {
+        const std::uint64_t before = app->frameCount();
+        bool over = false;
+        app->context().addTimer(time, [&] { over = true; });
+        while (!over) app->iterate(true);
+        return app->frameCount() - before;
+      };
+      still(0.1);
+      // A system that does not follow surfaces.
+      CHECK(inner.missedFrames() == 0);
+      REQUIRE(still(0.05) == 0);
+      native[main] = &first;
+      RendererAccess::followSurfaces(r, [&](SDL_Window* w) { return native[w]; });
+      CHECK(inner.missedFrames() == 0);
+      native[main] = &second;
+      CHECK(inner.missedFrames() == 1);
+      r.setPaused(true);
+      CHECK(inner.missedFrames() == 0);
+      r.setPaused(false);
+      CHECK(still(0.05) == 1);
+      CHECK(RendererAccess::reachedWindow(r));
+      CHECK(inner.missedFrames() == 0);
+      // Gone, it lacks nothing.
+      native[main] = nullptr;
+      app->context().requestRedraw();
+      app->iterate(false);
+      CHECK_FALSE(RendererAccess::reachedWindow(r));
+      CHECK(inner.missedFrames() == 0);
+      CHECK(still(0.1) == 0);
+      native[main] = &first;
+      CHECK(still(0.05) == 1);
+      CHECK(RendererAccess::reachedWindow(r));
+    }
+  }
+  if (!skipped.empty()) wb::sdl3::test::skipCase(skipped);
+}
+
+TEST_CASE("app loop: a replaced surface that cannot be claimed is tried less and less often, with one line") {
+  Still g;
+  int first = 0, second = 0;
+  void* native = &first;
+  RendererAccess::followSurfaces(*g.renderer, [&](SDL_Window*) { return native; });
+  RendererAccess::dropStandIn(*g.renderer, g.id);
+  RendererAccess::failReclaims(*g.renderer, true);
+  native = &second;
+  CHECK(g.inner.missedFrames() == 1);
+  g.still(1);
+  CHECK(RendererAccess::image(*g.renderer, g.id) == RendererAccess::Image::Refused);
+  CHECK(g.renderer->consecutiveFrameFailures() == 0);
+  const std::uint64_t tries = g.still(1.1);
+  CHECK(tries >= 3);
+  CHECK(tries <= 5);
+  CHECK(std::ranges::count_if(g.lines, [](const std::string& l) {
+          return l.find("new surface") != std::string::npos || l.starts_with("wb::App");
+        }) == 1);
+  // Then it can, where the offscreen video driver has swapchains.
+  RendererAccess::failReclaims(*g.renderer, false);
+  g.still(0.3);
+  if (RendererAccess::reclaimFailed(*g.renderer, g.id)) return;
+  CHECK(RendererAccess::reachedWindow(*g.renderer));
+  CHECK(g.inner.missedFrames() == 0);
 }

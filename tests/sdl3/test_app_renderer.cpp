@@ -319,6 +319,28 @@ TEST_CASE("the App's renderer: a window whose first frame throws is shown with t
   CHECK(app.frameCount() == 1);
 }
 
+TEST_CASE("the App's renderer: a frame drawn inside a frame is followed by one that windows get") {
+  for (const char* where : {"render", "present"}) {
+    CAPTURE(where);
+    Drawn d;
+    bool once = true;
+    d.fake.during = [&](const std::string& call) {
+      if (call != where || !std::exchange(once, false)) return;
+      d.ctx.requestRedraw();  // the picture changed
+      d.app.iterate(false);
+      CHECK_FALSE(d.ctx.needsRedraw());
+    };
+    d.ctx.requestRedraw();
+    d.app.iterate(false);
+    REQUIRE_FALSE(once);
+    d.fake.take();
+    d.app.iterate(false);
+    CHECK(d.fake.take() == Calls{"render", "present"});
+    d.app.iterate(false);
+    CHECK(d.fake.take().empty());
+  }
+}
+
 TEST_CASE("the App's renderer: background and foreground") {
   Drawn d;
   std::vector<std::pair<std::string, bool>> states;  // each call, and whether the Context was suspended

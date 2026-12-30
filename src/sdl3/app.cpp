@@ -264,6 +264,7 @@ struct App::Impl {
   // enterBackground would come inside the frame, which still submits, and phones forbid that. The
   // events stay queued for the outer iterate, or the next one.
   bool rendering = false;
+  bool frameInFrame = false;  // a frame was drawn inside the one being drawn (renderAndPresent)
   bool inWatch = false;  // inside a watch frame or a lifecycle event applied by the watch
   std::exception_ptr watchError;  // thrown in the watch (or by the lifecycle handler), rethrown by iterate
   const char* watchErrorSource = "";  // what threw it, for ~Impl's log
@@ -1055,6 +1056,14 @@ struct App::Impl {
   }
 
   void renderAndPresent(double now) {
+    // One inside another (a scene's callback runs iterate()) takes the redraw request but reaches no
+    // window: what changed for it comes in a frame after the outer one.
+    frameInFrame = rendering;
+    renderAndPresentOnce(now);
+    if (!rendering && frameInFrame) ctx->requestRedraw();
+  }
+
+  void renderAndPresentOnce(double now) {
     const ScopedFlag inFrame(rendering, true);
     try {
       ctx->render();

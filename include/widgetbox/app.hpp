@@ -240,6 +240,11 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// suspended() either: it would never end.
 /// While suspended no frame is rendered or counted, and the update handler is not called.
 ///
+/// A window on the screen that did not get a frame (it had no swapchain image, or Android gave it
+/// another surface) gets the next one, which the App asks for by itself, also while the UI is still:
+/// at once, then less and less often, down to four times a second. One whose swapchain or surface
+/// stays away for three frames is logged once.
+///
 /// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed
 /// frames (Renderer::consecutiveFrameFailures(), see "Device loss" in sdl3.hpp) on every
 /// iterate(). While the count rises it requests a redraw, so an idle UI keeps detecting. After 3

@@ -210,7 +210,7 @@ void VulkanAppRenderer::refreshWindows() {
     // Where the surface leaves its size to the app (Wayland), and also elsewhere: it is checked again.
     if (const VkExtent2D now = pixelSize(w.window); !sameExtent(now, w.extent)) {
       w.extent = now;
-      w.missed = 0;
+      w.misses.restart();
       presenter_->resize(w.id, now);
     }
     repair(w);
@@ -225,30 +225,12 @@ bool VulkanAppRenderer::onScreen(const Claimed& w) {
 double VulkanAppRenderer::logTime() const { return static_cast<double>(SDL_GetTicksNS()) / 1e9 + logTimeSkipped_; }
 
 void VulkanAppRenderer::noteFrame(Claimed& w, Presenter::Status status) {
-  // So many frames in a row, or so many seconds with the picture (a still UI draws no frames), end a
-  // failure for the log: one that comes and goes is one line, not one every second frame.
-  constexpr std::uint32_t kWell = 300;
-  constexpr double kWellSeconds = 10;
-  if (w.failing && w.shown > 0 && logTime() - w.wellSince >= kWellSeconds) w.failing = false;
-  if (status == Presenter::Status::Presented) {
-    w.stale = false;
-    w.missed = 0;
-    if (w.failing && ++w.shown == 1) w.wellSince = logTime();
-    if (w.shown >= kWell) w.failing = false;
-    return;
-  }
-  w.stale = true;
-  w.shown = 0;
-  if (!onScreen(w) || !hasNativeWindow(w)) {
-    w.missed = 0;
-    return;
-  }
-  ++w.missed;
-  // One frame that a swapchain or a surface went with is nothing unusual, nor is a missing image.
-  constexpr std::uint32_t kFrames = 3;
-  const bool broken = !w.surface || w.waiting || status == Presenter::Status::OutOfDate;
-  if (w.failing || !(status == Presenter::Status::Failed || (broken && w.missed >= kFrames))) return;
-  w.failing = true;
+  using Got = wb::detail::WindowMisses::Frame;
+  Got got = Got::Missed;
+  if (status == Presenter::Status::Presented) got = Got::Shown;
+  else if (status == Presenter::Status::Failed) got = Got::Refused;
+  else if (!w.surface || w.waiting || status == Presenter::Status::OutOfDate) got = Got::Broken;
+  if (!w.misses.onFrame(got, onScreen(w) && hasNativeWindow(w), logTime())) return;
   SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
               "wb::App on Vulkan: the window \"%s\" cannot be drawn; the App keeps trying",
               SDL_GetWindowTitle(w.window));
@@ -272,11 +254,8 @@ std::uint32_t VulkanAppRenderer::missedFrames() {
   if (presenting_ || rendering_ || presenter_->paused() || deviceGone()) return 0;
   std::uint32_t fewest = 0;
   for (Claimed& w : windows_) {
-    if (!onScreen(w) || !hasNativeWindow(w)) w.missed = 0;  // it starts over when it comes back
-    else if (w.stale || nativeWindowMoved(w)) {
-      const std::uint32_t missed = std::max<std::uint32_t>(w.missed, 1);
-      if (fewest == 0 || missed < fewest) fewest = missed;
-    }
+    fewest = wb::detail::WindowMisses::fewest(
+        fewest, w.misses.count(onScreen(w) && hasNativeWindow(w), nativeWindowMoved(w)));
   }
   return fewest;
 }
@@ -370,7 +349,7 @@ bool VulkanAppRenderer::recreate() {
   submitted_ = false;
   failed_ = 0;
   for (Claimed& w : windows_) {
-    w.missed = 0;
+    w.misses.restart();
     dropLostSurface(w);
     repair(w);
   }
