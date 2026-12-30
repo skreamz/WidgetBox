@@ -592,6 +592,42 @@ TEST_CASE("presenter windows: recreate goes on without a window it cannot rebuil
     p.waitIdle();
 }
 
+TEST_CASE("presenter windows: a recreate that fails leaves every window lost") {
+    TwoWindows f;
+    if (!f.run()) return;
+    Presenter& p = *f.presenter;
+    f.bothPresented(3);
+    const auto statusIs = [&](Status s) {
+        CHECK(p.status(f.first) == s);
+        CHECK(p.status(f.second) == s);
+    };
+    const auto offer = [&](bool formats) {
+        for (const WindowId w : {f.first, f.second})
+            PresenterAccess::setFormatFilter(p, [formats](const VkSurfaceFormatKHR&) { return formats; }, w);
+    };
+    DeviceAccess::injectDeviceLost(f.dev);
+    CHECK(f.frame() == Status::DeviceLost);
+    f.ctx.deviceLost();
+    p.releaseDevice();
+    f.renderer->releaseDevice();
+    std::string error;
+    REQUIRE_MESSAGE(f.dev.recreateDevice(&error), error);
+    REQUIRE_MESSAGE(f.renderer->recreate(f.dev.rendererInfo(2), &error), error);
+    offer(false);
+    CHECK_FALSE(p.recreate(f.dev, *f.renderer));
+    statusIs(Status::DeviceLost);
+    offer(true);
+    REQUIRE(p.recreate(f.dev, *f.renderer));
+    statusIs(Status::Skipped);  // no frame of the new device yet
+    f.ctx.resume();
+    f.bothPresented(3);
+    // Also one that nothing was lost before.
+    offer(false);
+    CHECK_FALSE(p.recreate(f.dev, *f.renderer));
+    statusIs(Status::DeviceLost);
+    p.waitIdle();
+}
+
 TEST_CASE("presenter windows: windows come and go") {
     {
         const vt::HeadlessSurface probe;

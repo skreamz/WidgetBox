@@ -757,7 +757,10 @@ class Presenter {
     /// Its windows, in the order they were added.
     std::vector<WindowId> windows() const;
     /// What the last present did for the window; Skipped before the first, and for a window it does
-    /// not have. Failed after a recreate that could not make its swapchain.
+    /// not have. A recreate since then says it anew: Skipped (no frame yet), SurfaceLost when the
+    /// surface turned out to be lost (it waits for setSurface), Failed when its swapchain could not be
+    /// made, and DeviceLost for every window when recreate gave up and left the presenter lost. (One
+    /// that refused its arguments, or came from a Scene's callback, changes nothing.)
     Status status(WindowId window) const;
 
     /// PresenterCreateInfo::vsync for every window, from the next frame on (a change rebuilds each

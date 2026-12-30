@@ -698,6 +698,39 @@ TEST_CASE("a window that keeps failing: the others at full speed, tries far apar
   CHECK_MESSAGE(log.lines[0].text.find("tool") != std::string::npos, log.lines[0].text);
 }
 
+TEST_CASE("a window that fails now and then: one line in the log until it has been well for long") {
+  OnVulkan g;
+  const WindowId tool = g.open("tool").id();
+  g.step(3);
+  const SdlLog log;
+  const auto failOnce = [&] {
+    PresenterAccess::injectPresentOutOfMemory(*g.presenter, 1, tool);
+    g.step();
+    REQUIRE(g.presenter->status(tool) == Status::Failed);
+  };
+  for (int i = 0; i < 40; ++i) {
+    failOnce();
+    g.step();
+    REQUIRE(g.presenter->status(tool) == Status::Presented);
+  }
+  CHECK(log.lines.size() == 1);
+  g.step(150);
+  failOnce();
+  CHECK(log.lines.size() == 1);
+  g.step(310);
+  failOnce();
+  CHECK(log.lines.size() == 2);
+}
+
+TEST_CASE("a window that only lacks an image is not logged") {
+  OnVulkan g;
+  const SdlLog log;
+  PresenterAccess::injectAcquireTimeout(*g.presenter, 20);
+  g.step(20);
+  CHECK(g.presenter->status(g.main) == Status::Skipped);
+  CHECK(log.lines.empty());
+}
+
 TEST_CASE("the only window gets no image: one wait, then it is only asked") {
   OnVulkan g;
   g.app.setContinuous(true);

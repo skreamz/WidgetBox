@@ -1270,6 +1270,7 @@ bool Presenter::recreate(Device& device, Renderer& renderer) {
   }
   if (!ok || (anyFailed && !anyBuilt)) {
     p.release();  // the scenes know, and have made nothing since
+    for (const auto& w : p.windows) w->status = Status::DeviceLost;  // as present would say
     return false;
   }
   p.scenes.ensureWorldTarget();

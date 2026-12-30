@@ -72,7 +72,9 @@ struct Unavailable : std::runtime_error {
 /// A window on the screen that did not get a frame (its swapchain, its surface or an image was
 /// missing) gets the next one, which the App asks for by itself, also while the UI is still. While it
 /// goes on without, the App tries again less and less often, down to four times a second, and the
-/// other windows keep their speed. SDL's log gets one warning when a window starts to fail.
+/// other windows keep their speed. SDL's log gets one warning when a window starts to fail: a frame
+/// that Vulkan refused, or a swapchain or surface that stays away for three frames. The next one comes
+/// only after the window got 300 frames in a row. A window that only lacks an image is not logged.
 ///
 /// A game draws its scene with Presenter::setScene, for the window ids of the App (also of a window
 /// that is not shown yet).

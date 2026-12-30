@@ -189,12 +189,17 @@ bool VulkanAppRenderer::onScreen(const Claimed& w) {
 }
 
 void VulkanAppRenderer::noteFrame(Claimed& w, Presenter::Status status) {
+  // So many frames in a row end a failure for the log: one that comes and goes is one line, not one
+  // every second frame.
+  constexpr std::uint32_t kWell = 300;
   if (status == Presenter::Status::Presented) {
-    w.stale = w.failing = false;
+    w.stale = false;
     w.missed = 0;
+    if (w.failing && ++w.shown >= kWell) w.failing = false;
     return;
   }
   w.stale = true;
+  w.shown = 0;
   if (!onScreen(w)) {
     w.missed = 0;
     return;

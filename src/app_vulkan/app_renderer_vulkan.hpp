@@ -98,7 +98,8 @@ class VulkanAppRenderer final : public wb::detail::AppRenderer {
     bool waiting = false;                   // the Presenter does not have it yet: there was no device
     bool stale = false;                     // it did not get the last frame
     std::uint32_t missed = 0;               // so many in a row, while it was on the screen
-    bool failing = false;                   // the log has it, since its last frame
+    bool failing = false;                   // the log has it, and it has not been well for long since
+    std::uint32_t shown = 0;                // frames it got in a row, while failing
   };
 
   Claimed* find(WindowId id);
