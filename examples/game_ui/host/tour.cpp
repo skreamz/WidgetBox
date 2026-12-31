@@ -754,19 +754,25 @@ struct Tour::State {
     }
 };
 
-std::string DrawnFrames::endStep(const char* step, std::uint64_t creations, const char* what, bool exact) {
+std::string DrawnFrames::endStep(const char* step, std::uint64_t creations, const char* what,
+                                 std::optional<std::uint64_t> remade) {
     const std::uint64_t d = drawn_ - drawnBefore_, u = undrawn_ - undrawnBefore_, c = creations - creationsBefore_;
     drawnBefore_ = drawn_;
     undrawnBefore_ = undrawn_;
     creationsBefore_ = creations;
-    SDL_Log("game-ui frames step=%s drawn=%llu undrawn=%llu %s=%llu", step, static_cast<unsigned long long>(d),
-            static_cast<unsigned long long>(u), what, static_cast<unsigned long long>(c));
+    const std::uint64_t again = remade ? *remade - remadeBefore_ : 0;
+    remadeBefore_ = remade.value_or(0);
+    SDL_Log("game-ui frames step=%s drawn=%llu undrawn=%llu %s=%llu%s", step, static_cast<unsigned long long>(d),
+            static_cast<unsigned long long>(u), what, static_cast<unsigned long long>(c),
+            remade ? (" remade=" + std::to_string(again)).c_str() : "");
     const bool checked = settled_;
     if (std::string_view(step) == "resized") settled_ = true;
     if (!checked) return "";
     if (d * 2 < d + u)
         return "only " + std::to_string(d) + " of " + std::to_string(d + u) + " frames reached the window";
-    if (exact && c != 0) return "the swapchain was created " + std::to_string(c) + " times after the resize settled";
+    if (again != 0)
+        return "the swapchain was made again " + std::to_string(again) +
+               " times with the same size and transform after the resize settled";
     return "";
 }
 

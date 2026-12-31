@@ -98,8 +98,8 @@
 #           "game-ui-exit code=<n != 0>", "game-ui no-gpu", "game-ui no-vulkan", "WB_VK
 #           unavailable", a validation message ("game-ui validation:") or a .wbtheme diagnostic
 #           fails the run at once; so does a step after the rotation that drew under half its
-#           frames, or one that re-created the swapchain on Vulkan (the app's "game-ui frames"
-#           lines). Waits are progress-based (GAME_IDLE, GAME_CAP: see the mode). On Vulkan, as in
+#           frames, or one that on Vulkan made a swapchain just like the one before ("remade=" in the
+#           app's "game-ui frames" lines; a late turn of the display makes a different one). Waits are progress-based (GAME_IDLE, GAME_CAP: see the mode). On Vulkan, as in
 #           mode vulkan, the script says at the end whether the app ever drew its picture turned
 #           for a turned surface; that decides nothing about the run.
 #

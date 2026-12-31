@@ -67,18 +67,21 @@ struct TourHost {
 
 // The per-step frame counts (on a phone a rotation must settle). Each step logs
 // "game-ui frames step=<s> drawn=<d> undrawn=<u> <what>=<n>": frames that reached the window, frames
-// that did not (no swapchain image), and how many swapchain creations (or, `exact` false, a proxy
-// for them) the step saw. From the step after "resized" on, a step that drew fewer than
-// half of its frames fails, and with `exact` so does one that created the swapchain again.
+// that did not (no swapchain image), and how many swapchain creations (or a proxy for them) the step
+// saw. From the step after "resized" on, a step that drew fewer than half of its frames fails. So does
+// one that made a swapchain just like the one before, when `remade` counts those (" remade=<n>" in the
+// line): a turn of the phone, which may come at any time, makes one of another size or transform.
 class DrawnFrames {
 public:
     void frame(bool drew) { ++(drew ? drawn_ : undrawn_); }
     // Called from TourHost::onStep: logs the step's line and returns why it failed, or "".
-    std::string endStep(const char* step, std::uint64_t creations, const char* what, bool exact = true);
+    // `creations` and `remade` are running totals.
+    std::string endStep(const char* step, std::uint64_t creations, const char* what,
+                        std::optional<std::uint64_t> remade = std::nullopt);
 
 private:
     std::uint64_t drawn_ = 0, undrawn_ = 0;
-    std::uint64_t drawnBefore_ = 0, undrawnBefore_ = 0, creationsBefore_ = 0;
+    std::uint64_t drawnBefore_ = 0, undrawnBefore_ = 0, creationsBefore_ = 0, remadeBefore_ = 0;
     bool settled_ = false;  // past the resized step
 };
 

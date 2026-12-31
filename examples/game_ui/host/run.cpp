@@ -108,6 +108,12 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
     GameUi ui(ctx, main, world, GameUiOptions{.tour = o.tour});
     app.loadTheme("game_ui.wbtheme");  // after GameUi, which names the theme's textures
 
+#if WB_GAME_UI_VULKAN
+    // The swapchains made by the last step, and those of them just like the one before (DrawnFrames).
+    std::uint64_t swapchainsSeen = 0, swapchainsRemade = 0;
+    bool newSurface = true;  // the next swapchain is the first on its surface: like the one before or not
+#endif
+
     // The lifecycle as the App applied it.
     std::uint64_t suspends = 0, resumes = 0;
     std::string lastResumed;  // "screen=<s> focus=<w>" of the last resume
@@ -119,6 +125,9 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
             SDL_Log("game-ui suspended screen=%s", screenName(ui.top()));
         } else if (event == wb::Lifecycle::WillEnterForeground) {
             ++resumes;
+#if WB_GAME_UI_VULKAN
+            newSurface = true;  // Android's
+#endif
             drawnAtResume = view.drawn;
             lastResumed = where();
             SDL_Log("game-ui resumed %s", lastResumed.c_str());
@@ -190,10 +199,11 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
                     return "the pause menu's backdrop captured nothing on the GPU";
 #if WB_GAME_UI_VULKAN
                 if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app))
-                    return drawn.endStep(step, p->stats().swapchainsCreated, "swapchain-creations");
+                    return drawn.endStep(step, p->stats().swapchainsCreated, "swapchain-creations",
+                                         swapchainsRemade);
 #endif
                 // The swapchain-creation count is SDL's notice, a proxy: logged, not checked.
-                return drawn.endStep(step, g_swapchainNotices.load(), "sdl-swapchain-notices", false);
+                return drawn.endStep(step, g_swapchainNotices.load(), "sdl-swapchain-notices");
             };
         }
         tour.emplace(std::move(host));
@@ -236,9 +246,14 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
         framesSeen = frames;
 #if WB_GAME_UI_VULKAN
         // For the smoke script and a check on a phone: how the picture is turned, when that or its size changes.
-        if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app); p && p->target()) {
-            const VkExtent2D extent = p->extent();
-            const VkSurfaceTransformFlagBitsKHR t = p->transform();
+        // The swapchains made since the last step, all in the frame between, are taken together with it.
+        const wb::vulkan::Presenter* presenter = wb::vulkan::presenterOf(app);
+        const std::uint64_t made = presenter ? presenter->stats().swapchainsCreated : 0;
+        if (!presenter || !presenter->target()) {
+            newSurface = true;
+        } else {
+            const VkExtent2D extent = presenter->extent();
+            const VkSurfaceTransformFlagBitsKHR t = presenter->transform();
             if (extent.width != loggedExtent.width || extent.height != loggedExtent.height || t != loggedTransform) {
                 loggedExtent = extent;
                 loggedTransform = t;
@@ -247,8 +262,12 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
                         : t == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? "ROTATE_180"
                         : t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ? "ROTATE_270"
                                                                        : "IDENTITY");
+            } else if (!newSurface) {
+                swapchainsRemade += made - swapchainsSeen;
             }
+            newSurface = false;
         }
+        swapchainsSeen = made;
 #endif
         if (o.frames && frames >= o.frames) {
             app.quit(ui.exitCode());
