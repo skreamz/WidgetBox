@@ -160,7 +160,7 @@ public:
     void resume();
     /// Ends the instance Stopped: its values stay where they are (by now, in an update that took long: one
     /// that has reached its end meanwhile ends Completed), or with an AnimFill::Revert fill
-    /// return to those from before its start.
+    /// return to those from before its start. It ends also when a host setter throws, which propagates.
     void stop();
     /// Ends it Completed: jumps to the end (the last iteration's end; for repeat -1, the current
     /// iteration's), then the fill applies.
@@ -187,7 +187,9 @@ private:
 };
 
 /// Owns a handle and stops it on destruction (or on assignment of another). Move-only.
-/// Stopping may call host setters (a Revert fill): an exception one throws there is stored and
+/// Its values stay where the last update left them: unlike AnimationHandle::stop() it never catches
+/// up, since that would call host setters while their owner is being destroyed. Only a Revert fill
+/// calls them: an exception one throws there is stored and
 /// rethrown from the next Context::update(), never from the destructor or the assignment.
 class ScopedAnimation {
 public:
@@ -274,7 +276,8 @@ public:
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation, StartOptions options);
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation);
     /// Stops (AnimationEnd::Stopped) every running instance that has `target` among its targets
-    /// or was started on it (a stagger started on a parent).
+    /// or was started on it (a stagger started on a parent), as AnimationHandle::stop() does. When
+    /// host setters throw, all are stopped, then the first exception propagates.
     void stopAll(Widget& target);
     /// How many instances run (not ended; paused and delayed ones included).
     std::size_t running() const;

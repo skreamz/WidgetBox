@@ -397,12 +397,11 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     static constexpr double kFrameSeconds = 1.0 / 60;
     // The number of the update under way or announced, else of the last one.
     std::uint64_t round = 1;
-    // From the start of a round to the end of its step's ticks: the update's dt. 0 otherwise.
+    // From the start of a round to the end of its step (callbacks included): the update's dt. 0
+    // otherwise. What the step has given its time is marked as begun, so no one gets any twice.
     double owed = 0;
     // An update that has not started, whose time has passed already (UpdateHook, wb::App): its dt.
     std::optional<double> ahead;
-    // While the step ticks: the widgets below this index have ticked. 0 otherwise.
-    std::size_t tickNext = 0;
     double rest() const { return owed > kFrameSeconds ? owed - kFrameSeconds : 0; }
     void beginRound(double dt) {
         if (!ahead) ++round;
@@ -499,7 +498,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // Handle operations: null when (slot, generation) is not a running instance.
     Instance* find(std::uint32_t slot, std::uint32_t generation) const;
     void pause(std::uint32_t slot, std::uint32_t generation, bool on);
-    void stop(std::uint32_t slot, std::uint32_t generation);
+    // `late`: it first moves on to where it is by now (setters run). It ends whatever they throw.
+    void stop(std::uint32_t slot, std::uint32_t generation, bool late = true);
     void finish(std::uint32_t slot, std::uint32_t generation);
     void seek(std::uint32_t slot, std::uint32_t generation, double seconds);
 

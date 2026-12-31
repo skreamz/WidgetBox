@@ -10,6 +10,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "test_support.hpp"
@@ -1468,6 +1469,28 @@ TEST_CASE("animation start: a sleeper that is woken while it is frozen ticks whe
     CHECK(c.total == Approx(0.4));
 }
 
+TEST_CASE("animation start: a sleeper woken while the Animator's clock stands still does not tick when it is frozen") {
+    Rig f;
+    auto& c = f.menu.add<Clock>();
+    c.length = 1000;
+    f.ctx.update(0);
+    f.inUpdate(0, [&] { c.go(); });
+    f.ctx.update(0.1);
+    c.nap(1);
+    f.ctx.update(0.2);
+    f.ctx.animator().setTimeScale(0);
+    f.ctx.update(0.1);
+    const int ticks = c.ticks;
+    c.go();
+    f.menu.setTimeScale(0);
+    f.ctx.update(1);
+    CHECK(c.ticks == ticks);
+    f.menu.setTimeScale(1);
+    f.ctx.animator().setTimeScale(1);
+    f.ctx.update(0.1);
+    CHECK(c.total == Approx(0.4));
+}
+
 TEST_CASE("animation start: a widget's own time scale, and resume() on what runs") {
     Held s(Held::By::Handle, false);
     s.ctx.update(2);
@@ -1485,4 +1508,203 @@ TEST_CASE("animation start: a widget's own time scale, and resume() on what runs
     });
     CHECK(s.clock.total == Approx(3 + kFrame));
     CHECK(s.h.elapsed() == Approx(3 + kFrame));
+}
+
+// ---- Ended and held still where user code must not run, throws, or runs late in the step ----
+
+namespace {
+// Owns its animation, whose setter writes to a member that is destroyed before the animation is.
+struct Owner {
+    wb::ScopedAnimation running;
+    std::vector<float> data = std::vector<float>(100, 0.f);
+    Owner(wb::Widget& w, int& calls, wb::AnimFill fill) {
+        w.setAnimatableProperty("x", [this, &calls](float v) { ++calls; data[0] = v; }, [] { return 0.f; });
+        running = wb::animate(w).duration(5).fill(fill).property("x", 0, 1).start();
+    }
+};
+// The same, for an animation on the widget that owns it.
+struct OwnerWidget : wb::Panel {
+    std::unique_ptr<Owner> owner;
+};
+}  // namespace
+
+TEST_CASE("animation start: a ScopedAnimation destroyed after a rest calls no setter for the time before") {
+    enum class How { Destroyed, Widget, Window, Context, Assigned };
+    for (const How how : {How::Destroyed, How::Widget, How::Window, How::Context, How::Assigned}) {
+        CAPTURE(static_cast<int>(how));
+        int calls = 0, before = 0;
+        auto s = std::make_unique<Rig>();
+        wb::Window& other = s->ctx.createWindow({.size{100, 100}});
+        auto& w = other.root().add<OwnerWidget>();
+        w.owner = std::make_unique<Owner>(w, calls, wb::AnimFill::Hold);
+        const wb::AnimationHandle h = w.owner->running.handle();
+        s->ctx.update(0.1);
+        s->ctx.update(0.1);
+        before = calls;
+        REQUIRE(before > 0);
+        if (how == How::Context) {
+            UpdateHook::announce(s->ctx, 2);
+            s.reset();
+        } else {
+            s->inUpdate(2, [&] {
+                if (how == How::Destroyed) w.owner.reset();
+                else if (how == How::Widget) w.remove();
+                else if (how == How::Window) s->ctx.destroyWindow(other);
+                else w.owner->running = {};
+                if (how == How::Destroyed || how == How::Assigned) CHECK_FALSE(h.running());
+            });
+            s->ctx.update(1);
+        }
+        CHECK_FALSE(h.running());
+        CHECK(calls == before);
+    }
+}
+
+TEST_CASE("animation start: a ScopedAnimation with a Revert fill calls the setter once, for the revert") {
+    Rig s;
+    int calls = 0;
+    auto& w = s.menu.add<wb::Panel>();
+    std::vector<float> shown;
+    w.setAnimatableProperty("x", [&](float v) { ++calls; shown.push_back(v); }, [] { return 7.f; });
+    auto a = std::make_unique<wb::ScopedAnimation>(
+        wb::animate(w).duration(5).fill(wb::AnimFill::Revert).property("x", 0, 1).start());
+    s.ctx.update(0.1);
+    calls = 0;
+    shown.clear();
+    s.inUpdate(2, [&] { a.reset(); });
+    s.ctx.update(1);
+    CHECK(calls == 1);
+    CHECK(shown == std::vector<float>{7});
+}
+
+TEST_CASE("animation start: a setter that throws while a stop catches up does not keep the instance running") {
+    for (const bool all : {false, true}) {
+        CAPTURE(all);
+        Rig s;
+        auto& w = s.menu.add<wb::Panel>();
+        int calls = 0;
+        bool broken = false;
+        std::vector<wb::AnimationHandle> hs;
+        for (const char* name : {"a", "b", "c"}) {
+            w.setAnimatableProperty(name, [&](float) {
+                ++calls;
+                if (broken) throw std::runtime_error("setter " + std::to_string(calls));
+            }, [] { return 0.f; });
+            hs.push_back(wb::animate(w).duration(5).property(name, 0, 1).start());
+        }
+        s.ctx.update(0.1);
+        s.inUpdate(2, [&] {
+            broken = true;
+            calls = 0;
+            if (all) CHECK_THROWS_WITH(s.ctx.animator().stopAll(w), "setter 1");
+            else
+                for (auto& h : hs) CHECK_THROWS_AS(h.stop(), std::runtime_error);
+            CHECK(calls == 3);
+            for (const auto& h : hs) CHECK_FALSE(h.running());
+        });
+        s.ctx.update(1);
+        CHECK(calls == 3);
+        CHECK(s.ctx.animator().running() == 0);
+    }
+}
+
+TEST_CASE("animation start: a handler set in the update that freezes its widget waits for the thaw") {
+    Rig s;
+    std::vector<float> old, now;
+    s.menu.onTick([&](float dt) { old.push_back(dt); return true; });
+    s.ctx.update(0.25);
+    REQUIRE(old == std::vector<float>{0.25f});
+    s.inUpdate(2, [&] {
+        s.menu.onTick([&](float dt) { now.push_back(dt); return true; });
+        s.menu.setTimeScale(0);
+    });
+    s.ctx.update(1);
+    CHECK(now.empty());
+    s.menu.setTimeScale(1);
+    s.ctx.update(0.5);
+    CHECK(now == std::vector<float>{0.5f});
+    CHECK(old.size() == 1);
+}
+
+TEST_CASE("animation start: held still by an instance's setter or by onFinish, everything has the time before") {
+    enum class Op { Freeze, Again, FreezeAll, Pause, Stop, Retarget };
+    for (const bool finish : {false, true})
+        for (const Op op : {Op::Freeze, Op::Again, Op::FreezeAll, Op::Pause, Op::Stop, Op::Retarget}) {
+            CAPTURE(finish);
+            CAPTURE(static_cast<int>(op));
+            Held s(Held::By::Subtree, false);
+            // h runs before the driver, `late` after it.
+            auto& driver = s.menu.add<wb::Panel>();
+            auto& last = s.held.add<wb::Panel>();
+            wb::AnimationHandle late;
+            bool armed = false;
+            const auto act = [&] {
+                if (!std::exchange(armed, false)) return;
+                if (op == Op::Freeze || op == Op::Again) s.held.setTimeScale(0);
+                if (op == Op::Again) s.held.setTimeScale(1);
+                if (op == Op::FreezeAll) s.ctx.animator().setTimeScale(0);
+                if (op == Op::Pause) s.h.pause(), late.pause();
+                if (op == Op::Stop) s.h.stop(), late.stop();
+                if (op == Op::Retarget) s.counter.setValue(0), s.counter.setValue(20000);
+            };
+            driver.setAnimatableProperty("x", [&](float) { if (!finish) act(); }, [] { return 0.f; });
+            s.inUpdate(0, [&] {
+                s.ctx.animator().start(driver, std::make_shared<wb::Animation>(wb::animate(driver).duration(4).property("x", 0, 1).build()),
+                                       {.onFinish = [&](wb::AnimationEnd) { if (finish) act(); }});
+                late = s.ctx.animator().start(last, opacity(0, 1, 20));
+            });
+            s.ctx.update(2);
+            armed = true;
+            s.ctx.update(3);
+            REQUIRE_FALSE(armed);
+            const bool held = !finish && (op == Op::Freeze || op == Op::Pause || op == Op::Stop);
+            CHECK(s.panel.opacity() == Approx(5.0 / 20));
+            CHECK(last.opacity() == Approx((held ? 5 - kFrame : 5) / 20));
+            CHECK(static_cast<double>(s.clock.total) == Approx(5));
+            CHECK(std::abs(static_cast<double>(s.blend.style().background.r) - 50) <= 1);
+            CHECK(std::abs(static_cast<double>(s.counter.displayedValue()) - 5000) <= 1);
+            // Nothing is given twice.
+            s.held.setTimeScale(1);
+            s.ctx.animator().setTimeScale(1);
+            s.ctx.update(1);
+            CHECK(static_cast<double>(s.clock.total) == Approx(6));
+            CHECK(std::abs(static_cast<double>(s.blend.style().background.r) - 60) <= 1);
+            CHECK(last.opacity() == Approx((op == Op::Pause || op == Op::Stop ? (held ? 5 - kFrame : 5) : (held ? 6 - kFrame : 6)) / 20));
+        }
+}
+
+TEST_CASE("animation start: a subtree thawed in the tick that stops the Animator's clock gets one frame") {
+    Held s(Held::By::Subtree, false);
+    s.held.setTimeScale(0);
+    s.ctx.update(1);
+    s.free.onTick([&](float) {
+        s.ctx.animator().setTimeScale(0);
+        s.held.setTimeScale(1);
+        return false;
+    });
+    s.ctx.update(2);
+    CHECK(s.h.elapsed() == Approx(kFrame));
+}
+
+TEST_CASE("animation start: frozen by a hover handler, after its own part of the update, a transition gets no more") {
+    Held s(Held::By::Subtree, false);
+    s.ctx.update(2);
+    s.free.layout().preferred.h = 50;
+    s.free.setHitTestVisible(true);
+    s.free.invalidateLayout();
+    s.ctx.update(0);
+    int left = 0;
+    s.free.hoverChanged.connect([&](bool in) {
+        if (in) return;
+        ++left;
+        s.held.setTimeScale(0);
+    });
+    const wb::Rect at = s.free.bounds();
+    s.ctx.queueEvent(s.win.id(), wb::PointerEvent{wb::PointerAction::Move, wb::PointerType::Mouse, {at.x + 5, at.y + 5}});
+    s.ctx.update(0);
+    s.inUpdate(3, [&] { s.free.setVisible(false); });
+    REQUIRE(left == 1);
+    s.check(5, 5);
+    s.ctx.update(1);
+    s.check(5, 6);
 }

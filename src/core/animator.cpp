@@ -690,7 +690,6 @@ void AnimatorCore::keepRest(Instance& in) {
 
 void AnimatorCore::keepRest(Widget& w) {
     WidgetVisual& v = *w.visual_;
-    if (v.tickIndex < tickNext) return;  // it has had its tick
     const double scale = static_cast<double>(timeScale) * static_cast<double>(w.subtreeTimeScale());
     const double seconds = std::min(takeRest(v.tickShare) * scale, kMaxStepSeconds);
     v.tickSlept += seconds;
@@ -698,15 +697,18 @@ void AnimatorCore::keepRest(Widget& w) {
 }
 
 void AnimatorCore::hold(const Widget* root, bool on) {
-    if (!(timeScale > 0)) return;
+    if (on && !(timeScale > 0)) return;
     const auto moves = [root](const Widget* w) {
         return w && w->subtreeTimeScale() > 0 && (!root || w == root || root->isAncestorOf(*w));
     };
     for (Widget* w : ticks) {
         if (!moves(w) || !w->visual_->ownTick) continue;
-        if (on) keepRest(*w);
-        else begin(w->visual_->tickShare);
-        w->visual_->tickHeld = on;
+        if (on) {
+            keepRest(*w);
+            w->visual_->tickHeld = true;
+        } else {
+            begin(w->visual_->tickShare);
+        }
     }
     for (const auto& in : slots) {
         if (in->state != State::Running || !moves(ownerWidget(*in))) continue;
@@ -733,10 +735,7 @@ void AnimatorCore::step(double dt) {
     {
         struct Reset {
             AnimatorCore& core;
-            ~Reset() {
-                core.stepping = false;
-                core.tickNext = 0;
-            }
+            ~Reset() { core.stepping = false; }
         } reset{*this};
         stepping = true;
         // Widget ticks, over the list as it was when the step began. A widget a tick adds to the
@@ -749,7 +748,6 @@ void AnimatorCore::step(double dt) {
         const std::size_t nTicks = ticks.size();
         for (std::size_t i = 0; i < nTicks; ++i) {
             Widget* w = ticks[i];
-            tickNext = i + 1;
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
             const auto subtree = static_cast<double>(w->subtreeTimeScale());
@@ -777,6 +775,7 @@ void AnimatorCore::step(double dt) {
                 v.tickSlept += passed;
                 // Of what comes late for a rest that was taken, the new course has no more than a frame.
                 if (v.tickShare.round == round) v.tickTaken += passed - wFrame;
+                begin(v.tickShare);  // it has had this update
                 bool awake = true;
                 if (v.tickSleep > 0) {
                     v.tickSleep -= passed;
@@ -815,7 +814,6 @@ void AnimatorCore::step(double dt) {
                 v.ticking = false;
             }
         }
-        owed = 0;
         if (ctx.reducedMotion()) reduceMotion(animating);
         // Instances. Slots added meanwhile are fresh.
         const std::size_t nSlots = slots.size();
@@ -824,6 +822,7 @@ void AnimatorCore::step(double dt) {
             Instance& in = *slots[i];
             if (in.state != State::Running || in.fresh || in.frozen) continue;
             const double seconds = std::exchange(in.lived, 0) + (in.paused ? 0 : scaled(left(in.share), ownerScale(in)));
+            begin(in.share);  // it has had this update, whatever its setters and later callbacks do
             if (!(seconds > 0)) continue;  // paused, or its subtree is frozen
             advance(slot, std::min(seconds, kMaxStepSeconds), animating);
         }
@@ -858,6 +857,7 @@ void AnimatorCore::step(double dt) {
     due.erase(due.begin(), due.begin() + static_cast<std::ptrdiff_t>(nDue));
     bury();
     settleExits();  // an exit a callback stopped (or a newer instance took) goes this update
+    owed = 0;  // the styles are next, with a dt of their own
 }
 
 bool AnimatorCore::reducible(const Instance& in) const {
@@ -1314,6 +1314,7 @@ void AnimatorCore::stopAll(Widget& target) {
     // The instances that list target, from the back (see restart). Ending one keeps it listed
     // while its callback is due; one already ended is skipped.
     auto& list = target.visual_->instances;
+    std::exception_ptr error;  // the first a setter throws, once all have ended
     for (std::size_t k = list.size(); k-- > 0;) {
         if (k >= list.size()) {
             k = list.size();
@@ -1321,8 +1322,14 @@ void AnimatorCore::stopAll(Widget& target) {
         }
         ++slotVisits;
         const std::uint32_t s = list[k];
-        if (slots[s]->state == State::Running) stop(s, slots[s]->generation);
+        if (slots[s]->state != State::Running) continue;
+        try {
+            stop(s, slots[s]->generation);
+        } catch (...) {
+            if (!error) error = std::current_exception();
+        }
     }
+    if (error) std::rethrow_exception(error);
 }
 
 void AnimatorCore::stopEnter(Widget& w, const Animation* animation) {
@@ -1378,11 +1385,17 @@ void AnimatorCore::pause(std::uint32_t slot, std::uint32_t generation, bool on) 
     in->paused = on;
 }
 
-void AnimatorCore::stop(std::uint32_t slot, std::uint32_t generation) {
+void AnimatorCore::stop(std::uint32_t slot, std::uint32_t generation, bool late) {
     if (!find(slot, generation)) return;
     Context::DispatchGuard guard(ctx);
-    catchUp({slot, generation});
+    std::exception_ptr error;
+    try {
+        if (late) catchUp({slot, generation});
+    } catch (...) {
+        error = std::current_exception();  // a setter's: it ends all the same
+    }
     if (const Instance* in = find(slot, generation)) end(slot, AnimationEnd::Stopped, in->animation->fill == AnimFill::Revert);
+    if (error) std::rethrow_exception(error);
 }
 
 void AnimatorCore::finish(std::uint32_t slot, std::uint32_t generation) {
@@ -1464,13 +1477,15 @@ void AnimationHandle::seek(float seconds) {
 }
 
 namespace {
-// Stops h; an exception a host setter throws while reverting is stored for the next update.
+// Stops it where the last update left it: catching up (AnimationHandle::stop) would call setters
+// for an owner that is half destroyed. An exception one throws while reverting is stored for the
+// next update.
 void stopDeferring(const std::weak_ptr<detail::AnimatorCore>& core, std::uint32_t slot,
                    std::uint32_t generation) noexcept {
     const auto c = core.lock();
     if (!c) return;
     try {
-        c->stop(slot, generation);
+        c->stop(slot, generation, false);
     } catch (...) {
         c->deferError(std::current_exception());
     }
@@ -1546,9 +1561,12 @@ Widget& Widget::onTick(std::function<bool(float dt)> fn) {
 bool Widget::tick(float dt) {
     if (!visual_ || !visual_->tickFn) return false;
     const auto fn = visual_->tickFn;  // alive while it runs, whatever it does to the handler
-    // Set in this update on a widget that ticked already: it was not there for the rest of the time.
-    if (const Context* c = context(); c && visual_->tickFnSet == c->animator().core().round && visual_->tickFresh != 1)
+    // Set in this update on a widget that ticked already: it was not there for the rest of the time
+    // (frozen since, for none of it: its first call comes after the thaw).
+    if (const Context* c = context(); c && visual_->tickFnSet == c->animator().core().round && visual_->tickFresh != 1) {
+        if (visual_->tickFresh == 0) return true;
         dt = static_cast<float>(static_cast<double>(dt) * visual_->tickFresh);
+    }
     if ((*fn)(dt)) return true;
     // Done: removed, unless it set another handler (onTick from inside it), which ticks on.
     if (visual_->tickFn == fn) {

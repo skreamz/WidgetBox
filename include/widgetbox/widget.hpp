@@ -793,7 +793,8 @@ public:
     /// The scale this widget's animation time runs at: the product of timeScale() over this
     /// widget and its ancestors, times Animator::timeScale() (1 outside a window). Always finite
     /// (a product too large for a float is FLT_MAX). Style and theme transitions use the product
-    /// without the Animator's scale, as they always have. Cached: O(1) unless the subtree's
+    /// without the Animator's scale, as they always have. It can be 0 in a tick: the one for the time
+    /// before a freeze (setTimeScale). Cached: O(1) unless the subtree's
     /// scale or its place in the tree changed.
     float effectiveTimeScale() const;
     /// The product of every ancestor's and this widget's renderTransform().matrix(bounds()),
@@ -1165,7 +1166,7 @@ public:
 
     /// A per-frame handler without a subclass: fn(dt) runs in every Context::update through the
     /// base tick() (same dt and rules as tick: seconds scaled by effectiveTimeScale(), not while
-    /// it is 0) and keeps running while it returns true. Setting a handler starts
+    /// it is 0, but for the one tick that startTicking describes) and keeps running while it returns true. Setting a handler starts
     /// ticking; on a widget in no window yet (a constructor) it starts when the widget is added
     /// to one. Once it returns false it is removed; call onTick again for a new run. An empty fn
     /// removes the handler. The handler may remove its own widget (removal is deferred) or set
@@ -1176,7 +1177,9 @@ public:
 protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
     /// animation step, inside a DispatchGuard, with dt * effectiveTimeScale(), the Animator's
-    /// scale times the subtree's (setTimeScale); not while that is 0) until it returns false,
+    /// scale times the subtree's (setTimeScale); not while that is 0, but for one tick when it became
+    /// 0 in an update that took long: its dt is the time before, so never divide a dt by the scale)
+    /// until it returns false,
     /// and each update in which a tick ran requests a redraw (except for a widget that is not drawn
     /// and whose ticksWhenHidden() is false). Idempotent while ticking; call it again to tick again
     /// after tick returned false.
