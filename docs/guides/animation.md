@@ -182,7 +182,7 @@ A theme file reaches it as `x-intensity` (section 6 of the [theming guide](themi
 
 ## 8. Ticks and Tween for custom widgets
 
-A custom widget that animates its own state uses level 1 of the engine: `startTicking()` (protected) makes `tick(dt)` run in every update until it returns false, and each update in which a tick ran requests a redraw. `Tween` is one eased value:
+A custom widget that animates its own state uses level 1 of the engine: `startTicking()` (protected) makes `tick(dt)` run in every update until it returns false, and each update in which a tick ran requests a redraw (see "While it is hidden" below). `Tween` is one eased value:
 
 ```cpp
 class Flash : public wb::Widget {
@@ -201,6 +201,15 @@ private:
 ```
 
 `Tween` has `from`, `to`, `duration`, `delay`, `elapsed` and `easing` (default `OutCubic`); `advance(dt)` returns whether it still runs (its delay included), `retarget(to, duration)` continues from the current value, `snap(v)` jumps. A widget with nothing to show for a while (a delay) calls `sleepTicking(seconds)`: its ticks pause, it requests no redraw, and `timeUntilNextTimer()` reports the wake. `wakeTicking()` wakes it early and returns the time slept, so a widget about to change course can first apply it. `startTicking` does nothing for a widget in no window: call it once the widget is in one.
+
+**While it is hidden.** A tick may be a timer, so by default a widget ticks and keeps the app awake also while it is not drawn: hidden itself or by an ancestor, or scaled to nothing. When `tick` only moves what is seen, say so:
+
+```cpp
+protected:
+    bool ticksWhenHidden() const override { return false; }
+```
+
+Then, while the widget is not drawn, its ticks ask for no redraw and `timeUntilNextTimer()` leaves it out, so the app can rest. It still ticks in the updates that run for other reasons, and `dt` covers the time between, so shown again it is where it would have been. Between two updates its animated value can be an old one. `ValueBar`, `Counter`, `Crosshair`, `Switch` and the refresh spinner of a `ScrollArea` do this, and a new value given to a hidden one of the first four asks for no redraw either. A subclass of one of them whose own `tick` must go on while hidden returns true again. An `onTick` handler always keeps ticking.
 
 **Without a subclass.** `Widget::onTick(fn)` runs `fn(dt)` through the base `tick` in every update (same `dt` and rules) while it returns true; once it returns false it is removed, and calling `onTick` again starts a new run. An empty `fn` removes it, and a handler set before the widget is in a window starts when it is added. A per-frame driver needs no widget of its own:
 
