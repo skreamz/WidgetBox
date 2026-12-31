@@ -405,6 +405,12 @@ private:
 /// press, a theme change) do not disturb it. It moves at once under Context::reducedMotion(),
 /// with no transition, and for a flip outside a Context. typeName "Switch", Role::Switch,
 /// AccessRole::Switch (checkable, checked while on).
+///
+/// While it is not drawn (hidden, or an ancestor is, or scaled to nothing) a slide asks for no frame
+/// and does not wake the app, unless an onTick handler is set on it (Widget::ticksWhenHidden); nor
+/// does a flip, except where the checked style changes a size that still counts or plays an animation.
+/// The time still passes: shown again, the thumb is where it would have been. A subclass inherits
+/// this: one whose tick() does more than move what is seen overrides ticksWhenHidden() to return true.
 class Switch : public detail::Toggle {
 public:
     /// An off switch labelled `text`.
@@ -446,6 +452,8 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     /// Keeps redrawing while the thumb slides (and runs Widget::tick's onTick handler).
     bool tick(float dt) override;
+    /// Whether an onTick handler is set (see the class comment).
+    bool ticksWhenHidden() const override;
 
 private:
     /// The track's rect in the coordinates of bounds().

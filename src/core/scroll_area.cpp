@@ -178,6 +178,8 @@ bool ScrollArea::userAnimate(Vec2 target) {
     return animateTo(target, ScrollAnimation{});
 }
 
+bool ScrollArea::ticksWhenHidden() const { return anim_.has_value() || hasTickHandler(); }
+
 bool ScrollArea::tick(float dt) {
     // The refresh spinner turns while its room shows (one turn a second), not under reduced
     // motion.

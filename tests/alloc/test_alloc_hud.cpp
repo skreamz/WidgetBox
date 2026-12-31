@@ -108,3 +108,39 @@ TEST_CASE("crosshair spread and hit marker allocate nothing per frame") {
     CHECK(wb::test::allocations() - before == 0);
     CHECK(marked > 0);  // the marker and the spread really ran
 }
+
+TEST_CASE("hidden bars, counters and crosshairs allocate nothing, also when a rest is made up for") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& col = win.root().add<wb::Column>();
+    auto& bar = col.add<wb::ValueBar>();
+    bar.setRange(0, 100).setValueImmediate(100);
+    auto& counter = col.add<wb::Counter>();
+    counter.setGrouping(true).setReserveDigits(10);
+    auto& cross = col.add<wb::Crosshair>();
+    // Beside them something that is drawn, as in a game.
+    auto& shown = win.root().add<wb::ValueBar>();
+    shown.setRange(0, 100);
+    ctx.update(0);
+    col.setVisible(false);
+    int frame = 0, changes = 0;
+    // Set in an update, so that one which takes a rest has it to make up for.
+    ctx.addRepeatingTimer(0.1, [&] {
+        ++changes;
+        bar.setValue(static_cast<float>((changes * 37) % 100));
+        counter.setValue(changes * 1234567LL);
+        cross.setSpread(static_cast<float>(changes % 10) / 10);
+        cross.hitMarker();
+    });
+    auto step = [&] {
+        ++frame;
+        shown.setValue(static_cast<float>(frame % 100));
+        ctx.update(frame % 20 == 0 ? 0.3 : 1.0 / 60);
+        ctx.paintWindow(win);
+    };
+    for (int i = 0; i < 200; ++i) step();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 200; ++i) step();
+    CHECK(wb::test::allocations() - before == 0);
+    CHECK(changes > 60);
+}

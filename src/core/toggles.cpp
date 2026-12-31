@@ -275,10 +275,16 @@ void Switch::flip(bool on) {
     Context* ctx = context();
     sliding_ = ctx != nullptr;
     if (ctx) slideStart_ = ctx->time();
-    setCheckedState(on);
-    invalidatePaint();
+    if (!ctx || drawn()) {
+        setCheckedState(on);
+        invalidatePaint();
+    } else {
+        setStateFlagUndrawn(WidgetState::Checked, on);
+    }
     if (sliding_) startTicking();
 }
+
+bool Switch::ticksWhenHidden() const { return hasTickHandler(); }
 
 bool Switch::tick(float dt) {
     const bool handler = Widget::tick(dt);

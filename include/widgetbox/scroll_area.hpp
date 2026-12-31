@@ -64,7 +64,8 @@ struct ScrollAnimation {
 /// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter.
 /// They are moved by scrollOffset() toward the start and clipped to the bounds. Its measure is the content's
 /// (plus a gutter's room), clamped to the available size, so it shrinks or stretches like any
-/// child. It is hit-test visible. typeName "ScrollArea", parts "thumb",
+/// child. It is hit-test visible. A refresh spinner turning in an area that is not drawn asks for no
+/// frame and does not wake the app (ticksWhenHidden). typeName "ScrollArea", parts "thumb",
 /// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default)
 /// and "refresh" (the pull-to-refresh indicator, below).
 ///
@@ -383,6 +384,10 @@ protected:
     /// Steps a scrollTo animation and turns the refresh spinner, then runs Widget::tick (the
     /// onTick handler). A subclass that overrides tick() calls this one.
     bool tick(float dt) override;
+    /// False while there is only the refresh spinner to turn; true while a scrollTo runs (it lands at
+    /// once when the area is hidden) and while an onTick handler is set. A subclass whose tick()
+    /// has work of its own that must go on while the area is not drawn overrides it.
+    bool ticksWhenHidden() const override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     /// Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
     /// plus ScrollForward and ScrollBackward while it can scroll that way along its main axis

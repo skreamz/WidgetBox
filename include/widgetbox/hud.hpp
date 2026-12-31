@@ -44,6 +44,12 @@ namespace wb {
 /// nothing. The bar ticks (Widget::tick) only while a tween runs, and sleeps (no repaint) while
 /// every running tween only waits out its delay (Widget::sleepTicking). Outside a window (before
 /// it is added) a value change snaps every bar, as setValueImmediate does.
+///
+/// While it is not drawn (hidden, or an ancestor is, or scaled to nothing) neither its tweens nor a
+/// new value ask for a frame or wake the app (Widget::ticksWhenHidden is false). Its time still
+/// passes: shown again, it looks as if it had been awake. Until the next update displayedValue() and
+/// trailingValue() can be older than that; value() is always right. A subclass inherits this: one
+/// whose tick() does more than move what is seen overrides ticksWhenHidden() to return true.
 class ValueBar : public Widget {
 public:
     static constexpr float kDefaultFillSeconds = 0.15f, kDefaultLagDelay = 0.4f, kDefaultLagSeconds = 0.5f;
@@ -95,6 +101,8 @@ protected:
     /// {"fill", "lag", "gain"}.
     std::span<const std::string_view> styleParts() const override;
     bool tick(float dt) override;
+    /// false: see the class comment.
+    bool ticksWhenHidden() const override { return false; }
 
 private:
     float clampValue(float v) const;
@@ -106,6 +114,7 @@ private:
     Easing easing_{Ease::OutCubic};
     std::optional<Edge> edge_;  ///< unset: the side where the layout starts
     Tween fill_{}, trail_{};
+    float ahead_ = 0;  ///< seconds of the next tick's dt that setValue has applied already
 };
 
 /// How a Counter reads its number as a time: seconds shown as m:ss, m:ss.fff or h:mm:ss.
@@ -148,6 +157,13 @@ enum class CounterTime {
 /// the suffix and the padding. So values with the same number of integer digits measure the same.
 /// A new value invalidates the layout only when that reserve grows, so a count never relayouts. An
 /// easing that overshoots (OutBack) may draw past the reserve for a moment.
+///
+/// While it is not drawn (hidden, or an ancestor is, or scaled to nothing) neither a count nor a new
+/// value asks for a frame or wakes the app (Widget::ticksWhenHidden is false), except that a value
+/// which needs more room lays out where that room still counts. The time still passes: shown again, it
+/// shows what it would have counted to. Until the next update displayedValue() and displayedText() can
+/// be older than that; value() and number() are always right. A subclass inherits this: one whose
+/// tick() does more than move what is seen overrides ticksWhenHidden() to return true.
 class Counter : public Widget {
 public:
     static constexpr float kDefaultSeconds = 0.6f;
@@ -223,6 +239,8 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     void paintContent(Painter& p) override;
     bool tick(float dt) override;
+    /// false: see the class comment.
+    bool ticksWhenHidden() const override { return false; }
     /// Takes the region's separators, where the app set none. A subclass that overrides it calls
     /// Counter::stringsChanged().
     void stringsChanged() override;
@@ -243,6 +261,8 @@ private:
 
     /// Starts a count (or a jump outside a window) to v; exact is v rounded, or the exact integer.
     void setTarget(double v, std::int64_t exact);
+    /// Counts on by dt seconds; false at the end.
+    bool countOn(float dt);
     /// Shows the target at once.
     void snapToTarget();
     /// x split under the current format; rounded is x rounded to int64 (exact when it came from
@@ -265,6 +285,7 @@ private:
     float seconds_ = kDefaultSeconds;
     Easing easing_{Ease::OutCubic};
     Tween progress_{};  ///< 0 to 1, eased
+    float ahead_ = 0;   ///< seconds of the next tick's dt that a new value has applied already
     bool grouping_ = false;
     bool groupSet_ = false, decimalSet_ = false;  ///< the app's separators, not the region's
     int decimals_ = 0;
