@@ -114,7 +114,6 @@ private:
     Easing easing_{Ease::OutCubic};
     std::optional<Edge> edge_;  ///< unset: the side where the layout starts
     Tween fill_{}, trail_{};
-    float ahead_ = 0;  ///< seconds of the next tick's dt that setValue has applied already
 };
 
 /// How a Counter reads its number as a time: seconds shown as m:ss, m:ss.fff or h:mm:ss.
@@ -261,8 +260,6 @@ private:
 
     /// Starts a count (or a jump outside a window) to v; exact is v rounded, or the exact integer.
     void setTarget(double v, std::int64_t exact);
-    /// Counts on by dt seconds; false at the end.
-    bool countOn(float dt);
     /// Shows the target at once.
     void snapToTarget();
     /// x split under the current format; rounded is x rounded to int64 (exact when it came from
@@ -285,7 +282,6 @@ private:
     float seconds_ = kDefaultSeconds;
     Easing easing_{Ease::OutCubic};
     Tween progress_{};  ///< 0 to 1, eased
-    float ahead_ = 0;   ///< seconds of the next tick's dt that a new value has applied already
     bool grouping_ = false;
     bool groupSet_ = false, decimalSet_ = false;  ///< the app's separators, not the region's
     int decimals_ = 0;

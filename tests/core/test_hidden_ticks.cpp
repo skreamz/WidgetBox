@@ -333,8 +333,11 @@ TEST_CASE("hidden ticks: shown midway and after the end, the first frame is righ
     struct Shot {
         std::uint64_t first, later;
     };
-    for (const Kind& k : kinds())
-        for (const double rest : {0.05, 5.0}) {
+    for (const Kind& k : kinds()) {
+        // The spinner's angle adds up its steps: its own case below.
+        if (std::string_view(k.name) == "ScrollArea") continue;
+        // In frames of 1/64 s: 2 or 320 of them add up to the rest exactly, also in floats.
+        for (const double rest : {2.0 / 64, 5.0}) {
             CAPTURE(std::string(k.name));
             CAPTURE(rest);
             auto run = [&](bool sleeps) {
@@ -348,12 +351,11 @@ TEST_CASE("hidden ticks: shown midway and after the end, the first frame is righ
                 if (sleeps) {
                     f.inUpdate(rest, [&] { f.menu.setVisible(true); });
                 } else {
-                    for (int i = 1; i < 100; ++i) f.ctx.update(rest / 100);
-                    f.inUpdate(rest / 100, [&] { f.menu.setVisible(true); });
+                    for (int i = 1; i < rest * 64; ++i) f.ctx.update(1.0 / 64);
+                    f.inUpdate(1.0 / 64, [&] { f.menu.setVisible(true); });
                 }
                 Shot s{};
                 CHECK(f.ctx.needsRedraw());
-                if (std::string_view(k.name) == "ScrollArea") return s;  // the spinner's angle adds up the steps
                 s.first = f.picture();
                 f.ctx.update(2);
                 s.later = f.picture();
@@ -361,9 +363,10 @@ TEST_CASE("hidden ticks: shown midway and after the end, the first frame is righ
             };
             const Shot awake = run(false), slept = run(true);
             CHECK(slept.later == awake.later);
-            // The tweens add up their time in floats: 100 steps against one.
-            if (rest > 1) CHECK(slept.first == awake.first);
+            CHECK(slept.first == awake.first);
+            CHECK((slept.first != slept.later) == (rest < 1));  // midway, and after the end
         }
+    }
 }
 
 TEST_CASE("hidden ticks: values midway through a rest are those of the time that passed") {
@@ -400,6 +403,7 @@ TEST_CASE("hidden ticks: values midway through a rest are those of the time that
     CHECK_FALSE(cross.hitMarkerVisible());
 }
 
+// In an app that is awake: the update takes one frame.
 TEST_CASE("hidden ticks: a value set and then shown in one handler still animates") {
     Rig f;
     auto& bar = addBar(f.menu);
@@ -634,6 +638,87 @@ TEST_CASE("hidden ticks: a change twice in one update after a rest counts the re
     });
 }
 
+// What two changes of an idle hidden widget, in one update that takes `rest`, lead to: after that
+// update and one frame later.
+template <template <class> class As>
+std::vector<float> changedTwice(int which, double rest) {
+    Rig f;
+    auto& bar = f.menu.add<As<wb::ValueBar>>();
+    bar.setRange(0, 100).setTiming(0.2f, 0.4f, 0.4f).setEasing(kLinear).setValueImmediate(100);
+    auto& counter = f.menu.add<As<wb::Counter>>();
+    counter.setSeconds(1).setEasing(kLinear).setValueImmediate(500);
+    auto& cross = f.menu.add<As<wb::Crosshair>>();
+    f.menu.setVisible(false);
+    f.ctx.update(0);
+    f.inUpdate(rest, [&] {
+        switch (which) {
+        case 0: bar.setValue(60).setValue(30); break;
+        case 1:
+            counter.setValue(0);
+            counter.setValue(800);
+            break;
+        case 2:
+            cross.setSpread(1);
+            cross.hitMarker();
+            break;
+        case 3:
+            cross.hitMarker();
+            cross.setSpread(1);
+            break;
+        // Ended by a jump, and started again.
+        case 4: bar.setValue(60).setValueImmediate(90).setValue(30); break;
+        case 5:
+            counter.setValue(0);
+            counter.setValueImmediate(100);
+            counter.setValue(800);
+            break;
+        default:
+            cross.setSpread(1);
+            cross.setSpreadImmediate(0);
+            cross.setSpread(1);
+            break;
+        }
+    });
+    std::vector<float> seen;
+    for (int i = 0; i < 2; ++i) {
+        for (const float v : {bar.displayedValue(), bar.trailingValue(), static_cast<float>(counter.displayedValue()),
+                              cross.displayedSpread(), cross.hitMarkerVisible() ? 1.f : 0.f})
+            seen.push_back(v);
+        f.ctx.update(kFrame);
+    }
+    return seen;
+}
+
+TEST_CASE("hidden ticks: an animation begun in the update that ends a rest has not lived through it") {
+    for (const double rest : {10.0, 0.2, 1.0 / 30})
+        for (int which = 0; which < 7; ++which) {
+            CAPTURE(rest);
+            CAPTURE(which);
+            const std::vector<float> awake = changedTwice<Awake>(which, rest), slept = changedTwice<Plain>(which, rest);
+            REQUIRE(awake.size() == slept.size());
+            for (std::size_t i = 0; i < awake.size(); ++i) {
+                CAPTURE(i);
+                CHECK(slept[i] == awake[i]);
+            }
+        }
+}
+
+TEST_CASE("hidden ticks: an animation that ran through a rest, ended and begun again, starts at its end") {
+    Rig f;
+    auto& c = addCounter(f.menu);
+    f.menu.setVisible(false);
+    f.ctx.update(0);
+    f.inUpdate(0, [&] { c.setValue(1000); });
+    f.inUpdate(0.2, [&] {
+        c.setValueImmediate(0);
+        c.setValue(3000);
+        CHECK(c.displayedValue() == 0);
+        c.setValue(6000);
+        CHECK(c.displayedValue() == 0);
+    });
+    CHECK(c.displayedValue() == 100);  // one frame, as in an app that stayed awake
+}
+
 TEST_CASE("hidden ticks: a crosshair changed after a rest goes on from where it would be") {
     Rig f;
     auto& c = f.menu.add<wb::Crosshair>();
@@ -655,6 +740,15 @@ TEST_CASE("hidden ticks: a crosshair changed after a rest goes on from where it 
     CHECK(c.displayedSpread() == 0);
     CHECK(c.hitMarkerVisible());  // 0.25 s in all
     f.ctx.update(0.03);
+    CHECK_FALSE(c.hitMarkerVisible());
+    // Hit again after a rest: the marker has its whole time from there.
+    f.menu.setVisible(false);
+    f.ctx.update(0);
+    f.inUpdate(0, [&] { c.hitMarker(); });
+    f.inUpdate(0.2, [&] { c.hitMarker(); });
+    f.ctx.update(0.2);
+    CHECK(c.hitMarkerVisible());
+    f.ctx.update(0.05);
     CHECK_FALSE(c.hitMarkerVisible());
 }
 

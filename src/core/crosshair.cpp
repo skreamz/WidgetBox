@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <utility>
 
 #include "widgetbox/painter.hpp"
 
@@ -76,7 +75,7 @@ Crosshair& Crosshair::setSpread(float spread) {
     if (!context()) {
         spread_.snap(v);
     } else {
-        catchUp();
+        if (const float rest = takeUnseenRest(); rest > 0) Crosshair::tick(rest);  // hidden while the app rested
         spread_.retarget(v, kSpreadSeconds);
         startTicking();
     }
@@ -94,7 +93,7 @@ Crosshair& Crosshair::setSpreadImmediate(float spread) {
 
 void Crosshair::hitMarker() {
     if (!context()) return;
-    catchUp();
+    if (const float rest = takeUnseenRest(); rest > 0) Crosshair::tick(rest);
     hitLeft_ = kHitMarkerSeconds;
     startTicking();
     invalidateDrawnPaint();
@@ -107,19 +106,7 @@ Size Crosshair::measure(Size) {
 
 std::span<const std::string_view> Crosshair::styleParts() const { return kCrosshairParts; }
 
-void Crosshair::catchUp() {
-    const float rest = unseenRest() - ahead_;
-    if (!(rest > 0)) return;
-    ahead_ += rest;
-    easeOn(rest);
-}
-
 bool Crosshair::tick(float dt) {
-    if (ahead_ > 0) dt = std::max(0.f, dt - std::exchange(ahead_, 0.f));
-    return easeOn(dt);
-}
-
-bool Crosshair::easeOn(float dt) {
     const bool moving = spread_.advance(dt);
     if (hitLeft_ > 0 && std::isfinite(dt) && dt > 0) hitLeft_ = std::max(0.f, hitLeft_ - dt);
     return moving || hitLeft_ > 0;

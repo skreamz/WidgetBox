@@ -75,12 +75,7 @@ ValueBar& ValueBar::setValue(float v) {
     if (v == value_) return *this;
     // Asleep through a hold, or hidden while the app rested: catch up on that time before
     // changing course.
-    float past = wakeTicking();
-    if (const float rest = unseenRest() - ahead_; rest > 0) {
-        past += rest;
-        ahead_ += rest;
-    }
-    if (past > 0) {
+    if (const float past = wakeTicking() + takeUnseenRest(); past > 0) {
         fill_.advance(past);
         trail_.advance(past);
     }
@@ -163,7 +158,6 @@ Size ValueBar::measure(Size) {
 std::span<const std::string_view> ValueBar::styleParts() const { return kValueBarParts; }
 
 bool ValueBar::tick(float dt) {
-    if (ahead_ > 0) dt = std::max(0.f, dt - std::exchange(ahead_, 0.f));
     const bool a = fill_.advance(dt);
     const bool b = trail_.advance(dt);
     if (!a && !b) return false;
@@ -391,10 +385,7 @@ void Counter::checkReserve() {
 
 void Counter::setTarget(double v, std::int64_t exact) {
     // Hidden while the app rested: the count goes on to where it would be by now.
-    if (const float rest = unseenRest() - ahead_; rest > 0) {
-        ahead_ += rest;
-        countOn(rest);
-    }
+    if (const float rest = takeUnseenRest(); rest > 0) Counter::tick(rest);
     target_ = v;
     value_ = exact;
     targetParts_ = split(target_, value_, false);
@@ -543,11 +534,6 @@ Counter& Counter::setReserveDigits(int n) {
 }
 
 bool Counter::tick(float dt) {
-    if (ahead_ > 0) dt = std::max(0.f, dt - std::exchange(ahead_, 0.f));
-    return countOn(dt);
-}
-
-bool Counter::countOn(float dt) {
     const bool more = progress_.advance(dt);
     if (more) {
         const double v = from_ + (target_ - from_) * static_cast<double>(progress_.value());

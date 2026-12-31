@@ -76,17 +76,11 @@ protected:
     bool ticksWhenHidden() const override { return false; }
 
 private:
-    /// Eases the spread and ages the marker by dt seconds; false once both are done.
-    bool easeOn(float dt);
-    /// Before a change: hidden while the app rested, both go on to where they would be by now.
-    void catchUp();
-
     Shape shape_ = Shape::Cross;
     float arm_ = 8, thickness_ = 2, gap_ = 4, maxGap_ = 16;
     float target_ = 0;
     Tween spread_{};
     float hitLeft_ = 0;
-    float ahead_ = 0;  ///< seconds of the next tick's dt that catchUp has applied already
 };
 
 /// @}

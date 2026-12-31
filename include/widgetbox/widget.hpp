@@ -1204,7 +1204,8 @@ protected:
     /// to nothing). true (default): it ticks and asks for frames wherever it is. Return false when
     /// tick only moves what is seen: while it is not drawn it then asks for no frame and does not wake
     /// the app. It still ticks in the updates that run for other reasons, and dt covers the time
-    /// between. Asked often: keep it cheap, and run no user code.
+    /// between. An onTick handler that tick passes on to (Widget::tick) rests with it: return true
+    /// while one that matters is set. Asked often: keep it cheap, and run no user code.
     virtual bool ticksWhenHidden() const { return true; }
     /// For a widget whose tooltipAt answers changed without the pointer moving (its data was
     /// replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
@@ -1586,7 +1587,7 @@ private:
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
-    friend class ValueBar;               // the next four: invalidateDrawnPaint and unseenRest
+    friend class ValueBar;               // the next four: invalidateDrawnPaint and takeUnseenRest
     friend class Counter;
     friend class Crosshair;
     friend class Switch;                 // and setStateFlagUndrawn
@@ -1633,9 +1634,10 @@ private:
     bool hasTickHandler() const;
     /// For a ticking widget whose ticksWhenHidden() is false and that was not drawn at the last step:
     /// the animation seconds of the running update that came before its events (the app rested), less
-    /// one frame. The next tick's dt still has them: a widget whose animation changes course applies
-    /// them first and leaves them out of that dt. 0 otherwise, also between updates.
-    float unseenRest() const;
+    /// one frame. The next tick's dt then leaves them out (as with wakeTicking): a widget whose
+    /// animation changes course applies them first. 0 otherwise: taken already, between updates, and
+    /// for a widget that began to tick in this update.
+    float takeUnseenRest();
     /// Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
     /// Queues this subtree's appear triggers for the next appear phase (Context::update).

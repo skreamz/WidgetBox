@@ -19,8 +19,8 @@ using namespace wb;
 namespace {
 
 // No video driver chosen, as in an ordinary run (test_main.cpp chooses offscreen for the suite, so that
-// no test opens a visible window), and no display to reach: an App that asks for the real driver fails
-// to start instead of opening a window on the desktop. Everything is put back at the end.
+// no test opens a visible window), and no X11 or Wayland display to reach: there an App that asks for
+// the real driver fails to start instead of opening a window on the desktop. Everything is put back at the end.
 struct NoDriverChosen {
   NoDriverChosen() {
     SDL_Quit();  // a hint of any priority goes

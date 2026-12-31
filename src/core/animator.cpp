@@ -711,7 +711,9 @@ void AnimatorCore::step(double dt) {
                 }
                 if (awake) {
                     if (!v.tickUnseen) animating = true;
-                    const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
+                    // Less what takeUnseenRest has given out of it already.
+                    const double passed = std::max(0.0, v.tickSlept - std::exchange(v.tickTaken, 0.0));
+                    const double tickDt = std::min(passed, AnimatorCore::kMaxStepSeconds);
                     v.tickSlept = 0;
                     const bool more = w->tick(static_cast<float>(tickDt));
                     if (!more && ticks[i] == w) {
@@ -1404,11 +1406,14 @@ void Widget::startTicking() {
         return;
     }
     v.ownTick = true;
-    v.tickSleep = v.tickSlept = 0;
-    v.tickUnseen = !ticksWhenHidden() && !drawn();
+    v.tickSleep = v.tickSlept = v.tickTaken = 0;
+    // Started inside an update, before its step: the time that update takes was no rest of this
+    // animation's. The step sets it.
+    detail::AnimatorCore& core = c->animator().core();
+    v.tickUnseen = !(core.owed > 0) && !ticksWhenHidden() && !drawn();
     if (!v.ticking) {
         v.ticking = true;
-        c->animator().core().addTick(*this);
+        core.addTick(*this);
     }
 }
 
@@ -1461,14 +1466,17 @@ bool Widget::tick(float dt) {
 
 bool Widget::hasTickHandler() const { return visual_ && visual_->tickFn; }
 
-float Widget::unseenRest() const {
+float Widget::takeUnseenRest() {
     const Context* c = context();
     if (!c || !visual_ || !visual_->ownTick || !visual_->tickUnseen) return 0;
     const detail::AnimatorCore& core = c->animator().core();
     const double rest = core.owed - detail::AnimatorCore::kFrameSeconds;
     if (!(rest > 0)) return 0;
     const double scale = static_cast<double>(core.timeScale) * static_cast<double>(subtreeTimeScale());
-    return static_cast<float>(std::min(rest * scale, detail::AnimatorCore::kMaxStepSeconds));
+    const double left = std::min(rest * scale, detail::AnimatorCore::kMaxStepSeconds) - visual_->tickTaken;
+    if (!(left > 0)) return 0;
+    visual_->tickTaken += left;
+    return static_cast<float>(left);
 }
 
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }
