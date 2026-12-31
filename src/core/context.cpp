@@ -662,7 +662,8 @@ void Context::update(double dtSeconds) {
     draining_ = true;
     updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
-    // The announced one. Another, which a handler runs itself, leaves that one's time to come.
+    // The announced one, known by its dt. One of another dt, which a handler runs itself, leaves
+    // that one's time to come; one of the same dt is taken for it.
     if (dtSeconds == announced_) announced_ = 0;
     animator_.core().beginRound(dtSeconds);
     animator_.core().updated = true;

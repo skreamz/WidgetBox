@@ -110,7 +110,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///      headless App never waits for it. After an exception from the update handler, or one that
 ///      left events not yet given to Context::update, and after a lifecycle handler that started
 ///      something, the next iterate does not wait; when its step throws too, the one after waits up
-///      to 16 ms.
+///      to 16 ms. Nor does the first iterate(true) called inside the update handler wait: the
+///      update of the step around it is still due.
 ///   3. Drain every pending SDL event: the event filter (setEventFilter) first, then
 ///      Platform::processEvent, or Platform::noteKeptInput when the filter kept it.
 ///      SDL_EVENT_QUIT closes the main window (see below) on the desktop and calls quit(0) on

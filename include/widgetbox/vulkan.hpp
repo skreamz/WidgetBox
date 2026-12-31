@@ -641,7 +641,7 @@ struct Scene {
 struct WorldImage {
     VkImageView view = VK_NULL_HANDLE;  ///< null: there is none
     VkImageLayout layout{};             ///< the one it is in while the scene records
-    VkExtent2D extent{};
+    VkExtent2D extent{};                ///< its size in pixels; zero without a texture
 };
 
 /// Presents the windows of a Renderer's frames, each to its own surface, for standalone apps: the
