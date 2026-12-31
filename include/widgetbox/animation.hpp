@@ -153,10 +153,13 @@ public:
     /// Not ended (paused and delayed instances run).
     bool running() const;
     bool paused() const;
-    /// Paused instances keep their values and request no redraws.
+    /// Paused instances keep their values and request no redraws. Paused in an update that took long,
+    /// it first gets the time that passed before (its values follow in that update, and it may end);
+    /// resumed in one, at most 1/60 s of it (times the scales).
     void pause();
     void resume();
-    /// Ends the instance Stopped: its values stay where they are, or with an AnimFill::Revert fill
+    /// Ends the instance Stopped: its values stay where they are (by now, in an update that took long: one
+    /// that has reached its end meanwhile ends Completed), or with an AnimFill::Revert fill
     /// return to those from before its start.
     void stop();
     /// Ends it Completed: jumps to the end (the last iteration's end; for repeat -1, the current
@@ -165,7 +168,8 @@ public:
     /// Seconds since the start, the delay included (scaled by the time scale).
     float elapsed() const;
     /// Sets elapsed() (NaN is ignored, a negative value counts as 0, a value past the end clamps
-    /// to it) and applies the values at once; the next update continues from there.
+    /// to it) and applies the values at once; the next update continues from there (the one under way
+    /// gives it at most 1/60 s, times the scales).
     void seek(float seconds);
     // Neither stop() nor finish() calls back synchronously: the onFinish runs in the next
     // Context::update.
@@ -276,7 +280,8 @@ public:
     std::size_t running() const;
     /// Scales the time every update gives instances and ticks, on top of each subtree's
     /// Widget::setTimeScale (Widget::effectiveTimeScale). Default 1; 0 freezes them (no
-    /// redraws). A NaN, negative or infinite value is ignored. One update gives at most 1e9
+    /// redraws). Set to 0 in an update that took long, they first get the time that passed before; set
+    /// back, at most 1/60 s of it. A NaN, negative or infinite value is ignored. One update gives at most 1e9
     /// seconds, so a huge dt times a huge scale stays finite.
     void setTimeScale(float s);
     float timeScale() const;

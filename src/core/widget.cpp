@@ -1354,12 +1354,7 @@ void Widget::transitionStyle(const Theme& th, float seconds) {
     // The blend starts from the theme's values underneath the animated style values, and from where
     // a running transition is by now.
     unapplyStyleOverrides();
-    if (const Context* c = context()) {
-        const detail::AnimatorCore& core = c->animator().core();
-        if (s.animating && s.begunIn != core.round && core.rest() > 0)
-            advanceStyle(static_cast<float>(core.rest()) * subtreeTimeScale(), false);
-        s.begunIn = core.round;
-    }
+    takeStyleRest();
     // Resolved in the state last resolved: a state change still pending starts its own
     // transition (and triggers) in the next update.
     auto retarget = [&](StyleTrack& t, std::size_t slot) {
@@ -1380,6 +1375,31 @@ void Widget::transitionStyle(const Theme& th, float seconds) {
     // As snapStyle: the triggers' instances restart by name in the next style phase.
     if (visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
     applyStyleOverrides();
+}
+
+bool Widget::takeStyleRest() {
+    StyleState& s = style_;
+    const Context* c = context();
+    if (!c) return false;
+    const detail::AnimatorCore& core = c->animator().core();
+    const bool due = s.animating && s.begunIn != core.round && core.rest() > 0;
+    s.begunIn = core.round;
+    return due && advanceStyle(static_cast<float>(core.rest()) * subtreeTimeScale(), false);
+}
+
+void Widget::holdStyles(bool on) {
+    if (style_.animating) {
+        if (on) {
+            unapplyStyleOverrides();
+            const bool relayout = takeStyleRest();
+            applyStyleOverrides();
+            if (relayout && drawn()) invalidateLayout();
+            else if (relayout) invalidateUndrawnLayout();
+        } else {
+            style_.begunIn = context()->animator().core().round;
+        }
+    }
+    for (auto& c : children_) c->holdStyles(on);
 }
 
 void Widget::transitionStyleTree(Widget& w, float seconds, const Theme* inherited) {

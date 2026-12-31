@@ -783,7 +783,9 @@ public:
     /// multiply down the tree (effectiveTimeScale). Default 1; 0 freezes the subtree, which then
     /// requests no redraws and does not count in Context::timeUntilNextTimer. A NaN, negative or
     /// infinite value counts as 0 (an infinite one is not a huge speed-up). Timers
-    /// (Context::addTimer, wb::Timer) are never scaled. A widget moved out of a frozen subtree
+    /// (Context::addTimer, wb::Timer) are never scaled. Set to 0 in an update that took long, the
+    /// subtree first gets the time that passed before (its widgets tick once more, in that update);
+    /// set back, at most 1/60 s of it. A widget moved out of a frozen subtree
     /// runs again at once. Requests a redraw when the value changes. Returns *this.
     Widget& setTimeScale(float s);
     /// The scale setTimeScale set (after the NaN, negative and infinite rule): 1 by default.
@@ -1749,6 +1751,12 @@ private:
     /// Gives a running transition `dt` seconds more, or its end (`snap`). Returns whether a value that
     /// layouts read changed.
     bool advanceStyle(float dt, bool snap);
+    /// Gives a running transition what the running update's dt has beyond one frame, once. Returns as
+    /// advanceStyle.
+    bool takeStyleRest();
+    /// A time scale of this widget is about to become 0 (`on`), or was 0 until now: brings the
+    /// subtree's running transitions up to now, or lets them go on with one frame of this update.
+    void holdStyles(bool on);
     /// Remembers the update in which something changed that styleState() reads.
     void noteStateChange();
     /// `inherited` is the parent's theme() (null: look it up). `scale` is the parent's
@@ -1907,7 +1915,7 @@ private:
         /// A theme transition's duration (Context::setTheme(t, seconds)), which replaces the
         /// tracks' own transitionSeconds and ease (OutCubic) while it runs; 0: none.
         float themeSeconds = 0;
-        std::uint64_t begunIn = 0;      ///< the update (AnimatorCore::round) a theme transition began in
+        std::uint64_t begunIn = 0;      ///< the update (AnimatorCore::round) of which the transition gets one frame
     };
     mutable StyleState style_;
 

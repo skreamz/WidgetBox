@@ -185,6 +185,14 @@ struct CodeStylePatch {
     StylePatch patch{};
 };
 
+// How much of an update's time something has had ahead of the animation step. Counts in the round
+// (AnimatorCore::round) it names only.
+struct RoundShare {
+    std::uint64_t round = 0;
+    double given = 0;  // real seconds; kBegun: it began in the round, and has no part in the time before
+    static constexpr double kBegun = std::numeric_limits<double>::infinity();
+};
+
 struct WidgetVisual {
     RenderTransform transform{};
     float opacity = 1;
@@ -225,9 +233,10 @@ struct WidgetVisual {
     double tickSleep = 0, tickSlept = 0;
     // Of tickSlept, what Widget::takeRest gave out ahead of the next tick.
     double tickTaken = 0;
-    // The rounds (AnimatorCore::round) in which the widget began to tick, and in which takeRest gave
-    // out the round's rest.
-    std::uint64_t tickBegun = 0, restTaken = 0;
+    // What tickSlept has of the round's time already (AnimatorCore::keepRest).
+    RoundShare tickShare;
+    // Frozen after a rest: the next step ticks it once more, for the time before (AnimatorCore::hold).
+    bool tickHeld = false;
     // While Widget::tick runs (tickDt, else 0): the shares of its dt that belong to an animation begun
     // in this round, and that no takeRest gave out (Widget::dueOf, which sets tickGiven).
     double tickDt = 0, tickFresh = 1, tickDue = 1;
@@ -331,9 +340,10 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         // keeps the app awake. Stays frozen when reduced motion turns off.
         bool frozen = false;
         bool relayoutQueued = false;  // in AnimatorCore::relayouts
-        // The round in which it started, or in which catchUp gave it the round's rest: of that
-        // round's step it gets one frame.
-        std::uint64_t restOver = 0;
+        // What it has had of the round's time ahead of the step, and of that what is not in `elapsed`
+        // yet (animation seconds): the next step adds it, also when it is paused or frozen by then.
+        RoundShare share;
+        double lived = 0;
         // The widget whose style trigger started it (theme restarts); null for code starts and
         // once that widget is destroyed.
         Widget* trigger = nullptr;
@@ -383,7 +393,7 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     float timeScale = 1;
     // What begins in an update has not lived through the time before it. Of the update's dt it gets one
     // frame at most (real seconds); the rest of the dt is for what was running, which gets it ahead
-    // of the step when it changes course (Widget::takeRest, catchUp).
+    // of the step when it changes course or is held still (Widget::takeRest, catchUp, hold).
     static constexpr double kFrameSeconds = 1.0 / 60;
     // The number of the update under way or announced, else of the last one.
     std::uint64_t round = 1;
@@ -399,6 +409,21 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         owed = dt > 0 && dt <= std::numeric_limits<double>::max() ? dt : 0;
     }
     void endRound() { owed = ahead.value_or(0); }
+    // The rest that s has not had, which it has now.
+    double takeRest(RoundShare& s) {
+        const double before = s.round == round ? s.given : 0;
+        s = {round, std::max(before, rest())};
+        return std::max(rest() - before, 0.0);
+    }
+    // Resumed, thawed or set to another time: of this round it gets one frame.
+    void begin(RoundShare& s) { s = {round, RoundShare::kBegun}; }
+    // Gives a ticking widget, or an instance, the round's rest at its time scale of now. No user code:
+    // the tick, or the step, applies it.
+    void keepRest(Widget& w);
+    void keepRest(Instance& in);
+    // The time scale of root's subtree, or of everything (nullptr), is about to become 0 (`on`), or was 0
+    // until now: what runs while it is not 0 gets the rest, or goes on with one frame of this round.
+    void hold(const Widget* root, bool on);
     // Context::time() as it will be when what starts now begins: ahead of an announced update, one
     // frame before its end.
     double beginTime() const;
@@ -411,7 +436,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // Gives a running instance `seconds` more: its values, and its end. Sets `animating` when
     // something drawn changed.
     void advance(std::uint32_t slot, double seconds, bool& animating);
-    // Before another animation takes a property from the instance o: gives it the rest of the round.
+    // Before another animation takes a property from the instance o, or it is stopped: gives it the
+    // rest of the round. It may end Completed, and setters run.
     void catchUp(const AnimOwner& o);
     // Whether an instance is still to be reduced (Context::reducedMotion()): running, not
     // essential, frozen or paused.
@@ -433,6 +459,7 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // widget a stagger was started on, else its first live target (the started widget, unless
     // it is gone); 1 when every one is gone.
     static double ownerScale(const Instance& in);
+    static const Widget* ownerWidget(const Instance& in);
 
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation,
                           Animator::StartOptions options);

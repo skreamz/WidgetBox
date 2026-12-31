@@ -151,32 +151,45 @@ ScrollArea& ScrollArea::setSmoothScrolling(bool on) {
 ScrollArea& ScrollArea::scrollTo(Vec2 offset, ScrollAnimation anim) {
     if (!(anim.seconds > 0) || !std::isfinite(anim.seconds) || !mayAnimate()) return setScrollOffset(offset);
     // setScrollOffset's drops, then the animation in place of the request.
+    const Vec2 from = scrolledTo();
     offsetRequested();
     stopFling();  // a fling, a spring and a running animation; an overscroll snaps
     clearRequest();
     pendingOffset_.reset();
     dropPendingReveals();
-    animateTo(offset, anim);
+    animateTo(offset, anim, from);
     return *this;
 }
 
-bool ScrollArea::animateTo(Vec2 target, ScrollAnimation anim) {
+// Where the running animation is by now: the part of a slow update's time that came before this
+// moment is its own. Only a place to start from: the offset moves, and scrolled is emitted, in the
+// tick, once a frame, and not inside the setter that asks.
+Vec2 ScrollArea::scrolledTo() {
+    const float rest = takeRest();
+    turnSpinner(rest);
+    if (!anim_) return offset_;
+    Anim& a = *anim_;
+    a.elapsed += rest;
+    return clampOffset(a.from + (clampOffset(a.to) - a.from) * a.ease(a.elapsed / a.seconds));
+}
+
+bool ScrollArea::animateTo(Vec2 target, ScrollAnimation anim, Vec2 from) {
     const Vec2 to = cleanOffset(target);
     if (anim_ && anim_->to == to) return clampOffset(to) != offset_;  // already heading there
     anim_.reset();
     if (clampOffset(to) == offset_) return false;
-    anim_ = Anim{offset_, to, anim.seconds, 0.f, anim.ease};
-    turnSpinner(takeRest());  // turning already: the time before now is not the new scroll's
+    anim_ = Anim{from, to, anim.seconds, 0.f, anim.ease};
     startTicking();  // the next update's animation step takes the first frame
     return true;
 }
 
 bool ScrollArea::userAnimate(Vec2 target) {
+    const Vec2 from = scrolledTo();
     stopFling();
     clearRequest();
     pendingOffset_.reset();
     userScrolled();
-    return animateTo(target, ScrollAnimation{});
+    return animateTo(target, ScrollAnimation{}, from);
 }
 
 bool ScrollArea::ticksWhenHidden() const { return anim_.has_value() || hasTickHandler(); }
@@ -710,7 +723,7 @@ void ScrollArea::arrange(Rect r) {
         const Vec2 target = *arrangeReveal_;
         arrangeReveal_.reset();
         if (smooth) {
-            animateTo(target, ScrollAnimation{});
+            animateTo(target, ScrollAnimation{}, scrolledTo());
         } else {
             anim_.reset();
             offset_ = clampOffset(target);
@@ -737,7 +750,7 @@ void ScrollArea::arrange(Rect r) {
         if (contains(*target)) {
             const Vec2 next = revealOffset(target->bounds(), requestAlign_);
             if (requestAnimated_ && smooth) {
-                animateTo(next, ScrollAnimation{});  // retargets the one scrollToChild started
+                animateTo(next, ScrollAnimation{}, scrolledTo());  // retargets the one scrollToChild started
             } else if (next != offset_ || overscroll_ != Vec2{}) {
                 anim_.reset();
                 offset_ = next;
@@ -808,6 +821,7 @@ bool ScrollArea::revealAt(Rect windowRect, RevealAlign align) {
 
 ScrollArea& ScrollArea::scrollToChild(Widget& descendant, RevealAlign align) {
     if (&descendant == this || !contains(descendant)) return *this;
+    const Vec2 from = scrolledTo();
     stopFling();
     pendingOffset_.reset();
     request_ = &descendant;
@@ -816,7 +830,7 @@ ScrollArea& ScrollArea::scrollToChild(Widget& descendant, RevealAlign align) {
     requestGone_ = descendant.destroyed.connect([this] { request_ = nullptr; });
     const Rect b = descendant.bounds();
     if (arranged_ && viewportUsable() && (b.w > 0 || b.h > 0)) {
-        if (smoothNow()) animateTo(revealOffset(b, align), ScrollAnimation{});
+        if (smoothNow()) animateTo(revealOffset(b, align), ScrollAnimation{}, from);
         else applyOffset(revealOffset(b, align));
     }
     invalidateLayout();  // the request is consumed by the next arrange that can place it

@@ -209,7 +209,7 @@ public:
     /// anim.ease, from the offset it has now. The target is clamped against the content again on
     /// every frame, so content that shrinks or grows meanwhile is followed, and the last frame
     /// lands exactly on it. Each frame emits scrolled. A new scrollTo or animated reveal retargets
-    /// it from where it is; setScrollOffset, a wheel, a key, a touch Down, a drag, a fling, a
+    /// it from where it is (by now, in an update that took long); setScrollOffset, a wheel, a key, a touch Down, a drag, a fling, a
     /// thumb drag, an instant reveal and stopFling stop it where it is. Hiding the area lands it
     /// on the target at once. It is instant (as setScrollOffset) when anim.seconds is not positive
     /// and finite, under Context::reducedMotion(), outside a Context and before the first layout.
@@ -570,9 +570,11 @@ private:
     /// Whether this reveal or key animates: smoothScrolling() and mayAnimate().
     bool smoothNow() const { return smooth_ && mayAnimate(); }
     /// Starts (or retargets) the animation toward `target` (cleaned, clamped every frame) from
-    /// the offset now; a running one already heading there keeps going. Returns whether the
-    /// offset will change. No user code.
-    bool animateTo(Vec2 target, ScrollAnimation anim);
+    /// `from` (scrolledTo(), read before the old animation is dropped); a running one already heading
+    /// there keeps going. Returns whether the offset will change. No user code.
+    bool animateTo(Vec2 target, ScrollAnimation anim, Vec2 from);
+    /// Where a running animation is by now, in an update that took long; else the offset. No user code.
+    Vec2 scrolledTo();
     /// A user scroll's drops (userScroll's, without moving), then animateTo with the default
     /// ScrollAnimation.
     bool userAnimate(Vec2 target);
