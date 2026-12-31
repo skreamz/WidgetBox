@@ -1178,7 +1178,8 @@ protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
     /// animation step, inside a DispatchGuard, with dt * effectiveTimeScale(), the Animator's
     /// scale times the subtree's (setTimeScale); not while that is 0, but for one tick when it became
-    /// 0 in an update that took long: its dt is the time before, so never divide a dt by the scale)
+    /// 0 with time still to give, after a long update's wait or while a sleeper was being woken: its dt is
+    /// the time before, so never divide a dt by the scale)
     /// until it returns false,
     /// and each update in which a tick ran requests a redraw (except for a widget that is not drawn
     /// and whose ticksWhenHidden() is false). Idempotent while ticking; call it again to tick again
