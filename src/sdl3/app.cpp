@@ -960,6 +960,7 @@ struct App::Impl {
         SDL_WaitEventTimeout(nullptr, timeout);
       }
     }
+    tellTime(SDL_GetTicksNS());  // for the event filter
     // A watch frame that threw in the wait or a poll is rethrown only once the queue is drained:
     // never with an event dequeued but unprocessed (a lost wake event would stall every later
     // post, a lost SDL_EVENT_QUIT the exit).
@@ -1058,6 +1059,15 @@ struct App::Impl {
     (*handler)(dt);
   }
 
+  // Before what runs ahead of a frame's Context::update (the handlers): the time that update will
+  // bring, so that an animation started there does not count as one that lived through it.
+  double tellTime(Uint64 now) {
+    // An iterate inside the update handler may have given the Context the time up to later than `now`.
+    const double dt = now > lastTicks ? static_cast<double>(now - lastTicks) / 1e9 : 0;
+    detail::UpdateHook::announce(*ctx, dt);
+    return dt;
+  }
+
   // Right after Context::render(), for the frame of `now`: without a window that shows it nothing
   // holds the next one back.
   void present(double now) {
@@ -1109,16 +1119,20 @@ struct App::Impl {
     if (forceRedraw) ctx->requestRedraw();
     const Uint64 now = SDL_GetTicksNS();
     try {
+      tellTime(now);
       try {
         callUpdateHandler(now);
       } catch (...) {
         updateOwed = true;  // with this step's time, as lastTicks stays
         throw;
       }
-      // An iterate inside the handler may have given the Context the time up to later than `now`.
-      const double dt = now > lastTicks ? static_cast<double>(now - lastTicks) / 1e9 : 0;
+      const double dt = tellTime(now);
       lastTicks = std::max(lastTicks, now);
       connectPendingBack();  // before update routes the drained events
+      struct Done {
+        Context& ctx;
+        ~Done() { detail::UpdateHook::done(ctx); }
+      } done{*ctx};
       ctx->update(dt);
     } catch (...) {
       pacer.onFailedStep(static_cast<double>(now) / 1e9);

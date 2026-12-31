@@ -14,9 +14,13 @@
 #include <variant>
 #include <vector>
 
+#include <widgetbox/animation.hpp>
 #include <widgetbox/app.hpp>
 #include <widgetbox/button_prompt.hpp>
+#include <widgetbox/hud.hpp>
 #include <widgetbox/layout.hpp>
+#include <widgetbox/scroll_area.hpp>
+#include <widgetbox/theme.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
@@ -1346,4 +1350,148 @@ TEST_CASE("the event filter: not asked about what the live-resize watch handles"
   CHECK(g.app.frameCount() == before + 1);
   g.app.iterate(false);
   CHECK(seen == 1);  // and the drain has the event
+}
+
+// ---- Animations started after a rest ----
+
+namespace {
+
+// Things that animate for half a second, in an App that is at rest.
+struct Animated : Game {
+  static constexpr float kSeconds = 0.5f;
+  Column& page = app.window().root().add<Column>();
+  Button& press = page.add<Button>("Go");
+  Counter& counter = page.add<Counter>();
+  Counter& unseen = page.add<Counter>();  // counts to 100,000 in 100 s, hidden
+  ScrollArea& area = page.add<ScrollArea>();
+  Panel& panel = page.add<Panel>();
+  Panel& blend = page.add<Panel>();
+  float handled = 0;
+  AnimationHandle fade;
+  double begun = 0;
+
+  Animated() {
+    ctx.setReducedMotionOverride(false);
+    auto t = std::make_shared<Theme>(*themes::dark());
+    t->rule({"Panel", "blend"}, {.background = Color{0, 0, 0, 255}, .transitionSeconds = kSeconds, .transitionEase = Easing{Ease::Linear}});
+    t->rule({"Panel", "blend", WidgetState::Disabled}, {.background = Color{250, 250, 250, 255}});
+    ctx.setTheme(t);
+    counter.setSeconds(kSeconds).setEasing(Ease::Linear);
+    unseen.setSeconds(100).setEasing(Ease::Linear);
+    unseen.setVisible(false);
+    area.layout().preferred.h = 50;
+    area.add<Panel>().layout().preferred.h = 1000;
+    blend.setTag("blend");
+    settle();
+    unseen.setValue(100000);
+    settle();
+    REQUIRE_FALSE(ctx.needsRedraw());
+    REQUIRE_FALSE(ctx.timeUntilNextTimer().has_value());
+    begun = ctx.time();
+  }
+  void start() {
+    counter.setValue(30000);
+    area.scrollTo({0, 600}, {.seconds = kSeconds, .ease = Ease::Linear});
+    panel.onTick([this](float dt) { return (handled += dt) < kSeconds; });
+    fade = animate(panel).duration(kSeconds).fade(0, 1).start();
+    blend.setEnabled(false);
+    unseen.setValue(0);
+    // Where it is after the rest, not before it.
+    lived = unseen.displayedValue();
+  }
+  std::int64_t lived = 0;
+  // At most `s` seconds in, and at least a little.
+  void checkAt(double s) {
+    CHECK(static_cast<double>(counter.displayedValue()) <= 30000 * s / kSeconds + 1);
+    CHECK(counter.displayedValue() > 0);
+    CHECK(static_cast<double>(area.scrollOffset().y) <= 600 * s / kSeconds + 1);
+    CHECK(area.scrollOffset().y > 0);
+    CHECK(static_cast<double>(handled) <= s + 1e-6);
+    CHECK(static_cast<double>(fade.elapsed()) <= s + 1e-6);
+    CHECK(fade.elapsed() > 0);
+    CHECK(static_cast<double>(blend.style().background.r) <= 250 * s / kSeconds + 1);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("after a rest: what an event, a handler or the filter starts plays from its beginning") {
+  enum class From { Event, Job, Handler, HandlerInResize, Filter };
+  for (const From from : {From::Event, From::Job, From::Handler, From::HandlerInResize, From::Filter})
+    for (const double rest : {0.2, 2.0}) {
+      CAPTURE(static_cast<int>(from));
+      CAPTURE(rest);
+      Animated g;
+      bool go = false;
+      const auto once = [&] {
+        if (std::exchange(go, false)) g.start();
+      };
+      const ScopedConnection clicked = g.press.clicked.connect(once);
+      if (from == From::Handler || from == From::HandlerInResize) g.app.setUpdateHandler([&](double) { once(); });
+      if (from == From::Filter)
+        g.app.setEventFilter([&](const SDL_Event& e) {
+          if (e.type == SDL_EVENT_MOUSE_MOTION) once();
+          return false;
+        });
+      g.settle();
+      SDL_Delay(static_cast<Uint32>(rest * 1000));
+      go = true;
+      if (from == From::Filter) g.push(motion(g.window, 20, 5));
+      if (from == From::Event) {
+        const Vec2 at = g.press.bounds().center();
+        g.push(button(g.window, at.x, at.y, true));
+        g.push(button(g.window, at.x, at.y, false));
+      }
+      if (from == From::Job) g.ctx.post(once);
+      if (from == From::HandlerInResize) g.liveResize();
+      else g.app.iterate(false);
+      REQUIRE_FALSE(go);
+      g.checkAt(1.0 / 60);
+      CHECK(static_cast<double>(g.lived) >= 1000 * (rest - 1.0 / 60) - 2);
+      CHECK(static_cast<double>(g.lived) <= 1000 * (g.ctx.time() - g.begun) + 1);
+      // And they run their whole length.
+      const double t0 = g.ctx.time();
+      while (g.fade.running() && g.ctx.time() - t0 < 5) {
+        SDL_Delay(5);
+        g.app.iterate(false);
+        if (g.fade.running()) g.checkAt(g.ctx.time() - t0 + 1.0 / 60);
+      }
+      CHECK(g.ctx.time() - t0 >= Animated::kSeconds - 1.0 / 60 - 1e-6);
+      CHECK(g.counter.displayedValue() == 30000);
+      CHECK(g.area.scrollOffset().y == 600);
+      CHECK(g.blend.style().background.r == 250);
+    }
+}
+
+TEST_CASE("after a rest: a handler that starts something and throws, or runs an iterate") {
+  for (const bool throws : {true, false}) {
+    CAPTURE(throws);
+    Animated g;
+    int calls = 0;
+    g.app.setUpdateHandler([&](double) {
+      if (++calls != 1) return;
+      g.start();
+      if (throws) throw std::runtime_error("the game");
+      g.app.iterate(false);
+      g.checkAt(1.0 / 60);
+    });
+    SDL_Delay(300);
+    if (throws) {
+      CHECK_THROWS_AS(g.app.iterate(false), std::runtime_error);
+      CHECK(g.counter.displayedValue() == 0);
+    }
+    g.app.iterate(false);
+    g.checkAt(1.0 / 60);
+    CHECK(g.lived >= 280);
+    // Afterwards time counts as ever, also for what starts between two iterates.
+    SDL_Delay(100);
+    g.app.iterate(false);
+    CHECK(g.fade.elapsed() >= 0.1f);
+    g.app.setUpdateHandler(nullptr);
+    float between = 0;
+    g.blend.onTick([&](float dt) { return (between += dt) < 0; });
+    SDL_Delay(100);
+    g.app.iterate(false);
+    CHECK(between >= 0.1f);
+  }
 }
