@@ -3,3 +3,8 @@
 # inversion between those two paths inside libdbus itself, on the main thread, with no WidgetBox
 # frames involved.
 deadlock:libdbus-1.so
+# SDL calls event watches with its watch-list lock held, and a lifecycle handler runs in there. One that runs
+# iterate() pumps SDL, which takes SDL's joystick lock; SDL takes the two in the other order when it
+# starts gamepads and sends their input. App::setLifecycleHandler tells apps not to; a test does it
+# on purpose (the events' order must hold all the same). Both locks are SDL's.
+deadlock:wb::App::Impl::lifecycleOnOwner

@@ -431,13 +431,15 @@ public:
     /// removes it. It receives the window the Back came from (the main window or a detached one)
     /// and returns whether it handled it.
     App& setBackHandler(std::function<bool(Window&)> handler);
-    /// Sets the one handler called on the UI thread exactly once per lifecycle event, after the
-    /// App applied it (see above), replacing any earlier one; null removes it. On the synchronous
-    /// path it runs inside SDL's event watch, holding SDL's watch lock: it must not block on (wait
-    /// for) a thread that calls context().post() or pushes SDL events, because that thread waits
-    /// for the watch lock, which is a deadlock. Save state synchronously, or hand the work off
-    /// without waiting for it. An exception from it never unwinds through SDL: the next iterate()
-    /// rethrows it (or ~App logs it).
+    /// Sets the one handler called on the UI thread exactly once per lifecycle event, after the App
+    /// applied it (see above), replacing any earlier one; null removes it. On the synchronous path
+    /// it runs inside SDL's event watch, holding SDL's watch lock: it must not block on (wait for)
+    /// a thread that calls context().post() or pushes SDL events, because that thread waits for the
+    /// watch lock, which is a deadlock. Save state synchronously, or hand the work off without
+    /// waiting for it. Nor should it run iterate(), pump SDL events or call SDL's gamepad functions
+    /// there on a phone: they take SDL's gamepad lock, and Android gives gamepad input on another
+    /// thread, which holds that lock and waits for the watch lock. An exception from it never
+    /// unwinds through SDL: the next iterate() rethrows it (or ~App logs it).
     App& setLifecycleHandler(std::function<void(Lifecycle)> handler);
     /// Whether SDL_GetPlatform() is "Android" or "iOS". On a phone the App starts with the Touch
     /// input family (Context::inputFamily); elsewhere it starts as KeyboardMouse.
