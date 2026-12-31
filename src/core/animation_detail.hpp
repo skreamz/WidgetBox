@@ -185,11 +185,13 @@ struct CodeStylePatch {
     StylePatch patch{};
 };
 
-// How much of an update's time something has had ahead of the animation step. Counts in the round
-// (AnimatorCore::round) it names only.
+// What something has had of a round's time ahead of the steps that bring it.
 struct RoundShare {
-    std::uint64_t round = 0;
-    double given = 0;  // real seconds; kBegun: it began in the round, and has no part in the time before
+    std::uint64_t round = 0;  // `given` counts in this round (AnimatorCore::round) only
+    // Real seconds that no step of the round has brought yet (AnimatorCore::spend takes them off);
+    // kBegun: it began in the round, and has no part in the time before.
+    double given = 0;
+    std::uint64_t had = 0;  // it has had all of the time owed under this number (AnimatorCore::owing)
     static constexpr double kBegun = std::numeric_limits<double>::infinity();
 };
 
@@ -395,11 +397,13 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     // frame at most (real seconds); the rest of the dt is for what was running, which gets it ahead
     // of the step when it changes course or is held still (Widget::takeRest, catchUp, hold).
     static constexpr double kFrameSeconds = 1.0 / 60;
-    // The number of the update under way or announced, else of the last one.
+    // The number of the update under way or announced, else of the last one. An announced update and
+    // those that run before it, inside wb::App's handlers, are one round.
     std::uint64_t round = 1;
-    // From the start of a round to the end of its step (callbacks included): the update's dt. 0
-    // otherwise. What the step has given its time is marked as begun, so no one gets any twice.
+    // From the start of an update, or its announcement, until its styles are next: its dt. 0
+    // otherwise. `owing` numbers it, so that what the step has given its time gets none twice.
     double owed = 0;
+    std::uint64_t owing = 1;
     // An update that has not started, whose time has passed already (UpdateHook, wb::App): its dt.
     std::optional<double> ahead;
     double rest() const { return owed > kFrameSeconds ? owed - kFrameSeconds : 0; }
@@ -407,15 +411,28 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         if (!ahead) ++round;
         owed = dt > 0 && dt <= std::numeric_limits<double>::max() ? dt : 0;
     }
-    void endRound() { owed = ahead.value_or(0); }
+    void endRound() {
+        ++owing;  // no step has had a part of what is owed next
+        owed = ahead.value_or(0);
+    }
     // The rest that s has not had, which it has now.
     double takeRest(RoundShare& s) {
-        const double before = s.round == round ? s.given : 0;
-        s = {round, std::max(before, rest())};
-        return std::max(rest() - before, 0.0);
+        const double before = s.round == round ? s.given : 0, all = s.had == owing ? 0 : rest();
+        s = {round, std::max(before, all), s.had};
+        return std::max(all - before, 0.0);
+    }
+    // The step's part for s of an update of `real` seconds: what it has not had ahead, a frame at least.
+    double spend(RoundShare& s, double real) {
+        double part = real;
+        if (s.round == round) {
+            part = std::max(real - s.given, std::min(real, kFrameSeconds));
+            s.given -= real - part;
+        }
+        s.had = owing;
+        return part;
     }
     // Resumed, thawed or set to another time: of this round it gets one frame.
-    void begin(RoundShare& s) { s = {round, RoundShare::kBegun}; }
+    void begin(RoundShare& s) { s = {round, RoundShare::kBegun, 0}; }
     // Gives a ticking widget, or an instance, the round's rest at its time scale of now. No user code:
     // the tick, or the step, applies it.
     void keepRest(Widget& w);

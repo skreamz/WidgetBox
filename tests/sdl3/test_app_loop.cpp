@@ -1522,6 +1522,57 @@ TEST_CASE("after a rest: the event filter is told the time before each event") {
   }
 }
 
+TEST_CASE("after a rest: updates that a handler or the filter runs itself take nothing from what runs") {
+  for (const bool filter : {false, true})
+    for (const int nested : {1, 3}) {
+      CAPTURE(filter);
+      CAPTURE(nested);
+      Animated g;
+      auto t = std::make_shared<Theme>(*themes::dark());
+      t->rule({"Panel", "blend"}, {.background = Color{0, 0, 0, 255}, .transitionSeconds = 25, .transitionEase = Easing{Ease::Linear}});
+      t->rule({"Panel", "blend", WidgetState::Disabled}, {.background = Color{250, 250, 250, 255}});
+      g.ctx.setTheme(t);
+      g.settle();
+      Panel& late = g.page.add<Panel>();
+      double ticked = 0, lateTicked = 0;
+      AnimationHandle ran;
+      g.ctx.post([&] {
+        g.panel.onTick([&](float dt) { return (ticked += static_cast<double>(dt)) >= 0; });
+        ran = animate(g.panel).duration(100).fade(0, 1).start();
+        g.blend.setEnabled(false);
+      });
+      g.app.iterate(false);
+      const double t0 = g.ctx.time(), ticked0 = ticked, ran0 = static_cast<double>(ran.elapsed());
+      const auto counted0 = static_cast<double>(g.unseen.displayedValue());
+      const double blend0 = static_cast<double>(g.blend.style().background.r);
+      bool go = true;
+      const auto run = [&] {
+        if (!std::exchange(go, false)) return;
+        for (int i = 0; i < nested; ++i) g.ctx.update(1);
+        late.onTick([&](float dt) { return (lateTicked += static_cast<double>(dt)) >= 0; });
+      };
+      if (filter) {
+        g.app.setEventFilter([&](const SDL_Event& e) {
+          if (e.type == SDL_EVENT_MOUSE_MOTION) run();
+          return false;
+        });
+        g.push(motion(g.window, 20, 5));
+      } else {
+        g.app.setUpdateHandler([&](double) { run(); });
+      }
+      SDL_Delay(300);
+      g.app.iterate(false);
+      REQUIRE_FALSE(go);
+      const double all = g.ctx.time() - t0;
+      REQUIRE(all >= nested + 0.3);
+      CHECK(ticked - ticked0 == doctest::Approx(all));
+      CHECK(static_cast<double>(ran.elapsed()) - ran0 == doctest::Approx(all));
+      CHECK(std::abs(static_cast<double>(g.unseen.displayedValue()) - counted0 - 1000 * all) <= 2);
+      CHECK(std::abs(static_cast<double>(g.blend.style().background.r) - blend0 - 10 * all) <= 1.1);
+      CHECK(lateTicked == doctest::Approx(1.0 / 60));
+    }
+}
+
 TEST_CASE("after a rest: a click that ends a pause does not let the rest through") {
   Animated g;
   g.start();

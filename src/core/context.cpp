@@ -729,6 +729,7 @@ void Context::update(double dtSeconds) {
     animator_.core().step(dtSeconds);
     // A tooltip ghost that ended lets its retired content go (removed by the next flush).
     for (Window* w : windowPtrs_) w->settleTooltipGhost();
+    animator_.core().owed = 0;  // the styles have the dt themselves
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
     // invalidate is laid out now).

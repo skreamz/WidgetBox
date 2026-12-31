@@ -725,10 +725,6 @@ void AnimatorCore::step(double dt) {
     auto scaled = [scale = static_cast<double>(timeScale)](double seconds, double subtree) {
         return std::min(seconds * scale * subtree, kMaxStepSeconds);
     };
-    // Real seconds of dt still to come for what has `share` of the round: one frame at least.
-    auto left = [&](const RoundShare& share) {
-        return share.round == round ? std::max(real - share.given, frame) : real;
-    };
     Context::DispatchGuard guard(ctx);
     bool animating = false;
     for (auto& in : slots) in->fresh = false;  // what the previous step started joins now
@@ -771,11 +767,10 @@ void AnimatorCore::step(double dt) {
             }
             const bool held = std::exchange(v.tickHeld, false) && v.tickSlept > 0;
             if (v.ownTick && (moves || held)) {
-                const double wFrame = scaled(frame, subtree), passed = scaled(left(v.tickShare), subtree);
+                const double wFrame = scaled(frame, subtree), passed = scaled(spend(v.tickShare, real), subtree);
                 v.tickSlept += passed;
                 // Of what comes late for a rest that was taken, the new course has no more than a frame.
                 if (v.tickShare.round == round) v.tickTaken += passed - wFrame;
-                begin(v.tickShare);  // it has had this update
                 bool awake = true;
                 if (v.tickSleep > 0) {
                     v.tickSleep -= passed;
@@ -821,8 +816,8 @@ void AnimatorCore::step(double dt) {
             const auto slot = static_cast<std::uint32_t>(i);
             Instance& in = *slots[i];
             if (in.state != State::Running || in.fresh || in.frozen) continue;
-            const double seconds = std::exchange(in.lived, 0) + (in.paused ? 0 : scaled(left(in.share), ownerScale(in)));
-            begin(in.share);  // it has had this update, whatever its setters and later callbacks do
+            const double part = scaled(spend(in.share, real), ownerScale(in));
+            const double seconds = std::exchange(in.lived, 0) + (in.paused ? 0 : part);
             if (!(seconds > 0)) continue;  // paused, or its subtree is frozen
             advance(slot, std::min(seconds, kMaxStepSeconds), animating);
         }
@@ -857,7 +852,6 @@ void AnimatorCore::step(double dt) {
     due.erase(due.begin(), due.begin() + static_cast<std::ptrdiff_t>(nDue));
     bury();
     settleExits();  // an exit a callback stopped (or a newer instance took) goes this update
-    owed = 0;  // the styles are next, with a dt of their own
 }
 
 bool AnimatorCore::reducible(const Instance& in) const {
@@ -1582,12 +1576,12 @@ float Widget::takeRest() {
     const Context* c = context();
     if (!c || !visual_ || !visual_->ownTick) return 0;
     detail::WidgetVisual& v = *visual_;
-    if (v.tickDt > 0) {  // from inside its own tick
+    c->animator().core().keepRest(*this);  // nothing from inside its own tick, or after it
+    if (v.tickDt > 0) {
         const double left = v.tickGiven ? 0 : (v.tickDue - v.tickFresh) * v.tickDt;
         v.tickDue = std::min(v.tickDue, v.tickFresh);
         return left > 0 ? static_cast<float>(left) : 0.f;
     }
-    c->animator().core().keepRest(*this);
     const double past = v.tickSlept - v.tickTaken;  // with what it slept in earlier updates
     v.tickTaken = v.tickSlept;
     v.tickSleep = 0;

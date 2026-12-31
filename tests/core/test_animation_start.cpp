@@ -1708,3 +1708,307 @@ TEST_CASE("animation start: frozen by a hover handler, after its own part of the
     s.ctx.update(1);
     s.check(5, 6);
 }
+
+// ---- Updates inside an announced one (Context::update in wb::App's handlers) ----
+
+namespace {
+// Counts what its base's tick gets.
+struct OwnCounter : wb::Counter {
+    double total = 0;
+    WB_TEST_NOINLINE bool tick(float dt) override {
+        total += static_cast<double>(dt);
+        wb::Counter::tick(dt);
+        return true;
+    }
+};
+// What Held runs, not started yet.
+struct Idle : Rig {
+    wb::Panel& panel = menu.add<wb::Panel>();
+    wb::Panel& blend = menu.add<wb::Panel>();
+    wb::Counter& counter = menu.add<wb::Counter>();
+    Clock& clock = menu.add<Clock>();
+    wb::AnimationHandle h;
+    Idle() {
+        auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+        t->rule({"Panel", "blend"}, {.background = kBlack, .transitionSeconds = 0.2f, .transitionEase = wb::Easing{kLinear}});
+        t->rule({"Panel", "blend", wb::WidgetState::Disabled}, {.background = wb::Color{240, 240, 240, 255}});
+        ctx.setTheme(t);
+        blend.setTag("blend");
+        counter.setSeconds(1).setEasing(kLinear);
+        clock.length = 1000;
+        ctx.update(0);
+        ctx.update(1);
+    }
+    void start() {
+        h = ctx.animator().start(panel, opacity(0, 1, 1));
+        blend.setEnabled(false);
+        counter.setValue(60000);
+        clock.go();
+    }
+    // `n` frames in (the transition `style`, when it is not 0).
+    void check(int n, int style = 0) {
+        CHECK(h.elapsed() == Approx(n * kFrame));
+        CHECK(static_cast<double>(clock.total) == Approx(n * kFrame));
+        CHECK(std::abs(static_cast<double>(counter.displayedValue()) - 1000 * n) <= 1);
+        CHECK(std::abs(static_cast<double>(blend.style().background.r) - 20 * (style ? style : n)) <= 1);
+    }
+};
+}  // namespace
+
+TEST_CASE("animation start: updates inside a handler take nothing from what runs") {
+    for (const bool hidden : {false, true})
+        for (const int nested : {1, 3}) {
+            CAPTURE(hidden);
+            CAPTURE(nested);
+            Held s(Held::By::Subtree, hidden);
+            s.ctx.update(2);
+            UpdateHook::announce(s.ctx, 5);
+            for (int i = 1; i <= nested; ++i) {
+                s.ctx.update(1);
+                s.check(2 + i, 2 + i);
+            }
+            s.ctx.update(5);
+            UpdateHook::done(s.ctx);
+            s.check(7 + nested, 7 + nested);
+            s.ctx.update(1);
+            s.check(8 + nested, 8 + nested);
+        }
+}
+
+TEST_CASE("animation start: what begins around or in a handler's own updates gets one frame of each") {
+    enum class When { Before, InFirst, Between, InSecond, Late };
+    for (const When when : {When::Before, When::InFirst, When::Between, When::InSecond, When::Late}) {
+        CAPTURE(static_cast<int>(when));
+        Idle s;
+        auto& last = s.menu.add<Clock>();  // ticks after the others
+        last.length = 1000;
+        last.go();
+        const auto start = [&] { s.start(); };
+        if (when == When::Late) s.ctx.animator().start(last, opacity(0, 1, 0.5f), {.onFinish = [&](wb::AnimationEnd) { start(); }});
+        UpdateHook::announce(s.ctx, 5);
+        if (when == When::Before) start();
+        if (when == When::InFirst) s.ctx.post(start);
+        s.ctx.update(1);
+        if (when == When::Between) start();
+        if (when == When::InSecond) s.ctx.post(start);
+        s.ctx.update(1);
+        s.ctx.update(5);
+        UpdateHook::done(s.ctx);
+        // From an onFinish of the first one, the instance has nothing of it, the transition (styles come later) a frame.
+        s.check(when == When::Before || when == When::InFirst ? 3 : 2, when == When::Late ? 3 : 0);
+    }
+}
+
+TEST_CASE("animation start: time given ahead is taken from the updates of its round once") {
+    // A new value in the handler gives the counter the announced time at once; the handler's own updates
+    // and the announced one then bring what is left.
+    for (const int where : {0, 1, 2, 3}) {
+        CAPTURE(where);
+        Rig s;
+        auto& c = s.menu.add<OwnCounter>();
+        auto& p = s.menu.add<wb::Panel>();
+        auto& before = s.menu.add<wb::Panel>();
+        c.setSeconds(1000).setEasing(kLinear);
+        s.ctx.update(0);
+        s.inUpdate(0, [&] { c.setValue(1000000); });
+        const wb::AnimationHandle h = s.ctx.animator().start(p, opacity(0, 1, 100));
+        const wb::AnimationHandle other = s.ctx.animator().start(before, opacity(0, 1, 100));
+        s.ctx.update(2);
+        const auto change = [&] {
+            c.setValue(c.value() + 1000);
+            wb::animate(p).duration(100).fadeTo(0);
+        };
+        UpdateHook::announce(s.ctx, 5);
+        if (where == 0) {
+            change();
+            CHECK(static_cast<double>(p.opacity()) == Approx((7 - kFrame) / 100));
+        }
+        if (where == 1) s.ctx.post(change);
+        s.ctx.update(1);
+        if (where == 2) change();
+        s.ctx.update(0.5);
+        UpdateHook::announce(s.ctx, 6);
+        if (where == 3) change();
+        s.ctx.update(6);
+        UpdateHook::done(s.ctx);
+        CHECK(c.total == Approx(9.5));
+        CHECK(other.elapsed() == Approx(9.5));
+        CHECK_FALSE(h.running());
+        s.ctx.update(1);
+        CHECK(c.total == Approx(10.5));
+    }
+}
+
+TEST_CASE("animation start: paused in a handler, or in its own update, once and for the time before") {
+    for (const Held::By by : kBys)
+        for (const bool inside : {false, true}) {
+            CAPTURE(inside);
+            Held s(by, false);
+            s.ctx.update(2);
+            UpdateHook::announce(s.ctx, 5);
+            if (inside) s.ctx.post([&] { s.hold(true); });
+            else s.hold(true);
+            s.ctx.update(1);
+            s.ctx.update(5);
+            const double at = inside ? 3 - kFrame : 7 - kFrame;
+            s.check(at, 8);
+            UpdateHook::announce(s.ctx, 5);
+            s.hold(false);
+            s.ctx.update(1);
+            s.ctx.update(5);
+            UpdateHook::done(s.ctx);
+            s.check(at + 2 * kFrame, 14);
+        }
+}
+
+TEST_CASE("animation start: a new value from its own tick, in a handler's own update, gets one frame of the announced one") {
+    struct Self : wb::Counter {
+        int turn = 0;
+        WB_TEST_NOINLINE bool tick(float dt) override {
+            wb::Counter::tick(dt);
+            if (++turn == 1) setValue(0);
+            return true;
+        }
+    };
+    Rig s;
+    auto& c = s.menu.add<Self>();
+    c.setSeconds(1).setEasing(kLinear);
+    s.ctx.update(0);
+    c.turn = 1;
+    c.setValueImmediate(60000);
+    s.inUpdate(0, [&] { c.setValue(120000); });
+    UpdateHook::announce(s.ctx, 5);
+    c.turn = 0;
+    s.ctx.update(0.5);
+    REQUIRE(c.value() == 0);
+    const auto at = static_cast<double>(c.displayedValue());
+    s.ctx.update(5);
+    UpdateHook::done(s.ctx);
+    CHECK(static_cast<double>(c.displayedValue()) == Approx(at * (1 - kFrame)).epsilon(0.001));
+}
+
+TEST_CASE("animation start: a handler's own update that throws leaves the announced time whole") {
+    enum class At { Job, Tick, Setter, Finish };
+    for (const At at : {At::Job, At::Tick, At::Setter, At::Finish})
+        for (const bool taken : {false, true}) {
+            CAPTURE(static_cast<int>(at));
+            CAPTURE(taken);
+            Rig s;
+            auto& first = s.menu.add<Clock>();
+            auto& bad = s.menu.add<wb::Panel>();
+            auto& c = s.menu.add<OwnCounter>();
+            auto& p = s.menu.add<wb::Panel>();
+            first.length = 1000;
+            c.setSeconds(1000).setEasing(kLinear);
+            bool broken = false;
+            const auto fail = [&](At here) {
+                if (at == here && std::exchange(broken, false)) throw std::runtime_error("nested");
+            };
+            first.go();  // ticks before it
+            bad.onTick([&](float) { fail(At::Tick); return true; });
+            bad.setAnimatableProperty("x", [&](float) { fail(At::Setter); }, [] { return 0.f; });
+            s.ctx.update(0);
+            s.inUpdate(0, [&] { c.setValue(1000000); });
+            s.ctx.animator().start(bad, std::make_shared<wb::Animation>(wb::animate(bad).duration(0.5f).property("x", 0, 1).build()),
+                                   {.onFinish = [&](wb::AnimationEnd) { fail(At::Finish); }});
+            const wb::AnimationHandle h = s.ctx.animator().start(p, opacity(0, 1, 1000));
+            UpdateHook::announce(s.ctx, 5);
+            if (taken) c.setValue(2000000);
+            broken = true;
+            if (at == At::Job) s.ctx.post([&] { fail(At::Job); });
+            CHECK_THROWS_AS(s.ctx.update(1), std::runtime_error);
+            s.ctx.update(5);
+            UpdateHook::done(s.ctx);
+            // Who had the part of the update that failed has it; the announced one is for all.
+            const bool ticked = at == At::Setter || at == At::Finish;
+            CHECK(static_cast<double>(first.total) == Approx(at == At::Job ? 5 : 6));
+            CHECK(c.total == Approx(ticked ? 6 : 5));
+            CHECK(static_cast<double>(h.elapsed()) == Approx(at == At::Finish ? 6 : 5));
+        }
+}
+
+TEST_CASE("animation start: a transition frozen where the step lets its widgets go has the time before") {
+    for (const bool thaw : {false, true}) {
+        CAPTURE(thaw);
+        Held s(Held::By::Subtree, false);
+        s.ctx.update(2);
+        auto& gone = s.menu.add<wb::Panel>();
+        int calls = 0;
+        const wb::ScopedConnection c = gone.destroyed.connect([&] {
+            ++calls;
+            s.held.setTimeScale(0);
+            if (thaw) s.held.setTimeScale(1);
+        });
+        s.ctx.animator().start(s.free, std::make_shared<wb::Animation>(wb::animate(s.free).duration(0.5f).scale(1, 2).build()),
+                               {.onFinish = [&](wb::AnimationEnd) { gone.remove(wb::Transition::Immediate); }});
+        s.ctx.update(3);
+        REQUIRE(calls == 1);
+        s.check(5, 5);
+        s.ctx.update(1);
+        s.check(thaw ? 6 : 5, 6);
+    }
+}
+
+TEST_CASE("animation start: an announced round that is given up leaves nothing to the next update") {
+    for (const Held::By by : kBys) {
+        Held s(by, false);
+        s.ctx.update(2);
+        UpdateHook::announce(s.ctx, 5);
+        s.hold(true);
+        auto& late = s.menu.add<wb::Panel>();
+        const wb::AnimationHandle begun = s.ctx.animator().start(late, opacity(0, 1, 20));
+        UpdateHook::done(s.ctx);
+        s.hold(false);
+        s.ctx.update(1);
+        // What was held keeps what it was given ahead; the update after is one like any other.
+        s.check(8 - kFrame, 3);
+        if (by == Held::By::Handle || by == Held::By::Subtree) CHECK(begun.elapsed() == Approx(1));
+    }
+}
+
+TEST_CASE("animation start: a tick handler set in a handler, and one set in its own update, get one frame of each") {
+    Rig s;
+    std::vector<float> a, b;
+    auto& p = s.menu.add<wb::Panel>();
+    auto& q = s.menu.add<wb::Panel>();
+    for (wb::Panel* w : {&p, &q}) w->onTick([](float) { return true; });
+    s.ctx.update(0);
+    s.ctx.update(1);
+    UpdateHook::announce(s.ctx, 5);
+    p.onTick([&](float dt) { a.push_back(dt); return true; });
+    s.ctx.post([&] { q.onTick([&](float dt) { b.push_back(dt); return true; }); });
+    s.ctx.update(1);
+    s.ctx.update(5);
+    UpdateHook::done(s.ctx);
+    s.ctx.update(0.5);
+    for (const std::vector<float>* got : {&a, &b}) {
+        REQUIRE(got->size() == 3);
+        CHECK(static_cast<double>((*got)[0]) == Approx(kFrame));
+        CHECK(static_cast<double>((*got)[1]) == Approx(kFrame));
+        CHECK((*got)[2] == 0.5f);
+    }
+}
+
+TEST_CASE("animation start: a bar that sleeps through a handler's own updates has all of their time") {
+    for (const bool hit : {false, true}) {
+        CAPTURE(hit);
+        Rig f;
+        auto& bar = f.menu.add<Counting>();
+        bar.setRange(0, 100).setTiming(0.2f, 20, 0.4f).setEasing(kLinear).setValueImmediate(100);
+        f.ctx.update(0);
+        bar.setValue(50);
+        f.ctx.update(0.25);
+        f.ctx.update(1);  // asleep
+        UpdateHook::announce(f.ctx, 5);
+        f.ctx.update(1);
+        if (hit) bar.setValue(20);
+        f.ctx.update(1);
+        f.ctx.update(5);
+        UpdateHook::done(f.ctx);
+        // A hit in the handler: two frames of its fill.
+        CHECK(bar.displayedValue() == Approx(hit ? 50 - 30 * 2 * kFrame / 0.2 : 50));
+        f.ctx.update(30);
+        CHECK(bar.displayedValue() == Approx(hit ? 20 : 50));
+        CHECK(bar.total == Approx(0.25 + 1 + 1 + 1 + 5 + 30));
+    }
+}

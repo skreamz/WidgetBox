@@ -1447,6 +1447,7 @@ bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
         // The state may be an ancestor's (disabled, inheritedStates).
         bool inUpdate = false;
         for (const Widget* w = this; ctx && w && !inUpdate; w = w->parent_) inUpdate = w->stateChangedIn_ == round;
+        if (inUpdate) s.begunIn = round;  // for a further update of the round
         if (inUpdate && frame < dt) {
             // The new one starts from where a running one is by now.
             if (s.animating && !snap) relayout = advanceStyle(dt - frame, false);
