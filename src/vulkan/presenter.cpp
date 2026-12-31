@@ -1299,6 +1299,11 @@ VkExtent2D Presenter::extent(WindowId window) const {
   const PresentedWindow* w = impl_->find(window);
   return w ? w->shape.extent : VkExtent2D{};
 }
+VkSurfaceTransformFlagBitsKHR Presenter::transform() const { return transform(impl_->info.window); }
+VkSurfaceTransformFlagBitsKHR Presenter::transform(WindowId window) const {
+  const PresentedWindow* w = impl_->find(window);
+  return w && w->swapchain ? w->shape.drawn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+}
 bool Presenter::hdrActive() const { return hdrActive(impl_->info.window); }
 bool Presenter::hdrActive(WindowId window) const {
   const PresentedWindow* w = impl_->find(window);

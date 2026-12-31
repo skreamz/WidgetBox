@@ -674,6 +674,7 @@ TEST_CASE("presenter windows: windows come and go") {
         CHECK_FALSE(p.target().has_value());
         CHECK(p.format() == VK_FORMAT_UNDEFINED);
         CHECK(same(p.extent(), {0, 0}));
+        CHECK(p.transform() == VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
         CHECK_FALSE(p.hdrActive());
         CHECK(f.frame(5) == Status::Presented);
         CHECK(same(p.extent(f.second), kSecond));

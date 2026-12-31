@@ -519,8 +519,8 @@ struct PresenterCreateInfo {
     /// On a turned display (an Android phone on its side), make the swapchain turned as the display
     /// is and draw into it turned, so the compositor need not turn every frame. The picture is the
     /// same, and nothing else turns: the windows, their input and resize() stay upright. Only
-    /// Presenter::extent() shows it: after a quarter turn it is the window's size with width and
-    /// height exchanged. A display that is mirrored, or whose surface cannot have the turned
+    /// Presenter::transform() and extent() show it: after a quarter turn extent() is the window's
+    /// size with width and height exchanged. A display that is mirrored, or whose surface cannot have the turned
     /// swapchain, is left to the compositor, as every one is when this is false (a surface without
     /// IDENTITY then shows the picture unturned).
     bool preRotate = true;
@@ -655,9 +655,10 @@ struct WorldImage {
 /// presents every image with one call. A window's trouble stays its own: one that has no surface or
 /// a zero extent, is not in the frame, or gets no image is left out, the others are drawn, and
 /// status(window) says what happened to each. All share the options of PresenterCreateInfo. Of
-/// resize, surfaceLost, setSurface, format, colorSpace, extent, hdrActive and target, the form
-/// without a WindowId means the window given at create. For a window it does not have they do
-/// nothing and return false, VK_FORMAT_UNDEFINED, SRGB_NONLINEAR, a zero extent or nullopt.
+/// resize, surfaceLost, setSurface, format, colorSpace, extent, transform, hdrActive and target,
+/// the form without a WindowId means the window given at create. For a window it does not have they
+/// do nothing and return false, VK_FORMAT_UNDEFINED, SRGB_NONLINEAR, a zero extent, IDENTITY or
+/// nullopt.
 ///
 /// SDR swapchains are B8G8R8A8_UNORM or R8G8B8A8_UNORM in SRGB_NONLINEAR (sRGB-encoded values
 /// written as they are, like the SDL3 renderer's swapchain). On a turned display the swapchain is
@@ -854,6 +855,14 @@ class Presenter {
     VkExtent2D extent() const;
     /// The size of the window's swapchain images, turned as extent() says.
     VkExtent2D extent(WindowId window) const;
+    /// How the window's picture is drawn into the swapchain images, as a DrawTarget::transform:
+    /// ROTATE_90, ROTATE_180 or ROTATE_270 when the Presenter turns it itself (preRotate). IDENTITY
+    /// when it does not: the display is not turned, or the turn is left to the compositor, or there
+    /// is no swapchain (see target()). A display that has just turned shows here from the frame
+    /// with the new swapchain on.
+    VkSurfaceTransformFlagBitsKHR transform() const;
+    /// The same for one window.
+    VkSurfaceTransformFlagBitsKHR transform(WindowId window) const;
     bool hdrActive() const;
     /// Whether the window's swapchain is an HDR one.
     bool hdrActive(WindowId window) const;

@@ -157,6 +157,9 @@ struct TurnedWindows {
     std::uint64_t swapchains() const { return presenter->stats().swapchainsCreated; }
 };
 
+int turnOf(const Presenter& p) { return static_cast<int>(p.transform()); }
+int turnOf(const Presenter& p, WindowId window) { return static_cast<int>(p.transform(window)); }
+
 // The upright picture in an image drawn for `t`.
 Pixels turnedBack(const Pixels& image, VkSurfaceTransformFlagBitsKHR t) {
     const std::uint32_t stride = uprightExtent(kSize, t).width;
@@ -198,6 +201,7 @@ TEST_CASE("a turned swapchain") {
         f.turn({kSize, t});
         f.presenter->waitIdle();
         CHECK(same(f.presenter->extent(), uprightExtent(kSize, before)));
+        CHECK(turnOf(*f.presenter) == static_cast<int>(before));
         const vt::PixelDiff turning = vt::maxDiff(upright1, turnedBack(f.copy1->read(), before), kSize.width);
         CHECK_MESSAGE(turning.diff <= 1, "while it turns: " << vt::str(turning));
         before = t;
@@ -205,6 +209,9 @@ TEST_CASE("a turned swapchain") {
         f.present();
         f.presenter->waitIdle();
         CHECK(same(f.presenter->extent(), uprightExtent(kSize, t)));
+        CHECK(turnOf(*f.presenter) == static_cast<int>(t));
+        CHECK(turnOf(*f.presenter, kFirst) == static_cast<int>(t));
+        CHECK(turnOf(*f.presenter, kSecond) == static_cast<int>(kIdentity));
         // The hook makes the swapchain with IDENTITY; a real one is created with these.
         const wb::vulkan::detail::SwapchainRequest request = PresenterAccess::requested(*f.presenter);
         CHECK(same(request.imageExtent, uprightExtent(kSize, t)));
@@ -257,13 +264,47 @@ TEST_CASE("a turned swapchain is left to the compositor without preRotate") {
         CHECK(same(f.presenter->extent(), kSize));
         CHECK(static_cast<int>(PresenterAccess::shape(*f.presenter).transform) == static_cast<int>(kIdentity));
         CHECK(f.copy1->read() == upright);
+        CHECK(turnOf(*f.presenter) == static_cast<int>(kIdentity));
         // Nor does a turn rebuild it where the surface no longer takes IDENTITY.
         f.turn({kSize, t, t});
         f.present();
         f.presenter->waitIdle();
         CHECK(f.copy1->read() == upright);
+        CHECK(turnOf(*f.presenter) == static_cast<int>(kIdentity));
     }
     CHECK(f.swapchains() == swapchains);
+    // A swapchain made there takes the turn as its preTransform, but the picture is not drawn turned.
+    f.presenter->surfaceLost(kFirst);
+    REQUIRE(f.presenter->setSurface(kFirst, f.surface1.surface));
+    f.present();
+    CHECK(static_cast<int>(PresenterAccess::shape(*f.presenter).transform) == static_cast<int>(k270));
+    CHECK(turnOf(*f.presenter) == static_cast<int>(kIdentity));
+}
+
+TEST_CASE("a turned swapchain: transform() is IDENTITY without one, and right with the next") {
+    TurnedWindows f;
+    if (!f.run()) return;
+    Presenter& p = *f.presenter;
+    constexpr WindowId kUnknown{99};
+    CHECK(turnOf(p, kUnknown) == static_cast<int>(kIdentity));
+    f.turn({kSize, k90});
+    f.present();
+    CHECK(turnOf(p) == static_cast<int>(k90));
+    CHECK(turnOf(p, kUnknown) == static_cast<int>(kIdentity));
+    // As at HOME, and back on a new surface, turned to the other side meanwhile.
+    p.surfaceLost(kFirst);
+    CHECK_FALSE(p.target().has_value());
+    CHECK(turnOf(p) == static_cast<int>(kIdentity));
+    f.display1.transform = k270;
+    REQUIRE(p.setSurface(kFirst, f.surface1.surface));
+    f.present();
+    CHECK(turnOf(p) == static_cast<int>(k270));
+    // Nor has a window that is gone, or one without a size.
+    p.removeWindow(kSecond);
+    CHECK(turnOf(p, kSecond) == static_cast<int>(kIdentity));
+    REQUIRE(p.addWindow({f.surface2.surface, kSecond, {0, 0}}));
+    CHECK(turnOf(p, kSecond) == static_cast<int>(kIdentity));
+    p.waitIdle();
 }
 
 TEST_CASE("a turned swapchain is rebuilt only when it must be") {
