@@ -69,23 +69,25 @@ int playOnVulkan(World& world) {
     wb::App app(wb::AppOptions{.title = "My game",
                                .keepAwake = true,
                                .renderer = wb::vulkan::appRenderer({.validation = kDebugBuild})});
-    wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
-    wb::vulkan::Presenter& presenter = *wb::vulkan::presenterOf(app);
+    wb::vulkan::Device* device = wb::vulkan::deviceOf(app);  // both null in a headless App
+    wb::vulkan::Presenter* presenter = wb::vulkan::presenterOf(app);
 
     // The UI: a score over the world, and a terminal that stands in it.
     auto& score = app.window().root().add<wb::Counter>();
     wb::WorldScreen terminal(app.context(), {.size = {320, 200}});
     terminal.content().add<wb::Button>("Open gate").onClick([&] { world.openGate(); });
-    presenter.setWorldScreen(terminal);
 
     // The world, under the UI.
-    presenter.setScene(app.window().id(), {
-        .prepare = [&](VkExtent2D size) { world.resize(device, size); },
-        .record = [&](const wb::vulkan::SceneFrame& f) {
-            world.draw(f, f.presenter.worldTexture(terminal.window().id()));
-        },
-        .deviceLost = [&] { world.release(); },
-    });
+    if (presenter) {
+        presenter->setWorldScreen(terminal);
+        presenter->setScene(app.window().id(), {
+            .prepare = [&](VkExtent2D size) { world.resize(*device, size); },
+            .record = [&](const wb::vulkan::SceneFrame& f) {
+                world.draw(f, f.presenter.worldTexture(terminal.window().id()));
+            },
+            .deviceLost = [&] { world.release(); },
+        });
+    }
 
     // The loop.
     app.setEventFilter([&](const SDL_Event& e) {
@@ -98,7 +100,7 @@ int playOnVulkan(World& world) {
     });
     app.setContinuous(true);
     const int code = app.run();
-    presenter.waitIdle();
+    if (presenter) presenter->waitIdle();
     world.release();  // the App still has its device
     return code;
 }
@@ -117,4 +119,14 @@ TEST_CASE("the game UI guide's game on Vulkan runs") {
     CHECK(world.prepares >= 5);
     CHECK(world.updates < 2000);
     for (const SdlLog::Line& l : log.lines) FAIL_CHECK("SDL's log: " << l.text);
+}
+
+TEST_CASE("the game UI guide's game on Vulkan runs headless, without its scene") {
+    REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_HEADLESS", "1", 1) == 0);
+    World world;
+    const int code = playOnVulkan(world);
+    SDL_unsetenv_unsafe("WIDGETBOX_APP_HEADLESS");
+    CHECK(code == 0);
+    CHECK(world.draws == 0);
+    CHECK(world.updates == 2000);
 }

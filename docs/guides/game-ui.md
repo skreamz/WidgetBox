@@ -84,22 +84,24 @@ Tests: `tests/examples/game_ui/test_input.cpp` drives each state with queued eve
 ```cpp
 int playOnSdlGpu(World& world) {
     wb::App app(wb::AppOptions{.title = "My game", .gpuDebug = kDebugBuild, .keepAwake = true});
-    wb::sdl3::Renderer& renderer = *app.renderer();
+    wb::sdl3::Renderer* renderer = app.renderer();  // null in a headless App
 
     // The UI: a score over the world, and a terminal that stands in it.
     auto& score = app.window().root().add<wb::Counter>();
     wb::WorldScreen terminal(app.context(), {.size = {320, 200}});
     terminal.content().add<wb::Button>("Open gate").onClick([&] { world.openGate(); });
-    renderer.setWorldScreen(terminal);
 
     // The world, under the UI.
-    renderer.setScene(app.window().id(), {
-        .prepare = [&](std::uint32_t w, std::uint32_t h) { world.resize(renderer.device(), w, h); },
-        .record = [&](const wb::sdl3::SceneFrame& f) {
-            world.draw(f.cmd, f.color, f.renderer.worldTexture(terminal.window().id()));
-        },
-        .deviceLost = [&] { world.release(); },
-    });
+    if (renderer) {
+        renderer->setWorldScreen(terminal);
+        renderer->setScene(app.window().id(), {
+            .prepare = [&](std::uint32_t w, std::uint32_t h) { world.resize(renderer->device(), w, h); },
+            .record = [&](const wb::sdl3::SceneFrame& f) {
+                world.draw(f.cmd, f.color, f.renderer.worldTexture(terminal.window().id()));
+            },
+            .deviceLost = [&] { world.release(); },
+        });
+    }
 
     // The loop.
     app.setEventFilter([&](const SDL_Event& e) {
@@ -124,23 +126,25 @@ int playOnVulkan(World& world) {
     wb::App app(wb::AppOptions{.title = "My game",
                                .keepAwake = true,
                                .renderer = wb::vulkan::appRenderer({.validation = kDebugBuild})});
-    wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
-    wb::vulkan::Presenter& presenter = *wb::vulkan::presenterOf(app);
+    wb::vulkan::Device* device = wb::vulkan::deviceOf(app);  // both null in a headless App
+    wb::vulkan::Presenter* presenter = wb::vulkan::presenterOf(app);
 
     // The UI: a score over the world, and a terminal that stands in it.
     auto& score = app.window().root().add<wb::Counter>();
     wb::WorldScreen terminal(app.context(), {.size = {320, 200}});
     terminal.content().add<wb::Button>("Open gate").onClick([&] { world.openGate(); });
-    presenter.setWorldScreen(terminal);
 
     // The world, under the UI.
-    presenter.setScene(app.window().id(), {
-        .prepare = [&](VkExtent2D size) { world.resize(device, size); },
-        .record = [&](const wb::vulkan::SceneFrame& f) {
-            world.draw(f, f.presenter.worldTexture(terminal.window().id()));
-        },
-        .deviceLost = [&] { world.release(); },
-    });
+    if (presenter) {
+        presenter->setWorldScreen(terminal);
+        presenter->setScene(app.window().id(), {
+            .prepare = [&](VkExtent2D size) { world.resize(*device, size); },
+            .record = [&](const wb::vulkan::SceneFrame& f) {
+                world.draw(f, f.presenter.worldTexture(terminal.window().id()));
+            },
+            .deviceLost = [&] { world.release(); },
+        });
+    }
 
     // The loop.
     app.setEventFilter([&](const SDL_Event& e) {
@@ -153,20 +157,28 @@ int playOnVulkan(World& world) {
     });
     app.setContinuous(true);
     const int code = app.run();
-    presenter.waitIdle();
+    if (presenter) presenter->waitIdle();
     world.release();  // the App still has its device
     return code;
 }
 ```
 
-`kDebugBuild` and `World` are yours. `World` is the game: `resize` makes what it draws with (a depth buffer) at the size it gets, `draw` records its passes, and `release` destroys its GPU objects. Both listings are compiled and run by the tests (`tests/sdl3/gpu/test_gpu_game_ui_guide.cpp`, `tests/app_vulkan/test_game_ui_guide.cpp`).
+What the listings leave out:
+
+- **Includes:** `<algorithm>`, `<cstdint>`, `<SDL3/SDL.h>`, and from `widgetbox/`: `app.hpp`, `hud.hpp`, `main.hpp`, `widgets.hpp` and `world_screen.hpp`, with `sdl3.hpp` for the first listing and `app_vulkan.hpp` for the second. The file with `main` includes `main.hpp`, which phones need.
+- **Linking:** `widgetbox::sdl3` for the first, `widgetbox::app_vulkan` for the second ([Vulkan guide](vulkan.md), section 9).
+- **`main`:** `int main(int, char**) { World world; return playOnSdlGpu(world); }`.
+- **`kDebugBuild` and `World`** are yours. `World` is the game. `resize` makes what it draws with, such as a depth buffer. `prepare` calls it in every frame, so it returns at once when the size is the one it has. `draw` records the game's passes. `release` destroys its GPU objects, and may be called twice.
+
+Both listings are compiled and run by the tests (`tests/sdl3/gpu/test_gpu_game_ui_guide.cpp`, `tests/app_vulkan/test_game_ui_guide.cpp`).
 
 - **The scene.** The renderer owns the image, at the window's size in pixels, and shows it under the UI in place of the window's background. `prepare` runs first in each frame, with that size. `record` gets the frame's command buffer and the image; a window that has no swapchain image in a frame gets none. On Vulkan the image arrives in `COLOR_ATTACHMENT_OPTIMAL`, and must be left in it. The comments of `sdl3::Scene` and `vulkan::Scene` list what a callback may do.
 - **The order is world screens, scene, UI.** So the terminal's quad and a menu's backdrop blur both show the current frame.
 - **The step.** `setUpdateHandler` runs before each `Context::update`, with the real seconds since its last call. `setContinuous(true)` draws a frame in every step of the loop. While no window can be seen (minimised, say) the App draws nothing and sleeps until an event or a timer, so the game stands still, and the next `dt` is all of that time: clamp it. In the background of a phone the handler does not run at all ([windows guide](windows.md), "The loop of a game").
 - **The filter.** `setEventFilter` sees SDL's events before the UI does. Returning true keeps a press, a motion or a key from it (section 5 uses this for the terminal). The game is asked first, so where a button lies over the world, look at the UI before you take a click: `HudScreen::controlAt` does that with `Window::widgetAt`.
+- **An old depth buffer on Vulkan** may still be in use by an earlier frame when the size changes. Keep it until the frame slot that used it comes round again (`SceneFrame::slot`), or call `presenter->waitIdle()` before you destroy it. SDL defers a release by itself.
 - **Your GPU objects.** `deviceLost` runs while the old device still exists: destroy them there and make them again in the next `prepare`. Destroy them before the App too. On Vulkan call `waitIdle()` first; SDL waits by itself.
-- **No renderer.** `app.renderer()` is null with `AppOptions::headless`, and on Vulkan. The App's constructor throws `std::runtime_error` when there is no usable GPU, on Vulkan `wb::vulkan::Unavailable`, which derives from it; the example then goes on headless, or ends with 77 (`run`, `host/run.cpp`).
+- **No renderer.** A headless App (`AppOptions::headless`, or `WIDGETBOX_APP_HEADLESS=1` in the environment) has none: `app.renderer()`, `deviceOf(app)` and `presenterOf(app)` are null, and the game runs without its scene. `app.renderer()` is null on Vulkan too. The App's constructor throws `std::runtime_error` when there is no usable GPU, on Vulkan `wb::vulkan::Unavailable`, which derives from it; the example then goes on headless, or ends with 77 (`run`, `host/run.cpp`).
 
 **y-up on SDL_GPU.** Vulkan's clip space has y down; SDL_GPU's has y up on every backend (SDL flips the Vulkan viewport itself). The SDL scene therefore flips y in its uniforms only (`sdlClip`, `host/scene_sdl3.cpp:27-34`) and draws counter-clockwise faces front with back-face culling. `projectPoint` and the camera's rays keep the Vulkan convention, which is the one WidgetBox's UI uses, so anchors and clicks need no flip.
 
@@ -258,10 +270,10 @@ On Android and iOS a relative path that SDL does not know as a file is tried as 
 
 The same program runs on phones, with these pieces ([mobile guide](mobile.md), sections 3, 5 and 12):
 
-- **Lifecycle.** The App handles it, on both renderers: in the background it stops drawing, waits for the GPU, suspends the Context and stops calling the update handler; on the return it resumes, with the same screen and focus, and no texture is made again. The example only listens (`setLifecycleHandler`, `host/run.cpp`), to log `game-ui suspended screen=<s>` and `game-ui resumed screen=<s> focus=<w>`, and `game-ui frame-after-resume` after the first scene drawn since.
+- **Lifecycle.** The App handles it, on both renderers: in the background it stops drawing, waits for the GPU, suspends the Context and stops calling the update handler; on the return it resumes, with the same screen and focus, and no texture of yours or of the UI's is made again. (On Android each HOME also brings `LowMemory`, for which the App frees the textures of effect layers; the next frame draws them anew.) The example only listens (`setLifecycleHandler`, `host/run.cpp`), to log `game-ui suspended screen=<s>` and `game-ui resumed screen=<s> focus=<w>`, and `game-ui frame-after-resume` after the first scene drawn since.
 - **The native module.** The App brings it: the system text size and reduced motion, the phone keyboard, the display density as the window's scale, and on Android the wait through an activity re-creation. After one the App logs `wb::App: activity re-created` and goes on in the new activity, on a new surface. When Android resumes the new surface before SDL has seen the pause, SDL sends no lifecycle events; the App then goes through a background and a foreground itself and logs `wb::App: the re-creation's pause was cancelled`. The Android smoke makes both happen.
 - **A surface that goes.** Android takes the window's surface away around HOME and a re-creation. Both renderers skip their frames without one and draw again on the new one. The game has no code for it.
-- **Rotation.** A rotation is a new pixel size and new safe insets, and the UI lays out again with no code. The scene gets the new size in its next `prepare`. The tour's `resized` step checks it. In landscape on Android the picture has to be turned for the panel; only the Vulkan renderer can save the compositor that work ([mobile guide](mobile.md), section 3). With `--vulkan` the example logs each new swapchain: `game-ui swapchain extent=<w>x<h> window=<w>x<h> currentTransform=<name>`. This has not been tried on a phone.
+- **Rotation.** A rotation is a new pixel size and new safe insets, and the UI lays out again with no code. The scene gets the new size in its next `prepare`. The tour's `resized` step checks it. In landscape on Android the picture has to be turned for the panel; only the Vulkan renderer can save the compositor that work ([mobile guide](mobile.md), section 3). With `--vulkan` the example logs `game-ui swapchain extent=<w>x<h> transform=<name>` when either changes, from `Presenter::extent()` and `Presenter::transform()`: `ROTATE_90` or `ROTATE_270` means that the Presenter draws the picture turned. The Android emulator does this in landscape; nobody has looked at the turned picture yet, and no phone has run it.
 - **Camera gestures.** One finger on empty HUD space looks, two pinch to zoom (section 2); desktop and iOS tours log `game-tour hud camera ...`, and the Android tour runs `hud lifecycle resized camera fired`, with the camera after the lifecycle and rotation steps so the HOME and rotation flow is unchanged.
 - **Touch controls.** `TouchControls` holds a `VirtualStick` (driving the virtual pad's left stick, so it also moves focus in menus), a Fire `TouchButton` (its press runs the fire command, as a real pad's trigger does) and a Jump `TouchButton` (`core/screens/hud_screen.cpp:182-200`). Fire and Jump sit side by side under the right thumb with `Slide::Transfer`, so the thumb slides from one to the other without lifting, and each has a 12-unit hit slop. The stick keeps both axes (`StickAxes::Both`): the player strafes as well as walks. Fire stays digital: the weapon fires or not, so an analog trigger axis would add nothing. They show only in the Touch input family. `wb::App` starts in it on a phone, so the controls are there at once; a real gamepad button or a hardware key switches it away and they hide, until the next touch.
 - **Presets.** The settings screen's "Scale preset" row calls `ctx.setScalePreset` with `desktop()`, `tv()`, `handheld()` or `phone()` (`core/screens/settings_screen.cpp:81-90`), and the UI scale slider multiplies `userScale`. The phone preset gives 48-unit minimum targets, and every screen is checked against it: the lobby's table has a fixed preferred height so the filter row does not get squeezed below the minimum.

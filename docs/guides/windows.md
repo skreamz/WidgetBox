@@ -73,9 +73,11 @@ app.setEventFilter([&](const SDL_Event& e) {
 ```
 
 - **`setContinuous(true)`** draws a frame in every step of the loop, held back by vsync and the frame
-  limit. It draws nothing, and the loop sleeps, while no window is visible (a minimised game stands
-  still) or the app is suspended. A game that must go on then, as an online one, does that work on a
-  thread or a `Context` timer.
+  limit. It draws nothing, and the loop sleeps, while no window is visible or the app is suspended.
+  A minimised game stands still; one that must go on, as an online game, does that work in a `Context`
+  timer or on a thread. In the background of a phone nothing of the App runs, timers included, and the
+  system may stop or end the whole process: save there, and catch up after the return
+  ([mobile guide](mobile.md), section 3).
 - **`setUpdateHandler`** runs before every `Context::update`, also in a step that draws nothing and
   while the user drags a window's edge. `dt` is real seconds, 0 at first. Time in the background of a
   phone is left out, but time spent minimised is not: **clamp `dt`**. An animation it starts plays from

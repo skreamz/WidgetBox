@@ -78,22 +78,24 @@ struct World {
 // guide: begin
 int playOnSdlGpu(World& world) {
     wb::App app(wb::AppOptions{.title = "My game", .gpuDebug = kDebugBuild, .keepAwake = true});
-    wb::sdl3::Renderer& renderer = *app.renderer();
+    wb::sdl3::Renderer* renderer = app.renderer();  // null in a headless App
 
     // The UI: a score over the world, and a terminal that stands in it.
     auto& score = app.window().root().add<wb::Counter>();
     wb::WorldScreen terminal(app.context(), {.size = {320, 200}});
     terminal.content().add<wb::Button>("Open gate").onClick([&] { world.openGate(); });
-    renderer.setWorldScreen(terminal);
 
     // The world, under the UI.
-    renderer.setScene(app.window().id(), {
-        .prepare = [&](std::uint32_t w, std::uint32_t h) { world.resize(renderer.device(), w, h); },
-        .record = [&](const wb::sdl3::SceneFrame& f) {
-            world.draw(f.cmd, f.color, f.renderer.worldTexture(terminal.window().id()));
-        },
-        .deviceLost = [&] { world.release(); },
-    });
+    if (renderer) {
+        renderer->setWorldScreen(terminal);
+        renderer->setScene(app.window().id(), {
+            .prepare = [&](std::uint32_t w, std::uint32_t h) { world.resize(renderer->device(), w, h); },
+            .record = [&](const wb::sdl3::SceneFrame& f) {
+                world.draw(f.cmd, f.color, f.renderer.worldTexture(terminal.window().id()));
+            },
+            .deviceLost = [&] { world.release(); },
+        });
+    }
 
     // The loop.
     app.setEventFilter([&](const SDL_Event& e) {
@@ -131,4 +133,14 @@ TEST_CASE("the game UI guide's game on SDL's renderer runs") {
         }
     }
     if (!skipped.empty()) wb::sdl3::test::skipCase(skipped);
+}
+
+TEST_CASE("the game UI guide's game on SDL's renderer runs headless, without its scene") {
+    REQUIRE(SDL_setenv_unsafe("WIDGETBOX_APP_HEADLESS", "1", 1) == 0);
+    World world;
+    const int code = playOnSdlGpu(world);
+    SDL_unsetenv_unsafe("WIDGETBOX_APP_HEADLESS");
+    CHECK(code == 0);
+    CHECK(world.draws == 0);
+    CHECK(world.updates == 2000);
 }
