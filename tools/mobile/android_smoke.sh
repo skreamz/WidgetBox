@@ -1678,7 +1678,7 @@ heap_evidence() {
 }
 # settle_activities <what> <re-creations>: the live count every 10 s, logged each time, until it
 # is at most 2 for 3 counts in a row (or 1 once), for up to 90 s; LIVE holds the last count.
-#   - 1 is the current activity. 2 is the bound after a kept re-creation: SDL 3.4.18 runs the app
+#   - 1 is the current activity. 2 is the bound after a kept re-creation: SDL 3.4.22 runs the app
 #     inside SDLActivity.main(), an instance method it calls on the first activity on SDLThread
 #     (SDLMain.run: SDLActivity.mSingleton.main()), so that frame holds the first activity for
 #     the life of the process. A heap dump showed exactly that (round 3: the destroyed activity's

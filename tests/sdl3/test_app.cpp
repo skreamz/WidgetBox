@@ -326,7 +326,7 @@ TEST_CASE("after a rest: a timer that a handler of a native change starts has it
 
 TEST_CASE("a display density the native Platform reports becomes the main window's scale") {
 #if WB_SDL3_HAS_NATIVE
-  // Android reports the density on every configuration change (SDL 3.4.18 reads it only at
+  // Android reports the density on every configuration change (SDL 3.4.22 reads it only at
   // startup); here it is posted as WidgetBoxNative would.
   OffscreenDriver offscreen;
   App app(WB_TEST_APP_OPTIONS(.headless = true));

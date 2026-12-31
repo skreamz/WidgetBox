@@ -182,7 +182,7 @@ public:
     /// Android: the display's density (densityDpi / 160, the factor SDL takes as the display's
     /// content scale) as of the last poll(): reported at attach and on every configuration change,
     /// so it follows a display-size change or a fold that configChanges keeps from re-creating the
-    /// activity. nullopt before the first report and on every other platform. SDL 3.4.18 reads the
+    /// activity. nullopt before the first report and on every other platform. SDL 3.4.22 reads the
     /// density only at startup: the host gives this to its backend as every window's display scale
     /// (wb::App does, through sdl3::Platform::setDisplayScaleOverride). poll() returns true when it
     /// changed. Host thread.

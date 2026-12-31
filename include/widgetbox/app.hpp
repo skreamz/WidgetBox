@@ -223,7 +223,7 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///     memory, freed <n> bytes (text <n>, glyphs <n>, images <n>, renderer <n>)" and kept for
 ///     lastTrim(); the next frame is requested unless suspended. A texture whose reload later
 ///     fails is logged once as a WARN ("wb::App: texture <id> could not be reloaded; it is blank").
-///     On Android SDL 3.4.18 reports every onTrimMemory as LOW_MEMORY, whatever its level,
+///     On Android SDL 3.4.22 reports every onTrimMemory as LOW_MEMORY, whatever its level,
 ///     including the UI_HIDDEN of each trip to the background (HOME): the App trims every time.
 ///   - WILL_ENTER_BACKGROUND (iOS: Control Centre, an incoming call): only the lifecycle
 ///     handler is called; rendering stays allowed.

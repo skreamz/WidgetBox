@@ -6,7 +6,7 @@ package org.widgetbox.app;
  * models them against SDL's queue (tests/mobile/recreation/RecreationModelTest.java). No Android
  * dependency.
  *
- * SDL's queue (SDL 3.4.18, Android_SendLifecycleEvent): nativePause removes a queued RESUME (no
+ * SDL's queue (SDL 3.4.22, Android_SendLifecycleEvent): nativePause removes a queued RESUME (no
  * signal) or queues a PAUSE (signalled); nativeResume removes a queued PAUSE (no signal) or queues
  * a RESUME (signalled). The host blocked in SDL's pause wakes only for an event; SDL's wake event
  * does not end the pause. With minSdk 26 SDL sends its pause from onStop and its resume once the

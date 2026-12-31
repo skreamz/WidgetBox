@@ -38,7 +38,7 @@ public class WidgetBoxActivity extends SDLActivity {
 
     /*
      * Activity re-creation (a configuration change configChanges does not list, or a call of
-     * Activity.recreate()) keeps the app running, however many come and however close together. It relies on SDL 3.4.18 internals (src/sdl3/app.cpp asserts the version):
+     * Activity.recreate()) keeps the app running, however many come and however close together. It relies on SDL 3.4.22 internals (src/sdl3/app.cpp asserts the version):
      *  - SDLActivity.onDestroy skips its quit while mBrokenLibraries is true;
      *  - the new onCreate's SDL.initialize() nulls mSDLThread (restored here, so SDL resumes this
      *    main instead of starting a second one) and its nativeSetupJNI replaces the native
@@ -53,7 +53,7 @@ public class WidgetBoxActivity extends SDLActivity {
      * wb::App and sdl3::NativeLink set it; a host that attaches no native module gets SDL's
      * behaviour, a quit and then the end of the process.
      *
-     * What keeps a destroyed activity alive across a kept re-creation (SDL 3.4.18; SDL undoes
+     * What keeps a destroyed activity alive across a kept re-creation (SDL 3.4.22; SDL undoes
      * none of it because it expects the process to end), checked in SDLActivity.onCreate and
      * onDestroy and the classes they call:
      *  - the clipboard: onCreate makes a new SDLClipboardHandler, which adds itself to the
@@ -90,7 +90,7 @@ public class WidgetBoxActivity extends SDLActivity {
         sTestReleaseCapMs = 0;  // the next onCreate's only, kept or not
         if (sCreated && !kept) {
             // An earlier SDL main ran in this process (it returned, or its activity was destroyed
-            // without being kept): SDL 3.4.18's own answer, as without
+            // without being kept): SDL 3.4.22's own answer, as without
             // SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY, never a second main in a warm process.
             Log.v(TAG, "activity finished: an SDL main already ran in this process");
             System.exit(0);
@@ -131,7 +131,7 @@ public class WidgetBoxActivity extends SDLActivity {
         sResumedNoPause = false;
     }
 
-    // Whether SDL will let the new activity keep this main: SDL 3.4.18's SDLActivity.onCreate ends
+    // Whether SDL will let the new activity keep this main: SDL 3.4.22's SDLActivity.onCreate ends
     // the process at a second onCreate unless SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY is set
     // (wb::App and sdl3::NativeLink set it). Without it nothing is parked: a host parked here would
     // only be killed there, so the re-creation goes as with SDL alone (its quit in onDestroy, then

@@ -191,7 +191,7 @@ struct PressRecorder : Widget {
 }  // namespace
 
 TEST_CASE("setDisplayScaleOverride replaces SDL's display scale: dpi, size and pointer mapping follow") {
-  // Android: SDL 3.4.18 reads the display's density only at startup; the App passes the density
+  // Android: SDL 3.4.22 reads the display's density only at startup; the App passes the density
   // native::Platform reports here, so a density change re-scales the window.
   sdl3::test::SdlVideo v;
   Context ctx;

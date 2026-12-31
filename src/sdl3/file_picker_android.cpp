@@ -16,7 +16,7 @@ namespace wb::sdl3::detail {
 
 namespace {
 
-// SDL 3.4.18 answers from SDLActivity.onActivityResult (the activity's UI thread) through
+// SDL 3.4.22 answers from SDLActivity.onActivityResult (the activity's UI thread) through
 // onNativeFileDialog, and only clears its request (C: the callback; Java: mFileDialogState) after
 // that callback returns. A request started before then would be refused, or, worse, have its own
 // state cleared and its answer dropped. So the answer waits for the UI thread's looper to come

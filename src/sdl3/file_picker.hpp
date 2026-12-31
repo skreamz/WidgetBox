@@ -107,8 +107,9 @@ struct SdlPickerHooks {
   // in a separator when there is no name (SelectFolder never takes one); the name alone without a
   // folder. Off: Android's rules above.
   bool desktop = false;
-  // Desktop: whether Open and OpenMultiple take the default name in the location. Linux's portal
-  // reads an Open location as a folder, so there the name is left out.
+  // Desktop: whether Open and OpenMultiple take the default name in the location. On Linux's portal
+  // SDL before 3.4.22 reads an Open location as a folder, and later ones drop the name, so there it
+  // is left out.
   bool openNames = true;
 };
 
@@ -122,7 +123,7 @@ struct SdlPickerHooks {
 // paths, the error logged once and marked as `failed`. An error SDL reports inside
 // `show` (an invalid filter pattern, another SDL dialog open, no activity to pick with) declines
 // the request instead, so the WidgetBox dialog opens. If SDL never calls back (it always does on
-// every path of SDL 3.4.18's Android dialog, unless the process dies), `finish` is never called.
+// every path of SDL 3.4.22's Android dialog, unless the process dies), `finish` is never called.
 std::unique_ptr<PickerImpl> makeSdlPicker(SdlPickerHooks hooks);
 
 // What the document picker calls: native::showDocumentPicker on iOS, a fake in the tests.

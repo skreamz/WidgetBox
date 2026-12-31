@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A host model of an Android activity re-creation against SDL 3.4.18's lifecycle queue, for
+ * A host model of an Android activity re-creation against SDL 3.4.22's lifecycle queue, for
  * WidgetBoxActivity's decisions (RecreationLogic, compiled with this file; ctest
  * widgetbox_recreation_model). It models:
  *  - SDL's queue and semaphore: nativePause removes a queued RESUME or queues a counted PAUSE,

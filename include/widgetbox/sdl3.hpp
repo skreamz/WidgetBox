@@ -706,7 +706,7 @@ public:
     /// (pointer mapping, the text input area, the safe insets, the size limits) and windowScale
     /// follow it. nullopt, or a value that is not finite or not above 0, gives SDL's back. When
     /// the value changed it re-syncs (syncWindows) and returns whether any window changed.
-    /// Android: SDL 3.4.18 reads the display's density only at startup, so a display-size change
+    /// Android: SDL 3.4.22 reads the display's density only at startup, so a display-size change
     /// would keep the old scale. sdl3::NativeLink (and so wb::App) drives this override from the
     /// native module's density there: it sets it at the first density report and at each change,
     /// so a value set here lasts until the next report. Elsewhere nothing reports a density and
