@@ -808,13 +808,13 @@ Options:
 
 - `WIDGETBOX_TEXT` (default ON): build `widgetbox::text`. With `-DWIDGETBOX_TEXT=OFF` FreeType and HarfBuzz are never downloaded, but `WIDGETBOX_BACKEND_SDL3` (ON by default) still resolves SDL3, which may download about 15.6 MB. A core-only configure that downloads nothing needs `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF`, plus `-DWIDGETBOX_BUILD_TESTS=OFF` when fully offline (the tests download files of their own, see below).
 - `WIDGETBOX_FREETYPE_TARGET`, `WIDGETBOX_HARFBUZZ_TARGET` (default empty): link this existing target instead of fetching the library. When they are empty, a target the consumer already defined before `add_subdirectory(WidgetBox)` is reused (`freetype` or `Freetype::Freetype`; `harfbuzz::harfbuzz` or `harfbuzz`), so an engine that already builds FreeType or HarfBuzz gets no second copy. Only what is still missing is fetched. If your HarfBuzz target links FreeType, also set `WIDGETBOX_FREETYPE_TARGET` to that FreeType. COLR colour glyphs also need HarfBuzz's raster library, 14.5 or later, as a target `harfbuzz-raster` or `harfbuzz::harfbuzz-raster`: without it they are not drawn.
-- `WIDGETBOX_BACKEND_SDL3` (default ON): build `widgetbox::sdl3`. SDL3 is resolved in this order: `WIDGETBOX_SDL3_TARGET`, an existing `SDL3::SDL3` target, `find_package(SDL3 3.2.0 CONFIG)`, then the pinned 3.4.18 tarball built static.
+- `WIDGETBOX_BACKEND_SDL3` (default ON): build `widgetbox::sdl3`. SDL3 is resolved in this order: `WIDGETBOX_SDL3_TARGET`, an existing `SDL3::SDL3` target, `find_package(SDL3 3.2.0 CONFIG)`, then the pinned 3.4.22 tarball built static.
 - `WIDGETBOX_SDL3_TARGET` (default empty): link this existing target instead of finding or fetching SDL3.
 - `WIDGETBOX_USE_SYSTEM_DEPS` (default OFF): use installed FreeType, HarfBuzz (with `harfbuzz-raster` from pkg-config, when there is one, for COLR colour glyphs) and SDL3 instead of fetching pinned versions.
 
 ### Downloads and offline builds
 
-Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.18 (about 15.6 MB). Inter is vendored in `third_party/inter/`, and the image decoders stb_image and nanosvg in `third_party/stb/` and `third_party/nanosvg/`, so they are never downloaded. The tests also fetch doctest and, from unicode.org, four of Unicode's test files (`BidiTest.txt`, `BidiCharacterTest.txt`, `LineBreakTest.txt` and `GraphemeBreakTest.txt`), and with `widgetbox::text` two test fonts, Noto Sans Hebrew and Noto Naskh Arabic.
+Unless a target variable, an existing target or `WIDGETBOX_USE_SYSTEM_DEPS` supplies them, FetchContent downloads the pinned release tarballs, checked by SHA256: FreeType 2.14.3 (about 2.7 MB) and HarfBuzz 14.6.0 (about 20 MB), and, with the SDL3 backend, SDL3 3.4.22 (about 15.7 MB). Inter is vendored in `third_party/inter/`, and the image decoders stb_image and nanosvg in `third_party/stb/` and `third_party/nanosvg/`, so they are never downloaded. The tests also fetch doctest and, from unicode.org, four of Unicode's test files (`BidiTest.txt`, `BidiCharacterTest.txt`, `LineBreakTest.txt` and `GraphemeBreakTest.txt`), and with `widgetbox::text` two test fonts, Noto Sans Hebrew and Noto Naskh Arabic.
 
 To configure offline, point FetchContent at local copies of the extracted sources:
 
@@ -822,7 +822,7 @@ To configure offline, point FetchContent at local copies of the extracted source
 cmake -S . -B build \
   -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_FREETYPE=/path/to/freetype-2.14.3 \
   -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_HARFBUZZ_SRC=/path/to/harfbuzz-14.6.0 \
-  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=/path/to/SDL3-3.4.18
+  -DFETCHCONTENT_SOURCE_DIR_WIDGETBOX_SDL3=/path/to/SDL3-3.4.22
 ```
 
 Or use `WIDGETBOX_USE_SYSTEM_DEPS`, the target variables above, or, for core only, `-DWIDGETBOX_TEXT=OFF -DWIDGETBOX_BACKEND_SDL3=OFF` (and `-DWIDGETBOX_BUILD_TESTS=OFF` to skip what the tests download: doctest and Unicode's test files).
@@ -869,7 +869,7 @@ CI builds and tests GCC 15 and Clang 20 at these minimums, and GCC 16.2 and Clan
 - JetBrains Mono 2.304 Regular (embedded by `widgetbox::code`, vendored in `third_party/jetbrains-mono/`): SIL Open Font License 1.1, see `third_party/jetbrains-mono/OFL.txt`.
 - Noto Sans Hebrew, Arabic and JP (the Hebrew font whole, parts of the other two; only in the dashboard example, `examples/dashboard/fonts/`): SIL Open Font License 1.1, see the README there.
 - HarfBuzz 14.6.0: MIT license, see `third_party/harfbuzz/COPYING`.
-- SDL3 3.4.18: zlib license.
+- SDL3 3.4.22: zlib license.
 - stb_image 2.30: public domain (or MIT), `third_party/stb/stb_image.h`. WidgetBox uses it under the public-domain alternative.
 - nanosvg: zlib licence, see `third_party/nanosvg/LICENSE.txt`.
 - Unicode Character Database 17.0.0 (compiled into `widgetbox::core` as tables, for direction, line breaking and characters): Unicode License v3, see `third_party/unicode/LICENSE.txt`. A program that links WidgetBox contains this data, so it must ship that text with it, for example in its notices.

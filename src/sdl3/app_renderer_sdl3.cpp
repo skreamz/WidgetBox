@@ -59,10 +59,10 @@ public:
   // SDL does not tell when a frame that had an image was not presented after all (from Vulkan's present
   // VK_ERROR_OUT_OF_DATE_KHR or VK_ERROR_SURFACE_LOST_KHR): when neither a new size nor (Android) another
   // surface comes with it, the older picture stays until something else asks for a frame.
-  // The tries may meet two defects of SDL 3.4.18, after a driver failure that is rare: D3D12 frees the
+  // The tries may meet two defects of SDL 3.4.22, after a driver failure that is rare: D3D12 frees the
   // swapchain's texture containers before ResizeBuffers, and when that fails the next acquire frees them
-  // again (SDL_gpu_d3d12.c:6931-6952); Vulkan destroys a lost surface, and when it cannot make another
-  // the next acquire destroys the old handle again (SDL_gpu_vulkan.c:10174-10186). To let go of the window
+  // again (SDL_gpu_d3d12.c:6931-6954); Vulkan destroys a lost surface, and when it cannot make another
+  // the next acquire destroys the old handle again (SDL_gpu_vulkan.c:10139-10153). To let go of the window
   // instead destroys the same objects, so nothing here can avoid it.
   std::uint32_t missedFrames() override {
     if (renderer_->paused() || !renderer_->device() || Access::busy(*renderer_)) return 0;

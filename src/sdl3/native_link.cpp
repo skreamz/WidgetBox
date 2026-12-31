@@ -165,9 +165,9 @@ NativeLink::NativeLink(Context& ctx, Platform& sdl, native::Platform& native)
     : impl_(std::make_unique<Impl>(ctx, sdl, native)) {
   impl_->watching = SDL_AddEventWatch(&Impl::watch, impl_.get());
 #if defined(SDL_PLATFORM_ANDROID)
-  // The new activity's SDLActivity.onCreate ends the process without it (SDL 3.4.18's
+  // The new activity's SDLActivity.onCreate ends the process without it (SDL 3.4.22's
   // nativeAllowRecreateActivity); WidgetBoxActivity parks the host only when it is set. A value
-  // the host set (any value, including "0" for SDL's quit) stands: SDL 3.4.18 flips its Android
+  // the host set (any value, including "0" for SDL's quit) stands: SDL 3.4.22 flips its Android
   // flag on every SDL_SetHint of this hint, even one its priority check refuses, so the link does
   // not call it at all then.
   if (!SDL_GetHint(SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY))
@@ -225,7 +225,7 @@ NativeLink::Polled NativeLink::poll() {
     impl_->backgroundSeen.store(false);
     impl_->awaitingPause = true;
   }
-  // Android: the display's density replaces SDL's content scale, which SDL 3.4.18 sets only at
+  // Android: the display's density replaces SDL's content scale, which SDL 3.4.22 sets only at
   // startup, so a display-size change (configChanges lists density: no re-creation) re-scales
   // every window at once. Only a change is applied, so a host's own override lasts until the next
   // report, and off Android (no density, ever) the override is never touched.

@@ -205,7 +205,7 @@ void Renderer::unclaimWindow(WindowId id) {
 
 // Android: SDL_GPU keeps the VkSurfaceKHR of the ANativeWindow it was claimed with. After an
 // activity re-creation the window has a new ANativeWindow while the old one's BufferQueue is
-// abandoned, and SDL 3.4.18 only re-creates the surface when an acquire reports it lost: a resize
+// abandoned, and SDL 3.4.22 only re-creates the surface when an acquire reports it lost: a resize
 // first re-creates the swapchain on the dead surface, which fails at every frame from then on.
 // So a window whose ANativeWindow changed is released and claimed again (on the new one) before
 // the frame; a failed claim is retried at the next frame, and logged once per ANativeWindow.
@@ -223,8 +223,8 @@ void Renderer::reclaimMovedSurfaces() {
     if (reclaim_ == Reclaim::Real) claimed = SDL_ClaimWindowForGPUDevice(device, window);
     else if (reclaim_ == Reclaim::Fails)
       claimed = SDL_SetError("wb::sdl3: claim failure injected by RendererAccess::injectReclaim()");
-    // SDL also says that it claimed a window whose surface is 0x0, but does not keep it: then its
-    // swapchain parameters cannot be set.
+    // Before 3.4.22 SDL also says that it claimed a window whose surface is 0x0, but does not keep it:
+    // then its swapchain parameters cannot be set.
     if (!claimed || !applySwapchain(device, id, window)) {
       if (note.failedSurface != now) {
         SDL_LogError(SDL_LOG_CATEGORY_RENDER, "wb::sdl3: cannot claim window %u's new surface: %s",
@@ -474,7 +474,7 @@ std::optional<RenderTarget> Renderer::acquireTarget(SDL_GPUCommandBuffer* cmd, W
   Image& image = notes_[id].image;
   image = Image::Missing;
   // No ANativeWindow (Android, between surfaceDestroyed and surfaceCreated: HOME, an activity
-  // re-creation): no acquire. SDL 3.4.18's Vulkan backend, once it saw the surface lost,
+  // re-creation): no acquire. SDL 3.4.22's Vulkan backend, once it saw the surface lost,
   // destroys the VkSurfaceKHR and re-creates it on the next acquire; with no ANativeWindow the
   // re-creation fails and leaves the destroyed handle, which the acquire after destroys again.
   if (surfaceOf_ && !surfaceNow(window)) return std::nullopt;
