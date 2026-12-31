@@ -89,6 +89,9 @@ TEST_CASE("a steady scene frame allocates nothing") {
             ctx.render();
         };
         for (int i = 0; i < 30; ++i) step();
+        // The counter sees every thread. A software driver compiles its shaders on its own one, up to many
+        // frames behind.
+        renderer->waitIdle();
         const std::size_t before = wb::test::allocations();
         for (int i = 0; i < 120; ++i) step();
         const std::size_t after = wb::test::allocations();
