@@ -233,7 +233,8 @@ struct WidgetVisual {
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).
     double tickSleep = 0, tickSlept = 0;
-    // Of tickSlept, what Widget::takeRest gave out ahead of the next tick.
+    // Of tickSlept, what is not for the animation of the next tick: what Widget::takeRest gave out
+    // ahead, and what comes late for one that began in the round.
     double tickTaken = 0;
     // What tickSlept has of the round's time already (AnimatorCore::keepRest).
     RoundShare tickShare;
@@ -406,9 +407,13 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     std::uint64_t owing = 1;
     // An update that has not started, whose time has passed already (UpdateHook, wb::App): its dt.
     std::optional<double> ahead;
+    bool updated = false;  // an update of the round has begun
     double rest() const { return owed > kFrameSeconds ? owed - kFrameSeconds : 0; }
     void beginRound(double dt) {
-        if (!ahead) ++round;
+        if (!ahead) {
+            ++round;
+            updated = false;
+        }
         owed = dt > 0 && dt <= std::numeric_limits<double>::max() ? dt : 0;
     }
     void endRound() {

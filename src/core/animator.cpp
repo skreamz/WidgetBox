@@ -691,8 +691,11 @@ void AnimatorCore::keepRest(Instance& in) {
 void AnimatorCore::keepRest(Widget& w) {
     WidgetVisual& v = *w.visual_;
     const double scale = static_cast<double>(timeScale) * static_cast<double>(w.subtreeTimeScale());
+    // Begun around an update inside the round, an animation has a frame of each update: none of the rest.
+    const bool late = v.tickShare.round == round && updated;
     const double seconds = std::min(takeRest(v.tickShare) * scale, kMaxStepSeconds);
     v.tickSlept += seconds;
+    if (late) v.tickTaken += seconds;
     if (v.tickSleep > 0 && !((v.tickSleep -= seconds) > kWakeSlack)) v.tickSleep = 0;
 }
 

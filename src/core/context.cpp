@@ -663,6 +663,7 @@ void Context::update(double dtSeconds) {
     updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
     animator_.core().beginRound(dtSeconds);
+    animator_.core().updated = true;
     routeEvents();
     checkCaptureTimeout();
     {

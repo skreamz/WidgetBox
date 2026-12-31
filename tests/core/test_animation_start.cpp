@@ -1887,6 +1887,37 @@ TEST_CASE("animation start: a new value from its own tick, in a handler's own up
     CHECK(static_cast<double>(c.displayedValue()) == Approx(at * (1 - kFrame)).epsilon(0.001));
 }
 
+TEST_CASE("animation start: what begins in a handler's own update keeps out of the time before, however it changes after") {
+    enum class Then { NewValue, Freeze };
+    for (const bool inside : {true, false})  // set to 0 in the handler's own update, or in the handler before it
+        for (const Then then : {Then::NewValue, Then::Freeze}) {
+            CAPTURE(inside);
+            CAPTURE(static_cast<int>(then));
+            Rig s;
+            auto& count = s.menu.add<wb::Counter>();
+            count.setSeconds(1).setEasing(kLinear);
+            s.ctx.update(0);
+            s.ctx.post([&] { count.setValue(1'000'000); });
+            s.ctx.update(0);
+            s.ctx.update(0.1);
+            UpdateHook::announce(s.ctx, 5);
+            if (inside) s.ctx.post([&] { count.setValue(0); });
+            else count.setValue(0);
+            s.ctx.update(0.5);
+            const auto shown = count.displayedValue();
+            // It had one frame of the update on its way to 0.
+            const double from = inside ? 1e6 * (0.1 + 0.5 - kFrame) : 1e6;
+            CHECK(static_cast<double>(shown) == Approx(from * (1 - kFrame)).epsilon(1e-4));
+            if (then == Then::NewValue) count.setValue(500'000);
+            else s.menu.setTimeScale(0);
+            CHECK(count.displayedValue() == shown);
+            s.ctx.update(5);
+            UpdateHook::done(s.ctx);
+            const double course = then == Then::NewValue ? (500'000 - static_cast<double>(shown)) * kFrame : 0;
+            CHECK(static_cast<double>(count.displayedValue()) == Approx(static_cast<double>(shown) + course).epsilon(1e-4));
+        }
+}
+
 TEST_CASE("animation start: a handler's own update that throws leaves the announced time whole") {
     enum class At { Job, Tick, Setter, Finish };
     for (const At at : {At::Job, At::Tick, At::Setter, At::Finish})
