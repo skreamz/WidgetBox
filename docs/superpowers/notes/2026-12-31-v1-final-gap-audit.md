@@ -1,0 +1,91 @@
+# Final gap audit before 1.0
+
+Date: 2026-12-31, on main at fecfee45. Follows `2026-12-20-v1-gap-audit.md` (gaps 1 to 52).
+
+**Method:** four independent read-only audits (the first list, ordinary apps, games and phones, the
+examples). Each gap below was then checked against the code by reading; nothing was run.
+
+**The first list:** of gaps 1 to 52, 51 are closed. Gap 21 is closed for table columns only, and its
+wrapping row is gap 63 here. Batch 4's "max length for screen readers" was never built (gap 57).
+
+The user agreed on 2026-12-31 to fix all 33 before 1.0.
+
+## Batch 13: hard to change after 1.0
+
+| # | Gap |
+|---|---|
+| 53a | An input capture can't take mouse buttons, the wheel, Shift, Ctrl, Alt or most keypad keys; no physical key; no widget to rebind a key |
+| 53b | SDL_GPU: a float target gets sRGB-encoded colours, and white has no brightness setting (Vulkan does both right) |
+| 53c | No accessibility role for a heading or a link |
+| 53d | TimeField can't be empty and has no range |
+| 53e | TextField has no context menu and no public cut, copy, paste, undo or redo |
+| 53f | A disabled widget shows no tooltip |
+
+## Batch 14: text, forms and controls
+
+| # | Gap |
+|---|---|
+| 54 | Checkbox, Radio and Switch text can't wrap |
+| 55 | TextEdit can't set the phone keyboard's options |
+| 56 | TextField has no signal for a finished edit |
+| 57 | A max length isn't told to screen readers |
+| 58 | NumberField has no suffix |
+| 59 | No way to append a line to a TextEdit used as a log |
+| 60 | Slider: no signal at the end of a drag, no app-made spoken value |
+| 61 | Dropdown has no type-ahead |
+| 62 | Single entries of Dropdown, ComboBox, TabBar and lists can't be disabled |
+| 63 | No row that wraps children of different widths |
+
+## Batch 15: editors and data
+
+| # | Gap |
+|---|---|
+| 64 | Item views can't scroll to a key |
+| 65 | PropertyGrid can't commit an entry still being typed |
+| 66 | Commands have no owner that removes them |
+| 67 | DockSpace offers no show and hide commands for its panels |
+| 68 | A dialog's answer can't be tied to the life of what asked |
+| 69 | The undo verb can't stand after the entry's name |
+| 70 | No public number formatting for a Region |
+| 71 | No filtered item model |
+| 72 | No file write in the core beside `readFileBytes` |
+
+## Batch 16: games and hosts
+
+| # | Gap |
+|---|---|
+| 73 | `wb::App` on Vulkan can't enable device features or extensions |
+| 74 | ScreenStack's Back rule is for the whole stack, not per screen |
+| 75 | An embedded SDL host can't use the phone's file picker |
+| 76 | The Vulkan renderer's warnings go only to stderr |
+| 77 | One texture resolver per Context, so each app writes its own name table |
+| 78 | No widget shows a world screen's texture (hud_demo draws a stand-in) |
+| 79 | No back paddles and no custom or hidden cursor |
+| 80 | A host must know which SDL_GPU device features to turn off for Mali |
+
+## Batch 17: the examples
+
+Twelve places repeat what the library already offers, and some code and comments are out of date.
+What a batch above touches moves with that batch; the rest moves here. The audit is run again after it.
+
+## Not decided
+
+The user goes through these one by one after the gaps above:
+
+- links inside text, and selecting a Label's text
+- HDR game scenes in `wb::App`, and one public scene format
+- a date type and a Switch editor in PropertyGrid (apps can add their own today)
+- names that differ between similar widgets (`selected`, `currentIndex`, `current`, `checked`;
+  `edited` and `changed`)
+- setters of TextField that return `TextField&` on ComboBox and NumberField
+- a built-in rule for muted text; an icon widget; a weak handle to a widget; an extra condition on a
+  bound undo command; a word-at-position helper in `widgetbox::code`
+
+## For the bug review
+
+- A sticky drag doesn't hold back focus tooltips (fixed in batch 13, which works on tooltips anyway).
+- Without the text library the dashboard's FlowGrid is not where it was after a turn to right-to-left and
+  back, and dragging the corner of editor_shell's file dialog doesn't resize it. Nine more example checks
+  fail there, most of them because they expect Inter's sizes.
+- `app_vulkan.hpp` offers `renderToImage`, which needs a Frame that an App user can't get.
+- README.md gives two download sizes for SDL (15.6 and 15.7 MB).
