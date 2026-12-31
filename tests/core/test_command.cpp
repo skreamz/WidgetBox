@@ -12,6 +12,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -808,4 +809,51 @@ TEST_CASE("a shortcut handler runs in a dispatch scope, so removals wait") {
     CHECK(stillAttached);
     CHECK(f.col.children().empty());
     CHECK(cmd.scope().widget == nullptr);
+}
+
+TEST_CASE("a keypad key types in a text widget, as a digit does") {
+    Fixture f;
+    auto& tf = f.col.add<wb::TextField>("a");
+    auto& te = f.col.add<wb::TextEdit>("b");
+    auto& cmd = f.reg().add("pad", "Pad", sc("Keypad5"));
+    Counter c(cmd);
+    int raw = 0, digit = 0;
+    auto k1 = f.reg().bindKey(sc("KeypadAdd"), ShortcutScope::application(), [&] {
+        ++raw;
+        return true;
+    });
+    auto k2 = f.reg().bindKey(sc("5"), ShortcutScope::application(), [&] {
+        ++digit;
+        return true;
+    });
+    int chord = 0, fkey = 0;
+    auto k3 = f.reg().bindKey(sc("Ctrl+Keypad5"), ShortcutScope::application(), [&] {
+        ++chord;
+        return true;
+    });
+    auto k4 = f.reg().bindKey(sc("F13"), ShortcutScope::application(), [&] {
+        ++fkey;
+        return true;
+    });
+    f.ctx.update(0);
+    for (wb::Widget* w : {static_cast<wb::Widget*>(&tf), static_cast<wb::Widget*>(&te)}) {
+        w->focus();
+        press(f.ctx, f.win, Key::Keypad5);
+        press(f.ctx, f.win, Key::KeypadAdd);
+        press(f.ctx, f.win, Key::Num5);
+        press(f.ctx, f.win, Key::Keypad5, {.shift = true});
+        CHECK(c.n == 0);
+        CHECK(raw == 0);
+        CHECK(digit == 0);
+        press(f.ctx, f.win, Key::Keypad5, ctrl());
+        press(f.ctx, f.win, Key::F13);
+    }
+    CHECK(chord == 2);
+    CHECK(fkey == 2);
+    // The text itself still arrives as text input.
+    tf.focus();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"5"});
+    f.ctx.update(0);
+    CHECK(tf.text().find('5') != std::string::npos);
+    f.win.clearFocus();
 }

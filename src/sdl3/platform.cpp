@@ -592,6 +592,18 @@ void Platform::noteKeptInput(Context& ctx, const SDL_Event& e) {
     ctx.queueKeptInput(t->window, std::move(t->event));
 }
 
+Key Platform::keyAt(Key position) {
+    if (position == Key::Unknown) return position;
+    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
+        const auto code = static_cast<SDL_Scancode>(i);
+        if (positionFromSdl(code) != position) continue;
+        // As key events report it (SDL's key options applied).
+        const Key printed = keyFromSdl(SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, true));
+        return printed == Key::Unknown ? position : printed;
+    }
+    return position;
+}
+
 bool Platform::supportsMultipleWindows() const {
   const char* p = SDL_GetPlatform();
   return !(p && (std::strcmp(p, "Android") == 0 || std::strcmp(p, "iOS") == 0));

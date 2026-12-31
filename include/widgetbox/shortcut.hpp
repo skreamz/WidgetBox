@@ -16,9 +16,13 @@ class Strings;
 /// A key plus modifiers, as written in menus and key bindings.
 ///
 /// Text grammar: "Mod+Mod+Key", case-insensitive. Modifiers: Primary, Ctrl (Control), Alt
-/// (Option), Shift, Super (Cmd, Meta, Win). Keys: A-Z, 0-9, F1-F12, Enter, Escape (Esc), Tab,
-/// Space, Backspace, Delete (Del), Insert (Ins), Home, End, PageUp, PageDown, Left, Right, Up,
-/// Down, Menu, and - = [ ] \ ; ' , . / \`. A repeated modifier, an unknown name or a missing key
+/// (Option), Shift, Super (Cmd, Meta, Win). Keys: A-Z, 0-9, F1-F24, Enter, Escape (Esc), Tab,
+/// Space, Backspace, Delete (Del), Insert (Ins), Home, End, PageUp (PgUp), PageDown (PgDn), Left,
+/// Right, Up, Down, Menu, - = [ ] \ ; ' , . / \`, the modifier keys themselves (LeftShift,
+/// RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt, LeftSuper, RightSuper), CapsLock, NumLock,
+/// NonUsBackslash, PrintScreen, ScrollLock, Pause, and the keypad's Keypad0 to Keypad9 (also
+/// "Keypad 5"), KeypadDecimal, KeypadDivide, KeypadMultiply, KeypadSubtract and KeypadAdd (also
+/// "Keypad ." and so on, "Keypad +"). A repeated modifier, an unknown name or a missing key
 /// is invalid, as is Primary combined with Ctrl or Super (ambiguous across platforms).
 /// Whitespace around each token is ignored (" Ctrl + S" is Ctrl+S). Key::Unknown never parses;
 /// Key::Back parses and displays as "Back".
@@ -38,11 +42,13 @@ struct Shortcut {
     /// off Apple parse() reads it back.
     std::string text(bool apple) const;
     /// The same with the names of the modifiers and keys from strings (such as "Strg+S"), as menus,
-    /// tooltips and prompts show it. Letters, digits, F1 to F12, punctuation and Apple's symbols stay
+    /// tooltips and prompts show it. Letters, digits, F1 to F24, punctuation and Apple's symbols stay
     /// as they are. To be shown only: parse() does not read it.
     std::string text(bool apple, const Strings& strings) const;
 
-    /// True when the event's key and modifiers match exactly. The caller checks e.down.
+    /// True when the event's key and modifiers match exactly. For a modifier key, that key's own
+    /// modifier flag is ignored, so Shortcut{Key::LeftShift} matches a press of it. The caller
+    /// checks e.down.
     bool matches(const KeyEvent& e, bool apple) const;
 
     /// True when Ctrl, Alt or Super is set after resolving Primary.

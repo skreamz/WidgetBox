@@ -237,8 +237,9 @@ void Window::noteInputFamily(const Event& e, float toLayout) {
         } else if constexpr (std::is_same_v<T, ScrollEvent>) {
             c.setInputFamily(InputFamily::KeyboardMouse);
         } else if constexpr (std::is_same_v<T, KeyEvent>) {
-            // Back and unmapped keys (headset and media buttons, OEM keys) never switch.
-            if (!ev.down || ev.repeat || ev.key == Key::Back || ev.key == Key::Unknown) return;
+            // Back and unmapped keys (headset and media buttons, OEM keys) never switch, nor does a
+            // modifier, Caps Lock or Num Lock alone.
+            if (!ev.down || ev.repeat || ev.key == Key::Back || detail::doesNothingAlone(ev.key)) return;
             // From the soft keyboard: the user is still touching.
             if (c.inputFamily() == InputFamily::Touch && focused_ && focused_->acceptsTextInput()) return;
             c.setInputFamily(InputFamily::KeyboardMouse);

@@ -48,7 +48,7 @@ bool scopeDead(const ShortcutScope& s) {
 }
 
 bool isFunctionKey(Key k) {
-    return k >= Key::F1 && k <= Key::F12;
+    return (k >= Key::F1 && k <= Key::F12) || (k >= Key::F13 && k <= Key::F24);
 }
 
 // Text-input mode: whether s carries a command modifier (Primary resolved). Ctrl+Alt without

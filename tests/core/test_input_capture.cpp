@@ -222,6 +222,23 @@ TEST_CASE("sticks and triggers are taken only when enabled, past 0.5") {
     CHECK(f.w.focusedWidget() == &f.probe);  // the captured stick did not navigate
 }
 
+TEST_CASE("a modifier alone is not captured, and routes on") {
+    Fixture f;
+    wb::InputCaptureOptions o;
+    o.keys = true;
+    f.capture(o);
+    for (const wb::Key k : {wb::Key::LeftShift, wb::Key::RightCtrl, wb::Key::CapsLock, wb::Key::NumLock}) {
+        f.key(k, true);
+        f.key(k, false);
+    }
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    CHECK(f.probe.keys.size() == 8);
+    f.key(wb::Key::Keypad5, true);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::Keypad5);
+}
+
 TEST_CASE("the virtual pad is never captured") {
     Fixture f;
     f.capture();

@@ -9,13 +9,15 @@
 namespace wb {
 namespace {
 
-// One row per key: the names parse accepts (space separated, ASCII, compared case-insensitively;
+// One row per key: the names parse accepts ('|' separated, ASCII, compared case-insensitively;
 // the first is canonical) and the text to show, for a key whose name can be translated; the others
-// show their canonical name.
+// show their canonical name. A keypad key's text has its symbol in place of {key}. parse must read
+// every English text shown.
 struct KeyRow {
     Key key;
     const char* names;
     StringId shown = StringId::Count;
+    const char* symbol = nullptr;
 };
 
 constexpr KeyRow kKeys[] = {
@@ -33,12 +35,12 @@ constexpr KeyRow kKeys[] = {
     {Key::F5, "F5"}, {Key::F6, "F6"}, {Key::F7, "F7"}, {Key::F8, "F8"},
     {Key::F9, "F9"}, {Key::F10, "F10"}, {Key::F11, "F11"},
     {Key::F12, "F12"},
-    {Key::Enter, "Enter", StringId::KeyEnter}, {Key::Escape, "Escape Esc", StringId::KeyEscape},
+    {Key::Enter, "Enter", StringId::KeyEnter}, {Key::Escape, "Escape|Esc", StringId::KeyEscape},
     {Key::Tab, "Tab", StringId::KeyTab}, {Key::Space, "Space", StringId::KeySpace},
-    {Key::Backspace, "Backspace", StringId::KeyBackspace}, {Key::Delete, "Delete Del", StringId::KeyDelete},
-    {Key::Insert, "Insert Ins", StringId::KeyInsert}, {Key::Home, "Home", StringId::KeyHome},
-    {Key::End, "End", StringId::KeyEnd}, {Key::PageUp, "PageUp PgUp", StringId::KeyPageUp},
-    {Key::PageDown, "PageDown PgDn", StringId::KeyPageDown}, {Key::Left, "Left", StringId::KeyLeft},
+    {Key::Backspace, "Backspace", StringId::KeyBackspace}, {Key::Delete, "Delete|Del", StringId::KeyDelete},
+    {Key::Insert, "Insert|Ins", StringId::KeyInsert}, {Key::Home, "Home", StringId::KeyHome},
+    {Key::End, "End", StringId::KeyEnd}, {Key::PageUp, "PageUp|PgUp", StringId::KeyPageUp},
+    {Key::PageDown, "PageDown|PgDn", StringId::KeyPageDown}, {Key::Left, "Left", StringId::KeyLeft},
     {Key::Right, "Right", StringId::KeyRight}, {Key::Up, "Up", StringId::KeyUp},
     {Key::Down, "Down", StringId::KeyDown}, {Key::Menu, "Menu", StringId::KeyMenu},
     {Key::Back, "Back", StringId::KeyBack},
@@ -46,6 +48,38 @@ constexpr KeyRow kKeys[] = {
     {Key::RightBracket, "]"}, {Key::Backslash, "\\"}, {Key::Semicolon, ";"},
     {Key::Apostrophe, "'"}, {Key::Comma, ","}, {Key::Period, "."},
     {Key::Slash, "/"}, {Key::Grave, "`"},
+    {Key::LeftShift, "LeftShift", StringId::KeyLeftShift},
+    {Key::RightShift, "RightShift", StringId::KeyRightShift},
+    {Key::LeftCtrl, "LeftCtrl", StringId::KeyLeftCtrl},
+    {Key::RightCtrl, "RightCtrl", StringId::KeyRightCtrl},
+    {Key::LeftAlt, "LeftAlt", StringId::KeyLeftAlt},
+    {Key::RightAlt, "RightAlt", StringId::KeyRightAlt},
+    {Key::LeftSuper, "LeftSuper", StringId::KeyLeftSuper},
+    {Key::RightSuper, "RightSuper", StringId::KeyRightSuper},
+    {Key::CapsLock, "CapsLock", StringId::KeyCapsLock},
+    {Key::NumLock, "NumLock", StringId::KeyNumLock},
+    {Key::NonUsBackslash, "NonUsBackslash", StringId::KeyNonUsBackslash},
+    {Key::PrintScreen, "PrintScreen", StringId::KeyPrintScreen},
+    {Key::ScrollLock, "ScrollLock", StringId::KeyScrollLock},
+    {Key::Pause, "Pause", StringId::KeyPause},
+    {Key::Keypad0, "Keypad0|Keypad 0", StringId::KeyKeypad, "0"},
+    {Key::Keypad1, "Keypad1|Keypad 1", StringId::KeyKeypad, "1"},
+    {Key::Keypad2, "Keypad2|Keypad 2", StringId::KeyKeypad, "2"},
+    {Key::Keypad3, "Keypad3|Keypad 3", StringId::KeyKeypad, "3"},
+    {Key::Keypad4, "Keypad4|Keypad 4", StringId::KeyKeypad, "4"},
+    {Key::Keypad5, "Keypad5|Keypad 5", StringId::KeyKeypad, "5"},
+    {Key::Keypad6, "Keypad6|Keypad 6", StringId::KeyKeypad, "6"},
+    {Key::Keypad7, "Keypad7|Keypad 7", StringId::KeyKeypad, "7"},
+    {Key::Keypad8, "Keypad8|Keypad 8", StringId::KeyKeypad, "8"},
+    {Key::Keypad9, "Keypad9|Keypad 9", StringId::KeyKeypad, "9"},
+    {Key::KeypadDecimal, "KeypadDecimal|Keypad Decimal|Keypad .", StringId::KeyKeypad, "."},
+    {Key::KeypadDivide, "KeypadDivide|Keypad Divide|Keypad /", StringId::KeyKeypad, "/"},
+    {Key::KeypadMultiply, "KeypadMultiply|Keypad Multiply|Keypad *", StringId::KeyKeypad, "*"},
+    {Key::KeypadSubtract, "KeypadSubtract|Keypad Subtract|Keypad -", StringId::KeyKeypad, "-"},
+    {Key::KeypadAdd, "KeypadAdd|Keypad Add|Keypad +", StringId::KeyKeypad, "+"},
+    {Key::F13, "F13"}, {Key::F14, "F14"}, {Key::F15, "F15"}, {Key::F16, "F16"},
+    {Key::F17, "F17"}, {Key::F18, "F18"}, {Key::F19, "F19"}, {Key::F20, "F20"},
+    {Key::F21, "F21"}, {Key::F22, "F22"}, {Key::F23, "F23"}, {Key::F24, "F24"},
 };
 
 char lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
@@ -60,7 +94,7 @@ bool equalsNoCase(std::string_view a, std::string_view b) {
 bool rowHasName(const KeyRow& row, std::string_view name) {
     std::string_view names = row.names;
     while (!names.empty()) {
-        const auto sp = names.find(' ');
+        const auto sp = names.find('|');
         if (equalsNoCase(names.substr(0, sp), name)) return true;
         if (sp == std::string_view::npos) break;
         names.remove_prefix(sp + 1);
@@ -75,10 +109,14 @@ std::optional<Key> keyFromName(std::string_view name) {
     return std::nullopt;
 }
 
-std::string_view displayName(Key key, const Strings& strings) {
-    for (const KeyRow& row : kKeys)
-        if (row.key == key) return row.shown == StringId::Count ? std::string_view(row.names) : strings.get(row.shown);
-    return strings.get(StringId::KeyUnknown);
+void appendDisplayName(std::string& out, Key key, const Strings& strings) {
+    for (const KeyRow& row : kKeys) {
+        if (row.key != key) continue;
+        if (row.symbol) out += strings.format(row.shown, {{"key", row.symbol}});
+        else out += row.shown == StringId::Count ? std::string_view(row.names) : strings.get(row.shown);
+        return;
+    }
+    out += strings.get(StringId::KeyUnknown);
 }
 
 struct Resolved { bool ctrl, alt, shift, super; };
@@ -109,7 +147,8 @@ bool* modifierFor(Shortcut& out, std::string_view tok) {
 
 std::optional<Shortcut> Shortcut::parse(std::string_view text) {
     Shortcut out;
-    while (true) {
+    // A key's own name may hold a '+' ("Keypad +"): what is left is looked up before it is split.
+    while (!keyFromName(trim(text))) {
         const auto plus = text.find('+');
         if (plus == std::string_view::npos) break;
         const std::string_view tok = trim(text.substr(0, plus));
@@ -145,15 +184,21 @@ std::string Shortcut::text(bool apple, const Strings& strings) const {
         modifier(r.shift, StringId::KeyShift);
         modifier(r.super, StringId::KeySuper);
     }
-    s += displayName(key, strings);
+    appendDisplayName(s, key, strings);
     return s;
 }
 
 bool Shortcut::matches(const KeyEvent& e, bool apple) const {
     if (key == Key::Unknown || e.key != key) return false;
     const Resolved r = resolve(*this, apple);
-    return e.mods.ctrl == r.ctrl && e.mods.alt == r.alt && e.mods.shift == r.shift &&
-           e.mods.super == r.super;
+    // A modifier key's own flag says nothing: it is down because the key is.
+    const auto same = [this](bool held, bool want, Key left, Key right) {
+        return held == want || key == left || key == right;
+    };
+    return same(e.mods.ctrl, r.ctrl, Key::LeftCtrl, Key::RightCtrl) &&
+           same(e.mods.alt, r.alt, Key::LeftAlt, Key::RightAlt) &&
+           same(e.mods.shift, r.shift, Key::LeftShift, Key::RightShift) &&
+           same(e.mods.super, r.super, Key::LeftSuper, Key::RightSuper);
 }
 
 bool Shortcut::hasCommandModifier(bool apple) const {

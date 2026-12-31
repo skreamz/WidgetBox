@@ -66,15 +66,41 @@ enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home
                  F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, Insert,
                  Minus, Equals, LeftBracket, RightBracket, Backslash, Semicolon, Apostrophe,
                  Comma, Period, Slash, Grave,
-                 Menu /* the context-menu key */ };
+                 Menu /* the context-menu key */,
+                 LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt,
+                 LeftSuper /* Cmd on Apple keyboards */, RightSuper, CapsLock,
+                 Keypad0, Keypad1, Keypad2, Keypad3, Keypad4, Keypad5, Keypad6, Keypad7, Keypad8, Keypad9,
+                 KeypadDecimal, KeypadDivide, KeypadMultiply, KeypadSubtract, KeypadAdd,
+                 NumLock /* Clear on Apple keyboards */,
+                 NonUsBackslash /* the extra key of ISO keyboards, beside the left Shift */,
+                 PrintScreen, ScrollLock, Pause,
+                 F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24 };
+
+/// The eight Shift, Ctrl, Alt and Super keys, left and right. Caps Lock and Num Lock are not among
+/// them.
+constexpr bool isModifierKey(Key k) noexcept { return k >= Key::LeftShift && k <= Key::RightSuper; }
+
+namespace detail {
+// A key-down that does nothing on its own in any widget: a key without a name, a modifier, or
+// Caps Lock and Num Lock.
+constexpr bool doesNothingAlone(Key k) noexcept {
+    return k == Key::Unknown || isModifierKey(k) || k == Key::CapsLock || k == Key::NumLock;
+}
+}  // namespace detail
 
 /// A key going down or up. It routes to the focused widget, bubbling; with nothing focused, to
-/// the modal. repeat marks the key-downs the OS repeats while the key is held.
+/// the modal. repeat marks the key-downs the OS repeats while the key is held. A modifier key, Caps
+/// Lock and Num Lock arrive like any other key and do nothing alone: no widget acts on them and they
+/// do not switch the input family. A modifier's own flag in mods is as the platform reports it
+/// (set on its key-down).
 struct KeyEvent {
-    Key key;
+    Key key;  ///< what the key types or does under the user's layout
     bool down;
     bool repeat = false;
     Modifiers mods{};
+    /// Where the key is: the key at that place on a US keyboard, whatever the layout prints there
+    /// (PlatformBackend::keyAt names it). Unknown when the platform does not say.
+    Key position = Key::Unknown;
 };
 
 /// Text typed or committed by an input method, UTF-8, routed to the focused widget.

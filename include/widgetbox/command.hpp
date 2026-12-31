@@ -223,7 +223,7 @@ private:
 /// Bindings with Ctrl, Alt, Super or (other than Shift+Tab) Shift come before built-in handling.
 ///
 /// Text input wins: while the focused widget accepts text input, a binding whose modifiers
-/// (Primary resolved) include none of Ctrl, Alt or Super is not matched, except on F1-F12.
+/// (Primary resolved) include none of Ctrl, Alt or Super is not matched, except on F1-F24.
 /// Ctrl+Alt without Super counts as none (AltGr types text). With appleModifiers() on, Option
 /// (Alt), with or without Shift, and neither Cmd nor Ctrl also counts as none: Option types
 /// characters on macOS (Option+E starts an accent).

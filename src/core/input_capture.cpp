@@ -164,7 +164,7 @@ bool Context::captureEvent(const Event& e, bool take) {
             return true;
         }
         if (k->down) swallowText_ = false;  // another key: its text is its own
-        if (!take || !capture_ || !k->down || k->repeat || k->key == Key::Unknown) return false;
+        if (!take || !capture_ || !k->down || k->repeat || detail::doesNothingAlone(k->key)) return false;
         const InputCaptureOptions& o = capture_->options;
         const bool cancels = (k->key == Key::Back && o.backCancels) || (!o.keys && k->key == Key::Escape);
         if (!cancels && !o.keys) return false;

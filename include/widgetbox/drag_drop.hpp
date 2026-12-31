@@ -28,7 +28,7 @@
 ///   Context::appleModifiers() the macOS keys: Option (alt) for Copy, Option+Cmd for Link (Cmd
 ///   alone proposes Move). A proposal the source does not allow falls back to
 ///   Move, then Copy, then Link. A key event whose modifiers differ from the last ones seen
-///   (modifier keys arrive as Key::Unknown with their mods) asks the target again at the last
+///   (modifier keys arrive as key events with their mods) asks the target again at the last
 ///   position.
 /// - Ending. The release asks the targets again at its position, then calls the target's
 ///   drop(event, action); `finished` runs with that action when drop returns true, and with Ignore

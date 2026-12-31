@@ -926,3 +926,48 @@
 
 # Code editor: read by a screen reader for the hint that shows the parameters of the function being called.
 #code.signature_name = "Signature"
+
+# Name of the left Shift key in a shortcut.
+#key.left_shift = "LeftShift"
+
+# Name of the right Shift key in a shortcut.
+#key.right_shift = "RightShift"
+
+# Name of the left Ctrl key in a shortcut.
+#key.left_ctrl = "LeftCtrl"
+
+# Name of the right Ctrl key in a shortcut.
+#key.right_ctrl = "RightCtrl"
+
+# Name of the left Alt key in a shortcut.
+#key.left_alt = "LeftAlt"
+
+# Name of the right Alt key in a shortcut.
+#key.right_alt = "RightAlt"
+
+# Name of the left Windows, Super or Cmd key in a shortcut.
+#key.left_super = "LeftSuper"
+
+# Name of the right Windows, Super or Cmd key in a shortcut.
+#key.right_super = "RightSuper"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.caps_lock = "CapsLock"
+
+# A key of the numeric keypad in a shortcut: {key} is a digit or one of . / * - +
+#key.keypad = "Keypad {key}"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.num_lock = "NumLock"
+
+# Name of the extra key beside the left Shift of European keyboards, in a shortcut.
+#key.non_us_backslash = "NonUsBackslash"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.print_screen = "PrintScreen"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.scroll_lock = "ScrollLock"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.pause = "Pause"

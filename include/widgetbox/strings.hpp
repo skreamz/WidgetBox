@@ -335,6 +335,21 @@ enum class StringId : std::uint16_t {
     CodeSignatureName,               ///< `code.signature_name`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
+    KeyLeftShift,            ///< `key.left_shift`
+    KeyRightShift,           ///< `key.right_shift`
+    KeyLeftCtrl,             ///< `key.left_ctrl`
+    KeyRightCtrl,            ///< `key.right_ctrl`
+    KeyLeftAlt,              ///< `key.left_alt`
+    KeyRightAlt,             ///< `key.right_alt`
+    KeyLeftSuper,            ///< `key.left_super`
+    KeyRightSuper,           ///< `key.right_super`
+    KeyCapsLock,             ///< `key.caps_lock`
+    KeyKeypad,               ///< `key.keypad`
+    KeyNumLock,              ///< `key.num_lock`
+    KeyNonUsBackslash,       ///< `key.non_us_backslash`
+    KeyPrintScreen,          ///< `key.print_screen`
+    KeyScrollLock,           ///< `key.scroll_lock`
+    KeyPause,                ///< `key.pause`
     Count           ///< Not a text: how many there are.
 };
 

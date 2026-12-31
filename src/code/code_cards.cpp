@@ -293,8 +293,8 @@ bool CodeEditor::Impl::cardsKey(const KeyEvent& k) {
         flushOrThrow();
         return false;
     }
-    // Any other key closes the hover card at once (a modifier alone, Key::Unknown, does not).
-    if (k.key != Key::Unknown && hov.mode == CardMode::Hover) {
+    // Any other key closes the hover card at once (a modifier alone does not).
+    if (!wb::detail::doesNothingAlone(k.key) && hov.mode == CardMode::Hover) {
         Guard g(te);
         const auto a = alive;
         closeHoverCard();

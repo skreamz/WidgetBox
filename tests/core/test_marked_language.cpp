@@ -368,7 +368,9 @@ MARKED_CASE(menus, "menus and the names of keys") {
     for (const char* keys : {"Ctrl+Alt+Shift+Super+X", "Ctrl+Enter", "Ctrl+Escape", "Ctrl+Tab", "Ctrl+Space",
                              "Ctrl+Backspace", "Ctrl+Delete", "Ctrl+Insert", "Ctrl+Home", "Ctrl+End", "Ctrl+PageUp",
                              "Ctrl+PageDown", "Ctrl+Left", "Ctrl+Right", "Ctrl+Up", "Ctrl+Down", "Ctrl+Menu",
-                             "Ctrl+Back", "Ctrl+F5"}) {
+                             "Ctrl+Back", "Ctrl+F5", "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt",
+                             "RightAlt", "LeftSuper", "RightSuper", "CapsLock", "Keypad5", "NumLock",
+                             "NonUsBackslash", "PrintScreen", "ScrollLock", "Pause"}) {
         CAPTURE(keys);
         const auto shortcut = wb::Shortcut::parse(keys);
         REQUIRE(shortcut.has_value());

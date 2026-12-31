@@ -36,7 +36,7 @@ What switches the family, checked as each event is routed:
 | a touch or pen pointer Down | `Touch` |
 | a mouse button Down, a wheel scroll, mouse moves adding up to **8 layout units** since the family last left `KeyboardMouse`, a key down (not a repeat) | `KeyboardMouse` |
 
-Exceptions: `Key::Back` never switches; `Key::Unknown` (headset and media buttons, OEM keys SDL maps to nothing) never switches; text input and composition events never switch; while the family is `Touch` and a text-input widget is focused, key events do not switch (they come from the soft keyboard); `kVirtualGamepadId` never switches; disconnecting the active pad does not switch (the game decides what to show).
+Exceptions: `Key::Back` never switches; `Key::Unknown` (headset and media buttons, OEM keys SDL maps to nothing) never switches; a modifier key, Caps Lock or Num Lock alone never switches; text input and composition events never switch; while the family is `Touch` and a text-input widget is focused, key events do not switch (they come from the soft keyboard); `kVirtualGamepadId` never switches; disconnecting the active pad does not switch (the game decides what to show).
 
 The starting family: `wb::App` starts mobile apps in `Touch`. `wb::sdl3::Platform` does not guess, and embedded hosts call `setInputFamily` themselves.
 

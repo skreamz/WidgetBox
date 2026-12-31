@@ -1570,8 +1570,8 @@ public:
     /// and calls `done` once with it: a pad button down (not a repeat, any pad but
     /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
     /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
-    /// along that axis (options.sticks), a key down (options.keys; Key::Unknown never). The taken
-    /// event never routes, and neither does what follows of it: the button's or key's up, its
+    /// along that axis (options.sticks), a key down (options.keys; never Key::Unknown, a modifier, Caps Lock or
+    /// Num Lock). The taken event never routes, and neither does what follows of it: the button's or key's up, its
     /// repeats, and the axis until it falls below 0.35 (that event routes). The input family and
     /// activeGamepad still follow it. Everything else routes as usual meanwhile.
     /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
@@ -1610,8 +1610,8 @@ public:
     /// or more, to the pad's family (Gamepad when its id is not in gamepads()); a touch or pen
     /// Down, to Touch; a mouse button Down, a wheel, 8 layout units of mouse travel since the
     /// family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
-    /// Key::Unknown (headset, media and OEM keys), text and composition events and the virtual
-    /// pad never switch; while the family is Touch and a text-input widget is focused, keys are
+    /// Key::Unknown (headset, media and OEM keys), a modifier, Caps Lock or Num Lock alone, text and composition
+    /// events and the virtual pad never switch; while the family is Touch and a text-input widget is focused, keys are
     /// the soft keyboard's and do not switch. A pad disconnecting does not switch. A real change
     /// releases every held touch control when the new family is not Touch (touch_controls.hpp),
     /// then emits inputFamilyChanged and requests a redraw (of every window); the same family
