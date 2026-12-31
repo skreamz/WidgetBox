@@ -274,7 +274,8 @@ TEST_CASE("turned distance-field glyphs keep their place and softness") {
             p.glyphs(vt::kParitySdf, dst, uv, {255, 255, 255, 255}, wb::Effect::SdfText);
         });
         Frame frame = take(f, dl, size);
-        checkTurns(f, frame, kWindow, size, Mode::RenderPass, {}, 24);
+        // Measured: 14 on AMD and NVIDIA, 26 on lavapipe, each at a few pixels of the soft edge.
+        checkTurns(f, frame, kWindow, size, Mode::RenderPass, {}, 32);
     }
 }
 

@@ -136,27 +136,33 @@ TEST_CASE("app loop: a window's first frame after it is shown is not held back")
   bool continuous = false;
   SUBCASE("continuous") { continuous = true; }
   SUBCASE("not continuous") {}
-  double quickest = 1;
+  // The quickest first frame of a loop that may wait, and of one that never does. The frame alone takes
+  // over 10 ms on a software driver, which compiles its shaders then; a held one takes up to 16 ms more.
+  double waiting = 1, polling = 1;
   // The best of up to 20: a loaded machine takes longer now and then, a held frame always does, once
   // the events of the show are gone: any of them would end the wait.
-  for (int i = 0; i < 20 && quickest >= 0.010; ++i) {
-    // No image while the window is hidden, as SDL gives none.
-    Game g(false);
-    g.hide();
-    g.app.setContinuous(continuous);
-    g.app.iterate(true);  // draws, then shows the window
-    CHECK_FALSE(RendererAccess::reachedWindow(*g.renderer));
-    CHECK(g.ctx.needsRedraw());
-    g.show();
-    SDL_PumpEvents();
-    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-    const double start = seconds();
-    g.app.iterate(true);
-    quickest = std::min(quickest, seconds() - start);
-    CHECK(RendererAccess::reachedWindow(*g.renderer));
-    CHECK(g.app.frameCount() == 2);
+  for (int i = 0; i < 20 && (i == 0 || waiting >= polling + 0.005); ++i) {
+    for (const bool mayBlock : {false, true}) {
+      // No image while the window is hidden, as SDL gives none.
+      Game g(false);
+      g.hide();
+      g.app.setContinuous(continuous);
+      g.app.iterate(true);  // draws, then shows the window
+      CHECK_FALSE(RendererAccess::reachedWindow(*g.renderer));
+      CHECK(g.ctx.needsRedraw());
+      g.show();
+      SDL_PumpEvents();
+      SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+      const double start = seconds();
+      g.app.iterate(mayBlock);
+      double& quickest = mayBlock ? waiting : polling;
+      quickest = std::min(quickest, seconds() - start);
+      CHECK(RendererAccess::reachedWindow(*g.renderer));
+      CHECK(g.app.frameCount() == 2);
+    }
   }
-  CHECK(quickest < 0.010);
+  CAPTURE(polling);
+  CHECK(waiting < polling + 0.005);
 }
 
 TEST_CASE("app loop: an App makes, uses and lets go of SDL's renderer itself") {

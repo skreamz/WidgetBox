@@ -102,7 +102,8 @@ struct ScaledScene {
         for (std::size_t i = 0; i < rgba.size(); i += 4) {
             const double r = (light(rgba[i]) - light(kBack.r)) / (light(ink.r) - light(kBack.r));
             const double g = (light(rgba[i + 1]) - light(kBack.g)) / (light(ink.g) - light(kBack.g));
-            if (std::abs(r - g) > 0.04 || r < -0.03 || r > 1.03) ++wrong;
+            // Rounding alone parts the two by up to 0.06 (lavapipe; 0.04 on AMD and NVIDIA): three steps of 255.
+            if (std::abs(r - g) > 0.08 || r < -0.03 || r > 1.03) ++wrong;
             if (r > 0.1 && r < 0.9) ++mixed;
             if (r > 0.97) ++full;
         }
