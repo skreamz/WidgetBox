@@ -301,6 +301,29 @@ TEST_CASE("the App test access forces the screen reader through the native Platf
 #endif
 }
 
+#if WB_SDL3_HAS_NATIVE
+TEST_CASE("after a rest: a timer that a handler of a native change starts has its whole time") {
+  OffscreenDriver offscreen;
+  App app(WB_TEST_APP_OPTIONS(.headless = true));
+  for (int i = 0; i < 5; ++i) app.iterate(false);
+  native::Platform* platform = detail::AppAccess::nativePlatform(app);
+  REQUIRE(platform != nullptr);
+  int changed = 0, fired = 0;
+  const ScopedConnection c = app.context().systemSettingsChanged.connect([&] {
+    ++changed;
+    app.context().addTimer(0.2, [&] { ++fired; });
+  });
+  SDL_Delay(300);
+  native::detail::PlatformAccess::shared(*platform).postReducedMotion(!app.context().systemReducedMotion());
+  app.iterate(false);
+  REQUIRE(changed == 1);
+  CHECK(fired == 0);
+  SDL_Delay(210);
+  app.iterate(false);
+  CHECK(fired == 1);
+}
+#endif
+
 TEST_CASE("a display density the native Platform reports becomes the main window's scale") {
 #if WB_SDL3_HAS_NATIVE
   // Android reports the density on every configuration change (SDL 3.4.18 reads it only at

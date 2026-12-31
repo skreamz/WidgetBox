@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -21,6 +22,7 @@
 #include <widgetbox/layout.hpp>
 #include <widgetbox/scroll_area.hpp>
 #include <widgetbox/theme.hpp>
+#include <widgetbox/toast.hpp>
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/text_field.hpp>
 #include <widgetbox/widgets.hpp>
@@ -1592,4 +1594,318 @@ TEST_CASE("after a rest: a click that ends a pause does not let the rest through
   CHECK(static_cast<double>(g.fade.elapsed() - at) <= 1.0 / 60 + 1e-6);
   CHECK(static_cast<double>(g.handled - ticked) <= 1.0 / 60 + 1e-6);
   CHECK(g.counter.displayedValue() - count <= 1001);
+}
+
+namespace {
+
+// The strings an event brings, in one line.
+std::string stringsOf(const SDL_Event& e) {
+  const auto s = [](const char* p) { return std::string(p ? p : "-"); };
+  std::string out;
+  switch (e.type) {
+    case SDL_EVENT_TEXT_INPUT: return s(e.text.text);
+    case SDL_EVENT_TEXT_EDITING: return s(e.edit.text);
+    case SDL_EVENT_TEXT_EDITING_CANDIDATES:
+      for (int i = 0; i < e.edit_candidates.num_candidates; ++i) out += s(e.edit_candidates.candidates[i]) + ";";
+      return out;
+    case SDL_EVENT_DROP_FILE: return s(e.drop.data) + " from " + s(e.drop.source);
+    case SDL_EVENT_CLIPBOARD_UPDATE:
+      for (int i = 0; i < e.clipboard.num_mime_types; ++i) out += s(e.clipboard.mime_types[i]) + ";";
+      return out;
+    default: return {};
+  }
+}
+
+// Strings that go when it does, or at once: as SDL's own at the next pump.
+struct Mortal {
+  std::vector<std::string> strings;
+  std::vector<const char*> list;
+  explicit Mortal(std::vector<std::string> s) : strings(std::move(s)) {
+    for (const std::string& each : strings) list.push_back(each.c_str());
+  }
+  void die() {
+    for (std::string& each : strings) std::fill(each.begin(), each.end(), '#');
+  }
+};
+
+}  // namespace
+
+TEST_CASE("the event filter: an iterate inside it leaves the event its own strings") {
+  // Short ones, which one buffer would hold at the same place, and long ones.
+  for (const std::string& tail : {std::string(), std::string(200, 'x')})
+    for (const int depth : {1, 3})
+      for (const bool throws : {false, true}) {
+        CAPTURE(tail.size());
+        CAPTURE(depth);
+        CAPTURE(throws);
+        Game g;
+        auto& hears = corner<Hears>(g);
+        hears.focus();
+        g.settle();
+        hears.heard.clear();
+        std::deque<Mortal> given;  // each stays where it is
+        const auto next = [&](int i) {
+          const std::string n = std::to_string(i) + tail;
+          SDL_Event e{};
+          given.push_back(Mortal({"a" + n, "b" + n}));
+          const Mortal& m = given.back();
+          switch (i % 5) {
+            case 0: e = typed(g.window, m.list[0]); break;
+            case 1:
+              e.drop.type = SDL_EVENT_DROP_FILE;
+              e.drop.windowID = g.window;
+              e.drop.data = m.list[0];
+              e.drop.source = m.list[1];
+              break;
+            case 2:
+              e.clipboard.type = SDL_EVENT_CLIPBOARD_UPDATE;
+              e.clipboard.num_mime_types = 2;
+              e.clipboard.mime_types = given.back().list.data();
+              break;
+            case 3:
+              e.edit_candidates.type = SDL_EVENT_TEXT_EDITING_CANDIDATES;
+              e.edit_candidates.windowID = g.window;
+              e.edit_candidates.num_candidates = 2;
+              e.edit_candidates.candidates = given.back().list.data();
+              break;
+            default: e = composing(g.window, m.list[0]); break;
+          }
+          return e;
+        };
+        std::size_t drained = 0;
+        int level = 0;
+        g.app.setEventFilter([&](const SDL_Event& e) {
+          const std::string before = stringsOf(e);
+          if (before.empty()) return false;
+          CHECK(before.find('#') == std::string::npos);
+          Mortal& own = given[drained++];
+          if (level >= depth) return false;
+          ++level;
+          own.die();  // the pump frees them
+          g.app.iterate(false);  // takes the next event
+          --level;
+          CHECK(stringsOf(e) == before);
+          if (throws && level == 0) throw std::runtime_error("filter");
+          return false;
+        });
+        std::vector<std::string> texts;
+        for (int first = 0; first < 5; ++first) {
+          for (int i = first; i <= first + depth; ++i) g.push(next(i));
+          if (throws) CHECK_THROWS_WITH_AS(g.app.iterate(false), "filter", std::runtime_error);
+          else g.app.iterate(false);
+          g.app.iterate(false);
+          CHECK(drained == given.size());
+          // From the innermost out, each with its own text.
+          for (int i = first + depth; i >= first; --i)
+            if (i % 5 == 0) texts.push_back("text a" + std::to_string(i) + tail);
+        }
+        CHECK(joined(hears.heard) == joined(texts));
+      }
+}
+
+TEST_CASE("after a rest: a timer and a toast that a handler starts have their whole time") {
+  enum class From { Handler, HandlerInResize, Filter, Close, Resized, ResizedAtOnce, ResizedLive, Lifecycle, InTheWait };
+  for (const From from : {From::Handler, From::HandlerInResize, From::Filter, From::Close, From::Resized,
+                          From::ResizedAtOnce, From::ResizedLive, From::Lifecycle, From::InTheWait}) {
+    CAPTURE(static_cast<int>(from));
+    Animated g;
+    constexpr double kSeconds = 0.3;
+    double begun = 0, fired = 0, closed = 0;
+    int repeats = 0;
+    bool go = false;
+    ScopedConnection onClosed;
+    const auto once = [&] {
+      if (!std::exchange(go, false)) return;
+      begun = seconds();
+      g.start();
+      g.ctx.addTimer(kSeconds, [&] { fired = seconds(); });
+      g.ctx.addRepeatingTimer(kSeconds, [&] { ++repeats; });
+      onClosed = notify(g.app.window(), "Saved", {.seconds = kSeconds}).closed.connect([&] { closed = seconds(); });
+    };
+    if (from == From::Handler || from == From::HandlerInResize) g.app.setUpdateHandler([&](double) { once(); });
+    if (from == From::Filter)
+      g.app.setEventFilter([&](const SDL_Event&) {
+        once();
+        return false;
+      });
+    if (from == From::Close) g.app.window().setCloseHandler(once);
+    const ScopedConnection resized = g.app.window().resized.connect([&](Size) { once(); });
+    g.app.setLifecycleHandler([&](Lifecycle) { once(); });
+    g.settle();
+    SDL_Delay(600);
+    go = true;
+    const auto resize = [&] {
+      REQUIRE(SDL_SetWindowSize(g.sdl(), 400, 260));
+      SDL_SyncWindow(g.sdl());
+    };
+    switch (from) {
+      case From::HandlerInResize: g.liveResize(); break;
+      case From::Filter: g.push(motion(g.window, 20, 5)); break;
+      case From::Close: {
+        SDL_Event close = ofType(SDL_EVENT_WINDOW_CLOSE_REQUESTED);
+        close.window.windowID = g.window;
+        g.push(close);
+        break;
+      }
+      case From::Resized: resize(); break;  // SDL's events are in the queue
+      case From::ResizedAtOnce:
+        resize();
+        SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+        break;
+      case From::ResizedLive:
+        resize();
+        g.liveResize();
+        break;
+      case From::Lifecycle: sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY); break;
+      case From::InTheWait: {
+        std::thread other([] {
+          SDL_RunOnMainThread([](void*) { sdl3::test::sendAppEvent(SDL_EVENT_LOW_MEMORY); }, nullptr, false);
+        });
+        other.join();
+        break;
+      }
+      default: break;
+    }
+    // The loop as it runs: it must also not sleep past what was started.
+    if (from != From::HandlerInResize && from != From::ResizedLive) g.app.iterate(from == From::InTheWait || from == From::Lifecycle);
+    while (g.app.context().time() == g.begun) g.app.iterate(true);
+    REQUIRE_FALSE(go);
+    g.checkAt(1.0 / 60 + 0.05);
+    CHECK(fired == 0);
+    CHECK(closed == 0);
+    CHECK(repeats == 0);
+    while (seconds() - begun < 5 && (fired == 0 || closed == 0)) g.app.iterate(true);
+    CHECK(fired - begun >= kSeconds - 0.001);
+    CHECK(closed - begun >= kSeconds - 0.001);
+    CHECK(fired - begun < kSeconds + 0.25);
+    CHECK(closed - begun < kSeconds + 0.4);
+  }
+}
+
+TEST_CASE("after a rest: what the lifecycle handler starts around a background") {
+  for (const SDL_EventType at : {SDL_EVENT_WILL_ENTER_BACKGROUND, SDL_EVENT_DID_ENTER_BACKGROUND,
+                                 SDL_EVENT_WILL_ENTER_FOREGROUND, SDL_EVENT_DID_ENTER_FOREGROUND}) {
+    CAPTURE(static_cast<int>(at));
+    Animated g;
+    const bool before = at == SDL_EVENT_WILL_ENTER_BACKGROUND || at == SDL_EVENT_DID_ENTER_BACKGROUND;
+    int fired = 0;
+    bool go = false;
+    g.app.setLifecycleHandler([&](Lifecycle) {
+      if (!std::exchange(go, false)) return;
+      g.counter.setValue(30000);
+      g.ctx.addTimer(0.5, [&] { ++fired; });
+    });
+    const auto send = [&](SDL_EventType type) {
+      go = type == at;
+      sdl3::test::sendAppEvent(type);
+    };
+    SDL_Delay(300);
+    send(SDL_EVENT_WILL_ENTER_BACKGROUND);
+    send(SDL_EVENT_DID_ENTER_BACKGROUND);
+    CHECK(fired == 0);
+    SDL_Delay(300);  // no iterate, as on a phone
+    send(SDL_EVENT_WILL_ENTER_FOREGROUND);
+    send(SDL_EVENT_DID_ENTER_FOREGROUND);
+    g.app.iterate(false);
+    REQUIRE_FALSE(go);
+    CHECK(fired == 0);  // half a second has not passed: less than 0.3 since the earliest
+    if (!before) CHECK(g.counter.displayedValue() <= 30000 / 30 + 1);
+    // What the background saw begin has had its time.
+    if (at == SDL_EVENT_DID_ENTER_BACKGROUND) CHECK(g.counter.displayedValue() >= 30000 * 3 / 5);
+    SDL_Delay(before ? 250 : 550);
+    g.app.iterate(false);
+    CHECK(fired == 1);
+    CHECK(g.counter.displayedValue() > 30000 / 30);
+  }
+}
+
+TEST_CASE("after a rest: a filter that ran an iterate, for the UI's handlers after it") {
+  Animated g;
+  double fired = 0, begun = 0;
+  g.app.window().setCloseHandler([&] {
+    begun = seconds();
+    g.ctx.addTimer(0.2, [&] { fired = seconds(); });
+  });
+  g.app.setEventFilter([&](const SDL_Event& e) {
+    if (e.type != SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
+    g.app.iterate(false);
+    SDL_Delay(300);
+    return false;
+  });
+  SDL_Event close = ofType(SDL_EVENT_WINDOW_CLOSE_REQUESTED);
+  close.window.windowID = g.window;
+  g.push(close);
+  g.app.iterate(false);
+  REQUIRE(begun > 0);
+  CHECK(fired == 0);
+  while (fired == 0 && seconds() - begun < 5) g.app.iterate(true);
+  CHECK(fired - begun >= 0.199);
+}
+
+TEST_CASE("after a rest: a lifecycle handler wakes the loop only for what it started") {
+  enum class Starts { Later, Sooner, Redraw };
+  for (const Starts starts : {Starts::Later, Starts::Sooner, Starts::Redraw}) {
+    CAPTURE(static_cast<int>(starts));
+    Game g;
+    g.app.setLifecycleHandler([&](Lifecycle) {
+      if (starts == Starts::Redraw) g.ctx.requestRedraw();
+      else g.ctx.addTimer(starts == Starts::Sooner ? 0.05 : 5, [] {});
+    });
+    const TimerId first = g.ctx.addTimer(0.3, [] {});
+    std::thread other([] {
+      SDL_RunOnMainThread([](void*) { sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND); }, nullptr, false);
+    });
+    other.join();
+    const double start = seconds();
+    g.app.iterate(true);
+    if (starts != Starts::Redraw) g.app.iterate(true);
+    CHECK((seconds() - start < 0.25) == (starts != Starts::Later));
+    g.ctx.cancelTimer(first);
+  }
+}
+
+TEST_CASE("after a rest: a lifecycle handler that started nothing leaves no time announced") {
+  Animated g;
+  int called = 0;
+  g.app.setLifecycleHandler([&](Lifecycle) { ++called; });
+  g.ctx.addTimer(5, [] {});
+  SDL_Delay(100);
+  sdl3::test::sendAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND);
+  REQUIRE(called == 1);
+  CHECK(g.ctx.timeUntilNextTimer().value() == doctest::Approx(5));
+  // Started outside a handler, it has the whole next step, as ever.
+  float between = 0;
+  g.blend.onTick([&](float dt) { return (between += dt) < 0; });
+  SDL_Delay(100);
+  g.app.iterate(false);
+  CHECK(between >= 0.1f);
+}
+
+TEST_CASE("after a rest: a still App with handlers waits as before") {
+  Game g;
+  g.app.setLifecycleHandler([](Lifecycle) {});
+  const ScopedConnection resized = g.app.window().resized.connect([](Size) {});
+  for (int i = 0; i < 3; ++i) CHECK(g.blocked(0.1) >= 0.08);
+  sdl3::test::sendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+  for (int i = 0; i < 3; ++i) CHECK(g.blocked(0.1) >= 0.08);
+}
+
+TEST_CASE("the event filter: one that ran an iterate and then threw leaves an update to come") {
+  Game g;
+  auto& hears = corner<Hears>(g);
+  hears.focus();
+  REQUIRE(SDL_HideWindow(g.sdl()));
+  SDL_SyncWindow(g.sdl());
+  g.settle();
+  hears.heard.clear();
+  g.app.setEventFilter([&](const SDL_Event& e) {
+    if (e.type != SDL_EVENT_KEY_DOWN) return false;
+    g.app.iterate(false);
+    throw std::runtime_error("filter");
+  });
+  g.push(key(g.window, SDLK_A, true));
+  CHECK_THROWS_WITH_AS(g.app.iterate(false), "filter", std::runtime_error);
+  CHECK(count(hears.heard, "key down") == 0);
+  CHECK(g.blocked(1) < 0.8);
+  CHECK(count(hears.heard, "key down") == 1);
 }

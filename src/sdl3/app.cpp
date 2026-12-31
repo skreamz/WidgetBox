@@ -256,6 +256,54 @@ bool initSdl(bool headless) {
   return SDL_Init(kAppSubsystems);
 }
 
+// SDL frees the strings of an event it handed out at the next pump, which the event filter may run. One
+// of these per drained event: an iterate inside the filter drains others.
+class EventStrings {
+public:
+  EventStrings() = default;
+  EventStrings(const EventStrings&) = delete;
+  EventStrings& operator=(const EventStrings&) = delete;
+  // Copies e's strings and points e at the copies.
+  void own(SDL_Event& e) {
+    switch (e.type) {
+      case SDL_EVENT_TEXT_INPUT: copy(e.text.text, text_); break;
+      case SDL_EVENT_TEXT_EDITING: copy(e.edit.text, text_); break;
+      case SDL_EVENT_TEXT_EDITING_CANDIDATES:
+        copyList(e.edit_candidates.candidates, e.edit_candidates.num_candidates);
+        break;
+      case SDL_EVENT_DROP_FILE:
+      case SDL_EVENT_DROP_TEXT:
+      case SDL_EVENT_DROP_BEGIN:
+      case SDL_EVENT_DROP_POSITION:
+      case SDL_EVENT_DROP_COMPLETE:
+        copy(e.drop.data, text_);
+        copy(e.drop.source, source_);
+        break;
+      case SDL_EVENT_CLIPBOARD_UPDATE: copyList(e.clipboard.mime_types, e.clipboard.num_mime_types); break;
+      default: break;
+    }
+  }
+
+private:
+  static void copy(const char*& s, std::string& own) {
+    if (!s) return;
+    own = s;
+    s = own.c_str();
+  }
+  template <class List>
+  void copyList(List& list, Sint32 count) {
+    if (!list || count <= 0) return;
+    for (Sint32 i = 0; i < count; ++i) items_.emplace_back(list[i] ? list[i] : "");
+    for (const std::string& s : items_) pointers_.push_back(s.c_str());
+    pointers_.push_back(nullptr);
+    list = pointers_.data();
+  }
+
+  std::string text_, source_;
+  std::vector<std::string> items_;
+  std::vector<const char*> pointers_;
+};
+
 }  // namespace
 
 struct App::Impl {
@@ -305,14 +353,15 @@ struct App::Impl {
   // or remove itself) without copying what it captured: no allocation, and its own state stays.
   std::shared_ptr<const std::function<void(double)>> updateHandler;
   std::shared_ptr<const std::function<bool(const SDL_Event&)>> eventFilter;
-  std::string eventText;  // the text of the event the filter is asked about (lendText)
   // Up to when the update handler has been given the time; nullopt before its first call. Moved on
   // by each background's length.
   std::optional<Uint64> updatedTo;
   bool continuous = false;
-  // An exception kept the Context from an update that was due: events were drained that no finished
-  // one has seen, or the update handler threw. The next iterate must not block as for a still UI
-  // (the wake event of a post is consumed by then, and a timer that ended the wait is still due).
+  // An update must follow before the loop waits: events were drained that no finished one has seen, or
+  // a handler was told the time (tellHandlers), and what it started may be due sooner than the wait would
+  // end. It stays when an exception kept the Context from that update: the next iterate must not block
+  // as for a still UI (the wake event of a post is consumed by then, and a timer that ended the wait is
+  // still due). So an announced update also never waits through a rest.
   bool updateOwed = false;
   MemoryTrimReport lastTrim;  // the last LowMemory's (App::lastTrim)
   // OS windows created since the last frame: the Platform's window-created handler fires before
@@ -742,6 +791,7 @@ struct App::Impl {
     if (!detail::isLiveResizeExpose(*e) || self->busy || self->inWatch) return true;
     ScopedFlag watching(self->inWatch, true);
     try {
+      self->tellHandlers();  // the windows' resize handlers run
       self->platform->syncWindows(*self->ctx);
       self->frame(true);
     } catch (...) {
@@ -807,13 +857,15 @@ struct App::Impl {
       ScopedFlag watching(inWatch, true);  // an event raised by the lifecycle handler is deferred
       applyPending();
     }
-    if (wakes) wake();
+    if (wakes || updateOwed) wake();
   }
 
   // Applies one event on the owner thread, then calls the lifecycle handler. Never throws: an exception
   // is kept for iterate (this also runs inside the watch).
   void applyLifecycle(const Raised& raised) {
     const Lifecycle l = raised.what;
+    bool told = false, redraw = false;  // the handler was called, and as it was before
+    std::optional<double> timer;
     try {
       switch (l) {
         case Lifecycle::DidEnterBackground:
@@ -848,9 +900,26 @@ struct App::Impl {
         case Lifecycle::DeviceReset: break;  // notify only
       }
       // A copy: the handler may replace itself through setLifecycleHandler.
-      if (const std::function<void(Lifecycle)> handler = lifecycleHandler) handler(l);
+      if (const std::function<void(Lifecycle)> handler = lifecycleHandler) {
+        tellTime(SDL_GetTicksNS());
+        told = true;
+        redraw = ctx->needsRedraw();
+        timer = ctx->timeUntilNextTimer();
+        handler(l);
+      }
     } catch (...) {
       keepWatchError("the lifecycle handler");
+    }
+    if (l == Lifecycle::DidEnterBackground) {
+      // The next update may be the one after the return: what was started up to here lives through that.
+      detail::UpdateHook::done(*ctx);
+    } else if (told) {
+      // The loop may be in its wait: what the handler started needs an update now, and may be due sooner
+      // than the wait would end.
+      const std::optional<double> next = ctx->timeUntilNextTimer();
+      if (detail::lifecycleWakes(l) || (ctx->needsRedraw() && !redraw) || (next && (!timer || *next < *timer)))
+        updateOwed = true;
+      else if (!updateOwed) detail::UpdateHook::done(*ctx);
     }
   }
 
@@ -909,37 +978,20 @@ struct App::Impl {
   }
 
   // The event filter's answer for a drained event: whether the UI must not see it. When the filter
-  // throws the UI gets the event, the drain goes on, and iterate rethrows after it.
-  bool keptByFilter(SDL_Event& e) {
+  // throws the UI gets the event, the drain goes on, and iterate rethrows after it. `strings` holds
+  // the event's until the UI has it.
+  bool keptByFilter(SDL_Event& e, EventStrings& strings) {
     if (!eventFilter || e.type == platform->wakeEventType()) return false;
-    lendText(e);
-    tellTime(SDL_GetTicksNS());  // each time: a poll or a filter may take long, or draw a frame
+    strings.own(e);
     const auto filter = eventFilter;
+    bool kept = false;
     try {
-      return (*filter)(e) && detail::filterMayKeep(e);
+      kept = (*filter)(e) && detail::filterMayKeep(e);
     } catch (...) {
       keepWatchError("the event filter");
-      return false;
     }
-  }
-
-  // SDL frees the text of an event it handed out at the next pump, which the filter may run: the
-  // App's own copy stays until the UI has it.
-  void lendText(SDL_Event& e) {
-    const char** text = nullptr;
-    switch (e.type) {
-      case SDL_EVENT_TEXT_INPUT: text = &e.text.text; break;
-      case SDL_EVENT_TEXT_EDITING: text = &e.edit.text; break;
-      case SDL_EVENT_DROP_FILE:
-      case SDL_EVENT_DROP_TEXT:
-      case SDL_EVENT_DROP_BEGIN:
-      case SDL_EVENT_DROP_POSITION:
-      case SDL_EVENT_DROP_COMPLETE: text = &e.drop.data; break;
-      default: return;
-    }
-    if (!*text) return;
-    eventText = *text;
-    *text = eventText.c_str();
+    tellHandlers();  // again, for the UI's handlers: the filter may have taken long, or run an iterate
+    return kept;
   }
 
   bool iterate(bool mayBlock) {
@@ -947,7 +999,14 @@ struct App::Impl {
     rethrowWatchError();
     takeOffThreadLifecycle();
     applyPending();
-    platform->syncWindows(*ctx);
+    {
+      const bool owed = updateOwed;
+      tellHandlers();  // the windows' resize handlers run
+      if (!platform->syncWindows(*ctx) && !owed) {
+        updateOwed = false;
+        detail::UpdateHook::done(*ctx);
+      }
+    }
     if (drawsContinuously()) ctx->requestRedraw();
     if (mayBlock && !quitRequested) {  // a requested quit never blocks
       const double now = nowSeconds();
@@ -975,12 +1034,13 @@ struct App::Impl {
       if (!got) break;
       // The watch applied it: only a push (tests) queues a copy, which must not apply twice.
       if (detail::lifecycleOf(e.type)) continue;
-      updateOwed = true;
+      tellHandlers();  // for each: a poll or a handler may take long, or draw a frame
+      EventStrings strings;
       if (e.type == SDL_EVENT_QUIT) {
         // On a phone the OS ends the app (the activity is finishing): no handler can keep it.
         if (isMobilePlatform()) requestQuit(0);
         else closeMain();
-      } else if (keptByFilter(e)) {
+      } else if (keptByFilter(e, strings)) {
         // From NativeLink too, which acts on settings events only: those cannot be kept.
         platform->noteKeptInput(*ctx, e);
         continue;
@@ -998,6 +1058,9 @@ struct App::Impl {
     // (WidgetBoxActivity queued it again for the new activity): no frame until the next pump,
     // which pauses the renderer until the new surface is up. Only `reattached` decides: it can
     // come without `any` (NativeLink::Polled).
+    // Changed settings and a screen reader's actions call handlers. So does frame(): an iterate inside its
+    // update handler finds updateOwed, and leaves the announcement to this one.
+    tellHandlers();
     pollNative();
     if (!std::exchange(activityRebound, false)) {
       try {
@@ -1066,6 +1129,12 @@ struct App::Impl {
     const double dt = now > lastTicks ? static_cast<double>(now - lastTicks) / 1e9 : 0;
     detail::UpdateHook::announce(*ctx, dt);
     return dt;
+  }
+
+  // The same for the handlers that run before frame(): the update must then come before the loop waits.
+  void tellHandlers() {
+    updateOwed = true;
+    tellTime(SDL_GetTicksNS());
   }
 
   // Right after Context::render(), for the frame of `now`: without a window that shows it nothing

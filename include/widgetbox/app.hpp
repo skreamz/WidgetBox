@@ -108,8 +108,9 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///      a swapchain image, or the frame failed), for up to 16 ms from that frame: vsync does not
 ///      hold such frames back. That never delays a window's first frame after it is shown, and a
 ///      headless App never waits for it. After an exception from the update handler, or one that
-///      left events not yet given to Context::update, the next iterate does not wait; when its step
-///      throws too, the one after waits up to 16 ms.
+///      left events not yet given to Context::update, and after a lifecycle handler that started
+///      something, the next iterate does not wait; when its step throws too, the one after waits up
+///      to 16 ms.
 ///   3. Drain every pending SDL event: the event filter (setEventFilter) first, then
 ///      Platform::processEvent, or Platform::noteKeptInput when the filter kept it.
 ///      SDL_EVENT_QUIT closes the main window (see below) on the desktop and calls quit(0) on
@@ -227,7 +228,9 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///     handler is called; rendering stays allowed.
 /// Then the lifecycle handler (setLifecycleHandler) runs, and for WILL_ENTER_FOREGROUND,
 /// DID_ENTER_FOREGROUND and TERMINATING the wake event is pushed, so a blocking iterate() returns
-/// to draw or quit.
+/// to draw or quit. For WILL_ENTER_BACKGROUND and LOW_MEMORY it is pushed when the handler started a
+/// timer or an animation that is due before what the App waits for, and for WILL_ENTER_BACKGROUND also
+/// when it asked for a redraw.
 /// Such an event raised while the App is busy (inside its own processEvent, update, render or
 /// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND) and
 /// waits for the GPU before the watch returns (not inside a frame, see below), pushes the wake event
