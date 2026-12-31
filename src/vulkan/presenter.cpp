@@ -1218,7 +1218,7 @@ void Presenter::releaseDevice() {
   Impl& p = *impl_;
   if (p.released || p.scenes.busy()) return;
   p.lost = true;
-  if (!p.scenes.empty()) p.idle();
+  if (!p.scenes.empty() || p.scenes.worldScreens() > 0) p.idle();
   p.scenes.loseDevice();
   p.release();
 }
@@ -1302,7 +1302,7 @@ VkExtent2D Presenter::extent(WindowId window) const {
 VkSurfaceTransformFlagBitsKHR Presenter::transform() const { return transform(impl_->info.window); }
 VkSurfaceTransformFlagBitsKHR Presenter::transform(WindowId window) const {
   const PresentedWindow* w = impl_->find(window);
-  return w && w->swapchain ? w->shape.drawn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  return w && w->swapchain && w->current ? w->shape.drawn : VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 }
 bool Presenter::hdrActive() const { return hdrActive(impl_->info.window); }
 bool Presenter::hdrActive(WindowId window) const {

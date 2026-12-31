@@ -519,7 +519,7 @@ bool Renderer::Impl::drawUnder(const detail::UnderImage& under, VkCommandBuffer 
                                VkExtent2D extent, VkSurfaceTransformFlagBitsKHR transform, std::uint32_t slotIndex) {
   detail::RendererState& s = state;
   const std::optional<detail::Turn> turn = detail::turnFor(transform);
-  if (!turn || !target.layerPipeline) return false;
+  if (!turn || !target.layerPipeline || !s.fallbackUploaded) return false;
   detail::Slot& slot = s.slots[slotIndex];
   const float w = static_cast<float>(under.extent.width), h = static_cast<float>(under.extent.height);
   const Vertex quad[4]{{{0, 0}, {0, 0}, 0xffffffffu},

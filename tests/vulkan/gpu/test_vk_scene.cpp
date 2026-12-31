@@ -707,6 +707,13 @@ WB_VK_SCENE_CASE("vk scene: a still world screen is drawn once") {
         CHECK_FALSE(h.hasWorld(t.id));
         CHECK(PresenterAccess::worldScreens(*h.presenter) == 0);
     }
+    SUBCASE("a device given up right after a frame that drew it") {
+        t.fill->color = {1, 2, 3, 255};
+        CHECK(h.frame() == Status::Presented);
+        h.recover();
+        CHECK(h.frame() == Status::Presented);
+        CHECK(h.world(t.id).at(39, 29) == Px{1, 2, 3, 255});
+    }
     SUBCASE("removed, the texture goes, and set again it comes back") {
         h.presenter->removeWorldScreen(t.id);
         CHECK_FALSE(h.hasWorld(t.id));
@@ -878,6 +885,25 @@ WB_VK_SCENE_CASE("vk scene: the scene follows the window's size, and is drawn 1:
     CHECK(log == std::vector<std::string>{"prepare 128x96", "record 128x96", "prepare 100x80", "record 100x80",
                                           "prepare 100x80", "record 100x80", "prepare 160x120", "record 160x120",
                                           "prepare 160x120", "record 160x120"});
+}
+
+WB_VK_SCENE_CASE("vk scene: no scene is drawn without the texture its pipeline needs") {
+    // As after a frame in which the white texture could not be uploaded (no staging memory).
+    Host h(setup);
+    auto& state = RendererAccess::state(*h.renderer);
+    const wb::Color color{70, 80, 90, 255};
+    const Scene plain = h.plain(color);
+    bool lacks = false;
+    h.presenter->setScene(h.main->id(), {.record = [&](const SceneFrame& f) {
+        plain.record(f);
+        if (lacks) state.fallbackUploaded = false;
+    }});
+    CHECK(h.shot().at(60, 60) == px(color));
+    lacks = true;
+    CHECK(h.frame() == Status::Failed);
+    CHECK(h.read(h.main->id()).at(60, 60) == Px{0, 0, 0, 255});
+    lacks = false;
+    CHECK(h.shot().at(60, 60) == px(color));
 }
 
 WB_VK_SCENE_CASE("vk scene: the scene under a turned window") {
@@ -1532,7 +1558,6 @@ WB_VK_SCENE_CASE("vk scene: a world screen's pipelines that cannot be made are n
         again = true;
     }
     SUBCASE("again on a new device") {
-        h.dev.waitIdle();  // without a scene releaseDevice does not
         h.recover();
         again = true;
     }

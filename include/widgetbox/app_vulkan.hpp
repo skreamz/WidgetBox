@@ -75,7 +75,9 @@ struct Unavailable : std::runtime_error {
 /// other windows keep their speed. SDL's log gets one warning when a window starts to fail: a frame
 /// that Vulkan refused, or a swapchain or surface that stays away for three frames. The next one comes
 /// only after the window got 300 frames in a row, or was well for 10 seconds (a still UI draws none).
-/// A window that only lacks an image is not logged.
+/// A window that only lacks an image is not logged. A frame that a scene's `prepare` threw out of reached
+/// no window, so the App asks for the next one after it too. (On SDL's renderer it does not: see
+/// sdl3::Scene.)
 ///
 /// On phones the App waits for the GPU before it lets the system have the background. On Android it
 /// also lets go of every window's swapchain and surface there, and makes new ones on the way back, or

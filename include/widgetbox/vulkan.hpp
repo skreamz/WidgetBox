@@ -124,7 +124,8 @@ struct DrawTarget {
     /// ROTATE_90 and ROTATE_270 the window's pixel size with width and height swapped. IDENTITY,
     /// ROTATE_90, ROTATE_180 or ROTATE_270; draw returns false and records nothing for any other.
     /// Only the drawing turns: the window, its input, its effects, PrepareInfo's scene images and a
-    /// custom shader's wbPos stay in upright window pixels.
+    /// custom shader's wbPos stay in upright window pixels. The edges of distance-field glyphs may
+    /// differ slightly from the upright picture's.
     VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 };
 
@@ -800,7 +801,7 @@ class Presenter {
     /// semaphores, render passes) without waiting for the GPU, retires the renderer targets
     /// declared with its render passes, and leaves it lost (present returns DeviceLost).
     /// Idempotent. The first call of the standalone recovery (decisions "Device loss"). With a
-    /// scene it does wait, and calls Scene::deviceLost before it destroys anything.
+    /// scene or a world screen it does wait, and calls Scene::deviceLost before it destroys anything.
     void releaseDevice();
     /// After Renderer::recreate: makes its objects on `device` (its current VkDevice) again,
     /// rebuilds its targets under their ids and creates each window's swapchain on its surface.
@@ -852,6 +853,7 @@ class Presenter {
     VkColorSpaceKHR colorSpace(WindowId window) const;
     /// The swapchain images' own size. On a display turned a quarter (preRotate) that is the
     /// window's pixel size with width and height exchanged: take the window's size from the window.
+    /// While there is no swapchain it keeps its last value: check target().
     VkExtent2D extent() const;
     /// The size of the window's swapchain images, turned as extent() says.
     VkExtent2D extent(WindowId window) const;

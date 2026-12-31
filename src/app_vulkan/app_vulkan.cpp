@@ -327,6 +327,9 @@ bool VulkanAppRenderer::recreate() {
   if (presenting_ || rendering_) return false;
   const Inside inside(presenting_);  // Scene::deviceLost may run the App's loop
   gone_ = true;
+  // After failed frames alone the device is not lost, and may still have some of them; a lost one says so
+  // at once.
+  static_cast<void>(device_->waitIdle());
   presenter_->releaseDevice();
   renderer_->releaseDevice();
   // No swapchain on a surface whose native window went: it would fail, and the device with it.

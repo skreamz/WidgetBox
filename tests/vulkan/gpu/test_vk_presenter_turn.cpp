@@ -136,14 +136,14 @@ struct TurnedWindows {
             window);
     }
 
-    // One frame that shows both windows.
-    void present() {
+    // One frame that shows both windows, or in which the first one fails.
+    void present(Status first = Status::Presented) {
         const wb::Size size{static_cast<float>(kSize.width), static_cast<float>(kSize.height)};
         const std::array<wb::FrameOutput, 2> outputs{{{kFirst, size, 1, &list1}, {kSecond, size, 1, &list2}}};
         renderer->render(outputs);
         Frame f = renderer->takeFrame();
-        CHECK(presenter->present(f) == Status::Presented);
-        CHECK(presenter->status(kFirst) == Status::Presented);
+        CHECK(presenter->present(f) == first);
+        CHECK(presenter->status(kFirst) == first);
         CHECK(presenter->status(kSecond) == Status::Presented);
     }
 
@@ -299,6 +299,15 @@ TEST_CASE("a turned swapchain: transform() is IDENTITY without one, and right wi
     REQUIRE(p.setSurface(kFirst, f.surface1.surface));
     f.present();
     CHECK(turnOf(p) == static_cast<int>(k270));
+    // Nor has one whose new swapchain gave no images, as target() says.
+    PresenterAccess::injectImagesFailure(p, 1, kFirst);
+    f.turn({kSize, k90});
+    f.present(Status::Failed);
+    CHECK_FALSE(p.target().has_value());
+    CHECK(turnOf(p) == static_cast<int>(kIdentity));
+    f.present();
+    CHECK(p.target().has_value());
+    CHECK(turnOf(p) == static_cast<int>(k90));
     // Nor has a window that is gone, or one without a size.
     p.removeWindow(kSecond);
     CHECK(turnOf(p, kSecond) == static_cast<int>(kIdentity));

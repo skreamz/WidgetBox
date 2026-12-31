@@ -789,6 +789,29 @@ TEST_CASE("failed frames") {
     CHECK(g.presenter->status(tool) == Status::Presented);
     static_cast<void>(old);  // a driver may give the new device the old handle
   }
+  SUBCASE("three in a row make the device again, also when their work was submitted") {
+    // The device is not lost, and still has the last of them.
+    bool scenes = false;
+    SUBCASE("without a scene") {}
+    SUBCASE("with a scene in each window") { scenes = true; }
+    int resets = 0, scenesLost = 0;
+    g.app.setLifecycleHandler([&](wb::Lifecycle l) { resets += l == wb::Lifecycle::DeviceReset; });
+    if (scenes)
+      for (const WindowId w : {g.main, tool})
+        g.presenter->setScene(w, {.record = [](const SceneFrame&) {}, .deviceLost = [&] { ++scenesLost; }});
+    g.step();
+    for (int round = 1; round <= 3; ++round) {
+      CAPTURE(round);
+      for (const WindowId w : {g.main, tool}) PresenterAccess::injectPresentOutOfMemory(*g.presenter, 3, w);
+      g.step(3);
+      CHECK(resets == round);
+      CHECK(scenesLost == (scenes ? 2 * round : 0));
+      g.step(2);
+      CHECK(g.presenter->status(g.main) == Status::Presented);
+      CHECK(g.presenter->status(tool) == Status::Presented);
+      CHECK(g.inner().failures() == 0);
+    }
+  }
 }
 
 TEST_CASE("a lost device is made again at once") {
