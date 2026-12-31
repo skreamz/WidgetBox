@@ -76,7 +76,8 @@ app.setEventFilter([&](const SDL_Event& e) {
   limit. It draws nothing, and the loop sleeps, while no window is visible or the app is suspended.
 - **`setUpdateHandler`** runs before every `Context::update`, also in a step that draws nothing and
   while the user drags a window's edge. `dt` is real seconds, 0 at first. Time in the background of a
-  phone is left out, but time spent minimised is not: **clamp `dt`**.
+  phone is left out, but time spent minimised is not: **clamp `dt`**. An animation it starts plays from
+  its beginning, however long the app rested before ([animation guide](animation.md), section 3).
 - **`setEventFilter`** sees each SDL event first. It can keep presses, motion, the wheel and text. It
   can't keep releases, so that nothing in the UI stays pressed, nor window events. A kept key still types
   its text unless `SDL_EVENT_TEXT_INPUT` is kept too. Stick and trigger values below 0.35 always reach

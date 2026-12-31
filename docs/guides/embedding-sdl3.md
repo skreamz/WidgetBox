@@ -43,7 +43,7 @@ A window attached with `attachWindow` gets no theme background by default (`Wind
 
 1. Drain SDL events: `platform.processEvent(ctx, e)` for each one. Handle `SDL_EVENT_QUIT` yourself.
 2. `platform.syncWindows(ctx)` (pixel size and display scale of every mapped window).
-3. `ctx.update(dtSeconds)`: input routing, posted jobs, timers, styles, layout.
+3. `ctx.update(dtSeconds)`: input routing, posted jobs, timers, styles, layout. Pass the real time since the last call, also after your loop slept: what an event of this update starts plays from its beginning all the same. Something you start yourself between two updates gets the whole `dt` ([animation guide](animation.md), section 3).
 4. `ctx.prepareFrame()`: paints every window now.
 5. `cmd = SDL_AcquireGPUCommandBuffer(device)`.
 6. The host's own passes (its scene, its render-to-texture work).
