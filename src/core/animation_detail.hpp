@@ -223,17 +223,20 @@ struct WidgetVisual {
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).
     double tickSleep = 0, tickSlept = 0;
-    // The last step (or startTicking) found the widget undrawn with Widget::ticksWhenHidden() false:
-    // it kept nobody awake since, so the app may have rested.
-    bool tickUnseen = false;
-    // Widget::takeUnseenRest: the animation seconds of the next tick's dt given out ahead of it.
-    // While that tick runs, tickDue is the share of its dt that is left (Widget::dueOf), else 1.
+    // Of tickSlept, what Widget::takeRest gave out ahead of the next tick.
     double tickTaken = 0;
-    double tickDue = 1;
+    // The rounds (AnimatorCore::round) in which the widget began to tick, and in which takeRest gave
+    // out the round's rest.
+    std::uint64_t tickBegun = 0, restTaken = 0;
+    // While Widget::tick runs (tickDt, else 0): the shares of its dt that belong to an animation begun
+    // in this round, and that no takeRest gave out (Widget::dueOf, which sets tickGiven).
+    double tickDt = 0, tickFresh = 1, tickDue = 1;
+    bool tickGiven = false;
     // Widget::onTick: the handler (shared, so the base tick keeps it alive while it runs, even
     // if it replaces or removes itself), and whether it waits for a window to start ticking.
     std::shared_ptr<std::function<bool(float)>> tickFn;
     bool tickFnPending = false;
+    std::uint64_t tickFnSet = 0;  // the round in which it was set
     // Triggers (Style::triggers): how many running instances a trigger started on this widget
     // (theme restarts look for them), and whether a style snap asked to restart them.
     std::uint32_t triggerInstances = 0;
@@ -328,6 +331,9 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
         // keeps the app awake. Stays frozen when reduced motion turns off.
         bool frozen = false;
         bool relayoutQueued = false;  // in AnimatorCore::relayouts
+        // The round in which it started, or in which catchUp gave it the round's rest: of that
+        // round's step it gets one frame.
+        std::uint64_t restOver = 0;
         // The widget whose style trigger started it (theme restarts); null for code starts and
         // once that widget is destroyed.
         Widget* trigger = nullptr;
@@ -375,17 +381,38 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     std::vector<AnimOwner> relayouts;
     std::size_t tickHoles = 0;   // null entries in ticks
     float timeScale = 1;
-    // From the start of Context::update to its step: the seconds the update takes, which no tick has
-    // had yet (Widget::takeUnseenRest). 0 otherwise.
-    double owed = 0;
-    // Of these, what an app that draws all the time has in one frame: not a rest.
+    // What begins in an update has not lived through the time before it. Of the update's dt it gets one
+    // frame at most (real seconds); the rest of the dt is for what was running, which gets it ahead
+    // of the step when it changes course (Widget::takeRest, catchUp).
     static constexpr double kFrameSeconds = 1.0 / 60;
+    // The number of the update under way or announced, else of the last one.
+    std::uint64_t round = 1;
+    // From the start of a round to the end of its step's ticks: the update's dt. 0 otherwise.
+    double owed = 0;
+    // An update that has not started, whose time has passed already (UpdateHook, wb::App): its dt.
+    std::optional<double> ahead;
+    // While the step ticks: the widgets below this index have ticked. 0 otherwise.
+    std::size_t tickNext = 0;
+    double rest() const { return owed > kFrameSeconds ? owed - kFrameSeconds : 0; }
+    void beginRound(double dt) {
+        if (!ahead) ++round;
+        owed = dt > 0 && dt <= std::numeric_limits<double>::max() ? dt : 0;
+    }
+    void endRound() { owed = ahead.value_or(0); }
+    // Context::time() as it will be when what starts now begins: ahead of an announced update, one
+    // frame before its end.
+    double beginTime() const;
     bool stepping = false;       // ticks and the advance loop run (starts are fresh)
     bool startingExit = false;   // startTrigger is starting an exit (it always reverts)
     Animator::Stats stats{};
 
     // Context::update's animation step (inside its own DispatchGuard).
     void step(double dt);
+    // Gives a running instance `seconds` more: its values, and its end. Sets `animating` when
+    // something drawn changed.
+    void advance(std::uint32_t slot, double seconds, bool& animating);
+    // Before another animation takes a property from the instance o: gives it the rest of the round.
+    void catchUp(const AnimOwner& o);
     // Whether an instance is still to be reduced (Context::reducedMotion()): running, not
     // essential, frozen or paused.
     bool reducible(const Instance& in) const;

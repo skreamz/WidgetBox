@@ -1183,6 +1183,9 @@ protected:
     /// animations and throw (the exception propagates from update()).
     /// Calling it again while sleeping (see sleepTicking) wakes the widget: its next tick runs in
     /// the next update, its dt covering the time slept.
+    /// Started inside an update, before its animation step, the first tick runs in that update with
+    /// at most 1/60 s (times effectiveTimeScale()) of its dt: the wait before it was not this
+    /// animation's. A widget that ticks already gets the whole dt, also when it begins something new.
     void startTicking();
     /// One animation step for a widget that startTicking started: `dt` is in seconds, already
     /// scaled by effectiveTimeScale(). Return true to keep ticking. The base runs the onTick
@@ -1587,12 +1590,13 @@ private:
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
-    friend class ValueBar;               // the next four: invalidateDrawnPaint, takeUnseenRest and dueOf
+    friend class ValueBar;               // the next four: invalidateDrawnPaint, takeRest and dueOf
     friend class Counter;
     friend class Crosshair;
-    friend class Switch;                 // and setStateFlagUndrawn
-    friend class ScrollArea;             // hasTickHandler
+    friend class Switch;                 // and setStateFlagUndrawn, beginTime
+    friend class ScrollArea;             // hasTickHandler, takeRest and dueOf
     friend class ProgressBar;            // drawn
+    friend class TransientLayer;         // takeRest and dueOf
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
@@ -1633,16 +1637,19 @@ private:
     void setStateFlagUndrawn(WidgetState flag, bool on);
     /// Whether an onTick handler is set.
     bool hasTickHandler() const;
-    /// For a ticking widget whose ticksWhenHidden() is false and that was not drawn at the last step:
-    /// the animation seconds of the running update that came before its events (the app rested), less
-    /// one frame. A widget whose animation changes course applies them to it first, and its own tick
-    /// then uses dueOf(dt). 0 otherwise: taken already, between updates, and for a widget that began
-    /// to tick in this update.
-    float takeUnseenRest();
-    /// For the tick of a class that calls takeUnseenRest: dt without the part taken before this tick.
+    /// For a ticking widget whose animation changes course: the animation seconds that its next tick
+    /// would give the old course, to be applied to it first. They are the time it slept (it wakes) and
+    /// what the running update's dt has beyond one frame; the new course gets that frame. Its own
+    /// tick then uses dueOf(dt). 0 when there is nothing: taken already, its tick has run, or it
+    /// began to tick in this update.
+    float takeRest();
+    /// For the tick of a class that calls takeRest: dt without the part taken before this tick.
     /// Only that class leaves it out: a subclass's tick is given all of the time. It is a share of
     /// dt, so an override may pass on the dt in parts, or scaled. Outside a tick: dt itself.
-    float dueOf(float dt) const;
+    float dueOf(float dt);
+    /// Context::time() for an animation that starts now and is timed by it. The time() of the coming
+    /// update less one frame while wb::App's handlers run ahead of that update.
+    double beginTime() const;
     /// Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
     /// Queues this subtree's appear triggers for the next appear phase (Context::update).
@@ -1739,6 +1746,11 @@ private:
     /// `th` must be theme(). `frozen`: its subtree's time scale is 0, so a running transition
     /// holds (no advance, no redraw) unless reduced motion snaps it.
     bool updateStyle(float dt, const Theme& th, bool frozen = false);
+    /// Gives a running transition `dt` seconds more, or its end (`snap`). Returns whether a value that
+    /// layouts read changed.
+    bool advanceStyle(float dt, bool snap);
+    /// Remembers the update in which something changed that styleState() reads.
+    void noteStateChange();
     /// `inherited` is the parent's theme() (null: look it up). `scale` is the parent's
     /// subtreeTimeScale(): each widget's dt is dt * its own subtree scale.
     static bool updateStyleTree(Widget& w, float dt, const Theme* inherited = nullptr, float scale = 1.f);
@@ -1771,6 +1783,7 @@ private:
     std::optional<bool> focusableOverride_;                  ///< setFocusable
     std::optional<PlatformBackend::Cursor> cursorOverride_;  ///< setCursor
     WidgetStates state_{};  ///< Disabled is derived, never stored
+    std::uint64_t stateChangedIn_ = 0;  ///< noteStateChange: AnimatorCore::round
     WidgetStates inheritedStates_{};  ///< setInheritedStates
     /// The state the style resolves in: state(), plus the parent's inheritedStates_ bits.
     WidgetStates styleState() const;
@@ -1894,6 +1907,7 @@ private:
         /// A theme transition's duration (Context::setTheme(t, seconds)), which replaces the
         /// tracks' own transitionSeconds and ease (OutCubic) while it runs; 0: none.
         float themeSeconds = 0;
+        std::uint64_t begunIn = 0;      ///< the update (AnimatorCore::round) a theme transition began in
     };
     mutable StyleState style_;
 

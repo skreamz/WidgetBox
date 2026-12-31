@@ -66,6 +66,7 @@ struct ScrollMotionHook;
 class GestureArena;
 struct FollowedThemeHook;
 struct ThemeReloadHook;
+struct UpdateHook;
 }
 
 /// A timer's handle (Context::addTimer). Invalid names no timer.
@@ -1345,6 +1346,10 @@ public:
     /// if it still is (see Popup), so a hook that brings the anchor back keeps its popup open.
     /// A throwing hook (or resized handler) propagates and round 2 does not run; the hooks and
     /// resized signals after it run in the next update.
+    /// An animation that begins in an update (from an event, a job, a timer or a tick) gets at most one
+    /// frame, 1/60 s, of that update's dt: a host may sleep and pass the whole wait, and what the
+    /// next event starts still plays from its beginning. What was running gets all of it. So does what
+    /// was started between two updates, since nothing says when in that time it began.
     /// Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 
@@ -2064,6 +2069,7 @@ private:
     friend struct detail::ScrollMotionHook;
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
+    friend struct detail::UpdateHook;         // wb::App announces the time of the coming update
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue
@@ -2088,6 +2094,8 @@ private:
     bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
     void layoutWindows();
     void updateStyles(float dt);
+    /// detail::UpdateHook: `dt` seconds have passed that the next update brings; nullopt: it is over.
+    void announceUpdate(std::optional<double> dt);
     /// Queues w and sets its pendingRemoval_ flag; flushDeferred clears the flag as it takes w.
     void deferRemove(Widget& w);
     void forget(Widget& w);  ///< widget is being destroyed
@@ -2520,6 +2528,13 @@ struct FollowedThemeHook {
 // called when they re-resolve; the signal is owed even when none does (Context::themeChanged).
 struct ThemeReloadHook {
     static void reloaded(Context& c) { c.themeSignalPending_ = true; }
+};
+// Internal (wb::App): before handlers that run ahead of update(), says how much time has passed that
+// the coming update(dt) will bring. An animation they start or change then counts as one of that update.
+// Said again, the later time holds. It lasts until done(), after that update.
+struct UpdateHook {
+    static void announce(Context& c, double dt) { c.announceUpdate(dt); }
+    static void done(Context& c) { c.announceUpdate(std::nullopt); }
 };
 }  // namespace detail
 

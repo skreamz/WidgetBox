@@ -210,7 +210,8 @@ private:
 /// onFinish callbacks of the instances that ended, in end order, inside a DispatchGuard. A
 /// throwing callback propagates from update() and the remaining callbacks run in the next update.
 /// Callbacks may start, stop and destroy anything; instances started from a callback, a tick or a
-/// setter advance from the next update.
+/// setter advance from the next update. One started earlier in the update (by an event, a job or a
+/// timer) advances in it, by at most 1/60 s of its dt (times the scales).
 ///
 /// The newest instance wins a property: starting an animation takes each (widget, property) it
 /// animates from the instance that drove it, which drops that track (and passes on the
@@ -252,7 +253,9 @@ public:
         bool essential = false;
     };
 
-    /// Starts `animation` on `target`, applying every track's first value at once. A target in no
+    /// Starts `animation` on `target`, applying every track's first value at once. In an update that
+    /// took long, one that already drives a property of it first moves on to where it is by now.
+    /// A target in no
     /// window of this Context (or being destroyed), or a null animation, gives an inert handle.
     /// An animation with nothing to animate (no track with keys, other than Custom tracks whose
     /// host property the target lacks and ShaderParam tracks whose index is not "0" to "15", or a

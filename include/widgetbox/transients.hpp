@@ -131,6 +131,8 @@ protected:
 private:
     friend struct TestAccess;
 
+    /// Every entry `dt` seconds older, the expired ones dropped. Returns whether one is left.
+    bool age(float dt);
     /// Where an entry is drawn (paintContent, and tests through TestAccess).
     struct Placement {
         Vec2 centre{};

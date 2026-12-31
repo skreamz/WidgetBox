@@ -123,6 +123,7 @@ bool TransientLayer::shownChain() const {
 }
 
 TransientLayer::Entry& TransientLayer::push(Vec2 origin, std::uint16_t kind) {
+    if (const float rest = takeRest(); rest > 0) age(rest);  // before now: not the new entry's
     const std::size_t cap = entries_.size();
     std::size_t idx;
     if (count_ < cap) {
@@ -299,6 +300,10 @@ bool TransientLayer::tick(float dt) {
         paused_ = true;
         return false;
     }
+    return age(dueOf(dt));
+}
+
+bool TransientLayer::age(float dt) {
     // Ages every entry and drops the expired ones, keeping the ring contiguous and in order.
     const std::size_t cap = entries_.size();
     std::size_t kept = 0;

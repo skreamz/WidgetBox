@@ -767,16 +767,16 @@ TEST_CASE("hidden ticks: a rest counts from a change made between updates, and i
     CHECK_THROWS(f.inUpdate(0.5, [] { throw std::runtime_error("a handler"); }));
     c.setValue(2000);
     CHECK(c.displayedValue() == 0);
-    // Drawn, a change starts where the last frame left it, as ever.
+    // Drawn, it is the same.
     c.setValueImmediate(0);
     f.menu.setVisible(true);
     f.ctx.update(0);
     f.inUpdate(0, [&] { c.setValue(1000); });
     f.inUpdate(0.2, [&] {
         c.setValue(2000);
-        CHECK(c.displayedValue() == 0);
+        CHECK(c.displayedValue() == 183);
     });
-    CHECK(c.displayedValue() == 400);
+    CHECK(c.displayedValue() == 213);  // one frame on
 }
 
 TEST_CASE("hidden ticks: a value changed several times while hidden, with rests between, ends right") {

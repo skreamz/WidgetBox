@@ -594,6 +594,8 @@ private:
     /// Starts a refresh (refreshing, the room opening to its hold). No user code: the caller
     /// emits refreshRequested afterwards.
     void startRefresh();
+    /// Turns the refresh spinner by `dt` seconds. Returns whether it turns.
+    bool turnSpinner(float dt);
     /// The room jumps to pullTarget() (no spring).
     void settlePull();
     /// Paints part "refresh" in the room, when it is open.

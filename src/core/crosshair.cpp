@@ -75,7 +75,7 @@ Crosshair& Crosshair::setSpread(float spread) {
     if (!context()) {
         spread_.snap(v);
     } else {
-        if (const float rest = takeUnseenRest(); rest > 0) Crosshair::tick(rest);  // hidden while the app rested
+        if (const float rest = takeRest(); rest > 0) advance(rest);  // the app rested
         spread_.retarget(v, kSpreadSeconds);
         startTicking();
     }
@@ -93,7 +93,7 @@ Crosshair& Crosshair::setSpreadImmediate(float spread) {
 
 void Crosshair::hitMarker() {
     if (!context()) return;
-    if (const float rest = takeUnseenRest(); rest > 0) Crosshair::tick(rest);
+    if (const float rest = takeRest(); rest > 0) advance(rest);
     hitLeft_ = kHitMarkerSeconds;
     startTicking();
     invalidateDrawnPaint();
@@ -106,8 +106,9 @@ Size Crosshair::measure(Size) {
 
 std::span<const std::string_view> Crosshair::styleParts() const { return kCrosshairParts; }
 
-bool Crosshair::tick(float dt) {
-    dt = dueOf(dt);
+bool Crosshair::tick(float dt) { return advance(dueOf(dt)); }
+
+bool Crosshair::advance(float dt) {
     const bool moving = spread_.advance(dt);
     if (hitLeft_ > 0 && std::isfinite(dt) && dt > 0) hitLeft_ = std::max(0.f, hitLeft_ - dt);
     return moving || hitLeft_ > 0;

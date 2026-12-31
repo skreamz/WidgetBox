@@ -654,17 +654,15 @@ void Context::update(double dtSeconds) {
         Context& c;
         ~Reset() {
             c.draining_ = false;
-            c.animator_.core().owed = 0;
+            c.animator_.core().endRound();
             // A render() in this update may have taken the request that the rest of it needs.
             if (c.updateUnfinished_) c.requestRedraw();
         }
     } reset{*this};
     draining_ = true;
     updateUnfinished_ = true;  // stays so when an exception leaves this function
-    if (std::isfinite(dtSeconds) && dtSeconds > 0) {
-        time_ += dtSeconds;
-        animator_.core().owed = dtSeconds;
-    }
+    if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
+    animator_.core().beginRound(dtSeconds);
     routeEvents();
     checkCaptureTimeout();
     {
@@ -775,6 +773,18 @@ void Context::update(double dtSeconds) {
     // A bridge or reader turned off during the bridge's call frees the tree now.
     if (accessTree_ && !(accessBridge_ && screenReaderActive_)) syncAccessibilityTree();
     updateUnfinished_ = false;
+}
+
+void Context::announceUpdate(std::optional<double> dt) {
+    if (tearingDown_ || draining_) return;
+    detail::AnimatorCore& core = animator_.core();
+    if (dt) {
+        core.beginRound(*dt);
+        core.ahead = core.owed;
+    } else {
+        core.ahead.reset();
+        core.endRound();
+    }
 }
 
 void Context::updateStyles(float dt) {

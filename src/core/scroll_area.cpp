@@ -166,6 +166,7 @@ bool ScrollArea::animateTo(Vec2 target, ScrollAnimation anim) {
     anim_.reset();
     if (clampOffset(to) == offset_) return false;
     anim_ = Anim{offset_, to, anim.seconds, 0.f, anim.ease};
+    turnSpinner(takeRest());  // turning already: the time before now is not the new scroll's
     startTicking();  // the next update's animation step takes the first frame
     return true;
 }
@@ -180,14 +181,17 @@ bool ScrollArea::userAnimate(Vec2 target) {
 
 bool ScrollArea::ticksWhenHidden() const { return anim_.has_value() || hasTickHandler(); }
 
+// The refresh spinner turns while its room shows (one turn a second), not under reduced motion.
+bool ScrollArea::turnSpinner(float dt) {
+    const Context* c = context();
+    if (!refreshing_ || !(pull_ > 0) || !c || c->reducedMotion()) return false;
+    if (std::isfinite(dt) && dt > 0) spin_ = std::fmod(spin_ + dt, 1.f);
+    return true;
+}
+
 bool ScrollArea::tick(float dt) {
-    // The refresh spinner turns while its room shows (one turn a second), not under reduced
-    // motion.
-    auto spinning = [this] {
-        const Context* c = context();
-        return refreshing_ && pull_ > 0 && c && !c->reducedMotion();
-    };
-    if (spinning() && std::isfinite(dt) && dt > 0) spin_ = std::fmod(spin_ + dt, 1.f);
+    const float due = dueOf(dt);
+    turnSpinner(due);
     if (anim_) {
         Anim& a = *anim_;
         const Vec2 to = clampOffset(a.to);  // against the content as it is now
@@ -195,7 +199,7 @@ bool ScrollArea::tick(float dt) {
         // Hidden, or reduced motion turned on meanwhile: it lands at once.
         bool done = !c || c->reducedMotion() || !visibleInWindow(*this);
         if (!done) {
-            if (std::isfinite(dt) && dt > 0) a.elapsed += dt;
+            if (std::isfinite(due) && due > 0) a.elapsed += due;
             done = !(a.elapsed < a.seconds);
         }
         if (done) {
@@ -208,7 +212,7 @@ bool ScrollArea::tick(float dt) {
         }
     }
     const bool more = Widget::tick(dt);  // the onTick handler (it may start another scrollTo)
-    return anim_.has_value() || spinning() || more;
+    return anim_.has_value() || turnSpinner(0) || more;
 }
 
 void ScrollArea::stopFling() {

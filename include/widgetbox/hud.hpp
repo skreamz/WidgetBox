@@ -245,6 +245,8 @@ protected:
     void stringsChanged() override;
 
 private:
+    /// The count, `dt` seconds on. Returns whether it still runs.
+    bool advance(float dt);
     /// Takes the region's separators, where the app set none, and writes the text again when they
     /// changed.
     void followRegion();

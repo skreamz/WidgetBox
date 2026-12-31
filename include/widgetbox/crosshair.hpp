@@ -76,6 +76,9 @@ protected:
     bool ticksWhenHidden() const override { return false; }
 
 private:
+    /// The spread and the marker, `dt` seconds on. Returns whether one still runs.
+    bool advance(float dt);
+
     Shape shape_ = Shape::Cross;
     float arm_ = 8, thickness_ = 2, gap_ = 4, maxGap_ = 16;
     float target_ = 0;

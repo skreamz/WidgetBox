@@ -494,6 +494,7 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
     in.state = State::Running;
     in.paused = false;
     in.fresh = stepping;
+    in.restOver = round;
     in.orphaned = false;
     in.end = AnimationEnd::Completed;
     in.elapsed = 0;
@@ -535,15 +536,18 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         Run run{.track = track, .target = static_cast<std::uint16_t>(index), .property = p, .offset = offset};
         run.ofSize = (p == AnimProperty::TranslateX || p == AnimProperty::TranslateY) &&
                      std::any_of(tr.keys.begin(), tr.keys.end(), [](const AnimationKey& k) { return k.ofSize; });
-        if (p == AnimProperty::ShaderParam) {
-            const std::optional<std::uint32_t> i = shaderParamIndex(tr.custom);
-            if (!i) return;  // not "0" to "15": the track is dropped
+        if (p == AnimProperty::ShaderParam || p == AnimProperty::Custom) {
+            const std::optional<std::uint32_t> i =
+                p == AnimProperty::Custom ? findHostProperty(w, tr.custom) : shaderParamIndex(tr.custom);
+            if (!i) return;  // no such property, or not "0" to "15": the track is dropped
             run.custom = *i;
-            run.before = read(w, p, run.custom);
-        } else if (p == AnimProperty::Custom) {
-            const std::optional<std::uint32_t> i = findHostProperty(w, tr.custom);
-            if (!i) return;  // the target has no such property: the track is dropped
-            run.custom = *i;
+        }
+        // It starts from where the one that drives the property is by now (setters: user code).
+        if (rest() > 0) {
+            if (const AnimOwner* o = ownerOf(w, run); o && !sameOwner(*o, slot, in.generation)) catchUp(*o);
+            if (!alive() || !in.targets[index]) return;
+        }
+        if (p == AnimProperty::Custom) {
             // The getter is user code: called only when a key or a revert needs the value.
             const bool needed = a.fill == AnimFill::Revert || startingExit ||
                                 std::any_of(tr.keys.begin(), tr.keys.end(), [](const AnimationKey& k) { return k.fromCurrent; });
@@ -555,7 +559,7 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
         } else if (isColor(p)) {
             run.beforeColor = readColor(w, p);
         } else {
-            run.before = read(w, p, 0);
+            run.before = read(w, p, run.custom);
         }
         run.base = run.before;
         run.baseColor = run.beforeColor;
@@ -649,22 +653,56 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
     return handle;
 }
 
+double AnimatorCore::beginTime() const { return ctx.time() + (ahead && !ctx.draining_ ? rest() : 0); }
+
+void AnimatorCore::advance(std::uint32_t slot, double seconds, bool& animating) {
+    Instance& in = *slots[slot];
+    in.elapsed += seconds;
+    if (in.elapsed >= in.delay) {  // delayed instances hold their first values
+        if (!evaluate(slot, false)) return;
+        // Only what is drawn needs a redraw: an instance on hidden widgets (or under a
+        // transform that draws nothing) advances quietly.
+        if (!animating && drawsAny(in)) animating = true;
+    }
+    // An exit ends by kMaxExitSeconds of animation time (an endless one included).
+    if (in.state == State::Running &&
+        (in.elapsed >= total(in) || (in.exit && in.elapsed >= static_cast<double>(Animator::kMaxExitSeconds))))
+        end(slot, AnimationEnd::Completed, in.animation->fill == AnimFill::Revert);
+}
+
+void AnimatorCore::catchUp(const AnimOwner& o) {
+    const std::uint32_t slot = o.slot;
+    Instance* in = o.generation != 0 ? find(slot, o.generation) : nullptr;
+    if (!in || in->restOver == round || in->paused || in->frozen) return;
+    const double seconds = std::min(rest() * static_cast<double>(timeScale) * ownerScale(*in), kMaxStepSeconds);
+    if (!(seconds > 0)) return;
+    in->restOver = round;
+    bool animating = false;
+    advance(slot, seconds, animating);
+    if (animating) ctx.requestRedraw();
+}
+
 void AnimatorCore::step(double dt) {
     ++stats.updates;
-    owed = 0;  // the ticks get it now
     // Animation time: dt * timeScale, times each widget's subtree scale (Widget::setTimeScale)
     // for its ticks and for the instances that belong to it.
     const double real = cleanTime(dt) * static_cast<double>(timeScale);
     const double scaled = std::min(real, AnimatorCore::kMaxStepSeconds);
     auto scaledBy = [real](double subtree) { return std::min(real * subtree, AnimatorCore::kMaxStepSeconds); };
+    // The same for what began in this round.
+    const double frame = std::min(cleanTime(dt), kFrameSeconds) * static_cast<double>(timeScale);
+    auto frameBy = [frame](double subtree) { return std::min(frame * subtree, AnimatorCore::kMaxStepSeconds); };
     Context::DispatchGuard guard(ctx);
     bool animating = false;
     for (auto& in : slots) in->fresh = false;  // what the previous step started joins now
     {
         struct Reset {
-            bool& f;
-            ~Reset() { f = false; }
-        } reset{stepping};
+            AnimatorCore& core;
+            ~Reset() {
+                core.stepping = false;
+                core.tickNext = 0;
+            }
+        } reset{*this};
         stepping = true;
         // Widget ticks, over the list as it was when the step began. A widget a tick adds to the
         // list (startTicking, startEffectTick) is appended past nTicks and first ticks at the next
@@ -676,6 +714,7 @@ void AnimatorCore::step(double dt) {
         const std::size_t nTicks = ticks.size();
         for (std::size_t i = 0; i < nTicks; ++i) {
             Widget* w = ticks[i];
+            tickNext = i + 1;
             if (!w) continue;
             WidgetVisual& v = *w->visual_;
             const double wScaled = scaled > 0 ? scaledBy(static_cast<double>(w->subtreeTimeScale())) : 0.0;
@@ -696,13 +735,14 @@ void AnimatorCore::step(double dt) {
                 }
                 if (!fx && !skin) v.effectTick = false;
             }
-            // Asked before the tick: one that shows its widget asks for the redraw itself.
-            if (v.ownTick) v.tickUnseen = !w->ticksWhenHidden() && !w->drawn();
             if (v.ownTick && wScaled > 0) {
-                v.tickSlept += wScaled;
+                const double wFrame = frameBy(static_cast<double>(w->subtreeTimeScale()));
+                const double passed = v.tickBegun == round ? wFrame : wScaled;
+                v.tickSlept += passed;
+                if (v.restTaken == round) v.tickTaken += passed - wFrame;
                 bool awake = true;
                 if (v.tickSleep > 0) {
-                    v.tickSleep -= wScaled;
+                    v.tickSleep -= passed;
                     // Asleep: no tick, no redraw. A float wake time rounds within kWakeSlack.
                     if (v.tickSleep > kWakeSlack)
                         awake = false;
@@ -710,20 +750,25 @@ void AnimatorCore::step(double dt) {
                         v.tickSleep = 0;
                 }
                 if (awake) {
-                    if (!v.tickUnseen) animating = true;
-                    const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
-                    // The tick has all of it; dueOf leaves out what takeUnseenRest gave ahead.
-                    struct DueShare {
-                        double& share;
-                        ~DueShare() { share = 1; }
-                    } dueShare{v.tickDue};
-                    if (const double taken = std::exchange(v.tickTaken, 0.0); taken > 0)
-                        dueShare.share = std::max(0.0, 1 - taken / v.tickSlept);
-                    v.tickSlept = 0;
-                    const bool more = w->tick(static_cast<float>(tickDt));
+                    // Asked before the tick: one that shows its widget asks for the redraw itself.
+                    if (w->ticksWhenHidden() || w->drawn()) animating = true;
+                    // The tick has all of the time; dueOf leaves out what takeRest gave ahead.
+                    struct Shares {
+                        WidgetVisual& v;
+                        ~Shares() {
+                            v.tickDt = 0;
+                            v.tickFresh = v.tickDue = 1;
+                            v.tickGiven = false;
+                        }
+                    } shares{v};
+                    v.tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
+                    v.tickFresh = wFrame / v.tickSlept;
+                    if (v.tickTaken > 0) v.tickDue = std::max(0.0, 1 - v.tickTaken / v.tickSlept);
+                    v.tickSlept = v.tickTaken = 0;
+                    const bool more = w->tick(static_cast<float>(v.tickDt));
                     if (!more && ticks[i] == w) {
                         v.ownTick = false;
-                        v.tickSleep = v.tickSlept = 0;
+                        v.tickSleep = v.tickSlept = v.tickTaken = 0;
                     }
                 }
             }
@@ -733,6 +778,7 @@ void AnimatorCore::step(double dt) {
                 v.ticking = false;
             }
         }
+        owed = 0;
         if (ctx.reducedMotion()) reduceMotion(animating);
         // Instances. Slots added meanwhile are fresh.
         const std::size_t nSlots = scaled > 0 ? slots.size() : 0;
@@ -740,19 +786,9 @@ void AnimatorCore::step(double dt) {
             const auto slot = static_cast<std::uint32_t>(i);
             Instance& in = *slots[i];
             if (in.state != State::Running || in.fresh || in.paused || in.frozen) continue;
-            const double inScaled = scaledBy(ownerScale(in));
+            const double inScaled = in.restOver == round ? frameBy(ownerScale(in)) : scaledBy(ownerScale(in));
             if (!(inScaled > 0)) continue;  // its subtree is frozen
-            in.elapsed += inScaled;
-            if (in.elapsed >= in.delay) {  // delayed instances hold their first values
-                if (!evaluate(slot, false)) continue;
-                // Only what is drawn needs a redraw: an instance on hidden widgets (or under a
-                // transform that draws nothing) advances quietly.
-                if (!animating && drawsAny(in)) animating = true;
-            }
-            // An exit ends by kMaxExitSeconds of animation time (an endless one included).
-            if (in.state == State::Running &&
-                (in.elapsed >= total(in) || (in.exit && in.elapsed >= static_cast<double>(Animator::kMaxExitSeconds))))
-                end(slot, AnimationEnd::Completed, in.animation->fill == AnimFill::Revert);
+            advance(slot, inScaled, animating);
         }
     }
     compactTicks();
@@ -861,7 +897,7 @@ void AnimatorCore::widgetGone(Widget& w) {
             ++tickHoles;
         }
         v->ticking = v->ownTick = v->effectTick = false;
-        v->tickSleep = v->tickSlept = 0;
+        v->tickSleep = v->tickSlept = v->tickTaken = 0;
     }
     // Only the instances that list w. None is freed below while w is still among its targets,
     // origin or trigger, so w's own list does not change during the walk.
@@ -1410,12 +1446,10 @@ void Widget::startTicking() {
         v.tickSleep = 0;  // wakes a sleeper: its next tick's dt includes the time slept
         return;
     }
+    detail::AnimatorCore& core = c->animator().core();
     v.ownTick = true;
     v.tickSleep = v.tickSlept = v.tickTaken = 0;
-    // Started inside an update, before its step: the time that update takes was no rest of this
-    // animation's. The step sets it.
-    detail::AnimatorCore& core = c->animator().core();
-    v.tickUnseen = !(core.owed > 0) && !ticksWhenHidden() && !drawn();
+    v.tickBegun = core.round;
     if (!v.ticking) {
         v.ticking = true;
         core.addTick(*this);
@@ -1452,7 +1486,9 @@ Widget& Widget::onTick(std::function<bool(float dt)> fn) {
     if (dying_) return *this;
     detail::WidgetVisual& v = visual();
     v.tickFn = std::make_shared<std::function<bool(float)>>(std::move(fn));
-    v.tickFnPending = context() == nullptr;
+    const Context* c = context();
+    v.tickFnPending = c == nullptr;
+    v.tickFnSet = c ? c->animator().core().round : 0;
     startTicking();  // nothing outside a window: setWindow starts it then
     return *this;
 }
@@ -1460,6 +1496,9 @@ Widget& Widget::onTick(std::function<bool(float dt)> fn) {
 bool Widget::tick(float dt) {
     if (!visual_ || !visual_->tickFn) return false;
     const auto fn = visual_->tickFn;  // alive while it runs, whatever it does to the handler
+    // Set in this update on a widget that ticked already: it was not there for the rest of the time.
+    if (const Context* c = context(); c && visual_->tickFnSet == c->animator().core().round && visual_->tickFresh != 1)
+        dt = static_cast<float>(static_cast<double>(dt) * visual_->tickFresh);
     if ((*fn)(dt)) return true;
     // Done: removed, unless it set another handler (onTick from inside it), which ticks on.
     if (visual_->tickFn == fn) {
@@ -1471,22 +1510,35 @@ bool Widget::tick(float dt) {
 
 bool Widget::hasTickHandler() const { return visual_ && visual_->tickFn; }
 
-float Widget::takeUnseenRest() {
+float Widget::takeRest() {
     const Context* c = context();
-    if (!c || !visual_ || !visual_->ownTick || !visual_->tickUnseen) return 0;
+    if (!c || !visual_ || !visual_->ownTick) return 0;
+    detail::WidgetVisual& v = *visual_;
+    if (v.tickDt > 0) {  // from inside its own tick
+        const double left = v.tickGiven ? 0 : (v.tickDue - v.tickFresh) * v.tickDt;
+        v.tickDue = std::min(v.tickDue, v.tickFresh);
+        return left > 0 ? static_cast<float>(left) : 0.f;
+    }
+    double past = v.tickSlept - v.tickTaken;  // asleep in earlier updates
+    v.tickTaken = v.tickSlept;
+    v.tickSleep = 0;
     const detail::AnimatorCore& core = c->animator().core();
-    const double rest = core.owed - detail::AnimatorCore::kFrameSeconds;
-    if (!(rest > 0)) return 0;
-    const double scale = static_cast<double>(core.timeScale) * static_cast<double>(subtreeTimeScale());
-    const double left = std::min(rest * scale, detail::AnimatorCore::kMaxStepSeconds) - visual_->tickTaken;
-    if (!(left > 0)) return 0;
-    visual_->tickTaken += left;
-    return static_cast<float>(left);
+    if (core.rest() > 0 && v.tickIndex >= core.tickNext && v.tickBegun != core.round && v.restTaken != core.round) {
+        v.restTaken = core.round;
+        past += core.rest() * static_cast<double>(core.timeScale) * static_cast<double>(subtreeTimeScale());
+    }
+    return static_cast<float>(std::min(past, detail::AnimatorCore::kMaxStepSeconds));
 }
 
-float Widget::dueOf(float dt) const {
-    if (!visual_ || visual_->tickDue == 1) return dt;
-    return static_cast<float>(static_cast<double>(dt) * visual_->tickDue);
+float Widget::dueOf(float dt) {
+    if (!visual_) return dt;
+    visual_->tickGiven = visual_->tickDt > 0;
+    return visual_->tickDue == 1 ? dt : static_cast<float>(static_cast<double>(dt) * visual_->tickDue);
+}
+
+double Widget::beginTime() const {
+    const Context* c = context();
+    return c ? c->animator().core().beginTime() : 0.0;
 }
 
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }
@@ -1531,7 +1583,7 @@ float Widget::effectiveTimeScale() const {
 float Widget::wakeTicking() {
     if (!visual_ || !visual_->ownTick || !(visual_->tickSleep > 0)) return 0;
     const auto slept = static_cast<float>(visual_->tickSlept);
-    visual_->tickSleep = visual_->tickSlept = 0;
+    visual_->tickSleep = visual_->tickSlept = visual_->tickTaken = 0;
     return slept;
 }
 

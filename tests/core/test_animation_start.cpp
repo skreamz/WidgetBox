@@ -1,0 +1,992 @@
+// What an event, job or timer starts in an update that took long (the app rested) has not lived
+// through that time: it gets one frame of the update's dt at most. What ran before gets all of it.
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "test_support.hpp"
+#include "widgetbox/animation.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/crosshair.hpp"
+#include "widgetbox/hud.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/scroll_area.hpp"
+#include "widgetbox/theme.hpp"
+#include "widgetbox/transients.hpp"
+#include "widgetbox/widgets.hpp"
+
+using doctest::Approx;
+using wb::detail::UpdateHook;
+
+namespace {
+
+constexpr double kFrame = 1.0 / 60;
+constexpr wb::Ease kLinear = wb::Ease::Linear;
+constexpr double kRests[] = {0.2, 10.0};
+
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
+// Counts its time for `length` seconds.
+struct Clock : wb::Widget {
+    float total = 0, length = 0.5f;
+    int ticks = 0;
+    void go() { startTicking(); }
+    void nap(float s) { sleepTicking(s); }
+    WB_TEST_NOINLINE bool tick(float dt) override {
+        ++ticks;
+        total += dt;
+        return total < length;
+    }
+};
+
+std::shared_ptr<wb::Animation> opacity(float from, float to, float seconds, float delay = 0) {
+    auto a = std::make_shared<wb::Animation>();
+    a->delay = delay;
+    a->tracks.push_back({.property = wb::AnimProperty::Opacity, .duration = seconds,
+                         .keys = {wb::AnimationKey{.at = 0, .value = from, .easing = kLinear},
+                                  wb::AnimationKey{.at = 1, .value = to}}});
+    return a;
+}
+
+std::shared_ptr<wb::Theme> theme(wb::Color rest, wb::Color off) {
+    auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+    t->rule({"Panel", "blend"}, {.background = rest, .transitionSeconds = 0.4f, .transitionEase = wb::Easing{kLinear}});
+    t->rule({"Panel", "blend", wb::WidgetState::Disabled}, {.background = off});
+    t->rule({"Panel", "trigger"}, {.onDisappear = opacity(1, 0, 0.4f)});
+    t->rule({"Panel", "trigger", wb::WidgetState::Disabled}, {.onEnter = opacity(0.25f, 0.75f, 0.4f)});
+    return t;
+}
+constexpr wb::Color kBlack{0, 0, 0, 255}, kWhite{240, 240, 240, 255};
+
+struct Rig {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 600}});
+    wb::Column& page = win.root().add<wb::Column>();
+    wb::Column& menu = page.add<wb::Column>();
+
+    Rig() {
+        ctx.setReducedMotionOverride(false);
+        ctx.setTheme(theme(kBlack, kWhite));
+    }
+    void inUpdate(double dt, std::function<void()> fn) {
+        ctx.post(std::move(fn));
+        ctx.update(dt);
+    }
+};
+
+wb::ValueBar& addBar(wb::Widget& to) {
+    auto& b = to.add<wb::ValueBar>();
+    b.setRange(0, 100).setTiming(0.2f, 0.4f, 0.4f).setEasing(kLinear).setValueImmediate(100);
+    return b;
+}
+
+// One of everything that animates.
+struct Stage : Rig {
+    wb::Counter& counter = menu.add<wb::Counter>();
+    wb::ValueBar& bar = addBar(menu);
+    wb::Crosshair& cross = menu.add<wb::Crosshair>();
+    wb::Switch& sw = menu.add<wb::Switch>("On");
+    wb::ScrollArea& area = menu.add<wb::ScrollArea>();
+    Clock& clock = menu.add<Clock>();
+    wb::Panel& handler = menu.add<wb::Panel>();
+    wb::Panel& panel = menu.add<wb::Panel>();
+    wb::Panel& blend = menu.add<wb::Panel>();
+    wb::Panel& trigger = menu.add<wb::Panel>();
+    wb::TransientLayer& layer = menu.add<wb::TransientLayer>();
+    float handled = 0;
+    int finished = 0;
+
+    explicit Stage(bool hidden) {
+        counter.setSeconds(0.5f).setEasing(kLinear).setReserveDigits(5);
+        area.layout().preferred.h = 100;
+        area.add<wb::Panel>().layout().preferred.h = 1000;
+        blend.setTag("blend");
+        trigger.setTag("trigger");
+        ctx.update(0);
+        ctx.update(1);
+        ctx.update(1);
+        menu.setVisible(!hidden);
+        ctx.update(0);
+    }
+    std::vector<float> values() {
+        return {static_cast<float>(counter.displayedValue()), bar.displayedValue(), bar.trailingValue(),
+                100 * cross.displayedSpread(), cross.hitMarkerVisible() ? 1.f : 0.f, area.scrollOffset().y,
+                100 * clock.total, 100 * handled, 100 * panel.opacity(),
+                static_cast<float>(blend.style().background.r), 100 * trigger.opacity(),
+                trigger.exiting() ? 1.f : 0.f, static_cast<float>(finished),
+                layer.liveCount() ? static_cast<float>(100 * wb::TestAccess::transientAt(layer, 0).age) : -1.f};
+    }
+};
+
+struct Route {
+    const char* name;
+    std::function<void(Stage&)> start;
+    bool hidden = true;  // whether it runs on hidden widgets as well
+};
+const std::vector<Route>& routes() {
+    static const std::vector<Route> all{
+        {"Counter", [](Stage& s) { s.counter.setValue(30000); }},
+        {"ValueBar", [](Stage& s) { s.bar.setValue(0); }},
+        {"Crosshair", [](Stage& s) {
+             s.cross.setSpread(1);
+             s.cross.hitMarker();
+         }},
+        {"scrollTo", [](Stage& s) { s.area.scrollTo({0, 600}, {.seconds = 0.5f, .ease = kLinear}); }, false},
+        {"a widget's own tick", [](Stage& s) { s.clock.go(); }},
+        {"an onTick handler", [](Stage& s) {
+             s.handler.onTick([&s](float dt) { return (s.handled += dt) < 0.5f; });
+         }},
+        {"start", [](Stage& s) {
+             s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f), {.onFinish = [&s](wb::AnimationEnd) { ++s.finished; }});
+         }},
+        {"start, delayed", [](Stage& s) {
+             s.ctx.animator().start(s.panel, opacity(0, 1, 0.3f, 0.2f),
+                                    {.onFinish = [&s](wb::AnimationEnd) { ++s.finished; }});
+         }},
+        {"animate", [](Stage& s) { wb::animate(s.panel).duration(0.5f).ease(kLinear).fade(0, 1); }},
+        {"an enter trigger", [](Stage& s) { s.trigger.setEnabled(false); }, false},
+        {"an exit", [](Stage& s) { s.trigger.setVisible(false); }, false},
+        {"a state's transition", [](Stage& s) { s.blend.setEnabled(false); }},
+        {"a theme's transition", [](Stage& s) { s.ctx.setTheme(theme(kWhite, kBlack), 0.4f); }},
+        {"a transient", [](Stage& s) { s.layer.spawnNumber(wb::Vec2{10, 10}, 5); }, false},
+    };
+    return all;
+}
+
+// The values of a second after an update that takes `dt`. `start` runs in it, or ahead of it in one of
+// wb::App's handlers, which announces the update.
+std::vector<std::vector<float>> played(const Route& r, double dt, bool hidden, bool ahead = false) {
+    Stage s(hidden);
+    if (ahead) {
+        UpdateHook::announce(s.ctx, dt);
+        r.start(s);
+        s.ctx.update(dt);
+        UpdateHook::done(s.ctx);
+    } else {
+        s.inUpdate(dt, [&] { r.start(s); });
+    }
+    std::vector<std::vector<float>> out;
+    for (int i = 0; i < 60; ++i) {
+        out.push_back(s.values());
+        s.ctx.update(kFrame);
+    }
+    out.push_back(s.values());
+    return out;
+}
+
+void checkSame(const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b) {
+    REQUIRE(a.size() == b.size());
+    for (std::size_t i = 0; i < a.size(); ++i)
+        for (std::size_t k = 0; k < a[i].size(); ++k) {
+            CAPTURE(i);
+            CAPTURE(k);
+            REQUIRE(std::abs(a[i][k] - b[i][k]) < 0.01f);
+        }
+}
+
+}  // namespace
+
+// ---- What begins ----
+
+TEST_CASE("animation start: after a rest it plays from its start, as in an app that is awake") {
+    for (const bool hidden : {false, true})
+        for (const Route& r : routes()) {
+            if (hidden && !r.hidden) continue;
+            CAPTURE(hidden);
+            CAPTURE(std::string(r.name));
+            const auto awake = played(r, kFrame, hidden);
+            CHECK(awake.front() != awake.back());  // it does animate
+            for (const double rest : kRests) {
+                CAPTURE(rest);
+                checkSame(played(r, rest, hidden), awake);
+                checkSame(played(r, rest, hidden, true), awake);
+            }
+        }
+}
+
+TEST_CASE("animation start: a switch slides for its whole time") {
+    for (const bool hidden : {false, true}) {
+        const auto frames = [&](double rest, bool ahead) {
+            Stage s(hidden);
+            if (ahead) {
+                UpdateHook::announce(s.ctx, rest);
+                s.sw.setChecked(true);
+                s.ctx.update(rest);
+                UpdateHook::done(s.ctx);
+            } else {
+                s.inUpdate(rest, [&] { s.sw.setChecked(true); });
+            }
+            int n = 0;
+            for (; s.sw.isTicking() && n < 100; ++n) s.ctx.update(kFrame);
+            return n;
+        };
+        const int awake = frames(kFrame, false);
+        CHECK(awake > 5);
+        for (const double rest : kRests)
+            for (const bool ahead : {false, true}) CHECK(std::abs(frames(rest, ahead) - awake) <= 1);
+    }
+}
+
+TEST_CASE("animation start: from a timer, and on a widget that is shown in the same update") {
+    for (const double rest : kRests) {
+        Stage s(true);
+        s.ctx.addTimer(rest, [&] {
+            s.menu.setVisible(true);
+            s.counter.setValue(30000);
+            s.bar.setValue(0);
+        });
+        s.ctx.update(rest);
+        CHECK(s.counter.displayedValue() == 1000);
+        CHECK(s.bar.displayedValue() == Approx(100 - 100 * kFrame / 0.2));
+    }
+}
+
+TEST_CASE("animation start: an update of a frame or less gives it all of its time") {
+    for (const double dt : {kFrame, 1.0 / 144, 0.001}) {
+        Stage s(false);
+        wb::AnimationHandle h;
+        s.inUpdate(dt, [&] {
+            s.clock.go();
+            h = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+            s.blend.setEnabled(false);
+        });
+        CHECK(s.clock.total == static_cast<float>(dt));
+        CHECK(h.elapsed() == static_cast<float>(dt));
+    }
+}
+
+TEST_CASE("animation start: what ran before a long update gets all of its time") {
+    for (const bool hidden : {false, true}) {
+        Stage s(hidden);
+        wb::AnimationHandle h;
+        s.inUpdate(kFrame, [&] {
+            s.clock.go();
+            s.counter.setValue(30000);
+            s.blend.setEnabled(false);
+            h = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+        });
+        s.ctx.update(0.2);
+        CHECK(s.clock.total == Approx(0.2 + kFrame));
+        CHECK(s.counter.displayedValue() == Approx(30000 * (0.2 + kFrame) / 0.5).epsilon(0.001));
+        CHECK(h.elapsed() == Approx(0.2 + kFrame));
+        CHECK(std::abs(s.blend.style().background.r - 240 * (0.2 + kFrame) / 0.4) <= 1);
+    }
+}
+
+TEST_CASE("animation start: between updates the next dt counts in full") {
+    Stage s(false);
+    s.clock.go();
+    s.counter.setValue(30000);
+    s.blend.setEnabled(false);
+    const wb::AnimationHandle h = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+    s.ctx.update(0.2);
+    CHECK(s.clock.total == Approx(0.2));
+    CHECK(s.counter.displayedValue() == 12000);
+    CHECK(h.elapsed() == Approx(0.2));
+    CHECK(s.blend.style().background.r == 120);
+    s.ctx.setTheme(theme(kWhite, kBlack), 0.4f);
+    s.ctx.update(0.4);
+    CHECK(s.blend.style().background.r == 0);
+}
+
+// ---- What changes course ----
+
+TEST_CASE("animation start: one that changes course is first where it would be") {
+    for (const bool hidden : {false, true}) {
+        CAPTURE(hidden);
+        Stage s(hidden);
+        wb::AnimationHandle first, second;
+        s.inUpdate(0, [&] {
+            s.counter.setValue(30000);
+            s.bar.setValue(0);
+            s.cross.setSpread(1);
+            s.blend.setEnabled(false);
+            s.trigger.setEnabled(false);
+            first = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+        });
+        s.inUpdate(0.1 + kFrame, [&] {
+            s.counter.setValue(0);
+            CHECK(s.counter.displayedValue() == 6000);
+            s.bar.setValue(100);
+            CHECK(s.bar.displayedValue() == Approx(50));
+            s.cross.setSpread(0);
+            CHECK(s.cross.displayedSpread() == 1);
+            s.blend.setEnabled(true);
+            second = wb::animate(s.panel).duration(0.5f).ease(kLinear).fadeTo(0).start();
+            CHECK(s.panel.opacity() == Approx(0.2));
+            CHECK_FALSE(first.running());
+        });
+        CHECK(s.counter.displayedValue() == Approx(6000 * (1 - kFrame / 0.5)).epsilon(0.001));
+        CHECK(s.panel.opacity() == Approx(0.2 * (1 - kFrame / 0.5)));
+        CHECK(second.elapsed() == Approx(kFrame));
+        CHECK(std::abs(s.blend.style().background.r - 60 * (1 - kFrame / 0.4)) <= 1.5);
+    }
+}
+
+TEST_CASE("animation start: a theme's blend that a state or another theme interrupts after a rest") {
+    for (const bool hidden : {false, true})
+        for (const bool byTheme : {false, true}) {
+            Stage s(hidden);
+            s.inUpdate(0, [&] { s.ctx.setTheme(theme(kWhite, kBlack), 10.f); });
+            s.inUpdate(5 + kFrame, [&] {
+                if (byTheme) s.ctx.setTheme(theme(kBlack, kBlack), 0.4f);
+                else s.blend.setEnabled(false);
+            });
+            // OutCubic, half way: 7/8. Then one frame towards black.
+            const float shown = s.blend.style().background.r;
+            CHECK(shown > 180);
+            CHECK(shown < 211);
+            s.ctx.update(0.4);
+            CHECK(s.blend.style().background.r == 0);
+        }
+}
+
+TEST_CASE("animation start: an instance that ended in the rest ends before another takes its property") {
+    for (const auto fill : {wb::AnimFill::Hold, wb::AnimFill::Revert}) {
+        Stage s(true);
+        auto a = opacity(0, 0.5f, 0.3f);
+        a->fill = fill;
+        wb::AnimationEnd how = wb::AnimationEnd::Stopped;
+        int ends = 0;
+        s.inUpdate(0, [&] {
+            s.ctx.animator().start(s.panel, a, {.onFinish = [&](wb::AnimationEnd e) {
+                                       how = e;
+                                       ++ends;
+                                   }});
+        });
+        s.inUpdate(10, [&] {
+            wb::animate(s.panel).duration(0.5f).ease(kLinear).fadeTo(0);
+            CHECK(s.panel.opacity() == (fill == wb::AnimFill::Hold ? 0.5f : 1.f));
+        });
+        CHECK(ends == 1);
+        CHECK(how == wb::AnimationEnd::Completed);
+    }
+}
+
+TEST_CASE("animation start: every way into another state counts from the update it happens in") {
+    enum class Way { Self, Parent, Inherited, Hover, Move, Checked };
+    for (const Way way : {Way::Self, Way::Parent, Way::Inherited, Way::Hover, Way::Move, Way::Checked})
+        for (const double rest : kRests) {
+            CAPTURE(static_cast<int>(way));
+            CAPTURE(rest);
+            Rig f;
+            auto t = std::make_shared<wb::Theme>(*wb::themes::dark());
+            t->rule({"", "blend"}, {.background = kBlack, .transitionSeconds = 0.4f, .transitionEase = wb::Easing{kLinear}});
+            for (const auto state : {wb::WidgetState::Disabled, wb::WidgetState::Hovered, wb::WidgetState::Checked})
+                t->rule({"", "blend", state}, {.background = kWhite});
+            f.ctx.setTheme(t);
+            auto& off = f.page.add<wb::Column>();
+            off.setEnabled(false);
+            auto& inner = f.menu.add<wb::Column>();
+            auto& sw = inner.add<wb::Switch>("On");
+            auto& host = f.menu.add<wb::Button>("Like");
+            host.setCheckable(true).setChecked(true);
+            wb::Widget& w = way == Way::Inherited ? static_cast<wb::Widget&>(host.add<wb::Panel>()) : sw;
+            w.setTag("blend");
+            f.ctx.update(0);
+            f.ctx.update(1);
+            f.ctx.render();
+            REQUIRE(w.style().background == kBlack);
+            if (way == Way::Checked) f.menu.setVisible(false);
+            f.ctx.update(0);
+            if (way == Way::Hover)
+                f.ctx.queueEvent(f.win.id(), wb::PointerEvent{.action = wb::PointerAction::Move, .pos = sw.bounds().center()});
+            f.inUpdate(rest, [&] {
+                if (way == Way::Self) sw.setEnabled(false);
+                if (way == Way::Parent) f.menu.setEnabled(false);
+                if (way == Way::Inherited) w.setInheritedStates(wb::WidgetState::Checked);
+                if (way == Way::Move) sw.moveTo(off);
+                if (way == Way::Checked) sw.setChecked(true);
+            });
+            CHECK(w.style().background.r == 10);  // 240 in 0.4 s
+            f.ctx.update(0.4 - 2 * kFrame);
+            CHECK(w.style().background.r == 230);
+            f.ctx.update(kFrame);
+            CHECK(w.style().background.r == 240);
+        }
+}
+
+TEST_CASE("animation start: two themes, or two animations, in one update") {
+    Stage s(false);
+    s.inUpdate(5, [&] {
+        s.ctx.setTheme(theme(kWhite, kWhite), 10.f);
+        s.ctx.setTheme(theme(kBlack, kBlack), 0.4f);  // from black still: the first was never seen
+    });
+    CHECK(s.blend.style().background.r == 0);
+    s.inUpdate(5, [&] {
+        s.ctx.animator().start(s.panel, opacity(1, 0, 5));
+        CHECK(wb::animate(s.panel).duration(0.5f).ease(kLinear).fadeTo(0.5f).start().running());
+        CHECK(s.panel.opacity() == 1);
+    });
+}
+
+TEST_CASE("animation start: what another animation takes over: scaled, held, and in part") {
+    Stage s(false);
+    auto& scaled = s.menu.add<wb::Panel>();
+    auto& held = s.menu.add<wb::Panel>();
+    auto& part = s.menu.add<wb::Panel>();
+    s.ctx.update(0);
+    s.ctx.animator().setTimeScale(0.5f);
+    wb::AnimationHandle h, two;
+    s.inUpdate(0, [&] {
+        scaled.setTimeScale(0.5f);
+        s.ctx.animator().start(scaled, opacity(0, 1, 1));
+        h = s.ctx.animator().start(held, opacity(0, 1, 1));
+        h.pause();
+        two = wb::animate(part).duration(1).ease(kLinear).fade(0, 1).slideFrom(wb::Edge::Left, 100).start();
+    });
+    s.inUpdate(0.4 + kFrame, [&] {
+        for (wb::Widget* w : {&scaled, &held, &part}) wb::animate(*w).duration(1).ease(kLinear).fadeTo(0);
+        CHECK(scaled.opacity() == Approx(0.1));
+        CHECK(held.opacity() == 0);
+        CHECK(part.opacity() == Approx(0.2));
+    });
+    // What it kept has the whole update once.
+    REQUIRE(two.running());
+    CHECK(two.elapsed() == Approx(0.2 + kFrame / 2));
+}
+
+TEST_CASE("animation start: from onFinish, what runs has had the update already") {
+    Stage s(false);
+    s.inUpdate(0, [&] {
+        s.counter.setValue(30000);
+        s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+        s.ctx.animator().start(s.handler, opacity(0, 1, 0.1f), {.onFinish = [&](wb::AnimationEnd) {
+                                   s.counter.setValue(0);
+                                   wb::animate(s.panel).duration(1).fadeTo(0);
+                               }});
+    });
+    s.ctx.update(0.2);
+    CHECK(s.counter.displayedValue() == 12000);
+    CHECK(s.panel.opacity() == Approx(0.4));
+}
+
+TEST_CASE("animation start: a heal keeps the hold that a bar slept through") {
+    const auto after = [](std::vector<double> steps) {
+        Rig f;
+        auto& bar = addBar(f.menu);
+        f.ctx.update(0);
+        f.inUpdate(0, [&] { bar.setValue(20); });
+        for (const double dt : steps) f.ctx.update(dt);
+        f.inUpdate(0, [&] { bar.setValue(40); });
+        f.ctx.update(0.35);
+        return bar.trailingValue();
+    };
+    const float awake = after(std::vector<double>(27, kFrame));  // 0.45 s, then 0.35: 0.2 s of drain
+    CHECK(awake < 80);
+    CHECK(after({0.25, 0.1, 0.1}) == Approx(awake).epsilon(0.01));
+}
+
+TEST_CASE("animation start: a bar that sleeps through its hold, in sight") {
+    for (const bool slept : {false, true}) {
+        CAPTURE(slept);
+        Rig f;
+        auto& bar = addBar(f.menu);
+        f.ctx.update(0);
+        f.inUpdate(0, [&] { bar.setValue(50); });
+        f.ctx.update(0.25);  // the fill is there, the lag holds until 0.6
+        if (slept) f.ctx.update(0.1);
+        REQUIRE(f.ctx.timeUntilNextTimer().value_or(0) > 0.2);
+        const double rest = 0.2;
+        f.inUpdate(rest, [&] { bar.setValue(0); });
+        CHECK(bar.displayedValue() == Approx(50 - 50 * kFrame / 0.2));
+        CHECK(bar.trailingValue() == 100);
+        f.ctx.update(0.6 - kFrame);
+        CHECK(bar.displayedValue() == 0);
+        CHECK(bar.trailingValue() == Approx(100).epsilon(0.001));
+        f.ctx.update(0.2);
+        CHECK(bar.trailingValue() == Approx(50).epsilon(0.001));
+        // The lag had begun to drain when the next hit came: it holds where it was by then.
+        f.inUpdate(0, [&] { bar.setValueImmediate(100).setValue(50); });
+        f.ctx.update(0.25);
+        f.inUpdate(0.55 + kFrame, [&] { bar.setValue(0); });
+        CHECK(bar.trailingValue() == Approx(75).epsilon(0.001));
+    }
+}
+
+TEST_CASE("animation start: changed in every update of a slow app, it loses no time") {
+    // 20 updates a second, and a target that keeps moving away.
+    Rig f;
+    auto& bar = addBar(f.menu);
+    bar.setTiming(0.2f, 0, 1).setValueImmediate(0);
+    f.ctx.update(0);
+    f.inUpdate(0, [&] { bar.setValue(50); });
+    for (int i = 1; i <= 10; ++i) f.inUpdate(0.05, [&] { bar.setValue(50 + static_cast<float>(i) * 0.001f); });
+    CHECK(bar.displayedValue() == Approx(25).epsilon(0.01));  // half of its second
+}
+
+TEST_CASE("animation start: a scroll begun while the area ticks for another reason") {
+    for (const double rest : kRests) {
+        Stage s(false);
+        float seen = 0;
+        s.area.onTick([&](float dt) { return (seen += dt) < 100; });
+        s.ctx.update(kFrame);
+        s.inUpdate(rest, [&] { s.area.scrollTo({0, 600}, {.seconds = 0.5f, .ease = kLinear}); });
+        CHECK(s.area.scrollOffset().y == Approx(600 * kFrame / 0.5));
+        CHECK(seen == Approx(rest + kFrame));  // the handler ran before
+        // And a handler set while the scroll runs.
+        float late = 0;
+        s.inUpdate(0.1, [&] {
+            s.area.onTick([&](float dt) {
+                late += dt;
+                return true;
+            });
+        });
+        CHECK(late == Approx(kFrame));
+        CHECK(s.area.scrollOffset().y == Approx(600 * (kFrame + 0.1) / 0.5));
+    }
+}
+
+TEST_CASE("animation start: a transient spawned among others is not aged by the update") {
+    Stage s(false);
+    s.layer.spawnNumber(wb::Vec2{10, 10}, 1);
+    s.ctx.update(kFrame);
+    s.inUpdate(0.2, [&] {
+        s.layer.spawnNumber(wb::Vec2{10, 10}, 2);
+        s.layer.spawnNumber(wb::Vec2{10, 10}, 3);
+    });
+    REQUIRE(s.layer.liveCount() == 3);
+    CHECK(wb::TestAccess::transientAt(s.layer, 0).age == Approx(0.2 + kFrame));
+    CHECK(wb::TestAccess::transientAt(s.layer, 1).age == Approx(kFrame));
+    CHECK(wb::TestAccess::transientAt(s.layer, 2).age == Approx(kFrame));
+}
+
+// ---- Set from a tick ----
+
+TEST_CASE("animation start: a value set from another widget's tick, whichever ticks first") {
+    for (const double rest : kRests)
+        for (const bool hidden : {false, true})
+            for (const bool setterFirst : {false, true})
+                for (const bool running : {false, true}) {
+                    CAPTURE(rest);
+                    CAPTURE(hidden);
+                    CAPTURE(setterFirst);
+                    CAPTURE(running);
+                    Rig f;
+                    auto& setter = f.page.add<wb::Panel>();
+                    auto& c = f.menu.add<wb::Counter>();
+                    c.setSeconds(20).setEasing(kLinear);
+                    bool set = false;
+                    const auto listen = [&] {
+                        setter.onTick([&](float) {
+                            if (set) c.setValue(0);
+                            return true;
+                        });
+                    };
+                    c.setValueImmediate(20000);
+                    f.menu.setVisible(!hidden);
+                    f.ctx.update(0);
+                    if (setterFirst) listen();
+                    if (running) c.setValue(40000);
+                    if (!setterFirst) listen();
+                    f.ctx.update(0);
+                    set = true;
+                    f.ctx.update(rest);
+                    set = false;
+                    const double from = running ? 20000 + 1000 * rest : 20000;
+                    // Where it would be, less the frame that is the new count's; no more than that.
+                    CHECK(static_cast<double>(c.displayedValue()) <= from + 1);
+                    CHECK(static_cast<double>(c.displayedValue()) >= from - (1000 + from / 20) * kFrame - 1);
+                    const auto shown = static_cast<double>(c.displayedValue());
+                    f.ctx.update(10);  // and then all of its time
+                    CHECK(static_cast<double>(c.displayedValue()) == Approx(shown - from / 2).epsilon(0.01));
+                }
+}
+
+namespace {
+// Sets its value from its own tick.
+struct Self : wb::Counter {
+    enum class When { No, Before, After, Between } when = When::No;
+    float total = 0;
+
+protected:
+    WB_TEST_NOINLINE bool tick(float dt) override {
+        total += dt;
+        const When w = when;
+        when = When::No;
+        if (w == When::Before) setValue(0);
+        if (w == When::Between) {
+            wb::Counter::tick(dt / 2);
+            setValue(0);
+            return wb::Counter::tick(dt / 2);
+        }
+        const bool more = wb::Counter::tick(dt);
+        if (w == When::After) setValue(0);
+        return more || w == When::After;
+    }
+};
+}  // namespace
+
+TEST_CASE("animation start: a value set from the widget's own tick") {
+    using When = Self::When;
+    for (const bool hidden : {false, true})
+        for (const When when : {When::Before, When::After, When::Between}) {
+            CAPTURE(hidden);
+            CAPTURE(static_cast<int>(when));
+            Rig f;
+            auto& c = f.menu.add<Self>();
+            c.setSeconds(20).setEasing(kLinear);
+            f.menu.setVisible(!hidden);
+            f.ctx.update(0);
+            c.setValue(20000);
+            f.ctx.update(0);
+            c.when = when;
+            f.ctx.update(10);
+            CHECK(c.total == Approx(10));  // its own part has all of the time
+            const double from = when == When::Between ? 5000 : 10000;
+            CHECK(static_cast<double>(c.displayedValue()) <= from + 1);
+            CHECK(static_cast<double>(c.displayedValue()) >= from - (1000 + from / 20) * kFrame - 1);
+        }
+}
+
+// ---- Traps ----
+
+TEST_CASE("animation start: what was given ahead counts only in its own update") {
+    // The setter's update never reaches the counter's tick.
+    for (const int how : {0, 1, 2}) {
+        CAPTURE(how);
+        Rig f;
+        auto& bad = f.page.add<wb::Panel>();
+        auto& c = f.menu.add<wb::Counter>();
+        c.setSeconds(20).setEasing(kLinear);
+        bool broken = false;
+        bad.onTick([&](float) {
+            if (broken) throw std::runtime_error("a tick");
+            return true;
+        });
+        f.menu.setVisible(false);
+        f.ctx.update(0);
+        f.inUpdate(0, [&] { c.setValue(20000); });
+        const auto change = [&] {
+            c.setValue(20001);
+            CHECK(c.displayedValue() == Approx(5000 - 1000 * kFrame).epsilon(0.001));
+            if (how == 0) broken = true;
+            if (how == 1) f.ctx.animator().setTimeScale(0);
+            if (how == 2) throw std::runtime_error("a handler");
+        };
+        if (how == 1) f.inUpdate(5, change);
+        else CHECK_THROWS(f.inUpdate(5, change));
+        broken = false;
+        f.ctx.animator().setTimeScale(1);
+        const auto from = static_cast<double>(c.displayedValue());
+        f.ctx.update(5);
+        CHECK(static_cast<double>(c.displayedValue()) == Approx(from + (20001 - from) / 4).epsilon(0.001));
+    }
+}
+
+TEST_CASE("animation start: an update that throws, then a long one") {
+    Stage s(false);
+    wb::AnimationHandle h;
+    CHECK_THROWS(s.inUpdate(10, [&] {
+        s.counter.setValue(30000);
+        s.clock.go();
+        s.blend.setEnabled(false);
+        h = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+        throw std::runtime_error("a handler");
+    }));
+    CHECK(s.counter.displayedValue() == 0);
+    // Begun before this one: they get all of it.
+    s.ctx.update(0.25);
+    CHECK(s.counter.displayedValue() == 15000);
+    CHECK(s.clock.total == Approx(0.25));
+    CHECK(h.elapsed() == Approx(0.25));
+}
+
+TEST_CASE("animation start: times that are no times, and time scales") {
+    for (const double dt : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        Stage s(false);
+        s.inUpdate(dt, [&] { s.counter.setValue(30000); });
+        CHECK(s.counter.displayedValue() == 0);
+        s.ctx.update(0.1);
+        CHECK(s.counter.displayedValue() == 6000);
+    }
+    Stage s(false);
+    wb::AnimationHandle h;
+    const auto start = [&] {
+        s.counter.setValueImmediate(0);
+        s.counter.setValue(30000);
+        h = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+    };
+    // One frame of real time, scaled: also a subtree's scale.
+    s.ctx.animator().setTimeScale(3);
+    s.menu.setTimeScale(2);
+    s.inUpdate(10, start);
+    CHECK(s.counter.displayedValue() == Approx(30000 * 6 * kFrame / 0.5));
+    CHECK(h.elapsed() == Approx(6 * kFrame));
+    // The style transitions follow the subtree's alone.
+    s.inUpdate(10, [&] { s.blend.setEnabled(false); });
+    CHECK(std::abs(s.blend.style().background.r - 240 * 2 * kFrame / 0.4) <= 1);
+    // Frozen: nothing, and nothing banked.
+    s.ctx.animator().setTimeScale(0);
+    s.inUpdate(10, start);
+    CHECK(s.counter.displayedValue() == 0);
+    CHECK_FALSE(s.ctx.timeUntilNextTimer().has_value());
+    // So large that one frame is its whole length.
+    s.ctx.animator().setTimeScale(1e30f);
+    s.inUpdate(10, start);
+    CHECK(s.counter.displayedValue() == 30000);
+    CHECK_FALSE(h.running());
+    // Changed in the handler that starts it: the new scale counts.
+    s.ctx.animator().setTimeScale(1);
+    s.menu.setTimeScale(1);
+    s.ctx.update(0);
+    s.inUpdate(10, [&] {
+        start();
+        s.menu.setTimeScale(0.5f);
+    });
+    CHECK(s.counter.displayedValue() == Approx(30000 * 0.5 * kFrame / 0.5));
+}
+
+TEST_CASE("animation start: under reduced motion it still ends at once") {
+    Stage s(false);
+    s.ctx.setReducedMotionOverride(true);
+    wb::AnimationHandle h;
+    s.inUpdate(10, [&] {
+        h = s.ctx.animator().start(s.panel, opacity(0, 0.5f, 0.5f));
+        s.blend.setEnabled(false);
+    });
+    CHECK_FALSE(h.running());
+    CHECK(s.panel.opacity() == 0.5f);
+    CHECK(s.blend.style().background.r == 240);
+}
+
+TEST_CASE("animation start: a slot used again, seek, pause, and starts from a callback") {
+    Stage s(false);
+    wb::AnimationHandle a, b, c;
+    s.inUpdate(10, [&] {
+        a = s.ctx.animator().start(s.panel, opacity(0, 1, 1));
+        a.stop();
+    });
+    s.ctx.update(0);
+    s.inUpdate(10, [&] { b = s.ctx.animator().start(s.panel, opacity(0, 1, 1)); });  // a's slot
+    CHECK(b.elapsed() == Approx(kFrame));
+    s.ctx.update(0.25);
+    CHECK(b.elapsed() == Approx(0.25 + kFrame));
+    s.inUpdate(10, [&] {
+        c = s.ctx.animator().start(s.panel, opacity(0, 1, 1));
+        c.seek(0.5f);
+    });
+    CHECK(c.elapsed() == Approx(0.5 + kFrame));
+    c.pause();
+    s.ctx.update(10);
+    CHECK(c.elapsed() == Approx(0.5 + kFrame));
+    c.resume();
+    s.ctx.update(0.1);
+    CHECK(c.elapsed() == Approx(0.6 + kFrame));
+    // From onFinish and from a tick: from the next update on, with all of its time.
+    wb::AnimationHandle next, ticked;
+    s.inUpdate(kFrame, [&] {
+        s.ctx.animator().start(s.panel, opacity(0, 1, 0.01f), {.onFinish = [&](wb::AnimationEnd) {
+                                   next = s.ctx.animator().start(s.panel, opacity(0, 1, 5));
+                               }});
+        s.handler.onTick([&](float) {
+            ticked = s.ctx.animator().start(s.handler, opacity(0, 1, 5));
+            return false;
+        });
+    });
+    REQUIRE(next.running());
+    CHECK(next.elapsed() == 0);
+    CHECK(ticked.elapsed() == 0);
+    s.ctx.update(2);
+    CHECK(next.elapsed() == 2);
+    CHECK(ticked.elapsed() == 2);
+}
+
+TEST_CASE("animation start: the wait after such an update is the animation's own") {
+    Rig f;
+    auto& p = f.menu.add<wb::Panel>();
+    auto& clock = f.menu.add<Clock>();
+    f.ctx.update(1);
+    f.ctx.update(1);
+    wb::AnimationHandle h;
+    f.inUpdate(10, [&] { h = f.ctx.animator().start(p, opacity(0, 1, 0.5f, 2)); });
+    CHECK(f.ctx.timeUntilNextTimer().value() == Approx(2 - kFrame));
+    f.ctx.update(f.ctx.timeUntilNextTimer().value());
+    CHECK(p.opacity() < 0.01f);
+    CHECK(f.ctx.timeUntilNextTimer() == 0.0);
+    h.stop();
+    f.ctx.update(0);
+    // A ticker put to sleep in the handler that starts it.
+    f.inUpdate(10, [&] {
+        clock.go();
+        clock.nap(1);
+    });
+    CHECK(clock.ticks == 0);
+    CHECK(f.ctx.timeUntilNextTimer().value() == Approx(1 - kFrame));
+    f.ctx.update(f.ctx.timeUntilNextTimer().value());
+    CHECK(clock.ticks == 1);
+    CHECK(clock.total == Approx(1));
+    // An endless one starts at its first values, whatever the rest.
+    auto loop = opacity(0, 1, 1);
+    loop->repeat = -1;
+    f.inUpdate(10.5, [&] { h = f.ctx.animator().start(p, loop); });
+    CHECK(p.opacity() == Approx(kFrame));
+    f.ctx.update(2.5);
+    CHECK(p.opacity() == Approx(0.5 + kFrame));
+}
+
+TEST_CASE("animation start: a theme change that restarts an animation by name keeps its time") {
+    Stage s(false);
+    const auto named = [](float to) {
+        auto t = theme(kBlack, kWhite);
+        auto a = opacity(0, to, 4);
+        a->name = "in";
+        t->setAnimation(a);
+        t->rule({"Panel", "trigger", wb::WidgetState::Disabled}, {.onEnter = a});
+        return t;
+    };
+    s.ctx.setTheme(named(1));
+    s.ctx.update(0);
+    s.inUpdate(kFrame, [&] { s.trigger.setEnabled(false); });
+    s.ctx.update(1);
+    const float before = s.trigger.opacity();
+    CHECK(before == Approx(0.25).epsilon(0.1));
+    s.inUpdate(1, [&] { s.ctx.setTheme(named(0.5f)); });
+    CHECK(s.trigger.opacity() == Approx((before + 0.25) / 2).epsilon(0.02));
+}
+
+// ---- Ahead of an announced update (wb::App's handlers) ----
+
+TEST_CASE("animation start: a handler ahead of the update finds the time that has passed") {
+    for (const bool hidden : {false, true}) {
+        Stage s(hidden);
+        s.inUpdate(0, [&] { s.counter.setValue(30000); });
+        const double time = s.ctx.time();
+        UpdateHook::announce(s.ctx, 0.1 + kFrame);
+        CHECK(s.ctx.time() == time);
+        s.counter.setValue(0);
+        CHECK(s.counter.displayedValue() == 6000);
+        s.counter.setValue(6001);
+        CHECK(s.counter.displayedValue() == 6000);  // once
+        s.ctx.update(0.1 + kFrame);
+        UpdateHook::done(s.ctx);
+        CHECK(s.counter.displayedValue() == 6000);
+        s.ctx.update(1);
+        CHECK(s.counter.displayedValue() == 6001);
+    }
+}
+
+TEST_CASE("animation start: an announced update that comes late, or with more time") {
+    // The handler threw: the next step says more time, and its update takes it.
+    Stage s(false);
+    UpdateHook::announce(s.ctx, 10);
+    s.counter.setValue(30000);
+    s.clock.go();
+    CHECK(s.ctx.timeUntilNextTimer() == 0.0);
+    UpdateHook::announce(s.ctx, 10.5);
+    const wb::AnimationHandle h = s.ctx.animator().start(s.panel, opacity(0, 1, 0.5f));
+    s.ctx.update(10.5);
+    UpdateHook::done(s.ctx);
+    CHECK(s.counter.displayedValue() == 1000);
+    CHECK(s.clock.total == Approx(kFrame));
+    CHECK(h.elapsed() == Approx(kFrame));
+    // It is over: between updates as ever.
+    s.ctx.update(0.1);
+    CHECK(s.clock.total == Approx(0.1 + kFrame));
+    s.ctx.update(1);
+    s.clock.total = 0;
+    s.clock.go();
+    s.ctx.update(0.1);
+    CHECK(s.clock.total == Approx(0.1));
+}
+
+TEST_CASE("animation start: an update inside the handler, and an announcement inside an update") {
+    Stage s(false);
+    UpdateHook::announce(s.ctx, 10);
+    s.counter.setValue(30000);
+    s.ctx.update(kFrame);  // the handler's own
+    CHECK(s.counter.displayedValue() == 1000);
+    s.clock.go();
+    s.ctx.update(10);
+    UpdateHook::done(s.ctx);
+    CHECK(s.counter.displayedValue() == 2000);
+    CHECK(s.clock.total == Approx(kFrame));
+    s.ctx.update(0.1);
+    CHECK(s.counter.displayedValue() == 8000);
+    // An App's iterate inside a handler of an update: that update goes on as it was.
+    s.clock.total = 0;
+    s.inUpdate(0.25, [&] {
+        UpdateHook::announce(s.ctx, 0);
+        UpdateHook::done(s.ctx);
+        s.counter.setValue(0);  // it still finds the time that has passed
+        CHECK(s.counter.displayedValue() == 22000);
+        s.handler.onTick([&](float dt) {
+            s.handled += dt;
+            return true;
+        });
+    });
+    CHECK(s.clock.total == Approx(0.25));
+    CHECK(s.handled == Approx(kFrame));
+}
+
+TEST_CASE("animation start: a flipbook set ahead of the update starts at its first frame") {
+    for (const double rest : kRests) {
+        Rig f;
+        auto& b = f.menu.add<wb::Panel>();
+        b.layout().preferred.h = 40;
+        wb::NineSlice n;
+        n.texture = static_cast<wb::TextureId>(9001);
+        n.textureSize = {64, 16};
+        n.region = {0, 0, 16, 16};
+        n.frames = {.count = 4, .fps = 20, .loop = false};
+        f.ctx.update(0);
+        UpdateHook::announce(f.ctx, rest);
+        b.setSkin("", wb::WidgetState::Normal, wb::PartSkin{.skin = n});
+        f.ctx.update(rest);
+        UpdateHook::done(f.ctx);
+        f.ctx.paintWindow(f.win);
+        REQUIRE(f.ctx.timeUntilNextTimer().has_value());
+        CHECK(f.ctx.timeUntilNextTimer().value() == Approx(0.05 - kFrame).epsilon(0.02));
+    }
+}
+
+// ---- A subclass of a bar that sleeps ----
+
+namespace {
+struct Counting : wb::ValueBar {
+    float total = 0;
+
+protected:
+    WB_TEST_NOINLINE bool tick(float dt) override {
+        total += dt;
+        return wb::ValueBar::tick(dt);
+    }
+    WB_TEST_NOINLINE bool ticksWhenHidden() const override { return true; }
+};
+}  // namespace
+
+TEST_CASE("animation start: a subclass's tick has the time a bar slept, also after a hit") {
+    for (const bool inside : {false, true}) {
+        CAPTURE(inside);
+        Rig f;
+        auto& bar = f.menu.add<Counting>();
+        bar.setRange(0, 100).setTiming(0.2f, 2, 0.4f).setEasing(kLinear).setValueImmediate(100);
+        f.ctx.update(0);
+        bar.setValue(50);
+        f.ctx.update(0.25);
+        f.ctx.update(1);  // asleep
+        if (inside) {
+            f.inUpdate(0.5, [&] { bar.setValue(20).setValue(0); });
+            CHECK(bar.displayedValue() == Approx(50 - 50 * kFrame / 0.2));
+        } else {
+            bar.setValue(0);
+            f.ctx.update(0.1);
+            f.ctx.update(0.4);
+            CHECK(bar.displayedValue() == 0);
+        }
+        f.ctx.update(5);
+        CHECK(bar.total == Approx(0.25 + 1 + 0.5 + 5));
+    }
+}

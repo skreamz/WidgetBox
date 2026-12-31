@@ -73,9 +73,8 @@ ValueBar& ValueBar::setValue(float v) {
     if (std::isnan(v)) return *this;
     v = clampValue(v);
     if (v == value_) return *this;
-    // Asleep through a hold, or hidden while the app rested: catch up on that time before
-    // changing course.
-    if (const float past = wakeTicking() + takeUnseenRest(); past > 0) {
+    // Asleep through a hold, or the app rested: catch up on that time before changing course.
+    if (const float past = takeRest(); past > 0) {
         fill_.advance(past);
         trail_.advance(past);
     }
@@ -385,8 +384,8 @@ void Counter::checkReserve() {
 }
 
 void Counter::setTarget(double v, std::int64_t exact) {
-    // Hidden while the app rested: the count goes on to where it would be by now.
-    if (const float rest = takeUnseenRest(); rest > 0) Counter::tick(rest);
+    // The app rested: the count goes on to where it would be by now.
+    if (const float rest = takeRest(); rest > 0) advance(rest);
     target_ = v;
     value_ = exact;
     targetParts_ = split(target_, value_, false);
@@ -534,8 +533,9 @@ Counter& Counter::setReserveDigits(int n) {
     return *this;
 }
 
-bool Counter::tick(float dt) {
-    dt = dueOf(dt);
+bool Counter::tick(float dt) { return advance(dueOf(dt)); }
+
+bool Counter::advance(float dt) {
     const bool more = progress_.advance(dt);
     if (more) {
         const double v = from_ + (target_ - from_) * static_cast<double>(progress_.value());
