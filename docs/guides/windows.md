@@ -76,12 +76,12 @@ app.setEventFilter([&](const SDL_Event& e) {
   limit. It draws nothing, and the loop sleeps, while no window is visible or the app is suspended.
   A minimised game stands still; one that must go on, as an online game, does that work in a `Context`
   timer or on a thread. In the background of a phone nothing of the App runs, timers included, and the
-  system may stop or end the whole process: save there, and catch up after the return
-  ([mobile guide](mobile.md), section 3).
+  system may stop or end the whole process: save in the lifecycle handler, at `DidEnterBackground`, and
+  catch up after the return ([mobile guide](mobile.md), section 3).
 - **`setUpdateHandler`** runs before every `Context::update`, also in a step that draws nothing and
   while the user drags a window's edge. `dt` is real seconds, 0 at first. Time in the background of a
   phone is left out, but time spent minimised is not: **clamp `dt`**. An animation it starts plays from
-  its beginning, however long the app rested before ([animation guide](animation.md), section 3).
+  its beginning, and a timer or a toast has its whole time, however long the app rested before ([animation guide](animation.md), section 3).
 - **`setEventFilter`** sees each SDL event first. It can keep presses, motion, the wheel and text. It
   can't keep releases, so that nothing in the UI stays pressed, nor window events. A kept key still types
   its text unless `SDL_EVENT_TEXT_INPUT` is kept too. Stick and trigger values below 0.35 always reach
@@ -95,7 +95,8 @@ app.setEventFilter([&](const SDL_Event& e) {
 - An exception from any of them, or from a scene's callbacks, comes out of `iterate()` (or `run()`).
   The loop can go on after it; while every step throws, it waits up to 16 ms between them. When the
   app is not continuous and a scene threw, request the next frame yourself
-  (`Context::requestRedraw`).
+  (`Context::requestRedraw`). On Vulkan the App also asks by itself after a scene's `prepare` threw,
+  since no window got that frame, so a `prepare` that keeps throwing throws again, less and less often.
 
 The [game UI guide](game-ui.md), section 3, has a whole game with its scene, on each renderer.
 

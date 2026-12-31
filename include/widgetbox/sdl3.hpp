@@ -225,7 +225,7 @@ struct Scene {
     /// Called every frame, before the command buffer is acquired, with the scene image's size:
     /// create and resize depth buffers and other textures here. Also in a frame whose window then
     /// gets no swapchain image (a minimised one). Not for a window without an area, and not while
-    /// its scene image cannot be made (out of memory, or a window larger than a texture can be):
+    /// its scene image cannot be made (out of memory, or a window wider or taller than 16384 pixels):
     /// neither `prepare` nor `record` is called then, the UI is drawn over black, and the log gets
     /// one error. Every frame tries again. May be empty.
     std::function<void(std::uint32_t width, std::uint32_t height)> prepare{};

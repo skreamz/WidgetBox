@@ -1035,7 +1035,7 @@ TEST_CASE("a scene image that cannot be made is said once") {
   h.renderer->setScene(id, {.prepare = [&](std::uint32_t, std::uint32_t) { ++prepared; },
                             .record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); }});
   place(h.canvas->add<Fill>(), 0, 0, 10, 10).color = {1, 2, 3, 255};
-  // The window is wider than any texture; the image it is drawn into is not. The UI is drawn over
+  // The window is wider than the scene image may be (our own limit); the image it is drawn into is not. The UI is drawn over
   // black, and no callback runs.
   const auto without = [&] {
     h.main->resize({20000, kH});

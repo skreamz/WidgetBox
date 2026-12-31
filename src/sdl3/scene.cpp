@@ -67,7 +67,8 @@ bool SceneHost::resize(Image& image, const FrameOutput& frame) {
   if (image.texture && image.width == w && image.height == h) return true;
   retire(image);
   if (w == 0 || h == 0) return false;
-  // SDL_GPU's limit for 2D textures, which it asserts on a debug device only.
+  // A limit of our own: what the common devices can do at least. SDL_GPU has none for a 2D texture, and
+  // what a driver does with a larger one is not known here.
   constexpr std::uint32_t kMaxExtent = 16384;
   const bool fits = w <= kMaxExtent && h <= kMaxExtent;
   SDL_GPUTextureCreateInfo ti{};
