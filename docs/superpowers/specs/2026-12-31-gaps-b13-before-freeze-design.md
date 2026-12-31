@@ -1,6 +1,6 @@
 # Gap batch 13, what is hard to change after 1.0: design
 
-Date: 2026-12-31. Status: waiting for approval. First of five batches from the final gap audit
+Date: 2026-12-31. Status: approved 2026-12-31. First of five batches from the final gap audit
 (`docs/superpowers/notes/2026-12-31-v1-final-gap-audit.md`), gaps 53a to 53f.
 
 ## Intent
