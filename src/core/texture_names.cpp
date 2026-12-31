@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 
+#include "texture_size.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
@@ -103,6 +104,16 @@ void Context::markTextureNamesPending() {
     textureNamesPending_ = !textureNames_.empty();
 }
 
+void Context::bindTextureName(std::size_t i, const std::optional<TextureRef>& next) {
+    std::optional<TextureRef>& ref = textureNames_[i].ref;
+    if (ref == next) return;
+    const Size before = detail::textureShownSize(ref ? &*ref : nullptr);
+    ref = next;
+    requestRedraw();
+    if (detail::textureShownSize(next ? &*next : nullptr) != before)
+        textureSizeChanged_.emit(static_cast<TextureName>(i + 1));
+}
+
 bool Context::resolveTextureEntry(std::size_t i) {
     std::optional<TextureRef> next;
     if (textureResolver_) {
@@ -111,22 +122,16 @@ bool Context::resolveTextureEntry(std::size_t i) {
             // The entry's text never moves (a deque), even when the resolver interns names.
             next = sanitized(textureResolver_(textureNames_[i].text));
         } catch (...) {
-            if (textureNames_[i].ref) {
-                textureNames_[i].ref.reset();
-                requestRedraw();
-            }
+            bindTextureName(i, std::nullopt);
             throw;
         }
     }
-    std::optional<TextureRef>& ref = textureNames_[i].ref;
-    if (ref != next) {
-        ref = next;
-        requestRedraw();
-    }
+    bindTextureName(i, next);
     return next.has_value();
 }
 
 void Context::resolvePendingTextureNames() {
+    imageNamePending_ = false;  // every name followed by now is resolved below
     if (textureNamesPending_) {
         // Marks made while resolving (a destroyTexture or a signal handler's refresh) set the flag
         // again; an entry marked before the scan reaches it is resolved in this pass.

@@ -85,9 +85,10 @@ namespace detail {
 class GpuCore;
 class ContextLink;
 class PickerImpl;
+class SceneHost;
 struct PickerAnswer;
-struct PlatformAccess;  // test hooks (src/sdl3/platform_access.hpp)
-struct RendererAccess;  // test hooks (src/sdl3/renderer_access.hpp)
+struct PlatformAccess;  // for wb::App and the tests (src/sdl3/platform_access.hpp)
+struct RendererAccess;  // likewise (src/sdl3/renderer_access.hpp)
 }  // namespace detail
 
 /// Pointer id bits for touch and pen streams (see the conventions in event.hpp).
@@ -133,7 +134,7 @@ GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 /// `sceneTexture` (optional) is what lies behind the window's WidgetBox content, the host's 3D
 /// scene say, for backdrop blurs: a texture on the renderer's device with
 /// SDL_GPU_TEXTUREUSAGE_SAMPLER, the same size as the target (width x height), sampled 1:1 in window
-/// pixels, premultiplied and sRGB-encoded in a non-sRGB format (like an external texture). A
+/// pixels, premultiplied and sRGB-encoded in a non-sRGB format (like an external texture). Here a
 /// backdrop's capture starts transparent (never the clear colour, which is not WidgetBox content),
 /// then this texture, then the WidgetBox content drawn before the backdrop. Null: the capture holds
 /// only WidgetBox content. If the host renders into it in the same command buffer, it does so before
@@ -162,6 +163,89 @@ struct RendererOptions {
 struct CustomShaderDesc {
     std::span<const std::byte> spirv, msl, dxil;
     const char* mslEntry = "main0";
+};
+
+class Renderer;
+
+/// What a Scene's `record` gets. Valid during the call only.
+struct SceneFrame {
+    SDL_GPUCommandBuffer* cmd;    ///< the frame's command buffer, with no pass open
+    SDL_GPUTexture* color;        ///< the scene image to draw into (Renderer::kSceneFormat)
+    std::uint32_t width;          ///< the scene image's width: the window's, in pixels
+    std::uint32_t height;         ///< the scene image's height
+    WindowId window;              ///< the window the scene lies under
+    Renderer& renderer;           ///< the renderer that draws it (worldTexture, device)
+};
+
+/// A picture an app draws under a window's UI with SDL_GPU itself: a game's 3D world
+/// (Renderer::setScene, owning mode only). The renderer owns the image, at the window's size in
+/// pixels, shows it 1:1 from the window's top left, over opaque black, and gives it to the
+/// window's backdrop blurs. The app brings its own depth buffer and multisampling.
+///
+/// The image is R8G8B8A8_UNORM (Renderer::kSceneFormat) and holds sRGB-encoded colour. Its colour
+/// is shown as it is, whatever its alpha.
+///
+/// Order in a frame, inside Renderer::render() (so inside Context::render()):
+///   1. `prepare` of every window with a scene, before the command buffer exists;
+///   2. the texture uploads, then the world screens (Renderer::setWorldScreen);
+///   3. `record` of every window that got a swapchain image;
+///   4. the windows' UI, with their effects and backdrop blurs.
+/// So the scene, the world screens in it and the blurs over it all show this frame.
+///
+/// `prepare` and `record` run on the thread that calls render(). What they may do with the
+/// renderer (`deviceLost` runs outside a frame: see there):
+///   - setScene, setWorldScreen and removeWorldScreen, also for their own window. A removed or
+///     replaced scene's callbacks are not called again, and are destroyed at the end of the frame
+///     at the latest. A new scene or world screen starts in the next frame. In this one, a window
+///     whose scene was removed in `prepare` shows black under the UI. One whose scene was replaced
+///     there shows the last frame's picture again, or black when it has none at this size. After
+///     either in `record` the image is shown as it is by then.
+///   - In `prepare`: createTexture, updateTexture and destroyTexture, normally through the
+///     Context. The new pixels are in this frame. In `record` they are safe too, but the pixels
+///     come in the next frame, a destroyed texture is no longer drawn in this one, and creating a
+///     texture, with SDL_CreateGPUTexture too, may submit while the command buffer is open (see
+///     "Frame order" at Renderer): do that in `prepare`.
+///   - Context::destroyWindow, which waits for the end of Context::render().
+///   - releaseWindow. From `record` the window stays claimed until the frame is submitted, so do not
+///     destroy its SDL window before render() has returned. (Context::destroyWindow sees to that.)
+///   - Not: Context::update, paintWindow, prepareFrame or render, claimWindow, setVsync,
+///     recreateDevice, registerShader, releaseShader, or destroying the renderer. A nested
+///     render() draws nothing, and claimWindow, setVsync and recreateDevice fail; each sets
+///     SDL_GetError().
+///
+/// An exception from `prepare` leaves render() at once: nothing of the frame is drawn. After one
+/// from `record` the rest of the frame is still drawn and submitted, with the scene image as
+/// `record` left it, and then render() throws it (the first one, when two scenes throw). `record`
+/// must end every pass it began before it throws, as before it returns. Either way the next frame
+/// is an ordinary one; ask for it with Context::requestRedraw. (wb::App does not: iterate() passes
+/// the exception on. A next frame comes by itself when the App is continuous (setContinuous), when a
+/// window had missed its picture before or its surface was just replaced, when the callback ran
+/// iterate(), and when `prepare` threw with the device lost, which is then made again.)
+struct Scene {
+    /// Called every frame, before the command buffer is acquired, with the scene image's size:
+    /// create and resize depth buffers and other textures here. Also in a frame whose window then
+    /// gets no swapchain image (a minimised one). Not for a window without an area, and not while
+    /// its scene image cannot be made (out of memory, or a window wider or taller than 16384 pixels):
+    /// neither `prepare` nor `record` is called then, the UI is drawn over black, and the log gets
+    /// one error. Every frame tries again. May be empty.
+    std::function<void(std::uint32_t width, std::uint32_t height)> prepare{};
+    /// Draws the scene into SceneFrame::color. Required. The image still holds what the last frame
+    /// drew, or black when it is new: begin with a clear, or leave it to show the same again.
+    std::function<void(const SceneFrame&)> record{};
+    /// The device is about to be destroyed (Renderer::recreateDevice), and with it everything that
+    /// was made on it. It still exists and is idle during the call, so release those objects here,
+    /// or at least forget them; Renderer::device() is the old device. `prepare` then comes with the
+    /// new one. An exception is logged and dropped. May be empty. Not called when the renderer is
+    /// destroyed: the callbacks themselves are, while the device still exists.
+    ///
+    /// Windows may be opened and closed here. Context::destroyWindow does not wait (unless
+    /// recreateDevice was called from one of the Context's own handlers): the window, this scene's
+    /// too, is released and gone when it returns, and the re-creation goes on without it. A window
+    /// claimed here (claimWindow) and setVsync take effect on the new device. The scenes and world
+    /// screens may change as in `prepare`; a scene removed here before its own deviceLost ran gets
+    /// none. Still not: recreateDevice, which fails, render, which draws nothing, and destroying the
+    /// renderer.
+    std::function<void()> deviceLost{};
 };
 
 /// SDL_GPU renderer. Vertex colours and RGBA8 textures follow the alpha contract in backend.hpp;
@@ -209,8 +293,9 @@ struct CustomShaderDesc {
 /// The host registers each SDL window with claimWindow(); render() then acquires one command
 /// buffer, acquires the swapchain texture of every claimed window named by a FrameOutput (a null
 /// texture, such as a minimized window, skips that window), clears it to opaque black, records the
-/// frame and submits (also when no window was acquired, so queued uploads still land). Presentation
-/// is SDR with VSYNC (setVsync) through a non-sRGB swapchain. beginFrame() and setTarget() are ignored.
+/// frame (its Scene under the UI, when it has one) and submits (also when no window was acquired,
+/// so queued uploads still land). Presentation is SDR with VSYNC (setVsync) through a non-sRGB
+/// swapchain. beginFrame() and setTarget() are ignored.
 /// Textures are created when Context calls createTexture(), before render(), and the offscreen
 /// layer textures at the start of render(), before it acquires; render() itself never creates a
 /// texture between acquiring the command buffer and submitting it (save a backdrop's capture
@@ -248,25 +333,33 @@ struct CustomShaderDesc {
 ///     setExternalTexture(id, newTexture); until then the id is skipped like an unbound id.
 ///     A borrowing host that replaces its device does the same with its new device.
 ///
+/// Scenes and world screens (owning mode): setScene draws an app's own picture under a window's UI
+/// (see Scene), and setWorldScreen keeps a WorldScreen's texture for it. Threads: setScene,
+/// setWorldScreen, removeWorldScreen, hasScene and worldTexture belong to the thread that calls
+/// render(), which SDL makes the thread that created the windows; nothing here is locked.
+///
 /// Pause (lifecycle): while paused (setPaused(true)), render() acquires, records and submits
-/// nothing in either mode: owning mode returns before acquiring a command buffer; borrowing mode
+/// nothing in either mode: owning mode returns before acquiring a command buffer, and calls no
+/// Scene callback; borrowing mode
 /// records nothing into the host's `cmd` and drops the targets. The queued texture uploads stay
 /// queued for the first frame after setPaused(false), and nothing counts as a failure.
 ///
 /// Errors (a failed GPU allocation, an unsupported target format) skip the affected work and set
-/// SDL_GetError(); render() never throws on them.
+/// SDL_GetError(); render() never throws on them (it passes on what a Scene's callbacks throw).
 ///
 /// Device loss: SDL_GPU has no device-lost event or query (a lost Vulkan surface is re-created
 /// by SDL_GPU itself and is not a device loss), so a loss is detected by counting:
 ///   - An owning renderer counts consecutive frames whose SDL_AcquireGPUCommandBuffer returned
-///     null or whose SDL_SubmitGPUCommandBuffer failed (consecutiveFrameFailures()). A
+///     null or whose SDL_SubmitGPUCommandBuffer failed (consecutiveFrameFailures()), and those
+///     whose Scene::prepare threw while SDL_WaitForGPUIdle fails too. A
 ///     successful submit resets the count. A null swapchain texture (a hidden or minimized
 ///     window) and a paused render() are not failures. Borrowing mode counts nothing.
 ///   - wb::App re-creates the device after 3 failed frames (up to 5 attempts, 1 s apart; see
 ///     app.hpp): Context::deviceLost(), recreateDevice(), then Context::resume(), which
-///     re-creates every texture, the font atlas included. An attempt counts until a frame is
-///     submitted on the new device (submittedFrames()), so a device that is re-created but
-///     never submits also ends in the give-up error.
+///     re-creates every texture, the font atlas included. Scenes and world screens stay
+///     registered (Scene::deviceLost), and every world screen is drawn again. An attempt counts
+///     until a frame is submitted on the new device (submittedFrames()), so a device that is
+///     re-created but never submits also ends in the give-up error.
 ///   - Failed state: when recreateDevice() fails, the renderer has no device. device() returns
 ///     null, the counts return 0, hasTexture() and hasExternalTexture() return false, the texture
 ///     calls, render() and waitIdle() do nothing, and the destructor only frees memory. A later
@@ -311,14 +404,48 @@ public:
 
     /// Owning mode: claims `window` for presentation under `id` (SDR, setVsync). False, with the SDL
     /// error kept, if claiming fails or in borrowing mode. In the failed state (see "Device
-    /// loss") it records the window and returns true. Claiming an id again replaces its window:
-    /// the old window is released first, so if the new claim fails the id is left unclaimed.
+    /// loss") and from Scene::deviceLost it records the window and returns true. Claiming an id
+    /// again replaces its window: the old window is released first, so if the new claim fails the
+    /// id is left unclaimed. The id's scene stays.
     /// The window must stay alive until releaseWindow() or the renderer's destruction.
     bool claimWindow(WindowId id, SDL_Window* window);
     /// Releases the window claimed under `id` from the device; ignores unknown ids. Call before
-    /// destroying the SDL window.
+    /// destroying the SDL window. The window's scene goes with it, also when it was not claimed.
+    /// From a Scene's `record` the scene goes at once, but the window stays claimed until the frame
+    /// is submitted: keep the SDL window until render() has returned.
     void releaseWindow(WindowId id);
     std::vector<WindowId> claimedWindows() const;
+
+    /// The format of a scene image and of a world screen's texture.
+    static constexpr SDL_GPUTextureFormat kSceneFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+
+    /// Owning mode: draws `scene` under the UI of `window` from the next frame on, in place of the
+    /// window's background and of an earlier scene; one with an empty `record` removes it. It
+    /// waits for a window that is not claimed yet, and stays until it is removed or its window
+    /// released. It asks for no frame: Context::requestRedraw does, for the first one and for
+    /// every moving one. Call it between frames or from a Scene's callback, never between
+    /// Context::prepareFrame and render. In borrowing mode it fails with SDL_SetError.
+    void setScene(WindowId window, Scene scene);
+    /// Whether the window has a scene. The Context then paints no background in it.
+    bool hasScene(WindowId window) const override;
+    /// Owning mode: keeps a texture of the screen (of its pixelSize(), following it) and draws it
+    /// whenever its content changed or WorldScreen::invalidateRender asked, before any scene,
+    /// also when none uses it, and again in the next frame after an effect of it failed. The
+    /// renderer remembers the window's id only, until removeWorldScreen, or until a frame comes
+    /// without that window (it was destroyed). A screen may be made and set while a frame is
+    /// painted: that frame does not count, and the next one draws it. The screen's window must
+    /// exist. The screen may be destroyed at any time. Setting it again changes nothing. In
+    /// borrowing mode it fails with SDL_SetError.
+    void setWorldScreen(WorldScreen& screen);
+    /// Forgets a world screen, by its window's id, and releases its texture (at the end of the
+    /// frame when a Scene's callback asks). Unknown ids are ignored; borrowing mode fails with
+    /// SDL_SetError.
+    void removeWorldScreen(WindowId window);
+    /// A world screen's texture, to sample in a Scene's `record`: kSceneFormat, premultiplied and
+    /// sRGB-encoded. Null until the screen has been drawn at its size (from the `record` of its
+    /// first frame on), and for an unknown id. Ask in every `record`: a resized screen gets
+    /// another texture, and so does a re-created device. The renderer releases it.
+    SDL_GPUTexture* worldTexture(WindowId window) const;
 
     /// Borrowing mode: the command buffer and the targets for the next render().
     void beginFrame(SDL_GPUCommandBuffer* cmd);
@@ -432,11 +559,18 @@ private:
 
     Renderer(std::unique_ptr<detail::GpuCore> core, bool owning);
 
+    void unclaimWindow(WindowId id);  ///< releaseWindow, but the scene stays
+    /// The image a window is drawn into in this frame; nullopt without one.
+    std::optional<RenderTarget> acquireTarget(SDL_GPUCommandBuffer* cmd, WindowId id);
+
     void renderOwning(std::span<const FrameOutput> frames);
     const RenderTarget* targetFor(WindowId id) const;
     void releaseDevice();
     bool createDevice();
-    void reclaimMovedSurfaces();  ///< Android only (renderOwning)
+    void forgetImages();
+    void reclaimMovedSurfaces();  ///< where surfaceOf_ is set (renderOwning)
+    /// The window's native surface now; null for none, and where surfaceOf_ is not set.
+    void* surfaceNow(SDL_Window* window) const { return surfaceOf_ ? surfaceOf_(window) : nullptr; }
     /// Sets a claimed window's swapchain parameters: the only place that does.
     bool applySwapchain(SDL_GPUDevice* device, WindowId id, SDL_Window* window);
 
@@ -447,23 +581,38 @@ private:
     std::uint64_t submittedFrames_ = 0;
     std::uint32_t injectedFrameFailures_ = 0;
     bool injectedRecreateFailure_ = false;
+    enum class Reclaim : std::uint8_t { Real, Fails, NotKept };
+    Reclaim reclaim_ = Reclaim::Real;  ///< RendererAccess::injectReclaim
     SDL_GPUCommandBuffer* cmd_ = nullptr;
     bool warnedLateTexture_ = false;  ///< the frame-order message is logged once
     int extentLimit_ = kMaxLayerExtent;  ///< RendererAccess::injectLayerExtentLimit, kept across re-creation
     /// This frame's targets (borrowing: setTarget; owning: the acquired swapchain textures),
     /// cleared after each render() and kept at capacity, so a frame allocates nothing.
     std::vector<std::pair<WindowId, RenderTarget>> targets_;
+    std::vector<WindowId> releases_;           ///< releaseWindow calls of this frame's `record`s
     std::map<WindowId, SDL_Window*> windows_;  ///< owning mode
     bool vsync_ = true;                        ///< what setVsync asked for
     /// How each window claimed on the current device presents.
     std::map<WindowId, SDL_GPUPresentMode> presentModes_;
-    /// Owning mode: each claimed window's ANativeWindow when its swapchain was made (Android; null
-    /// elsewhere). A window whose ANativeWindow changed (a re-created activity) is claimed again.
-    std::map<WindowId, void*> surfaces_;
-    /// The ANativeWindow whose claim last failed, per window: that failure is logged once.
-    std::map<WindowId, void*> reclaimFailedSurfaces_;
+    /// The ANativeWindow of a window, null between surfaceDestroyed and surfaceCreated. Set on Android
+    /// only (and by RendererAccess::followSurfaces): elsewhere a window keeps its native window.
+    std::function<void*(SDL_Window*)> surfaceOf_;
+    enum class Image : std::uint8_t { None, Got, Missing, Refused };
+    struct WindowNote {
+        /// The ANativeWindow that the swapchain was made for (Android; null elsewhere, and while SDL does
+        /// not have the window). A window with another one (a re-created activity) is claimed again.
+        void* surface = nullptr;
+        void* failedSurface = nullptr;  ///< the one whose claim last failed: that is logged once
+        Image image = Image::None;      ///< what it got in the last render() (RendererAccess::image)
+    };
+    std::map<WindowId, WindowNote> notes_;  ///< owning mode: about the windows in windows_
     std::map<ShaderId, StoredShader> shaders_;  ///< registered custom shaders (owning mode)
+    std::unique_ptr<detail::SceneHost> scenes_;  ///< scenes and world screens; null in borrowing mode
+    /// RendererAccess::standIn: windows drawn into a texture instead of a swapchain image.
+    std::map<WindowId, RenderTarget> standIns_;
     std::atomic<bool> paused_{false};
+    bool reachedWindow_ = false;  ///< RendererAccess::reachedWindow
+    std::string refusal_;         ///< why SDL last refused a window its image
 };
 
 // Lifecycle on phones:
@@ -633,6 +782,11 @@ public:
     /// processEvent call, for any event, applies the recorded state first. While
     /// manageLifecycle() is false both ignore the lifecycle events (processEvent returns false).
     bool processEvent(Context& ctx, const SDL_Event& e);
+    /// For an input event that the host keeps for itself instead of giving it to processEvent (a
+    /// key, press or stick the game takes): the UI does not get it, but the input family still
+    /// follows it (Context::queueKeptInput). wb::App calls it for what its event filter keeps. Any
+    /// event that translateEvent does not map does nothing. Give every release to processEvent.
+    void noteKeptInput(Context& ctx, const SDL_Event& e);
 
     /// Whether the Platform applies DID_ENTER_BACKGROUND and WILL_ENTER_FOREGROUND (see
     /// processEvent). Default true, for embedded hosts; wb::App sets it to false because it
@@ -760,7 +914,7 @@ public:
 
 private:
     /// @cond WB_INTERNAL
-    friend struct detail::PlatformAccess;  // test access (src/sdl3/platform_access.hpp)
+    friend struct detail::PlatformAccess;  // src/sdl3/platform_access.hpp
     /// @endcond
     struct Entry {
         SDL_Window* window = nullptr;
@@ -820,6 +974,7 @@ private:
     std::function<void(WindowId, SDL_Window*)> windowCreated_, windowDestroying_;
     std::function<void(WindowId)> closeRequested_;
     bool createHidden_ = false;
+    SDL_WindowFlags windowFlags_ = 0;  ///< PlatformAccess::setWindowFlags
     std::optional<float> displayScale_;  ///< setDisplayScaleOverride's value
 };
 

@@ -2,9 +2,9 @@
 
 // wb::vulkan::Renderer's internals, shared by renderer.cpp (the API, prepare and draw),
 // pipelines.cpp (targets and pipelines), textures.cpp (images, buffers, descriptor sets and
-// external bindings), image_target.cpp (render to image), formats.cpp and presenter.cpp (the
-// function tables and the one-Presenter flag). Render-thread state unless noted (decisions
-// "Snapshots and threads").
+// external bindings), image_target.cpp (render to image), formats.cpp, presenter.cpp (the function
+// tables, the parts of prepare and the one-Presenter flag) and scene.cpp (its scenes).
+// Render-thread state unless noted (decisions "Snapshots and threads").
 
 #include <algorithm>
 #include <array>
@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -32,6 +33,9 @@
 
 namespace wb::vulkan::detail {
 
+class SceneHost;     // scene.hpp
+struct UnderImage;
+
 // The output mode of a supported target format, or nullopt for any other format.
 std::optional<wb::detail::OutputMode> outputModeFor(VkFormat format);
 
@@ -45,6 +49,38 @@ std::optional<VkSurfaceFormatKHR> chooseSurfaceFormat(std::span<const VkSurfaceF
 // clamped to the surface's limits. Zero (skip frames) when the surface's extent is zero, or when
 // the surface leaves it to the application and `requested` is zero.
 VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested);
+
+// A swapchain's size and rotation.
+struct SwapchainShape {
+  VkExtent2D extent{};   // the images' own: `upright`, its sides exchanged when drawn a quarter turned
+  VkExtent2D upright{};  // the window's
+  VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;  // the preTransform
+  // DrawTarget::transform: `transform`, or IDENTITY when the turn is left to the compositor (which
+  // makes none when `transform` is not IDENTITY then: the surface does not support that).
+  VkSurfaceTransformFlagBitsKHR drawn = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+};
+// The shape a swapchain gets; `upright` is swapchainExtent's, since a turned surface reports the
+// window's upright size (Android's loader takes it from the window). With `preRotate`, the
+// surface's current transform when it is a plain rotation the surface supports and the turned size
+// is within its limits. Otherwise drawn upright with IDENTITY (the current transform where IDENTITY
+// is not supported).
+SwapchainShape swapchainShape(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested, bool preRotate);
+
+// How a pre-rotated attachment (DrawTarget::transform) is drawn: ui.vert's `turn`, a column-major
+// 2 x 2 matrix applied to clip-space xy (+y up).
+struct Turn {
+  float m[4];
+};
+// The matrix of IDENTITY, ROTATE_90, ROTATE_180 or ROTATE_270; nullopt (refused) for any other.
+std::optional<Turn> turnFor(VkSurfaceTransformFlagBitsKHR t);
+// The upright pixel size of what an attachment shows: its own, swapped for a quarter turn.
+VkExtent2D uprightExtent(VkExtent2D attachment, VkSurfaceTransformFlagBitsKHR t);
+// The attachment pixels a rect of the upright image (`uprightSize` large) is drawn to.
+VkRect2D turnedRect(VkRect2D upright, VkExtent2D uprightSize, VkSurfaceTransformFlagBitsKHR t);
+
+// The viewport of a window's pass over an attachment of `extent`: flipped (core since 1.1), since
+// ui.vert writes D3D-style NDC, +y up, as the SDL3 GPU API's Vulkan backend expects.
+VkViewport flippedViewport(VkExtent2D extent);
 
 // "unsupported target format <n>" or "target format <n> does not support blending" when `format`
 // cannot be a target on `physicalDevice`; empty when it can.
@@ -75,11 +111,11 @@ class ChildToken {
   std::shared_ptr<DeviceChildren> children_;
 };
 
-// The uniform blocks: VertexUniforms (vec4 viewport), and the range every set-3 descriptor covers:
+// The uniform blocks: VertexUniforms, and the range every set-3 descriptor covers:
 // the largest fragment block a draw binds (CustomUniforms; LayerUniforms, FragmentUniforms and
 // BlurUniforms are smaller). Every uniform reservation ends with that many spare bytes, so a dynamic offset plus
 // the range stays inside the buffer.
-inline constexpr VkDeviceSize kVertexUniformBytes = 4 * sizeof(float);
+inline constexpr VkDeviceSize kVertexUniformBytes = sizeof(wb::detail::VertexUniforms);
 
 // The offscreen layer and scratch image format (R19): premultiplied, sRGB-encoded colour in half
 // floats, so a layer composited 1:1 matches the plain drawing within 1 per channel.
@@ -87,6 +123,10 @@ inline constexpr VkFormat kLayerFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 inline constexpr std::size_t kLayerTexelBytes = 8;  // one kLayerFormat texel
 inline constexpr VkDeviceSize kFragmentUniformRange =
     std::max(sizeof(wb::detail::LayerUniforms), sizeof(wb::detail::CustomUniforms));
+
+// A transition of a colour image (one level and layer); its queue family ownership stays.
+VkImageMemoryBarrier imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
+                                  VkAccessFlags dstAccess);
 
 // A buffer in its own memory, persistently mapped when host-visible.
 struct GpuBuffer {
@@ -107,12 +147,14 @@ struct DescriptorRef {
 // A texture's GPU side: a device-local image kept in SHADER_READ_ONLY_OPTIMAL, its view and its
 // set-2 descriptor sets: `set` samples it linearly; `nearestSet` with the nearest sampler (3d),
 // for a host texture only (allocated by its Create op; null for pool images and the fallback).
+// `layerSet`, for a scene image only: what opaqueUniforms draws it with, as a layer.
 struct GpuTexture {
   VkImage image = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;
   DescriptorRef set{};
   DescriptorRef nearestSet{};
+  DescriptorRef layerSet{};
   TextureDesc desc{0, 0, PixelFormat::RGBA8};
 };
 
@@ -192,6 +234,7 @@ struct LayerCacheKey {
 struct WindowEffects {
   WindowId window{};
   int width = 0, height = 0;  // the planned target size (the window's pixel size)
+  bool failed = false;        // a layer is degraded that may work the next time (not one too large)
   wb::detail::EffectPlan plan;
   std::vector<wb::detail::LayerCacheState> cached;
   std::vector<std::uint64_t> textureKeys;             // per layer, wb::detail::layerTextureKeys
@@ -234,7 +277,9 @@ struct Slot {
   std::vector<GpuTexture> releases;  // destroyed or replaced textures, released at the reset
   std::vector<DescriptorRef> setReleases;  // unbound or replaced externals' sets, freed at the reset
   std::vector<VkFramebuffer> framebufferReleases;  // forgotten views' framebuffers, destroyed at the reset
-  std::vector<PoolImage> poolReleases;  // offscreen images aged out of the pool, destroyed at the reset
+  // Offscreen images aged out of the pool, and given up scene and world screen images: destroyed
+  // at the reset.
+  std::vector<PoolImage> poolReleases;
   SlotEffects effects;
   // The texture ops the slot's last prepare applied, Create and Update pixels pointing at their
   // staged copies (valid until the reset), and whether it uploaded the fallback white: what
@@ -339,10 +384,12 @@ struct RendererState {
   std::uint64_t effectFrame = 0;        // prepares that recorded effects (ages the pool and cache)
   std::uint64_t effectStamp = 0;        // planning runs
   int layerExtentLimit = 0;             // initDevice: kMaxLayerExtent capped by the device's limits
+  int imageExtentLimit = 0;             // initDevice: the device's own, for scenes and world screens
   int injectedExtentLimit = 0;          // RendererAccess::injectLayerExtentLimit (0: none)
   // Test hooks: the next n custom-shader pipelines buildTarget makes fail; warn() appends to
   // `warnings` instead of writing to stderr while it is set.
   std::uint32_t injectedCustomPipelineFailures = 0;
+  std::uint32_t injectedImageFailures = 0;  // RendererAccess::injectLayerImageFailures
   std::vector<std::string>* warnings = nullptr;
   // A problem the renderer works around without failing a call (a custom shader with no
   // pipeline on a target): written once, where it happens, to stderr ("wb::vulkan: ...").
@@ -358,6 +405,11 @@ struct RendererState {
   ChildToken child;
   // A Presenter presents this renderer's frames (one per renderer: each waits only its own fences).
   bool presenterAttached = false;
+  // That Presenter's scenes and world screens, whose images go with the device; null without one.
+  SceneHost* scenes = nullptr;
+  // The windows with a scene, for Renderer::hasScene, which any thread calls.
+  mutable std::mutex sceneWindowsMutex;
+  std::vector<WindowId> sceneWindows;  // guarded by sceneWindowsMutex
 
   RendererState() = default;
   RendererState(const RendererState&) = delete;
@@ -471,6 +523,9 @@ struct RendererState {
   void releaseLayerImage(int index);
   // Destroys a pool image now (nothing may still use it).
   void destroyPoolImage(PoolImage& image);
+  // Destroys an image once the slot recorded with last retires, after every use of it so far (the
+  // slot promise, one queue in recording order); at once when no slot was used.
+  void retireImage(PoolImage& image);
   // Forgets every cached layer (what their images hold is unknown: a prepare that never ran).
   void invalidateLayerCache();
   // Destroys the pool and forgets the cache (releaseObjects).
@@ -483,6 +538,8 @@ struct RendererState {
   // The per-slot descriptor sets of a composite (layer, spread, backdrop views) and of a scene
   // image: handed out from the slot's sets (allocated on first need), written now. Null when no
   // set can be allocated.
+  void writeLayerSet(VkDescriptorSet set, const std::array<VkImageView, 3>& views,
+                     const std::array<VkImageLayout, 3>& layouts) const;
   VkDescriptorSet layerSet(Slot& slot, VkImageView layer, VkImageView spread, VkImageView backdrop);
   // The same for a custom shader's composite: the layer, then each view in its own layout.
   VkDescriptorSet compositeSet(Slot& slot, const std::array<VkImageView, 3>& views,
@@ -490,6 +547,7 @@ struct RendererState {
   // What a custom shader samples for `id`: a texture's view (SHADER_READ_ONLY_OPTIMAL), an
   // external's view in its layout, or the fallback white (Invalid, or not on the renderer).
   std::pair<VkImageView, VkImageLayout> sampledView(TextureId id) const;
+  // Of a host's scene image (SceneImage).
   VkDescriptorSet sceneSet(Slot& slot, VkImageView view);
   // Makes sure `slot` can hand out `layerSets` more composite sets and `sceneSets` more scene sets
   // (allocating them now); false when the descriptor memory runs out.
@@ -519,8 +577,12 @@ struct RendererState {
 // A renderer's internals for the test suite and the Presenter (Renderer befriends it). The
 // inject* hooks are for the test suite only, not public API.
 struct RendererAccess {
+  static Renderer::Impl& impl(Renderer& renderer);
   static const RendererState& state(const Renderer& renderer);
   static RendererState& state(Renderer& renderer);
+  // Whether the renderer made the (non-empty) frame, since its last recreate: prepare and draw
+  // refuse any other.
+  static bool owns(const Renderer& renderer, const Frame& frame);
   // The next recreate fails after destroying the old device's objects, as if a Vulkan object
   // could not be built on the new device.
   static void injectRecreateFailure(Renderer& renderer);
@@ -528,47 +590,119 @@ struct RendererAccess {
   // whose image cannot be created does. The default is the smaller of kMaxLayerExtent and the
   // device's image and framebuffer limits.
   static void injectLayerExtentLimit(Renderer& renderer, int px);
+  // The next n offscreen images the pool has to make cannot be created.
+  static void injectLayerImageFailures(Renderer& renderer, std::uint32_t n);
 };
 
-// Fault-injection hooks of a Device for the test suite (Device befriends it).
+// Parts of a Device (which befriends it) for widgetbox::app_vulkan, and a hook for the test suite.
 struct DeviceAccess {
-  // Waits for the device to be idle (a lost device runs nothing more), then reports it lost
-  // (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle needs every
-  // queue of the device externally synchronised: call it on the render thread, or while no
+  // Device::create in two steps, for a host that must know whether there is a usable device before it
+  // has a window for createSurface. begin makes the instance, and is null, with the reason in `error`,
+  // also when no physical device would do whatever the surface; `info.createSurface` is not called
+  // yet. Until finish has made the device, only instance() and destruction are allowed.
+  static std::unique_ptr<Device> begin(const DeviceCreateInfo& info, std::string& error);
+  // Calls createSurface, picks the physical device and makes the device, with the `info` that begin
+  // got. After false, with the reason in `error`, the Device can only be destroyed.
+  static bool finish(Device& device, const DeviceCreateInfo& info, std::string& error);
+  // For the test suite: waits for the device to be idle (a lost device runs nothing more), then
+  // reports it lost (lost(), waitIdle and Presenter::present) until recreateDevice. vkDeviceWaitIdle
+  // needs every queue of the device externally synchronised: call it on the render thread, or while no
   // thread submits.
   static void injectDeviceLost(Device& device);
+  // For the test suite: the device is lost, and nobody knows until the next waitIdle reports it.
+  static void injectLossAtNextWait(Device& device);
 };
 
-// Fault-injection hooks of a Presenter for the test suite (Presenter befriends it).
+// The part of a swapchain's create info that PresenterAccess::setCapabilities keeps from the driver.
+struct SwapchainRequest {
+  VkExtent2D imageExtent{};
+  VkSurfaceTransformFlagBitsKHR preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+};
+
+// Fault-injection hooks of a Presenter for the test suite (Presenter befriends it). Those with a
+// `window` act on that one, by default the window given at create; nothing for one it does not have.
 struct PresenterAccess {
-  // The next n acquires report VK_ERROR_OUT_OF_DATE_KHR.
-  static void injectOutOfDate(Presenter& presenter, std::uint32_t n);
-  // The next n presents report VK_SUBOPTIMAL_KHR.
-  static void injectSuboptimal(Presenter& presenter, std::uint32_t n);
-  // The next n presents report VK_ERROR_OUT_OF_DATE_KHR (after presenting).
-  static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n);
+  using Window = std::optional<WindowId>;
+  // The window's next n acquires report VK_ERROR_OUT_OF_DATE_KHR.
+  static void injectOutOfDate(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n presents report VK_SUBOPTIMAL_KHR.
+  static void injectSuboptimal(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n presents report VK_ERROR_OUT_OF_DATE_KHR (after presenting).
+  static void injectPresentOutOfDate(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
   // The next n frame submits fail with VK_ERROR_OUT_OF_HOST_MEMORY without reaching the queue.
   static void injectSubmitFailure(Presenter& presenter, std::uint32_t n);
-  // The next n acquires report VK_ERROR_SURFACE_LOST_KHR (instead of acquiring).
-  static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n);
-  // The next n acquires report VK_TIMEOUT (instead of acquiring).
-  static void injectAcquireTimeout(Presenter& presenter, std::uint32_t n);
-  // The timeout (ns) the last real acquire passed to the driver; 0 before the first.
-  static std::uint64_t lastAcquireTimeout(const Presenter& presenter);
-  // The next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
-  static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n);
-  // The next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
-  static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n);
-  // Later format choices see only the surface formats `keep` accepts (all when empty).
-  static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep);
+  // The window's next n acquires report VK_ERROR_SURFACE_LOST_KHR (instead of acquiring).
+  static void injectAcquireSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n acquires report VK_TIMEOUT (instead of acquiring).
+  static void injectAcquireTimeout(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The timeout (ns) chosen for the window's last acquire, an injected one too; 0 before the first.
+  static std::uint64_t lastAcquireTimeout(const Presenter& presenter, Window window = std::nullopt);
+  // The window's next n presents report VK_ERROR_SURFACE_LOST_KHR (after presenting).
+  static void injectPresentSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n presents report VK_ERROR_OUT_OF_HOST_MEMORY (after presenting).
+  static void injectPresentOutOfMemory(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n surface-format queries (swapchain creation) report VK_ERROR_SURFACE_LOST_KHR.
+  static void injectFormatsSurfaceLost(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's next n swapchain-image queries (swapchain creation) report VK_ERROR_OUT_OF_HOST_MEMORY.
+  static void injectImagesFailure(Presenter& presenter, std::uint32_t n, Window window = std::nullopt);
+  // The window's later format choices see only the surface formats `keep` accepts (all when empty).
+  static void setFormatFilter(Presenter& presenter, std::function<bool(const VkSurfaceFormatKHR&)> keep,
+                              Window window = std::nullopt);
+  // The window's surface offers no present mode but FIFO from now on.
+  static void offerOnlyFifo(Presenter& presenter, Window window = std::nullopt);
+  // What the window's surface reports goes through `change` from now on, starting with a new
+  // swapchain. That one is created with IDENTITY whatever its shape says (a headless surface
+  // supports no other), and its images can be copied from.
+  static void setCapabilities(Presenter& presenter, std::function<void(VkSurfaceCapabilitiesKHR&)> change,
+                              Window window = std::nullopt);
+  // Called with each image drawn for the window, in PRESENT_SRC_KHR, to record a copy of it (with
+  // setCapabilities) after its pass; it leaves the image in that layout.
+  static void onDrawn(Presenter& presenter, std::function<void(VkCommandBuffer, VkImage)> record,
+                      Window window = std::nullopt);
+  // The shape of the window's current (or last) swapchain.
+  static SwapchainShape shape(const Presenter& presenter, Window window = std::nullopt);
+  // What that swapchain would have been created with, but for setCapabilities (only with it).
+  static SwapchainRequest requested(const Presenter& presenter, Window window = std::nullopt);
+  // The present mode of the window's current (or last) swapchain.
+  static VkPresentModeKHR presentMode(const Presenter& presenter, Window window = std::nullopt);
+  // The options it was created with, and vsync as it is asked for now.
+  static const PresenterCreateInfo& info(const Presenter& presenter);
+  // Whether the window has a surface: not since it was lost, whoever noticed. False for a window it
+  // does not have.
+  static bool hasSurface(const Presenter& presenter, WindowId window);
+  // From now on a window that got no image in time is only asked, also when it is the only one to
+  // show: for a host that waits by itself after a present that returned Skipped.
+  static void neverWaitAgain(Presenter& presenter);
+  // How many world screens the presenter keeps, with a texture or without.
+  static std::size_t worldScreens(const Presenter& presenter);
+  // The image of worldTexture's view (its usage includes TRANSFER_SRC), or null.
+  static VkImage worldImage(const Presenter& presenter, WindowId window);
+  // The scene image shown under the window, for onDrawn (once the frame is over there is none).
+  static std::optional<UnderImage> sceneImage(const Presenter& presenter, WindowId window);
 };
+
+// The picture under a window's UI, for its backdrop captures: the host's (a SceneImage: `view`) or
+// the Presenter's own scene (`set`, a GpuTexture::layerSet), as large as the window and drawn opaque
+// with layer.frag and opaqueUniforms.
+struct UnderImage {
+  VkImageView view = VK_NULL_HANDLE;
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  VkExtent2D extent{};
+};
+
+// The LayerUniforms that show a scene image of `extent` texel for texel, with its alpha read as 1
+// (its colour is not premultiplied by it). No view may swizzle: a portability-subset device need
+// not support it.
+wb::detail::LayerUniforms opaqueUniforms(VkExtent2D extent, wb::detail::OutputMode output, float whiteScale);
 
 // One window's geometry and uniforms written into a slot's rings, ready for recordDraws.
 struct StagedWindow {
   Reservation vertices{}, indices{}, uniforms{};
   VkDeviceSize uniformStride = 0;
   const DrawList* list = nullptr;
-  int width = 0, height = 0;
+  int width = 0, height = 0;  // the window's upright pixel size
+  VkExtent2D attachment{};    // the attachment's: swapped for a quarter turn
+  VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
   bool empty = true;  // nothing to draw
 };
 
@@ -583,20 +717,38 @@ struct Renderer::Impl {
 
   // The frame's data when it is non-empty and this renderer's, else null.
   const detail::FrameData* frameOf(const Frame& frame) const;
-  // Plans `window` of `data` for `target` at `extent` and writes its vertices, indices and
+  // Plans `window` of `data` for `target` and an attachment of `extent` pre-rotated by `transform`
+  // (one turnFor accepts; the plan itself is upright) and writes its vertices, indices and
   // uniforms into `slot`'s rings (CPU copies only). False, with nothing to record, for a window
   // not in the frame, indices past its vertices, or when buffer memory runs out.
   // With `fx` (the window's prepared effects), composites are planned and get LayerUniforms.
   bool stageWindow(const detail::FrameData& data, WindowId window, const detail::Target& target, VkExtent2D extent,
-                   std::uint32_t slot, detail::StagedWindow& out, const detail::WindowEffects* fx = nullptr);
+                   std::uint32_t slot, detail::StagedWindow& out, const detail::WindowEffects* fx = nullptr,
+                   VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR);
   // Binds `target`'s pipeline and records the staged draws (inside a pass).
   void recordDraws(VkCommandBuffer cmd, const detail::Target& target, const detail::StagedWindow& staged);
 
-  // effects.cpp
-  // Plans and records every window's offscreen effect passes of `data` into `cmd` (outside any
-  // pass) with `slot`, and keeps what the draws of the frame composite in the slot's effects.
-  void prepareEffects(const detail::FrameData& data, VkCommandBuffer cmd, std::uint32_t slot,
-                      const PrepareInfo& info);
+  // Draws a scene image 1:1 from the window's top left into the open pass over an attachment of
+  // `extent` pre-rotated by `transform`, before the window's draws. False when memory runs out.
+  bool drawUnder(const detail::UnderImage& under, VkCommandBuffer cmd, const detail::Target& target,
+                 VkExtent2D extent, VkSurfaceTransformFlagBitsKHR transform, std::uint32_t slot);
+
+  // Renderer::prepare in parts, for the Presenter, which draws between them; called in this order,
+  // outside any pass.
+  // The frame's data when prepare would take it (not lost, this renderer's, not older than the last
+  // one prepared), else null.
+  const detail::FrameData* preparable(const Frame& frame) const;
+  // Begins a new use of `slot` and records the frame's texture work.
+  void prepareTextures(const detail::FrameData& data, VkCommandBuffer cmd, std::uint32_t slot);
+  // effects.cpp. The offscreen effect passes: begin, then each window that will be drawn (over
+  // `under`, null for none), then end; what the draws of the frame composite is kept in the slot's
+  // effects. prepareWindowEffects returns false when an effect is left out that may work the next
+  // time.
+  void beginEffects(const detail::FrameData& data, std::uint32_t slot);
+  bool prepareWindowEffects(const detail::WindowSnapshot& window, VkCommandBuffer cmd, std::uint32_t slot,
+                            const detail::UnderImage* under);
+  void endEffects(std::uint32_t slot);
+
   // The effects `slot`'s last prepare recorded for `window` of frame `frameNumber`, or null.
   const detail::WindowEffects* effectsFor(std::uint32_t slot, std::uint64_t frameNumber, WindowId window) const;
   // effectsFor, for a draw or renderToImage: also reserves the slot's descriptor sets for the

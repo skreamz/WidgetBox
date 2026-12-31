@@ -6,28 +6,9 @@
 #include <vector>
 
 #include "renderer_detail.hpp"
+#include "scene.hpp"
 
 namespace wb::vulkan::detail {
-
-namespace {
-
-VkImageMemoryBarrier layoutBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
-                                   VkAccessFlags dstAccess) {
-  VkImageMemoryBarrier b{};
-  b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-  b.srcAccessMask = srcAccess;
-  b.dstAccessMask = dstAccess;
-  b.oldLayout = from;
-  b.newLayout = to;
-  // The image's queue-family ownership is the host's.
-  b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  b.image = image;
-  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-  return b;
-}
-
-}  // namespace
 
 VkFramebuffer RendererState::framebufferFor(VkRenderPass renderPass, VkImageView view, VkExtent2D extent,
                                             std::uint32_t slot) {
@@ -68,7 +49,7 @@ namespace wb::vulkan {
 
 bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffer cmd, const ImageTarget& target) {
   detail::RendererState& s = impl_->state;
-  if (deviceLost()) return false;
+  if (deviceLost() || (s.scenes && s.scenes->calling())) return false;
   const detail::FrameData* data = impl_->frameOf(frame);
   if (!data || cmd == VK_NULL_HANDLE || target.slot >= s.slots.size()) return false;
   const auto targetIndex = static_cast<std::size_t>(target.target);
@@ -100,7 +81,7 @@ bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffe
   if (!dynamic && framebuffer == VK_NULL_HANDLE) return false;
 
   const detail::DeviceFns& f = s.dfn;
-  const VkImageMemoryBarrier toAttachment = detail::layoutBarrier(
+  const VkImageMemoryBarrier toAttachment = detail::imageBarrier(
       target.image, target.oldLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_ACCESS_MEMORY_WRITE_BIT,
       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
   f.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
@@ -141,7 +122,7 @@ bool Renderer::renderToImage(const Frame& frame, WindowId window, VkCommandBuffe
   else impl_->recordDraws(cmd, t, staged);
   if (dynamic) f.vkCmdEndRendering(cmd);
   else f.vkCmdEndRenderPass(cmd);
-  const VkImageMemoryBarrier toFinal = detail::layoutBarrier(
+  const VkImageMemoryBarrier toFinal = detail::imageBarrier(
       target.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, target.newLayout, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
       VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
   f.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,

@@ -5,20 +5,20 @@
 // and a shader parameter are animated with the builder; shine, wobble, ripple and pulse animate
 // through Context::time(). See docs/guides/effects.md.
 //
-// By default it runs through wb::App (the SDL3 renderer). With --vulkan the same window runs on
-// wb::vulkan: an SDL Vulkan window, wb::vulkan::Device, Renderer and Presenter.
+// By default it runs through wb::App with SDL's renderer. --vulkan makes the same App draw with
+// wb::vulkan (AppOptions::renderer = wb::vulkan::appRenderer()).
 //
 // Flags: --vulkan; --frames <n> (default 120) and --exit, which quits after n frames and then
 // checks the run (the smoke tests run "--frames 120 --exit" under the offscreen video driver):
 //   - always: the last frame's draw data holds a layer composite for every tile, each slot kind
 //     in its layers, and one backdrop; the widgets' time moved on;
-//   - --vulkan: the renderer ran layer passes, blur passes and backdrop captures, registered the
-//     custom shader, created no pipeline after the first frame, and validation (where the layer
-//     is installed) reported nothing.
-// A failed check prints "gallery-check-failed: <why>" and exits with 1. Without a Vulkan loader or
-// a device that presents to the window, --vulkan prints why and exits with 77 (1 with
-// WB_REQUIRE_GPU set). Under WIDGETBOX_APP_HEADLESS (the SDL3 smoke test) wb::App has no
-// renderer, so the custom shader is not registered and its tile composites plainly.
+//   - --vulkan: at least half of the frames reached the window; the renderer ran layer passes, blur
+//     passes and backdrop captures, registered the custom shader, created no pipeline once the App
+//     ran, and validation (where the layer is installed) reported nothing.
+// A failed check prints "gallery-check-failed: <why>" and exits with 1. Without Vulkan or a device
+// that presents to the window, --vulkan prints why and exits with 77 (1 with WB_REQUIRE_GPU set).
+// Under WIDGETBOX_APP_HEADLESS (the SDL3 smoke test) wb::App has no renderer, so the custom shader
+// is not registered and its tile composites plainly.
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -26,7 +26,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
-#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -45,12 +44,7 @@
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/widgets.hpp>
 #if WB_GALLERY_VULKAN
-#include <widgetbox/vulkan.hpp>
-#if WB_SDL3_HAS_TEXT
-#include <widgetbox/text.hpp>
-#endif
-// After vulkan.hpp: SDL then uses <vulkan/vulkan_core.h>'s handle types.
-#include <SDL3/SDL_vulkan.h>
+#include <widgetbox/app_vulkan.hpp>
 #endif
 
 // tests/shaders/compiled/custom_tint.frag.{spv,dxil,msl}, embedded by examples/CMakeLists.txt.
@@ -281,8 +275,25 @@ int failCheck(const std::string& why) {
     return 1;
 }
 
-int runApp(const Options& o) {
-    wb::App app{wb::AppOptions{.title = "WidgetBox effects gallery", .size = kWindowSize}};
+int run(const Options& o) {
+    wb::AppOptions options{.title = "WidgetBox effects gallery", .size = kWindowSize};
+    if (o.vulkan) {
+#if WB_GALLERY_VULKAN
+        options.title += " (Vulkan)";
+        // Validation where the layer is installed. SDL's log gets each message, also those of the
+        // App's constructor and destructor.
+        options.renderer = wb::vulkan::appRenderer({.validation = true});
+#else
+        SDL_Log("built without widgetbox::app_vulkan (it needs WIDGETBOX_BACKEND_VULKAN=ON)");
+        return 77;
+#endif
+    }
+    wb::App app{std::move(options)};
+    // The App would go on with a new device; a smoke run fails instead (iterate() throws this).
+    if (o.exitAfter)
+        app.setLifecycleHandler([](wb::Lifecycle e) {
+            if (e == wb::Lifecycle::DeviceReset) throw std::runtime_error("the GPU device was lost during the run");
+        });
     wb::ShaderId shader = wb::ShaderId::Invalid;
     if (wb::sdl3::Renderer* r = app.renderer()) {
         wb::sdl3::CustomShaderDesc desc;
@@ -293,218 +304,69 @@ int runApp(const Options& o) {
         shader = r->registerShader(desc, &error);
         if (shader == wb::ShaderId::Invalid) SDL_Log("the custom shader was not registered: %s", error.c_str());
     }
+#if WB_GALLERY_VULKAN
+    wb::vulkan::Renderer* vk = wb::vulkan::rendererOf(app);
+    if (vk) {
+        // The same SPIR-V, word-aligned in place.
+        const std::span<const std::uint32_t> spirv{
+            reinterpret_cast<const std::uint32_t*>(gallery::custom_tint_frag_spv),
+            gallery::custom_tint_frag_spv_size / sizeof(std::uint32_t)};
+        std::string error;
+        shader = vk->registerShader(spirv, &error);
+        if (shader == wb::ShaderId::Invalid) throw std::runtime_error("registerShader: " + error);
+    }
+    const std::uint64_t pipelines = vk ? vk->stats().pipelinesCreated : 0;
+#endif
     const Gallery g = buildGallery(app.window(), shader);
     while (app.iterate(true))
         if (o.exitAfter && app.frameCount() >= o.frames) app.quit(0);
     if (!o.exitAfter) return 0;
     if (app.frameCount() < o.frames) return failCheck("the app quit before its frames");
     if (const std::string why = checkDrawData(app.context(), app.window(), g); !why.empty()) return failCheck(why);
-    SDL_Log("gallery-ready (%llu frames, wb::App)", static_cast<unsigned long long>(app.frameCount()));
-    return 0;
-}
-
 #if WB_GALLERY_VULKAN
-
-// No usable Vulkan here (exit 77), as opposed to a failure (1).
-struct Unavailable : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-// SDL, the loader and the window, released in reverse order.
-struct SdlSession {
-    bool loader = false;
-    SDL_Window* window = nullptr;
-    SdlSession() {
-        if (!SDL_Init(SDL_INIT_VIDEO)) throw Unavailable(std::string("SDL_Init: ") + SDL_GetError());
-    }
-    ~SdlSession() {
-        if (window) SDL_DestroyWindow(window);
-        if (loader) SDL_Vulkan_UnloadLibrary();
-        SDL_Quit();
-    }
-    SdlSession(const SdlSession&) = delete;
-    SdlSession& operator=(const SdlSession&) = delete;
-};
-
-// The same window on wb::vulkan: SDL's Vulkan window, a Device (validation where the layer is
-// installed), a Renderer and a Presenter. Members are destroyed bottom up: the Presenter, then the
-// Context (after detaching the renderer), the Platform, the Renderer, the Device and SDL.
-class VulkanGallery {
-public:
-    ~VulkanGallery() {
-        if (presenter_) presenter_->waitIdle();
-        presenter_.reset();
-        ctx_.setRenderer(nullptr);
-    }
-
-    int run(const Options& o) {
-        if (!SDL_Vulkan_LoadLibrary(nullptr)) throw Unavailable(std::string("no Vulkan loader: ") + SDL_GetError());
-        sdl_.loader = true;
-        auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
-        if (!gipa) throw Unavailable(std::string("no vkGetInstanceProcAddr: ") + SDL_GetError());
-        Uint32 extensionCount = 0;
-        const char* const* extensions = SDL_Vulkan_GetInstanceExtensions(&extensionCount);
-        if (!extensions) throw Unavailable(std::string("no surface instance extensions: ") + SDL_GetError());
-        sdl_.window = SDL_CreateWindow("WidgetBox effects gallery (Vulkan)", static_cast<int>(kWindowSize.w),
-                                       static_cast<int>(kWindowSize.h),
-                                       SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-        if (!sdl_.window) throw std::runtime_error(std::string("SDL_CreateWindow: ") + SDL_GetError());
-
-        wb::vulkan::DeviceCreateInfo di;
-        di.getInstanceProcAddr = gipa;
-        for (Uint32 i = 0; i < extensionCount; ++i) di.instanceExtensions.emplace_back(extensions[i]);
-        di.validation = true;  // where the layer is installed; every message fails the --exit check
-        di.onMessage = [](wb::vulkan::MessageSeverity, std::string_view text) {
-            SDL_Log("validation: %.*s", static_cast<int>(text.size()), text.data());
-        };
-        SDL_Window* sdlWindow = sdl_.window;
-        di.createSurface = [sdlWindow](VkInstance instance) {
-            VkSurfaceKHR s = VK_NULL_HANDLE;
-            if (!SDL_Vulkan_CreateSurface(sdlWindow, instance, nullptr, &s)) return VkSurfaceKHR{VK_NULL_HANDLE};
-            return s;
-        };
-        std::string error;
-        device_ = wb::vulkan::Device::create(di, &error);
-        if (!device_) throw Unavailable("no Vulkan device for the window's surface: " + error);
-        if (device_->surface() == VK_NULL_HANDLE) throw Unavailable(std::string("no surface: ") + SDL_GetError());
-        renderer_ = wb::vulkan::Renderer::create(device_->rendererInfo(2), &error);
-        if (!renderer_) throw std::runtime_error("Renderer::create: " + error);
-
-        wb::Window& w = ctx_.createWindow({.title = "WidgetBox effects gallery", .size = kWindowSize,
-                                           .clearBackground = true});
-        platform_.attachWindow(w, sdl_.window);
-        ctx_.setPlatform(&platform_);
-        ctx_.setRenderer(renderer_.get());
-        ctx_.setWakeHook(platform_.wakeHook());
-#if WB_SDL3_HAS_TEXT
-        wb::text::install(ctx_);
-#endif
-        platform_.syncWindows(ctx_);
-
-        VkExtent2D px = pixelSize();
-        wb::vulkan::PresenterCreateInfo pi;
-        pi.surface = device_->surface();
-        pi.window = w.id();
-        pi.extent = px;
-        presenter_ = wb::vulkan::Presenter::create(*device_, *renderer_, pi, &error);
-        if (!presenter_) throw std::runtime_error("Presenter::create: " + error);
-
-        // The custom shader: the same SPIR-V the SDL3 renderer takes, word-aligned in place.
-        const std::span<const std::uint32_t> spirv{
-            reinterpret_cast<const std::uint32_t*>(gallery::custom_tint_frag_spv),
-            gallery::custom_tint_frag_spv_size / sizeof(std::uint32_t)};
-        const wb::ShaderId shader = renderer_->registerShader(spirv, &error);
-        if (shader == wb::ShaderId::Invalid) throw std::runtime_error("registerShader: " + error);
-        const Gallery g = buildGallery(w, shader);
-
-        std::uint64_t presented = 0, pipelinesAfterFirst = 0;
-        Uint64 last = SDL_GetTicksNS();
-        bool running = true;
-        while (running) {
-            SDL_Event e;
-            while (SDL_PollEvent(&e)) {
-                if (e.type == SDL_EVENT_QUIT) running = false;
-                platform_.processEvent(ctx_, e);
-            }
-            if (!running) break;
-            platform_.syncWindows(ctx_);
-            if (const VkExtent2D now = pixelSize(); now.width != px.width || now.height != px.height) {
-                px = now;
-                presenter_->resize(px);
-            }
-            // --exit steps a fixed 1/60 s, so a smoke run is the same on every machine.
-            const Uint64 ticks = SDL_GetTicksNS();
-            const double dt = o.exitAfter ? 1.0 / 60 : static_cast<double>(ticks - last) * 1e-9;
-            last = ticks;
-            ctx_.update(dt);
-            ctx_.render();
-            wb::vulkan::Frame f = renderer_->takeFrame();
-            switch (presenter_->present(f)) {
-                case wb::vulkan::Presenter::Status::Presented:
-                    if (++presented == 1) pipelinesAfterFirst = renderer_->stats().pipelinesCreated;
-                    break;
-                case wb::vulkan::Presenter::Status::Skipped:
-                case wb::vulkan::Presenter::Status::OutOfDate: SDL_WaitEventTimeout(nullptr, 10); break;
-                case wb::vulkan::Presenter::Status::DeviceLost: throw std::runtime_error("the device was lost");
-                case wb::vulkan::Presenter::Status::SurfaceLost: throw std::runtime_error("the surface was lost");
-                case wb::vulkan::Presenter::Status::Failed: throw std::runtime_error("Presenter::present failed");
-            }
-            if (o.exitAfter && presented >= o.frames) running = false;
-        }
-        presenter_->waitIdle();
-        if (!o.exitAfter) return 0;
-
-        if (presented < o.frames) return failCheck("the window closed before its frames");
-        if (const std::string why = checkDrawData(ctx_, w, g); !why.empty()) return failCheck(why);
-        const wb::vulkan::Renderer::Stats& s = renderer_->stats();
+    if (o.vulkan) {
+        if (!vk) return failCheck("the App did not run on Vulkan (WIDGETBOX_APP_HEADLESS?)");
+        // The App draws again after a frame that the window missed, so a few may be missing.
+        const std::uint64_t& presented = wb::vulkan::presenterOf(app)->stats().framesPresented;
+        if (presented < (o.frames + 1) / 2) return failCheck("fewer than half of the frames reached the window");
+        const wb::vulkan::Renderer::Stats& s = vk->stats();
         if (s.layerPasses < kTiles) return failCheck("fewer layer passes than tiles");
         if (s.blurPasses == 0) return failCheck("no blur pass");
         if (s.backdropCaptures == 0) return failCheck("no backdrop capture");
         if (s.customShadersLive != 1) return failCheck("the custom shader is not registered");
-        // The custom tile's layer names the registered shader in the draw data the renderer drew.
+        // The custom tile's layer names the registered shader in the draw data.
         bool shaderLayer = false;
-        for (const wb::DrawLayer& l : ctx_.paintWindow(w).layers) shaderLayer = shaderLayer || l.fx.shader == shader;
+        for (const wb::DrawLayer& l : app.context().paintWindow(app.window()).layers)
+            shaderLayer = shaderLayer || l.fx.shader == shader;
         if (!shaderLayer) return failCheck("no layer names the registered custom shader");
-        if (s.pipelinesCreated != pipelinesAfterFirst) return failCheck("a pipeline was created after the first frame");
-        if (device_->messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
+        if (s.pipelinesCreated != pipelines) return failCheck("a pipeline was created while the App ran");
+        wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+        if (!device.waitIdle()) return failCheck("the GPU device was lost");
+        if (device.messageCount(wb::vulkan::MessageSeverity::Warning) != 0)
             return failCheck("Vulkan validation reported messages");
-        SDL_Log("gallery-ready (%llu frames, wb::vulkan on %.*s: %llu layer passes, %llu cache hits, %llu blur "
-                "passes, %llu backdrop captures)",
-                static_cast<unsigned long long>(presented), static_cast<int>(device_->deviceName().size()),
-                device_->deviceName().data(), static_cast<unsigned long long>(s.layerPasses),
-                static_cast<unsigned long long>(s.layerCacheHits), static_cast<unsigned long long>(s.blurPasses),
-                static_cast<unsigned long long>(s.backdropCaptures));
+        SDL_Log("gallery-ready (%llu frames, %llu presented, wb::vulkan on %.*s: %llu layer passes, %llu cache "
+                "hits, %llu blur passes, %llu backdrop captures)",
+                static_cast<unsigned long long>(app.frameCount()), static_cast<unsigned long long>(presented),
+                static_cast<int>(device.deviceName().size()), device.deviceName().data(),
+                static_cast<unsigned long long>(s.layerPasses), static_cast<unsigned long long>(s.layerCacheHits),
+                static_cast<unsigned long long>(s.blurPasses), static_cast<unsigned long long>(s.backdropCaptures));
         return 0;
     }
-
-private:
-    VkExtent2D pixelSize() const {
-        int pw = 0, ph = 0;
-        SDL_GetWindowSizeInPixels(sdl_.window, &pw, &ph);
-        return {static_cast<std::uint32_t>(pw > 0 ? pw : 0), static_cast<std::uint32_t>(ph > 0 ? ph : 0)};
-    }
-
-    SdlSession sdl_;
-    std::unique_ptr<wb::vulkan::Device> device_;
-    std::unique_ptr<wb::vulkan::Renderer> renderer_;
-    wb::sdl3::Platform platform_;
-    wb::Context ctx_;
-    std::unique_ptr<wb::vulkan::Presenter> presenter_;
-};
-
-int runVulkan(const Options& o) {
-    try {
-        auto gallery = std::make_unique<VulkanGallery>();
-        return gallery->run(o);
-    } catch (const Unavailable& e) {
-        SDL_Log("Vulkan unavailable: %s", e.what());
-        const char* require = SDL_getenv("WB_REQUIRE_GPU");
-        return (require && *require) ? 1 : 77;
-    }
-}
-
-#else
-
-int runVulkan(const Options&) {
-    SDL_Log("built without widgetbox::vulkan (WIDGETBOX_BACKEND_VULKAN=OFF)");
-    return 77;
-}
-
 #endif
+    SDL_Log("gallery-ready (%llu frames, wb::App)", static_cast<unsigned long long>(app.frameCount()));
+    return 0;
+}
 
 }  // namespace
 
-#if WB_GALLERY_VULKAN && defined(__GNUC__)
-// LeakSanitizer builds: third-party leaks of SDL video init and the Vulkan driver, as in
-// tests/mobile/vulkan_smoke_app.cpp.
-extern "C" __attribute__((used)) const char* __lsan_default_suppressions() {
-    return "leak:libdbus-1.so\nleak:pthread_once\n";
-}
-#endif
-
 int main(int argc, char* argv[]) try {
-    const Options o = parseOptions(argc, argv);
-    return o.vulkan ? runVulkan(o) : runApp(o);
+    return run(parseOptions(argc, argv));
+#if WB_GALLERY_VULKAN
+} catch (const wb::vulkan::Unavailable& e) {
+    SDL_Log("Vulkan unavailable: %s", e.what());
+    const char* require = SDL_getenv("WB_REQUIRE_GPU");
+    return (require && *require) ? 1 : 77;
+#endif
 } catch (const std::exception& e) {
     std::fprintf(stderr, "effects_gallery: %s\nWithout a usable GPU, try WIDGETBOX_APP_HEADLESS=1.\n", e.what());
     return 1;

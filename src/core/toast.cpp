@@ -256,7 +256,7 @@ void Toast::startTimer() {
     if (timer_ != TimerId::Invalid || closed_ || waiting_ || hovered_ || !std::isfinite(left_)) return;
     Context* c = context();
     if (!c || !showing(*this)) return;
-    due_ = c->time() + left_;
+    due_ = c->comingTime() + left_;
     // Cancelled by pauseTimer, close and ~Toast, so `this` is alive whenever it fires.
     timer_ = c->addTimer(left_, [this] {
         timer_ = TimerId::Invalid;
@@ -268,7 +268,7 @@ void Toast::startTimer() {
 void Toast::pauseTimer() {
     if (timer_ == TimerId::Invalid) return;
     if (Context* c = context()) {
-        left_ = std::max(0.0, due_ - c->time());
+        left_ = std::max(0.0, due_ - c->comingTime());
         c->cancelTimer(timer_);
     }
     timer_ = TimerId::Invalid;

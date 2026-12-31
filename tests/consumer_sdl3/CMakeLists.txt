@@ -28,8 +28,13 @@ if(NOT "${_expected}" IN_LIST _links)
 endif()
 message(STATUS "WidgetBox consumer: widgetbox_sdl3 links ${_links}")
 
+# WidgetBox builds with its Vulkan module by default, and then the App on Vulkan too.
+if(NOT TARGET widgetbox::app_vulkan)
+  message(FATAL_ERROR "widgetbox::app_vulkan was not created")
+endif()
+
 if(WB_CONSUMER_EXPECT_STATIC)
-  foreach(_name widgetbox_core widgetbox_sdl3)
+  foreach(_name widgetbox_core widgetbox_sdl3 widgetbox_app_vulkan)
     get_target_property(_t ${_name} TYPE)
     if(NOT _t STREQUAL "STATIC_LIBRARY")
       message(FATAL_ERROR "${_name} is ${_t}, expected STATIC_LIBRARY")

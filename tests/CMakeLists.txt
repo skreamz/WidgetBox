@@ -164,8 +164,9 @@ target_include_directories(widgetbox_alloc_tests PRIVATE "${CMAKE_CURRENT_SOURCE
   "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/core")
 wb_set_warnings(widgetbox_alloc_tests)
 if(TARGET widgetbox_sdl3)
-  # The SDL3 half of test_alloc_effects.cpp: a renderer on a device of its own (skipped without one).
+  # The SDL3 halves of test_alloc_app.cpp, test_alloc_effects.cpp and test_alloc_scene.cpp: a renderer on a device of its own (skipped without one).
   target_link_libraries(widgetbox_alloc_tests PRIVATE widgetbox::sdl3)
+  target_include_directories(widgetbox_alloc_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/sdl3")  # renderer_access.hpp
   target_compile_definitions(widgetbox_alloc_tests PRIVATE WB_HAS_SDL3_GPU=1)
 endif()
 if(MSVC)
@@ -176,7 +177,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
   target_compile_options(widgetbox_alloc_tests PRIVATE "-Wno-#warnings")
 endif()
-doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: ")
+# WB_ALLOC_SKIP_EXITS: a case that cannot run here exits 77, so ctest reports it Not Run; a run of
+# the whole binary keeps going.
+doctest_discover_tests(widgetbox_alloc_tests TEST_PREFIX "alloc: "
+  PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT WB_ALLOC_SKIP_EXITS=1)
 add_test(NAME widgetbox_alloc_all COMMAND widgetbox_alloc_tests)
 endif()
 
@@ -461,6 +465,13 @@ if(TARGET widgetbox_sdl3)
     target_compile_options(widgetbox_sdl3_tests PRIVATE "-Wno-#warnings")
   endif()
   doctest_discover_tests(widgetbox_sdl3_tests TEST_PREFIX "sdl3: " ${_wb_sdl3_test_props})
+  # A program that includes app.hpp only.
+  add_executable(widgetbox_app_only_test sdl3/app_only/main.cpp)
+  target_link_libraries(widgetbox_app_only_test PRIVATE widgetbox::sdl3)
+  wb_set_warnings(widgetbox_app_only_test)
+  add_test(NAME app_header_alone COMMAND widgetbox_app_only_test)
+  set_tests_properties(app_header_alone PROPERTIES TIMEOUT 120 ENVIRONMENT SDL_VIDEO_DRIVER=offscreen
+    ${_wb_sdl3_tsan_env})
   add_test(NAME widgetbox_sdl3_all COMMAND widgetbox_sdl3_tests)
   # The whole suite under TSan can exceed the per-case 120 s.
   set_tests_properties(widgetbox_sdl3_all PROPERTIES TIMEOUT 600 ${_wb_sdl3_tsan_env})
@@ -550,9 +561,11 @@ if(TARGET widgetbox_sdl3)
   # RESOURCE_LOCK: GPU cases never run concurrently under ctest -j. There is no whole-suite
   # backstop entry: it would double GPU contention, and the configure-time ';' check already
   # guarantees discovery sees every case.
+  # WB_GPU_SKIP_EXITS: a case that cannot run here exits 77, so ctest reports it Not Run; direct
+  # runs of the binary keep going.
   # TIMEOUT: a hung driver fails the case instead of holding the gpu lock for ctest's 1500 s.
   doctest_discover_tests(widgetbox_sdl3_gpu_tests TEST_PREFIX "gpu: "
-    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+    PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120 ENVIRONMENT WB_GPU_SKIP_EXITS=1)
   # The no-device gate: no backend skips (77), unless WB_REQUIRE_GPU turns it into a failure (1).
   add_test(NAME widgetbox_sdl3_gpu_gate_skips_without_backend
     COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_sdl3_gpu_tests> -DEXPECT=77 -DREQUIRE=OFF
@@ -576,7 +589,7 @@ if(TARGET widgetbox_sdl3)
     # the custom-shader cases.
     include(WidgetBoxEmbed)
     set(_wb_vk_stage_sources "")
-    foreach(_wb_stem IN ITEMS hash_noise custom_tint)
+    foreach(_wb_stem IN ITEMS custom_position hash_noise custom_tint)
       set(_wb_vk_in "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compiled/${_wb_stem}.frag.spv")
       set(_wb_vk_out "${CMAKE_CURRENT_BINARY_DIR}/generated/vk_${_wb_stem}_frag_spv.cpp")
       wb_embed_file(INPUT "${_wb_vk_in}" SYMBOL ${_wb_stem}_frag_spv OUTPUT "${_wb_vk_out}"
@@ -590,7 +603,7 @@ if(TARGET widgetbox_sdl3)
     target_link_libraries(widgetbox_vulkan_gpu_tests PRIVATE widgetbox::vulkan widgetbox::sdl3 doctest::doctest)
     target_include_directories(widgetbox_vulkan_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu"
       "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/vulkan"
-      "${CMAKE_CURRENT_SOURCE_DIR}/common")
+      "${PROJECT_SOURCE_DIR}/src/sdl3" "${CMAKE_CURRENT_SOURCE_DIR}/common")
     target_compile_definitions(widgetbox_vulkan_gpu_tests PRIVATE VK_NO_PROTOTYPES)
     if(TARGET widgetbox_text)
       # The parity window's text goes through wb::text when it is built.
@@ -624,6 +637,41 @@ if(TARGET widgetbox_sdl3)
         -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
     set_tests_properties(widgetbox_vulkan_gpu_gate_skips_without_device
       widgetbox_vulkan_gpu_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
+  endif()
+
+  # wb::App on wb::vulkan, on SDL's offscreen driver, with validation as an assertion. Exits 77
+  # (skipped) without a loader or a physical device, or fails when WB_REQUIRE_GPU is set. A case that
+  # needs a window exits 77 where the device presents to no headless surface (NVIDIA's driver).
+  # sdl3/test_app.cpp is built a second time in it (test_app_on_vulkan.cpp). The allocation counter:
+  # as for widgetbox_vulkan_gpu_tests.
+  if(TARGET widgetbox_app_vulkan AND NOT "${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*thread")
+    file(GLOB WB_APP_VULKAN_TEST_SOURCES CONFIGURE_DEPENDS app_vulkan/*.cpp)
+    wb_reject_semicolon_test_names(${WB_APP_VULKAN_TEST_SOURCES})
+    add_executable(widgetbox_app_vulkan_tests ${WB_APP_VULKAN_TEST_SOURCES} alloc/alloc_counter.cpp)
+    target_link_libraries(widgetbox_app_vulkan_tests PRIVATE widgetbox::app_vulkan doctest::doctest)
+    target_include_directories(widgetbox_app_vulkan_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app_vulkan"
+      "${CMAKE_CURRENT_SOURCE_DIR}/alloc" "${CMAKE_CURRENT_SOURCE_DIR}/sdl3" "${PROJECT_SOURCE_DIR}/src/sdl3"
+      "${PROJECT_SOURCE_DIR}/src/vulkan" "${PROJECT_SOURCE_DIR}/src/app_vulkan" "${CMAKE_CURRENT_SOURCE_DIR}/common")
+    target_compile_definitions(widgetbox_app_vulkan_tests PRIVATE VK_NO_PROTOTYPES)
+    if(TARGET widgetbox_native)  # test_app.cpp, as widgetbox_sdl3_tests
+      target_link_libraries(widgetbox_app_vulkan_tests PRIVATE widgetbox::native)
+      target_include_directories(widgetbox_app_vulkan_tests PRIVATE "${PROJECT_SOURCE_DIR}/src/native")
+    endif()
+    wb_set_warnings(widgetbox_app_vulkan_tests)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      # doctest 2.4.12 includes <ciso646>, which libstdc++ flags with #warning.
+      target_compile_options(widgetbox_app_vulkan_tests PRIVATE "-Wno-#warnings")
+    endif()
+    doctest_discover_tests(widgetbox_app_vulkan_tests TEST_PREFIX "appvk: "
+      PROPERTIES SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 120)
+    add_test(NAME widgetbox_app_vulkan_gate_skips_without_device
+      COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_app_vulkan_tests> -DEXPECT=77 -DREQUIRE=OFF
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
+    add_test(NAME widgetbox_app_vulkan_gate_fails_when_required
+      COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:widgetbox_app_vulkan_tests> -DEXPECT=1 -DREQUIRE=ON
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/vulkan/gpu/expect_vk_gate_exit.cmake)
+    set_tests_properties(widgetbox_app_vulkan_gate_skips_without_device
+      widgetbox_app_vulkan_gate_fails_when_required PROPERTIES LABELS gpu TIMEOUT 120)
   endif()
 
   # Maintainer/CI check that the committed shader bytecode matches the GLSL sources. It builds
@@ -684,7 +732,7 @@ endif()
 # widgetbox_native_dbus on its private bus.
 foreach(_wb_target IN ITEMS widgetbox_core_tests widgetbox_alloc_tests widgetbox_code_tests widgetbox_native_tests
     widgetbox_vulkan_tests widgetbox_text_tests widgetbox_sdl3_tests widgetbox_code_sdl3_tests
-    widgetbox_sdl3_gpu_tests widgetbox_vulkan_gpu_tests)
+    widgetbox_sdl3_gpu_tests widgetbox_vulkan_gpu_tests widgetbox_app_vulkan_tests)
   if(TARGET ${_wb_target})
     wb_no_real_dbus_discovered(${_wb_target})
   endif()

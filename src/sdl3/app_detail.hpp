@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,9 +20,6 @@
 namespace wb {
 class AccessTree;
 class Context;
-}
-namespace wb::sdl3 {
-class Renderer;
 }
 namespace wb::native {
 class Platform;
@@ -55,6 +53,12 @@ struct AppAccess {
   static native::Platform* nativePlatform(App& app);
   // The token App::fileSystem()'s answers are posted through (the native dialog tests).
   static std::shared_ptr<sdl3::detail::ContextLink> contextLink(App& app);
+  // Gives a headless App an open renderer (the GPU tests: wrapSdl3Renderer, its window drawn into a
+  // stand-in, see sdl3::detail::RendererAccess, where the video driver has no swapchain). It claims
+  // no window. Between iterates.
+  static void setRenderer(App& app, std::unique_ptr<AppRenderer> renderer);
+  // Null when headless. A library that made one knows it by AppRenderer::kind.
+  static AppRenderer* renderer(App& app);
 };
 
 // The accessibility walk of WIDGETBOX_APP_A11Y_CHECK=1 (see app.hpp): every node of every window
@@ -126,6 +130,35 @@ inline std::optional<Lifecycle> lifecycleOf(Uint32 type) {
     case SDL_EVENT_LOW_MEMORY: return Lifecycle::LowMemory;
     case SDL_EVENT_TERMINATING: return Lifecycle::Terminating;
     default: return std::nullopt;
+  }
+}
+
+// A stick or trigger below this is at rest: the level at which the Context releases the direction
+// or button it had pressed for it (kRelease in src/core/gamepad_state.cpp and input_capture.cpp).
+inline constexpr float kAxisAtRest = 0.35f;
+
+// Whether App::setEventFilter's `true` keeps `e` from the UI. Only input can be kept, and none that
+// ends something the UI may have seen begin: it would stay pressed, repeat, compose or be hovered.
+// (Window::letGoOf in src/core/input.cpp lets the same events through to a blocked window.)
+inline bool filterMayKeep(const SDL_Event& e) {
+  switch (e.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: return e.key.down;  // what translateEvent goes by
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_PEN_DOWN:
+    case SDL_EVENT_PEN_MOTION:
+    case SDL_EVENT_PEN_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: return true;
+    case SDL_EVENT_TEXT_EDITING: return e.edit.text && *e.edit.text;  // an empty one ends it
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: return std::fabs(static_cast<float>(e.gaxis.value) / 32767.f) >= kAxisAtRest;
+    // Releases, a pen that leaves, a gamepad that comes (the Platform opens it) or goes, and what is
+    // not input. The other input events are nothing to the UI.
+    default: return false;
   }
 }
 
@@ -203,7 +236,8 @@ inline std::optional<double> capWait(std::optional<double> timerSeconds, std::op
   return timerSeconds && *timerSeconds < retry ? *timerSeconds : retry;
 }
 
-// wb::App's frame limit (App::setFrameLimit). Pure: the caller passes the time in seconds.
+// When wb::App's next frame may come: the frame limit (App::setFrameLimit), the wait after a frame
+// that no window showed, and the wait after steps that failed. Pure: the caller passes the time in seconds.
 class FramePacer {
 public:
   // Frames per second; 0, negative or not finite: no limit.
@@ -211,10 +245,13 @@ public:
   double limit() const { return fps_; }
   // Whether a frame may be rendered at `now`.
   bool due(double now) const { return fps_ == 0 || !slot_ || now >= *slot_ + 1 / fps_; }
+  // The frame after one that reached no window waits this long, as vsync does not hold it back.
+  static constexpr double kMissedWait = 0.016;
   // A frame is rendered at `now`. One a little late (the wait's whole milliseconds) keeps the
   // beat, so the average holds the limit; a later one starts a new beat, so lost time is never
   // made up with a burst.
   void onFrame(double now) {
+    missed_.reset();
     if (fps_ > 0 && slot_) {
       const double interval = 1 / fps_, planned = *slot_ + interval;
       if (now >= planned && now - planned < interval / 2) {
@@ -224,29 +261,137 @@ public:
     }
     slot_ = now;
   }
+  // After onFrame: the frame of `now` reached no window (minimised without telling, no swapchain
+  // image, a failed frame). Only waitMs heeds it: an event that ends the wait may draw.
+  void onMissed(double now) { missed_ = now; }
+  // How long after a frame the next try comes for a window that has missed `missed` frames in a row
+  // (AppRenderer::missedFrames): at once after the first, then doubling up to a quarter of a second,
+  // so one that never works costs a still UI four frames a second.
+  static constexpr double kLongestRetry = 0.25;
+  static double retryDelay(std::uint32_t missed) {
+    if (missed < 2) return 0;
+    double delay = kMissedWait;
+    for (std::uint32_t i = 2; i < missed && delay < kLongestRetry; ++i) delay *= 2;
+    return std::min(delay, kLongestRetry);
+  }
+  // The step of `now` threw before the Context's update was done: the next one makes up for it at
+  // once, but when that throws too, the one after waits kMissedWait, or the loop would spin for as
+  // long as a caller catches and goes on.
+  void onFailedStep(double now) {
+    if (failedOnce_) failedAgain_ = now;
+    failedOnce_ = true;
+  }
+  void onStep() {
+    failedOnce_ = false;
+    failedAgain_.reset();
+  }
+  // The least time the loop waits (for an event) before the next step.
+  int retryMs(double now) const {
+    const double left = failedAgain_ ? *failedAgain_ + kMissedWait - now : 0;
+    return left > 0 ? waitTimeoutMs(false, true, left) : 0;
+  }
   // The next frame is due at once.
-  void reset() { slot_.reset(); }
+  void reset() {
+    slot_.reset();
+    missed_.reset();
+  }
   // The loop's wait: waitTimeoutMs, except that a redraw of a visible window which is not due yet
-  // waits for its turn, or for a sooner timer.
+  // waits for its turn, or for a sooner timer. So does one after a frame that reached no window.
   int waitMs(bool needsRedraw, bool anyWindowVisible, std::optional<double> nextTimerSeconds, double now) const {
-    if (!needsRedraw || !anyWindowVisible || due(now))
+    double left = due(now) ? 0 : *slot_ + 1 / fps_ - now;
+    if (missed_) left = std::max(left, *missed_ + kMissedWait - now);
+    if (!needsRedraw || !anyWindowVisible || left <= 0)
       return waitTimeoutMs(needsRedraw, anyWindowVisible, nextTimerSeconds);
-    double left = *slot_ + 1 / fps_ - now;
     if (nextTimerSeconds && !(*nextTimerSeconds >= left)) left = *nextTimerSeconds;
     return waitTimeoutMs(false, anyWindowVisible, left);
   }
 
 private:
   double fps_ = 0;
-  std::optional<double> slot_;  // when the last frame was planned
+  std::optional<double> slot_;    // when the last frame was planned
+  std::optional<double> missed_;  // when the last frame was drawn, if it reached no window
+  bool failedOnce_ = false;       // the last step threw
+  std::optional<double> failedAgain_;  // when, if the one before it did too
 };
 
-// wb::App's DeviceLossHost: `ctx` and its owning `renderer`. suspended() is also true while the
+// What became of one window in the App's frames: the count for AppRenderer::missedFrames, and when the
+// log says that the window fails. Pure: the caller passes the time in seconds. The same rules for each
+// renderer.
+class WindowMisses {
+public:
+  enum class Frame {
+    Shown,
+    Missed,   // nothing unusual: no image, or its swapchain or surface went just now
+    Broken,   // its swapchain or surface is away: logged when it stays so for three frames
+    Refused,  // logged at once
+  };
+  // A frame was drawn. `onScreen`: visible, with an area and (Android) a native window. Returns whether
+  // the log should say now that the window fails.
+  bool onFrame(Frame frame, bool onScreen, double now) {
+    if (failing_ && well_ > 0 && now - wellSince_ >= kWellSeconds) failing_ = false;
+    if (frame == Frame::Shown) {
+      stale_ = false;
+      missed_ = 0;
+      if (failing_ && ++well_ == 1) wellSince_ = now;
+      if (well_ >= kWellFrames) failing_ = false;
+      return false;
+    }
+    stale_ = true;
+    well_ = 0;
+    if (!onScreen) {
+      missed_ = 0;
+      return false;
+    }
+    ++missed_;
+    if (failing_ || !(frame == Frame::Refused || (frame == Frame::Broken && missed_ >= kBrokenFrames))) return false;
+    failing_ = true;
+    return true;
+  }
+  // A frame ended before any window could get it (a scene's `prepare` threw): one more miss for a window
+  // that lacks the picture already, so that the tries for it spread out. For another it is none.
+  void onNoFrame(bool onScreen) {
+    if (stale_ && onScreen) ++missed_;
+  }
+  // So many frames in a row it did not get while it was on the screen; at least 1 when it shows an
+  // older picture, or nothing (`moved`: its native window is another by now, and lacks the picture
+  // until a frame is shown on it).
+  std::uint32_t count(bool onScreen, bool moved) {
+    if (!onScreen) {
+      missed_ = 0;  // it starts over when it comes back
+      return 0;
+    }
+    if (moved) stale_ = true;
+    return stale_ ? std::max<std::uint32_t>(missed_, 1) : 0;
+  }
+  // A new size, or a new device: the next tries come soon again.
+  void restart() { missed_ = 0; }
+  // Of two windows' counts the smaller that is not 0.
+  static std::uint32_t fewest(std::uint32_t a, std::uint32_t b) {
+    if (a == 0 || b == 0) return std::max(a, b);
+    return std::min(a, b);
+  }
+
+private:
+  // One frame that a swapchain or a surface went with is nothing unusual, nor is a missing image.
+  static constexpr std::uint32_t kBrokenFrames = 3;
+  // So many frames in a row, or so many seconds with the picture (a still UI draws no frames), end a
+  // failure for the log: one that comes and goes is one line, not one every second frame.
+  static constexpr std::uint32_t kWellFrames = 300;
+  static constexpr double kWellSeconds = 10;
+
+  bool stale_ = false;        // it did not get the last frame
+  std::uint32_t missed_ = 0;  // so many in a row, while it was on the screen
+  bool failing_ = false;      // the log has it, and it has not been well for long since
+  std::uint32_t well_ = 0;    // frames it got in a row, while failing
+  double wellSince_ = 0;      // when it got the first of them
+};
+
+// wb::App's DeviceLossHost: `ctx` and the App's `renderer`. suspended() is also true while the
 // renderer is paused (a DID_ENTER_BACKGROUND raised off the owner thread pauses it before the
-// Context is suspended). notifyReset() calls `onReset`; error() is SDL_GetError().
+// Context is suspended). notifyReset() calls `onReset`; error() is the renderer's.
 class AppDeviceLossHost final : public DeviceLossHost {
 public:
-  AppDeviceLossHost(Context& ctx, sdl3::Renderer& renderer, std::function<void()> onReset)
+  AppDeviceLossHost(Context& ctx, AppRenderer& renderer, std::function<void()> onReset)
       : ctx_(ctx), renderer_(renderer), onReset_(std::move(onReset)) {}
 
   std::uint32_t failures() override;
@@ -261,7 +406,7 @@ public:
 
 private:
   Context& ctx_;
-  sdl3::Renderer& renderer_;
+  AppRenderer& renderer_;
   std::function<void()> onReset_;
 };
 

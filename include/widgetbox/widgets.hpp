@@ -405,6 +405,12 @@ private:
 /// press, a theme change) do not disturb it. It moves at once under Context::reducedMotion(),
 /// with no transition, and for a flip outside a Context. typeName "Switch", Role::Switch,
 /// AccessRole::Switch (checkable, checked while on).
+///
+/// While it is not drawn (hidden, or an ancestor is, or scaled to nothing) a slide asks for no frame
+/// and does not wake the app, unless an onTick handler is set on it (Widget::ticksWhenHidden); nor
+/// does a flip, except where the checked style changes a size that still counts or plays an animation.
+/// The time still passes: shown again, the thumb is where it would have been. A subclass inherits
+/// this: one whose tick() does more than move what is seen overrides ticksWhenHidden() to return true.
 class Switch : public detail::Toggle {
 public:
     /// An off switch labelled `text`.
@@ -446,6 +452,8 @@ protected:
     std::span<const std::string_view> styleParts() const override;
     /// Keeps redrawing while the thumb slides (and runs Widget::tick's onTick handler).
     bool tick(float dt) override;
+    /// Whether an onTick handler is set (see the class comment).
+    bool ticksWhenHidden() const override;
 
 private:
     /// The track's rect in the coordinates of bounds().
@@ -501,16 +509,28 @@ enum class ImageFit { Contain, Cover, Fill, Natural };
 /// A textured quad. `natural` is the size in layout units the image measures at (plus the
 /// padding); `uv` is the sub-rect of the texture to show (normalised, {x, y, w, h}). It samples
 /// with style().imageFilter (a theme's image-rendering).
+///
+/// An image can show a texture by name instead (Context, "Texture names"): it shows what the
+/// name is bound to, at the region's size over the density (the whole texture's when the region
+/// is empty), and follows the binding, relayouting when that size changes. While the name is
+/// unresolved, and outside a Context, it measures as its padding and draws nothing.
 class Image : public Widget {
 public:
     Image(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
     /// Image(a.texture(), a.size()). It does not own the texture: keep the asset alive while the
     /// Image is drawn.
     explicit Image(const ImageAsset& a);
+    /// Shows the named texture, as setTextureName.
+    explicit Image(std::string textureName);
     /// Shows another texture; the arguments are as the constructor's. Relayouts when the natural
     /// size changes, repaints when only the texture or the uv does, and does nothing when all
-    /// three are unchanged.
+    /// three are unchanged. It ends the following of a name.
     Image& setTexture(TextureId tex, Size natural, Rect uv = {0, 0, 1, 1});
+    /// Shows the named texture in the Context the image is in; "" shows nothing. A name not asked
+    /// for before resolves in the next Context::update(). Does nothing when the name is unchanged.
+    Image& setTextureName(std::string name);
+    /// The name followed, or "" for an image set by id.
+    const std::string& textureName() const { return textureName_; }
     Image& setFit(ImageFit f);
     /// Multiplies the image's colours (default opaque white: unchanged). A tint with alpha 0
     /// draws nothing. Does nothing when the colour is unchanged.
@@ -520,7 +540,8 @@ public:
     Image& setMirrored(bool on);
     /// Whether setMirrored(true) is in effect.
     bool mirrorsPicture() const { return mirrored_; }
-    TextureId texture() const { return tex_; }
+    /// The texture shown. For a named image, the one its name is bound to (Invalid while unresolved).
+    TextureId texture() const;
     ImageFit fit() const { return fit_; }
     Color tint() const { return tint_; }
     Size measure(Size available) override;
@@ -543,9 +564,26 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
 
 private:
-    TextureId tex_;
-    Size natural_;
-    Rect uv_;
+    /// What is drawn: the members set by id, or the followed name's binding.
+    struct Picture {
+        TextureId tex;
+        Size natural;
+        Rect uv;
+    };
+    Picture picture() const;
+    /// Interns the name in the Context the image is in and watches it for a change of size.
+    void followName();
+    void joinedWindow() override {
+        sizeChanged_ = {};  // the window may be another Context's
+        followName();
+    }
+
+    TextureId tex_ = TextureId::Invalid;  ///< unused with a name, as natural_ and uv_
+    Size natural_{};
+    Rect uv_{0, 0, 1, 1};
+    std::string textureName_;
+    TextureName nameId_ = TextureName::Invalid;  ///< textureName_ in the Context it is in
+    ScopedConnection sizeChanged_;
     ImageFit fit_ = ImageFit::Contain;
     Color tint_{255, 255, 255, 255};
     bool mirrored_ = false;
@@ -635,12 +673,13 @@ private:
 /// Indeterminate (setIndeterminate(true), work of unknown length): the value is not drawn;
 /// instead a fill segment 0.3 of the track's width sweeps from the start to the end every kSweepSeconds
 /// (its position follows Context::time()), clipped to the track. A repeating Context timer at
-/// 1/60 s repaints it. The timer runs only while the bar is in a window and effectively visible
-/// (it and every ancestor visible): it is started or stopped by setIndeterminate, windowChanged
-/// and afterLayout() (requested by arrange), never by paint, measure or arrange. A hide stops it
-/// at its next tick (at most 1/60 s later), which invalidates the bar's layout once; containers
-/// do not arrange hidden children, so the bar does no work while it stays hidden, and the first
-/// arrange after it shows (in the first update) requests afterLayout(), which starts it again.
+/// 1/60 s repaints it. The timer runs only while the bar is drawn: in a window, it and every ancestor
+/// visible (or playing its exit), and none scaled to nothing. It is started or stopped by
+/// setIndeterminate, windowChanged and afterLayout() (requested by arrange), never by measure or
+/// arrange. A hide stops it at its next tick (at most 1/60 s later), which invalidates the bar's
+/// layout once; containers do not arrange hidden children, so the bar does no work while it stays
+/// hidden, and the first arrange after it shows (in the first update) requests afterLayout(), which
+/// starts it again. Scaled up from nothing no layout runs: the paint that shows it starts it.
 /// Turning it off and destroying the bar cancel it at once. Idle: a shown indeterminate bar is an
 /// exception to the rest rule (a still window has needsRedraw() false and
 /// Context::timeUntilNextTimer() nullopt): it wakes the host every frame until turned off or hidden.
@@ -686,7 +725,6 @@ private:
     /// so the first arrange after the show requests afterLayout().
     void syncSweep();
     void stopSweep();
-    bool sweepShown() const;
 
     float value_ = 0;
     bool indeterminate_ = false;

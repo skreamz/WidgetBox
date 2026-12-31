@@ -597,20 +597,20 @@ void Context::emitFeedback(UiFeedback f, Widget* w) {
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
     if (!fn) return TimerId::Invalid;
     if (!(delaySeconds > 0)) delaySeconds = 0;  // NaN and negative
-    if (!std::isfinite(time_ + delaySeconds)) return TimerId::Invalid;
+    if (!std::isfinite(comingTime() + delaySeconds)) return TimerId::Invalid;
     auto seq = nextTimerSeq_++;
     auto id = static_cast<TimerId>(seq);
-    timers_.push_back({id, time_ + delaySeconds, seq, std::move(fn)});
+    timers_.push_back({id, comingTime() + delaySeconds, seq, std::move(fn)});
     return id;
 }
 
 TimerId Context::addRepeatingTimer(double intervalSeconds, std::function<void()> fn) {
     if (!fn) return TimerId::Invalid;
     if (!(intervalSeconds > 0) || !std::isfinite(intervalSeconds)) return TimerId::Invalid;
-    if (!std::isfinite(time_ + intervalSeconds)) return TimerId::Invalid;
+    if (!std::isfinite(comingTime() + intervalSeconds)) return TimerId::Invalid;
     auto seq = nextTimerSeq_++;
     auto id = static_cast<TimerId>(seq);
-    timers_.push_back({id, time_ + intervalSeconds, seq, std::move(fn), intervalSeconds});
+    timers_.push_back({id, comingTime() + intervalSeconds, seq, std::move(fn), intervalSeconds});
     return id;
 }
 
@@ -643,7 +643,7 @@ std::optional<double> Context::timeUntilNextTimer() const {
     if (timers_.empty()) return next;
     double due = timers_.front().due;
     for (const TimerEntry& t : timers_) due = std::min(due, t.due);
-    const double timer = std::max(0.0, due - time_);
+    const double timer = std::max(0.0, due - comingTime());
     return next ? std::min(*next, timer) : timer;
 }
 
@@ -654,6 +654,7 @@ void Context::update(double dtSeconds) {
         Context& c;
         ~Reset() {
             c.draining_ = false;
+            c.animator_.core().endRound();
             // A render() in this update may have taken the request that the rest of it needs.
             if (c.updateUnfinished_) c.requestRedraw();
         }
@@ -661,6 +662,11 @@ void Context::update(double dtSeconds) {
     draining_ = true;
     updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
+    // The announced one, known by its dt. One of another dt, which a handler runs itself, leaves
+    // that one's time to come; one of the same dt is taken for it.
+    if (dtSeconds == announced_) announced_ = 0;
+    animator_.core().beginRound(dtSeconds);
+    animator_.core().updated = true;
     routeEvents();
     checkCaptureTimeout();
     {
@@ -727,6 +733,7 @@ void Context::update(double dtSeconds) {
     animator_.core().step(dtSeconds);
     // A tooltip ghost that ended lets its retired content go (removed by the next flush).
     for (Window* w : windowPtrs_) w->settleTooltipGhost();
+    animator_.core().owed = 0;  // the styles have the dt themselves
     updateStyles(std::isfinite(dtSeconds) && dtSeconds > 0 ? static_cast<float>(dtSeconds) : 0.f);
     // After the styles (an in-place theme reload has re-resolved), before layout (what the calls
     // invalidate is laid out now).
@@ -771,6 +778,20 @@ void Context::update(double dtSeconds) {
     // A bridge or reader turned off during the bridge's call frees the tree now.
     if (accessTree_ && !(accessBridge_ && screenReaderActive_)) syncAccessibilityTree();
     updateUnfinished_ = false;
+}
+
+void Context::announceUpdate(std::optional<double> dt) {
+    if (tearingDown_ || draining_) return;
+    detail::AnimatorCore& core = animator_.core();
+    if (dt) {
+        core.beginRound(*dt);
+        core.ahead = core.owed;
+        announced_ = core.owed;
+    } else {
+        announced_ = 0;
+        core.ahead.reset();
+        core.endRound();
+    }
 }
 
 void Context::updateStyles(float dt) {

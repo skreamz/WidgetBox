@@ -66,6 +66,7 @@ struct ScrollMotionHook;
 class GestureArena;
 struct FollowedThemeHook;
 struct ThemeReloadHook;
+struct UpdateHook;
 }
 
 /// A timer's handle (Context::addTimer). Invalid names no timer.
@@ -1345,6 +1346,10 @@ public:
     /// if it still is (see Popup), so a hook that brings the anchor back keeps its popup open.
     /// A throwing hook (or resized handler) propagates and round 2 does not run; the hooks and
     /// resized signals after it run in the next update.
+    /// An animation that begins in an update (from an event, a job, a timer or a tick) gets at most one
+    /// frame, 1/60 s, of that update's dt: a host may sleep and pass the whole wait, and what the
+    /// next event starts still plays from its beginning. What was running gets all of it. So does what
+    /// was started between two updates, since nothing says when in that time it began.
     /// Discards a prepared frame (see prepareFrame).
     void update(double dtSeconds);
 
@@ -1452,6 +1457,9 @@ public:
     /// timers by due time, then creation. fn may cancel the timer (cancelTimer, also from inside
     /// fn) and may add timers. Returns Invalid for an interval that is not positive and finite,
     /// or one for which time() + interval is not finite, and for an empty fn. UI thread only.
+    /// Both, in wb::App's handlers that run ahead of update() (App::setUpdateHandler, the event
+    /// filter): "now" is the moment of the call, though time() moves on only in the update that
+    /// follows. A timer started there after a long rest does not lose the rest.
     TimerId addRepeatingTimer(double intervalSeconds, std::function<void()> fn);
     /// Ignores unknown or already-fired ids. Stops a repeating timer, also from inside its own fn.
     void cancelTimer(TimerId id);
@@ -1460,7 +1468,10 @@ public:
     /// delay / timeScale, the Animator's times its subtree's (Widget::effectiveTimeScale); none
     /// while that is 0, so a frozen subtree's ticks and instances keep nothing awake; timers stay
     /// unscaled), and 0 while an instance runs past its
-    /// delay or an onFinish callback is due. Animated skins count on the frame clock, whatever
+    /// delay, a widget ticks (Widget::startTicking) or an onFinish callback is due; a sleeping
+    /// widget (Widget::sleepTicking) counts with its wake. An instance that shows on no drawn widget
+    /// counts only with its end, and a widget that is not drawn and whose ticksWhenHidden() is false
+    /// not at all, asleep or not. Animated skins count on the frame clock, whatever
     /// the time scale: the time to the earliest next frame change of a painted sprite sheet. So
     /// a host may sleep until then.
     std::optional<double> timeUntilNextTimer() const;
@@ -1481,6 +1492,11 @@ public:
     /// direction or A that the built-in navigation or activation did not use goes on to the
     /// button bindings.
     void queueEvent(WindowId window, Event e);
+    /// For input that the host keeps for itself: in the same queue, and routed to nothing. It only
+    /// sets the input family and activeGamepad(), by the rules and in the cases that queueEvent
+    /// would (see inputFamily), so prompts show what the user holds. For presses, motion and text
+    /// only: a release still goes to queueEvent, or what the UI saw pressed would stay so.
+    void queueKeptInput(WindowId window, Event e);
     /// A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     /// first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
     /// and name silently; a "removed" for an unknown id is ignored.
@@ -1915,7 +1931,9 @@ public:
     /// - The result is sanitised: an invalid id or a non-positive or non-finite size counts as
     ///   unresolved, the region is clamped to the texture (empty after clamping, or not finite,
     ///   means the whole texture) and a density that is not a positive finite number becomes 1.
-    /// - A changed binding requests a redraw, never a relayout (skins never change layout).
+    /// - A changed binding requests a redraw. Skins never change layout. An Image that shows the
+    ///   name also relayouts, when its displayed size (the region, or the whole texture, over the
+    ///   density) changes.
     /// - textureNameUnresolved is emitted once per failed resolution inside update() (a
     ///   resolveTextureName reports through its result instead). Without a resolver, update()
     ///   unbinds the pending names, asking nothing and emitting nothing.
@@ -2054,12 +2072,16 @@ private:
     friend struct detail::ScrollMotionHook;
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
+    friend struct detail::UpdateHook;         // wb::App announces the time of the coming update
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
-    friend class Timer;  // timerDue
+    friend class Timer;  // timerDue and comingTime
+    friend class Toast;       // comingTime
+    friend class ScrollArea;  // comingTime
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     friend class DockSpace;  // askDragAgain
     friend class DockArea;   // layoutTurns_
+    friend class Image;      // textureSizeChanged_ and imageNamePending_
     /// @endcond
 
     struct Texture {
@@ -2077,6 +2099,12 @@ private:
     bool rendererUsable() const { return renderer_ && !suspended_ && !deviceLost_; }
     void layoutWindows();
     void updateStyles(float dt);
+    /// detail::UpdateHook: `dt` seconds have passed that the next update brings; nullopt: it is over.
+    void announceUpdate(std::optional<double> dt);
+    /// time() as it will be after the update that wb::App has announced (detail::UpdateHook), else
+    /// time(). What counts from now starts here: a clock started at time() ahead of that update would
+    /// lose the update's whole dt, which has passed already.
+    double comingTime() const { return time_ + announced_; }
     /// Queues w and sets its pendingRemoval_ flag; flushDeferred clears the flag as it takes w.
     void deferRemove(Widget& w);
     void forget(Widget& w);  ///< widget is being destroyed
@@ -2095,6 +2123,9 @@ private:
     /// stores the result, requesting a redraw when the binding changes. Returns whether it
     /// resolved. A throw leaves the entry unbound and propagates.
     bool resolveTextureEntry(std::size_t i);
+    /// Stores entry i's binding. A change requests a redraw, and emits textureSizeChanged_ when the
+    /// displayed size changes.
+    void bindTextureName(std::size_t i, const std::optional<TextureRef>& next);
     void markTextureNamesPending();
     /// update()'s step: resolves the pending names, then emits windowScalesChanged when due.
     void resolvePendingTextureNames();
@@ -2276,6 +2307,7 @@ private:
     std::vector<TimerEntry> timers_;
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
+    double announced_ = 0;  ///< the dt of an announced update that has not started (comingTime)
     double doubleClickInterval_ = 0.5;
     GestureSettings gestureSettings_{};
     bool gestureSettingsSet_ = false;
@@ -2353,6 +2385,7 @@ private:
     struct QueuedEvent {
         WindowId window;
         std::variant<Event, GamepadDeviceEvent> event;
+        bool kept = false;  ///< queueKeptInput
     };
     std::vector<QueuedEvent> eventQueue_;
     std::vector<QueuedEvent> routing_;  ///< the pass being routed; both keep their capacity
@@ -2475,6 +2508,10 @@ private:
     /// string_view, and keyed by textureNameIds_) never moves when a name is interned.
     std::deque<TextureNameEntry> textureNames_;
     std::map<std::string_view, TextureName> textureNameIds_;
+    /// A name's displayed size changed: the Images that show it relayout. Its slots run no user code.
+    Signal<TextureName> textureSizeChanged_;
+    /// An Image follows a name not resolved yet: render() keeps asking for the update that will.
+    bool imageNamePending_ = false;
     TextureResolver textureResolver_;
     bool resolvingTextureNames_ = false;  ///< a resolver call is running (re-entrant calls do nothing)
     bool textureNamesPending_ = false;    ///< some entry may be pending (update() scans only then)
@@ -2501,6 +2538,14 @@ struct FollowedThemeHook {
 // called when they re-resolve; the signal is owed even when none does (Context::themeChanged).
 struct ThemeReloadHook {
     static void reloaded(Context& c) { c.themeSignalPending_ = true; }
+};
+// Internal (wb::App): before handlers that run ahead of update(), says how much time has passed that
+// the coming update(dt) will bring. An animation they start or change then counts as one of that update,
+// and a timer counts from the time that the update brings (Context::comingTime).
+// Said again, the later time holds. It lasts until done(), after that update.
+struct UpdateHook {
+    static void announce(Context& c, double dt) { c.announceUpdate(dt); }
+    static void done(Context& c) { c.announceUpdate(std::nullopt); }
 };
 }  // namespace detail
 

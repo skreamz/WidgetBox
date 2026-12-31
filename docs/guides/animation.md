@@ -69,6 +69,12 @@ Documented gaps:
 ctx.animator().setTimeScale(0.25f);   // slow motion; 0 pauses every animation and tick
 ```
 
+**What begins in an update** gets at most one frame, 1/60 s, of that update's `dt`. An app that rests wakes on an event, and `dt` is then the whole wait: a counter, a hover fade or an `animate()` that the event starts was not there for it, so it plays from its beginning. Everything that was running gets all of `dt`, and an animation that changes course (a new value for a counting `Counter`, a new target for a running `scrollTo`, an `animate()` on a property that another one drives) or is stopped (`stop()`) first moves on to where it is by now. `Context::time()` and the timers that were running go on by all of `dt` as well.
+
+This covers what events, jobs (`Context::post`), timers and ticks start, and with `wb::App` also what its handlers start ahead of an update: the update handler, the event filter, and those for a close, a resize and the lifecycle. **A timer or a toast** started in one of these counts from the moment of the call, though `Context::time()` moves on only in the update that follows: `addTimer(0.3, ...)` fires 0.3 s later, however long the app rested before. In a loop of your own, what you start between two updates counts from the update before, so the next `dt` ages it in full: after a long wait, start it in one of those places, or after the update. One thing the library cannot see: a widget of your own that is ticking already gets the whole `dt` in `tick`, also when it has just begun something new.
+
+**A pause ended by a click** follows the same rule. What `resume()` or a time scale set back from 0 (`Animator::setTimeScale`, `Widget::setTimeScale`) lets go on in an update gets one frame of its `dt`, and so does an instance after `seek()`: a game that rested under its pause menu goes on from where it stood. What the pause did not hold gets all of `dt`: style and theme transitions go on under `Animator::setTimeScale(0)`. The other way round, what an update pauses or freezes is first given the time that passed before; a widget is ticked once more for it in that update, with `effectiveTimeScale()` at 0 already (so do not divide `dt` by it). A change from one scale above 0 to another is no pause: the new scale counts for the whole `dt`. A widget moved out of a frozen subtree gets the whole `dt` as well.
+
 **Redraw on demand.** While a tick or an unpaused instance past its delay runs on something drawn, the update requests a redraw. Delayed instances, paused instances and sleeping ticks do not, and neither do instances whose targets are not drawn: hidden, under a hidden ancestor, in no window, or under an ancestor's transform that draws nothing (a scale of 0); their changes request no redraw either. A target's own transform does not count: a pop-in from scale 0, or a keyframe hold at 0, redraws every frame. `Context::timeUntilNextTimer()` reports the earliest delayed start or wake in real seconds (animation time divided by the time scale; nothing while the scale is 0, the Animator's or a subtree's: see "Time scale per subtree" below), and for an instance whose targets are not drawn, its end (so its `onFinish` runs on time); an endless one on hidden widgets (a spinner on a closed loading screen) lets `wb::App` sleep, and catches up from the elapsed time when something wakes it.
 
 **Skins are not scaled.** Sprite-sheet skins run on `Context::time()`, the unscaled frame clock, not on the Animator's scaled time: a paused game (time scale 0) still animates its menus' flipbooks. They redraw only when a frame changes, and `Context::timeUntilNextTimer()` includes the next change ([skinning guide](skinning.md), section 8).
@@ -85,7 +91,7 @@ hud.setTimeScale(1);        // runs again from where it stopped
 ```
 
 - It scales the subtree's ticks and `onTick` dt, the animation instances that belong to it (an instance belongs to the widget it was started on, theme triggers included), its exits (an exit ghost plays on at the subtree's speed), its `TransientLayer`s, and its state and theme transitions. Style and theme transitions use the subtree's product alone, without `Animator::timeScale()`, which has never applied to them.
-- 0 freezes all of that: no ticks, no advance, no redraws, and `Context::timeUntilNextTimer()` ignores the frozen subtree, so a frozen HUD's endless spinner does not keep `wb::App` awake. A ticking widget stays ticking and resumes with no time banked. Reduced motion still finishes and freezes instances, and snaps transitions, in a frozen subtree.
+- 0 freezes all of that: no ticks (but for one, for the time before: when an update that took long freezes it, or while a sleeping widget is being woken), no advance, no redraws, and `Context::timeUntilNextTimer()` ignores the frozen subtree, so a frozen HUD's endless spinner does not keep `wb::App` awake. A ticking widget stays ticking and resumes with no time banked. Reduced motion still finishes and freezes instances, and snaps transitions, in a frozen subtree.
 - A NaN, negative or infinite scale counts as 0 (infinite is not a huge speed-up); `timeScale()` returns what was stored. A product too large for a float is the largest float.
 - A widget moved out of a frozen subtree (`moveTo`) runs again at once, and one moved into it freezes. Changing a scale requests a redraw, so a thawed subtree runs in the next update.
 - **Timers are never scaled.** `Context::addTimer`, `addRepeatingTimer` and `wb::Timer` run on `Context::time()`, so a timer started by a frozen widget's code still fires on time. Per-frame work that should pause with its subtree belongs in `onTick`.
@@ -148,13 +154,13 @@ wb::AnimationHandle h = wb::animate(toast).delay(3).slideTo(wb::Edge::Right).sta
 
 ## 6. Handles, lifetime and "newest wins"
 
-`AnimationHandle` answers `running()`, `paused()` and `elapsed()`, and can `pause()`, `resume()`, `stop()` (end `Stopped`: values stay, or revert with `AnimFill::Revert`), `finish()` (jump to the end, end `Completed`) and `seek(seconds)`. Neither `stop()` nor `finish()` calls back synchronously: the `onFinish` runs in the next update. A handle is a weak reference: one for an ended instance, a destroyed widget or a destroyed `Context` is inert (false, 0, does nothing). `ScopedAnimation` owns a handle and stops it on destruction (`release()` gives it up); `Animator::stopAll(widget)` stops every instance on a widget.
+`AnimationHandle` answers `running()`, `paused()` and `elapsed()`, and can `pause()`, `resume()`, `stop()` (end `Stopped`: values stay, or revert with `AnimFill::Revert`), `finish()` (jump to the end, end `Completed`) and `seek(seconds)`. Neither `stop()` nor `finish()` calls back synchronously: the `onFinish` runs in the next update. A handle is a weak reference: one for an ended instance, a destroyed widget or a destroyed `Context` is inert (false, 0, does nothing). `ScopedAnimation` owns a handle and stops it on destruction, with its values where the last update left them (`release()` gives it up); `Animator::stopAll(widget)` stops every instance on a widget.
 
 **Lifetime.** Completion callbacks, host setters and ticks are user code: they run inside a `DispatchGuard` and may remove or destroy any widget and start or stop animations. A widget destroyed mid-animation drops its tracks; an animation never calls back for a destroyed target (its `onFinish` does not run). Instances started from a callback, tick or setter advance from the next update. `~Widget` runs no user code.
 
 **Newest wins.** Each (widget, property) is driven by one instance: starting an animation takes the properties it animates from the instance that drove them, which drops those tracks (an instance left with no tracks ends `Stopped`). Hovering on and off quickly therefore never fights: the latest animation owns the scale.
 
-**Errors.** A throwing callback, tick or setter propagates from `update()` once the engine is consistent; the callbacks still due run in the next update. Where throwing is impossible, the error is deferred and rethrown from the next `Context::update()`: a host setter that throws during the builder's destructor start, a `ScopedAnimation`'s destructor stop, or an exit's first values. An explicit `start()` propagates directly. An instance whose start threw has ended without calling back (and without reverting the values already applied).
+**Errors.** A throwing callback, tick or setter propagates from `update()` once the engine is consistent; the callbacks still due run in the next update. Where throwing is impossible, the error is deferred and rethrown from the next `Context::update()`: a host setter that throws during the builder's destructor start, a `ScopedAnimation`'s destructor stop, or an exit's first values. An explicit `start()`, `stop()` or `stopAll()` propagates directly; what it stops has ended all the same. An instance whose start threw has ended without calling back (and without reverting the values already applied).
 
 ## 7. Style values and host properties
 
@@ -182,7 +188,7 @@ A theme file reaches it as `x-intensity` (section 6 of the [theming guide](themi
 
 ## 8. Ticks and Tween for custom widgets
 
-A custom widget that animates its own state uses level 1 of the engine: `startTicking()` (protected) makes `tick(dt)` run in every update until it returns false, and each update in which a tick ran requests a redraw. `Tween` is one eased value:
+A custom widget that animates its own state uses level 1 of the engine: `startTicking()` (protected) makes `tick(dt)` run in every update until it returns false, and each update in which a tick ran requests a redraw (see "While it is hidden" below). `Tween` is one eased value:
 
 ```cpp
 class Flash : public wb::Widget {
@@ -201,6 +207,15 @@ private:
 ```
 
 `Tween` has `from`, `to`, `duration`, `delay`, `elapsed` and `easing` (default `OutCubic`); `advance(dt)` returns whether it still runs (its delay included), `retarget(to, duration)` continues from the current value, `snap(v)` jumps. A widget with nothing to show for a while (a delay) calls `sleepTicking(seconds)`: its ticks pause, it requests no redraw, and `timeUntilNextTimer()` reports the wake. `wakeTicking()` wakes it early and returns the time slept, so a widget about to change course can first apply it. `startTicking` does nothing for a widget in no window: call it once the widget is in one.
+
+**While it is hidden.** A tick may be a timer, so by default a widget ticks and keeps the app awake also while it is not drawn: hidden itself or by an ancestor, or scaled to nothing. When `tick` only moves what is seen, say so:
+
+```cpp
+protected:
+    bool ticksWhenHidden() const override { return false; }
+```
+
+Then, while the widget is not drawn, its ticks ask for no redraw and `timeUntilNextTimer()` leaves it out, so the app can rest. It still ticks in the updates that run for other reasons, and `dt` covers the time between, so shown again it is where it would have been. Between two updates its animated value can be an old one. `ValueBar`, `Counter`, `Crosshair`, `Switch` and the refresh spinner of a `ScrollArea` do this, and a new value given to a hidden one of the first four asks for no redraw either. A subclass of one of them whose own `tick` must go on while hidden returns true again. An `onTick` handler keeps ticking on a widget that says nothing, and on a `Switch` or a `ScrollArea`, which look for one. On a widget of your own that returns false and whose `tick` calls `Widget::tick`, the handler no longer wakes the app while the widget is hidden: return true when a handler matters.
 
 **Without a subclass.** `Widget::onTick(fn)` runs `fn(dt)` through the base `tick` in every update (same `dt` and rules) while it returns true; once it returns false it is removed, and calling `onTick` again starts a new run. An empty `fn` removes it, and a handler set before the widget is in a window starts when it is added. A per-frame driver needs no widget of its own:
 

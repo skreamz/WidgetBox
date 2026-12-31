@@ -32,6 +32,8 @@ namespace {
 
 using wb::vulkan::detail::chooseSurfaceFormat;
 using wb::vulkan::detail::swapchainExtent;
+using wb::vulkan::detail::SwapchainShape;
+using wb::vulkan::detail::swapchainShape;
 
 constexpr VkColorSpaceKHR kSrgb = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 constexpr VkColorSpaceKHR kLinear = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
@@ -46,6 +48,31 @@ VkSurfaceCapabilitiesKHR caps(VkExtent2D current) {
     c.minImageExtent = {16, 16};
     c.maxImageExtent = {4096, 4096};
     return c;
+}
+
+constexpr VkSurfaceTransformFlagBitsKHR kIdentity = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+constexpr VkSurfaceTransformFlagBitsKHR k90 = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+constexpr VkSurfaceTransformFlagBitsKHR k180 = VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR;
+constexpr VkSurfaceTransformFlagBitsKHR k270 = VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR;
+constexpr VkSurfaceTransformFlagsKHR kRotations = kIdentity | k90 | k180 | k270;
+constexpr VkExtent2D kPortrait{1080, 2400};
+constexpr VkExtent2D kLandscape{2400, 1080};
+
+VkSurfaceCapabilitiesKHR caps(VkExtent2D current, VkSurfaceTransformFlagBitsKHR transform,
+                              VkSurfaceTransformFlagsKHR supported = kRotations) {
+    VkSurfaceCapabilitiesKHR c = caps(current);
+    c.currentTransform = transform;
+    c.supportedTransforms = supported;
+    return c;
+}
+
+void checkShape(const SwapchainShape& got, const SwapchainShape& want) {
+    CHECK(got.extent.width == want.extent.width);
+    CHECK(got.extent.height == want.extent.height);
+    CHECK(got.upright.width == want.upright.width);
+    CHECK(got.upright.height == want.upright.height);
+    CHECK(static_cast<int>(got.transform) == static_cast<int>(want.transform));
+    CHECK(static_cast<int>(got.drawn) == static_cast<int>(want.drawn));
 }
 
 }  // namespace
@@ -105,4 +132,69 @@ TEST_CASE("the swapchain extent is the requested one, clamped, when the surface 
     const VkExtent2D zero = swapchainExtent(caps(open), {0, 200});  // skip, not clamped up to 16
     CHECK(zero.width == 0);
     CHECK(zero.height == 0);
+}
+
+TEST_CASE("swapchainShape: a phone upright, on its side and upside down") {
+    checkShape(swapchainShape(caps(kPortrait, kIdentity), kPortrait, true),
+               {kPortrait, kPortrait, kIdentity, kIdentity});
+    for (const VkSurfaceTransformFlagBitsKHR side : {k90, k270}) {
+        CAPTURE(static_cast<int>(side));
+        const SwapchainShape onItsSide{kPortrait, kLandscape, side, side};
+        checkShape(swapchainShape(caps(kLandscape, side), kLandscape, true), onItsSide);
+        // The surface's own size counts, whatever was requested: also a size from before the turn.
+        checkShape(swapchainShape(caps(kLandscape, side), kPortrait, true), onItsSide);
+        checkShape(swapchainShape(caps(kLandscape, side), {640, 480}, true), onItsSide);
+    }
+    checkShape(swapchainShape(caps(kPortrait, k180), kPortrait, true), {kPortrait, kPortrait, k180, k180});
+    // Only a quarter turn exchanges the sides: another size asked for changes nothing here.
+    checkShape(swapchainShape(caps(kPortrait, k180), kLandscape, true), {kPortrait, kPortrait, k180, k180});
+    checkShape(swapchainShape(caps(kPortrait, kIdentity), kLandscape, true),
+               {kPortrait, kPortrait, kIdentity, kIdentity});
+}
+
+TEST_CASE("swapchainShape: no requested size, and a surface that leaves the size open") {
+    checkShape(swapchainShape(caps(kLandscape, k90), {0, 0}, true), {kPortrait, kLandscape, k90, k90});
+    checkShape(swapchainShape(caps(kPortrait, k180), {0, 0}, true), {kPortrait, kPortrait, k180, k180});
+    // A surface that leaves the size open: the requested one, or nothing yet.
+    const VkExtent2D open{0xFFFFFFFFu, 0xFFFFFFFFu};
+    checkShape(swapchainShape(caps(open, k90), kLandscape, true), {kPortrait, kLandscape, k90, k90});
+    const SwapchainShape none = swapchainShape(caps(open, k90), {0, 0}, true);
+    CHECK(none.extent.width == 0);
+    CHECK(none.extent.height == 0);
+}
+
+TEST_CASE("swapchainShape: a turned size the surface cannot have is left to the compositor") {
+    VkSurfaceCapabilitiesKHR tooTall = caps(kLandscape, k90);
+    tooTall.maxImageExtent = {4096, 2000};
+    checkShape(swapchainShape(tooTall, kLandscape, true), {kLandscape, kLandscape, kIdentity, kIdentity});
+    VkSurfaceCapabilitiesKHR tooNarrow = caps(kLandscape, k270);
+    tooNarrow.minImageExtent = {2000, 16};
+    checkShape(swapchainShape(tooNarrow, kLandscape, true), {kLandscape, kLandscape, kIdentity, kIdentity});
+}
+
+TEST_CASE("swapchainShape: only a supported plain rotation is drawn turned") {
+    const VkSurfaceTransformFlagBitsKHR mirrored = VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR;
+    for (const VkSurfaceTransformFlagBitsKHR other : {mirrored, VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR}) {
+        CAPTURE(static_cast<int>(other));
+        checkShape(swapchainShape(caps(kLandscape, other, kRotations | other), kLandscape, true),
+                   {kLandscape, kLandscape, kIdentity, kIdentity});
+        // Without IDENTITY the swapchain takes it, and the drawing stays upright.
+        checkShape(swapchainShape(caps(kLandscape, other, other), kLandscape, true),
+                   {kLandscape, kLandscape, other, kIdentity});
+    }
+    checkShape(swapchainShape(caps(kLandscape, k90, kIdentity), kLandscape, true),
+               {kLandscape, kLandscape, kIdentity, kIdentity});
+    // Without IDENTITY a rotation is drawn all the same.
+    checkShape(swapchainShape(caps(kLandscape, k90, k90), kLandscape, true), {kPortrait, kLandscape, k90, k90});
+}
+
+TEST_CASE("swapchainShape: without preRotate the surface's size, drawn upright") {
+    for (const VkSurfaceTransformFlagBitsKHR t : {kIdentity, k90, k180, k270}) {
+        CAPTURE(static_cast<int>(t));
+        checkShape(swapchainShape(caps(kLandscape, t), kLandscape, false),
+                   {kLandscape, kLandscape, kIdentity, kIdentity});
+        checkShape(swapchainShape(caps(kPortrait, t), kLandscape, false),
+                   {kPortrait, kPortrait, kIdentity, kIdentity});
+        checkShape(swapchainShape(caps(kLandscape, t, t), kLandscape, false), {kLandscape, kLandscape, t, kIdentity});
+    }
 }

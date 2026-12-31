@@ -5,20 +5,16 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
-#include <optional>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <vector>
 
-#include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_stdinc.h>
 
 #include <widgetbox/main.hpp>
-#include <widgetbox/sdl3.hpp>
 
 #include "host/options.hpp"
 
@@ -89,45 +85,6 @@ bool routeTerminalEvent(GameUi& ui, const GameWorld& world, const SDL_Event& e, 
     }
 }
 
-void setTheme(GameUiOptions& options, std::string& text) {
-    constexpr const char* kTheme = "game_ui.wbtheme";
-    options.themeFile.onDiagnostics = [](std::span<const wb::ThemeDiagnostic> diagnostics) {
-        for (const wb::ThemeDiagnostic& d : diagnostics) {
-            const std::string line = d.format();
-            if (d.severity == wb::ThemeDiagnostic::Severity::Error)
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
-            else
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
-        }
-    };
-#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
-    if (std::optional<std::string> read = wb::sdl3::readFile(kTheme)) {
-        text = *std::move(read);
-        options.themeText = text;
-        options.themeFile.watch = false;
-        return;
-    }
-#else
-    // sdl3::readFile's order: the working directory, then beside the executable.
-    const auto isFile = [](const std::string& path) {
-        SDL_PathInfo info{};
-        return SDL_GetPathInfo(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;
-    };
-    std::string path = kTheme;
-    if (!isFile(path)) {
-        const char* base = SDL_GetBasePath();
-        path = base ? std::string(base) + kTheme : std::string();
-    }
-    if (!path.empty() && isFile(path)) {
-        options.themePath = std::move(path);
-        options.themeFile.watch = true;
-        return;
-    }
-    (void)text;
-#endif
-    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "game_ui.wbtheme: error: cannot read the theme");
-}
-
 const char* screenName(ScreenId id) {
     switch (id) {
         case ScreenId::MainMenu: return "main-menu";
@@ -140,13 +97,6 @@ const char* screenName(ScreenId id) {
     }
     return "unknown";
 }
-
-#if !WB_GAME_UI_VULKAN
-int runVulkan(const Options&) {
-    SDL_Log("game-ui no-vulkan (built without widgetbox::vulkan)");
-    return 77;
-}
-#endif
 
 }  // namespace game::host
 
@@ -164,10 +114,7 @@ int main(int argc, char* argv[]) try {
     }
 #endif
     const game::host::Options o = game::host::parseOptions(args);
-    int code = 0;
-    if (o.headless) code = game::host::runHeadless(o);
-    else if (o.vulkan) code = game::host::runVulkan(o);
-    else code = game::host::runSdl3(o);
+    const int code = game::host::run(o);
     if (code != 77) SDL_Log("game-ui-exit code=%d", code);
     return code;
 } catch (const std::exception& e) {

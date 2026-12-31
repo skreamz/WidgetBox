@@ -10,8 +10,9 @@
 # after checking that the headers really cannot be found, so the package never hides headers it
 # should have found. WB_CONSUMER_VULKAN_HEADERS_INCLUDE (a directory the parent fetched Vulkan-Headers
 # into) defines Vulkan::Headers before find_package, as a host with its own headers would.
-# WB_CONSUMER_VULKAN_BUILT (cache) tells check.cmake which happened. With
-# WB_CONSUMER_VULKAN_REQUIRED it requires vulkan, which must fail without headers.
+# WB_CONSUMER_VULKAN_BUILT (cache) tells check.cmake which happened. It also builds
+# consumer_app_vulkan with app_vulkan, which is there whenever vulkan is. With WB_CONSUMER_REQUIRED
+# it only requires that component: vulkan and app_vulkan must fail without headers.
 cmake_minimum_required(VERSION 3.30)
 project(WidgetBoxInstallConsumer LANGUAGES CXX)
 
@@ -31,17 +32,23 @@ elseif(WB_CONSUMER_CORE_ONLY)
   add_executable(consumer_core core_main.cpp)
   target_link_libraries(consumer_core PRIVATE widgetbox::core)
   return()
-elseif(WB_CONSUMER_VULKAN_REQUIRED)
-  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS vulkan)
+elseif(WB_CONSUMER_REQUIRED)
+  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS ${WB_CONSUMER_REQUIRED})
   return()
 elseif(WB_CONSUMER_VULKAN)
-  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS sdl3 OPTIONAL_COMPONENTS text code vulkan)
+  find_package(WidgetBox 0.1 CONFIG REQUIRED COMPONENTS sdl3 OPTIONAL_COMPONENTS text code vulkan app_vulkan)
+  if(NOT "${WidgetBox_app_vulkan_FOUND}" STREQUAL "${WidgetBox_vulkan_FOUND}")
+    message(FATAL_ERROR "find_package(WidgetBox): vulkan found: ${WidgetBox_vulkan_FOUND}, but app_vulkan: "
+                        "${WidgetBox_app_vulkan_FOUND}")
+  endif()
   if(WidgetBox_vulkan_FOUND)
     if(NOT TARGET Vulkan::Headers)
       message(FATAL_ERROR "find_package(WidgetBox COMPONENTS vulkan) did not provide Vulkan::Headers")
     endif()
     add_executable(consumer_vulkan vulkan_main.cpp)
     target_link_libraries(consumer_vulkan PRIVATE widgetbox::vulkan)
+    add_executable(consumer_app_vulkan app_vulkan_main.cpp)
+    target_link_libraries(consumer_app_vulkan PRIVATE widgetbox::app_vulkan)
   else()
     # The package's own two-step lookup, repeated: if it finds headers, the package missed them.
     find_package(VulkanHeaders CONFIG QUIET)

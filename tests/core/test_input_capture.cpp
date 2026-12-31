@@ -646,3 +646,17 @@ TEST_CASE("a held trigger at a triggers capture's start is not taken on jitter a
     CHECK(results == 0);
     CHECK(rec.downs == 1);
 }
+
+TEST_CASE("a capture asked for ahead of an announced update has its whole timeout") {
+    Fixture f;
+    wb::detail::UpdateHook::announce(f.ctx, 10);
+    f.capture({.timeoutSeconds = 2});
+    f.ctx.update(10);
+    wb::detail::UpdateHook::done(f.ctx);
+    CHECK(f.results.empty());
+    f.ctx.update(1.9);
+    CHECK(f.results.empty());
+    f.ctx.update(0.2);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+}

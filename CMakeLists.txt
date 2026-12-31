@@ -273,6 +273,11 @@ if(WIDGETBOX_BACKEND_SDL3)
   include(WidgetBoxApp)
 endif()
 
+# wb::App on wb::vulkan: needs both.
+if(TARGET widgetbox_sdl3 AND TARGET widgetbox_vulkan)
+  add_subdirectory(src/app_vulkan)
+endif()
+
 # Host-only packaging tools (widgetbox_icon). Built for the build machine only: skipped when
 # cross-compiling, unless the tests need them. Without the tests the tool is not built by ALL,
 # only when an app's ICON rule needs it.

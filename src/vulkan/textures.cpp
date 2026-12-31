@@ -16,6 +16,8 @@ constexpr std::uint32_t kSetsPerPool = 256;
 VkDeviceSize alignDown(VkDeviceSize v, VkDeviceSize a) { return v / a * a; }
 VkDeviceSize alignUp(VkDeviceSize v, VkDeviceSize a) { return (v + a - 1) / a * a; }
 
+}  // namespace
+
 VkImageMemoryBarrier imageBarrier(VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags srcAccess,
                                   VkAccessFlags dstAccess) {
   VkImageMemoryBarrier b{};
@@ -30,8 +32,6 @@ VkImageMemoryBarrier imageBarrier(VkImage image, VkImageLayout from, VkImageLayo
   b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
   return b;
 }
-
-}  // namespace
 
 std::uint32_t RendererState::memoryType(std::uint32_t typeBits, VkMemoryPropertyFlags required,
                                         VkMemoryPropertyFlags preferred) const {
@@ -235,6 +235,7 @@ void RendererState::destroyTexture(GpuTexture& texture) {
   const VkDevice d = device();
   freeSet(texture.set);
   freeSet(texture.nearestSet);
+  freeSet(texture.layerSet);
   if (texture.view) dfn.vkDestroyImageView(d, texture.view, allocator());
   if (texture.image) dfn.vkDestroyImage(d, texture.image, allocator());
   if (texture.memory) dfn.vkFreeMemory(d, texture.memory, allocator());

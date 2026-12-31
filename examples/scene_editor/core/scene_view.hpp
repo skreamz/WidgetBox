@@ -15,7 +15,6 @@
 #include "core/geometry.hpp"
 
 namespace wb {
-class Image;
 }
 
 namespace scene_editor {
@@ -114,7 +113,6 @@ protected:
     void paintContent(wb::Painter& p) override;
     void paintOverChildren(wb::Painter& p) override;
     bool clipsChildren() const override { return true; }
-    void afterLayout() override;
 
 private:
     struct DragItem {
@@ -137,8 +135,6 @@ private:
     Document& doc_;
     wb::Canvas* stage_ = nullptr;
     std::unordered_map<NodeId, wb::Widget*> widgets_;
-    std::vector<wb::Image*> images_;
-    bool texturePending_ = false;
     bool play_ = false;
     bool grid_ = true;
     bool snap_ = true;

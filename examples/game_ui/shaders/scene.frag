@@ -1,6 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Untextured scene fragment shader; no resources, so it serves both the SDL and Vulkan hosts.
+// Untextured scene fragment shader; no resources, so it serves both the SDL and the Vulkan scene.
 #include "scene_common.glsl"
 
 layout(location = 0) in vec4 vColor;

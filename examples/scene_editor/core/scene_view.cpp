@@ -159,9 +159,7 @@ void SceneView::rebuild() {
     for (const auto& c : stage_->children()) old.push_back(c.get());
     for (wb::Widget* w : old) w->remove(wb::Transition::Immediate);
     widgets_.clear();
-    images_.clear();
     build(*stage_, doc_.scene().root());
-    texturePending_ = !images_.empty();
     invalidateLayout();
     invalidatePaint();
 }
@@ -193,13 +191,7 @@ wb::Widget& SceneView::build(wb::Widget& parent, const Node& node) {
     case NodeType::Slider: w = &parent.add<wb::Slider>(0.f, 1.f, node.value); break;
     case NodeType::ProgressBar: w = &parent.add<wb::ProgressBar>().setValue(node.value); break;
     case NodeType::TextField: w = &parent.add<wb::TextField>(node.text); break;
-    case NodeType::Image: {
-        // Shows nothing until the texture resolves (afterLayout); its size is the node's.
-        auto& image = parent.add<wb::Image>(wb::TextureId::Invalid, wb::Size{node.size.x, node.size.y});
-        images_.push_back(&image);
-        w = &image;
-        break;
-    }
+    case NodeType::Image: w = &parent.add<wb::Image>(std::string(kImageTexture)); break;
     }
     // The scene's widgets take keyboard focus only in play mode: in edit mode Tab and spatial
     // navigation pass over them, without changing how they look. The view rebuilds its widgets
@@ -286,29 +278,6 @@ void SceneView::arrange(wb::Rect r) {
     // back through the same transform.
     stage_->setRenderTransform({.translate = origin_ - wb::Vec2{r.x, r.y}, .scale = {scale_, scale_}, .origin = {0, 0}});
     stage_->arrangeCached({r.x, r.y, designRect.w, designRect.h});
-    if (texturePending_) requestAfterLayout();
-}
-
-void SceneView::afterLayout() {
-    if (!texturePending_) return;
-    texturePending_ = false;
-    wb::Context* ctx = context();
-    if (!ctx) return;
-    const wb::TextureRef* ref = ctx->lookupTexture(ctx->textureName(kImageTexture));
-    if (!ref) {
-        const auto [name, resolved] = ctx->resolveTextureName(kImageTexture);
-        if (resolved) ref = ctx->lookupTexture(name);
-    }
-    if (!ref) return;
-    const wb::Rect reg = ref->region;
-    const bool whole = reg.w <= 0 || reg.h <= 0 || ref->textureSize.w <= 0 || ref->textureSize.h <= 0;
-    const wb::Rect uv = whole ? wb::Rect{0, 0, 1, 1}
-                              : wb::Rect{reg.x / ref->textureSize.w, reg.y / ref->textureSize.h,
-                                         reg.w / ref->textureSize.w, reg.h / ref->textureSize.h};
-    const wb::Size natural = whole ? ref->textureSize : wb::Size{reg.w, reg.h};
-    const float density = ref->density > 0 ? ref->density : 1;
-    for (wb::Image* image : images_)
-        image->setTexture(ref->texture, {natural.w / density, natural.h / density}, uv);
 }
 
 bool SceneView::claimsPointerAt(wb::Vec2, wb::PointerType) const { return !play_; }

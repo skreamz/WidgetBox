@@ -52,7 +52,7 @@ public:
     void rebind(wb::Command& command, wb::GamepadButton b);
     // The Fullscreen row switches the window (Window::setFullscreen) and follows its state, also
     // when the system changes it. It is disabled (and desaturated by the theme) where the window's
-    // platform offers no window states (PlatformCapabilities::windowStates): a headless host.
+    // platform offers no window states (PlatformCapabilities::windowStates): a headless run.
     bool fullscreenAvailable() const { return fullscreenRow_->enabled(); }
 
 private:

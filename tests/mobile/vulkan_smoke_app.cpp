@@ -9,7 +9,7 @@
 //   WB_VK skin-mark ok pixel=<r>,<g>,<b>,<a>
 //   WB_VK lifecycle=background surface-lost
 //   WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok
-//   WB_VK swapchain-recreated extent=<w>x<h>
+//   WB_VK swapchain-recreated extent=<w>x<h> window=<w>x<h> transform=<name>
 //   WB_VK activity re-created
 //   WB_VK steady after-rotation recreations=0
 //   WB_VK quit code=0
@@ -46,9 +46,14 @@
 //
 // Rotation is a resize. Every swapchain recreation other than the one setSurface makes logs
 // "swapchain-recreated"; 60 presented frames after the first recreation of a quiet period the
-// app logs how many more followed ("steady after-rotation recreations=<n>"; anything but 0 fails:
-// the IDENTITY pre-transform makes a rotated Android surface report SUBOPTIMAL on every present,
-// which must not recreate the swapchain while the extent stays the same).
+// app logs how many more followed ("steady after-rotation recreations=<n>"; anything but 0 fails).
+// A rotated Android surface gets a rotated swapchain, whose extent is the window's size with width
+// and height exchanged, so from portrait to landscape the logged extent stays the same; the line
+// also has the window's size and Presenter::transform(), how the picture is drawn turned (IDENTITY,
+// ROTATE_90, ...). A recreation for another transform starts the count of 60 frames again, as one
+// for another size does. Where the Presenter leaves the rotation to the compositor, every present
+// reports SUBOPTIMAL, which must not
+// recreate a swapchain that would come out the same.
 //
 // "unavailable" (no loader, no instance extensions, no device that presents to the surface, no
 // surface) exits with 77, so the desktop ctest reports it as skipped; with WB_REQUIRE_GPU set it
@@ -204,6 +209,16 @@ Checkbox::indicator:checked {
     skin: frames(texture("probe/sheet", 0, 0, 16, 16), 4, 8, loop);
     mark: texture("probe/tick");
 })";
+
+// How the presenter turns the picture, as Vulkan names it.
+const char* transformName(VkSurfaceTransformFlagBitsKHR t) {
+    switch (t) {
+        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: return "ROTATE_90";
+        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: return "ROTATE_180";
+        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: return "ROTATE_270";
+        default: return "IDENTITY";
+    }
+}
 
 // The glow probe's verdict on the pixel in the halo: green lit, but below full.
 bool haloLit(const std::array<std::uint8_t, 4>& px) {
@@ -558,7 +573,11 @@ private:
     // Swapchain recreations: the count last seen, and the open steady window.
     std::uint64_t swapchainsSeen_ = 0;
     bool steadyOpen_ = false;
-    VkExtent2D steadyExtent_{};
+    VkExtent2D steadyExtent_{};  // the swapchain's when it opened
+    VkExtent2D steadyPixels_{};  // and the window's: a rotation may change only this one
+    // How the picture was turned at the last recreation, and when the window opened: a half turn changes only this.
+    VkSurfaceTransformFlagBitsKHR transform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    VkSurfaceTransformFlagBitsKHR steadyTransform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     std::uint64_t steadyBase_ = 0;
     std::uint64_t steadyFrames_ = 0;
     // --wb-vk-selftest progress.
@@ -715,19 +734,28 @@ void SmokeApp::afterPresent(Status status, Frame& f) {
     }
 
     // Recreations (rotation, resize, out of date), counted before this frame's steady check.
+    const auto same = [](VkExtent2D a, VkExtent2D b) { return a.width == b.width && a.height == b.height; };
     const std::uint64_t swapchains = presenter_->stats().swapchainsCreated;
-    if (swapchains > swapchainsSeen_) {
+    const VkExtent2D e = presenter_->extent();
+    const bool recreated = swapchains > swapchainsSeen_;
+    if (recreated) {
         swapchainsSeen_ = swapchains;
-        const VkExtent2D e = presenter_->extent();
-        WB_VK_LOG("swapchain-recreated extent=%ux%u", e.width, e.height);
-        // Each new extent (a real resize or rotation) restarts the window; a recreation at the
-        // extent the open window already has is what counts as a storm.
-        if (!steadyOpen_ || e.width != steadyExtent_.width || e.height != steadyExtent_.height) {
-            steadyOpen_ = true;
-            steadyBase_ = swapchains;
-            steadyFrames_ = 0;
-            steadyExtent_ = e;
-        }
+        transform_ = presenter_->transform();
+        WB_VK_LOG("swapchain-recreated extent=%ux%u window=%ux%u transform=%s", e.width, e.height,
+                  pixelSize_.width, pixelSize_.height, transformName(transform_));
+    }
+    // A real resize or rotation restarts the window, also when the window's size follows the
+    // swapchain's a frame later, or the surface turns after both; a recreation at the sizes and the
+    // rotation it opened with is what counts as a storm.
+    const bool resized = steadyOpen_ && !(same(e, steadyExtent_) && same(pixelSize_, steadyPixels_) &&
+                                          transform_ == steadyTransform_);
+    if (resized || (recreated && !steadyOpen_)) {
+        steadyOpen_ = true;
+        steadyBase_ = swapchains;
+        steadyFrames_ = 0;
+        steadyExtent_ = e;
+        steadyPixels_ = pixelSize_;
+        steadyTransform_ = transform_;
     }
     if (status != Status::Presented) return;
     ++presented_;

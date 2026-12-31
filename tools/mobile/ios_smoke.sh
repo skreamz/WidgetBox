@@ -38,8 +38,8 @@
 #   game    runs widgetbox_game_ui (examples/game_ui) with WB_GAME_UI_ARGS="--headless --tour
 #           --exit" (SIMCTL_CHILD_ passes it into the simulator; iOS launches apps without
 #           arguments, so the app reads its flags from there): its headless tour, the context
-#           painting into draw data with no GPU (the iOS CI is headless; there is no Vulkan host on
-#           iOS), "game-ui-ready renderer=headless", each "game-tour <step>" line of the headless
+#           painting into draw data with no GPU (the iOS CI is headless; the iOS build has no
+#           Vulkan), "game-ui-ready renderer=headless", each "game-tour <step>" line of the headless
 #           tour (no lifecycle or resize step: no window) and "game-ui-exit code=0".
 #           "game-ui-check-failed", "game-ui-exit code=<n != 0>" or a .wbtheme diagnostic fails the
 #           run at once.
@@ -283,7 +283,10 @@ else
 fi
 [[ $MODE == smoke ]] && args+=(--wb-smoke-continuous)
 # The game UI's flags (host/main.cpp reads WB_GAME_UI_ARGS on iOS).
-[[ $MODE == game ]] && launch_env+=("SIMCTL_CHILD_WB_GAME_UI_ARGS=--headless --tour --exit")
+# SDL's dummy driver: a headless App on a phone keeps the phone's own, whose window is the simulator's
+# portrait screen, where the lobby's Ping column is off screen. With "dummy" it is 1280 x 720.
+[[ $MODE == game ]] && launch_env+=("SIMCTL_CHILD_WB_GAME_UI_ARGS=--headless --tour --exit"
+    "SIMCTL_CHILD_SDL_VIDEO_DRIVER=dummy")
 launch_app ${args[@]+"${args[@]}"}
 
 if [[ $MODE == hello ]]; then

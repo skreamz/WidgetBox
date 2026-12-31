@@ -9,6 +9,7 @@
 #include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
+#include "texture_size.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/button_group.hpp"
@@ -281,18 +282,67 @@ Size cleanSize(Size s) {
 
 Image::Image(TextureId tex, Size natural, Rect uv) : tex_(tex), natural_(cleanSize(natural)), uv_(uv) {}
 
+Image::Image(std::string textureName) : textureName_(std::move(textureName)) {}
+
 Image::Image(const ImageAsset& a) : Image(a.texture(), a.size()) {}
 
 Image& Image::setTexture(TextureId tex, Size natural, Rect uv) {
     const Size n = cleanSize(natural);
-    if (tex == tex_ && n == natural_ && uv == uv_) return *this;
-    if (n != natural_) invalidateLayout();  // the texture and the uv alone do not change the size
+    const bool named = !textureName_.empty();
+    if (!named && tex == tex_ && n == natural_ && uv == uv_) return *this;
+    // The texture and the uv alone do not change the size.
+    if (named || n != natural_) invalidateLayout();
+    textureName_.clear();
+    followName();
     tex_ = tex;
     natural_ = n;
     uv_ = uv;
     invalidatePaint();
     return *this;
 }
+
+Image& Image::setTextureName(std::string name) {
+    if (!name.empty() && name == textureName_) return *this;
+    if (name.empty() && textureName_.empty() && tex_ == TextureId::Invalid && natural_ == Size{}) return *this;
+    textureName_ = std::move(name);
+    tex_ = TextureId::Invalid;
+    natural_ = {};
+    uv_ = {0, 0, 1, 1};
+    followName();
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+void Image::followName() {
+    nameId_ = TextureName::Invalid;  // names no change, so a connection may stay
+    Context* c = context();
+    if (!c || textureName_.empty()) return;
+    nameId_ = c->textureName(textureName_);
+    if (c->textureNames_[static_cast<std::size_t>(nameId_) - 1].pending) {
+        c->imageNamePending_ = true;
+        c->requestRedraw();
+    }
+    if (sizeChanged_.connected()) return;  // to this Context: joinedWindow() drops another's
+    sizeChanged_ = c->textureSizeChanged_.connect([this](TextureName changed) {
+        if (changed != nameId_) return;
+        if (drawn()) invalidateLayout();
+        else invalidateUndrawnLayout();
+    });
+}
+
+Image::Picture Image::picture() const {
+    if (textureName_.empty()) return {tex_, natural_, uv_};
+    const Context* c = context();
+    const TextureRef* ref = c ? c->lookupTexture(nameId_) : nullptr;
+    if (!ref) return {TextureId::Invalid, {}, {0, 0, 1, 1}};
+    const Rect g = ref->region;
+    const Size t = ref->textureSize;
+    const Rect uv = g.empty() ? Rect{0, 0, 1, 1} : Rect{g.x / t.w, g.y / t.h, g.w / t.w, g.h / t.h};
+    return {ref->texture, detail::textureShownSize(ref), uv};
+}
+
+TextureId Image::texture() const { return picture().tex; }
 
 Image& Image::setFit(ImageFit f) {
     if (fit_ == f) return *this;
@@ -317,32 +367,34 @@ Image& Image::setMirrored(bool on) {
 
 Size Image::measure(Size) {
     const Insets pad = style().padding;
-    return {natural_.w + pad.left + pad.right, natural_.h + pad.top + pad.bottom};
+    const Size natural = picture().natural;
+    return {natural.w + pad.left + pad.right, natural.h + pad.top + pad.bottom};
 }
 
 void Image::paintContent(Painter& p) {
     const Rect box = detail::paddedBox(*this, style().padding);
     const bool flip = mirrored_ && detail::rtl(*this);
-    if (tex_ == TextureId::Invalid || tint_.a == 0 || box.empty()) return;
+    const auto [tex, natural, src] = picture();
+    if (tex == TextureId::Invalid || tint_.a == 0 || box.empty()) return;
     const TextureFilter filter = style().imageFilter;
     if (fit_ == ImageFit::Fill) {
-        p.image(tex_, box, flip ? detail::flippedUv(uv_) : uv_, tint_, filter);
+        p.image(tex, box, flip ? detail::flippedUv(src) : src, tint_, filter);
         return;
     }
-    if (natural_.w <= 0 || natural_.h <= 0) return;
+    if (natural.w <= 0 || natural.h <= 0) return;
     // The image's displayed size before cropping.
-    Size shown = natural_;
+    Size shown = natural;
     if (fit_ != ImageFit::Natural) {
-        const float kx = box.w / natural_.w, ky = box.h / natural_.h;
+        const float kx = box.w / natural.w, ky = box.h / natural.h;
         const float k = fit_ == ImageFit::Contain ? std::min(kx, ky) : std::max(kx, ky);
-        shown = {natural_.w * k, natural_.h * k};
+        shown = {natural.w * k, natural.h * k};
     }
     // Whatever is larger than the box is cropped from the uv, centred, never clipped.
     const Size vis{std::min(shown.w, box.w), std::min(shown.h, box.h)};
     const float fx = vis.w / shown.w, fy = vis.h / shown.h;
-    const Rect uv{uv_.x + uv_.w * (1 - fx) * 0.5f, uv_.y + uv_.h * (1 - fy) * 0.5f, uv_.w * fx, uv_.h * fy};
+    const Rect uv{src.x + src.w * (1 - fx) * 0.5f, src.y + src.h * (1 - fy) * 0.5f, src.w * fx, src.h * fy};
     const Rect dst{box.x + (box.w - vis.w) * 0.5f, box.y + (box.h - vis.h) * 0.5f, vis.w, vis.h};
-    p.image(tex_, dst, flip ? detail::flippedUv(uv) : uv, tint_, filter);
+    p.image(tex, dst, flip ? detail::flippedUv(uv) : uv, tint_, filter);
 }
 
 // --- Accessibility ---------------------------------------------------------------------------

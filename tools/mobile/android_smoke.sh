@@ -80,25 +80,28 @@
 #           "WB_VK effect-glow fail", "WB_VK skin-mark fail", "WB_VK error" or "WB_VK validation"
 #           fails the run at once.
 #   game    drives widgetbox_game_ui (examples/game_ui) with the intent extra wb_args=<wb_args>
-#           (game mode only; default "--tour --exit"; with --vulkan its Vulkan host): its tour,
+#           (game mode only; default "--tour --exit"; with --vulkan on Vulkan): its tour on wb::App,
 #           at half the display's resolution and density, started in landscape ("game-ui-ready
-#           renderer=<sdl3|vulkan>"; the tour holds until its window has kept a landscape size for
-#           30 frames, "game-ui landscape-held", and the script rotates while the newest
+#           renderer=<sdl3|vulkan>"; on Vulkan "game-ui swapchain extent=<w>x<h> transform=<name>"
+#           for each new size or turn; the tour holds until its window has kept a landscape size for 30 frames, "game-ui landscape-held", and the script rotates while the newest
 #           "game-ui waiting-for-landscape pixels=<w>x<h>" line shows a portrait size; then
 #           "game-tour <step>" lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
-#           lifecycle ok"), an activity re-creation while the tour holds for the rotation (intent
-#           extra wb_recreate: the same pid, "game-ui activity re-created", then
-#           "game-ui frame-after-recreation"; then once more with the host's release held until
-#           SDL's resume of the new surface, which also requires "game-ui re-creation without lifecycle events"), a rotation away from the size it logs
+#           lifecycle ok" and "game-ui frame-after-resume"), an activity re-creation while the tour holds for the rotation (intent
+#           extra wb_recreate: the same pid, "wb::App: activity re-created", then
+#           "game-ui frame-after-resume"; then once more with the App's release held until SDL's
+#           resume of the new surface, which also requires "wb::App: the re-creation's pause was
+#           cancelled"), a rotation away from the size it logs
 #           ("game-ui waiting-for-rotation pixels=<w>x<h>"; the tour holds again until the window's size changes: "game-tour
 #           resized ok"), then the rest of the tour through "game-ui-exit code=0", in the tour's
 #           order; then main returns and the activity finishes. "game-ui-check-failed",
 #           "game-ui-exit code=<n != 0>", "game-ui no-gpu", "game-ui no-vulkan", "WB_VK
 #           unavailable", a validation message ("game-ui validation:") or a .wbtheme diagnostic
 #           fails the run at once; so does a step after the rotation that drew under half its
-#           frames, or one that re-created the Vulkan host's swapchain (the app's "game-ui frames"
-#           lines). Waits are progress-based (GAME_IDLE, GAME_CAP: see the mode).
+#           frames, or one that on Vulkan made a swapchain just like the one before ("remade=" in the
+#           app's "game-ui frames" lines; a late turn of the display makes a different one). Waits are progress-based (GAME_IDLE, GAME_CAP: see the mode). On Vulkan, as in
+#           mode vulkan, the script says at the end whether the app ever drew its picture turned
+#           for a turned surface; that decides nothing about the run.
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -771,6 +774,24 @@ if [[ $MODE == hello ]]; then
     exit 0
 fi
 
+# say_turned <marker>: the app's swapchain lines (each ends in transform=<name>, Presenter::transform():
+# how the picture is drawn turned), then plainly whether this run drew any picture turned itself
+# (PresenterCreateInfo::preRotate). Without one, only the simulated tests cover that.
+say_turned() {
+    local lines
+    lines=$(logs | tr -d '\r' | grep -E -- "$1" || true)
+    if [[ -z $lines ]]; then
+        say "no swapchain line in the log, so this run says nothing about pre-rotation"
+        return 0
+    fi
+    sed "s/.*\($1\)/android smoke:   \1/" <<<"$lines"
+    if grep -qE ' transform=ROTATE_(90|180|270)[[:space:]]*$' <<<"$lines"; then
+        say "the app drew its picture turned for a turned surface (pre-rotation); this script does not check that picture"
+    else
+        say "no swapchain was drawn turned (no turn reported, or left to the compositor), so this run did NOT test pre-rotation"
+    fi
+}
+
 # --- vulkan ----------------------------------------------------------------------------------------
 if [[ $MODE == vulkan ]]; then
     # The marker texts are those of tests/mobile/vulkan_smoke_app.cpp.
@@ -848,6 +869,7 @@ if [[ $MODE == vulkan ]]; then
     vk_wait 'WB_VK steady after-rotation recreations=[0-9]+' $((steady + 1)) "$MARKER_TIMEOUT"
     line=$(logs | grep -E 'WB_VK steady after-rotation recreations=' | tail -n 1)
     grep -qE 'recreations=0[[:space:]]*$' <<<"$line" || die "the swapchain kept being recreated: $line"
+    say_turned 'WB_VK swapchain-recreated extent='
 
     # 5. Back, the system action: the activity finishes (quit code=0, the process exits) or the
     #    task moves to the background (surface lost, the process stays alive).
@@ -899,7 +921,8 @@ fi
 
 # --- game ------------------------------------------------------------------------------------------
 if [[ $MODE == game ]]; then
-    # The marker texts are those of examples/game_ui (host/main.cpp, host/tour.cpp, the hosts).
+    # The marker texts are those of examples/game_ui (host/run.cpp, host/tour.cpp, host/main.cpp) and
+    # of wb::App (src/sdl3/app.cpp).
     GAME_FAIL='game-ui-check-failed|game-ui-exit code=[1-9]|game-ui no-gpu|game-ui no-vulkan|WB_VK unavailable|game-ui validation:|\.wbtheme(:[0-9]+:[0-9]+)?: (error|warning):'
     # Waits are progress-based: the tour runs on the emulator's software GPU, where a screen with a
     # backdrop blur (pause, inventory, settings) draws about one frame a second, so a step can
@@ -1043,10 +1066,17 @@ if [[ $MODE == game ]]; then
         LAND_RETRY=$((SECONDS + 20))
     }
     game_wait 'game-ui landscape-held pixels=[0-9]+x[0-9]+' landscape_poll
+    # A swapchain of the landscape size, upright or with its sides exchanged for a quarter turn. An
+    # earlier portrait line does not match.
+    if [[ $renderer == vulkan ]]; then
+        held=$(logs | grep -oE 'game-ui landscape-held pixels=[0-9]+x[0-9]+' | tail -n 1)
+        held=${held##*=}
+        game_wait "game-ui swapchain extent=(${held} transform=(IDENTITY|ROTATE_180)|${held#*x}x${held%x*} transform=ROTATE_(90|270))"
+    fi
     game_wait 'game-tour hud anchors=7 live=[0-9]+'
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
-    # 2. HOME, 2 s in the background (the hosts run no tour frames there), then back to the front.
+    # 2. HOME, 2 s in the background (the App draws no frames there), then back to the front.
     #    SDL blocks the app's event pump while it is paused, so it logs its "suspended" line and
     #    its "resumed" line together, after the return. On Android 7+ SDL pauses the app in
     #    onStop, not onPause (SDLActivity.mHasMultiWindow), and its background and foreground
@@ -1063,6 +1093,8 @@ if [[ $MODE == game ]]; then
     game_wait 'game-ui suspended screen=hud' '' "$LIFECYCLE_CAP"
     game_wait 'game-ui resumed screen=hud focus=' '' "$LIFECYCLE_CAP"
     game_wait 'game-tour lifecycle ok' '' "$LIFECYCLE_CAP"
+    # Its line must be in the log before 3a counts the lines of its own re-creation.
+    game_wait 'game-ui frame-after-resume' '' "$LIFECYCLE_CAP"
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus after the return"
 
     # 3. Rotate. The tour's resized step began in the frame that logged "lifecycle ok" and logged
@@ -1072,19 +1104,18 @@ if [[ $MODE == game ]]; then
     #    to portrait from landscape, else to landscape (through reverse landscape, so
     #    user_rotation really changes). The rest of the tour runs in the new orientation.
     game_wait 'game-ui waiting-for-rotation pixels=[0-9]+x[0-9]+'
-    # 3a. While the tour waits for the rotation: an activity re-creation (sdl3::NativeLink in an
-    #     embedded host). The same process, the host re-attached ("game-ui activity re-created",
-    #     a poll that draws no frame), then drawing again ("game-ui frame-after-recreation": the
-    #     SDL3 host claims its window again, the Vulkan host gets a new surface and swapchain from
-    #     SDL's background and foreground). The tour then goes on and must still finish with 0.
-    recreate_embedded "game" 'game-ui activity re-created' 'game-ui frame-after-recreation'
+    # 3a. While the tour waits for the rotation: an activity re-creation. The same process, the App
+    #     attached to the new activity ("wb::App: activity re-created"), then a background and a
+    #     foreground, and a scene drawn after it on the new surface ("game-ui frame-after-resume").
+    #     The tour then goes on and must still finish with 0.
+    recreate_embedded "game" 'wb::App: activity re-created' 'game-ui frame-after-resume'
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
-    # 3b. The same with the host's release held until SDL resumed the new surface: SDL sends no
-    #     lifecycle event for it, and the host counts a background and a foreground itself
-    #     ("game-ui re-creation without lifecycle events"), then draws again. In both runs (SDL3
-    #     and Vulkan host): a few seconds each against GAME_CAP's 900.
-    RECREATE_LATE=1 recreate_embedded "game (late release)" 'game-ui activity re-created' \
-        'game-ui re-creation without lifecycle events' 'game-ui frame-after-recreation'
+    # 3b. The same with the App's release held until SDL resumed the new surface: SDL sends no
+    #     lifecycle event for it, and the App applies the background and the foreground itself
+    #     ("wb::App: the re-creation's pause was cancelled"), then draws again. In both runs (SDL's
+    #     renderer and Vulkan): a few seconds each against GAME_CAP's 900.
+    RECREATE_LATE=1 recreate_embedded "game (late release)" 'wb::App: activity re-created' \
+        "wb::App: the re-creation's pause was cancelled" 'game-ui frame-after-resume'
     settle_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not hold the focus after the re-creation"
     # The tour's resized step ends on any held size change: one the re-creation made (the new
     # window at another size) would end it before the rotation, which would then land in a
@@ -1128,6 +1159,7 @@ if [[ $MODE == game ]]; then
     while ((SECONDS < end)) && [[ $(focus) == "$ACTIVITY" ]]; do require_alive; sleep 1; done
     [[ $(focus) != "$ACTIVITY" ]] || die "$ACTIVITY still has focus $MARKER_TIMEOUT s after main returned"
     say "main returned and the activity finished (focus '$(focus)')"
+    [[ $renderer != vulkan ]] || say_turned 'game-ui swapchain extent='
     say PASS
     exit 0
 fi

@@ -44,6 +44,20 @@ VkExtent2D swapchainExtent(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requ
           std::clamp(requested.height, caps.minImageExtent.height, caps.maxImageExtent.height)};
 }
 
+SwapchainShape swapchainShape(const VkSurfaceCapabilitiesKHR& caps, VkExtent2D requested, bool preRotate) {
+  const VkExtent2D upright = swapchainExtent(caps, requested);
+  const VkSurfaceTransformFlagBitsKHR current = caps.currentTransform;
+  if (preRotate && (caps.supportedTransforms & current) && turnFor(current)) {
+    const VkExtent2D extent = uprightExtent(upright, current);  // exchanges the sides, either way
+    if (extent.width >= caps.minImageExtent.width && extent.width <= caps.maxImageExtent.width &&
+        extent.height >= caps.minImageExtent.height && extent.height <= caps.maxImageExtent.height)
+      return {extent, upright, current, current};
+  }
+  const bool identity = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) != 0;
+  return {upright, upright, identity ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : current,
+          VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR};
+}
+
 std::string targetFormatError(const InstanceFns& fns, VkPhysicalDevice physicalDevice, VkFormat format) {
   const std::string n = std::to_string(static_cast<int>(format));
   if (!outputModeFor(format)) return "unsupported target format " + n;

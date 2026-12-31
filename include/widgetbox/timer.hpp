@@ -54,7 +54,7 @@ public:
     void stop();
     /// Whether a fire is pending: a one-shot that has not fired yet, or a repeating timer.
     bool active() const;
-    /// Seconds until the next fire, >= 0; 0 when stopped.
+    /// Seconds from now until the next fire, >= 0; 0 when stopped.
     double remaining() const;
 
 private:

@@ -65,6 +65,7 @@ void Widget::attach(std::unique_ptr<Widget> child, std::size_t index, bool appea
     child->invalidateTimeScale();  // its subtree's product changes with the new parent
     if (child->hasHitSlop()) slopChildLinked(*this, true);
     child->setWindow(window_);
+    child->noteStateChange();  // a disabled parent, say
     index = std::min(index, children_.size());
     Widget& c = *child;
     children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index), std::move(child));
@@ -401,6 +402,7 @@ void Widget::setWindow(Window* w) {
         visual_->tickFnPending = false;
         startTicking();
     }
+    if (w) joinedWindow();
     for (auto& c : children_) c->setWindow(w);
 }
 
@@ -517,6 +519,7 @@ void Widget::setVisible(bool v, Transition mode) {
 void Widget::setEnabled(bool e) {
     if (enabled_ == e) return;
     enabled_ = e;
+    noteStateChange();
     if (window_) {
         if (e) window_->scopesMayGain(*this);
         else window_->scopesDirty_ = true;
@@ -986,7 +989,44 @@ void Widget::setStateFlag(WidgetState flag, bool on) {
     const WidgetStates next = on ? state_ | flag : state_ & ~flag;
     if (next == state_) return;
     state_ = next;
+    noteStateChange();
     invalidatePaint();
+}
+
+void Widget::noteStateChange() {
+    if (const Context* c = context()) stateChangedIn_ = c->animator().core().round;
+}
+
+namespace {
+// Every Style field a built-in measure() reads (Separator measures its borderWidth).
+bool sameLayout(const Style& a, const Style& b) {
+    return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
+           a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth &&
+           a.fontWeight == b.fontWeight && a.fontItalic == b.fontItalic && a.lineHeight == b.lineHeight &&
+           a.letterSpacing == b.letterSpacing;
+}
+}  // namespace
+
+void Widget::setStateFlagUndrawn(WidgetState flag, bool on) {
+    const WidgetStates next = on ? state_ | flag : state_ & ~flag;
+    if (next == state_) return;
+    state_ = next;
+    noteStateChange();
+    if (!style_.resolved) return;
+    // As updateStyle will find it, against the styles it heads for.
+    const Theme& th = theme();
+    const WidgetStates now = styleState();
+    const Style self = resolveSlot(th, now, 0);
+    const AnimationTriggers &was = style_.self.to.triggers, &is = self.triggers;
+    if (shownInWindow() && (was.enter != is.enter || was.leave != is.leave)) {
+        invalidatePaint();  // scaled to nothing: the animation may grow it
+        return;
+    }
+    bool relayout = !sameLayout(style_.self.to, self);
+    for (std::size_t i = 0; i < style_.parts.size() && !relayout; ++i)
+        relayout = !sameLayout(style_.parts[i].to, resolveSlot(th, now, i + 1));
+    if (relayout) invalidateUndrawnLayout();
 }
 
 bool Widget::enabled() const {
@@ -1007,6 +1047,7 @@ WidgetStates Widget::styleState() const {
 Widget& Widget::setInheritedStates(WidgetStates bits) {
     if (bits == inheritedStates_) return *this;
     inheritedStates_ = bits;
+    noteStateChange();
     invalidatePaint();  // the next update restyles it
     return *this;
 }
@@ -1216,8 +1257,7 @@ Style Widget::resolveSlot(const Theme& th, WidgetStates st, std::size_t slot) co
 }
 
 void Widget::restartSkinClocks(StyleTrack& t, const Style& next, bool first) const {
-    const Context* c = context();
-    const double now = c ? c->time() : 0.0;
+    const double now = beginTime();
     if (first || t.to.skin != next.skin) {
         t.skinFromAt = now - t.skinSince;
         t.skinSince = now;
@@ -1292,14 +1332,6 @@ void Widget::snapStyleTree(const Widget& w) {
 }
 
 namespace {
-// Every Style field a built-in measure() reads (Separator measures its borderWidth).
-bool sameLayout(const Style& a, const Style& b) {
-    return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
-           a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
-           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth &&
-           a.fontWeight == b.fontWeight && a.fontItalic == b.fontItalic && a.lineHeight == b.lineHeight &&
-           a.letterSpacing == b.letterSpacing;
-}
 // Gives `to` sameLayout's fields of `from`.
 void copyLayout(Style& to, const Style& from) {
     to.padding = from.padding;
@@ -1319,8 +1351,10 @@ void Widget::transitionStyle(const Theme& th, float seconds) {
         snapStyle(th);
         return;
     }
-    // The blend starts from the theme's values underneath the animated style values.
+    // The blend starts from the theme's values underneath the animated style values, and from where
+    // a running transition is by now.
     unapplyStyleOverrides();
+    takeStyleRest();
     // Resolved in the state last resolved: a state change still pending starts its own
     // transition (and triggers) in the next update.
     auto retarget = [&](StyleTrack& t, std::size_t slot) {
@@ -1341,6 +1375,31 @@ void Widget::transitionStyle(const Theme& th, float seconds) {
     // As snapStyle: the triggers' instances restart by name in the next style phase.
     if (visual_ && visual_->triggerInstances > 0) visual_->restartPending = true;
     applyStyleOverrides();
+}
+
+bool Widget::takeStyleRest() {
+    StyleState& s = style_;
+    const Context* c = context();
+    if (!c) return false;
+    const detail::AnimatorCore& core = c->animator().core();
+    const bool due = s.animating && s.begunIn != core.round && core.rest() > 0;
+    s.begunIn = core.round;
+    return due && advanceStyle(static_cast<float>(core.rest()) * subtreeTimeScale(), false);
+}
+
+void Widget::holdStyles(bool on) {
+    if (style_.animating) {
+        if (on) {
+            unapplyStyleOverrides();
+            const bool relayout = takeStyleRest();
+            applyStyleOverrides();
+            if (relayout && drawn()) invalidateLayout();
+            else if (relayout) invalidateUndrawnLayout();
+        } else {
+            style_.begunIn = context()->animator().core().round;
+        }
+    }
+    for (auto& c : children_) c->holdStyles(on);
 }
 
 void Widget::transitionStyleTree(Widget& w, float seconds, const Theme* inherited) {
@@ -1375,7 +1434,25 @@ bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
         invalidateLayout();  // also requests a redraw
         return false;
     }
-    if (WidgetStates now = styleState(); now != s.resolvedState) {
+    const WidgetStates now = styleState();
+    if (now == s.resolvedState && !s.animating) return false;
+    // What began in this update gets one frame of its time, at most.
+    const Context* const ctx = context();
+    const std::uint64_t round = ctx ? ctx->animator().core().round : 0;
+    const bool snap = ctx && ctx->reducedMotion();
+    const float frame = std::min(dt, static_cast<float>(detail::AnimatorCore::kFrameSeconds) * subtreeTimeScale());
+    if (ctx && s.begunIn == round) dt = frame;
+    bool relayout = false;
+    if (now != s.resolvedState) {
+        // The state may be an ancestor's (disabled, inheritedStates).
+        bool inUpdate = false;
+        for (const Widget* w = this; ctx && w && !inUpdate; w = w->parent_) inUpdate = w->stateChangedIn_ == round;
+        if (inUpdate) s.begunIn = round;  // for a further update of the round
+        if (inUpdate && frame < dt) {
+            // The new one starts from where a running one is by now.
+            if (s.animating && !snap) relayout = advanceStyle(dt - frame, false);
+            dt = frame;
+        }
         s.fromState = s.resolvedState;
         s.resolvedState = now;
         s.self.from = s.self.current;
@@ -1410,14 +1487,23 @@ bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
         s.elapsed = 0;
         s.animating = true;
         s.themeSeconds = 0;  // a theme transition hands over to the state's own
-        if (Context* c = context()) c->requestRedraw();
+        if (Context* c = context(); c && drawn()) c->requestRedraw();
     }
-    if (!s.animating) return false;
-    const Context* ctx = context();
-    const bool snap = ctx && ctx->reducedMotion();
     // A frozen subtree (Widget::setTimeScale(0)) holds its transitions where they are, asking
     // for no redraw; reduced motion still snaps them.
     if (frozen && !snap) return false;
+    if (advanceStyle(dt, snap)) relayout = true;
+    if (!drawn()) {  // it goes on with time, unseen
+        if (relayout) invalidateUndrawnLayout();
+        return false;
+    }
+    if (relayout) invalidateLayout();
+    if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
+    return s.animating;
+}
+
+bool Widget::advanceStyle(float dt, bool snap) {
+    StyleState& s = style_;
     s.elapsed += dt;
     bool relayout = false;
     // Advances one track on its own duration, or a theme transition's (with OutCubic). A
@@ -1447,9 +1533,7 @@ bool Widget::updateStyle(float dt, const Theme& th, bool frozen) {
     }
     s.animating = any;
     if (!any) s.themeSeconds = 0;
-    if (relayout) invalidateLayout();
-    if (Context* c = context()) c->requestRedraw();  // current changed, including the final frame
-    return s.animating;
+    return relayout;
 }
 
 bool Widget::updateStyleTree(Widget& w, float dt, const Theme* inherited, float scale) {
@@ -1480,6 +1564,17 @@ void Widget::invalidateLayout() {
     }
     if (auto* c = context()) c->requestRedraw();
     else tellLabeled();
+}
+
+// setVisible(false) marked the hidden widget, and only a measure takes the mark away: while it is
+// there, no layout has asked for its size since. The mark on the way up is enough for when it is
+// shown, which invalidates from the shown widget on.
+void Widget::invalidateUndrawnLayout() {
+    for (Widget* w = this; w; w = w->parent_) {
+        if (!w->visible_ && w->measureStale_) return;
+        w->measureStale_ = w->arrangeStale_ = true;
+    }
+    invalidateLayout();
 }
 
 void Widget::invalidateLayoutTree() {
@@ -1554,6 +1649,10 @@ void Widget::arrangeCached(Rect r) {
 void Widget::invalidatePaint() {
     if (auto* c = context()) c->requestRedraw();
     else tellLabeled();
+}
+
+void Widget::invalidateDrawnPaint() {
+    if (!window_ || drawn()) invalidatePaint();
 }
 
 }  // namespace wb

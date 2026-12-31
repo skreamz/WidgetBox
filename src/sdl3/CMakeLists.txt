@@ -33,6 +33,7 @@ endif()
 
 add_library(widgetbox_sdl3 STATIC
   app.cpp
+  app_renderer_sdl3.cpp
   ${_wb_app_text}
   draw_plan.cpp
   effects.cpp
@@ -43,6 +44,7 @@ add_library(widgetbox_sdl3 STATIC
   platform.cpp
   process.cpp
   renderer.cpp
+  scene.cpp
   shaders.cpp
   ${_wb_shader_sources})
 add_library(widgetbox::sdl3 ALIAS widgetbox_sdl3)

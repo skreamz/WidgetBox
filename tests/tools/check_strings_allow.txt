@@ -85,8 +85,9 @@ match | core/text_document.cpp | TextDocument compacted from its own change sign
 match | core/text_document_impl.hpp | TextDocument edited from its own change signal | the text of an exception
 match | core/widget.cpp | wb::Widget::moveTo: .* | the text of an exception
 match | sdl3/app.cpp |  at | has no |no tree | what the check of accessible names logs
-match | sdl3/app.cpp | a live-resize frame|the lifecycle handler | the place named in a log
+match | sdl3/app.cpp | a live-resize frame|the lifecycle handler|the event filter|the renderer|the renderer's return to the foreground|the device's recovery | the place named in a log
 match | sdl3/app_notext.cpp | fonts need a loader: '|' is not loaded | the text of an exception
 match | sdl3/app_text.cpp | fonts need a loader: '|the font file '|' is not loaded|' was rejected | the text of an exception
 line | sdl3/process.cpp | fail\(.*" | why a program did not start, for the host that started it
 match | sdl3/renderer.cpp | wb::sdl3: .* | errors of the renderer
+file | sdl3/scene.cpp | - | errors of the renderer, for developers

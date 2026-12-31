@@ -7,7 +7,7 @@ WidgetBox draws a widget's subtree into an offscreen **layer** and composites it
 - is reused while unchanged: a layer is rendered again only when its content changes (section 8);
 - degrades to the plain content on a renderer or a frame that cannot draw it (section 6).
 
-The types are in `<widgetbox/effects.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader, on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
+The types are in `<widgetbox/effects.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader, through `wb::App` on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
 
 ```cpp
 #include <widgetbox/effects.hpp>
@@ -284,6 +284,7 @@ The scene image is your 3D scene, so a glass panel blurs the game:
 
 - **SDL3:** `RenderTarget::sceneTexture`, a texture on the renderer's device with `SDL_GPU_TEXTUREUSAGE_SAMPLER`, the size of the target, sampled 1:1 in window pixels. If you render into it in the same command buffer, do so before `Context::render()`.
 - **Vulkan:** `prepare(frame, cmd, slot, PrepareInfo{.scenes = scenes})`, with a `SceneImage {window, view, extent}` per window that has one: a view of the window's pixels from its origin, in `SHADER_READ_ONLY_OPTIMAL` when `prepare`'s commands run. See the [Vulkan guide](vulkan.md), section 3.
+- **`wb::App`, an owning SDL3 renderer, or a Vulkan `Presenter`:** nothing to do. The scene of `setScene` is the scene image. It lies over opaque black, so there the capture starts opaque black, and an alpha below 1 in the scene does not show.
 - In both, the image holds premultiplied, sRGB-encoded colour in a non-sRGB format, like an external texture.
 
 Without a scene image the capture holds only WidgetBox's content.
@@ -347,7 +348,7 @@ Counted, never timed, on a reference effect screen of 12 widgets, all animating:
 - A steady-state frame allocates nothing on either renderer (paint, plan, render, prepare and draw; the allocation tests). Growth (a new layer key, a bigger layer, a new shader) may allocate.
 - No pipeline, shader module, render pass, descriptor set layout or sampler is created inside a frame: only at renderer creation, `addTarget`, `recreate` and `registerShader`, and on SDL3 at `setTarget`, `claimWindow` and device re-creation for a new target format (`Stats::pipelinesCreated`).
 
-The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 47 layer passes and 1400 cache hits: the first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
+The gallery's Vulkan smoke run shows the budget at work: over 120 frames of 13 animated effects it reports about 1400 cache hits and only 20 to 50 layer passes in a run of up to about two seconds (`wb::App` steps real time, so a longer run makes more). The first frame renders every layer, and after it only the glow renders its content again, because its animated radius changes the padded size of its layer. Shine, wobble, ripple, pulse, the tint and dissolve amounts, the isolated tile's opacity and the shader parameter animate the composite alone.
 
 ## 11. Phones
 

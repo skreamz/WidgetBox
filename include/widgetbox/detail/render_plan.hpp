@@ -41,6 +41,13 @@ enum class OutputMode : std::int32_t {
     LinearScaled = 2,  // float targets: linear light (scRGB-style), SDR white mapped to params[2]
 };
 
+/// Matches the std140 VertexUniforms block in src/shaders/ui.vert.
+struct VertexUniforms {
+    float viewport[4];          // the target's size in px, then its origin in window px
+    float turn[4]{1, 0, 0, 1};  // column-major 2x2 on clip-space xy (a pre-rotated target's turn)
+};
+static_assert(sizeof(VertexUniforms) == 32);
+
 /// Matches the std140 FragmentUniforms block in src/shaders/ui.frag.
 struct FragmentUniforms {
     float shadowRect[4];  // x0, y0, x1, y1 in px

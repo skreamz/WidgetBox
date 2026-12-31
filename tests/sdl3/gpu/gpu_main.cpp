@@ -31,6 +31,7 @@ namespace {
 SDL_GPUDevice* g_device = nullptr;
 std::filesystem::path g_validationLog;
 bool g_ownsValidationLog = false;
+std::uintmax_t g_validationStart = 0;  // the log's size when the tests start
 
 constexpr const char* kValidationLogVar = "VK_KHRONOS_VALIDATION_LOG_FILENAME";
 
@@ -91,6 +92,7 @@ struct GpuGate final : doctest::IReporter {
     }
     if (!g_device) exitWithoutDevice(noDeviceExitCode(true, required), "SDL_CreateGPUDevice failed");
     if (std::string_view(SDL_GetGPUDeviceDriver(g_device)) == "vulkan") noteValidationState();
+    g_validationStart = wb::sdl3::test::validationLogSize();
   }
 
   void report_query(const doctest::QueryData&) override {}
@@ -105,6 +107,26 @@ struct GpuGate final : doctest::IReporter {
   void log_message(const doctest::MessageData&) override {}
   void test_case_skipped(const doctest::TestCaseData&) override {}
 };
+
+// The end of every run: destroys the shared device (1 when that logs validation messages, else
+// `result`), quits SDL and removes the log.
+int teardown(int result) {
+  if (g_device) {
+    const auto before = wb::sdl3::test::validationLogSize();
+    SDL_DestroyGPUDevice(g_device);
+    const std::string late = wb::sdl3::test::validationLogSince(before);
+    if (!late.empty()) {
+      std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
+      result = 1;
+    }
+    SDL_Quit();
+  }
+  if (g_ownsValidationLog) {
+    std::error_code ec;
+    std::filesystem::remove(g_validationLog, ec);
+  }
+  return result;
+}
 
 }  // namespace
 
@@ -141,6 +163,17 @@ std::string validationLogSince(std::uintmax_t offset) {
   return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+void skipCase(const std::string& why) {
+  if (const char* exits = SDL_getenv("WB_GPU_SKIP_EXITS"); !exits || !*exits) {
+    MESSAGE(why);
+    return;
+  }
+  const std::string validation = validationLogSince(g_validationStart);
+  std::fprintf(stderr, "%s\n%s", why.c_str(), validation.c_str());
+  std::fflush(stderr);
+  std::exit(teardown(validation.empty() ? 77 : 1));
+}
+
 }  // namespace wb::sdl3::test
 
 TEST_CASE("the no-device exit code skips only when no backend exists and no GPU is required") {
@@ -151,21 +184,4 @@ TEST_CASE("the no-device exit code skips only when no backend exists and no GPU 
   CHECK(noDeviceExitCode(true, true) == 1);
 }
 
-int main(int argc, char** argv) {
-  int result = doctest::Context(argc, argv).run();
-  if (g_device) {
-    const auto before = wb::sdl3::test::validationLogSize();
-    SDL_DestroyGPUDevice(g_device);
-    const std::string late = wb::sdl3::test::validationLogSince(before);
-    if (!late.empty()) {
-      std::fprintf(stderr, "Vulkan validation while destroying the device:\n%s\n", late.c_str());
-      result = 1;
-    }
-    SDL_Quit();
-  }
-  if (g_ownsValidationLog) {
-    std::error_code ec;
-    std::filesystem::remove(g_validationLog, ec);
-  }
-  return result;
-}
+int main(int argc, char** argv) { return teardown(doctest::Context(argc, argv).run()); }

@@ -5,5 +5,5 @@
 #   is include-only).
 # Plain variables only, so script mode (cmake -P) can include it.
 set(WB_SHADERS ui.vert ui.frag layer.frag blur.frag)
-set(WB_TEST_SHADERS custom_tint.frag hash_noise.frag)
+set(WB_TEST_SHADERS custom_position.frag custom_tint.frag hash_noise.frag)
 set(WB_EXAMPLE_SHADERS scene_sdl.vert scene_vk.vert scene.frag scene_tex_sdl.frag scene_tex_vk.frag)

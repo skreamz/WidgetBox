@@ -153,11 +153,14 @@ public:
     /// Not ended (paused and delayed instances run).
     bool running() const;
     bool paused() const;
-    /// Paused instances keep their values and request no redraws.
+    /// Paused instances keep their values and request no redraws. Paused in an update that took long,
+    /// it first gets the time that passed before (its values follow in that update, and it may end);
+    /// resumed in one, at most 1/60 s of it (times the scales).
     void pause();
     void resume();
-    /// Ends the instance Stopped: its values stay where they are, or with an AnimFill::Revert fill
-    /// return to those from before its start.
+    /// Ends the instance Stopped: its values stay where they are (by now, in an update that took long: one
+    /// that has reached its end meanwhile ends Completed), or with an AnimFill::Revert fill
+    /// return to those from before its start. It ends also when a host setter throws, which propagates.
     void stop();
     /// Ends it Completed: jumps to the end (the last iteration's end; for repeat -1, the current
     /// iteration's), then the fill applies.
@@ -165,7 +168,8 @@ public:
     /// Seconds since the start, the delay included (scaled by the time scale).
     float elapsed() const;
     /// Sets elapsed() (NaN is ignored, a negative value counts as 0, a value past the end clamps
-    /// to it) and applies the values at once; the next update continues from there.
+    /// to it) and applies the values at once; the next update continues from there (the one under way
+    /// gives it at most 1/60 s, times the scales).
     void seek(float seconds);
     // Neither stop() nor finish() calls back synchronously: the onFinish runs in the next
     // Context::update.
@@ -183,7 +187,9 @@ private:
 };
 
 /// Owns a handle and stops it on destruction (or on assignment of another). Move-only.
-/// Stopping may call host setters (a Revert fill): an exception one throws there is stored and
+/// Its values stay where the last update left them: unlike AnimationHandle::stop() it never catches
+/// up, since that would call host setters while their owner is being destroyed. Only a Revert fill
+/// calls them: an exception one throws there is stored and
 /// rethrown from the next Context::update(), never from the destructor or the assignment.
 class ScopedAnimation {
 public:
@@ -210,7 +216,8 @@ private:
 /// onFinish callbacks of the instances that ended, in end order, inside a DispatchGuard. A
 /// throwing callback propagates from update() and the remaining callbacks run in the next update.
 /// Callbacks may start, stop and destroy anything; instances started from a callback, a tick or a
-/// setter advance from the next update.
+/// setter advance from the next update. One started earlier in the update (by an event, a job or a
+/// timer) advances in it, by at most 1/60 s of its dt (times the scales).
 ///
 /// The newest instance wins a property: starting an animation takes each (widget, property) it
 /// animates from the instance that drove it, which drops that track (and passes on the
@@ -222,7 +229,8 @@ private:
 /// Context. An onFinish that will not run is destroyed at the end of the next update (or of the
 /// start() that displaced its instance), never inside ~Widget.
 ///
-/// Redraw on demand: while a tick ran or an unpaused instance past its delay advanced with a
+/// Redraw on demand: while a tick ran (but one of a widget that is not drawn and needs no ticks
+/// then: Widget::ticksWhenHidden) or an unpaused instance past its delay advanced with a
 /// target that is drawn, the update requests a redraw; delayed and paused instances, and those
 /// whose targets are not drawn (hidden, under a hidden ancestor, in no window, or under an
 /// ancestor's transform that draws nothing; a target's own transform does not count, since the
@@ -251,7 +259,9 @@ public:
         bool essential = false;
     };
 
-    /// Starts `animation` on `target`, applying every track's first value at once. A target in no
+    /// Starts `animation` on `target`, applying every track's first value at once. In an update that
+    /// took long, one that already drives a property of it first moves on to where it is by now.
+    /// A target in no
     /// window of this Context (or being destroyed), or a null animation, gives an inert handle.
     /// An animation with nothing to animate (no track with keys, other than Custom tracks whose
     /// host property the target lacks and ShaderParam tracks whose index is not "0" to "15", or a
@@ -266,13 +276,15 @@ public:
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation, StartOptions options);
     AnimationHandle start(Widget& target, std::shared_ptr<const Animation> animation);
     /// Stops (AnimationEnd::Stopped) every running instance that has `target` among its targets
-    /// or was started on it (a stagger started on a parent).
+    /// or was started on it (a stagger started on a parent), as AnimationHandle::stop() does. When
+    /// host setters throw, all are stopped, then the first exception propagates.
     void stopAll(Widget& target);
     /// How many instances run (not ended; paused and delayed ones included).
     std::size_t running() const;
     /// Scales the time every update gives instances and ticks, on top of each subtree's
     /// Widget::setTimeScale (Widget::effectiveTimeScale). Default 1; 0 freezes them (no
-    /// redraws). A NaN, negative or infinite value is ignored. One update gives at most 1e9
+    /// redraws). Set to 0 in an update that took long, they first get the time that passed before; set
+    /// back, at most 1/60 s of it. A NaN, negative or infinite value is ignored. One update gives at most 1e9
     /// seconds, so a huge dt times a huge scale stays finite.
     void setTimeScale(float s);
     float timeScale() const;

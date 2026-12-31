@@ -721,3 +721,31 @@ TEST_CASE("setToastPlacement before any toast keeps the placement for later toas
     CHECK(t.bounds().x == doctest::Approx(16));
     CHECK(t.bounds().y == doctest::Approx(16));
 }
+
+TEST_CASE("a toast ahead of an announced update has its whole time") {
+    Fixture f;
+    wb::detail::UpdateHook::announce(f.ctx, 10);
+    wb::Toast& t = wb::notify(f.win, "Saved", {.seconds = 4});
+    int closed = 0;
+    t.closed.connect([&] { ++closed; });
+    f.ctx.update(10);
+    wb::detail::UpdateHook::done(f.ctx);
+    CHECK(closed == 0);
+    f.ctx.update(3);
+    // Hidden in a handler after another rest: what is left counts from then.
+    wb::detail::UpdateHook::announce(f.ctx, 0.5);
+    t.setVisible(false, wb::Transition::Immediate);
+    f.ctx.update(0.5);
+    wb::detail::UpdateHook::done(f.ctx);
+    f.ctx.update(100);
+    CHECK(closed == 0);
+    wb::detail::UpdateHook::announce(f.ctx, 50);
+    t.setVisible(true, wb::Transition::Immediate);
+    f.ctx.update(50);
+    wb::detail::UpdateHook::done(f.ctx);
+    CHECK(closed == 0);
+    f.ctx.update(0.45);
+    CHECK(closed == 0);
+    f.ctx.update(0.1);
+    CHECK(closed == 1);
+}

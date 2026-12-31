@@ -33,12 +33,12 @@
 #            of both apps, of widgetbox_vulkan_smoke and of widgetbox_game_ui with the Gradle
 #            wrapper, copied to BUILD_DIR/<app>.apk, then tools/mobile/android_smoke.sh on its own
 #            emulator (AVD widgetbox-test, emulator-5580; see the script), the Vulkan app in mode
-#            vulkan, the game UI in mode game twice (its SDL3 host, then its Vulkan host). Needs
+#            vulkan, the game UI in mode game twice (on SDL's renderer, then on Vulkan). Needs
 #            ANDROID_SDK_ROOT (default $HOME/Android/Sdk) with NDK 30.0.16248370, JAVA_HOME
 #            (JDK 17), Ninja, and ANDROID_NDK_ROOT if the NDK lives elsewhere.
 #   ios      (macOS with Xcode) Xcode-generator build for the iOS simulator (widgetbox_vulkan is
 #            compiled too, never run), then tools/mobile/ios_smoke.sh on its own simulator device,
-#            the game UI in mode game (its headless tour; no Vulkan host on iOS).
+#            the game UI in mode game (its headless tour; no Vulkan on iOS).
 #   ios-store (macOS with Xcode only) Xcode-generator build for devices (iphoneos, arm64): builds
 #            widgetbox_hello_world_ipa and widgetbox_game_ui_ipa (an unsigned archive,
 #            packages/<app>.xcarchive, and its .ipa; tools/ios/archive.cmake) and checks each pair
@@ -372,7 +372,7 @@ if(JOB STREQUAL "android")
       org.widgetbox.mobilesmoke smoke)
     wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_vulkan_smoke.apk"
       org.widgetbox.vulkansmoke vulkan)
-    # The game UI's tour on each host (the script's 4th argument is the app's wb_args; --exit
+    # The game UI's tour on each renderer (the script's 4th argument is the app's wb_args; --exit
     # ends the app with the tour, so the run ends in "game-ui-exit code=0").
     wb_ci_run(tools/mobile/android_smoke.sh "${BUILD_DIR}/widgetbox_game_ui.apk"
       org.widgetbox.gameui game "--tour --exit")

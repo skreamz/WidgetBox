@@ -64,7 +64,8 @@ struct ScrollAnimation {
 /// viewport on the others; "viewport" there is contentViewportSize(), less any scrollbar gutter.
 /// They are moved by scrollOffset() toward the start and clipped to the bounds. Its measure is the content's
 /// (plus a gutter's room), clamped to the available size, so it shrinks or stretches like any
-/// child. It is hit-test visible. typeName "ScrollArea", parts "thumb",
+/// child. It is hit-test visible. A refresh spinner turning in an area that is not drawn asks for no
+/// frame and does not wake the app (ticksWhenHidden). typeName "ScrollArea", parts "thumb",
 /// "track" (the bar's track, drawn under the thumb while the bar shows; transparent by default)
 /// and "refresh" (the pull-to-refresh indicator, below).
 ///
@@ -208,7 +209,7 @@ public:
     /// anim.ease, from the offset it has now. The target is clamped against the content again on
     /// every frame, so content that shrinks or grows meanwhile is followed, and the last frame
     /// lands exactly on it. Each frame emits scrolled. A new scrollTo or animated reveal retargets
-    /// it from where it is; setScrollOffset, a wheel, a key, a touch Down, a drag, a fling, a
+    /// it from where it is (by now, in an update that took long); setScrollOffset, a wheel, a key, a touch Down, a drag, a fling, a
     /// thumb drag, an instant reveal and stopFling stop it where it is. Hiding the area lands it
     /// on the target at once. It is instant (as setScrollOffset) when anim.seconds is not positive
     /// and finite, under Context::reducedMotion(), outside a Context and before the first layout.
@@ -383,6 +384,10 @@ protected:
     /// Steps a scrollTo animation and turns the refresh spinner, then runs Widget::tick (the
     /// onTick handler). A subclass that overrides tick() calls this one.
     bool tick(float dt) override;
+    /// False while there is only the refresh spinner to turn; true while a scrollTo runs (it lands at
+    /// once when the area is hidden) and while an onTick handler is set. A subclass whose tick()
+    /// has work of its own that must go on while the area is not drawn overrides it.
+    bool ticksWhenHidden() const override;
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     /// Widget's description (its role() mapped, so subclasses keep theirs), without Activate,
     /// plus ScrollForward and ScrollBackward while it can scroll that way along its main axis
@@ -565,9 +570,11 @@ private:
     /// Whether this reveal or key animates: smoothScrolling() and mayAnimate().
     bool smoothNow() const { return smooth_ && mayAnimate(); }
     /// Starts (or retargets) the animation toward `target` (cleaned, clamped every frame) from
-    /// the offset now; a running one already heading there keeps going. Returns whether the
-    /// offset will change. No user code.
-    bool animateTo(Vec2 target, ScrollAnimation anim);
+    /// `from` (scrolledTo(), read before the old animation is dropped); a running one already heading
+    /// there keeps going. Returns whether the offset will change. No user code.
+    bool animateTo(Vec2 target, ScrollAnimation anim, Vec2 from);
+    /// Where a running animation is by now, in an update that took long; else the offset. No user code.
+    Vec2 scrolledTo();
     /// A user scroll's drops (userScroll's, without moving), then animateTo with the default
     /// ScrollAnimation.
     bool userAnimate(Vec2 target);
@@ -589,6 +596,8 @@ private:
     /// Starts a refresh (refreshing, the room opening to its hold). No user code: the caller
     /// emits refreshRequested afterwards.
     void startRefresh();
+    /// Turns the refresh spinner by `dt` seconds. Returns whether it turns.
+    bool turnSpinner(float dt);
     /// The room jumps to pullTarget() (no spring).
     void settlePull();
     /// Paints part "refresh" in the room, when it is open.

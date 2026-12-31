@@ -8,7 +8,7 @@ WidgetBox lets every part of every widget be drawn from an image, including the 
 - name textures the host resolves, by name, so a theme can draw an engine's assets, its `VkImage`s or SDL textures (sections 9 and 10);
 - render identically on `wb::sdl3` and `wb::vulkan`, crisp at every scale, on desktop and phones (section 11).
 
-An unskinned widget paints exactly as before: the shapes are the fallback whenever no image is set. The types are in `<widgetbox/skin.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_skin_gallery` example (`examples/skin_gallery`) skins every game-facing widget from one theme file, on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
+An unskinned widget paints exactly as before: the shapes are the fallback whenever no image is set. The types are in `<widgetbox/skin.hpp>` (in the `<widgetbox/widgetbox.hpp>` umbrella). The `widgetbox_skin_gallery` example (`examples/skin_gallery`) skins every game-facing widget from one theme file, through `wb::App` on the SDL3 renderer or, with `--vulkan`, on `wb::vulkan`.
 
 ```wbtheme
 Button { skin: nine-slice(texture("ui/button"), 4); image-rendering: pixelated; transition: 0.15 }
@@ -223,9 +223,18 @@ The `Context` (UI thread only) interns names and keeps their bindings:
 - `textureName(name)` interns without resolving (a new name is pending); `resolveTextureName(name)` interns and calls the resolver now, returning whether it resolved; `lookupTexture(name)` is O(1) and null unless resolved; `textureNameText(name)` gives the text back. A `TextureName` is meaningful only in the Context that made it.
 - `setTextureResolver(r)` marks every name pending; `refreshTextureNames()` and `refreshTextureName(name)` mark them again, for assets that streamed in or changed.
 
+**Images by name.** An `Image` widget shows a named texture too, from the same resolver, and follows it:
+
+```cpp
+auto& portrait = panel.add<wb::Image>("portraits/scout");
+portrait.setTextureName("portraits/medic");   // "" shows nothing
+```
+
+It measures as the texture's region over its density, and relayouts when that size changes. While the name does not resolve it draws nothing and measures as its padding. `textureName()` gives the name back, `setTexture` ends the following of it.
+
 **When the resolver is called.** In `update()`, after posted jobs and timers and before styles, once per pending name; and in `resolveTextureName` (a `ThemeFile` calls it once per `texture()` name per parse, so a reload asks again). **Never** during paint, layout, `render()` or `prepareFrame()`, and never on another thread. So a resolver may touch the host's asset system freely, on the UI thread.
 
-- A changed binding requests a redraw and never a relayout. Until a pending name resolves again, it keeps its previous binding.
+- A changed binding requests a redraw; only an `Image` that shows the name relayouts, when its size changes. Until a pending name resolves again, it keeps its previous binding.
 - The result is sanitised: an invalid id or a non-positive size counts as unresolved, the region is clamped to the texture, and a density that is not positive and finite becomes 1.
 - `textureNameUnresolved` is emitted once per failed resolution inside `update()`.
 - **No resolver:** `update()` leaves pending names unbound, silently. A `ThemeFile` parsed with no resolver gives the Warning `unknown texture '<name>'` for each `texture()` and **keeps the skin**, which draws once a resolver is set (`setTextureResolver` marks every name pending), with no theme reload. Set the resolver before loading the theme to avoid the warnings.

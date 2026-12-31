@@ -12,6 +12,9 @@
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/theme_file.hpp"
 
+/// SDL's event, declared as <SDL3/SDL_events.h> does (App::setEventFilter).
+union SDL_Event;
+
 namespace wb {
 
 /// @addtogroup app
@@ -26,11 +29,14 @@ class Renderer;
 }  // namespace sdl3
 
 namespace detail {
-struct AppAccess;  // test access (src/sdl3/app_detail.hpp)
-}
+struct AppAccess;   // test access (src/sdl3/app_detail.hpp)
+class AppRenderer;  // what the App asks of a renderer (src/sdl3/app_renderer.hpp)
+}  // namespace detail
 
 /// `headless` means no GPU renderer: the window and the loop run, frames are painted but not
-/// presented. `installText` installs wb::text (when it is built) as the font provider.
+/// presented. No window appears either: on the desktop such an App starts SDL on a video driver
+/// without a display (see "SDL" at App). `installText` installs wb::text (when it is built) as the
+/// font provider.
 struct AppOptions {
     std::string title = "WidgetBox";
     Size size{960, 640};
@@ -65,6 +71,11 @@ struct AppOptions {
     /// Whether file dialogs (openFileDialog with fileSystem()) are the system's own on Windows,
     /// macOS and Linux (sdl3::FileSystem::setNativeDialogs). Ignored when headless, and on phones.
     bool nativeFileDialogs = false;
+    /// Makes the renderer that draws the App's windows. Empty (the default): SDL's, which
+    /// App::renderer() returns and gpuDebug applies to. For Vulkan: wb::vulkan::appRenderer()
+    /// (app_vulkan.hpp, widgetbox::app_vulkan). Not called when headless. The type is internal: only
+    /// a WidgetBox library makes one.
+    std::function<std::unique_ptr<detail::AppRenderer>()> renderer{};
 };
 
 /// An app lifecycle event: SDL's six lifecycle events, plus DeviceReset, reported after the App
@@ -88,16 +99,27 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///
 /// Loop step, iterate(mayBlock):
 ///   1. Platform::syncWindows.
-///   2. If mayBlock and no quit was requested, wait for an event, up to waitTimeoutMs(needsRedraw,
-///      any window visible, timeUntilNextTimer). A window not yet shown counts as visible; a
-///      minimized, occluded or hidden one does not. The wait never consumes the event. With a
-///      frame limit (setFrameLimit) a pending redraw waits until the next frame is due, and an
-///      event, a post or a sooner timer still ends the wait at once.
-///   3. Drain every pending SDL event through Platform::processEvent. SDL_EVENT_QUIT closes the
-///      main window (see below) on the desktop and calls quit(0) on phones.
-///   4. Context::update with the real elapsed time, then Platform::syncWindows again, so a
-///      window created during update has the display's scale before its first frame (if that
-///      changed anything, one more frame is requested to lay it out).
+///   2. A continuous App (setContinuous) requests a redraw. If mayBlock and no quit was requested,
+///      wait for an event, up to waitTimeoutMs(needsRedraw, any window visible,
+///      timeUntilNextTimer). A window not yet shown counts as visible; a minimized, occluded or
+///      hidden one does not. The wait never consumes the event. With a frame limit (setFrameLimit)
+///      a pending redraw waits until the next frame is due, and an event, a post or a sooner timer
+///      still ends the wait at once. So does a redraw after a frame that no window showed (none had
+///      a swapchain image, or the frame failed), for up to 16 ms from that frame: vsync does not
+///      hold such frames back. That never delays a window's first frame after it is shown, and a
+///      headless App never waits for it. After an exception from the update handler, or one that
+///      left events not yet given to Context::update, and after a lifecycle handler that started
+///      something, the next iterate does not wait; when its step throws too, the one after waits up
+///      to 16 ms. Nor does the first iterate(true) called inside the update handler wait: the
+///      update of the step around it is still due.
+///   3. Drain every pending SDL event: the event filter (setEventFilter) first, then
+///      Platform::processEvent, or Platform::noteKeptInput when the filter kept it.
+///      SDL_EVENT_QUIT closes the main window (see below) on the desktop and calls quit(0) on
+///      phones.
+///   4. The update handler (setUpdateHandler), unless suspended. Then Context::update with the real
+///      elapsed time, and Platform::syncWindows again, so a window created during update has the
+///      display's scale before its first frame (if that changed anything, one more frame is
+///      requested to lay it out).
 ///   5. Context::render if a redraw is needed and, with a frame limit, the next frame is due
 ///      (otherwise the request stays for a later iterate). The main window and detached windows
 ///      (Platform::setCreateHidden) are created hidden and shown after their first rendered frame.
@@ -107,16 +129,16 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// Returns false once quit() has been called.
 ///
 /// Live resize: on Windows and macOS the OS runs a modal loop while the user drags a window edge,
-/// so iterate() is stalled inside SDL's event pump. An SDL event watch then draws from inside
-/// that loop: for each SDL_EVENT_WINDOW_EXPOSED with data1 == 1 it runs Platform::syncWindows,
-/// requests a redraw and runs steps 4-5 (update with the real elapsed time, render, show). It
-/// acts only on the thread that constructed the App, only while the App is idle (outside
+/// so iterate() is stalled inside SDL's event pump. An SDL event watch then draws from inside that
+/// loop: for each SDL_EVENT_WINDOW_EXPOSED with data1 == 1 it runs Platform::syncWindows, requests
+/// a redraw and runs steps 4-5 (the update handler, update with the real elapsed time, render,
+/// show). It acts only on the thread that constructed the App, only while the App is idle (outside
 /// iterate, or inside its SDL wait or poll, never during processEvent, update, render or the show
 /// step) and never re-entrantly; any other expose, thread or moment is left to the loop. Such an
 /// event pushed by the host on the UI thread outside iterate is drawn the same way. An exception
 /// from a watch frame never unwinds through SDL: the next iterate() rethrows it (the first one,
-/// after draining the pending events, before its own update), or ~App logs it with SDL_LogError
-/// if no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
+/// after draining the pending events, before its own update), or ~App logs it with SDL_LogError if
+/// no iterate() follows. Elsewhere (Linux) nothing changes: there is no modal loop and data1 is
 /// never 1.
 ///
 /// Closing a window calls Window::requestClose(): its close handler decides what closing means
@@ -152,6 +174,18 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// a hint set before the App (such as SDL_HINT_VIDEO_DRIVER) is gone after the App is destroyed
 /// unless another subsystem kept SDL alive.
 ///
+/// A headless App on the desktop starts SDL's video on the driver "offscreen", else "dummy", else
+/// the one SDL picks itself. SDL_HINT_VIDEO_DRIVER is set for that alone and unset afterwards, so a
+/// later App that is not headless gets the real driver. A driver that was chosen is kept: the hint,
+/// SDL_VIDEO_DRIVER or SDL_VIDEODRIVER in the environment, or video that is up already. Without a
+/// display the App has nothing of the user's desktop: the clipboard is its own, the one display is
+/// made up (1024x768 at scale 1), the system's appearance is unknown and no input method takes part.
+/// Its windows have no system handle either, so on Windows and macOS a screen reader finds nothing in it;
+/// on Linux the accessibility bridge does not need one and still runs. Gamepads work, except that on macOS
+/// those that come through the system's GameController framework, and changes of the reduced motion
+/// setting, may not arrive (the offscreen driver does not run the system's event loop).
+/// Phones keep their one driver.
+///
 /// Display sleep: the App lets the display sleep and the screen saver start, unless
 /// AppOptions::keepAwake or setKeepAwake asks otherwise. (SDL alone keeps the display on for every
 /// app, and so did earlier versions of WidgetBox.) A host that set SDL_HINT_VIDEO_ALLOW_SCREENSAVER itself
@@ -181,7 +215,8 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///     and submits nothing) and the App waits for the GPU to go idle. On the UI thread, while
 ///     the App is idle, all of this is done before the watch returns, which iOS requires: no GPU
 ///     work once DID_ENTER_BACKGROUND has been handled.
-///   - WILL_ENTER_FOREGROUND: the renderer is unpaused, then Context::resume().
+///   - WILL_ENTER_FOREGROUND: the renderer is unpaused, then Context::resume(). (On Android a window
+///     gets a new surface. One that has no native window yet is drawn once it has.)
 ///   - DID_ENTER_FOREGROUND: a redraw is requested. TERMINATING: quit(0).
 ///   - LOW_MEMORY: Context::trimMemory() (text layouts, unused glyph pages, reloadable image
 ///     copies, the renderer's layer textures; see context.hpp), logged at INFO as "wb::App: low
@@ -194,15 +229,41 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 ///     handler is called; rendering stays allowed.
 /// Then the lifecycle handler (setLifecycleHandler) runs, and for WILL_ENTER_FOREGROUND,
 /// DID_ENTER_FOREGROUND and TERMINATING the wake event is pushed, so a blocking iterate() returns
-/// to draw or quit.
+/// to draw or quit. For WILL_ENTER_BACKGROUND and LOW_MEMORY it is pushed when the handler started a
+/// timer or an animation that is due before what the App waits for, and for WILL_ENTER_BACKGROUND also
+/// when it asked for a redraw.
 /// Such an event raised while the App is busy (inside its own processEvent, update, render or
-/// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND),
-/// pushes the wake event and is applied at the end of that iterate() (or by the next one, when
-/// raised outside iterate()). One raised on another thread pauses the renderer the same way,
-/// pushes the wake event and is applied at the start of the next iterate(). Events apply in the
-/// order they were raised: one on the UI thread while the App is idle first applies every
-/// deferred one.
-/// While suspended no frame is rendered or counted.
+/// show step, or a live-resize frame) only pauses the renderer at once (DID_ENTER_BACKGROUND) and
+/// waits for the GPU before the watch returns (not inside a frame, see below), pushes the wake event
+/// and is applied at the end of that iterate() (or by the next one, when raised outside iterate()).
+/// One raised on another thread pauses the renderer the same way but does not wait for the GPU
+/// (phones raise theirs on the UI thread), pushes the wake event and is applied at the start of the
+/// next iterate(). Events apply in the order they were raised: one on the UI thread while the App is
+/// idle first applies every deferred one.
+/// On Android, do not pump SDL events in an update handler, an event handler or any other callback of
+/// the App either. The GPU is idle then, but SDL's pump stops inside the handler until the app is
+/// back, and the rest of the event waits for the handler: until then the lifecycle handler has not
+/// had DidEnterBackground (state that it saves is lost when the system ends the process meanwhile),
+/// and on Vulkan the windows' surfaces are not let go of. (An iterate() in there applies it at once.)
+/// On phones, do not run the App's loop, or pump SDL events, from a scene's callback (prepare, record,
+/// deviceLost), to load something, say. A background event that comes in there finds the frame
+/// around it open:
+///   - iOS: the watch returns with the GPU not idle, and the frame is submitted in the background,
+///     for which the system may end the app.
+///   - Android: SDL's pump stops inside the callback until the app is back, with the frame open; on
+///     Vulkan the windows' surfaces are not let go of meanwhile.
+/// An iterate() in there applies no lifecycle event and, while one waits, draws no further frame. The
+/// renderer is paused at once all the same, and the event is applied when the outer iterate() has
+/// finished its frame (or by the next one, when the frame threw). So a callback must not loop until
+/// suspended() either: it would never end.
+/// While suspended no frame is rendered or counted, and the update handler is not called.
+///
+/// A window on the screen that did not get a frame (it had no swapchain image, or Android gave it
+/// another surface) gets the next one, which the App asks for by itself, also while the UI is still:
+/// at once, then less and less often, down to four times a second. On SDL's renderer this holds as
+/// far as SDL reports it: it does not when a frame that had an image was not presented after all.
+/// One whose swapchain or surface stays away for three frames is logged once; on SDL's renderer only
+/// when SDL gives an error, not when an image is merely missing.
 ///
 /// GPU device loss: SDL_GPU reports none, so the App counts the renderer's consecutive failed
 /// frames (Renderer::consecutiveFrameFailures(), see "Device loss" in sdl3.hpp) on every
@@ -210,11 +271,15 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 /// failed frames it calls Context::deviceLost() and Renderer::recreateDevice(); on success
 /// Context::resume() re-creates every texture (the font atlas included) and the lifecycle handler
 /// receives DeviceReset. A failed attempt is retried 1 s later, also while the UI is idle (the
-/// loop's wait is capped at the next attempt). After 5 attempts with no frame submitted on a new device
-/// (failed re-creations, or devices that fail every frame) iterate() throws std::runtime_error
-/// ("wb::App: the GPU device was lost and could not be re-created: " + SDL_GetError()). While
-/// suspended (or the renderer is paused) no attempt is made and the loop is not woken for one;
-/// recovery continues after the app returns to the foreground.
+/// loop's wait is capped at the next attempt). After 5 attempts with no frame submitted on a new
+/// device (failed re-creations, or devices that fail every frame) iterate() throws
+/// std::runtime_error("wb::App: the GPU device was lost and could not be re-created: " + the
+/// renderer's error text), which is SDL_GetError() with SDL's renderer. While suspended (or the
+/// renderer is paused) no attempt is made and the loop is not woken for one; recovery continues
+/// after the app returns to the foreground. A frame whose scene threw does not stop the recovery:
+/// the scene's exception leaves that iterate(), and an App that gives up in it says so in the next.
+/// (Such a frame also counts as failed when the device turns out to be lost.) On Vulkan
+/// (widgetbox/app_vulkan.hpp) a lost device is known at once, without 3 failed frames.
 /// External textures after DeviceReset: each one was created on the destroyed device. Drop the
 /// old handles and never call SDL_ReleaseGPUTexture on them (their device is gone). For each id
 /// still in use, create a new texture on renderer()->device() and call
@@ -230,7 +295,9 @@ int waitTimeoutMs(bool needsRedraw, bool anyWindowVisible, std::optional<double>
 class App {
 public:
     /// Throw std::runtime_error with SDL_GetError() if SDL, the window or (unless headless) the GPU
-    /// device or its claim of the window fails.
+    /// device or its claim of the window fails, and whatever AppOptions::renderer or the renderer
+    /// that it made throws. Then the App's windows are gone, SDL's subsystems and hints are as they
+    /// were (all hints are reset if nothing else kept SDL up), and another App may be made.
     ///@{
     explicit App(std::string title, Size size = {960, 640});
     explicit App(AppOptions options);
@@ -274,6 +341,76 @@ public:
     void setFrameLimit(double fps);
     double frameLimit() const;
     ///@}
+    /// Whether every iterate() draws a frame, for a game whose picture always moves, rather than
+    /// only when the UI asks for one (default false). vsync and setFrameLimit hold the frames
+    /// back; with neither (vsync off, or headless) the App draws as fast as it can. The loop waits
+    /// as for a still UI while no window is visible, while suspended or while the renderer is
+    /// paused, and asks for no frame after quit(). Turning it on also ends a wait of the loop that
+    /// is going on. UI thread only, from any handler.
+    ///@{
+    App& setContinuous(bool on);
+    bool continuous() const;
+    ///@}
+    /// Sets the one handler for the game's own step, replacing any earlier one; null removes it.
+    /// It runs before every Context::update, so what it changes in the UI shows in the same frame:
+    /// once in each iterate(), also one that draws nothing (input arrived, or the frame limit's next
+    /// frame is not due), and in each live-resize frame, where it runs inside SDL's event watch.
+    /// Never while suspended(). It may do what any handler may: replace or remove itself, quit, open
+    /// and close windows.
+    ///
+    /// `dt` is the real time in seconds since its last call, 0 at the first one: a handler set where
+    /// there was none starts at 0, a replacement goes on where the old one was. The calls' dt add up
+    /// to the real time without the time spent suspended (counted from when the system said so),
+    /// also when a call throws. **Clamp it** if the game's step cannot be long: the loop
+    /// sleeps while no window is visible (minimised, say) and, when not continuous, while the UI is
+    /// still, and the next dt is all of that time.
+    ///
+    /// An exception leaves iterate(), before that step's Context::update; the events, posts and
+    /// time it had not seen are for the next iterate(), which does not wait. While every step
+    /// throws, iterate() waits up to 16 ms between them, or until an event. An exception from a
+    /// live-resize frame is rethrown by the next iterate().
+    App& setUpdateHandler(std::function<void(double dt)> handler);
+    /// Sets the one filter that sees SDL's events before the UI does, replacing any earlier one;
+    /// null removes it. It returns true to keep an event from the UI (a click that hits something in
+    /// the game's world, a key the game takes). It is asked once for each event that
+    /// iterate() drains, in order, except the lifecycle events (setLifecycleHandler),
+    /// SDL_EVENT_QUIT and the Platform's wake event. Coordinates are SDL's (SDL window units), and the
+    /// mouse events SDL makes from touches and pens, which the UI ignores, come too.
+    ///
+    /// Only input can be kept: `true` counts for keyboard, text, mouse, touch, pen and gamepad
+    /// events and is ignored for every other one (a resize, a close, a gamepad that is plugged in).
+    /// **Releases cannot be kept either**, or the UI could stay pressed, or repeat for ever, after a
+    /// press that it did see. The filter sees them, but its answer is ignored for a key, a mouse
+    /// button, a finger, a pen (or its button) or a gamepad button going up, a cancelled finger, every
+    /// value of a stick's or trigger's axis below 0.35 of its range (there the UI lets go of it, so
+    /// a stick held just off its centre reaches the UI all the time), a pen leaving and an empty
+    /// text composition. The release of a press that was kept does nothing in
+    /// the UI: it presses, clicks and repeats nothing.
+    ///
+    /// Kept input still counts for the input family and the active gamepad, as if the UI had got
+    /// it (Context::inputFamily): a game that keeps the pad's buttons shows the pad's ButtonPrompts.
+    /// Nothing else in the UI follows it.
+    ///
+    /// Typed text is an event of its own: a kept SDL_EVENT_KEY_DOWN still types its
+    /// SDL_EVENT_TEXT_INPUT into a focused field, unless that is kept too.
+    ///
+    /// Hover follows the motion that the UI gets. When the pointer goes from a button to the game's
+    /// own area and the motion there is kept, the button stays hovered (and may show its tooltip).
+    /// So let motion through and keep only the presses and the wheel: over no widget it ends the
+    /// hover and does nothing else. Keep it while the game has the pointer to itself, such as in
+    /// SDL's relative mouse mode.
+    ///
+    /// It runs before the update handler and outside Context::update, and may replace or remove
+    /// itself (from the next event on), quit, close windows and push events, which come after those
+    /// already queued. The event and its text are valid during the call only. When it throws, the UI
+    /// gets the event, as if the filter had returned false, the filter is asked about the rest of
+    /// the drain as usual, and iterate() then throws the exception (the first one; a later one of
+    /// that drain is logged), before the update handler and Context::update.
+    App& setEventFilter(std::function<bool(const SDL_Event&)> filter);
+    /// Whether the app is in the background: from DidEnterBackground to WillEnterForeground
+    /// (phones), as applied (see "Lifecycle" above). The lifecycle handler sees true in the first
+    /// and false in the second.
+    bool suspended() const;
     /// Keeps the display on and the screen saver away while true (default false; see "Display
     /// sleep" above): for a film or a game played with a gamepad. keepAwake() returns what is in
     /// use, so it is true under a host's own SDL_HINT_VIDEO_ALLOW_SCREENSAVER=0 too.
@@ -294,13 +431,15 @@ public:
     /// removes it. It receives the window the Back came from (the main window or a detached one)
     /// and returns whether it handled it.
     App& setBackHandler(std::function<bool(Window&)> handler);
-    /// Sets the one handler called on the UI thread exactly once per lifecycle event, after the
-    /// App applied it (see above), replacing any earlier one; null removes it. On the synchronous
-    /// path it runs inside SDL's event watch, holding SDL's watch lock: it must not block on (wait
-    /// for) a thread that calls context().post() or pushes SDL events, because that thread waits
-    /// for the watch lock, which is a deadlock. Save state synchronously, or hand the work off
-    /// without waiting for it. An exception from it never unwinds through SDL: the next iterate()
-    /// rethrows it (or ~App logs it).
+    /// Sets the one handler called on the UI thread exactly once per lifecycle event, after the App
+    /// applied it (see above), replacing any earlier one; null removes it. On the synchronous path
+    /// it runs inside SDL's event watch, holding SDL's watch lock: it must not block on (wait for)
+    /// a thread that calls context().post() or pushes SDL events, because that thread waits for the
+    /// watch lock, which is a deadlock. Save state synchronously, or hand the work off without
+    /// waiting for it. Nor should it run iterate(), pump SDL events or call SDL's gamepad functions
+    /// there on a phone: they take SDL's gamepad lock, and Android gives gamepad input on another
+    /// thread, which holds that lock and waits for the watch lock. An exception from it never
+    /// unwinds through SDL: the next iterate() rethrows it (or ~App logs it).
     App& setLifecycleHandler(std::function<void(Lifecycle)> handler);
     /// Whether SDL_GetPlatform() is "Android" or "iOS". On a phone the App starts with the Touch
     /// input family (Context::inputFamily); elsewhere it starts as KeyboardMouse.
@@ -355,7 +494,7 @@ public:
     /// The child-process launcher (an sdl3::ProcessLauncher, created on the first call); every
     /// call returns the same instance. supported() is false on Android and iOS.
     std::shared_ptr<wb::ProcessLauncher> processLauncher();
-    /// Null when headless.
+    /// SDL's renderer. Null when headless, and when AppOptions::renderer made another one.
     sdl3::Renderer* renderer();
     /// Number of frames the App rendered: frames with a redraw requested while the Context was
     /// not suspended, each painted and handed to the renderer (Context::render), including

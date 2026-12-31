@@ -29,6 +29,12 @@ namespace wb {
 /// Spread and marker changes only repaint (never relayout) and allocate nothing. The widget does
 /// not take pointer input (hitTestVisible is off). Decoration: it is hidden from screen readers
 /// (setAccessibilityHidden(true) in the constructor; an app may show it again).
+///
+/// While it is not drawn (hidden, or an ancestor is, or scaled to nothing) neither its animation nor
+/// a new spread or marker asks for a frame or wakes the app (Widget::ticksWhenHidden is false). The
+/// time still passes: shown again, it looks as if it had been awake. Until the next update
+/// displayedSpread() and hitMarkerVisible() can be older than that. A subclass inherits this: one whose
+/// tick() does more than move what is seen overrides ticksWhenHidden() to return true.
 class Crosshair : public Widget {
 public:
     enum class Shape { Cross, Dot, CrossDot, Circle };
@@ -66,8 +72,13 @@ protected:
     /// {"hit", "outline"}.
     std::span<const std::string_view> styleParts() const override;
     bool tick(float dt) override;
+    /// false: see the class comment.
+    bool ticksWhenHidden() const override { return false; }
 
 private:
+    /// The spread and the marker, `dt` seconds on. Returns whether one still runs.
+    bool advance(float dt);
+
     Shape shape_ = Shape::Cross;
     float arm_ = 8, thickness_ = 2, gap_ = 4, maxGap_ = 16;
     float target_ = 0;

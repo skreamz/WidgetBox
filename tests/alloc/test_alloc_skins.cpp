@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include <doctest/doctest.h>
 
@@ -8,6 +9,7 @@
 #include "skin_screen.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/widgets.hpp"
 
 // The reference skin screen (skin_screen.hpp) painted by the core: each measured frame checks
 // that every texture the screen claims to exercise is drawn.
@@ -179,3 +181,19 @@ TEST_CASE("the SDL3 renderer draws the skin screen without allocating per frame"
     renderer.reset();
 }
 #endif
+
+TEST_CASE("an image that changes between known texture names allocates nothing") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size = {200, 100}});
+    auto& image = win.root().add<wb::Image>("a");
+    const std::array<std::string, 2> names{"a", "b"};
+    const auto step = [&](std::size_t i) {
+        image.setTextureName(names[i % 2]);
+        ctx.update(1.0 / 60);
+        ctx.paintWindow(win);
+    };
+    for (std::size_t i = 0; i < 8; ++i) step(i);
+    const std::size_t before = wb::test::allocations();
+    for (std::size_t i = 0; i < 20; ++i) step(i);
+    CHECK(wb::test::allocations() - before == 0);
+}

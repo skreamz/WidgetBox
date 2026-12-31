@@ -46,7 +46,7 @@ void steer(Tween& t, float v) {
 float ValueBar::clampValue(float v) const { return std::clamp(v, min_, max_); }
 
 void ValueBar::changed() {
-    invalidatePaint();
+    invalidateDrawnPaint();
     // Outside a window nothing would tick: the bars jump (a value given before the bar is
     // added shows at once).
     if (!context()) {
@@ -73,10 +73,10 @@ ValueBar& ValueBar::setValue(float v) {
     if (std::isnan(v)) return *this;
     v = clampValue(v);
     if (v == value_) return *this;
-    // Asleep through a hold: catch up on the time slept before changing course.
-    if (const float slept = wakeTicking(); slept > 0) {
-        fill_.advance(slept);
-        trail_.advance(slept);
+    // Asleep through a hold, or the app rested: catch up on that time before changing course.
+    if (const float past = takeRest(); past > 0) {
+        fill_.advance(past);
+        trail_.advance(past);
     }
     const bool hit = v < value_;
     value_ = v;
@@ -122,7 +122,7 @@ ValueBar& ValueBar::setValueImmediate(float v) {
     value_ = clampValue(v);
     fill_.snap(value_);
     trail_.snap(value_);
-    invalidatePaint();
+    invalidateDrawnPaint();
     return *this;
 }
 
@@ -157,6 +157,7 @@ Size ValueBar::measure(Size) {
 std::span<const std::string_view> ValueBar::styleParts() const { return kValueBarParts; }
 
 bool ValueBar::tick(float dt) {
+    dt = dueOf(dt);
     const bool a = fill_.advance(dt);
     const bool b = trail_.advance(dt);
     if (!a && !b) return false;
@@ -377,10 +378,14 @@ void Counter::format() {
 void Counter::checkReserve() {
     const int need = std::max({reserveDigits_, leadDigits(targetParts_), leadDigits(shownParts_)});
     const bool sign = targetParts_.negative || shownParts_.negative;
-    if (need > reservedDigits_ || (sign && !reservedSign_)) invalidateLayout();
+    if (need <= reservedDigits_ && (!sign || reservedSign_)) return;
+    if (!context() || drawn()) invalidateLayout();
+    else invalidateUndrawnLayout();
 }
 
 void Counter::setTarget(double v, std::int64_t exact) {
+    // The app rested: the count goes on to where it would be by now.
+    if (const float rest = takeRest(); rest > 0) advance(rest);
     target_ = v;
     value_ = exact;
     targetParts_ = split(target_, value_, false);
@@ -395,7 +400,7 @@ void Counter::setTarget(double v, std::int64_t exact) {
         shown_ = target_;
         displayed_ = value_;
         refresh(false, false);
-        invalidatePaint();
+        invalidateDrawnPaint();
     } else {
         startTicking();
     }
@@ -408,7 +413,7 @@ void Counter::snapToTarget() {
     progress_.snap(1);
     const Parts before = shownParts_;
     refresh(false, false);
-    if (!(shownParts_ == before)) invalidatePaint();
+    if (!(shownParts_ == before)) invalidateDrawnPaint();
     checkReserve();
 }
 
@@ -528,7 +533,9 @@ Counter& Counter::setReserveDigits(int n) {
     return *this;
 }
 
-bool Counter::tick(float dt) {
+bool Counter::tick(float dt) { return advance(dueOf(dt)); }
+
+bool Counter::advance(float dt) {
     const bool more = progress_.advance(dt);
     if (more) {
         const double v = from_ + (target_ - from_) * static_cast<double>(progress_.value());

@@ -67,6 +67,8 @@ protected:
     // Starts ticking after a data change (the eased values move toward it).
     void dataChanged();
     bool tick(float dt) override;
+    // tick() only moves what is seen: a hidden chart lets the window idle.
+    bool ticksWhenHidden() const override { return false; }
     // Called by tick(): ease the widget's values, returning whether any still moves.
     virtual bool step(float dt) = 0;
 };

@@ -139,6 +139,8 @@ struct ValidationScope {
     X(vkCreateFramebuffer)           \
     X(vkDestroyFramebuffer)          \
     X(vkCmdPipelineBarrier)          \
+    X(vkCmdCopyBufferToImage)        \
+    X(vkCmdCopyImage)                \
     X(vkCmdCopyImageToBuffer)        \
     X(vkCmdClearColorImage)          \
     X(vkCmdBeginRenderPass)          \

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -11,6 +12,7 @@
 
 #include <SDL3/SDL_log.h>
 
+#include "scene.hpp"
 #include "shaders.hpp"
 
 namespace wb::sdl3::detail {
@@ -62,6 +64,13 @@ std::uint32_t grownCapacity(std::uint64_t needed, std::uint32_t current) {
 }
 
 }  // namespace
+
+PixelExtent pixelExtent(Size pixels) {
+  const auto side = [](float v) {
+    return v > 0.f ? static_cast<std::uint32_t>(std::lround(std::min(v, 65536.f))) : 0u;  // NaN: 0
+  };
+  return {side(pixels.w), side(pixels.h)};
+}
 
 std::unique_ptr<GpuCore> GpuCore::create(SDL_GPUDevice* device) {
   if (!device) {
@@ -208,7 +217,8 @@ void GpuCore::setExternal(TextureId id, SDL_GPUTexture* texture) {
 }
 
 SDL_GPUTexture* GpuCore::textureFor(TextureId id) const {
-  if (const auto it = textures_.find(id); it != textures_.end()) return it->second.gpu;
+  if (const auto it = textures_.find(id); it != textures_.end())
+    return it->second.uploaded ? it->second.gpu : nullptr;
   const auto ext = externals_.find(id);
   return ext == externals_.end() ? nullptr : ext->second;
 }
@@ -437,8 +447,9 @@ bool GpuCore::reserveTransfer(std::uint64_t bytes) {
 // Fallback when geometry cannot be recorded: a bare clear pass for every clearing target, so an
 // acquired swapchain image is never presented without a render pass.
 void GpuCore::clearOnly(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
-                        const std::function<const RenderTarget*(WindowId)>& targetOf) {
+                        const std::function<const RenderTarget*(WindowId)>& targetOf, const SceneHost* scenes) {
   for (const FrameOutput& frame : frames) {
+    if (scenes && scenes->isWorldScreen(frame.window)) continue;  // it keeps its picture, drawn again next frame
     const RenderTarget* t = targetOf ? targetOf(frame.window) : nullptr;
     if (!t || !t->texture || !t->clear) continue;
     SDL_GPUColorTargetInfo color{};
@@ -451,7 +462,7 @@ void GpuCore::clearOnly(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> 
 }
 
 void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> frames,
-                     const std::function<const RenderTarget*(WindowId)>& targetOf) {
+                     const std::function<const RenderTarget*(WindowId)>& targetOf, SceneHost* scenes) {
   if (!cmd) return;
   ++frame_;
   // The uploads below land before any pass; the texture calls that queued them bumped their ids'
@@ -466,14 +477,14 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
   };
   passes_.clear();
   extraVertices_.clear();
-  // The unit quad: with a viewport uniform of (1, 1, 0, 0) it covers the whole viewport.
+  // The unit quad: with VertexUniforms::viewport (1, 1, 0, 0) it covers the whole viewport.
   for (const Vec2 c : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}}) extraVertices_.push_back({c, c, 0xffffffffu});
-  bool anyEffects = false;
+  bool anyQuads = false;
   std::uint64_t vertexCount = 0, indexCount = 0;
-  for (const FrameOutput& frame : frames) {
+  const auto addPass = [&](const FrameOutput& frame) {
     const RenderTarget* target = targetOf ? targetOf(frame.window) : nullptr;
-    if (!target || !target->texture) continue;
-    Pass pass{target, frame.drawList, nullptr, {}, indexCount, vertexCount, UINT64_MAX};
+    if (!target || !target->texture) return;
+    Pass pass{target, frame.drawList, nullptr, {}, indexCount, vertexCount, frame.window};
     const std::size_t slot = passes_.size();
     // A pass skipped below leaves its slot to the next one, which replans into it.
     if (plans_.size() <= slot) plans_.resize(slot + 1);
@@ -482,48 +493,67 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     fe.active = false;
     // A zero-size target draws nothing, but a clearing target is still cleared: a swapchain image
     // that was acquired must not be presented without a render pass.
-    if (pass.list && target->width != 0 && target->height != 0 && indicesInRange(*pass.list)) {
+    const bool area = target->width != 0 && target->height != 0;
+    if (pass.list && area && indicesInRange(*pass.list)) {
       std::vector<PlannedDraw>& plan = plans_[slot];
       planDraws(*pass.list, toInt(target->width), toInt(target->height),
                 isSrgbFormat(target->format) ? OutputMode::Linear : OutputMode::Encoded, 1.f, formatOf, plan,
                 !pass.list->layers.empty());
       pass.draws = plan;
     }
-    if (pass.draws.empty() && !target->clear) continue;
-    if (!pass.draws.empty()) {
+    const SceneHost::Image* own = scenes && area ? scenes->sceneImage(frame.window) : nullptr;
+    if (!pass.draws.empty() || own) {
       pass.pipelines = pipelinesFor(target->format);  // a format first seen here: counted
-      if (!pass.pipelines) pass.draws = {};  // not a usable colour target: no geometry, clear only
+      if (!pass.pipelines) {  // not a usable colour target: no geometry, clear only
+        pass.draws = {};
+        own = nullptr;
+      }
     }
-    if (pass.draws.empty() && !target->clear) continue;
+    if (pass.draws.empty() && !target->clear) return;
+    bool captures = false;
     if (!pass.draws.empty()) {
       vertexCount += pass.list->vertices.size();
       indexCount += pass.list->indices.size();
       if (!pass.list->layers.empty()) {
         planFrameEffects(fe, *pass.list, frame.window, toInt(target->width), toInt(target->height));
-        anyEffects = anyEffects || fe.active;
-        const bool captures = std::ranges::any_of(fe.plan.passes, [](const wb::detail::EffectPass& e) {
+        anyQuads = anyQuads || fe.active;
+        captures = std::ranges::any_of(fe.plan.passes, [](const wb::detail::EffectPass& e) {
           return e.kind == wb::detail::EffectPass::Kind::Capture;
         });
-        if (target->sceneTexture && captures) {
-          // The scene image over the whole target, in window pixels.
-          pass.sceneVertex = extraVertices_.size();
-          const float w = static_cast<float>(target->width), h = static_cast<float>(target->height);
-          for (const Vec2 c : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}})
-            extraVertices_.push_back({{c.x * w, c.y * h}, c, 0xffffffffu});
-        }
       }
     }
+    if (own || (target->sceneTexture && captures)) {
+      // A host's scene image covers the whole target; the renderer's own has the window's size,
+      // which a swapchain may not have yet.
+      pass.scene = own ? own->texture : target->sceneTexture;
+      pass.ownScene = own != nullptr;
+      pass.sceneVertex = extraVertices_.size();
+      anyQuads = true;
+      const float w = static_cast<float>(own ? own->width : target->width);
+      const float h = static_cast<float>(own ? own->height : target->height);
+      for (const Vec2 c : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}})
+        extraVertices_.push_back({{c.x * w, c.y * h}, c, 0xffffffffu});
+    }
     passes_.push_back(pass);
-  }
-  // The extra quads only when an effect pass or composite may draw them.
-  if (!anyEffects) extraVertices_.clear();
+  };
+  // In the order they are recorded in, which the pooled textures are planned for: a texture that
+  // one pass gives back may be the next one's.
+  const auto isWorldScreen = [&](const FrameOutput& f) { return scenes && scenes->isWorldScreen(f.window); };
+  if (scenes)
+    for (const FrameOutput& frame : frames)
+      if (isWorldScreen(frame)) addPass(frame);
+  const std::size_t worldPasses = passes_.size();
+  for (const FrameOutput& frame : frames)
+    if (!isWorldScreen(frame)) addPass(frame);
+  // The extra quads only when an effect pass, a composite or a scene may draw them.
+  if (!anyQuads) extraVertices_.clear();
   extraVertexBase_ = vertexCount;
   extraIndexBase_ = indexCount;
   vertexCount += extraVertices_.size();
-  if (anyEffects) indexCount += 6;
+  if (anyQuads) indexCount += 6;
   if (vertexCount > INT32_MAX) {  // SDL_DrawGPUIndexedPrimitives takes a signed vertex offset
     SDL_SetError("wb::sdl3: too many vertices in one frame");
-    clearOnly(cmd, frames, targetOf);
+    clearOnly(cmd, frames, targetOf, scenes);
     return;
   }
 
@@ -546,12 +576,12 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
   if (size > 0) {
     if (!reserveTransfer(size) || (vertexBytes && !reserve(vertices_, SDL_GPU_BUFFERUSAGE_VERTEX, vertexBytes)) ||
         (indexBytes && !reserve(indices_, SDL_GPU_BUFFERUSAGE_INDEX, indexBytes))) {
-      clearOnly(cmd, frames, targetOf);  // no geometry; the uploads stay queued
+      clearOnly(cmd, frames, targetOf, scenes);  // no geometry; the uploads stay queued
       return;
     }
     auto* mapped = static_cast<std::byte*>(SDL_MapGPUTransferBuffer(device_, transfer_, true));
     if (!mapped) {
-      clearOnly(cmd, frames, targetOf);
+      clearOnly(cmd, frames, targetOf, scenes);
       return;
     }
     for (std::size_t i = 0; i < pending.size(); ++i)
@@ -564,7 +594,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
       std::memcpy(mapped + indexOffset + p.firstIndex * sizeof(std::uint32_t), p.list->indices.data(),
                   p.list->indices.size() * sizeof(std::uint32_t));
     }
-    if (anyEffects) {
+    if (anyQuads) {
       std::memcpy(mapped + vertexOffset + extraVertexBase_ * sizeof(Vertex), extraVertices_.data(),
                   extraVertices_.size() * sizeof(Vertex));
       const std::uint32_t quadIndices[6]{0, 1, 2, 2, 1, 3};
@@ -575,7 +605,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     // 3. One copy pass: texture uploads (cycling full replacements), then the buffers (cycled).
     SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(cmd);
     if (!copy) {
-      clearOnly(cmd, frames, targetOf);
+      clearOnly(cmd, frames, targetOf, scenes);
       return;
     }
     for (std::size_t i = 0; i < pending.size(); ++i) {
@@ -586,7 +616,10 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
       src.pixels_per_row = static_cast<Uint32>(u.w);
       src.rows_per_layer = static_cast<Uint32>(u.h);
       SDL_GPUTextureRegion dst{};
-      dst.texture = textureFor(u.id);
+      if (const auto it = textures_.find(u.id); it != textures_.end()) {
+        dst.texture = it->second.gpu;
+        it->second.uploaded = true;
+      }
       dst.x = static_cast<Uint32>(u.x);
       dst.y = static_cast<Uint32>(u.y);
       dst.w = static_cast<Uint32>(u.w);
@@ -616,36 +649,63 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     uploads_.clear();
   }
 
-  // 4. Per targeted frame: its offscreen effect passes, then one render pass into its target.
-  for (std::size_t k = 0; k < passes_.size(); ++k) {
-    const Pass& p = passes_[k];
-    FrameEffects& fe = effects_[k];
-    if (fe.active) {
-      assignDraws(fe, p);
-      recordEffects(cmd, p, fe);
-    }
-    const RenderTarget& t = *p.target;
-    SDL_GPUColorTargetInfo color{};
-    color.texture = t.texture;
-    color.clear_color = t.clearColor;
-    color.load_op = t.clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
-    color.store_op = SDL_GPU_STOREOP_STORE;
-    SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &color, 1, nullptr);
-    if (!rp) continue;
-    if (!p.draws.empty()) {
-      const SDL_GPUViewport viewport{0, 0, static_cast<float>(t.width), static_cast<float>(t.height), 0, 1};
-      SDL_SetGPUViewport(rp, &viewport);
-      const SDL_GPUBufferBinding vb{vertices_.buffer, 0};
-      SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
-      const SDL_GPUBufferBinding ib{indices_.buffer, 0};
-      SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-      const PassContext ctx{p.pipelines, isSrgbFormat(t.format) ? OutputMode::Linear : OutputMode::Encoded, 1.f,
-                            0, 0, toInt(t.width), toInt(t.height)};
-      drawRange(rp, cmd, ctx, p, fe, 0, static_cast<std::uint32_t>(p.draws.size()), 0);
-    }
-    SDL_EndGPURenderPass(rp);
-  }
+  // 4. The world screens, the scenes that show them, then the windows over their scenes.
+  for (std::size_t k = 0; k < worldPasses; ++k)
+    if (recordPass(cmd, k))
+      scenes->worldScreenDrawn(passes_[k].window, !effects_[k].active || !effects_[k].failed);
+  for (std::size_t k = worldPasses; k < passes_.size(); ++k)
+    if (passes_[k].ownScene) scenes->recordScene(cmd, passes_[k].window);
+  for (std::size_t k = worldPasses; k < passes_.size(); ++k) recordPass(cmd, k);
   evict();
+}
+
+bool GpuCore::recordPass(SDL_GPUCommandBuffer* cmd, std::size_t k) {
+  const Pass& p = passes_[k];
+  FrameEffects& fe = effects_[k];
+  if (fe.active) {
+    assignDraws(fe, p);
+    recordEffects(cmd, p, fe);
+  }
+  const RenderTarget& t = *p.target;
+  SDL_GPUColorTargetInfo color{};
+  color.texture = t.texture;
+  color.clear_color = t.clearColor;
+  color.load_op = t.clear ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+  color.store_op = SDL_GPU_STOREOP_STORE;
+  SDL_GPURenderPass* rp = SDL_BeginGPURenderPass(cmd, &color, 1, nullptr);
+  if (!rp) return false;
+  if (!p.draws.empty() || p.ownScene) {
+    const SDL_GPUViewport viewport{0, 0, static_cast<float>(t.width), static_cast<float>(t.height), 0, 1};
+    SDL_SetGPUViewport(rp, &viewport);
+    const SDL_GPUBufferBinding vb{vertices_.buffer, 0};
+    SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
+    const SDL_GPUBufferBinding ib{indices_.buffer, 0};
+    SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+    const PassContext ctx{p.pipelines, isSrgbFormat(t.format) ? OutputMode::Linear : OutputMode::Encoded, 1.f,
+                          0, 0, toInt(t.width), toInt(t.height)};
+    if (p.ownScene) drawScene(rp, cmd, p, p.pipelines->ui, {0, 0, ctx.w, ctx.h}, ctx.output);
+    drawRange(rp, cmd, ctx, p, fe, 0, static_cast<std::uint32_t>(p.draws.size()), 0);
+  }
+  SDL_EndGPURenderPass(rp);
+  return true;
+}
+
+void GpuCore::drawScene(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const Pass& p, SDL_GPUGraphicsPipeline* ui,
+                        const IRect& view, OutputMode output) {
+  SDL_BindGPUGraphicsPipeline(rp, ui);
+  const wb::detail::VertexUniforms vu{.viewport = {static_cast<float>(view.w), static_cast<float>(view.h),
+                                                   static_cast<float>(view.x), static_cast<float>(view.y)}};
+  SDL_PushGPUVertexUniformData(cmd, 0, &vu, sizeof vu);
+  // Texel for pixel: the nearest sampler is exact, also where the rasterizer's uv is not quite.
+  const SDL_GPUTextureSamplerBinding binding{p.scene, p.ownScene ? nearestSampler_ : sampler_};
+  SDL_BindGPUFragmentSamplers(rp, 0, &binding, 1);
+  FragmentUniforms u{};
+  u.mode = static_cast<std::int32_t>(FragMode::TextureRGBA);
+  u.output = static_cast<std::int32_t>(output);
+  u.params[2] = 1.f;
+  SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
+  SDL_DrawGPUIndexedPrimitives(rp, 6, 1, static_cast<Uint32>(extraIndexBase_),
+                               static_cast<Sint32>(extraVertexBase_ + p.sceneVertex), 0);
 }
 
 }  // namespace wb::sdl3::detail

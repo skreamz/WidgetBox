@@ -484,7 +484,6 @@ Member expanding (variable) of class wb::TreeView is not documented.
 Member extent (variable) of struct wb::vulkan::DrawTarget is not documented.
 Member extent (variable) of struct wb::vulkan::ImageTarget is not documented.
 Member extent (variable) of struct wb::vulkan::SceneImage is not documented.
-Member extent() const (function) of class wb::vulkan::Presenter is not documented.
 Member face (variable) of struct wb::text::ShapedGlyph is not documented.
 Member fade(float from, float to) (function) of class wb::AnimationBuilder is not documented.
 Member fadeFar (variable) of struct wb::WorldAnchor is not documented.
@@ -1536,7 +1535,6 @@ Member texture (variable) of struct wb::NineSliceDraw is not documented.
 Member texture (variable) of struct wb::ResolvedImage is not documented.
 Member texture (variable) of struct wb::TextureRef is not documented.
 Member texture (variable) of struct wb::sdl3::RenderTarget is not documented.
-Member texture() const (function) of class wb::Image is not documented.
 Member texture() const (function) of class wb::ImageAsset is not documented.
 Member textureCount() const (function) of class wb::sdl3::Renderer is not documented.
 Member textureSize (variable) of struct wb::NineSlice is not documented.

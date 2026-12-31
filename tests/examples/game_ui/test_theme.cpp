@@ -142,8 +142,8 @@ TEST_CASE("the coin and panel images have the sizes the theme expects") {
 }
 
 TEST_CASE("a GameUi given a watched theme path reloads the theme when the file changes") {
-    // The desktop hosts' setup (host/main.cpp setTheme): a path and watch on. The file is served
-    // from memory here, so the test can edit it.
+    // A theme path of GameUi's own, watched. The file is served from memory here, so the test can
+    // edit it.
     const auto text = wb::readFileBytes(kThemePath);
     REQUIRE(text);
     auto files = std::make_shared<std::map<std::string, std::string>>();

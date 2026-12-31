@@ -258,7 +258,7 @@ float Switch::slideProgress() const {
     const Style& thumb = partStyle(1);
     const float duration = thumb.transitionSeconds;
     if (!(duration > 0.f)) return 1.f;
-    const double t = (ctx->time() - slideStart_) / static_cast<double>(duration);
+    const double t = (beginTime() - slideStart_) / static_cast<double>(duration);
     if (!(t < 1.0)) return 1.f;
     return std::clamp(thumb.transitionEase(static_cast<float>(std::max(t, 0.0))), 0.f, 1.f);
 }
@@ -274,11 +274,17 @@ void Switch::flip(bool on) {
     slideFrom_ = thumbAt();
     Context* ctx = context();
     sliding_ = ctx != nullptr;
-    if (ctx) slideStart_ = ctx->time();
-    setCheckedState(on);
-    invalidatePaint();
+    if (ctx) slideStart_ = beginTime();
+    if (!ctx || drawn()) {
+        setCheckedState(on);
+        invalidatePaint();
+    } else {
+        setStateFlagUndrawn(WidgetState::Checked, on);
+    }
     if (sliding_) startTicking();
 }
+
+bool Switch::ticksWhenHidden() const { return hasTickHandler(); }
 
 bool Switch::tick(float dt) {
     const bool handler = Widget::tick(dt);

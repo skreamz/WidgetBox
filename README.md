@@ -67,7 +67,7 @@ int main() try {
 }
 ```
 
-`WIDGETBOX_APP_HEADLESS=1` runs the window and the loop with no GPU renderer (nothing is presented), which is enough to check that an app starts.
+`WIDGETBOX_APP_HEADLESS=1` runs the App and its loop with no GPU renderer (on the desktop no window appears, and no display is needed), which is enough to check that an app starts.
 
 ```cmake
 target_link_libraries(app PRIVATE widgetbox::sdl3)
@@ -518,7 +518,7 @@ Panel.glass { backdrop-blur: 12 alpha(black, 20%); radius: 14 }
 Button:hover { glow: $primary 10; shine: alpha(white, 60%) 30 24 0.8 }
 ```
 
-The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
+The `widgetbox_effects_gallery` example shows every effect, a backdrop over a moving pattern and a custom shader through `wb::App`, on SDL's renderer or with `--vulkan` on `wb::vulkan`. Its smoke tests (`example_effects_gallery_smoke`, headless, and `example_effects_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a pixel of a glow's halo on the device.
 
 ### Full skinning
 
@@ -549,7 +549,7 @@ ctx.setTextureResolver([&](std::string_view name) -> std::optional<wb::TextureRe
 play.setSkin("", wb::WidgetState::Hovered, wb::PartSkin{.skinTint = wb::Color{255, 220, 120, 255}});
 ```
 
-The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, or with `--vulkan` on `wb::vulkan`'s `Presenter`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
+The `widgetbox_skin_gallery` example skins every game-facing widget from `examples/skin_gallery/skins.wbtheme` (pixel art generated at startup and named through a resolver, an 8-frame flame flipbook, an SVG badge at the window's scale, a code skin) through `wb::App`, on SDL's renderer or with `--vulkan` on `wb::vulkan`. Its smoke tests (`example_skin_gallery_smoke`, headless, and `example_skin_gallery_vulkan_smoke`, label `gpu`) run 120 frames. The Android smoke apps read back a skinned checkbox's tick mark on the device.
 
 ### Game navigation and input
 
@@ -593,7 +593,7 @@ The World tab of the `widgetbox_hud_demo` example shows it all: six targets unde
 `widgetbox_game_ui` puts animation, effects, skinning, game input and the HUD together (`examples/game_ui`), and adds the two pieces a game needed that the library lacked. The [game UI guide](docs/guides/game-ui.md) explains the choices.
 
 - **The example**: a main menu, a lobby table, settings with scale presets, a loading screen, an in-game HUD over a 3D scene (name plates, edge indicator, minimap, compass, damage numbers, bars, chat, prompts and touch controls), an inventory with drag and drop, and a pause menu whose card floats over the blurred scene. A terminal in the world is a `WorldScreen` rendered to a texture and clicked through a camera ray. The look is one theme file, `examples/game_ui/assets/game_ui.wbtheme` (skins, animations, triggers and effects). On the desktop it reloads when saved: the file that reloads is the one the app loaded, the working directory's `game_ui.wbtheme` if there is one, else the copy beside the executable, which a build refreshes from the source tree's file (the guide's section 7).
-- **Run it**: `build/examples/widgetbox_game_ui` (SDL_GPU), `--vulkan` (the same game on `wb::vulkan`, in a build that has `widgetbox::vulkan`; otherwise it logs `game-ui no-vulkan` and exits with 77), `--tour` (a scripted walkthrough that logs `game-tour <step>`), `--exit` (stop when the tour ends), `--headless`. Its core links `widgetbox::core` alone; only `host/` touches SDL, SDL_GPU or Vulkan. It runs on Android (SDL_GPU and Vulkan) and iOS (SDL_GPU; Vulkan on iOS is compile-only), and CI plays the tour on the Android emulator and the iOS simulator.
+- **Run it**: `build/examples/widgetbox_game_ui` (SDL_GPU), `--vulkan` (the same game on `wb::vulkan`, in a build that has `widgetbox::app_vulkan`; otherwise it logs `game-ui no-vulkan` and exits with 77), `--tour` (a scripted walkthrough that logs `game-tour <step>`), `--exit` (stop when the tour ends), `--headless`. It runs on `wb::App`, which draws its scene under the UI. Its core links `widgetbox::core` alone; only `host/` touches SDL, SDL_GPU or Vulkan. It runs on Android (SDL_GPU and Vulkan) and iOS (SDL_GPU; Vulkan on iOS is compile-only), and CI plays the tour on the Android emulator and the iOS simulator.
 - **`wb::Crosshair`** (`<widgetbox/crosshair.hpp>`): a centred HUD crosshair with four shapes (`Cross`, `Dot`, `CrossDot`, `Circle`), a spread that eases open like a weapon's bloom, a hit marker, and an outline so it reads on any backdrop. It repaints without relayout and allocates nothing.
 - **`wb_add_app(... ASSETS <dir>)`**: the files under `<dir>` are reachable by relative path through `wb::sdl3::readFile` and `App::loadTheme` on every platform: copied next to the executable on the desktop, bundle resources on iOS, APK assets on Android (declared in Gradle's `wbApps`). See [WidgetBox on phones](docs/guides/mobile.md), section 2.
 
@@ -626,7 +626,7 @@ map.addGesture<wb::PinchRecognizer>().pinched.connect([&map, last](const wb::Pin
 - [Animation](docs/guides/animation.md): render transforms, tweens, animations as data and triggers in theme files.
 - [The Vulkan renderer](docs/guides/vulkan.md): a renderer for engines that own a Vulkan device.
 - [Custom drawing](docs/guides/custom-drawing.md): polygons, arcs, gradients and styled text in a widget of your own, with a gauge as the example.
-- [Windows](docs/guides/windows.md): fullscreen, size limits, vsync, a frame limit, keeping the screen on, phone orientation and the system's own file dialogs.
+- [Windows](docs/guides/windows.md): fullscreen, size limits, vsync, a frame limit, the loop of a game, keeping the screen on, phone orientation and the system's own file dialogs.
 - [Effects](docs/guides/effects.md): glow, blur, shine, dissolve and the layer cache.
 - [Skinning](docs/guides/skinning.md): nine-slices, flipbooks and a skin for every part.
 - [Game input and navigation](docs/guides/game-input.md): gamepads, input families, focus maps, screens, prompts, presets and touch controls.
@@ -760,6 +760,7 @@ The hello world and the game UI have icons and are packaged by the nightly store
 - **Embedded:** WidgetBox records into the engine's command buffers and render passes and never submits. Per frame: `ctx.render()` and `takeFrame()` on the UI thread; `prepare(frame, cmd, slot)` outside any render pass (texture uploads), then `draw(frame, window, cmd, target)` inside the engine's pass (a `VkRenderPass` subpass or dynamic rendering), on the render thread. Frames are immutable snapshots, so the UI and render threads can differ.
 - **Render to image and external images:** `renderToImage` draws a window into an image the engine owns (an in-world screen), and `registerExternal` shows an engine image in a widget.
 - **Standalone:** `Device` makes an instance and device, and a `Presenter` owns a swapchain, with the Android surface lifecycle (`surfaceLost`, `setSurface`, `Status::SurfaceLost`).
+- **`wb::App` on Vulkan:** the library `widgetbox::app_vulkan` (`<widgetbox/app_vulkan.hpp>`), built when the SDL3 and Vulkan backends both are. `AppOptions::renderer = wb::vulkan::appRenderer()` runs the App on this renderer, with SDL loading the Vulkan loader. Without a usable device the App's constructor throws `wb::vulkan::Unavailable`, and the app can start again on SDL's renderer.
 - **Device loss:** `setDeviceLost`, then `recreate` on a new device, with every texture re-created by `ctx.resume()`.
 - Targets in UNORM, sRGB and float formats (scRGB HDR with a paper-white scale). Pipelines are built only when a target is declared, never mid-frame, and a steady-state frame allocates nothing.
 
@@ -845,7 +846,7 @@ find_package(WidgetBox CONFIG REQUIRED COMPONENTS sdl3)
 target_link_libraries(app PRIVATE widgetbox::sdl3)
 ```
 
-- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built), `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font, and `Threads::Threads` when it was built with the LSP client) and `vulkan` (`widgetbox::vulkan`, which needs the consumer's Vulkan headers: the package finds `VulkanHeaders`, else FindVulkan's `Vulkan::Headers`, and fails the component without them; it never needs the loader). The editor kit (menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`. The optional code-editing module is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
+- Components: `core` (`widgetbox::core`), `text` (`widgetbox::text`), `sdl3` (`widgetbox::sdl3`, which links `text` when it was built), `code` (`widgetbox::code`, the optional code-editing module, which links `text` when it was built, for its embedded font, and `Threads::Threads` when it was built with the LSP client), `vulkan` (`widgetbox::vulkan`, which needs the consumer's Vulkan headers: the package finds `VulkanHeaders`, else FindVulkan's `Vulkan::Headers`, and fails the component without them; it never needs the loader) and `app_vulkan` (`widgetbox::app_vulkan`, `wb::App` on Vulkan, which links `sdl3` and `vulkan` and is installed when both are). The editor kit (menus, toolbars, dialogs, data views, docking, editing widgets and file dialogs) is in `widgetbox::core`. The optional code-editing module is the separate `widgetbox::code`. No `COMPONENTS` means every installed one. Requesting one that is not installed fails with `WidgetBox component '<name>' is not installed`. The targets and namespace are the same as with `add_subdirectory`.
 - WidgetBox libraries are always static, also with `BUILD_SHARED_LIBS` ON.
 - A fetched FreeType and HarfBuzz are installed as internal archives in `lib/widgetbox/` (`widgetbox::wb_freetype`, `widgetbox::wb_harfbuzz`), with no headers, so they never overwrite a system `libfreetype`. They are a full FreeType and HarfBuzz, so do not also link another FreeType or HarfBuzz into the same binary: build WidgetBox with `WIDGETBOX_USE_SYSTEM_DEPS` (or the target variables) instead. A fetched SDL3 is installed into the same prefix by SDL's own rules and found from there. With `WIDGETBOX_USE_SYSTEM_DEPS`, the package finds the system FreeType, HarfBuzz and SDL3 again. A system SDL3 is exported as the variant `SDL3::SDL3` resolved to when WidgetBox was built (`SDL3::SDL3-shared` when the system package has a shared library), so the consumer links that variant, and its SDL3 must provide it.
 - A component whose dependency is a plain target your project defined before `add_subdirectory(WidgetBox)` cannot be exported. It is not installed, and configure prints `WidgetBox: not installing <component>: <reason>`.

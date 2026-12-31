@@ -131,6 +131,7 @@ struct WindowDesc {
     /// Whether paintWindow fills the window with the theme background first. Empty means true
     /// for a window that got an OS window from PlatformBackend::createWindow, and false for any
     /// other. Resolved once, when the window is created; a later setPlatform does not change it.
+    /// A window whose renderer draws a scene under it (RendererBackend::hasScene) is not filled.
     std::optional<bool> clearBackground{};
     // Appended after clearBackground: designated initializers follow declaration order.
     WindowKind kind = WindowKind::Normal;
@@ -197,7 +198,8 @@ struct PlatformCapabilities {
 ///   layer's content into a texture of exactly DrawLayer::rect (window pixels). The GPU renderers
 ///   use R16G16B16A16 float layer textures holding premultiplied, sRGB-encoded colour, so a layer
 ///   composited 1:1 matches the plain drawing within 1 per channel (8-bit layers round stacked
-///   translucent content twice). A backdrop's capture starts transparent.
+///   translucent content twice). A backdrop's capture starts transparent, or opaque black under a
+///   scene the renderer draws itself (hasScene).
 ///
 /// R8 textures are coverage masks: the texel is coverage, sampled as (1, 1, 1, r). Glyph atlases
 /// are R8, but RGBA8 for colour glyphs. RGBA8 pixel data is straight alpha.
@@ -218,6 +220,11 @@ struct FrameOutput {
     Size pixelSize;  ///< window size * dpiScale (userScale does not apply)
     float scale;     ///< dpiScale * userScale: layout units to physical pixels
     const DrawList* drawList;
+    /// World screens only (WorldScreen; 0 for every other window): differs from the last frame's
+    /// when the screen must be drawn again, because its drawing changed (Window::contentHash) or
+    /// WorldScreen::invalidateRender asked for it. A renderer that keeps the screen's texture skips
+    /// a screen whose value is the one it drew last.
+    std::uint64_t contentHash = 0;
 };
 
 /// Turns draw lists into pixels. Never owned by the Context; the backend decides whether it owns
@@ -244,6 +251,10 @@ public:
     /// thread, between frames, while the renderer is usable) and returns the bytes freed. The
     /// next frame must render the same pixels. The default frees nothing.
     virtual std::size_t trimMemory() { return 0; }
+    /// Whether the renderer draws a picture of the app's under this window's UI (a game's scene).
+    /// Context::paintWindow asks, and then paints no window background (WindowDesc::clearBackground),
+    /// which would hide it. Called on the thread that paints. The default is false.
+    virtual bool hasScene(WindowId) const { return false; }
 };
 
 /// Haptic feedback, set with Context::setHaptics (a separate interface so a host that brings its own

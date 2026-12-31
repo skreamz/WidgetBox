@@ -33,12 +33,13 @@ class ChatPanel;
 enum class ScreenId { MainMenu, Lobby, Settings, Loading, Hud, Pause, Inventory };
 
 struct GameUiOptions {
-    // The .wbtheme's source, parsed once (the phones: an APK asset or a bundle resource is not
-    // watched), reporting through themeFile.onDiagnostics. Empty, with no themePath, keeps the
-    // default theme (the tests that do not look at styling).
+    // The theme, for a Context without wb::App: the tests' here, and a game with its own engine. The
+    // program has an App and calls App::loadTheme instead, so it leaves all three empty, which keeps
+    // the Context's theme.
+    // themeText is the .wbtheme's source, parsed once, reporting through themeFile.onDiagnostics.
     std::string_view themeText{};
     // Instead of themeText: the .wbtheme file a ThemeFile loads with themeFile's options. With
-    // themeFile.watch (the desktop hosts) saving that file reloads the theme.
+    // themeFile.watch saving that file reloads the theme.
     std::string themePath{};
     wb::ThemeFileOptions themeFile{};
     bool tour = false;
@@ -50,7 +51,7 @@ enum class Action { Fire, Use, Chat, Inventory, Pause };
 inline constexpr std::array<Action, 5> kActions{Action::Fire, Action::Use, Action::Chat, Action::Inventory,
                                                 Action::Pause};
 
-// Which pointer a ray event comes from: the mouse, or a finger by the host's id for it.
+// Which pointer a ray event comes from: the mouse, or a finger by the platform's id for it.
 struct TerminalPointer {
     bool finger = false;
     std::uint64_t id = 0;
@@ -101,13 +102,13 @@ public:
     // The game reads input only while the HUD is the top screen, the chat is closed and the
     // terminal is not focused.
     bool gameInputActive() const;
-    // The terminal's window while the HUD exists (the host renders it onto the terminal quad).
+    // The terminal's window while the HUD exists (the program draws it on the terminal quad).
     wb::Window* terminalWindow();
-    // The host's ray input on the terminal: `uv` where the ray meets it (nullopt: a miss),
+    // The program's ray input on the terminal: `uv` where the ray meets it (nullopt: a miss),
     // whether the primary button (or `pointer`'s finger) went down or up with this event, or
     // neither (a motion). A press on the terminal focuses it. The terminal holds one press at a
-    // time, by the pointer that made it. True when the terminal took the event (the host does not
-    // pass it on to the main window): a press whose ray hits, and that press's motion and release
+    // time, by the pointer that made it. True when the terminal took the event (the program does
+    // not pass it on to the main window): a press whose ray hits, and that press's motion and release
     // (wherever they are). Everything else is the main window's: a press that misses, the
     // release and motion of a press the terminal did not take (a held fire button, the touch
     // stick), and any other pointer's event while the terminal holds a press. The mouse's motion
@@ -148,7 +149,7 @@ public:
     const UiSettings& settings() const { return uiSettings_; }
     GameWorld& world() { return world_; }
     const GameTextures& textures() const { return textures_; }
-    // The theme's last parse diagnostics (empty without a theme), for the host to log.
+    // The theme's last parse diagnostics (empty without a theme), for the program to log.
     std::span<const wb::ThemeDiagnostic> themeDiagnostics() const;
 
     static constexpr float kLoadingSeconds = 1.f;

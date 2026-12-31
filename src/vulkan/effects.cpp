@@ -70,6 +70,7 @@ struct DrawContext {
   VkPipeline ui = VK_NULL_HANDLE, layer = VK_NULL_HANDLE;
   const Target* target = nullptr;  // custom shaders' pipelines: the target's, or offscreen when null
   int x = 0, y = 0, w = 0, h = 0;
+  VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;  // the attachment's
   const Reservation* uniforms = nullptr;
   VkDeviceSize stride = 0;
   std::uint32_t vertexRecord = 0;     // the record holding the pass's VertexUniforms
@@ -97,6 +98,10 @@ int RendererState::acquireLayerImage(int w, int h) {
     return static_cast<int>(i);
   }
   // A pool miss: growth, counted. Outside any pass (prepare).
+  if (injectedImageFailures > 0) {
+    --injectedImageFailures;
+    return -1;
+  }
   PoolImage p;
   p.w = w;
   p.h = h;
@@ -141,6 +146,12 @@ void RendererState::destroyPoolImage(PoolImage& image) {
   image = {};
 }
 
+void RendererState::retireImage(PoolImage& image) {
+  if (lastSlot < slots.size()) slots[lastSlot].poolReleases.push_back(image);
+  else destroyPoolImage(image);
+  image = {};
+}
+
 void RendererState::invalidateLayerCache() {
   for (auto& [key, entry] : layerCache) entry.state = {};
 }
@@ -166,14 +177,7 @@ std::size_t RendererState::trimEffects() {
   for (PoolImage& image : layerPool) {
     if (!image.texture.image || image.inUse) continue;
     bytes += static_cast<std::size_t>(image.w) * static_cast<std::size_t>(image.h) * kLayerTexelBytes;
-    // A frame in flight may still sample it: the slot recorded with last retires after every
-    // earlier use (the slot promise, one queue in recording order).
-    if (lastSlot < slots.size()) {
-      slots[lastSlot].poolReleases.push_back(image);
-      image = {};
-    } else {
-      destroyPoolImage(image);
-    }
+    retireImage(image);  // a frame in flight may still sample it
     --stats.layerTexturesLive;
   }
   // The prepared frames' effects name released images: no later draw composites from them.
@@ -195,6 +199,12 @@ VkDescriptorSet RendererState::compositeSet(Slot& slot, const std::array<VkImage
     e.layerSets.push_back(ref);
   }
   const VkDescriptorSet set = e.layerSets[e.layerSetsUsed++].set;
+  writeLayerSet(set, views, layouts);
+  return set;
+}
+
+void RendererState::writeLayerSet(VkDescriptorSet set, const std::array<VkImageView, 3>& views,
+                                  const std::array<VkImageLayout, 3>& layouts) const {
   const VkDescriptorImageInfo images[3]{{sampler, views[0], layouts[0]},
                                         {sampler, views[1], layouts[1]},
                                         {sampler, views[2], layouts[2]}};
@@ -206,7 +216,26 @@ VkDescriptorSet RendererState::compositeSet(Slot& slot, const std::array<VkImage
   write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   write.pImageInfo = images;
   dfn.vkUpdateDescriptorSets(device(), 1, &write, 0, nullptr);
-  return set;
+}
+
+wb::detail::LayerUniforms opaqueUniforms(VkExtent2D extent, wb::detail::OutputMode output, float whiteScale) {
+  const float w = static_cast<float>(extent.width), h = static_cast<float>(extent.height);
+  wb::detail::LayerUniforms u{};
+  u.rect[2] = u.frame[2] = w;
+  u.rect[3] = u.frame[3] = h;
+  u.mode = static_cast<std::int32_t>(wb::detail::LayerMode::Layer);  // texel for texel
+  u.output = static_cast<std::int32_t>(output);
+  u.colorKind = -1;
+  u.params2[0] = whiteScale;
+  u.params3[0] = 1.f;
+  // Under the layer goes a drop shadow of opaque black: (rgb, a) + (1 - a) (0, 0, 0, 1) = (rgb, 1),
+  // before the output conversion, which divides by alpha. Its shape is the white texture, one texel
+  // that covers everything. The offset, less than the half texel from a pixel's centre to its
+  // edge, has it sampled with the clamping sampler: without one it is fetched, by pixel.
+  u.spreadKind = static_cast<std::int32_t>(SpreadKind::DropShadow);
+  u.spreadColor[3] = 1.f;
+  u.params2[2] = u.params2[3] = 0.25f;
+  return u;
 }
 
 std::pair<VkImageView, VkImageLayout> RendererState::sampledView(TextureId id) const {
@@ -296,6 +325,7 @@ void planWindow(RendererState& s, WindowEffects& fx, const DrawList& list,
   fx.images.assign(n, {-1, -1, -1});
   fx.flags.assign(n, 0);
   fx.compositeCmd.assign(n, UINT32_MAX);
+  fx.failed = false;
   wb::detail::planDraws(list, fx.width, fx.height, OutputMode::Encoded, 1.f, formatOf, fx.draws, true);
 
   for (std::size_t ci = 0; ci < list.commands.size(); ++ci) {
@@ -357,7 +387,10 @@ void planWindow(RendererState& s, WindowEffects& fx, const DrawList& list,
         }
         break;
     }
-    if (!ok) degrade(fx, i);
+    if (!ok) {
+      degrade(fx, i);
+      fx.failed = true;
+    }
   }
 
   // Each layer's planned draws, then each subtree's (contiguous by the ordering contract).
@@ -425,8 +458,10 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
     const int x1 = std::min(d.scissor.x + d.scissor.w, ctx.x + ctx.w);
     const int y1 = std::min(d.scissor.y + d.scissor.h, ctx.y + ctx.h);
     if (x1 <= x0 || y1 <= y0) continue;
-    const VkRect2D scissor{{x0 - ctx.x, y0 - ctx.y},
-                           {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}};
+    const VkRect2D scissor =
+        turnedRect({{x0 - ctx.x, y0 - ctx.y},
+                    {static_cast<std::uint32_t>(x1 - x0), static_cast<std::uint32_t>(y1 - y0)}},
+                   {static_cast<std::uint32_t>(ctx.w), static_cast<std::uint32_t>(ctx.h)}, ctx.transform);
     const std::uint32_t fragmentOffset = record(ctx.firstDrawRecord + k);
 
     if (composite) {
@@ -504,10 +539,11 @@ void drawRange(RendererState& s, Slot& slot, VkCommandBuffer cmd, const DrawCont
 // Stages `list`'s geometry and the passes' uniforms in `slot`'s rings and records every pass of
 // fx.plan in order. Degrades every layer when the rings cannot hold them.
 void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffects& fx, const DrawList& list,
-                  const SceneImage* scene) {
+                  const UnderImage* under) {
   const std::size_t n = list.layers.size();
   const auto degradeAll = [&] {
     for (std::size_t i = 0; i < n; ++i) degrade(fx, i);
+    fx.failed = true;
   };
   if (fx.plan.passes.empty()) return;
   // Every descriptor set the passes may use, up front: a composite is drawn in its parent's pass
@@ -515,7 +551,7 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   std::size_t composites = 0, captures = 0;
   for (const PlannedDraw& d : fx.draws) composites += isComposite(d) ? 1 : 0;
   for (const EffectPass& pass : fx.plan.passes) captures += pass.kind == EffectPass::Kind::Capture ? 1 : 0;
-  if (!s.reserveEffectSets(slot, composites * (1 + captures), scene ? captures : 0)) {
+  if (!s.reserveEffectSets(slot, composites * (1 + captures), under && !under->set ? captures : 0)) {
     degradeAll();
     return;
   }
@@ -525,8 +561,9 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   const std::size_t quadBase = list.vertices.size();
   const VkDeviceSize vertexBytes = (list.vertices.size() + 8) * sizeof(Vertex);
   const VkDeviceSize indexBytes = (list.indices.size() + 6) * sizeof(std::uint32_t);
-  // Uniform records: [0] the unit viewport, [1] the scene draw's FragmentUniforms, then one per
-  // pass (its VertexUniforms, or a blur's BlurUniforms), then one per planned draw.
+  // Uniform records: [0] the unit viewport, [1] the scene draw's FragmentUniforms (LayerUniforms for
+  // the Presenter's own scene), then one per pass (its VertexUniforms, or a blur's BlurUniforms),
+  // then one per planned draw.
   const auto passCount = static_cast<std::uint32_t>(fx.plan.passes.size());
   const auto records = static_cast<VkDeviceSize>(2 + passCount + fx.draws.size());
   const VkDeviceSize stride = alignUp(kFragmentUniformRange, s.uniformAlign);
@@ -542,8 +579,8 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
   slot.used = true;  // a later prepare with this slot begins its next use
 
   std::memcpy(v.buffer.mapped + v.offset, list.vertices.data(), list.vertices.size() * sizeof(Vertex));
-  const float sw = scene ? static_cast<float>(scene->extent.width) : 0.f;
-  const float sh = scene ? static_cast<float>(scene->extent.height) : 0.f;
+  const float sw = under ? static_cast<float>(under->extent.width) : 0.f;
+  const float sh = under ? static_cast<float>(under->extent.height) : 0.f;
   const Vertex quads[8]{{{0, 0}, {0, 0}, 0xffffffffu},  {{1, 0}, {1, 0}, 0xffffffffu},
                         {{0, 1}, {0, 1}, 0xffffffffu},  {{1, 1}, {1, 1}, 0xffffffffu},
                         {{0, 0}, {0, 0}, 0xffffffffu},  {{sw, 0}, {1, 0}, 0xffffffffu},
@@ -555,21 +592,27 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
               sizeof quadIndices);
 
   std::byte* const base = u.buffer.mapped + u.offset;
-  const float unit[4]{1, 1, 0, 0};
-  std::memcpy(base, unit, sizeof unit);
+  const wb::detail::VertexUniforms unit{.viewport = {1, 1, 0, 0}};
+  std::memcpy(base, &unit, sizeof unit);
   wb::detail::FragmentUniforms sceneUniforms{};
   sceneUniforms.mode = static_cast<std::int32_t>(FragMode::TextureRGBA);
   sceneUniforms.output = static_cast<std::int32_t>(OutputMode::Encoded);
   sceneUniforms.params[2] = 1.f;
-  std::memcpy(base + stride, &sceneUniforms, sizeof sceneUniforms);
+  if (under && under->set) {
+    const wb::detail::LayerUniforms opaque = opaqueUniforms(under->extent, OutputMode::Encoded, 1.f);
+    std::memcpy(base + stride, &opaque, sizeof opaque);
+  } else {
+    std::memcpy(base + stride, &sceneUniforms, sizeof sceneUniforms);
+  }
   using Kind = EffectPass::Kind;
   for (std::uint32_t p = 0; p < passCount; ++p) {
     const EffectPass& pass = fx.plan.passes[p];
     std::byte* rec = base + stride * (2 + p);
     if (pass.kind == Kind::LayerContent || pass.kind == Kind::Capture) {
-      const float vu[4]{static_cast<float>(pass.target.w), static_cast<float>(pass.target.h),
-                        static_cast<float>(pass.target.x), static_cast<float>(pass.target.y)};
-      std::memcpy(rec, vu, sizeof vu);
+      const wb::detail::VertexUniforms vu{
+          .viewport = {static_cast<float>(pass.target.w), static_cast<float>(pass.target.h),
+                       static_cast<float>(pass.target.x), static_cast<float>(pass.target.y)}};
+      std::memcpy(rec, &vu, sizeof vu);
     } else {
       wb::detail::BlurUniforms bu;
       wb::detail::blurUniforms(pass, bu);
@@ -694,18 +737,18 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
           continue;
         }
         begin(dst, t);
-        if (scene) {
+        if (under) {
           // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
-          const VkDescriptorSet set = s.sceneSet(slot, scene->view);
+          const VkDescriptorSet set = under->set ? under->set : s.sceneSet(slot, under->view);
           if (set) {
-            f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.offscreenUi);
+            const VkPipelineLayout layout = under->set ? s.layerPipelineLayout : s.pipelineLayout;
+            f.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, under->set ? s.offscreenLayer : s.offscreenUi);
             const std::uint32_t vertexOffset = record(2 + p);
-            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 1, 1,
-                                      &u.vertexSet.set, 1, &vertexOffset);
+            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &u.vertexSet.set, 1,
+                                      &vertexOffset);
             const VkDescriptorSet sets[2]{set, u.fragmentSet.set};
             const std::uint32_t fragmentOffset = record(1);
-            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.pipelineLayout, 2, 2, sets, 1,
-                                      &fragmentOffset);
+            f.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 2, sets, 1, &fragmentOffset);
             f.vkCmdDrawIndexed(cmd, 6, 1, quadIndex, static_cast<std::int32_t>(quadBase + 4), 0);
             ++s.stats.drawCalls;
           }
@@ -728,45 +771,48 @@ void recordWindow(RendererState& s, Slot& slot, VkCommandBuffer cmd, WindowEffec
 
 namespace wb::vulkan {
 
-void Renderer::Impl::prepareEffects(const detail::FrameData& data, VkCommandBuffer cmd, std::uint32_t slotIndex,
-                                    const PrepareInfo& info) {
+void Renderer::Impl::beginEffects(const detail::FrameData& data, std::uint32_t slotIndex) {
   detail::RendererState& s = state;
-  detail::Slot& slot = s.slots[slotIndex];
-  detail::SlotEffects& se = slot.effects;
+  detail::SlotEffects& se = s.slots[slotIndex].effects;
   ++s.effectFrame;
   se.frameNumber = data.number;
   se.prepareSerial = s.effectFrame;
   se.windowCount = 0;
-  for (const detail::WindowSnapshot& w : data.captured()) {
-    const DrawList& list = w.list;
-    if (list.layers.empty() || !detail::indicesInRange(list)) continue;
-    // Planned at the window's pixel size (the size the host draws it at, normally).
-    const int width = static_cast<int>(std::lround(std::clamp(w.pixelSize.w, 0.f, 65536.f)));
-    const int height = static_cast<int>(std::lround(std::clamp(w.pixelSize.h, 0.f, 65536.f)));
-    if (width <= 0 || height <= 0) continue;
-    if (se.windows.size() <= se.windowCount) se.windows.emplace_back();  // growth
-    detail::WindowEffects& fx = se.windows[se.windowCount++];
-    fx.window = w.window;
-    fx.width = width;
-    fx.height = height;
-    detail::planWindow(s, fx, list, formatOf);
-    // What the composites sample (the layer image, its spread result and the blurred backdrop),
-    // known before any pass is recorded: sub-layer composites and captures' replays use it.
-    for (std::size_t i = 0; i < list.layers.size(); ++i) {
-      const DrawLayer& l = list.layers[i];
-      fx.images[i][0] = detail::slotRef(fx, list, i, wb::detail::kSlotLayer);
-      fx.images[i][1] = l.fx.spread == 0xff ? -1 : detail::slotRef(fx, list, i, detail::spreadResultSlot(l));
-      fx.images[i][2] = fx.slots[i][wb::detail::kSlotBackdrop];
-    }
-    const SceneImage* scene = nullptr;
-    for (const SceneImage& si : info.scenes) {
-      if (si.window == w.window && si.view != VK_NULL_HANDLE && si.extent.width > 0 && si.extent.height > 0) {
-        scene = &si;
-        break;
-      }
-    }
-    detail::recordWindow(s, slot, cmd, fx, list, scene);
+}
+
+bool Renderer::Impl::prepareWindowEffects(const detail::WindowSnapshot& w, VkCommandBuffer cmd,
+                                          std::uint32_t slotIndex, const detail::UnderImage* under) {
+  detail::RendererState& s = state;
+  detail::Slot& slot = s.slots[slotIndex];
+  detail::SlotEffects& se = slot.effects;
+  const DrawList& list = w.list;
+  if (list.layers.empty() || !detail::indicesInRange(list)) return true;
+  // Planned at the window's pixel size (the size the host draws it at, normally).
+  const int width = static_cast<int>(std::lround(std::clamp(w.pixelSize.w, 0.f, 65536.f)));
+  const int height = static_cast<int>(std::lround(std::clamp(w.pixelSize.h, 0.f, 65536.f)));
+  if (width <= 0 || height <= 0) return true;
+  if (se.windows.size() <= se.windowCount) se.windows.emplace_back();  // growth
+  detail::WindowEffects& fx = se.windows[se.windowCount++];
+  fx.window = w.window;
+  fx.width = width;
+  fx.height = height;
+  detail::planWindow(s, fx, list, formatOf);
+  // What the composites sample (the layer image, its spread result and the blurred backdrop),
+  // known before any pass is recorded: sub-layer composites and captures' replays use it.
+  for (std::size_t i = 0; i < list.layers.size(); ++i) {
+    const DrawLayer& l = list.layers[i];
+    fx.images[i][0] = detail::slotRef(fx, list, i, wb::detail::kSlotLayer);
+    fx.images[i][1] = l.fx.spread == 0xff ? -1 : detail::slotRef(fx, list, i, detail::spreadResultSlot(l));
+    fx.images[i][2] = fx.slots[i][wb::detail::kSlotBackdrop];
   }
+  detail::recordWindow(s, slot, cmd, fx, list, under);
+  return !fx.failed;
+}
+
+void Renderer::Impl::endEffects(std::uint32_t slotIndex) {
+  detail::RendererState& s = state;
+  detail::Slot& slot = s.slots[slotIndex];
+  detail::SlotEffects& se = slot.effects;
   // Scratch goes back to the pool once every window is recorded (their composites run in the
   // draws that follow, so no later pass of this prepare may reuse it). A later prepare reuses it
   // after these commands in submission order.
@@ -827,8 +873,7 @@ void Renderer::Impl::recordEffectDraws(VkCommandBuffer cmd, const detail::Target
   if (staged.empty) return;
   detail::RendererState& s = state;
   const detail::DeviceFns& f = s.dfn;
-  const VkViewport vp{0.0f, static_cast<float>(staged.height), static_cast<float>(staged.width),
-                      -static_cast<float>(staged.height), 0.0f, 1.0f};
+  const VkViewport vp = detail::flippedViewport(staged.attachment);
   f.vkCmdSetViewport(cmd, 0, 1, &vp);
   f.vkCmdBindVertexBuffers(cmd, 0, 1, &staged.vertices.buffer.buffer, &staged.vertices.offset);
   f.vkCmdBindIndexBuffer(cmd, staged.indices.buffer.buffer, staged.indices.offset, VK_INDEX_TYPE_UINT32);
@@ -838,6 +883,7 @@ void Renderer::Impl::recordEffectDraws(VkCommandBuffer cmd, const detail::Target
   ctx.target = &target;
   ctx.w = staged.width;
   ctx.h = staged.height;
+  ctx.transform = staged.transform;
   ctx.uniforms = &staged.uniforms;
   ctx.stride = staged.uniformStride;
   ctx.vertexRecord = 0;

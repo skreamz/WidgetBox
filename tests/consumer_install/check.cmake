@@ -102,19 +102,27 @@ if(_vulkan)
   endif()
 endif()
 if(_vulkan_built)
-  wb_find_exe(_vulkan_exe "${_build}" consumer_vulkan)
-  wb_run("consumer_vulkan run" "${_vulkan_exe}")
   find_program(_nm nm)
-  if(_nm AND NOT CMAKE_HOST_WIN32)
-    execute_process(COMMAND "${_nm}" -u "${_vulkan_exe}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _undefined
-      ERROR_VARIABLE _err)
+  function(wb_no_loader_calls name exe)
+    if(NOT _nm OR CMAKE_HOST_WIN32)
+      return()
+    endif()
+    execute_process(COMMAND "${_nm}" -u "${exe}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _undefined ERROR_VARIABLE _err)
     if(NOT _rc EQUAL 0)
-      message(FATAL_ERROR "nm -u ${_vulkan_exe} failed: ${_rc}\n${_err}")
+      message(FATAL_ERROR "nm -u ${exe} failed: ${_rc}\n${_err}")
     endif()
     if(_undefined MATCHES "(^|[ \n])_?vk[A-Z][A-Za-z0-9]*")
-      message(FATAL_ERROR "consumer_vulkan references the Vulkan loader (${CMAKE_MATCH_0}):\n${_undefined}")
+      message(FATAL_ERROR "${name} references the Vulkan loader (${CMAKE_MATCH_0}):\n${_undefined}")
     endif()
-  endif()
+  endfunction()
+  wb_find_exe(_vulkan_exe "${_build}" consumer_vulkan)
+  wb_run("consumer_vulkan run" "${_vulkan_exe}")
+  wb_no_loader_calls(consumer_vulkan "${_vulkan_exe}")
+  # The App on Vulkan: SDL loads the loader, here one that does not exist.
+  wb_find_exe(_app_vulkan_exe "${_build}" consumer_app_vulkan)
+  wb_run("consumer_app_vulkan run" "${CMAKE_COMMAND}" -E env SDL_VIDEODRIVER=offscreen
+    SDL_VULKAN_LIBRARY=/nonexistent/libvulkan "${_app_vulkan_exe}")
+  wb_no_loader_calls(consumer_app_vulkan "${_app_vulkan_exe}")
 endif()
 
 # 4. A fetched SDL3 is installed with WidgetBox and resolves from the prefix.
@@ -182,13 +190,24 @@ else()
   endif()
 endif()
 
-# 5c. widgetbox::vulkan and its header are installed exactly when it is built.
+# 5c. widgetbox::vulkan and widgetbox::app_vulkan (this install has sdl3) and their headers are
+# installed exactly when they are built. Without them, requiring app_vulkan says so.
 if(_vulkan)
   if(NOT _targets MATCHES "widgetbox::vulkan" OR NOT EXISTS "${STAGE}/include/widgetbox/vulkan.hpp")
     message(FATAL_ERROR "WIDGETBOX_BACKEND_VULKAN is ON in ${BIN}, but widgetbox::vulkan or widgetbox/vulkan.hpp is not installed")
   endif()
-elseif(_targets MATCHES "widgetbox::vulkan" OR EXISTS "${STAGE}/include/widgetbox/vulkan.hpp")
-  message(FATAL_ERROR "widgetbox::vulkan is not built, but ${STAGE} has its target or header")
+  if(NOT _targets MATCHES "widgetbox::app_vulkan" OR NOT EXISTS "${STAGE}/include/widgetbox/app_vulkan.hpp")
+    message(FATAL_ERROR "sdl3 and vulkan are built in ${BIN}, but widgetbox::app_vulkan or widgetbox/app_vulkan.hpp is not installed")
+  endif()
+elseif(_targets MATCHES "widgetbox::(app_)?vulkan" OR EXISTS "${STAGE}/include/widgetbox/vulkan.hpp"
+       OR EXISTS "${STAGE}/include/widgetbox/app_vulkan.hpp")
+  message(FATAL_ERROR "widgetbox::vulkan is not built, but ${STAGE} has its or app_vulkan's target or header")
+else()
+  execute_process(COMMAND "${CMAKE_COMMAND}" ${_args} ${_no_warn_unused} -DWB_CONSUMER_REQUIRED=app_vulkan
+    RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+  if(_rc EQUAL 0 OR NOT "${_out}${_err}" MATCHES "WidgetBox component 'app_vulkan' is not installed")
+    message(FATAL_ERROR "requiring app_vulkan without it did not fail with the message:\n${_out}${_err}")
+  endif()
 endif()
 
 # The test framework is not installed.
@@ -230,11 +249,16 @@ if(_vulkan)
     message(FATAL_ERROR "the headerless consumer found widgetbox::vulkan: ${_novk_built}")
   endif()
   file(REMOVE_RECURSE "${_core_build}")
-  execute_process(COMMAND "${CMAKE_COMMAND}" ${_novk_args} ${_no_warn_unused} -DWB_CONSUMER_VULKAN_REQUIRED=ON
-    ${_hide_vulkan} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
-  if(_rc EQUAL 0 OR NOT "${_out}${_err}" MATCHES "could not find the Vulkan headers")
-    message(FATAL_ERROR "requiring vulkan without Vulkan headers did not fail with the message:\n${_out}${_err}")
-  endif()
+  foreach(_component IN ITEMS vulkan app_vulkan)
+    execute_process(COMMAND "${CMAKE_COMMAND}" ${_novk_args} ${_no_warn_unused} -DWB_CONSUMER_REQUIRED=${_component}
+      ${_hide_vulkan} RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    # CMake wraps the message.
+    string(REGEX REPLACE "[ \n]+" " " _said "${_out}${_err}")
+    if(_rc EQUAL 0 OR NOT _said MATCHES "could not find the Vulkan headers"
+       OR NOT _said MATCHES "needed by component ${_component}[^_a-z]")
+      message(FATAL_ERROR "requiring ${_component} without Vulkan headers did not fail with the message:\n${_out}${_err}")
+    endif()
+  endforeach()
   file(REMOVE_RECURSE "${_core_build}")
 endif()
 

@@ -26,6 +26,7 @@ using wb::Vertex;
 using wb::WindowId;
 using wb::vulkan::Frame;
 using wb::vulkan::detail::FrameAccess;
+using wb::vulkan::detail::FrameData;
 using wb::vulkan::detail::FrameExchange;
 using wb::vulkan::detail::SlotRing;
 using wb::vulkan::detail::TextureOp;
@@ -119,6 +120,28 @@ TEST_CASE("a frame holds copies of every window's draw list") {
     CHECK(captured[i].list.indices == original.indices);
     CHECK(sameCommands(captured[i].list.commands, original.commands));
   }
+}
+
+TEST_CASE("a frame holds the content hash of every window's last capture") {
+  FrameExchange ex(2);
+  const DrawList list = makeList(10);
+  std::array outputs{outputFor(WindowId{3}, list), outputFor(WindowId{7}, list)};
+  outputs[0].contentHash = 41;
+  outputs[1].contentHash = 42;
+  ex.capture(outputs);
+  outputs[1].contentHash = 43;
+  ex.capture(outputs);
+  Frame frame = ex.take();
+  const FrameData* data = FrameAccess::data(frame);
+  CHECK(data->captured()[0].contentHash == 41);
+  CHECK(data->captured()[1].contentHash == 43);
+  // A window without one does not get what the pooled frame had.
+  frame = {};
+  outputs[0].contentHash = 0;
+  ex.capture(outputs);
+  frame = ex.take();
+  CHECK(FrameAccess::data(frame) == data);
+  CHECK(FrameAccess::data(frame)->captured()[0].contentHash == 0);
 }
 
 TEST_CASE("takeFrame without a render returns an empty frame and keeps texture ops queued") {

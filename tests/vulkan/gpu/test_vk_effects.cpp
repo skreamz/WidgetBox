@@ -536,8 +536,8 @@ TEST_CASE("vk the GPU hashNoise matches the CPU reference") {
     const VkDeviceSize stride = std::max<VkDeviceSize>(s.uniformAlign, 256);
     wb::vulkan::detail::GpuBuffer ub;
     REQUIRE(s.createBuffer(stride * 4 + 256, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, ub));
-    const float unit[4]{1, 1, 0, 0};
-    std::memcpy(ub.mapped, unit, sizeof unit);
+    const wb::detail::VertexUniforms unit{.viewport = {1, 1, 0, 0}};
+    std::memcpy(ub.mapped, &unit, sizeof unit);
     const std::array<std::array<std::uint32_t, 3>, 3> triples{{{0, 0, 0}, {12, 34, 7}, {4000000000u, 1, 123456789}}};
     for (std::size_t i = 0; i < triples.size(); ++i) {
         const std::uint32_t u[4]{triples[i][0], triples[i][1], triples[i][2], 0};
@@ -548,7 +548,7 @@ TEST_CASE("vk the GPU hashNoise matches the CPU reference") {
     wb::vulkan::detail::DescriptorRef fset = s.allocateSet(s.fragmentUniformLayout);
     REQUIRE(vset.set != VK_NULL_HANDLE);
     REQUIRE(fset.set != VK_NULL_HANDLE);
-    s.writeUniformSet(vset, ub.buffer, 16);
+    s.writeUniformSet(vset, ub.buffer, sizeof unit);
     s.writeUniformSet(fset, ub.buffer, 16);
     // The unit quad.
     const wb::Vertex quad[4]{{{0, 0}, {0, 0}, 0xffffffffu},

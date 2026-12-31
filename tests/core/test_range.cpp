@@ -382,6 +382,46 @@ TEST_CASE("an indeterminate progress bar hidden itself restarts when shown") {
     CHECK(ctx.timeUntilNextTimer());
 }
 
+TEST_CASE("an indeterminate progress bar scaled to nothing rests, and sweeps again when it is scaled up") {
+    for (const bool itself : {true, false}) {
+        CAPTURE(itself);
+        wb::Context ctx; auto& w = ctx.createWindow({.size{400, 100}});
+        auto& panel = w.root().add<wb::Column>();
+        auto& b = panel.add<wb::ProgressBar>();
+        b.setIndeterminate(true);
+        ctx.update(0);
+        ctx.paintWindow(w);
+        REQUIRE(ctx.timeUntilNextTimer());
+        wb::Widget& scaled = itself ? static_cast<wb::Widget&>(b) : panel;
+        scaled.setRenderTransform({.scale = {0, 0}});
+        for (int i = 0; i < 3; ++i) {
+            ctx.update(0.02);
+            ctx.paintWindow(w);
+        }
+        CHECK(!ctx.timeUntilNextTimer());
+        wb::test::clearRedraw(ctx);
+        ctx.update(1);
+        CHECK(!ctx.needsRedraw());
+        CHECK(!ctx.timeUntilNextTimer());
+        // Scaled up: nothing is laid out, the frame that shows it starts the sweep.
+        scaled.setRenderTransform({});
+        CHECK(ctx.needsRedraw());
+        ctx.update(0);
+        ctx.paintWindow(w);
+        CHECK(ctx.timeUntilNextTimer());
+        // A bar turned on while it is scaled to nothing.
+        b.setIndeterminate(false);
+        scaled.setRenderTransform({.scale = {0, 0}});
+        b.setIndeterminate(true);
+        ctx.update(0.02);
+        CHECK(!ctx.timeUntilNextTimer());
+        scaled.setRenderTransform({});
+        ctx.update(0);
+        ctx.paintWindow(w);
+        CHECK(ctx.timeUntilNextTimer());
+    }
+}
+
 TEST_CASE("an indeterminate progress bar moved to another window keeps sweeping") {
     wb::Context ctx;
     auto& w1 = ctx.createWindow({.size{400, 100}});

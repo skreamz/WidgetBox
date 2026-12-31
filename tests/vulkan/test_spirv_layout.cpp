@@ -115,6 +115,9 @@ TEST_CASE("the shared SPIR-V uses the descriptor sets the pipeline layout expect
   CHECK(v.bindings == Bindings{{1u, 0u}});
   CHECK(f.bindings == Bindings{{2u, 0u}, {3u, 0u}});
   CHECK(v.inputLocations == std::set<std::uint32_t>{0u, 1u, 2u});
+  // VertexUniforms: vec4 viewport, vec4 turn.
+  const Offsets expected{0u, 16u};
+  CHECK(v.blockOffsets.at({1u, 0u}) == expected);
 }
 
 TEST_CASE("layer.frag binds three samplers at set 2 and LayerUniforms at set 3 with the planner's offsets") {

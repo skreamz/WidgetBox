@@ -43,7 +43,7 @@ A window attached with `attachWindow` gets no theme background by default (`Wind
 
 1. Drain SDL events: `platform.processEvent(ctx, e)` for each one. Handle `SDL_EVENT_QUIT` yourself.
 2. `platform.syncWindows(ctx)` (pixel size and display scale of every mapped window).
-3. `ctx.update(dtSeconds)`: input routing, posted jobs, timers, styles, layout.
+3. `ctx.update(dtSeconds)`: input routing, posted jobs, timers, styles, layout. Pass the real time since the last call, also after your loop slept: what an event of this update starts plays from its beginning all the same. Something you start yourself between two updates gets the whole `dt` ([animation guide](animation.md), section 3).
 4. `ctx.prepareFrame()`: paints every window now.
 5. `cmd = SDL_AcquireGPUCommandBuffer(device)`.
 6. The host's own passes (its scene, its render-to-texture work).
@@ -199,7 +199,22 @@ This cannot deadlock with worker threads calling `post()`: the wake hook runs af
 
 ## 9. Owning mode as an alternative
 
-If WidgetBox may own the device and the frame, use `sdl3::Renderer::createOwning()` and `claimWindow`, and let `Context::render()` acquire the swapchains, clear them, record and submit (SDR, VSYNC). Or use `wb::App`, which wraps a Context, a Platform, an owning renderer and the loop (including live resize) in one object; see `examples/hello_world`. Owning mode is not affected by the borrowing hazard: it acquires its command buffer only inside `render()`, after painting, so it needs no `prepareFrame`. Choose borrowing when the host must render its own content into the same frames or the same device.
+If WidgetBox may own the device and the frame, use `sdl3::Renderer::createOwning()` and `claimWindow`, and let `Context::render()` acquire the swapchains, clear them, record and submit (SDR, VSYNC). Or use `wb::App`, which wraps a Context, a Platform, an owning renderer and the loop (including live resize) in one object; see `examples/hello_world`. Owning mode is not affected by the borrowing hazard: it acquires its command buffer only inside `render()`, after painting, so it needs no `prepareFrame`. 
+
+**Your own picture in an owning renderer.** `renderer->setScene(window, scene)` draws your 3D world under a window's UI, in the renderer's frame and on its device (`renderer->device()`). `setWorldScreen(screen)` keeps the texture of an in-world `WorldScreen`, and `worldTexture(screen.window().id())` gives it to the scene:
+
+```cpp
+renderer->setWorldScreen(terminal);
+renderer->setScene(window, {
+    .prepare = [&](std::uint32_t w, std::uint32_t h) { world.resize(renderer->device(), w, h); },
+    .record = [&](const wb::sdl3::SceneFrame& f) {
+        world.draw(f.cmd, f.color, f.renderer.worldTexture(terminal.window().id()));
+    },
+    .deviceLost = [&] { world.release(); },
+});
+```
+
+The renderer owns the scene's image (`Renderer::kSceneFormat`, the window's size in pixels, sRGB-encoded). The order is world screens, scene, UI, so everything shows the current frame, backdrop blurs included. Neither call works in borrowing mode, where they fail with `SDL_SetError`. The comment of `sdl3::Scene` lists what a callback may do, and the [game UI guide](game-ui.md), section 3, has a whole game on `wb::App`. So a game can start from `wb::App`. Choose borrowing when an engine already owns the device, the window or the frame.
 
 ## 10. Child processes (`ProcessLauncher`)
 
@@ -244,7 +259,7 @@ if (polled.lifecycleMissed) { /* do what you do on background, then on foregroun
 if (polled.reattached) continue;                  // Android: no frame in this iteration
 ```
 
-On Android, keep polling while the app is in the background: an activity re-creation parks the host inside `poll()`, and the link sets the hint (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY`) that lets SDL keep the host. After `reattached`, a GPU window the host claimed itself has a new surface: claim it again before the next frame, and do not block in an event wait before the next `poll()`. Usually the next event pump brings the background events and then waits for the new surface; when a resume reached SDL's lifecycle queue first (the new surface's, or the next re-creation's), the queue has dropped that pause and sends no lifecycle event for the re-creation, and the next `poll()` reports `lifecycleMissed`: do what you do on background and foreground then (wb::App applies the four events itself). The two flags never come in the same poll: when a second re-creation re-attaches before the first one's pair was decided, only the second one's follows. `examples/game_ui`'s two hosts and the Vulkan smoke app do this ([game UI guide](game-ui.md), section 8); the [mobile guide](mobile.md), section 17, has the details.
+On Android, keep polling while the app is in the background: an activity re-creation parks the host inside `poll()`, and the link sets the hint (`SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY`) that lets SDL keep the host. After `reattached`, a GPU window the host claimed itself has a new surface: claim it again before the next frame, and do not block in an event wait before the next `poll()`. Usually the next event pump brings the background events and then waits for the new surface; when a resume reached SDL's lifecycle queue first (the new surface's, or the next re-creation's), the queue has dropped that pause and sends no lifecycle event for the re-creation, and the next `poll()` reports `lifecycleMissed`: do what you do on background and foreground then (wb::App applies the four events itself). The two flags never come in the same poll: when a second re-creation re-attaches before the first one's pair was decided, only the second one's follows. The Vulkan smoke app (`tests/mobile/vulkan_smoke_app.cpp`) does this; the [mobile guide](mobile.md), section 17, has the details.
 
 **Haptics.** The Context has none until you give it a backend. On a phone or a Mac, create the native module (the [mobile guide](mobile.md), section 17) and install its backend:
 
