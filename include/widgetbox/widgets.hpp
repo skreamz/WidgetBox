@@ -573,7 +573,10 @@ private:
     Picture picture() const;
     /// Interns the name in the Context the image is in and watches it for a change of size.
     void followName();
-    void joinedWindow() override { followName(); }
+    void joinedWindow() override {
+        sizeChanged_ = {};  // the window may be another Context's
+        followName();
+    }
 
     TextureId tex_ = TextureId::Invalid;  ///< unused with a name, as natural_ and uv_
     Size natural_{};

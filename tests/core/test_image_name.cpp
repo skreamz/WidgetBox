@@ -303,3 +303,56 @@ TEST_CASE("an image added after the names were resolved asks for another frame")
     s.ctx.render();
     CHECK_FALSE(s.ctx.needsRedraw());
 }
+
+TEST_CASE("a hidden named image whose size changes asks for no layout") {
+    for (const bool parent : {false, true}) {
+        CAPTURE(parent);
+        Scene s;
+        s.names.table["a"] = ref(7);
+        auto& holder = s.row.add<wb::Row>();
+        auto& image = holder.add<wb::Image>("a");
+        auto& after = s.addAfter();
+        s.ctx.update(0);
+        wb::Widget& hidden = parent ? static_cast<wb::Widget&>(holder) : image;
+        hidden.setVisible(false, wb::Transition::Immediate);
+        s.ctx.update(0);
+        s.names.table["a"] = ref(7, {32, 32});
+        s.ctx.refreshTextureName("a");
+        const auto measures = wb::detail::measureCalls();
+        s.ctx.update(0);
+        CHECK(wb::detail::measureCalls() == measures);
+        hidden.setVisible(true, wb::Transition::Immediate);
+        s.ctx.update(0);
+        CHECK(after.bounds().x == doctest::Approx(32));
+    }
+}
+
+TEST_CASE("a named image follows the name it has now, through changes, a clear and a Context") {
+    Scene s;
+    s.names.table["a"] = ref(7);
+    s.names.table["b"] = ref(8, {20, 20});
+    auto& image = s.row.add<wb::Image>("a");
+    auto& after = s.addAfter();
+    s.ctx.update(0);
+    image.setTextureName("b");
+    s.ctx.update(0);
+    s.names.table["b"] = ref(8, {40, 40});
+    s.ctx.refreshTextureName("b");
+    s.ctx.update(0);
+    CHECK(after.bounds().x == doctest::Approx(40));
+    // The old name's size is nothing to it.
+    s.names.table["a"] = ref(7, {64, 64});
+    s.ctx.refreshTextureName("a");
+    const auto measures = wb::detail::measureCalls();
+    s.ctx.update(0);
+    CHECK(wb::detail::measureCalls() == measures);
+    image.setTextureName("");
+    s.ctx.update(0);
+    image.setTextureName("a");
+    s.ctx.update(0);
+    CHECK(after.bounds().x == doctest::Approx(64));
+    s.names.table["a"] = ref(7, {10, 10});
+    s.ctx.refreshTextureName("a");
+    s.ctx.update(0);
+    CHECK(after.bounds().x == doctest::Approx(10));
+}

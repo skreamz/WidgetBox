@@ -1602,6 +1602,7 @@ private:
     friend class Switch;                 // and setStateFlagUndrawn, beginTime
     friend class ScrollArea;             // hasTickHandler, takeRest and dueOf
     friend class ProgressBar;            // drawn
+    friend class Image;                  // drawn and invalidateUndrawnLayout
     friend class TransientLayer;         // takeRest and dueOf
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_

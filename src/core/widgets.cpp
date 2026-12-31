@@ -315,8 +315,7 @@ Image& Image::setTextureName(std::string name) {
 }
 
 void Image::followName() {
-    sizeChanged_ = {};
-    nameId_ = TextureName::Invalid;
+    nameId_ = TextureName::Invalid;  // names no change, so a connection may stay
     Context* c = context();
     if (!c || textureName_.empty()) return;
     nameId_ = c->textureName(textureName_);
@@ -324,8 +323,11 @@ void Image::followName() {
         c->imageNamePending_ = true;
         c->requestRedraw();
     }
+    if (sizeChanged_.connected()) return;  // to this Context: joinedWindow() drops another's
     sizeChanged_ = c->textureSizeChanged_.connect([this](TextureName changed) {
-        if (changed == nameId_) invalidateLayout();
+        if (changed != nameId_) return;
+        if (drawn()) invalidateLayout();
+        else invalidateUndrawnLayout();
     });
 }
 
