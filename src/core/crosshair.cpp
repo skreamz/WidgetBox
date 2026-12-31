@@ -107,6 +107,7 @@ Size Crosshair::measure(Size) {
 std::span<const std::string_view> Crosshair::styleParts() const { return kCrosshairParts; }
 
 bool Crosshair::tick(float dt) {
+    dt = dueOf(dt);
     const bool moving = spread_.advance(dt);
     if (hitLeft_ > 0 && std::isfinite(dt) && dt > 0) hitLeft_ = std::max(0.f, hitLeft_ - dt);
     return moving || hitLeft_ > 0;

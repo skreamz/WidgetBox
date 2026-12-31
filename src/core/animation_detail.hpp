@@ -226,9 +226,10 @@ struct WidgetVisual {
     // The last step (or startTicking) found the widget undrawn with Widget::ticksWhenHidden() false:
     // it kept nobody awake since, so the app may have rested.
     bool tickUnseen = false;
-    // Widget::takeUnseenRest: the animation seconds of the next tick's dt given out ahead of it,
-    // which that tick leaves out.
+    // Widget::takeUnseenRest: the animation seconds of the next tick's dt given out ahead of it.
+    // While that tick runs, tickDue is the share of its dt that is left (Widget::dueOf), else 1.
     double tickTaken = 0;
+    double tickDue = 1;
     // Widget::onTick: the handler (shared, so the base tick keeps it alive while it runs, even
     // if it replaces or removes itself), and whether it waits for a window to start ticking.
     std::shared_ptr<std::function<bool(float)>> tickFn;

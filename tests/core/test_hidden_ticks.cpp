@@ -1000,3 +1000,143 @@ TEST_CASE("hidden ticks: a subclass inherits the rest, and opts out again") {
     CHECK(f.asks(0.5));
     CHECK(c.displayedValue() == 500);
 }
+
+namespace {
+
+// W with a glow of its own that fades in 1 s, only for show.
+template <class W, bool kAwake>
+struct Glowing : W {
+    float glow = 0, total = 0;
+    void light() {
+        glow = 1;
+        this->startTicking();
+    }
+
+protected:
+    WB_TEST_NOINLINE bool tick(float dt) override {
+        total += dt;
+        glow = std::max(0.f, glow - dt);
+        const bool more = W::tick(dt);
+        return more || glow > 0;
+    }
+    WB_TEST_NOINLINE bool ticksWhenHidden() const override { return kAwake; }
+};
+void change(wb::ValueBar& w) { w.setValue(40); }
+void change(wb::Counter& w) { w.setValue(1000); }
+void change(wb::Crosshair& w) {
+    w.setSpread(1);
+    w.hitMarker();
+}
+
+template <class W>
+void checkGlow() {
+    for (const double rest : {10.0, 0.5, 1.0 / 30})
+        for (const bool changed : {false, true}) {
+            CAPTURE(rest);
+            CAPTURE(changed);
+            auto run = [&](auto& f, auto& w) {
+                f.menu.setVisible(false);
+                f.ctx.update(0);
+                w.light();
+                f.ctx.update(0.25);
+                f.inUpdate(rest, [&] {
+                    if (changed) change(w);
+                    f.menu.setVisible(true);
+                });
+            };
+            Rig a, b;
+            auto& awake = a.menu.add<Glowing<W, true>>();
+            auto& slept = b.menu.add<Glowing<W, false>>();
+            run(a, awake);
+            run(b, slept);
+            CHECK(slept.total == awake.total);
+            CHECK(slept.glow == awake.glow);
+            CHECK(slept.total == Approx(0.25 + rest));
+        }
+}
+
+// A Counter whose tick calls the base in different ways.
+struct Odd : wb::Counter {
+    enum class How { Never, Once, InHalves, DoubleSpeed, SetFirst, SetAfter } how = How::Once;
+    int throwing = 0;
+
+protected:
+    WB_TEST_NOINLINE bool tick(float dt) override {
+        if (throwing > 0) {
+            --throwing;
+            throw std::runtime_error("a tick");
+        }
+        switch (how) {
+        case How::Never: return true;
+        case How::Once: return wb::Counter::tick(dt);
+        case How::InHalves: wb::Counter::tick(dt / 2); return wb::Counter::tick(dt / 2);
+        case How::DoubleSpeed: return wb::Counter::tick(dt * 2);
+        case How::SetFirst: setValue(1100); return wb::Counter::tick(dt);
+        case How::SetAfter:
+            wb::Counter::tick(dt);
+            setValue(1100);
+            return true;
+        }
+        return false;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("hidden ticks: a subclass's own tick has the whole rest, also when a value is set after it") {
+    SUBCASE("ValueBar") { checkGlow<wb::ValueBar>(); }
+    SUBCASE("Counter") { checkGlow<wb::Counter>(); }
+    SUBCASE("Crosshair") { checkGlow<wb::Crosshair>(); }
+}
+
+TEST_CASE("hidden ticks: however a subclass's tick calls the base, a value set after a rest gets one frame") {
+    using How = Odd::How;
+    // The count after the update that ends the rest, and one frame later.
+    struct Want {
+        How how;
+        double first, next;
+    };
+    const Want wants[] = {
+        {How::Never, 100, 100 + 1900.0 / 60},  // called again from the next update on
+        {How::Once, 100 + 1900.0 / 60, 100 + 2 * 1900.0 / 60},
+        {How::InHalves, 100 + 1900.0 / 60, 100 + 2 * 1900.0 / 60},
+        {How::DoubleSpeed, 100 + 2 * 1900.0 / 60, 100 + 3 * 1900.0 / 60},
+        {How::SetFirst, 100 + 1000.0 / 60, 100 + 2 * 1000.0 / 60},
+        {How::SetAfter, 100 + 1900.0 / 60, 132 + 968.0 / 60},
+    };
+    for (const Want& want : wants) {
+        CAPTURE(static_cast<int>(want.how));
+        Rig f;
+        auto& c = f.menu.add<Odd>();
+        c.setSeconds(1).setEasing(kLinear);
+        f.menu.setVisible(false);
+        f.ctx.update(0);
+        f.inUpdate(0, [&] { c.setValue(1000); });
+        c.how = want.how;
+        f.inUpdate(0.1 + kFrame, [&] {
+            c.setValue(2000);
+            f.menu.setVisible(true);
+        });
+        CHECK(std::abs(static_cast<double>(c.displayedValue()) - want.first) <= 1);
+        c.how = How::Once;
+        f.ctx.update(kFrame);
+        CHECK(std::abs(static_cast<double>(c.displayedValue()) - want.next) <= 1.5);
+    }
+}
+
+TEST_CASE("hidden ticks: what a tick that throws was given is not left for later") {
+    Rig f;
+    auto& c = f.menu.add<Odd>();
+    c.setSeconds(1).setEasing(kLinear);
+    f.menu.setVisible(false);
+    f.ctx.update(0);
+    f.inUpdate(0, [&] { c.setValue(1000); });
+    c.throwing = 1;
+    CHECK_THROWS(f.inUpdate(0.1 + kFrame, [&] { c.setValue(2000); }));
+    CHECK(c.displayedValue() == 100);
+    // The next rest is caught up in full.
+    f.inUpdate(0.5 + kFrame, [&] {
+        c.setValue(2000 + 1);
+        CHECK(c.displayedValue() == 1050);
+    });
+}

@@ -711,9 +711,14 @@ void AnimatorCore::step(double dt) {
                 }
                 if (awake) {
                     if (!v.tickUnseen) animating = true;
-                    // Less what takeUnseenRest has given out of it already.
-                    const double passed = std::max(0.0, v.tickSlept - std::exchange(v.tickTaken, 0.0));
-                    const double tickDt = std::min(passed, AnimatorCore::kMaxStepSeconds);
+                    const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
+                    // The tick has all of it; dueOf leaves out what takeUnseenRest gave ahead.
+                    struct DueShare {
+                        double& share;
+                        ~DueShare() { share = 1; }
+                    } dueShare{v.tickDue};
+                    if (const double taken = std::exchange(v.tickTaken, 0.0); taken > 0)
+                        dueShare.share = std::max(0.0, 1 - taken / v.tickSlept);
                     v.tickSlept = 0;
                     const bool more = w->tick(static_cast<float>(tickDt));
                     if (!more && ticks[i] == w) {
@@ -1477,6 +1482,11 @@ float Widget::takeUnseenRest() {
     if (!(left > 0)) return 0;
     visual_->tickTaken += left;
     return static_cast<float>(left);
+}
+
+float Widget::dueOf(float dt) const {
+    if (!visual_ || visual_->tickDue == 1) return dt;
+    return static_cast<float>(static_cast<double>(dt) * visual_->tickDue);
 }
 
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }

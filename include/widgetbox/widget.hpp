@@ -1587,7 +1587,7 @@ private:
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
-    friend class ValueBar;               // the next four: invalidateDrawnPaint and takeUnseenRest
+    friend class ValueBar;               // the next four: invalidateDrawnPaint, takeUnseenRest and dueOf
     friend class Counter;
     friend class Crosshair;
     friend class Switch;                 // and setStateFlagUndrawn
@@ -1634,10 +1634,14 @@ private:
     bool hasTickHandler() const;
     /// For a ticking widget whose ticksWhenHidden() is false and that was not drawn at the last step:
     /// the animation seconds of the running update that came before its events (the app rested), less
-    /// one frame. The next tick's dt then leaves them out (as with wakeTicking): a widget whose
-    /// animation changes course applies them first. 0 otherwise: taken already, between updates, and
-    /// for a widget that began to tick in this update.
+    /// one frame. A widget whose animation changes course applies them to it first, and its own tick
+    /// then uses dueOf(dt). 0 otherwise: taken already, between updates, and for a widget that began
+    /// to tick in this update.
     float takeUnseenRest();
+    /// For the tick of a class that calls takeUnseenRest: dt without the part taken before this tick.
+    /// Only that class leaves it out: a subclass's tick is given all of the time. It is a share of
+    /// dt, so an override may pass on the dt in parts, or scaled. Outside a tick: dt itself.
+    float dueOf(float dt) const;
     /// Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
     /// Queues this subtree's appear triggers for the next appear phase (Context::update).

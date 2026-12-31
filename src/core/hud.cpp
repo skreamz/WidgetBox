@@ -158,6 +158,7 @@ Size ValueBar::measure(Size) {
 std::span<const std::string_view> ValueBar::styleParts() const { return kValueBarParts; }
 
 bool ValueBar::tick(float dt) {
+    dt = dueOf(dt);
     const bool a = fill_.advance(dt);
     const bool b = trail_.advance(dt);
     if (!a && !b) return false;
@@ -534,6 +535,7 @@ Counter& Counter::setReserveDigits(int n) {
 }
 
 bool Counter::tick(float dt) {
+    dt = dueOf(dt);
     const bool more = progress_.advance(dt);
     if (more) {
         const double v = from_ + (target_ - from_) * static_cast<double>(progress_.value());
