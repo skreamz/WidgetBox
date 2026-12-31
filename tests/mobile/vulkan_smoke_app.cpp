@@ -9,7 +9,7 @@
 //   WB_VK skin-mark ok pixel=<r>,<g>,<b>,<a>
 //   WB_VK lifecycle=background surface-lost
 //   WB_VK lifecycle=foreground surface-restored textures-created=0 probe=ok
-//   WB_VK swapchain-recreated extent=<w>x<h> window=<w>x<h> currentTransform=<name>
+//   WB_VK swapchain-recreated extent=<w>x<h> window=<w>x<h> transform=<name>
 //   WB_VK activity re-created
 //   WB_VK steady after-rotation recreations=0
 //   WB_VK quit code=0
@@ -49,9 +49,10 @@
 // app logs how many more followed ("steady after-rotation recreations=<n>"; anything but 0 fails).
 // A rotated Android surface gets a rotated swapchain, whose extent is the window's size with width
 // and height exchanged, so from portrait to landscape the logged extent stays the same; the line
-// also has the window's size and the surface's currentTransform (IDENTITY, ROTATE_90, ...). A
-// recreation for another transform starts the count of 60 frames again, as one for another size does. Where the
-// Presenter leaves the rotation to the compositor, every present reports SUBOPTIMAL, which must not
+// also has the window's size and Presenter::transform(), how the picture is drawn turned (IDENTITY,
+// ROTATE_90, ...). A recreation for another transform starts the count of 60 frames again, as one
+// for another size does. Where the Presenter leaves the rotation to the compositor, every present
+// reports SUBOPTIMAL, which must not
 // recreate a swapchain that would come out the same.
 //
 // "unavailable" (no loader, no instance extensions, no device that presents to the surface, no
@@ -209,15 +210,13 @@ Checkbox::indicator:checked {
     mark: texture("probe/tick");
 })";
 
-// A surface's current transform as Vulkan names it (0: it could not be asked).
-const char* transformName(VkSurfaceTransformFlagsKHR t) {
+// How the presenter turns the picture, as Vulkan names it.
+const char* transformName(VkSurfaceTransformFlagBitsKHR t) {
     switch (t) {
-        case VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: return "IDENTITY";
         case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: return "ROTATE_90";
         case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: return "ROTATE_180";
         case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: return "ROTATE_270";
-        case 0: return "unknown";
-        default: return "other";
+        default: return "IDENTITY";
     }
 }
 
@@ -518,23 +517,15 @@ private:
                ", paused " + std::to_string(presenter_->paused() ? 1 : 0) + " background " +
                std::to_string(background_ ? 1 : 0) + ", " + surfaceState();
     }
-    // vkGetPhysicalDeviceSurfaceCapabilitiesKHR on the current surface, which there must be.
-    VkResult surfaceCaps(VkSurfaceCapabilitiesKHR& c) const {
+    // vkGetPhysicalDeviceSurfaceCapabilitiesKHR on the current surface, for a failure message.
+    std::string surfaceState() const {
+        const VkSurfaceKHR s = device_->surface();
+        if (s == VK_NULL_HANDLE) return "no surface";
         auto caps = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
             gipa_(device_->instance(), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
-        return caps ? caps(device_->physicalDevice(), device_->surface(), &c) : VK_ERROR_EXTENSION_NOT_PRESENT;
-    }
-    // The surface's current transform; 0 when it cannot be asked.
-    VkSurfaceTransformFlagsKHR surfaceTransform() const {
+        if (!caps) return "no vkGetPhysicalDeviceSurfaceCapabilitiesKHR";
         VkSurfaceCapabilitiesKHR c{};
-        if (device_->surface() == VK_NULL_HANDLE || surfaceCaps(c) != VK_SUCCESS) return 0;
-        return c.currentTransform;
-    }
-    // The surface, for a failure message.
-    std::string surfaceState() const {
-        if (device_->surface() == VK_NULL_HANDLE) return "no surface";
-        VkSurfaceCapabilitiesKHR c{};
-        const VkResult r = surfaceCaps(c);
+        const VkResult r = caps(device_->physicalDevice(), s, &c);
         return "surface caps result " + std::to_string(r) + " extent " + std::to_string(c.currentExtent.width) +
                "x" + std::to_string(c.currentExtent.height) + " transform " + std::to_string(c.currentTransform);
     }
@@ -584,8 +575,9 @@ private:
     bool steadyOpen_ = false;
     VkExtent2D steadyExtent_{};  // the swapchain's when it opened
     VkExtent2D steadyPixels_{};  // and the window's: a rotation may change only this one
-    VkSurfaceTransformFlagsKHR transform_ = 0;        // the surface's at the last recreation
-    VkSurfaceTransformFlagsKHR steadyTransform_ = 0;  // and when the window opened: a half turn changes only this
+    // How the picture was turned at the last recreation, and when the window opened: a half turn changes only this.
+    VkSurfaceTransformFlagBitsKHR transform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    VkSurfaceTransformFlagBitsKHR steadyTransform_ = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     std::uint64_t steadyBase_ = 0;
     std::uint64_t steadyFrames_ = 0;
     // --wb-vk-selftest progress.
@@ -748,8 +740,8 @@ void SmokeApp::afterPresent(Status status, Frame& f) {
     const bool recreated = swapchains > swapchainsSeen_;
     if (recreated) {
         swapchainsSeen_ = swapchains;
-        transform_ = surfaceTransform();
-        WB_VK_LOG("swapchain-recreated extent=%ux%u window=%ux%u currentTransform=%s", e.width, e.height,
+        transform_ = presenter_->transform();
+        WB_VK_LOG("swapchain-recreated extent=%ux%u window=%ux%u transform=%s", e.width, e.height,
                   pixelSize_.width, pixelSize_.height, transformName(transform_));
     }
     // A real resize or rotation restarts the window, also when the window's size follows the

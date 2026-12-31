@@ -66,32 +66,6 @@ bool gpuRequired() {
     return require && *require;
 }
 
-#if WB_GAME_UI_VULKAN
-// Logs the main window's new swapchain and the transform its surface reports, for the smoke script and
-// for a check on a phone. "unknown" once the App has made the surface anew (after the background).
-void logSwapchain(wb::App& app) {
-    const wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
-    const VkExtent2D extent = wb::vulkan::presenterOf(app)->extent();
-    int w = 0, h = 0;
-    SDL_GetWindowSizeInPixels(app.platform().sdlWindow(app.window().id()), &w, &h);
-    VkSurfaceCapabilitiesKHR caps{};
-    const auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(
-        device.rendererInfo().getInstanceProcAddr(device.instance(), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
-    const char* transform = "unknown";
-    if (query && device.surface() && query(device.physicalDevice(), device.surface(), &caps) == VK_SUCCESS) {
-        switch (caps.currentTransform) {
-            case VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: transform = "IDENTITY"; break;
-            case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: transform = "ROTATE_90"; break;
-            case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: transform = "ROTATE_180"; break;
-            case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: transform = "ROTATE_270"; break;
-            default: transform = "other"; break;
-        }
-    }
-    SDL_Log("game-ui swapchain extent=%ux%u window=%dx%d currentTransform=%s", extent.width, extent.height, w, h,
-            transform);
-}
-#endif
-
 // The renderer's running totals that the tour's lines and checks need.
 struct GpuCounts {
     std::uint64_t layerPasses = 0, blurPasses = 0, backdropCaptures = 0, layerTexturesLive = 0;
@@ -232,7 +206,8 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
     std::optional<std::uint64_t> framesSeen;  // of App::frameCount, at the last step
     std::uint64_t scenesSeen = 0;
 #if WB_GAME_UI_VULKAN
-    std::uint64_t swapchainsSeen = 0;
+    VkExtent2D loggedExtent{};
+    VkSurfaceTransformFlagBitsKHR loggedTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 #endif
     app.setUpdateHandler([&](double dt) {
         // The App also steps without drawing (an event came before the next frame was due). The tour
@@ -260,10 +235,19 @@ int play(wb::App& app, const Options& o, GameWorld& world, SceneView& view) {
         }
         framesSeen = frames;
 #if WB_GAME_UI_VULKAN
-        if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app);
-            p && p->stats().swapchainsCreated != swapchainsSeen) {
-            swapchainsSeen = p->stats().swapchainsCreated;
-            logSwapchain(app);
+        // For the smoke script and a check on a phone: how the picture is turned, when that or its size changes.
+        if (const wb::vulkan::Presenter* p = wb::vulkan::presenterOf(app); p && p->target()) {
+            const VkExtent2D extent = p->extent();
+            const VkSurfaceTransformFlagBitsKHR t = p->transform();
+            if (extent.width != loggedExtent.width || extent.height != loggedExtent.height || t != loggedTransform) {
+                loggedExtent = extent;
+                loggedTransform = t;
+                SDL_Log("game-ui swapchain extent=%ux%u transform=%s", extent.width, extent.height,
+                        t == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR    ? "ROTATE_90"
+                        : t == VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR ? "ROTATE_180"
+                        : t == VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR ? "ROTATE_270"
+                                                                       : "IDENTITY");
+            }
         }
 #endif
         if (o.frames && frames >= o.frames) {

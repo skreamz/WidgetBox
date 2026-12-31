@@ -82,9 +82,8 @@
 #   game    drives widgetbox_game_ui (examples/game_ui) with the intent extra wb_args=<wb_args>
 #           (game mode only; default "--tour --exit"; with --vulkan on Vulkan): its tour on wb::App,
 #           at half the display's resolution and density, started in landscape ("game-ui-ready
-#           renderer=<sdl3|vulkan>"; on Vulkan "game-ui swapchain extent=<w>x<h> window=<w>x<h>
-#           currentTransform=<name>" for each swapchain; the tour holds until its window has kept a landscape size for
-#           30 frames, "game-ui landscape-held", and the script rotates while the newest
+#           renderer=<sdl3|vulkan>"; on Vulkan "game-ui swapchain extent=<w>x<h> transform=<name>"
+#           for each new size or turn; the tour holds until its window has kept a landscape size for 30 frames, "game-ui landscape-held", and the script rotates while the newest
 #           "game-ui waiting-for-landscape pixels=<w>x<h>" line shows a portrait size; then
 #           "game-tour <step>" lines), HOME at the HUD (the tour holds there, right after "game-tour hud", until the
 #           app was backgrounded and is back: "game-ui resumed screen=hud", then "game-tour
@@ -101,8 +100,8 @@
 #           fails the run at once; so does a step after the rotation that drew under half its
 #           frames, or one that re-created the swapchain on Vulkan (the app's "game-ui frames"
 #           lines). Waits are progress-based (GAME_IDLE, GAME_CAP: see the mode). On Vulkan, as in
-#           mode vulkan, the script says at the end whether the emulator ever reported a turned
-#           surface; that decides nothing about the run.
+#           mode vulkan, the script says at the end whether the app ever drew its picture turned
+#           for a turned surface; that decides nothing about the run.
 #
 # The system Back (the second Back in smoke mode, which the app does not handle; the only one in
 # vulkan mode) either finishes the activity
@@ -775,19 +774,21 @@ if [[ $MODE == hello ]]; then
     exit 0
 fi
 
-# say_turned <marker>: the app's swapchain lines (each ends in currentTransform=<name>), then plainly
-# whether the emulator ever reported a turned surface. Only then could this run pre-rotate
-# (PresenterCreateInfo::preRotate); without one, only the simulated tests cover it.
+# say_turned <marker>: the app's swapchain lines (each ends in transform=<name>, Presenter::transform():
+# how the picture is drawn turned), then plainly whether this run drew any picture turned itself
+# (PresenterCreateInfo::preRotate). Without one, only the simulated tests cover that.
 say_turned() {
     local lines
     lines=$(logs | tr -d '\r' | grep -E -- "$1" || true)
+    if [[ -z $lines ]]; then
+        say "no swapchain line in the log, so this run says nothing about pre-rotation"
+        return 0
+    fi
     sed "s/.*\($1\)/android smoke:   \1/" <<<"$lines"
-    if grep -qE 'currentTransform=ROTATE_(90|180|270)' <<<"$lines"; then
-        say "the emulator reported a turned surface, so this run had a turn to pre-rotate for"
-    elif grep -q 'currentTransform=IDENTITY' <<<"$lines"; then
-        say "the emulator never reported a turned surface, so this run did NOT test pre-rotation"
+    if grep -qE ' transform=ROTATE_(90|180|270)[[:space:]]*$' <<<"$lines"; then
+        say "the app drew its picture turned for a turned surface (pre-rotation); this script does not check that picture"
     else
-        say "no line says how the surface was turned, so this run says nothing about pre-rotation"
+        say "no swapchain was drawn turned (no turn reported, or left to the compositor), so this run did NOT test pre-rotation"
     fi
 }
 
@@ -1065,9 +1066,13 @@ if [[ $MODE == game ]]; then
         LAND_RETRY=$((SECONDS + 20))
     }
     game_wait 'game-ui landscape-held pixels=[0-9]+x[0-9]+' landscape_poll
-    # The surface's transform while the app is in landscape. Later lines may say "unknown": the
-    # app can ask only for the surface it started with, and HOME below replaces that.
-    [[ $renderer != vulkan ]] || game_wait 'game-ui swapchain extent=[0-9]+x[0-9]+ window=[0-9]+x[0-9]+ currentTransform='
+    # A swapchain of the landscape size, upright or with its sides exchanged for a quarter turn. An
+    # earlier portrait line does not match.
+    if [[ $renderer == vulkan ]]; then
+        held=$(logs | grep -oE 'game-ui landscape-held pixels=[0-9]+x[0-9]+' | tail -n 1)
+        held=${held##*=}
+        game_wait "game-ui swapchain extent=(${held} transform=(IDENTITY|ROTATE_180)|${held#*x}x${held%x*} transform=ROTATE_(90|270))"
+    fi
     game_wait 'game-tour hud anchors=7 live=[0-9]+'
     wait_focus "$ACTIVITY" "$MARKER_TIMEOUT" || die "$ACTIVITY does not have focus"
 
