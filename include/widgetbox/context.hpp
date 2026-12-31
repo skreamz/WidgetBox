@@ -1460,7 +1460,10 @@ public:
     /// delay / timeScale, the Animator's times its subtree's (Widget::effectiveTimeScale); none
     /// while that is 0, so a frozen subtree's ticks and instances keep nothing awake; timers stay
     /// unscaled), and 0 while an instance runs past its
-    /// delay or an onFinish callback is due. Animated skins count on the frame clock, whatever
+    /// delay, a widget ticks (Widget::startTicking) or an onFinish callback is due; a sleeping
+    /// widget (Widget::sleepTicking) counts with its wake. An instance that shows on no drawn widget
+    /// counts only with its end, and a widget that is not drawn and whose ticksWhenHidden() is false
+    /// not at all, asleep or not. Animated skins count on the frame clock, whatever
     /// the time scale: the time to the earliest next frame change of a painted sprite sheet. So
     /// a host may sleep until then.
     std::optional<double> timeUntilNextTimer() const;

@@ -990,6 +990,37 @@ void Widget::setStateFlag(WidgetState flag, bool on) {
     invalidatePaint();
 }
 
+namespace {
+// Every Style field a built-in measure() reads (Separator measures its borderWidth).
+bool sameLayout(const Style& a, const Style& b) {
+    return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
+           a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
+           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth &&
+           a.fontWeight == b.fontWeight && a.fontItalic == b.fontItalic && a.lineHeight == b.lineHeight &&
+           a.letterSpacing == b.letterSpacing;
+}
+}  // namespace
+
+void Widget::setStateFlagUndrawn(WidgetState flag, bool on) {
+    const WidgetStates next = on ? state_ | flag : state_ & ~flag;
+    if (next == state_) return;
+    state_ = next;
+    if (!style_.resolved) return;
+    // As updateStyle will find it, against the styles it heads for.
+    const Theme& th = theme();
+    const WidgetStates now = styleState();
+    const Style self = resolveSlot(th, now, 0);
+    const AnimationTriggers &was = style_.self.to.triggers, &is = self.triggers;
+    if (shownInWindow() && (was.enter != is.enter || was.leave != is.leave)) {
+        invalidatePaint();  // scaled to nothing: the animation may grow it
+        return;
+    }
+    bool relayout = !sameLayout(style_.self.to, self);
+    for (std::size_t i = 0; i < style_.parts.size() && !relayout; ++i)
+        relayout = !sameLayout(style_.parts[i].to, resolveSlot(th, now, i + 1));
+    if (relayout) invalidateUndrawnLayout();
+}
+
 bool Widget::enabled() const {
     for (const Widget* w = this; w; w = w->parent_)
         if (!w->enabled_) return false;
@@ -1293,14 +1324,6 @@ void Widget::snapStyleTree(const Widget& w) {
 }
 
 namespace {
-// Every Style field a built-in measure() reads (Separator measures its borderWidth).
-bool sameLayout(const Style& a, const Style& b) {
-    return a.padding.left == b.padding.left && a.padding.top == b.padding.top &&
-           a.padding.right == b.padding.right && a.padding.bottom == b.padding.bottom &&
-           a.fontSize == b.fontSize && a.fontFamily == b.fontFamily && a.borderWidth == b.borderWidth &&
-           a.fontWeight == b.fontWeight && a.fontItalic == b.fontItalic && a.lineHeight == b.lineHeight &&
-           a.letterSpacing == b.letterSpacing;
-}
 // Gives `to` sameLayout's fields of `from`.
 void copyLayout(Style& to, const Style& from) {
     to.padding = from.padding;
@@ -1570,6 +1593,10 @@ void Widget::arrangeCached(Rect r) {
 void Widget::invalidatePaint() {
     if (auto* c = context()) c->requestRedraw();
     else tellLabeled();
+}
+
+void Widget::invalidateDrawnPaint() {
+    if (!window_ || drawn()) invalidatePaint();
 }
 
 }  // namespace wb

@@ -223,6 +223,9 @@ struct WidgetVisual {
     // Widget::sleepTicking: the animation seconds left before the next tick, and those slept
     // so far (the next tick's dt includes them).
     double tickSleep = 0, tickSlept = 0;
+    // The last step (or startTicking) found the widget undrawn with Widget::ticksWhenHidden() false:
+    // it kept nobody awake since, so the app may have rested.
+    bool tickUnseen = false;
     // Widget::onTick: the handler (shared, so the base tick keeps it alive while it runs, even
     // if it replaces or removes itself), and whether it waits for a window to start ticking.
     std::shared_ptr<std::function<bool(float)>> tickFn;
@@ -368,6 +371,11 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     std::vector<AnimOwner> relayouts;
     std::size_t tickHoles = 0;   // null entries in ticks
     float timeScale = 1;
+    // From the start of Context::update to its step: the seconds the update takes, which no tick has
+    // had yet (Widget::unseenRest). 0 otherwise.
+    double owed = 0;
+    // Of these, what an app that draws all the time has in one frame: not a rest.
+    static constexpr double kFrameSeconds = 1.0 / 60;
     bool stepping = false;       // ticks and the advance loop run (starts are fresh)
     bool startingExit = false;   // startTrigger is starting an exit (it always reverts)
     Animator::Stats stats{};
@@ -386,7 +394,8 @@ struct AnimatorCore : std::enable_shared_from_this<AnimatorCore> {
     void widgetGone(Widget& w);
     void addTick(Widget& w);
     // The earliest moment, in real seconds from now, at which an update has animation work:
-    // the earliest delayed start, or 0 when an instance runs past its delay or a callback is
+    // the earliest delayed start, or 0 when an instance runs past its delay, a widget ticks (but
+    // one that is not drawn and needs no ticks then: Widget::ticksWhenHidden) or a callback is
     // due. Nullopt when nothing waits (or the time scale is 0 and no callback is due).
     std::optional<double> nextWork() const;
     // The subtree time scale (Widget::setTimeScale) of the widget an instance belongs to: the

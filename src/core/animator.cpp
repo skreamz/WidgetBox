@@ -651,6 +651,7 @@ AnimationHandle AnimatorCore::start(Widget& target, std::shared_ptr<const Animat
 
 void AnimatorCore::step(double dt) {
     ++stats.updates;
+    owed = 0;  // the ticks get it now
     // Animation time: dt * timeScale, times each widget's subtree scale (Widget::setTimeScale)
     // for its ticks and for the instances that belong to it.
     const double real = cleanTime(dt) * static_cast<double>(timeScale);
@@ -695,6 +696,8 @@ void AnimatorCore::step(double dt) {
                 }
                 if (!fx && !skin) v.effectTick = false;
             }
+            // Asked before the tick: one that shows its widget asks for the redraw itself.
+            if (v.ownTick) v.tickUnseen = !w->ticksWhenHidden() && !w->drawn();
             if (v.ownTick && wScaled > 0) {
                 v.tickSlept += wScaled;
                 bool awake = true;
@@ -707,7 +710,7 @@ void AnimatorCore::step(double dt) {
                         v.tickSleep = 0;
                 }
                 if (awake) {
-                    animating = true;
+                    if (!v.tickUnseen) animating = true;
                     const double tickDt = std::min(v.tickSlept, AnimatorCore::kMaxStepSeconds);
                     v.tickSlept = 0;
                     const bool more = w->tick(static_cast<float>(tickDt));
@@ -1190,7 +1193,7 @@ std::optional<double> AnimatorCore::nextWork() const {
         if (!(scale > 0)) continue;
         const WidgetVisual& v = *w->visual_;
         if (v.effectTick && w->effectsTimeDriven()) return 0.0;
-        if (!v.ownTick) continue;
+        if (!v.ownTick || (!w->ticksWhenHidden() && !w->drawn())) continue;
         const double sleep = v.tickSleep;
         if (!(sleep > 0)) return 0.0;
         const double wait = sleep / scale;
@@ -1402,6 +1405,7 @@ void Widget::startTicking() {
     }
     v.ownTick = true;
     v.tickSleep = v.tickSlept = 0;
+    v.tickUnseen = !ticksWhenHidden() && !drawn();
     if (!v.ticking) {
         v.ticking = true;
         c->animator().core().addTick(*this);
@@ -1453,6 +1457,18 @@ bool Widget::tick(float dt) {
         return false;
     }
     return visual_->tickFn != nullptr;
+}
+
+bool Widget::hasTickHandler() const { return visual_ && visual_->tickFn; }
+
+float Widget::unseenRest() const {
+    const Context* c = context();
+    if (!c || !visual_ || !visual_->ownTick || !visual_->tickUnseen) return 0;
+    const detail::AnimatorCore& core = c->animator().core();
+    const double rest = core.owed - detail::AnimatorCore::kFrameSeconds;
+    if (!(rest > 0)) return 0;
+    const double scale = static_cast<double>(core.timeScale) * static_cast<double>(subtreeTimeScale());
+    return static_cast<float>(std::min(rest * scale, detail::AnimatorCore::kMaxStepSeconds));
 }
 
 bool Widget::isTicking() const { return visual_ && visual_->ticking; }

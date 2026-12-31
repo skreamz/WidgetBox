@@ -222,7 +222,8 @@ private:
 /// Context. An onFinish that will not run is destroyed at the end of the next update (or of the
 /// start() that displaced its instance), never inside ~Widget.
 ///
-/// Redraw on demand: while a tick ran or an unpaused instance past its delay advanced with a
+/// Redraw on demand: while a tick ran (but one of a widget that is not drawn and needs no ticks
+/// then: Widget::ticksWhenHidden) or an unpaused instance past its delay advanced with a
 /// target that is drawn, the update requests a redraw; delayed and paused instances, and those
 /// whose targets are not drawn (hidden, under a hidden ancestor, in no window, or under an
 /// ancestor's transform that draws nothing; a target's own transform does not count, since the

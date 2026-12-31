@@ -1175,7 +1175,9 @@ protected:
     /// Level 1 of the animation engine: once called, tick(dt) runs in every Context::update (its
     /// animation step, inside a DispatchGuard, with dt * effectiveTimeScale(), the Animator's
     /// scale times the subtree's (setTimeScale); not while that is 0) until it returns false,
-    /// and each update in which a tick ran requests a redraw. Idempotent while ticking; call it again to tick again after tick returned false.
+    /// and each update in which a tick ran requests a redraw (except for a widget that is not drawn
+    /// and whose ticksWhenHidden() is false). Idempotent while ticking; call it again to tick again
+    /// after tick returned false.
     /// Does nothing for a widget in no window (call it once the widget is in one). A destroyed
     /// widget is never ticked. tick is user code: it may remove widgets (deferred), start
     /// animations and throw (the exception propagates from update()).
@@ -1189,7 +1191,8 @@ protected:
     /// For a ticking widget that has nothing to show until a moment ahead (a delay): skips its
     /// ticks until `seconds` of animation time (dt * effectiveTimeScale()) have passed, then ticks once with
     /// a dt covering the whole wait. Meanwhile the widget requests no redraw and
-    /// Context::timeUntilNextTimer reports the wake, so the frame clock can sleep. Call it from
+    /// Context::timeUntilNextTimer reports the wake (unless the widget is not drawn and its
+    /// ticksWhenHidden() is false), so the frame clock can sleep. Call it from
     /// tick (returning true) or anywhere while ticking; does nothing while not ticking or for
     /// a non-positive or NaN `seconds`. startTicking wakes it early.
     void sleepTicking(float seconds);
@@ -1197,6 +1200,12 @@ protected:
     /// seconds it slept, which that tick's dt then leaves out: a widget about to change its
     /// animated state applies them first. 0 when it is not sleeping.
     float wakeTicking();
+    /// Whether this widget needs its ticks while it is not drawn (hidden, or an ancestor is, or scaled
+    /// to nothing). true (default): it ticks and asks for frames wherever it is. Return false when
+    /// tick only moves what is seen: while it is not drawn it then asks for no frame and does not wake
+    /// the app. It still ticks in the updates that run for other reasons, and dt covers the time
+    /// between. Asked often: keep it cheap, and run no user code.
+    virtual bool ticksWhenHidden() const { return true; }
     /// For a widget whose tooltipAt answers changed without the pointer moving (its data was
     /// replaced or moved): when the window's tooltip, pending or shown, is a tooltipAt spot (not
     /// the tooltip() chain) for this widget or a descendant, it hides, and the next pointer Move
@@ -1577,6 +1586,11 @@ private:
     friend class ScreenStack;            // setInputExcluded on a screen leaving in a transition
     friend class Minimap;                // focusRingShows() for its Circle paint
     friend class WorldAnchorLayer;       // setInputExcluded on a slot faded to opacity 0
+    friend class ValueBar;               // the next four: invalidateDrawnPaint and unseenRest
+    friend class Counter;
+    friend class Crosshair;
+    friend class Switch;                 // and setStateFlagUndrawn
+    friend class ScrollArea;             // hasTickHandler
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
@@ -1609,6 +1623,19 @@ private:
     /// invalidateLayout() for a widget that is not drawn(): no layout pass (so no redraw) when it is
     /// hidden and no parent measures it all the same. One under a singular transform keeps its room.
     void invalidateUndrawnLayout();
+    /// invalidatePaint(), unless this widget is in a window and not drawn() there.
+    void invalidateDrawnPaint();
+    /// Sets or clears a state bit of a widget that is not drawn(). Asks for no redraw, unless the new
+    /// state's style changes a size that still counts (invalidateUndrawnLayout), or plays an enter
+    /// or leave animation on a widget that is only scaled to nothing.
+    void setStateFlagUndrawn(WidgetState flag, bool on);
+    /// Whether an onTick handler is set.
+    bool hasTickHandler() const;
+    /// For a ticking widget whose ticksWhenHidden() is false and that was not drawn at the last step:
+    /// the animation seconds of the running update that came before its events (the app rested), less
+    /// one frame. The next tick's dt still has them: a widget whose animation changes course applies
+    /// them first and leaves them out of that dt. 0 otherwise, also between updates.
+    float unseenRest() const;
     /// Whether its window has a layout pending (bounds may change before the next paint).
     bool layoutAwaited() const;
     /// Queues this subtree's appear triggers for the next appear phase (Context::update).

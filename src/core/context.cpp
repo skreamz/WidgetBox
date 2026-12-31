@@ -654,13 +654,17 @@ void Context::update(double dtSeconds) {
         Context& c;
         ~Reset() {
             c.draining_ = false;
+            c.animator_.core().owed = 0;
             // A render() in this update may have taken the request that the rest of it needs.
             if (c.updateUnfinished_) c.requestRedraw();
         }
     } reset{*this};
     draining_ = true;
     updateUnfinished_ = true;  // stays so when an exception leaves this function
-    if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
+    if (std::isfinite(dtSeconds) && dtSeconds > 0) {
+        time_ += dtSeconds;
+        animator_.core().owed = dtSeconds;
+    }
     routeEvents();
     checkCaptureTimeout();
     {
