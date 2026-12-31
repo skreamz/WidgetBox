@@ -266,7 +266,7 @@ TEST_CASE("a turned swapchain is left to the compositor without preRotate") {
         CHECK(f.copy1->read() == upright);
         CHECK(turnOf(*f.presenter) == static_cast<int>(kIdentity));
         // Nor does a turn rebuild it where the surface no longer takes IDENTITY.
-        f.turn({kSize, t, t});
+        f.turn({kSize, t, static_cast<VkSurfaceTransformFlagsKHR>(t)});
         f.present();
         f.presenter->waitIdle();
         CHECK(f.copy1->read() == upright);
