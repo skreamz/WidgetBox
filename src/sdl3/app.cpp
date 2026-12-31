@@ -913,6 +913,7 @@ struct App::Impl {
   bool keptByFilter(SDL_Event& e) {
     if (!eventFilter || e.type == platform->wakeEventType()) return false;
     lendText(e);
+    tellTime(SDL_GetTicksNS());  // each time: a poll or a filter may take long, or draw a frame
     const auto filter = eventFilter;
     try {
       return (*filter)(e) && detail::filterMayKeep(e);
@@ -960,7 +961,6 @@ struct App::Impl {
         SDL_WaitEventTimeout(nullptr, timeout);
       }
     }
-    tellTime(SDL_GetTicksNS());  // for the event filter
     // A watch frame that threw in the wait or a poll is rethrown only once the queue is drained:
     // never with an event dequeued but unprocessed (a lost wake event would stall every later
     // post, a lost SDL_EVENT_QUIT the exit).

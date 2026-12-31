@@ -1495,3 +1495,50 @@ TEST_CASE("after a rest: a handler that starts something and throws, or runs an 
     CHECK(between >= 0.1f);
   }
 }
+
+TEST_CASE("after a rest: the event filter is told the time before each event") {
+  for (const bool drawn : {false, true}) {
+    CAPTURE(drawn);
+    Animated g;
+    int moves = 0;
+    g.app.setEventFilter([&](const SDL_Event& e) {
+      if (e.type != SDL_EVENT_MOUSE_MOTION) return false;
+      if (++moves == 1) {
+        if (drawn) g.app.iterate(false);  // a frame inside the drain, which takes the time up to here
+        SDL_Delay(300);
+        if (drawn) g.push(motion(g.window, 21, 5));  // the iterate would have taken it
+      } else if (moves == 2) {
+        g.start();
+      }
+      return false;
+    });
+    SDL_Delay(100);
+    g.push(motion(g.window, 20, 5));
+    if (!drawn) g.push(motion(g.window, 21, 5));
+    g.app.iterate(false);
+    REQUIRE(moves == 2);
+    g.checkAt(1.0 / 60);
+    CHECK(static_cast<double>(g.lived) >= 1000 * 0.38);
+  }
+}
+
+TEST_CASE("after a rest: a click that ends a pause does not let the rest through") {
+  Animated g;
+  g.start();
+  g.app.iterate(false);
+  g.ctx.animator().setTimeScale(0);
+  g.settle();
+  const float at = g.fade.elapsed(), ticked = g.handled;
+  const auto count = g.counter.displayedValue();
+  const ScopedConnection clicked = g.press.clicked.connect([&] { g.ctx.animator().setTimeScale(1); });
+  SDL_Delay(300);
+  const Vec2 to = g.press.bounds().center();
+  g.push(button(g.window, to.x, to.y, true));
+  g.push(button(g.window, to.x, to.y, false));
+  g.app.iterate(false);
+  REQUIRE(g.ctx.animator().timeScale() == 1);
+  CHECK(g.fade.elapsed() > at);
+  CHECK(static_cast<double>(g.fade.elapsed() - at) <= 1.0 / 60 + 1e-6);
+  CHECK(static_cast<double>(g.handled - ticked) <= 1.0 / 60 + 1e-6);
+  CHECK(g.counter.displayedValue() - count <= 1001);
+}
