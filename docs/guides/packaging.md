@@ -295,6 +295,8 @@ To sign real releases in CI, set the `WB_ANDROID_*` variables from secrets; `and
 - `widgetbox_hello_world` and `widgetbox_game_ui` are the mobile-ready examples: each has an icon, a bundle id and a generated Android project, and the nightly `android-store` and `ios-store` jobs package both (the game UI's `game_ui.wbtheme` is checked inside the package: `assets/` in the APK, `base/assets/` in the AAB, the `.app` root on iOS).
 - `widgetbox_editor_shell` has an icon too but is `DESKTOP_ONLY`: a desktop tool, with no phone build and no store targets. An Android or iOS build of it is an error, so a project that also builds for phones guards the call.
 
+- **On Vulkan.** An app that runs `wb::App` on Vulkan links `widgetbox::app_vulkan` too, a component of its own: `find_package(WidgetBox CONFIG REQUIRED COMPONENTS app_vulkan)`, or the target of that name in a source build. It brings `sdl3` and `vulkan`, needs Vulkan's headers to build and no loader, and is installed when both backends were built. `examples/CMakeLists.txt` links it to the game UI where the target exists. See the [Vulkan guide](vulkan.md), section 9.
+
 ## 9. Known limits
 
 - There is no macOS `.app` bundle or `.icns` for desktop apps, and no Linux `.desktop` file.

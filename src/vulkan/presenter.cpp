@@ -566,7 +566,8 @@ Presenter::Impl::Refresh Presenter::Impl::refresh(PresentedWindow& w, std::strin
   const detail::SwapchainShape next =
       detail::swapchainShape(caps, unpack(w.requested.load(std::memory_order_relaxed)), info.preRotate);
   if (zeroExtent(next.extent)) return Refresh::ZeroExtent;
-  // A turn that keeps the size counts when it is drawn; one left to the compositor does not.
+  // A turn that keeps the size counts when it is drawn. One that is not does not: the compositor makes
+  // it, or, on a surface without IDENTITY, nobody does.
   if (!w.outOfDate && w.swapchain && sameExtent(next.extent, w.shape.extent) && next.drawn == w.shape.drawn) {
     w.checkShape = false;  // SUBOPTIMAL for a swapchain that would come out the same: keep it
     return Refresh::Ready;

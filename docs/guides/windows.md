@@ -73,7 +73,9 @@ app.setEventFilter([&](const SDL_Event& e) {
 ```
 
 - **`setContinuous(true)`** draws a frame in every step of the loop, held back by vsync and the frame
-  limit. It draws nothing, and the loop sleeps, while no window is visible or the app is suspended.
+  limit. It draws nothing, and the loop sleeps, while no window is visible (a minimised game stands
+  still) or the app is suspended. A game that must go on then, as an online one, does that work on a
+  thread or a `Context` timer.
 - **`setUpdateHandler`** runs before every `Context::update`, also in a step that draws nothing and
   while the user drags a window's edge. `dt` is real seconds, 0 at first. Time in the background of a
   phone is left out, but time spent minimised is not: **clamp `dt`**. An animation it starts plays from
@@ -92,6 +94,8 @@ app.setEventFilter([&](const SDL_Event& e) {
   The loop can go on after it; while every step throws, it waits up to 16 ms between them. When the
   app is not continuous and a scene threw, request the next frame yourself
   (`Context::requestRedraw`).
+
+The [game UI guide](game-ui.md), section 3, has a whole game with its scene, on each renderer.
 
 ## 4. Keeping the screen awake
 

@@ -6,15 +6,15 @@ Run it from the build directory:
 
 ```sh
 build/examples/widgetbox_game_ui                   # SDL_GPU, in a window
-build/examples/widgetbox_game_ui --vulkan          # the same game on wb::vulkan (exit code 77 without a device, or in a build without widgetbox::vulkan)
+build/examples/widgetbox_game_ui --vulkan          # the same game on wb::vulkan (exit code 77 without a device, or in a build without widgetbox::app_vulkan)
 build/examples/widgetbox_game_ui --tour            # a scripted walkthrough that logs one "game-tour <step>" line per step
 build/examples/widgetbox_game_ui --tour --exit     # the same, stopping when the tour ends (the smoke tests)
 build/examples/widgetbox_game_ui --headless        # no GPU: the Context paints, nothing is drawn
 ```
 
-The flags are in `examples/game_ui/host/options.hpp:4-12`; `--frames <n>` stops after n frames. Keys: WASD move, the left and right arrows turn, dragging with the right mouse button held looks around, Space jump, the left mouse button fires, T or Y chat, E or X the terminal, I or Back the inventory, Escape or Start pauses. `--vulkan` exists only in a build that has `widgetbox::vulkan`; otherwise it logs `game-ui no-vulkan` and exits with 77. On the desktop the theme hot-reloads: save the `game_ui.wbtheme` the app loaded (the working directory's if it has one, else the copy beside the executable, `build/examples/game_ui.wbtheme`) and the look changes within half a second. The source tree's `examples/game_ui/assets/game_ui.wbtheme` reaches that copy when you build (section 7).
+The flags are in `examples/game_ui/host/options.hpp:4-11`; `--frames <n>` stops after n frames. Keys: WASD move, the left and right arrows turn, dragging with the right mouse button held looks around, Space jump, the left mouse button fires, T or Y chat, E or X the terminal, I or Back the inventory, Escape or Start pauses. `--vulkan` exists only in a build that has `widgetbox::app_vulkan`; otherwise it logs `game-ui no-vulkan` and exits with 77. On the desktop the theme hot-reloads: save the `game_ui.wbtheme` the app loaded (the working directory's if it has one, else the copy beside the executable, `build/examples/game_ui.wbtheme`) and the look changes within half a second. The source tree's `examples/game_ui/assets/game_ui.wbtheme` reaches that copy when you build (section 7).
 
-The example is split so the library-facing half carries no graphics API. `core/` (the `widgetbox_game_ui_core` library) links `widgetbox::core` only and holds the world, the screens and the flow; its tests run headless. `host/` holds everything that touches SDL, SDL_GPU or Vulkan: three hosts (`host_sdl3.cpp`, `host_vulkan.cpp`, `host_headless.cpp`), the scene renderers and the tour. A game of your own keeps the same line: the UI half knows no renderer.
+The example is split so the library-facing half carries no graphics API. `core/` (the `widgetbox_game_ui_core` library) links `widgetbox::core` only and holds the world, the screens and the flow; its tests run headless. `host/` holds everything that touches SDL, SDL_GPU or Vulkan: the program on `wb::App` (`main.cpp`, `run.cpp`), the scene for each renderer (`scene_sdl3.cpp`, `scene_vulkan.cpp`) and the tour. A game of your own keeps the same line: the UI half knows no renderer.
 
 ## 1. The shape of a game UI
 
@@ -30,7 +30,7 @@ HUD or Pause -> Inventory
 - **The HUD is a screen like the others.** `HudScreen` (`core/screens/hud_screen.cpp:45-205`) is a `Canvas` that places its parts by anchors: the world anchor layer and the transient layer under everything, then the crosshair, the bars, the compass, the minimap, the ammo, the chat, the prompt bar and, on top, the touch controls. It replaces the loading screen when loading finishes (`stack.replace<HudScreen>`, `GameUi::update`, `core/game_ui.cpp:299-300`), so a quit to the menu finds no loading screen under it.
 - **Overlays are screens too.** The inventory and the settings screen are pushed over it and cover it: `ScreenStack` hides the screens under a covering top. The pause menu is pushed with `ScreenOptions{.coversBelow = false, .enter = kFade, .exit = kFade, .pauseBelow = true}` (`GameUi::openPause`): it is translucent, so the HUD stays painted under its blurred scrim, frozen (its time scale 0) and taking no input, and it fades in and out while every other screen slides (the stack's one `setTransition`). See "Screen options" below.
 - **The HUD keeps its own text size.** The menus follow the system text size where the platform does (Android's font scale, iOS's Dynamic Type); the HUD, laid out for fixed glyphs as games often are, calls `setFixedTextSize(true)` on itself and on its terminal's window root, so neither follows it ([mobile guide](mobile.md), section 16).
-- **`GameUi` owns the flow.** It builds the textures once, applies the theme, owns the stack and moves between screens (`core/game_ui.hpp:88-216`). The hosts talk to it through a few calls: `update(dt)`, `top()`, `terminalWindow()` and `routeTerminalPointer()`.
+- **`GameUi` owns the flow.** It builds the textures once, owns the stack and moves between screens (`core/game_ui.hpp:89-217`). The program talks to it through a few calls: `update(dt)`, `top()`, `hud()`, `finished()` and `routeTerminalPointer()`. The program loads the theme (`App::loadTheme`, section 6).
 - **Screens set no colours.** They create widgets and give them tags; the theme file does the rest (section 6).
 
 ### Screen options: replace, translucent and pausing screens
@@ -70,43 +70,114 @@ The game reads input only while the HUD is the top screen, the chat is closed an
 - **The actions are commands, bound to the HUD's scope** (`addCommands` and `bindHud`, `core/game_ui.cpp:78-127` and `167-175`). Each action (`Action::Fire`, `Use`, `Chat`, `Inventory`, `Pause`) is a `wb::Command` with a key and a pad button, moved to `ShortcutScope::of(screen)` when a HUD is pushed, so it fires while the HUD is the modal with nothing focused, or while focus is inside it (the chat's field). Pause is Start, Escape or `Key::Back`; the inventory is the pad's Back button or I; chat is Y or T; fire is the right trigger or the touch Fire button; use is X or E. Each command's updater disables it when it does not apply (`actionApplies`): fire, chat and use need `gameInputActive()`, so pressing T inside the chat field types a "t" and does not reopen it. The HUD's prompt bar is made of `ButtonPrompt(command)`s, so a rebound button shows there at once.
 - **The settings screen rebinds the pad buttons** (`core/screens/settings_screen.cpp`). The Controls page has a row per command: a `BindingButton` and the key, which stays fixed. Activating the button captures the next pad button or trigger, Back included (the capture times out after 3 s instead, and the button says so), and `CapturedInput::button()` becomes the command's button (`Command::setGamepadButton`); if another action had that button, the two swap. The key is a `ButtonPrompt(Shortcut)`. Each `BindingButton` follows its command's `changed` signal. The game saves nothing to disk, so bindings last as long as the `GameUi`; a game that saves them writes `wb::gamepadButtonName` and reads back with `wb::parseGamepadButton`.
 - **A shot fired from a pad rumbles it** (`GameUi::update`): `ctx.rumble(*ctx.activeGamepad(), ...)`, only while a pad is the input family. With no pad, or no platform, nothing happens.
-- **The HUD turns keys and sticks into a `PlayerInput`** (`HudScreen::heldInput`, `core/screens/hud_screen.cpp:310-325`): WASD and the left stick give `move`, the arrow keys and the right stick give `turn`, a right-button mouse drag gives `look` (at the touch pan's rate), the left mouse button gives `fire`, Space or the touch Jump button gives `jump`. `GameUi::update` reads it only while `gameInputActive()` is true and calls `releaseInput()` otherwise (`core/game_ui.cpp:307-314`), so a key held while the chat opens cannot stay "down".
-- **The camera is a touch surface under the HUD** (the camera surface at the top of the `HudScreen` constructor in `core/screens/hud_screen.cpp`). A `Panel` tagged `camera` fills the screen under everything and carries two recognisers: a one-finger `PanRecognizer` (a drag looks around, 0.005 rad per unit, a drag down looks down) and a `PinchRecognizer` (zoom: the field of view narrows by the pinch's scale over its last value, since `PinchGesture::scale` is cumulative from 1). A finger that lands on the stick, a button or the chat never reaches them (those consume their Down), so the stick and the camera work at once with two fingers. The recognisers ignore the mouse (`setAcceptsMouse(false)`): it looks with its right button held, in `HudScreen::handleEvent`, so its left button stays free to fire and to click the terminal; and the look and zoom are applied only while `gameInputActive()` is true. The surface must stay clear: the theme has a rule `Panel.camera { background: transparent; border-width: 0; padding: 0; radius: 0 }` (`assets/game_ui.wbtheme:188`), without which a `Panel` paints an opaque surface over the whole scene. The [gestures guide](gestures.md) explains the arbitration: the camera's pan and pinch are linked, so a second finger during a look starts the zoom and the look continues.
+- **The HUD turns keys and sticks into a `PlayerInput`** (`HudScreen::heldInput`, `core/screens/hud_screen.cpp:310-325`): WASD and the left stick give `move`, the arrow keys and the right stick give `turn`, a right-button mouse drag gives `look` (at the touch pan's rate), the left mouse button gives `fire`, Space or the touch Jump button gives `jump`. `GameUi::update` reads it only while `gameInputActive()` is true and calls `releaseInput()` otherwise (`core/game_ui.cpp:308-315`), so a key held while the chat opens cannot stay "down".
+- **The camera is a touch surface under the HUD** (the camera surface at the top of the `HudScreen` constructor in `core/screens/hud_screen.cpp`). A `Panel` tagged `camera` fills the screen under everything and carries two recognisers: a one-finger `PanRecognizer` (a drag looks around, 0.005 rad per unit, a drag down looks down) and a `PinchRecognizer` (zoom: the field of view narrows by the pinch's scale over its last value, since `PinchGesture::scale` is cumulative from 1). A finger that lands on the stick, a button or the chat never reaches them (those consume their Down), so the stick and the camera work at once with two fingers. The recognisers ignore the mouse (`setAcceptsMouse(false)`): it looks with its right button held, in `HudScreen::handleEvent`, so its left button stays free to fire and to click the terminal; and the look and zoom are applied only while `gameInputActive()` is true. The surface must stay clear: the theme has a rule `Panel.camera { background: transparent; border-width: 0; padding: 0; radius: 0 }` (`assets/game_ui.wbtheme:197`), without which a `Panel` paints an opaque surface over the whole scene. The [gestures guide](gestures.md) explains the arbitration: the camera's pan and pinch are linked, so a second finger during a look starts the zoom and the look continues.
 - **The world keeps ticking while the HUD is the top screen**, even with the chat open or the terminal focused; only the player's input is gated. An online game does not stop for chat. Pausing (the HUD no longer being the top screen) freezes it, because `update` returns before `world_.update` (`core/game_ui.cpp:302-305`); the pause menu's `pauseBelow` freezes the HUD's own widgets (its ticks, animations and transitions) the same way. `dt` is clamped to `GameWorld::kMaxDt`, so a resume from the background cannot jump the clock.
 - **Android's system Back is bound to pause** (`Key::Back`, `core/game_ui.cpp:171`), and the HUD does not pop, so a Back on the HUD opens the pause menu instead of falling through to the system action ([mobile guide](mobile.md), section 6).
 
 Tests: `tests/examples/game_ui/test_input.cpp` drives each state with queued events.
 
-## 3. Embedding under your scene
+## 3. Hosting: `wb::App` with your scene under the UI
 
-The example draws its own 3D scene and puts WidgetBox over it, in the same command buffer, as an embedded host. The two hosts have the same shape but not the same order. In both, the first step is the same: `GameUi::update(dt)`, then `Context::update(dt)`, so the world, the HUD's sync and the animations have run before anything is recorded.
+`wb::App` owns the window, the GPU device and the loop. Your game gives it a scene (what lies under the UI), a step, and a look at the events before the UI gets them. That is the whole host, and the example's is the same (`host/run.cpp`). On SDL's renderer:
 
-**SDL_GPU host** (`host/host_sdl3.cpp`: the comment at its top, and the frame in the main loop of `runSdl3`). A borrowing `wb::sdl3::Renderer` draws the UI ([embedding guide](embedding-sdl3.md), section 2):
+```cpp
+int playOnSdlGpu(World& world) {
+    wb::App app(wb::AppOptions{.title = "My game", .gpuDebug = kDebugBuild, .keepAwake = true});
+    wb::sdl3::Renderer& renderer = *app.renderer();
 
-1. `GameUi::update`, `Context::update`, `Context::prepareFrame()`. Every texture the frame needs exists before the command buffer does: the scene's images and the terminal's texture are resized here, because a texture created while the host's command buffer is open is a renderer warning.
-2. Acquire the command buffer.
-3. The terminal pass, when `needsRender()`: `setTarget(terminal window, {terminal texture, clear = true})`.
-4. The scene pass into `sceneColor`, which samples the terminal texture.
-5. A blit of `sceneColor` to the swapchain.
-6. `setTarget(main window, {swapchain, clear = false, sceneTexture = sceneColor})`. The pause menu's backdrop blur samples `sceneTexture`, so it blurs this frame's scene.
-7. `Context::render()`, then submit, then `markRendered()` on the terminal.
+    // The UI: a score over the world, and a terminal that stands in it.
+    auto& score = app.window().root().add<wb::Counter>();
+    wb::WorldScreen terminal(app.context(), {.size = {320, 200}});
+    terminal.content().add<wb::Button>("Open gate").onClick([&] { world.openGate(); });
+    renderer.setWorldScreen(terminal);
 
-**Vulkan host** (`host/host_vulkan.cpp`: the comment at its top, and the frame in the main loop of `run`). The embedded `wb::vulkan::Renderer` records into the host's own command buffer ([Vulkan guide](vulkan.md), sections 3, 7 and 8):
+    // The world, under the UI.
+    renderer.setScene(app.window().id(), {
+        .prepare = [&](std::uint32_t w, std::uint32_t h) { world.resize(renderer.device(), w, h); },
+        .record = [&](const wb::sdl3::SceneFrame& f) {
+            world.draw(f.cmd, f.color, f.renderer.worldTexture(terminal.window().id()));
+        },
+        .deviceLost = [&] { world.release(); },
+    });
 
-1. `GameUi::update`, `Context::update`, `Context::render()`, `Renderer::takeFrame()`.
-2. Wait on the slot's fence, acquire a swapchain image, record: `prepare(frame, cmd, slot, PrepareInfo{.scenes = {{main window, scene view, extent}}})`, then `renderToImage` for the terminal when its content changed, then the scene pass, a blit to the swapchain image, and the main pass `draw(frame, main window)`, loaded and not cleared.
-3. Submit and present.
+    // The loop.
+    app.setEventFilter([&](const SDL_Event& e) {
+        return e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && world.click(e.button.x, e.button.y);
+    });
+    app.setUpdateHandler([&](double dt) {
+        world.update(std::min(dt, 0.1));
+        score.setValue(world.score());
+        if (world.over()) app.quit();
+    });
+    app.setContinuous(true);
+    const int code = app.run();
+    world.release();  // the App still has its device
+    return code;
+}
+```
 
-**The one-frame lags, and why they are fine.** Each host has one:
+On Vulkan, with `widgetbox::app_vulkan` linked ([Vulkan guide](vulkan.md), section 9), only the renderer's part differs:
 
-- On SDL_GPU the terminal is rendered by `Context::render()` after the scene pass, so the quad shows last frame's terminal. On Vulkan the terminal is rendered before the scene pass, but the image made this frame is not sampled until the next (the first frame of a new image would read uninitialised texels): `terminalFresh` in the frame of both hosts.
-- On Vulkan, `prepare` runs before this frame's scene pass, so the pause menu's backdrop blur sees frame N-1's scene (the comment at the top of `host_vulkan.cpp`). Nothing about a blurred, darkened backdrop shows a one-frame difference, and a second scene pass would cost far more.
+```cpp
+int playOnVulkan(World& world) {
+    wb::App app(wb::AppOptions{.title = "My game",
+                               .keepAwake = true,
+                               .renderer = wb::vulkan::appRenderer({.validation = kDebugBuild})});
+    wb::vulkan::Device& device = *wb::vulkan::deviceOf(app);
+    wb::vulkan::Presenter& presenter = *wb::vulkan::presenterOf(app);
 
-An in-world screen is a surface the player looks at from a distance, so its content trailing by 16 ms is invisible, and it keeps the host's order simple: no pass needs another pass's output from the same frame. If you need the content to be current, render the terminal first and accept an extra pass ordering constraint.
+    // The UI: a score over the world, and a terminal that stands in it.
+    auto& score = app.window().root().add<wb::Counter>();
+    wb::WorldScreen terminal(app.context(), {.size = {320, 200}});
+    terminal.content().add<wb::Button>("Open gate").onClick([&] { world.openGate(); });
+    presenter.setWorldScreen(terminal);
 
-**`wb::App` can do this too.** Its renderer draws your scene under the UI (`Renderer::setScene`) and keeps the textures of your world screens (`Renderer::setWorldScreen`, `worldTexture`), in the order world screens, scene, UI, so all of them show the current frame. `setTarget` is ignored there. A Vulkan `Presenter` has the same three calls and the same order ([Vulkan guide](vulkan.md), section 9). The example is still an embedded host, which draws both itself.
+    // The world, under the UI.
+    presenter.setScene(app.window().id(), {
+        .prepare = [&](VkExtent2D size) { world.resize(device, size); },
+        .record = [&](const wb::vulkan::SceneFrame& f) {
+            world.draw(f, f.presenter.worldTexture(terminal.window().id()));
+        },
+        .deviceLost = [&] { world.release(); },
+    });
 
-**y-up on SDL_GPU.** Vulkan's clip space has y down; SDL_GPU's has y up on every backend (SDL flips the Vulkan viewport itself). The SDL host therefore flips y in the scene's uniforms only (`sdlClip`, `host/scene_sdl3.cpp:25-32`) and draws counter-clockwise faces front with back-face culling. `projectPoint` and the camera's rays keep the Vulkan convention, which is the one WidgetBox's UI uses, so anchors and clicks need no flip.
+    // The loop.
+    app.setEventFilter([&](const SDL_Event& e) {
+        return e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && world.click(e.button.x, e.button.y);
+    });
+    app.setUpdateHandler([&](double dt) {
+        world.update(std::min(dt, 0.1));
+        score.setValue(world.score());
+        if (world.over()) app.quit();
+    });
+    app.setContinuous(true);
+    const int code = app.run();
+    presenter.waitIdle();
+    world.release();  // the App still has its device
+    return code;
+}
+```
+
+`kDebugBuild` and `World` are yours. `World` is the game: `resize` makes what it draws with (a depth buffer) at the size it gets, `draw` records its passes, and `release` destroys its GPU objects. Both listings are compiled and run by the tests (`tests/sdl3/gpu/test_gpu_game_ui_guide.cpp`, `tests/app_vulkan/test_game_ui_guide.cpp`).
+
+- **The scene.** The renderer owns the image, at the window's size in pixels, and shows it under the UI in place of the window's background. `prepare` runs first in each frame, with that size. `record` gets the frame's command buffer and the image; a window that has no swapchain image in a frame gets none. On Vulkan the image arrives in `COLOR_ATTACHMENT_OPTIMAL`, and must be left in it. The comments of `sdl3::Scene` and `vulkan::Scene` list what a callback may do.
+- **The order is world screens, scene, UI.** So the terminal's quad and a menu's backdrop blur both show the current frame.
+- **The step.** `setUpdateHandler` runs before each `Context::update`, with the real seconds since its last call. `setContinuous(true)` draws a frame in every step of the loop. While no window can be seen (minimised, say) the App draws nothing and sleeps until an event or a timer, so the game stands still, and the next `dt` is all of that time: clamp it. In the background of a phone the handler does not run at all ([windows guide](windows.md), "The loop of a game").
+- **The filter.** `setEventFilter` sees SDL's events before the UI does. Returning true keeps a press, a motion or a key from it (section 5 uses this for the terminal). The game is asked first, so where a button lies over the world, look at the UI before you take a click: `HudScreen::controlAt` does that with `Window::widgetAt`.
+- **Your GPU objects.** `deviceLost` runs while the old device still exists: destroy them there and make them again in the next `prepare`. Destroy them before the App too. On Vulkan call `waitIdle()` first; SDL waits by itself.
+- **No renderer.** `app.renderer()` is null with `AppOptions::headless`, and on Vulkan. The App's constructor throws `std::runtime_error` when there is no usable GPU, on Vulkan `wb::vulkan::Unavailable`, which derives from it; the example then goes on headless, or ends with 77 (`run`, `host/run.cpp`).
+
+**y-up on SDL_GPU.** Vulkan's clip space has y down; SDL_GPU's has y up on every backend (SDL flips the Vulkan viewport itself). The SDL scene therefore flips y in its uniforms only (`sdlClip`, `host/scene_sdl3.cpp:27-34`) and draws counter-clockwise faces front with back-face culling. `projectPoint` and the camera's rays keep the Vulkan convention, which is the one WidgetBox's UI uses, so anchors and clicks need no flip.
+
+### Embedding without the App
+
+An engine that has its own device, window and loop keeps them, and WidgetBox draws into its frame: with a borrowing `wb::sdl3::Renderer` ([embedding guide](embedding-sdl3.md), section 2) or an embedded `wb::vulkan::Renderer` ([Vulkan guide](vulkan.md), sections 3, 7 and 8). `setScene` and `setWorldScreen` are not for these: you draw the scene, own the terminal's texture and pick the order.
+
+- **SDL_GPU:** `Context::update`, `Context::prepareFrame()`, then your command buffer: your scene pass, `setTarget` for the main window (with `sceneTexture`, so a backdrop blur shows this frame's scene) and for the terminal's texture, `Context::render()`, submit, and `markRendered()` on the terminal. `render()` draws every target at once, so a scene pass before it samples the terminal of the frame before.
+- **Vulkan:** `Context::update`, `Context::render()`, `takeFrame()`, then `prepare`, `renderToImage` for the terminal, your scene pass, and `draw` in your last pass. Here the terminal is current, but `prepare` makes the blurs before your scene pass, so with this order they show the scene of the frame before.
+
+On an in-world screen or a blurred backdrop, a difference of one frame is hard to see. You also take over what the App does: the lifecycle, the native module, surfaces that go and come back, and rotation ([mobile guide](mobile.md), sections 3 and 17).
 
 ## 4. One camera for the scene and the HUD
 
@@ -114,32 +185,32 @@ The scene and the HUD must agree on where a point is, or the name plates float n
 
 - `Camera::viewProj(viewport)` is the scene's matrix; the shaders use it.
 - `projectPoint(viewProj, point, viewport)` (`core/math.cpp:111-124`) is the HUD's. It divides by `|w|`, so a point behind the camera keeps its side and says `behind = true`; a point that cannot be projected, or comes out non-finite, is `nullopt` and its anchor hides. `distance` is the view depth, which drives distance fade.
-- `makeProjector(camera, viewportFn)` (`core/math.cpp:127-132`) wraps it as the `wb::WorldProjector` the anchor and transient layers take. It reads the camera and the viewport at each call, so a window resize or a camera move needs no rebuild. The HUD passes `window()->layoutSize()` as the viewport (`core/screens/hud_screen.cpp:47-52`).
+- `makeProjector(camera, viewportFn)` (`core/math.cpp:127-132`) wraps it as the `wb::WorldProjector` the anchor and transient layers take. It reads the camera and the viewport at each call, so a window resize or a camera move needs no rebuild. The HUD passes `window()->layoutSize()` as the viewport (`core/screens/hud_screen.cpp:53-56`).
 
 Because the projection is a fraction of the window, the 3D view must fill the window, as it does here; if yours fills part of it, map your fraction into the window's (the [HUD guide](hud.md), section 1).
 
-`HudScreen::sync` (`core/screens/hud_screen.cpp:240-301`) is the per-frame order: set the bars and counters, move the minimap and compass to the player, move each plate with `setAnchorPosition`, `reproject()`, spawn damage numbers and flash the crosshair's hit marker, `reproject()` the transients, then set the crosshair's spread from ground speed. The world's coordinates are x/z on the ground with y up, so the minimap and compass get `(x, z)`; see the [HUD guide](hud.md), section 5, for the plane convention.
+`HudScreen::sync` (`core/screens/hud_screen.cpp:247-308`) is the per-frame order: set the bars and counters, move the minimap and compass to the player, move each plate with `setAnchorPosition`, `reproject()`, spawn damage numbers and flash the crosshair's hit marker, `reproject()` the transients, then set the crosshair's spread from ground speed. The world's coordinates are x/z on the ground with y up, so the minimap and compass get `(x, z)`; see the [HUD guide](hud.md), section 5, for the plane convention.
 
-The **crosshair** is `wb::Crosshair` (`include/widgetbox/crosshair.hpp:11-31`), a centred, screen-anchored widget with four shapes, a spread for weapon bloom and a hit marker. The HUD places it on the middle of the window (`core/screens/hud_screen.cpp:125-127`) and drives it from `sync`.
+The **crosshair** is `wb::Crosshair` (`include/widgetbox/crosshair.hpp`), a centred, screen-anchored widget with four shapes, a spread for weapon bloom and a hit marker. The HUD places it on the middle of the window (`core/screens/hud_screen.cpp:129-131`) and drives it from `sync`.
 
 ## 5. The in-world terminal: render to texture and ray input
 
-The terminal is a `wb::WorldScreen` (`core/screens/hud_screen.cpp:215-232`): a 320 x 200 window of widgets (a title, a status label, an "Open gate" button) rendered at 2 pixels per unit, so its texture is 640 x 400 (`pixelSize()`). Both hosts size their terminal image from `pixelSize()`, not from a constant, so a larger user scale or a different `pixelsPerUnit` cannot clip it.
+The terminal is a `wb::WorldScreen` (`HudScreen::buildTerminal`, `core/screens/hud_screen.cpp:219-239`): a 320 x 200 window of widgets (a title, a status label, an "Open gate" button) rendered at 2 pixels per unit, so its texture is 640 x 400 (`pixelSize()`). The renderer sizes its texture from `pixelSize()` and follows it, so a larger user scale or a different `pixelsPerUnit` cannot clip it.
 
-**Render.** The host draws the screen's window into a texture it owns whenever `needsRender()` says its content changed, and calls `markRendered()` after (section 3 shows where in each frame). The scene then samples that texture on a quad. The texture belongs to the host: it is created with the renderer's colour-target and sampler usage, re-created when the screen's pixel size changes (`invalidateRender()` forces the first draw), and kept alive until the frames that sample it have finished.
+**Render.** `setWorldScreen(terminal)` on the renderer (or, on Vulkan, on the Presenter) is all it takes. The renderer owns the texture, draws the screen into it when its content changed, before the scene, and makes another when the size changes. The scene asks for it in every `record` with `worldTexture(terminal.window().id())` and samples it on a quad; it is null until the screen was drawn. The example calls `setWorldScreen` in every step, because each session has a new terminal; setting the same one again changes nothing. A destroyed screen is forgotten by itself.
 
-**Ray input.** The host turns a mouse or finger event into a camera ray (`Camera::rayThrough`), the world turns the ray into the terminal's uv (`GameWorld::hitTerminal`, `core/world.cpp:151-163`: a ray-quad intersection, with u across and v down in `Projection::viewport`'s convention), and `GameUi::routeTerminalPointer` feeds the uv to the screen. `routeTerminalRay` (`host/main.cpp:57-63`) is those three steps, shared by all hosts, and `routeTerminalEvent` (`host/main.cpp:65-90`) is the SDL hosts' whole share: it turns the mouse's motion and left button, and each finger's down, motion, up and cancel, into that call, naming the pointer (`TerminalPointer`: the mouse, or a finger by its SDL id). `routeTerminalPointer` (`core/game_ui.cpp:253-291`) holds at most one press and remembers whose it is:
+**Ray input.** The program turns a mouse or finger event into a camera ray (`Camera::rayThrough`), the world turns the ray into the terminal's uv (`GameWorld::hitTerminal`, `core/world.cpp:153-163`: a ray-quad intersection, with u across and v down in `Projection::viewport`'s convention), and `GameUi::routeTerminalPointer` feeds the uv to the screen. `routeTerminalRay` (`host/main.cpp:53-59`) is those three steps, and `routeTerminalEvent` (`host/main.cpp:61-86`) is the App's event filter (`setEventFilter`, `host/run.cpp`): it turns the mouse's motion and left button, and each finger's down, motion, up and cancel, into that call, naming the pointer (`TerminalPointer`: the mouse, or a finger by its SDL id). `routeTerminalPointer` (`core/game_ui.cpp:253-291`) holds at most one press and remembers whose it is:
 
 - A press whose ray hits sends `pointerMove(uv)` and `pointerDown()` and, if the screen does not have focus yet, closes the chat, releases the held input and calls `enterFocus()`. From then on `gameInputActive()` is false and the game gives up the keyboard, so Escape or B leaves the terminal and the game has input again.
 - That pointer's motion and release are the terminal's wherever they land. A release off the quad still ends the press, so a button is never stuck.
 - Everything else is the main window's, even over the quad: a press that misses, the motion and release of a press the terminal did not take (so letting go of the fire button over the terminal stops firing, and the touch stick dragged across it lets go), and every other pointer's events while the terminal holds a press (so a second finger's lift is never taken for the terminal's). The mouse's motion with no press held moves the terminal's hover (a miss is `pointerMove(nullopt)`, a Leave) and still reaches the main window.
-- It returns true when the terminal took the event; the host then does not pass it on to the main window. Presses over a HUD control (the touch controls with their hit slop, the open chat, as `Window::widgetAt` finds them) are a miss for the terminal (`HudScreen::controlAt`, `core/screens/hud_screen.cpp:207-213`), so the Fire button over the terminal still fires.
+- It returns true when the terminal took the event; the filter then returns true, and the main window does not get it. Presses over a HUD control (the touch controls with their hit slop, the open chat, as `Window::widgetAt` finds them) are a miss for the terminal (`HudScreen::controlAt`, `core/screens/hud_screen.cpp:211-217`), so the Fire button over the terminal still fires.
 
 `enterFocus()` redirects the keyboard and gamepad input to the screen (`Context::redirectInput`), which is why E or X with the player near the terminal (`HudScreen::kTerminalReach`) is "use". Text input and IME for a world screen are not routed; the example's terminal has none.
 
 ## 6. Skins, animation and effects as theme data
 
-The look is `assets/game_ui.wbtheme` (198 lines), found where `sdl3::readFile("game_ui.wbtheme")` finds it, so one name works on every platform (`setTheme`, `host/main.cpp:92-129`; section 7). Its header documents the tags the screens apply (`assets/game_ui.wbtheme:1-27`). The code names a widget; the theme decides what it looks like:
+The look is `assets/game_ui.wbtheme` (198 lines), loaded with `app.loadTheme("game_ui.wbtheme")`, so one name works on every platform (`play`, `host/run.cpp`; section 7). The call comes after `GameUi` is made, which sets the resolver for the theme's textures. Its header documents the tags the screens apply (`assets/game_ui.wbtheme:1-27`). The code names a widget; the theme decides what it looks like:
 
 | Idea | Where in the theme |
 |---|---|
@@ -162,24 +233,24 @@ The guides for each effect: [theming](theming.md), [skinning](skinning.md), [ani
 
 ## 7. Shipping assets: `wb_add_app ASSETS`
 
-The theme is an asset, and a phone has no working directory to put it in. `wb_add_app(... ASSETS <dir>)` is how the files under `<dir>` reach `wb::sdl3::readFile` and `App::loadTheme` by relative path on every platform. The example's target (`examples/CMakeLists.txt:25-28`):
+The theme is an asset, and a phone has no working directory to put it in. `wb_add_app(... ASSETS <dir>)` is how the files under `<dir>` reach `wb::sdl3::readFile` and `App::loadTheme` by relative path on every platform. The example's target (`examples/CMakeLists.txt:27-31`):
 
 ```cmake
 wb_add_app(widgetbox_game_ui SOURCES ... BUNDLE_ID org.widgetbox.gameui
            ASSETS ${CMAKE_CURRENT_SOURCE_DIR}/game_ui/assets)
 ```
 
-`assets/` holds `game_ui.wbtheme` and the compiled scene shaders under `shaders/` (`<source>.spv`, `.msl` and `.dxil`); the hosts read the shaders as `readFile("shaders/scene_sdl.vert.spv")` and so on.
+`assets/` holds `game_ui.wbtheme` and the compiled scene shaders under `shaders/` (`<source>.spv`, `.msl` and `.dxil`); the scenes read the shaders as `readFile("shaders/scene_sdl.vert.spv")` and so on.
 
 | Platform | What `ASSETS` does |
 |---|---|
 | Desktop | `<dir>` is copied next to the executable (`cmake/WidgetBoxApp.cmake`, the desktop branch of `wb_add_app`) by the target `<t>_assets` whenever an asset changes, and by a POST_BUILD step on each relink. `readFile` tries the working directory first and then the executable's directory (`src/sdl3/platform.cpp:68-78`) |
 | iOS | Each file is a bundle resource and keeps its relative directory under `Resources` |
-| Android | APK assets, declared in Gradle, not CMake: the app's entry in `wbApps` gets `assets: '<dir>'`, which `platform/android/app/build.gradle:90-94` adds to `sourceSets.main.assets.srcDirs`. Gradle merges assets before the native build, so CMake cannot feed it |
+| Android | APK assets, declared in Gradle, not CMake: the app's entry in `wbApps` gets `assets: '<dir>'`, which `platform/android/app/build.gradle:95-99` adds to `sourceSets.main.assets.srcDirs`. Gradle merges assets before the native build, so CMake cannot feed it |
 
 On Android and iOS a relative path that SDL does not know as a file is tried as an APK asset or a bundle resource, which is what lets one `readFile("game_ui.wbtheme")` work everywhere. The [mobile guide](mobile.md), section 2, has the details and the steps for your own Gradle project. An `ASSETS` directory that does not exist is a configure error that names the target.
 
-**Hot reload is desktop only.** The desktop hosts look for `game_ui.wbtheme` in `readFile`'s order (the working directory, then beside the executable) and give `GameUi` the path they found, with `ThemeFileOptions::watch` on and the default reader (`GameUiOptions::themePath`, `core/game_ui.hpp:35-45`), so saving *that* file reloads the theme, and each reload's diagnostics are logged. The copy beside the executable is refreshed from `examples/game_ui/assets/` only by a build, so to see edits live without building, edit that copy (or run from a directory holding your own `game_ui.wbtheme`) and carry the changes back to the source tree; a build that sees a changed source asset, or a relink, copies the whole source directory over it, so edits to any copied file are lost then. On a phone the theme is read once from the package (`GameUiOptions::themeText`) and does not change.
+**Hot reload is desktop only.** `App::loadTheme` finds `game_ui.wbtheme` in `readFile`'s order (the working directory, then beside the executable) and watches it, so saving *that* file reloads the theme, and each reload's diagnostics are logged. The copy beside the executable is refreshed from `examples/game_ui/assets/` only by a build, so to see edits live without building, edit that copy (or run from a directory holding your own `game_ui.wbtheme`) and carry the changes back to the source tree; a build that sees a changed source asset, or a relink, copies the whole source directory over it, so edits to any copied file are lost then. On a phone the App turns the watch off: the theme is read once from the package and does not change. (`GameUiOptions::themePath` and `themeText`, `core/game_ui.hpp:35-46`, are for a Context without an App, as in the tests.)
 
 **Limits of the desktop copy.** `ASSETS` copies into the executable's directory, and apps built into one output directory share it: two apps with a same-named asset overwrite each other's copy (the last copy wins), so give each app's assets distinct names or a subdirectory of their own. There is no install rule: an installed app does not get its assets, so install them beside the executable yourself.
 
@@ -187,13 +258,13 @@ On Android and iOS a relative path that SDL does not know as a file is tried as 
 
 The same program runs on phones, with these pieces ([mobile guide](mobile.md), sections 3, 5 and 12):
 
-- **Lifecycle.** The hosts own their loop, so they handle the lifecycle themselves with an `SDL_AddEventWatch` (`lifecycleWatch` in `host/host_sdl3.cpp`): on `DID_ENTER_BACKGROUND` the watch pauses the renderer and, on the thread that owns the device, waits for the GPU before returning (iOS kills an app that submits work after that). The loop applies `Context::suspend()` and `resume()` in order (`suspendNow` and `resumeNow` in `runSdl3`) and logs `game-ui resumed screen=<s> focus=<w>`, so a resume can be checked to land back on the HUD. Events are counted, not coalesced: on Android one event pump can deliver a background and a foreground together. The Vulkan host additionally destroys and re-creates its swapchain and surface (the comment at the top of `host_vulkan.cpp`), and treats `VK_ERROR_SURFACE_LOST_KHR` as expected (`SurfaceGone`, `surfaceCheck`, `kSurfaceLostFrames`): it lets go of the swapchain, skips frames until the background event, and fails only if none comes within `kSurfaceLostFrames`.
-- **The native module.** Both hosts make their own SDL window, so they attach it to `wb::native::Platform` through `sdl3::NativeLink`, the route for any host that does (the [mobile guide](mobile.md), section 17): `attach(main)` once, `processEvent(e)` for each SDL event (the settings refresh on focus; the link's own watch takes the foreground), and `poll()` every loop iteration, also while suspended. That brings the system text size and reduced motion, the phone keyboard and, on Android, the display density as the window's scale (a display-size change re-scales the UI at once) and the park through an activity re-creation: Android has the host wait inside `poll()` while the activity is replaced, so a host that stopped polling in the background would be ended instead, and the link sets the hint that lets SDL keep the host. The iteration whose `poll()` reports `reattached` draws nothing (`game-ui activity re-created`); the SDL3 host then claims its window again (a new surface), the Vulkan host gets a new surface and swapchain from SDL's background and foreground, and the first frame drawn after it logs `game-ui frame-after-recreation`. When the next `poll()` reports `lifecycleMissed` (a resume reached SDL's lifecycle queue before the host's event pump, so SDL sent no background or foreground for the re-creation), each host counts one background and one foreground itself, which runs the same suspend and resume (and on Vulkan the swapchain and surface rebuild) as a pair from its watch. The Android smoke re-creates each host twice while the tour holds for the rotation: once as it comes, once with the release held until SDL has resumed the new activity, which forces `lifecycleMissed`. The example carries no JNI or other glue for it; the `native::Platform` is declared after the Context and the link after it, so the link (which detaches the window) goes first, then the `native::Platform`, both before the Context and the SDL window.
-- **SDL 3.4.18's surface-lost-during-recreate case.** SDL re-creates its `VkSurfaceKHR` only after an acquire or present reports the surface lost, not when the swapchain's re-creation does. So after Android destroys the surface around a return from HOME, every later acquire can fail on the dead surface. The SDL host releases and claims the window again before the frame's command buffer (`reclaimWindow` in `runSdl3`), which gives SDL a new surface. This path was added from an emulator trace; it has not been seen firing on a device.
-- **Rotation.** A rotation is a new pixel size and new safe insets, and the UI lays out again with no code. Both hosts resize their scene images from the window's pixel size before recording, and the SDL host draws the UI alone, never a stretched scene, when its swapchain is a frame behind a resize (`host.scene->resize` and `sceneFits` in `runSdl3`). The tour's `resized` step checks it.
+- **Lifecycle.** The App handles it, on both renderers: in the background it stops drawing, waits for the GPU, suspends the Context and stops calling the update handler; on the return it resumes, with the same screen and focus, and no texture is made again. The example only listens (`setLifecycleHandler`, `host/run.cpp`), to log `game-ui suspended screen=<s>` and `game-ui resumed screen=<s> focus=<w>`, and `game-ui frame-after-resume` after the first scene drawn since.
+- **The native module.** The App brings it: the system text size and reduced motion, the phone keyboard, the display density as the window's scale, and on Android the wait through an activity re-creation. After one the App logs `wb::App: activity re-created` and goes on in the new activity, on a new surface. When Android resumes the new surface before SDL has seen the pause, SDL sends no lifecycle events; the App then goes through a background and a foreground itself and logs `wb::App: the re-creation's pause was cancelled`. The Android smoke makes both happen.
+- **A surface that goes.** Android takes the window's surface away around HOME and a re-creation. Both renderers skip their frames without one and draw again on the new one. The game has no code for it.
+- **Rotation.** A rotation is a new pixel size and new safe insets, and the UI lays out again with no code. The scene gets the new size in its next `prepare`. The tour's `resized` step checks it. In landscape on Android the picture has to be turned for the panel; only the Vulkan renderer can save the compositor that work ([mobile guide](mobile.md), section 3). With `--vulkan` the example logs each new swapchain: `game-ui swapchain extent=<w>x<h> window=<w>x<h> currentTransform=<name>`. This has not been tried on a phone.
 - **Camera gestures.** One finger on empty HUD space looks, two pinch to zoom (section 2); desktop and iOS tours log `game-tour hud camera ...`, and the Android tour runs `hud lifecycle resized camera fired`, with the camera after the lifecycle and rotation steps so the HOME and rotation flow is unchanged.
-- **Touch controls.** `TouchControls` holds a `VirtualStick` (driving the virtual pad's left stick, so it also moves focus in menus), a Fire `TouchButton` (its press runs the fire command, as a real pad's trigger does) and a Jump `TouchButton` (`core/screens/hud_screen.cpp:173-196`). Fire and Jump sit side by side under the right thumb with `Slide::Transfer`, so the thumb slides from one to the other without lifting, and each has a 12-unit hit slop. The stick keeps both axes (`StickAxes::Both`): the player strafes as well as walks. Fire stays digital: the weapon fires or not, so an analog trigger axis would add nothing. They show only in the Touch input family. `wb::App` starts mobile apps in it, but this example owns its loop and does not set it, so the controls appear with the first touch (a touch Down switches the family); a real gamepad button or a hardware key switches it away again and they hide.
-- **Presets.** The settings screen's "Scale preset" row calls `ctx.setScalePreset` with `desktop()`, `tv()`, `handheld()` or `phone()` (`core/screens/settings_screen.cpp:72-84`), and the UI scale slider multiplies `userScale`. The phone preset gives 48-unit minimum targets, and every screen is checked against it: the lobby's table has a fixed preferred height so the filter row does not get squeezed below the minimum.
+- **Touch controls.** `TouchControls` holds a `VirtualStick` (driving the virtual pad's left stick, so it also moves focus in menus), a Fire `TouchButton` (its press runs the fire command, as a real pad's trigger does) and a Jump `TouchButton` (`core/screens/hud_screen.cpp:182-200`). Fire and Jump sit side by side under the right thumb with `Slide::Transfer`, so the thumb slides from one to the other without lifting, and each has a 12-unit hit slop. The stick keeps both axes (`StickAxes::Both`): the player strafes as well as walks. Fire stays digital: the weapon fires or not, so an analog trigger axis would add nothing. They show only in the Touch input family. `wb::App` starts in it on a phone, so the controls are there at once; a real gamepad button or a hardware key switches it away and they hide, until the next touch.
+- **Presets.** The settings screen's "Scale preset" row calls `ctx.setScalePreset` with `desktop()`, `tv()`, `handheld()` or `phone()` (`core/screens/settings_screen.cpp:81-90`), and the UI scale slider multiplies `userScale`. The phone preset gives 48-unit minimum targets, and every screen is checked against it: the lobby's table has a fixed preferred height so the filter row does not get squeezed below the minimum.
 - **Landscape.** The app requests no orientation; the Android CI smoke turns the emulator to landscape before it starts the tour. The lobby has fixed columns that are wider than a portrait phone, so in portrait the table pans: degraded, not broken, and not tested on a device.
 
 ## 9. Performance: what allocates and what is measured
