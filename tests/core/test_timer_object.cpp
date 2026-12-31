@@ -379,3 +379,145 @@ TEST_CASE("a repeating timer whose callback throws once fires again at the next 
     REQUIRE(fires.size() == 3);
     CHECK(fires[2] - fires[1] == doctest::Approx(0.1).epsilon(0.01));
 }
+
+// ---- Ahead of an announced update (wb::App's handlers) ----
+
+TEST_CASE("timers ahead of an announced update count from the time it brings") {
+    wb::Context ctx;
+    ctx.update(1);
+    int before = 0, once = 0, often = 0, object = 0, zero = 0;
+    ctx.addTimer(4, [&] { ++before; });
+    wb::detail::UpdateHook::announce(ctx, 10);
+    CHECK(ctx.time() == 1);
+    CHECK(ctx.timeUntilNextTimer().value() == 0);  // the one from before is due in the update to come
+    const wb::TimerId now = ctx.addTimer(0, [&] { ++zero; });
+    ctx.addTimer(0.3, [&] { ++once; });
+    ctx.addRepeatingTimer(0.3, [&] { ++often; });
+    wb::Timer t(ctx);
+    t.start(0.3, [&] { ++object; });
+    CHECK(t.remaining() == doctest::Approx(0.3));
+    static_cast<void>(now);
+    ctx.update(10);
+    wb::detail::UpdateHook::done(ctx);
+    CHECK(before == 1);
+    CHECK(zero == 1);
+    CHECK(once + often + object == 0);
+    CHECK(t.remaining() == doctest::Approx(0.3));
+    CHECK(ctx.timeUntilNextTimer().value() == doctest::Approx(0.3));
+    ctx.update(0.29);
+    CHECK(once + often + object == 0);
+    ctx.update(0.02);
+    CHECK(once == 1);
+    CHECK(often == 1);
+    CHECK(object == 1);
+    ctx.update(0.3);  // drift-free from its first time
+    CHECK(often == 2);
+    // It is over: from time() as ever.
+    ctx.addTimer(0.3, [&] { ++once; });
+    ctx.update(0.3);
+    CHECK(once == 2);
+}
+
+TEST_CASE("timers ahead of an announced update: restart and remaining, and none without an announcement") {
+    wb::Context ctx;
+    wb::Timer t(ctx);
+    int fired = 0;
+    t.start(5, [&] { ++fired; });
+    wb::detail::UpdateHook::announce(ctx, 2);
+    CHECK(t.remaining() == doctest::Approx(3));
+    t.restart();
+    CHECK(t.remaining() == doctest::Approx(5));
+    ctx.update(2);
+    wb::detail::UpdateHook::done(ctx);
+    CHECK(t.remaining() == doctest::Approx(5));
+    ctx.update(4.9);
+    CHECK(fired == 0);
+    ctx.update(0.2);
+    CHECK(fired == 1);
+}
+
+TEST_CASE("timers ahead of an announced update that comes later than it was said") {
+    wb::Context ctx;
+    int early = 0, late = 0;
+    wb::detail::UpdateHook::announce(ctx, 1);
+    ctx.addTimer(3, [&] { ++early; });  // then the handler threw
+    wb::detail::UpdateHook::announce(ctx, 11);
+    CHECK(ctx.timeUntilNextTimer().value() == 0);
+    ctx.addTimer(3, [&] { ++late; });
+    ctx.update(11);
+    wb::detail::UpdateHook::done(ctx);
+    CHECK(early == 1);  // its 3 seconds have passed
+    CHECK(late == 0);
+    ctx.update(3);
+    CHECK(late == 1);
+}
+
+TEST_CASE("timers around and in an update that a handler runs itself") {
+    wb::Context ctx;
+    int before = 0, inside = 0, after = 0, own = 0, old = 0;
+    ctx.addTimer(0.5, [&] { ++own; });
+    ctx.addTimer(8, [&] { ++old; });
+    wb::detail::UpdateHook::announce(ctx, 10);
+    ctx.addTimer(0.3, [&] { ++before; });
+    ctx.post([&] { ctx.addTimer(0.3, [&] { ++inside; }); });
+    ctx.update(1);
+    CHECK(own == 1);  // that update's own time
+    CHECK(old == 0);
+    ctx.addTimer(0.3, [&] { ++after; });
+    CHECK(before + inside + after == 0);
+    wb::detail::UpdateHook::announce(ctx, 10);
+    ctx.post([&] { ctx.addTimer(20, [&] { ++own; }); });  // in the announced one
+    ctx.update(10);
+    wb::detail::UpdateHook::done(ctx);
+    CHECK(old == 1);
+    CHECK(before == 1);  // the nested update brought a second more than has passed
+    CHECK(inside + after == 0);
+    ctx.update(0.31);
+    CHECK(inside == 1);
+    CHECK(after == 1);
+    ctx.update(19.6);
+    CHECK(own == 1);
+    ctx.update(0.1);
+    CHECK(own == 2);
+}
+
+TEST_CASE("timers and an update that throws, announced or a handler's own") {
+    for (const bool nested : {true, false}) {
+        CAPTURE(nested);
+        wb::Context ctx;
+        int fired = 0;
+        wb::detail::UpdateHook::announce(ctx, 10);
+        ctx.post([&] {
+            ctx.addTimer(0.3, [&] { ++fired; });
+            throw std::runtime_error("job");
+        });
+        CHECK_THROWS_AS(ctx.update(nested ? 1.0 : 10.0), std::runtime_error);
+        if (nested) ctx.update(10);
+        wb::detail::UpdateHook::done(ctx);
+        CHECK(fired == 0);
+        ctx.update(0.31);
+        CHECK(fired == 1);
+    }
+}
+
+TEST_CASE("timers after an announcement that no update followed") {
+    wb::Context ctx;
+    int given = 0, later = 0;
+    wb::detail::UpdateHook::announce(ctx, 10);
+    ctx.addTimer(0.3, [&] { ++given; });
+    wb::detail::UpdateHook::done(ctx);
+    ctx.addTimer(0.3, [&] { ++later; });
+    ctx.update(0.3);
+    CHECK(later == 1);
+    CHECK(given == 0);
+    ctx.update(10);
+    CHECK(given == 1);
+    // Times that are no times announce nothing.
+    for (const double bad : {std::nan(""), -1.0, std::numeric_limits<double>::infinity()}) {
+        wb::detail::UpdateHook::announce(ctx, bad);
+        wb::Timer t(ctx);
+        t.start(1, [] {});
+        CHECK(t.remaining() == 1);
+        wb::detail::UpdateHook::done(ctx);
+    }
+}

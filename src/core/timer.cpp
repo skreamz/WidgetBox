@@ -48,7 +48,7 @@ bool Timer::active() const { return state_ && state_->id != TimerId::Invalid; }
 double Timer::remaining() const {
     if (!active()) return 0;
     const std::optional<double> due = ctx_->timerDue(state_->id);
-    return due ? std::max(0.0, *due - ctx_->time()) : 0.0;
+    return due ? std::max(0.0, *due - ctx_->comingTime()) : 0.0;
 }
 
 void Timer::schedule() {

@@ -597,20 +597,20 @@ void Context::emitFeedback(UiFeedback f, Widget* w) {
 TimerId Context::addTimer(double delaySeconds, std::function<void()> fn) {
     if (!fn) return TimerId::Invalid;
     if (!(delaySeconds > 0)) delaySeconds = 0;  // NaN and negative
-    if (!std::isfinite(time_ + delaySeconds)) return TimerId::Invalid;
+    if (!std::isfinite(comingTime() + delaySeconds)) return TimerId::Invalid;
     auto seq = nextTimerSeq_++;
     auto id = static_cast<TimerId>(seq);
-    timers_.push_back({id, time_ + delaySeconds, seq, std::move(fn)});
+    timers_.push_back({id, comingTime() + delaySeconds, seq, std::move(fn)});
     return id;
 }
 
 TimerId Context::addRepeatingTimer(double intervalSeconds, std::function<void()> fn) {
     if (!fn) return TimerId::Invalid;
     if (!(intervalSeconds > 0) || !std::isfinite(intervalSeconds)) return TimerId::Invalid;
-    if (!std::isfinite(time_ + intervalSeconds)) return TimerId::Invalid;
+    if (!std::isfinite(comingTime() + intervalSeconds)) return TimerId::Invalid;
     auto seq = nextTimerSeq_++;
     auto id = static_cast<TimerId>(seq);
-    timers_.push_back({id, time_ + intervalSeconds, seq, std::move(fn), intervalSeconds});
+    timers_.push_back({id, comingTime() + intervalSeconds, seq, std::move(fn), intervalSeconds});
     return id;
 }
 
@@ -643,7 +643,7 @@ std::optional<double> Context::timeUntilNextTimer() const {
     if (timers_.empty()) return next;
     double due = timers_.front().due;
     for (const TimerEntry& t : timers_) due = std::min(due, t.due);
-    const double timer = std::max(0.0, due - time_);
+    const double timer = std::max(0.0, due - comingTime());
     return next ? std::min(*next, timer) : timer;
 }
 
@@ -662,6 +662,8 @@ void Context::update(double dtSeconds) {
     draining_ = true;
     updateUnfinished_ = true;  // stays so when an exception leaves this function
     if (std::isfinite(dtSeconds) && dtSeconds > 0) time_ += dtSeconds;
+    // The announced one. Another, which a handler runs itself, leaves that one's time to come.
+    if (dtSeconds == announced_) announced_ = 0;
     animator_.core().beginRound(dtSeconds);
     animator_.core().updated = true;
     routeEvents();
@@ -783,7 +785,9 @@ void Context::announceUpdate(std::optional<double> dt) {
     if (dt) {
         core.beginRound(*dt);
         core.ahead = core.owed;
+        announced_ = core.owed;
     } else {
+        announced_ = 0;
         core.ahead.reset();
         core.endRound();
     }

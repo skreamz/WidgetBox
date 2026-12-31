@@ -1457,6 +1457,9 @@ public:
     /// timers by due time, then creation. fn may cancel the timer (cancelTimer, also from inside
     /// fn) and may add timers. Returns Invalid for an interval that is not positive and finite,
     /// or one for which time() + interval is not finite, and for an empty fn. UI thread only.
+    /// Both, in wb::App's handlers that run ahead of update() (App::setUpdateHandler, the event
+    /// filter): "now" is the moment of the call, though time() moves on only in the update that
+    /// follows. A timer started there after a long rest does not lose the rest.
     TimerId addRepeatingTimer(double intervalSeconds, std::function<void()> fn);
     /// Ignores unknown or already-fired ids. Stops a repeating timer, also from inside its own fn.
     void cancelTimer(TimerId id);
@@ -2072,7 +2075,9 @@ private:
     friend struct detail::UpdateHook;         // wb::App announces the time of the coming update
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
-    friend class Timer;  // timerDue
+    friend class Timer;  // timerDue and comingTime
+    friend class Toast;       // comingTime
+    friend class ScrollArea;  // comingTime
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     friend class DockSpace;  // askDragAgain
     friend class DockArea;   // layoutTurns_
@@ -2096,6 +2101,10 @@ private:
     void updateStyles(float dt);
     /// detail::UpdateHook: `dt` seconds have passed that the next update brings; nullopt: it is over.
     void announceUpdate(std::optional<double> dt);
+    /// time() as it will be after the update that wb::App has announced (detail::UpdateHook), else
+    /// time(). What counts from now starts here: a clock started at time() ahead of that update would
+    /// lose the update's whole dt, which has passed already.
+    double comingTime() const { return time_ + announced_; }
     /// Queues w and sets its pendingRemoval_ flag; flushDeferred clears the flag as it takes w.
     void deferRemove(Widget& w);
     void forget(Widget& w);  ///< widget is being destroyed
@@ -2298,6 +2307,7 @@ private:
     std::vector<TimerEntry> timers_;
     std::uint64_t nextTimerSeq_ = 1;
     double time_ = 0;
+    double announced_ = 0;  ///< the dt of an announced update that has not started (comingTime)
     double doubleClickInterval_ = 0.5;
     GestureSettings gestureSettings_{};
     bool gestureSettingsSet_ = false;
@@ -2530,7 +2540,8 @@ struct ThemeReloadHook {
     static void reloaded(Context& c) { c.themeSignalPending_ = true; }
 };
 // Internal (wb::App): before handlers that run ahead of update(), says how much time has passed that
-// the coming update(dt) will bring. An animation they start or change then counts as one of that update.
+// the coming update(dt) will bring. An animation they start or change then counts as one of that update,
+// and a timer counts from the time that the update brings (Context::comingTime).
 // Said again, the later time holds. It lasts until done(), after that update.
 struct UpdateHook {
     static void announce(Context& c, double dt) { c.announceUpdate(dt); }

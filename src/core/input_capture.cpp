@@ -80,7 +80,7 @@ void Context::captureNextInput(Widget& owner, InputCaptureOptions options,
 void Context::startCapture(const Widget* owner, const InputCaptureOptions& options,
                            std::function<void(const CapturedInput&)> done) {
     const double t = options.timeoutSeconds;
-    const double deadline = std::isfinite(t) && t > 0 ? time_ + t : 0;
+    const double deadline = std::isfinite(t) && t > 0 ? comingTime() + t : 0;
     std::optional<InputCapture> old = std::exchange(capture_, InputCapture{options, std::move(done), deadline, owner});
     // A stick or trigger of a kind it takes that is already held is not taken on its jitter:
     // it is swallowed until it lets go, and the gamepad state lets go of it now (no held

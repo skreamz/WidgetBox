@@ -401,7 +401,7 @@ void ScrollArea::startFling(Vec2 v) {
     stopMotion();
     flingCtx_ = ctx;
     flingVelocity_ = v;
-    flingLast_ = ctx->time();
+    flingLast_ = ctx->comingTime();
     flingActive_ = true;
     armFling();
     if (static_cast<std::uint64_t>(flingTimer_) == 0) stopFling();

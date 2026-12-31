@@ -433,3 +433,19 @@ TEST_CASE("the built-in themes draw the indicator in their primary colour") {
         CHECK(found);
     }
 }
+
+TEST_CASE("endRefresh ahead of an announced update springs back from the hold") {
+    Rig r(Overscroll::Bounce);
+    r.pullAndRelease(100);
+    r.settle();
+    REQUIRE(near(r.top(), kPull));
+    wb::detail::UpdateHook::announce(r.ctx, 10);
+    r.sa->endRefresh();
+    r.ctx.update(10);
+    wb::detail::UpdateHook::done(r.ctx);
+    r.ctx.update(kFrame);
+    CHECK(r.top() > 0);
+    CHECK(r.top() < kPull);
+    r.settle();
+    CHECK(r.top() == 0);
+}
