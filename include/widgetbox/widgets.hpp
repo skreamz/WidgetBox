@@ -670,12 +670,13 @@ private:
 /// Indeterminate (setIndeterminate(true), work of unknown length): the value is not drawn;
 /// instead a fill segment 0.3 of the track's width sweeps from the start to the end every kSweepSeconds
 /// (its position follows Context::time()), clipped to the track. A repeating Context timer at
-/// 1/60 s repaints it. The timer runs only while the bar is in a window and effectively visible
-/// (it and every ancestor visible): it is started or stopped by setIndeterminate, windowChanged
-/// and afterLayout() (requested by arrange), never by paint, measure or arrange. A hide stops it
-/// at its next tick (at most 1/60 s later), which invalidates the bar's layout once; containers
-/// do not arrange hidden children, so the bar does no work while it stays hidden, and the first
-/// arrange after it shows (in the first update) requests afterLayout(), which starts it again.
+/// 1/60 s repaints it. The timer runs only while the bar is drawn: in a window, it and every ancestor
+/// visible (or playing its exit), and none scaled to nothing. It is started or stopped by
+/// setIndeterminate, windowChanged and afterLayout() (requested by arrange), never by measure or
+/// arrange. A hide stops it at its next tick (at most 1/60 s later), which invalidates the bar's
+/// layout once; containers do not arrange hidden children, so the bar does no work while it stays
+/// hidden, and the first arrange after it shows (in the first update) requests afterLayout(), which
+/// starts it again. Scaled up from nothing no layout runs: the paint that shows it starts it.
 /// Turning it off and destroying the bar cancel it at once. Idle: a shown indeterminate bar is an
 /// exception to the rest rule (a still window has needsRedraw() false and
 /// Context::timeUntilNextTimer() nullopt): it wakes the host every frame until turned off or hidden.
@@ -721,7 +722,6 @@ private:
     /// so the first arrange after the show requests afterLayout().
     void syncSweep();
     void stopSweep();
-    bool sweepShown() const;
 
     float value_ = 0;
     bool indeterminate_ = false;

@@ -1592,6 +1592,7 @@ private:
     friend class Crosshair;
     friend class Switch;                 // and setStateFlagUndrawn
     friend class ScrollArea;             // hasTickHandler
+    friend class ProgressBar;            // drawn
     /// @cond WB_INTERNAL
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions

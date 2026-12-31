@@ -258,14 +258,6 @@ ProgressBar& ProgressBar::setIndeterminate(bool on) {
     return *this;
 }
 
-// In a window, and the bar and every ancestor visible.
-bool ProgressBar::sweepShown() const {
-    if (!window()) return false;
-    for (const Widget* w = this; w; w = w->parent())
-        if (!w->visible()) return false;
-    return true;
-}
-
 void ProgressBar::stopSweep() {
     if (Context* c = context()) c->cancelTimer(sweepTimer_);
     sweepTimer_ = TimerId::Invalid;
@@ -273,7 +265,7 @@ void ProgressBar::stopSweep() {
 
 void ProgressBar::syncSweep() {
     Context* ctx = context();
-    if (!indeterminate_ || !ctx || !sweepShown()) {
+    if (!indeterminate_ || !ctx || !drawn()) {
         stopSweep();
         // Hidden in a window: mark the layout stale once. Containers skip hidden children, so
         // the stale mark lasts until the first arrange after the show, which requests
@@ -329,6 +321,7 @@ void ProgressBar::paintContent(Painter& p) {
     const Rect c = mirrored(inner);
     const Style& fs = partStyle(0);
     if (indeterminate_) {
+        syncSweep();  // scaled up from nothing: no layout tells it
         // The segment enters at the start and leaves at the end once per kSweepSeconds: left to
         // right its left edge travels from -0.3 to 1 of the track, clipped to the track.
         const Context* ctx = context();
