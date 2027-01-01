@@ -158,6 +158,7 @@ GlyphRun MonoTestFont::shape(std::string_view utf8, std::string_view, float size
                      });
             if (ellipsis && !rtl) emit(x, byteOf(keep));
             maxW = std::max(maxW, width);
+            run.lines.push_back({width, static_cast<std::uint32_t>(run.dst.size()), rtl});
             y += lineH;
             ++run.lineCount;
         }

@@ -403,8 +403,16 @@ GlyphRun FontSystem::Impl::shapeRun(std::string_view utf8, const FontKey& font, 
     run.uv.reserve(l.glyphs.size());
     run.pages.reserve(l.glyphs.size());
     run.clusters.reserve(l.glyphs.size());
-    for (const auto& g : l.glyphs)
-        place(laid->pick, g.chainIndex, g.glyph, px, g.x, g.baseline, g.dy, variant, g.cluster, scale, run);
+    run.lines.reserve(l.lines.size());
+    std::size_t i = 0;
+    for (const auto& line : l.lines) {
+        for (; i < line.glyphEnd; ++i) {
+            const auto& g = l.glyphs[i];
+            place(laid->pick, g.chainIndex, g.glyph, px, g.x, g.baseline, g.dy, variant, g.cluster, scale, run);
+        }
+        // Blanks and the like have no quad.
+        run.lines.push_back({line.width / scale, static_cast<std::uint32_t>(run.dst.size()), line.rtl});
+    }
     run.atlas = run.pages.empty() ? TextureId::Invalid : run.pages.front();
     return run;
 }

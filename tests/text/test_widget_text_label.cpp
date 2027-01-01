@@ -2,9 +2,11 @@
 // same draw list, vertex for vertex.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -213,4 +215,106 @@ TEST_CASE("a text in its own measured box keeps its side in a layout from the ot
                     else CHECK(placed.x + placed.w == Approx(box.x + box.w));
                 }
         }
+}
+
+TEST_CASE("plain text tells its lines as rich text does") {
+    wb::Context ctx;
+    wb::text::FontSystem fs{ctx};
+    fs.addFont("Inter", wb::test::arabicFont());
+    const std::string beh = "\xD8\xA8", yeh = "\xD9\x8A";
+    const std::string word = beh + yeh + beh + yeh;
+    const float unbounded = std::numeric_limits<float>::infinity();
+    for (const std::string& text :
+         {std::string("one two  three four  "), std::string("a\n\n b \n"), std::string("\n"),
+          word + " " + word + "  " + word, word + " ab " + word + " 12\n" + "ab " + word + "\n\n" + word})
+        for (const wb::TextOptions& o :
+             {wb::TextOptions{}, wb::TextOptions{.maxWidth = 60, .wrap = true},
+              wb::TextOptions{.maxWidth = 60, .wrap = true, .lineHeight = 1.25f},
+              wb::TextOptions{.maxWidth = 40, .elide = true}, wb::TextOptions{.maxWidth = 60, .wrap = true, .maxLines = 2},
+              wb::TextOptions{.maxWidth = unbounded, .maxLines = 1}})
+            for (const float scale : {1.f, 1.5f}) {
+                CAPTURE(text);
+                CAPTURE(o.maxWidth);
+                CAPTURE(o.maxLines);
+                CAPTURE(scale);
+                const wb::GlyphRun plain = fs.shapeFor(text, {"Inter"}, 16, scale, o);
+                const wb::TextRun run{.utf8 = text, .font = {"Inter"}, .size = 16};
+                const wb::GlyphRun rich = fs.shapeRunsFor({&run, 1}, scale, o);
+                REQUIRE(plain.lines.size() == static_cast<std::size_t>(plain.lineCount));
+                REQUIRE(plain.lines.size() == rich.lines.size());
+                for (std::size_t l = 0; l < plain.lines.size(); ++l) {
+                    CAPTURE(l);
+                    CHECK(plain.lines[l].glyphEnd == rich.lines[l].glyphEnd);
+                    CHECK(plain.lines[l].width == Approx(rich.lines[l].width));
+                    CHECK(plain.lines[l].rightToLeft == rich.lines[l].rightToLeft);
+                }
+                const auto outlined = fs.shapeVariantFor(text, {"Inter"}, 16, scale, o, {.outline = 2});
+                REQUIRE(outlined);
+                REQUIRE(outlined->lines.size() == plain.lines.size());
+                if (!outlined->lines.empty()) CHECK(outlined->lines.back().glyphEnd == outlined->dst.size());
+            }
+}
+
+TEST_CASE("the dots of wrapped Arabic stay with their letters") {
+    // Beh and yeh, whose dots are glyphs of their own, low in a line as high as Inter's. The words differ in
+    // length, so the lines do.
+    const std::string beh = "\xD8\xA8", yeh = "\xD9\x8A";
+    const std::string text = beh + yeh + beh + yeh + beh + " " + beh + yeh + " " + beh + yeh + beh + yeh + " " + yeh +
+                             beh + yeh + " " + beh + yeh + beh + yeh + beh + yeh;
+    for (const wb::LayoutDirection d : {wb::LayoutDirection::LeftToRight, wb::LayoutDirection::RightToLeft})
+        for (const wb::Align a : {wb::Align::Start, wb::Align::Center, wb::Align::End})
+            for (const float lineHeight : {0.f, 0.9f, 1.f, 1.25f})
+                for (const bool outline : {false, true}) {
+                    CAPTURE(static_cast<int>(d));
+                    CAPTURE(static_cast<int>(a));
+                    CAPTURE(lineHeight);
+                    CAPTURE(outline);
+                    Pair p;
+                    p.ctx.setLayoutDirection(d);
+                    auto& fs = *wb::text::installed(p.ctx);
+                    fs.addFont("Inter", wb::test::arabicFont());
+                    p.place({20, 10, 90, 280});
+                    wb::StylePatch patch{.padding = wb::Insets{}, .fontSize = 30, .lineHeight = lineHeight};
+                    // A hollow text is its outline alone, a run of other quads.
+                    if (outline) {
+                        patch.foreground = wb::Color{0, 0, 0, 0};
+                        patch.textOutline = wb::TextOutline{2, {255, 0, 0, 255}};
+                    }
+                    p.label->setText(text).setWrap(true).setTextAlign(a).setStylePatch(patch);
+                    p.ctx.update(0);
+                    const wb::DrawList& dl = p.ctx.paintWindow(*p.a);
+
+                    const wb::TextOptions o{.maxWidth = 90, .wrap = true, .lineHeight = lineHeight};
+                    const wb::GlyphRun run = outline ? *fs.shapeVariantFor(text, {"Inter"}, 30, 1, o, {.outline = 2})
+                                                     : fs.shapeFor(text, {"Inter"}, 30, 1, o);
+                    REQUIRE(run.lineCount > 2);
+                    REQUIRE(dl.vertices.size() == run.dst.size() * 4);
+                    // The line of each quad by its letter, as the words of a line are bytes in a row.
+                    const wb::TextRun whole{.utf8 = text, .font = {"Inter"}, .size = 30};
+                    const wb::GlyphRun rich = fs.shapeRunsFor({&whole, 1}, 1, o);
+                    REQUIRE(rich.dst.size() == run.dst.size());
+                    std::size_t i = 0, strays = 0;
+                    const float pitch = run.size.h / static_cast<float>(run.lineCount);
+                    for (std::size_t l = 0; l < rich.lines.size(); ++l) {
+                        CAPTURE(l);
+                        const std::size_t first = i;
+                        float lo = HUGE_VALF, hi = -HUGE_VALF;
+                        for (; i < rich.lines[l].glyphEnd; ++i) {
+                            // A quad's first vertex is its top left corner.
+                            const auto moved = [&](std::size_t k) { return dl.vertices[k * 4].pos.x - run.dst[k].x; };
+                            CHECK(moved(i) == moved(first));
+                            lo = std::min(lo, dl.vertices[i * 4].pos.x);
+                            hi = std::max(hi, dl.vertices[i * 4].pos.x + run.dst[i].w);
+                            const float middle = std::floor((run.dst[i].y + run.dst[i].h / 2) / pitch);
+                            if (middle != static_cast<float>(l) && l + 1 < rich.lines.size()) ++strays;
+                        }
+                        // An outline reaches its width further.
+                        const float slack = outline ? 3 : 1;
+                        const bool right = (a == wb::Align::End) == (d == wb::LayoutDirection::LeftToRight);
+                        if (a == wb::Align::Center) CHECK(std::abs((lo + hi) / 2 - 65) <= slack);
+                        else if (right) CHECK(std::abs(hi - 110) <= slack);
+                    }
+                    CHECK(i == run.dst.size());
+                    if (lineHeight < 1.1f) CHECK(strays > 0);  // or this tests nothing
+                }
 }

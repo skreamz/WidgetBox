@@ -21,6 +21,12 @@ char32_t decodeUtf8(std::string_view s, std::size_t& i);
 /// other control as nothing.
 constexpr bool isControl(char32_t cp) { return cp < 0x20 || (cp >= 0x7F && cp <= 0x9F); }
 
+/// Whether GlyphRun::lines says which of the `count` lines of `run` each glyph is in. Not when its provider
+/// leaves them empty, or added or dropped glyphs without them.
+inline bool tellsLines(const GlyphRun& run, std::size_t count) {
+    return count > 0 && run.lines.size() == count && run.lines.back().glyphEnd == run.dst.size();
+}
+
 struct ByteRange { std::size_t begin, end; };
 
 /// Splits at '\n' (a preceding '\r' is excluded). Always returns at least one range.

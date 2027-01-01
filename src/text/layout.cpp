@@ -215,6 +215,7 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
             }
             if (addEllipsis && !rtl) placeEllipsis(pen + ellipsisGap);
             out.width = std::max(out.width, width);
+            out.lines.push_back({width, out.glyphs.size(), rtl});
             ++out.lineCount;
         }
     }

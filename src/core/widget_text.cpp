@@ -45,10 +45,24 @@ TextOptions multiLineOptions(const Style& font, TextOptions o) {
 
 namespace {
 
-// Which of lineCount equal bands of `lineH` holds the centre of quad `d`.
-std::size_t lineOfQuad(const Rect& d, float lineH, std::size_t lines) {
-    const float band = lineH > 0 ? std::floor((d.y + d.h * 0.5f) / lineH) : 0.0f;
-    return std::isfinite(band) && band > 0 ? std::min(lines - 1, static_cast<std::size_t>(band)) : std::size_t{0};
+// Calls fn(i, line) for each quad of `run`, a plain text of `lines` lines (at least one). The run's own lines
+// say which one a quad is in, as a mark may reach far into the next. Of a provider that tells no lines, it is
+// the one of `lines` equal bands that holds the quad's centre.
+template <class Fn>
+void eachQuad(const GlyphRun& run, std::size_t lines, Fn&& fn) {
+    const std::size_t n = run.dst.size();
+    if (tellsLines(run, lines)) {
+        std::size_t i = 0;
+        for (std::size_t li = 0; li < lines; ++li)
+            for (const std::size_t end = std::min<std::size_t>(run.lines[li].glyphEnd, n); i < end; ++i) fn(i, li);
+        return;
+    }
+    const float lineH = run.size.h / static_cast<float>(lines);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Rect& d = run.dst[i];
+        const float band = lineH > 0 ? std::floor((d.y + d.h * 0.5f) / lineH) : 0.0f;
+        fn(i, std::isfinite(band) && band > 0 ? std::min(lines - 1, static_cast<std::size_t>(band)) : std::size_t{0});
+    }
 }
 
 // What aligning several lines one by one needs, kept between calls so that a steady frame
@@ -152,25 +166,22 @@ struct LinePlaces {
 // For a multi-line `run` of `text`: how far each line's quads move so that the line's extent (its leftmost
 // quad's left to its rightmost quad's right) sits at `across` (0.5 centre, 1 end) of `boxW`. At 0 a line stays
 // where the run has it. With `keepStart` a line that `room` would cut shows its paragraph's start. A glyph
-// belongs to the line whose band (lineCount equal bands of size.h) holds its quad's centre, so glyphs of one
-// line that sit at different heights (descenders, marks) stay together. A line with no quads moves by 0. The
-// shifts are valid until the next call.
+// belongs to the line that the run says (eachQuad), so a mark that reaches into another line neither moves with
+// that one nor widens it. A line with no quads moves by 0. The shifts are valid until the next call.
 LinePlaces placeLines(const GlyphRun& run, std::string_view text, const TextOptions& o, float boxW,
                       const Room& room, float across, bool keepStart) {
     LinePlaces places;
     const std::size_t lines = static_cast<std::size_t>(run.lineCount);
-    const float lineH = run.size.h / static_cast<float>(run.lineCount);
     auto& [lo, hi, out, byte, unused] = lineScratch();
     lo.assign(lines, std::numeric_limits<float>::infinity());
     hi.assign(lines, -std::numeric_limits<float>::infinity());
     byte.assign(lines, 0);
-    for (std::size_t i = 0; i < run.dst.size(); ++i) {
+    eachQuad(run, lines, [&](std::size_t i, std::size_t li) {
         const Rect& d = run.dst[i];
-        const std::size_t li = lineOfQuad(d, lineH, lines);
         if (i < run.clusters.size()) byte[li] = run.clusters[i];
         lo[li] = std::min(lo[li], d.x);
         hi[li] = std::max(hi[li], d.x + d.w);
-    }
+    });
     out.assign(lines, 0.0f);
     ParagraphDirections directions(text, o);
     bool moves = false;
@@ -201,12 +212,11 @@ LinePlaces placeLines(const GlyphRun& run, std::string_view text, const TextOpti
 const GlyphRun& shifted(const GlyphRun& run, std::span<const float> shifts) {
     GlyphRun& out = lineScratch().run;
     out = run;
-    const float lineH = run.size.h / static_cast<float>(run.lineCount);
-    for (Rect& d : out.dst) d.x += shifts[lineOfQuad(d, lineH, shifts.size())];
+    eachQuad(run, shifts.size(), [&](std::size_t i, std::size_t li) { out.dst[i].x += shifts[li]; });
     return out;
 }
 
-// As shifted, for rich text, whose lines (GlyphRun::lines) have heights of their own.
+// As shifted, for rich text, whose lines have heights of their own: without GlyphRun::lines none moves.
 const GlyphRun& richShifted(const GlyphRun& run, std::span<const float> shifts) {
     if (shifts.empty()) return run;
     GlyphRun& out = lineScratch().run;

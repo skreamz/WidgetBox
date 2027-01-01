@@ -166,9 +166,10 @@ struct InlineBox {
     friend bool operator==(const InlineBox&, const InlineBox&) = default;
 };
 
-/// One line of rich text (GlyphRun::lines).
+/// One line of a text, plain or rich (GlyphRun::lines).
 struct RichLine {
-    float width = 0;             ///< its width in layout units, without the blanks at its end
+    /// Its width in layout units, without the blanks at its end (those that TextOptions::singleRun keeps count).
+    float width = 0;
     std::uint32_t glyphEnd = 0;  ///< the index after its last glyph; the line before ends where it starts
     bool rightToLeft = false;    ///< its paragraph reads right to left
 };
@@ -205,8 +206,12 @@ struct GlyphRun {
     /// coverage for a paint colour. Empty when no glyph is a picture. Painter::glyphRun draws a picture
     /// with the alpha of the paint colour, or of the glyph's own in `colors`, and not its hue.
     std::vector<std::uint8_t> colorGlyphs;
-    /// Rich text only: its lines, from the top. A widget uses them to show the start of a line that
-    /// its box would cut. A provider of your own may leave it empty: such text then moves as one block.
+    /// The text's lines, from the top: lineCount of them, and the last one's glyphEnd is dst.size(). A
+    /// widget aligns each line with them, and shows the start of one that its box would cut. A provider of
+    /// your own may leave it empty. Then plain text has each glyph in the line that the middle of its
+    /// quad is in, so a mark far below its letter (a dot of an Arabic one) can move with the next line, and
+    /// rich text moves as one block. One that adds or drops glyphs of another provider's run sets each
+    /// glyphEnd anew, or clears this.
     std::vector<RichLine> lines;
 };
 
@@ -292,9 +297,9 @@ public:
     /// shape() for a font with a weight and a slant. The default ignores them, and
     /// opts.letterSpacing and opts.lineHeight: shape(utf8, font.family, size, scale, opts), with
     /// opts.maxLines applied from shape(), measure() and metrics() calls. It lays out the whole text,
-    /// tells its lines apart by the quads' height (the lines must be metrics().lineHeight apart), keeps
-    /// the glyphs of the lines before the last one shown, and shapes that line alone (elided, plus an
-    /// ellipsis when text was cut) in its place.
+    /// tells its lines apart by GlyphRun::lines, or without them by the quads' height (the lines must
+    /// be metrics().lineHeight apart), keeps the glyphs of the lines before the last one shown, and
+    /// shapes that line alone (elided, plus an ellipsis when text was cut) in its place.
     virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts);
     /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
