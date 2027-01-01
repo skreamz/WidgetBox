@@ -243,16 +243,10 @@ void TextEdit::Impl::ensureMenu() {
     if (!editMenuOn) return;
     Window* win = self.window();
     // The host cleared its own menu: this one is installed again.
-    if (menu && !self.contextMenu() && menu->window() == win) self.setContextMenu(menu);
-    if (menu || !win || self.removalPendingFor(self)) return;
-    menu = &win->overlay().add<Menu>();
-    menuGone = menu->destroyed.connect([this] {
-        menu = nullptr;
-        menuFill.disconnect();
-        menuGone.disconnect();
-    });
-    menuFill = menu->aboutToOpen.connect([this](Widget& target, Vec2) { menuOpening(target); });
-    if (!self.contextMenu()) self.setContextMenu(menu);
+    if (Menu* m = menu.get(); m && !self.contextMenu() && m->window() == win) self.setContextMenu(m);
+    if (menu.get() || !win || self.removalPendingFor(self)) return;
+    Menu& m = menu.build(*win, [this](Widget& target) { menuOpening(target); });
+    if (!self.contextMenu()) self.setContextMenu(&m);
 }
 
 template <class F>
@@ -265,36 +259,37 @@ void TextEdit::Impl::menuAction(F&& f) {
 
 void TextEdit::Impl::menuOpening(Widget& target) {
     // A menu the host installed instead of this one is the host's to fill.
-    if (!menu || self.contextMenu() != menu) return;
+    if (!menu.get() || self.contextMenu() != menu.get()) return;
     Context* c = self.context();
     if (!c) return;
     Context::DispatchGuard guard(*c);
-    Menu& m = *menu;
+    Menu& m = *menu.get();
     flushSels();
     m.clear();
     // Opened by code for another target: it offers nothing that would act on the document.
     if (&target != &self) return;
     const bool any = doc->lineCount() > 1 || doc->lineLength(0) > 0;
-    // An item in the library's words, showing (not binding) Primary and a key; `f` runs as input.
-    const auto add = [&](StringId label, Key k, auto f, bool shift = false) -> MenuItem& {
-        return detail::OwnMenuItem::add(m, label, [this, f] { menuAction(f); },
-                                        Shortcut{.key = k, .primary = true, .shift = shift});
-    };
-    if (!readOnly) {
-        add(StringId::EditMenuUndo, Key::Z, [this] { undoRedo(false); }).setEnabled(doc->canUndo());
-        add(StringId::EditMenuRedo, Key::Z, [this] { undoRedo(true); }, true).setEnabled(doc->canRedo());
-        m.addSeparator();
-        add(StringId::EditMenuCut, Key::X, [this] { cut(); }).setEnabled(any);
-    }
-    add(StringId::EditMenuCopy, Key::C, [this] { self.copy(); }).setEnabled(any);
-    if (!readOnly) {
-        bool clip = false;
-        if (PlatformBackend* pl = c->platform()) clip = pl->hasClipboardText();  // no iOS paste prompt
-        add(StringId::EditMenuPaste, Key::V, [this] { paste(); }).setEnabled(clip);
-    }
-    m.addSeparator();
-    add(StringId::EditMenuSelectAll, Key::A, [this] { self.selectAll(); }).setEnabled(any);
-    add(StringId::EditMenuFind, Key::F, [this] { self.openFind(false); });
+    detail::EditMenuState state;
+    state.editable = !readOnly;
+    state.undo = doc->canUndo();
+    state.redo = doc->canRedo();
+    state.cut = state.copy = state.selectAll = any;
+    state.paste = !readOnly && detail::clipboardHasText(c);
+    // Each item runs as input.
+    detail::addEditItems(m, state, [this](detail::EditCommand command) {
+        menuAction([this, command] {
+            switch (command) {
+            case detail::EditCommand::Undo: undoRedo(false); break;
+            case detail::EditCommand::Redo: undoRedo(true); break;
+            case detail::EditCommand::Cut: cut(); break;
+            case detail::EditCommand::Copy: self.copy(); break;
+            case detail::EditCommand::Paste: paste(); break;
+            case detail::EditCommand::SelectAll: self.selectAll(); break;
+            }
+        });
+    });
+    detail::OwnMenuItem::add(m, StringId::EditMenuFind, [this] { menuAction([this] { self.openFind(false); }); },
+                             Shortcut{.key = Key::F, .primary = true});
     self.contextMenuOpening.emit(m, sels[primary].caret);
 }
 
@@ -305,13 +300,7 @@ void TextEdit::windowChanged(Window* old) {
     if (d.touchSel) d.touchSel->windowChanged();
     // The move closed the tracked popups (anchored here) and the menu; a hover there is over.
     d.endHover(false);
-    Window* win = window();
-    if (!d.menu || !win || d.menu->window() == win) return;
-    if (!d.menu->moveTo(win->overlay())) {  // the menu is being removed: forget it
-        d.menuGone.disconnect();
-        d.menuFill.disconnect();
-        std::exchange(d.menu, nullptr)->remove(Transition::Immediate);
-    }
+    d.menu.moveTo(window());
 }
 
 TextEdit& TextEdit::setEditMenu(bool on) {
@@ -322,13 +311,8 @@ TextEdit& TextEdit::setEditMenu(bool on) {
         d.ensureMenu();  // in a window now; otherwise after the first layout there
         return *this;
     }
-    if (!d.menu) return *this;
-    d.menuGone.disconnect();
-    d.menuFill.disconnect();
-    Menu* m = std::exchange(d.menu, nullptr);
-    if (contextMenu() == m) setContextMenu(nullptr);
-    if (m->isOpen()) m->close();  // closing returns focus; removing an open popup would not
-    m->remove(Transition::Immediate);
+    if (Menu* m = d.menu.get(); m && contextMenu() == m) setContextMenu(nullptr);
+    d.menu.remove(true);
     return *this;
 }
 
@@ -340,16 +324,17 @@ std::optional<Menu*> TextEdit::contextMenuFor(Widget& target, std::optional<Vec2
     const bool press = &target == this && windowPoint && !d.barMenu;
     // A plug-in took this click's secondary press: no menu opens for it.
     if (press && std::exchange(d.pressTookMenu, false)) return nullptr;
-    if (d.editMenuOn && d.menu && !contextMenu() && d.menu->window() == window()) setContextMenu(d.menu);
+    Menu* const own = d.menu.get();
+    if (d.editMenuOn && own && !contextMenu() && own->window() == window()) setContextMenu(own);
     // A press in the gutter is gutterPressed's: no menu opens over a host's breakpoint menu.
     if (press && !ScrollArea::claimsPointerAt(*windowPoint, PointerType::Mouse) && d.gutterBox().contains(*windowPoint))
         return nullptr;
-    if (!d.menu || contextMenu() != d.menu) return ScrollArea::contextMenuFor(target, windowPoint);
+    if (!own || contextMenu() != own) return ScrollArea::contextMenuFor(target, windowPoint);
     // The find bar's fields are not the document: the question goes to the ancestors. So does a
     // touch hold's on an editor that cannot take focus (it cannot select either): its finger
     // stays a pan unless an ancestor's menu applies (ruling F-I2).
     if (&target != this || (!isFocusable() && detail::HoldHook::touchHoldAsks(*this))) return std::nullopt;
-    return d.menu;
+    return own;
 }
 
 void TextEdit::hoverWithinChanged(bool inside) {

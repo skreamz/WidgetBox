@@ -590,7 +590,8 @@ private:
 /// ancestor does not open over the text; setEditMenu(false) turns the own menu off, and then the
 /// host's or the ancestors' menus open there as over any widget. It opens only
 /// for the text itself: a context click in the gutter opens no menu at all (gutterPressed reports
-/// it, so a host can open its own there), and one on the find bar is passed to the ancestors (see
+/// it, so a host can open its own there), and one on the find bar is the bar's: its fields have
+/// their own edit menus (TextField), and the rest of it passes the click to the ancestors (see
 /// contextMenuFor). A context click whose secondary press a plug-in's pointerDown consumed opens
 /// no menu (that click only; the context-menu key still opens it). A mouse or pen secondary press
 /// on the text outside every non-empty selection first puts one caret there (as input:
@@ -1134,8 +1135,8 @@ protected:
     /// The pointer left: a hover ends (hoverEnded from the next afterLayout).
     void hoverWithinChanged(bool inside) override;
     /// The TextEdit's own menu for the text itself; nothing for a click in the gutter (that press
-    /// is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
-    /// the ancestors, and so is a touch hold's question while this editor is not focusable() (it
+    /// is gutterPressed's, whatever the menu); a target inside it (the find bar, whose fields answer
+    /// with their own edit menus first) is passed on to the ancestors, and so is a touch hold's question while this editor is not focusable() (it
     /// cannot select by touch, and its finger stays a pan). A host menu set with setContextMenu
     /// is opened as Widget's default does.
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;

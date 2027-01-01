@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "caret_moves.hpp"
+#include "edit_menu.hpp"
 #include "input_gate.hpp"
 #include "mirror.hpp"
 #include "text_drag.hpp"
@@ -1278,10 +1279,8 @@ struct TextEdit::Impl {
     void restHover(const std::weak_ptr<int>& token);
     void cancelHoverTimer();
 
-    // The TextEdit's own context menu (in its window's overlay; null until built) and its
-    // connections.
-    Menu* menu = nullptr;
-    ScopedConnection menuGone, menuFill;
+    // The TextEdit's own context menu.
+    detail::EditMenu menu;
     // setEditMenu: whether the own menu is built and installed.
     bool editMenuOn = true;
     // A plug-in consumed the current click's secondary press: its context menu opens nothing

@@ -151,11 +151,7 @@ TextEdit::~TextEdit() {
     impl_->cancelHoverTimer();
     impl_->cancelFindTimers();
     // Runs inside Widget::teardown's dispatch scope, so the menu's removal is deferred.
-    impl_->menuFill.disconnect();
-    if (impl_->menu) {
-        impl_->menuGone.disconnect();
-        std::exchange(impl_->menu, nullptr)->remove(Transition::Immediate);
-    }
+    impl_->menu.remove();
 }
 
 void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
@@ -2301,7 +2297,7 @@ void TextEdit::touchContextPress(Vec2 point) {
     // An editor that cannot take focus passes a touch hold's question about its own edit menu on
     // to its ancestors (contextMenuFor): their menu opens over it and its caret stays (ruling
     // F-I2). A host menu (setContextMenu) is still this editor's, and the caret moves as usual.
-    if (!isFocusable() && (!contextMenu() || contextMenu() == d.menu)) return;
+    if (!isFocusable() && (!contextMenu() || contextMenu() == d.menu.get())) return;
     // The scrollbars and the gutter open no menu of the text (contextMenuFor).
     if (ScrollArea::claimsPointerAt(point, PointerType::Touch) || d.gutterBox().contains(point)) return;
     Context* c = context();

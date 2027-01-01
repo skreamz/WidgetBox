@@ -512,12 +512,9 @@ void ItemView::flushEdit() {
         return;
     }
     const bool retry = edit->retry;
-    if (Popup* p = retry ? nullptr : detail::popupHoldingFocus(*edit->field)) {
-        // Still the same edit: focus returning to the field drops the commit.
-        edit->held = p->closed.connect([this] { requestAfterLayout(); });
-        edit->heldGone = p->destroyed.connect([this] { requestAfterLayout(); });  // removed while open
+    // Still the same edit: focus returning to the field drops the commit.
+    if (!retry && detail::waitsForPopup(*edit->field, edit->held, edit->heldGone, [this] { requestAfterLayout(); }))
         return;
-    }
     try {
         tryCommit(retry);
     } catch (...) {

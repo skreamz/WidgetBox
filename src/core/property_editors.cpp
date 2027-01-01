@@ -66,6 +66,15 @@ public:
 
 namespace {
 
+// The row's items follow the editing items in the edit menu of a row's text field, so the row menu is
+// reachable from the text and from the Menu key. Each one first runs `commit`, which ends the typed
+// entry as a blur would.
+void addRowItems(TextField& field, PropertyEditorContext& ctx, const std::function<void()>& commit) {
+    field.contextMenuOpening.connect([&ctx, commit, alive = PropertyEditorAccess::token(ctx)](Menu& m) {
+        if (*alive) PropertyEditorAccess::fillRowMenu(ctx, m, commit);
+    });
+}
+
 // The largest integer an Int field sets: 2^53 (NumberField's integer range).
 constexpr double kIntLimit = 9007199254740992.0;
 
@@ -86,6 +95,9 @@ public:
             if (text() == shown_) return;
             commitOwed_ = true;  // a blur may come from a removal or a hide: commit from afterLayout()
             requestAfterLayout();
+        });
+        addRowItems(*this, ctx, [this, alive = alive_] {
+            if (*alive) commit();
         });
     }
 
@@ -121,10 +133,19 @@ protected:
         TextField::afterLayout();
         flushOwed();
     }
+    void focusChanged(bool gained) override {
+        TextField::focusChanged(gained);
+        if (gained) commitOwed_ = false;  // back (from a popup anchored here): the entry goes on
+    }
+    void internalCommandEdited() override {
+        if (hasFocus()) return;
+        commitOwed_ = true;
+        requestAfterLayout();
+    }
 
 private:
     void flushOwed() {
-        if (!commitOwed_) return;
+        if (!commitOwed_ || internalFocusHeld()) return;  // in its menu, as while it has the focus
         commitOwed_ = false;
         commit();
     }
@@ -214,6 +235,7 @@ protected:
         if (inside) {  // back (from a popup anchored here): the gesture goes on
             commitOwed_ = false;
             held_.disconnect();
+            heldGone_.disconnect();
             return;
         }
         if (text() == shown_) return;
@@ -241,16 +263,14 @@ private:
         // Focus in a popup anchored at this editor (its context menu, a popup opened through
         // openPopupAt) is still the same gesture: the commit stays owed until the popup closes.
         // Focus returning here clears it (focusWithinChanged); otherwise it runs then.
-        if (Popup* p = detail::popupHoldingFocus(*this)) {
-            held_ = p->closed.connect([this] { requestAfterLayout(); });
-            return;
-        }
+        if (detail::waitsForPopup(*this, held_, heldGone_, [this] { requestAfterLayout(); })) return;
         commit();
     }
 
     void commit() {
         commitOwed_ = false;
         held_.disconnect();
+        heldGone_.disconnect();
         if (text() == shown_ || !visible() || !enabled() || readOnly()) return;
         std::string t = text();
         shown_ = t;
@@ -268,7 +288,7 @@ private:
     bool shownMixed_ = false;
     bool commitOwed_ = false;
     bool focusInside_ = false;
-    ScopedConnection held_;  // the closed of the popup holding focus while the commit is owed
+    ScopedConnection held_, heldGone_;  // the popup holding focus while the commit is owed
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
@@ -298,7 +318,12 @@ PropertyEditorFactory boolEditor() {
 // goes to the row, which shows the value again, even over text typed since.
 class PropertyNumberField final : public NumberField {
 public:
-    explicit PropertyNumberField(const PropertyEditorContext& ctx) : ctx_(ctx) {}
+    explicit PropertyNumberField(PropertyEditorContext& ctx) : ctx_(ctx) {
+        addRowItems(*this, ctx, [this, alive = alive_] {
+            if (*alive) detail::NumberText::commit(*this);
+        });
+    }
+    ~PropertyNumberField() override { *alive_ = false; }
     // Whether its session runs, or its text is not the value's.
     bool pending() const {
         return editing() || composing() || detail::NumberText::entry(*this);
@@ -314,6 +339,7 @@ public:
 
 private:
     const PropertyEditorContext& ctx_;
+    std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 PropertyEditorFactory numberEditor(bool integer) {
@@ -375,6 +401,12 @@ public:
         });
         // ComboBox commits a blur's text from afterLayout(); until then it is owed.
         blurred.connect([this] { owed_ = text() != shown_; });
+        focused.connect([this] { owed_ = false; });  // back (from its menu): the entry goes on
+        addRowItems(*this, ctx, [this, alive = alive_] {
+            if (!*alive) return;
+            close();
+            commitNow();
+        });
     }
     ~PropertyComboBox() override { *alive_ = false; }
 
@@ -406,7 +438,12 @@ public:
 private:
     // The grid runs a blur's commit before another edit begins or the set is replaced.
     void flushOwed() {
-        if (!std::exchange(owed_, false) || text() == shown_ || !visible() || !enabled()) return;
+        if (!owed_ || internalFocusHeld()) return;
+        commitNow();
+    }
+    void commitNow() {
+        owed_ = false;
+        if (text() == shown_ || !visible() || !enabled()) return;
         std::string t = text();
         setText(t);  // the baseline: ComboBox's own blur commit then finds nothing to commit
         shown_ = t;

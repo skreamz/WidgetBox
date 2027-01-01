@@ -158,7 +158,7 @@ TEST_CASE("a hold on a word selects it and shows handles and the bar") {
     CHECK(f.tf.selectedText() == "beta");
     CHECK(handlesShown(f.win));
     CHECK(openBar(f.win));
-    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste", "Select All"});
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste", "Select All", "More"});
     f.up(midCell(7));
     // The Up after a hold is not a tap: the selection and everything shown stay.
     CHECK(f.tf.selectedText() == "beta");
@@ -195,7 +195,7 @@ TEST_CASE("a hold on whitespace or in an empty field shows paste without a selec
         CHECK(f.tf.caret() == 5);
         CHECK_FALSE(handlesShown(f.win));
         CHECK_FALSE(caretHandleShown(f.win));
-        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All"});
+        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All", "More"});
         f.up(nearStop(5));
         CHECK(openBar(f.win));
     }
@@ -204,7 +204,7 @@ TEST_CASE("a hold on whitespace or in an empty field shows paste without a selec
         f.hold(nearStop(16) + 30);
         CHECK(f.tf.selectedText().empty());
         CHECK(f.tf.caret() == 16);
-        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All"});
+        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All", "More"});
     }
     SUBCASE("empty") {
         Fix f;
@@ -214,7 +214,7 @@ TEST_CASE("a hold on whitespace or in an empty field shows paste without a selec
         CHECK(f.tf.hasFocus());
         CHECK(f.tf.caret() == 0);
         CHECK_FALSE(handlesShown(f.win));
-        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste"});
+        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "More"});
     }
     SUBCASE("empty with nothing to paste shows nothing") {
         Fix f;
@@ -234,7 +234,7 @@ TEST_CASE("a password field selects all and offers no copy") {
     f.hold(midCell(7));
     CHECK(f.tf.selectedText() == "alpha beta gamma");
     CHECK(handlesShown(f.win));
-    CHECK(labels(f.win) == std::vector<std::string_view>{"Paste"});
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "More"});
     // A drag after the hold keeps everything selected (the words stay hidden).
     f.move(midCell(2));
     CHECK(f.tf.selectedText() == "alpha beta gamma");
@@ -396,7 +396,7 @@ TEST_CASE("copy and select all from the bar") {
     f.tapItem("Select All");
     CHECK(f.tf.selectedText() == "alpha beta gamma");
     CHECK(handlesShown(f.win));
-    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste"});
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste", "More"});
     CHECK(f.changes.empty());
 }
 
@@ -563,6 +563,7 @@ TEST_CASE("more appears when a context menu applies and opens it") {
     auto& menu = f.win.overlay().add<wb::Menu>();
     menu.addAction("Extra", [] {});
     f.canvas.setContextMenu(&menu);
+    f.tf.setEditMenu(false);  // else its own menu opens
     f.ctx.update(0);
     f.hold(midCell(7));
     f.up(midCell(7));

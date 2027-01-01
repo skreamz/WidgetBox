@@ -859,6 +859,17 @@ Popup* detail::popupHoldingFocus(const Widget& editor) {
     return nullptr;
 }
 
+bool detail::waitsForPopup(const Widget& editor, ScopedConnection& closed, ScopedConnection& gone,
+                           const std::function<void()>& again) {
+    Popup* const p = popupHoldingFocus(editor);
+    closed.disconnect();
+    gone.disconnect();
+    if (!p) return false;
+    closed = p->closed.connect([again] { again(); });
+    gone = p->destroyed.connect([again] { again(); });  // removed while open
+    return true;
+}
+
 Popup* Window::topDismissiblePopup() const {
     for (auto it = popups_.rbegin(); it != popups_.rend(); ++it)
         if ((*it)->dismissible() && (*it)->isOpen()) return *it;

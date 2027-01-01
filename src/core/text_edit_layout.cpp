@@ -2685,7 +2685,7 @@ void TextEdit::placeContent(Rect contentBox) {
     // context menu is built after the first layout in a window.
     d.checkView();
     // The touch selection follows the text (its handles and bar are placed from afterLayout).
-    if (d.viewOwed || !d.menu || !contextMenu() || d.hoverDue || d.hoverEndOwed || (d.touchSel && d.touchSel->active()))
+    if (d.viewOwed || !d.menu.get() || !contextMenu() || d.hoverDue || d.hoverEndOwed || (d.touchSel && d.touchSel->active()))
         requestAfterLayout();
 }
 

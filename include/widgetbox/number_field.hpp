@@ -268,6 +268,9 @@ protected:
     /// is not emitted (an app that acts on Enter does not act on a screen reader's SetText).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    void internalCommandEdited() override;
+    /// @endcond
 
 private:
     friend class DragLabel;

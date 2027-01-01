@@ -224,7 +224,7 @@ private:
 };
 ```
 
-`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and a `TextEdit`'s own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
+`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and the field's or editor's own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
 
 ### Activation signals
 

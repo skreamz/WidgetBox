@@ -528,6 +528,7 @@ TEST_CASE("the Menu key and Shift+F10 open the focused widget's context menu bel
     cm.addAction("Copy", [] {});
     wb::Widget* target = nullptr;
     cm.aboutToOpen.connect([&](wb::Widget& w, wb::Vec2) { target = &w; });
+    f.tf.setEditMenu(false);  // the ancestor's menu is meant
     f.col.setContextMenu(&cm);  // the nearest ancestor's menu
     f.ctx.update(0);
     f.tf.focus();
@@ -717,6 +718,7 @@ TEST_CASE("a right click on the bar while a bar menu is open leaves exactly one 
     auto t = f.titles();
     wb::Menu& cm = f.win.overlay().add<wb::Menu>();
     cm.addAction("Cut", [] {});
+    f.tf.setEditMenu(false);  // the ancestor's menu is meant
     f.col.setContextMenu(&cm);
     f.ctx.update(0);
     f.tf.focus();

@@ -278,6 +278,7 @@ private:
     State gestureStart_{};
     std::string hexShown_;          ///< what the picker last put in the hex field
     bool hexCommitOwed_ = false;    ///< a blur's commit, from afterLayout()
+    ScopedConnection hexHeld_, hexHeldGone_;  ///< the popup at the hex field that commit waits for
 
     Column* root_ = nullptr;
     detail::ColorArea* area_ = nullptr;

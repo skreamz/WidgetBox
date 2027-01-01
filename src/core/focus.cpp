@@ -432,13 +432,6 @@ bool isPlainBuiltInKey(const KeyEvent& k) {
     }
 }
 
-// The Menu key (with no Ctrl, Alt or Super) or Shift+F10.
-bool isContextMenuKey(const KeyEvent& k) {
-    const Modifiers& m = k.mods;
-    if (m.ctrl || m.alt || m.super) return false;
-    return k.key == Key::Menu || (k.key == Key::F10 && m.shift);
-}
-
 // Escape or Back (key-down, not a repeat) and gamepad B (down) close the topmost popup.
 bool isPopupDismissInput(const Event& e) {
     if (auto* k = std::get_if<KeyEvent>(&e))
@@ -546,7 +539,7 @@ void Window::routeKeyboard(const Event& e) {
         if (!k->down) return;
         // The context-menu keys, declined by the focused widget, open its nearest context menu
         // before any binding sees them.
-        if (focused_ && isContextMenuKey(*k) && openContextMenu(*focused_, std::nullopt, true)) return;
+        if (focused_ && detail::isContextMenuKey(*k) && openContextMenu(*focused_, std::nullopt, true)) return;
         // Unmodified activation and navigation keys go to the built-in handling first; a
         // binding gets them only when it does not use them (CommandRegistry).
         if (isPlainBuiltInKey(*k)) {

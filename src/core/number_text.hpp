@@ -18,6 +18,8 @@ struct NumberText {
     static bool entry(const NumberField& f) { return f.text() != f.shown_; }
     // Drops the entry, so that a blur has nothing to commit.
     static void dropEntry(NumberField& f) { f.showValue(); }
+    // Commits the entry as Enter and a blur do (user code).
+    static void commit(NumberField& f) { f.commitEntry(); }
     // The value of its text. An entry may have the decimal separator of the region it was typed in.
     static std::optional<double> evaluate(const NumberField& f) {
         const std::string_view point = regionOf(f).decimalSeparator;

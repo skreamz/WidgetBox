@@ -116,10 +116,19 @@ protected:
     void afterLayout() override {
         TextField::afterLayout();
         if (DateField* f = owner(); f && f->followOwed_) f->followRegion();
-        if (!std::exchange(blurOwed_, false) || hasFocus()) return;
+        if (!blurOwed_ || (!hasFocus() && internalFocusHeld())) return;
+        blurOwed_ = false;
+        if (hasFocus()) return;
         std::optional<Context::DispatchGuard> guard;
         if (Context* c = context()) guard.emplace(*c);
         if (DateField* f = owner()) f->commitText();  // user code
+    }
+    void internalCommandEdited() override {
+        // The owner waits for the end of an entry, and this may have been it.
+        if (const DateField* f = owner(); f && f->followOwed_) requestAfterLayout();
+        if (hasFocus()) return;
+        blurOwed_ = true;
+        requestAfterLayout();
     }
     void describeAccessibility(AccessInfo& out) const override {
         TextField::describeAccessibility(out);

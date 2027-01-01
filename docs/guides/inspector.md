@@ -317,6 +317,8 @@ The row menu (a context click, or the Menu key) offers:
 - **Paste**: `propertyValueFromText` of the clipboard, as one edit labelled "Paste <label>", disabled when the text does not read;
 - **Reset to Default**: with `meta.defaultValue`.
 
+Over the text of a built-in editor (a String, Path, suggestion, number or vector row, and the `"text"` editor), the field's own edit menu opens instead, with these items after Undo, Cut, Copy, Paste and Select All. Each first commits the typed text. In an editor of your own, a `TextField`'s edit menu takes the place of the row menu; `setEditMenu(false)` on the field gives the row menu back.
+
 The text forms:
 
 | Type | Text |
