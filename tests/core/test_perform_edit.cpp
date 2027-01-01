@@ -841,6 +841,7 @@ TEST_CASE("perform edit: a field's own menu leaves its entry open") {
 }
 
 TEST_CASE("perform edit: the focus of a menu whose items change as it opens") {
+    std::vector<wb::Widget*> seen;  // before r: the focus also moves as its window goes
     Rig r;
     Late& w = r.put<Late>();
     Menu& m = r.win.overlay().add<Menu>();
@@ -855,7 +856,6 @@ TEST_CASE("perform edit: the focus of a menu whose items change as it opens") {
         r.update();
         m.showBelow(r.bar, true);
     };
-    std::vector<wb::Widget*> seen;
     SUBCASE("the focused item goes off, and the next too") {
         add("a", true, false);
         add("b", true, false);
@@ -985,10 +985,10 @@ TEST_CASE("perform edit: a menu asks twice as it opens and then never") {
 }
 
 TEST_CASE("perform edit: an updater that closes or destroys the menu when it is asked again") {
+    bool gone = false;  // before r: a menu that is still there goes with its window
     Rig r;
     Menu* m = &r.win.overlay().add<Menu>();
     int asked = 0;
-    bool gone = false;
     std::function<void()> second;
     wb::Command& a = r.ctx.commands().add("first", "First");
     a.setUpdater([&](wb::Command& x) {
