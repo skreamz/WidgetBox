@@ -430,6 +430,22 @@ MARKED_CASE(binding, "a button that captures a binding") {
     s.check("capturing");
 }
 
+MARKED_CASE(keyBinding, "buttons that capture a key or the mouse") {
+    using wb::InputBinding;
+    using wb::MouseButton;
+    using wb::WheelDirection;
+    for (int i = 0; i <= static_cast<int>(MouseButton::Forward); ++i)
+        s.col.add<wb::KeyBindingButton>(InputBinding{static_cast<MouseButton>(i), {.ctrl = true}});
+    for (int i = 0; i <= static_cast<int>(WheelDirection::Right); ++i)
+        s.col.add<wb::ButtonPrompt>(InputBinding{static_cast<WheelDirection>(i)});
+    auto& b = s.col.add<wb::KeyBindingButton>(InputBinding{Key::W, {.shift = true}});
+    s.check("bindings");
+    b.focus();
+    s.key(Key::Enter);
+    REQUIRE(b.capturing());
+    s.check("capturing");
+}
+
 MARKED_CASE(dialogs, "questions and messages") {
     const std::string title = app("Title"), text = app("Text");
     const auto shown = [&](wb::Dialog& d, std::string_view state) {

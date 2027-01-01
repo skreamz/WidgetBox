@@ -177,7 +177,13 @@ struct GamepadDeviceEvent {
 
 /// A mouse wheel scroll at pos (as a PointerEvent's). delta is in wheel notches: +y scrolls
 /// content up, away from the user, and +x to the right.
-struct ScrollEvent { Vec2 pos; Vec2 delta; };
+struct ScrollEvent {
+    Vec2 pos;
+    Vec2 delta;
+    /// The keyboard modifiers held. The Context sets them on every ScrollEvent it delivers, whatever
+    /// was queued, from the last key or pointer event, as platforms don't report them with the wheel.
+    Modifiers mods{};
+};
 
 /// What an OsDropEvent reports: the drag entering, moving, a dropped file or text, or its end.
 enum class OsDropAction { Begin, Move, File, Text, Complete };

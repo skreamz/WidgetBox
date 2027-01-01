@@ -412,6 +412,12 @@ public:
     /// bound by its place: asked for W it answers Z on a French keyboard. The default returns
     /// position. UI thread only.
     virtual Key keyAt(Key position) { return position; }
+    /// The text printed, under the user's layout, on the key at a place, in upper case as keyboards
+    /// show it: asked for Semicolon it answers an O with two dots on a German keyboard, a letter
+    /// without a Key, which keyAt cannot name. Empty for a key with a name in place of a character
+    /// (Enter, Space, the keypad), and when the platform does not know. The default returns empty. UI
+    /// thread only.
+    virtual std::string keyLabel(Key /*position*/) { return {}; }
 };
 
 /// @}

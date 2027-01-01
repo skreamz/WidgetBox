@@ -648,6 +648,8 @@ void TestDriver::frame(double seconds) {
 // the window goes nowhere.
 void TestDriver::queue(Event e) {
     if (ctx_->dispatching()) throw TestDriverError("a TestDriver cannot be used from inside an update");
+    // A US keyboard.
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->position == Key::Unknown) k->position = k->key;
     ctx_->queueEvent(id_, std::move(e));
 }
 
@@ -987,9 +989,9 @@ void TestDriver::downUp(const Event& down, const Event& up) {
     letGo();
 }
 
-void TestDriver::key(Key k, Modifiers mods) {
+void TestDriver::key(Key k, Modifiers mods, Key position) {
     const Modifiers held = resolved(mods);
-    downUp(KeyEvent{k, true, false, held}, KeyEvent{k, false, false, held});
+    downUp(KeyEvent{k, true, false, held, position}, KeyEvent{k, false, false, held, position});
 }
 
 void TestDriver::shortcut(std::string_view text) {

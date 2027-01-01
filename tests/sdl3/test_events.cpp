@@ -736,6 +736,64 @@ TEST_CASE("sdl3: keyAt asks the layout what is printed at a place") {
   CHECK(sdl3::detail::keyAt(Key::Unknown, french) == Key::Unknown);
 }
 
+TEST_CASE("sdl3: keyLabel gives the text printed at a place") {
+  const auto french = [](SDL_Scancode s) -> SDL_Keycode {
+    switch (s) {
+      case SDL_SCANCODE_W: return SDLK_Z;
+      case SDL_SCANCODE_2: return 0xE9;            // e with an acute accent
+      case SDL_SCANCODE_0: return 0xE0;            // a with a grave accent
+      case SDL_SCANCODE_9: return 0xE7;            // c with a cedilla
+      case SDL_SCANCODE_APOSTROPHE: return 0xF9;   // u with a grave accent
+      case SDL_SCANCODE_BACKSLASH: return SDLK_ASTERISK;
+      case SDL_SCANCODE_SPACE: return SDLK_SPACE;
+      case SDL_SCANCODE_KP_5: return SDLK_KP_5;
+      default: return SDL_SCANCODE_TO_KEYCODE(s);
+    }
+  };
+  using sdl3::detail::keyLabel;
+  CHECK(keyLabel(Key::W, french) == "Z");
+  CHECK(keyLabel(Key::Num2, french) == "\u00C9");
+  CHECK(keyLabel(Key::Num0, french) == "\u00C0");
+  CHECK(keyLabel(Key::Num9, french) == "\u00C7");
+  CHECK(keyLabel(Key::Apostrophe, french) == "\u00D9");
+  CHECK(keyLabel(Key::Backslash, french) == "*");
+  for (const Key named : {Key::Unknown, Key::Space, Key::Keypad5, Key::F1, Key::LeftShift, Key::Enter})
+    CHECK(keyLabel(named, french).empty());
+
+  const auto german = [](SDL_Scancode s) -> SDL_Keycode {
+    switch (s) {
+      case SDL_SCANCODE_Y: return SDLK_Z;
+      case SDL_SCANCODE_SEMICOLON: return 0xF6;    // o with two dots
+      case SDL_SCANCODE_APOSTROPHE: return 0xE4;   // a with two dots
+      case SDL_SCANCODE_LEFTBRACKET: return 0xFC;  // u with two dots
+      case SDL_SCANCODE_MINUS: return 0xDF;        // sharp s, shown as it is
+      case SDL_SCANCODE_RETURN: return SDLK_RETURN;
+      case SDL_SCANCODE_DELETE: return SDLK_DELETE;
+      default: return SDLK_UNKNOWN;
+    }
+  };
+  CHECK(keyLabel(Key::Y, german) == "Z");
+  CHECK(keyLabel(Key::Semicolon, german) == "\u00D6");
+  CHECK(keyLabel(Key::Apostrophe, german) == "\u00C4");
+  CHECK(keyLabel(Key::LeftBracket, german) == "\u00DC");
+  CHECK(keyLabel(Key::Minus, german) == "\u00DF");
+  for (const Key none : {Key::Enter, Key::Delete, Key::Q}) CHECK(keyLabel(none, german).empty());
+}
+
+TEST_CASE("sdl3: the letters of a keyboard in upper case") {
+  const std::pair<char32_t, char32_t> letters[] = {
+      {U'a', U'A'}, {U'z', U'Z'}, {U'1', U'1'}, {0xB5, 0xB5}, {0xF7, 0xF7}, {0xFE, 0xDE}, {0xFF, 0x178},
+      {0x105, 0x104}, {0x131, 0x131}, {0x142, 0x141}, {0x148, 0x147}, {0x149, 0x149}, {0x159, 0x158}, {0x17C, 0x17B},
+      {0x1A1, 0x1A0}, {0x1B0, 0x1AF}, {0x219, 0x218}, {0x259, 0x18F}, {0x3AC, 0x386}, {0x3B1, 0x391}, {0x3C2, 0x3C2},
+      {0x3C9, 0x3A9}, {0x3CC, 0x38C}, {0x3CE, 0x38F}, {0x430, 0x410}, {0x44F, 0x42F}, {0x451, 0x401}, {0x491, 0x490},
+      {0x4CF, 0x4C0}, {0x4D9, 0x4D8}, {0x561, 0x531}, {0x5D0, 0x5D0}, {0x627, 0x627}, {0x1EA1, 0x1EA0}};
+  for (const auto& [lower, upper] : letters) {
+    CAPTURE(static_cast<unsigned>(lower));
+    CHECK(sdl3::detail::upperLetter(lower) == upper);
+    CHECK(sdl3::detail::upperLetter(upper) == upper);
+  }
+}
+
 TEST_CASE("sdl3: keyAt names the key at a place") {
   // The default layout (no SDL window or keyboard here) is US: every place with a Key answers it.
   sdl3::Platform p;
@@ -743,6 +801,9 @@ TEST_CASE("sdl3: keyAt names the key at a place") {
     CAPTURE(k);
     CHECK(p.keyAt(static_cast<Key>(k)) == static_cast<Key>(k));
   }
+  CHECK(p.keyLabel(Key::W) == "W");
+  CHECK(p.keyLabel(Key::Slash) == "/");
+  CHECK(p.keyLabel(Key::Enter).empty());
 }
 
 TEST_CASE("mouse button clicks and modifiers are translated") {

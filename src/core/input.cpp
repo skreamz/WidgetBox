@@ -282,6 +282,10 @@ void Context::routeEvents() {
                 }
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
                 noteForCapture(std::get<Event>(routing_[i].event));
+                if (auto* s = std::get_if<ScrollEvent>(&std::get<Event>(routing_[i].event))) {
+                    s->mods = heldMods_;
+                    s->mods.primary = primaryModifier(s->mods, appleModifiers_);
+                }
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (routing_[i].kept) {  // the family only, where the event itself would set it

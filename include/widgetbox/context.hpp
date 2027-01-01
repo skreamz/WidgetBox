@@ -50,6 +50,7 @@ class Popup;
 class ScrollArea;
 class WorldScreen;
 namespace detail {
+class BindingCapture;
 struct DragEndHook;
 struct PlatformChangeHook;
 struct WindowGoingHook;
@@ -1623,7 +1624,7 @@ public:
     /// The owner-less form belongs to no widget or window: it outlives any window it was started
     /// from (a done that refers to that window's widgets must not outlive them). The form with
     /// an owner is the same, except that destroying the owner (removing it, destroying its
-    /// window) drops the capture silently, without calling done; BindingButton uses it. The
+    /// window) drops the capture silently, without calling done; the binding buttons use it. The
     /// owner must be in a window of this Context, else done gets a cancelled result at once and
     /// a running capture is left alone.
     ///@{
@@ -2111,6 +2112,7 @@ private:
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
     friend struct detail::UpdateHook;         // wb::App announces the time of the coming update
+    friend class detail::BindingCapture;  // captureFor
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue and comingTime
@@ -2444,6 +2446,9 @@ private:
         const Widget* owner = nullptr;  ///< destroying it drops the capture (compared only)
         /// A modifier pressed during it with nothing pressed since: taken when it is released.
         std::optional<Key> modifier{};
+        /// A pad's buttons and triggers are swallowed and the capture goes on as if nothing had come;
+        /// Back still cancels (KeyBindingButton).
+        bool ignoresPads = false;
     };
     std::optional<InputCapture> capture_;
     /// What a capture took, held back or cancelled that still swallows its rest: a pad button, key
@@ -2464,7 +2469,7 @@ private:
     /// too. Cleared by that text, the key's up or another key's down.
     bool swallowText_ = false;
     double wheelSwallowUntil_ = 0;  ///< time() until which a taken wheel turn is swallowed
-    /// The modifiers held by the last key or pointer event (a ScrollEvent has none of its own).
+    /// The modifiers held by the last key or pointer event, for ScrollEvent::mods.
     Modifiers heldMods_;
     /// Bits of the eight modifier keys (input_capture.cpp): those down by their events, and those
     /// whose down came with the focus (keyboardFocusGained), until their up.
@@ -2493,7 +2498,10 @@ private:
     void finishCapture(const CapturedInput& r);
     /// captureNextInput's common part: installs the capture, then cancels the one it replaces.
     void startCapture(const Widget* owner, const InputCaptureOptions& options,
-                      std::function<void(const CapturedInput&)> done);
+                      std::function<void(const CapturedInput&)> done, bool ignoresPads = false);
+    /// captureNextInput with an owner, for a button that binds no pad input (ignoresPads).
+    void captureFor(Widget& owner, const InputCaptureOptions& options,
+                    std::function<void(const CapturedInput&)> done, bool ignoresPads);
     /// update(): cancels a capture whose deadline has passed.
     void checkCaptureTimeout();
     /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.

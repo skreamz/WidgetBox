@@ -1,11 +1,11 @@
 #pragma once
 
-#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 
 #include "widgetbox/button_prompt.hpp"
+#include "widgetbox/detail/binding_capture.hpp"
 #include "widgetbox/event.hpp"
 #include "widgetbox/input_capture.hpp"
 #include "widgetbox/signal.hpp"
@@ -44,20 +44,20 @@ public:
     /// What a capture takes (default InputCaptureOptions{}: buttons and triggers).
     ///@{
     BindingButton& setCaptureOptions(const InputCaptureOptions& o) {
-        options_ = o;
+        capture_.options = o;
         return *this;
     }
-    const InputCaptureOptions& captureOptions() const { return options_; }
+    const InputCaptureOptions& captureOptions() const { return capture_.options; }
     ///@}
     /// The text shown while capturing; a change shows at once when it is capturing. Say how to
     /// cancel when captureOptions() changes it (backCancels off, a timeout). Until it is set it is
     /// the library's own, from Context::strings, and follows a change of them.
     ///@{
     BindingButton& setCapturingText(std::string text);
-    const std::string& capturingText() const;
+    const std::string& capturingText() const { return capture_.text(); }
     ///@}
     /// Whether a capture it started is running.
-    bool capturing() const { return capturing_; }
+    bool capturing() const { return capture_.running(); }
     /// The prompt child that shows the binding.
     const ButtonPrompt& prompt() const { return *prompt_; }
 
@@ -78,15 +78,10 @@ protected:
 private:
     void followFamily();
     void refreshFamily();
-    void finish(const CapturedInput& r);
 
     ButtonPrompt* prompt_ = nullptr;
     std::optional<GamepadButton> binding_;
-    InputCaptureOptions options_;
-    mutable std::string capturingText_;  ///< the app's or, made from capturingFrom_, the library's
-    mutable std::shared_ptr<const Strings> capturingFrom_;
-    bool appCapturingText_ = false;      ///< the app set capturingText_
-    bool capturing_ = false;
+    detail::BindingCapture capture_;
     const Context* followed_ = nullptr;       ///< the Context familyConn_ listens to
     ScopedConnection familyConn_, activeConn_;
 };

@@ -348,6 +348,16 @@ enum class StringId : std::uint16_t {
     KeyPrintScreen,          ///< `key.print_screen`
     KeyScrollLock,           ///< `key.scroll_lock`
     KeyPause,                ///< `key.pause`
+    KeyBindingCapturing,     ///< `key_binding.capturing`
+    MousePrimary,            ///< `mouse.primary`
+    MouseMiddle,             ///< `mouse.middle`
+    MouseSecondary,          ///< `mouse.secondary`
+    MouseBack,               ///< `mouse.back`
+    MouseForward,            ///< `mouse.forward`
+    WheelUp,                 ///< `wheel.up`
+    WheelDown,               ///< `wheel.down`
+    WheelLeft,               ///< `wheel.left`
+    WheelRight,              ///< `wheel.right`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

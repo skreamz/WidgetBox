@@ -971,3 +971,33 @@
 
 # Name of a key or modifier in a shortcut, as on the keyboard.
 #key.pause = "Pause"
+
+# A button that waits for a key, a mouse button or the wheel, on a page for changing controls.
+#key_binding.capturing = "Press a key or button…"
+
+# The mouse's main button, as a control of a game. May follow a modifier: "Ctrl+Left Click".
+#mouse.primary = "Left Click"
+
+# The button under the mouse's wheel, as a control of a game.
+#mouse.middle = "Middle Click"
+
+# The mouse's other button, as a control of a game.
+#mouse.secondary = "Right Click"
+
+# The mouse's side button that goes back, as a control of a game.
+#mouse.back = "Mouse Back"
+
+# The mouse's side button that goes forward, as a control of a game.
+#mouse.forward = "Mouse Forward"
+
+# The mouse's wheel turned away from the user, as a control of a game.
+#wheel.up = "Wheel Up"
+
+# The mouse's wheel turned towards the user, as a control of a game.
+#wheel.down = "Wheel Down"
+
+# The mouse's wheel tilted to the left, as a control of a game.
+#wheel.left = "Wheel Left"
+
+# The mouse's wheel tilted to the right, as a control of a game.
+#wheel.right = "Wheel Right"

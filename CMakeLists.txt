@@ -142,6 +142,8 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/timer.cpp
   src/core/button_prompt.cpp
   src/core/binding_button.cpp
+  src/core/binding_capture.cpp
+  src/core/input_binding.cpp
   src/core/input_capture.cpp
   src/core/touch_controls.cpp
   src/core/prompt_glyphs.cpp

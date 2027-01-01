@@ -231,7 +231,10 @@ public:
     void padAxis(GamepadAxis a, float value, int id = 0);
 
     /// Presses and lets go of a key. It types no text: use type for that.
-    void key(Key k, Modifiers mods = {});
+    /// The key is where a US keyboard has it (KeyEvent::position is k), unless another position is
+    /// given: key(Key::Z, {}, Key::W) is a French keyboard's Z, and key(Key::Unknown, {}, Key::Num2)
+    /// its key with an accented letter.
+    void key(Key k, Modifiers mods = {}, Key position = Key::Unknown);
     /// Presses a shortcut written as in Shortcut ("Primary+Shift+S"). Throws for a text that is not
     /// one.
     void shortcut(std::string_view text);
@@ -241,7 +244,8 @@ public:
     void type(std::string_view text);
 
     /// Queues any other event, then runs an update of 0 seconds. Positions are as a platform sends
-    /// them: layout units times Context::userScale().
+    /// them: layout units times Context::userScale(). A KeyEvent without a position gets its key's,
+    /// as key does.
     void send(Event e);
 
     /// Lets time pass in frames of 1/60 s, the last one shorter if need be. 0 runs one update.

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 
+#include "key_names.hpp"
 #include "own_text.hpp"
 #include "widgetbox/strings.hpp"
 
@@ -10,9 +11,9 @@ namespace wb {
 namespace {
 
 // One row per key: the names parse accepts ('|' separated, ASCII, compared case-insensitively;
-// the first is canonical) and the text to show, for a key whose name can be translated; the others
-// show their canonical name. A keypad key's text has its symbol in place of {key}. parse must read
-// every English text shown.
+// the first is canonical, and in files that exist (InputBinding::save): it never changes) and the
+// text to show, for a key whose name can be translated; the others show their canonical name. A
+// keypad key's text has its symbol in place of {key}. parse must read every English text shown.
 struct KeyRow {
     Key key;
     const char* names;
@@ -84,39 +85,15 @@ constexpr KeyRow kKeys[] = {
 
 char lower(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
 
-bool equalsNoCase(std::string_view a, std::string_view b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i)
-        if (lower(a[i]) != lower(b[i])) return false;
-    return true;
-}
-
 bool rowHasName(const KeyRow& row, std::string_view name) {
     std::string_view names = row.names;
     while (!names.empty()) {
         const auto sp = names.find('|');
-        if (equalsNoCase(names.substr(0, sp), name)) return true;
+        if (detail::equalsNoCase(names.substr(0, sp), name)) return true;
         if (sp == std::string_view::npos) break;
         names.remove_prefix(sp + 1);
     }
     return false;
-}
-
-std::optional<Key> keyFromName(std::string_view name) {
-    if (name.empty()) return std::nullopt;
-    for (const KeyRow& row : kKeys)
-        if (rowHasName(row, name)) return row.key;
-    return std::nullopt;
-}
-
-void appendDisplayName(std::string& out, Key key, const Strings& strings) {
-    for (const KeyRow& row : kKeys) {
-        if (row.key != key) continue;
-        if (row.symbol) out += strings.format(row.shown, {{"key", row.symbol}});
-        else out += row.shown == StringId::Count ? std::string_view(row.names) : strings.get(row.shown);
-        return;
-    }
-    out += strings.get(StringId::KeyUnknown);
 }
 
 struct Resolved { bool ctrl, alt, shift, super; };
@@ -134,7 +111,7 @@ std::string_view trim(std::string_view s) {
 
 // The Shortcut flag a modifier name sets, or nullptr for a name that is not a modifier.
 bool* modifierFor(Shortcut& out, std::string_view tok) {
-    const auto is = [&](std::string_view n) { return equalsNoCase(tok, n); };
+    const auto is = [&](std::string_view n) { return detail::equalsNoCase(tok, n); };
     if (is("primary")) return &out.primary;
     if (is("ctrl") || is("control")) return &out.ctrl;
     if (is("alt") || is("option")) return &out.alt;
@@ -145,10 +122,57 @@ bool* modifierFor(Shortcut& out, std::string_view tok) {
 
 }  // namespace
 
+bool detail::equalsNoCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (lower(a[i]) != lower(b[i])) return false;
+    return true;
+}
+
+std::string_view detail::keyName(Key key) {
+    for (const KeyRow& row : kKeys)
+        if (row.key == key) return std::string_view(row.names).substr(0, std::string_view(row.names).find('|'));
+    return {};
+}
+
+std::optional<Key> detail::keyFromName(std::string_view name) {
+    if (name.empty()) return std::nullopt;
+    for (const KeyRow& row : kKeys)
+        if (rowHasName(row, name)) return row.key;
+    return std::nullopt;
+}
+
+void detail::appendKeyText(std::string& out, Key key, const Strings& strings) {
+    for (const KeyRow& row : kKeys) {
+        if (row.key != key) continue;
+        if (row.symbol) out += strings.format(row.shown, {{"key", row.symbol}});
+        else out += row.shown == StringId::Count ? std::string_view(row.names) : strings.get(row.shown);
+        return;
+    }
+    out += strings.get(StringId::KeyUnknown);
+}
+
+void detail::appendModifierText(std::string& out, const Modifiers& m, bool apple, const Strings& strings) {
+    if (apple) {
+        if (m.ctrl) out += "\u2303";
+        if (m.alt) out += "\u2325";
+        if (m.shift) out += "\u21E7";
+        if (m.super) out += "\u2318";
+        return;
+    }
+    const auto add = [&](bool on, StringId id) {
+        if (on) out.append(strings.get(id)) += '+';
+    };
+    add(m.ctrl, StringId::KeyCtrl);
+    add(m.alt, StringId::KeyAlt);
+    add(m.shift, StringId::KeyShift);
+    add(m.super, StringId::KeySuper);
+}
+
 std::optional<Shortcut> Shortcut::parse(std::string_view text) {
     Shortcut out;
     // A key's own name may hold a '+' ("Keypad +"): what is left is looked up before it is split.
-    while (!keyFromName(trim(text))) {
+    while (!detail::keyFromName(trim(text))) {
         const auto plus = text.find('+');
         if (plus == std::string_view::npos) break;
         const std::string_view tok = trim(text.substr(0, plus));
@@ -159,7 +183,7 @@ std::optional<Shortcut> Shortcut::parse(std::string_view text) {
     }
     // Primary already means Ctrl or Cmd, so combining it with either is ambiguous.
     if (out.primary && (out.ctrl || out.super)) return std::nullopt;
-    const auto key = keyFromName(trim(text));
+    const auto key = detail::keyFromName(trim(text));
     if (!key) return std::nullopt;
     out.key = *key;
     return out;
@@ -170,21 +194,8 @@ std::string Shortcut::text(bool apple) const { return text(apple, detail::englis
 std::string Shortcut::text(bool apple, const Strings& strings) const {
     const Resolved r = resolve(*this, apple);
     std::string s;
-    if (apple) {
-        if (r.ctrl) s += "\u2303";
-        if (r.alt) s += "\u2325";
-        if (r.shift) s += "\u21E7";
-        if (r.super) s += "\u2318";
-    } else {
-        const auto modifier = [&](bool on, StringId id) {
-            if (on) s.append(strings.get(id)) += '+';
-        };
-        modifier(r.ctrl, StringId::KeyCtrl);
-        modifier(r.alt, StringId::KeyAlt);
-        modifier(r.shift, StringId::KeyShift);
-        modifier(r.super, StringId::KeySuper);
-    }
-    appendDisplayName(s, key, strings);
+    detail::appendModifierText(s, {.shift = r.shift, .ctrl = r.ctrl, .alt = r.alt, .super = r.super}, apple, strings);
+    detail::appendKeyText(s, key, strings);
     return s;
 }
 

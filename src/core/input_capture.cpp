@@ -10,9 +10,12 @@
 #include <utility>
 
 #include "gamepad_state.hpp"
+#include "key_names.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
+
+using detail::setOwnFlag;
 
 namespace {
 
@@ -41,14 +44,6 @@ bool spells(std::string_view name, std::string_view want) {
 }
 
 bool isTrigger(GamepadAxis a) { return a == GamepadAxis::LeftTrigger || a == GamepadAxis::RightTrigger; }
-
-// Sets or clears a modifier key's own flag in m.
-void setOwnFlag(Modifiers& m, Key k, bool on) {
-    if (k == Key::LeftShift || k == Key::RightShift) m.shift = on;
-    else if (k == Key::LeftCtrl || k == Key::RightCtrl) m.ctrl = on;
-    else if (k == Key::LeftAlt || k == Key::RightAlt) m.alt = on;
-    else if (k == Key::LeftSuper || k == Key::RightSuper) m.super = on;
-}
 
 // The eight modifier keys as bits (Context::modifiersDown_, heldOnReturn_), and both keys of each.
 constexpr std::uint8_t modifierBit(Key k) {
@@ -106,6 +101,11 @@ void Context::captureNextInput(InputCaptureOptions options, std::function<void(c
 
 void Context::captureNextInput(Widget& owner, InputCaptureOptions options,
                                std::function<void(const CapturedInput&)> done) {
+    captureFor(owner, options, std::move(done), false);
+}
+
+void Context::captureFor(Widget& owner, const InputCaptureOptions& options,
+                         std::function<void(const CapturedInput&)> done, bool ignoresPads) {
     if (owner.context() != this || tearingDown_) {
         if (done) {
             DispatchGuard guard(*this);
@@ -113,20 +113,22 @@ void Context::captureNextInput(Widget& owner, InputCaptureOptions options,
         }
         return;
     }
-    startCapture(&owner, options, std::move(done));
+    startCapture(&owner, options, std::move(done), ignoresPads);
 }
 
 void Context::startCapture(const Widget* owner, const InputCaptureOptions& options,
-                           std::function<void(const CapturedInput&)> done) {
+                           std::function<void(const CapturedInput&)> done, bool ignoresPads) {
     const double t = options.timeoutSeconds;
     const double deadline = std::isfinite(t) && t > 0 ? comingTime() + t : 0;
-    std::optional<InputCapture> old = std::exchange(capture_, InputCapture{options, std::move(done), deadline, owner});
+    std::optional<InputCapture> old =
+        std::exchange(capture_, InputCapture{options, std::move(done), deadline, owner, {}, ignoresPads});
     // A stick or trigger of a kind it takes that is already held is not taken on its jitter:
     // it is swallowed until it lets go, and the gamepad state lets go of it now (no held
     // direction keeps repeating, no trigger stays down).
-    if (options.sticks || options.triggers) {
+    const bool triggers = options.triggers || ignoresPads;
+    if (options.sticks || triggers) {
         for (const auto& [pad, axis] : gamepadState_->heldAxes(kRelease)) {
-            if (isTrigger(axis) ? !options.triggers : !options.sticks) continue;
+            if (isTrigger(axis) ? !triggers : !options.sticks) continue;
             const CaptureSwallow s{CaptureSwallow::Kind::Axis, pad, static_cast<int>(axis)};
             if (std::find(captureSwallow_.begin(), captureSwallow_.end(), s) == captureSwallow_.end())
                 captureSwallow_.push_back(s);
@@ -169,8 +171,9 @@ void Context::swallowRepeats(Key key) {
 void Context::noteForCapture(const Event& e) {
     const bool press = isPress(e);
     // A modifier that waits for its release was not pressed alone (the rest of a taken turn of the
-    // wheel is no use of it).
-    if (capture_ && press && !(time_ < wheelSwallowUntil_ && std::holds_alternative<ScrollEvent>(e)))
+    // wheel is no use of it, nor is a pad's button that the capture ignores).
+    if (capture_ && press && !(capture_->ignoresPads && std::holds_alternative<GamepadEvent>(e)) &&
+        !(time_ < wheelSwallowUntil_ && std::holds_alternative<ScrollEvent>(e)))
         capture_->modifier.reset();
     // The modifiers the platform says are up are, whether their ups came or not.
     const auto letGo = [this](const Modifiers& m) {
@@ -237,11 +240,13 @@ bool Context::captureEvent(const Event& e, Window* target) {
         }
         if (!take || !capture_ || !g->down || g->repeat || g->gamepadId == kVirtualGamepadId) return false;
         const bool trigger = g->button == GamepadButton::LeftTrigger || g->button == GamepadButton::RightTrigger;
-        if (trigger && !capture_->options.triggers) return false;
+        const bool cancels = g->button == GamepadButton::Back && capture_->options.backCancels;
+        if (trigger && !capture_->options.triggers && !capture_->ignoresPads) return false;
         swallow(Kind::Button, g->gamepadId, code);
+        if (capture_->ignoresPads && !cancels) return true;
         CapturedInput r;
         r.gamepadId = g->gamepadId;
-        if (g->button != GamepadButton::Back || !capture_->options.backCancels) r.input = g->button;
+        if (!cancels) r.input = g->button;
         finishCapture(r);
         return true;
     }
@@ -330,14 +335,12 @@ bool Context::captureEvent(const Event& e, Window* target) {
     }
     if (const auto* s = std::get_if<ScrollEvent>(&e)) {
         if (wheelSwallowed) return true;
-        if (!take || !capture_ || !capture_->options.wheel || !isPress(e)) return false;
+        const std::optional<WheelDirection> way = detail::wheelDirection(s->delta);
+        if (!take || !capture_ || !capture_->options.wheel || !way) return false;
         wheelSwallowUntil_ = time_ + kWheelTurn;
         CapturedInput r;
-        if (std::fabs(s->delta.x) > std::fabs(s->delta.y))
-            r.input = s->delta.x < 0 ? WheelDirection::Left : WheelDirection::Right;
-        else
-            r.input = s->delta.y < 0 ? WheelDirection::Down : WheelDirection::Up;
-        r.mods = modsFor(heldMods_);
+        r.input = *way;
+        r.mods = modsFor(s->mods);
         finishCapture(r);
         return true;
     }
@@ -355,7 +358,7 @@ bool Context::captureEvent(const Event& e, Window* target) {
         CapturedInput r;
         r.gamepadId = a->gamepadId;
         if (isTrigger(a->axis)) {
-            if (!o.triggers) return false;
+            if (!o.triggers && !capture_->ignoresPads) return false;
             r.input = a->axis;
         } else {
             if (!o.sticks) return false;
@@ -367,6 +370,7 @@ bool Context::captureEvent(const Event& e, Window* target) {
         }
         swallow(Kind::Axis, a->gamepadId, code);
         gamepadState_->neutralize(a->gamepadId, a->axis);  // no held direction or trigger stays
+        if (capture_->ignoresPads) return true;
         finishCapture(r);
         return true;
     }

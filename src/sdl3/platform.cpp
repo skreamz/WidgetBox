@@ -599,21 +599,71 @@ void Platform::noteKeptInput(Context& ctx, const SDL_Event& e) {
     ctx.queueKeptInput(t->window, std::move(t->event));
 }
 
+namespace {
+
+// What the layout gives at a place; SDLK_UNKNOWN when no key is there.
+SDL_Keycode keycodeAt(Key position, SDL_Keycode (*layout)(SDL_Scancode)) {
+    if (position == Key::Unknown) return SDLK_UNKNOWN;
+    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i)
+        if (const auto code = static_cast<SDL_Scancode>(i); positionFromSdl(code) == position) return layout(code);
+    return SDLK_UNKNOWN;
+}
+
+// As key events report it (SDL's key options applied).
+SDL_Keycode currentLayout(SDL_Scancode s) { return SDL_GetKeyFromScancode(s, SDL_KMOD_NONE, true); }
+
+}  // namespace
+
 Key detail::keyAt(Key position, SDL_Keycode (*layout)(SDL_Scancode)) {
-    if (position == Key::Unknown) return position;
-    for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
-        const auto code = static_cast<SDL_Scancode>(i);
-        if (positionFromSdl(code) != position) continue;
-        const Key printed = keyFromSdl(layout(code));
-        return printed == Key::Unknown ? position : printed;
-    }
-    return position;
+    const Key printed = keyFromSdl(keycodeAt(position, layout));
+    return printed == Key::Unknown ? position : printed;
+}
+
+char32_t detail::upperLetter(char32_t c) {
+    const auto in = [c](char32_t first, char32_t last) { return c >= first && c <= last; };
+    const auto odd = [&](char32_t first, char32_t last) { return in(first, last) && c % 2 == 1; };
+    const auto even = [&](char32_t first, char32_t last) { return in(first, last) && c % 2 == 0; };
+    if (in('a', 'z') || (in(0xE0, 0xFE) && c != 0xF7)) return c - 0x20;
+    if (c == 0xFF) return 0x178;
+    // Pairs side by side, the capital first.
+    if (odd(0x100, 0x12F) || odd(0x132, 0x137) || even(0x139, 0x148) || odd(0x14A, 0x177) || even(0x179, 0x17E) ||
+        odd(0x1A0, 0x1A5) || c == 0x1B0 || even(0x1CD, 0x1DC) || odd(0x1DE, 0x1EF) || odd(0x1F8, 0x21F) ||
+        odd(0x222, 0x233) || odd(0x460, 0x481) || odd(0x48A, 0x4BF) || even(0x4C1, 0x4CE) || odd(0x4D0, 0x52F) ||
+        odd(0x1E00, 0x1E95) || odd(0x1EA0, 0x1EFF))
+        return c - 1;
+    if (c == 0x254) return 0x186;  // the open o and e of African keyboards, and the schwa
+    if (c == 0x25B) return 0x190;
+    if (c == 0x259) return 0x18F;
+    // Greek, but for the sigma that ends a word.
+    if (c == 0x3AC) return 0x386;
+    if (in(0x3AD, 0x3AF)) return c - 0x25;
+    if (in(0x3B1, 0x3CB) && c != 0x3C2) return c - 0x20;
+    if (c == 0x3CC) return 0x38C;
+    if (in(0x3CD, 0x3CE)) return c - 0x3F;
+    // Cyrillic and Armenian.
+    if (in(0x430, 0x44F)) return c - 0x20;
+    if (in(0x450, 0x45F)) return c - 0x50;
+    if (c == 0x4CF) return 0x4C0;
+    if (in(0x561, 0x586)) return c - 0x30;
+    return c;
+}
+
+std::string detail::keyLabel(Key position, SDL_Keycode (*layout)(SDL_Scancode)) {
+    const SDL_Keycode c = keycodeAt(position, layout);
+    // A space, control characters, and SDL's codes for keys without a character (above Unicode) have
+    // names instead. An accent alone, of a dead key, can't be shown.
+    if (c <= 0x20 || (c >= 0x7F && c <= 0xA0) || (c >= 0x300 && c <= 0x36F) || (c >= 0xD800 && c <= 0xDFFF) ||
+        c > 0x10FFFF)
+        return {};
+    char utf8[5] = {};
+    return std::string(utf8, SDL_UCS4ToUTF8(upperLetter(c), utf8));
 }
 
 Key Platform::keyAt(Key position) {
-    // As key events report it (SDL's key options applied).
-    return detail::keyAt(position, [](SDL_Scancode s) { return SDL_GetKeyFromScancode(s, SDL_KMOD_NONE, true); });
+    return detail::keyAt(position, currentLayout);
 }
+
+std::string Platform::keyLabel(Key position) { return detail::keyLabel(position, currentLayout); }
 
 bool Platform::supportsMultipleWindows() const {
   const char* p = SDL_GetPlatform();

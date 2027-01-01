@@ -69,7 +69,8 @@ struct ShortcutScope {
 /// A registered raw key binding (CommandRegistry::bindKey). Move-only RAII: destroying it or
 /// calling disconnect() unregisters the binding. It holds a weak handle, like Connection, so
 /// disconnect() or destruction after the registry (its Context) is gone is a no-op. A
-/// default-constructed KeyBinding is inactive.
+/// default-constructed KeyBinding is inactive. What a game's player binds and the app saves is an
+/// InputBinding (input_binding.hpp), a value that registers nothing.
 class KeyBinding {
 public:
     /// Fallback bindings are tried after every Normal binding at every scope level.

@@ -204,6 +204,18 @@ fire.changed.connect([&] { b.setBinding(fire.gamepadButton()); });
 
 `CapturedInput::button()` gives a captured button, or a captured trigger as the `GamepadButton` of the same name (what `Command::setGamepadButton` takes); a stick direction, a key, the mouse or a cancel give nullopt. `setCaptureOptions` sets what the button's capture takes. To let Back be bound, turn `backCancels` off, give a `timeoutSeconds` as the pad's way out, and say so with `setCapturingText("Press a button (wait to cancel)")`. Show the keys beside the pad bindings with a key prompt, `ButtonPrompt(wb::Shortcut{wb::Key::E})`, which shows the key in every family. To save bindings, `wb::gamepadButtonName(b)` gives a stable name (`"LeftShoulder"`), and `wb::parseGamepadButton(name)` reads it back (ignoring case and hyphens, so the theme file's `left-shoulder` works too).
 
+`KeyBindingButton` (`<widgetbox/input_binding.hpp>`) is its partner for the keyboard and the mouse. It shows an `InputBinding` (a key, a mouse button or a way of the wheel, with the modifiers to hold) and by default takes all of these, modifier keys alone included; Escape or the pad's Back cancels, and the pad's other buttons do nothing meanwhile. `captured` gives the new binding, or nullopt for a cancel:
+
+```cpp
+auto& b = row.add<wb::KeyBindingButton>(forward);  // an InputBinding of the game's
+b.setPhysical(true);                               // bind by place: WASD is ZQSD on a French keyboard
+b.captured.connect([&](const std::optional<wb::InputBinding>& r) {
+    if (r) b.setBinding(forward = *r);
+});
+```
+
+The game asks the binding about each event: `forward.matches(e)` is true for its press and its release. Other modifiers don't matter, so W walks while Shift sprints, and a release matches whatever is held, so nothing stays pressed when Shift is let go first. A wheel binding matches every `ScrollEvent` that way, which a smooth wheel sends several of for a notch; `ScrollEvent::mods` has the modifiers held. Save a binding with `save()` (`"Ctrl+S"`, `"Mouse Secondary"`, `"@W"` for a place), which is the same in every language, and read it with `InputBinding::parse`. `text()` is what to show, and `ButtonPrompt(binding)` shows it. A letter without a `Key` is always bound by its place. After a change of the keyboard's layout, set a place's binding again to show what is printed there now.
+
 ## 14. Lifetime notes
 
 - Neighbours and group memory: see section 4 (an intrusive list cleared by `~Widget`).
@@ -216,4 +228,4 @@ These allocate nothing in a steady frame (the allocation tests count them): the 
 
 ## 16. Not supported
 
-Right-stick scrolling, per-preset rules in theme files, rebinding keys through `BindingButton` (it binds pad buttons; `captureNextInput` with `keys` captures a key for your own control).
+Right-stick scrolling, per-preset rules in theme files, binding sticks through `BindingButton` (`captureNextInput` with `sticks` captures one for your own control).

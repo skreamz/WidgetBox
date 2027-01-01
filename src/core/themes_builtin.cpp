@@ -62,8 +62,8 @@ void addRules(Theme& t) {
         t.rule({"Button", tag, WidgetState::Checked | WidgetState::Hovered}, {.backgroundMix = hoverMix});
         t.rule({"Button", tag, WidgetState::Checked | WidgetState::Pressed}, {.backgroundMix = pressMix});
     }
-    // A touch control's button (touch_controls.hpp) and a BindingButton look like a Button.
-    for (const char* type : {"TouchButton", "BindingButton"}) {
+    // A touch control's button (touch_controls.hpp) and the binding buttons look like a Button.
+    for (const char* type : {"TouchButton", "BindingButton", "KeyBindingButton"}) {
         t.rule({type}, {.background = p.surfaceRaised,
                         .foreground = p.text,
                         .border = p.border,

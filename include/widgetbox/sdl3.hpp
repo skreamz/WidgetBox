@@ -762,6 +762,10 @@ public:
     /// The key the current layout prints at position (SDL_GetKeyFromScancode); position itself when
     /// the layout prints something there that has no Key.
     Key keyAt(Key position) override;
+    /// The character that key events report at position under the current layout, in upper case.
+    /// SDL's options apply (SDL_HINT_KEYCODE_OPTIONS), as for keyAt: by default the digit row of a
+    /// French keyboard shows its digits, and a Cyrillic keyboard Latin letters.
+    std::string keyLabel(Key position) override;
 
     /// A thread-safe callable that pushes one wake event unless one is already pending. It runs
     /// on the posting thread with no Context lock held, so it calls no Context method other than
