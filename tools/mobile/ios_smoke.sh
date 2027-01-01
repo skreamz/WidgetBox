@@ -316,7 +316,8 @@ if [[ $MODE == game ]]; then
     for marker in 'game-ui-ready renderer=headless' 'game-tour menu' 'game-tour lobby sorted=ping' \
         'game-tour joined' 'game-tour hud anchors=7 live=[0-9]+' 'game-tour camera yaw=-?[0-9.]+ fov=[0-9.]+' 'game-tour fired hits=[1-9][0-9]*' \
         'game-tour chat sent' 'game-tour pause blur' 'game-tour inventory moved' \
-        'game-tour settings preset=phone' 'game-tour terminal clicked' 'game-tour quit-to-menu' \
+        'game-tour settings preset=phone' \
+        'game-tour controls sprint=@LeftShift fire=Mouse Secondary' 'game-tour terminal clicked' 'game-tour quit-to-menu' \
         'game-ui-exit code=0'; do
         game_wait "$marker"
     done

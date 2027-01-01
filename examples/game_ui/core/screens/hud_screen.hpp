@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <utility>
 
+#include "core/controls.hpp"
 #include "core/textures.hpp"
 #include "core/world.hpp"
 #include "widgetbox/crosshair.hpp"
@@ -35,8 +37,9 @@ class ChatPanel;
 //
 // No widget of the HUD takes focus (the input ownership rule): it hears the game's keys as the
 // window's modal (GameUi pushes it while it is the top screen), so nothing is focused and the
-// D-pad moves no invisible focus. The key handler keeps WASD, the left and right arrows, Space,
-// the left mouse button and a right-button drag (a look); the sticks of any pad (the touch stick is the virtual pad, kVirtualGamepadId) arrive as axis
+// D-pad moves no invisible focus. It tests the keys, the mouse's buttons and the wheel with the
+// player's bindings (setControls) and keeps what is held; the mouse looks around while Look is held.
+// The sticks of any pad (the touch stick is the virtual pad, kVirtualGamepadId) arrive as axis
 // events. heldInput() is what they hold now; the input gate (GameUi::gameInputActive) decides
 // whether the HUD takes them at all.
 //
@@ -77,14 +80,22 @@ public:
     std::size_t liveTransients() const { return transients_->liveCount(); }
     std::size_t transientCapacity() const { return transients_->capacity(); }
 
-    // The input the key handler and the sticks hold now (fire: the mouse button; jump: Space or
-    // the touch Jump). A pad's fire and the touch Fire are GameUi's fire command.
-    // It also hands out the look and the zoom the camera's fingers gathered, and resets them.
+    // The input the bindings, the sticks and the touch Jump hold now. A pad's fire and the touch Fire
+    // are GameUi's fire command.
+    // It also hands out the look and the zoom that the mouse and the camera's fingers gathered, and
+    // what a turn of the wheel did (it has no release), and resets them.
     PlayerInput heldInput();
     // Forgets every held key, button and stick (the HUD stopped owning the input).
     void releaseInput();
     // The HUD takes game input only while the gate says so (unset: always).
     void setInputGate(std::function<bool()> gate) { gate_ = std::move(gate); }
+    // The player's bindings, which must outlive the HUD (without them it takes no keys and no mouse),
+    // and what runs an action that happens at once: false when it does not apply now, and the input
+    // then passes on. Holding Fire fires on, so the HUD keeps it with the held ones.
+    void setControls(const Controls& controls, std::function<bool(Action)> run) {
+        controls_ = &controls;
+        run_ = std::move(run);
+    }
 
     wb::ValueBar& health() { return *health_; }
     wb::ValueBar& shield() { return *shield_; }
@@ -125,11 +136,15 @@ private:
         wb::MarkerId marker{};
     };
     bool takesInput() const { return !gate_ || gate_(); }
+    bool held(Action a) const { return held_[static_cast<std::size_t>(a)]; }
+    bool handleBindings(const wb::Event& e);
     void buildTerminal();
 
     GameWorld& world_;
     wb::WorldScreen terminal_;
     std::function<bool()> gate_;
+    const Controls* controls_ = nullptr;
+    std::function<bool(Action)> run_;
 
     wb::WorldAnchorLayer* anchors_ = nullptr;
     wb::TransientLayer* transients_ = nullptr;
@@ -157,12 +172,10 @@ private:
     int terminalClicks_ = 0;
 
     // Held input.
-    bool keyW_ = false, keyA_ = false, keyS_ = false, keyD_ = false, keyJump_ = false;
-    bool mouseFire_ = false, touchJump_ = false;
-    // The right mouse button held: mouse motion looks around (from lastMouse_).
-    bool mouseLook_ = false;
-    wb::Vec2 lastMouse_{};
-    bool keyTurnLeft_ = false, keyTurnRight_ = false;
+    std::array<bool, kActionCount> held_{};
+    std::array<bool, kActionCount> turned_{};  // held by a turn of the wheel: until heldInput() read it
+    bool touchJump_ = false;
+    std::optional<wb::Vec2> lastMouse_;  // where a look goes on from
     wb::Vec2 stick_{};
     float turn_ = 0;
 

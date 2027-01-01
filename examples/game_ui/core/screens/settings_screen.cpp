@@ -5,7 +5,9 @@
 #include <string>
 
 #include "core/screens/prompt_bar.hpp"
+#include "widgetbox/flow_grid.hpp"
 #include "widgetbox/scale_preset.hpp"
+#include "widgetbox/scroll_area.hpp"
 
 namespace game {
 
@@ -60,14 +62,35 @@ wb::Switch& switchRow(wb::Widget& parent, const char* label, bool value, wb::Pan
     return sw;
 }
 
-// A capture waits this long, then cancels: Back is bindable, so it cannot cancel.
+// The Controls page's columns, and the least width of what stands in the second.
+constexpr float kControlsColumn = 300, kControlWidth = 112;
+// What a row leaves beside it in the scroll area: for a focused button's ring, and for the scroll bar.
+constexpr float kFocusRoom = 4, kScrollBarRoom = 12;
+
+// As settingRow, for the Controls page: the control stands beside the label, or below it where the
+// two don't fit (a phone). Every row's controls start at one place, so a pad's Down finds the next.
+SettingRow controlRow(wb::Widget& parent, const char* label) {
+    auto& row = parent.add<wb::Panel>();
+    row.setTag("setting-row");
+    auto& cells = row.add<wb::FlowGrid>();
+    cells.setMinColumnWidth(kControlsColumn).setColumnLimits(1, 2).setSpacing(4);
+    cells.layout().margin = {kFocusRoom, 0, kScrollBarRoom, 0};
+    auto& text = cells.add<wb::Label>(label);
+    text.setTag("setting-label");
+    auto& line = cells.add<wb::Row>();
+    line.setSpacing(8);
+    return {row, line, text};
+}
+
+// A capture waits this long, then cancels: a pad's Back is bindable, so it cannot cancel, and a
+// phone without a keyboard has no other way out.
 constexpr double kCaptureSeconds = 3;
 
 }  // namespace
 
 SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings& settings,
-                               std::span<wb::Command* const> bindings)
-    : bindings_(bindings.begin(), bindings.end()) {
+                               std::span<wb::Command* const> bindings, Controls& gameControls)
+    : ctx_(ctx), controls_(gameControls), bindings_(bindings.begin(), bindings.end()) {
     setTag("panel");
     setSpacing(8);
     auto& title = add<wb::Label>("Settings");
@@ -119,15 +142,31 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
         .onChange([&settings](float v) { settings.effects = v; });
 
     auto& controls = page(*tabs_, "Controls");
-    invertY_ = &switchRow(controls, "Invert Y", settings.invertY);
+    controlsNote_ = &controls.add<wb::Label>("A key does one thing only. Escape always pauses.");
+    controlsNote_->setTag("setting-label");
+    controlsNote_->setWrap(true);
+    controlsNote_->layout().margin = {kFocusRoom, 0, 0, 0};
+    auto& rows = controls.add<wb::ScrollArea>();
+    rows.setAccessibleName("Keys and buttons");
+    rows.setSpacing(4);
+    // All the room that is left, and none that the line above needs.
+    rows.layout().preferred.h = 0;
+    rows.layout().stretch = 1;
+    const SettingRow invert = controlRow(rows, "Invert Y");
+    invertY_ = &invert.line.add<wb::Switch>("");
+    invertY_->setChecked(settings.invertY);
+    invertY_->setLabeledBy(&invert.label);
+    invertY_->layout().minSize = {kControlWidth, 0};
     invertY_->onToggle([&settings](bool on) { settings.invertY = on; });
-    // A row per command: the BindingButton rebinds its pad button; the key is shown, not edited.
-    for (wb::Command* command : bindings_) {
-        const std::string label = command->plainLabel();
-        const SettingRow row = settingRow(controls, label.c_str());
+    for (std::size_t i = 0; i < kActionCount; ++i) {
+        const auto action = static_cast<Action>(i);
+        const SettingRow row = controlRow(rows, actionName(action));
+        addKeyButton(row.line, action);
+        if (i >= bindings_.size()) continue;
+        wb::Command* command = bindings_[i];
         auto& button = row.line.add<wb::BindingButton>(command->gamepadButton());
         button.setLabeledBy(&row.label);
-        button.layout().minSize = {140, 0};
+        button.layout().minSize = {kControlWidth, 0};
         button.setCaptureOptions({.backCancels = false, .timeoutSeconds = kCaptureSeconds});
         button.setCapturingText("Press a button (wait to cancel)");
         button.captured.connect([this, command](const wb::CapturedInput& r) {
@@ -136,14 +175,50 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
         bindingConns_.emplace_back(
             command->changed.connect([&button, command] { button.setBinding(command->gamepadButton()); }));
         bindingButtons_.push_back(&button);
-        if (command->shortcut()) {
-            row.line.add<wb::ButtonPrompt>(*command->shortcut());
-        } else {
-            row.line.add<wb::Label>("Left click");  // fire's key is the mouse button (HudScreen)
-        }
     }
+    bindingConns_.emplace_back(controls_.changed.connect([this] {
+        for (std::size_t i = 0; i < kActionCount; ++i) showBinding(static_cast<Action>(i));
+    }));
 
     addPromptBar(*this, true);
+}
+
+void SettingsScreen::addKeyButton(wb::Row& line, Action a) {
+    auto& button = line.add<wb::KeyBindingButton>();
+    keyButtons_[static_cast<std::size_t>(a)] = &button;
+    button.setAccessibleName(std::string(actionName(a)) + " key");  // the pad's button has the action's name
+    button.layout().minSize = {kControlWidth, 0};
+    button.setPhysical(true);
+    wb::InputCaptureOptions o = button.captureOptions();
+    o.combinations = false;  // the player holds Shift to sprint and presses E
+    // A turn of the wheel has no release, so it can't hold a key's action.
+    o.wheel = std::size_t(a) < kActions.size() || a == Action::Jump;
+    o.timeoutSeconds = kCaptureSeconds;
+    button.setCaptureOptions(o);
+    button.captured.connect([this, a](const std::optional<wb::InputBinding>& b) {
+        if (b) bindKey(a, *b);
+        showBinding(a);
+    });
+    showBinding(a);
+}
+
+// The button shows the action's key, or says that it has none.
+void SettingsScreen::showBinding(Action a) {
+    const std::optional<wb::InputBinding>& b = controls_.binding(a);
+    wb::KeyBindingButton& button = keyButton(a);
+    button.setBinding(b);
+    button.setText(b ? "" : "No key");
+    // What it is bound to is said after its name.
+    button.setAccessibleDescription(b ? b->text(ctx_.appleModifiers(), ctx_.strings(), ctx_.platform()) : "No key");
+}
+
+void SettingsScreen::bindKey(Action a, const wb::InputBinding& b) {
+    const std::optional<Action> loser = controls_.bind(a, b);
+    std::string note = std::string(actionName(a)) + ": " +
+                       b.text(ctx_.appleModifiers(), ctx_.strings(), ctx_.platform()) + ".";
+    if (loser) note += std::string(" ") + actionName(*loser) + " has no key now.";
+    controlsNote_->setText(note);
+    ctx_.announce(std::move(note));
 }
 
 void SettingsScreen::rebind(wb::Command& command, wb::GamepadButton b) {

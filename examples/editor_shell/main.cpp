@@ -2,10 +2,10 @@
 // (themes::editorDark()).
 //
 // - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open...,
-//   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo, bound to an
-//   UndoStack; Rename on F2: the selected object's name is edited in place in the Hierarchy, whose
-//   model refuses an empty name and another object's), View (a checkable Show Toolbar, Save Layout,
-//   Load Layout, Reset Layout, a radio group of four themes, Language and Right-to-left Layout) and Window
+//   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo; Cut, Copy and Paste
+//   for the focused text, through Window::performEdit; Rename on F2: the selected object's name is
+//   edited in place in the Hierarchy, whose model refuses an empty name and another object's),
+//   View (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout, a radio group of four themes, Language and Right-to-left Layout) and Window
 //   (a checkable item per panel: checked shows it, unchecked closes it; and Dock To... for the
 //   active panel: move into any window and click a dock target).
 // - View > Language shows WidgetBox's own texts (dialogs, the find bar, the inspector's menus) in
@@ -94,8 +94,9 @@
 //   nearest one); Reset Layout restores the layout the example started with.
 //
 // New adds an object to the Hierarchy through the undo stack, so Undo and Redo (from the menu,
-// the toolbar or Primary+Z / Primary+Shift+Z while no text field or TextEdit is focused; each
-// has its own undo) take it away and bring it back, as they do the inspector's edits.
+// the toolbar or Primary+Z / Primary+Shift+Z) take it away and bring it back, as they do the
+// inspector's edits. A focused text field or TextEdit has an undo of its own: its keys work on that
+// alone, and the menu's Undo and Redo on it while it has something to undo or redo.
 #include <algorithm>
 #include <any>
 #include <array>
@@ -589,6 +590,9 @@ int main(int, char*[]) try {
     wb::Command& quitCmd = reg.add("file.quit", "&Quit", key("Primary+Q"));
     wb::Command& undoCmd = reg.add("edit.undo", "&Undo", key("Primary+Z"));
     wb::Command& redoCmd = reg.add("edit.redo", "&Redo", key("Primary+Shift+Z"));
+    wb::Command& cutCmd = reg.add("edit.cut", "Cu&t", key("Primary+X"));
+    wb::Command& copyCmd = reg.add("edit.copy", "&Copy", key("Primary+C"));
+    wb::Command& pasteCmd = reg.add("edit.paste", "&Paste", key("Primary+V"));
     wb::Command& renameCmd = reg.add("edit.rename", "Re&name", key("F2"));
     wb::Command& toolbarCmd = reg.add("view.toolbar", "Show &Toolbar");
     toolbarCmd.setCheckable(true).setChecked(true);
@@ -653,7 +657,40 @@ int main(int, char*[]) try {
                                                         : wb::LayoutDirection::LeftToRight);
     });
 
-    const wb::UndoBinding undoBinding = wb::bindUndoCommands(history, undoCmd, redoCmd);
+    // Undo and Redo go to the focused text field or TextEdit when it has something to undo or redo,
+    // and otherwise to the scene: two commands that the undo stack drives, with its entries' names.
+    wb::Command& sceneUndoCmd = reg.add("scene.undo", "&Undo");
+    wb::Command& sceneRedoCmd = reg.add("scene.redo", "&Redo");
+    const wb::UndoBinding undoBinding = wb::bindUndoCommands(history, sceneUndoCmd, sceneRedoCmd);
+    undoCmd.setUpdater([&win, &sceneUndoCmd](wb::Command& c) {
+        const bool text = win.canPerformEdit(wb::EditAction::Undo);
+        c.setLabel(text ? "&Undo" : sceneUndoCmd.label()).setEnabled(text || sceneUndoCmd.enabled());
+    });
+    redoCmd.setUpdater([&win, &sceneRedoCmd](wb::Command& c) {
+        const bool text = win.canPerformEdit(wb::EditAction::Redo);
+        c.setLabel(text ? "&Redo" : sceneRedoCmd.label()).setEnabled(text || sceneRedoCmd.enabled());
+    });
+    undoCmd.onTriggered([&win, &sceneUndoCmd] {
+        if (!win.performEdit(wb::EditAction::Undo)) sceneUndoCmd.trigger();
+    });
+    redoCmd.onTriggered([&win, &sceneRedoCmd] {
+        if (!win.performEdit(wb::EditAction::Redo)) sceneRedoCmd.trigger();
+    });
+    // Cut, Copy and Paste are for that text alone.
+    cutCmd.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Cut)); });
+    copyCmd.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Copy)); });
+    pasteCmd.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Paste)); });
+    cutCmd.onTriggered([&win] { win.performEdit(wb::EditAction::Cut); });
+    copyCmd.onTriggered([&win] { win.performEdit(wb::EditAction::Copy); });
+    pasteCmd.onTriggered([&win] { win.performEdit(wb::EditAction::Paste); });
+    // Menus and shortcuts ask the updaters themselves. The toolbar's buttons show what the commands
+    // last said, so these follow the scene at once, and the text in every frame.
+    sceneUndoCmd.changed.connect([&undoCmd] { undoCmd.update(); });
+    sceneRedoCmd.changed.connect([&redoCmd] { redoCmd.update(); });
+    app.setUpdateHandler([&undoCmd, &redoCmd](double) {
+        undoCmd.update();
+        redoCmd.update();
+    });
 
     // The page: menu bar, the toolbar row, the dock space, a status line.
     auto& page = win.root().add<wb::Column>();
@@ -668,10 +705,14 @@ int main(int, char*[]) try {
     fileMenu.addSeparator();
     fileMenu.addCommand(quitCmd);
     wb::Menu& editMenu = bar.addMenu("&Edit");
-    editMenu.addCommand(undoCmd);
-    editMenu.addCommand(redoCmd);
+    wb::MenuItem& undoItem = editMenu.addCommand(undoCmd);  // these are pressed by the smoke run
+    wb::MenuItem& redoItem = editMenu.addCommand(redoCmd);
     editMenu.addSeparator();
-    wb::MenuItem& renameItem = editMenu.addCommand(renameCmd);  // pressed by the smoke run
+    wb::MenuItem& cutItem = editMenu.addCommand(cutCmd);
+    wb::MenuItem& copyItem = editMenu.addCommand(copyCmd);
+    wb::MenuItem& pasteItem = editMenu.addCommand(pasteCmd);
+    editMenu.addSeparator();
+    wb::MenuItem& renameItem = editMenu.addCommand(renameCmd);
     wb::Menu& viewMenu = bar.addMenu("&View");
     viewMenu.addCommand(toolbarCmd);
     viewMenu.addSeparator();
@@ -697,8 +738,9 @@ int main(int, char*[]) try {
     toolbar.addCommand(openCmd);
     wb::ToolButton& saveButton = toolbar.addCommand(saveCmd);
     toolbar.addSeparator();
-    toolbar.addCommand(undoCmd);
-    toolbar.addCommand(redoCmd);
+    // A click on these leaves the focus in the text that they are for.
+    toolbar.addCommand(undoCmd).setFocusable(false);
+    toolbar.addCommand(redoCmd).setFocusable(false);
     toolbarCmd.onTriggered([&toolHost, &toolbarCmd] { toolHost.setVisible(toolbarCmd.checked()); });
 
     // The dock space and Unity's default panels.
@@ -1052,11 +1094,15 @@ int main(int, char*[]) try {
 
     // The text field's context menu (right click, the Menu key or Shift+F10 on it).
     auto& fieldMenu = win.overlay().add<wb::Menu>();
-    fieldMenu.addAction("Select &All", [&field] { field.selectAll(); });
-    fieldMenu.addAction("&Clear", [&field] { field.setText(""); });
-    fieldMenu.addSeparator();
     fieldMenu.addCommand(undoCmd);
     fieldMenu.addCommand(redoCmd);
+    fieldMenu.addSeparator();
+    fieldMenu.addCommand(cutCmd);
+    fieldMenu.addCommand(copyCmd);
+    wb::MenuItem& fieldPasteItem = fieldMenu.addCommand(pasteCmd);
+    fieldMenu.addSeparator();
+    fieldMenu.addAction("Select &All", [&field] { field.selectAll(); });
+    fieldMenu.addAction("C&lear", [&field] { field.setText(""); });
     field.setContextMenu(&fieldMenu);
 
     // Objects: New adds one to the Hierarchy through the undo stack.
@@ -1212,7 +1258,8 @@ int main(int, char*[]) try {
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) works the example as a user would, with a
     // wb::TestDriver, before its headless frames, where the wiring matters: Alt+V with the text field
-    // focused, a right press on the field, a drag of a dock splitter handle and a click on the
+    // focused, a right press on the field, the Edit menu's Undo, Redo, Cut, Copy and Paste on the
+    // field's text and on the scene, a drag of a dock splitter handle and a click on the
     // Save tool button; then New twice, Undo, Redo, the toolbar toggle and a theme through the
     // commands. Then docking by real input: Console's tab onto the Scene stack's centre,
     // Inspector onto the Project stack's left zone, Game floated over the menu bar, its frame
@@ -1296,6 +1343,67 @@ int main(int, char*[]) try {
         check(fieldMenu.isOpen(), "a right press on the text field did not open its context menu");
         ui.key(wb::Key::Escape);
         check(!fieldMenu.isOpen(), "Escape did not close the context menu");
+
+        // The Edit menu works on the text field that has the focus, and on the scene without one.
+        // The keys do the same once: the field takes them, and the commands don't run as well.
+        {
+            auto clipboard = [&ctx] { return ctx.platform() ? ctx.platform()->clipboardText() : std::string(); };
+            auto edit = [&](wb::MenuItem& item) {
+                ui.click(ui.find("Edit"));
+                ui.click(item);
+            };
+            const std::size_t atStart = history.index(), objectsBefore = objects.size();
+            newCmd.trigger();
+            if (ctx.platform()) ctx.platform()->setClipboardText("Ada");
+            field.focus();
+            ui.type("Hi ");
+            ui.click(ui.find("Edit"));
+            check(editMenu.isOpen() && undoItem.enabled() && !redoItem.enabled() && pasteItem.enabled() &&
+                      !cutItem.enabled() && !copyItem.enabled(),
+                  "Edit does not offer Undo and Paste alone for a name field without a selection");
+            check(undoItem.text() == "Undo", "Edit names the scene's entry in Undo while the field's text is undone");
+            ui.click(pasteItem);
+            check(field.text() == "Hi Ada" && field.hasFocus(), "Edit > Paste did not paste into the name field");
+            edit(undoItem);
+            check(field.text() == "Hi " && history.index() == atStart + 1,
+                  "Edit > Undo did not undo the paste in the name field alone");
+            edit(redoItem);
+            check(field.text() == "Hi Ada" && history.index() == atStart + 1,
+                  "Edit > Redo did not bring the paste back in the name field");
+            ui.shortcut("Primary+V");
+            check(field.text() == "Hi AdaAda", "Primary+V in the name field did not paste once");
+            ui.shortcut("Primary+Z");
+            check(field.text() == "Hi Ada" && history.index() == atStart + 1,
+                  "Primary+Z in the name field did not undo once, or reached the scene");
+            ui.shortcut("Primary+A");
+            edit(copyItem);
+            check(clipboard() == "Hi Ada" && field.text() == "Hi Ada", "Edit > Copy did not copy the name field's text");
+            ui.shortcut("Primary+A");
+            edit(cutItem);
+            check(clipboard() == "Hi Ada" && field.text().empty(), "Edit > Cut did not cut the name field's text");
+            ui.rightClick(field);
+            check(fieldMenu.isOpen(), "the name field's context menu did not open again");
+            ui.click(fieldPasteItem);
+            check(field.text() == "Hi Ada", "Paste in the name field's context menu did not paste");
+            // The Hierarchy has no text: Undo is the scene's.
+            tree.focus();
+            ui.click(ui.find("Edit"));
+            check(!cutItem.enabled() && !copyItem.enabled() && !pasteItem.enabled() && undoItem.enabled() &&
+                      undoItem.text().starts_with("Undo New"),
+                  "Edit does not offer the scene's Undo alone with the Hierarchy focused");
+            ui.click(undoItem);
+            check(history.index() == atStart && objects.size() == objectsBefore && field.text() == "Hi Ada",
+                  "Edit > Undo with the Hierarchy focused did not undo in the scene");
+            // A field that can't redo leaves it to the scene.
+            field.focus();
+            edit(redoItem);
+            check(history.index() == atStart + 1 && field.text() == "Hi Ada",
+                  "Edit > Redo with nothing to redo in the name field did not redo in the scene");
+            field.setText("");
+            tree.focus();
+            undoCmd.trigger();
+            history.clear();
+        }
 
         // Dragging the dock splitter handle right of the Hierarchy 40 to the right widens it,
         // and the layout's weights follow.
@@ -1742,7 +1850,7 @@ int main(int, char*[]) try {
         }
 
         // Shown from is a DateField (the "date" editor): empty ("Always"), then a typed date and
-        // Enter set it as one undo entry; Undo empties it again.
+        // Enter set it as one undo entry; Undo from the Hierarchy empties it again.
         {
             wb::PropertyRow* r = grid.rowFor(Path{"showFrom"});
             auto* dateField = r ? dynamic_cast<wb::DateField*>(r->editor()) : nullptr;
@@ -1756,6 +1864,7 @@ int main(int, char*[]) try {
             check(dateField && playerObject.showFrom == wb::Date{2027, 12, 1} &&
                       dateField->date() == playerObject.showFrom && history.undoLabel() == "Edit Shown from",
                   "a date typed into Shown from and Enter did not set it as one undo entry");
+            tree.focus();  // in the field, Undo would be for its typed text
             undoCmd.trigger();
             check(dateField && !playerObject.showFrom && !dateField->date(), "Undo did not empty Shown from");
         }

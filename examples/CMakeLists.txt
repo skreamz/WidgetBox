@@ -11,7 +11,8 @@ wb_add_app(widgetbox_hello_world SOURCES hello_world/main.cpp BUNDLE_ID org.widg
 # The game example's GPU-free core (camera math, the deterministic world, scene geometry, the fake
 # lobby, the screens), on every platform, with its own doctest targets (desktop only, below).
 add_library(widgetbox_game_ui_core STATIC
-  game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp game_ui/core/textures.cpp
+  game_ui/core/controls.cpp game_ui/core/math.cpp game_ui/core/world.cpp game_ui/core/scene.cpp game_ui/core/lobby.cpp
+  game_ui/core/textures.cpp
   game_ui/core/game_ui.cpp game_ui/core/screens/main_menu.cpp game_ui/core/screens/lobby_screen.cpp
   game_ui/core/screens/settings_screen.cpp game_ui/core/screens/pause_menu.cpp
   game_ui/core/screens/loading_screen.cpp game_ui/core/screens/hud_screen.cpp
@@ -563,6 +564,7 @@ if(WIDGETBOX_BUILD_TESTS)
   set(_wb_gu_steps "game-tour menu" "game-tour lobby sorted=ping" "game-tour joined"
     "game-tour hud anchors=7 live=[0-9]+" "game-tour camera yaw=" "game-tour fired hits=[1-9][0-9]*" "game-tour chat sent"
     "game-tour pause blur" "game-tour inventory moved" "game-tour settings preset=phone"
+    "game-tour controls sprint=@LeftShift fire=Mouse Secondary"
     "game-tour terminal clicked")
   foreach(_wb_gu_kind IN ITEMS headless sdl3 vulkan)
     set(_wb_gu_pass "game-ui-ready renderer=${_wb_gu_kind}")
@@ -581,12 +583,12 @@ if(WIDGETBOX_BUILD_TESTS)
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1" TIMEOUT 120
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_headless}"
     ${_wb_sdl3_tsan_env})
-  # The tour takes about 900 frames; the GPU ones wait for each: 240 s are enough at 4 a second.
+  # The tour takes about 1300 frames; the GPU ones wait for each: 360 s are enough at 4 a second.
   add_test(NAME example_game_ui_sdl3_smoke COMMAND widgetbox_game_ui --tour --exit)
   set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT
     "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
     FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}|cannot be drawn" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_sdl3}"
-    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 240 ${_wb_sdl3_tsan_env})
+    SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 360 ${_wb_sdl3_tsan_env})
   # ASan builds: the same third-party leaks as example_embedded_smoke (see the file).
   if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
     set_tests_properties(example_game_ui_sdl3_smoke PROPERTIES ENVIRONMENT_MODIFICATION
@@ -597,7 +599,7 @@ if(WIDGETBOX_BUILD_TESTS)
     set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_A11Y_CHECK=1"
       FAIL_REGULAR_EXPRESSION "${_wb_gu_fail}|${_wb_vk_app_fail}" PASS_REGULAR_EXPRESSION "${_wb_gu_pass_vulkan}"
-      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 240 ${_wb_sdl3_tsan_env})
+      SKIP_RETURN_CODE 77 LABELS gpu RESOURCE_LOCK gpu TIMEOUT 360 ${_wb_sdl3_tsan_env})
     if("${CMAKE_CXX_FLAGS} ${CMAKE_EXE_LINKER_FLAGS}" MATCHES "-fsanitize=[^ ]*address")
       set_tests_properties(example_game_ui_vulkan_smoke PROPERTIES ENVIRONMENT_MODIFICATION
         "LSAN_OPTIONS=string_append::suppressions=${PROJECT_SOURCE_DIR}/tests/sanitizers/lsan.supp")

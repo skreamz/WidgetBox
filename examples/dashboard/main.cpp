@@ -61,7 +61,8 @@
 //                   generator with the seed, the KPI counters' values, the event table's rows and
 //                   its newest-first sort, the column count at the window's width, the hovered
 //                   bar highlighted with its tooltip text, the pinned tooltip open (only) with
-//                   --tooltip, the theme (light only with --light), typing in the Languages field
+//                   --tooltip, the theme (light only with --light), the headings a screen reader
+//                   finds (the page's title, then the cards'), typing in the Languages field
 //                   and a font for every character of that card, and that every label shows
 //                   its whole text and every card holds its content (checked at each width, so
 //                   a --font-scale 1.5 run checks that the larger text fits). At each width it
@@ -95,6 +96,7 @@
 #include <SDL3/SDL_log.h>
 #include <SDL3/SDL_timer.h>
 
+#include <widgetbox/accessibility.hpp>
 #include <widgetbox/animation.hpp>
 #include <widgetbox/app.hpp>
 #include <widgetbox/button_group.hpp>
@@ -390,6 +392,8 @@ public:
     // The Languages card, worked as a user would: what is typed in each script goes in at the end, and every
     // character shown there has a font (empty when right).
     std::string checkLanguages();
+    // The headings that a screen reader finds, in order: the page's title, then each card's.
+    std::string checkHeadings() const;
     // The Languages card's switch, on and off again as a user would: right to left every widget is on the other
     // side of the window and the time axis still runs to the right, everything fits, and the way back gives the
     // first layout again (empty when right).
@@ -562,6 +566,7 @@ void Dashboard::buildHeader(wb::Widget& content) {
     titles.layout().crossAlign = wb::Align::Start;
     title_ = &titles.add<wb::Label>("Overview");
     title_->setTag("h1");
+    title_->setAccessibleHeading(1);
     auto& status = titles.add<wb::Row>();
     status.setSpacing(8);
     auto& live = status.add<dashboard::Dot>(-1, 8);
@@ -605,6 +610,7 @@ wb::Panel& Dashboard::addCard(std::string_view title, std::string_view subtitle,
         head.setSpacing(3);
         auto& label = head.add<wb::Label>(std::string(title));
         label.setTag("card-title");
+        label.setAccessibleHeading(2);
         if (titleOut) *titleOut = &label;
         if (!subtitle.empty()) head.add<wb::Label>(std::string(subtitle)).setTag("muted");
     }
@@ -652,7 +658,9 @@ void Dashboard::buildCards() {
         titles.setSpacing(3);
         titles.layout().minContent = true;
         titles.layout().stretch = 1;
-        titles.add<wb::Label>("Traffic").setTag("card-title");
+        auto& title = titles.add<wb::Label>("Traffic");
+        title.setTag("card-title");
+        title.setAccessibleHeading(2);
         trafficSubtitle_ = &titles.add<wb::Label>("Visitors per bucket \xC2\xB7 " + std::string(dashboard::kRanges[0]));
         trafficSubtitle_->setTag("muted");
         trafficSubtitle_->setWrap(true);
@@ -1043,9 +1051,29 @@ std::string Dashboard::check(std::uint64_t frames) {
         return opts_.light ? "--light: the theme is not the light one" : "the theme is not the dark one";
     if (ctx_.scalePreset().fontScale != opts_.fontScale)
         return "the font scale is not " + std::to_string(opts_.fontScale);
+    if (std::string wrong = checkHeadings(); !wrong.empty()) return wrong;
     if (std::string wrong = checkLanguages(); !wrong.empty()) return wrong;
     if (std::string wrong = checkFit(); !wrong.empty()) return wrong;
     return checkMirrored();
+}
+
+std::string Dashboard::checkHeadings() const {
+    constexpr std::array<std::string_view, 7> kWant{"1 Overview",           "2 Traffic",       "2 Traffic sources", "2 Goals",
+                                                    "2 Revenue by channel", "2 Recent events", "2 Languages"};
+    std::vector<std::string> found;
+    const auto walk = [&](const auto& self, const wb::Widget& w) -> void {
+        if (!w.visible()) return;
+        wb::AccessInfo info;
+        w.describeAccessibilityInto(info);
+        if (info.role == wb::AccessRole::Heading) found.push_back(std::to_string(info.level) + " " + info.name);
+        for (const auto& c : w.children()) self(self, *c);
+    };
+    walk(walk, win_.root());
+    if (std::equal(found.begin(), found.end(), kWant.begin(), kWant.end())) return {};
+    std::string why = "a screen reader finds " + std::to_string(found.size()) + " headings, not " +
+                      std::to_string(kWant.size()) + ":";
+    for (const std::string& f : found) why += " '" + f + "'";
+    return why;
 }
 
 std::string Dashboard::checkLanguages() {

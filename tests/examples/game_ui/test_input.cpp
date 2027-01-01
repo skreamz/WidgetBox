@@ -56,7 +56,7 @@ void checkUnchanged(const GameState& a, const GameWorld& w) {
 void attemptGameInput(GameFixture& f, wb::Vec2 click, bool jump = true) {
     const std::vector<Key> keys = jump ? std::vector<Key>{Key::W, Key::A, Key::D, Key::Space}
                                        : std::vector<Key>{Key::W, Key::A, Key::D};
-    for (Key k : keys) f.driver.send(wb::KeyEvent{k, true});
+    for (Key k : keys) f.key(k, true);
     f.driver.send(wb::TextInputEvent{"w"});  // on the HUD nothing has the focus, so no type()
     f.driver.padAxis(GamepadAxis::LeftY, -1);
     f.driver.padAxis(GamepadAxis::RightX, 1);
@@ -67,7 +67,7 @@ void attemptGameInput(GameFixture& f, wb::Vec2 click, bool jump = true) {
     f.driver.padAxis(GamepadAxis::RightTrigger, 0);
     f.driver.padAxis(GamepadAxis::RightX, 0);
     f.driver.padAxis(GamepadAxis::LeftY, 0);
-    for (Key k : keys) f.driver.send(wb::KeyEvent{k, false});
+    for (Key k : keys) f.key(k, false);
     f.driver.wait(0.2);
 }
 
@@ -321,9 +321,9 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     CHECK_FALSE(f.ui.gameInputActive());
     {
         const GameState before(f.world);
-        f.driver.send(wb::KeyEvent{Key::W, true});
+        f.key(Key::W, true);
         f.driver.wait(0.3);
-        f.driver.send(wb::KeyEvent{Key::W, false});
+        f.key(Key::W, false);
         checkUnchanged(before, f.world);
     }
     f.driver.pad(GamepadButton::B);
@@ -333,9 +333,9 @@ TEST_CASE("the terminal takes focus and back leaves it") {
     CHECK(f.win.focusedWidget() == nullptr);
     {
         const float z = f.world.camera().position.z;
-        f.driver.send(wb::KeyEvent{Key::S, true});
+        f.key(Key::S, true);
         f.driver.wait(0.3);
-        f.driver.send(wb::KeyEvent{Key::S, false});
+        f.key(Key::S, false);
         CHECK(f.world.camera().position.z > z);  // game input resumed: S walks back (south)
     }
 
@@ -759,15 +759,15 @@ TEST_CASE("the left and right arrow keys turn") {
     f.toHud();
     const GameWorld& w = f.ui.world();
     const float yaw = w.camera().yaw;
-    f.driver.send(wb::KeyEvent{Key::Right, true});
+    f.key(Key::Right, true);
     f.driver.wait(0.3);
-    f.driver.send(wb::KeyEvent{Key::Right, false});
+    f.key(Key::Right, false);
     f.driver.wait(0.1);
     const float right = w.camera().yaw;
     CHECK(right > yaw);
-    f.driver.send(wb::KeyEvent{Key::Left, true});
+    f.key(Key::Left, true);
     f.driver.wait(0.3);
-    f.driver.send(wb::KeyEvent{Key::Left, false});
+    f.key(Key::Left, false);
     f.driver.wait(0.1);
     CHECK(w.camera().yaw < right);
 }

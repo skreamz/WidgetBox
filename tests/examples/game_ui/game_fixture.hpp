@@ -70,6 +70,10 @@ struct GameFixture {
         REQUIRE(ui.hud());
     }
     HudScreen& hud() { return *ui.hud(); }
+    // A key of a US keyboard, with its place, by which the game's controls are bound: pressed and
+    // released, or one of the two.
+    void key(wb::Key k) { driver.key(k, {}, k); }
+    void key(wb::Key k, bool down) { driver.send(wb::KeyEvent{.key = k, .down = down, .position = k}); }
 };
 
 }  // namespace game::test

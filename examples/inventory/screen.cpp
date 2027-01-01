@@ -658,9 +658,8 @@ void Screen::refreshSelection() {
 }
 
 std::unique_ptr<wb::Widget> Screen::makeTip(const SlotView& s) {
-    // An empty slot has no card (null shows nothing), and nor does a slot during a drag: a pointer
-    // drag stops hover tooltips, but a sticky drag and a focus tooltip are not stopped by one.
-    if (!inv_.itemAt(s.loc()) || ctx_.dragActive()) return nullptr;
+    // An empty slot has no card (null shows nothing).
+    if (!inv_.itemAt(s.loc())) return nullptr;
     const Loc l = s.loc();
     const Item& item = *inv_.itemAt(l);
     const int count = inv_.at(l)->count;

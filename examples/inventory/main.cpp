@@ -70,7 +70,8 @@
 //                   to the pad), the tabs (a click, RB, LB), the search (typed text, Backspace),
 //                   sorting (Y, then the sort list by the keyboard), a potion used by a right
 //                   click and one by a double click, the tooltip by hovering (its comparison) and a resize to a compact
-//                   window and back. --pad: the D-pad, A, RB and Y. --tooltip and --pad also check
+//                   window and back. --pad: the D-pad, an item carried and put back (no
+//                   tooltip meanwhile), A, RB and Y. --tooltip and --pad also check
 //                   a compact window. The fit, at every check: every label, button prompt, sort
 //                   list and counter as wide as its text, every tab whole, nothing outside the
 //                   window, no horizontal scrolling, the bag's margins even and clear of its

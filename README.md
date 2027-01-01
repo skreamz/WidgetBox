@@ -568,7 +568,7 @@ WidgetBox is now usable with a gamepad, a D-pad and a touch screen as well as a 
 - **Remapping**: `Context::captureNextInput` takes the next button, trigger, stick direction or key before any routing; `BindingButton` shows a binding and captures a new one when activated (`setCaptureOptions`, `setCapturingText`), for the app to apply with `CapturedInput::button()` and `Command::setGamepadButton`. `KeyBindingButton` does the same for keys, mouse buttons and the wheel, with an `InputBinding` that the game matches events with and saves as text. `ButtonPrompt(Shortcut)` shows a key in every family. `gamepadButtonName` and `parseGamepadButton` save and load bindings by name.
 - **Allocation-free in a steady frame**: polling, repeats, held focus moves, a dragged stick and prompt painting.
 
-The `widgetbox_game_menu` example (`examples/game_menu`) is a game menu with a screen stack, tabs, prompts and a touch layer, run with a keyboard, a pad or a touch screen. The `widgetbox_game_ui` example rebinds its pad buttons with `BindingButton`s on its Controls page, rumbles the pad on each shot, and its Fire and Jump touch buttons transfer a sliding thumb and have hit slop.
+The `widgetbox_game_menu` example (`examples/game_menu`) is a game menu with a screen stack, tabs, prompts and a touch layer, run with a keyboard, a pad or a touch screen. The `widgetbox_game_ui` example rebinds its keys and mouse buttons with `KeyBindingButton`s and its pad buttons with `BindingButton`s on its Controls page, rumbles the pad on each shot, and its Fire and Jump touch buttons transfer a sliding thumb and have hit slop.
 
 ### HUD and world UI
 
