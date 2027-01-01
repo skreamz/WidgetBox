@@ -363,6 +363,7 @@ enum class StringId : std::uint16_t {
     TimeErrorTooEarly,       ///< `time.error.too_early`
     TimeErrorTooLate,        ///< `time.error.too_late`
     TimeErrorOutside,        ///< `time.error.outside`
+    TimeInvalid,             ///< `time.invalid`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

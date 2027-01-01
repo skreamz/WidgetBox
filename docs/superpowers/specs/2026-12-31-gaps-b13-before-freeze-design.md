@@ -57,7 +57,12 @@ so they go first.
 - Typing or stepping in an empty field starts from 00:00, or from the earliest time allowed. There is
   no half-filled state.
 - `setRange(earliest, latest)`; 22:00 to 06:00 goes over midnight. A time outside shows with an
-  invalid reason, `time()` keeps the last good one, and nothing is emitted, as in DateField.
+  invalid reason and `time()` keeps the last good one, as in DateField.
+- The first of two digits commits at once. When the second makes the time a refused one, `time()` goes back to what it was
+  before the first, and `timeChanged` reports that.
+- While typing, the reason shows only when no value of the segments still to come, AM/PM included, could bring the time
+  into the range. Left, Enter, a step and leaving the field give it at once.
+- A screen reader hears the current segment and then the reason.
 
 ### 5. Text fields (53e)
 

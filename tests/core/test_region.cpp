@@ -1601,10 +1601,13 @@ TEST_CASE("a time field's reason follows the language and the AM/PM names") {
     put(s, StringId::TimeErrorTooEarly, "Przed {time}");
     put(s, StringId::TimeErrorTooLate, "Po {time}");
     put(s, StringId::TimeErrorOutside, "Od {earliest} do {latest}");
+    put(s, StringId::TimeMinutes, "Minuty");
+    put(s, StringId::TimeInvalid, "{reason} ({segment})");
     type("8");
     CHECK(tf.invalidReason() == "Before the earliest time 9:00 AM");
     f.set(s);
     CHECK(tf.invalidReason() == "Przed 9:00 AM");
+    CHECK(f.node(tf).description == "Przed 9:00 AM (Minuty)");
     CHECK(tf.text() == "8:00 AM");  // the entry stays
     wb::DateNames names = wb::dateNames();
     names.amPm = {"rano", "wieczorem"};

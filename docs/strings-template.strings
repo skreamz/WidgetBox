@@ -1016,3 +1016,6 @@
 
 # Time field: why the time set is refused; the allowed times go over midnight, from {earliest} in the evening to {latest} in the morning.
 #time.error.outside = "Not between {earliest} and {latest}"
+
+# Time field: read by a screen reader while the time is refused; {segment} is the part being set, such as "Hours", and {reason} a sentence that says why.
+#time.invalid = "{segment}. {reason}"

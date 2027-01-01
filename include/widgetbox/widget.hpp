@@ -640,7 +640,8 @@ public:
     /// the border of the text fields, Button, Dropdown, ColorButton and TextEdit, and a Checkbox's
     /// or Radio's indicator, in the danger colour) and its accessibility description is the
     /// reason (in place of the tooltip or the description describeAccessibility gives; an
-    /// accessible description the app set with setAccessibleDescription still wins). Nothing
+    /// accessible description the app set with setAccessibleDescription still wins; a TimeField
+    /// names its current segment before the reason). Nothing
     /// clears it but this call: the owner of the check (DateField, a dialog, a PropertyGrid)
     /// clears it when the value is fixed. Input is not refused. Runs no user code; the same
     /// reason again is a no-op.
@@ -1621,6 +1622,12 @@ private:
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
     friend class detail::SourceWalk;         // themeSource() and directionSource()
+    /// @endcond
+
+    /// @cond WB_INTERNAL
+    // The description while there is an invalid reason, in place of the widget's own (in `out`): a
+    // TimeField names its current segment too.
+    virtual void internalDescribeInvalid(std::string& out, const std::string& reason) const { out = reason; }
     /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);

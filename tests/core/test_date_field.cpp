@@ -889,7 +889,25 @@ TEST_CASE("TimeField: a screen reader steps an empty field and hears a refused t
     const wb::AccessInfo info = describe(f.tf);
     CHECK(info.value == "18:00");
     CHECK(info.states.invalid);
-    CHECK(info.description == "After the latest time 17:30");
+    CHECK(info.description == "Minutes. After the latest time 17:30");
+    // Each move to another segment is heard.
+    const wb::AccessNodeId id{f.tf.serial(), 0};
+    const auto move = [&](wb::Key k) {
+        bridge.clear();
+        f.key(k);
+        frame();
+        CHECK(bridge.count(wb::AccessEvent::Kind::NodeChanged, id) == 1);
+        return f.ctx.accessibilityTree()->node(id)->info.description;
+    };
+    CHECK(move(wb::Key::Left) == "Hours. After the latest time 17:30");
+    CHECK(move(wb::Key::Right) == "Minutes. After the latest time 17:30");
+    // Also with a tooltip and an app's reason; an app's description wins over both.
+    f.tf.setTooltip("When it opens");
+    CHECK(describe(f.tf).description == "Minutes. After the latest time 17:30");
+    f.tf.setInvalidReason("Taken");
+    CHECK(describe(f.tf).description == "Minutes. Taken");
+    f.tf.setAccessibleDescription("Mine");
+    CHECK(describe(f.tf).description == "Mine");
     f.ctx.setAccessibilityBridge(nullptr);
 }
 
@@ -920,10 +938,10 @@ TEST_CASE("TimeField: a time outside the range is shown, not committed, and says
     SUBCASE("two digits") {
         f.type("08");
         refused("08:05", "Before the earliest time 09:00");
-        // One digit of the next entry says nothing new, and a good one clears it.
+        // The reason was for that entry, not for the first digit of the next.
         f.tf.setCurrentSegment(0);
         f.type("1");
-        refused("01:05", "Before the earliest time 09:00");
+        refused("01:05", "");
         f.type("1");
         CHECK(f.tf.invalidReason().empty());
         CHECK(f.changed == Times{TimeOfDay{11, 5, 0}});
@@ -960,7 +978,8 @@ TEST_CASE("TimeField: a time outside the range is shown, not committed, and says
     SUBCASE("after the latest") {
         f.type("1745");
         CHECK(f.tf.text() == "17:45");
-        CHECK(f.tf.time() == TimeOfDay{17, 4, 0});  // on the way
+        CHECK(f.tf.time() == TimeOfDay{17, 5, 0});  // the hour stands, the minute's "4" does not
+        CHECK(f.changed == Times{TimeOfDay{17, 5, 0}, TimeOfDay{17, 4, 0}, TimeOfDay{17, 5, 0}});
         CHECK(f.tf.invalidReason() == "After the latest time 17:30");
     }
     SUBCASE("the time there is typed again") {
@@ -1019,6 +1038,239 @@ TEST_CASE("TimeField: a time outside the range is shown, not committed, and says
         f.type("08");
         CHECK(f.tf.invalidReason() == "Before the earliest time 09:00");
     }
+}
+
+TEST_CASE("TimeField: a refused entry gives back the time from before its segment") {
+    TimeFixture f;
+    f.tf.setRange(std::nullopt, TimeOfDay{17, 30, 0});
+    const std::string late = "After the latest time 17:30";
+    SUBCASE("two digits") {
+        f.type("1");
+        CHECK(f.tf.time() == TimeOfDay{1, 5, 0});  // as without a range
+        f.type("8");
+        CHECK(f.tf.text() == "18:05");
+        CHECK(f.tf.invalidReason() == late);
+        CHECK(f.tf.time() == TimeOfDay{14, 5, 0});
+        CHECK(f.changed == Times{TimeOfDay{1, 5, 0}, TimeOfDay{14, 5, 0}});
+    }
+    SUBCASE("in an empty field") {
+        f.tf.setTime(std::nullopt);
+        f.type("18");
+        CHECK_FALSE(f.tf.time().has_value());
+        CHECK(f.changed == Times{TimeOfDay{1, 0, 0}, std::nullopt});
+    }
+    SUBCASE("a second digit that starts the segment again") {
+        f.tf.setRange(TimeOfDay{22, 0, 0}, TimeOfDay{6, 0, 0}).setTime(TimeOfDay{23, 0, 0});
+        f.type("27");
+        CHECK(f.tf.text() == "07:00");
+        CHECK(f.changed == Times{TimeOfDay{2, 0, 0}, TimeOfDay{23, 0, 0}});
+    }
+    SUBCASE("a later segment can still put it right") {
+        f.tf.setTime(TimeOfDay{14, 45, 0});
+        f.type("17");
+        CHECK(f.tf.text() == "17:45");
+        CHECK(f.tf.invalidReason().empty());
+        CHECK(f.tf.time() == TimeOfDay{14, 45, 0});
+        f.type("20");
+        CHECK(f.changed == Times{TimeOfDay{1, 45, 0}, TimeOfDay{14, 45, 0}, TimeOfDay{17, 2, 0}, TimeOfDay{17, 20, 0}});
+    }
+    SUBCASE("one digit that is left stands") {
+        for (const wb::Key k : {wb::Key::Left, wb::Key::Right, wb::Key::Enter}) {
+            f.tf.setTime(TimeOfDay{14, 5, 0}).setCurrentSegment(0);
+            f.type("1");
+            f.key(k);
+            CHECK(f.tf.time() == TimeOfDay{1, 5, 0});
+        }
+        f.tf.setTime(TimeOfDay{14, 5, 0}).setCurrentSegment(0);
+        f.type("1");
+        f.ctx.update(2.0);
+        f.type("18");  // a run of its own
+        CHECK(f.tf.time() == TimeOfDay{1, 5, 0});
+        f.tf.setTime(TimeOfDay{14, 5, 0}).setCurrentSegment(0);
+        f.type("1");
+        f.win.clearFocus();
+        f.ctx.update(0);
+        CHECK(f.tf.time() == TimeOfDay{1, 5, 0});
+        CHECK(f.tf.invalidReason().empty());
+    }
+    SUBCASE("a time or a range the app set meanwhile stands") {
+        f.type("1");
+        f.tf.setTime(TimeOfDay{10, 0, 0});
+        f.type("8");
+        CHECK(f.tf.time() == TimeOfDay{10, 0, 0});
+        CHECK(f.changed == Times{TimeOfDay{1, 5, 0}});
+        f.tf.setTime(TimeOfDay{14, 5, 0}).setCurrentSegment(0);
+        f.type("1");
+        f.tf.setRange(TimeOfDay{2, 0, 0}, TimeOfDay{17, 30, 0});
+        f.type("8");
+        CHECK(f.tf.time() == TimeOfDay{2, 0, 0});
+        CHECK(f.changed == Times{TimeOfDay{1, 5, 0}, TimeOfDay{1, 5, 0}});
+    }
+    SUBCASE("a handler of the time given back may destroy the field") {
+        bool gone = false;
+        f.tf.destroyed.connect([&] { gone = true; });
+        f.type("1");
+        f.tf.onTimeChanged([&](std::optional<TimeOfDay>) { f.tf.remove(wb::Transition::Immediate); });
+        f.type("845");
+        f.ctx.update(0);
+        CHECK(gone);
+        CHECK(f.changed.size() == 2);
+    }
+}
+
+TEST_CASE("TimeField: no reason while a later segment can still bring the time into the range") {
+    TimeFixture f;
+    // Types a character at a time: the reason after each, "-" for none.
+    const auto reasons = [&](const std::string& typed) {
+        std::string out;
+        for (const char c : typed) {
+            f.type(std::string(1, c));
+            out += f.tf.invalidReason().empty() ? '-' : '!';
+        }
+        return out;
+    };
+    const auto on = [&](std::optional<TimeOfDay> time) {
+        f.tf.setTime(time).setCurrentSegment(0);
+        f.ctx.update(2.0);
+        f.changed.clear();
+    };
+    SUBCASE("2:00 PM on a 12-hour clock") {
+        f.tf.setTwelveHour(true).setRange(TimeOfDay{9, 0, 0}, TimeOfDay{17, 0, 0});
+        on(std::nullopt);
+        CHECK(reasons("200p") == "----");
+        CHECK(f.changed == Times{TimeOfDay{14, 0, 0}});
+        on(std::nullopt);
+        CHECK(reasons("8") == "!");  // neither 8 AM nor 8 PM
+        f.tf.setShowSeconds(true);
+        on(std::nullopt);
+        CHECK(reasons("20000p") == "------");
+        CHECK(f.tf.time() == TimeOfDay{14, 0, 0});
+        on(std::nullopt);
+        CHECK(reasons("20000a") == "-----!");  // nothing comes after it
+        on(std::nullopt);
+        CHECK(reasons("50001") == "----!");  // 5:00:01 is too late in the afternoon too
+        CHECK_FALSE(f.tf.time().has_value());
+    }
+    SUBCASE("0930 from 09:30") {
+        f.tf.setRange(TimeOfDay{9, 30, 0}, std::nullopt);
+        on(TimeOfDay{14, 5, 0});
+        CHECK(reasons("0930") == "----");
+        CHECK(f.changed == Times{TimeOfDay{9, 30, 0}});
+        on(TimeOfDay{14, 5, 0});
+        CHECK(reasons("0929") == "---!");
+        CHECK(f.tf.time() == TimeOfDay{14, 5, 0});
+        f.tf.setRange(TimeOfDay{9, 0, 0}, std::nullopt);
+        on(TimeOfDay{14, 5, 0});
+        CHECK(reasons("08") == "-!");
+    }
+    SUBCASE("seconds shown, and a latest time alone") {
+        f.tf.setShowSeconds(true).setRange(std::nullopt, TimeOfDay{17, 30, 15});
+        on(TimeOfDay{14, 45, 40});
+        CHECK(reasons("173010") == "------");
+        CHECK(f.tf.time() == TimeOfDay{17, 30, 10});
+        on(TimeOfDay{14, 45, 40});
+        CHECK(reasons("1731") == "---!");
+        on(TimeOfDay{14, 45, 40});
+        CHECK(reasons("173016") == "-----!");
+        CHECK(f.tf.time() == TimeOfDay{14, 45, 40});
+    }
+    SUBCASE("seconds hidden") {
+        f.tf.setRange(TimeOfDay{9, 30, 30}, TimeOfDay{17, 30, 15});
+        on(TimeOfDay{14, 45, 40});
+        CHECK(reasons("0930") == "----");
+        CHECK(f.tf.time() == TimeOfDay{9, 30, 40});
+        on(TimeOfDay{14, 45, 40});
+        CHECK(reasons("1730") == "----");
+        CHECK(f.tf.time() == TimeOfDay{17, 30, 15});
+    }
+    SUBCASE("midnight on a 12-hour clock") {
+        f.tf.setTwelveHour(true).setRange(TimeOfDay{22, 0, 0}, TimeOfDay{6, 0, 0});
+        on(TimeOfDay{23, 15, 0});
+        CHECK(reasons("1230a") == "-----");
+        CHECK(f.tf.time() == TimeOfDay{0, 30, 0});
+        on(std::nullopt);
+        CHECK(reasons("1230p") == "----!");
+        CHECK_FALSE(f.tf.time().has_value());
+    }
+    SUBCASE("over midnight on a 24-hour clock") {
+        f.tf.setRange(TimeOfDay{22, 30, 0}, TimeOfDay{6, 15, 0});
+        on(TimeOfDay{23, 20, 0});
+        CHECK(reasons("0610") == "----");
+        on(TimeOfDay{23, 20, 0});
+        CHECK(reasons("2245") == "----");
+        on(TimeOfDay{23, 20, 0});
+        CHECK(reasons("07") == "-!");
+    }
+    SUBCASE("Right asks the same, Left, Enter and leaving the field do not wait") {
+        f.tf.setTwelveHour(true).setRange(TimeOfDay{9, 0, 0}, TimeOfDay{17, 0, 0});
+        const auto open = [&] {
+            on(std::nullopt);
+            f.type("2");
+            REQUIRE(f.tf.text() == "2:00 AM");
+            REQUIRE(f.tf.currentSegment() == 1);
+            CHECK(f.tf.invalidReason().empty());
+        };
+        open();
+        f.key(wb::Key::Right);
+        CHECK(f.tf.currentSegment() == 2);
+        CHECK(f.tf.invalidReason().empty());
+        f.key(wb::Key::Right);  // nothing after AM/PM
+        CHECK_FALSE(f.tf.invalidReason().empty());
+        for (const wb::Key k : {wb::Key::Left, wb::Key::Enter}) {
+            open();
+            f.key(k);
+            CHECK(f.tf.invalidReason() == "Before the earliest time 9:00 AM");
+        }
+        open();
+        f.key(wb::Key::Down);  // a step away from the range
+        CHECK(f.tf.invalidReason() == "Before the earliest time 9:00 AM");
+        open();
+        f.win.clearFocus();
+        f.ctx.update(0);
+        CHECK(f.tf.invalidReason() == "Before the earliest time 9:00 AM");
+    }
+}
+
+TEST_CASE("TimeField: a first digit keeps no reason of another entry") {
+    TimeFixture f;
+    f.tf.setRange(TimeOfDay{9, 0, 0}, TimeOfDay{17, 30, 0});
+    f.type("18");
+    REQUIRE(f.tf.invalidReason() == "After the latest time 17:30");
+    f.type("2");  // 18:02: no minute will do
+    CHECK(f.tf.text() == "18:02");
+    CHECK(f.tf.invalidReason() == "After the latest time 17:30");
+    f.tf.setCurrentSegment(0);
+    f.type("0");  // 09 would do
+    CHECK(f.tf.text() == "00:02");
+    CHECK(f.tf.invalidReason().empty());
+    // Refused for good, it has its own reason.
+    f.tf.setRange(TimeOfDay{11, 0, 0}, TimeOfDay{17, 30, 0}).setCurrentSegment(0);
+    f.type("18");
+    f.tf.setCurrentSegment(0);
+    f.type("0");
+    CHECK(f.tf.invalidReason() == "Before the earliest time 11:00");
+}
+
+TEST_CASE("TimeField: Backspace drops a digit that waits in an empty field") {
+    TimeFixture f;
+    f.tf.setTwelveHour(true).setTime(std::nullopt);
+    f.type("0");
+    f.key(wb::Key::Backspace);
+    f.type("12");
+    CHECK(f.tf.text() == "12:00 AM");
+    CHECK(f.tf.currentSegment() == 1);
+}
+
+TEST_CASE("TimeField: equal ends allow one time") {
+    TimeFixture f;
+    f.tf.setRange(TimeOfDay{9, 0, 0}, TimeOfDay{9, 0, 0});
+    CHECK(f.tf.time() == TimeOfDay{9, 0, 0});
+    f.key(wb::Key::Up);
+    f.key(wb::Key::Down);
+    CHECK(f.changed.empty());
+    f.type("10");
+    CHECK(f.tf.time() == TimeOfDay{9, 0, 0});
+    CHECK(f.tf.invalidReason() == "After the latest time 09:00");
 }
 
 TEST_CASE("TimeField: setTime and setRange move a time into the range, silently") {
@@ -1188,8 +1440,9 @@ TEST_CASE("TimeField: ranges over midnight, with both clocks") {
     f.type("12");  // 12 PM is noon
     CHECK(f.tf.text() == "12:00 PM");
     CHECK(f.tf.time() == TimeOfDay{23, 0, 0});
-    CHECK(f.tf.invalidReason() == "Not between 10:00 PM and 6:00 AM");
+    CHECK(f.tf.invalidReason().empty());  // AM would do
     f.tf.setCurrentSegment(2);
+    CHECK(f.tf.invalidReason().empty());
     f.type("a");  // and 12 AM midnight
     CHECK(f.tf.time() == TimeOfDay{0, 0, 0});
     CHECK(f.tf.invalidReason().empty());
@@ -1228,7 +1481,7 @@ TEST_CASE("TimeField: the range's seconds count while they are hidden") {
     f.ctx.update(2.0);
     f.tf.setCurrentSegment(2);
     f.type("16");
-    CHECK(f.tf.time() == TimeOfDay{17, 30, 1});  // "1" on the way
+    CHECK(f.tf.time() == TimeOfDay{17, 30, 15});
     CHECK(f.tf.invalidReason() == "After the latest time 17:30:15");
 }
 

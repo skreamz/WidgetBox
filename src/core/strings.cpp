@@ -667,6 +667,9 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
     {StringId::TimeErrorOutside, "time.error.outside", "Not between {earliest} and {latest}", "", "earliest latest",
      "Time field: why the time set is refused; the allowed times go over midnight, from {earliest} in the evening to "
      "{latest} in the morning."},
+    {StringId::TimeInvalid, "time.invalid", "{segment}. {reason}", "", "segment reason",
+     "Time field: read by a screen reader while the time is refused; {segment} is the part being set, such as "
+     "\"Hours\", and {reason} a sentence that says why."},
 }};
 
 // Every row is there, in the order of the ids.

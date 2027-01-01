@@ -776,6 +776,7 @@ MARKED_CASE(datesAndTimes, "calendars, dates and times") {
     const auto refuse = [&](std::optional<wb::TimeOfDay> from, std::optional<wb::TimeOfDay> to) {
         clock.setRange(from, to).setTime(std::nullopt);
         s.type("7");
+        s.key(Key::Enter);
         REQUIRE_FALSE(clock.invalidReason().empty());
         s.check("a time that is refused");
     };
