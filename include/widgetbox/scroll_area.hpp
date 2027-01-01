@@ -482,6 +482,12 @@ private:
     /// content fits without it: content that gets shorter in the narrower room would otherwise
     /// give the room up and take it again in turn. Runs no user code.
     virtual bool keepsGutterRoom(Size /*viewport*/) const { return false; }
+    /// That pointer's press is over, or another's now: nothing may come of it any more (an item
+    /// view's tap or row drag, a text editor's drag). Runs no user code.
+    virtual void forgetPress(PointerType /*type*/, std::uint64_t /*id*/) {}
+    /// Whether a part that lies over the content keeps a finger on `inside`, a descendant, from
+    /// scrolling this area and those around it (a text editor's find bar). Runs no user code.
+    virtual bool keepsFingerFrom(const Widget& /*inside*/) const { return false; }
     /// After an arrange, for content whose length changes as it scrolls: when it did (or
     /// `changed`), a drag of the vertical thumb goes on from the offset now. What is left to
     /// scroll each way is spread over what is left of the track, so that a pointer at rest scrolls

@@ -1194,12 +1194,11 @@ protected:
 private:
     friend class TextFindBar;
     friend struct TestAccess;
-    /// @cond WB_INTERNAL
-    friend class detail::GestureArena;  // forgetPress
-    /// @endcond
     /// That pointer's press is over, or another's now: no tap, no drag of text or of a selection, no
     /// drag after a touch hold comes of it. No user code.
-    void forgetPress(PointerType type, std::uint64_t id);
+    void forgetPress(PointerType type, std::uint64_t id) override;
+    /// The find bar lies over the text: no finger inside it, on a disabled part or not, scrolls it.
+    bool keepsFingerFrom(const Widget& inside) const override;
     /// How many times describeAccessibility copied the document's text (tests only, through
     /// TestAccess::accessValueCopies).
     std::size_t accessValueCopies() const;

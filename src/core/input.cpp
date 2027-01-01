@@ -27,7 +27,6 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
-#include "widgetbox/text_edit.hpp"
 
 namespace wb {
 
@@ -1050,12 +1049,12 @@ enum class Scrolling { Finger, Wheel };
 template <class F>
 void forAreasAround(const Widget& w, Scrolling by, F&& f) {
     const Window* const win = w.window();
-    const auto shields = [by](const Widget* x) {
-        return by == Scrolling::Finger && dynamic_cast<const TextFindBar*>(x);
-    };
-    if (shields(&w)) return;
-    for (Widget* x = w.parent(); x && x->window() == win && !shields(x); x = x->parent())
-        if (auto* area = dynamic_cast<ScrollArea*>(x); area && area->enabled() && f(*area)) return;
+    for (Widget* x = w.parent(); x && x->window() == win; x = x->parent()) {
+        auto* area = dynamic_cast<ScrollArea*>(x);
+        if (!area) continue;
+        if (by == Scrolling::Finger && detail::ScrollMotionHook::keepsFingerFrom(*area, w)) return;
+        if (area->enabled() && f(*area)) return;
+    }
 }
 
 }  // namespace

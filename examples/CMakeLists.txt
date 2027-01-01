@@ -191,6 +191,13 @@ if(WIDGETBOX_BUILD_TESTS)
       "SDL_VIDEODRIVER=offscreen;WIDGETBOX_APP_HEADLESS=1;WIDGETBOX_APP_SMOKE_ITERATIONS=3;WIDGETBOX_APP_A11Y_CHECK=1"
       FAIL_REGULAR_EXPRESSION "${_wb_a11y_fail}" ${_wb_sdl3_tsan_env})
   endforeach()
+  # A program without a TextEdit must not link the text editor: general code that names the class
+  # (a dynamic_cast is enough) would bring all of it into every program.
+  if(CMAKE_NM AND UNIX AND NOT APPLE)
+    add_test(NAME example_hello_world_links_no_text_editor COMMAND ${CMAKE_COMMAND}
+      -DNM=${CMAKE_NM} -DFILE=$<TARGET_FILE:widgetbox_hello_world>
+      -P ${PROJECT_SOURCE_DIR}/tests/tools/check_not_linked.cmake)
+  endif()
   # App::loadTheme logs every theme diagnostic: an error or warning in the example's .wbtheme
   # files (with a position, or a whole-file one such as an unreadable theme file) fails the smoke
   # test. A font diagnostic names the font file, not the .wbtheme, so this does not catch it.

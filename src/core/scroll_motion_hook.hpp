@@ -13,6 +13,7 @@
 namespace wb {
 class Context;
 class ScrollArea;
+class Widget;
 }  // namespace wb
 
 namespace wb::detail {
@@ -45,6 +46,8 @@ struct ScrollMotionHook {
     static void trackTouch(ScrollArea& area, const PointerEvent& e);
     // Whether this Move of a tracked finger starts area's pan. No user code.
     static bool panWouldStart(const ScrollArea& area, const PointerEvent& e);
+    // Whether a part over area's content keeps a finger on `inside` from scrolling it and those around it.
+    static bool keepsFingerFrom(const ScrollArea& area, const Widget& inside);
     // Tells every observer (ScrollArea::noteMotion, ScrollArea::afterLayout).
     static void notify(Context& c, ScrollArea& area, bool moving);
     static void notifyScrolled(Context& c, ScrollArea& area);

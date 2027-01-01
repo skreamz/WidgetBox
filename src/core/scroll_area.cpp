@@ -326,6 +326,10 @@ void detail::ScrollMotionHook::trackTouch(ScrollArea& a, const PointerEvent& e) 
     a.noteMotion();
 }
 
+bool detail::ScrollMotionHook::keepsFingerFrom(const ScrollArea& area, const Widget& inside) {
+    return area.keepsFingerFrom(inside);
+}
+
 bool detail::ScrollMotionHook::panWouldStart(const ScrollArea& a, const PointerEvent& e) {
     const std::optional<Vec2> local = a.mapFromWindow(e.pos);
     if (!local) return false;

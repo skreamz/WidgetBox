@@ -2896,6 +2896,13 @@ void TextEdit::Impl::holdDragAt(Vec2 local) {
     self.requestAfterLayout();  // the handles follow
 }
 
+bool TextEdit::keepsFingerFrom(const Widget& inside) const {
+    const Widget* const bar = impl_->find.bar;
+    for (const Widget* x = &inside; x && x != this; x = x->parent())
+        if (x == bar) return true;
+    return false;
+}
+
 void TextEdit::forgetPress(PointerType type, std::uint64_t id) {
     Impl& d = *impl_;
     if (d.dragging && d.dragType == type && d.dragId == id) {
