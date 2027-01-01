@@ -2438,7 +2438,7 @@ TEST_CASE("a drop that moves the focus starts the new widget's focus tooltip, on
     CHECK(made == 1);
 }
 
-TEST_CASE("after a drag a hover tooltip that waits wins over the focused widget's") {
+TEST_CASE("after a drag that the mouse ends its tooltip wins over the focused widget's") {
     CarryFixture f;
     SUBCASE("under the drop") {
         REQUIRE(f.sticky());
@@ -2446,11 +2446,10 @@ TEST_CASE("after a drag a hover tooltip that waits wins over the focused widget'
         f.ctx.update(0.6);
         CHECK(f.tip() == &f.b);
     }
-    SUBCASE("a mouse that rests, the drag cancelled before any Move") {
-        f.ptr(A::Move, {250, 30});
-        REQUIRE(f.sticky());
-        f.ctx.cancelDrag();
-        f.ctx.update(0);
+    SUBCASE("a press-drag, the focus elsewhere") {
+        f.dragToB();
+        REQUIRE(f.ctx.dragActive());
+        f.ptr(A::Up, {250, 30});
         f.ctx.update(0.6);
         CHECK(f.tip() == &f.b);
     }
@@ -2594,4 +2593,86 @@ TEST_CASE("after a drag from the OS a mouse that had left the window gets no too
     REQUIRE_FALSE(f.ctx.dragActive());
     f.ctx.update(1);
     CHECK(f.tip() == nullptr);
+}
+
+TEST_CASE("a drag ended with a gamepad or the keyboard: the focused widget's tooltip, not the resting mouse's") {
+    CarryFixture f;
+    f.ptr(A::Move, {250, 30});
+    bool focusMoves = false;
+    bool pad = false;
+    // A drop with the pad or the keyboard: the slot's activation takes the item and ends the drag.
+    f.slot.onClick([&] { f.ctx.cancelDrag(); });
+    SUBCASE("the pad drops") { pad = true; }
+    SUBCASE("the keyboard drops") {}
+    SUBCASE("the focus moves as the drag ends") { focusMoves = true; }
+    wb::DragOptions o;
+    o.finished = [&](const wb::DragResult&) {
+        if (focusMoves) f.next.focus();
+    };
+    REQUIRE(f.ctx.startStickyDrag(f.a, {}, std::move(o)));
+    f.ctx.update(1);
+    if (pad) {
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, true});
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::A, false});
+        f.ctx.update(0);
+    } else {
+        f.key(wb::Key::Enter);
+        f.key(wb::Key::Enter, false);
+    }
+    REQUIRE_FALSE(f.ctx.dragActive());
+    const wb::Widget* const focused = focusMoves ? &f.next : &f.slot;
+    CHECK(f.b.state().has(wb::WidgetState::Hovered));  // the hover itself is back
+    f.ctx.update(0.6);
+    CHECK(f.tip() == focused);
+    // Neither time, a layout nor an event at the same place brings up the mouse's.
+    f.canvas.invalidateLayout();
+    f.ctx.update(1);
+    f.ptr(A::Move, {250, 30});
+    f.ctx.update(1);
+    CHECK(f.tip() == focused);
+    // The mouse moves, over the same widget: its tooltip takes over after the delay.
+    f.ptr(A::Move, {252, 30});
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.b);
+}
+
+TEST_CASE("after a drag ended with the keyboard, a layout that moves a widget under the mouse starts no tooltip") {
+    CarryFixture f;
+    f.ptr(A::Move, {350, 250});
+    REQUIRE(f.sticky());
+    f.key(wb::Key::Escape);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(0.6);
+    REQUIRE(f.tip() == &f.slot);
+    place(f.b, 300, 200, 400, 300);
+    f.canvas.invalidateLayout();
+    f.ctx.update(0);
+    f.ctx.update(1);
+    CHECK(f.b.state().has(wb::WidgetState::Hovered));
+    CHECK(f.tip() == &f.slot);
+}
+
+TEST_CASE("a click after a drag ended with the keyboard leaves no tooltip waiting") {
+    CarryFixture f;
+    f.ptr(A::Move, {250, 30});
+    REQUIRE(f.sticky());
+    f.key(wb::Key::Escape);
+    f.ptr(A::Down, {250, 30});
+    f.ptr(A::Up, {250, 30});
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+}
+
+TEST_CASE("after a drag ended with the keyboard the mouse's tooltip shows when the focused widget has none to show") {
+    CarryFixture f;
+    f.ptr(A::Move, {250, 30});
+    SUBCASE("no tooltip") { f.slot.setTooltip(""); }
+    SUBCASE("none on focus") { f.win.setTooltipOnFocus(false); }
+    SUBCASE("no focus") { f.slot.setEnabled(false); }
+    REQUIRE(f.sticky());
+    f.key(wb::Key::Escape);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.b);
 }

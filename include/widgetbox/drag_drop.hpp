@@ -21,8 +21,9 @@
 ///   cleared and tooltips hide.
 /// - Tooltips. No hover or focus tooltip opens in any window while a drag of any kind runs, and its
 ///   start hides those that show; Window::showTooltip still works and its tooltip stays. After the
-///   drag the widget under the mouse or pen shows its tooltip after the usual delay, without a move;
-///   with none there, the focused widget does (Window::setTooltipOnFocus has the rules).
+///   drag the widget under the mouse or pen shows its tooltip after the usual delay, without a move,
+///   or the focused widget does (Window::setTooltipOnFocus). With both, it is the focused widget's
+///   when a key, a gamepad or the app ended the drag, and the mouse's when its press or release did.
 /// - Targets. Every Move of the pointer hit-tests its window and asks the hit widget, then each
 ///   ancestor, dragOver(event) until one answers an action the source allows: that widget is
 ///   the target (disabled widgets and widgets awaiting removal are skipped). When the target

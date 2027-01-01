@@ -1375,6 +1375,7 @@ void Window::routePointer(const PointerEvent& in) {
     switch (e.action) {
     case PointerAction::Down: {
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();
+        hoverTipHeldAt_.reset();
         hideHoverTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
         if (!ctx_->pressObservers_.empty()) {
@@ -1485,6 +1486,12 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* const hit = hitTest(e.pos, e.type);
         Widget* target = enabledOrNull(hit);
         if (!touch && mayHover(key)) {
+            // The first real move after a drag that the keyboard or a pad ended: as if it came from
+            // elsewhere, so the tooltip starts.
+            if (hoverTipHeldAt_ && *hoverTipHeldAt_ != e.pos) {
+                hoverTipHeldAt_.reset();
+                setTooltipTarget(nullptr, key);
+            }
             const bool sameTarget = hit && tooltipTarget_ == hit;
             // A hover tooltip this move starts ends a focus tooltip (setTooltipOnFocus).
             struct ByMove {

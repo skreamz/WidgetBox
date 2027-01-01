@@ -245,6 +245,7 @@ struct Context::DragSession {
     double lastStep = 0;
     bool ending = false;  // inside endDrag: cancelDrag is a no-op
     bool sticky = false;  // Context::startStickyDrag: no pointer held, the next press drops
+    bool byPointer = false;  // the pointer's press or release ended it, not a key, a pad or code
     bool placed = true;   // pos is the pointer's (a sticky drag: since its last Move)
     bool captured = false;  // PlatformBackend::setPointerCapture(origin, true) answered true
     bool cursorSet = false;  // the session set the platform cursor (given back at the end)
@@ -825,6 +826,7 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
         const std::uint32_t bit = std::uint32_t{1} << (e.button < 0 ? 0 : e.button > 31 ? 31 : e.button);
         if (s->buttons & bit) {
             trackOrigin();
+            s->byPointer = true;
             endDrag(true, true, dragLocate(from, e.pos), e.mods);
         }
         return;
@@ -855,6 +857,7 @@ void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
         s->type = e.type;
         s->id = e.pointerId;
         if (&from == s->origin) s->originPos = e.pos;
+        s->byPointer = true;
         // The source is gone (its cancel's timer has not run yet): the press cancels.
         const bool dropIt = s->source && (e.button == 0 || e.type == PointerType::Touch);
         endDrag(dropIt, false, {&from, e.pos}, e.mods);
@@ -1059,7 +1062,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     // cause, and then the focused widgets' tooltips.
     if (auto& at = s->current->hoverPos_; at && at->key.type == s->type && s->placed && (!s->fromOs || s->osPlaced))
         at->pos = s->pos;  // the drag had the mouse or pen
-    for (Window* x : windowPtrs_) x->dragEndedForTooltip(s->sticky);
+    for (Window* x : windowPtrs_) x->dragEndedForTooltip(s->sticky, s->byPointer || s->fromOs);
     requestRedraw();
     dragEnded_.emit();  // internal slots only (detail::DragEndHook): no user code
     Widget* const src = s->source;

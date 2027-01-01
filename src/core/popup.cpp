@@ -602,19 +602,28 @@ void Window::dragStartedForTooltip() {
     const bool owed = focusTipOwed_ || focusTipTimer_ != TimerId::Invalid || tooltipFocusAnchor_;
     hideFocusTooltip();
     focusTipOwed_ = owed;
+    focusTipFirst_ = false;
+    hoverTipHeldAt_.reset();
 }
 
-void Window::dragEndedForTooltip(bool carried) {
+void Window::dragEndedForTooltip(bool carried, bool byPointer) {
     hoverDirty_ = true;
     if (carried) focusTipOwed_ = true;
+    focusTipFirst_ = !byPointer;
 }
 
 void Window::startOwedFocusTooltip() {
-    if (!focusTipOwed_ || layoutDirty_ || ctx_->dragActive()) return;
-    focusTipOwed_ = false;
-    // A tooltip of the mouse's, waiting or shown, wins, and one the app shows stays.
-    if (tooltipSource_ || tooltipProgAnchor_) return;
-    focusMovedForTooltip();
+    if ((!focusTipOwed_ && !focusTipFirst_) || layoutDirty_ || ctx_->dragActive()) return;
+    const bool owed = std::exchange(focusTipOwed_, false);
+    const bool first = std::exchange(focusTipFirst_, false);
+    if (tooltipProgAnchor_) return;  // one the app shows stays
+    // After a drag that the mouse ended, its own tooltip, waiting or shown, wins.
+    if (owed && (first || !tooltipSource_)) focusMovedForTooltip();
+    // Else the focused widget's does (this one, or one that a focus move started since the end), and
+    // the mouse's waits for a move.
+    if (!first || focusTipTimer_ == TimerId::Invalid || !hoverPos_) return;
+    hideHoverTooltip();
+    hoverTipHeldAt_ = hoverPos_->pos;
 }
 
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
@@ -676,6 +685,7 @@ std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p)
 }
 
 void Window::startTooltip(Widget& hovered) {
+    if (hoverTipHeldAt_) return;
     if (tooltipSpot_ ? tooltipSpot_->text.empty() : !tooltipOwnerFor(&hovered)) return;
     // The latest cause wins: a pointer move that starts a hover tooltip ends a focus one.
     if (hoverByMove_) hideFocusTooltip();

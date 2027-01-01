@@ -495,8 +495,8 @@ public:
     /// While a drag runs (Context::dragActive(): a press-drag, a sticky one or one from the OS) no
     /// hover or focus tooltip opens in any window, and its start hides or cancels them;
     /// showTooltip still works, and its tooltip stays. When the drag ends, the widget the mouse or
-    /// pen is over shows its tooltip after the usual delay, without a move; else the focused widget
-    /// does (setTooltipOnFocus). Touch never shows
+    /// pen is over shows its tooltip after the usual delay, without a move, or the focused widget
+    /// does: setTooltipOnFocus tells which. Touch never shows
     /// hover tooltips (an app may still call showTooltip on a touch device). Accessibility: the
     /// popup has the Tooltip role; its name is the text (a rich text's RichText::plainText(), the
     /// Label inside being hidden from screen readers), and a content widget keeps its own subtree
@@ -569,8 +569,10 @@ public:
     /// nearest ancestor with one; no tooltipAt spot, as there is no pointer). It never shows for
     /// pointer focus (a press turns focusVisible() off), nor for a player's focus, nor while a drag
     /// runs. When a sticky drag ends (an item carried with a gamepad), by a drop or a cancel, the
-    /// focused widget's starts as if the focus had just arrived, unless a hover tooltip waits or
-    /// shows or the app shows one; after another drag only one that the drag hid or held back does.
+    /// focused widget's starts as if the focus had just arrived, unless the app shows one; after
+    /// another drag only one that the drag hid or held back does. If the mouse rests on a widget with
+    /// a tooltip too, one of them shows: the focused widget's when a key, a gamepad or the app ended
+    /// the drag (the mouse's then waits until it moves), the mouse's when its press or release did.
     /// It hides, and
     /// a pending one is cancelled, on a focus change, a pointer press, focusVisible() turning
     /// false, a pointer move that starts a hover tooltip, hideTooltip(), showTooltip, and
@@ -762,10 +764,12 @@ private:
     /// A drag began, in any window: no hover or focus tooltip waits or shows. Runs no user code.
     void dragStartedForTooltip();
     /// A drag ended, in any window: the next update looks the hover up again and then starts the
-    /// focus tooltip that is owed (always asked for after a sticky drag, `carried`). No user code.
-    void dragEndedForTooltip(bool carried);
+    /// focus tooltip that is owed (always asked for after a sticky drag, `carried`). `byPointer`: the
+    /// mouse, a pen or a finger ended it, so a hover tooltip wins over the focused widget's. No user code.
+    void dragEndedForTooltip(bool carried, bool byPointer);
     /// Context::update, after refreshHover: starts the focused widget's tooltip when focusTipOwed_ is
-    /// set and no hover or programmatic tooltip waits or shows, by focusMovedForTooltip's rules.
+    /// set, by focusMovedForTooltip's rules, unless a programmatic one shows or, after a drag the
+    /// pointer ended, a hover one waits or shows. With focusTipFirst_ it holds the hover one back.
     void startOwedFocusTooltip();
     /// When the hover tooltip, waiting or shown, has a tooltipAt answer's text: hides it, and the
     /// next Move asks again (tooltipSpotStale_). Runs no user code.
@@ -1144,6 +1148,11 @@ private:
     /// The focus tooltip starts once the drag is over: it waited or showed when the drag began, the
     /// focus moved meanwhile, or a sticky drag ended. Cleared by every focus-tooltip hide.
     bool focusTipOwed_ = false;
+    /// The drag that just ended was not ended by a pointer: the focus tooltip wins over a hover one.
+    bool focusTipFirst_ = false;
+    /// Where the mouse or pen rests while its tooltip is held back for the focused widget's (after such
+    /// a drag): no hover tooltip starts until a Move to another place, or a press.
+    std::optional<Vec2> hoverTipHeldAt_;
     Widget* tooltipFocusAnchor_ = nullptr;
     /// Set while a pointer Move is routed: a hover tooltip that starts then hides a focus
     /// tooltip (a hover change from a layout under a resting pointer does not).
