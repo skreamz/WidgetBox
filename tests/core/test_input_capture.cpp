@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -14,8 +15,12 @@
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/input_capture.hpp"
+#include "widgetbox/layout.hpp"
+#include "widgetbox/popup.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -676,4 +681,660 @@ TEST_CASE("a capture asked for ahead of an announced update has its whole timeou
     f.ctx.update(0.2);
     REQUIRE(f.results.size() == 1);
     CHECK(f.results[0].cancelled());
+}
+
+namespace {
+
+using A = wb::PointerAction;
+using MB = wb::MouseButton;
+using WD = wb::WheelDirection;
+
+constexpr wb::InputCaptureOptions kMouse{.mouse = true};
+constexpr wb::InputCaptureOptions kWheel{.wheel = true};
+constexpr wb::InputCaptureOptions kModifiers{.keys = true, .modifierKeys = true};
+// What a button for keys and the mouse asks for.
+constexpr wb::InputCaptureOptions kAll{
+    .keys = true, .mouse = true, .wheel = true, .modifierKeys = true, .escapeCancels = true};
+
+// Records what the pointer does to it.
+struct Pad2 : wb::Widget {
+    std::vector<wb::PointerEvent> got;
+    int scrolls = 0;
+    int cancels = 0;
+    bool focusable() const override { return true; }
+    bool handleEvent(const wb::Event& e) override {
+        if (auto* p = std::get_if<wb::PointerEvent>(&e)) {
+            got.push_back(*p);
+            cancels += p->action == A::Cancel ? 1 : 0;
+        }
+        if (std::holds_alternative<wb::ScrollEvent>(e)) ++scrolls;
+        return false;
+    }
+    int count(A a) const {
+        int n = 0;
+        for (const wb::PointerEvent& p : got) n += p.action == a ? 1 : 0;
+        return n;
+    }
+};
+
+// Two buttons and a recording widget, side by side, and a second window with a button.
+struct MouseFixture {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{300, 300}});
+    wb::Window& w2 = ctx.createWindow({.size{300, 300}});
+    wb::Canvas& canvas = w.root().add<wb::Canvas>();
+    wb::Button& a = canvas.add<wb::Button>("a");
+    wb::Button& b = canvas.add<wb::Button>("b");
+    Pad2& pad = canvas.add<Pad2>();
+    wb::Button& c = w2.root().add<wb::Canvas>().add<wb::Button>("c");
+    int clicksA = 0, clicksB = 0, clicksC = 0, doubles = 0, seconds = 0;
+    std::vector<wb::ScopedConnection> conns;
+    std::vector<wb::CapturedInput> results;
+    static constexpr wb::Vec2 inA{20, 20}, inB{120, 20}, inPad{20, 120};
+    MouseFixture() {
+        a.layout().offsets = {10, 10, 100, 50};
+        b.layout().offsets = {110, 10, 200, 50};
+        pad.layout().offsets = {10, 100, 200, 200};
+        c.layout().offsets = {10, 10, 100, 50};
+        a.onClick([this] { ++clicksA; });
+        b.onClick([this] { ++clicksB; });
+        c.onClick([this] { ++clicksC; });
+        conns.emplace_back(a.doubleClicked.connect([this](const auto&) { ++doubles; }));
+        conns.emplace_back(a.secondaryClicked.connect([this](const auto&) { ++seconds; }));
+        ctx.update(0);
+    }
+    void capture(wb::InputCaptureOptions o = kMouse) {
+        ctx.captureNextInput(o, [this](const wb::CapturedInput& r) { results.push_back(r); });
+    }
+    void mouse(A act, wb::Vec2 p, int button = 0, wb::Modifiers mods = {}, int clicks = 0) {
+        mouseIn(w, act, p, button, mods, clicks);
+    }
+    void mouseIn(wb::Window& win, A act, wb::Vec2 p, int button = 0, wb::Modifiers mods = {}, int clicks = 0) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{act, wb::PointerType::Mouse, p, button, 0, clicks, mods});
+        ctx.update(0);
+    }
+    void click(wb::Vec2 p, int button = 0, int clicks = 0) {
+        mouse(A::Down, p, button, {}, clicks);
+        mouse(A::Up, p, button);
+    }
+    void wheel(wb::Vec2 delta, wb::Vec2 p = inPad) {
+        ctx.queueEvent(w.id(), wb::ScrollEvent{p, delta});
+        ctx.update(0);
+    }
+    void key(wb::Key k, bool down, wb::Modifiers mods = {}, bool repeat = false, wb::Key position = wb::Key::Unknown) {
+        ctx.queueEvent(w.id(), wb::KeyEvent{k, down, repeat, mods, position});
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("each mouse button is captured, and a button with no name routes on") {
+    MouseFixture f;
+    constexpr MB all[] = {MB::Primary, MB::Middle, MB::Secondary, MB::Back, MB::Forward};
+    for (int i = 0; i < 5; ++i) {
+        f.results.clear();
+        f.capture();
+        f.mouse(A::Down, f.inPad, i);
+        REQUIRE(f.results.size() == 1);
+        REQUIRE(std::holds_alternative<MB>(f.results[0].input));
+        CHECK(std::get<MB>(f.results[0].input) == all[i]);
+        CHECK(static_cast<int>(all[i]) == i);
+        CHECK(f.results[0].gamepadId == 0);
+        CHECK(!f.results[0].button());
+        f.mouse(A::Up, f.inPad, i);
+    }
+    CHECK(f.pad.got.empty());
+    f.results.clear();
+    f.capture();
+    f.click(f.inPad, 5);
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    CHECK(f.pad.count(A::Down) == 1);
+    CHECK(f.pad.count(A::Up) == 1);
+}
+
+TEST_CASE("the mouse and the wheel are taken only when asked for") {
+    MouseFixture f;
+    f.capture({.keys = true});
+    f.click(f.inA);
+    f.wheel({0, 1});
+    CHECK(f.results.empty());
+    CHECK(f.clicksA == 1);
+    CHECK(f.pad.scrolls == 1);
+}
+
+TEST_CASE("a taken press clicks nothing on release") {
+    MouseFixture f;
+    SUBCASE("where it was pressed") {
+        f.capture();
+        f.click(f.inA);
+    }
+    SUBCASE("with the pointer moved to another button") {
+        f.capture();
+        f.mouse(A::Down, f.inA);
+        f.mouse(A::Move, f.inB);
+        CHECK(f.b.state().has(wb::WidgetState::Hovered));  // moves still hover
+        f.mouse(A::Up, f.inB);
+        CHECK(f.b.state().has(wb::WidgetState::Hovered));
+    }
+    SUBCASE("in another window") {
+        f.capture();
+        f.mouse(A::Down, f.inA);
+        f.mouseIn(f.w2, A::Move, {20, 20});
+        f.mouseIn(f.w2, A::Up, {20, 20});
+    }
+    SUBCASE("the right button") {
+        f.capture();
+        f.click(f.inA, 2);
+    }
+    CHECK(f.results.size() == 1);
+    CHECK(f.clicksA == 0);
+    CHECK(f.clicksB == 0);
+    CHECK(f.clicksC == 0);
+    CHECK(f.seconds == 0);
+    CHECK(!f.a.state().has(wb::WidgetState::Pressed));
+    CHECK(!f.b.state().has(wb::WidgetState::Pressed));
+    CHECK(f.w.focusedWidget() == nullptr);
+    // The next click is an ordinary one.
+    f.click(f.inB);
+    CHECK(f.clicksB == 1);
+}
+
+TEST_CASE("a capture started by a click does not take that click") {
+    MouseFixture f;
+    f.a.onClick([&] { f.capture(kAll); });
+    f.click(f.inA);
+    CHECK(f.ctx.capturingInput());
+    CHECK(f.results.empty());
+    CHECK(!f.a.state().has(wb::WidgetState::Pressed));
+    f.click(f.inA);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<MB>(f.results[0].input) == MB::Primary);
+    CHECK(!f.ctx.capturingInput());  // the taken press did not click the button again
+}
+
+TEST_CASE("a press held when the capture starts is not taken, and its release routes") {
+    MouseFixture f;
+    f.mouse(A::Down, f.inA);
+    f.capture();
+    f.mouse(A::Move, {25, 25});
+    f.mouse(A::Up, {25, 25});
+    CHECK(f.results.empty());
+    CHECK(f.clicksA == 1);
+    CHECK(!f.a.state().has(wb::WidgetState::Pressed));
+    // Another button pressed during it is taken, and the held one goes on.
+    f.ctx.cancelInputCapture();
+    f.results.clear();
+    f.mouse(A::Down, f.inA);
+    f.capture();
+    f.mouse(A::Down, f.inA, 2);
+    f.mouse(A::Up, f.inA, 2);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<MB>(f.results[0].input) == MB::Secondary);
+    CHECK(f.seconds == 0);
+    f.mouse(A::Up, f.inA);
+    CHECK(f.clicksA == 2);
+}
+
+TEST_CASE("only a mouse is taken, never touch or a pen") {
+    MouseFixture f;
+    f.capture();
+    for (const wb::PointerType t : {wb::PointerType::Touch, wb::PointerType::Pen}) {
+        for (const A act : {A::Down, A::Up}) {
+            f.ctx.queueEvent(f.w.id(), wb::PointerEvent{act, t, f.inA, 0, 7});
+            f.ctx.update(1);
+        }
+    }
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    CHECK(f.clicksA == 2);
+}
+
+TEST_CASE("a taken press closes no popup, moves no focus and switches the input family") {
+    MouseFixture f;
+    auto& pop = f.w.overlay().add<wb::Popup>();
+    pop.open(f.a);
+    f.pad.focus();
+    f.ctx.update(0);
+    REQUIRE(pop.isOpen());
+    f.ctx.setInputFamily(wb::InputFamily::Xbox);
+    f.capture();
+    f.click(f.inB);
+    CHECK(f.results.size() == 1);
+    CHECK(pop.isOpen());
+    CHECK(f.w.focusedWidget() == &f.pad);
+    CHECK(f.ctx.inputFamily() == wb::InputFamily::KeyboardMouse);
+}
+
+TEST_CASE("a taken press starts no drag") {
+    MouseFixture f;
+    int prepared = 0;
+    f.pad.setDragSource([&](wb::DragData&, wb::DragOptions&) {
+        ++prepared;
+        return true;
+    });
+    f.capture();
+    f.mouse(A::Down, f.inPad);
+    f.mouse(A::Move, {80, 150});
+    f.mouse(A::Move, {120, 180});
+    CHECK(prepared == 0);
+    CHECK(!f.ctx.dragActive());
+    f.mouse(A::Up, {120, 180});
+}
+
+TEST_CASE("a drag whose release was lost ends when that button is taken") {
+    MouseFixture f;
+    f.pad.setDragSource([](wb::DragData&, wb::DragOptions&) { return true; });
+    f.mouse(A::Down, f.inPad);
+    f.mouse(A::Move, {80, 150});
+    f.mouse(A::Move, {120, 180});
+    REQUIRE(f.ctx.dragActive());
+    f.capture();
+    f.click({120, 180}, 1);  // another button: the drag goes on
+    CHECK(f.results.size() == 1);
+    CHECK(f.ctx.dragActive());
+    f.capture();
+    f.mouse(A::Down, {120, 180});
+    CHECK(f.results.size() == 2);
+    CHECK(!f.ctx.dragActive());
+    f.mouse(A::Up, {120, 180});
+    f.click(f.inA);
+    CHECK(f.clicksA == 1);
+}
+
+TEST_CASE("a taken press does not count towards a later double click") {
+    MouseFixture f;
+    SUBCASE("counted here") {
+        f.click(f.inA);
+        f.capture();
+        f.click(f.inA);
+        f.click(f.inA);
+        CHECK(f.clicksA == 2);
+        CHECK(f.doubles == 0);
+        f.click(f.inA);
+        CHECK(f.doubles == 1);
+    }
+    SUBCASE("counted by the platform") {
+        f.click(f.inA, 0, 1);
+        f.capture();
+        f.click(f.inA, 0, 2);
+        f.click(f.inA, 0, 3);
+        CHECK(f.doubles == 0);
+        f.click(f.inA, 0, 4);
+        CHECK(f.doubles == 1);
+        // A new count of the platform's is its own again.
+        f.ctx.update(5);
+        f.click(f.inA, 0, 1);
+        CHECK(f.doubles == 1);
+        f.click(f.inA, 0, 2);
+        CHECK(f.doubles == 2);
+    }
+}
+
+TEST_CASE("a lost release of a taken press does not eat the next press's") {
+    MouseFixture f;
+    f.capture();
+    f.mouse(A::Down, f.inA);
+    f.click(f.inA);  // the up never came
+    CHECK(f.clicksA == 1);
+    f.capture();
+    f.mouse(A::Down, f.inA);
+    f.mouse(A::Cancel, f.inA);  // the platform gave the mouse up
+    f.mouse(A::Up, f.inPad);
+    CHECK(f.pad.count(A::Up) == 1);
+    // A key too.
+    Fixture k;
+    k.capture({.keys = true});
+    k.key(wb::Key::E, true);
+    k.ctx.queueEvent(k.w.id(), wb::KeyEvent{wb::Key::E, true, true});  // its repeat
+    k.ctx.update(0);
+    CHECK(k.probe.keys.empty());
+    k.key(wb::Key::E, true);
+    k.key(wb::Key::E, false);
+    CHECK(k.probe.keys.size() == 2);
+}
+
+TEST_CASE("taking a button whose last release was lost ends the press a widget still holds") {
+    MouseFixture f;
+    f.mouse(A::Down, f.inPad);
+    REQUIRE(f.pad.state().has(wb::WidgetState::Pressed));
+    f.capture();
+    f.mouse(A::Down, f.inPad);
+    CHECK(f.results.size() == 1);
+    CHECK(!f.pad.state().has(wb::WidgetState::Pressed));
+    CHECK(f.pad.cancels == 1);
+    f.mouse(A::Up, f.inPad);
+    CHECK(f.pad.count(A::Up) == 0);
+    // A handler of that Cancel may end the capture: then the press is an ordinary one.
+    struct Ender : Pad2 {
+        bool handleEvent(const wb::Event& e) override {
+            if (auto* p = std::get_if<wb::PointerEvent>(&e); p && p->action == A::Cancel)
+                context()->cancelInputCapture();
+            return Pad2::handleEvent(e);
+        }
+    };
+    auto& ender = f.canvas.add<Ender>();
+    ender.layout().offsets = {10, 210, 200, 290};
+    f.ctx.update(0);
+    f.mouse(A::Down, {20, 220});
+    f.capture();
+    f.mouse(A::Down, {20, 220});
+    REQUIRE(f.results.size() == 2);
+    CHECK(f.results[1].cancelled());
+    CHECK(ender.count(A::Down) == 2);
+    f.mouse(A::Up, {20, 220});
+    CHECK(!ender.state().has(wb::WidgetState::Pressed));
+}
+
+TEST_CASE("a taken press whose window or owner goes leaves nothing swallowed") {
+    MouseFixture f;
+    const wb::WindowId id2 = f.w2.id();
+    f.ctx.captureNextInput(f.c, kMouse, [&](const wb::CapturedInput& r) {
+        f.results.push_back(r);
+        f.ctx.destroyWindow(f.w2);
+    });
+    f.ctx.queueEvent(id2, wb::PointerEvent{A::Down, wb::PointerType::Mouse, {20, 20}});
+    f.ctx.queueEvent(id2, wb::PointerEvent{A::Up, wb::PointerType::Mouse, {20, 20}});
+    f.ctx.update(0);
+    CHECK(f.results.size() == 1);
+    f.mouse(A::Up, f.inPad);  // no press of its own, and not swallowed
+    CHECK(f.pad.count(A::Up) == 1);
+    f.click(f.inA);
+    CHECK(f.clicksA == 1);
+    // The owner goes while a modifier is held: its release stays swallowed, the next press is free.
+    Fixture k;
+    auto& owner = k.w.root().add<Probe>();
+    k.ctx.update(0);
+    k.ctx.captureNextInput(owner, kModifiers, [&](const wb::CapturedInput& r) { k.results.push_back(r); });
+    k.key(wb::Key::LeftShift, true);
+    owner.remove(wb::Transition::Immediate);
+    k.ctx.update(0);
+    k.key(wb::Key::LeftShift, false);
+    CHECK(k.results.empty());
+    CHECK(k.probe.keys.empty());
+    k.key(wb::Key::LeftShift, true);
+    k.key(wb::Key::LeftShift, false);
+    CHECK(k.probe.keys.size() == 2);
+}
+
+TEST_CASE("a pad that disconnects does not free a taken mouse press") {
+    MouseFixture f;
+    f.ctx.queueGamepadDevice({0, true, wb::GamepadType::Xbox, "Pad"});
+    f.capture();
+    f.mouse(A::Down, f.inPad);
+    f.ctx.queueGamepadDevice({0, false, wb::GamepadType::Xbox, "Pad"});
+    f.mouse(A::Up, f.inPad);
+    CHECK(f.pad.got.empty());
+}
+
+TEST_CASE("behind a system dialog nothing is taken, and a taken press's release stays swallowed") {
+    MouseFixture f;
+    f.capture();
+    f.mouse(A::Down, f.inPad);
+    auto owner = std::make_shared<int>(0);
+    wb::detail::InputBlockHook::block(f.w, owner);
+    f.mouse(A::Up, f.inPad);
+    f.capture(kAll);
+    f.click(f.inPad);
+    f.wheel({0, 1});
+    f.key(wb::Key::LeftCtrl, true);
+    f.key(wb::Key::LeftCtrl, false);
+    CHECK(f.results.size() == 1);
+    wb::detail::InputBlockHook::release(f.w, owner.get());
+    CHECK(f.pad.got.empty());
+    f.mouse(A::Down, f.inPad, 1);
+    CHECK(f.results.size() == 2);
+}
+
+TEST_CASE("the wheel is taken once by its larger axis, and the rest of the turn is swallowed") {
+    MouseFixture f;
+    const std::pair<wb::Vec2, WD> turns[] = {
+        {{0, 1}, WD::Up}, {{0, -2}, WD::Down}, {{-1, 0.5f}, WD::Left}, {{1, -0.5f}, WD::Right}};
+    int n = 0;
+    for (const auto& [delta, want] : turns) {
+        f.results.clear();
+        f.capture(kWheel);
+        f.wheel({0, 0});  // no turn at all
+        CHECK(f.results.empty());
+        const int before = f.pad.scrolls;
+        f.wheel(delta);
+        REQUIRE(f.results.size() == 1);
+        REQUIRE(std::holds_alternative<WD>(f.results[0].input));
+        CHECK(std::get<WD>(f.results[0].input) == want);
+        // A capture started at once does not take the same turn.
+        f.capture(kWheel);
+        f.wheel(delta);
+        f.ctx.update(0.2);
+        f.wheel(delta);
+        CHECK(f.results.size() == 1);
+        f.ctx.cancelInputCapture();
+        CHECK(f.pad.scrolls == before);
+        f.ctx.update(0.1);
+        f.wheel(delta);
+        CHECK(f.pad.scrolls == before + 1);
+        ++n;
+    }
+    CHECK(n == 4);
+}
+
+TEST_CASE("Escape cancels with keys on") {
+    Fixture f;
+    f.capture({.keys = true, .escapeCancels = true});
+    f.key(wb::Key::Escape, true);
+    f.key(wb::Key::Escape, false);
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].cancelled());
+    CHECK(f.probe.keys.empty());
+    // Off, it is a key like any other.
+    f.capture({.keys = true});
+    f.key(wb::Key::Escape, true);
+    f.key(wb::Key::Escape, false);
+    REQUIRE(f.results.size() == 2);
+    CHECK(std::get<wb::Key>(f.results[1].input) == wb::Key::Escape);
+}
+
+TEST_CASE("Ctrl then S gives S with ctrl") {
+    MouseFixture f;
+    Probe& probe = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    probe.focus();
+    f.capture(kModifiers);
+    f.key(wb::Key::LeftCtrl, true, {.ctrl = true});
+    CHECK(f.results.empty());
+    f.key(wb::Key::LeftCtrl, true, {.ctrl = true}, true);
+    f.key(wb::Key::S, true, {.ctrl = true}, false, wb::Key::O);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::S);
+    CHECK(f.results[0].mods.ctrl);
+    CHECK(!f.results[0].mods.shift);
+    CHECK(f.results[0].mods.primary == !f.ctx.appleModifiers());
+    CHECK(f.results[0].position == wb::Key::O);
+    f.key(wb::Key::LeftCtrl, false);
+    f.key(wb::Key::S, false);
+    CHECK(f.results.size() == 1);
+    CHECK(probe.keys.empty());  // neither key reached a widget
+    f.key(wb::Key::LeftCtrl, true, {.ctrl = true});
+    CHECK(probe.keys.size() == 1);
+}
+
+TEST_CASE("Ctrl alone gives LeftCtrl on release") {
+    Fixture f;
+    f.capture(kModifiers);
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::LeftCtrl, true, false, {.ctrl = true}, wb::Key::LeftCtrl});
+    f.ctx.update(0);
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    // Some platforms still report it held on its release.
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::LeftCtrl, false, false, {.ctrl = true}, wb::Key::LeftCtrl});
+    f.ctx.update(0);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::LeftCtrl);
+    CHECK(f.results[0].position == wb::Key::LeftCtrl);
+    CHECK(!f.results[0].mods.ctrl);
+    CHECK(!f.results[0].mods.primary);
+    CHECK(f.probe.keys.empty());
+}
+
+TEST_CASE("a modifier pressed while another is held is taken with it") {
+    MouseFixture f;
+    f.capture(kModifiers);
+    f.key(wb::Key::LeftCtrl, true, {.ctrl = true});
+    f.key(wb::Key::LeftShift, true, {.shift = true, .ctrl = true});
+    SUBCASE("the later one released first") {
+        f.key(wb::Key::LeftShift, false, {.ctrl = true});
+        REQUIRE(f.results.size() == 1);
+        CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::LeftShift);
+        CHECK(f.results[0].mods.ctrl);
+        CHECK(!f.results[0].mods.shift);
+    }
+    SUBCASE("the earlier one released first is not taken") {
+        f.key(wb::Key::LeftCtrl, false, {.shift = true});
+        CHECK(f.results.empty());
+        f.key(wb::Key::LeftShift, false);
+        REQUIRE(f.results.size() == 1);
+        CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::LeftShift);
+        CHECK(!f.results[0].mods.ctrl);
+    }
+}
+
+TEST_CASE("a modifier is not taken when a press of another kind came in between") {
+    MouseFixture f;
+    f.capture(kModifiers);
+    SUBCASE("a click") {
+        f.key(wb::Key::LeftCtrl, true, {.ctrl = true});
+        f.click(f.inA);
+        CHECK(f.clicksA == 1);
+    }
+    SUBCASE("the wheel") {
+        f.key(wb::Key::LeftCtrl, true, {.ctrl = true});
+        f.wheel({0, 1});
+        CHECK(f.pad.scrolls == 1);
+    }
+    f.key(wb::Key::LeftCtrl, false);
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    f.key(wb::Key::LeftCtrl, true, {.ctrl = true});  // alone this time
+    f.key(wb::Key::LeftCtrl, false);
+    CHECK(f.results.size() == 1);
+}
+
+TEST_CASE("without combinations a modifier is taken on its press, and mods stays empty") {
+    MouseFixture f;
+    f.capture({.keys = true, .modifierKeys = true, .combinations = false});
+    f.key(wb::Key::RightShift, true, {.shift = true});
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::RightShift);
+    CHECK(!f.results[0].mods.shift);
+    f.key(wb::Key::RightShift, false);
+    f.capture({.keys = true, .mouse = true, .wheel = true, .combinations = false});
+    f.key(wb::Key::S, true, {.ctrl = true});
+    REQUIRE(f.results.size() == 2);
+    CHECK(!f.results[1].mods.ctrl);
+    CHECK(!f.results[1].mods.primary);
+    f.key(wb::Key::S, false);
+    f.capture({.mouse = true, .combinations = false});
+    f.mouse(A::Down, f.inA, 0, {.alt = true});
+    REQUIRE(f.results.size() == 3);
+    CHECK(!f.results[2].mods.alt);
+}
+
+TEST_CASE("Caps Lock and Num Lock are taken on their press and are never in mods") {
+    for (const bool combinations : {false, true}) {
+        Fixture f;
+        for (const wb::Key k : {wb::Key::CapsLock, wb::Key::NumLock}) {
+            f.results.clear();
+            f.capture({.keys = true, .modifierKeys = true, .combinations = combinations});
+            f.key(k, true);
+            REQUIRE(f.results.size() == 1);
+            CHECK(std::get<wb::Key>(f.results[0].input) == k);
+            const wb::Modifiers& m = f.results[0].mods;
+            CHECK(!(m.shift || m.ctrl || m.alt || m.super || m.primary));
+            f.key(k, false);
+        }
+        CHECK(f.probe.keys.empty());
+    }
+}
+
+TEST_CASE("a modifier held before the capture began") {
+    MouseFixture f;
+    Probe& probe = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    probe.focus();
+    f.key(wb::Key::LeftShift, true, {.shift = true});
+    f.capture(kAll);
+    SUBCASE("its release routes and is not taken") {
+        f.key(wb::Key::LeftShift, true, {.shift = true}, true);
+        f.key(wb::Key::LeftShift, false);
+        CHECK(f.results.empty());
+        CHECK(f.ctx.capturingInput());
+        CHECK(probe.keys.size() == 3);
+    }
+    SUBCASE("it is in the mods of a key") {
+        f.key(wb::Key::W, true, {.shift = true});
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].mods.shift);
+        f.key(wb::Key::LeftShift, false);
+        CHECK(probe.keys.size() == 2);
+    }
+    SUBCASE("it is in the mods of the wheel") {
+        f.wheel({0, -1});
+        REQUIRE(f.results.size() == 1);
+        CHECK(f.results[0].mods.shift);
+    }
+    SUBCASE("released, the wheel has none") {
+        f.key(wb::Key::LeftShift, false, {.shift = true});
+        f.wheel({0, -1});
+        REQUIRE(f.results.size() == 1);
+        CHECK(!f.results[0].mods.shift);
+    }
+}
+
+TEST_CASE("a mouse button and the wheel are taken with the modifiers held") {
+    MouseFixture f;
+    f.capture(kAll);
+    f.key(wb::Key::LeftAlt, true, {.alt = true});
+    f.mouse(A::Down, f.inA, 1, {.alt = true});
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<MB>(f.results[0].input) == MB::Middle);
+    CHECK(f.results[0].mods.alt);
+    f.mouse(A::Up, f.inA, 1, {.alt = true});
+    f.key(wb::Key::LeftAlt, false);
+    CHECK(f.results.size() == 1);
+    f.capture(kAll);
+    f.key(wb::Key::LeftCtrl, true);  // a host that leaves the flag out
+    f.wheel({0, 1});
+    REQUIRE(f.results.size() == 2);
+    CHECK(f.results[1].mods.ctrl);
+    CHECK(f.results[1].mods.primary == !f.ctx.appleModifiers());
+    CHECK(!f.results[1].mods.alt);
+    f.key(wb::Key::LeftCtrl, false);
+    CHECK(f.results.size() == 2);
+}
+
+TEST_CASE("a capture that ends while a modifier is held swallows its release, and no text") {
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{300, 300}});
+    auto& field = w.root().add<wb::TextField>();
+    ctx.update(0);
+    field.focus();
+    std::vector<wb::CapturedInput> got;
+    wb::InputCaptureOptions o = kModifiers;
+    o.timeoutSeconds = 1;
+    const auto done = [&](const wb::CapturedInput& r) { got.push_back(r); };
+    ctx.captureNextInput(o, done);
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::LeftShift, true});
+    ctx.update(0);
+    ctx.update(2);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].cancelled());
+    // A new capture does not take the release either.
+    ctx.captureNextInput(kModifiers, done);
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::LeftShift, true, true});
+    ctx.queueEvent(w.id(), wb::TextInputEvent{"x"});  // an input method's: not the modifier's
+    ctx.queueEvent(w.id(), wb::KeyEvent{wb::Key::LeftShift, false});
+    ctx.update(0);
+    CHECK(got.size() == 1);
+    CHECK(ctx.capturingInput());
+    CHECK(field.text() == "x");
 }

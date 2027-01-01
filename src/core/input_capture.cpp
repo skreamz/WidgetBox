@@ -23,6 +23,7 @@ static_assert(kButtonNames.size() == static_cast<std::size_t>(GamepadButton::Rig
 
 constexpr float kTake = 0.5f;      // a stick or trigger is taken past this
 constexpr float kRelease = 0.35f;  // and swallowed until it falls below this
+constexpr double kWheelTurn = 0.25;  // the rest of a taken turn of the wheel, in seconds
 
 char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -38,6 +39,23 @@ bool spells(std::string_view name, std::string_view want) {
 }
 
 bool isTrigger(GamepadAxis a) { return a == GamepadAxis::LeftTrigger || a == GamepadAxis::RightTrigger; }
+
+// Sets or clears a modifier key's own flag in m.
+void setOwnFlag(Modifiers& m, Key k, bool on) {
+    if (k == Key::LeftShift || k == Key::RightShift) m.shift = on;
+    else if (k == Key::LeftCtrl || k == Key::RightCtrl) m.ctrl = on;
+    else if (k == Key::LeftAlt || k == Key::RightAlt) m.alt = on;
+    else if (k == Key::LeftSuper || k == Key::RightSuper) m.super = on;
+}
+
+// A new press of anything, or a turn of the wheel.
+bool isPress(const Event& e) {
+    if (const auto* k = std::get_if<KeyEvent>(&e)) return k->down && !k->repeat;
+    if (const auto* p = std::get_if<PointerEvent>(&e)) return p->action == PointerAction::Down;
+    if (const auto* g = std::get_if<GamepadEvent>(&e)) return g->down && !g->repeat;
+    if (const auto* s = std::get_if<ScrollEvent>(&e)) return s->delta.x != 0 || s->delta.y != 0;
+    return false;
+}
 
 }  // namespace
 
@@ -127,8 +145,31 @@ void Context::swallowRepeats(Key key) {
         captureSwallow_.push_back(s);
 }
 
+void Context::noteModifiers(const Event& e) {
+    if (const auto* k = std::get_if<KeyEvent>(&e)) {
+        heldMods_ = k->mods;
+        // Platforms differ on whether a modifier's own event counts it.
+        if (isModifierKey(k->key)) setOwnFlag(heldMods_, k->key, k->down);
+    } else if (const auto* p = std::get_if<PointerEvent>(&e);
+               p && p->action != PointerAction::Leave && p->action != PointerAction::Cancel) {
+        heldMods_ = p->mods;
+    }
+}
+
 bool Context::captureEvent(const Event& e, bool take) {
     using Kind = CaptureSwallow::Kind;
+    const bool wheelSwallowed = time_ < wheelSwallowUntil_;
+    // A modifier that waits for its release was not pressed alone (the rest of a taken turn of the
+    // wheel is no use of it).
+    if (capture_ && isPress(e) && !(wheelSwallowed && std::holds_alternative<ScrollEvent>(e)))
+        capture_->modifier.reset();
+    // The modifiers of a result: those held, without k's own when k is a modifier itself.
+    auto modsFor = [this](Modifiers m, Key k = Key::Unknown) {
+        if (!capture_->options.combinations) return Modifiers{};
+        setOwnFlag(m, k, false);
+        m.primary = primaryModifier(m, appleModifiers_);
+        return m;
+    };
     auto swallowed = [this](Kind k, int pad, int code) {
         return std::find(captureSwallow_.begin(), captureSwallow_.end(), CaptureSwallow{k, pad, code}) !=
                captureSwallow_.end();
@@ -158,20 +199,82 @@ bool Context::captureEvent(const Event& e, bool take) {
             if (k->down && k->repeat) return true;
             forget(Kind::KeyRepeat, 0, code);  // its up, or a new press whose up was lost
         }
+        const bool silent = detail::doesNothingAlone(k->key);  // it types nothing
         if (swallowed(Kind::Key, 0, code)) {
-            if (!k->down) forget(Kind::Key, 0, code);
-            swallowText_ = k->down;  // a swallowed repeat types too
-            return true;
+            if (k->down && k->repeat) {
+                if (!silent) swallowText_ = true;  // a swallowed repeat types too
+                return true;
+            }
+            forget(Kind::Key, 0, code);  // its up, or a new press whose up was lost
+            if (!k->down) {
+                if (!silent) swallowText_ = false;
+                if (!capture_ || capture_->modifier != k->key) return true;
+                capture_->modifier.reset();
+                if (!take) return true;
+                CapturedInput r;
+                r.input = k->key;
+                r.mods = modsFor(k->mods, k->key);
+                r.position = k->position;
+                finishCapture(r);
+                return true;
+            }
         }
         if (k->down) swallowText_ = false;  // another key: its text is its own
-        if (!take || !capture_ || !k->down || k->repeat || detail::doesNothingAlone(k->key)) return false;
+        if (!take || !capture_ || !k->down || k->repeat || k->key == Key::Unknown) return false;
         const InputCaptureOptions& o = capture_->options;
-        const bool cancels = (k->key == Key::Back && o.backCancels) || (!o.keys && k->key == Key::Escape);
+        if (silent && !(o.keys && o.modifierKeys)) return false;
+        const bool cancels =
+            (k->key == Key::Back && o.backCancels) || (k->key == Key::Escape && (!o.keys || o.escapeCancels));
         if (!cancels && !o.keys) return false;
         swallow(Kind::Key, 0, code);
-        swallowText_ = true;
+        if (isModifierKey(k->key) && o.combinations) {
+            capture_->modifier = k->key;  // taken at its release, unless something is pressed first
+            return true;
+        }
+        if (!silent) swallowText_ = true;
         CapturedInput r;
-        if (!cancels) r.input = k->key;
+        if (!cancels) {
+            r.input = k->key;
+            r.mods = modsFor(k->mods);
+            r.position = k->position;
+        }
+        finishCapture(r);
+        return true;
+    }
+    if (const auto* p = std::get_if<PointerEvent>(&e)) {
+        if (p->type != PointerType::Mouse) return false;
+        if (p->action == PointerAction::Cancel) {  // every button of it let go; the Cancel routes
+            std::erase_if(captureSwallow_, [](const CaptureSwallow& s) { return s.kind == Kind::Mouse; });
+            return false;
+        }
+        if (p->action == PointerAction::Up && swallowed(Kind::Mouse, 0, p->button)) {
+            forget(Kind::Mouse, 0, p->button);
+            return true;
+        }
+        if (p->action != PointerAction::Down) return false;
+        forget(Kind::Mouse, 0, p->button);  // a new press whose up was lost
+        const auto takes = [&] { return capture_ && capture_->options.mouse; };
+        if (!take || !takes() || p->button < 0 || p->button > static_cast<int>(MouseButton::Forward)) return false;
+        endHeldMousePress(*p);
+        if (!takes()) return false;  // its handlers ended the capture
+        swallow(Kind::Mouse, 0, p->button);
+        forgetClicks(*p);
+        CapturedInput r;
+        r.input = static_cast<MouseButton>(p->button);
+        r.mods = modsFor(p->mods);
+        finishCapture(r);
+        return true;
+    }
+    if (const auto* s = std::get_if<ScrollEvent>(&e)) {
+        if (wheelSwallowed) return true;
+        if (!take || !capture_ || !capture_->options.wheel || !isPress(e)) return false;
+        wheelSwallowUntil_ = time_ + kWheelTurn;
+        CapturedInput r;
+        if (std::fabs(s->delta.x) > std::fabs(s->delta.y))
+            r.input = s->delta.x < 0 ? WheelDirection::Left : WheelDirection::Right;
+        else
+            r.input = s->delta.y < 0 ? WheelDirection::Down : WheelDirection::Up;
+        r.mods = modsFor(heldMods_);
         finishCapture(r);
         return true;
     }

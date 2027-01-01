@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -1570,12 +1571,27 @@ public:
     /// and calls `done` once with it: a pad button down (not a repeat, any pad but
     /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
     /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
-    /// along that axis (options.sticks), a key down (options.keys; never Key::Unknown, a modifier, Caps Lock or
-    /// Num Lock). The taken event never routes, and neither does what follows of it: the button's or key's up, its
-    /// repeats, and the axis until it falls below 0.35 (that event routes). The input family and
-    /// activeGamepad still follow it. Everything else routes as usual meanwhile.
+    /// along that axis (options.sticks), a key down (options.keys; never Key::Unknown, and a modifier,
+    /// Caps Lock or Num Lock only with options.modifierKeys), a press of one of a mouse's five
+    /// buttons (options.mouse; never touch or a pen), a turn of the wheel by its larger axis
+    /// (options.wheel). Only a new press is taken: one from before the capture, such as the click
+    /// that started it, goes on and its release routes.
+    /// The taken event never routes, and neither does what follows of it: the button's or key's up, its
+    /// repeats and its text, the axis until it falls below 0.35 (that event routes), and the wheel
+    /// for 0.25 s of time(). So a taken mouse press focuses nothing, closes no popup, starts no
+    /// drag or gesture and clicks nothing where it is released, in any window, and it does not
+    /// count towards a later double click; the pointer's moves still hover. When a release is
+    /// lost, the next press of that key or mouse button is a new one. The input family and
+    /// activeGamepad still follow a taken event. Everything else routes as usual meanwhile.
+    /// Modifiers (options.modifierKeys, with options.keys): with options.combinations a modifier's
+    /// press waits, seen by nothing. Released with no other key, button or wheel used since, it
+    /// is the key taken; a key, mouse button or wheel taken first has it in CapturedInput::mods.
+    /// Without combinations it is taken on its press. Caps Lock and Num Lock always are. A
+    /// modifier held since before the capture is never taken, but it is in mods.
+    /// However the capture ends, the release of a press it took or held back stays swallowed.
     /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
-    /// options.backCancels (otherwise Back is taken), Escape while options.keys is off (both
+    /// options.backCancels (otherwise Back is taken), Escape while options.keys is off or with
+    /// options.escapeCancels (otherwise Escape is taken; both
     /// swallowed with their ups), options.timeoutSeconds of time() passing (> 0; checked in
     /// update() after the events), cancelInputCapture(), and a newer captureNextInput, which
     /// replaces this one before its done runs. One capture at a time; the capture ends before
@@ -2402,15 +2418,17 @@ private:
         std::function<void(const CapturedInput&)> done;
         double deadline = 0;  ///< time() at which it times out; 0: never
         const Widget* owner = nullptr;  ///< destroying it drops the capture (compared only)
+        /// A modifier pressed during it with nothing pressed since: taken when it is released.
+        std::optional<Key> modifier{};
     };
     std::optional<InputCapture> capture_;
-    /// What a capture took or cancelled that still swallows its rest: a pad button or key until
-    /// its up, a pad axis until it falls below the release level.
+    /// What a capture took, held back or cancelled that still swallows its rest: a pad button, key
+    /// or mouse button until its up, a pad axis until it falls below the release level.
     struct CaptureSwallow {
         /// KeyRepeat: only the key's repeats, until its up or a new press (swallowRepeats).
-        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat } kind;
+        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat, Mouse } kind;
         int pad = 0;
-        int code = 0;  ///< the GamepadButton, Key or GamepadAxis
+        int code = 0;  ///< the GamepadButton, Key, GamepadAxis or PointerEvent::button
         friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
     };
     std::vector<CaptureSwallow> captureSwallow_;
@@ -2420,6 +2438,20 @@ private:
     /// A key was taken (or its repeat swallowed): the TextInputEvent it produces is swallowed
     /// too. Cleared by that text, the key's up or another key's down.
     bool swallowText_ = false;
+    double wheelSwallowUntil_ = 0;  ///< time() until which a taken wheel turn is swallowed
+    /// The modifiers held by the last key or pointer event (a ScrollEvent has none of its own).
+    Modifiers heldMods_;
+    void noteModifiers(const Event& e);
+    /// The platform's click count of the last taken press of each mouse button: what a later
+    /// count includes of it (clicksWithoutTaken).
+    std::array<int, 5> takenClicks_{};
+    /// A Down's platform click count (> 0) without the presses a capture took.
+    int clicksWithoutTaken(const PointerEvent& e);
+    /// A mouse press about to be taken: a widget that still holds the button, its last release
+    /// lost, gets a Cancel (user code), since this press's release will not reach it.
+    void endHeldMousePress(const PointerEvent& e);
+    /// A taken mouse press starts the click counts again.
+    void forgetClicks(const PointerEvent& e);
     /// The capture's (and its swallows') look at an event about to be routed: true when it took
     /// or swallowed it, so it must not route. May run done (user code). With take false (an
     /// event whose window is gone) only the swallows are kept up to date, nothing is taken.

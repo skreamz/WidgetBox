@@ -113,7 +113,7 @@ void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
         gamepads_.erase(it);
         if (activeGamepad_ == e.gamepadId) activeGamepad_.reset();  // silently (activeGamepad)
         std::erase_if(captureSwallow_, [&](const CaptureSwallow& s) {
-            return s.kind != CaptureSwallow::Kind::Key && s.kind != CaptureSwallow::Kind::KeyRepeat &&
+            return (s.kind == CaptureSwallow::Kind::Button || s.kind == CaptureSwallow::Kind::Axis) &&
                    s.pad == e.gamepadId;
         });
         PadRouter router{*this};
@@ -262,6 +262,7 @@ void Context::routeEvents() {
                     continue;
                 }
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
+                noteModifiers(std::get<Event>(routing_[i].event));
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (routing_[i].kept) {  // the family only, where the event itself would set it
@@ -300,7 +301,8 @@ void Context::routeEvents() {
                     ev = *std::move(rest);
                 }
                 // An input capture takes it first (captureNextInput); the family still follows it.
-                if ((capture_ || !captureSwallow_.empty() || swallowText_) && captureEvent(ev, true)) {
+                if ((capture_ || !captureSwallow_.empty() || swallowText_ || time_ < wheelSwallowUntil_) &&
+                    captureEvent(ev, true)) {
                     target->noteInputFamily(ev, 1.0f / userScale());
                     continue;
                 }
@@ -1155,7 +1157,7 @@ int Window::countClick(const PointerEvent& e) {
                            [&](const LastDown& d) { return d.key == key; });
     int count = 1;
     if (e.clicks > 0) {
-        count = e.clicks;
+        count = ctx_->clicksWithoutTaken(e);
     } else if (it != lastDowns_.end() && it->button == e.button) {
         const float slop = e.type == PointerType::Touch ? kDoubleClickTouchSlop : kDoubleClickSlop;
         const Vec2 d = e.pos - it->pos;
@@ -1170,6 +1172,32 @@ int Window::countClick(const PointerEvent& e) {
     if (it != lastDowns_.end()) *it = rec;
     else lastDowns_.push_back(rec);
     return count;
+}
+
+int Context::clicksWithoutTaken(const PointerEvent& e) {
+    if (e.type != PointerType::Mouse || e.button < 0 || e.button >= static_cast<int>(takenClicks_.size()))
+        return e.clicks;
+    int& taken = takenClicks_[static_cast<std::size_t>(e.button)];
+    if (e.clicks <= taken) taken = 0;  // the platform counts from the start again
+    return e.clicks - taken;
+}
+
+void Context::forgetClicks(const PointerEvent& e) {
+    takenClicks_[static_cast<std::size_t>(e.button)] = e.clicks;
+    for (Window* w : windowPtrs_)
+        std::erase_if(w->lastDowns_, [](const Window::LastDown& d) { return d.key.type == PointerType::Mouse; });
+}
+
+void Context::endHeldMousePress(const PointerEvent& e) {
+    const Window::PointerKey key{e.type, e.pointerId};
+    for (std::size_t i = 0; i < windowPtrs_.size(); ++i) {
+        Window& w = *windowPtrs_[i];
+        const auto cap = w.findCapture(key);
+        if (cap == w.captures_.end() || !(cap->buttons & buttonBit(e.button))) continue;
+        // Where the pointer is in that window; nowhere when it is in another.
+        const Vec2 pos = w.hoverPos_ && w.hoverPos_->key == key ? w.hoverPos_->pos : Vec2{-1e6f, -1e6f};
+        w.routePointer(PointerEvent{PointerAction::Cancel, e.type, pos, e.button, e.pointerId, 0, e.mods});
+    }
 }
 
 void Window::gestureDown(const PointerEvent& e, Widget& target, Widget* consumer) {

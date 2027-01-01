@@ -188,7 +188,9 @@ Couch co-op gives each player a pad: `Context::setGamepadPlayer(padId, player)` 
 
 ## 13. Remapping
 
-`Context::captureNextInput(options, done)` takes the next pad button, trigger (`options.triggers`, default on), stick direction (`options.sticks`) or key (`options.keys`) before any routing, from any real pad, and calls `done` with a `CapturedInput`. The pad's Back, or Escape while keys are off, cancels (`CapturedInput::cancelled()`), as does `options.timeoutSeconds` or `cancelInputCapture()`. The taken input and its release never reach the UI. The form with an owner widget drops the capture silently when the owner goes.
+`Context::captureNextInput(options, done)` takes the next pad button, trigger (`options.triggers`, default on), stick direction (`options.sticks`), key (`options.keys`), mouse button (`options.mouse`) or turn of the wheel (`options.wheel`) before any routing, from any real pad, and calls `done` with a `CapturedInput`. The pad's Back, or Escape while keys are off or with `options.escapeCancels`, cancels (`CapturedInput::cancelled()`), as does `options.timeoutSeconds` or `cancelInputCapture()`. The taken input and its release never reach the UI, so a taken mouse press clicks nothing under the pointer. The form with an owner widget drops the capture silently when the owner goes.
+
+For keys and the mouse, `CapturedInput::input` holds a `Key`, a `MouseButton` or a `WheelDirection`; `mods` has the modifiers held (`options.combinations`, default on) and `position` the key's place. The click that started the capture is not taken. Modifiers route as usual until `options.modifierKeys` is on. Then Ctrl followed by S gives S with `mods.ctrl`, and Ctrl pressed and released alone gives `Key::LeftCtrl`; with `combinations` off a modifier is taken as soon as it is pressed, which suits a game that binds Shift to sprint. Caps Lock and Num Lock are taken on their press, and are never in `mods`.
 
 `BindingButton` (`<widgetbox/binding_button.hpp>`) is the remapping screen's button. It shows its binding as a `ButtonPrompt` (in the active pad's family even under the mouse), captures when activated and emits `captured`. It does not apply the result: the app does, and settles conflicts its own way.
 
@@ -200,7 +202,7 @@ b.captured.connect([&](const wb::CapturedInput& r) {
 fire.changed.connect([&] { b.setBinding(fire.gamepadButton()); });
 ```
 
-`CapturedInput::button()` gives a captured button, or a captured trigger as the `GamepadButton` of the same name (what `Command::setGamepadButton` takes); a stick direction, a key or a cancel give nullopt. `setCaptureOptions` sets what the button's capture takes. To let Back be bound, turn `backCancels` off, give a `timeoutSeconds` as the pad's way out, and say so with `setCapturingText("Press a button (wait to cancel)")`. Show the keys beside the pad bindings with a key prompt, `ButtonPrompt(wb::Shortcut{wb::Key::E})`, which shows the key in every family. To save bindings, `wb::gamepadButtonName(b)` gives a stable name (`"LeftShoulder"`), and `wb::parseGamepadButton(name)` reads it back (ignoring case and hyphens, so the theme file's `left-shoulder` works too).
+`CapturedInput::button()` gives a captured button, or a captured trigger as the `GamepadButton` of the same name (what `Command::setGamepadButton` takes); a stick direction, a key, the mouse or a cancel give nullopt. `setCaptureOptions` sets what the button's capture takes. To let Back be bound, turn `backCancels` off, give a `timeoutSeconds` as the pad's way out, and say so with `setCapturingText("Press a button (wait to cancel)")`. Show the keys beside the pad bindings with a key prompt, `ButtonPrompt(wb::Shortcut{wb::Key::E})`, which shows the key in every family. To save bindings, `wb::gamepadButtonName(b)` gives a stable name (`"LeftShoulder"`), and `wb::parseGamepadButton(name)` reads it back (ignoring case and hyphens, so the theme file's `left-shoulder` works too).
 
 ## 14. Lifetime notes
 
