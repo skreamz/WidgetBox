@@ -124,7 +124,7 @@ WorldScreen::Ray* WorldScreen::claimRay(std::uint64_t pointerId) {
 }
 
 void WorldScreen::send(PointerAction a, const Ray& r, int button) {
-    ctx_->queueEvent(id_, PointerEvent{.action = a, .type = r.type, .pos = r.pos, .button = button, .pointerId = r.id});
+    ctx_->queueOwnPointer(id_, {.action = a, .type = r.type, .pos = r.pos, .button = button, .pointerId = r.id});
 }
 
 void WorldScreen::pointerMove(std::optional<Vec2> uv, std::uint64_t pointerId, PointerType type) {

@@ -41,7 +41,9 @@ public:
     BindingButton& setBinding(std::optional<GamepadButton> b);
     const std::optional<GamepadButton>& binding() const { return binding_; }
     ///@}
-    /// What a capture takes (default InputCaptureOptions{}: buttons and triggers).
+    /// What a capture takes (default InputCaptureOptions{}: buttons and triggers). A change while it
+    /// captures applies to the next capture. Without InputCaptureOptions::sticks a stick moves the
+    /// focus as usual meanwhile, and the capture goes on.
     ///@{
     BindingButton& setCaptureOptions(const InputCaptureOptions& o) {
         capture_.options = o;

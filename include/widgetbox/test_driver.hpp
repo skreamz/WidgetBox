@@ -192,8 +192,9 @@ public:
     /// release. A drag that throws is cancelled, so no button stays down.
     void drag(const TestTarget& from, const TestTarget& to, TestDrag how = {});
     /// Moves the mouse there and turns the wheel, as ScrollEvent::delta: +y scrolls the content up.
-    /// The widget may be disabled: the wheel then does nothing, as for a user.
-    void wheel(const TestTarget& at, Vec2 notches);
+    /// The widget may be disabled: the wheel then does nothing, as for a user. mods are held for the
+    /// move and the turn (ScrollEvent::mods), with those of a press that is held.
+    void wheel(const TestTarget& at, Vec2 notches, Modifiers mods = {});
 
     /// Taps with a finger: a touch down and up at once. The mouse stays where it is. As every touch call
     /// it reaches what a finger reaches, which may not be what the mouse does (a scroll bar takes no
@@ -232,8 +233,8 @@ public:
 
     /// Presses and lets go of a key. It types no text: use type for that.
     /// The key is where a US keyboard has it (KeyEvent::position is k), unless another position is
-    /// given: key(Key::Z, {}, Key::W) is a French keyboard's Z, and key(Key::Unknown, {}, Key::Num2)
-    /// its key with an accented letter.
+    /// given: key(Key::Z, {}, Key::W) is a French keyboard's Z, and key(Key::Unknown, {},
+    /// Key::Semicolon) a German keyboard's O with two dots, a letter without a Key.
     void key(Key k, Modifiers mods = {}, Key position = Key::Unknown);
     /// Presses a shortcut written as in Shortcut ("Primary+Shift+S"). Throws for a text that is not
     /// one.

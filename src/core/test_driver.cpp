@@ -789,9 +789,16 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
     });
 }
 
-void TestDriver::wheel(const TestTarget& at, Vec2 notches) {
+void TestDriver::wheel(const TestTarget& at, Vec2 notches, Modifiers mods) {
     const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Look, PointerType::Mouse);
-    mouse(PointerAction::Move, p, held_.value_or(Held{}));
+    // The turn itself can't say them: the Context takes them from the move.
+    Held with = held_.value_or(Held{});
+    const Modifiers more = resolved(mods);
+    with.mods.shift = with.mods.shift || more.shift;
+    with.mods.ctrl = with.mods.ctrl || more.ctrl;
+    with.mods.alt = with.mods.alt || more.alt;
+    with.mods.super = with.mods.super || more.super;
+    mouse(PointerAction::Move, p, with);
     queue(ScrollEvent{p * ctx_->userScale(), notches});
     frame(0);
 }

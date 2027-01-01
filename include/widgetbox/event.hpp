@@ -55,7 +55,9 @@ struct PointerEvent {
     /// (Context::doubleClickInterval) before dispatch; touch counts per finger. A platform count (> 0)
     /// is kept, less the presses that an input capture took (Context::captureNextInput).
     int clicks = 0;
-    Modifiers mods{};  ///< the keyboard modifiers at the event
+    /// The keyboard modifiers at the event. Those the library makes itself (WorldScreen's, a Cancel)
+    /// have the modifiers held when they are delivered.
+    Modifiers mods{};
 };
 
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
@@ -181,7 +183,8 @@ struct ScrollEvent {
     Vec2 pos;
     Vec2 delta;
     /// The keyboard modifiers held. The Context sets them on every ScrollEvent it delivers, whatever
-    /// was queued, from the last key or pointer event, as platforms don't report them with the wheel.
+    /// was queued, from the host's last key or pointer event, as platforms don't report them with the
+    /// wheel.
     Modifiers mods{};
 };
 

@@ -46,6 +46,17 @@ void Context::queueKeptInput(WindowId window, Event e) {
     eventQueue_.back().kept = true;
 }
 
+void Context::queueOwnPointer(WindowId window, const PointerEvent& e) {
+    queueEvent(window, e);
+    eventQueue_.back().own = true;
+}
+
+Modifiers Context::heldModifiers() const {
+    Modifiers m = heldMods_;
+    m.primary = primaryModifier(m, appleModifiers_);
+    return m;
+}
+
 void Context::queueEvent(WindowId window, Event e) {
     // The value is clamped here, once, so no widget sees NaN or an out-of-range axis.
     if (auto* a = std::get_if<GamepadAxisEvent>(&e)) {
@@ -281,11 +292,10 @@ void Context::routeEvents() {
                     continue;
                 }
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
+                // Before noteForCapture, which then finds the modifiers it has.
+                if (routing_[i].own) std::get<PointerEvent>(std::get<Event>(routing_[i].event)).mods = heldModifiers();
                 noteForCapture(std::get<Event>(routing_[i].event));
-                if (auto* s = std::get_if<ScrollEvent>(&std::get<Event>(routing_[i].event))) {
-                    s->mods = heldMods_;
-                    s->mods.primary = primaryModifier(s->mods, appleModifiers_);
-                }
+                if (auto* s = std::get_if<ScrollEvent>(&std::get<Event>(routing_[i].event))) s->mods = heldModifiers();
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (routing_[i].kept) {  // the family only, where the event itself would set it
@@ -1075,7 +1085,8 @@ void Window::touchHoldDeadline(std::uint64_t id) {
     const auto it = std::find_if(touchHolds_.begin(), touchHolds_.end(), [&](const TouchHold& h) { return h.id == id; });
     if (it == touchHolds_.end()) return;
     it->timer = TimerId::Invalid;  // fired
-    const TouchHold h = *it;
+    TouchHold h = *it;
+    h.last.mods = ctx_->heldModifiers();  // now, not at the finger's last event
     const PointerKey key{PointerType::Touch, id};
     const auto cap = findCapture(key);
     const bool live = cap != captures_.end() && cap->widget && h.target->window_ == this &&
@@ -1244,7 +1255,7 @@ void Window::cancelForGesture(PointerKey k, Vec2 pos) {
         explicit Mute(bool& m) : muted(m), was(std::exchange(m, true)) {}
         ~Mute() { muted = was; }
     } mute{gestureMuted_};
-    routePointer(PointerEvent{PointerAction::Cancel, k.type, pos, 0, k.id});
+    routePointer(PointerEvent{PointerAction::Cancel, k.type, pos, 0, k.id, 0, ctx_->heldModifiers()});
 }
 
 void Window::routePointer(const PointerEvent& in) {

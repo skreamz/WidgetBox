@@ -43,8 +43,8 @@ enum class WheelDirection {
 /// cancelInputCapture, a newer capture) or timed out; gamepadId then names the pad whose Back
 /// cancelled it, else 0.
 struct CapturedInput {
-    /// What was taken; monostate when cancelled. A key whose character has no Key (an accented
-    /// letter, the digit row of a French keyboard) is Key::Unknown, and position says which key it is.
+    /// What was taken; monostate when cancelled. A key whose character has no Key (the sharp s
+    /// or the O with two dots of a German keyboard) is Key::Unknown, and position says which key it is.
     std::variant<std::monostate, GamepadButton, StickDirection, GamepadAxis, Key, MouseButton, WheelDirection> input;
     int gamepadId = 0;  ///< the pad it came from; 0 for a key or the mouse (and most cancels)
     /// The modifiers held, for a key, a mouse button or the wheel; empty without

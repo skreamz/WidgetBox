@@ -55,6 +55,23 @@ bool holds(const Modifiers& held, const Modifiers& need) {
            (!need.super || held.super);
 }
 
+bool sameModifiers(const Modifiers& a, const Modifiers& b) {
+    return a.shift == b.shift && a.ctrl == b.ctrl && a.alt == b.alt && a.super == b.super;
+}
+
+bool nothing(const InputBinding& b) {
+    const Key* const key = std::get_if<Key>(&b.input);
+    return key && *key == Key::Unknown;
+}
+
+// b.mods without the own flag of a modifier key. A place has none: which key is there is the
+// keyboard's to say.
+Modifiers withoutOwnFlag(const InputBinding& b) {
+    Modifiers m = b.mods;
+    if (const Key* const key = std::get_if<Key>(&b.input); key && !b.physical) detail::setOwnFlag(m, *key, false);
+    return m;
+}
+
 }  // namespace
 
 bool InputBinding::matches(const Event& e) const {
@@ -63,7 +80,7 @@ bool InputBinding::matches(const Event& e) const {
         if (!k || *key == Key::Unknown || (physical ? k->position : k->key) != *key) return false;
         if (!k->down) return true;
         Modifiers need = mods;
-        detail::setOwnFlag(need, *key, false);
+        detail::setOwnFlag(need, k->key, false);  // the key pressed, not the place's name
         return !k->repeat && holds(k->mods, need);
     }
     if (const auto* button = std::get_if<MouseButton>(&input)) {
@@ -79,15 +96,16 @@ bool InputBinding::matches(const Event& e) const {
 
 std::string InputBinding::text(bool apple, const Strings& strings, PlatformBackend* platform) const {
     std::string out;
-    detail::appendModifierText(out, mods, apple, strings);
+    if (nothing(*this)) return out;
+    const Key* const key = std::get_if<Key>(&input);
+    const Key shown = !key ? Key::Unknown : physical && platform ? platform->keyAt(*key) : *key;
+    Modifiers held = mods;
+    detail::setOwnFlag(held, shown, false);
+    detail::appendModifierText(out, held, apple, strings);
     if (const MouseRow* row = mouseRow(*this)) return out += strings.get(row->shown);
-    const Key* key = std::get_if<Key>(&input);
-    if (key && physical && platform) {
+    if (key && physical && platform)
         if (const std::string label = platform->keyLabel(*key); !label.empty()) return out += label;
-        detail::appendKeyText(out, platform->keyAt(*key), strings);
-    } else {
-        detail::appendKeyText(out, key ? *key : Key::Unknown, strings);
-    }
+    detail::appendKeyText(out, shown, strings);
     return out;
 }
 
@@ -97,10 +115,11 @@ std::string InputBinding::save() const {
     const std::string_view name = key ? detail::keyName(*key) : row ? row->saved : std::string_view{};
     if (name.empty()) return {};
     std::string out;
-    if (mods.ctrl) out += "Ctrl+";
-    if (mods.alt) out += "Alt+";
-    if (mods.shift) out += "Shift+";
-    if (mods.super) out += "Super+";
+    const Modifiers held = withoutOwnFlag(*this);
+    if (held.ctrl) out += "Ctrl+";
+    if (held.alt) out += "Alt+";
+    if (held.shift) out += "Shift+";
+    if (held.super) out += "Super+";
     if (key && physical) out += '@';
     return out += name;
 }
@@ -150,8 +169,8 @@ std::optional<InputBinding> InputBinding::from(const CapturedInput& c, bool phys
 }
 
 bool operator==(const InputBinding& a, const InputBinding& b) {
-    return a.input == b.input && a.mods.shift == b.mods.shift && a.mods.ctrl == b.mods.ctrl &&
-           a.mods.alt == b.mods.alt && a.mods.super == b.mods.super &&
+    if (nothing(a) || nothing(b)) return nothing(a) && nothing(b);
+    return a.input == b.input && sameModifiers(withoutOwnFlag(a), withoutOwnFlag(b)) &&
            (a.physical == b.physical || !std::holds_alternative<Key>(a.input));
 }
 

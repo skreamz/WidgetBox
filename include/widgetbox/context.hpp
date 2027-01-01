@@ -2118,6 +2118,7 @@ private:
     friend class Timer;  // timerDue and comingTime
     friend class Toast;       // comingTime
     friend class ScrollArea;  // comingTime
+    friend class WorldScreen;  // queueOwnPointer
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     friend class DockSpace;  // askDragAgain
     friend class DockArea;   // layoutTurns_
@@ -2428,10 +2429,14 @@ private:
         WindowId window;
         std::variant<Event, GamepadDeviceEvent, KeyboardFocus> event;
         bool kept = false;  ///< queueKeptInput
+        bool own = false;   ///< queueOwnPointer
     };
     std::vector<QueuedEvent> eventQueue_;
     std::vector<QueuedEvent> routing_;  ///< the pass being routed; both keep their capacity
     std::unique_ptr<detail::GamepadState> gamepadState_;
+    /// A pointer event the library makes itself (WorldScreen): it gets the modifiers held when it is
+    /// routed, and says nothing about them.
+    void queueOwnPointer(WindowId window, const PointerEvent& e);
     void pollGamepads();
     struct PadRouter;
     void routePadEvent(WindowId window, const GamepadEvent& e);
@@ -2469,8 +2474,12 @@ private:
     /// too. Cleared by that text, the key's up or another key's down.
     bool swallowText_ = false;
     double wheelSwallowUntil_ = 0;  ///< time() until which a taken wheel turn is swallowed
-    /// The modifiers held by the last key or pointer event, for ScrollEvent::mods.
+    /// The modifiers held by the host's last key or pointer event, without `primary`'s rule: read
+    /// heldModifiers().
     Modifiers heldMods_;
+    /// The modifiers held now, for what the library delivers by itself: ScrollEvent::mods and the
+    /// pointer events that no host sent.
+    Modifiers heldModifiers() const;
     /// Bits of the eight modifier keys (input_capture.cpp): those down by their events, and those
     /// whose down came with the focus (keyboardFocusGained), until their up.
     std::uint8_t modifiersDown_ = 0;

@@ -29,7 +29,8 @@ class Strings;
 /// for Cmd, by the platform. A binding is the key that was pressed, so Ctrl+S saved on a PC is still
 /// Ctrl+S on a Mac, and Cmd+S saved on a Mac is Super+S on a PC.
 struct InputBinding {
-    /// What to press. Key::Unknown, the default, is nothing: it matches no event and saves as "".
+    /// What to press. Key::Unknown, the default, is nothing, whatever mods says: it matches no event,
+    /// saves and shows as "", and a ButtonPrompt or KeyBindingButton shows it as it does nullopt.
     std::variant<Key, MouseButton, WheelDirection> input = Key::Unknown;
     Modifiers mods{};  ///< the modifiers to hold for the press
     /// input's Key is a place (KeyEvent::position), named as on a US keyboard: W is the key above S
@@ -39,8 +40,8 @@ struct InputBinding {
     /// Whether e is the press or the release of this key or mouse button, or the wheel turning this
     /// way. The caller reads from e which it is.
     /// - A press needs every modifier of mods, and minds no other. A release never looks at them, so
-    ///   nothing stays pressed when Shift is let go first. When input is a modifier key itself, its
-    ///   own flag in mods, here or in e, doesn't matter.
+    ///   nothing stays pressed when Shift is let go first. When the key pressed is a modifier itself,
+    ///   its own flag in mods, here or in e, doesn't matter.
     /// - A key's repeats are no press. A mouse's PointerAction::Cancel lets every button go, so it
     ///   matches as a release. Touch and pen match nothing.
     /// - Every ScrollEvent that turns mostly this way matches, however small its delta: one for each
@@ -52,26 +53,31 @@ struct InputBinding {
     /// The text to show: "Ctrl+S", "Right Click", "Wheel Up", on Apple (Context::appleModifiers())
     /// with the symbols of its modifiers, and the names from strings, as Shortcut::text. A place shows
     /// what the user's keyboard prints there: platform's keyLabel, else the name of its keyAt; without
-    /// a platform (Context::platform()), the key of a US keyboard.
+    /// a platform (Context::platform()), the key of a US keyboard. A modifier key shows without its own
+    /// flag in mods (Shift+LeftShift is "LeftShift"). "" when nothing is bound.
     std::string text(bool apple, const Strings& strings, PlatformBackend* platform = nullptr) const;
 
     /// The binding as text for a settings file: "Ctrl+S", "Mouse Secondary", "Wheel Up", and "\@W" for
     /// a place. Always in English, and the same on every platform and keyboard; later versions read
     /// it. The modifiers come first, as Ctrl, Alt, Shift and Super. The keys have the names Shortcut
     /// lists first, so those of the punctuation keys are the characters themselves (Ctrl+;) and the
-    /// keypad's are words (KeypadAdd): a '+' always follows a modifier. "" when nothing is bound.
+    /// keypad's are words (KeypadAdd): a '+' always follows a modifier. A modifier key that is no place
+    /// is saved without its own flag in mods. "" when nothing is bound.
     std::string save() const;
-    /// Reads what save() wrote, ignoring case. nullopt for anything else: an unknown name, a modifier
-    /// given twice, other names of a key that Shortcut reads (Esc, Primary), or a space too many.
+    /// Reads what save() wrote, ignoring case and with the modifiers in any order. nullopt for anything
+    /// else: an unknown name, a modifier given twice, other names of a key that Shortcut reads (Esc,
+    /// Primary), or a space too many.
     static std::optional<InputBinding> parse(std::string_view saved);
 
     /// The binding for what a capture took: by its key or, with physical, by its place where the
-    /// platform told it. A key without a Key (an accented letter) is always bound by its place. nullopt
-    /// when it was cancelled, and for a pad's button, trigger or stick.
+    /// platform told it. A key without a Key (the O with two dots of a German keyboard) is always bound
+    /// by its place. nullopt when it was cancelled, and for a pad's button, trigger or stick.
     static std::optional<InputBinding> from(const CapturedInput& c, bool physical = false);
 
-    /// Equal when they match the same input. Modifiers::primary is not compared, nor is physical for
-    /// the mouse.
+    /// Equal when they match the same input on every keyboard. Modifiers::primary is not compared, nor
+    /// is physical for the mouse, nor a modifier key's own flag in mods: Shift+LeftShift is LeftShift.
+    /// For a modifier key's place that flag counts, as another key may be there (Ctrl and Alt
+    /// swapped). Two bindings of nothing are equal.
     friend bool operator==(const InputBinding& a, const InputBinding& b);
 };
 
@@ -108,6 +114,11 @@ public:
     ///@}
     /// What a capture takes. By default keys, modifier keys alone, combinations, the mouse's buttons
     /// and the wheel, and Escape cancels.
+    /// - A change while it captures applies to the next capture.
+    /// - A pad binds nothing here. `triggers` changes nothing: a trigger is swallowed either way.
+    /// - With `sticks` a stick is swallowed too, and the capture goes on. Without, the default, it moves
+    ///   the focus as usual meanwhile (as with BindingButton), and the capture goes on also when the
+    ///   focus left the button.
     ///@{
     KeyBindingButton& setCaptureOptions(const InputCaptureOptions& o) {
         capture_.options = o;

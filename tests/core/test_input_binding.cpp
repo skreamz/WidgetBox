@@ -16,6 +16,7 @@
 
 #include "recording_access_bridge.hpp"
 #include "test_support.hpp"
+#include "widgetbox/binding_button.hpp"
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/input_binding.hpp"
@@ -25,6 +26,7 @@
 #include "widgetbox/test_driver.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
+#include "widgetbox/world_screen.hpp"
 
 // Never inlined, so gcc -O3 does not devirtualize speculatively (see tests/core/test_hud.cpp).
 #if defined(__GNUC__)
@@ -76,6 +78,16 @@ std::vector<Modifiers> everyModifierSet() {
     return out;
 }
 
+// Whether b is a modifier key, by name, with its own flag.
+bool ownFlag(const InputBinding& b) {
+    const Key* const k = std::get_if<Key>(&b.input);
+    if (!k || b.physical) return false;
+    return ((*k == Key::LeftShift || *k == Key::RightShift) && b.mods.shift) ||
+           ((*k == Key::LeftCtrl || *k == Key::RightCtrl) && b.mods.ctrl) ||
+           ((*k == Key::LeftAlt || *k == Key::RightAlt) && b.mods.alt) ||
+           ((*k == Key::LeftSuper || *k == Key::RightSuper) && b.mods.super);
+}
+
 struct Fixture {
     Layout platform;
     wb::test::RecordingAccessBridge bridge;
@@ -97,6 +109,20 @@ struct Fixture {
     }
 };
 
+// Records the pointer and wheel events it gets, and takes them.
+struct Pointed : wb::Widget {
+    std::vector<wb::Event> seen;
+    Pointed() { setHitTestVisible(true); }
+    WB_TEST_NOINLINE bool handleEvent(const wb::Event& e) override {
+        if (std::holds_alternative<ScrollEvent>(e) || std::holds_alternative<PointerEvent>(e)) seen.push_back(e);
+        return true;
+    }
+    int matches(const InputBinding& b) const {
+        const auto n = std::count_if(seen.begin(), seen.end(), [&](const wb::Event& e) { return b.matches(e); });
+        return static_cast<int>(n);
+    }
+};
+
 struct ButtonFixture : Fixture {
     wb::KeyBindingButton& b = col.add<wb::KeyBindingButton>(InputBinding{Key::W});
     Results got;
@@ -109,6 +135,20 @@ struct ButtonFixture : Fixture {
         b.focus();
         ui.key(Key::Enter);
         REQUIRE(b.capturing());
+    }
+};
+
+// A screen in the world with a widget that fills it.
+struct ScreenFixture : ButtonFixture {
+    wb::WorldScreen screen{ctx, {.size{200, 100}}};
+    Pointed& p = screen.content().add<Pointed>();
+    ScreenFixture() {
+        p.layout().offsets = {0, 0, 200, 100};
+        ctx.update(0);
+    }
+    void aim() {  // as a game does each frame
+        screen.pointerMove(wb::Vec2{0.5f, 0.5f});
+        ctx.update(0);
     }
 };
 
@@ -247,6 +287,175 @@ TEST_CASE("the wheel tells widgets the modifiers held") {
     CHECK_FALSE(p.seen[2].ctrl);
 }
 
+TEST_CASE("a wheel's modifiers stay while a world screen is aimed at") {
+    ScreenFixture f;
+    const InputBinding zoom{WheelDirection::Up, {.ctrl = true}};
+    f.ui.send(down(Key::LeftCtrl));  // platforms differ on whether its own event counts it
+    f.aim();
+    f.screen.scroll({0, 1});
+    f.ctx.update(0);
+    CHECK(f.p.matches(zoom) == 1);
+    f.aim();
+    auto& p = f.col.add<Pointed>();
+    p.layout().preferred = wb::Size{100, 100};
+    f.ctx.update(0);
+    const wb::Rect r = p.bounds();
+    f.aim();
+    f.ui.send(ScrollEvent{r.center(), {0, 1}});
+    CHECK(p.matches(zoom) == 1);
+    f.ui.send(up(Key::LeftCtrl));
+    f.aim();
+    f.screen.scroll({0, 1});
+    f.ctx.update(0);
+    CHECK(f.p.matches(zoom) == 1);  // no more
+    CHECK(f.p.matches(InputBinding{WheelDirection::Up}) == 2);
+}
+
+TEST_CASE("KeyBindingButton: Ctrl and the wheel while a world screen is aimed at") {
+    ScreenFixture f;
+    f.start();
+    f.ui.send(down(Key::LeftCtrl));
+    f.aim();
+    f.ui.send(wheel({0, 1}));
+    REQUIRE(f.got.size() == 1);
+    CHECK(f.got[0] == InputBinding{WheelDirection::Up, {.ctrl = true}});
+}
+
+TEST_CASE("a click through a world screen has the modifiers held") {
+    ScreenFixture f;
+    const InputBinding pick{MouseButton::Primary, {.ctrl = true}};
+    f.aim();
+    f.screen.pointerDown();
+    f.screen.pointerUp();
+    f.ctx.update(0);
+    CHECK(f.p.matches(pick) == 1);  // the release alone
+    f.p.seen.clear();
+    // The modifiers are those at the delivery, also of a key queued after the press before it.
+    f.ctx.queueEvent(f.win.id(), down(Key::LeftCtrl, {.ctrl = true}));
+    f.screen.pointerDown();
+    f.screen.pointerUp();
+    f.ctx.update(0);
+    REQUIRE(f.p.seen.size() == 2);
+    for (const wb::Event& e : f.p.seen) {
+        CHECK(std::get<PointerEvent>(e).mods.ctrl);
+        CHECK(std::get<PointerEvent>(e).mods.primary);
+        CHECK_FALSE(std::get<PointerEvent>(e).mods.shift);
+    }
+    CHECK(f.p.matches(pick) == 2);
+    f.ctx.queueEvent(f.win.id(), up(Key::LeftCtrl));
+    f.screen.pointerDown();
+    f.ctx.update(0);
+    CHECK_FALSE(std::get<PointerEvent>(f.p.seen.back()).mods.ctrl);
+
+    // And a capture takes such a click with them.
+    f.screen.pointerUp();
+    f.ctx.update(0);
+    f.ui.wait(1);
+    f.start();
+    f.ui.send(down(Key::LeftCtrl));
+    f.screen.pointerDown();
+    f.ctx.update(0);
+    REQUIRE(f.got.size() == 1);
+    CHECK(f.got[0] == pick);
+}
+
+TEST_CASE("TestDriver: the wheel with modifiers") {
+    ButtonFixture f;
+    f.start();
+    f.ui.wheel(f.b, {0, 1}, {.ctrl = true});
+    REQUIRE(f.got.size() == 1);
+    CHECK(f.got[0] == InputBinding{WheelDirection::Up, {.ctrl = true}});
+    auto& p = f.col.add<Pointed>();
+    p.layout().preferred = wb::Size{100, 100};
+    f.ctx.update(0);
+    f.ui.wait(1);  // past the turn that was taken
+    f.ui.wheel(p, {0, 1}, {.primary = true});
+    f.ui.wheel(p, {0, 1});
+    std::vector<bool> ctrl;
+    for (const wb::Event& e : p.seen)
+        if (const auto* s = std::get_if<ScrollEvent>(&e)) ctrl.push_back(s->mods.ctrl);
+    CHECK(ctrl == std::vector<bool>{true, false});
+    // Those of a press that is held stay.
+    f.ui.press(p, {.mods = {.shift = true}});
+    f.ui.wheel(p, {0, 1}, {.ctrl = true});
+    f.ui.release();
+    const auto last = std::find_if(p.seen.rbegin(), p.seen.rend(),
+                                   [](const wb::Event& e) { return std::holds_alternative<ScrollEvent>(e); });
+    REQUIRE(last != p.seen.rend());
+    CHECK(std::get<ScrollEvent>(*last).mods.ctrl);
+    CHECK(std::get<ScrollEvent>(*last).mods.shift);
+}
+
+TEST_CASE("InputBinding: a modifier key's own flag is not compared, saved or shown") {
+    const wb::Strings english;
+    const InputBinding plain{Key::LeftShift}, flagged{Key::LeftShift, {.shift = true}};
+    CHECK(plain == flagged);
+    CHECK(flagged.save() == "LeftShift");
+    CHECK(flagged.text(false, english) == plain.text(false, english));
+    CHECK(InputBinding::parse("Shift+LeftShift") == plain);
+    const InputBinding both{Key::LeftShift, {.shift = true, .ctrl = true}};
+    CHECK(both == InputBinding{Key::LeftShift, {.ctrl = true}});
+    CHECK_FALSE(both == plain);
+    CHECK(both.save() == "Ctrl+LeftShift");
+    CHECK_FALSE(InputBinding{Key::S, {.shift = true}} == InputBinding{Key::S});
+    // A place's key depends on the keyboard, so there it counts, and shows where it is another's.
+    const InputBinding place{.input = Key::LeftAlt, .mods = {.alt = true}, .physical = true};
+    CHECK_FALSE(place == InputBinding{.input = Key::LeftAlt, .physical = true});
+    CHECK(place.save() == "Alt+@LeftAlt");
+    CHECK(InputBinding::parse("Alt+@LeftAlt") == place);
+    Layout usual, swapped;
+    swapped.keys = {{Key::LeftAlt, Key::LeftCtrl}, {Key::LeftCtrl, Key::LeftAlt}};
+    CHECK(place.text(false, english) == "LeftAlt");
+    CHECK(place.text(false, english, &usual) == "LeftAlt");
+    CHECK(place.text(false, english, &swapped) == "Alt+LeftCtrl");
+}
+
+TEST_CASE("InputBinding: swapped modifier keys keep a modifier that is held") {
+    // Ctrl and Alt swapped in the layout: Alt is held, and the key at LeftAlt types Ctrl.
+    const KeyEvent press{Key::LeftCtrl, true, false, {.ctrl = true, .alt = true}, Key::LeftAlt};
+    const auto b = InputBinding::from({.input = Key::LeftCtrl, .mods = {.alt = true}, .position = Key::LeftAlt}, true);
+    REQUIRE(b);
+    CHECK(b->save() == "Alt+@LeftAlt");
+    CHECK(b->matches(press));
+    CHECK_FALSE(b->matches(KeyEvent{Key::LeftCtrl, true, false, {.ctrl = true}, Key::LeftAlt}));
+    // The pressed key's own flag doesn't matter.
+    const InputBinding own{.input = Key::LeftAlt, .mods = {.ctrl = true}, .physical = true};
+    CHECK(own.matches(KeyEvent{Key::LeftCtrl, true, false, {}, Key::LeftAlt}));
+}
+
+TEST_CASE("InputBinding: nothing bound shows nothing") {
+    const wb::Strings english;
+    Layout none;
+    none.keys[Key::W] = Key::Unknown;
+    for (const InputBinding& b :
+         {InputBinding{}, InputBinding{Key::Unknown, {.ctrl = true}}, InputBinding{.physical = true}}) {
+        CHECK(b.text(false, english).empty());
+        CHECK(b.text(true, english, &none).empty());
+        CHECK(b.save().empty());
+        CHECK(b == InputBinding{});
+    }
+    CHECK_FALSE(InputBinding{} == InputBinding{Key::W});
+
+    Fixture f;
+    auto& p = f.col.add<wb::ButtonPrompt>(InputBinding{}, "Lean");
+    auto& bare = f.col.add<wb::ButtonPrompt>(InputBinding{});
+    auto& b = f.col.add<wb::KeyBindingButton>(InputBinding{});
+    auto& empty = f.col.add<wb::KeyBindingButton>();
+    f.ctx.update(0);
+    CHECK(p.measure({400, 300}) == wb::Size{0, 0});  // its label included, as for nullopt
+    CHECK(bare.accessibleName().empty());
+    CHECK(b.prompt().bounds().w == 0);
+    CHECK(b.bounds().w == empty.bounds().w);
+    CHECK(f.spoken(b) == f.spoken(empty));
+    f.ctx.paintWindow(f.win);
+    // A known place whose key the platform can't name is bound, and shows.
+    f.platform.keys[Key::W] = Key::Unknown;
+    b.setBinding(InputBinding{.input = Key::W, .physical = true});
+    f.ctx.update(0);
+    CHECK(b.prompt().bounds().w > 0);
+    CHECK(f.spoken(b) == "Unknown");
+}
+
 TEST_CASE("InputBinding: save and parse") {
     std::vector<InputBinding> inputs;
     for (int k = static_cast<int>(Key::Unknown) + 1; k <= static_cast<int>(Key::F24); ++k) {
@@ -262,7 +471,7 @@ TEST_CASE("InputBinding: save and parse") {
             const std::string saved = b.save();
             CAPTURE(saved);
             REQUIRE_FALSE(saved.empty());
-            CHECK(texts.insert(saved).second);  // no two alike
+            CHECK(texts.insert(saved).second != ownFlag(b));  // no two alike, but for a modifier's own flag
             CHECK(InputBinding::parse(saved) == b);
             CHECK_FALSE(InputBinding::parse(saved + " "));
             CHECK_FALSE(InputBinding::parse(saved + "+"));
@@ -451,7 +660,7 @@ TEST_CASE("a prompt's theme icon is the printed key's, for a key alone") {
     wb::NineSlice icon;
     icon.texture = wb::TextureId{77};
     icon.textureSize = {32, 32};
-    for (const Key k : {Key::Z, Key::Num2}) theme->setPromptIcon(k, icon);
+    for (const Key k : {Key::Z, Key::Num2, Key::LeftShift}) theme->setPromptIcon(k, icon);
     f.ctx.setTheme(theme);
     f.platform.keys[Key::W] = Key::Z;
     f.platform.labels = {{Key::W, "Z"}, {Key::Num2, "\u00C9"}};
@@ -469,6 +678,8 @@ TEST_CASE("a prompt's theme icon is the printed key's, for a key alone") {
     CHECK(icons() == 1);
     p.setBinding(InputBinding{Key::Z, {.ctrl = true}});
     CHECK(icons() == 0);  // the icon would hide Ctrl
+    p.setBinding(InputBinding{Key::LeftShift, {.shift = true}});
+    CHECK(icons() == 1);  // its own flag hides nothing
     p.setBinding(InputBinding{.input = Key::Num2, .physical = true});
     CHECK(icons() == 0);  // no 2 is printed there
     p.setBinding(InputBinding{MouseButton::Primary});
@@ -627,6 +838,48 @@ TEST_CASE("KeyBindingButton: a pad's Back that does not cancel is ignored too") 
     f.ui.padAxis(wb::GamepadAxis::RightTrigger, 1);
     CHECK(f.got.empty());
     CHECK(f.b.capturing());
+}
+
+// Both remapping buttons.
+TEST_CASE("a stick moves the focus away during a capture, which goes on") {
+    Fixture f;
+    auto& keys = f.col.add<wb::KeyBindingButton>(InputBinding{Key::W});
+    auto& pad = f.col.add<wb::BindingButton>(wb::GamepadButton::A);
+    f.col.add<wb::Button>("Next");
+    f.ctx.update(0);
+    for (wb::Button* b : {static_cast<wb::Button*>(&keys), static_cast<wb::Button*>(&pad)}) {
+        b->focus();
+        f.ui.key(Key::Enter);
+        REQUIRE(f.ctx.capturingInput());
+        f.ui.padAxis(wb::GamepadAxis::LeftY, 1);
+        CHECK_FALSE(b->hasFocus());
+        CHECK(f.ctx.capturingInput());
+        f.ui.padAxis(wb::GamepadAxis::LeftY, 0);
+        f.ctx.cancelInputCapture();
+    }
+    // Taken or swallowed, it moves nothing, and binds no key.
+    Results got;
+    auto c = keys.captured.connect([&](const std::optional<InputBinding>& r) { got.push_back(r); });
+    wb::InputCaptureOptions o = keys.captureOptions();
+    o.sticks = true;
+    o.triggers = false;
+    keys.focus();
+    f.ui.key(Key::Enter);
+    keys.setCaptureOptions(o);  // for the next one
+    f.ui.padAxis(wb::GamepadAxis::LeftY, 1);
+    CHECK_FALSE(keys.hasFocus());
+    f.ui.padAxis(wb::GamepadAxis::LeftY, 0);
+    f.ctx.cancelInputCapture();
+    REQUIRE(got.size() == 1);
+    keys.focus();
+    f.ui.key(Key::Enter);
+    f.ui.padAxis(wb::GamepadAxis::LeftY, 1);
+    f.ui.padAxis(wb::GamepadAxis::LeftY, 0);
+    f.ui.padAxis(wb::GamepadAxis::RightTrigger, 1);
+    f.ui.padAxis(wb::GamepadAxis::RightTrigger, 0);
+    CHECK(keys.hasFocus());
+    CHECK(keys.capturing());
+    CHECK(got.size() == 1);
 }
 
 TEST_CASE("KeyBindingButton: right to left") {

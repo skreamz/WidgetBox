@@ -19,13 +19,16 @@ namespace wb {
 namespace {
 constexpr float kIconHeightEm = 1.5f;
 
-// The key whose icon says all that b is; Unknown when none does: for the mouse, with modifiers, and
-// for a place where a character without a Key is printed.
+// The key whose icon says all that b is; Unknown when none does: for the mouse, with modifiers but a
+// modifier key's own, and for a place where a character without a Key is printed.
 Key iconKey(const InputBinding& b, PlatformBackend* platform) {
     const Key* const key = std::get_if<Key>(&b.input);
-    if (!key || b.mods.shift || b.mods.ctrl || b.mods.alt || b.mods.super) return Key::Unknown;
-    if (!b.physical || !platform) return *key;
-    const Key printed = platform->keyAt(*key);
+    if (!key) return Key::Unknown;
+    const Key printed = b.physical && platform ? platform->keyAt(*key) : *key;
+    Modifiers held = b.mods;
+    detail::setOwnFlag(held, printed, false);
+    if (held.shift || held.ctrl || held.alt || held.super) return Key::Unknown;
+    if (!b.physical || !platform) return printed;
     const std::string label = platform->keyLabel(*key);
     return label.empty() || label == detail::keyName(printed) ? printed : Key::Unknown;
 }
@@ -156,6 +159,7 @@ ButtonPrompt::Shown ButtonPrompt::resolve() const {
         refreshKeyText();
         Shown s;
         s.family = InputFamily::KeyboardMouse;
+        if (keyText_.empty()) return s;  // nothing is bound
         s.icon = iconKey_ == Key::Unknown ? nullptr : theme().promptIcon(iconKey_);
         s.kind = s.icon ? Shown::Kind::ThemeIcon : Shown::Kind::Keycap;
         return s;
