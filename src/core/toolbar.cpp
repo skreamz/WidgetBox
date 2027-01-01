@@ -12,6 +12,7 @@
 #include <variant>
 #include <vector>
 
+#include "command_window.hpp"
 #include "icon_paint.hpp"
 #include "layout_detail.hpp"
 #include "mirror.hpp"
@@ -146,6 +147,7 @@ void ToolButton::activate() {
     if (Context* ctx = context()) guard.emplace(*ctx);
     // The updater may remove the command (or this button): keep it alive through trigger().
     const std::shared_ptr<Command> keep = c->shared_from_this();
+    const detail::CommandWindowScope from(context(), window());
     c->update();
     if (command_ != c) return;  // removed by the updater
     c->trigger();

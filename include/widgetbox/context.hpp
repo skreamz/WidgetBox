@@ -51,6 +51,7 @@ class ScrollArea;
 class WorldScreen;
 namespace detail {
 class BindingCapture;
+class CommandWindowScope;
 struct DragEndHook;
 struct PlatformChangeHook;
 struct WindowGoingHook;
@@ -356,6 +357,7 @@ public:
     /// copy.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Copy)); });
     /// copy.onTriggered([&win] { win.performEdit(wb::EditAction::Copy); });
     /// @endcode
+    /// An app with several windows asks Context::commandWindow() in place of `win`.
     /// - **Who gets it.** The search starts at the focused widget, and while a menu, a menu bar or another
     ///   popup of this window has the focus it goes on from the widget the focus returns to when that
     ///   closes. So it is the same widget while the Edit menu opens, while it is open and when its command
@@ -1868,6 +1870,21 @@ public:
     /// The commands and key bindings shortcut routing matches (see CommandRegistry). It outlives
     /// every window, so destroyed handlers may still use it.
     CommandRegistry& commands() { return commands_; }
+    /// The window that a command is used from, for its updater and its handler. An app with several
+    /// windows has each command once, and its Copy is for the text of the window it was asked in:
+    /// @code
+    /// copy.onTriggered([&ctx] {
+    ///     if (wb::Window* w = ctx.commandWindow()) w->performEdit(wb::EditAction::Copy);
+    /// });
+    /// @endcode
+    /// - Set while Command::update and Command::trigger run for a shortcut, a pad's button, a menu, a
+    ///   context menu, a menu bar or a toolbar (also when an open menu asks its commands again), and
+    ///   while a handler of CommandRegistry::bindKey and bindButton or an action of Menu::addAction
+    ///   does: the window of the key, of the menu or of the toolbar.
+    /// - Null at every other time: in code that calls trigger() or update() itself, from a timer or a
+    ///   plain button. A command triggered by the handler of another has that one's window.
+    /// - A handler may destroy the window: it goes when the handlers have returned.
+    Window* commandWindow() const { return commandWindow_; }
 
     /// Paints the tree depth-first into the window's own DrawList (cleared first). The reference
     /// stays valid until the next paintWindow of that window or its destruction. Does not lay out.
@@ -2225,6 +2242,7 @@ private:
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
     friend struct detail::UpdateHook;         // wb::App announces the time of the coming update
     friend class detail::BindingCapture;  // captureFor
+    friend class detail::CommandWindowScope;  // commandWindow_
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue and comingTime
@@ -2406,6 +2424,7 @@ private:
 
     /// Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
+    Window* commandWindow_ = nullptr;  ///< see commandWindow(); set by detail::CommandWindowScope
     /// Before windows_ too: ~Widget tells it (Context::forget).
     Animator animator_{*this};
     /// The touch controls (touch_controls.hpp) held down or owing a release, in press order; and

@@ -34,7 +34,9 @@ struct InputBinding {
     std::variant<Key, MouseButton, WheelDirection> input = Key::Unknown;
     Modifiers mods{};  ///< the modifiers to hold for the press
     /// input's Key is a place (KeyEvent::position), named as on a US keyboard: W is the key above S
-    /// on every keyboard. It says nothing for the mouse.
+    /// on every keyboard. It says nothing for the mouse. A host may not tell the place of a key
+    /// (KeyEvent::position is Unknown): then its KeyEvent::key is taken for the place, as it would be
+    /// on a US keyboard.
     bool physical = false;
 
     /// Whether e is the press or the release of this key or mouse button, or the wheel turning this
@@ -69,9 +71,10 @@ struct InputBinding {
     /// Primary), or a space too many.
     static std::optional<InputBinding> parse(std::string_view saved);
 
-    /// The binding for what a capture took: by its key or, with physical, by its place where the
-    /// platform told it. A key without a Key (the O with two dots of a German keyboard) is always bound
-    /// by its place. nullopt when it was cancelled, and for a pad's button, trigger or stick.
+    /// The binding for what a capture took: by its key or, with physical, by its place (its key, where
+    /// the host told no place). A key without a Key (the O with two dots of a German keyboard) is
+    /// always bound by its place. nullopt when it was cancelled, and for a pad's button, trigger or
+    /// stick.
     static std::optional<InputBinding> from(const CapturedInput& c, bool physical = false);
 
     /// Equal when they match the same input on every keyboard. Modifiers::primary is not compared, nor
@@ -90,7 +93,8 @@ struct InputBinding {
 /// an InputBinding as a ButtonPrompt (its child) and captures a new one when activated. typeName
 /// "KeyBindingButton", Role::Button.
 ///
-/// - The prompt shows binding() in every input family, and nothing without one.
+/// - The prompt shows binding() in every input family. Without one the button reads "Not set"
+///   (binding.none).
 /// - Activation (a click, Enter, Space, gamepad A) starts Context::captureNextInput with
 ///   captureOptions(); while capturing the prompt hides and the text reads capturingText(). The click
 ///   that started it is not taken. Activating it again while it captures does nothing.
@@ -99,10 +103,15 @@ struct InputBinding {
 /// - The other buttons of a pad and its triggers are swallowed meanwhile, and the capture goes on.
 /// - Destroying it (removing it, destroying its window) while it captures cancels the capture
 ///   silently: `captured` is not emitted.
-/// - Its accessible name is label(), else the binding's text, or capturingText() while it captures.
+/// - What it says: the binding, "Not set" without one, and capturingText() while it captures, which
+///   is also announced as a capture starts. That is its accessible name, unless the app named it
+///   (setLabel, setAccessibleName, setLabeledBy): then it is its description, and the tooltip, the
+///   invalid reason or the app's own description (setAccessibleDescription) follows: "W. Hold to run".
+/// - Button::setText puts a text of the app's beside the prompt, and in place of "Not set". It makes
+///   room for capturingText() during a capture and is back before `captured` is emitted.
 class KeyBindingButton : public Button {
 public:
-    /// Shows binding (nothing for nullopt).
+    /// Shows binding ("Not set" for nullopt).
     explicit KeyBindingButton(std::optional<InputBinding> binding = std::nullopt);
     ~KeyBindingButton() override;
 
@@ -149,14 +158,22 @@ public:
     /// Each capture's result; nullopt when it was cancelled or timed out.
     Signal<std::optional<InputBinding>> captured;
 
+    void arrange(Rect r) override;
     std::string_view typeName() const override { return "KeyBindingButton"; }
 
 protected:
     void activate() override;
     void describeAccessibility(AccessInfo& out) const override;
     void stringsChanged() override;
+    void afterLayout() override;
 
 private:
+    /// @cond WB_INTERNAL
+    void internalDescribeInvalid(std::string& out, const std::string& reason) const override;
+    void internalDescribeApp(std::string& out, const std::string& app) const override;
+    /// @endcond
+    bool unbound() const;
+
     ButtonPrompt* prompt_ = nullptr;
     std::optional<InputBinding> binding_;
     detail::BindingCapture capture_;

@@ -178,6 +178,8 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "Read by a screen reader for a controller's direction pad."},
     {StringId::BindingCapturing, "binding.capturing", "Press a button\u2026", "", "",
      "A button that waits for a controller's button, on a page for changing controls."},
+    {StringId::BindingNone, "binding.none", "Not set", "", "",
+     "A button for a control that has no key or controller button, on a page for changing controls."},
     {StringId::ToolbarMore, "toolbar.more", "More", "", "",
      "Tooltip and spoken name of the button for the toolbar's items that have no room."},
     {StringId::ToolbarTip, "toolbar.tip", "{name} ({shortcut})", "", "name shortcut",

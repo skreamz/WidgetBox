@@ -107,6 +107,11 @@ struct Fixture {
         const wb::AccessNode* n = ctx.accessibilityTree()->node({w.serial(), 0});
         return n ? n->info.name : std::string("(none)");
     }
+    std::string described(const wb::Widget& w) {
+        ctx.update(0);
+        const wb::AccessNode* n = ctx.accessibilityTree()->node({w.serial(), 0});
+        return n ? n->info.description : std::string("(none)");
+    }
 };
 
 // Records the pointer and wheel events it gets, and takes them.
@@ -219,10 +224,36 @@ TEST_CASE("InputBinding: a place is matched by the position alone") {
     CHECK(w.matches(KeyEvent{Key::Z, true, false, {}, Key::W}));  // a French keyboard
     CHECK(w.matches(KeyEvent{Key::Unknown, false, false, {}, Key::W}));
     CHECK_FALSE(w.matches(KeyEvent{Key::W, true, false, {}, Key::Z}));
-    CHECK_FALSE(w.matches(KeyEvent{Key::W, true}));  // the platform does not say
     // Nothing bound matches nothing.
     CHECK_FALSE(InputBinding{}.matches(KeyEvent{Key::Unknown, true}));
     CHECK_FALSE(InputBinding{.physical = true}.matches(KeyEvent{Key::W, true}));
+}
+
+TEST_CASE("InputBinding: a place is compared with the key when the host gives no position") {
+    const InputBinding w{.input = Key::W, .physical = true};
+    CHECK(w.matches(KeyEvent{Key::W, true}));
+    CHECK(w.matches(KeyEvent{Key::W, false}));
+    CHECK_FALSE(w.matches(KeyEvent{Key::Z, true}));
+    CHECK_FALSE(w.matches(KeyEvent{Key::Unknown, true}));
+    CHECK_FALSE(w.matches(KeyEvent{Key::W, true, true}));
+    const InputBinding ctrlW{.input = Key::W, .mods = {.ctrl = true}, .physical = true};
+    CHECK_FALSE(ctrlW.matches(KeyEvent{Key::W, true}));
+    CHECK(ctrlW.matches(KeyEvent{Key::W, true, false, {.ctrl = true}}));
+    const InputBinding shift{.input = Key::LeftShift, .physical = true};
+    CHECK(shift.matches(KeyEvent{Key::LeftShift, true, false, {.shift = true}}));
+    // A position that is told still decides alone.
+    CHECK_FALSE(w.matches(KeyEvent{Key::W, true, false, {}, Key::Z}));
+    CHECK_FALSE(InputBinding{.physical = true}.matches(KeyEvent{Key::Unknown, true}));
+
+    // A capture on such a host gives the binding that the game has as its default.
+    const auto got = InputBinding::from({.input = Key::W}, true);
+    REQUIRE(got);
+    CHECK(got->physical);
+    CHECK(*got == w);
+    CHECK(got->save() == "@W");
+    CHECK(InputBinding::parse(got->save()) == w);
+    const auto side = InputBinding::from({.input = Key::LeftCtrl, .mods = {.shift = true}}, true);
+    CHECK(side == InputBinding{.input = Key::LeftCtrl, .mods = {.shift = true}, .physical = true});
 }
 
 TEST_CASE("InputBinding: mouse buttons") {
@@ -560,8 +591,9 @@ TEST_CASE("InputBinding: from a captured input") {
     const CapturedInput accent{.input = Key::Unknown, .position = Key::Num2};
     for (const bool physical : {false, true})
         CHECK(InputBinding::from(accent, physical) == InputBinding{.input = Key::Num2, .physical = true});
-    // No place: the key.
-    CHECK(InputBinding::from({.input = Key::Z}, true) == InputBinding{Key::Z});
+    // No place: the key, as the place.
+    CHECK(InputBinding::from({.input = Key::Z}, true) == InputBinding{.input = Key::Z, .physical = true});
+    CHECK(InputBinding::from({.input = Key::Z}) == InputBinding{Key::Z});
     const auto side = InputBinding::from({.input = MouseButton::Back, .mods = {.shift = true}}, true);
     REQUIRE(side);
     CHECK(*side == InputBinding{MouseButton::Back, {.shift = true}});
@@ -993,6 +1025,198 @@ TEST_CASE("KeyBindingButton: its accessible name") {
     f.b.setLabel("Fire");
     f.ctx.update(0);
     CHECK(f.spoken(f.b) == "Fire");
+}
+
+TEST_CASE("KeyBindingButton: without a binding it says that none is set") {
+    ButtonFixture f;
+    const float bound = f.b.measure({400, 300}).w;
+    f.b.setBinding(std::nullopt);
+    f.ctx.update(0);
+    CHECK(f.b.text() == "Not set");
+    CHECK(f.b.measure({400, 300}).w > bound);  // and shows it
+    CHECK(f.spoken(f.b) == "Not set");
+    CHECK(f.described(f.b).empty());
+    f.ctx.setStrings(marked());
+    f.ctx.update(0);
+    CHECK(f.b.text() == "<Not set>");
+    CHECK(f.spoken(f.b) == "<Not set>");
+    f.b.setBinding(InputBinding{});  // no key: nothing bound
+    CHECK(f.b.text() == "<Not set>");
+    f.b.setBinding(InputBinding{Key::S});
+    f.ctx.update(0);
+    CHECK(f.b.text().empty());
+    CHECK(f.spoken(f.b) == "S");
+    // Made without one, before it is in a window with other texts.
+    auto& late = f.col.add<wb::KeyBindingButton>();
+    f.ctx.update(0);
+    CHECK(late.text() == "<Not set>");
+    f.ctx.update(0);
+    CHECK(f.spoken(late) == "<Not set>");
+    // A capture ends with it again.
+    late.focus();
+    f.ui.key(Key::Enter);
+    REQUIRE(late.capturing());
+    CHECK(late.text() == "<Press a key or button\u2026>");
+    f.ui.key(Key::Escape);
+    CHECK(late.text() == "<Not set>");
+}
+
+TEST_CASE("KeyBindingButton: an app's text comes back after every end of a capture") {
+    ButtonFixture f;
+    f.b.setBinding(std::nullopt);
+    f.b.setText("Choose");
+    CHECK(f.b.text() == "Choose");
+    f.start();
+    CHECK(f.b.text() == "Press a key or button\u2026");
+    f.ui.key(Key::Escape);
+    CHECK(f.b.text() == "Choose");
+    f.start();
+    f.ui.key(Key::S);
+    CHECK(f.b.text() == "Choose");
+    f.b.setBinding(f.got.back());
+    CHECK(f.b.text() == "Choose");
+    f.b.setCaptureOptions({.keys = true, .timeoutSeconds = 1});
+    f.start();
+    f.ui.wait(2);
+    REQUIRE_FALSE(f.b.capturing());
+    CHECK(f.b.text() == "Choose");
+    f.start();
+    f.ctx.cancelInputCapture();
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.b.capturing());
+    CHECK(f.b.text() == "Choose");
+    // One set while it captures is there at the end too.
+    f.start();
+    f.b.setText("Other");
+    f.ui.key(Key::S);
+    REQUIRE_FALSE(f.b.capturing());
+    CHECK(f.b.text() == "Other");
+    // In a handler of the capture as well.
+    auto c = f.b.captured.connect([&](const std::optional<InputBinding>&) { f.b.setText("New"); });
+    f.start();
+    f.ui.key(Key::S);
+    CHECK(f.b.text() == "New");
+}
+
+TEST_CASE("KeyBindingButton: named by the app, its description says the binding") {
+    ButtonFixture f;
+    wb::Label& label = f.col.add<wb::Label>("Forward");
+    SUBCASE("setAccessibleName") { f.b.setAccessibleName("Forward"); }
+    SUBCASE("setLabel") { f.b.setLabel("Forward"); }
+    SUBCASE("setLabeledBy") { f.b.setLabeledBy(&label); }
+    f.ctx.update(0);
+    CHECK(f.spoken(f.b) == "Forward");
+    CHECK(f.described(f.b) == "W");
+    f.b.setBinding(InputBinding{Key::S, {.ctrl = true}});
+    CHECK(f.described(f.b) == "Ctrl+S");
+    f.start();
+    CHECK(f.described(f.b) == "Press a key or button\u2026");
+    CHECK(f.spoken(f.b) == "Forward");
+    f.b.setCapturingText("Press it");
+    CHECK(f.described(f.b) == "Press it");
+    f.ui.key(Key::Escape);
+    CHECK(f.described(f.b) == "Ctrl+S");
+    f.b.setBinding(std::nullopt);
+    CHECK(f.described(f.b) == "Not set");
+    f.b.setText("Choose");  // what it shows then
+    CHECK(f.described(f.b) == "Choose");
+}
+
+TEST_CASE("KeyBindingButton: the app's description follows the binding") {
+    ButtonFixture f;
+    f.b.setAccessibleDescription("Hold to run");
+    CHECK(f.described(f.b) == "Hold to run");  // its name is the binding
+    CHECK(f.spoken(f.b) == "W");
+    f.b.setAccessibleName("Forward");
+    CHECK(f.described(f.b) == "W. Hold to run");
+    f.start();
+    CHECK(f.described(f.b) == "Press a key or button\u2026 Hold to run");
+    f.ui.key(Key::Escape);
+    f.b.setBinding(std::nullopt);
+    CHECK(f.described(f.b) == "Not set. Hold to run");
+    f.b.setBinding(InputBinding{Key::S});
+    // A copy of the binding isn't said twice.
+    f.b.setAccessibleDescription("S");
+    CHECK(f.described(f.b) == "S");
+    f.b.setAccessibleDescription({});
+    f.b.setTooltip(std::string("Runs"));
+    CHECK(f.described(f.b) == "S. Runs");
+    f.b.setInvalidReason("Jump has it");
+    CHECK(f.described(f.b) == "S. Jump has it");
+    f.b.setAccessibleDescription("Hold to run");
+    CHECK(f.described(f.b) == "S. Hold to run");
+}
+
+TEST_CASE("KeyBindingButton: nothing is said twice when the app didn't name it") {
+    ButtonFixture f;
+    CHECK(f.spoken(f.b) == "W");
+    CHECK(f.described(f.b).empty());
+    f.start();
+    CHECK(f.described(f.b).empty());
+    f.ui.key(Key::Escape);
+    f.b.setBinding(std::nullopt);
+    CHECK(f.described(f.b).empty());
+    // A label without a name names nothing.
+    wb::Label& empty = f.col.add<wb::Label>("");
+    f.b.setLabeledBy(&empty);
+    f.b.setBinding(InputBinding{Key::S});
+    CHECK(f.described(f.b).empty());
+    CHECK(f.spoken(f.b) == "S");
+}
+
+TEST_CASE("KeyBindingButton: the start of a capture is announced once") {
+    ButtonFixture f;
+    f.b.setAccessibleName("Forward");
+    f.ctx.update(0);
+    f.bridge.clear();
+    f.start();
+    f.ctx.update(0);
+    using Kind = wb::AccessEvent::Kind;
+    REQUIRE(f.bridge.count(Kind::Announcement) == 1);
+    CHECK(f.bridge.last(Kind::Announcement)->text == "Press a key or button\u2026");
+    f.ui.key(Key::Escape);
+    f.ctx.update(0);
+    CHECK(f.bridge.count(Kind::Announcement) == 1);
+    f.b.setCapturingText("Press it");
+    f.start();
+    f.ctx.update(0);
+    CHECK(f.bridge.count(Kind::Announcement) == 2);
+    CHECK(f.bridge.last(Kind::Announcement)->text == "Press it");
+}
+
+TEST_CASE("BindingButton: what it says named by the app, unbound and capturing") {
+    Fixture f;
+    auto& b = f.col.add<wb::BindingButton>(wb::GamepadButton::A);
+    f.ctx.update(0);
+    const std::string a = b.prompt().accessibleName();
+    REQUIRE_FALSE(a.empty());
+    CHECK(f.spoken(b) == a);
+    CHECK(f.described(b).empty());
+    b.setLabel("Jump");
+    CHECK(f.described(b) == a);
+    CHECK(f.spoken(b) == "Jump");
+    b.setAccessibleDescription("Hold to fly");
+    CHECK(f.described(b) == a + ". Hold to fly");
+    b.setBinding(std::nullopt);
+    CHECK(b.text() == "Not set");
+    CHECK(f.described(b) == "Not set. Hold to fly");
+    b.setAccessibleDescription({});
+    f.ctx.setStrings(marked());
+    f.ctx.update(0);
+    CHECK(f.described(b) == "<Not set>");
+    f.bridge.clear();
+    b.focus();
+    f.ui.key(Key::Enter);
+    REQUIRE(b.capturing());
+    CHECK(f.described(b) == "<Press a button\u2026>");
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::Announcement) == 1);
+    f.ui.key(Key::Escape);
+    REQUIRE_FALSE(b.capturing());
+    CHECK(b.text() == "<Not set>");
+    b.setText("Choose");
+    f.ui.key(Key::Enter);
+    f.ui.key(Key::Escape);
+    CHECK(b.text() == "Choose");
 }
 
 TEST_CASE("TestDriver: a key has the place of a US keyboard") {

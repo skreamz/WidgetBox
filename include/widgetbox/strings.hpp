@@ -116,6 +116,7 @@ enum class StringId : std::uint16_t {
     PromptDpadLeft,           ///< `prompt.dpad_left`
     PromptDpadRight,          ///< `prompt.dpad_right`
     BindingCapturing,         ///< `binding.capturing`
+    BindingNone,              ///< `binding.none`
     ToolbarMore,              ///< `toolbar.more`
     ToolbarTip,               ///< `toolbar.tip`
     DialogOk,                  ///< `dialog.ok`

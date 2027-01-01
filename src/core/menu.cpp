@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "command_window.hpp"
 #include "icon_paint.hpp"
 #include "menu_detail.hpp"
 #include "mirror.hpp"
@@ -390,6 +391,7 @@ void Menu::updateCommands() {
     for (const auto& c : list_->children())
         if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_ && !removalPendingFor(*it))
             cmds.push_back(it->command_->weak_from_this());
+    const detail::CommandWindowScope from(context(), window());
     for (const auto& w : cmds)
         if (auto c = w.lock()) c->update();
 }
@@ -653,9 +655,11 @@ void Menu::activateItem(MenuItem& it, bool fromKeyboard) {
     const bool isCommand = it.command_ != nullptr;
     std::weak_ptr<Command> cmd = isCommand ? it.command_->weak_from_this() : std::weak_ptr<Command>{};
     std::function<void()> fn = it.action_;
+    Window* const win = window();
     // Activate, then the chain's Close (the item stays alive under the guard).
     if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, &it);
     chainRoot()->close();
+    const detail::CommandWindowScope from(win ? &win->context() : nullptr, win);
     if (isCommand) {
         // Asked again, as for a shortcut: the item may show what was true before the menu opened.
         if (auto c = cmd.lock()) {

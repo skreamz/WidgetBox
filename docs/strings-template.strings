@@ -272,6 +272,9 @@
 # A button that waits for a controller's button, on a page for changing controls.
 #binding.capturing = "Press a button…"
 
+# A button for a control that has no key or controller button, on a page for changing controls.
+#binding.none = "Not set"
+
 # Tooltip and spoken name of the button for the toolbar's items that have no room.
 #toolbar.more = "More"
 

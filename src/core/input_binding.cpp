@@ -72,12 +72,17 @@ Modifiers withoutOwnFlag(const InputBinding& b) {
     return m;
 }
 
+// The key of an event or a capture, or its place. A host that tells no place has the key stand for it.
+Key placeOr(Key position, Key key, bool physical) {
+    return physical && position != Key::Unknown ? position : key;
+}
+
 }  // namespace
 
 bool InputBinding::matches(const Event& e) const {
     if (const Key* key = std::get_if<Key>(&input)) {
         const auto* k = std::get_if<KeyEvent>(&e);
-        if (!k || *key == Key::Unknown || (physical ? k->position : k->key) != *key) return false;
+        if (!k || *key == Key::Unknown || placeOr(k->position, k->key, physical) != *key) return false;
         if (!k->down) return true;
         Modifiers need = mods;
         detail::setOwnFlag(need, k->key, false);  // the key pressed, not the place's name
@@ -154,8 +159,8 @@ std::optional<InputBinding> InputBinding::from(const CapturedInput& c, bool phys
     b.mods = c.mods;
     b.mods.primary = false;
     if (const Key* key = std::get_if<Key>(&c.input)) {
-        b.physical = c.position != Key::Unknown && (physical || *key == Key::Unknown);
-        const Key bound = b.physical ? c.position : *key;
+        b.physical = physical || *key == Key::Unknown;
+        const Key bound = placeOr(c.position, *key, b.physical);
         if (bound == Key::Unknown) return std::nullopt;
         b.input = bound;
     } else if (const auto* m = std::get_if<MouseButton>(&c.input)) {
@@ -186,13 +191,17 @@ KeyBindingButton::KeyBindingButton(std::optional<InputBinding> binding)
                         .escapeCancels = true};
     prompt_ = &add<ButtonPrompt>(binding.value_or(InputBinding{}));
     if (!binding) prompt_->setBinding(std::nullopt);
+    capture_.setUnbound(unbound());
 }
 
 KeyBindingButton::~KeyBindingButton() = default;
 
+bool KeyBindingButton::unbound() const { return !binding_ || nothing(*binding_); }
+
 KeyBindingButton& KeyBindingButton::setBinding(std::optional<InputBinding> b) {
     binding_ = b;
     prompt_->setBinding(b);
+    capture_.setUnbound(unbound());
     return *this;
 }
 
@@ -209,9 +218,30 @@ void KeyBindingButton::activate() {
 
 void KeyBindingButton::describeAccessibility(AccessInfo& out) const {
     Button::describeAccessibility(out);
-    capture_.describeAccessibility(out, *prompt_);
+    capture_.describeAccessibility(out, *prompt_, hasAccessibleNameOverride());
 }
 
-void KeyBindingButton::stringsChanged() { capture_.stringsChanged(); }
+void KeyBindingButton::internalDescribeInvalid(std::string& out, const std::string& reason) const {
+    capture_.describeWith(out, reason, *prompt_, hasAccessibleNameOverride());
+}
+
+void KeyBindingButton::internalDescribeApp(std::string& out, const std::string& app) const {
+    capture_.describeWith(out, app, *prompt_, hasAccessibleNameOverride());
+}
+
+void KeyBindingButton::stringsChanged() {
+    Button::stringsChanged();
+    capture_.stringsChanged();
+}
+
+void KeyBindingButton::arrange(Rect r) {
+    Button::arrange(r);
+    if (capture_.outdated()) requestAfterLayout();
+}
+
+void KeyBindingButton::afterLayout() {
+    Button::afterLayout();
+    capture_.afterLayout();
+}
 
 }  // namespace wb

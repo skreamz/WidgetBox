@@ -428,6 +428,9 @@ MARKED_CASE(binding, "a button that captures a binding") {
     s.key(Key::Enter);
     REQUIRE(b.capturing());
     s.check("capturing");
+    s.key(Key::Escape);
+    b.setBinding(std::nullopt);
+    s.check("no binding");
 }
 
 MARKED_CASE(keyBinding, "buttons that capture a key or the mouse") {
@@ -444,6 +447,10 @@ MARKED_CASE(keyBinding, "buttons that capture a key or the mouse") {
     s.key(Key::Enter);
     REQUIRE(b.capturing());
     s.check("capturing");
+    s.key(Key::Escape);
+    b.setBinding(std::nullopt);
+    b.setLabel(app("Run"));  // named by the app: said as its description
+    s.check("no binding");
 }
 
 MARKED_CASE(dialogs, "questions and messages") {

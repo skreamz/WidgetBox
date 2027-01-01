@@ -14,6 +14,7 @@ BindingButton::BindingButton(std::optional<GamepadButton> binding)
     prompt_ = &add<ButtonPrompt>(binding.value_or(GamepadButton::A));
     if (!binding) prompt_->setButton(std::nullopt);
     prompt_->setFamily(InputFamily::Gamepad);  // a pad glyph until a Context says which
+    capture_.setUnbound(!binding);
 }
 
 // Its capture, owned by it, goes silently with it (Context::forget).
@@ -23,6 +24,7 @@ BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
     if (binding_ == b) return *this;
     binding_ = b;
     prompt_->setButton(b);
+    capture_.setUnbound(!b);
     return *this;
 }
 
@@ -31,7 +33,10 @@ BindingButton& BindingButton::setCapturingText(std::string text) {
     return *this;
 }
 
-void BindingButton::stringsChanged() { capture_.stringsChanged(); }
+void BindingButton::stringsChanged() {
+    Button::stringsChanged();
+    capture_.stringsChanged();
+}
 
 void BindingButton::windowChanged(Window* /*old*/) { followFamily(); }
 
@@ -71,6 +76,12 @@ Size BindingButton::measure(Size available) {
 void BindingButton::arrange(Rect r) {
     followFamily();
     Button::arrange(r);
+    if (capture_.outdated()) requestAfterLayout();
+}
+
+void BindingButton::afterLayout() {
+    Button::afterLayout();
+    capture_.afterLayout();
 }
 
 void BindingButton::activate() {
@@ -79,7 +90,15 @@ void BindingButton::activate() {
 
 void BindingButton::describeAccessibility(AccessInfo& out) const {
     Button::describeAccessibility(out);
-    capture_.describeAccessibility(out, *prompt_);
+    capture_.describeAccessibility(out, *prompt_, hasAccessibleNameOverride());
+}
+
+void BindingButton::internalDescribeInvalid(std::string& out, const std::string& reason) const {
+    capture_.describeWith(out, reason, *prompt_, hasAccessibleNameOverride());
+}
+
+void BindingButton::internalDescribeApp(std::string& out, const std::string& app) const {
+    capture_.describeWith(out, app, *prompt_, hasAccessibleNameOverride());
 }
 
 }  // namespace wb

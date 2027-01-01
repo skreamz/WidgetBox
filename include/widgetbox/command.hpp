@@ -153,7 +153,9 @@ public:
 
     /// The updater refreshes enabled, checked, label and so on just before the command is used:
     /// update() runs it, and shortcut routing, menus and toolbars call update(). It may remove
-    /// the command. Setting it emits nothing.
+    /// the command. Setting it emits nothing. Context::commandWindow() says which window the command
+    /// is about to be used from. A menu's commands are asked while the menu has the focus, so ask
+    /// Window::canPerformEdit and not a widget's hasFocus().
     Command& setUpdater(std::function<void(Command&)> fn);
     void update();
 
@@ -162,6 +164,7 @@ public:
     /// stays alive until trigger() returns, so a handler may remove it.
     bool trigger();
 
+    /// A handler of triggered finds the window it was used from in Context::commandWindow().
     Signal<> triggered, changed;
     /// Fires when the command is removed from its registry, after find() stops returning it.
     Signal<> removed;
@@ -279,14 +282,14 @@ private:
     /// Window::routeShortcut: `chain` is the focused widget and its scope ancestors, innermost
     /// first (empty with nothing focused). `widgetScopesOnly` (a modal is set) skips window and
     /// application bindings.
-    bool route(const Window& win, std::span<const Widget* const> chain, bool textInput,
+    bool route(Window& win, std::span<const Widget* const> chain, bool textInput,
                const KeyEvent& k, bool apple, bool widgetScopesOnly = false);
     /// The same for a gamepad button-down.
-    bool routeButton(const Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
+    bool routeButton(Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
                      bool widgetScopesOnly = false);
     /// Shared search: `matches` says whether an entry applies to the event.
     template <class Match>
-    bool routeWith(const Window& win, std::span<const Widget* const> chain, bool repeat,
+    bool routeWith(Window& win, std::span<const Widget* const> chain, bool repeat,
                    bool widgetScopesOnly, Match&& matches);
 
     std::vector<std::shared_ptr<Command>> commands_;

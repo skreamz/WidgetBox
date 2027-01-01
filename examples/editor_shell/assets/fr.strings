@@ -111,6 +111,7 @@ prompt.dpad_down = "Croix directionnelle bas"
 prompt.dpad_left = "Croix directionnelle gauche"
 prompt.dpad_right = "Croix directionnelle droite"
 binding.capturing = "Appuyez sur un bouton…"
+binding.none = "Non défini"
 
 # Toolbars.
 toolbar.more = "Plus"

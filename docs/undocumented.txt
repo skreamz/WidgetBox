@@ -1581,7 +1581,6 @@ Member translation(Vec2 t) (function) of struct wb::Affine2 is not documented.
 Member treeHeight() const (function) of class wb::TextDocument is not documented.
 Member trigger (variable) of struct wb::code::CompletionRequest is not documented.
 Member triggerCharacter (variable) of struct wb::code::CompletionRequest is not documented.
-Member triggered (variable) of class wb::Command is not documented.
 Member tripleQuotes (variable) of struct wb::code::LanguageConfig is not documented.
 Member tx (variable) of struct wb::Affine2 is not documented.
 Member ty (variable) of struct wb::Affine2 is not documented.

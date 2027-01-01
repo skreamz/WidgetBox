@@ -253,7 +253,7 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
         else if (detail::AccessTreeBuilder::labelNameInto(*this, out.name))
             out.labeledBy = AccessNodeId{labeledBy()->serial(), 0};
         // The invalid reason replaces the widget's own description; the app's still wins.
-        if (!o->description.empty()) out.description = o->description;
+        if (!o->description.empty()) internalDescribeApp(out.description, o->description);
         else if (!o->invalidReason.empty()) internalDescribeInvalid(out.description, o->invalidReason);
         const AccessRole own = out.role;
         if (o->role) out.role = *o->role;

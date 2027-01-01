@@ -113,7 +113,9 @@ private:
 /// along the toolbar, to its end) in the foreground colour. A click, or Enter, Space, gamepad A or
 /// Down (in a vertical toolbar Right, or Left in a right-to-left layout) while it has focus, opens
 /// the menu (from the keyboard: on its first item). It is reached by the toolbar's arrow keys and
-/// takes Tab only when no ToolButton can.
+/// takes Tab only when no ToolButton can. A press leaves the focus where it is, so an Undo or Copy in
+/// the menu is for the text the user is at (Window::performEdit); the menu takes the focus while it is
+/// open, as any menu does, which commits a half-typed entry.
 class ToolbarOverflow : public Widget {
 public:
     /// Only Toolbar can make one.
@@ -146,6 +148,7 @@ public:
     Role role() const override { return Role::ToolButton; }
 
 protected:
+    bool focusOnPress() const override { return false; }
     /// Accessibility: named by its tooltip ("More"), expandable, expanded while the overflow menu
     /// is open; Activate is a click (activate()).
     void describeAccessibility(AccessInfo& out) const override;

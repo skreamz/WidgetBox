@@ -1660,6 +1660,9 @@ private:
     // The description while there is an invalid reason, in place of the widget's own (in `out`): a
     // TimeField names its current segment too.
     virtual void internalDescribeInvalid(std::string& out, const std::string& reason) const { out = reason; }
+    // The description while there is one of the app's (setAccessibleDescription), in the same way: a
+    // button that shows a binding says that too.
+    virtual void internalDescribeApp(std::string& out, const std::string& app) const { out = app; }
     /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
