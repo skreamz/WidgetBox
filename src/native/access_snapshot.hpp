@@ -38,6 +38,7 @@ namespace wb::native::detail {
 //   - partsChange: the node's AccessNode::partsChange, which goes with an action on it.
 //   - labeledBy: the virtual id of the label that names it (info.labeledBy), -1 when it has none, or
 //     the label is not in this snapshot (hidden, or in another window) or is its root.
+//   - titleLeftOut: a dialog whose title is no node of this snapshot (buildSnapshot).
 struct AccessSnapshotNode {
     int id = 0, parent = kAndroidHostViewId;
     AccessNodeId node;
@@ -47,6 +48,7 @@ struct AccessSnapshotNode {
     int selectionStart16 = -1, selectionEnd16 = -1;
     std::uint64_t partsChange = 0;
     int labeledBy = -1;
+    bool titleLeftOut = false;
 };
 
 // The library's texts in English, one table for the process.
@@ -76,8 +78,11 @@ struct AccessSnapshot {
 // the Context's userScale()). `ids` is the window's id map: every node in the snapshot gets its
 // id, and the ids of nodes no longer in the window are forgotten. A window with no root gives an
 // empty snapshot (and forgets every id). `strings` is the Context's sharedStrings().
+// With `leaveOutDialogTitles`, a Dialog's title (its Heading part, not a heading the app put in it)
+// is left out while it is also the dialog's name: it has no id, and a point on it is the dialog's.
 std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w, float dpiScale,
-                                                    AccessIdMap& ids, std::shared_ptr<const Strings> strings);
+                                                    AccessIdMap& ids, std::shared_ptr<const Strings> strings,
+                                                    bool leaveOutDialogTitles = false);
 
 // {left, top, right, bottom} pixels of a rect in window units at `scale` pixels per unit.
 std::array<int, 4> pixelRect(Rect r, float scale);
@@ -179,6 +184,10 @@ struct SnapshotOptions {
     // dropped. Windows keeps it (raised as LiveRegionChanged on the node: a new live node has no
     // other event saying it appeared), as does Linux (an AT-SPI Announcement).
     bool dropLiveAnnouncements = false;
+    // Windows: a dialog's title is left out of the snapshot while it is also the dialog's name
+    // (buildSnapshot's leaveOutDialogTitles): NVDA says a dialog's name and then the texts in it, so
+    // it would say the title twice.
+    bool leaveOutDialogTitles = false;
 };
 
 // The platform-neutral snapshot AccessOut: at each flush it rebuilds the snapshot of every window
@@ -187,7 +196,9 @@ struct SnapshotOptions {
 // notify hook (when it queued any). With opts.dropLiveAnnouncements, a live node's Announcement
 // (node != {}) is not queued: the node carries its liveRegion, which TalkBack speaks itself on the
 // node's content change, so queuing it too would speak it twice. Context::announce's
-// Announcements (node {}) are always queued.
+// Announcements (node {}) are always queued. With opts.leaveOutDialogTitles, a title that is left out
+// has no NodeChanged, and a dialog whose title came or went with a name gets a TreeChanged, first in
+// the flush (the tree sends none: its children are the same).
 //
 // Android (android.cpp, makeAndroidSnapshotOut) sets the notify hook (host thread) to hand
 // takeEvents() to Java (WidgetBoxNative.a11yEvents), and its JNI natives read snapshot(window)

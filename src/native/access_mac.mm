@@ -874,13 +874,16 @@ void unwrapClass(Class cls) {
 }
 
 // The label that names this element (setLabeledBy), nil when it has no element here: hidden, in
-// another window, or the root.
+// another window, or the root. Nil for a heading too: a client reads a title element's value, and a
+// heading's is its level (accessibilityLabel still has the text).
 - (id)accessibilityTitleUIElement {
   const wb::native::detail::mac::Live l = [self wbLive];
   if (!l.node || !l.node->info.labeledBy) return nil;
   const wb::AccessNodeId label = *l.node->info.labeledBy;
   const wb::AccessNode* root = l.tree->root(_window);
   if (!root || label == root->id || !wb::native::detail::mac::within(*l.tree, label, root->id)) return nil;
+  const wb::AccessNode* named = l.tree->node(label);
+  if (!named || named->info.role == wb::AccessRole::Heading) return nil;
   return [self wbElementFor:l node:label];
 }
 

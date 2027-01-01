@@ -458,6 +458,104 @@ TEST_CASE("snapshot out keeps live announcements unless told to drop them") {
     }
 }
 
+TEST_CASE("a dialog's title that is its name is left out where told to") {
+    for (const bool leaveOut : {false, true}) {
+        Rig r({.leaveOutDialogTitles = leaveOut});
+        auto& dialog = r.win.overlay().add<Dialog>("Confirm");
+        dialog.add<Label>("Confirm");  // a text of the app's own stays, whatever it says
+        dialog.add<Button>("Yes");
+        dialog.open();
+        r.out->setNotify([] {});
+        r.activate();
+        r.frame();
+        const AccessNodeId title{idOf(dialog).widget, 1};
+        const auto s = r.snap();
+        const nd::AccessSnapshotNode& box = nodeOf(*s, idOf(dialog));
+        const auto shown = std::count_if(s->nodes.begin(), s->nodes.end(),
+                                         [&](const nd::AccessSnapshotNode& n) { return n.node == title; });
+        CHECK(shown == (leaveOut ? 0 : 1));
+        CHECK(box.children.size() == (leaveOut ? 2u : 3u));
+        // Every child is a node, and every node its parent's child.
+        for (const nd::AccessSnapshotNode& n : s->nodes)
+            for (const int c : n.children) {
+                REQUIRE(s->find(c) != nullptr);
+                CHECK(s->find(c)->parent == n.id);
+            }
+        // A point on the title is the dialog's where the title is left out.
+        const AccessNode* part = r.ctx.accessibilityTree()->node(title);
+        REQUIRE(part != nullptr);
+        const auto px = nd::pixelRect(part->rect, r.win.dpiScale() * r.ctx.userScale());
+        const nd::AccessSnapshotNode* hit = s->find(s->hitTest((px[0] + px[2]) / 2, (px[1] + px[3]) / 2));
+        REQUIRE(hit != nullptr);
+        CHECK(hit->node == (leaveOut ? idOf(dialog) : title));
+    }
+}
+
+TEST_CASE("a dialog's title comes and goes with its name, and is told") {
+    Rig r({.leaveOutDialogTitles = true});
+    auto& dialog = r.win.overlay().add<Dialog>("Confirm");
+    dialog.add<Button>("Yes");
+    dialog.open();
+    r.out->setNotify([] {});
+    r.activate();
+    r.frame();
+    (void)r.out->takeEvents();
+    const auto kids = [&] { return nodeOf(*r.snap(), idOf(dialog)).children.size(); };
+    const auto told = [&](AccessEvent::Kind kind, int id) {
+        int n = 0;
+        for (const auto& e : r.out->takeEvents()) n += e.kind == kind && e.id == id ? 1 : 0;
+        return n;
+    };
+    const int box = nodeOf(*r.snap(), idOf(dialog)).id;
+    CHECK(kids() == 1);
+
+    // A name of its own: the title says something else, and is there.
+    dialog.setAccessibleName("Delete a file");
+    r.frame();
+    CHECK(kids() == 2);
+    const auto s = r.snap();
+    const nd::AccessSnapshotNode* first = s->find(nodeOf(*s, idOf(dialog)).children.front());
+    REQUIRE(first != nullptr);
+    CHECK(first->info.role == AccessRole::Heading);
+    CHECK(first->info.name == "Confirm");
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+
+    // The same again: gone.
+    dialog.setTitle("Delete a file");
+    r.frame();
+    CHECK(kids() == 1);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+
+    // Both change together: still left out, no children changed, and the title's own change is not
+    // told as another node's (the window's).
+    dialog.setAccessibleName("");
+    r.frame();
+    (void)r.out->takeEvents();
+    dialog.setTitle("Remove");
+    r.frame();
+    CHECK(kids() == 1);
+    for (const auto& e : r.out->takeEvents()) {
+        CHECK(e.id == box);
+        CHECK(e.kind == AccessEvent::Kind::NodeChanged);
+    }
+
+    // No dialog for a reader any more: its title is there. And back.
+    dialog.setAccessibleRole(AccessRole::Group);
+    r.frame();
+    CHECK(kids() == 2);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+    dialog.setAccessibleRole(AccessRole::Dialog);
+    r.frame();
+    CHECK(kids() == 1);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+
+    // No title any more: the tree's own TreeChanged is not told twice.
+    dialog.setTitle("");
+    r.frame();
+    CHECK(kids() == 1);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+}
+
 TEST_CASE("snapshot out lists the windows it published") {
     Rig r;
     Window& second = r.ctx.createWindow({.title = "Second", .size{100, 100}});

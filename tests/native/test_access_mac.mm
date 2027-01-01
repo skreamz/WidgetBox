@@ -434,6 +434,15 @@ TEST_CASE("macOS: the title element is the label's") {
   CHECK(([sl accessibilityTitleUIElement] == text));
   CHECK(([text accessibilityTitleUIElement] == nil));
 
+  // A heading, whose value is its level and not its text: the name only.
+  label.setAccessibleHeading(2);
+  r.frame();
+  CHECK([[sl accessibilityLabel] isEqualToString:@"Volume"]);
+  CHECK(([sl accessibilityTitleUIElement] == nil));
+  label.setAccessibleHeading(0);
+  r.frame();
+  CHECK(([sl accessibilityTitleUIElement] == text));
+
   // A label with no node, in another window, or that is the window's root: the name only.
   label.setAccessibilityHidden(true);
   r.frame();

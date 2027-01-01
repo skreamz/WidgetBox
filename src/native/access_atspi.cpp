@@ -56,8 +56,10 @@
 // Signals come from the notify hook on the host thread: each flush's events, with the snapshot
 // published for their window, are queued for the thread (only while it is on the a11y bus), which
 // emits them after the eventfd wake, in org.a11y.atspi.Event's (siiva{sv}) form. A NodeChanged
-// sends only what changed against the window's snapshot before (PropertyChange accessible-name;
-// StateChanged checked, indeterminate, expanded, selected, invalid-entry); a ValueChanged, PropertyChange
+// sends only what changed against the window's snapshot before (PropertyChange accessible-role, which
+// a client that keeps roles needs to drop the old one, as libatspi does by default, and
+// accessible-name; AttributesChanged level, a heading's, empty without one; StateChanged checked,
+// indeterminate, expanded, selected, invalid-entry); a ValueChanged, PropertyChange
 // accessible-value (AccessInfo::value; a row's edit text is not sent); a ScreenChanged, StateChanged
 // modal on the root, on while a node is modal. A new snapshot sends StateChanged editable for the
 // nodes in which that differs from the one before.
@@ -506,6 +508,9 @@ private:
         a11y_ = dbus::Connection::open(address);
         if (!a11y_ || stop_.load()) return;
         uniqueName_ = std::string(a11y_->uniqueName());
+        // What a client can read from here on, so that the first change has something to compare with
+        // where a tree was published before (another source told the host of a reader).
+        for (const WindowId w : windows()) current_[w] = snapshot(w);
         {
             std::lock_guard lock(stateMutex_);
             busName_ = uniqueName_;
@@ -1184,6 +1189,13 @@ private:
             }
             const AccessStates& now = node->info.states;
             const AccessStates& was = old->info.states;
+            if (const std::uint32_t role = atspiRole(node->info); role != atspiRole(old->info))
+                emit(path, kIfEventObject, "PropertyChange", "accessible-role", 0, "u",
+                     [role](dbus::Writer& w) { w.u32(role); });
+            if (const int level = headingLevel(node->info); level != headingLevel(old->info))
+                emit(path, kIfEventObject, "AttributesChanged", "level", 0, "s", [level](dbus::Writer& w) {
+                    w.str(level > 0 ? std::to_string(level) : std::string());
+                });
             if (node->info.name != old->info.name)
                 emit(path, kIfEventObject, "PropertyChange", "accessible-name", 0, "s",
                      [node](dbus::Writer& w) { w.str(node->info.name); });

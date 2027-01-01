@@ -275,6 +275,7 @@ struct Client {
 struct AtspiEvent {
     std::string member, path, detail, text;
     std::int32_t detail1 = 0, detail2 = 0;
+    std::uint32_t number = 0;  // a uint32 value
 };
 
 // The client's next AT-SPI event signal that `want` accepts, running the rig's frames between
@@ -287,7 +288,7 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
             if (a->message_get_type(m.get()) != dbus::kMessageSignal) continue;
             if (!sv(a->message_get_interface(m.get())).starts_with("org.a11y.atspi.Event.")) continue;
             AtspiEvent s{std::string(sv(a->message_get_member(m.get()))), std::string(sv(a->message_get_path(m.get()))),
-                     {}, {}, 0, 0};
+                     {}, {}, 0, 0, 0};
             dbus::Reader r(m.get());
             std::string_view detail;
             if (r.readString(detail)) s.detail = detail;
@@ -296,6 +297,7 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
             if (r.enterVariant()) {
                 std::string_view text;
                 if (r.readString(text)) s.text = text;
+                r.readU32(s.number);
                 r.leave();
             }
             if (want(s)) return s;
@@ -1022,6 +1024,75 @@ TEST_CASE("AT-SPI: state, name, value and modal signals") {
         waitSignal(rig, c, [](const AtspiEvent& s) { return s.member == "StateChanged" && s.detail == "modal"; });
     REQUIRE(modeless);
     CHECK(modeless->detail1 == 0);
+}
+
+TEST_CASE("AT-SPI: a changed role and heading level are signalled") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    auto& text = rig.canvas.add<Label>("Sound");
+    auto& more = at(rig.canvas.add<Button>("Read more"), 0, 40);
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
+    const std::string textPath = rig.pathOf("Sound"), morePath = rig.pathOf("Read more");
+    REQUIRE_FALSE(textPath.empty());
+    REQUIRE_FALSE(morePath.empty());
+    // The role and level signals seen so far; waitSignal stops at each.
+    int roles = 0, levels = 0;
+    const auto next = [&](std::string_view member, std::string_view detail) {
+        return waitSignal(rig, c, [&](const AtspiEvent& s) {
+            if (s.member == "PropertyChange" && s.detail == "accessible-role") ++roles;
+            if (s.member == "AttributesChanged") ++levels;
+            return s.member == member && s.detail == detail;
+        });
+    };
+
+    // A Label that becomes a heading: its role and its level.
+    text.setAccessibleHeading(2);
+    std::optional<AtspiEvent> role = next("PropertyChange", "accessible-role");
+    REQUIRE(role);
+    CHECK(role->path == textPath);
+    CHECK(role->number == 83u);
+    CHECK(c.u32(textPath, kAccessible, "GetRole") == 83u);
+    std::optional<AtspiEvent> level = next("AttributesChanged", "level");
+    REQUIRE(level);
+    CHECK(level->path == textPath);
+    CHECK(level->text == "2");
+
+    // Another level: the level alone. A rename: neither.
+    text.setAccessibleHeading(3);
+    level = next("AttributesChanged", "level");
+    REQUIRE(level);
+    CHECK(level->text == "3");
+    CHECK(roles == 1);
+    text.setText("Music");
+    REQUIRE(next("PropertyChange", "accessible-name"));
+    CHECK(roles == 1);
+    CHECK(levels == 2);
+
+    // A plain Label again: no level.
+    text.setAccessibleHeading(0);
+    role = next("PropertyChange", "accessible-role");
+    REQUIRE(role);
+    CHECK(role->number == c.u32(textPath, kAccessible, "GetRole"));
+    CHECK(role->number != 83u);
+    level = next("AttributesChanged", "level");
+    REQUIRE(level);
+    CHECK(level->text.empty());
+
+    // Any other cause: a role of the app's own.
+    more.setAccessibleRole(AccessRole::Link);
+    role = next("PropertyChange", "accessible-role");
+    REQUIRE(role);
+    CHECK(role->path == morePath);
+    CHECK(role->number == 88u);
+    CHECK(levels == 3);
 }
 
 TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
