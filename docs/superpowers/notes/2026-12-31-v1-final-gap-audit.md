@@ -37,6 +37,9 @@ The user agreed on 2026-12-31 to fix all 33 before 1.0.
 | 61 | Dropdown has no type-ahead |
 | 62 | Single entries of Dropdown, ComboBox, TabBar and lists can't be disabled |
 | 63 | No row that wraps children of different widths |
+| 82 | Reported: wrapped text breaks inside Korean words; no setting keeps them whole (off by default) |
+| 83 | Reported: a text that doesn't fit can only be cut; no setting shrinks it first, down to a least size (off by default) |
+| 84 | Reported: no function keeps a piece of text, such as a sum or "+2", left to right in a right-to-left sentence; the languages guide doesn't explain it |
 
 ## Batch 15: editors and data
 
@@ -81,6 +84,11 @@ The user goes through these one by one after the gaps above:
 - names that differ between similar widgets (`selected`, `currentIndex`, `current`, `checked`;
   `edited` and `changed`)
 - setters of TextField that return `TextField&` on ComboBox and NumberField
+- found while building batch 13: a pad's Down skips a wide widget right below a narrow one (a first try
+  changed how ComboBox behaves, so the game menu example still widens a switch); a ButtonPrompt can't keep an
+  app's InputBinding beside its Command; a ToolButton doesn't ask its command's updater by itself
+  (editor_shell polls); a ToolButton can't be reached by the arrow keys and still leave the focus alone on
+  a click
 - a built-in rule for muted text; an icon widget; a weak handle to a widget; an extra condition on a
   bound undo command; a word-at-position helper in `widgetbox::code`
 
