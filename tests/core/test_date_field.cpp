@@ -1143,6 +1143,7 @@ TEST_CASE("TimeField: writing its own time or range back changes nothing") {
         f.type("18");
         CHECK_FALSE(f.tf.time().has_value());
         CHECK(f.tf.text() == "18:00");
+        CHECK(f.tf.invalidReason() == "After the latest time 17:30");
         CHECK(f.tf.currentSegment() == 1);
         start(TimeOfDay{14, 5, 0});
         f.type("1745");
@@ -1181,6 +1182,42 @@ TEST_CASE("TimeField: writing its own time or range back changes nothing") {
     f.tf.setRange(std::nullopt, TimeOfDay{17, 30, 0});
     f.type("8");
     CHECK(f.tf.time() == TimeOfDay{1, 5, 0});
+}
+
+TEST_CASE("TimeField: setting the time or range there is replaces an entry that is not committed") {
+    for (const std::optional<TimeOfDay> time : {std::optional<TimeOfDay>{}, std::optional(TimeOfDay{14, 20, 0})}) {
+        for (const bool range : {false, true}) {
+            for (const bool open : {false, true}) {
+                CAPTURE(time.has_value());
+                CAPTURE(range);
+                CAPTURE(open);
+                TimeFixture f;
+                f.tf.setRange(TimeOfDay{9, 30, 0}, TimeOfDay{17, 15, 0}).setTime(time);
+                const std::string before = f.tf.text();
+                f.type(open ? "17" : "18");  // too late by its minutes, or for good
+                REQUIRE(f.tf.text() != before);
+                REQUIRE(f.tf.time() == time);
+                REQUIRE(f.tf.invalidReason().empty() == open);
+                f.changed.clear();
+                if (range) f.tf.setRange(f.tf.earliest(), f.tf.latest());
+                else f.tf.setTime(time);
+                CHECK(f.tf.text() == before);
+                CHECK(f.tf.time() == time);
+                CHECK(f.tf.invalidReason().empty());
+                CHECK(f.tf.currentSegment() == (time ? 1 : 0));  // an emptied field starts at its hours
+                CHECK(f.changed.empty());
+            }
+        }
+    }
+    // The half is still open.
+    TimeFixture f;
+    f.tf.setTwelveHour(true).setRange(TimeOfDay{9, 0, 0}, TimeOfDay{17, 0, 0}).setTime(std::nullopt);
+    f.type("2");
+    REQUIRE(f.tf.text() == "2:00 AM");
+    REQUIRE(f.tf.invalidReason().empty());
+    f.tf.setTime(std::nullopt);
+    CHECK(f.tf.text().empty());
+    CHECK(f.tf.currentSegment() == 0);
 }
 
 TEST_CASE("TimeField: no reason while a later segment can still bring the time into the range") {
@@ -1455,6 +1492,7 @@ TEST_CASE("TimeField: a step from outside the range goes towards it") {
     TimeFixture f;
     const auto steps = [&](const std::string& typed, int segment, wb::Key k) {
         f.tf.setTime(std::nullopt);
+        CHECK(f.tf.text().empty());
         f.ctx.update(2.0);
         f.type(typed);
         REQUIRE_FALSE(f.tf.invalidReason().empty());
@@ -1494,10 +1532,12 @@ TEST_CASE("TimeField: ranges over midnight, with both clocks") {
         CHECK(f.tf.time() == time);
         CHECK(f.tf.invalidReason().empty());
     }
-    for (const char* typed : {"2159", "0601", "1200"}) {
+    for (const auto& [typed, shown] : {std::pair{"2159", "21:59"}, std::pair{"0601", "06:01"}, std::pair{"1200", "12:00"}}) {
         CAPTURE(typed);
         f.tf.setTime(std::nullopt);
+        CHECK(f.tf.text().empty());
         f.type(typed);
+        CHECK(f.tf.text() == shown);
         CHECK(f.tf.invalidReason() == "Not between 22:00 and 06:00");
     }
     f.tf.setTwelveHour(true);

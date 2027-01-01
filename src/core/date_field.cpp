@@ -627,8 +627,10 @@ void TimeField::show(std::optional<TimeOfDay> t) {
 TimeField& TimeField::setTime(std::optional<TimeOfDay> t) {
     if (t && !t->valid()) return *this;
     // An app may write each time back: typing goes on as if it had not, and a refused entry whose
-    // restored time is being told stays.
-    if (t == time_ && (telling_ || (shown_ ? accepted(*shown_) : std::nullopt) == t)) return *this;
+    // restored time is being told stays. An entry outside the range is not "empty": both have no
+    // accepted time.
+    const bool showsIt = t ? shown_ && accepted(*shown_) == t : !shown_;
+    if (t == time_ && (telling_ || showsIt)) return *this;
     show(t ? nearest(*t, kDaySpan) : std::nullopt);
     return *this;
 }

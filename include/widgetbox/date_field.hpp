@@ -314,8 +314,8 @@ public:
     /// the range when it lies outside; an invalid time is ignored. Clears the invalid state.
     /// Emptying a field that showed a time makes the hours current, as Delete does. Emits nothing.
     /// The time that the field has and shows changes nothing, so a handler of timeChanged may write
-    /// each time back while the user types; a refused entry stays then too. Later, setTime(time())
-    /// replaces a refused entry.
+    /// each time back while the user types; an entry outside the range stays then too. Outside such a
+    /// handler setTime(time()) replaces that entry, and empties the field when time() is nullopt.
     TimeField& setTime(std::optional<TimeOfDay> t);
     /// The last committed (or set) time; nullopt while empty. The seconds are kept (and settable)
     /// while hidden.
@@ -330,7 +330,8 @@ public:
     /// 05:00 (DateField::setRange swaps such ends instead). Equal ends allow that one time. The
     /// seconds count, also while hidden. An invalid bound counts as none. A time outside the new
     /// range is moved to its nearer end, silently; an empty field stays empty; the invalid state
-    /// clears. The range that is already set does only what setTime(time()) does.
+    /// clears. Giving the range that is already set is setTime(time()): it replaces an entry outside
+    /// the range, except in a handler of timeChanged, and otherwise changes nothing.
     TimeField& setRange(std::optional<TimeOfDay> earliest, std::optional<TimeOfDay> latest);
     /// The earliest time, if limited. Later than latest() for a range over midnight.
     std::optional<TimeOfDay> earliest() const { return earliest_; }
