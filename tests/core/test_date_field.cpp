@@ -1118,6 +1118,71 @@ TEST_CASE("TimeField: a refused entry gives back the time from before its segmen
     }
 }
 
+TEST_CASE("TimeField: writing its own time or range back changes nothing") {
+    TimeFixture f;
+    f.tf.setRange(std::nullopt, TimeOfDay{17, 30, 0});
+    for (const bool back : {false, true}) {
+        CAPTURE(back);
+        if (back)
+            f.tf.onTimeChanged([&](std::optional<TimeOfDay> t) {
+                f.tf.setTime(t);
+                f.tf.setRange(f.tf.earliest(), f.tf.latest());
+            });
+        const auto start = [&](std::optional<TimeOfDay> time) {
+            f.ctx.update(2.0);
+            f.tf.setTime(time).setCurrentSegment(0);
+            f.changed.clear();
+        };
+        start(TimeOfDay{14, 5, 0});
+        f.type("18");
+        CHECK(f.tf.time() == TimeOfDay{14, 5, 0});
+        CHECK(f.tf.text() == "18:05");
+        CHECK(f.tf.invalidReason() == "After the latest time 17:30");
+        CHECK(f.changed == Times{TimeOfDay{1, 5, 0}, TimeOfDay{14, 5, 0}});
+        start(std::nullopt);
+        f.type("18");
+        CHECK_FALSE(f.tf.time().has_value());
+        CHECK(f.tf.text() == "18:00");
+        CHECK(f.tf.currentSegment() == 1);
+        start(TimeOfDay{14, 5, 0});
+        f.type("1745");
+        CHECK(f.tf.time() == TimeOfDay{17, 5, 0});
+        CHECK(f.tf.text() == "17:45");
+        start(TimeOfDay{14, 5, 0});
+        f.type("1725");
+        CHECK(f.tf.time() == TimeOfDay{17, 25, 0});
+        CHECK(f.tf.invalidReason().empty());
+    }
+    // Not only from a handler.
+    f.tf.setTime(TimeOfDay{14, 5, 0}).setCurrentSegment(0);
+    f.type("1");
+    f.tf.setTime(f.tf.time()).setRange(f.tf.earliest(), f.tf.latest());
+    f.type("8");
+    CHECK(f.tf.time() == TimeOfDay{14, 5, 0});
+    // A refused entry gives way to the time set again.
+    f.tf.setTime(f.tf.time());
+    CHECK(f.tf.text() == "14:05");
+    CHECK(f.tf.invalidReason().empty());
+    // Seconds that are hidden: 09:00 stands for 09:00:30.
+    f.tf.setRange(TimeOfDay{9, 0, 30}, std::nullopt).setTime(std::nullopt);
+    f.type("0900");
+    REQUIRE(f.tf.time() == TimeOfDay{9, 0, 30});
+    f.type("1");
+    CHECK(f.tf.time() == TimeOfDay{9, 1, 0});
+    // A digit that waits in an empty field.
+    f.tf.setRange(std::nullopt, std::nullopt).setTwelveHour(true).setTime(std::nullopt);
+    f.type("0");
+    f.tf.setTime(std::nullopt);
+    f.type("9");
+    CHECK(f.tf.text() == "9:00 AM");
+    // Another range that still has the time is no such thing: the time from before may lie outside it.
+    f.tf.setTwelveHour(false).setTime(TimeOfDay{23, 5, 0}).setCurrentSegment(0);
+    f.type("1");
+    f.tf.setRange(std::nullopt, TimeOfDay{17, 30, 0});
+    f.type("8");
+    CHECK(f.tf.time() == TimeOfDay{1, 5, 0});
+}
+
 TEST_CASE("TimeField: no reason while a later segment can still bring the time into the range") {
     TimeFixture f;
     // Types a character at a time: the reason after each, "-" for none.

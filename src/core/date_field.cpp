@@ -626,6 +626,9 @@ void TimeField::show(std::optional<TimeOfDay> t) {
 
 TimeField& TimeField::setTime(std::optional<TimeOfDay> t) {
     if (t && !t->valid()) return *this;
+    // An app may write each time back: typing goes on as if it had not, and a refused entry whose
+    // restored time is being told stays.
+    if (t == time_ && (telling_ || (shown_ ? accepted(*shown_) : std::nullopt) == t)) return *this;
     show(t ? nearest(*t, kDaySpan) : std::nullopt);
     return *this;
 }
@@ -638,9 +641,11 @@ TimeField& TimeField::setClearable(bool on) {
 TimeField& TimeField::setRange(std::optional<TimeOfDay> earliest, std::optional<TimeOfDay> latest) {
     if (earliest && !earliest->valid()) earliest.reset();
     if (latest && !latest->valid()) latest.reset();
+    if (earliest == earliest_ && latest == latest_) return setTime(time_);
     earliest_ = earliest;
     latest_ = latest;
-    return setTime(time_);
+    show(time_ ? nearest(*time_, kDaySpan) : std::nullopt);
+    return *this;
 }
 
 std::string TimeField::reasonText(Problem problem) const {
@@ -844,7 +849,12 @@ void TimeField::commit(std::optional<TimeOfDay> t, Problem problem) {
     if (t == time_) return;
     time_ = t;
     std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
+    if (Context* c = context()) guard.emplace(*c);  // keeps this field until after the reset below
+    struct Telling {
+        bool& flag;
+        bool before;
+        ~Telling() { flag = before; }
+    } telling{telling_, std::exchange(telling_, true)};
     timeChanged.emit(t);  // last: user code
 }
 

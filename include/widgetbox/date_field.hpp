@@ -270,8 +270,8 @@ private:
 ///   keeps the last good time. The first of two digits commits at once when it gives a time in the
 ///   range, as it does without one. When the second then gives a time outside, time() goes back to
 ///   what it was before that first digit, and timeChanged reports it: with a latest time of 17:30,
-///   "18" typed over 14:05 emits 01:05 and then 14:05. A time or range the app sets between the two
-///   stands. So does the first digit's time when no second one follows.
+///   "18" typed over 14:05 emits 01:05 and then 14:05. Another time or range the app sets between the
+///   two stands. So does the first digit's time when no second one follows.
 /// - The field gets the reason as Widget::setInvalidReason (WidgetState::Invalid, `:invalid` in theme
 ///   files; the built-in themes draw the border in the danger colour). A segment typed to its end, and
 ///   Right or a move to a later segment, give it only when no value of the segments still to come
@@ -313,6 +313,9 @@ public:
     /// Shows `t` (nullopt: an empty field, whatever clearable() says), moved to the nearer end of
     /// the range when it lies outside; an invalid time is ignored. Clears the invalid state.
     /// Emptying a field that showed a time makes the hours current, as Delete does. Emits nothing.
+    /// The time that the field has and shows changes nothing, so a handler of timeChanged may write
+    /// each time back while the user types; a refused entry stays then too. Later, setTime(time())
+    /// replaces a refused entry.
     TimeField& setTime(std::optional<TimeOfDay> t);
     /// The last committed (or set) time; nullopt while empty. The seconds are kept (and settable)
     /// while hidden.
@@ -327,7 +330,7 @@ public:
     /// 05:00 (DateField::setRange swaps such ends instead). Equal ends allow that one time. The
     /// seconds count, also while hidden. An invalid bound counts as none. A time outside the new
     /// range is moved to its nearer end, silently; an empty field stays empty; the invalid state
-    /// clears.
+    /// clears. The range that is already set does only what setTime(time()) does.
     TimeField& setRange(std::optional<TimeOfDay> earliest, std::optional<TimeOfDay> latest);
     /// The earliest time, if limited. Later than latest() for a range over midnight.
     std::optional<TimeOfDay> earliest() const { return earliest_; }
@@ -497,8 +500,9 @@ private:
     int pending_ = -1;            ///< the first digit typed into the current segment, or -1
     double pendingAt_ = 0;        ///< Context::time() of that digit
     /// time_ from before the digit run, to give back when its entry is refused; none once the app
-    /// set a time or a range.
+    /// set another time or range.
     std::optional<std::optional<TimeOfDay>> beforeRun_;
+    bool telling_ = false;        ///< timeChanged is being emitted
     float wheel_ = 0;             ///< wheel notches not yet stepped
     struct StyleCache {
         const Theme* theme = nullptr;
