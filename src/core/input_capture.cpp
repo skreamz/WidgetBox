@@ -158,6 +158,19 @@ void Context::finishCapture(const CapturedInput& r) {
     c->done(r);
 }
 
+bool Context::captureReaches(const Widget& owner) const {
+    if (!owner.window_) return false;
+    for (const Widget* x = &owner; x; x = x->parent_)
+        if (!x->visible_ || !x->enabled_ || x->dying_ || x->inputExcluded_) return false;
+    return owner.window_->inModalRegion(owner, true);  // a toast above the modal can be clicked
+}
+
+void Context::checkCaptureOwner() {
+    if (!capture_ || !capture_->owner || captureReaches(*capture_->owner)) return;
+    if (removalPending(*capture_->owner)) capture_.reset();  // silently, as when it is gone (forget)
+    else finishCapture(CapturedInput{});
+}
+
 void Context::checkCaptureTimeout() {
     if (capture_ && capture_->deadline > 0 && time_ >= capture_->deadline) finishCapture(CapturedInput{});
 }
@@ -215,7 +228,9 @@ void Context::noteForCapture(const Event& e) {
 }
 
 bool Context::captureEvent(const Event& e, Window* target) {
-    const bool take = target != nullptr;
+    // A capture that the last one's done started for an owner out of reach takes nothing either: it
+    // ends at the next checkCaptureOwner().
+    const bool take = target && (!capture_ || !capture_->owner || captureReaches(*capture_->owner));
     using Kind = CaptureSwallow::Kind;
     const bool wheelSwallowed = time_ < wheelSwallowUntil_;
     // The modifiers of a result: those held, without k's own when k is a modifier itself.

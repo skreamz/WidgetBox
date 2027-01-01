@@ -1766,10 +1766,18 @@ public:
     /// the Context drops the capture without calling done. An empty done is allowed.
     /// The owner-less form belongs to no widget or window: it outlives any window it was started
     /// from (a done that refers to that window's widgets must not outlive them). The form with
-    /// an owner is the same, except that destroying the owner (removing it, destroying its
-    /// window) drops the capture silently, without calling done; the binding buttons use it. The
-    /// owner must be in a window of this Context, else done gets a cancelled result at once and
-    /// a running capture is left alone.
+    /// an owner is the same, with two more ends; the binding buttons use it. The owner must be in a
+    /// window of this Context, else done gets a cancelled result at once and a running capture is
+    /// left alone.
+    /// - Destroying the owner (removing it, destroying its window) drops the capture silently,
+    ///   without calling done.
+    /// - Once the owner can't be reached the capture is cancelled: it or an ancestor is hidden or
+    ///   disabled (another tab, a screen pushed over it, a closed popup), or a modal of its window
+    ///   that it is not inside is open. That is looked at before each event, which then goes where it
+    ///   belongs, and in update(). done may start another capture; one for an owner that is still out of
+    ///   reach takes nothing and is cancelled at the next look.
+    /// An owner that is only scrolled out of view, drawn see-through, without the focus or in a
+    /// minimised window keeps its capture, and so does one moved to another window.
     ///@{
     void captureNextInput(InputCaptureOptions options, std::function<void(const CapturedInput&)> done);
     void captureNextInput(Widget& owner, InputCaptureOptions options,
@@ -2615,7 +2623,7 @@ private:
         InputCaptureOptions options;
         std::function<void(const CapturedInput&)> done;
         double deadline = 0;  ///< time() at which it times out; 0: never
-        const Widget* owner = nullptr;  ///< destroying it drops the capture (compared only)
+        const Widget* owner = nullptr;  ///< destroying it drops the capture (forget)
         /// A modifier pressed during it with nothing pressed since: taken when it is released.
         std::optional<Key> modifier{};
         /// A pad's buttons and triggers are swallowed and the capture goes on as if nothing had come;
@@ -2678,6 +2686,12 @@ private:
     /// captureNextInput with an owner, for a button that binds no pad input (ignoresPads).
     void captureFor(Widget& owner, const InputCaptureOptions& options,
                     std::function<void(const CapturedInput&)> done, bool ignoresPads);
+    /// Whether a capture's owner can still be used: in a window, shown and enabled with its
+    /// ancestors, not under another screen, and within the topmost modal's reach.
+    bool captureReaches(const Widget& owner) const;
+    /// Before each event and twice in update(): ends a capture whose owner can't be reached, with a
+    /// cancelled result (user code), or silently when the owner is being removed.
+    void checkCaptureOwner();
     /// update(): cancels a capture whose deadline has passed.
     void checkCaptureTimeout();
     /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.

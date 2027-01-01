@@ -282,6 +282,7 @@ void Context::routeEvents() {
         routing_.clear();
         routing_.swap(eventQueue_);
         std::size_t i = 0;
+        bool looking = false;  // event i waits while a capture ends before it
         try {
             for (; i < routing_.size(); ++i) {
                 if (auto* d = std::get_if<GamepadDeviceEvent>(&routing_[i].event)) {
@@ -294,6 +295,11 @@ void Context::routeEvents() {
                     if (!focus->gained && capture_) capture_->modifier.reset();
                     continue;
                 }
+                // A capture whose button went out of reach ends first (user code), so that the event goes
+                // where it belongs.
+                looking = true;
+                checkCaptureOwner();
+                looking = false;
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
                 // Before noteForCapture, which then finds the modifiers it has.
                 if (routing_[i].own) std::get<PointerEvent>(std::get<Event>(routing_[i].event)).mods = heldModifiers();
@@ -354,7 +360,8 @@ void Context::routeEvents() {
             }
         } catch (...) {
             eventQueue_.insert(eventQueue_.begin(),
-                               std::make_move_iterator(routing_.begin() + static_cast<std::ptrdiff_t>(i) + 1),
+                               std::make_move_iterator(routing_.begin() + static_cast<std::ptrdiff_t>(i) +
+                                                       (looking ? 0 : 1)),
                                std::make_move_iterator(routing_.end()));
             routing_.clear();
             throw;

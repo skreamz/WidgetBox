@@ -42,7 +42,8 @@ public:
     // The start and the end are announced once each, for only an announcement is sent on every platform:
     // none tells a screen reader of a new description, and only some of a new name. The name doesn't
     // change meanwhile. At the end `done` may give a button that the app didn't name a new one, which a
-    // reader may then say beside the announcement. A button that is going() says nothing.
+    // reader may then say beside the announcement. A button that is going() says nothing, nor does one
+    // whose capture ends because it can't be reached (Context::captureReaches).
     void start(ButtonPrompt& prompt, std::function<void(const CapturedInput&)> done, bool ignoresPads = false);
 
     // The button's hooks of the same names, after its base's.

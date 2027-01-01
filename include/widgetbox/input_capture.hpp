@@ -41,8 +41,8 @@ enum class WheelDirection {
 /// What Context::captureNextInput took: a pad button, a stick direction, a trigger (LeftTrigger
 /// or RightTrigger, pushed past 0.5), a key, a mouse button or a way of the wheel, with the pad it
 /// came from (0 when from none). monostate means the capture was cancelled (Back, Escape,
-/// cancelInputCapture, a newer capture) or timed out; gamepadId then names the pad whose Back
-/// cancelled it, else 0.
+/// cancelInputCapture, a newer capture, an owner that can't be reached any more) or timed out;
+/// gamepadId then names the pad whose Back cancelled it, else 0.
 struct CapturedInput {
     /// What was taken; monostate when cancelled. A key whose character has no Key (the sharp s
     /// or the O with two dots of a German keyboard) is Key::Unknown, and position says which key it is.

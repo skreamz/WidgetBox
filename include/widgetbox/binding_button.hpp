@@ -45,6 +45,10 @@ namespace wb {
 ///   app applies it (setBinding, and e.g. Command::setGamepadButton) or rejects it.
 /// - Destroying it (removing it, destroying its window) while it captures cancels the capture
 ///   silently: `captured` is not emitted.
+/// - A capture is cancelled, and `captured` emitted, once the button can't be reached: hidden or
+///   disabled, itself or what it is in (another tab, a pushed screen), or under a modal that it is not
+///   inside. The input that comes next goes to what is there. The button announces nothing then.
+///   Scrolled out of view or without the focus, it goes on capturing.
 class BindingButton : public Button {
 public:
     /// Shows binding ("Not set" for nullopt).

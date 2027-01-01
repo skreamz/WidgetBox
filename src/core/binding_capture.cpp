@@ -80,15 +80,17 @@ void BindingCapture::start(ButtonPrompt& prompt, std::function<void(const Captur
             else showText();
             Context* const at = button_.context();
             const std::uint64_t announced = at ? AccessTreeBuilder::announcements(*at) : 0;
+            const bool reached = at && at->captureReaches(button_);
             report(r);
             // An announcement of the app's own says what came of it. A button that goes may show an old
             // binding, as where the app builds its rows again.
-            if (at && !going(*at) && !running_ && AccessTreeBuilder::announcements(*at) == announced)
+            // Nor does one that the user can't reach any more: what covers it is what there is to hear.
+            if (reached && !going(*at) && !running_ && AccessTreeBuilder::announcements(*at) == announced)
                 if (std::string now = bound(prompt); !now.empty()) at->announce(std::move(now));
         },
         ignoresPads);
     // After the end of a capture that this one replaced.
-    if (running_ && !going(*c)) c->announce(text());
+    if (running_ && !going(*c) && c->captureReaches(button_)) c->announce(text());
 }
 
 std::string BindingCapture::bound(const ButtonPrompt& prompt, const std::string& name) const {

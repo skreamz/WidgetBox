@@ -104,6 +104,10 @@ struct InputBinding {
 /// - The other buttons of a pad and its triggers are swallowed meanwhile, and the capture goes on.
 /// - Destroying it (removing it, destroying its window) while it captures cancels the capture
 ///   silently: `captured` is not emitted.
+/// - A capture is cancelled, and `captured` emitted, once the button can't be reached: hidden or
+///   disabled, itself or what it is in (another tab, a pushed screen), or under a modal that it is not
+///   inside. The input that comes next goes to what is there. The button announces nothing then.
+///   Scrolled out of view or without the focus, it goes on capturing.
 /// - What it says: the binding, or "Not set" without one. That is its accessible name, unless the app
 ///   named it (setLabel, setAccessibleName, setLabeledBy): then it is its description, and the tooltip,
 ///   the invalid reason or the app's own description (setAccessibleDescription) follows: "W. Hold to
