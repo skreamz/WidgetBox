@@ -33,6 +33,7 @@ class TextField;
 /// @cond WB_INTERNAL
 namespace detail {
 class ItemEditor;
+class PopupWait;
 struct ItemHeights;
 }  // namespace detail
 /// @endcond
@@ -483,7 +484,7 @@ enum class RowSizing : std::uint8_t {
 ///   view then lays out again and reads its rows from the model in the next update. (A tree is not
 ///   told of a missed itemChanged: that row keeps its text until it is bound again.)
 /// - Focus in a popup anchored at the editor (a context menu) keeps the edit open; it commits when
-///   the popup closes and the focus does not return.
+///   the focus goes anywhere but back to the editor, whether the popup closes or stays open.
 /// - In a dismissible Popup, Escape, Back and gamepad B first cancel the edit, then close the popup.
 /// - The editor is a TextField with the tag "item-editor". Tab never stops at it separately.
 /// - Screen readers read the editor as named by the row's text when the edit started (a table's
@@ -1186,8 +1187,8 @@ private:
         bool retry = false;       ///< a commit came while behind the model: again after the layout
         bool gone = false;        ///< its row went, or it was cancelled during commitItemEdit
         bool committing = false;  ///< inside commitItemEdit: nothing else ends it
-        /// The `closed` and `destroyed` of the popup an owed commit waits for.
-        ScopedConnection held, heldGone;
+        /// An owed commit, while a popup at the field has the focus.
+        std::unique_ptr<detail::PopupWait> wait;
     };
     /// Applies fn(key, gone) to the key of the open edit, of every FollowedKey and of every queued
     /// accessibility action, when its row is not gone.

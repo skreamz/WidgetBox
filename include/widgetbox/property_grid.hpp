@@ -498,8 +498,8 @@ private:
 ///   (apply, one edit "Edit <label>", one UndoStack entry) on blur and on Primary+Enter, when the
 ///   text differs from the value shown. Blur means focus leaving the editor, its find bar and
 ///   the popups anchored at it (its context menu, popups opened through openPopupAt): while such
-///   a popup holds focus the gesture goes on, and the commit runs when the popup closes without
-///   focus coming back. Escape with changed text restores the value (consumed), otherwise it
+///   a popup holds focus the gesture goes on, and the commit runs when the focus goes anywhere but
+///   back to the editor. Escape with changed text restores the value (consumed), otherwise it
 ///   bubbles. Its own Primary+Z undoes inside the text while it is focused; a commit keeps the
 ///   caret, the selections and that history. Its context menu (a context click on the text, or
 ///   the Menu key) holds the TextEdit's editing items, a separator, then the row menu's items

@@ -954,8 +954,10 @@ void ColorPicker::discardEntries() {
 void ColorPicker::afterLayout() {
     if (detail::textOutdated(textsFrom_, *this)) refreshTexts();  // built before it was in a window
     // With the focus in the field's menu, the entry goes on.
-    const auto again = [this] { requestAfterLayout(); };
-    if (hexCommitOwed_ && detail::waitsForPopup(*hex_, hexHeld_, hexHeldGone_, again)) return;
+    if (hexCommitOwed_) {
+        if (!hexWait_) hexWait_ = std::make_unique<detail::PopupWait>();
+        if (hexWait_->waits(*hex_, [this] { requestAfterLayout(); })) return;
+    }
     if (std::exchange(hexCommitOwed_, false) && !hex_->hasFocus()) commitHex();
 }
 

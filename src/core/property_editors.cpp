@@ -234,8 +234,7 @@ protected:
         focusInside_ = inside;
         if (inside) {  // back (from a popup anchored here): the gesture goes on
             commitOwed_ = false;
-            held_.disconnect();
-            heldGone_.disconnect();
+            wait_.stop();
             return;
         }
         if (text() == shown_) return;
@@ -261,16 +260,15 @@ private:
     void flushOwed() {
         if (!commitOwed_) return;
         // Focus in a popup anchored at this editor (its context menu, a popup opened through
-        // openPopupAt) is still the same gesture: the commit stays owed until the popup closes.
-        // Focus returning here clears it (focusWithinChanged); otherwise it runs then.
-        if (detail::waitsForPopup(*this, held_, heldGone_, [this] { requestAfterLayout(); })) return;
+        // openPopupAt) is still the same gesture: the commit stays owed until the
+        // focus goes elsewhere. Returning here clears it (focusWithinChanged).
+        if (wait_.waits(*this, [this] { requestAfterLayout(); })) return;
         commit();
     }
 
     void commit() {
         commitOwed_ = false;
-        held_.disconnect();
-        heldGone_.disconnect();
+        wait_.stop();
         if (text() == shown_ || !visible() || !enabled() || readOnly()) return;
         std::string t = text();
         shown_ = t;
@@ -288,7 +286,7 @@ private:
     bool shownMixed_ = false;
     bool commitOwed_ = false;
     bool focusInside_ = false;
-    ScopedConnection held_, heldGone_;  // the popup holding focus while the commit is owed
+    detail::PopupWait wait_;  // the popup holding focus while the commit is owed
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 

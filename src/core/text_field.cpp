@@ -164,7 +164,7 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
 
 struct TextField::MenuState {
     detail::EditMenu menu;
-    ScopedConnection closed, gone;  // of the popup that holds the focus (internalFocusHeld)
+    detail::PopupWait wait;  // internalFocusHeld
 };
 
 // Made before the gate judges a replacement of [a, b): when that is the whole text, it is read, and
@@ -1710,8 +1710,7 @@ void TextField::contextPress(float x) {
 
 bool TextField::internalFocusHeld() {
     if (!menuState_ && !detail::popupHoldingFocus(*this)) return false;
-    MenuState& m = menuState();
-    return detail::waitsForPopup(*this, m.closed, m.gone, [this] { requestAfterLayout(); });
+    return menuState().wait.waits(*this, [this] { requestAfterLayout(); });
 }
 
 // --- Painting ---------------------------------------------------------------------------------

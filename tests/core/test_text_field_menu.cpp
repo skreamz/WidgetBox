@@ -498,7 +498,7 @@ TEST_CASE("text field menu: contextMenuOpening adds items, clears it, or removes
         CHECK(r.texts().size() == 7);
     }
     SUBCASE("clears") {
-        f->contextMenuOpening.connect([&](Menu& m) { m.clear(); });
+        f->onContextMenuOpening([&](Menu& m) { m.clear(); });
         r.rightClick(*f, 3);
         CHECK(r.texts().empty());
         r.key(Key::Escape);
@@ -743,21 +743,6 @@ TEST_CASE("text field menu: a half-typed NumberField is not committed while it i
     if (n.hasFocus()) CHECK(errors == 0);
 }
 
-TEST_CASE("text field menu: an open menu over an entry leaves the window at rest") {
-    Rig r;
-    auto& n = r.put<wb::NumberField>(5.0);
-    n.focus();
-    n.selectAll();
-    r.type("12");
-    r.key(Key::Menu);
-    REQUIRE(r.menu());
-    for (int i = 0; i < 20; ++i) r.ctx.update(0.1);
-    wb::test::clearRedraw(r.ctx);
-    r.ctx.update(0.1);
-    CHECK_FALSE(r.ctx.needsRedraw());
-    CHECK_FALSE(r.ctx.timeUntilNextTimer());
-}
-
 TEST_CASE("text field menu: a right-click in an unfocused NumberField puts the caret there") {
     Rig r;
     auto& n = r.put<wb::NumberField>(1234.0);
@@ -855,10 +840,13 @@ TEST_CASE("text field menu: a DateField's entry waits, and its calendar still op
     r.key(Key::F4);
     CHECK(d.isOpen());
     CHECK(d.date() == wb::Date{2026, 3, 4});
-    // A right-click in the field is outside the calendar, which closes.
-    r.key(Key::Escape);
+    // A right-click in the field is outside the calendar, which closes and nothing more.
+    r.rightClick(t, 1);
     CHECK_FALSE(d.isOpen());
+    CHECK(r.menu() == nullptr);
     CHECK(t.hasFocus());
+    r.rightClick(t, 1);
+    CHECK(r.menu() != nullptr);
 }
 
 TEST_CASE("text field menu: in a dialog and in a popup") {
@@ -1042,6 +1030,388 @@ TEST_CASE("text field menu: a ColorPicker's hex entry waits") {
     r.other.focus();
     r.update();
     CHECK(p.color().r == doctest::Approx(0x11 / 255.0));
+}
+
+// ---- A popup of the app's at the field ----
+
+namespace {
+
+// A popup with two buttons, anchored at a field, whose first button has the focus.
+struct AtField {
+    Rig& r;
+    wb::Popup* p;
+    wb::Button* first;
+    wb::Button* second;
+    wb::ScopedConnection gone;
+
+    AtField(Rig& rig, wb::Widget& anchor, bool dismissible = true) : r(rig), p(&r.win.overlay().add<wb::Popup>()) {
+        auto& row = p->add<wb::Row>();
+        first = &row.add<wb::Button>("One");
+        second = &row.add<wb::Button>("Two");
+        p->setDismissible(dismissible);
+        gone = p->destroyed.connect([this] { p = nullptr; });
+        p->open(anchor);
+        r.update();
+        first->focus();
+        r.update();
+        REQUIRE(p->isOpen());
+        REQUIRE(first->hasFocus());
+    }
+};
+
+// Counts the layouts' ends the field asked for.
+struct CountingNumber : wb::NumberField {
+    using NumberField::NumberField;
+    int layouts = 0;
+
+protected:
+    WB_TEST_NOINLINE void afterLayout() override {
+        ++layouts;
+        NumberField::afterLayout();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("text field menu: an open menu over an entry leaves the window at rest") {
+    Rig r;
+    auto& n = r.put<CountingNumber>(5.0);
+    n.focus();
+    n.selectAll();
+    r.type("12");
+    r.key(Key::Menu);
+    REQUIRE(r.menu());
+    for (int i = 0; i < 20; ++i) r.ctx.update(0.1);
+    wb::test::clearRedraw(r.ctx);
+    n.layouts = 0;
+    for (int i = 0; i < 5; ++i) r.ctx.update(0.1);
+    CHECK(n.layouts == 0);  // the popup asks for the next one
+    CHECK_FALSE(r.ctx.needsRedraw());
+    CHECK_FALSE(r.ctx.timeUntilNextTimer());
+}
+
+namespace {
+
+// Each way out of an app's popup at a NumberField or a ComboBox holding the typed "12".
+void leavePopup(bool combo) {
+    Rig r;
+    wb::NumberField* n = nullptr;
+    wb::ComboBox* c = nullptr;
+    int commits = 0;
+    TextField* f = nullptr;
+    if (!combo) {
+        n = &r.put<wb::NumberField>(5.0);
+        n->onEditEnded([&](bool) { ++commits; });
+        f = n;
+    } else {
+        c = &r.put<wb::ComboBox>(Strings{"12", "123"});
+        c->onCommit([&](const std::string&) { ++commits; });
+        f = c;
+    }
+    const auto committed = [&] { return n ? n->value() == 12 : !c->isOpen() && commits == 1; };
+    f->focus();
+    f->selectAll();
+    r.type("12");
+    const auto waits = [&](const AtField& at) {
+        CHECK(at.p->isOpen());
+        CHECK(commits == 0);
+        if (n) CHECK(n->value() == 5);
+        CHECK(f->text() == "12");
+    };
+    SUBCASE("Tab out of it") {
+        AtField at(r, *f);
+        waits(at);
+        r.key(Key::Tab);
+        CHECK(at.second->hasFocus());
+        waits(at);
+        r.key(Key::Tab);
+        REQUIRE_FALSE(at.second->hasFocus());
+        REQUIRE_FALSE(at.first->hasFocus());
+        REQUIRE_FALSE(f->hasFocus());
+        CHECK(at.p->isOpen());
+        CHECK(committed());
+    }
+    SUBCASE("a click elsewhere, with a popup that stays") {
+        AtField at(r, *f, false);
+        waits(at);
+        const Vec2 elsewhere = r.other.mapToWindow(r.other.bounds().center());
+        if (c) {
+            r.click(elsewhere);  // closes the list alone
+            CHECK_FALSE(c->isOpen());
+            CHECK(at.first->hasFocus());
+            CHECK(commits == 0);
+        }
+        r.click(elsewhere);
+        CHECK(r.other.hasFocus());
+        CHECK(at.p->isOpen());
+        CHECK(committed());
+        CHECK(commits == 1);
+        at.p->close();
+        r.update();
+        CHECK(commits == 1);
+    }
+    SUBCASE("the focus goes nowhere") {
+        AtField at(r, *f);
+        r.win.clearFocus();
+        r.update();
+        CHECK(at.p->isOpen());
+        CHECK(committed());
+        CHECK(commits == 1);
+    }
+    SUBCASE("it is removed while open") {
+        AtField at(r, *f);
+        waits(at);
+        at.p->remove(wb::Transition::Immediate);
+        r.update();
+        CHECK(at.p == nullptr);
+        if (!f->hasFocus()) CHECK(committed());
+        r.other.focus();
+        r.update();
+        CHECK(committed());
+        CHECK(commits == 1);
+    }
+    SUBCASE("back into the field") {
+        AtField at(r, *f, false);
+        f->focus();
+        r.update();
+        waits(at);
+        r.type("3");
+        r.other.focus();
+        r.update();
+        CHECK(f->text() == "123");
+        CHECK(commits == 1);
+    }
+    SUBCASE("between the popups of the field") {
+        AtField at(r, *f, false);
+        AtField inner(r, *at.second, false);
+        waits(at);
+        at.first->focus();
+        r.update();
+        waits(at);
+        inner.second->focus();
+        r.update();
+        waits(at);
+        r.other.focus();
+        r.update();
+        CHECK(inner.p->isOpen());
+        CHECK(committed());
+        CHECK(commits == 1);
+    }
+    SUBCASE("a dialog opens over it") {
+        AtField at(r, *f, false);
+        auto& d = r.win.overlay().add<wb::Dialog>("Title");
+        d.add<wb::Button>("Inside");
+        d.open();
+        r.update();
+        CHECK(committed());
+        CHECK(commits == 1);
+    }
+    SUBCASE("another window takes the keyboard, and the field keeps its entry") {
+        AtField at(r, *f, false);
+        wb::Window& w2 = r.ctx.createWindow({.size{400, 300}});
+        w2.root().add<TextField>("x").focus();
+        r.update();
+        waits(at);  // as a focused field: its own window's focus has not moved
+        r.other.focus();
+        r.update();
+        CHECK(committed());
+        CHECK(commits == 1);
+    }
+}
+
+}  // namespace
+
+TEST_CASE("text field menu: a NumberField commits when the focus leaves an app's popup at it") { leavePopup(false); }
+
+TEST_CASE("text field menu: a ComboBox commits when the focus leaves an app's popup at it") { leavePopup(true); }
+
+TEST_CASE("text field menu: handlers that remove the field or the popup as the focus leaves it") {
+    Rig r;
+    auto& n = r.put<wb::NumberField>(5.0);
+    int commits = 0;
+    bool gone = false;
+    n.onEditEnded([&](bool) { ++commits; });
+    n.destroyed.connect([&] { gone = true; });
+    n.focus();
+    n.selectAll();
+    r.type("12");
+    AtField at(r, n, false);
+    const auto drop = [](wb::Widget& w) { w.remove(wb::Transition::Immediate); };
+    wb::ScopedConnection c;
+    SUBCASE("focusChanged removes the field") {
+        c = r.win.focusChanged.connect([&](wb::Widget*, wb::Widget*) {
+            c.disconnect();
+            drop(n);
+        });
+        r.other.focus();
+        r.update();
+        CHECK(gone);
+        CHECK(commits == 0);  // as for a focused field that is removed
+    }
+    SUBCASE("focusChanged removes the popup") {
+        c = r.win.focusChanged.connect([&](wb::Widget*, wb::Widget*) {
+            c.disconnect();
+            drop(*at.p);
+        });
+        r.other.focus();
+        r.update();
+        CHECK(at.p == nullptr);
+        CHECK(n.value() == 12);
+        CHECK(commits == 1);
+    }
+    SUBCASE("the commit removes the popup") {
+        n.onValueChanged([&](double) { drop(*at.p); });
+        r.other.focus();
+        r.update();
+        CHECK(at.p == nullptr);
+        CHECK(n.value() == 12);
+        CHECK(commits == 1);
+    }
+    SUBCASE("the commit removes the field") {
+        n.onValueChanged([&](double) { drop(n); });
+        r.other.focus();
+        r.update();
+        CHECK(gone);
+        CHECK_FALSE(at.p->isOpen());  // it closes without its anchor
+    }
+}
+
+TEST_CASE("text field menu: a half-typed NumberField moved to another window while it waits") {
+    Rig r;
+    auto& n = r.put<wb::NumberField>(5.0);
+    int commits = 0;
+    n.onEditEnded([&](bool) { ++commits; });
+    const std::size_t listeners = r.win.focusChanged.size();
+    n.focus();
+    n.selectAll();
+    r.type("12");
+    wb::Window& w2 = r.ctx.createWindow({.size{400, 300}});
+    auto& there = w2.root().add<wb::Column>();
+    std::optional<AtField> at;
+    SUBCASE("in its menu") {
+        r.rightClick(n, 1);
+        REQUIRE(r.menu());
+    }
+    SUBCASE("in an app's popup") { at.emplace(r, n); }
+    CHECK(r.win.focusChanged.size() == listeners + 1);
+    CHECK(commits == 0);
+    REQUIRE(n.moveTo(there));
+    r.update();
+    CHECK(r.menu() == nullptr);
+    CHECK(r.win.focusChanged.size() == listeners);
+    CHECK(n.window() == &w2);
+    CHECK_FALSE(n.hasFocus());
+    CHECK(n.value() == 12);
+    CHECK(commits == 1);
+}
+
+TEST_CASE("text field menu: the other fields commit when the focus leaves an app's popup") {
+    Rig r;
+    SUBCASE("DateField") {
+        auto& d = r.put<wb::DateField>(wb::Date{2026, 1, 2});
+        d.textField().focus();
+        d.textField().selectAll();
+        r.type("2026-03-04");
+        AtField at(r, d.textField(), false);
+        CHECK(d.date() == wb::Date{2026, 1, 2});
+        r.other.focus();
+        r.update();
+        CHECK(at.p->isOpen());
+        CHECK(d.date() == wb::Date{2026, 3, 4});
+    }
+    SUBCASE("PropertyGrid") {
+        std::string text = "a", lines = "b", kind = "c";
+        double number = 1;
+        int sets = 0;
+        wb::PropertySet set;
+        set.objects = 1;
+        const auto add = [&]<class T>(const char* id, wb::PropertyType type, T& value) {
+            wb::PropertyDesc d;
+            d.id = id;
+            d.type = type;
+            d.get = [&value](std::size_t) { return wb::PropertyValue(value); };
+            d.set = [&value, &sets](std::size_t, const wb::PropertyValue& v) {
+                value = std::get<T>(v);
+                ++sets;
+            };
+            set.properties.push_back(std::move(d));
+        };
+        add("text", wb::PropertyType::String, text);
+        add("number", wb::PropertyType::Float, number);
+        add("kind", wb::PropertyType::String, kind);
+        set.properties.back().meta.suggestions = {"c", "d"};
+        add("lines", wb::PropertyType::String, lines);
+        set.properties.back().editor = "text";
+        auto& grid = r.put<wb::PropertyGrid>();
+        grid.layout().preferred = wb::Size{500, 400};
+        grid.setProperties(std::move(set));
+        r.update();
+        int want = 0;
+        for (const std::string id : {"text", "number", "kind", "lines"}) {
+            CAPTURE(id);
+            wb::PropertyRow* row = grid.rowFor({id});
+            REQUIRE(row);
+            wb::Widget* e = row->editor();
+            if (auto* te = dynamic_cast<wb::TextEdit*>(e)) te->selectAll();
+            e->focus();
+            if (auto* f = dynamic_cast<TextField*>(e)) f->selectAll();
+            r.update();
+            REQUIRE(e->hasFocus());
+            r.type("4");
+            AtField at(r, *e, false);
+            CHECK(sets == want);
+            r.other.focus();
+            r.update();
+            CHECK(at.p->isOpen());
+            CHECK(sets == ++want);
+            at.p->close();
+            r.update();
+            CHECK(sets == want);
+        }
+        CHECK(text == "4");
+        CHECK(number == 4);
+        CHECK(kind == "4");
+        CHECK(lines == "4");
+    }
+    SUBCASE("ColorPicker") {
+        auto& p = r.put<wb::ColorPicker>();
+        r.update();
+        TextField* const hex = fieldIn(p);
+        REQUIRE(hex);
+        hex->focus();
+        hex->selectAll();
+        r.type("#112233");
+        const float before = p.color().r;
+        AtField at(r, *hex, false);
+        CHECK(p.color().r == before);
+        r.other.focus();
+        r.update();
+        CHECK(at.p->isOpen());
+        CHECK(p.color().r == doctest::Approx(0x11 / 255.0));
+    }
+    SUBCASE("an item view's editor") {
+        auto model = std::make_shared<wb::StringListModel>(Strings{"one", "two"});
+        auto& list = r.put<wb::ListView>();
+        list.layout().preferred = wb::Size{300, 160};
+        list.setModel(model);
+        list.setEditable(true);
+        int ended = 0;
+        list.editEnded.connect([&](wb::ItemKey, std::size_t, bool) { ++ended; });
+        r.update();
+        REQUIRE(list.beginEdit(0));
+        r.type("typed");
+        TextField* const f = fieldIn(list);
+        REQUIRE(f);
+        AtField at(r, *f, false);
+        CHECK(list.editing());
+        CHECK(model->at(0) == "one");
+        r.other.focus();
+        r.update();
+        CHECK_FALSE(list.editing());
+        CHECK(model->at(0) == "typed");
+        CHECK(ended == 1);
+        CHECK(r.other.hasFocus());
+    }
 }
 
 TEST_CASE("text field menu: a field that is never right-clicked makes no menu") {

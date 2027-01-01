@@ -14,13 +14,27 @@ namespace wb::detail {
 
 // The popup nearest `editor` on the way from its window's focused widget to `editor` through
 // parents and popup anchors; null when the focus is not in a popup anchored at or in it. While
-// there is one, the user is still at the editor: a commit its lost focus owes waits for the
-// popup's `closed` (focus returning to the editor drops it).
+// there is one, the user is still at the editor: a commit its lost focus owes waits (PopupWait;
+// focus returning to the editor drops it).
 Popup* popupHoldingFocus(const Widget& editor);
 
-// Whether such a popup holds the focus: what the editor owes for losing it then waits, and `again`
-// runs when the popup has closed or is destroyed. The caller keeps the connections.
-bool waitsForPopup(const Widget& editor, ScopedConnection& closed, ScopedConnection& gone,
-                   const std::function<void()>& again);
+// What an editor owes for losing the focus waits while such a popup has it. The editor owns this, and
+// asks from its afterLayout().
+class PopupWait {
+public:
+    PopupWait() = default;
+    PopupWait(const PopupWait&) = delete;
+    PopupWait& operator=(const PopupWait&) = delete;
+
+    // Whether such a popup holds the focus. Then `again` runs once, at the next change that may end
+    // that: the window's focus moves, or the popup closes or is destroyed. The editor asks again there
+    // (the focus may have gone to another popup of its own). Asking twice connects nothing new.
+    bool waits(const Widget& editor, const std::function<void()>& again);
+    void stop();
+
+private:
+    const Popup* popup_ = nullptr;  // while connected
+    ScopedConnection moved_, closed_, gone_;
+};
 
 }  // namespace wb::detail

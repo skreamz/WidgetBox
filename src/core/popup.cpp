@@ -859,15 +859,29 @@ Popup* detail::popupHoldingFocus(const Widget& editor) {
     return nullptr;
 }
 
-bool detail::waitsForPopup(const Widget& editor, ScopedConnection& closed, ScopedConnection& gone,
-                           const std::function<void()>& again) {
+bool detail::PopupWait::waits(const Widget& editor, const std::function<void()>& again) {
     Popup* const p = popupHoldingFocus(editor);
-    closed.disconnect();
-    gone.disconnect();
+    if (p && p == popup_) return true;
+    stop();
     if (!p) return false;
-    closed = p->closed.connect([again] { again(); });
-    gone = p->destroyed.connect([again] { again(); });  // removed while open
+    popup_ = p;
+    // One call for all three. It disconnects first, so nothing stays connected to a window the editor
+    // leaves, and `again` may destroy this.
+    const auto once = [this, again] {
+        stop();
+        again();
+    };
+    moved_ = editor.window()->focusChanged.connect([once](Widget*, Widget*) { once(); });
+    closed_ = p->closed.connect(once);
+    gone_ = p->destroyed.connect(once);  // removed while open
     return true;
+}
+
+void detail::PopupWait::stop() {
+    popup_ = nullptr;
+    moved_.disconnect();
+    closed_.disconnect();
+    gone_.disconnect();
 }
 
 Popup* Window::topDismissiblePopup() const {

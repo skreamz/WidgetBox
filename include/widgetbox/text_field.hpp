@@ -101,7 +101,8 @@ enum class ReturnAction : std::uint8_t {
 ///   the edit menu, or the context menu that applies instead of it: see "Context menu"). On
 ///   whitespace, past the text or in empty text the caret goes to the nearest stop and the bar
 ///   alone shows (Paste; Select All when there is text; More). The same finger's drag then
-///   extends the selection by words; the handles drag the ends. In Lollipop mode a hold on the caret (no selection) drags the caret instead.
+///   extends the selection by words; the handles drag the ends. In Lollipop mode a hold on the
+///   caret (no selection) drags the caret instead.
 ///   The bar's items run as the shortcut keys do (changed follows Cut and Paste). Escape and
 ///   Back while the bar shows are consumed and hide it. Typing, any key, a mouse or pen press on
 ///   the field, blur, hiding, disabling, removal, setText, setSelection and the edit commands hide
@@ -119,8 +120,9 @@ enum class ReturnAction : std::uint8_t {
 /// else its ancestors' menus then open, as over any widget (a right-click still focuses the field and
 /// places the caret). While a menu, or another popup anchored at the field, has the focus, the field
 /// counts as still being edited: a NumberField, a ComboBox, a DateField and the editors of the item
-/// views and the PropertyGrid commit only when it closes and the focus does not come back, and a
-/// ComboBox keeps its list. `blurred` still fires.
+/// views and the PropertyGrid keep the typed entry open, and a ComboBox its list. They commit it once
+/// the focus is anywhere else, whether the popup closed or stays open; back in the field, the entry
+/// goes on. `blurred` still fires when the focus goes to the popup.
 ///
 /// IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
 /// selection (at the caret when there is none), underlined, with the caret at the composition's
@@ -256,6 +258,11 @@ public:
     /// What setEditMenu set.
     bool editMenu() const { return editMenuOn_; }
 
+    /// Connects fn to contextMenuOpening.
+    TextField& onContextMenuOpening(std::function<void(Menu&)> fn) {
+        contextMenuOpening.connect(std::move(fn));
+        return *this;
+    }
     /// Connects fn to changed.
     TextField& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));
@@ -455,7 +462,8 @@ protected:
     /// a subclass does what it does after a key that edits, or what it owes without the focus.
     virtual void internalCommandEdited() {}
     /// Whether the focus is in a popup anchored at the field, such as its edit menu: the user is still
-    /// at the field, and what its lost focus owes waits. Then afterLayout() runs again once it closes.
+    /// at the field, and what its lost focus owes waits. Then afterLayout() runs again when the focus
+    /// moves or the popup closes.
     bool internalFocusHeld();
     /// @endcond
 

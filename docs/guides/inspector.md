@@ -255,7 +255,7 @@ desc.editor = "text";                                                  // or a h
 ```
 
 - It wraps at the value column's width (`WrapMode::Viewport`) and is as tall as its text, from 1 to 8 rows, then scrolls. Enter inserts a line break; Tab and Shift+Tab leave it (`setTabMovesFocus(true)`).
-- It commits the text (`ctx.apply`, one edit labelled "Edit <label>", one `UndoStack` entry) on Primary+Enter, and when focus leaves the editor, if the text differs from the value it showed. Its own find bar and the popups anchored at it (its context menu, popups opened through `openPopupAt`) do not count as leaving: while one of them holds focus the gesture goes on, and the commit runs when it closes without focus coming back.
+- It commits the text (`ctx.apply`, one edit labelled "Edit <label>", one `UndoStack` entry) on Primary+Enter, and when focus leaves the editor, if the text differs from the value it showed. Its own find bar and the popups anchored at it (its context menu, popups opened through `openPopupAt`) do not count as leaving: while one of them holds focus the gesture goes on, and the commit runs when focus goes anywhere but back to the editor.
 - A commit keeps the caret, the selections and the editor's own history. While the editor is focused, Primary+Z undoes inside its text, so a host binding Primary+Z to its `UndoStack` reaches the committed edit only once focus is elsewhere (the editor shell's smoke run clicks the Hierarchy, then presses Primary+Z).
 - Escape with changed text restores the value and is consumed; otherwise it bubbles.
 - `refresh` leaves a focused editor holding changed text alone, as the `"string"` editor does.
