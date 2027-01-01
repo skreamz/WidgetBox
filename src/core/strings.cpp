@@ -660,6 +660,13 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "Linux, read by a screen reader: what kind of text it is, the title of what follows."},
     {StringId::AccessRoleLink, "access.role.link", "link", "", "",
      "Linux and Android, read by a screen reader: what kind of control it is, a text that leads to another place."},
+    {StringId::TimeErrorTooEarly, "time.error.too_early", "Before the earliest time {time}", "", "time",
+     "Time field: why the time set is refused; {time} is the first one allowed."},
+    {StringId::TimeErrorTooLate, "time.error.too_late", "After the latest time {time}", "", "time",
+     "Time field: why the time set is refused; {time} is the last one allowed."},
+    {StringId::TimeErrorOutside, "time.error.outside", "Not between {earliest} and {latest}", "", "earliest latest",
+     "Time field: why the time set is refused; the allowed times go over midnight, from {earliest} in the evening to "
+     "{latest} in the morning."},
 }};
 
 // Every row is there, in the order of the ids.

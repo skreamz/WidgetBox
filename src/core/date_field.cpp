@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -302,21 +303,31 @@ void putReason(Widget& w, std::string& mine, const std::string& reason) {
     detail::OwnText::reason(w, reason);
     mine = reason;
 }
+// A new reason, unless the widget has another writer's.
+void giveReason(Widget& w, std::string& mine, const std::string& reason) {
+    if (w.invalidReason().empty() || ownsReason(w, mine)) putReason(w, mine, reason);
+}
+// The same problem in other words.
+void rewriteReason(Widget& w, std::string& mine, const std::string& reason) {
+    if (ownsReason(w, mine)) putReason(w, mine, reason);
+}
+void dropReason(Widget& w, std::string& mine) {
+    if (ownsReason(w, mine)) putReason(w, mine, {});
+    mine.clear();
+}
 }  // namespace
 
 void DateField::setInvalid(Problem problem) {
     problem_ = problem;
-    const std::string reason = reasonText(problem);
     if (problem == Problem::Nothing) {
-        if (ownsReason(*text_, textReason_)) putReason(*text_, textReason_, reason);
-        if (ownsReason(*this, selfReason_)) putReason(*this, selfReason_, reason);
-        textReason_.clear();
-        selfReason_.clear();
+        dropReason(*text_, textReason_);
+        dropReason(*this, selfReason_);
         return;
     }
+    const std::string reason = reasonText(problem);
     // The text field shows the newest word on its text; the DateField keeps the app's reason.
     putReason(*text_, textReason_, reason);
-    if (invalidReason().empty() || ownsReason(*this, selfReason_)) putReason(*this, selfReason_, reason);
+    giveReason(*this, selfReason_, reason);
 }
 
 void DateField::syncFormat() {
@@ -357,8 +368,8 @@ void DateField::followRegion() {
     }
     if (problem_ == Problem::Nothing) return;
     const std::string reason = reasonText(problem_);
-    if (ownsReason(*text_, textReason_)) putReason(*text_, textReason_, reason);
-    if (ownsReason(*this, selfReason_)) putReason(*this, selfReason_, reason);
+    rewriteReason(*text_, textReason_, reason);
+    rewriteReason(*this, selfReason_, reason);
 }
 
 void DateField::show(std::optional<Date> d) {
@@ -556,21 +567,114 @@ void DateField::windowChanged(Window* old) {
 // --- TimeField -----------------------------------------------------------------------------------
 
 namespace {
-constexpr std::array<std::string_view, 1> kTimeParts{"segment"};
+constexpr std::array<std::string_view, 2> kTimeParts{"segment", "placeholder"};
+constexpr std::size_t kTimePlaceholder = 1;
+constexpr std::string_view kEmptyNumber = "--";
+
+constexpr int kMinuteSpan = 60, kHourSpan = 60 * kMinuteSpan, kHalfSpan = 12 * kHourSpan, kDaySpan = 2 * kHalfSpan;
+
+int secondOfDay(TimeOfDay t) { return t.hour * kHourSpan + t.minute * kMinuteSpan + t.second; }
+// Whether a and b are in the same hour, minute, ... of the day.
+bool sameSpan(TimeOfDay a, TimeOfDay b, int span) { return secondOfDay(a) / span == secondOfDay(b) / span; }
 }  // namespace
 
-TimeField::TimeField(TimeOfDay time) {
-    if (time.valid()) time_ = time;
+TimeField::TimeField(std::optional<TimeOfDay> time) {
+    if (time && !time->valid()) time.reset();
+    time_ = shown_ = time;
 }
 
 std::span<const std::string_view> TimeField::styleParts() const { return kTimeParts; }
 
-TimeField& TimeField::setTime(TimeOfDay t) {
-    if (!t.valid() || t == time_) return *this;
+bool TimeField::inRange(TimeOfDay t) const {
+    const TimeOfDay from = rangeStart(), to = rangeEnd();
+    return from <= to ? t >= from && t <= to : t >= from || t <= to;
+}
+
+std::optional<TimeOfDay> TimeField::nearest(TimeOfDay t, int span) const {
+    if (inRange(t)) return t;
+    // The nearest time of the range is one of its ends, or it has none here.
+    std::optional<TimeOfDay> best;
+    int away = 0;
+    for (const TimeOfDay end : {rangeStart(), rangeEnd()}) {
+        if (!sameSpan(t, end, span)) continue;
+        const int d = std::abs(secondOfDay(end) - secondOfDay(t));
+        if (best && d >= away) continue;
+        best = end;
+        away = d;
+    }
+    return best;
+}
+
+void TimeField::show(std::optional<TimeOfDay> t) {
+    if (!t && shown_) {  // what is typed next is a time from its start
+        current_ = 0;
+        pending_ = -1;
+    }
+    if (shown_ != t) {
+        shown_ = t;
+        invalidatePaint();
+        notifyAccessibilityChanged();
+    }
     time_ = t;
-    invalidatePaint();
-    notifyAccessibilityChanged();
+    setInvalid(Problem::Nothing);
+}
+
+TimeField& TimeField::setTime(std::optional<TimeOfDay> t) {
+    if (t && !t->valid()) return *this;
+    show(t ? nearest(*t, kDaySpan) : std::nullopt);
     return *this;
+}
+
+TimeField& TimeField::setClearable(bool on) {
+    clearable_ = on;
+    return *this;
+}
+
+TimeField& TimeField::setRange(std::optional<TimeOfDay> from, std::optional<TimeOfDay> to) {
+    if (from && !from->valid()) from.reset();
+    if (to && !to->valid()) to.reset();
+    earliest_ = from;
+    latest_ = to;
+    return setTime(time_);
+}
+
+std::string TimeField::reasonText(Problem problem) const {
+    const Strings& strings = detail::stringsOf(*this);
+    switch (problem) {
+    case Problem::Nothing: return {};
+    case Problem::TooEarly: return strings.format(StringId::TimeErrorTooEarly, {{"time", clockText(rangeStart())}});
+    case Problem::TooLate: return strings.format(StringId::TimeErrorTooLate, {{"time", clockText(rangeEnd())}});
+    case Problem::Outside:
+        return strings.format(StringId::TimeErrorOutside,
+                              {{"earliest", clockText(rangeStart())}, {"latest", clockText(rangeEnd())}});
+    }
+    return {};
+}
+
+void TimeField::setInvalid(Problem problem) {
+    problem_ = problem;
+    if (problem == Problem::Nothing) {
+        dropReason(*this, reason_);
+        return;
+    }
+    giveReason(*this, reason_, reasonText(problem));
+}
+
+void TimeField::rewordReason() {
+    if (problem_ == Problem::Nothing) return;
+    rewriteReason(*this, reason_, reasonText(problem_));
+}
+
+void TimeField::settle() {
+    pending_ = -1;
+    if (!shown_ || accepted(*shown_)) return;
+    if (rangeStart() > rangeEnd()) setInvalid(Problem::Outside);
+    else setInvalid(*shown_ < rangeStart() ? Problem::TooEarly : Problem::TooLate);
+}
+
+void TimeField::stringsChanged() {
+    Widget::stringsChanged();
+    rewordReason();
 }
 
 TimeField& TimeField::setShowSeconds(bool on) {
@@ -578,6 +682,7 @@ TimeField& TimeField::setShowSeconds(bool on) {
     seconds_ = on;
     current_ = std::min(current_, segmentCount() - 1);
     pending_ = -1;
+    show(time_);
     invalidateLayout();
     invalidatePaint();
     notifyAccessibilityChanged();
@@ -589,6 +694,7 @@ TimeField& TimeField::setTwelveHour(bool on) {
     twelve_ = on;
     current_ = std::min(current_, segmentCount() - 1);
     pending_ = -1;
+    show(time_);
     invalidateLayout();
     invalidatePaint();
     notifyAccessibilityChanged();
@@ -598,6 +704,7 @@ TimeField& TimeField::setTwelveHour(bool on) {
 TimeField& TimeField::setAmPmNames(std::string am, std::string pm) {
     if (!am.empty()) am_ = std::move(am);
     if (!pm.empty()) pm_ = std::move(pm);
+    rewordReason();
     invalidateLayout();
     invalidatePaint();
     notifyAccessibilityChanged();
@@ -613,7 +720,7 @@ int TimeField::segmentCount() const { return 2 + (seconds_ ? 1 : 0) + (twelve_ ?
 TimeField& TimeField::setCurrentSegment(int index) {
     if (index < 0 || index >= segmentCount() || index == current_) return *this;
     current_ = index;
-    pending_ = -1;
+    settle();
     invalidatePaint();
     notifyAccessibilityChanged();
     return *this;
@@ -628,26 +735,30 @@ TimeField::Seg TimeField::segAt(int index) const {
     }
 }
 
-std::string TimeField::segmentText(int index) const {
-    switch (segAt(index)) {
+std::string TimeField::segmentText(int index, const std::optional<TimeOfDay>& t) const {
+    const Seg seg = segAt(index);
+    if (!t) return seg == Seg::AmPm ? amName() : std::string(kEmptyNumber);
+    switch (seg) {
     case Seg::Hour: {
-        if (!twelve_) return twoDigits(time_.hour);
-        const int h = time_.hour % 12;
+        if (!twelve_) return twoDigits(t->hour);
+        const int h = t->hour % 12;
         return std::to_string(h == 0 ? 12 : h);
     }
-    case Seg::Minute: return twoDigits(time_.minute);
-    case Seg::Second: return twoDigits(time_.second);
-    case Seg::AmPm: return time_.hour < 12 ? amName() : pmName();
+    case Seg::Minute: return twoDigits(t->minute);
+    case Seg::Second: return twoDigits(t->second);
+    case Seg::AmPm: return t->hour < 12 ? amName() : pmName();
     }
     return {};
 }
 
-std::string TimeField::text() const {
-    std::string s = segmentText(0) + ":" + segmentText(1);
-    if (seconds_) s += ":" + segmentText(2);
-    if (twelve_) s += " " + segmentText(segmentCount() - 1);
+std::string TimeField::clockText(TimeOfDay t) const {
+    std::string s = segmentText(0, t) + ":" + segmentText(1, t);
+    if (seconds_) s += ":" + segmentText(2, t);
+    if (twelve_) s += " " + segmentText(segmentCount() - 1, t);
     return s;
 }
+
+std::string TimeField::text() const { return shown_ ? clockText(*shown_) : std::string(); }
 
 // --- Geometry ------------------------------------------------------------------------------------
 
@@ -657,12 +768,14 @@ std::array<TimeField::Piece, 4> TimeField::layoutSegments() const {
     const auto width = [&](std::string_view s) { return positiveOr0(detail::measureText(*this, ss, s, {}).w); };
     const float colon = positiveOr0(detail::measureText(*this, style(), ":", {}).w);
     const float space = positiveOr0(detail::measureText(*this, style(), " ", {}).w);
+    // The same width empty and not: the time may change without a layout.
+    const float number = std::max(width("00"), width(kEmptyNumber));
     std::array<Piece, 4> out{};
     float x = 0;
     for (int i = 0; i < segmentCount(); ++i) {
         const Seg s = segAt(i);
         if (i > 0) x += s == Seg::AmPm ? space : colon;
-        float w = s == Seg::AmPm ? std::max(width(amName()), width(pmName())) : std::max(width("00"), width(segmentText(i)));
+        float w = s == Seg::AmPm ? std::max(width(amName()), width(pmName())) : std::max(number, width(segmentText(i, shown_)));
         w += padW;
         out[static_cast<std::size_t>(i)] = {x, w};
         x += w;
@@ -700,32 +813,110 @@ Size TimeField::measure(Size) {
 
 // --- Editing -------------------------------------------------------------------------------------
 
-void TimeField::userSet(TimeOfDay t) {
-    if (t == time_ || !t.valid()) return;
-    time_ = t;
-    invalidatePaint();
-    notifyAccessibilityChanged();
+void TimeField::enter(TimeOfDay t, bool complete) {
+    if (shown_ != t) {
+        shown_ = t;
+        invalidatePaint();
+        notifyAccessibilityChanged();
+    }
+    const std::optional<TimeOfDay> next = accepted(t);
+    if (!next) {
+        if (complete) settle();
+        return;
+    }
+    setInvalid(Problem::Nothing);
+    if (next == time_) return;
+    time_ = next;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    timeChanged.emit(t);  // last: user code
+    timeChanged.emit(next);  // last: user code
+}
+
+void TimeField::clear() {
+    const bool changed = time_.has_value();
+    show(std::nullopt);
+    if (!changed) return;
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    timeChanged.emit(std::nullopt);  // last: user code
+}
+
+TimeOfDay TimeField::startTime() const {
+    TimeOfDay t = rangeStart();
+    if (!seconds_) t.second = 0;  // nobody saw them: accepted() adds them where they are needed
+    return t;
+}
+
+TimeOfDay TimeField::stepped(TimeOfDay t, Seg seg, int dir) const {
+    int value = 0, count = 60;
+    int span = 1;             // of one value of the segment, in seconds
+    int cycle = kMinuteSpan;  // of all of them
+    switch (seg) {
+    case Seg::Hour:
+        count = twelve_ ? 12 : 24;
+        value = t.hour % count;
+        span = kHourSpan;
+        cycle = twelve_ ? kHalfSpan : kDaySpan;
+        break;
+    case Seg::Minute:
+        value = t.minute;
+        span = kMinuteSpan;
+        cycle = kHourSpan;
+        break;
+    case Seg::Second: value = t.second; break;
+    case Seg::AmPm:
+        count = 2;
+        value = t.hour / 12;
+        span = kHalfSpan;
+        break;
+    }
+    // The time for another value of the segment, the ones after it as they are if they can be.
+    const auto at = [&](int v) -> std::optional<TimeOfDay> {
+        TimeOfDay to = t;
+        switch (seg) {
+        case Seg::Hour: to.hour = t.hour - value + v; break;
+        case Seg::Minute: to.minute = v; break;
+        case Seg::Second: to.second = v; break;
+        case Seg::AmPm: to.hour = t.hour % 12 + v * 12; break;
+        }
+        return accepted(to) ? std::optional(to) : nearest(to, span);
+    };
+    const int next = value + dir;
+    const bool wraps = next < 0 || next >= count;
+    const int wrapped = (next + count) % count;
+    if (seg == Seg::AmPm) {  // either way is the other half
+        if (const auto to = at(wrapped)) return *to;
+    } else if (accepted(t)) {
+        // Past the last value the segment starts again, unless the range ends before that.
+        if (wraps && (earliest_ || latest_)) {
+            const TimeOfDay end = dir > 0 ? rangeEnd() : rangeStart();
+            if (sameSpan(t, end, cycle) && (dir > 0 ? end >= *accepted(t) : end <= *accepted(t))) return t;
+        }
+        return at(wrapped).value_or(t);
+    } else {
+        for (int v = next; v >= 0 && v < count; v += dir)
+            if (const auto to = at(v)) return *to;
+    }
+    if (accepted(t)) return t;
+    if (dir > 0 && t < rangeStart()) return rangeStart();
+    if (dir < 0 && t > rangeEnd()) return rangeEnd();
+    return t;
 }
 
 void TimeField::step(int delta) {
-    pending_ = -1;
-    TimeOfDay t = time_;
-    const auto wrap = [](int v, int n) { return ((v % n) + n) % n; };
-    switch (segAt(current_)) {
-    case Seg::Hour:
-        if (twelve_) t.hour = wrap(t.hour % 12 + delta, 12) + (t.hour >= 12 ? 12 : 0);
-        else t.hour = wrap(t.hour + delta, 24);
-        break;
-    case Seg::Minute: t.minute = wrap(t.minute + delta, 60); break;
-    case Seg::Second: t.second = wrap(t.second + delta, 60); break;
-    case Seg::AmPm:
-        if (delta % 2 != 0) t.hour = (t.hour + 12) % 24;
-        break;
+    const Seg seg = segAt(current_);
+    TimeOfDay t = shown_.value_or(startTime());
+    // A round of the longest segment changes nothing, or ends at the range's end.
+    constexpr int kRound = 120;
+    int left = std::abs(delta);
+    if (left > kRound) left = kRound + left % kRound;
+    for (; left > 0; --left) {
+        const TimeOfDay next = stepped(t, seg, delta > 0 ? 1 : -1);
+        if (next == t) break;
+        t = next;
     }
-    userSet(t);  // user code
+    pending_ = -1;
+    enter(t, true);  // user code
 }
 
 bool TimeField::setTyped(int v, TimeOfDay& t) const {
@@ -760,20 +951,20 @@ void TimeField::typeChar(char32_t c) {
         pending_ = -1;
         if (c >= 128) return;
         const char lc = lowerAscii(static_cast<char>(c));
-        TimeOfDay t = time_;
+        TimeOfDay t = shown_.value_or(startTime());
         const std::string& am = amName();
         const std::string& pm = pmName();
         if (!am.empty() && lowerAscii(am[0]) == lc) t.hour %= 12;
         else if (!pm.empty() && lowerAscii(pm[0]) == lc) t.hour = t.hour % 12 + 12;
         else return;
-        userSet(t);  // user code
+        enter(t, true);  // user code
         return;
     }
     if (c < '0' || c > '9') return;
     const int d = static_cast<int>(c - '0');
     const int hi = seg == Seg::Hour ? (twelve_ ? 12 : 23) : 59;
     const int last = segmentCount() - 1;
-    TimeOfDay t = time_;
+    TimeOfDay t = shown_.value_or(startTime());
     if (pending_ >= 0) {
         const int v = pending_ * 10 + d;
         pending_ = -1;
@@ -781,7 +972,7 @@ void TimeField::typeChar(char32_t c) {
             current_ = std::min(current_ + 1, last);
             invalidatePaint();
             notifyAccessibilityChanged();  // the current segment (the description) moved
-            userSet(t);  // user code
+            enter(t, true);  // user code
             return;
         }
         // Past the range: the digit starts the segment again, below.
@@ -791,12 +982,12 @@ void TimeField::typeChar(char32_t c) {
         current_ = std::min(current_ + 1, last);
         invalidatePaint();
         notifyAccessibilityChanged();  // the current segment (the description) moved
-        userSet(t);  // user code
+        enter(t, true);  // user code
         return;
     }
     pending_ = d;
     pendingAt_ = now;
-    if (setTyped(d, t)) userSet(t);  // user code (a 12-hour 0 waits for its second digit)
+    if (setTyped(d, t)) enter(t, false);  // user code (a 12-hour 0 waits for its second digit)
 }
 
 TextInputOptions TimeField::textInputOptions() const {
@@ -807,7 +998,7 @@ TextInputOptions TimeField::textInputOptions() const {
 }
 
 void TimeField::focusChanged(bool gained) {
-    if (!gained) pending_ = -1;
+    if (!gained) settle();
     wheel_ = 0;
 }
 
@@ -843,15 +1034,22 @@ bool TimeField::handleEvent(const Event& e) {
     if (k->mods.ctrl || k->mods.alt || k->mods.super || k->mods.shift) return false;
     switch (k->key) {  // the hours are at the left in both layouts
     case Key::Left:
-        pending_ = -1;
+        settle();
         setCurrentSegment(std::max(current_ - 1, 0));
         return true;
     case Key::Right:
-        pending_ = -1;
+        settle();
         setCurrentSegment(std::min(current_ + 1, segmentCount() - 1));
         return true;
     case Key::Up: step(1); return true;    // user code
     case Key::Down: step(-1); return true;  // user code
+    case Key::Delete:
+    case Key::Backspace:
+        if (clearable_) clear();  // user code
+        return true;
+    case Key::Enter:
+        settle();      // as DateField's, which commits its entry
+        return false;  // a dialog's button may want it
     default: return false;
     }
 }
@@ -881,13 +1079,14 @@ void TimeField::paintContent(Painter& p) {
     const Rect c = textBox(pieces);
     const WidgetStates base = state() & WidgetState::Disabled;
     const bool hasRing = hasAnyFocus();
+    const auto ink = [&](const Style& s) { return shown_ ? s.foreground : partStyle(kTimePlaceholder).foreground; };
     for (int i = 0; i < segmentCount(); ++i) {
         const Piece pc = pieces[static_cast<std::size_t>(i)];
         if (i > 0) {  // the separator before the segment
             const Piece prev = pieces[static_cast<std::size_t>(i - 1)];
             const Rect sep{c.x + prev.x + prev.w, c.y, pc.x - prev.x - prev.w, c.h};
             if (segAt(i) != Seg::AmPm)
-                detail::paintText(p, *this, style(), ":", sep, style().foreground, opts, Align::Center);
+                detail::paintText(p, *this, style(), ":", sep, ink(style()), opts, Align::Center);
         }
         WidgetStates st = base;
         if (hasRing && i == current_) st |= WidgetState::Focused;
@@ -897,8 +1096,8 @@ void TimeField::paintContent(Painter& p) {
             detail::PartEffects fx(p, *this, 1, box, s);
             detail::paintSkinOrFill(p, *this, 1, box, s, s.radius);
         }
-        detail::paintText(p, *this, s, segmentText(i), box.inset(detail::sided(s.padding, detail::rtl(*this))),
-                          s.foreground, opts, Align::Center);
+        detail::paintText(p, *this, s, segmentText(i, shown_), box.inset(detail::sided(s.padding, detail::rtl(*this))),
+                          ink(s), opts, Align::Center);
     }
 }
 

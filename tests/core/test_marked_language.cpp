@@ -769,6 +769,19 @@ MARKED_CASE(datesAndTimes, "calendars, dates and times") {
         REQUIRE_FALSE(typed.invalidReason().empty());
         s.check("a date that is refused");
     }
+    clock.setTime(std::nullopt);
+    clock.focus();
+    s.frame();
+    s.check("an empty time");
+    const auto refuse = [&](std::optional<wb::TimeOfDay> from, std::optional<wb::TimeOfDay> to) {
+        clock.setRange(from, to).setTime(std::nullopt);
+        s.type("7");
+        REQUIRE_FALSE(clock.invalidReason().empty());
+        s.check("a time that is refused");
+    };
+    refuse(wb::TimeOfDay{9, 0, 0}, std::nullopt);
+    refuse(std::nullopt, wb::TimeOfDay{6, 0, 0});
+    refuse(wb::TimeOfDay{22, 0, 0}, wb::TimeOfDay{6, 0, 0});
 }
 
 MARKED_CASE(toasts, "toasts") {

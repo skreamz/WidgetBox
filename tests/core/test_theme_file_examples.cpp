@@ -133,7 +133,7 @@ const Triples kBuiltinTriples = {
     {"Calendar", "", "day"}, {"Calendar", "", "today"}, {"Calendar", "", "outside"},
     {"CalendarButton", "", ""},
     {"DateField", "", ""}, {"DateFieldButton", "", ""},
-    {"TimeField", "", ""}, {"TimeField", "", "segment"},
+    {"TimeField", "", ""}, {"TimeField", "", "segment"}, {"TimeField", "", "placeholder"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},
     {"ValueBar", "", ""}, {"ValueBar", "", "fill"}, {"ValueBar", "", "lag"}, {"ValueBar", "", "gain"},

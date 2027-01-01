@@ -351,11 +351,15 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 - The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
-`TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
+`TimeField` edits a `std::optional<wb::TimeOfDay>` (nullopt while the field is empty, which is how it starts) in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
 
 - Left and Right move to the segment on that side, and a click picks one. The hours are at the left in both layouts; in a right-to-left one the whole time stands at the right of a wider field. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
 - Digits type into the current segment: two digits fill it and move to the next one, and a digit no two-digit value can start (a minute's 7) moves on at once. After a pause of `TimeField::kTypePause` seconds, or Left or Right, the next digit starts the segment afresh.
-- Each user change fires `timeChanged` once. `setTime` and the other setters emit nothing.
+- An empty field shows "--:--" in the `placeholder` part's colour. The first digit or step starts from the range's earliest time, else from 00:00. Delete and Backspace empty the field, unless `setClearable(false)`; `setTime(std::nullopt)` always does.
+- `setRange(earliest, latest)` limits the time, both ends included; 22:00 to 06:00 goes over midnight. A time outside a new range is moved to its nearer end. A step stops at the range's end, which may change the later segments too: from 09:30 on, an hour down from 10:00 is 09:30.
+- A typed time outside the range shows, but commits nothing: `time()` stays as it was. The field gets `WidgetState::Invalid` and the reason ("Before the earliest time 09:00", "After the latest time 17:30" or "Not between 22:00 and 06:00") once the segment is complete or the user moves on, not after the first of two digits. Both stay when the focus leaves.
+- While the seconds are hidden the range's seconds still count: a shown minute is accepted when any second of it is, and `time()` takes the nearest one.
+- Each user change of `time()` fires `timeChanged` once. `setTime` and the other setters emit nothing.
 - The current segment is drawn with the `segment` part's `:focus` rule while the field has focus. Screen readers get one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment` and `Decrement` step it.
 
 ```cpp
@@ -366,7 +370,8 @@ due.onDateChanged([&](std::optional<wb::Date> d) { task.due = d; });
 
 auto& at = form.add<wb::TimeField>(task.time);
 at.setTwelveHour(true);
-at.onTimeChanged([&](wb::TimeOfDay t) { task.time = t; });
+at.setRange(wb::TimeOfDay{9, 0}, wb::TimeOfDay{17, 30});
+at.onTimeChanged([&](std::optional<wb::TimeOfDay> t) { task.time = t; });
 ```
 
 The `widgetbox_editor_shell` example's inspector edits an optional date (Shown from) with a DateField in a custom property-grid editor: an empty field is no date.

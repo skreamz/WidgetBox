@@ -396,3 +396,8 @@ wheel.right = "Molette droite"
 # More kinds of controls, for a screen reader on Linux and Android.
 access.role.heading = "titre"
 access.role.link = "lien"
+
+# Why a time field refuses a time.
+time.error.too_early = "Heure antérieure à la première possible, {time}"
+time.error.too_late = "Heure postérieure à la dernière possible, {time}"
+time.error.outside = "Heure non comprise entre {earliest} et {latest}"

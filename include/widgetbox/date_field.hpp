@@ -240,8 +240,12 @@ private:
 /// padding. A wider field has them where the layout starts, so at the right in a right-to-left
 /// layout; their order stays, the hours at the left.
 ///
-/// setTime, setShowSeconds and setTwelveHour emit nothing. Each user change of the time emits
-/// timeChanged once. While focused:
+/// The value is `std::optional<TimeOfDay>`: nullopt while the field is empty, which is how it starts. An
+/// empty field shows "--" in each number segment and the AM name, all in the foreground of the
+/// part "placeholder" (built-in: textMuted), and text() is "".
+///
+/// setTime, setRange, setShowSeconds and setTwelveHour emit nothing. Each user change of time()
+/// emits timeChanged once. While focused:
 /// - Left and Right move to the segment on that side, in both layouts (used at the ends too). A
 ///   click on a segment makes it the current one.
 /// - Up and Down step the current segment by one, wrapping within it with no carry: minute 59
@@ -255,24 +259,70 @@ private:
 ///   would pass the segment's range starts the segment again with that digit. A 12-hour hour of
 ///   0 is not set. After a pause, or Left or Right, the next digit starts afresh. On the AM/PM
 ///   segment, the first letter of the AM or PM name (ASCII case ignored) picks that half.
+/// - In an empty field the first digit, letter or step starts from the earliest time of the range, else
+///   from 00:00, and then applies to the current segment.
+/// - Delete and Backspace empty the field, which emits nullopt, and make the hours current, so a
+///   time typed next is read from its start. With setClearable(false) they do nothing.
 /// The keys with Ctrl, Alt or Super are left alone.
 ///
+/// The range (setRange): time() is always nullopt or a time in it.
+/// - An entry outside it, typed or picked with the AM/PM letters, shows but isn't committed: time()
+///   stays as it was and nothing is emitted. The field gets the reason as Widget::setInvalidReason
+///   (WidgetState::Invalid, `:invalid` in theme files; the built-in themes draw the border in the
+///   danger colour) once the segment is complete, at Left, Right or Enter, when another segment
+///   becomes current, or when the focus leaves. The first of two digits alone gives none, since "1"
+///   may be on its way to "10". When the focus leaves, the entry and the reason stay.
+/// - The reason is, in English, "Before the earliest time 09:00", "After the latest time 17:30" or,
+///   for a range over midnight, "Not between 22:00 and 06:00", in the field's own clock format and
+///   the language of Context::strings() (it follows a change of it). The next entry in the range,
+///   emptying the field, setTime, setRange, setShowSeconds and setTwelveHour clear it; the setters
+///   show time() again. A reason the app gave the field is neither replaced nor cleared, also when it
+///   says the same.
+/// - A step goes to the next value of its segment that the range has a time for. The segments after
+///   it change as little as that needs, those before it never: from 09:30 on, an hour down from
+///   10:00 is 09:30. At the range's end it stops, and doesn't wrap. From an entry outside the range
+///   a step goes towards it: to the next such value of the segment, else to the end of the range
+///   that lies that way; a step away from the range does nothing.
+/// - With the seconds hidden, a shown minute is in the range when any second of it is, and time()
+///   takes the nearest of them. So with a latest time of 17:30:15, "17:30" typed is 17:30:00, and
+///   with an earliest one of 09:00:30, "09:00" is 09:00:30.
+///
 /// Accessibility (in the language of Context::strings(); here in English): one SpinButton node
-/// (name label(), else "Time"; value text(); description
-/// the current segment, "Hours", "Minutes", "Seconds" or "AM/PM"). Increment and Decrement step
-/// the current segment, as Up and Down.
+/// (name label(), else "Time"; value text(), so none while empty; description
+/// the current segment, "Hours", "Minutes", "Seconds" or "AM/PM", or the reason while the field is
+/// invalid). Increment and Decrement step the current segment, as Up and Down.
+///
+/// Handlers of timeChanged may change, remove or destroy the TimeField.
 class TimeField : public Widget {
 public:
     /// The pause, in seconds of Context::time(), after which a digit starts its segment afresh.
     static constexpr double kTypePause = 1.0;
 
-    /// Starts at `time` (an invalid time counts as 00:00:00).
-    explicit TimeField(TimeOfDay time = {});
+    /// Starts with `time` (nullopt, or an invalid time: empty).
+    explicit TimeField(std::optional<TimeOfDay> time = std::nullopt);
 
-    /// Shows `t`; an invalid time is ignored. Emits nothing.
-    TimeField& setTime(TimeOfDay t);
-    /// The time. The seconds are kept (and settable) while hidden.
-    TimeOfDay time() const { return time_; }
+    /// Shows `t` (nullopt: an empty field, whatever clearable() says), moved to the nearer end of
+    /// the range when it lies outside; an invalid time is ignored. Clears the invalid state. Emits
+    /// nothing.
+    TimeField& setTime(std::optional<TimeOfDay> t);
+    /// The last committed (or set) time; nullopt while empty. The seconds are kept (and settable)
+    /// while hidden.
+    std::optional<TimeOfDay> time() const { return time_; }
+    /// Whether Delete and Backspace empty the field (default true). Turning it off leaves an empty
+    /// field empty.
+    TimeField& setClearable(bool on);
+    /// Whether the user can empty the field.
+    bool clearable() const { return clearable_; }
+    /// The earliest and latest times that are accepted, both included (nullopt: no limit). A
+    /// `from` later than `to` is a range over midnight: 22:00 to 06:00 takes 23:15 and 05:00. The
+    /// seconds count, also while hidden. An invalid bound counts as none. A time outside the new
+    /// range is moved to its nearer end, silently; an empty field stays empty; the invalid state
+    /// clears.
+    TimeField& setRange(std::optional<TimeOfDay> from, std::optional<TimeOfDay> to);
+    /// The earliest time, if limited. Later than latest() for a range over midnight.
+    std::optional<TimeOfDay> earliest() const { return earliest_; }
+    /// The latest time, if limited.
+    std::optional<TimeOfDay> latest() const { return latest_; }
     /// Whether a seconds segment shows (default false).
     TimeField& setShowSeconds(bool on);
     /// Whether the seconds show.
@@ -290,7 +340,8 @@ public:
     /// The PM name: the field's own (setAmPmNames), else dateNames().amPm[1].
     const std::string& pmName() const;
 
-    /// The text shown: "14:05", "14:05:30" with seconds, "2:05 PM" on a 12-hour clock.
+    /// The text shown: "14:05", "14:05:30" with seconds, "2:05 PM" on a 12-hour clock; "" while
+    /// empty. An entry outside the range is shown too, while time() is still the one before it.
     std::string text() const;
     /// The number of segments: 2 to 4.
     int segmentCount() const;
@@ -317,11 +368,12 @@ public:
         return *this;
     }
 
-    /// The user changed the time (a step, typed digits, the AM/PM keys, an accessibility action).
-    Signal<TimeOfDay> timeChanged;
+    /// The user changed the time (a step, typed digits, the AM/PM keys, an accessibility action):
+    /// the new time, or nullopt for a field that was emptied.
+    Signal<std::optional<TimeOfDay>> timeChanged;
 
     /// Connects fn to timeChanged.
-    TimeField& onTimeChanged(std::function<void(TimeOfDay)> fn) {
+    TimeField& onTimeChanged(std::function<void(std::optional<TimeOfDay>)> fn) {
         timeChanged.connect(std::move(fn));
         return *this;
     }
@@ -339,24 +391,58 @@ public:
 protected:
     /// The segments, each on its "segment" box, and the separators between them.
     void paintContent(Painter& p) override;
-    /// {"segment"}.
+    /// {"segment", "placeholder"}.
     std::span<const std::string_view> styleParts() const override;
     /// SpinButton, named label() else "Time", value text().
     void describeAccessibility(AccessInfo& out) const override;
     /// Increment and Decrement step the current segment.
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
-    /// Ends a typed digit's run.
+    /// Ends a typed digit's run, and marks an entry outside the range invalid.
     void focusChanged(bool gained) override;
+    /// Writes the invalid reason again. A subclass that overrides it calls
+    /// TimeField::stringsChanged().
+    void stringsChanged() override;
 
 private:
     enum class Seg : std::uint8_t { Hour, Minute, Second, AmPm };
+    /// What is wrong with the shown time.
+    enum class Problem : std::uint8_t { Nothing, TooEarly, TooLate, Outside };
     Seg segAt(int index) const;
-    /// The text of segment `index`.
-    std::string segmentText(int index) const;
-    /// Steps the current segment by `delta`, wrapping; emits timeChanged when it changed.
+    /// The text of segment `index` for `t` (nullopt: empty).
+    std::string segmentText(int index, const std::optional<TimeOfDay>& t) const;
+    /// `t` as this field writes it.
+    std::string clockText(TimeOfDay t) const;
+    /// The range's ends, or the day's where it has none.
+    TimeOfDay rangeStart() const { return earliest_.value_or(TimeOfDay{}); }
+    TimeOfDay rangeEnd() const { return latest_.value_or(TimeOfDay{23, 59, 59}); }
+    bool inRange(TimeOfDay t) const;
+    /// The time of the range nearest to `t` among those in the same `span` seconds of the day (an
+    /// hour, a minute); nullopt when that holds none.
+    std::optional<TimeOfDay> nearest(TimeOfDay t, int span) const;
+    /// The time to commit for the shown `t`: itself, with the seconds moved into the range while
+    /// they are hidden; nullopt when it is outside.
+    std::optional<TimeOfDay> accepted(TimeOfDay t) const { return nearest(t, seconds_ ? 1 : 60); }
+    /// Where an entry in an empty field starts.
+    TimeOfDay startTime() const;
+    /// Steps the current segment by `delta`; emits timeChanged when the time changed.
     void step(int delta);
-    /// Applies `t` from the user: emits timeChanged when it changed.
-    void userSet(TimeOfDay t);
+    /// `t` with its segment `seg` one step up or down (`dir` 1 or -1); `t` when there is none.
+    TimeOfDay stepped(TimeOfDay t, Seg seg, int dir) const;
+    /// Shows `t` from the user, and commits it when it is in the range: emits timeChanged when
+    /// the time changed. `complete`: the segment is, so a time outside the range is invalid.
+    void enter(TimeOfDay t, bool complete);
+    /// Delete and Backspace.
+    void clear();
+    /// Shows `t` (already checked) and clears the invalid state.
+    void show(std::optional<TimeOfDay> t);
+    /// Ends a typed digit's run: an entry outside the range is invalid now.
+    void settle();
+    /// Gives the field the reason (Widget::setInvalidReason); Nothing clears the one this
+    /// TimeField set, where it still holds.
+    void setInvalid(Problem problem);
+    std::string reasonText(Problem problem) const;
+    /// Writes the reason again in the strings' language and the field's clock format.
+    void rewordReason();
     /// One typed character.
     void typeChar(char32_t c);
     /// Sets the current segment to the typed value `v` (in the segment's own terms); false when
@@ -372,7 +458,12 @@ private:
     /// The box of the whole text, segments and separators, which stands where the layout starts.
     Rect textBox(const std::array<Piece, 4>& pieces) const;
 
-    TimeOfDay time_{};
+    std::optional<TimeOfDay> time_;
+    std::optional<TimeOfDay> shown_;  ///< what the segments show: time_, or an entry outside the range
+    std::optional<TimeOfDay> earliest_, latest_;
+    Problem problem_ = Problem::Nothing;
+    std::string reason_;  ///< the invalid reason this TimeField last gave itself
+    bool clearable_ = true;
     bool seconds_ = false, twelve_ = false;
     std::string am_, pm_;  ///< setAmPmNames (empty: dateNames().amPm)
     int current_ = 0;

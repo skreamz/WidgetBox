@@ -1007,3 +1007,12 @@
 
 # Linux and Android, read by a screen reader: what kind of control it is, a text that leads to another place.
 #access.role.link = "link"
+
+# Time field: why the time set is refused; {time} is the first one allowed.
+#time.error.too_early = "Before the earliest time {time}"
+
+# Time field: why the time set is refused; {time} is the last one allowed.
+#time.error.too_late = "After the latest time {time}"
+
+# Time field: why the time set is refused; the allowed times go over midnight, from {earliest} in the evening to {latest} in the morning.
+#time.error.outside = "Not between {earliest} and {latest}"

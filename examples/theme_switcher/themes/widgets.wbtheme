@@ -479,9 +479,11 @@ TimeField {
 TimeField:hover { border-color: $text-muted }
 TimeField:focus { border-color: $primary }
 TimeField:disabled { color: $text-muted }
+TimeField:invalid { border-color: $danger }  // a time outside its range
 TimeField::segment { background: transparent; color: $text; radius: $radius-sm; padding: 0 1 }
 TimeField::segment:focus { background: alpha($primary, 40%) }
 TimeField::segment:disabled { color: $text-muted }
+TimeField::placeholder { color: $text-muted }
 // Docking: the areas on the background (DockSpace, the main one, has its own type); each
 // stack a bordered surface; an empty main area's "Drop panels here" muted; panels
 // transparent over their stack.

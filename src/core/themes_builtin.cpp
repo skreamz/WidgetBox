@@ -554,12 +554,14 @@ void addRules(Theme& t) {
     t.rule({"TimeField", "", WidgetState::Hovered}, {.border = p.textMuted});
     t.rule({"TimeField", "", WidgetState::Focused}, {.border = p.primary});
     t.rule({"TimeField", "", WidgetState::Disabled}, {.foreground = p.textMuted});
+    t.rule({"TimeField", "", WidgetState::Invalid}, {.border = p.danger});  // outside its range
     t.rule({"TimeField", "", {}, "segment"}, {.background = Color{0, 0, 0, 0},
                                             .foreground = p.text,
                                             .radius = k.radiusSm,
                                             .padding = Insets{1, 0, 1, 0}});
     t.rule({"TimeField", "", WidgetState::Focused, "segment"}, {.background = selection});
     t.rule({"TimeField", "", WidgetState::Disabled, "segment"}, {.foreground = p.textMuted});
+    t.rule({"TimeField", "", {}, "placeholder"}, {.foreground = p.textMuted});
     // Docking (2c-1): the areas on the background (DockSpace, the main one, has its own type);
     // each stack a bordered surface; an empty main area's "Drop panels here" muted; panels
     // transparent over their stack.
