@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <cstdlib>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <vector>
 
+#include "float_texels.hpp"
 #include "gpu_support.hpp"
 #if defined(WB_SDL3_HAS_TEXT) && WB_SDL3_HAS_TEXT
 #include "widgetbox/text.hpp"
@@ -232,6 +234,94 @@ TEST_CASE("an sRGB target stores the same encoded colour") {
   q.fillRect(kFull, {255, 255, 255, 128});
   const auto img2 = f.renderList(translucent, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB);
   WB_CHECK_PX(f.px(img2, 32, 32), (Px{188, 188, 188, 255}), 1);
+  CHECK(f.gpuWarnings == 0);
+}
+
+namespace {
+
+// White, sRGB 128, 50 % white and an image of white, a quadrant each.
+wb::DrawList whiteGreyHalfImage() {
+  wb::DrawList dl;
+  wb::Painter p(dl, 1, kFull);
+  p.fillRect({0, 0, 32, 32}, {255, 255, 255, 255});
+  p.fillRect({32, 0, 32, 32}, {128, 128, 128, 255});
+  p.fillRect({0, 32, 32, 32}, {255, 255, 255, 128});
+  p.image(wb::TextureId{2}, {32, 32, 32, 32}, kUnitUv);
+  return dl;
+}
+
+}  // namespace
+
+TEST_CASE("a float target gets linear light") {
+  GpuFixture f;
+  f.renderer->createTexture(wb::TextureId{2}, {1, 1, wb::PixelFormat::RGBA8}, bytes({255, 255, 255, 255}));
+  const wb::DrawList dl = whiteGreyHalfImage();
+  struct Format {
+    SDL_GPUTextureFormat format;
+    wb::test::FloatTexel texel;
+    float step;  // how finely it holds a value below 1, relative to the value
+  };
+  for (const Format& fmt : {Format{SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, wb::test::FloatTexel::Rgba16, 0.001f},
+                            Format{SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT, wb::test::FloatTexel::Rgba32, 0.f},
+                            Format{SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT, wb::test::FloatTexel::Rg11b10, 0.032f}}) {
+    CAPTURE(fmt.format);
+    if (!SDL_GPUTextureSupportsFormat(f.device, fmt.format, SDL_GPU_TEXTURETYPE_2D,
+                                      SDL_GPU_TEXTUREUSAGE_COLOR_TARGET)) {
+      MESSAGE("the device has no target of this format: not checked");
+      continue;
+    }
+    for (const float white : {1.f, 2.5f}) {
+      CAPTURE(white);
+      const auto img = f.renderScaled(dl, fmt.format, white);
+      const auto at = [&](std::size_t x, std::size_t y) { return wb::test::floatTexel(img, fmt.texel, y * 64 + x); };
+      const auto near = [&](float got, float want) { return std::abs(got - want) <= (0.001f + want * fmt.step); };
+      for (std::size_t c = 0; c < 3; ++c) {
+        CAPTURE(c);
+        CHECK(at(16, 16)[c] == white);
+        CHECK_MESSAGE(near(at(48, 16)[c], 0.2159f * white), "grey " << at(48, 16)[c]);
+        // Alpha 128 of 255, blended over black in linear light.
+        CHECK_MESSAGE(near(at(16, 48)[c], 128.f / 255.f * white), "half " << at(16, 48)[c]);
+        CHECK(at(48, 48)[c] == white);
+      }
+      CHECK(at(16, 16)[3] == 1.f);
+    }
+  }
+  CHECK(f.gpuWarnings == 0);
+}
+
+TEST_CASE("a white scale that is no scale is 1") {
+  GpuFixture f;
+  f.renderer->createTexture(wb::TextureId{2}, {1, 1, wb::PixelFormat::RGBA8}, bytes({255, 255, 255, 255}));
+  const wb::DrawList dl = whiteGreyHalfImage();
+  constexpr auto kFloat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+  const auto one = f.renderScaled(dl, kFloat, 1.f);
+  CHECK(wb::test::floatTexel(one, wb::test::FloatTexel::Rgba16, 16 * 64 + 16)[0] == 1.f);
+  for (const float white : {0.f, -2.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+    CAPTURE(white);
+    CHECK(f.renderScaled(dl, kFloat, white) == one);
+  }
+}
+
+TEST_CASE("the white scale does nothing on UNORM and _SRGB") {
+  GpuFixture f;
+  f.renderer->createTexture(wb::TextureId{2}, {1, 1, wb::PixelFormat::RGBA8}, bytes({255, 255, 255, 255}));
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, kFull);
+    p.fillRect({0, 0, 64, 32}, {200, 100, 50, 255});
+    p.image(wb::TextureId{2}, {32, 32, 32, 32}, kUnitUv);
+    p.beginLayer(wb::Effects{.isolate = true}, {8, 8, 32, 32}, 1);
+    p.fillRoundedRect({8, 8, 32, 32}, 6, {128, 128, 128, 200});
+    p.endLayer();
+    p.backdrop(wb::BackdropBlur{.radius = 4}, {24, 24, 32, 32}, 4);
+  }
+  for (const SDL_GPUTextureFormat fmt :
+       {SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB}) {
+    CAPTURE(fmt);
+    const auto plain = f.renderList(dl, fmt);
+    CHECK(f.px(plain, 2, 2) == Px{200, 100, 50, 255});
+    CHECK(f.renderScaled(dl, fmt, 2.5f) == plain);
+  }
   CHECK(f.gpuWarnings == 0);
 }
 

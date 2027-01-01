@@ -899,11 +899,12 @@ void SdlReference::log(void* self, int category, SDL_LogPriority priority, const
   if (f->prevLog_) f->prevLog_(f->prevLogData_, category, priority, message);
 }
 
-SDL_GPUTexture* SdlReference::makeTarget(SDL_GPUTextureFormat format, VkExtent2D extent) {
+SDL_GPUTexture* SdlReference::makeTarget(SDL_GPUTextureFormat format, VkExtent2D extent,
+                                         SDL_GPUTextureUsageFlags usage) {
   SDL_GPUTextureCreateInfo ti{};
   ti.type = SDL_GPU_TEXTURETYPE_2D;
   ti.format = format;
-  ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  ti.usage = usage;
   ti.width = extent.width;
   ti.height = extent.height;
   ti.layer_count_or_depth = 1;
@@ -928,8 +929,8 @@ void SdlReference::submitAndWait(SDL_GPUCommandBuffer* cmd) {
   REQUIRE_MESSAGE(signalled, SDL_GetError());
 }
 
-std::vector<std::uint8_t> SdlReference::download(SDL_GPUTexture* t, VkExtent2D extent) {
-  const Uint32 size = extent.width * extent.height * 4;
+std::vector<std::uint8_t> SdlReference::download(SDL_GPUTexture* t, VkExtent2D extent, std::uint32_t texelBytes) {
+  const Uint32 size = extent.width * extent.height * texelBytes;
   SDL_GPUTransferBufferCreateInfo bi{};
   bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
   bi.size = size;
@@ -957,15 +958,15 @@ std::vector<std::uint8_t> SdlReference::download(SDL_GPUTexture* t, VkExtent2D e
 }
 
 std::vector<std::uint8_t> SdlReference::renderList(const DrawList& dl, SDL_GPUTextureFormat format,
-                                                   VkExtent2D extent, SDL_FColor clear) {
+                                                   VkExtent2D extent, SDL_FColor clear, float white) {
   SDL_GPUTexture* t = makeTarget(format, extent);
   SDL_GPUCommandBuffer* cmd = acquire();
   renderer->beginFrame(cmd);
-  renderer->setTarget(WindowId{1}, {t, format, extent.width, extent.height, true, clear});
+  renderer->setTarget(WindowId{1}, {t, format, extent.width, extent.height, true, clear, nullptr, white});
   const FrameOutput fo{WindowId{1}, {static_cast<float>(extent.width), static_cast<float>(extent.height)}, 1, &dl};
   renderer->render({&fo, 1});
   submitAndWait(cmd);
-  return download(t, extent);
+  return download(t, extent, SDL_GPUTextureFormatTexelBlockSize(format));
 }
 
 RenderFixture::RenderFixture(Device& d, const std::function<void(RendererCreateInfo&)>& tweak) : VkFixture(d) {
@@ -1035,15 +1036,16 @@ VkRenderPass RenderFixture::renderPass(VkFormat format) {
   return rp;
 }
 
-TargetId RenderFixture::target(VkFormat format, Mode mode) {
-  if (const auto it = targets_.find({format, mode}); it != targets_.end()) return it->second;
+TargetId RenderFixture::target(VkFormat format, Mode mode, float white) {
+  if (const auto it = targets_.find({format, mode, white}); it != targets_.end()) return it->second;
   TargetDesc desc;
   desc.format = format;
+  desc.sdrWhiteScale = white;
   if (mode == Mode::RenderPass) desc.renderPass = renderPass(format);
   std::string error;
   const std::optional<TargetId> id = renderer->addTarget(desc, &error);
   REQUIRE_MESSAGE(id.has_value(), error);
-  targets_.emplace(std::pair{format, mode}, *id);
+  targets_.emplace(std::tuple{format, mode, white}, *id);
   return *id;
 }
 
@@ -1151,8 +1153,8 @@ std::vector<std::uint8_t> RenderFixture::read(const HostTarget& t) {
 }
 
 std::vector<std::uint8_t> RenderFixture::renderList(const DrawList& dl, VkFormat format, Mode mode,
-                                                    VkClearColorValue clear, VkExtent2D extent) {
-  const TargetId id = target(format, mode);
+                                                    VkClearColorValue clear, VkExtent2D extent, float white) {
+  const TargetId id = target(format, mode, white);
   const HostTarget t = makeTarget(format, extent);
   const FrameOutput fo = frame(dl, WindowId{1}, static_cast<int>(extent.width), static_cast<int>(extent.height));
   renderer->render({&fo, 1});

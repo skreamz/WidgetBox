@@ -139,6 +139,11 @@ GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 /// the existing contents are loaded and drawn over.
 /// A format ending in _SRGB is supported, but it blends in linear space: opaque colours match a
 /// non-sRGB target, translucent ones do not (50% white over black reads 188, not 128).
+/// The float formats R16G16B16A16_FLOAT, R32G32B32A32_FLOAT and R11G11B10_UFLOAT get linear light
+/// (scRGB-style, BT.709 primaries, before tonemapping) with white at `sdrWhiteScale`, blended in
+/// linear light too, as from wb::vulkan; `clearColor` is written as it is given. Float formats with
+/// fewer channels are not meant for this: like UNORM ones they get sRGB-encoded values, in the
+/// channels they have. HDR10 (PQ) targets are not supported.
 /// `sceneTexture` (optional) is what lies behind the window's WidgetBox content, the host's 3D
 /// scene say, for backdrop blurs: a texture on the renderer's device with
 /// SDL_GPU_TEXTUREUSAGE_SAMPLER, the same size as the target (width x height), sampled 1:1 in window
@@ -146,7 +151,8 @@ GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 /// backdrop's capture starts transparent (never the clear colour, which is not WidgetBox content),
 /// then this texture, then the WidgetBox content drawn before the backdrop. Null: the capture holds
 /// only WidgetBox content. If the host renders into it in the same command buffer, it does so before
-/// Context::render().
+/// Context::render(). Its values count as sRGB-encoded in a float format too: a scene in linear
+/// light is encoded first.
 struct RenderTarget {
     SDL_GPUTexture* texture = nullptr;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
@@ -154,6 +160,11 @@ struct RenderTarget {
     bool clear = false;
     SDL_FColor clearColor{0, 0, 0, 0};
     SDL_GPUTexture* sceneTexture = nullptr;
+    /// What SDR white maps to on a float target: the colour value that white is written as, 1 by
+    /// default and paperWhiteNits / 80 for an scRGB swapchain. Non-finite or <= 0 means 1. Only
+    /// R16G16B16A16_FLOAT, R32G32B32A32_FLOAT and R11G11B10_UFLOAT use it; UNORM and _SRGB targets
+    /// do not.
+    float sdrWhiteScale = 1.0f;
 };
 
 /// How Renderer::createOwning creates its GPU device: `debug` turns on the debug layers, and

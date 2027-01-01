@@ -27,6 +27,29 @@ TEST_CASE("isSrgbFormat identifies the sRGB formats") {
   CHECK(!isSrgbFormat(SDL_GPU_TEXTUREFORMAT_INVALID));
 }
 
+TEST_CASE("output mode of each target format") {
+  for (const SDL_GPUTextureFormat f :
+       {SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+        SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT}) {
+    CAPTURE(f);
+    CHECK(outputModeOf(f) == OutputMode::LinearScaled);
+  }
+  for (const SDL_GPUTextureFormat f :
+       {SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB}) {
+    CAPTURE(f);
+    CHECK(outputModeOf(f) == OutputMode::Linear);
+  }
+  // The float formats with fewer channels are not meant as targets: as UNORM.
+  for (const SDL_GPUTextureFormat f :
+       {SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
+        SDL_GPU_TEXTUREFORMAT_R10G10B10A2_UNORM, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_UNORM,
+        SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREFORMAT_R16_FLOAT, SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT,
+        SDL_GPU_TEXTUREFORMAT_R32_FLOAT, SDL_GPU_TEXTUREFORMAT_R32G32_FLOAT, SDL_GPU_TEXTUREFORMAT_INVALID}) {
+    CAPTURE(f);
+    CHECK(outputModeOf(f) == OutputMode::Encoded);
+  }
+}
+
 TEST_CASE("UploadQueue keeps partial updates in order and a full update supersedes them") {
   UploadQueue q;
   const TextureDesc desc{4, 4, PixelFormat::R8};

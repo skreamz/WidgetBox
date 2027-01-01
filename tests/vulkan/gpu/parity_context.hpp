@@ -6,14 +6,18 @@
 // a Context window. A RendererBackend virtual added later is forwarded in Tee, here, once.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <span>
 #include <string>
 #include <vector>
 
+#include "float_texels.hpp"
 #include "parity_scenes.hpp"
 #include "vk_support.hpp"
 #include "widgetbox/effects.hpp"
@@ -25,11 +29,16 @@ struct FormatPair {
     SDL_GPUTextureFormat sdl;
     const char* name;
     bool bgra = false;
+    float white = 1.f;  // both targets' sdrWhiteScale
 };
 
 inline constexpr FormatPair kRgba{VK_FORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, "R8G8B8A8_UNORM"};
 inline constexpr FormatPair kBgra{VK_FORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, "B8G8R8A8_UNORM",
                                   true};
+// A linear-light target of half floats whose white is `white`.
+inline constexpr FormatPair halfFloats(float white) {
+    return {VK_FORMAT_R16G16B16A16_SFLOAT, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT", false, white};
+}
 inline constexpr SDL_FColor kSdlClear{0, 0, 0, 0};
 inline constexpr VkClearColorValue kVkClear{{0, 0, 0, 0}};
 
@@ -61,6 +70,40 @@ inline void expectWithin(const char* category, const std::string& what, const st
     CHECK_MESSAGE(d.diff <= tolerance, what << ": " << str(d) << " (tolerance " << tolerance << "); " << dump);
 }
 
+// Compares two images of half-float texels: every channel within `tolerance` (linear light), and some
+// texel drawn. NaN is a difference.
+inline void expectFloatsWithin(const std::string& what, const std::vector<std::uint8_t>& a,
+                               const std::vector<std::uint8_t>& b, VkExtent2D extent, float tolerance) {
+    constexpr auto kKind = ::wb::test::FloatTexel::Rgba16;
+    const std::size_t texels = std::size_t{extent.width} * extent.height;
+    REQUIRE(a.size() == texels * ::wb::test::floatTexelBytes(kKind));
+    REQUIRE(b.size() == a.size());
+    float worst = 0, brightest = 0;
+    std::size_t at = 0, channel = 0;
+    for (std::size_t i = 0; i < texels; ++i) {
+        const auto x = ::wb::test::floatTexel(a, kKind, i), y = ::wb::test::floatTexel(b, kKind, i);
+        for (std::size_t c = 0; c < 4; ++c) {
+            float d = std::abs(x[c] - y[c]);
+            if (std::isnan(d)) d = std::numeric_limits<float>::infinity();
+            if (c < 3) brightest = std::max(brightest, x[c]);
+            if (d <= worst) continue;
+            worst = d;
+            at = i;
+            channel = c;
+        }
+    }
+    if (const char* m = std::getenv("WB_PARITY_MEASURE"); m != nullptr && *m != '\0' && *m != '0')
+        MESSAGE("measure: float | " << what << " | " << worst << " | brightest " << brightest);
+    CHECK_MESSAGE(brightest > 0.f, what << ": nothing was drawn");
+    CHECK_MESSAGE(worst <= tolerance, what << ": differs by " << worst << " at (" << at % extent.width << ", "
+                                           << at / extent.width << ") channel " << channel << ": "
+                                           << ::wb::test::floatTexel(a, kKind, at)[channel] << " vs "
+                                           << ::wb::test::floatTexel(b, kKind, at)[channel]);
+}
+
+// How far the two renderers may be apart on a float target.
+inline constexpr float kFloatTolerance = 0.004f;
+
 // Both renderers on one ParitySession, with the parity textures created on each.
 struct Pair {
     RenderFixture vf;
@@ -70,10 +113,10 @@ struct Pair {
         createParityTextures(*sf.renderer);
     }
     std::vector<std::uint8_t> sdl(const DrawList& dl, const FormatPair& f, VkExtent2D extent) {
-        return sf.renderList(dl, f.sdl, extent, kSdlClear);
+        return sf.renderList(dl, f.sdl, extent, kSdlClear, f.white);
     }
     std::vector<std::uint8_t> vk(const DrawList& dl, const FormatPair& f, Mode mode, VkExtent2D extent) {
-        return vf.renderList(dl, f.vk, mode, kVkClear, extent);
+        return vf.renderList(dl, f.vk, mode, kVkClear, extent, f.white);
     }
 };
 
@@ -120,14 +163,15 @@ inline Images renderContext(Pair& r, Context& ctx, const Window& w, const Format
     SDL_GPUTexture* st = r.sf.makeTarget(format.sdl, extent);
     SDL_GPUCommandBuffer* scmd = r.sf.acquire();
     r.sf.renderer->beginFrame(scmd);
-    r.sf.renderer->setTarget(w.id(), {st, format.sdl, extent.width, extent.height, true, kSdlClear});
+    r.sf.renderer->setTarget(w.id(), {st, format.sdl, extent.width, extent.height, true, kSdlClear, nullptr,
+                                         format.white});
     ctx.render();  // records SDL's frame and captures wb::vulkan's
     r.sf.submitAndWait(scmd);
-    out.sdl = r.sf.download(st, extent);
+    out.sdl = r.sf.download(st, extent, SDL_GPUTextureFormatTexelBlockSize(format.sdl));
 
     Frame frame = r.vf.renderer->takeFrame();
     REQUIRE_FALSE(frame.empty());
-    const TargetId target = r.vf.target(format.vk, mode);
+    const TargetId target = r.vf.target(format.vk, mode, format.white);
     const HostTarget t = r.vf.makeTarget(format.vk, extent);
     VkCommandBuffer cmd = r.vf.begin();
     CHECK(r.vf.renderer->prepare(frame, cmd, 0));

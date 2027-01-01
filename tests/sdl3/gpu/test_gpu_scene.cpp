@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "float_texels.hpp"
 #include "gpu_support.hpp"
 #include "renderer_access.hpp"
 #include "widgetbox/world_screen.hpp"
@@ -339,6 +340,40 @@ TEST_CASE("the scene is shown exactly") {
   std::size_t wrong = 0;
   for (std::size_t i = 0; i < colours.size(); ++i) wrong += s.bytes[i] != (i % 4 == 3 ? 255 : colours[i]);
   CHECK(wrong == 0);
+}
+
+TEST_CASE("a scene on a float target is linear light, its white the UI's") {
+  // No window of an owning renderer has such a target yet: the scene drawn into one that stands in.
+  Host h;
+  SDL_GPUTextureCreateInfo ti{};
+  ti.type = SDL_GPU_TEXTURETYPE_2D;
+  ti.format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+  ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+  ti.width = kW;
+  ti.height = kH;
+  ti.layer_count_or_depth = 1;
+  ti.num_levels = 1;
+  SDL_GPUTexture* t = SDL_CreateGPUTexture(h.renderer->device(), &ti);
+  REQUIRE_MESSAGE(t != nullptr, SDL_GetError());
+  h.images.push_back(t);
+  wb::sdl3::RenderTarget target{t, ti.format, kW, kH, true, {0, 0, 0, 1}};
+  target.sdrWhiteScale = 2.5f;
+  RendererAccess::standIn(*h.renderer, h.main->id(), target);
+  place(h.canvas->add<Fill>(), 0, 0, 20, 20).color = {255, 255, 255, 255};
+  wb::Color color{255, 255, 255, 255};
+  h.renderer->setScene(h.main->id(), {.record = [&](const SceneFrame& f) { clear(f.cmd, f.color, color); }});
+  const auto red = [&](std::size_t x, std::size_t y) {
+    h.frame();
+    const auto img = wb::sdl3::test::downloadTexture(h.renderer->device(), t, kW, kH, 8);
+    return wb::test::floatTexel(img, wb::test::FloatTexel::Rgba16, y * kW + x)[0];
+  };
+  CHECK(red(60, 60) == 2.5f);
+  CHECK(red(10, 10) == 2.5f);
+  color = {128, 128, 128, 255};
+  CHECK(red(60, 60) == doctest::Approx(2.5f * 0.2159f).epsilon(0.004));
+  target.sdrWhiteScale = -1.f;  // no scale: 1
+  RendererAccess::standIn(*h.renderer, h.main->id(), target);
+  CHECK(red(60, 60) == doctest::Approx(0.2159f).epsilon(0.004));
 }
 
 TEST_CASE("a scene takes the background's place, and gives it back") {

@@ -60,6 +60,16 @@ The prepared frame is consumed by the next `render()`. `update()`, creating or d
 
 **The old order** (`beginFrame(cmd)` then `render()`, no `prepareFrame`) still draws correctly, but if a texture is created while `cmd` is open the renderer logs one message per renderer in `SDL_LOG_CATEGORY_GPU`, naming `Context::prepareFrame()`. It is logged with `SDL_LogError`, so SDL shows it under its default log priorities, with no setup on your side. `Renderer::gpuTexturesCreated()` counts the textures the renderer has created, if you want to assert it in a test.
 
+**Target formats.** `RenderTarget::format` decides what WidgetBox writes, as on the Vulkan renderer ([Vulkan guide](vulkan.md), section 6):
+
+- **UNORM** (8 bits or 10) gets the sRGB-encoded values as they are.
+- **`_SRGB`** gets linear values, which the hardware encodes. Blending is in linear light, so translucent pixels differ (50 % white over black reads 188, not 128).
+- **Float** (`R16G16B16A16_FLOAT`, `R32G32B32A32_FLOAT`, `R11G11B10_UFLOAT`) gets linear light with BT.709 primaries, before tonemapping, also blended in linear light: sRGB 128 reads 0.216. White is written as `RenderTarget::sdrWhiteScale`: 1 by default, and `paperWhiteNits / 80` for an scRGB swapchain (`SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR`, where 1 is 80 nits). A value that is not finite, or not above 0, means 1. `clearColor` is written as you give it, so there it is linear and not scaled.
+- **Float formats with fewer channels** (`R16_FLOAT`, `R16G16_FLOAT`, `R32_FLOAT`, `R32G32_FLOAT`) are not meant as targets: they get the sRGB-encoded values of the channels they have, and `sdrWhiteScale` does nothing.
+- **HDR10 (PQ)** is not supported (`SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084`): its 10-bit UNORM format would get sRGB-encoded values. Draw into a float target, then convert it in your own tonemap or encode pass.
+
+A `sceneTexture` is read the same way whatever its format: its values count as premultiplied and sRGB-encoded, in a float texture too. A scene in linear light must be encoded before it is given as one.
+
 ## 3. Hosts that only call `paintWindow`
 
 A host can skip `Context::render()` and use `ctx.paintWindow(window)` to get each window's `DrawList` (for its own renderer, say). Then:

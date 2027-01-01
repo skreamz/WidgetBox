@@ -176,7 +176,7 @@ private:
   struct PassContext {
     const Pipelines* pipelines;
     OutputMode output;
-    float whiteScale;
+    float whiteScale;  // what white is written as with LinearScaled
     int x, y, w, h;
     // A capture: the backdrop entry it captures for (its draws come from FrameEffects::capture).
     bool capture = false;
@@ -206,7 +206,7 @@ private:
   // Draws `p`'s scene image into the open pass `rp`, whose format's ui pipeline is `ui` and whose
   // target shows the window pixels `view` (x, y, w, h).
   void drawScene(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const Pass& p, SDL_GPUGraphicsPipeline* ui,
-                 const IRect& view, OutputMode output);
+                 const IRect& view, OutputMode output, float whiteScale);
   const Pipelines* pipelinesFor(SDL_GPUTextureFormat);
   // A graphics pipeline of ui.vert and `fragment` for `format` (premultiplied source-over), or
   // null (SDL_GetError() says why). Counted in Stats::pipelinesCreated.

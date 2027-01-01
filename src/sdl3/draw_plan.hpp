@@ -27,6 +27,11 @@ using wb::detail::Scissor;
 using wb::detail::scissorFor;
 
 bool isSrgbFormat(SDL_GPUTextureFormat);
+// What the shaders write into a target of this format, as wb::vulkan::detail::outputModeFor has it:
+// Linear for the sRGB formats, LinearScaled for the float formats with three or four channels, and
+// Encoded for every other one. That includes the float formats with fewer channels, which
+// wb::vulkan refuses.
+OutputMode outputModeOf(SDL_GPUTextureFormat f);
 
 struct PendingUpload {
   TextureId id;

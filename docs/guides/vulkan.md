@@ -133,7 +133,7 @@ WidgetBox colours are straight alpha and sRGB-encoded, as in CSS. RGBA8 textures
 
 - **UNORM targets** get the encoded values as they are, so they match the SDL3 renderer exactly.
 - **`_SRGB` targets** get linear values, and the hardware encodes them. Fixed-function blending then happens in linear light, so translucent pixels differ from the sRGB-encoded result (50 % white over black reads 188, not 128). Opaque pixels match. The SDL3 renderer documents the same for `_SRGB` targets.
-- **Float targets** are scRGB-style linear light with BT.709 primaries, before tonemapping, and they also blend in linear light. SDR white is written as `sdrWhiteScale`: 1 by default, and `paperWhiteNits / 80` for an scRGB swapchain. A value that is not finite, or not above 0, means 1.
+- **Float targets** are scRGB-style linear light with BT.709 primaries, before tonemapping, and they also blend in linear light. SDR white is written as `sdrWhiteScale`: 1 by default, and `paperWhiteNits / 80` for an scRGB swapchain. A value that is not finite, or not above 0, means 1. The SDL3 renderer does the same with `RenderTarget::sdrWhiteScale`.
 - **HDR10 (PQ)** targets are not drawn into directly. Draw into a float target, then convert it in your own tonemap or encode pass.
 
 ## 7. Render to image (in-world screens)

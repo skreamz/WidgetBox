@@ -70,9 +70,11 @@ inline MakesTexture& addAt(wb::Widget& canvas, wb::Insets edges) {
   return m;
 }
 
-// Reads back a w x h colour target of `device` as RGBA bytes (any 4-byte RGBA format).
-inline std::vector<std::uint8_t> downloadTexture(SDL_GPUDevice* device, SDL_GPUTexture* t, int w, int h) {
-  const Uint32 size = static_cast<Uint32>(w * h * 4);
+// Reads back a w x h colour target of `device`: its texels, `texelBytes` each (RGBA bytes for any
+// 4-byte RGBA format).
+inline std::vector<std::uint8_t> downloadTexture(SDL_GPUDevice* device, SDL_GPUTexture* t, int w, int h,
+                                                 int texelBytes = 4) {
+  const Uint32 size = static_cast<Uint32>(w * h * texelBytes);
   SDL_GPUTransferBufferCreateInfo bi{};
   bi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD;
   bi.size = size;
@@ -199,6 +201,26 @@ struct GpuFixture {
     renderer->render({&fo, 1});
     wait(submit(cmd));
     return download(t, w, h);
+  }
+
+  // Renders `dl` as window 1 into a fresh target of `fmt` whose white is `white`, over `scene` (the
+  // target's scene image) if given, and returns its texels, in the format's own layout.
+  std::vector<std::uint8_t> renderScaled(const wb::DrawList& dl, SDL_GPUTextureFormat fmt, float white,
+                                         SDL_FColor clear = {0, 0, 0, 1}, int w = 64, int h = 64,
+                                         SDL_GPUTexture* scene = nullptr) {
+    ensureWhite();
+    SDL_GPUTexture* t = makeTarget(fmt, w, h);
+    SDL_GPUCommandBuffer* cmd = acquire();
+    renderer->beginFrame(cmd);
+    wb::sdl3::RenderTarget rt = target(t, fmt, w, h, true, clear);
+    rt.sceneTexture = scene;
+    rt.sdrWhiteScale = white;
+    renderer->setTarget(wb::WindowId{1}, rt);
+    const wb::FrameOutput fo = frame(dl, wb::WindowId{1}, w, h);
+    renderer->render({&fo, 1});
+    wait(submit(cmd));
+    width_ = w;
+    return downloadTexture(device, t, w, h, static_cast<int>(SDL_GPUTextureFormatTexelBlockSize(fmt)));
   }
 
   // {r, g, b, a} at (x, y) of the most recent download.
