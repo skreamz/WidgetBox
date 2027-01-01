@@ -1528,7 +1528,7 @@ TEST_CASE("date texts can be reordered") {
         wb::TextField& text = df.textField();
         const std::string year = std::to_string(Date::today().year);
         const auto refuse = [&](const std::string& typed, const std::string& english, const std::string& translated,
-                                const std::string& shown) {
+                                const std::string& shown, const std::string& reasonYear) {
             f.set(Region{});
             f.set(Strings{});
             f.retype(text, typed);
@@ -1553,12 +1553,12 @@ TEST_CASE("date texts can be reordered") {
             f.key(Key::Enter);
             f.set(s);
             CHECK(text.text() == shown);
-            CHECK(df.invalidReason().contains(".2026"));
+            CHECK(df.invalidReason().contains("." + reasonYear));
         };
         refuse("2026-", "Not a date (expected " + year + "-12-31)", year + "-12-31 oczekiwane",
-               "2026.");
-        refuse("2026-01-01", "Before the earliest date 2026-01-02", "Przed 2026-01-02", "01.01.2026");
-        refuse("2026-12-01", "After the latest date 2026-11-30", "Po 2026-11-30", "01.12.2026");
+               "2026.", year);
+        refuse("2026-01-01", "Before the earliest date 2026-01-02", "Przed 2026-01-02", "01.01.2026", "2026");
+        refuse("2026-12-01", "After the latest date 2026-11-30", "Po 2026-11-30", "01.12.2026", "2026");
 
         // The app's reason stays, also when it says what the library's does.
         df.setInvalidReason(df.invalidReason());
