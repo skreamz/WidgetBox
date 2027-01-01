@@ -151,11 +151,7 @@ TextEdit::~TextEdit() {
     impl_->cancelHoverTimer();
     impl_->cancelFindTimers();
     // Runs inside Widget::teardown's dispatch scope, so the menu's removal is deferred.
-    impl_->menuFill.disconnect();
-    if (impl_->menu) {
-        impl_->menuGone.disconnect();
-        std::exchange(impl_->menu, nullptr)->remove(Transition::Immediate);
-    }
+    impl_->menu.remove();
 }
 
 void TextEdit::Impl::attach(std::shared_ptr<TextDocument> d) {
@@ -2301,7 +2297,7 @@ void TextEdit::touchContextPress(Vec2 point) {
     // An editor that cannot take focus passes a touch hold's question about its own edit menu on
     // to its ancestors (contextMenuFor): their menu opens over it and its caret stays (ruling
     // F-I2). A host menu (setContextMenu) is still this editor's, and the caret moves as usual.
-    if (!isFocusable() && (!contextMenu() || contextMenu() == d.menu)) return;
+    if (!isFocusable() && (!contextMenu() || contextMenu() == d.menu.get())) return;
     // The scrollbars and the gutter open no menu of the text (contextMenuFor).
     if (ScrollArea::claimsPointerAt(point, PointerType::Touch) || d.gutterBox().contains(point)) return;
     Context* c = context();
@@ -2871,18 +2867,13 @@ void TextEdit::Impl::TouchHost::handleDragEnded() {
     d.autoTimer = TimerId::Invalid;
 }
 
-void TextEdit::Impl::TouchHost::runAction(detail::EditAction a) {
-    Context* c = d.self.context();
-    if (!c) return;
-    Context::DispatchGuard guard(*c);  // document handlers may remove this TextEdit
-    switch (a) {
-    case detail::EditAction::Cut: d.runEvent(true, [this] { d.cut(); }); break;
-    case detail::EditAction::Copy: d.runEvent(true, [this] { d.self.copy(); }); break;
-    case detail::EditAction::Paste: d.runEvent(true, [this] { d.paste(); }); break;
-    case detail::EditAction::SelectAll:
-        d.runEvent(true, [this] { d.setOne({{0, 0}, d.doc->endPosition()}); });
-        break;
-    }
+void TextEdit::Impl::TouchHost::runAction(EditAction a) {
+    struct Acting {
+        bool& flag;
+        explicit Acting(bool& b) : flag(b) { flag = true; }
+        ~Acting() { flag = false; }  // an override need not call the base version
+    } acting(d.barActs);  // the controller's dispatch scope keeps d alive
+    d.self.performEditAction(a);
 }
 
 void TextEdit::Impl::holdDragAt(Vec2 local) {
@@ -2903,6 +2894,28 @@ void TextEdit::Impl::holdDragAt(Vec2 local) {
     flushSels();
     if (touchSel && !sels[primary].empty() && !touchSel->handlesShown()) touchSel->showSelection();
     self.requestAfterLayout();  // the handles follow
+}
+
+bool TextEdit::keepsFingerFrom(const Widget& inside) const {
+    const Widget* const bar = impl_->find.bar;
+    for (const Widget* x = &inside; x && x != this; x = x->parent())
+        if (x == bar) return true;
+    return false;
+}
+
+void TextEdit::forgetPress(PointerType type, std::uint64_t id) {
+    Impl& d = *impl_;
+    if (d.dragging && d.dragType == type && d.dragId == id) {
+        // A touch hold's drag is one of these (holdId == dragId). Its end brings the edit bar back,
+        // which asks canPerformEditAction and the platform: not here, but in afterLayout().
+        if (std::exchange(d.holdDrag, false) && d.holdMoved && !d.holdCaret && d.touchSel) {
+            d.barOwed = true;
+            requestAfterLayout();
+        }
+        d.endDrag();
+    }
+    if (d.textDrag.armed && d.textDrag.type == type && d.textDrag.id == id) d.textDrag.armed = false;
+    if (d.tapPending && d.tapType == type && d.tapId == id) d.tapPending = false;
 }
 
 void TextEdit::Impl::endHoldDrag() {
@@ -2983,7 +2996,7 @@ void TextEdit::touchHeld(const PointerEvent& e) {
             d.dragTo({gutterHit->line, 0}, detail::kBefore, {gutterHit->line, 0});
             d.reveal.reset();
         });
-        if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+        if (!hasFocus() || !window() || removalPendingFor(*this) || !holdsCapture(e)) return;
         d.flushSels();
         d.holdDrag = true;
         d.holdMoved = false;
@@ -3013,8 +3026,8 @@ void TextEdit::touchHeld(const PointerEvent& e) {
         else d.setOne({at, at}, side);
         d.reveal.reset();
     });
-    // A selectionChanged handler may have moved focus, or removed or moved this.
-    if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+    // A selectionChanged handler may have moved focus, removed or moved this, or taken the finger.
+    if (!hasFocus() || !window() || removalPendingFor(*this) || !holdsCapture(e)) return;
     d.flushSels();
     d.holdDrag = true;
     d.holdMoved = false;

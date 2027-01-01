@@ -292,7 +292,7 @@ struct Slot {
 // target: one whose render pass is gone, which draw refuses and recreate never rebuilds).
 struct Target {
   TargetDesc declared{};  // as declared (recreate compares and rebuilds from it)
-  TargetDesc desc{};      // as built
+  TargetDesc desc{};      // as built, with a usable sdrWhiteScale
   wb::detail::OutputMode output = wb::detail::OutputMode::Encoded;
   VkPipeline pipeline = VK_NULL_HANDLE;
   VkPipeline layerPipeline = VK_NULL_HANDLE;  // layer.frag: effect composites (3c)

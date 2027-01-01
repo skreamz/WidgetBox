@@ -12,7 +12,7 @@ Each widget describes itself into an `AccessInfo`:
 
 | Field | What it is |
 |---|---|
-| `role` | An `AccessRole`: `Button`, `Checkbox`, `Slider`, `TextField`, `List`, `ListItem`, `Table`, `Cell`, `Tab`, `Dialog`, `Status` and so on. It is separate from `wb::Role`, which the widgets' own logic reads. |
+| `role` | An `AccessRole`: `Button`, `Checkbox`, `Slider`, `TextField`, `List`, `ListItem`, `Table`, `Cell`, `Tab`, `Dialog`, `Status`, `Heading`, `Link` and so on. It is separate from `wb::Role`, which the widgets' own logic reads. |
 | `name`, `description`, `value` | What is spoken: the label, the hint (by default the tooltip), and the current value as text. |
 | `range` | An optional `AccessRange {min, max, now, step}` for sliders, progress bars and spin buttons. |
 | `states` | `AccessStates`, a struct of flags: `disabled`, `focusable`, `focused`, `checkable`, `checked`, `mixed`, `selectable`, `selected`, `expandable`, `expanded`, `readOnly`, `modal`, `password`, `multiline`, `invalid` (an invalid reason or `WidgetState::Invalid`). |
@@ -20,7 +20,7 @@ Each widget describes itself into an `AccessInfo`:
 | `editText` | The text a `SetText` replaces, only where that is neither `value` nor the row's or cell's name (a model's `editText`). UIA and macOS report it as the node's value; it is not spoken after the name, as `value` is. On Android and AT-SPI such a node does not offer `SetText`, and refuses one asked for before it came to show more. AT-SPI announces the change as the state `editable`. |
 | `live` | `AccessLive::Off`, `Polite` or `Assertive` (section 6). |
 | `selectionStart`, `selectionEnd` | UTF-8 byte offsets into `value` (a text field's anchor and caret; the anchor may come after the caret). -1 when there is none. |
-| `rowCount`, `columnCount`, `rowIndex`, `columnIndex`, `level` | Collection positions; -1 when unknown. |
+| `rowCount`, `columnCount`, `rowIndex`, `columnIndex`, `level` | Collection positions; -1 when unknown. `level` is a `TreeItem`'s depth, or a `Heading`'s level from 1 to 9. |
 | `labeledBy` | The `AccessNodeId` of the label that gave the name (`setLabeledBy`, below), unset without one. |
 
 While a bridge is installed and a screen reader is active, the Context keeps an `AccessTree`: one root per shown OS window (role `Window`, named by the window title), built from the widgets' descriptions. Its rules (the full list is the `AccessTree` comment in `accessibility.hpp`):
@@ -44,6 +44,17 @@ canvas.setAccessibleRole(wb::AccessRole::Group);   // std::nullopt restores the 
 ```
 
 An empty string, or `std::nullopt` for the role, clears the override. A `TableView`'s node is its body: name it with `table.body().setAccessibleName("Servers")`.
+
+Readers let their users jump from heading to heading, so make the titles of a page and of its sections headings:
+
+```cpp
+title.setAccessibleHeading(1);      // the page's title
+soundTitle.setAccessibleHeading(2); // 1 to 9; 0 makes it a plain Label again
+```
+
+It is meant for a `Label`: the widget's role becomes `Heading`, and its name, value and actions stay. A `Button` still clicks, but is no longer called a button. A role set with `setAccessibleRole` wins over it. Set the level with this call and not `setAccessibleRole(Heading)`, which gives none: Windows tells a heading only by its level. Android and iOS have no levels. A row of a list, tree or table is no widget, so it cannot be a heading, but a `Label` its delegate shows can; the view uses that `Label` again for other rows, so set or clear the level each time the delegate binds. A `Dialog`'s title is a heading without a call (section 4).
+
+A text that leads elsewhere is a link: `readMore.setAccessibleRole(wb::AccessRole::Link)`, on a `Button` or another widget that can be activated. The reader then offers `Activate`, as it does on the button; a `Label` with that role is called a link and does nothing.
 
 Where the name is already on screen, in a `Label` beside the control, link the two instead of copying the text:
 
@@ -170,10 +181,10 @@ A row's actions are `Activate` and `Focus`, a tree row's `Expand` or `Collapse`,
 Each widget's header documents its description under "Accessibility". In short:
 
 - Text and buttons: `Label` is `Text`; `Button`, `ToolButton`, `TouchButton` are `Button` with `Activate`; `Checkbox` and `Radio` are checkable (`mixed` while indeterminate); `Switch` is a checkable `Switch`.
-- Ranges: `Slider` (`Increment`/`Decrement`, the arrow keys' step), `TimeField` (one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment`/`Decrement` step that segment, as Up and Down), `ProgressBar` ("NN%", or "busy" while indeterminate), `NumberField` (`SpinButton`), `ValueBar` ("NN%"), a `Splitter`'s handles (`Slider` parts, "NN%"), the colour picker's area and strips.
+- Ranges: `Slider` (`Increment`/`Decrement`, the arrow keys' step), `TimeField` (one `SpinButton` whose value is the shown time, none while it is empty, and whose description names the current segment, and while the field has an invalid reason that too: "Hours. Before the earliest time 09:00"; `Increment`/`Decrement` step that segment, as Up and Down), `ProgressBar` ("NN%", or "busy" while indeterminate), `NumberField` (`SpinButton`), `ValueBar` ("NN%"), a `Splitter`'s handles (`Slider` parts, "NN%"), the colour picker's area and strips.
 - Text: `TextField` exposes its text and selection, with `SetText` (one undo step, as a paste) and `SetSelection`; a password field exposes no text. `NumberField` and `ComboBox` commit a `SetText` as Enter does, but do not submit (`submitted` is not emitted). `TextEdit` is a `TextArea` with the whole document as its value. A widget with an invalid reason (`Widget::setInvalidReason`: a TextField's text, a `DateField`'s unparsable date, a PropertyGrid editor's refused edit) gives the reason as its description, unless the app set its own with `setAccessibleDescription`, and has `states.invalid`: AT-SPI's INVALID_ENTRY state, macOS's AXInvalid ("true"), UIA's IsDataValidForForm false, Android's `setContentInvalid(true)`, and on iOS, which has no such trait, ", invalid" after the hint. When it changes, AT-SPI emits a StateChanged "invalid-entry" and Android sends its usual content-changed event for the node; macOS, UIA and iOS raise no event for it, so a reader sees the new state and description the next time it reads the node (on focus, or when it asks again).
 - Choices: `Dropdown`, `ComboBox` and a `DateField`'s text field (`Expand` while closed, `Collapse` while open), `TabBar` (a `Tab` part per tab), `Calendar` (a `Grid` whose value is the selected date, with a `Cell` part per day named with its full date, selected and disabled where they apply; `Activate` on a cell is a click on it), menus (`MenuItem`, `Expand` on a submenu item).
-- Containers: `Dialog` (`modal`, `Dismiss` as Escape), `Popup` and `Menu` (`Dismiss`), `ScreenStack` (`Dismiss` pops, as back), `DockPanel`, `PropertyGrid` rows (`Expand`/`Collapse`), `ScrollArea` (`ScrollForward`/`ScrollBackward` while it can page; `Refresh` while `setPullToRefresh` is on and no refresh runs: it emits `refreshRequested` and opens the refresh room, as a touch pull released past the threshold does, see the [layout guide](layout.md)).
+- Containers: `Dialog` (`modal`, `Dismiss` as Escape; its title is a `Heading` part of level 1, its first child, named by `title()` whatever the dialog is named, and there is none without a title; Windows leaves it out while it is also the dialog's name, section 9; so in a file dialog and those of `showMessage`, `confirm` and the `ask` functions), `Popup` and `Menu` (`Dismiss`), `ScreenStack` (`Dismiss` pops, as back), `DockPanel`, `PropertyGrid` rows (`Expand`/`Collapse`), `ScrollArea` (`ScrollForward`/`ScrollBackward` while it can page; `Refresh` while `setPullToRefresh` is on and no refresh runs: it emits `refreshRequested` and opens the refresh room, as a touch pull released past the threshold does, see the [layout guide](layout.md)).
 - Views: section 3. A tree's rows are `TreeItem`s with `level`, `Expand` and `Collapse`; a table's rows hold `Cell` parts, and its header has a `ColumnHeader` part per column. In a view with `setEditable(true)`, a list's, tree's or grid's item and a table's cell that the model lets the user edit (`canEdit`) offer `SetText`: the text replaces the one an edit starts from (the model's `editText`, else what the row shows) and goes to `commitEdit` with no editor shown and no `editStarted` or `editEnded`, and a refusal changes nothing (the model's message is not announced). The text is one line, as in the editor: line breaks and tabs become spaces. If the same item or cell is open in the editor, a `SetText` the model accepts cancels that edit. The open editor is a `TextField` under its row, or its cell in a table. iOS has no such request, so VoiceOver there edits through the editor. So do Android and AT-SPI where the model's `editText` differs from what the row shows: a client there can read only the shown text ("Play  (Button)") and would send it back into the name, so the row offers no `SetText` or `EditableText`, and a request that was already on its way is dropped. The user edits such a row in place, in the editor, which a reader reads as a text field. Every row or cell that can be edited also offers `Edit`, on every platform but Windows: it calls `beginEdit`, as F2 does on the current row, so the editor opens and the reader's focus moves into it. `Edit` on the row or cell already being edited commits what was typed and opens it again.
 - Game widgets: `Minimap` ("Map") and `Compass` speak the heading; `Counter` its displayed text; `ButtonPrompt` its prompt; `VirtualStick` is a named group with no actions.
 
@@ -189,7 +200,7 @@ logo.setAccessibilityHidden(true);
 
 ## 6. Live regions and `announce`
 
-A node with `info.live` set to `AccessLive::Polite` or `Assertive` is a live region: when it appears in a window already described, or its name or value changes, the bridge also gets an `Announcement` of its name and value joined by ". ". A `Toast` is a polite `Status` node, so a toast is spoken when it shows. In a custom widget:
+A node with `info.live` set to `AccessLive::Polite` or `Assertive` is a live region: when it appears in a window already described, or its name or value changes, the bridge also gets an `Announcement` of its name and value joined by ". " (by a space after a name that ends in punctuation). A `Toast` is a polite `Status` node, so a toast is spoken when it shows. In a custom widget:
 
 ```cpp
 out.role = wb::AccessRole::Status;
@@ -245,7 +256,7 @@ The label link (`setLabeledBy`, section 1) reaches each platform as:
 | Android | `AccessibilityNodeInfo.setLabeledBy`, the label's virtual view |
 | iOS | none: the element has the label's text as its name |
 | Windows | the `LabeledBy` property, the label's provider |
-| macOS | `accessibilityTitleUIElement`, the label's element |
+| macOS | `accessibilityTitleUIElement`, the label's element; none for a label that is a `Heading`, whose value is its level (the control still has the text as its name) |
 | Linux | a `LABELLED_BY` relation in `GetRelationSet` |
 
 ### Android (TalkBack)
@@ -265,13 +276,13 @@ The bridge publishes an immutable snapshot of each window's tree at every flush 
 | `Grid`, `Table` | `android.widget.GridView` |
 | `Image` | `android.widget.ImageView` |
 | `ScrollArea` | `android.widget.ScrollView` |
-| `Text`, `Status`, `Alert`, `Tooltip` | `android.widget.TextView` |
+| `Text`, `Status`, `Alert`, `Tooltip`, `Heading`, `Link` | `android.widget.TextView` |
 | `TabList` | `android.widget.TabWidget` |
 | `Group`, `Dialog`, `Window`, `Toolbar`, `Menu`, `MenuBar`, `TabPanel` | `android.view.ViewGroup` |
 | `Switch` | `android.widget.Switch` |
 | **Unmapped:** `Generic`, `ListItem`, `TreeItem`, `Row`, `Cell`, `ColumnHeader`, `Tab`, `MenuItem`, `Separator`, `Splitter` | `android.view.View` |
 
-The actions map to the legacy `ACTION_*` constants: `Activate` to CLICK, `ShowMenu` to LONG_CLICK, `Focus` to FOCUS, `Increment` and `ScrollForward` to SCROLL_FORWARD, `Decrement` and `ScrollBackward` to SCROLL_BACKWARD, and `Expand`, `Collapse`, `Dismiss`, `SetText` and `SetSelection` one to one. `Refresh` has no Android action: it is a custom `AccessibilityAction` labelled "Refresh" in the app's language (TalkBack's actions menu), whose id is the bit `0x40000000`, which no legacy action uses. `Edit` is another, labelled "Edit" in the app's language too, with the bit `0x20000000`. A SCROLL_FORWARD on a node that has `Increment` but no `ScrollForward` increments. A CLICK (TalkBack's double tap) on a node that has `Focus` but no `Activate` (a text field) focuses it, as iOS's double tap does. A live node's own `Announcement` is not passed on: the node carries its live region, which TalkBack speaks itself, so it is not spoken twice (`Context::announce` is spoken as before). The text roles get `setEditable(!readOnly)` and their text and selection (converted to UTF-16); a `ColumnHeader` is a heading (API 28+); ranges become `RangeInfo` (an unbounded `NumberField` reaches Java as plus or minus `FLT_MAX`); collection fields become `CollectionInfo` and `CollectionItemInfo`. Window-root events name the host view, so TalkBack's cache follows a tree that changes.
+The actions map to the legacy `ACTION_*` constants: `Activate` to CLICK, `ShowMenu` to LONG_CLICK, `Focus` to FOCUS, `Increment` and `ScrollForward` to SCROLL_FORWARD, `Decrement` and `ScrollBackward` to SCROLL_BACKWARD, and `Expand`, `Collapse`, `Dismiss`, `SetText` and `SetSelection` one to one. `Refresh` has no Android action: it is a custom `AccessibilityAction` labelled "Refresh" in the app's language (TalkBack's actions menu), whose id is the bit `0x40000000`, which no legacy action uses. `Edit` is another, labelled "Edit" in the app's language too, with the bit `0x20000000`. A SCROLL_FORWARD on a node that has `Increment` but no `ScrollForward` increments. A CLICK (TalkBack's double tap) on a node that has `Focus` but no `Activate` (a text field) focuses it, as iOS's double tap does. A live node's own `Announcement` is not passed on: the node carries its live region, which TalkBack speaks itself, so it is not spoken twice (`Context::announce` is spoken as before). The text roles get `setEditable(!readOnly)` and their text and selection (converted to UTF-16); a `ColumnHeader` and a `Heading` are headings (`setHeading`, API 28+; Android has no levels); a `Link` has the role description "link" in the app's language, as Android has no class or flag for one; ranges become `RangeInfo` (an unbounded `NumberField` reaches Java as plus or minus `FLT_MAX`); collection fields become `CollectionInfo` and `CollectionItemInfo`. Window-root events name the host view, so TalkBack's cache follows a tree that changes.
 
 ### iOS (VoiceOver)
 
@@ -285,7 +296,8 @@ The bridge sets the SDL view's `accessibilityElements` to one `UIAccessibilityEl
 | `image` | `Image` |
 | `updatesFrequently` | `ProgressBar` |
 | `tabBar` | `TabList` |
-| `header` | `ColumnHeader` |
+| `header` | `ColumnHeader`, `Heading` (iOS has no levels) |
+| `link` | `Link` |
 | `adjustable` | any node with `Increment` or `Decrement` (a `Slider`, a `SpinButton`) |
 | `selected` | `states.selected`, or a checkable node that is checked |
 | `notEnabled` | `states.disabled` |
@@ -300,6 +312,8 @@ The Windows and Linux bridges read the same immutable snapshot of each window's 
 **What the bridges say themselves** is in the app's language too (`Context::setStrings`, keys starting with `access.`; [languages guide](languages.md)): the custom actions' names on Android, iOS and macOS, iOS's "invalid" and "Files: Menu", the localized control types on Windows and the localized role and action names on Linux, where the language given to `Strings::setLanguage` is also the tree's locale ("pt-BR" as `pt_BR`; empty while it is "en", as at the start). A snapshot keeps the table it was built with. After `setStrings` each window's root gets a `TreeChanged`, so a running reader asks again. Names that clients compare stay as they are: AT-SPI's `GetRoleName` and `GetName`, UIA's control types and automation ids, macOS's role constants.
 
 **Windows (UI Automation).** `attach` subclasses the HWND with `SetWindowSubclass`; the subclass answers `WM_GETOBJECT` for `UiaRootObjectId` with a provider tree, and events are raised at flush time while UIA clients listen. The bridge's subclass sits in front of the window's original procedure, so the host's own window procedure cannot hide the tree. The failure is a layer installed after `attach`: a host subclass, or a `SetWindowLongPtr` replacement of the window procedure, in front of the bridge's. It must pass `WM_GETOBJECT` on, with `DefSubclassProc` (or `CallWindowProc` to the previous procedure for `SetWindowLongPtr`). Answering it itself, or calling `DefWindowProc` from it, skips the chain and hides the tree from every client. Narrator and NVDA both work through UIA. Attach each HWND once: attaching one HWND twice leaks the first reference (a known limit, section 12).
+
+A dialog's title is no element of its own while it is also the dialog's name, as it is unless the app sets another with `setAccessibleName`: a reader may say the dialog's name when it opens and then the texts inside it, and so the title twice. A point on the title is then the dialog's. A title that differs from the name is a heading of level 1, and an open dialog's children change (a structure-changed event) when the two become equal or differ. A `Label` in the dialog with the same text always stays.
 
 **macOS (NSAccessibility).** `attach` tags the `NSView`; its elements are `NSAccessibilityElement`s, read live from the tree on the host (main) thread, and notifications are posted at flush time. To learn that a client asked for the view's tree, the bridge wraps `accessibilityChildren` on the attached view's class (for SDL, SDL's own view class). The wrap is process-wide for that class, gated by the tag, and undone when the class's last view is detached. Hit testing and the focused element are answered by the same wrap.
 
@@ -361,6 +375,8 @@ UI Automation (`uiaControlType`, `uiaLocalizedType`):
 | `Window` | Window (50032) |  |
 | `Tooltip` | ToolTip (50022) |  |
 | `Switch` | Button (50000) | toggle switch |
+| `Heading` | Text (50020), with `HeadingLevel` (80051 for level 1 to 80059 for 9) |  |
+| `Link` | Hyperlink (50005) |  |
 
 AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 
@@ -404,6 +420,8 @@ AT-SPI (`atspiRole`, `atspiRoleName`; the numbers are `AtspiRole`):
 | `Window` | 23 | frame |
 | `Tooltip` | 64 | tool tip |
 | `Switch` | 62 | toggle button (not `ATSPI_ROLE_SWITCH`, 130, which only at-spi2-core 2.56 and later know) |
+| `Heading` | 83 | heading, with its level in the attribute `level` |
+| `Link` | 88 | link |
 
 A `TextField` with `password` set is role 40, "password text", on AT-SPI.
 
@@ -449,6 +467,8 @@ NSAccessibility (`macRole`):
 | `Window` | AXGroup |  |
 | `Tooltip` | AXHelpTag | |
 | `Switch` | AXCheckBox | AXSwitch |
+| `Heading` | AXHeading, whose value is the level (and not `info.value`) | |
+| `Link` | AXLink | |
 
 
 **What is not mapped.**
@@ -524,7 +544,7 @@ The path is each node from the window's root: its role, then its name in quotes,
 
 ## 12. Known limits
 
-- **iOS: collapsed containers' names are not spoken.** A dialog's title and a named group's label are lost, because containers are not elements (their children are). Their actions are reachable (custom actions, prefixed by the container's name).
+- **iOS: collapsed containers' names are not spoken.** A named group's label is lost, and a dialog's name where it differs from its title (`setAccessibleName`), because containers are not elements (their children are; a dialog's title is one, a heading). Their actions are reachable (custom actions, prefixed by the container's name).
 - **iOS: duplicate "Menu" custom actions.** When an element and an unnamed collapsed ancestor both offer `ShowMenu`, the rotor's Actions list "Menu" twice, with nothing to tell them apart (the element's comes first). Name the container (`setAccessibleName`) to get "<name>: Menu".
 - **iOS: VoiceOver focus does not follow keyboard focus.** A widget focused by the app is not where VoiceOver's cursor goes.
 - **iOS: no character navigation in text fields.** The elements do not implement `UITextInput`: VoiceOver reads the text and can activate the field, but cannot move by character or word inside it.
@@ -532,7 +552,7 @@ The path is each node from the window's root: its role, then its name in quotes,
 - **Table part ids shift when columns are shown or hidden.** A table row takes `1 + visible columns` parts, so a column's visibility change renumbers every part; a screen reader's cursor on a cell then moves.
 - **Grid positions follow the current column count.** A `GridView` reports `rows = ceil(items / columns)` and each item's row and column from `columns()`, which changes with the view's width. On Android a collection with one count unknown reports 1 for that dimension, and a tree is not flagged hierarchical.
 - **Delegate widgets inside views.** A row's or a cell's delegate widgets (a `Checkbox` in a cell) are nodes only while their row is bound (on screen, overscan included); a row described on demand has no children. Their rects are clipped to the view like the rows'.
-- **iOS: no collection info.** VoiceOver is not told a list's or table's row and column counts, nor a row's or cell's position (`rowCount`, `columnCount`, `rowIndex` and `columnIndex` reach Android and Windows, through UIA's Grid and GridItem patterns; `level` reaches Android only): it does not say "row 3 of 40".
+- **iOS: no collection info.** VoiceOver is not told a list's or table's row and column counts, nor a row's or cell's position (`rowCount`, `columnCount`, `rowIndex` and `columnIndex` reach Android and Windows, through UIA's Grid and GridItem patterns; a tree item's `level` reaches no platform): it does not say "row 3 of 40".
 - **No "show on screen" action for a row.** A row a reader swipes to that is out of view stays out of view until the view is scrolled (Android's `ACTION_SHOW_ON_SCREEN` is not offered).
 - **A world-screen projection must not throw.** Its exception is caught, the node gets an empty rect, and the error is deferred to the next `update()`.
 - **Actions are queued until the next update.** `requestAccessibilityAction` returns whether the node exists and lists the action, not whether the action did anything: the action runs in the next `update()`. Android's `performAction` returns that early answer. An action on a row, a cell, a tab or another numbered part is dropped when its widget's parts changed between the snapshot the reader saw and the host's `poll()`. On macOS and iOS an element stands for the row, tab or day it had when VoiceOver last read it, so its action reaches that one through any later change, and is refused only once it is gone or no longer takes the action.
@@ -544,6 +564,7 @@ Desktop:
 - **Linux and macOS: no collection info.** AT-SPI and NSAccessibility are not told a list's size, a table's or grid's row and column counts, a row's or cell's position, or a tree item's level (`rowCount`, `columnCount`, `rowIndex`, `columnIndex`, `level`): Orca and VoiceOver do not say "row 3 of 40" or "level 2".
 - **Windows: NodeChanged with a new value also raises TextChanged,** because typing arrives as one `NodeChanged` carrying the value and the selection. The first value change of a node seen for the first time is silent on Windows and macOS (nothing is known to compare against).
 - **Narrator may read a newline.** A word unit can end past a line end (the newline counts as a trailing space), so a word move crosses lines, as Ctrl+Right does in most editors.
+- **macOS: a changed role or heading level posts no notification.** A client reads the new one the next time it asks. Windows raises `ControlType` and `HeadingLevel`, and AT-SPI sends `accessible-role` and the attribute `level`.
 - **macOS: untested against a real VoiceOver.** The code compiles and its in-process AppKit test runs on CI only. Two points need the manual checklist: VoiceOver can speak twice while typing, and it may fall back to `accessibilityAttributedStringForRange:` and the selected-text-ranges attributes. `SelectedTextChanged` has no test seam.
 - **AT-SPI: shutdown can wait.** The bridge thread's blocking calls to the buses (each connection's `Hello`, `AddMatch`, `GetAll`, `GetAddress`, `Embed`) are bounded at 5 s each, and shutdown is checked between them, so destroying the `Platform` can take up to 5 s if it lands inside one; and it waits indefinitely on a peer that stops reading during the flush of its outgoing queue.
 - **AT-SPI text tracking copies the text.** While a reader is on the bus the bridge keeps a copy of each text node's text (a `TextEdit`'s whole document included) to report `TextChanged` spans, and each edit of such a node costs an O(n) comparison and copy. A node's first edit can be silent if its tree was published before the bridge went on the bus.
@@ -577,6 +598,7 @@ The automated tests cannot run a real screen reader, and nothing on Linux compil
 
 - The common script.
 - In the text field, the arrow keys report characters and words (Ctrl+arrows), and a selection is read.
+- Open a dialog with a title and a message: the title is said once, then the message.
 - A toast and an `announce` call are spoken once.
 
 **VoiceOver (macOS).**

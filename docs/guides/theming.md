@@ -77,7 +77,7 @@ The widgets and their parts. Every part that draws a box or a shape can be drawn
 | `CalendarButton` (a Calendar's previous and next month buttons, flat in the built-in rules) | none | hover, pressed, disabled (no month to turn to) |
 | `DateField` (a row of a `TextField` and a `DateFieldButton`, transparent in the built-in rules; its text field takes the `TextField` rules) | none | invalid (the typed date does not parse or is out of range) |
 | `DateFieldButton` (a DateField's calendar button, flat in the built-in rules) | none | hover, pressed, disabled |
-| `TimeField` (a TextField's box in the built-in rules) | `segment` (each of the hours, minutes, seconds and AM/PM) | hover, focus, disabled; on `segment`: focus (the current segment while the field has focus: the selection colour), disabled |
+| `TimeField` (a TextField's box in the built-in rules) | `segment` (each of the hours, minutes, seconds and AM/PM), `placeholder` (the dashes of an empty field: its `color`) | hover, focus, disabled, `:invalid` (a time outside its range); on `segment`: focus (the current segment while the field has focus: the selection colour), disabled |
 | `Slider` | `track`, `fill`, `thumb` | `fill` and `thumb`: disabled |
 | `ProgressBar` | `fill` | |
 | `TextField` (the tag `item-editor`, `TextField.item-editor`, is the field a list, tree or grid edits a row in and a table a cell, `ItemView::setEditable`: little padding in the built-in rules, so it fits the row) | `selection`, `placeholder` | hover, focus, disabled, readonly (the built-in themes fill it with the surface colour), invalid (the built-in themes draw the border in the danger colour) |

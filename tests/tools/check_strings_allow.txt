@@ -35,6 +35,7 @@ line | * | [.>]resolve\(" | a widget's type name
 match | core/accessibility.cpp | [A-Za-z]+ | accessRoleName, for dumps and tests
 match | core/access_tree.cpp | readOnly| value=." | AccessTree::dump, for tests
 match | core/input_capture.cpp | [A-Za-z]+ | gamepadButtonName, which bindings are saved with
+line | core/input_binding.cpp | "(Mouse|Wheel) [A-Za-z]+"|equalsNoCase\(name, "|out \+= "[A-Za-z]+\+" | the names InputBinding::save writes to files and parse reads
 line | core/shortcut.cpp | \{Key::[A-Za-z0-9]+, " | the table of key names, as Shortcut::parse reads them
 match | native/access_map.cpp | android\.(widget|view)\.[A-Za-z]+ | Android's names of control classes
 match | native/access_map_desktop.cpp | AX[A-Za-z]+|org\.a11y\.atspi\.[A-Za-z]+ | macOS's names of roles, and AT-SPI's of interfaces

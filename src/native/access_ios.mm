@@ -103,6 +103,7 @@ UIAccessibilityTraits traitsOf(const wb::native::detail::IosTraits& t) {
   if (t.updatesFrequently) out |= UIAccessibilityTraitUpdatesFrequently;
   if (t.tabBar) out |= UIAccessibilityTraitTabBar;
   if (t.header) out |= UIAccessibilityTraitHeader;
+  if (t.link) out |= UIAccessibilityTraitLink;
   if (t.keyboardKey) out |= UIAccessibilityTraitKeyboardKey;
   // A switch: VoiceOver reads its state from the value ("1" or "0", as UISwitch gives), not
   // from selected. Before iOS 17 it stays a button that is selected while on.

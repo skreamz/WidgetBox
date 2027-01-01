@@ -94,6 +94,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/table_header.cpp
   src/core/drag_drop.cpp
   src/core/caret_moves.cpp
+  src/core/edit_menu.cpp
   src/core/text_field.cpp
   src/core/input_gate.cpp
   src/core/touch_selection.cpp
@@ -142,6 +143,8 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/timer.cpp
   src/core/button_prompt.cpp
   src/core/binding_button.cpp
+  src/core/binding_capture.cpp
+  src/core/input_binding.cpp
   src/core/input_capture.cpp
   src/core/touch_controls.cpp
   src/core/prompt_glyphs.cpp

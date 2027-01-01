@@ -53,11 +53,16 @@ struct PointerEvent {
     std::uint64_t pointerId = 0;
     /// On a Down: 1 single, 2 double, ... Queued as 0 it means "not counted": the window counts
     /// (Context::doubleClickInterval) before dispatch; touch counts per finger. A platform count (> 0)
-    /// is kept.
+    /// is kept, less the presses that an input capture took (Context::captureNextInput).
     int clicks = 0;
-    Modifiers mods{};  ///< the keyboard modifiers at the event
+    /// The keyboard modifiers at the event. Those the library makes itself (WorldScreen's, a Cancel)
+    /// have the modifiers held when they are delivered.
+    Modifiers mods{};
 };
 
+/// A key of the keyboard, by what it types or does, or by its place on a US keyboard
+/// (KeyEvent::position). A later 1.x release may add values at the end: a switch over them needs a
+/// default.
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
                  Backspace, Delete, A, C, V, X, Z, PageUp, PageDown,
                  Back /* Android back button */,
@@ -66,15 +71,41 @@ enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home
                  F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, Insert,
                  Minus, Equals, LeftBracket, RightBracket, Backslash, Semicolon, Apostrophe,
                  Comma, Period, Slash, Grave,
-                 Menu /* the context-menu key */ };
+                 Menu /* the context-menu key */,
+                 LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt,
+                 LeftSuper /* Cmd on Apple keyboards */, RightSuper, CapsLock,
+                 Keypad0, Keypad1, Keypad2, Keypad3, Keypad4, Keypad5, Keypad6, Keypad7, Keypad8, Keypad9,
+                 KeypadDecimal, KeypadDivide, KeypadMultiply, KeypadSubtract, KeypadAdd,
+                 NumLock /* Clear on Apple keyboards */,
+                 NonUsBackslash /* the extra key of ISO keyboards, beside the left Shift */,
+                 PrintScreen, ScrollLock, Pause,
+                 F13, F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24 };
+
+/// The eight Shift, Ctrl, Alt and Super keys, left and right. Caps Lock and Num Lock are not among
+/// them.
+constexpr bool isModifierKey(Key k) noexcept { return k >= Key::LeftShift && k <= Key::RightSuper; }
+
+namespace detail {
+// A key-down that does nothing on its own in any widget: a key without a name, a modifier, or
+// Caps Lock and Num Lock.
+constexpr bool doesNothingAlone(Key k) noexcept {
+    return k == Key::Unknown || isModifierKey(k) || k == Key::CapsLock || k == Key::NumLock;
+}
+}  // namespace detail
 
 /// A key going down or up. It routes to the focused widget, bubbling; with nothing focused, to
-/// the modal. repeat marks the key-downs the OS repeats while the key is held.
+/// the modal. repeat marks the key-downs the OS repeats while the key is held. A modifier key, Caps
+/// Lock and Num Lock arrive like any other key and do nothing alone: no widget acts on them and they
+/// do not switch the input family. A modifier's own flag in mods is as the platform reports it
+/// (set on its key-down).
 struct KeyEvent {
-    Key key;
+    Key key;  ///< what the key types or does under the user's layout
     bool down;
     bool repeat = false;
     Modifiers mods{};
+    /// Where the key is: the key at that place on a US keyboard, whatever the layout prints there
+    /// (PlatformBackend::keyAt names it). Unknown when the platform does not say.
+    Key position = Key::Unknown;
 };
 
 /// Text typed or committed by an input method, UTF-8, routed to the focused widget.
@@ -91,6 +122,8 @@ struct TextEditingEvent {
     int length = -1;
 };
 
+/// A gamepad's buttons, by their place on an Xbox pad. A later 1.x release may add values at the end: a
+/// switch over them needs a default.
 enum class GamepadButton { A, B, X, Y, DPadUp, DPadDown, DPadLeft, DPadRight, Start, Back,
                            LeftShoulder, RightShoulder,
                            // Appended so earlier values do not change. LeftTrigger and RightTrigger
@@ -151,7 +184,14 @@ struct GamepadDeviceEvent {
 
 /// A mouse wheel scroll at pos (as a PointerEvent's). delta is in wheel notches: +y scrolls
 /// content up, away from the user, and +x to the right.
-struct ScrollEvent { Vec2 pos; Vec2 delta; };
+struct ScrollEvent {
+    Vec2 pos;
+    Vec2 delta;
+    /// The keyboard modifiers held. The Context sets them on every ScrollEvent it delivers, whatever
+    /// was queued, from the host's last key or pointer event, as platforms don't report them with the
+    /// wheel.
+    Modifiers mods{};
+};
 
 /// What an OsDropEvent reports: the drag entering, moving, a dropped file or text, or its end.
 enum class OsDropAction { Begin, Move, File, Text, Complete };

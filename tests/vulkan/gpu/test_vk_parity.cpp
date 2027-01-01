@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "parity_context.hpp"
 #include "parity_scenes.hpp"
 #include "vk_support.hpp"
 
@@ -175,6 +176,52 @@ TEST_CASE("a Context window matches the SDL3 renderer at 1x, 1.5x, 2x and 3x") {
         }
         ctx.setRenderer(nullptr);
     }
+}
+
+TEST_CASE("a float target matches the SDL3 renderer's float target") {
+    // Every parity scene (fills, gradients, images, distance-field text, shadows) in linear light.
+    WB_VK_EACH_MODE(mode)
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    vt::parity::Pair r(session);
+    if (!r.vf.supports(mode)) {
+        MESSAGE("the device has no dynamic rendering: this mode was not exercised");
+        return;
+    }
+    for (const float white : {1.f, 2.5f}) {
+        const vt::parity::FormatPair format = vt::parity::halfFloats(white);
+        for (const vt::ParityScene& scene : vt::parityScenes()) {
+            wb::DrawList dl;
+            scene.build(dl);
+            vt::parity::expectFloatsWithin(std::string(scene.name) + " at white " + std::to_string(white),
+                                           r.sdl(dl, format, kSceneExtent), r.vk(dl, format, mode, kSceneExtent),
+                                           kSceneExtent, vt::parity::kFloatTolerance);
+        }
+    }
+}
+
+TEST_CASE("a Context window's text matches the SDL3 renderer on a float target") {
+#if !(defined(WB_VK_HAS_TEXT) && WB_VK_HAS_TEXT)
+    vt::skipCase("wb::text is not built (WIDGETBOX_TEXT off): no real-font text to compare");
+    return;
+#else
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    for (const float white : {1.f, 2.5f}) {
+        vt::parity::Pair r(session);
+        vt::parity::Tee tee(*r.sf.renderer, *r.vf.renderer);
+        wb::Context ctx;
+        ctx.setRenderer(&tee);
+        vt::buildParityTextWindow(ctx, 1);
+        ctx.update(0);
+        const VkExtent2D extent{240, 160};
+        const vt::parity::Images img = vt::parity::renderContext(r, ctx, *ctx.windows().back(),
+                                                                 vt::parity::halfFloats(white), Mode::RenderPass, extent);
+        vt::parity::expectFloatsWithin("the text window at white " + std::to_string(white), img.sdl, img.vk, extent,
+                                       vt::parity::kFloatTolerance);
+        ctx.setRenderer(nullptr);
+    }
+#endif
 }
 
 TEST_CASE("an sRGB target matches the SDL3 renderer's sRGB target within 1") {

@@ -28,7 +28,8 @@ struct StringsInto;
 /// @{
 
 /// One of the library's own texts. Strings::key gives its name in a strings file. The numbers are
-/// not stable between versions; the keys are.
+/// not stable between versions; the keys are. A 1.x release may add texts: a switch over them needs a
+/// default.
 enum class StringId : std::uint16_t {
     EditCut,                  ///< `edit.cut`
     EditCopy,                 ///< `edit.copy`
@@ -333,6 +334,38 @@ enum class StringId : std::uint16_t {
     CodeCompletionsName,             ///< `code.completions_name`
     CodeHoverName,                   ///< `code.hover_name`
     CodeSignatureName,               ///< `code.signature_name`
+    KeyLeftShift,            ///< `key.left_shift`
+    KeyRightShift,           ///< `key.right_shift`
+    KeyLeftCtrl,             ///< `key.left_ctrl`
+    KeyRightCtrl,            ///< `key.right_ctrl`
+    KeyLeftAlt,              ///< `key.left_alt`
+    KeyRightAlt,             ///< `key.right_alt`
+    KeyLeftSuper,            ///< `key.left_super`
+    KeyRightSuper,           ///< `key.right_super`
+    KeyCapsLock,             ///< `key.caps_lock`
+    KeyKeypad,               ///< `key.keypad`
+    KeyNumLock,              ///< `key.num_lock`
+    KeyNonUsBackslash,       ///< `key.non_us_backslash`
+    KeyPrintScreen,          ///< `key.print_screen`
+    KeyScrollLock,           ///< `key.scroll_lock`
+    KeyPause,                ///< `key.pause`
+    KeyBindingCapturing,     ///< `key_binding.capturing`
+    MousePrimary,            ///< `mouse.primary`
+    MouseMiddle,             ///< `mouse.middle`
+    MouseSecondary,          ///< `mouse.secondary`
+    MouseBack,               ///< `mouse.back`
+    MouseForward,            ///< `mouse.forward`
+    WheelUp,                 ///< `wheel.up`
+    WheelDown,               ///< `wheel.down`
+    WheelLeft,               ///< `wheel.left`
+    WheelRight,              ///< `wheel.right`
+    AccessRoleHeading,       ///< `access.role.heading`
+    AccessRoleLink,          ///< `access.role.link`, on Android too
+    TimeErrorTooEarly,       ///< `time.error.too_early`
+    TimeErrorTooLate,        ///< `time.error.too_late`
+    TimeErrorOutside,        ///< `time.error.outside`
+    TimeInvalid,             ///< `time.invalid`
+    BindingNone,             ///< `binding.none`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

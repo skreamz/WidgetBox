@@ -8,6 +8,8 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
+#include "widgetbox/number_field.hpp"
+#include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/toolbar.hpp"
 #include "widgetbox/widgets.hpp"
@@ -618,6 +620,60 @@ TEST_CASE("the overflow button is reached by the arrow keys and opens its menu w
     key(f.ctx, f.win, wb::Key::Right);
     key(f.ctx, f.win, wb::Key::Right);
     CHECK(f.t[0]->hasFocus());
+}
+
+TEST_CASE("a press on the overflow button leaves the focus where it is") {
+    Overflowing f;
+    auto& field = f.col.add<wb::TextField>();
+    f.ctx.update(0);
+    field.focus();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"abc"});
+    f.ctx.update(0);
+    REQUIRE(field.text() == "abc");
+    // An Undo of the text in the overflow menu, as an editor's toolbar has.
+    f.c[3]->setUpdater([&](wb::Command& c) { c.setEnabled(f.win.canPerformEdit(wb::EditAction::Undo)); });
+    f.c[3]->onTriggered([&] { f.win.performEdit(wb::EditAction::Undo); });
+    const wb::Vec2 at = f.bar.overflowButton()->bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, at, 0});
+    f.ctx.update(0);
+    CHECK(field.hasFocus());
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, at, 0});
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.bar.overflowMenu() != nullptr);
+    REQUIRE(f.bar.overflowMenu()->isOpen());
+    const auto items = f.menuItems();
+    REQUIRE(items.size() == 3);
+    CHECK(items[0]->enabled());
+    click(f.ctx, f.win, items[0]->bounds().center());
+    CHECK(f.fired[3] == 1);
+    CHECK(field.text().empty());
+    CHECK(field.hasFocus());
+    // Closed without a choice, the menu gives the focus back to the field too.
+    click(f.ctx, f.win, at);
+    REQUIRE(f.bar.overflowMenu()->isOpen());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(field.hasFocus());
+}
+
+TEST_CASE("the overflow button's menu commits a half-typed entry") {
+    Overflowing f;
+    auto& n = f.col.add<wb::NumberField>(5.0);
+    f.ctx.update(0);
+    n.focus();
+    n.selectAll();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"12"});
+    f.ctx.update(0);
+    REQUIRE(n.value() == 5.0);
+    double seen = 0;
+    f.c[4]->onTriggered([&] { seen = n.value(); });
+    click(f.ctx, f.win, f.bar.overflowButton()->bounds().center());
+    f.ctx.update(0);
+    REQUIRE(f.bar.overflowMenu()->isOpen());
+    CHECK(n.value() == 12.0);
+    REQUIRE(f.menuItems().size() == 3);
+    click(f.ctx, f.win, f.menuItems()[1]->bounds().center());
+    CHECK(seen == 12.0);
 }
 
 TEST_CASE("no overflow button when everything fits or with wrap") {

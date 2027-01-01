@@ -139,10 +139,12 @@ public:
     /// input does not come from this window.
     ///
     /// When several things have the name, those that label or hold others step back if that leaves
-    /// exactly one: the roles Text, Generic, Group, Image, Tooltip, Row, TabPanel, Menu, Dialog,
-    /// Window and ScrollArea. So the name means the slider and not the Label that names it, a table
+    /// exactly one: the roles Text, Heading, Generic, Group, Image, Tooltip, Row, TabPanel, Menu,
+    /// Dialog, Window and ScrollArea. So the name means the slider and not the Label that names it, a table
     /// row's first cell and not the row, the tab and not its page, the title and not the menu it
     /// opened, a dialog's button and not the dialog of that title. Give the role for the other one.
+    /// A heading that is a part of something else with the name, a dialog's title, is never the other
+    /// thing: the name means the dialog, and with AccessRole::Heading the title.
     /// Else the call throws and lists them.
     /// Throws when nothing has the name, with the names there are, and for an empty name.
     ///
@@ -174,8 +176,8 @@ public:
     /// Moves the mouse there. When it comes from elsewhere, the widget's tooltip shows after wait(1).
     /// As for a user, a click, a key or the wheel ends it, and it shows again only once the mouse has
     /// left the widget, or the spot in it that the tooltip belongs to (Widget::tooltipAt, such as a
-    /// tab's), and come back: hover something else first. The widget may be disabled: the mouse goes
-    /// there, but the window gives a disabled widget no hover and so no tooltip of its own.
+    /// tab's), and come back: hover something else first. The widget may be disabled: it is then
+    /// not hovered (no WidgetState::Hovered, no hoverChanged), but its tooltip shows all the same.
     void hover(const TestTarget& at);
     /// Moves the mouse there and holds the button down, until release. With a count of 2, a click
     /// comes first. Throws while a button is already down, as click and drag do.
@@ -192,8 +194,9 @@ public:
     /// release. A drag that throws is cancelled, so no button stays down.
     void drag(const TestTarget& from, const TestTarget& to, TestDrag how = {});
     /// Moves the mouse there and turns the wheel, as ScrollEvent::delta: +y scrolls the content up.
-    /// The widget may be disabled: the wheel then does nothing, as for a user.
-    void wheel(const TestTarget& at, Vec2 notches);
+    /// The widget may be disabled: the wheel then only scrolls a ScrollArea around it, as for a user.
+    /// mods are held for the move and the turn (ScrollEvent::mods), with those of a press that is held.
+    void wheel(const TestTarget& at, Vec2 notches, Modifiers mods = {});
 
     /// Taps with a finger: a touch down and up at once. The mouse stays where it is. As every touch call
     /// it reaches what a finger reaches, which may not be what the mouse does (a scroll bar takes no
@@ -207,10 +210,12 @@ public:
     /// menu.
     void longPress(const TestTarget& at);
     /// Moves a finger from `from` to `to` in `seconds`, at one speed, and lifts it. Both are scrolled
-    /// into view first and must show at the same time. `to` only says where the finger goes: it may be
-    /// disabled or covered. The finger does not rest before it is lifted, so what it scrolls goes on
-    /// scrolling after a quick swipe (ScrollArea::kFlingMinSpeed): wait for the end of that, or take
-    /// more seconds. A swipe that throws is cancelled, so no finger stays down.
+    /// into view first and must show at the same time. `from`, or what lies at its centre, may be disabled
+    /// where an enabled ScrollArea around it can take the finger: nothing else then hears of the swipe.
+    /// `to` only says where the finger goes: it may be disabled or covered. The finger does not rest
+    /// before it is lifted, so what it scrolls goes on scrolling after a quick swipe
+    /// (ScrollArea::kFlingMinSpeed): wait for the end of that, or take more seconds. A swipe that throws
+    /// is cancelled, so no finger stays down.
     void swipe(const TestTarget& from, const TestTarget& to, double seconds = 0.2);
     /// Puts two fingers down, one on each side of the target's centre, and moves them until they are
     /// `scale` times as far apart: above 1 zooms in, below 1 out. They start 50 units from the centre,
@@ -231,7 +236,10 @@ public:
     void padAxis(GamepadAxis a, float value, int id = 0);
 
     /// Presses and lets go of a key. It types no text: use type for that.
-    void key(Key k, Modifiers mods = {});
+    /// The key is where a US keyboard has it (KeyEvent::position is k), unless another position is
+    /// given: key(Key::Z, {}, Key::W) is a French keyboard's Z, and key(Key::Unknown, {},
+    /// Key::Semicolon) a German keyboard's O with two dots, a letter without a Key.
+    void key(Key k, Modifiers mods = {}, Key position = Key::Unknown);
     /// Presses a shortcut written as in Shortcut ("Primary+Shift+S"). Throws for a text that is not
     /// one.
     void shortcut(std::string_view text);
@@ -241,7 +249,8 @@ public:
     void type(std::string_view text);
 
     /// Queues any other event, then runs an update of 0 seconds. Positions are as a platform sends
-    /// them: layout units times Context::userScale().
+    /// them: layout units times Context::userScale(). A KeyEvent without a position gets its key's,
+    /// as key does.
     void send(Event e);
 
     /// Lets time pass in frames of 1/60 s, the last one shorter if need be. 0 runs one update.
@@ -278,7 +287,7 @@ private:
     Vec2 shownPoint(const TestTarget& at, Aim how, PointerType type) const;
     static bool reaches(const TestTarget& at, const Widget& w, const Widget* hit);
     Widget* checkReached(const TestTarget& at, Vec2 p, PointerType type, Widget* dragged = nullptr) const;
-    void checkPress(const TestTarget& at, Vec2 p, PointerType type) const;
+    void checkPress(const TestTarget& at, Vec2 p, PointerType type, bool swipe = false) const;
     std::pair<Vec2, Vec2> ends(const TestTarget& from, const TestTarget& to, PointerType type);
     void checkNotHeld() const;
     void frame(double seconds);

@@ -368,7 +368,9 @@ MARKED_CASE(menus, "menus and the names of keys") {
     for (const char* keys : {"Ctrl+Alt+Shift+Super+X", "Ctrl+Enter", "Ctrl+Escape", "Ctrl+Tab", "Ctrl+Space",
                              "Ctrl+Backspace", "Ctrl+Delete", "Ctrl+Insert", "Ctrl+Home", "Ctrl+End", "Ctrl+PageUp",
                              "Ctrl+PageDown", "Ctrl+Left", "Ctrl+Right", "Ctrl+Up", "Ctrl+Down", "Ctrl+Menu",
-                             "Ctrl+Back", "Ctrl+F5"}) {
+                             "Ctrl+Back", "Ctrl+F5", "LeftShift", "RightShift", "LeftCtrl", "RightCtrl", "LeftAlt",
+                             "RightAlt", "LeftSuper", "RightSuper", "CapsLock", "Keypad5", "NumLock",
+                             "NonUsBackslash", "PrintScreen", "ScrollLock", "Pause"}) {
         CAPTURE(keys);
         const auto shortcut = wb::Shortcut::parse(keys);
         REQUIRE(shortcut.has_value());
@@ -426,6 +428,29 @@ MARKED_CASE(binding, "a button that captures a binding") {
     s.key(Key::Enter);
     REQUIRE(b.capturing());
     s.check("capturing");
+    s.key(Key::Escape);
+    b.setBinding(std::nullopt);
+    s.check("no binding");
+}
+
+MARKED_CASE(keyBinding, "buttons that capture a key or the mouse") {
+    using wb::InputBinding;
+    using wb::MouseButton;
+    using wb::WheelDirection;
+    for (int i = 0; i <= static_cast<int>(MouseButton::Forward); ++i)
+        s.col.add<wb::KeyBindingButton>(InputBinding{static_cast<MouseButton>(i), {.ctrl = true}});
+    for (int i = 0; i <= static_cast<int>(WheelDirection::Right); ++i)
+        s.col.add<wb::ButtonPrompt>(InputBinding{static_cast<WheelDirection>(i)});
+    auto& b = s.col.add<wb::KeyBindingButton>(InputBinding{Key::W, {.shift = true}});
+    s.check("bindings");
+    b.focus();
+    s.key(Key::Enter);
+    REQUIRE(b.capturing());
+    s.check("capturing");
+    s.key(Key::Escape);
+    b.setBinding(std::nullopt);
+    b.setLabel(app("Run"));  // named by the app: said as its description
+    s.check("no binding");
 }
 
 MARKED_CASE(dialogs, "questions and messages") {
@@ -751,6 +776,20 @@ MARKED_CASE(datesAndTimes, "calendars, dates and times") {
         REQUIRE_FALSE(typed.invalidReason().empty());
         s.check("a date that is refused");
     }
+    clock.setTime(std::nullopt);
+    clock.focus();
+    s.frame();
+    s.check("an empty time");
+    const auto refuse = [&](std::optional<wb::TimeOfDay> from, std::optional<wb::TimeOfDay> to) {
+        clock.setRange(from, to).setTime(std::nullopt);
+        s.type("7");
+        s.key(Key::Enter);
+        REQUIRE_FALSE(clock.invalidReason().empty());
+        s.check("a time that is refused");
+    };
+    refuse(wb::TimeOfDay{9, 0, 0}, std::nullopt);
+    refuse(std::nullopt, wb::TimeOfDay{6, 0, 0});
+    refuse(wb::TimeOfDay{22, 0, 0}, wb::TimeOfDay{6, 0, 0});
 }
 
 MARKED_CASE(toasts, "toasts") {

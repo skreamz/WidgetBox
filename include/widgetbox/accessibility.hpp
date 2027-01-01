@@ -5,8 +5,8 @@
 /// data and logic, no OS calls. A widget describes itself through Widget::describeAccessibility
 /// (and, for a view whose items are not widgets, its accessibility parts); the app can override
 /// the name, description and role with Widget::setAccessibleName, setAccessibleDescription and
-/// setAccessibleRole, name a control after its label with setLabeledBy, and hide a subtree with
-/// setAccessibilityHidden.
+/// setAccessibleRole, make a title a heading with setAccessibleHeading, name a control after its
+/// label with setLabeledBy, and hide a subtree with setAccessibilityHidden.
 
 #include <cstddef>
 #include <cstdint>
@@ -33,11 +33,14 @@ class Strings;
 /// What a node is, for a screen reader. Separate from wb::Role, which the widgets' own logic reads.
 /// Switch (batch 7, appended) is an on/off switch (wb::Switch), checkable: the platforms that have
 /// a switch role report it as one, the others as a toggle button.
+/// Heading and Link (batch 13, appended): a title that readers jump to (Widget::setAccessibleHeading
+/// gives one its level, AccessInfo::level), and a text that leads elsewhere, which Activate follows.
+/// A later 1.x release may add values at the end: a switch over them needs a default.
 enum class AccessRole : std::uint8_t {
     Generic, Group, Text, Button, Checkbox, Radio, Slider, SpinButton, ProgressBar, TextField,
     TextArea, ComboBox, List, ListItem, Tree, TreeItem, Table, Row, Cell, ColumnHeader, Grid,
     TabList, Tab, TabPanel, Menu, MenuBar, MenuItem, Toolbar, Separator, Image, Dialog, Alert,
-    Status, ScrollArea, Splitter, Window, Tooltip, Switch
+    Status, ScrollArea, Splitter, Window, Tooltip, Switch, Heading, Link
 };
 
 /// What a screen reader can ask a node to do. Refresh (batch 9, appended) reloads a node's
@@ -46,6 +49,7 @@ enum class AccessRole : std::uint8_t {
 /// Edit (batch 10, appended) opens the in-place editor of an item view's row or cell
 /// (ItemView::beginEdit), where SetText gives the text without one: AT-SPI's "edit" action, a
 /// custom action named "Edit" on Android, macOS and iOS; UIA has no pattern for it either.
+/// A later 1.x release may add values at the end: a switch over them needs a default.
 enum class AccessAction : std::uint8_t {
     Activate, Increment, Decrement, ScrollForward, ScrollBackward, Expand, Collapse, SetText,
     SetSelection, Focus, ShowMenu, Dismiss, Refresh, Edit
@@ -96,7 +100,8 @@ struct AccessNodeId {
 };
 
 /// One node's description. value: the spoken value text. Selection offsets are UTF-8 byte offsets
-/// into value; bridges convert. Collection fields are -1 when unknown or not applicable.
+/// into value; bridges convert. Collection fields are -1 when unknown or not applicable. level: a
+/// TreeItem's depth, 1 for a top item, or a Heading's level, 1 (a page's title) to 9.
 struct AccessInfo {
     AccessRole role = AccessRole::Generic;
     std::string name, description, value;
@@ -143,6 +148,7 @@ namespace detail {
 struct AccessOverrides {
     std::string name, description;
     std::optional<AccessRole> role;
+    int heading = 0;  // setAccessibleHeading's level, 0: none
     std::string invalidReason;
     // The control's end. The label is alive while labelGone is connected: also a label deleted
     // without a teardown, which emits no `destroyed`, takes its signal and so the connection along.
@@ -307,6 +313,7 @@ private:
         AccessLive live;
     };
     std::vector<Announced> announced_;
+    std::uint64_t announcements_ = 0;  ///< texts given to Context::announce so far
     /// Context::announce calls made during the bridge call, queued for the next flush (texts_
     /// must not move while the call reads its views).
     std::vector<std::pair<std::string, AccessLive>> lateAnnounced_;

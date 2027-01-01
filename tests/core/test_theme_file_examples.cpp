@@ -123,7 +123,7 @@ std::string describe(const Triple& t) {
 const Triples kBuiltinTriples = {
     {"Button", "", ""}, {"Button", "primary", ""}, {"Button", "danger", ""},
     {"TouchButton", "", ""},
-    {"BindingButton", "", ""},
+    {"BindingButton", "", ""}, {"KeyBindingButton", "", ""},
     {"Panel", "", ""}, {"Panel", "frame", ""},
     {"Label", "", ""}, {"DragLabel", "", ""}, {"Label", "file-error", ""}, {"Label", "dialog-error", ""},
     {"Checkbox", "", ""}, {"Checkbox", "", "indicator"}, {"Checkbox", "", "mixed"},
@@ -133,7 +133,7 @@ const Triples kBuiltinTriples = {
     {"Calendar", "", "day"}, {"Calendar", "", "today"}, {"Calendar", "", "outside"},
     {"CalendarButton", "", ""},
     {"DateField", "", ""}, {"DateFieldButton", "", ""},
-    {"TimeField", "", ""}, {"TimeField", "", "segment"},
+    {"TimeField", "", ""}, {"TimeField", "", "segment"}, {"TimeField", "", "placeholder"},
     {"Slider", "", "track"}, {"Slider", "", "fill"}, {"Slider", "", "thumb"},
     {"ProgressBar", "", ""}, {"ProgressBar", "", "fill"},
     {"ValueBar", "", ""}, {"ValueBar", "", "fill"}, {"ValueBar", "", "lag"}, {"ValueBar", "", "gain"},

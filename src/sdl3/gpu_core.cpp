@@ -497,7 +497,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     if (pass.list && area && indicesInRange(*pass.list)) {
       std::vector<PlannedDraw>& plan = plans_[slot];
       planDraws(*pass.list, toInt(target->width), toInt(target->height),
-                isSrgbFormat(target->format) ? OutputMode::Linear : OutputMode::Encoded, 1.f, formatOf, plan,
+                outputModeOf(target->format), target->sdrWhiteScale, formatOf, plan,
                 !pass.list->layers.empty());
       pass.draws = plan;
     }
@@ -681,17 +681,21 @@ bool GpuCore::recordPass(SDL_GPUCommandBuffer* cmd, std::size_t k) {
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
     const SDL_GPUBufferBinding ib{indices_.buffer, 0};
     SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    const PassContext ctx{p.pipelines, isSrgbFormat(t.format) ? OutputMode::Linear : OutputMode::Encoded, 1.f,
+    const PassContext ctx{p.pipelines, outputModeOf(t.format), wb::detail::usableWhiteScale(t.sdrWhiteScale),
                           0, 0, toInt(t.width), toInt(t.height)};
-    if (p.ownScene) drawScene(rp, cmd, p, p.pipelines->ui, {0, 0, ctx.w, ctx.h}, ctx.output);
+    if (p.ownScene) drawScene(rp, cmd, p, p.pipelines->ui, {0, 0, ctx.w, ctx.h}, ctx.output, ctx.whiteScale);
     drawRange(rp, cmd, ctx, p, fe, 0, static_cast<std::uint32_t>(p.draws.size()), 0);
   }
   SDL_EndGPURenderPass(rp);
   return true;
 }
 
+// On an _SRGB or a float target an own scene with alpha below 1 would come out too dark: ui.frag
+// divides by alpha, converts and multiplies by it again, while the scene is to be shown whatever its
+// alpha. No window has such a target yet (owning swapchains are SDR and not _SRGB). Once one has, draw
+// the scene opaque first, as wb::vulkan does (opaqueUniforms).
 void GpuCore::drawScene(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const Pass& p, SDL_GPUGraphicsPipeline* ui,
-                        const IRect& view, OutputMode output) {
+                        const IRect& view, OutputMode output, float whiteScale) {
   SDL_BindGPUGraphicsPipeline(rp, ui);
   const wb::detail::VertexUniforms vu{.viewport = {static_cast<float>(view.w), static_cast<float>(view.h),
                                                    static_cast<float>(view.x), static_cast<float>(view.y)}};
@@ -702,7 +706,7 @@ void GpuCore::drawScene(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const 
   FragmentUniforms u{};
   u.mode = static_cast<std::int32_t>(FragMode::TextureRGBA);
   u.output = static_cast<std::int32_t>(output);
-  u.params[2] = 1.f;
+  u.params[2] = whiteScale;
   SDL_PushGPUFragmentUniformData(cmd, 0, &u, sizeof u);
   SDL_DrawGPUIndexedPrimitives(rp, 6, 1, static_cast<Uint32>(extraIndexBase_),
                                static_cast<Sint32>(extraVertexBase_ + p.sceneVertex), 0);

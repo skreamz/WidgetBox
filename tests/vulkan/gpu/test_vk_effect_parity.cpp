@@ -11,12 +11,16 @@
 // - Clipped and nested layers match the plain drawing (as identity) and each other within 1.
 // - The reference effect screen, a Context window, matches between the renderers within 4 at
 //   Context time 0 and 1.25 (driven through Context::update).
+// - On float targets, in linear light at a white of 1 and 2.5, the renderers match within 0.004 for
+//   layers, every effect, a backdrop over a scene image and a custom shader.
 // A failed comparison dumps both images (vt::dumpFailure). With WB_PARITY_MEASURE=1 every
 // comparison's maximum difference is printed ("measure: <category> | <case> | <diff>"), which is
 // how docs/guides/effects.md's numbers were measured.
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <string>
@@ -26,6 +30,13 @@
 #include "parity_scenes.hpp"
 #include "vk_support.hpp"
 #include "widgetbox/effects.hpp"
+#include "widgetbox/sdl3.hpp"
+
+namespace wb::vulkan::test {
+// tests/shaders/compiled/custom_tint.frag.spv, embedded by tests/CMakeLists.txt.
+extern const unsigned char custom_tint_frag_spv[];
+extern const std::size_t custom_tint_frag_spv_size;
+}  // namespace wb::vulkan::test
 
 namespace vt = wb::vulkan::test;
 using vt::Mode;
@@ -241,5 +252,155 @@ TEST_CASE("the reference effect screen matches between renderers at time 0 and t
             first = img.vk;
         }
         ctx.setRenderer(nullptr);
+    }
+}
+
+TEST_CASE("layers and effects match between renderers on a float target") {
+    WB_VK_EACH_MODE(mode)
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    Pair r(session);
+    if (!r.vf.supports(mode)) {
+        MESSAGE("the device has no dynamic rendering: this mode was not exercised");
+        return;
+    }
+    const VkExtent2D extent = extentAt(vt::kParitySize, 1);
+    for (const float white : {1.f, 2.5f}) {
+        const FormatPair format = halfFloats(white);
+        const auto compare = [&](std::string_view name, const wb::DrawList& dl) {
+            REQUIRE_FALSE(dl.layers.empty());
+            expectFloatsWithin(std::string(name) + " at white " + std::to_string(white), r.sdl(dl, format, extent),
+                               r.vk(dl, format, mode, extent), extent, kFloatTolerance);
+        };
+        for (const vt::ParityScene& scene : vt::parityScenes()) {
+            wb::DrawList dl;
+            scene.build(dl, 1, true);
+            compare(scene.name, dl);
+        }
+        for (const vt::LayerScene& scene : vt::layerScenes()) {
+            wb::DrawList dl;
+            scene.build(dl, 1, true);
+            compare(scene.name, dl);
+        }
+        for (const vt::EffectScene& scene : vt::effectScenes()) {
+            wb::DrawList dl;
+            vt::buildEffectScene(scene, dl, 1);
+            compare(scene.name, dl);
+        }
+    }
+}
+
+TEST_CASE("a custom shader matches between renderers on a float target") {
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    Pair r(session);
+    // SDL takes SPIR-V on its Vulkan device; the id comes from one counter for both.
+    wb::sdl3::CustomShaderDesc desc;
+    desc.spirv = {reinterpret_cast<const std::byte*>(vt::custom_tint_frag_spv), vt::custom_tint_frag_spv_size};
+    std::vector<std::uint32_t> words(vt::custom_tint_frag_spv_size / 4);
+    std::memcpy(words.data(), vt::custom_tint_frag_spv, words.size() * 4);
+    std::string error;
+    wb::CustomShader shader;
+    shader.id = r.sf.renderer->registerShader(desc, &error);
+    REQUIRE_MESSAGE(shader.id != wb::ShaderId::Invalid, error);
+    REQUIRE_MESSAGE(r.vf.renderer->registerShaderAs(shader.id, words, &error) == shader.id, error);
+    shader.params[0] = 0.3f;
+    shader.params[1] = 0.8f;
+    shader.params[2] = 0.5f;
+    shader.params[3] = 0.9f;
+    wb::DrawList dl;
+    {
+        wb::Painter p(dl, 1, {0, 0, vt::kParitySize, vt::kParitySize});
+        p.beginLayer(wb::Effects{.shader = shader}, {8, 8, 112, 112}, 1);
+        p.fillRect({10, 10, 50, 40}, {200, 100, 50, 255});
+        p.fillRoundedRect({60, 20, 50, 60}, 9, {40, 160, 230, 150});
+        p.fillRoundedRect({20, 70, 40, 40}, 12, {250, 240, 20, 255});
+        p.endLayer();
+    }
+    const VkExtent2D extent = extentAt(vt::kParitySize, 1);
+    for (const float white : {1.f, 2.5f}) {
+        const FormatPair format = halfFloats(white);
+        expectFloatsWithin("a custom shader at white " + std::to_string(white), r.sdl(dl, format, extent),
+                           r.vk(dl, format, Mode::RenderPass, extent), extent, kFloatTolerance);
+    }
+}
+
+TEST_CASE("a backdrop over a scene image matches between renderers on a float target") {
+    const vt::ParitySession session;
+    if (!session.run()) return;
+    Pair r(session);
+    const VkExtent2D extent = extentAt(vt::kParitySize, 1);
+    const wb::Rect full{0, 0, vt::kParitySize, vt::kParitySize};
+    // The host's scene: its values count as sRGB-encoded whatever wrote them, here WidgetBox itself.
+    wb::DrawList pattern, panel;
+    {
+        wb::Painter p(pattern, 1, full);
+        p.fillGradient(full, {255, 40, 0, 255}, {0, 255, 90, 255}, {20, 0, 255, 255}, {255, 255, 255, 255});
+        for (int x = 0; x < vt::kParitySize; x += 16) p.fillRect({static_cast<float>(x), 0, 6, full.h}, {0, 0, 0, 255});
+    }
+    {
+        wb::Painter p(panel, 1, full);
+        p.fillRect({0, 50, full.w, 12}, {128, 128, 128, 255});
+        p.backdrop(wb::BackdropBlur{.radius = 6, .tint = {20, 40, 200, 90}}, {32, 32, 64, 64}, 12);
+    }
+    const auto frameOf = [&](const wb::DrawList& dl) { return vt::RenderFixture::frame(dl, wb::WindowId{1}, 128, 128); };
+    for (const FormatPair& sceneFormat : {kRgba, halfFloats(1)}) {
+        SDL_GPUTexture* sdlScene =
+            r.sf.makeTarget(sceneFormat.sdl, extent, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        const VkImage image = r.vf.makeImage(sceneFormat.vk, extent,
+                                             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        const VkImageView view = r.vf.viewOf(image, sceneFormat.vk);
+        {
+            SDL_GPUCommandBuffer* cmd = r.sf.acquire();
+            r.sf.renderer->beginFrame(cmd);
+            r.sf.renderer->setTarget(wb::WindowId{1}, {sdlScene, sceneFormat.sdl, extent.width, extent.height, true});
+            const wb::FrameOutput fo = frameOf(pattern);
+            r.sf.renderer->render({&fo, 1});
+            r.sf.submitAndWait(cmd);
+        }
+        {
+            wb::vulkan::ImageTarget t;
+            t.target = r.vf.target(sceneFormat.vk, Mode::Dynamic);
+            t.image = image;
+            t.view = view;
+            t.extent = extent;
+            t.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            t.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            t.clear = true;
+            const wb::FrameOutput fo = frameOf(pattern);
+            r.vf.renderer->render({&fo, 1});
+            wb::vulkan::Frame frame = r.vf.renderer->takeFrame();
+            VkCommandBuffer cmd = r.vf.begin();
+            CHECK(r.vf.renderer->prepare(frame, cmd, 0));
+            CHECK(r.vf.renderer->renderToImage(frame, wb::WindowId{1}, cmd, t));
+            r.vf.submitAndWait(cmd);
+        }
+        for (const float white : {1.f, 2.5f}) {
+            const FormatPair format = halfFloats(white);
+            const wb::FrameOutput fo = frameOf(panel);
+            SDL_GPUTexture* st = r.sf.makeTarget(format.sdl, extent);
+            SDL_GPUCommandBuffer* scmd = r.sf.acquire();
+            r.sf.renderer->beginFrame(scmd);
+            r.sf.renderer->setTarget(wb::WindowId{1}, {st, format.sdl, extent.width, extent.height, true, kSdlClear,
+                                                       sdlScene, white});
+            r.sf.renderer->render({&fo, 1});
+            r.sf.submitAndWait(scmd);
+            const Image a = r.sf.download(st, extent, SDL_GPUTextureFormatTexelBlockSize(format.sdl));
+
+            const wb::vulkan::SceneImage scene{wb::WindowId{1}, view, extent};
+            const wb::vulkan::TargetId target = r.vf.target(format.vk, Mode::RenderPass, white);
+            const vt::HostTarget t = r.vf.makeTarget(format.vk, extent);
+            r.vf.renderer->render({&fo, 1});
+            wb::vulkan::Frame frame = r.vf.renderer->takeFrame();
+            VkCommandBuffer cmd = r.vf.begin();
+            CHECK(r.vf.renderer->prepare(frame, cmd, 0, wb::vulkan::PrepareInfo{{&scene, 1}}));
+            r.vf.beginPass(cmd, t, Mode::RenderPass, kVkClear);
+            CHECK(r.vf.renderer->draw(frame, wb::WindowId{1}, cmd, {target, extent, 0}));
+            r.vf.endPass(cmd, Mode::RenderPass);
+            r.vf.submitAndWait(cmd);
+            expectFloatsWithin(std::string("a backdrop over a scene of ") + sceneFormat.name + " at white " +
+                                   std::to_string(white),
+                               a, r.vf.read(t), extent, kFloatTolerance);
+        }
     }
 }

@@ -20,6 +20,14 @@ int pixelEdge(double v) {
     return static_cast<int>(r);
 }
 
+// Whether n is a part of a dialog that only repeats the dialog's name: its title.
+bool repeatsDialogName(AccessTree& tree, const AccessNode& n) {
+    if (n.info.role != AccessRole::Heading || n.id.part == 0) return false;
+    const AccessNode* dialog = tree.node(n.parent);
+    return dialog && dialog->info.role == AccessRole::Dialog && dialog->id.widget == n.id.widget &&
+           dialog->info.name == n.info.name;
+}
+
 }  // namespace
 
 std::array<int, 4> pixelRect(Rect r, float scale) {
@@ -53,7 +61,8 @@ const std::shared_ptr<const Strings>& englishTable() {
 }
 
 std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w, float dpiScale,
-                                                    AccessIdMap& ids, std::shared_ptr<const Strings> strings) {
+                                                    AccessIdMap& ids, std::shared_ptr<const Strings> strings,
+                                                    bool leaveOutDialogTitles) {
     auto snap = std::make_shared<AccessSnapshot>();
     if (strings) snap->strings = std::move(strings);
     ids.beginPass();
@@ -81,6 +90,10 @@ std::shared_ptr<const AccessSnapshot> buildSnapshot(AccessTree& tree, WindowId w
             for (const AccessNodeId& c : n.children) {
                 const AccessNode* child = tree.node(c);
                 if (!child) continue;
+                if (leaveOutDialogTitles && repeatsDialogName(tree, *child)) {
+                    out.titleLeftOut = true;
+                    continue;
+                }
                 out.children.push_back(ids.idFor(c));
                 stack.push_back({child, out.id});
             }
@@ -144,7 +157,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     const AccessRole r = n.info.role;
     if (androidEditableText(r)) flags |= af::kEditableText;
     if (r == AccessRole::Image) flags |= af::kImage;
-    if (r == AccessRole::ColumnHeader) flags |= af::kHeader;
+    if (r == AccessRole::ColumnHeader || r == AccessRole::Heading) flags |= af::kHeader;
     if (n.info.range) flags |= af::kRange;
     std::vector<int> p(an::kSize, 0);
     p[an::kParent] = n.parent;
@@ -220,6 +233,7 @@ int androidFocus(const AccessSnapshot& snap) {
 }
 
 void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) {
+    std::vector<std::pair<WindowId, AccessNodeId>> retitled;  // dialogs whose title came or went with a name
     bool rebuild = false;
     for (const AccessEvent& e : events) rebuild = rebuild || e.kind != AccessEvent::Kind::Announcement;
     if (rebuild) {
@@ -229,7 +243,18 @@ void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std:
             float scale = ctx.userScale();
             for (Window* win : ctx.windows())
                 if (win->id() == w) scale *= win->dpiScale();
-            built.emplace_back(w, buildSnapshot(tree, w, scale, ids_[w], ctx.sharedStrings()));
+            built.emplace_back(w, buildSnapshot(tree, w, scale, ids_[w], ctx.sharedStrings(),
+                                                opts_.leaveOutDialogTitles));
+            const std::shared_ptr<const AccessSnapshot> old = opts_.leaveOutDialogTitles ? snapshot(w) : nullptr;
+            if (!old) continue;
+            for (const AccessSnapshotNode& n : built.back().second->nodes) {
+                const AccessSnapshotNode* was = old->find(n.id);
+                if (!was || was->node != n.node || was->titleLeftOut == n.titleLeftOut) continue;
+                const bool told = std::any_of(events.begin(), events.end(), [&n](const AccessEvent& e) {
+                    return e.kind == AccessEvent::Kind::TreeChanged && e.node == n.node;
+                });
+                if (!told) retitled.emplace_back(w, n.node);
+            }
         }
         std::erase_if(ids_, [&](const auto& entry) {
             return std::find(live.begin(), live.end(), entry.first) == live.end();
@@ -261,7 +286,15 @@ void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std:
     bool queued = false;
     {
         std::lock_guard lock(mutex_);
+        for (const auto& [w, dialog] : retitled) {
+            events_.push_back({AccessEvent::Kind::TreeChanged, w, virtualId(w, dialog), {}, AccessLive::Off});
+            queued = true;
+        }
         for (const AccessEvent& e : events) {
+            // A title that is left out is no node, and its change not the window's (virtualId's -1).
+            if (opts_.leaveOutDialogTitles &&
+                (e.kind == AccessEvent::Kind::NodeChanged || e.kind == AccessEvent::Kind::ValueChanged))
+                if (const AccessNode* n = tree.node(e.node); n && repeatsDialogName(tree, *n)) continue;
             // A live node's announcement, where the platform speaks the node's live region itself
             // (TalkBack: its liveRegion and the content change), is dropped, never spoken twice.
             // Context::announce's (node {}) are kept.

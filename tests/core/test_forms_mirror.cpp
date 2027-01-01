@@ -446,9 +446,9 @@ struct Dates : Base {
     explicit Dates(LayoutDirection d, wb::Size size = {640, 480}) : Base(d, size), date(add<wb::DateField>(win)), time(add<wb::TimeField>(win)) {
         date.setDate(Date{2026, 12, 29});
         date.textField().setStylePatch(wb::StylePatch{.padding = Insets{12, 4, 6, 4}});
-        time.setTime({14, 5, 30});
+        time.setTime(wb::TimeOfDay{14, 5, 30});
         date.onDateChanged([this](std::optional<Date> to) { signals += text(to) + " "; });
-        time.onTimeChanged([this](wb::TimeOfDay) { signals += time.text() + " "; });
+        time.onTimeChanged([this](std::optional<wb::TimeOfDay>) { signals += time.text() + " "; });
         ctx.update(0);
     }
     std::string said() const { return signals + text(date.date()) + time.text(); }
@@ -575,6 +575,28 @@ TEST_CASE("forms mirror: a time stands at the start and its parts keep their ord
             const Rect solid{b.x + 0.5f, b.y + 0.5f, b.w - 1, b.h - 1};  // inside its soft edge
             CHECK_MESSAGE(near(*lit, solid, 0.05f), show(*lit), " in ", show(b));
         }
+    }
+}
+
+TEST_CASE("forms mirror: an empty time has its dashes where a time has its digits") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Dates f(d);
+        f.time.setShowSeconds(true).setTwelveHour(true);
+        f.ctx.update(0);
+        std::vector<Rect> full;
+        for (int i = 0; i < 4; ++i) full.push_back(f.time.segmentRect(i));
+        f.time.setTime(std::nullopt);
+        f.ctx.update(0);
+        for (int i = 0; i < 4; ++i) {
+            CAPTURE(i);
+            const Rect a = full[static_cast<std::size_t>(i)], b = f.time.segmentRect(i);
+            CHECK(close(a.x, b.x));
+            CHECK(close(a.w, b.w));
+        }
+        f.focus(f.time);
+        f.type("0930");
+        CHECK(f.time.text() == "9:30:00 AM");
     }
 }
 

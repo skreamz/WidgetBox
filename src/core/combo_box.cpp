@@ -354,6 +354,15 @@ bool ComboBox::handleEvent(const Event& e) {
     return used;
 }
 
+void ComboBox::internalCommandEdited() {
+    if (hasFocus()) {
+        refilter();  // as typing does
+        return;
+    }
+    blurOwed_ = true;
+    requestAfterLayout();
+}
+
 PlatformBackend::Cursor ComboBox::cursor() const {
     // The pointer may have moved on to another widget since the last Move here (no event says so).
     const bool over = arrowHover_ && state().has(WidgetState::Hovered);
@@ -416,7 +425,9 @@ void ComboBox::focusChanged(bool gained) {
 
 void ComboBox::afterLayout() {
     TextField::afterLayout();
-    if (!std::exchange(blurOwed_, false) || hasFocus()) return;
+    if (!blurOwed_ || (!hasFocus() && internalFocusHeld())) return;  // in its menu: the list stays too
+    blurOwed_ = false;
+    if (hasFocus()) return;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     close();

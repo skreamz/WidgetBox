@@ -1528,7 +1528,7 @@ TEST_CASE("date texts can be reordered") {
         wb::TextField& text = df.textField();
         const std::string year = std::to_string(Date::today().year);
         const auto refuse = [&](const std::string& typed, const std::string& english, const std::string& translated,
-                                const std::string& shown) {
+                                const std::string& shown, const std::string& reasonYear) {
             f.set(Region{});
             f.set(Strings{});
             f.retype(text, typed);
@@ -1553,12 +1553,12 @@ TEST_CASE("date texts can be reordered") {
             f.key(Key::Enter);
             f.set(s);
             CHECK(text.text() == shown);
-            CHECK(df.invalidReason().contains(".2026"));
+            CHECK(df.invalidReason().contains("." + reasonYear));
         };
         refuse("2026-", "Not a date (expected " + year + "-12-31)", year + "-12-31 oczekiwane",
-               "2026.");
-        refuse("2026-01-01", "Before the earliest date 2026-01-02", "Przed 2026-01-02", "01.01.2026");
-        refuse("2026-12-01", "After the latest date 2026-11-30", "Po 2026-11-30", "01.12.2026");
+               "2026.", year);
+        refuse("2026-01-01", "Before the earliest date 2026-01-02", "Przed 2026-01-02", "01.01.2026", "2026");
+        refuse("2026-12-01", "After the latest date 2026-11-30", "Po 2026-11-30", "01.12.2026", "2026");
 
         // The app's reason stays, also when it says what the library's does.
         df.setInvalidReason(df.invalidReason());
@@ -1583,6 +1583,49 @@ TEST_CASE("date texts can be reordered") {
         CHECK(text.invalidReason().empty());
         CHECK(df.invalidReason().empty());
     }
+}
+
+TEST_CASE("a time field's reason follows the language and the AM/PM names") {
+    Names restore;
+    Fixture f;
+    auto& tf = f.col.add<wb::TimeField>();
+    tf.setTwelveHour(true).setRange(wb::TimeOfDay{9, 0, 0}, wb::TimeOfDay{17, 30, 0});
+    f.frame();
+    tf.focus();
+    f.frame();
+    const auto type = [&](const char* text) {
+        f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{text});
+        f.frame();
+    };
+    Strings s;
+    put(s, StringId::TimeErrorTooEarly, "Przed {time}");
+    put(s, StringId::TimeErrorTooLate, "Po {time}");
+    put(s, StringId::TimeErrorOutside, "Od {earliest} do {latest}");
+    put(s, StringId::TimeMinutes, "Minuty");
+    put(s, StringId::TimeInvalid, "{reason} ({segment})");
+    type("8");
+    CHECK(tf.invalidReason() == "Before the earliest time 9:00 AM");
+    f.set(s);
+    CHECK(tf.invalidReason() == "Przed 9:00 AM");
+    CHECK(f.node(tf).description == "Przed 9:00 AM (Minuty)");
+    CHECK(tf.text() == "8:00 AM");  // the entry stays
+    wb::DateNames names = wb::dateNames();
+    names.amPm = {"rano", "wieczorem"};
+    wb::setDateNames(names);
+    f.set(kGerman);
+    CHECK(tf.invalidReason() == "Przed 9:00 rano");
+    tf.setRange(wb::TimeOfDay{22, 0, 0}, wb::TimeOfDay{6, 0, 0});
+    tf.setCurrentSegment(0);
+    type("8");
+    CHECK(tf.invalidReason() == "Od 10:00 wieczorem do 6:00 rano");
+    f.set(Strings{});
+    CHECK(tf.invalidReason() == "Not between 10:00 wieczorem and 6:00 rano");
+    // The app's own stays, also when it says the same.
+    tf.setInvalidReason(tf.invalidReason());
+    f.set(s);
+    CHECK(tf.invalidReason() == "Not between 10:00 wieczorem and 6:00 rano");
+    tf.setTime(std::nullopt);
+    CHECK(tf.invalidReason() == "Not between 10:00 wieczorem and 6:00 rano");
 }
 
 TEST_CASE("a date that nobody touched outlives another context's date names") {

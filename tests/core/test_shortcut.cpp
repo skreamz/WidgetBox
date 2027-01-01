@@ -1,6 +1,9 @@
 #include <doctest/doctest.h>
+#include <utility>
+#include <initializer_list>
 
 #include <string>
+#include <string_view>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/event.hpp"
@@ -30,7 +33,7 @@ TEST_CASE("Shortcut parse rejects unknown names, empty keys and repeated modifie
     CHECK(!wb::Shortcut::parse("Hyper+S"));
     CHECK(!wb::Shortcut::parse("S+Ctrl"));
     CHECK(!wb::Shortcut::parse("+S"));
-    CHECK(!wb::Shortcut::parse("F13"));
+    CHECK(!wb::Shortcut::parse("F25"));
 }
 
 TEST_CASE("Shortcut text off Apple") {
@@ -155,4 +158,67 @@ TEST_CASE("shortcut names are translated for display only") {
         if (english.ends_with("Unknown")) continue;
         CHECK(wb::Shortcut::parse(english) == s);
     }
+}
+
+TEST_CASE("shortcut: every key's name parses back") {
+    for (int i = static_cast<int>(wb::Key::Unknown) + 1; i <= static_cast<int>(wb::Key::F24); ++i) {
+        const wb::Shortcut plain{.key = static_cast<wb::Key>(i)};
+        const wb::Shortcut held{.key = plain.key, .ctrl = true, .alt = true};
+        CAPTURE(i);
+        CAPTURE(plain.text(false));
+        CHECK(plain.text(false) != "Unknown");
+        CHECK(wb::Shortcut::parse(plain.text(false)) == plain);
+        CHECK(wb::Shortcut::parse(held.text(false)) == held);
+    }
+    CHECK(wb::Shortcut::parse("Keypad5")->key == wb::Key::Keypad5);
+    CHECK(wb::Shortcut::parse("keypad 5")->text(false) == "Keypad 5");
+    // What is shown has spaces, and both forms are read.
+    for (const auto& [name, shown] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
+             {"LeftShift", "Left Shift"}, {"RightShift", "Right Shift"}, {"LeftCtrl", "Left Ctrl"},
+             {"RightCtrl", "Right Ctrl"}, {"LeftAlt", "Left Alt"}, {"RightAlt", "Right Alt"},
+             {"LeftSuper", "Left Super"}, {"RightSuper", "Right Super"}, {"CapsLock", "Caps Lock"},
+             {"NumLock", "Num Lock"}, {"NonUsBackslash", "Key Beside Left Shift"}, {"PrintScreen", "Print Screen"},
+             {"ScrollLock", "Scroll Lock"}, {"Pause", "Pause"}}) {
+        CAPTURE(name);
+        const auto key = wb::Shortcut::parse(name);
+        REQUIRE(key);
+        CHECK(key->text(false) == shown);
+        CHECK(wb::Shortcut::parse(shown) == key);
+        CHECK(wb::Shortcut::parse("Ctrl+" + std::string(shown)) == wb::Shortcut::parse("Ctrl+" + std::string(name)));
+    }
+    CHECK(wb::Shortcut::parse("KeypadAdd")->text(false) == "Keypad +");
+    CHECK(wb::Shortcut::parse("Ctrl+Keypad +")->key == wb::Key::KeypadAdd);
+    CHECK(wb::Shortcut::parse("Shift+F24")->key == wb::Key::F24);
+    CHECK(!wb::Shortcut::parse("Ctrl+Keypad ++"));
+    CHECK(!wb::Shortcut::parse("Ctrl++"));
+    CHECK(!wb::Shortcut::parse("Shift"));
+}
+
+TEST_CASE("shortcut: the new keys show through the strings") {
+    wb::Strings strings;
+    REQUIRE_FALSE(strings.set(wb::StringId::KeyLeftShift, "Maj gauche"));
+    REQUIRE_FALSE(strings.set(wb::StringId::KeyKeypad, "Pave {key}"));
+    CHECK(wb::Shortcut{.key = wb::Key::LeftShift}.text(false, strings) == "Maj gauche");
+    CHECK(wb::Shortcut{.key = wb::Key::Keypad5}.text(false, strings) == "Pave 5");
+    CHECK(wb::Shortcut{.key = wb::Key::KeypadDivide, .ctrl = true}.text(false, strings) == "Ctrl+Pave /");
+    CHECK(wb::Shortcut{.key = wb::Key::F13}.text(false, strings) == "F13");
+}
+
+TEST_CASE("shortcut: a modifier key matches with its own flag") {
+    const wb::Shortcut shift{.key = wb::Key::LeftShift};
+    CHECK(shift.matches(wb::KeyEvent{wb::Key::LeftShift, true, false, {.shift = true}}, false));
+    CHECK(shift.matches(wb::KeyEvent{wb::Key::LeftShift, true}, false));
+    CHECK(!shift.matches(wb::KeyEvent{wb::Key::LeftShift, true, false, {.shift = true, .ctrl = true}}, false));
+    CHECK(!shift.matches(wb::KeyEvent{wb::Key::RightShift, true, false, {.shift = true}}, false));
+    const wb::Shortcut ctrlShift{.key = wb::Key::RightShift, .ctrl = true};
+    CHECK(ctrlShift.matches(wb::KeyEvent{wb::Key::RightShift, true, false, {.shift = true, .ctrl = true}}, false));
+    CHECK(!ctrlShift.matches(wb::KeyEvent{wb::Key::RightShift, true, false, {.shift = true}}, false));
+    const wb::Shortcut ctrl{.key = wb::Key::RightCtrl};
+    CHECK(ctrl.matches(wb::KeyEvent{wb::Key::RightCtrl, true, false, {.ctrl = true}}, false));
+    const wb::Shortcut alt{.key = wb::Key::LeftAlt};
+    CHECK(alt.matches(wb::KeyEvent{wb::Key::LeftAlt, true, false, {.alt = true}}, false));
+    const wb::Shortcut super{.key = wb::Key::LeftSuper};
+    CHECK(super.matches(wb::KeyEvent{wb::Key::LeftSuper, true, false, {.super = true}}, true));
+    // Another key still needs the flags exact.
+    CHECK(!wb::Shortcut{.key = wb::Key::A}.matches(wb::KeyEvent{wb::Key::A, true, false, {.shift = true}}, false));
 }

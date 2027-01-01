@@ -433,6 +433,19 @@ std::vector<Step> Screen::padRun(wb::TestDriver& ui) {
                      if (focus_ != bag_[from + 1]) return std::string("D-pad right did not move the cursor");
                      ui.wait(kTooltipWait);
                      if (std::string why = checkTip(*bag_[from + 1]); !why.empty()) return why;
+                     // No card opens over the slots while the pad carries an item past them; the cursor's
+                     // own comes back once it is put down. (The screen has no such cursor of its own.)
+                     if (!ctx_.startStickyDrag(*bag_[from + 1], {}, {})) return std::string("the ring was not picked up");
+                     ui.pad(wb::GamepadButton::DPadRight);
+                     ui.wait(kTooltipWait);
+                     if (!ctx_.dragActive() || focus_ != bag_[from + 2])
+                         return std::string("D-pad right did not move the cursor with the ring");
+                     if (tipOpen()) return std::string("a tooltip shows while the ring is carried");
+                     ui.pad(wb::GamepadButton::DPadLeft);
+                     ui.pad(wb::GamepadButton::B);
+                     if (ctx_.dragActive()) return std::string("B did not put the ring back");
+                     ui.wait(kTooltipWait);
+                     if (std::string why = checkTip(*bag_[from + 1]); !why.empty()) return "after the drag, " + why;
                      const Item* ring = inv_.itemAt(Loc::bag(from + 1));
                      ui.pad(wb::GamepadButton::A);
                      if (inv_.equipped(Slot::Ring2) != ring) return std::string("A did not wear the ring");

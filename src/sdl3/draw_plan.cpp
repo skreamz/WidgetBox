@@ -30,6 +30,15 @@ bool isSrgbFormat(SDL_GPUTextureFormat f) {
   }
 }
 
+OutputMode outputModeOf(SDL_GPUTextureFormat f) {
+  switch (f) {
+    case SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT:
+    case SDL_GPU_TEXTUREFORMAT_R11G11B10_UFLOAT: return OutputMode::LinearScaled;
+    default: return isSrgbFormat(f) ? OutputMode::Linear : OutputMode::Encoded;
+  }
+}
+
 bool UploadQueue::add(TextureId id, const TextureDesc& desc, int x, int y, int w, int h,
                       std::span<const std::byte> px) {
   if (w <= 0 || h <= 0 || x < 0 || y < 0) return false;

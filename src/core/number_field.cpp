@@ -407,16 +407,26 @@ void NumberField::afterLayout() {
     // A throwing handler below must not strand what is still owed: ask again.
     struct Again {
         NumberField& f;
+        bool held = false;  // asked for when the popup closes, not before
         ~Again() {
-            if (f.endOwed_ || f.commitOwed_) f.requestAfterLayout();
+            if (f.endOwed_ || (f.commitOwed_ && !held)) f.requestAfterLayout();
         }
     } again{*this};
     if (endOwed_) {
         endOwed_ = false;
         editEnded.emit(true);
     }
-    // A blur's commit; focus regained since leaves the entry to the next commit.
+    // A blur's commit; focus regained since leaves the entry to the next commit. With the focus in the
+    // field's menu, the entry goes on.
+    again.held = commitOwed_ && !hasFocus() && internalFocusHeld();
+    if (again.held) return;
     if (std::exchange(commitOwed_, false) && !hasFocus()) commitEntry();
+}
+
+void NumberField::internalCommandEdited() {
+    if (hasFocus()) return;
+    commitOwed_ = true;
+    requestAfterLayout();
 }
 
 // --- Input ------------------------------------------------------------------------------------

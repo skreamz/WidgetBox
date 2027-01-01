@@ -187,7 +187,14 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (fixedTextSize() != wasFixed) fixedTextSizeChanged();  // no user code
     if (layoutDirection() != wasDirection) layoutDirectionChanged();  // no user code
-    if (old != &newParent) old->childDetached(*this);  // no user code
+    if (old == &newParent) return;
+    // A press inside goes on, for the new ancestors only.
+    if (window_) {
+        const Widget* both = old;
+        while (both && !within(&newParent, *both)) both = both->parent_;
+        window_->pressesLeave(*this, *old, both);
+    }
+    old->childDetached(*this);  // no user code
 }
 
 void Widget::releaseIfUnavailable() {
@@ -356,7 +363,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
-        within(oldWin->tooltipSource_, *this) || within(oldWin->tooltipProgAnchor_, *this))
+        within(oldWin->tooltipTarget_, *this) || within(oldWin->tooltipProgAnchor_, *this))
         return abort();
     for (const auto& c : oldWin->captures_)
         if (within(c.widget, *this)) return abort();
@@ -453,6 +460,8 @@ void Widget::removeNow() {
         window_->focusWithinMoved(window_->focused_, nullptr);
         window_->focusWithinGone_ = true;
     }
+    // And what a press inside left in the ancestors (a list's row press): they hear no more of it.
+    if (window_) window_->pressesLeave(*this, *p);
     auto self = std::move(*it);
     p->children_.erase(it);
     if (hasHitSlop()) slopChildLinked(*p, false);
@@ -866,6 +875,12 @@ void Widget::requestAfterLayout() {
     if (!window_ || dying_) return;
     auto& list = window_->afterLayout_;
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
+}
+
+bool Window::afterLayoutWaits(const Widget& w) const {
+    const auto at = std::find(afterLayoutDue_.begin(), afterLayoutDue_.end(), &w);
+    if (at != afterLayoutDue_.end() && at + 1 != afterLayoutDue_.end()) return true;
+    return std::ranges::any_of(afterLayout_, [&](const Widget* x) { return x != &w; });
 }
 
 void Widget::sizeChanged() {

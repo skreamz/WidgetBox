@@ -69,7 +69,8 @@ struct ShortcutScope {
 /// A registered raw key binding (CommandRegistry::bindKey). Move-only RAII: destroying it or
 /// calling disconnect() unregisters the binding. It holds a weak handle, like Connection, so
 /// disconnect() or destruction after the registry (its Context) is gone is a no-op. A
-/// default-constructed KeyBinding is inactive.
+/// default-constructed KeyBinding is inactive. What a game's player binds and the app saves is an
+/// InputBinding (input_binding.hpp), a value that registers nothing.
 class KeyBinding {
 public:
     /// Fallback bindings are tried after every Normal binding at every scope level.
@@ -152,7 +153,11 @@ public:
 
     /// The updater refreshes enabled, checked, label and so on just before the command is used:
     /// update() runs it, and shortcut routing, menus and toolbars call update(). It may remove
-    /// the command. Setting it emits nothing.
+    /// the command. Setting it emits nothing. Context::commandWindow() says which window the command
+    /// is about to be used from. An open menu asks its commands again once it has the focus: an
+    /// updater runs two or three times for each opening, and once more for the item that is chosen. So
+    /// one that asks a widget's hasFocus() turns its item off: ask Window::canPerformEdit, which finds
+    /// the text the user came from.
     Command& setUpdater(std::function<void(Command&)> fn);
     void update();
 
@@ -161,6 +166,7 @@ public:
     /// stays alive until trigger() returns, so a handler may remove it.
     bool trigger();
 
+    /// A handler of triggered finds the window it was used from in Context::commandWindow().
     Signal<> triggered, changed;
     /// Fires when the command is removed from its registry, after find() stops returning it.
     Signal<> removed;
@@ -223,7 +229,7 @@ private:
 /// Bindings with Ctrl, Alt, Super or (other than Shift+Tab) Shift come before built-in handling.
 ///
 /// Text input wins: while the focused widget accepts text input, a binding whose modifiers
-/// (Primary resolved) include none of Ctrl, Alt or Super is not matched, except on F1-F12.
+/// (Primary resolved) include none of Ctrl, Alt or Super is not matched, except on F1-F24.
 /// Ctrl+Alt without Super counts as none (AltGr types text). With appleModifiers() on, Option
 /// (Alt), with or without Shift, and neither Cmd nor Ctrl also counts as none: Option types
 /// characters on macOS (Option+E starts an accent).
@@ -278,14 +284,14 @@ private:
     /// Window::routeShortcut: `chain` is the focused widget and its scope ancestors, innermost
     /// first (empty with nothing focused). `widgetScopesOnly` (a modal is set) skips window and
     /// application bindings.
-    bool route(const Window& win, std::span<const Widget* const> chain, bool textInput,
+    bool route(Window& win, std::span<const Widget* const> chain, bool textInput,
                const KeyEvent& k, bool apple, bool widgetScopesOnly = false);
     /// The same for a gamepad button-down.
-    bool routeButton(const Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
+    bool routeButton(Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
                      bool widgetScopesOnly = false);
     /// Shared search: `matches` says whether an entry applies to the event.
     template <class Match>
-    bool routeWith(const Window& win, std::span<const Widget* const> chain, bool repeat,
+    bool routeWith(Window& win, std::span<const Widget* const> chain, bool repeat,
                    bool widgetScopesOnly, Match&& matches);
 
     std::vector<std::shared_ptr<Command>> commands_;

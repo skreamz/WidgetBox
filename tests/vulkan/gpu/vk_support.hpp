@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -276,8 +277,8 @@ struct RenderFixture : VkFixture {
     // COLOR_ATTACHMENT_OPTIMAL), made once per format.
     VkRenderPass renderPass(VkFormat format);
     // The renderer's target for (format, mode): declared with renderPass(format), or with a null
-    // render pass for Dynamic. Added on first use.
-    TargetId target(VkFormat format, Mode mode);
+    // render pass for Dynamic. Added on first use. `white` is its TargetDesc::sdrWhiteScale.
+    TargetId target(VkFormat format, Mode mode, float white = 1.f);
     HostTarget makeTarget(VkFormat format = VK_FORMAT_R8G8B8A8_UNORM, VkExtent2D extent = {64, 64});
     // Begins the host's pass on `t`, cleared to `clear`: renderPass(t.format) with a framebuffer
     // (made once per target), or dynamic rendering after a barrier from UNDEFINED.
@@ -294,7 +295,7 @@ struct RenderFixture : VkFixture {
     // cleared to `clear`, draw, submit and wait; then the target's texels.
     std::vector<std::uint8_t> renderList(const DrawList& dl, VkFormat format = VK_FORMAT_R8G8B8A8_UNORM,
                                          Mode mode = Mode::RenderPass, VkClearColorValue clear = {{0, 0, 0, 1}},
-                                         VkExtent2D extent = {64, 64});
+                                         VkExtent2D extent = {64, 64}, float white = 1.f);
 
     // {r, g, b, a} at (x, y) of a 4-byte RGBA image read last (its width).
     Px px(const std::vector<std::uint8_t>& img, int x, int y) const {
@@ -309,7 +310,7 @@ struct RenderFixture : VkFixture {
    private:
     std::size_t readWidth_ = 64;
     std::map<VkFormat, VkRenderPass> renderPasses_;
-    std::map<std::pair<VkFormat, Mode>, TargetId> targets_;
+    std::map<std::tuple<VkFormat, Mode, float>, TargetId> targets_;
     std::map<VkImageView, VkFramebuffer> framebuffers_;
 };
 
@@ -361,14 +362,15 @@ struct SdlReference {
     SdlReference& operator=(const SdlReference&) = delete;
 
     // A colour-target texture released with the fixture.
-    SDL_GPUTexture* makeTarget(SDL_GPUTextureFormat format, VkExtent2D extent);
+    SDL_GPUTexture* makeTarget(SDL_GPUTextureFormat format, VkExtent2D extent,
+                               SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
     SDL_GPUCommandBuffer* acquire();
     void submitAndWait(SDL_GPUCommandBuffer* cmd);
-    // The target's texels (4 bytes each, rows tightly packed).
-    std::vector<std::uint8_t> download(SDL_GPUTexture* t, VkExtent2D extent);
-    // Window 1 of `dl` into a fresh target cleared to `clear`, read back.
+    // The target's texels (`texelBytes` each, rows tightly packed).
+    std::vector<std::uint8_t> download(SDL_GPUTexture* t, VkExtent2D extent, std::uint32_t texelBytes = 4);
+    // Window 1 of `dl` into a fresh target cleared to `clear`, whose white is `white`, read back.
     std::vector<std::uint8_t> renderList(const DrawList& dl, SDL_GPUTextureFormat format, VkExtent2D extent,
-                                         SDL_FColor clear);
+                                         SDL_FColor clear, float white = 1.f);
 
    private:
     static void log(void* self, int category, SDL_LogPriority priority, const char* message);

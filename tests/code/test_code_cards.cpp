@@ -313,6 +313,26 @@ TEST_CASE("the hover card opens above the word when the caret is on a later line
     CHECK(card->bounds().y + card->bounds().h <= caret.y);
 }
 
+TEST_CASE("code: a modifier alone keeps the hover card") {
+    CodeFixture f(kHoverText);
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, cpp());
+    ed.addService(svc);
+    f.caret({0, 0});
+    rest(f, {1, 8});
+    REQUIRE(svc->hoverReplies.size() == 1);
+    svc->hoverReplies[0](hoverText("int x"));
+    f.ctx.update(0);
+    REQUIRE(ed.hoverOpen());
+    for (const Key k : {Key::LeftShift, Key::RightShift, Key::LeftCtrl, Key::RightCtrl, Key::LeftAlt, Key::RightAlt,
+                        Key::LeftSuper, Key::RightSuper, Key::CapsLock, Key::NumLock, Key::Unknown}) {
+        f.key(k);
+        CHECK(ed.hoverOpen());
+    }
+    f.key(Key::Left);
+    CHECK_FALSE(ed.hoverOpen());
+}
+
 TEST_CASE("nextDiagnostic shows its messages in the card") {
     CodeFixture f(kHoverText);
     auto svc = std::make_shared<HostService>();

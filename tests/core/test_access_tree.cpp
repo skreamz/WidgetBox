@@ -1187,3 +1187,146 @@ TEST_CASE("a node that only goes on to the other side emits one NodeChanged") {
         CHECK(f.tree().node(idOf(pager))->info.scrollsFromRight == fromRight);
     }
 }
+
+namespace {
+
+// A row of a tree that is a widget: role TreeItem, at a depth of 3.
+struct DepthProbe : wb::Widget {
+    wb::AccessRole own = wb::AccessRole::TreeItem;
+    wb::Size measure(wb::Size) override { return {40, 10}; }
+protected:
+    void describeAccessibility(wb::AccessInfo& out) const override {
+        out.role = own;
+        out.name = "Branch";
+        out.level = 3;
+    }
+};
+
+wb::AccessInfo described(const wb::Widget& w) {
+    wb::AccessInfo info;
+    w.describeAccessibilityInto(info);
+    return info;
+}
+
+}  // namespace
+
+TEST_CASE("Heading and Link are at the end of AccessRole and have names") {
+    CHECK(static_cast<int>(wb::AccessRole::Heading) == static_cast<int>(wb::AccessRole::Switch) + 1);
+    CHECK(static_cast<int>(wb::AccessRole::Link) == static_cast<int>(wb::AccessRole::Heading) + 1);
+    CHECK(wb::accessRoleName(wb::AccessRole::Heading) == "Heading");
+    CHECK(wb::accessRoleName(wb::AccessRole::Link) == "Link");
+}
+
+TEST_CASE("setAccessibleHeading gives the role and a level from 1 to 9, and 0 clears both") {
+    wb::Label l("Settings");
+    CHECK(described(l).level == -1);
+    l.setAccessibleHeading(2);
+    CHECK(described(l).role == wb::AccessRole::Heading);
+    CHECK(described(l).level == 2);
+    CHECK(described(l).name == "Settings");
+    l.setAccessibleHeading(12);
+    CHECK(described(l).level == 9);
+    for (const int none : {0, -3}) {
+        CAPTURE(none);
+        l.setAccessibleHeading(1);
+        REQUIRE(described(l).level == 1);
+        l.setAccessibleHeading(none);
+        CHECK(described(l).role == wb::AccessRole::Text);
+        CHECK(described(l).level == -1);
+    }
+    // A Button keeps what it does.
+    wb::Button b("Advanced");
+    const wb::AccessActions actions = described(b).actions;
+    b.setAccessibleHeading(3);
+    CHECK(described(b).role == wb::AccessRole::Heading);
+    CHECK(described(b).actions == actions);
+}
+
+TEST_CASE("a role the app set wins over the heading") {
+    wb::Label l("Settings");
+    l.setAccessibleRole(wb::AccessRole::Button);
+    l.setAccessibleHeading(2);
+    CHECK(described(l).role == wb::AccessRole::Button);
+    CHECK(described(l).level == -1);
+    l.setAccessibleRole(std::nullopt);
+    CHECK(described(l).role == wb::AccessRole::Heading);
+    CHECK(described(l).level == 2);
+    l.setAccessibleRole(wb::AccessRole::Link);  // set after it
+    CHECK(described(l).role == wb::AccessRole::Link);
+    CHECK(described(l).level == -1);
+    // The same role: the level counts.
+    l.setAccessibleRole(wb::AccessRole::Heading);
+    CHECK(described(l).level == 2);
+    l.setAccessibleHeading(0);
+    CHECK(described(l).role == wb::AccessRole::Heading);
+    CHECK(described(l).level == -1);
+}
+
+TEST_CASE("a tree item's depth and a heading's level are never taken for each other") {
+    DepthProbe p;
+    CHECK(described(p).level == 3);
+    p.setAccessibleHeading(1);
+    CHECK(described(p).role == wb::AccessRole::Heading);
+    CHECK(described(p).level == 1);
+    p.setAccessibleHeading(0);
+    CHECK(described(p).role == wb::AccessRole::TreeItem);
+    CHECK(described(p).level == 3);
+    p.setAccessibleHeading(1);
+    p.setAccessibleRole(wb::AccessRole::TreeItem);
+    CHECK(described(p).level == 3);
+    p.setAccessibleHeading(0);
+    p.setAccessibleRole(wb::AccessRole::Heading);
+    CHECK(described(p).level == -1);
+    // The other way round: a widget that is a heading by itself.
+    p.setAccessibleRole(std::nullopt);
+    p.own = wb::AccessRole::Heading;
+    CHECK(described(p).level == 3);
+    p.setAccessibleRole(wb::AccessRole::TreeItem);
+    CHECK(described(p).level == -1);
+}
+
+TEST_CASE("a link offers Activate when the widget takes activation") {
+    wb::Button b("Read more");
+    b.setAccessibleRole(wb::AccessRole::Link);
+    CHECK(described(b).role == wb::AccessRole::Link);
+    CHECK(described(b).actions.has(wb::AccessAction::Activate));
+    wb::Label l("Read more");
+    l.setAccessibleRole(wb::AccessRole::Link);
+    CHECK(described(l).role == wb::AccessRole::Link);
+    CHECK_FALSE(described(l).actions.has(wb::AccessAction::Activate));
+}
+
+TEST_CASE("a heading set while a reader runs reaches the bridge, with no announcement") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Main", .size{200, 100}});
+    auto& col = win.root().add<wb::Column>();
+    auto& l = col.add<wb::Label>("Settings");
+    wb::test::RecordingAccessBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    const auto frame = [&] {
+        ctx.update(0.016);
+        ctx.render();
+    };
+    for (int i = 0; i < 3; ++i) frame();
+    bridge.clear();
+    l.setAccessibleHeading(2);
+    frame();
+    CHECK(bridge.count(Kind::NodeChanged, idOf(l)) == 1);
+    CHECK(bridge.count(Kind::Announcement) == 0);
+    REQUIRE(ctx.accessibilityTree()->node(idOf(l)) != nullptr);
+    CHECK(ctx.accessibilityTree()->node(idOf(l))->info.level == 2);
+    bridge.clear();
+    l.setAccessibleHeading(2);
+    frame();
+    CHECK(bridge.events.empty());
+    // Hidden: no node. Shown again: still a heading.
+    l.setVisible(false);
+    frame();
+    CHECK(ctx.accessibilityTree()->node(idOf(l)) == nullptr);
+    l.setVisible(true);
+    frame();
+    REQUIRE(ctx.accessibilityTree()->node(idOf(l)) != nullptr);
+    CHECK(ctx.accessibilityTree()->node(idOf(l))->info.role == wb::AccessRole::Heading);
+    ctx.setAccessibilityBridge(nullptr);
+}

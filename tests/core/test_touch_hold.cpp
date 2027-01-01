@@ -923,3 +923,55 @@ TEST_CASE("an at-Up menu hold survives a move between the touch slop and the lon
     CHECK(m.menu.isOpen());
     CHECK_FALSE(f.ctx.dragActive());
 }
+
+TEST_CASE("what a touch hold sends by itself has the modifiers held then") {
+    Rig f;
+    struct Capturer : wb::Widget {
+        std::vector<wb::PointerEvent> cancels;
+        Capturer() { setHitTestVisible(true); }
+        bool handleEvent(const wb::Event& e) override {
+            const auto* p = std::get_if<wb::PointerEvent>(&e);
+            if (p && p->action == A::Cancel) cancels.push_back(*p);
+            return p && p->action == A::Down;
+        }
+    };
+    struct Held : wb::Widget {
+        std::vector<wb::Modifiers> mods;
+        bool acceptsTouchHold(wb::Vec2) const override { return true; }
+        void touchHeld(const wb::PointerEvent& e) override { mods.push_back(e.mods); }
+    };
+    f.ctx.setAppleModifiers(false);
+    const auto ctrlDown = [&] {
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::LeftCtrl, true});
+        f.ctx.update(0);
+    };
+    SUBCASE("given to a widget") {
+        auto& h = f.canvas.add<Held>();
+        place(h, {0, 0, 200, 200});
+        auto& c = h.add<Capturer>();
+        c.layout().offsets = {0, 0, 200, 200};
+        c.layout().preferred = wb::Size{200, 200};
+        f.ctx.update(0);
+        f.down({50, 50});
+        ctrlDown();  // after the finger came down
+        hold(f.ctx, 0.6);
+        REQUIRE(h.mods.size() == 1);
+        CHECK(h.mods[0].ctrl);
+        CHECK(h.mods[0].primary);
+        for (const auto& e : c.cancels) CHECK(e.mods.ctrl);
+    }
+    SUBCASE("a menu") {
+        auto& c = f.canvas.add<Capturer>();
+        place(c, {0, 0, 200, 200});
+        MenuRig m(f.win);
+        c.setContextMenu(&m.menu);
+        f.ctx.update(0);
+        f.down({50, 50});
+        ctrlDown();
+        hold(f.ctx, 0.6);
+        CHECK(m.menu.isOpen());
+        REQUIRE(c.cancels.size() == 1);
+        CHECK(c.cancels[0].mods.ctrl);
+        CHECK(c.cancels[0].mods.primary);
+    }
+}

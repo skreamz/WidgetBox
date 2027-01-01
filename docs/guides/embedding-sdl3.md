@@ -60,6 +60,16 @@ The prepared frame is consumed by the next `render()`. `update()`, creating or d
 
 **The old order** (`beginFrame(cmd)` then `render()`, no `prepareFrame`) still draws correctly, but if a texture is created while `cmd` is open the renderer logs one message per renderer in `SDL_LOG_CATEGORY_GPU`, naming `Context::prepareFrame()`. It is logged with `SDL_LogError`, so SDL shows it under its default log priorities, with no setup on your side. `Renderer::gpuTexturesCreated()` counts the textures the renderer has created, if you want to assert it in a test.
 
+**Target formats.** `RenderTarget::format` decides what WidgetBox writes, as on the Vulkan renderer ([Vulkan guide](vulkan.md), section 6):
+
+- **UNORM** (8 bits or 10) gets the sRGB-encoded values as they are.
+- **`_SRGB`** gets linear values, which the hardware encodes. Blending is in linear light, so translucent pixels differ (50 % white over black reads 188, not 128).
+- **Float** (`R16G16B16A16_FLOAT`, `R32G32B32A32_FLOAT`, `R11G11B10_UFLOAT`) gets linear light with BT.709 primaries, before tonemapping, also blended in linear light: sRGB 128 reads 0.216. White is written as `RenderTarget::sdrWhiteScale`: 1 by default, and `paperWhiteNits / 80` for an scRGB swapchain (`SDL_GPU_SWAPCHAINCOMPOSITION_HDR_EXTENDED_LINEAR`, where 1 is 80 nits). A value that is not finite, or not above 0, means 1. `clearColor` is written as you give it, so there it is linear and not scaled.
+- **Float formats with fewer channels** (`R16_FLOAT`, `R16G16_FLOAT`, `R32_FLOAT`, `R32G32_FLOAT`) are not meant as targets: they get the sRGB-encoded values of the channels they have, and `sdrWhiteScale` does nothing.
+- **HDR10 (PQ)** is not supported (`SDL_GPU_SWAPCHAINCOMPOSITION_HDR10_ST2084`): its 10-bit UNORM format would get sRGB-encoded values. Draw into a float target, then convert it in your own tonemap or encode pass.
+
+A `sceneTexture` is read the same way whatever its format: its values count as premultiplied and sRGB-encoded, in a float texture too. A scene in linear light must be encoded before it is given as one.
+
 ## 3. Hosts that only call `paintWindow`
 
 A host can skip `Context::render()` and use `ctx.paintWindow(window)` to get each window's `DrawList` (for its own renderer, say). Then:
@@ -113,6 +123,15 @@ A sticky drag (`Context::startStickyDrag`, the dock's pick mode where window pos
 
 ```cpp
 if (lostFocusToAnotherApp && ctx.dragSticky()) ctx.cancelDrag();
+```
+
+A remapping screen that takes modifiers (`InputCaptureOptions::modifierKeys`) takes Alt when it is released alone. When the user presses Alt+Tab, SDL releases Alt itself as the window loses the focus, just before `SDL_EVENT_WINDOW_FOCUS_LOST`. `Platform::processEvent` calls `ctx.keyboardFocusLost()` on that event, so that release binds nothing and the capture goes on. With `combinations` off a modifier is taken as soon as it is pressed, so there Alt+Tab binds Alt. A host that does not pass its events to `processEvent` makes the call itself, after queueing the key-ups.
+
+The way back has the same trap. When the window gets the focus while a modifier is held (Alt+Tab, Super+2), SDL on X11 and Wayland sends a key-down for it just after `SDL_EVENT_WINDOW_FOCUS_GAINED`. `Platform::processEvent` calls `ctx.keyboardFocusGained()` on that event. The modifier then counts as held since before: it reaches the widgets and goes into `CapturedInput::mods`, but it is not taken, neither then nor when it is released. This holds for a modifier's first key-down in the same `update()`, before any other press. So a host makes the call before it queues the key-downs, and passes on all waiting events before it updates:
+
+```cpp
+if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) ctx.keyboardFocusLost();
+if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) ctx.keyboardFocusGained();
 ```
 
 Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); the window-destroying handler releases only what the record says it holds, so a window that was never claimed is never released.

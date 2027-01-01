@@ -25,6 +25,12 @@ char32_t keyChar(Key k);
 // The letter or digit key typing c (either case), else Key::Unknown.
 Key keyForChar(char32_t c);
 
+// The Menu key (with no Ctrl, Alt or Super) or Shift+F10.
+inline bool isContextMenuKey(const KeyEvent& k) {
+    const Modifiers& m = k.mods;
+    return !m.ctrl && !m.alt && !m.super && (k.key == Key::Menu || (k.key == Key::F10 && m.shift));
+}
+
 // The key event Window::routeKeyboard is routing right now (innermost), else null. Raw binding
 // handlers cannot see the event, so the MenuBar's F10 handler reads it here to skip repeats.
 // Defined in focus.cpp.

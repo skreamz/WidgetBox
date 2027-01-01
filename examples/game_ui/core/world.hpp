@@ -18,6 +18,7 @@ struct PlayerInput {
     // Yaw rate, -1..1 (positive turns clockwise seen from above).
     float turn = 0;
     bool fire = false, jump = false;
+    bool sprint = false;  // walks GameWorld::kSprintFactor times as fast
     // Radians this frame: x is yaw (positive looks east), y is pitch (positive looks up).
     wb::Vec2 look{};
     // The field-of-view divisor this frame: above 1 zooms in.
@@ -51,6 +52,7 @@ public:
     static constexpr float kMaxDt = 0.1f;
     static constexpr float kGroundHalf = 20.f;
     static constexpr float kMinPitch = -1.2f, kMaxPitch = 0.2f;
+    static constexpr float kSprintFactor = 1.6f;
     static constexpr float kMinFov = 0.6f, kMaxFov = 1.4f;
     static constexpr std::size_t kCrates = 10, kPillars = 4;
     static constexpr std::size_t kDamageRing = 64;

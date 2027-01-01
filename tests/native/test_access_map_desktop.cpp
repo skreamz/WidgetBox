@@ -24,7 +24,7 @@ namespace {
 
 const Strings kEnglish;
 
-constexpr int kRoleCount = static_cast<int>(AccessRole::Switch) + 1;
+constexpr int kRoleCount = static_cast<int>(AccessRole::Link) + 1;
 
 struct Row {
     AccessRole role;
@@ -74,6 +74,8 @@ const Row kRows[] = {
     {AccessRole::Window, 50032, "", 23, "frame", "AXGroup", ""},
     {AccessRole::Tooltip, 50022, "", 64, "tool tip", "AXHelpTag", ""},
     {AccessRole::Switch, 50000, "toggle switch", 62, "toggle button", "AXCheckBox", "AXSwitch"},
+    {AccessRole::Heading, 50020, "", 83, "heading", "AXHeading", ""},
+    {AccessRole::Link, 50005, "", 88, "link", "AXLink", ""},
 };
 
 AccessNode nodeOf(AccessRole r) {
@@ -531,6 +533,26 @@ TEST_CASE("AT-SPI states, interfaces and actions") {
     }
 }
 
+TEST_CASE("UIA's heading level is a heading's, never a tree item's depth") {
+    AccessInfo info;
+    info.role = AccessRole::Heading;
+    CHECK(nd::uiaHeadingLevel(info) == 0);
+    for (int level = 1; level <= 9; ++level) {
+        info.level = level;
+        CHECK(nd::uiaHeadingLevel(info) == 80050 + level);
+    }
+    info.role = AccessRole::TreeItem;
+    CHECK(nd::uiaHeadingLevel(info) == 0);
+}
+
+TEST_CASE("a link is invoked when it takes activation") {
+    AccessInfo info;
+    info.role = AccessRole::Link;
+    CHECK_FALSE(nd::uiaPatterns(info).invoke);
+    info.actions = actions({AccessAction::Activate});
+    CHECK(nd::uiaPatterns(info).invoke);
+}
+
 #ifdef WB_HAVE_ATSPI_CONSTANTS
 TEST_CASE("AT-SPI values match atspi-constants.h") {
     struct R {
@@ -557,7 +579,8 @@ TEST_CASE("AT-SPI values match atspi-constants.h") {
         {AccessRole::Status, ATSPI_ROLE_STATUS_BAR}, {AccessRole::ScrollArea, ATSPI_ROLE_SCROLL_PANE},
         {AccessRole::Splitter, ATSPI_ROLE_SPLIT_PANE}, {AccessRole::Window, ATSPI_ROLE_FRAME},
         {AccessRole::Tooltip, ATSPI_ROLE_TOOL_TIP},
-        {AccessRole::Switch, ATSPI_ROLE_TOGGLE_BUTTON},
+        {AccessRole::Switch, ATSPI_ROLE_TOGGLE_BUTTON}, {AccessRole::Heading, ATSPI_ROLE_HEADING},
+        {AccessRole::Link, ATSPI_ROLE_LINK},
     };
     static_assert(sizeof(roles) / sizeof(roles[0]) == kRoleCount);
     for (const R& r : roles) {

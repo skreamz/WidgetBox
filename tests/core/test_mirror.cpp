@@ -702,7 +702,7 @@ MIRROR_CASE(texts, "labels, plain and rich, wrapped and cut", "Label") {
 }
 
 MIRROR_CASE(buttons, "buttons with pictures, and what is built on them", "Button", "Image",
-            "BindingButton", "ButtonPrompt", "Separator") {
+            "BindingButton", "KeyBindingButton", "ButtonPrompt", "Separator") {
     const wb::StylePatch uneven{.padding = wb::Insets{20, 4, 4, 4}};
     auto& row = s.col.add<wb::Row>().setSpacing(6);
     int clicks = 0;
@@ -719,6 +719,7 @@ MIRROR_CASE(buttons, "buttons with pictures, and what is built on them", "Button
     picture.layout().crossAlign = wb::Align::Start;
     s.col.add<wb::Separator>();
     s.col.add<wb::BindingButton>(wb::GamepadButton::Start).setStylePatch(uneven);
+    s.col.add<wb::KeyBindingButton>(wb::InputBinding{wb::MouseButton::Secondary}).setStylePatch(uneven);
     auto& prompt = s.col.add<wb::ButtonPrompt>(*wb::Shortcut::parse("Ctrl+S"), "Save it");
     prompt.setStylePatch(uneven);
     s.check("at rest");

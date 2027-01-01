@@ -103,6 +103,11 @@ void GestureArena::dropDragPresses(Widget& w, PointerType pt, std::uint64_t pid)
     }
 }
 
+void GestureArena::forgetPresses(Widget& w, PointerType pt, std::uint64_t pid, const Widget* stop) {
+    for (Widget* x = &w; x && x != stop; x = x->parent())
+        if (auto* area = dynamic_cast<ScrollArea*>(x)) area->forgetPress(pt, pid);
+}
+
 void GestureArena::eraseTrack(PointerType pt, std::uint64_t pid) {
     std::erase_if(tracks_, [&](const Track& t) { return t.type == pt && t.id == pid; });
 }

@@ -12,8 +12,11 @@
 //     A live node's Announcement (a new live node, or its name or value changing) is
 //     LiveRegionChanged on the node; Context::announce's is a notification. A NodeChanged raises
 //     only the properties that changed since the last flush's snapshot (Name, the value,
-//     ToggleState, ExpandCollapseState, SelectionItem.IsSelected). A new table of texts raises
-//     LocalizedControlType for the nodes that have one of ours (uiaLocalizedType).
+//     ControlType, HeadingLevel, ToggleState, ExpandCollapseState, SelectionItem.IsSelected). A new
+//     table of texts raises LocalizedControlType for the nodes that have one of ours
+//     (uiaLocalizedType).
+//   - A dialog's title is no element while it is also the dialog's name
+//     (SnapshotOptions::leaveOutDialogTitles).
 //   - A text node (uiaPatterns(info).text) has the TextPattern: UiaTextRange objects over the
 //     node's value, whose endpoints are UTF-8 byte offsets (access_text's units do the stepping).
 // ShowMenu and Dismiss have no UIA pattern: a reader reaches them through the keyboard. Nor has
@@ -31,6 +34,7 @@
 #include <oleauto.h>
 #include <uiautomation.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -60,6 +64,8 @@ constexpr HRESULT kInvalidOperation = static_cast<HRESULT>(UIA_E_INVALIDOPERATIO
 constexpr HRESULT kNotEnabled = static_cast<HRESULT>(UIA_E_ELEMENTNOTENABLED);
 // UIA_ScrollPatternNoScroll (the SDK's is a const double MinGW lacks).
 constexpr double kNoScroll = -1.0;
+// HeadingLevel_None (not in every SDK header MinGW has), what a client reads where it is unset.
+constexpr int kHeadingLevelNone = 80050;
 constexpr UINT_PTR kSubclassId = 0x57424155u;  // "WBAU"
 // The window property holding the attached window's UiaWindow*, for the test hook only
 // (uiaRootForTesting reads it: GetWindowSubclass is not in Wine's comctl32).
@@ -643,6 +649,9 @@ public:
         case UIA_IsDataValidForFormPropertyId: setBool(ret, !info.states.invalid); break;
         case UIA_IsOffscreenPropertyId: setBool(ret, emptyRect(n.rectPx)); break;
         case UIA_IsDialogPropertyId: setBool(ret, info.role == AccessRole::Dialog); break;
+        case UIA_HeadingLevelPropertyId:
+            if (const int level = uiaHeadingLevel(info); level > 0) setInt(ret, level);
+            break;
         case UIA_LiveSettingPropertyId: setInt(ret, uiaLiveSetting(info.live)); break;
         case UIA_AutomationIdPropertyId: setString(ret, "wb-" + std::to_string(n.id)); break;
         case UIA_LabeledByPropertyId:
@@ -1123,7 +1132,7 @@ LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 class Win32AccessOut final : public SnapshotAccessOut {
 public:
     explicit Win32AccessOut(std::shared_ptr<Shared> shared)
-        : SnapshotAccessOut(SnapshotOptions{}, [this] { raiseEvents(); }),
+        : SnapshotAccessOut(SnapshotOptions{.leaveOutDialogTitles = true}, [this] { raiseEvents(); }),
           shared_(std::move(shared)) {}
     ~Win32AccessOut() override {
         while (!windows_.empty()) release(windows_.begin()->first);
@@ -1321,8 +1330,9 @@ private:
     }
     // A NodeChanged's property changes against the node as the last flush had it (`old`; null when
     // unknown, which raises none): Name when the name changed, the value's property when the value
-    // did, and ToggleState, ExpandCollapseState and SelectionItem.IsSelected when the node has the
-    // pattern and its state changed. A rect-only or description-only change raises none.
+    // did, ControlType and HeadingLevel when they did, and ToggleState, ExpandCollapseState and
+    // SelectionItem.IsSelected when the node has the pattern and its state changed. A rect-only or
+    // description-only change raises none.
     static void raiseNodeChanges(IRawElementProviderSimple* p, const AccessSnapshotNode& node,
                                  const AccessSnapshotNode* old) {
         if (!old) return;
@@ -1336,6 +1346,16 @@ private:
             setString(&before, b.name);
             setString(&after, a.name);
             raiseProperty(p, UIA_NamePropertyId, before, after);
+        }
+        if (uiaControlType(a.role) != uiaControlType(b.role)) {
+            setInt(&before, uiaControlType(b.role));
+            setInt(&after, uiaControlType(a.role));
+            raiseProperty(p, UIA_ControlTypePropertyId, before, after);
+        }
+        if (uiaHeadingLevel(a) != uiaHeadingLevel(b)) {
+            setInt(&before, std::max(uiaHeadingLevel(b), kHeadingLevelNone));
+            setInt(&after, std::max(uiaHeadingLevel(a), kHeadingLevelNone));
+            raiseProperty(p, UIA_HeadingLevelPropertyId, before, after);
         }
         const bool rangeMoved = a.range && (!b.range || a.range->now != b.range->now);
         const bool valueMoved = editableValue(a) != editableValue(b);

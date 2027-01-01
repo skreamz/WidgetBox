@@ -33,6 +33,7 @@ class TextField;
 /// @cond WB_INTERNAL
 namespace detail {
 class ItemEditor;
+class PopupWait;
 struct ItemHeights;
 }  // namespace detail
 /// @endcond
@@ -483,7 +484,7 @@ enum class RowSizing : std::uint8_t {
 ///   view then lays out again and reads its rows from the model in the next update. (A tree is not
 ///   told of a missed itemChanged: that row keeps its text until it is bound again.)
 /// - Focus in a popup anchored at the editor (a context menu) keeps the edit open; it commits when
-///   the popup closes and the focus does not return.
+///   the focus goes anywhere but back to the editor, whether the popup closes or stays open.
 /// - In a dismissible Popup, Escape, Back and gamepad B first cancel the edit, then close the popup.
 /// - The editor is a TextField with the tag "item-editor". Tab never stops at it separately.
 /// - Screen readers read the editor as named by the row's text when the edit started (a table's
@@ -671,6 +672,13 @@ protected:
     /// `itemType` is the typeName of the rows it makes (ViewItem), which theme rules match.
     explicit ItemView(std::string_view itemType);
 
+    /// The app's Edit menu (Window::performEdit): SelectAll in SelectionMode::Multi, while there are
+    /// rows, as Primary+A does. The view has no other edit action; a row's editor is a text field and
+    /// answers for itself.
+    ///@{
+    bool performEditAction(EditAction action) override;
+    bool canPerformEditAction(EditAction action) const override;
+    ///@}
     /// A touch hold opening the context menu: the row under the point is selected as a secondary
     /// press selects it (focus first).
     void touchContextPress(Vec2 point) override;
@@ -1112,7 +1120,7 @@ protected:
 private:
     friend class ViewItem;
     /// @cond WB_INTERNAL
-    friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
+    friend class detail::GestureArena;  // the row drags (gesture.hpp, rule 7)
     friend class detail::ItemEditor;    // the editor reports its keys, focus and destruction
     friend class Window;                // editCurrent (F2, once no binding took it)
     friend class TableBody;             // these three: the books of rows of different heights
@@ -1125,6 +1133,9 @@ private:
     bool rowDragPending(PointerType type, std::uint64_t id) const;
     /// Forgets that pending row drag (a handler hold took the finger). No user code.
     void dropTouchDrag(PointerType type, std::uint64_t id);
+    /// That pointer's press is over, or another's now: no tap, no release that selects, no row drag
+    /// comes of it. No user code.
+    void forgetPress(PointerType type, std::uint64_t id) override;
     /// Whether this Move (view frame) of a pending touch row drag starts the drag: past
     /// kLongPressSlop after the long-press delay, on the pressed row. The test handleEvent's
     /// start makes; no side effect (gesture.hpp rule 7: the row drag takes the Move's turn).
@@ -1186,8 +1197,8 @@ private:
         bool retry = false;       ///< a commit came while behind the model: again after the layout
         bool gone = false;        ///< its row went, or it was cancelled during commitItemEdit
         bool committing = false;  ///< inside commitItemEdit: nothing else ends it
-        /// The `closed` and `destroyed` of the popup an owed commit waits for.
-        ScopedConnection held, heldGone;
+        /// An owed commit, while a popup at the field has the focus.
+        std::unique_ptr<detail::PopupWait> wait;
     };
     /// Applies fn(key, gone) to the key of the open edit, of every FollowedKey and of every queued
     /// accessibility action, when its row is not gone.

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "widgetbox/draw.hpp"
+#include "widgetbox/event.hpp"
 #include "widgetbox/geometry.hpp"
 #include "widgetbox/gesture_settings.hpp"
 #include "widgetbox/text_scale.hpp"
@@ -277,6 +278,7 @@ public:
     /// while dragging) are for apps (Widget::setCursor). A backend without one of these shows
     /// its nearest equivalent, else Arrow; the SDL3 backend shows Grab as its pointing hand and
     /// Grabbing as its move cursor, since SDL has no open or closed hand.
+    /// A later 1.x release may add values at the end: a switch over them needs a default.
     enum class Cursor {
         Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW,
         Wait, Progress, Crosshair, Grab, Grabbing
@@ -407,6 +409,16 @@ public:
     /// Tells a connected pad its player number (Context::setGamepadPlayer), for its player
     /// lights; -1 clears it. The default does nothing.
     virtual void setGamepadPlayer(int /*id*/, int /*player*/) {}
+    /// The key printed, under the user's layout, at a place (KeyEvent::position), for showing a key
+    /// bound by its place: asked for W it answers Z on a French keyboard. The default returns
+    /// position. UI thread only.
+    virtual Key keyAt(Key position) { return position; }
+    /// The text printed, under the user's layout, on the key at a place, in upper case as keyboards
+    /// show it: asked for Semicolon it answers an O with two dots on a German keyboard, a letter
+    /// without a Key, which keyAt cannot name. Empty for a key with a name in place of a character
+    /// (Enter, Space, the keypad), and when the platform does not know. The default returns empty. UI
+    /// thread only.
+    virtual std::string keyLabel(Key /*position*/) { return {}; }
 };
 
 /// @}

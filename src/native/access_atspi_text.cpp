@@ -92,16 +92,19 @@ bool isBoundary(std::string_view s, std::size_t i) {
     return byteOfCodePoint(s, codePointOffset(s, at)) == at;
 }
 
+// Whether a node of this role that has no value shows its name as its text.
+bool showsName(AccessRole r) {
+    return r == AccessRole::Text || r == AccessRole::Status || r == AccessRole::Heading || r == AccessRole::Link;
+}
+
 }  // namespace
 
 bool isTextRole(AccessRole r) {
-    return r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton ||
-           r == AccessRole::Text || r == AccessRole::Status;
+    return r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton || showsName(r);
 }
 
 NodeText nodeText(const AccessInfo& info) {
-    if (info.value.empty() && (info.role == AccessRole::Text || info.role == AccessRole::Status))
-        return {info.name, -1, -1};
+    if (info.value.empty() && showsName(info.role)) return {info.name, -1, -1};
     const int size = sizeOf(info.value);
     const auto clamp = [size](int b) { return b < 0 ? -1 : std::min(b, size); };
     return {info.value, clamp(info.selectionStart), clamp(info.selectionEnd)};

@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -77,6 +78,11 @@ public:
     // true. False, with `out` as it was, when w has no label or the label no name, and inside
     // another call: a link is followed one step. Allocates nothing once warm. Host thread.
     static bool labelNameInto(const Widget& w, std::string& out);
+    // The name that the app gave w (setAccessibleName, else its label's name, else label()) into
+    // `out`, left alone and false without one.
+    static bool givenNameInto(const Widget& w, std::string& out);
+    // How many texts Context::announce has taken: a count to compare. 0 with no tree.
+    static std::uint64_t announcements(const Context& c);
     // Whether w gets a root: not a Preview, not a world screen.
     static bool isOsWindow(const Window& w);
 
@@ -132,5 +138,9 @@ private:
     static std::uint32_t liveText(AccessTree& t, const AccessInfo& info);
     static void resetInfo(AccessInfo& out);
 };
+
+// Adds `then` to a spoken text: after a full stop, or a space where the text ends in a punctuation mark
+// of its own, in any script. An empty `then` adds nothing.
+void joinSpoken(std::string& text, std::string_view then);
 
 }  // namespace wb::detail

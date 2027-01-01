@@ -245,6 +245,8 @@ struct Context::DragSession {
     double lastStep = 0;
     bool ending = false;  // inside endDrag: cancelDrag is a no-op
     bool sticky = false;  // Context::startStickyDrag: no pointer held, the next press drops
+    bool osLeft = false;  // an OS drag that left the window, nothing dropped
+    bool byPointer = false;  // the pointer's press or release ended it, not a key, a pad or code
     bool placed = true;   // pos is the pointer's (a sticky drag: since its last Move)
     bool captured = false;  // PlatformBackend::setPointerCapture(origin, true) answered true
     bool cursorSet = false;  // the session set the platform cursor (given back at the end)
@@ -450,6 +452,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     Widget* const old = std::exchange(cap->widget, nullptr);
     cap->primary = false;
     w.refreshPressed(*old);
+    detail::GestureArena::forgetPresses(*old, e.type, e.pointerId);
     drag_ = s;
     if (e.type == PointerType::Touch) haptic(HapticFeedback::Medium);
     // The platform keeps reporting the pointer to the origin outside it (released at the end).
@@ -460,7 +463,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
             s->captured = false;
         }
     }
-    w.hideHoverTooltip();
+    for (Window* x : windowPtrs_) x->dragStartedForTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
     dragShowPreview(*s);
     // The drag claims the pointer: its recognisers fail (a begun one is Cancelled).
@@ -514,7 +517,7 @@ bool Context::startStickyDrag(Widget& source, DragData data, DragOptions options
     drag_ = s;
     // Hover and tooltips are suppressed while it runs (a held press keeps its own hover).
     for (Window* x : windowPtrs_) {
-        x->hideHoverTooltip();
+        x->dragStartedForTooltip();
         if (x->hoverOwner_ && x->hoverOwner_->type != PointerType::Touch && x->mayHover(*x->hoverOwner_))
             x->setHover(nullptr, *x->hoverOwner_);
     }
@@ -605,7 +608,6 @@ void Context::dragMoveTo(DragSession& s, DragSpot spot) {
             pv->remove(Transition::Immediate);
         }
         s.current = spot.window;
-        s.current->hideHoverTooltip();
     }
     s.pos = spot.pos;
     s.placed = true;
@@ -826,6 +828,7 @@ void Context::dragPointer(Window& from, const PointerEvent& e) {
         const std::uint32_t bit = std::uint32_t{1} << (e.button < 0 ? 0 : e.button > 31 ? 31 : e.button);
         if (s->buttons & bit) {
             trackOrigin();
+            s->byPointer = true;
             endDrag(true, true, dragLocate(from, e.pos), e.mods);
         }
         return;
@@ -856,6 +859,7 @@ void Context::dragStickyPointer(Window& from, const PointerEvent& e) {
         s->type = e.type;
         s->id = e.pointerId;
         if (&from == s->origin) s->originPos = e.pos;
+        s->byPointer = true;
         // The source is gone (its cancel's timer has not run yet): the press cancels.
         const bool dropIt = s->source && (e.button == 0 || e.type == PointerType::Touch);
         endDrag(dropIt, false, {&from, e.pos}, e.mods);
@@ -1048,17 +1052,20 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
             else if (s->type != PointerType::Touch) o.rehoverOnRelease_ = key;
         }
     }
+    dragPlacePointer(*s, spot);
     if (!s->fromOs && s->type != PointerType::Touch) {
         // The hover goes to what is under the pointer, in the window it is over.
-        Window& w = *s->current;
-        if (s->placed && w.mayHover(key)) {
-            Widget* h = w.hitTest(s->pos, s->type);
-            w.setHover(h && h->enabled() ? h : nullptr, key);
-        }
+        Window& w = *spot.window;
+        if ((s->placed || s->byPointer) && w.mayHover(key)) w.hoverHit(w.hitTest(spot.pos, s->type), key);
         w.applyCursor();  // the hover's, or a capturer's (another pointer's)
     } else if (s->cursorSet) {
         s->current->applyCursor();  // a sticky drag dropped by a touch tap set the mouse's
     }
+    // The next update() has every window's hover looked up again, after the layout that the drop may
+    // cause, and then the focused widgets' tooltips. Windows the drag had no part in are owed none.
+    for (Window* x : windowPtrs_)
+        x->dragEndedForTooltip(s->sticky && (x == s->origin || x == spot.window), s->byPointer || s->fromOs);
+    requestRedraw();
     dragEnded_.emit();  // internal slots only (detail::DragEndHook): no user code
     Widget* const src = s->source;
     s->sourceGone.disconnect();
@@ -1084,6 +1091,46 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     if (err) std::rethrow_exception(err);
 }
 
+void Context::pointerNowIn(Window* in, std::uint64_t id, PointerType type, Vec2 pos) {
+    const Window::PointerKey key{type, id};
+    for (Window* x : windowPtrs_) {
+        if (x == in) continue;
+        // A live press keeps its own hover.
+        if (const auto cap = x->findCapture(key); cap != x->captures_.end() && cap->widget) continue;
+        if (x->hoverPos_ && x->hoverPos_->key == key) x->hoverPos_.reset();
+        x->pointerLeft(key);
+    }
+    // A window that is being destroyed (its going ended the drag) is not remembered.
+    if (in && std::find(windowPtrs_.begin(), windowPtrs_.end(), in) == windowPtrs_.end()) {
+        pointerSeen_.reset();
+        return;
+    }
+    if (in) in->hoverPos_ = Window::HoverPos{key, pos};
+    pointerSeen_ = PointerSeen{in, type, id};
+}
+
+void Context::dragPlacePointer(const DragSession& s, DragSpot spot) {
+    if (s.fromOs) {
+        // The drag had the mouse, if a window knew of one: it is where the drag ended, or outside.
+        const auto known = std::find_if(windowPtrs_.begin(), windowPtrs_.end(), [](const Window* x) {
+            return x->hoverPos_ && x->hoverPos_->key.type == PointerType::Mouse;
+        });
+        if (known == windowPtrs_.end() || (!s.osLeft && !s.osPlaced)) return;
+        pointerNowIn(s.osLeft ? nullptr : spot.window, (*known)->hoverPos_->key.id, PointerType::Mouse, spot.pos);
+        return;
+    }
+    if (s.type != PointerType::Touch && (s.placed || s.byPointer)) {
+        pointerNowIn(spot.window, s.id, s.type, spot.pos);
+        return;
+    }
+    // The drag says nothing about the mouse: the window it was last seen in, if it has not left that.
+    if (!pointerSeen_) return;
+    const PointerSeen seen = *pointerSeen_;
+    const std::optional<Window::HoverPos> at = seen.window ? seen.window->hoverPos_ : std::nullopt;
+    const bool rests = at && at->key == Window::PointerKey{seen.type, seen.id};
+    pointerNowIn(rests ? seen.window : nullptr, seen.id, seen.type, rests ? at->pos : Vec2{});
+}
+
 // An OS drag (drag_drop.hpp): Begin starts a session with no source and no pointer capture
 // (Copy only, empty data), Move asks the targets, File and Text fill the data, Complete asks
 // again with it and drops, or cancels when nothing was dropped (the drag left the window).
@@ -1096,6 +1143,7 @@ void Context::dragOs(Window& w, const OsDropEvent& e) {
         if (tearingDown_ || w.tearingDown_) return;
         DispatchGuard guard(*this);
         if (cur) {
+            cur->osLeft = true;
             endDrag(false, false, {cur->current, cur->pos}, cur->mods);
             if (drag_) return;  // a hook started another drag
         }
@@ -1106,6 +1154,7 @@ void Context::dragOs(Window& w, const OsDropEvent& e) {
         s->downPos = s->pos = s->originPos = e.pos;  // not asked until a Move: Begin's position is unknown
         s->downTime = time_;
         drag_ = std::move(s);
+        for (Window* x : windowPtrs_) x->dragStartedForTooltip();
         return;
     }
     if (!cur || !cur->fromOs || cur->origin != &w || cur->ending) return;
@@ -1130,7 +1179,8 @@ void Context::dragOs(Window& w, const OsDropEvent& e) {
         }
         return;
     case OsDropAction::Complete:
-        if (cur->data.formats().empty()) endDrag(false, false, {cur->current, cur->pos}, cur->mods);
+        cur->osLeft = cur->data.formats().empty();
+        if (cur->osLeft) endDrag(false, false, {cur->current, cur->pos}, cur->mods);
         else endDrag(true, false, {cur->current, cur->pos}, cur->mods);
         return;
     }
@@ -1159,6 +1209,7 @@ void Context::dragWindowBlocked(Window& w) {
 }
 
 void Context::dragWindowGone(Window& w) {
+    if (pointerSeen_ && pointerSeen_->window == &w) pointerSeen_.reset();
     if (dragPress_ && dragPress_->window == &w) dragPress_.reset();
     const std::shared_ptr<DragSession> s = drag_;
     if (s && s->ghost == &w) {  // its preview window, destroyed by someone else

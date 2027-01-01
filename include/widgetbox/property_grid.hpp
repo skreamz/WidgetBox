@@ -498,8 +498,8 @@ private:
 ///   (apply, one edit "Edit <label>", one UndoStack entry) on blur and on Primary+Enter, when the
 ///   text differs from the value shown. Blur means focus leaving the editor, its find bar and
 ///   the popups anchored at it (its context menu, popups opened through openPopupAt): while such
-///   a popup holds focus the gesture goes on, and the commit runs when the popup closes without
-///   focus coming back. Escape with changed text restores the value (consumed), otherwise it
+///   a popup holds focus the gesture goes on, and the commit runs when the focus goes anywhere but
+///   back to the editor. Escape with changed text restores the value (consumed), otherwise it
 ///   bubbles. Its own Primary+Z undoes inside the text while it is focused; a commit keeps the
 ///   caret, the selections and that history. Its context menu (a context click on the text, or
 ///   the Menu key) holds the TextEdit's editing items, a separator, then the row menu's items
@@ -588,8 +588,11 @@ private:
 /// The row menu (a context click, the Menu key): Copy (the value's text form, propertyValueToText,
 /// to the platform clipboard), Paste (propertyValueFromText of the clipboard as one edit labelled
 /// "Paste <label>"; disabled when the text does not read, or for a Vector whose component count
-/// differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>"). On a
-/// "text" editor's text these items follow its editing items (see the built-in editors above).
+/// differs from the row's), Reset to Default (with meta.defaultValue; "Reset <label>"). On the
+/// text of a built-in editor (TextField, NumberField, ComboBox, "text") these items follow the
+/// field's editing items, and each first commits the typed text. Over a TextField in an editor of
+/// your own, the field's edit menu opens in place of the row menu, unless TextField::setEditMenu is
+/// false.
 ///
 /// Per-property editors: PropertyDesc::editorFactory, when set (with a create), builds that row's
 /// editor in place of its key's (PropertyDesc::editor) and of its type's, also for array elements

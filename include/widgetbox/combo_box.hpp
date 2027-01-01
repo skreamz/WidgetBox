@@ -187,6 +187,9 @@ protected:
     /// does not submit: `submitted` is not emitted.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// @cond WB_INTERNAL
+    void internalCommandEdited() override;
+    /// @endcond
 
 private:
     /// @cond WB_INTERNAL

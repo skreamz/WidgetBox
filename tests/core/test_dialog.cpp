@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -11,16 +12,21 @@
 #include <variant>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
+#include "widgetbox/file_dialog.hpp"
+#include "widgetbox/file_system.hpp"
 #include "widgetbox/item_selection.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/strings.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
@@ -2330,4 +2336,195 @@ TEST_CASE("askChoice: okText and cancelText name its buttons") {
     wb::Dialog& d = wb::askChoice(*f.win, "T", "L", {"a"}, 0, {}, o);
     CHECK(okOf(d).text() == "Pick");
     CHECK(cancelOf(d).text() == "Back");
+}
+
+namespace {
+
+// A dialog while a screen reader runs.
+struct ReaderFixture {
+    wb::test::FakePlatform platform;
+    wb::Context ctx;
+    wb::Window* win;
+    wb::test::RecordingAccessBridge bridge;
+
+    ReaderFixture() {
+        ctx.setPlatform(&platform);
+        win = &ctx.createWindow({.title = "Main", .size = {600, 400}});
+        win->root().add<wb::Column>().add<wb::Button>("below");
+        ctx.setAccessibilityBridge(&bridge);
+        ctx.setScreenReaderActive(true);
+        frame();
+    }
+    ~ReaderFixture() { ctx.setAccessibilityBridge(nullptr); }
+    void frame() {
+        for (int i = 0; i < 2; ++i) {
+            ctx.update(0.016);
+            ctx.render();
+        }
+    }
+    static wb::AccessNodeId titleId(const wb::Dialog& d) { return {d.serial(), 1}; }
+    const wb::AccessNode* dialogNode(const wb::Dialog& d) { return ctx.accessibilityTree()->node({d.serial(), 0}); }
+    const wb::AccessNode* titleNode(const wb::Dialog& d) { return ctx.accessibilityTree()->node(titleId(d)); }
+};
+
+bool inside(wb::Rect in, wb::Rect out) {
+    constexpr float e = 0.01f;
+    return in.x >= out.x - e && in.y >= out.y - e && in.x + in.w <= out.x + out.w + e && in.y + in.h <= out.y + out.h + e;
+}
+
+}  // namespace
+
+TEST_CASE("a dialog's title is a heading of level 1 inside it") {
+    ReaderFixture f;
+    auto& d = f.win->overlay().add<wb::Dialog>("Settings");
+    wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+    f.bridge.clear();
+    d.open();
+    f.frame();
+    const wb::AccessNode* dialog = f.dialogNode(d);
+    const wb::AccessNode* title = f.titleNode(d);
+    REQUIRE(dialog != nullptr);
+    REQUIRE(title != nullptr);
+    CHECK(dialog->info.role == wb::AccessRole::Dialog);
+    CHECK(dialog->info.name == "Settings");
+    CHECK(title->info.role == wb::AccessRole::Heading);
+    CHECK(title->info.level == 1);
+    CHECK(title->info.name == "Settings");
+    CHECK(title->info.actions == wb::AccessActions{});
+    CHECK(title->parent == dialog->id);
+    REQUIRE_FALSE(dialog->children.empty());
+    CHECK(dialog->children.front() == title->id);  // read first
+    // Where it is drawn: in the card, above the content.
+    CHECK_FALSE(title->rect.empty());
+    CHECK(inside(title->rect, d.cardRect()));
+    CHECK(title->rect.y + title->rect.h <= ok.bounds().y);
+    CHECK(f.ctx.accessibilityTree()->hitTest(f.win->id(), title->rect.center()) == title->id);
+    // Opening it says nothing more than before.
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::Announcement) == 0);
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::ScreenChanged) == 1);
+    CHECK(f.ctx.accessibilityTree()->focus() == wb::AccessNodeId{ok.serial(), 0});
+}
+
+TEST_CASE("a dialog's heading is its title, whatever the dialog is named") {
+    ReaderFixture f;
+    auto& d = f.win->overlay().add<wb::Dialog>("Settings");
+    d.setAccessibleName("Settings of the game");
+    d.open();
+    f.frame();
+    REQUIRE(f.titleNode(d) != nullptr);
+    CHECK(f.dialogNode(d)->info.name == "Settings of the game");
+    CHECK(f.titleNode(d)->info.name == "Settings");
+}
+
+TEST_CASE("a dialog without a title has no heading, and one follows a changed title") {
+    ReaderFixture f;
+    auto& d = f.win->overlay().add<wb::Dialog>();
+    d.setAccessibleName("Pick one");
+    d.open();
+    f.frame();
+    REQUIRE(f.dialogNode(d) != nullptr);
+    CHECK(f.dialogNode(d)->children.empty());
+    CHECK(f.titleNode(d) == nullptr);
+
+    f.bridge.clear();
+    d.setTitle("Colours");
+    f.frame();
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::TreeChanged, f.dialogNode(d)->id) == 1);
+    REQUIRE(f.titleNode(d) != nullptr);
+    CHECK(f.titleNode(d)->info.name == "Colours");
+
+    f.bridge.clear();
+    d.setTitle("Shades");
+    f.frame();
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::NodeChanged, f.titleId(d)) == 1);
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::Announcement) == 0);
+    REQUIRE(f.titleNode(d) != nullptr);
+    CHECK(f.titleNode(d)->info.name == "Shades");
+
+    d.setTitle("");
+    f.frame();
+    CHECK(f.dialogNode(d)->children.empty());
+    CHECK(f.titleNode(d) == nullptr);
+}
+
+TEST_CASE("the heading of a dialog with the library's own title follows the language") {
+    ReaderFixture f;
+    wb::FileDialog* d = wb::openFileDialog(*f.win, std::make_shared<wb::MemoryFileSystem>(), {},
+                                           [](const wb::FileDialogResult&) {});
+    REQUIRE(d != nullptr);
+    f.frame();
+    REQUIRE(f.titleNode(*d) != nullptr);
+    const std::string before = d->title();
+    CHECK(f.titleNode(*d)->info.name == before);
+    wb::Strings marked;
+    for (const wb::StringId id : wb::Strings::all())
+        CHECK_FALSE(marked.set(id, "<" + std::string(wb::Strings::english(id)) + ">"));
+    f.bridge.clear();
+    f.ctx.setStrings(std::move(marked));
+    f.frame();
+    REQUIRE(f.titleNode(*d) != nullptr);
+    CHECK(f.titleNode(*d)->info.name == "<" + before + ">");
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::NodeChanged, f.titleId(*d)) >= 1);
+}
+
+TEST_CASE("the dialogs of showMessage, confirm and the ask helpers have their title as a heading") {
+    ReaderFixture f;
+    wb::Dialog* d = nullptr;
+    SUBCASE("showMessage") { d = &wb::showMessage(*f.win, "T", "text"); }
+    SUBCASE("confirm") { d = &wb::confirm(*f.win, "T", "text", {}); }
+    SUBCASE("askText") { d = &wb::askText(*f.win, "T", "L", "", {}); }
+    SUBCASE("askNumber") { d = &wb::askNumber(*f.win, "T", "L", 1, 0, 10, {}); }
+    SUBCASE("askChoice") { d = &wb::askChoice(*f.win, "T", "L", {"a"}, 0, {}); }
+    f.frame();
+    REQUIRE(f.titleNode(*d) != nullptr);
+    CHECK(f.titleNode(*d)->info.role == wb::AccessRole::Heading);
+    CHECK(f.titleNode(*d)->info.name == "T");
+}
+
+TEST_CASE("the heading's rect is the title's, right to left and scaled too") {
+    ReaderFixture f;
+    auto& d = f.win->overlay().add<wb::Dialog>("Settings");
+    // More room before the title than after it.
+    d.setStylePatch("title", {}, wb::StylePatch{.padding = wb::Insets{40, 4, 6, 4}});
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    f.frame();
+    REQUIRE(f.titleNode(d) != nullptr);
+    const wb::Rect card = d.cardRect(), ltr = f.titleNode(d)->rect;
+    const float before = ltr.x - card.x, after = card.x + card.w - (ltr.x + ltr.w);
+    CHECK(before - after == doctest::Approx(34));
+
+    SUBCASE("right to left") {
+        f.ctx.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        f.frame();
+        const wb::Rect c = d.cardRect(), r = f.titleNode(d)->rect;
+        CHECK(r.x - c.x == doctest::Approx(after));
+        CHECK(c.x + c.w - (r.x + r.w) == doctest::Approx(before));
+        CHECK(r.y == doctest::Approx(ltr.y));
+        CHECK(r.h == doctest::Approx(ltr.h));
+    }
+    SUBCASE("scaled") {
+        d.setRenderTransform(wb::RenderTransform{.scale = {0.5f, 0.5f}});
+        f.frame();
+        const wb::Rect r = f.titleNode(d)->rect, want = d.mapRectToWindow(ltr);
+        CHECK(r.w == doctest::Approx(ltr.w * 0.5f));
+        CHECK(r.x == doctest::Approx(want.x));
+        CHECK(r.y == doctest::Approx(want.y));
+        CHECK(r.h == doctest::Approx(want.h));
+    }
+    SUBCASE("moved") {
+        d.setMovable(true);
+        const wb::Vec2 from = ltr.center(), to{from.x - 50, from.y + 30};
+        const auto mouse = [&](PointerAction a, wb::Vec2 p) {
+            f.ctx.queueEvent(f.win->id(), wb::PointerEvent{a, PointerType::Mouse, p, 0});
+        };
+        mouse(PointerAction::Down, from);
+        mouse(PointerAction::Move, to);
+        mouse(PointerAction::Up, to);
+        f.frame();
+        const wb::Rect c = d.cardRect(), r = f.titleNode(d)->rect;
+        REQUIRE(c.x != card.x);
+        CHECK(r.x - c.x == doctest::Approx(before));
+        CHECK(r.y - c.y == doctest::Approx(ltr.y - card.y));
+    }
 }

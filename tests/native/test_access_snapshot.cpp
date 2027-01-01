@@ -26,6 +26,7 @@
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/input_binding.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/list_view.hpp>
@@ -456,6 +457,170 @@ TEST_CASE("snapshot out keeps live announcements unless told to drop them") {
         CHECK(app[0].kind == AccessEvent::Kind::Announcement);
         CHECK(app[0].text == "Saved");
     }
+}
+
+// The options of Android, Windows and Linux.
+const nd::SnapshotOptions kPlatformOptions[] = {{.dropLiveAnnouncements = true}, {.leaveOutDialogTitles = true}, {}};
+
+// Whether a reader speaks the name's own event is not known, so the announcement is always there.
+TEST_CASE("snapshot out keeps an announcement that is the focused node's new name") {
+    for (const nd::SnapshotOptions& opts : kPlatformOptions) {
+        Rig r(opts);
+        auto& b = at(r.canvas.add<Button>("Old"), 0, 0);
+        r.out->setNotify([] {});
+        r.activate();
+        b.focus();
+        r.frame();
+        (void)r.out->takeEvents();
+        b.setText("New");
+        r.ctx.announce("New");
+        r.frame();
+        int renamed = 0;
+        std::vector<std::string> said;
+        for (const auto& e : r.out->takeEvents()) {
+            if (e.kind == AccessEvent::Kind::NodeChanged) ++renamed;
+            if (e.kind == AccessEvent::Kind::Announcement) said.push_back(e.text);
+        }
+        CHECK(renamed == 1);
+        CHECK(said == std::vector<std::string>{"New"});
+    }
+}
+
+TEST_CASE("a rebinding button is announced once as a capture starts and ends") {
+    using Kind = AccessEvent::Kind;
+    for (const nd::SnapshotOptions& opts : kPlatformOptions)
+        for (const bool named : {false, true}) {
+            INFO("named ", named);
+            Rig r(opts);
+            auto& b = r.canvas.add<KeyBindingButton>(InputBinding{Key::W});
+            if (named) b.setAccessibleName("Forward");
+            const auto c = b.captured.connect([&](const std::optional<InputBinding>& got) {
+                if (got) b.setBinding(got);
+            });
+            r.out->setNotify([] {});
+            r.activate();
+            b.focus();
+            r.frame();
+            (void)r.out->takeEvents();
+            const auto name = [&] { return nodeOf(*r.snap(), idOf(b)).info.name; };
+            const std::string before = name();
+            const auto said = [&](Key k) {
+                r.ctx.queueEvent(r.win.id(), KeyEvent{k, true, false, {}, k});
+                r.ctx.queueEvent(r.win.id(), KeyEvent{k, false, false, {}, k});
+                r.frame();
+                std::vector<std::string> out;
+                for (const auto& e : r.out->takeEvents())
+                    if (e.kind == Kind::Announcement) out.push_back(e.text);
+                return out;
+            };
+            using Said = std::vector<std::string>;
+            CHECK(said(Key::Enter) == Said{"Press a key or button\u2026"});
+            REQUIRE(b.capturing());
+            CHECK(name() == before);
+            CHECK(said(Key::S) == Said{"S"});
+            REQUIRE_FALSE(b.capturing());
+            CHECK(name() == (named ? "Forward" : "S"));
+            (void)said(Key::Enter);
+            CHECK(said(Key::Escape) == Said{"S"});
+        }
+}
+
+TEST_CASE("a dialog's title that is its name is left out where told to") {
+    for (const bool leaveOut : {false, true}) {
+        Rig r({.leaveOutDialogTitles = leaveOut});
+        auto& dialog = r.win.overlay().add<Dialog>("Confirm");
+        dialog.add<Label>("Confirm");  // a text of the app's own stays, whatever it says
+        dialog.add<Button>("Yes");
+        dialog.open();
+        r.out->setNotify([] {});
+        r.activate();
+        r.frame();
+        const AccessNodeId title{idOf(dialog).widget, 1};
+        const auto s = r.snap();
+        const nd::AccessSnapshotNode& box = nodeOf(*s, idOf(dialog));
+        const auto shown = std::count_if(s->nodes.begin(), s->nodes.end(),
+                                         [&](const nd::AccessSnapshotNode& n) { return n.node == title; });
+        CHECK(shown == (leaveOut ? 0 : 1));
+        CHECK(box.children.size() == (leaveOut ? 2u : 3u));
+        // Every child is a node, and every node its parent's child.
+        for (const nd::AccessSnapshotNode& n : s->nodes)
+            for (const int c : n.children) {
+                REQUIRE(s->find(c) != nullptr);
+                CHECK(s->find(c)->parent == n.id);
+            }
+        // A point on the title is the dialog's where the title is left out.
+        const AccessNode* part = r.ctx.accessibilityTree()->node(title);
+        REQUIRE(part != nullptr);
+        const auto px = nd::pixelRect(part->rect, r.win.dpiScale() * r.ctx.userScale());
+        const nd::AccessSnapshotNode* hit = s->find(s->hitTest((px[0] + px[2]) / 2, (px[1] + px[3]) / 2));
+        REQUIRE(hit != nullptr);
+        CHECK(hit->node == (leaveOut ? idOf(dialog) : title));
+    }
+}
+
+TEST_CASE("a dialog's title comes and goes with its name, and is told") {
+    Rig r({.leaveOutDialogTitles = true});
+    auto& dialog = r.win.overlay().add<Dialog>("Confirm");
+    dialog.add<Button>("Yes");
+    dialog.open();
+    r.out->setNotify([] {});
+    r.activate();
+    r.frame();
+    (void)r.out->takeEvents();
+    const auto kids = [&] { return nodeOf(*r.snap(), idOf(dialog)).children.size(); };
+    const auto told = [&](AccessEvent::Kind kind, int id) {
+        int n = 0;
+        for (const auto& e : r.out->takeEvents()) n += e.kind == kind && e.id == id ? 1 : 0;
+        return n;
+    };
+    const int box = nodeOf(*r.snap(), idOf(dialog)).id;
+    CHECK(kids() == 1);
+
+    // A name of its own: the title says something else, and is there.
+    dialog.setAccessibleName("Delete a file");
+    r.frame();
+    CHECK(kids() == 2);
+    const auto s = r.snap();
+    const nd::AccessSnapshotNode* first = s->find(nodeOf(*s, idOf(dialog)).children.front());
+    REQUIRE(first != nullptr);
+    CHECK(first->info.role == AccessRole::Heading);
+    CHECK(first->info.name == "Confirm");
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+
+    // The same again: gone.
+    dialog.setTitle("Delete a file");
+    r.frame();
+    CHECK(kids() == 1);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+
+    // Both change together: still left out, no children changed, and the title's own change is not
+    // told as another node's (the window's).
+    dialog.setAccessibleName("");
+    r.frame();
+    (void)r.out->takeEvents();
+    dialog.setTitle("Remove");
+    r.frame();
+    CHECK(kids() == 1);
+    for (const auto& e : r.out->takeEvents()) {
+        CHECK(e.id == box);
+        CHECK(e.kind == AccessEvent::Kind::NodeChanged);
+    }
+
+    // No dialog for a reader any more: its title is there. And back.
+    dialog.setAccessibleRole(AccessRole::Group);
+    r.frame();
+    CHECK(kids() == 2);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+    dialog.setAccessibleRole(AccessRole::Dialog);
+    r.frame();
+    CHECK(kids() == 1);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
+
+    // No title any more: the tree's own TreeChanged is not told twice.
+    dialog.setTitle("");
+    r.frame();
+    CHECK(kids() == 1);
+    CHECK(told(AccessEvent::Kind::TreeChanged, box) == 1);
 }
 
 TEST_CASE("snapshot out lists the windows it published") {
@@ -1360,6 +1525,11 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     nd::AccessSnapshotNode header;
     header.info.role = AccessRole::ColumnHeader;
     CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
+    header.info.role = AccessRole::Heading;
+    CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
+    CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).role == AccessRole::Heading);
+    header.info.role = AccessRole::Link;
+    CHECK_FALSE(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
     nd::AccessSnapshotNode slider;
     slider.info.role = AccessRole::Slider;
     slider.info.range = AccessRange{0, 100, 50, 1};

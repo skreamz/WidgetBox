@@ -97,15 +97,33 @@ enum class ReturnAction : std::uint8_t {
 ///   field takes focus and selects the word under the finger (the double-click word; all of a
 ///   password field), then shows two selection handles and the edit bar (Cut, Copy, Paste,
 ///   Select All and More, those that apply; a password field offers no Cut or Copy, More opens
-///   the context menu of the field or an ancestor). On whitespace, past the text or in empty
-///   text the caret goes to the nearest stop and the bar alone shows (Paste; Select All when
-///   there is text). The same finger's drag then extends the selection by words; the handles
-///   drag the ends. In Lollipop mode a hold on the caret (no selection) drags the caret instead.
+///   the edit menu, or the context menu that applies instead of it: see "Context menu"). On
+///   whitespace, past the text or in empty text the caret goes to the nearest stop and the bar
+///   alone shows (Paste; Select All when there is text; More). The same finger's drag then
+///   extends the selection by words; the handles drag the ends. In Lollipop mode a hold on the
+///   caret (no selection) drags the caret instead.
 ///   The bar's items run as the shortcut keys do (changed follows Cut and Paste). Escape and
 ///   Back while the bar shows are consumed and hide it. Typing, any key, a mouse or pen press on
-///   the field, blur, hiding, disabling, removal, setText and setSelection hide the handles, the
-///   caret handle and the bar at once, with no signal.
-/// - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
+///   the field, blur, hiding, disabling, removal, setText, setSelection and the edit commands hide
+///   the handles, the caret handle and the bar at once, with no signal.
+/// - Focus by keyboard or gamepad (focus visible) selects all; a click does not. Focus that comes back
+///   from a menu, the menu bar, another popup or a Dialog keeps the selection, when the field had the
+///   focus before that opened.
+///
+/// Context menu: a right-click (a mouse or pen press of the secondary button) focuses the field and
+/// opens its edit menu: Undo, Redo, a separator, Cut, Copy, Paste, a separator and Select All, each
+/// enabled when it would do something. Read-only leaves out Undo, Redo, Cut and Paste, and a password
+/// field's Cut and Copy are off. A press outside the selection puts the caret there first; one inside
+/// keeps the selection. The Menu key and Shift+F10 open the menu at the caret. Each time it opens it
+/// is filled again, and contextMenuOpening lets the app add items. The field makes its Menu at the
+/// first of these. The edit menu stands aside for a menu the app sets on the field with setContextMenu,
+/// while the field is disabled or cannot take focus, and after setEditMenu(false): the field's own, or
+/// else its ancestors' menus then open, as over any widget (a right-click still focuses the field and
+/// places the caret). While a menu, or another popup anchored at the field, has the focus, the field
+/// counts as still being edited: a NumberField, a ComboBox, a DateField and the editors of the item
+/// views and the PropertyGrid keep the typed entry open, and a ComboBox its list. They commit it once
+/// the focus is anywhere else, whether the popup closed or stays open; back in the field, the entry
+/// goes on. `blurred` still fires when the focus goes to the popup.
 ///
 /// IME composition (TextEditingEvent, while focused): the preedit is drawn inline in place of the
 /// selection (at the caret when there is none), underlined, with the caret at the composition's
@@ -210,6 +228,42 @@ public:
     /// The text between the anchor and the caret.
     std::string_view selectedText() const;
 
+    /// The edit commands, for an app's own buttons and menus. Each does what its shortcut key does in
+    /// the focused field, also without the focus: it goes through the max length, the filter and the
+    /// validator, and `changed` (or `rejected`) fires. None does anything while the field is disabled or
+    /// an input method composes. A NumberField, a ComboBox or a DateField without the focus commits
+    /// the new text as a lost focus does. Their handlers may remove the field.
+    ///@{
+    /// Puts the selected text on the platform clipboard. Nothing without a selection or a platform,
+    /// or in password mode.
+    void copy();
+    /// Copies like copy() and removes the selected text. Nothing when copy() would do nothing, or in
+    /// read-only mode.
+    void cut();
+    /// Replaces the selection with the clipboard's text, cleaned as the class comment says. Nothing
+    /// without a platform, with an empty clipboard or in read-only mode.
+    void paste();
+    /// Undoes or redoes the newest step and restores its selection. Nothing without one or in
+    /// read-only mode.
+    void undo();
+    void redo();
+    /// Whether undo() or redo() would do something now.
+    bool canUndo() const;
+    bool canRedo() const;
+    ///@}
+    /// Whether the field has its own edit menu (see "Context menu" above; default on). Off, its Menu
+    /// is removed, and context clicks and keys go to the menu set on the field with setContextMenu or
+    /// to the ancestors' menus. An open menu closes. Unlike TextEdit's, the menu is never installed as
+    /// contextMenu(), which stays what the app set.
+    TextField& setEditMenu(bool on);
+    /// What setEditMenu set.
+    bool editMenu() const { return editMenuOn_; }
+
+    /// Connects fn to contextMenuOpening.
+    TextField& onContextMenuOpening(std::function<void(Menu&)> fn) {
+        contextMenuOpening.connect(std::move(fn));
+        return *this;
+    }
     /// Connects fn to changed.
     TextField& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));
@@ -344,6 +398,9 @@ public:
     /// Fires once for each user edit the max length, the input filter or the validator refused
     /// or cut down (after `changed` when part of it was applied), so the app can give feedback.
     Signal<> rejected;
+    /// The edit menu is about to open, filled again: the app may add items, or clear it. caret() and
+    /// selectedText() are where the press left them. It may remove the field (no menu opens then).
+    Signal<Menu&> contextMenuOpening;
 
 protected:
     void paintContent(Painter& p) override;
@@ -376,17 +433,21 @@ protected:
     /// is Escape or Back and the edit bar was shown (the key is then consumed: return true).
     bool dismissTouchSelection(const KeyEvent& k);
     void touchHeld(const PointerEvent& e) override;
-    /// Touch selection follows the field: windowChanged hides it (its overlay widgets move along)
-    /// and afterLayout re-places the handles and the edit bar. A subclass that overrides either
-    /// calls TextField::windowChanged(old) or TextField::afterLayout() (not Widget's), or loses
-    /// touch selection.
+    /// Touch selection and the edit menu follow the field: windowChanged hides the selection and moves
+    /// the overlay widgets of both along, and afterLayout re-places the handles and the edit bar. A
+    /// subclass that overrides either calls TextField::windowChanged(old) or TextField::afterLayout()
+    /// (not Widget's), or loses them.
     void windowChanged(Window* old) override;
     void afterLayout() override;
+    /// The edit menu for the field itself, while it applies (see "Context menu" above), and nothing of
+    /// its own for a touch hold, which selects. Otherwise Widget's answer.
+    std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
     /// AccessRole TextField, named by label(), else the placeholder; the value text() with the
     /// selection (anchor, caret). A password field gives no value and no selection, only
     /// states.password. Focus focuses it; SetText replaces the whole text as Shortcut+A then a
     /// paste of it would (one undo step, changed; empty text clears the field); SetSelection
-    /// calls setSelection(start, end), clamped to the text. No Activate.
+    /// calls setSelection(start, end), clamped to the text. ShowMenu, while the edit menu applies,
+    /// focuses the field, keeping its selection, and opens the menu at the caret. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     /// Text drops (see "Drag and drop" above). With a DropHandler set on the field, they are
@@ -397,6 +458,20 @@ protected:
     void dragLeave() override;
     bool drop(const DragEvent& e, DropAction action) override;
     ///@}
+    /// The app's Edit menu (Window::performEdit): what the edit menu has enabled, and what its items do.
+    ///@{
+    bool performEditAction(EditAction action) override;
+    bool canPerformEditAction(EditAction action) const override;
+    ///@}
+    /// @cond WB_INTERNAL
+    /// An edit command that came from no key (the edit menu, the touch bar, the app) changed the text:
+    /// a subclass does what it does after a key that edits, or what it owes without the focus.
+    virtual void internalCommandEdited() {}
+    /// Whether the focus is in a popup anchored at the field, such as its edit menu: the user is still
+    /// at the field, and what its lost focus owes waits. Then afterLayout() runs again when the focus
+    /// moves or the popup closes.
+    bool internalFocusHeld();
+    /// @endcond
 
 private:
     /// @cond WB_INTERNAL
@@ -504,12 +579,28 @@ private:
     void pushUndo(EditKind kind, std::string form);
     void pushUndo(EditKind kind) { pushUndo(kind, internalTextForm()); }
     void restore(const Snapshot& s);
-    void undo();
-    void redo();
-    void copy();
-    /// Shortcut+X and Shortcut+V (also the edit bar's Cut and Paste).
-    void cut();
-    void paste();
+    /// What the shortcut keys do: Z and Shift+Z, C, X and V.
+    void undoText();
+    void redoText();
+    void copyText();
+    void cutText();
+    void pasteText();
+    /// One of them, or Select All, for the edit menu, the touch bar and the public commands. User code
+    /// runs; the field outlives the call. Whether it did anything.
+    bool runCommand(EditAction action);
+    bool barActs_ = false;  ///< the touch edit bar runs the action: its handles stay
+    /// Whether the keys would reach the field's edit commands.
+    bool takesCommands() const;
+    struct MenuState;  ///< the edit menu, and what waits for a popup, text_field.cpp
+    MenuState& menuState();
+    /// Whether the edit menu opens for the field (in place of the ancestors' menus).
+    bool editMenuApplies() const;
+    /// The edit menu's aboutToOpen: fills it.
+    void fillEditMenu(Widget& target);
+    /// Opens the edit menu below the caret, as the keyboard does. False when it does not apply.
+    bool openEditMenuAtCaret();
+    /// A secondary press at window x: the focus, and the caret unless it is on the selection.
+    void contextPress(float x);
     /// The accessibility SetText: selects all and replaces it with `text` (cleaned) as a paste.
     void replaceAllAsPaste(std::string_view text);
     /// Scrolls to keep display x visible (ensureCaretVisible for the caret's x).
@@ -675,6 +766,9 @@ private:
     std::optional<std::size_t> dropAt_;
     bool dropAfter_ = false;  ///< the drop caret's side (detail::CaretPlace)
     bool dropEnabled_ = true;
+    bool editMenuOn_ = true;
+    /// Created at the first menu, or the first time a popup at the field takes the focus.
+    std::unique_ptr<MenuState> menuState_;
 };
 
 /// @}

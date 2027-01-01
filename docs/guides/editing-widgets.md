@@ -7,7 +7,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
 - `ColorPicker` and `ColorButton` (`<widgetbox/color_picker.hpp>`), with `ColorF` (`<widgetbox/color.hpp>`).
 - Form additions:
   - `TextField::setPassword`;
-  - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
+  - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, an edit menu, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
@@ -351,11 +351,16 @@ due.onDateActivated([&](wb::Date) { popup.close(); });
 - The DateField itself takes no focus, so `focus()` on it does nothing: call `textField().focus()`.
 - `textField()` reaches the `TextField` for a placeholder or a narrower filter (`setInputFilter` can only narrow the date filter).
 
-`TimeField` edits a `TimeOfDay` in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
+`TimeField` edits a `std::optional<wb::TimeOfDay>` (nullopt while the field is empty, which is how it starts) in segments: hours, minutes, seconds (`setShowSeconds`) and AM/PM (`setTwelveHour`, which shows 00:30 as "12:30 AM"; its names are `DateNames::amPm` unless `setAmPmNames` gives the field its own).
 
 - Left and Right move to the segment on that side, and a click picks one. The hours are at the left in both layouts; in a right-to-left one the whole time stands at the right of a wider field. Up, Down and the wheel step the current segment, wrapping within it with no carry: minute 59 goes to 0 and the hour stays. On the AM/PM segment they switch the half, as do the first letters of the names ("a", "p").
 - Digits type into the current segment: two digits fill it and move to the next one, and a digit no two-digit value can start (a minute's 7) moves on at once. After a pause of `TimeField::kTypePause` seconds, or Left or Right, the next digit starts the segment afresh.
-- Each user change fires `timeChanged` once. `setTime` and the other setters emit nothing.
+- An empty field shows "--:--" in the `placeholder` part's colour. The first digit or step starts from the range's earliest time, else from 00:00. Delete and Backspace empty the field, unless `setClearable(false)`; `setTime(std::nullopt)` always does.
+- `setRange(earliest, latest)` limits the time, both ends included; 22:00 to 06:00 goes over midnight. A time outside a new range is moved to its nearer end. A step stops at the range's end, which may change the later segments too: from 09:30 on, an hour down from 10:00 is 09:30.
+- A typed time outside the range shows, but commits nothing: `time()` keeps the last good time. The first of two digits commits at once; when the second gives a time outside the range, `time()` goes back to what it was before the first, and `timeChanged` says so.
+- The field gets `WidgetState::Invalid` and the reason ("Before the earliest time 09:00", "After the latest time 17:30" or "Not between 22:00 and 06:00") as soon as nothing still to be typed could bring the time into the range. So "2" for 2:00 PM shows none, since P may follow. Left, Enter, a step and leaving the field show it at once. The entry and the reason stay when the focus leaves.
+- While the seconds are hidden the range's seconds still count: a shown minute is accepted when any second of it is, and `time()` takes the nearest one.
+- Each user change of `time()` fires `timeChanged` once. `setTime` and the other setters emit nothing.
 - The current segment is drawn with the `segment` part's `:focus` rule while the field has focus. Screen readers get one `SpinButton` whose value is the shown time and whose description names the current segment; `Increment` and `Decrement` step it.
 
 ```cpp
@@ -366,7 +371,8 @@ due.onDateChanged([&](std::optional<wb::Date> d) { task.due = d; });
 
 auto& at = form.add<wb::TimeField>(task.time);
 at.setTwelveHour(true);
-at.onTimeChanged([&](wb::TimeOfDay t) { task.time = t; });
+at.setRange(wb::TimeOfDay{9, 0}, wb::TimeOfDay{17, 30});
+at.onTimeChanged([&](std::optional<wb::TimeOfDay> t) { task.time = t; });
 ```
 
 The `widgetbox_editor_shell` example's inspector edits an optional date (Shown from) with a DateField in a custom property-grid editor: an empty field is no date.
@@ -379,6 +385,10 @@ The `widgetbox_editor_shell` example's inspector edits an optional date (Shown f
 - **Any widget.** `setTooltipContent(factory)` calls the factory each time the tooltip opens and shows the widget it returns, at most 320 wide inside the tooltip's padding. The widget is hidden when the tooltip hides and destroyed at the next update, so build it fresh from current data. It takes no input: clicks pass through it, as through every tooltip, and nothing in it takes focus. A factory that returns null shows no tooltip; one that throws shows none and the error comes out of the next `Context::update()`. An empty function clears it, and setting a new one hides a tooltip showing the old one. Content and a text may both be set: the content shows, and the text stays what screen readers read. A content-only tooltip gives screen readers nothing of its own to read for the widget, so set a short text as well. `setTooltipContent` returns the widget's own type in chains, as `setTooltip` does.
 
 On one widget a `tooltipAt` spot wins, then the content, then the rich text, then the plain text. The nearest widget with any kind of tooltip wins over its ancestors.
+
+**Disabled widgets.** A mouse or pen that rests on a disabled widget shows its tooltip (or that of the nearest ancestor with one) just the same, so the tooltip can say why the widget is disabled. The widget gets nothing else of a hover: no highlight, no `hoverChanged`, no cursor. A tooltip that waits or shows stays when the widget is enabled or disabled under the pointer.
+
+**During a drag.** While anything is dragged or carried (`Context::dragActive()`: a press-drag, a sticky drag or one from the OS), no hover or focus tooltip opens and one that shows hides. `showTooltip` still works. When the drag ends, the widget under the mouse or pen shows its tooltip after the usual delay, also when the mouse doesn't move, or the focused widget's tooltip comes back (see below). If both have one, the focused widget's shows when a key, a gamepad or the app ended the drag, and the mouse's waits until the mouse moves. The mouse's shows when a mouse press or release ended it.
 
 **Programmatic tooltips.** `Window::showTooltip(anchor)` shows the anchor's own tooltip at once, with no hover and no delay. `showTooltip(anchor, "text")` shows a given text whatever the anchor has. Both use the hover placement and maximum width, and replace any tooltip that is showing or waiting. The tooltip stays until one of these happens:
 
@@ -400,7 +410,7 @@ chart.setTooltipContent([&] {
 helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
 ```
 
-**Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(true)` shows the focused widget's tooltip when focus moves by the keyboard or a gamepad (Tab, the arrows, the D-pad, so that `Window::focusVisible()` is true). It shows after the usual delay, below the widget, with the hover tooltip's precedence (content, then rich, then plain, of the widget or its nearest ancestor that has one). It hides on a focus change, a pointer press, the focus ring turning off, or a pointer move that starts a hover tooltip; other keys leave it. It never shows for pointer focus. One tooltip shows per window and the latest cause wins: keyboard focus cancels a waiting hover tooltip and replaces a shown one, and the pointer moving onto another tooltip replaces the focus tooltip. It's off by default.
+**Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(true)` shows the focused widget's tooltip when focus moves by the keyboard or a gamepad (Tab, the arrows, the D-pad, so that `Window::focusVisible()` is true). It shows after the usual delay, below the widget, with the hover tooltip's precedence (content, then rich, then plain, of the widget or its nearest ancestor that has one). It hides on a focus change, a pointer press, the focus ring turning off, or a pointer move that starts a hover tooltip; other keys leave it. It never shows for pointer focus, nor while something is dragged. When an item carried with a sticky drag is dropped or the drag is cancelled, the focused widget's tooltip starts again with the usual delay, as if the focus had just arrived, unless the mouse ended the drag over a widget with a tooltip. One tooltip shows per window and the latest cause wins: keyboard focus cancels a waiting hover tooltip and replaces a shown one, and the pointer moving onto another tooltip replaces the focus tooltip. It's off by default.
 
 ```cpp
 win.setTooltipOnFocus(true);  // the keyboard and the pad see the same cards as the mouse
@@ -488,6 +498,61 @@ id.setReadOnly(true);
 - **ComboBox:** the list never opens: not from the arrow, Down, Alt+Down, F4, the accessibility Expand or `open()`. A list already open when the field became read-only chooses nothing. An entry typed before is reverted at its commit, with no `committed`. `setText` and `setCurrentIndex` still apply.
 
 The widget gets `WidgetState::ReadOnly`, the `:readonly` state in theme files. The built-in themes fill a read-only `TextField`, `NumberField` or `ComboBox` with the surface colour ([theming guide](theming.md), section 2). Enter on a read-only field still emits `submitted`, since it edits nothing.
+
+### The edit menu and its commands
+
+A right-click in a `TextField` opens an edit menu: Undo, Redo, Cut, Copy, Paste and Select All, each enabled when it would do something. `NumberField`, `ComboBox`, a `DateField`'s text and the library's own fields have it too.
+
+- The click focuses the field and puts the caret there, or keeps the selection when it is inside it. The Menu key and Shift+F10 open the menu at the caret. A touch hold selects text instead; More on the touch edit bar opens the menu.
+- A read-only field's menu has only Copy and Select All. A password can't be cut or copied.
+- The field counts as still being edited while its menu is open, so a `NumberField` or a `ComboBox` commits nothing until the focus goes elsewhere.
+- `contextMenuOpening` is emitted each time the menu opens, after it was filled, so the app can add items, or clear it.
+- `setEditMenu(false)` turns the menu off. A right-click then opens the menu of a widget around the field, if one has any. A menu that you set on the field itself with `setContextMenu` opens in place of the edit menu.
+
+`undo()`, `redo()`, `cut()`, `copy()` and `paste()` do the same from code, also while the field doesn't have the focus. A paste goes through the text input rules above. `canUndo()` and `canRedo()` say whether there is a step.
+
+```cpp
+word.onContextMenuOpening([&](wb::Menu& menu) {  // word is a TextField
+    menu.addSeparator();
+    menu.addAction("Look Up", [&] { lookUp(std::string(word.selectedText())); });
+});
+undoButton.onClick([&] { word.undo(); });
+```
+
+`TextEdit` has a menu of its own, with Find... as well ([TextEdit guide](text-edit.md), section 13).
+
+### An Edit menu for the whole app
+
+`Window::performEdit(action)` runs an `EditAction` (Undo, Redo, Cut, Copy, Paste or SelectAll) on the text the user is at, and `Window::canPerformEdit(action)` says whether it would do something. That is the text widget with the focus, or the one that gets it back when the open menu closes. So an Edit menu is one command for each action:
+
+```cpp
+wb::Command& copy = ctx.commands().add("edit.copy", "&Copy", wb::Shortcut::parse("Primary+C"));
+copy.setUpdater([&ctx](wb::Command& c) {
+    const wb::Window* w = ctx.commandWindow();
+    c.setEnabled(w && w->canPerformEdit(wb::EditAction::Copy));
+});
+copy.onTriggered([&ctx] {
+    if (wb::Window* w = ctx.commandWindow()) w->performEdit(wb::EditAction::Copy);
+});
+```
+
+- **Which window.** `Context::commandWindow()` is the window of the menu, toolbar, key or pad button that the command is used from. It is null in code that calls `trigger()` or `update()` itself. An app with one window can use that window instead.
+- **Ask `canPerformEdit`, not `hasFocus()`.** An open menu has the focus itself, and it asks its commands again then: an updater runs two or three times for each opening. One that asks a field's `hasFocus()` turns its item off.
+- **Shortcuts.** The focused field handles Ctrl+C and the others itself, before any command, so nothing happens twice: the command's shortcut shows in the menu. A key the field leaves alone (Ctrl+Y in a `TextField`) reaches the command.
+- **Toolbar buttons.** A click on a button takes the focus from the field. Give the buttons of edit commands `setFocusable(false)`. A button that is shown doesn't ask its command's updater by itself: it stays as the command last was, so a Copy button that is off when the app starts stays off. Ask for it yourself with `Command::update()` in every frame, as `widgetbox_editor_shell` does for Undo and Redo. `commandWindow()` is null there, so the updater then falls back to a window of yours:
+
+  ```cpp
+  copy.setUpdater([&ctx, &win](wb::Command& c) {  // win is the app's main window
+      const wb::Window* w = ctx.commandWindow();
+      c.setEnabled((w ? w : &win)->canPerformEdit(wb::EditAction::Copy));
+  });
+  app.setUpdateHandler([&copy](double) { copy.update(); });  // app is the wb::App
+  ```
+
+- **Half-typed entries.** A `NumberField`, `ComboBox` or `DateField` commits its text when your menu takes the focus, as it does on any lost focus. The action is then for the text it shows after that.
+- **An undo of your own.** With nothing to undo in the focused field, `performEdit(EditAction::Undo)` returns false and undoes nothing around it. The app can then run its own undo, as `widgetbox_editor_shell` does.
+- **Lists.** A list, table, tree or grid in `SelectionMode::Multi` takes SelectAll.
+- **Your own text widget** overrides `Widget::performEditAction` and `canPerformEditAction`. It also returns true from `acceptsTextInput()`, or describes itself with the role `TextField` or `TextEdit`. The search for the text stops at such a widget. At any other, an action that it can't do (Undo in a read-only text) goes on to what is around it.
 
 ### Keyboard kinds and Enter
 

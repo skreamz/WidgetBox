@@ -19,6 +19,12 @@
 ///   the capturer of the pointer gets PointerAction::Cancel (never a click; not the widget that
 ///   called startDrag itself), the session owns the pointer until the drag ends, the hover is
 ///   cleared and tooltips hide.
+///   After a drag only the window under the pointer hovers, also where windows overlap.
+/// - Tooltips. No hover or focus tooltip opens in any window while a drag of any kind runs, and its
+///   start hides those that show; Window::showTooltip still works and its tooltip stays. After the
+///   drag the widget under the mouse or pen shows its tooltip after the usual delay, without a move,
+///   or the focused widget does (Window::setTooltipOnFocus). With both, it is the focused widget's
+///   when a key, a gamepad or the app ended the drag, and the mouse's when its press or release did.
 /// - Targets. Every Move of the pointer hit-tests its window and asks the hit widget, then each
 ///   ancestor, dragOver(event) until one answers an action the source allows: that widget is
 ///   the target (disabled widgets and widgets awaiting removal are skipped). When the target
@@ -28,7 +34,7 @@
 ///   Context::appleModifiers() the macOS keys: Option (alt) for Copy, Option+Cmd for Link (Cmd
 ///   alone proposes Move). A proposal the source does not allow falls back to
 ///   Move, then Copy, then Link. A key event whose modifiers differ from the last ones seen
-///   (modifier keys arrive as Key::Unknown with their mods) asks the target again at the last
+///   (modifier keys arrive as key events with their mods) asks the target again at the last
 ///   position.
 /// - Ending. The release asks the targets again at its position, then calls the target's
 ///   drop(event, action); `finished` runs with that action when drop returns true, and with Ignore
@@ -95,7 +101,7 @@
 ///   already queued; other hosts call Context::cancelDrag on focus loss while dragSticky(). A
 ///   Leave of the window it is over clears the target, the preview and its auto-scroll until
 ///   the next Move. A press while the source is gone (before its cancel runs) cancels instead
-///   of dropping. While it runs hover and tooltips are suppressed and the cursor follows the
+///   of dropping. While it runs hover is suppressed and the cursor follows the
 ///   rule above (Arrow over a target, NotAllowed elsewhere), given back at its end (also after
 ///   a touch tap). Only the dropping button's release is swallowed: another mouse button
 ///   pressed meanwhile is the widgets'. It never shows an OS preview window.

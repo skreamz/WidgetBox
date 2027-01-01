@@ -926,3 +926,99 @@
 
 # Code editor: read by a screen reader for the hint that shows the parameters of the function being called.
 #code.signature_name = "Signature"
+
+# Name of the left Shift key in a shortcut.
+#key.left_shift = "Left Shift"
+
+# Name of the right Shift key in a shortcut.
+#key.right_shift = "Right Shift"
+
+# Name of the left Ctrl key in a shortcut.
+#key.left_ctrl = "Left Ctrl"
+
+# Name of the right Ctrl key in a shortcut.
+#key.right_ctrl = "Right Ctrl"
+
+# Name of the left Alt key in a shortcut.
+#key.left_alt = "Left Alt"
+
+# Name of the right Alt key in a shortcut.
+#key.right_alt = "Right Alt"
+
+# Name of the left Windows, Super or Cmd key in a shortcut.
+#key.left_super = "Left Super"
+
+# Name of the right Windows, Super or Cmd key in a shortcut.
+#key.right_super = "Right Super"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.caps_lock = "Caps Lock"
+
+# A key of the numeric keypad in a shortcut: {key} is a digit or one of . / * - +
+#key.keypad = "Keypad {key}"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.num_lock = "Num Lock"
+
+# Name of the extra key beside the left Shift of European keyboards, in a shortcut.
+#key.non_us_backslash = "Key Beside Left Shift"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.print_screen = "Print Screen"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.scroll_lock = "Scroll Lock"
+
+# Name of a key or modifier in a shortcut, as on the keyboard.
+#key.pause = "Pause"
+
+# A button that waits for a key, a mouse button or the wheel, on a page for changing controls.
+#key_binding.capturing = "Press a key or button…"
+
+# The mouse's main button, as a control of a game. May follow a modifier: "Ctrl+Left Click".
+#mouse.primary = "Left Click"
+
+# The button under the mouse's wheel, as a control of a game.
+#mouse.middle = "Middle Click"
+
+# The mouse's other button, as a control of a game.
+#mouse.secondary = "Right Click"
+
+# The mouse's side button that goes back, as a control of a game.
+#mouse.back = "Mouse Back"
+
+# The mouse's side button that goes forward, as a control of a game.
+#mouse.forward = "Mouse Forward"
+
+# The mouse's wheel turned away from the user, as a control of a game.
+#wheel.up = "Wheel Up"
+
+# The mouse's wheel turned towards the user, as a control of a game.
+#wheel.down = "Wheel Down"
+
+# The mouse's wheel tilted to the left, as a control of a game.
+#wheel.left = "Wheel Left"
+
+# The mouse's wheel tilted to the right, as a control of a game.
+#wheel.right = "Wheel Right"
+
+# Linux, read by a screen reader: what kind of text it is, the title of what follows.
+#access.role.heading = "heading"
+
+# Linux and Android, read by a screen reader: what kind of control it is, a text that leads to another place.
+#access.role.link = "link"
+
+# Time field: why the time set is refused; {time} is the first one allowed.
+#time.error.too_early = "Before the earliest time {time}"
+
+# Time field: why the time set is refused; {time} is the last one allowed.
+#time.error.too_late = "After the latest time {time}"
+
+# Time field: why the time set is refused; the allowed times go over midnight, from {earliest} in the evening to {latest} in the morning.
+#time.error.outside = "Not between {earliest} and {latest}"
+
+# Time field: read by a screen reader while the time is refused; {segment} is the part being set, such as "Hours", and {reason} a sentence that says why.
+#time.invalid = "{segment}. {reason}"
+
+# A button for a control that has no key or controller button, on a page for changing controls.
+#binding.none = "Not set"

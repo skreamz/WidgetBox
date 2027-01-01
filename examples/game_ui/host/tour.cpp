@@ -101,6 +101,8 @@ struct Tour::State {
     wb::Size seenPixels{};                    // Android: the window size the tour last logged
     float cameraYaw = 0, cameraFov = 0;  // the camera step's start
     std::size_t hits = 0;                // the fired step's damage numbers
+    wb::Vec3 walkFrom{};                 // the controls step's: where the sprint began,
+    int roundsBefore = 0;                // and the rounds before the right button fired
     SceneSizes sizesBefore{};
     std::uint64_t scenesBefore = 0;  // the terminal step's: the scenes drawn before its new texture
     std::uint64_t resumesBefore = 0;
@@ -114,8 +116,11 @@ struct Tour::State {
     // ---- Input through the platform's queues ----
     void queue(const wb::Event& e) { h.ctx.queueEvent(h.main.id(), e); }
     void pad(wb::GamepadButton b, bool down) { queue(wb::GamepadEvent{b, down, 0}); }
-    void key(wb::Key k, bool down) { queue(wb::KeyEvent{k, down}); }
-    void mouse(wb::PointerAction a, wb::Vec2 p) { queue(wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0}); }
+    // A key of a US keyboard, with its place, as a platform tells it (the controls are bound by place).
+    void key(wb::Key k, bool down) { queue(wb::KeyEvent{.key = k, .down = down, .position = k}); }
+    void mouse(wb::PointerAction a, wb::Vec2 p, int button = 0) {
+        queue(wb::PointerEvent{a, wb::PointerType::Mouse, p, button, 0});
+    }
 
     // Ops: a press is down, a frame, up, then the settle time.
     static Op act(std::function<std::string()> f) { return Op{std::move(f), {}, 0, {}}; }
@@ -620,6 +625,85 @@ struct Tour::State {
             s.ops.push_back(require([&ui, &ctx] {
                 return ui.top() == ScreenId::Hud && ctx.scalePreset().name == wb::presets::desktop().name;
             }, "B on the pause menu did not resume the game"));
+            steps.push_back(std::move(s));
+        }
+        {
+            // The Controls page: sprint moves to the left Shift key and fire to the right mouse
+            // button, which Look around had. Then both work in the hud.
+            Step s{"controls", {}};
+            keyPress(s.ops, wb::Key::Escape);
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Pause; }, "Escape did not pause"));
+            s.ops.push_back(act0([&ui] { ui.openSettings(); }));
+            s.ops.push_back(until([&ui] { return ui.top() == ScreenId::Settings && ui.settingsScreen(); },
+                                  "the settings did not open"));
+            s.ops.push_back(wait(kSettle));
+            s.ops.push_back(act0([&ui] { ui.settingsScreen()->tabs().setCurrent(2); }));
+            s.ops.push_back(wait(kSettle));
+            const auto capture = [this, &ui, &s](Action a) {
+                s.ops.push_back(act0([&ui, a] { ui.settingsScreen()->keyButton(a).focus(); }));
+                s.ops.push_back(wait(kSettle));  // its row scrolls into view
+                s.ops.push_back(act0([this] { pad(wb::GamepadButton::A, true); }));
+                s.ops.push_back(wait(1));
+                s.ops.push_back(act0([this] { pad(wb::GamepadButton::A, false); }));
+                s.ops.push_back(wait(2));
+                s.ops.push_back(require([&ui, a] { return ui.settingsScreen()->keyButton(a).capturing(); },
+                                        std::string("A did not start the capture of ") + actionName(a)));
+            };
+            capture(Action::Sprint);
+            keyPress(s.ops, wb::Key::LeftShift);
+            capture(Action::Fire);
+            const auto rightButton = [this, &ui](wb::PointerAction a) {
+                return act0([this, &ui, a] { mouse(a, centreOf(ui.settingsScreen()->keyButton(Action::Fire)), 2); });
+            };
+            s.ops.push_back(rightButton(wb::PointerAction::Down));
+            s.ops.push_back(wait(1));
+            s.ops.push_back(rightButton(wb::PointerAction::Up));
+            s.ops.push_back(wait(2));
+            s.ops.push_back(require([&ui] {
+                const Controls& c = ui.controls();
+                return c.binding(Action::Sprint) == wb::InputBinding{.input = wb::Key::LeftShift, .physical = true} &&
+                       c.binding(Action::Fire) == wb::InputBinding{.input = wb::MouseButton::Secondary};
+            }, "sprint is not on the left Shift key, or fire not on the right mouse button"));
+            s.ops.push_back(require([&ui] {
+                return !ui.controls().binding(Action::Look) &&
+                       ui.settingsScreen()->controlsNote().text().find("Look around has no key now") != std::string::npos;
+            }, "the screen does not say that Look around lost the right mouse button"));
+            padPress(s.ops, wb::GamepadButton::B);
+            padPress(s.ops, wb::GamepadButton::B);
+            s.ops.push_back(require([&ui] { return ui.top() == ScreenId::Hud && ui.gameInputActive(); },
+                                    "B, B did not resume the game"));
+            s.ops.push_back(act0([this, &world] {
+                walkFrom = world.camera().position;
+                key(wb::Key::LeftShift, true);
+                key(wb::Key::W, true);
+            }));
+            s.ops.push_back(until([this, &ui, &world] {
+                const wb::Vec3 p = world.camera().position;
+                return ui.input().sprint && std::hypot(p.x - walkFrom.x, p.z - walkFrom.z) > 0.5f;
+            }, "the left Shift key and W did not sprint"));
+            s.ops.push_back(act0([this] {
+                key(wb::Key::W, false);
+                key(wb::Key::LeftShift, false);
+            }));
+            s.ops.push_back(wait(2));
+            s.ops.push_back(require([&ui] { return !ui.input().sprint; }, "the sprint did not end with its key"));
+            const auto hudButton = [this](wb::PointerAction a) {
+                return act0([this, a] {
+                    const wb::Size v = h.main.layoutSize();
+                    mouse(a, {v.w * 0.5f, v.h * 0.6f}, 2);
+                });
+            };
+            s.ops.push_back(act0([this, &world] { roundsBefore = world.ammo(); }));
+            s.ops.push_back(hudButton(wb::PointerAction::Down));
+            s.ops.push_back(until([this, &world] { return world.ammo() < roundsBefore; },
+                                  "the right mouse button did not fire"));
+            s.ops.push_back(hudButton(wb::PointerAction::Up));
+            s.ops.push_back(wait(2));
+            log(s.ops, [&ui] {
+                const Controls& c = ui.controls();
+                return "game-tour controls sprint=" + c.binding(Action::Sprint)->save() +
+                       " fire=" + c.binding(Action::Fire)->save();
+            });
             steps.push_back(std::move(s));
         }
         {

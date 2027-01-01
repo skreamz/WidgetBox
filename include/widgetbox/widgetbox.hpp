@@ -35,6 +35,7 @@
 #include "widgetbox/grid_view.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/image.hpp"
+#include "widgetbox/input_binding.hpp"
 #include "widgetbox/input_capture.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/item_selection.hpp"

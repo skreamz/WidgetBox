@@ -95,7 +95,7 @@ TEST_CASE("the chat field stays above the keyboard at 0, 260 and 400") {
     GameFixture f;
     toPhone(f);
     f.toHud();
-    f.driver.key(wb::Key::T);
+    f.key(wb::Key::T);
     f.driver.wait(kTransitions);
     ChatPanel& chat = *f.ui.chat();
     REQUIRE(chat.isOpen());
@@ -117,7 +117,7 @@ TEST_CASE("the chat paints no glyph outside its widget at text scale 1, 1.3 and 
     GameFixture f;
     toPhone(f);
     f.toHud();
-    f.driver.key(wb::Key::T);
+    f.key(wb::Key::T);
     f.driver.wait(kTransitions);
     REQUIRE(f.ui.chat()->isOpen());
     f.ui.chat()->post("Mole", "a rather long line of chat that needs to wrap in a narrow panel on a phone");
@@ -167,7 +167,7 @@ TEST_CASE("the chat field is lifted above a 400 keyboard in a short window and b
     GameFixture f;
     toPhone(f, 500);  // the keyboard's top is at 100, above the field
     f.toHud();
-    f.driver.key(wb::Key::T);
+    f.key(wb::Key::T);
     f.driver.wait(kTransitions);
     ChatPanel& chat = *f.ui.chat();
     REQUIRE(chat.isOpen());

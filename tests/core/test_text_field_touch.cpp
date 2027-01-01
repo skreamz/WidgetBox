@@ -20,6 +20,13 @@
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 
+// Never inlined, so gcc -O3 does not devirtualize speculatively (see tests/core/test_hud.cpp).
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
 // MonoTestFont at the theme's size 14: every code point advances 8.4 and a line is 16.8 high.
 // The field's padding is {8, 6, 8, 6}: a field placed at x 0 has its content box at x 8.
 
@@ -158,7 +165,7 @@ TEST_CASE("a hold on a word selects it and shows handles and the bar") {
     CHECK(f.tf.selectedText() == "beta");
     CHECK(handlesShown(f.win));
     CHECK(openBar(f.win));
-    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste", "Select All"});
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste", "Select All", "More"});
     f.up(midCell(7));
     // The Up after a hold is not a tap: the selection and everything shown stay.
     CHECK(f.tf.selectedText() == "beta");
@@ -195,7 +202,7 @@ TEST_CASE("a hold on whitespace or in an empty field shows paste without a selec
         CHECK(f.tf.caret() == 5);
         CHECK_FALSE(handlesShown(f.win));
         CHECK_FALSE(caretHandleShown(f.win));
-        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All"});
+        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All", "More"});
         f.up(nearStop(5));
         CHECK(openBar(f.win));
     }
@@ -204,7 +211,7 @@ TEST_CASE("a hold on whitespace or in an empty field shows paste without a selec
         f.hold(nearStop(16) + 30);
         CHECK(f.tf.selectedText().empty());
         CHECK(f.tf.caret() == 16);
-        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All"});
+        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "Select All", "More"});
     }
     SUBCASE("empty") {
         Fix f;
@@ -214,7 +221,7 @@ TEST_CASE("a hold on whitespace or in an empty field shows paste without a selec
         CHECK(f.tf.hasFocus());
         CHECK(f.tf.caret() == 0);
         CHECK_FALSE(handlesShown(f.win));
-        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste"});
+        CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "More"});
     }
     SUBCASE("empty with nothing to paste shows nothing") {
         Fix f;
@@ -234,7 +241,7 @@ TEST_CASE("a password field selects all and offers no copy") {
     f.hold(midCell(7));
     CHECK(f.tf.selectedText() == "alpha beta gamma");
     CHECK(handlesShown(f.win));
-    CHECK(labels(f.win) == std::vector<std::string_view>{"Paste"});
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Paste", "More"});
     // A drag after the hold keeps everything selected (the words stay hidden).
     f.move(midCell(2));
     CHECK(f.tf.selectedText() == "alpha beta gamma");
@@ -396,7 +403,7 @@ TEST_CASE("copy and select all from the bar") {
     f.tapItem("Select All");
     CHECK(f.tf.selectedText() == "alpha beta gamma");
     CHECK(handlesShown(f.win));
-    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste"});
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Paste", "More"});
     CHECK(f.changes.empty());
 }
 
@@ -563,6 +570,7 @@ TEST_CASE("more appears when a context menu applies and opens it") {
     auto& menu = f.win.overlay().add<wb::Menu>();
     menu.addAction("Extra", [] {});
     f.canvas.setContextMenu(&menu);
+    f.tf.setEditMenu(false);  // else its own menu opens
     f.ctx.update(0);
     f.hold(midCell(7));
     f.up(midCell(7));
@@ -898,4 +906,45 @@ TEST_CASE("a hold that focuses the field again leaves the next Down a caret drag
     CHECK(f.tf.caret() == 8);
     CHECK(f.tf.selectedText().empty());
     f.touch(A::Up, {nearStop(8), f.y()}, 2);
+}
+
+TEST_CASE("the bar follows a subclass's own edit actions") {
+    struct Mine : wb::TextField {
+        using wb::TextField::TextField;
+        std::vector<wb::EditAction> done;
+        bool pastes = true;
+        WB_TEST_NOINLINE bool canPerformEditAction(wb::EditAction a) const override {
+            return (a != wb::EditAction::Paste || pastes) && wb::TextField::canPerformEditAction(a);
+        }
+        WB_TEST_NOINLINE bool performEditAction(wb::EditAction a) override {
+            done.push_back(a);
+            return wb::TextField::performEditAction(a);
+        }
+    };
+    Fix f;
+    Mine& m = f.canvas.add<Mine>("alpha beta gamma");
+    place(m, {0, 140, 300, 28.8f});
+    f.tf.setVisible(false);
+    f.ctx.update(0);
+    const auto hold = [&] {
+        const wb::Vec2 p{midCell(7), m.bounds().y + 9};
+        f.touch(A::Down, p);
+        f.ctx.update(0.6);
+        f.touch(A::Up, p);
+    };
+    m.pastes = false;
+    hold();
+    REQUIRE(m.selectedText() == "beta");
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Select All", "More"});
+    f.tapItem("Copy");
+    CHECK(f.platform.clipboard == "beta");
+    CHECK(handlesShown(f.win));  // as without an override
+    f.ctx.update(1);
+    hold();
+    f.tapItem("Select All");
+    CHECK(m.selectedText() == "alpha beta gamma");
+    CHECK(handlesShown(f.win));
+    f.tapItem("Cut");
+    CHECK(m.text() == "");
+    CHECK(m.done == std::vector{wb::EditAction::Copy, wb::EditAction::SelectAll, wb::EditAction::Cut});
 }

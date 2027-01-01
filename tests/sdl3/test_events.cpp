@@ -6,6 +6,7 @@
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/widgets.hpp>
 
+#include "platform_access.hpp"
 #include "sdl_support.hpp"
 
 using namespace wb;
@@ -188,7 +189,7 @@ TEST_CASE("keys map by keycode with modifiers, unknown keys are kept") {
   CHECK(kk->key == Key::Enter);
   CHECK(!kk->down);
 
-  auto f5 = sdl3::translateEvent(keyEvent(SDLK_F13, SDL_KMOD_NONE, true, true), lookup);
+  auto f5 = sdl3::translateEvent(keyEvent(SDLK_MEDIA_PLAY, SDL_KMOD_NONE, true, true), lookup);
   const auto* kf = std::get_if<KeyEvent>(&f5->event);
   REQUIRE(kf != nullptr);
   CHECK(kf->key == Key::Unknown);
@@ -608,13 +609,201 @@ TEST_CASE("sdl3: keyFromSdl maps letters, digits, function keys and punctuation"
   CHECK(sdl3::keyFromSdl(SDLK_9) == Key::Num9);
   CHECK(sdl3::keyFromSdl(SDLK_F1) == Key::F1);
   CHECK(sdl3::keyFromSdl(SDLK_F12) == Key::F12);
-  CHECK(sdl3::keyFromSdl(SDLK_F13) == Key::Unknown);
+  CHECK(sdl3::keyFromSdl(SDLK_F13) == Key::F13);
   CHECK(sdl3::keyFromSdl(SDLK_MINUS) == Key::Minus);
   CHECK(sdl3::keyFromSdl(SDLK_GRAVE) == Key::Grave);
   CHECK(sdl3::keyFromSdl(SDLK_INSERT) == Key::Insert);
   CHECK(sdl3::keyFromSdl(SDLK_APPLICATION) == Key::Menu);
   CHECK(sdl3::keyFromSdl(SDLK_A) == Key::A);
   CHECK(sdl3::keyFromSdl(SDLK_AC_BACK) == Key::Back);
+}
+
+TEST_CASE("sdl3: modifier, keypad and extra keys map") {
+  const std::pair<SDL_Keycode, Key> keys[] = {
+      {SDLK_LSHIFT, Key::LeftShift},   {SDLK_RSHIFT, Key::RightShift},
+      {SDLK_LCTRL, Key::LeftCtrl},     {SDLK_RCTRL, Key::RightCtrl},
+      {SDLK_LALT, Key::LeftAlt},       {SDLK_RALT, Key::RightAlt},
+      {SDLK_LGUI, Key::LeftSuper},     {SDLK_RGUI, Key::RightSuper},
+      {SDLK_CAPSLOCK, Key::CapsLock},  {SDLK_KP_0, Key::Keypad0},
+      {SDLK_KP_1, Key::Keypad1},       {SDLK_KP_2, Key::Keypad2},
+      {SDLK_KP_3, Key::Keypad3},       {SDLK_KP_4, Key::Keypad4},
+      {SDLK_KP_5, Key::Keypad5},       {SDLK_KP_6, Key::Keypad6},
+      {SDLK_KP_7, Key::Keypad7},       {SDLK_KP_8, Key::Keypad8},
+      {SDLK_KP_9, Key::Keypad9},       {SDLK_KP_PERIOD, Key::KeypadDecimal},
+      {SDLK_KP_DIVIDE, Key::KeypadDivide},
+      {SDLK_KP_MULTIPLY, Key::KeypadMultiply},
+      {SDLK_KP_MINUS, Key::KeypadSubtract},
+      {SDLK_KP_PLUS, Key::KeypadAdd},  {SDLK_NUMLOCKCLEAR, Key::NumLock},
+      {SDL_SCANCODE_TO_KEYCODE(SDL_SCANCODE_NONUSBACKSLASH), Key::NonUsBackslash},
+      {SDLK_PRINTSCREEN, Key::PrintScreen},
+      {SDLK_SCROLLLOCK, Key::ScrollLock},
+      {SDLK_PAUSE, Key::Pause},        {SDLK_F13, Key::F13},
+      {SDLK_F14, Key::F14},            {SDLK_F15, Key::F15},
+      {SDLK_F16, Key::F16},            {SDLK_F17, Key::F17},
+      {SDLK_F18, Key::F18},            {SDLK_F19, Key::F19},
+      {SDLK_F20, Key::F20},            {SDLK_F21, Key::F21},
+      {SDLK_F22, Key::F22},            {SDLK_F23, Key::F23},
+      {SDLK_F24, Key::F24},
+  };
+  for (const auto& [code, key] : keys) {
+    CAPTURE(code);
+    CHECK(sdl3::keyFromSdl(code) == key);
+  }
+  for (int k = static_cast<int>(Key::LeftShift); k <= static_cast<int>(Key::F24); ++k) {
+    const Key key = static_cast<Key>(k);
+    CAPTURE(k);
+    CHECK(isModifierKey(key) == (key >= Key::LeftShift && key <= Key::RightSuper));
+  }
+  CHECK_FALSE(isModifierKey(Key::Unknown));
+  CHECK_FALSE(isModifierKey(Key::CapsLock));
+}
+
+TEST_CASE("sdl3: a key event tells its place") {
+  SDL_Event e = keyEvent(SDLK_Z, SDL_KMOD_NONE);
+  e.key.scancode = SDL_SCANCODE_W;
+  auto t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  const auto* k = std::get_if<KeyEvent>(&t->event);
+  REQUIRE(k != nullptr);
+  CHECK(k->key == Key::Z);
+  CHECK(k->position == Key::W);
+
+  // An ISO keyboard's extra key under a layout that prints a character without a Key there.
+  e = keyEvent(SDLK_LESS, SDL_KMOD_NONE);
+  e.key.scancode = SDL_SCANCODE_NONUSBACKSLASH;
+  t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  k = std::get_if<KeyEvent>(&t->event);
+  REQUIRE(k != nullptr);
+  CHECK(k->key == Key::NonUsBackslash);
+  CHECK(k->position == Key::NonUsBackslash);
+
+  const std::pair<SDL_Scancode, Key> places[] = {
+      {SDL_SCANCODE_A, Key::A},           {SDL_SCANCODE_Q, Key::Q},
+      {SDL_SCANCODE_1, Key::Num1},        {SDL_SCANCODE_0, Key::Num0},
+      {SDL_SCANCODE_RETURN, Key::Enter},  {SDL_SCANCODE_KP_ENTER, Key::Enter},
+      {SDL_SCANCODE_LSHIFT, Key::LeftShift},
+      {SDL_SCANCODE_RGUI, Key::RightSuper},
+      {SDL_SCANCODE_KP_0, Key::Keypad0},  {SDL_SCANCODE_KP_9, Key::Keypad9},
+      {SDL_SCANCODE_NONUSHASH, Key::Backslash},
+      {SDL_SCANCODE_F1, Key::F1},         {SDL_SCANCODE_F24, Key::F24},
+      {SDL_SCANCODE_APPLICATION, Key::Menu},
+      {SDL_SCANCODE_AC_BACK, Key::Back},  {SDL_SCANCODE_MEDIA_PLAY, Key::Unknown},
+      {SDL_SCANCODE_UNKNOWN, Key::Unknown},
+  };
+  for (const auto& [code, key] : places) {
+    CAPTURE(static_cast<int>(code));
+    CHECK(sdl3::positionFromSdl(code) == key);
+  }
+}
+
+TEST_CASE("sdl3: a modifier key without a modifier's keycode is named by its place") {
+  // AltGr layouts report the right Alt key as SDLK_MODE, some layouts the Super keys as Meta.
+  const std::pair<std::pair<SDL_Keycode, SDL_Scancode>, Key> keys[] = {
+      {{SDLK_MODE, SDL_SCANCODE_RALT}, Key::RightAlt},
+      {{SDLK_LMETA, SDL_SCANCODE_LGUI}, Key::LeftSuper},
+      {{SDLK_RMETA, SDL_SCANCODE_RGUI}, Key::RightSuper},
+  };
+  for (const auto& [in, key] : keys) {
+    CAPTURE(in.first);
+    SDL_Event e = keyEvent(in.first, SDL_KMOD_MODE);
+    e.key.scancode = in.second;
+    const auto t = sdl3::translateEvent(e, lookup);
+    REQUIRE(t.has_value());
+    const auto* k = std::get_if<KeyEvent>(&t->event);
+    REQUIRE(k != nullptr);
+    CHECK(k->key == key);
+    CHECK(k->position == key);
+    CHECK_FALSE(k->mods.alt);  // AltGr types text
+  }
+  // A key that is no modifier stays without a name.
+  SDL_Event e = keyEvent(SDLK_MODE, SDL_KMOD_NONE);
+  e.key.scancode = SDL_SCANCODE_CAPSLOCK;
+  const auto t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  CHECK(std::get<KeyEvent>(t->event).key == Key::Unknown);
+}
+
+TEST_CASE("sdl3: keyAt asks the layout what is printed at a place") {
+  // A French keyboard: Z where US has W, and an e with an acute accent where US has 2.
+  const auto french = [](SDL_Scancode s) -> SDL_Keycode {
+    if (s == SDL_SCANCODE_W) return SDLK_Z;
+    if (s == SDL_SCANCODE_2) return 0xE9;
+    return SDLK_UNKNOWN;
+  };
+  CHECK(sdl3::detail::keyAt(Key::W, french) == Key::Z);
+  CHECK(sdl3::detail::keyAt(Key::Num2, french) == Key::Num2);  // no Key: the place itself
+  CHECK(sdl3::detail::keyAt(Key::Unknown, french) == Key::Unknown);
+}
+
+TEST_CASE("sdl3: keyLabel gives the text printed at a place") {
+  const auto french = [](SDL_Scancode s) -> SDL_Keycode {
+    switch (s) {
+      case SDL_SCANCODE_W: return SDLK_Z;
+      case SDL_SCANCODE_2: return 0xE9;            // e with an acute accent
+      case SDL_SCANCODE_0: return 0xE0;            // a with a grave accent
+      case SDL_SCANCODE_9: return 0xE7;            // c with a cedilla
+      case SDL_SCANCODE_APOSTROPHE: return 0xF9;   // u with a grave accent
+      case SDL_SCANCODE_BACKSLASH: return SDLK_ASTERISK;
+      case SDL_SCANCODE_SPACE: return SDLK_SPACE;
+      case SDL_SCANCODE_KP_5: return SDLK_KP_5;
+      default: return SDL_SCANCODE_TO_KEYCODE(s);
+    }
+  };
+  using sdl3::detail::keyLabel;
+  CHECK(keyLabel(Key::W, french) == "Z");
+  CHECK(keyLabel(Key::Num2, french) == "\u00C9");
+  CHECK(keyLabel(Key::Num0, french) == "\u00C0");
+  CHECK(keyLabel(Key::Num9, french) == "\u00C7");
+  CHECK(keyLabel(Key::Apostrophe, french) == "\u00D9");
+  CHECK(keyLabel(Key::Backslash, french) == "*");
+  for (const Key named : {Key::Unknown, Key::Space, Key::Keypad5, Key::F1, Key::LeftShift, Key::Enter})
+    CHECK(keyLabel(named, french).empty());
+
+  const auto german = [](SDL_Scancode s) -> SDL_Keycode {
+    switch (s) {
+      case SDL_SCANCODE_Y: return SDLK_Z;
+      case SDL_SCANCODE_SEMICOLON: return 0xF6;    // o with two dots
+      case SDL_SCANCODE_APOSTROPHE: return 0xE4;   // a with two dots
+      case SDL_SCANCODE_LEFTBRACKET: return 0xFC;  // u with two dots
+      case SDL_SCANCODE_MINUS: return 0xDF;        // sharp s, shown as it is
+      case SDL_SCANCODE_RETURN: return SDLK_RETURN;
+      case SDL_SCANCODE_DELETE: return SDLK_DELETE;
+      default: return SDLK_UNKNOWN;
+    }
+  };
+  CHECK(keyLabel(Key::Y, german) == "Z");
+  CHECK(keyLabel(Key::Semicolon, german) == "\u00D6");
+  CHECK(keyLabel(Key::Apostrophe, german) == "\u00C4");
+  CHECK(keyLabel(Key::LeftBracket, german) == "\u00DC");
+  CHECK(keyLabel(Key::Minus, german) == "\u00DF");
+  for (const Key none : {Key::Enter, Key::Delete, Key::Q}) CHECK(keyLabel(none, german).empty());
+}
+
+TEST_CASE("sdl3: the letters of a keyboard in upper case") {
+  const std::pair<char32_t, char32_t> letters[] = {
+      {U'a', U'A'}, {U'z', U'Z'}, {U'1', U'1'}, {0xB5, 0xB5}, {0xF7, 0xF7}, {0xFE, 0xDE}, {0xFF, 0x178},
+      {0x105, 0x104}, {0x131, 0x131}, {0x142, 0x141}, {0x148, 0x147}, {0x149, 0x149}, {0x159, 0x158}, {0x17C, 0x17B},
+      {0x1A1, 0x1A0}, {0x1B0, 0x1AF}, {0x219, 0x218}, {0x259, 0x18F}, {0x3AC, 0x386}, {0x3B1, 0x391}, {0x3C2, 0x3C2},
+      {0x3C9, 0x3A9}, {0x3CC, 0x38C}, {0x3CE, 0x38F}, {0x430, 0x410}, {0x44F, 0x42F}, {0x451, 0x401}, {0x491, 0x490},
+      {0x4CF, 0x4C0}, {0x4D9, 0x4D8}, {0x561, 0x531}, {0x5D0, 0x5D0}, {0x627, 0x627}, {0x1EA1, 0x1EA0}};
+  for (const auto& [lower, upper] : letters) {
+    CAPTURE(static_cast<unsigned>(lower));
+    CHECK(sdl3::detail::upperLetter(lower) == upper);
+    CHECK(sdl3::detail::upperLetter(upper) == upper);
+  }
+}
+
+TEST_CASE("sdl3: keyAt names the key at a place") {
+  // The default layout (no SDL window or keyboard here) is US: every place with a Key answers it.
+  sdl3::Platform p;
+  for (int k = static_cast<int>(Key::Unknown); k <= static_cast<int>(Key::F24); ++k) {
+    CAPTURE(k);
+    CHECK(p.keyAt(static_cast<Key>(k)) == static_cast<Key>(k));
+  }
+  CHECK(p.keyLabel(Key::W) == "W");
+  CHECK(p.keyLabel(Key::Slash) == "/");
+  CHECK(p.keyLabel(Key::Enter).empty());
 }
 
 TEST_CASE("mouse button clicks and modifiers are translated") {

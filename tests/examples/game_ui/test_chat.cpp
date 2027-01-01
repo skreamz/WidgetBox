@@ -40,7 +40,7 @@ TEST_CASE("enter sends and closes") {
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
     const std::size_t lines = chat.lineCount();
-    f.driver.key(Key::T);
+    f.key(Key::T);
     f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     CHECK(chat.field().hasFocus());
@@ -63,7 +63,7 @@ TEST_CASE("the chat field stops at 120 characters, asks for Send and closes the 
     GameFixture f;
     f.toHud();
     ChatPanel& chat = *f.ui.chat();
-    f.driver.key(Key::T);
+    f.key(Key::T);
     f.driver.wait(kTransitions);
     REQUIRE(chat.isOpen());
     wb::TextField& field = chat.field();

@@ -14,6 +14,7 @@
 #include "mirror.hpp"
 #include "number_text.hpp"
 #include "own_text.hpp"
+#include "popup_focus.hpp"
 #include "skin_paint.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -952,6 +953,11 @@ void ColorPicker::discardEntries() {
 
 void ColorPicker::afterLayout() {
     if (detail::textOutdated(textsFrom_, *this)) refreshTexts();  // built before it was in a window
+    // With the focus in the field's menu, the entry goes on.
+    if (hexCommitOwed_) {
+        if (!hexWait_) hexWait_ = std::make_unique<detail::PopupWait>();
+        if (hexWait_->waits(*hex_, [this] { requestAfterLayout(); })) return;
+    }
     if (std::exchange(hexCommitOwed_, false) && !hex_->hasFocus()) commitHex();
 }
 

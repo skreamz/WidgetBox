@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.28)
+# A program that makes no TextEdit has none of the editor's code in it. Inputs: NM, FILE.
+execute_process(COMMAND "${NM}" "${FILE}" OUTPUT_VARIABLE _syms RESULT_VARIABLE _rc ERROR_VARIABLE _err)
+if(NOT _rc EQUAL 0)
+  message(FATAL_ERROR "nm failed (${_rc}): ${_err}")
+endif()
+if(NOT _syms MATCHES "_ZN2wb[0-9]+ScrollArea")
+  message("no library symbols in ${FILE} (stripped?): nothing to check")
+  return()
+endif()
+if(_syms MATCHES "_ZN2wb8TextEditC[12]E")
+  message(FATAL_ERROR "${FILE} links wb::TextEdit: some general code names the class")
+endif()

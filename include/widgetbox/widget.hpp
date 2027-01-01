@@ -258,6 +258,11 @@ struct FocusGroup {
     bool remember = true;
 };
 
+/// What an app's Edit menu asks of the text with the caret (Window::performEdit). A later 1.x release may
+/// add values at the end: a switch over them needs a default, and a widget returns false for the ones
+/// it does not know.
+enum class EditAction { Undo, Redo, Cut, Copy, Paste, SelectAll };
+
 /// Which sides of a widget's background bleed out to the window's edge. See
 /// Widget::backgroundRect().
 struct SafeAreaBleed {
@@ -466,6 +471,14 @@ public:
     /// Whether an exit animation (remove() or setVisible(false)) is playing.
     bool exiting() const;
     /// enabled() is effective: false if any ancestor is disabled.
+    /// A disabled widget takes no input, and neither do the widgets around and under it where it
+    /// lies: a press, a tap or a hold there does nothing. Only scrolling goes on: a touch drag that
+    /// starts on it, and the wheel over it, scroll the nearest enabled ScrollArea around it that can
+    /// scroll that way, as from an enabled widget (but a drag in a TextEdit's find bar does not scroll
+    /// the text under it; the wheel does). A finger or pen that went down on it is dead until it
+    /// lifts, also where it slides off it or the widget is enabled meanwhile: no widget gets its Moves
+    /// or its Up, but the ScrollArea that pans.
+    /// A mouse or pen over it shows its tooltip (setTooltip).
     ///@{
     void setEnabled(bool e);
     bool enabled() const;
@@ -515,7 +528,8 @@ public:
     ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
-    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A tooltip
+    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). Disabled
+    /// widgets show theirs too, which can say why they are disabled. A tooltip
     /// shown for this widget's own tooltip (hover, keyboard or gamepad focus, or
     /// Window::showTooltip(anchor) with no given text) follows a change in place: a new non-empty
     /// text, rich text or content factory rebuilds it (Window::refreshTooltip: the same cause,
@@ -563,8 +577,9 @@ public:
     bool hasTooltipContent() const;
     /// A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
     /// On every mouse or pen hover change, and on every Move over the same hovered widget, the
-    /// window asks the hovered widget and then its ancestors, innermost first, with the pointer's
-    /// window point: the first answer wins, and an answer with an empty text means "no tooltip
+    /// window asks the hovered widget (a disabled one counts here; it is asked again when it is
+    /// enabled or disabled) and then its ancestors, innermost first, with the pointer's window
+    /// point: the first answer wins, and an answer with an empty text means "no tooltip
     /// here" (the walk ends). With no answer, the tooltip() chain applies, anchored at the hovered
     /// widget, as above. An answer that differs from the pending or shown one (text or anchor)
     /// hides the tooltip and restarts the Window::kTooltipDelay timer; the same answer changes
@@ -606,6 +621,19 @@ public:
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
     ///@}
+    /// Makes this widget a heading for screen readers, which can jump from one to the next: its role
+    /// is AccessRole::Heading and AccessInfo::level is `level`, 1 (the page's title) to 9, clamped.
+    /// 0 or less clears both, and the widget's own role and level return. Android and iOS have no
+    /// levels and get a plain heading. A role set with setAccessibleRole wins over it, whichever was
+    /// set first; the level then counts only if that role is Heading too. (Heading set by
+    /// setAccessibleRole alone has no level, and Windows tells a heading only by its level.)
+    /// Meant for a Label. Only the role and the level change: a Button keeps its name and actions
+    /// but is no longer called a button. A hidden widget keeps the setting and has no node until it
+    /// shows. A row of a list, tree or table is no widget, so it cannot be one, but a widget its
+    /// delegate shows in the row can; the view uses that one again for other rows, so set or clear
+    /// it each time the delegate binds. Calls notifyAccessibilityChanged on a change; the same level
+    /// is a no-op. Runs no user code.
+    void setAccessibleHeading(int level);
     /// Names this widget after `label`, usually the Label beside it: its accessible name is then
     /// the label's (setAccessibleName, label() or text, whichever the label is read by), read at
     /// each description, so it follows a changed or translated text. It wins over the widget's own
@@ -627,7 +655,8 @@ public:
     /// the border of the text fields, Button, Dropdown, ColorButton and TextEdit, and a Checkbox's
     /// or Radio's indicator, in the danger colour) and its accessibility description is the
     /// reason (in place of the tooltip or the description describeAccessibility gives; an
-    /// accessible description the app set with setAccessibleDescription still wins). Nothing
+    /// accessible description the app set with setAccessibleDescription still wins; a TimeField
+    /// names its current segment before the reason). Nothing
     /// clears it but this call: the owner of the check (DateField, a dialog, a PropertyGrid)
     /// clears it when the value is fixed. Input is not refused. Runs no user code; the same
     /// reason again is a no-op.
@@ -646,7 +675,7 @@ public:
     /// labels (setLabeledBy) are described again too. Runs no user code.
     void notifyAccessibilityChanged();
     /// Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
-    /// role) and the label (setLabeledBy: the name, and out.labeledBy). Strings in `out` keep their
+    /// role, heading) and the label (setLabeledBy: the name, and out.labeledBy). Strings in `out` keep their
     /// capacity; out.value is kept as it is when out.valueRevision is the nonzero
     /// accessibilityValueStamp(). Runs no user code beyond the virtuals.
     void describeAccessibilityInto(AccessInfo& out) const;
@@ -1488,6 +1517,31 @@ protected:
     /// the pressed row, TextEdit puts its caret). User code may run. Default: nothing.
     virtual void touchContextPress(Vec2 /*point*/) {}
 
+    /// The app's Edit menu, for a custom text widget (or a canvas with an undo of its own).
+    /// Window::performEdit and Window::canPerformEdit ask the focused widget, then its ancestors, and the
+    /// first whose canPerformEditAction is true gets the action. Override both; the defaults return false.
+    ///
+    /// canPerformEditAction: whether `a` would do something now (Copy: there is a selection, Undo: there
+    /// is a step to undo). It may be asked for every action in every frame, so it must be cheap, change
+    /// nothing and run no user code. For Paste ask PlatformBackend::hasClipboardText(), which does not
+    /// read the clipboard.
+    ///
+    /// performEditAction: does what the action's key does in the widget, and returns whether it did
+    /// anything. It is called only after canPerformEditAction was true. It runs inside a dispatch scope:
+    /// its handlers may remove the widget or destroy the window, and both stay alive until it returns.
+    /// The widget may be without the focus (an app asks while a menu is open).
+    ///
+    /// A text widget that can't do the action now keeps it from its ancestors: with nothing to undo in a
+    /// field, Undo does nothing, rather than undoing something else around it. The window takes a widget
+    /// for a text widget when acceptsTextInput() is true or role() is Role::TextField or Role::TextEdit, so
+    /// give a read-only text widget one of these roles. A subclass of TextField or TextEdit that overrides
+    /// these calls the base version for what it doesn't do itself. Its edit menu's items and its touch edit
+    /// bar follow them, its keys don't.
+    ///@{
+    virtual bool performEditAction(EditAction /*a*/) { return false; }
+    virtual bool canPerformEditAction(EditAction /*a*/) const { return false; }
+    ///@}
+
     /// Accessibility, for custom widgets (accessibility.hpp; the tree and its bridge run these
     /// only while a screen reader is active). describeAccessibility fills `out`, which arrives
     /// reset; the default: role defaultAccessRole(role()), name label(), description tooltip(),
@@ -1608,6 +1662,15 @@ private:
     friend struct detail::FocusNav;      // links itself into rememberedBy_
     friend class detail::AccessTreeBuilder;  // describes widgets and their parts, runs actions
     friend class detail::SourceWalk;         // themeSource() and directionSource()
+    /// @endcond
+
+    /// @cond WB_INTERNAL
+    // The description while there is an invalid reason, in place of the widget's own (in `out`): a
+    // TimeField names its current segment too.
+    virtual void internalDescribeInvalid(std::string& out, const std::string& reason) const { out = reason; }
+    // The description while there is one of the app's (setAccessibleDescription), in the same way: a
+    // button that shows a binding says that too.
+    virtual void internalDescribeApp(std::string& out, const std::string& app) const { out = app; }
     /// @endcond
 
     static void paintTree(Widget& w, Painter& p, Rect clip);
@@ -1833,7 +1896,7 @@ private:
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
     /// The gesture recognisers (allocated on first use; gesture.cpp).
     std::unique_ptr<detail::GestureList, detail::GestureListDeleter> gestures_;
-    /// The accessible name, description and role overrides and the label link (allocated on first
+    /// The accessible name, description, role and heading overrides and the label link (allocated on first
     /// use; accessibility.cpp).
     std::unique_ptr<detail::AccessOverrides, detail::AccessOverridesDeleter> accessOverrides_;
     /// This widget's description may have changed with no repaint in its Context: the windows of

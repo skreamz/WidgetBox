@@ -36,6 +36,7 @@ namespace detail {
 class ColorControl;
 class ColorArea;
 class ColorStrip;
+class PopupWait;
 class ColorPopup;
 class ColorPreview;
 class OwnTextList;
@@ -278,6 +279,7 @@ private:
     State gestureStart_{};
     std::string hexShown_;          ///< what the picker last put in the hex field
     bool hexCommitOwed_ = false;    ///< a blur's commit, from afterLayout()
+    std::unique_ptr<detail::PopupWait> hexWait_;  ///< while a popup at the hex field has the focus
 
     Column* root_ = nullptr;
     detail::ColorArea* area_ = nullptr;

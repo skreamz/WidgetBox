@@ -67,36 +67,36 @@ GameUi::GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameU
 
 GameUi::~GameUi() {
     backKey_.disconnect();
+    hudConns_.clear();
     pushedConn_.disconnect();
     poppedConn_.disconnect();
     if (page_) page_->remove(wb::Transition::Immediate);
     for (wb::Command* c : commands_) ctx_.commands().remove(c->id());
 }
 
-// The actions' commands, with their default key and pad button. Until a HUD exists they keep
-// the application scope, where the updater keeps them disabled.
+// The actions' commands, with their default pad button. Their keys are in controls_; only Pause has
+// a shortcut, Escape, for when the HUD doesn't take the keys. Until a HUD exists they keep the
+// application scope, where the updater keeps them disabled.
 void GameUi::addCommands() {
     struct Spec {
         Action action;
         const char* id;
-        const char* label;
-        std::optional<wb::Shortcut> key;
         wb::GamepadButton button;
     };
     const Spec specs[] = {
-        {Action::Fire, "game.fire", "Fire", std::nullopt, wb::GamepadButton::RightTrigger},
-        {Action::Use, "game.use", "Use", wb::Shortcut{wb::Key::E}, wb::GamepadButton::X},
-        {Action::Chat, "game.chat", "Chat", wb::Shortcut{wb::Key::T}, wb::GamepadButton::Y},
-        {Action::Inventory, "game.inventory", "Inventory", wb::Shortcut{wb::Key::I}, wb::GamepadButton::Back},
-        {Action::Pause, "game.pause", "Pause", wb::Shortcut{wb::Key::Escape}, wb::GamepadButton::Start},
+        {Action::Fire, "game.fire", wb::GamepadButton::RightTrigger},
+        {Action::Use, "game.use", wb::GamepadButton::X},
+        {Action::Chat, "game.chat", wb::GamepadButton::Y},
+        {Action::Inventory, "game.inventory", wb::GamepadButton::Back},
+        {Action::Pause, "game.pause", wb::GamepadButton::Start},
     };
     for (const Spec& spec : specs) {
-        wb::Command& c = ctx_.commands().add(spec.id, spec.label, spec.key);
+        wb::Command& c = ctx_.commands().add(spec.id, actionName(spec.action));
         c.setGamepadButton(spec.button);
         c.setUpdater([this, a = spec.action](wb::Command& self) { self.setEnabled(actionApplies(a)); });
         commands_[static_cast<std::size_t>(spec.action)] = &c;
     }
-    command(Action::Pause).onTriggered([this] { openPause(); });
+    command(Action::Pause).setShortcut(wb::Shortcut{wb::Key::Escape}).onTriggered([this] { openPause(); });
     command(Action::Inventory).onTriggered([this] { openInventory(); });
     command(Action::Chat).onTriggered([this] {
         hud_->releaseInput();
@@ -116,6 +116,7 @@ bool GameUi::actionApplies(Action a) const {
         case Action::Fire:
         case Action::Chat: return gameInputActive();
         case Action::Use: return gameInputActive() && hud_->nearTerminal();
+        default: return false;  // no command
     }
     return false;
 }
@@ -163,15 +164,24 @@ void GameUi::onPushed(wb::Widget& screen) {
 
 // The commands move to the HUD's scope: they fire while it is the modal with nothing focused, or
 // while the focus is inside it (the chat's field). The touch Fire button runs the fire command,
-// and the prompt bar shows the commands, so a rebound button shows there at once.
+// and the prompt bar shows each action's pad button or key, so a rebound one shows there at once.
 void GameUi::bindHud(HudScreen& screen) {
     screen.setInputGate([this] { return gameInputActive(); });
+    screen.setControls(controls_, [this](Action a) { return runAction(a); });
     const wb::ShortcutScope scope = wb::ShortcutScope::of(screen);
     for (wb::Command* c : commands_) c->setScope(scope);
     backKey_ = ctx_.commands().bindKey(wb::Shortcut{wb::Key::Back}, scope, [this] { return runAction(Action::Pause); });
     screen.fireButton().pressed.connect([this] { runAction(Action::Fire); });
-    for (Action a : {Action::Pause, Action::Inventory, Action::Chat, Action::Use})
-        screen.prompts().add<wb::ButtonPrompt>(command(a));
+    for (Action a : {Action::Pause, Action::Inventory, Action::Chat, Action::Use}) {
+        wb::Command& c = command(a);
+        auto& prompt = screen.prompts().add<wb::ButtonPrompt>(wb::GamepadButton::A, c.plainLabel());
+        const auto show = [this, a, &c, &prompt] { prompt.setButton(c.gamepadButton()).setBinding(controls_.binding(a)); };
+        show();
+        hudConns_.emplace_back(c.changed.connect(show));
+        hudConns_.emplace_back(controls_.changed.connect(show));
+    }
+    // A key that is another action's now would never let go of the one it holds.
+    hudConns_.emplace_back(controls_.changed.connect([&screen] { screen.releaseInput(); }));
 }
 
 void GameUi::syncModal() {
@@ -200,6 +210,7 @@ void GameUi::onPopped(wb::Widget& screen) {
     if (gone == static_cast<wb::Widget*>(loading_)) loading_ = nullptr;
     if (gone == static_cast<wb::Widget*>(hud_)) {
         backKey_.disconnect();
+        hudConns_.clear();
         if (window_.modal() == hud_) window_.popModal(*hud_);
         hud_ = nullptr;
     }
@@ -355,7 +366,7 @@ void GameUi::openLobby() {
 
 void GameUi::openSettings() {
     if (top() != ScreenId::MainMenu && top() != ScreenId::Pause) return;
-    stack_->push<SettingsScreen>(ctx_, window_, uiSettings_, std::span<wb::Command* const>(commands_));
+    stack_->push<SettingsScreen>(ctx_, window_, uiSettings_, std::span<wb::Command* const>(commands_), controls_);
 }
 
 void GameUi::openPause() {

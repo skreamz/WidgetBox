@@ -475,13 +475,13 @@ void TouchSelection::fillBar() {
     const bool sel = host_.hasSelection();
     const bool edit = host_.editable();
     const bool secret = host_.password();
-    if (edit && sel && !secret) items[n++] = EditBar::Item::Cut;
-    if (sel && !secret) items[n++] = EditBar::Item::Copy;
+    if (edit && sel && !secret && host_.canRun(EditAction::Cut)) items[n++] = EditBar::Item::Cut;
+    if (sel && !secret && host_.canRun(EditAction::Copy)) items[n++] = EditBar::Item::Copy;
     if (edit) {
         PlatformBackend* pl = host_.hostWidget().context() ? host_.hostWidget().context()->platform() : nullptr;
-        if (pl && pl->hasClipboardText()) items[n++] = EditBar::Item::Paste;
+        if (pl && pl->hasClipboardText() && host_.canRun(EditAction::Paste)) items[n++] = EditBar::Item::Paste;
     }
-    if (!host_.selectionIsAll()) items[n++] = EditBar::Item::SelectAll;
+    if (!host_.selectionIsAll() && host_.canRun(EditAction::SelectAll)) items[n++] = EditBar::Item::SelectAll;
     if (host_.moreApplies()) items[n++] = EditBar::Item::More;
     bar_->setItems({items.data(), n});
 }
@@ -796,7 +796,7 @@ void TouchSelection::barItemTapped(EditBar::Item item) {
     if (item == EditBar::Item::Cut) a = EditAction::Cut;
     else if (item == EditBar::Item::Paste) a = EditAction::Paste;
     else if (item == EditBar::Item::SelectAll) a = EditAction::SelectAll;
-    host_.runAction(a);
+    if (host_.canRun(a)) host_.runAction(a);
     // Removed (removal pending) or taken out of every window by a handler: nothing more shows.
     // A move to another window is not seen here: the host's windowChanged hides the selection.
     if (!w.window() || bar.removalPending(w)) {
@@ -811,6 +811,8 @@ void TouchSelection::barItemTapped(EditBar::Item item) {
         showCaretHandle();
         break;
     case EditAction::SelectAll: showSelection(); break;
+    case EditAction::Undo:
+    case EditAction::Redo: break;  // not on the bar
     }
 }
 

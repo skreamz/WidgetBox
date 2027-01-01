@@ -18,7 +18,7 @@
 
 namespace wb::detail {
 
-enum class EditAction : std::uint8_t { Cut, Copy, Paste, SelectAll };
+using wb::EditAction;  // the edit bar runs Cut, Copy, Paste and SelectAll
 
 // The context menu a text widget's edit bar reaches through More, resolved as the touch hold
 // resolves it (D2: contextMenuFor from `target` up, within the modal region).
@@ -51,7 +51,8 @@ struct TouchSelectionHost {
     virtual bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) = 0;
     // Scrolls toward windowPoint when it is near or past the text box's edge.
     virtual void autoScrollToward(Vec2 windowPoint) = 0;
-    virtual void runAction(EditAction a) = 0;  // as input: signals follow
+    virtual bool canRun(EditAction) const { return true; }  // the widget's canPerformEditAction
+    virtual void runAction(EditAction a) = 0;  // its performEditAction, as input: signals follow
     virtual bool openMoreMenu(Vec2 windowPoint) = 0;  // false: no context menu applies
     virtual bool moreApplies() = 0;
     // A handle drag ended: by its Up or Cancel, by the handle losing its finger (hidden, a modal,

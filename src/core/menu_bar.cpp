@@ -354,7 +354,7 @@ void MenuBar::leaveKeyboard() {
     if (!win || !ctx) return;
     Context::DispatchGuard guard(*ctx);  // s stays alive through the handlers below
     forgetSavedFocus();
-    if (s) s->focus();
+    if (s && s->window() == win) win->returnFocusTo(*s);
     // Nothing was focused before (or that widget can no longer take focus): nothing is now.
     if (focusedTitle()) win->clearFocus();
 }

@@ -72,8 +72,9 @@ void GameWorld::update(float dt, const PlayerInput& in) {
     if (in.move.x != 0 || in.move.y != 0) {
         const float s = std::sin(camera_.yaw), c = std::cos(camera_.yaw);
         const wb::Vec3 fwd{s, 0, -c}, right{c, 0, s};
-        camera_.position.x += (fwd.x * in.move.y + right.x * in.move.x) * kMoveSpeed * dt;
-        camera_.position.z += (fwd.z * in.move.y + right.z * in.move.x) * kMoveSpeed * dt;
+        const float step = kMoveSpeed * (in.sprint ? kSprintFactor : 1.f) * dt;
+        camera_.position.x += (fwd.x * in.move.y + right.x * in.move.x) * step;
+        camera_.position.z += (fwd.z * in.move.y + right.z * in.move.x) * step;
         camera_.position.x = std::clamp(camera_.position.x, -kGroundHalf + 1, kGroundHalf - 1);
         camera_.position.z = std::clamp(camera_.position.z, -kGroundHalf + 1, kGroundHalf - 1);
     }

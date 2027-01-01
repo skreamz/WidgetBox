@@ -369,7 +369,7 @@ void GpuCore::recordEffects(SDL_GPUCommandBuffer* cmd, const Pass& p, FrameEffec
           continue;
         }
         // The scene image, 1:1 in window pixels, under everything WidgetBox drew.
-        if (p.scene) drawScene(rp, cmd, p, layerPipelines_->ui, t, OutputMode::Encoded);
+        if (p.scene) drawScene(rp, cmd, p, layerPipelines_->ui, t, OutputMode::Encoded, 1.f);
         wb::detail::captureCommands(list, fe.compositeCmd[i], fe.capture);
         PassContext cap = ctx;
         cap.capture = true;

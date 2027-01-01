@@ -156,7 +156,7 @@ TEST_CASE("each setting is named by the label beside it") {
         auto* label = dynamic_cast<wb::Label*>(control.labeledBy());
         REQUIRE(label);
         CHECK(label->tag() == "setting-label");
-        CHECK(label->parent() == control.parent());
+        CHECK(label->parent()->isAncestorOf(control));
         CHECK(label->text() == name);
         CHECK(f.driver.find(name, role).widget() == &control);
     };

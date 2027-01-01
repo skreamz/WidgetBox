@@ -21,8 +21,16 @@ struct PlacedGlyph {
     float dy;
 };
 
+// One line: its width, and the index after its last glyph.
+struct LinePx {
+    float width;
+    std::size_t glyphEnd;
+    bool rtl;  // its paragraph reads right to left
+};
+
 struct TextLayoutPx {
     std::vector<PlacedGlyph> glyphs;
+    std::vector<LinePx> lines;  // lineCount of them
     float width = 0;
     int lineCount = 0;
     bool elided = false;

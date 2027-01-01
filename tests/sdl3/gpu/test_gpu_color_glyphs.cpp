@@ -1,6 +1,6 @@
 // Colour glyphs on the SDL3 renderer: text with a picture is the plain image of the same pixels, on an
-// encoded target, on one that blends in linear light, and on one of 10 bits a channel. (The renderer
-// has no HDR output, see OutputMode in gpu_core.cpp. The Vulkan twin has it.)
+// encoded target, on one that blends in linear light, on one of 10 bits a channel and on a float one.
+// The Vulkan twin is tests/vulkan/gpu/test_vk_color_glyphs.cpp.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -38,6 +38,19 @@ TEST_CASE("a colour glyph looks as the plain image of it") {
       const auto p = f.px(text, HandScene::kPixelX, HandScene::kPixelY);
       for (std::size_t c = 0; c < 3; ++c) CHECK(std::abs(p[c] - s.expected(c)) <= 1);
     }
+  }
+  CHECK(f.gpuWarnings == 0);
+}
+
+TEST_CASE("a colour glyph looks as the plain image of it on a float target") {
+  GpuFixture f;
+  constexpr int kSize = HandScene::kSize;
+  for (const std::uint8_t alpha : {std::uint8_t{255}, std::uint8_t{128}}) {
+    CAPTURE(alpha);
+    const HandScene s(f.renderer.get(), alpha);
+    constexpr auto kFloat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    CHECK(f.renderScaled(s.text, kFloat, 2.5f, {0, 0, 0, 1}, kSize, kSize) ==
+          f.renderScaled(s.image, kFloat, 2.5f, {0, 0, 0, 1}, kSize, kSize));
   }
   CHECK(f.gpuWarnings == 0);
 }

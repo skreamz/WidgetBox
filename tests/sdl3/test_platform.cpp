@@ -1456,6 +1456,84 @@ struct StickySdl {
 };
 }  // namespace
 
+namespace {
+// A window with a running capture, and events for it as SDL sends them.
+struct CaptureSdl {
+  Context ctx;
+  sdl3::Platform p;
+  SDL_WindowID id = 0;
+  std::vector<CapturedInput> got;
+  explicit CaptureSdl(bool combinations) {
+    ctx.setPlatform(&p);
+    Window& win = ctx.createWindow({.title = "C", .size{200, 100}, .detached = true});
+    ctx.update(0);
+    id = SDL_GetWindowID(p.sdlWindow(win.id()));
+    ctx.captureNextInput({.keys = true, .modifierKeys = true, .combinations = combinations},
+                         [this](const CapturedInput& r) { got.push_back(r); });
+  }
+  void alt(bool down) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.windowID = id;
+    e.key.scancode = SDL_SCANCODE_LALT;
+    e.key.key = SDLK_LALT;
+    e.key.mod = down ? SDL_KMOD_LALT : SDL_KMOD_NONE;
+    e.key.down = down;
+    p.processEvent(ctx, e);
+  }
+  void focus(bool gained) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = gained ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST;
+    e.window.windowID = id;
+    p.processEvent(ctx, e);
+  }
+};
+}  // namespace
+
+TEST_CASE("Alt let go by a lost focus is not captured") {
+  sdl3::test::SdlVideo v;
+  CaptureSdl f(true);
+  f.alt(true);
+  f.ctx.update(0);
+  // SDL's order: the releases it makes up (SDL_ResetKeyboard), then the event.
+  f.alt(false);
+  f.focus(false);
+  f.ctx.update(0);
+  CHECK(f.got.empty());
+  CHECK(f.ctx.capturingInput());
+  f.alt(true);
+  f.alt(false);
+  f.ctx.update(0);
+  REQUIRE(f.got.size() == 1);
+  CHECK(std::get<Key>(f.got[0].input) == Key::LeftAlt);
+}
+
+TEST_CASE("Alt held when the focus returns is not captured") {
+  sdl3::test::SdlVideo v;
+  for (const bool combinations : {true, false}) {
+    CAPTURE(combinations);
+    CaptureSdl f(combinations);
+    f.focus(false);
+    f.ctx.update(0);
+    // SDL's order on X11 and Wayland: the event, then a press for each modifier that is held.
+    f.focus(true);
+    f.alt(true);
+    f.ctx.update(0);
+    CHECK(f.got.empty());
+    f.alt(false);
+    f.ctx.update(0);
+    CHECK(f.got.empty());
+    CHECK(f.ctx.capturingInput());
+    f.alt(true);
+    f.alt(false);
+    f.ctx.update(0);
+    REQUIRE(f.got.size() == 1);
+    CHECK(std::get<Key>(f.got[0].input) == Key::LeftAlt);
+  }
+}
+
 TEST_CASE("losing focus to another app cancels a sticky drag") {
   sdl3::test::SdlVideo v;
   Context ctx;

@@ -38,7 +38,7 @@ void planDraws(const DrawList& list, int targetW, int targetH, OutputMode output
                const std::function<std::optional<PixelFormat>(TextureId)>& formatOf,
                std::vector<PlannedDraw>& out, bool effects) {
     out.clear();
-    const float whiteScale = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
+    const float whiteScale = usableWhiteScale(sdrWhiteScale);
     out.reserve(list.commands.size());
     const std::uint64_t indexCount = list.indices.size();
     for (std::size_t ci = 0; ci < list.commands.size(); ++ci) {

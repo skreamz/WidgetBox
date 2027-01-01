@@ -117,7 +117,15 @@ struct Translated {
 /// windowID 0 (an app-level open request, not a drop on a window) is not translated.
 std::optional<Translated> translateEvent(const SDL_Event& e,
                                          const std::function<std::optional<WindowInfo>(SDL_WindowID)>& lookup);
+/// The Key a keycode stands for, so it follows the user's layout: Unknown for a key without a Key.
+/// The keypad's digits and operators are their own keys (Keypad0, KeypadAdd), its Enter is Enter.
+/// An ISO keyboard's extra key is NonUsBackslash when the layout gives it no keycode; translateEvent
+/// also answers it for that key when the layout prints a character there that has no Key, and it
+/// names a modifier key by its place when its keycode has no Key (SDLK_MODE, AltGr's right Alt).
 Key keyFromSdl(SDL_Keycode k);
+/// KeyEvent::position: the key at this place on a US keyboard, Unknown for a place without a Key.
+/// The key beside Enter of an ISO keyboard (SDL_SCANCODE_NONUSHASH) is Backslash, the US key there.
+Key positionFromSdl(SDL_Scancode s);
 Modifiers modsFromSdl(SDL_Keymod m);
 /// Stick clicks, Guide, Misc1 and Touchpad map; the paddles do not (nullopt).
 std::optional<GamepadButton> gamepadButtonFromSdl(Uint8 sdlGamepadButton);
@@ -131,6 +139,11 @@ GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 /// the existing contents are loaded and drawn over.
 /// A format ending in _SRGB is supported, but it blends in linear space: opaque colours match a
 /// non-sRGB target, translucent ones do not (50% white over black reads 188, not 128).
+/// The float formats R16G16B16A16_FLOAT, R32G32B32A32_FLOAT and R11G11B10_UFLOAT get linear light
+/// (scRGB-style, BT.709 primaries, before tonemapping) with white at `sdrWhiteScale`, blended in
+/// linear light too, as from wb::vulkan; `clearColor` is written as it is given. Float formats with
+/// fewer channels are not meant for this: like UNORM ones they get sRGB-encoded values, in the
+/// channels they have. HDR10 (PQ) targets are not supported.
 /// `sceneTexture` (optional) is what lies behind the window's WidgetBox content, the host's 3D
 /// scene say, for backdrop blurs: a texture on the renderer's device with
 /// SDL_GPU_TEXTUREUSAGE_SAMPLER, the same size as the target (width x height), sampled 1:1 in window
@@ -138,7 +151,8 @@ GamepadType gamepadTypeFromSdl(SDL_GamepadType t);
 /// backdrop's capture starts transparent (never the clear colour, which is not WidgetBox content),
 /// then this texture, then the WidgetBox content drawn before the backdrop. Null: the capture holds
 /// only WidgetBox content. If the host renders into it in the same command buffer, it does so before
-/// Context::render().
+/// Context::render(). Its values count as sRGB-encoded in a float format too: a scene in linear
+/// light is encoded first.
 struct RenderTarget {
     SDL_GPUTexture* texture = nullptr;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;
@@ -146,6 +160,11 @@ struct RenderTarget {
     bool clear = false;
     SDL_FColor clearColor{0, 0, 0, 0};
     SDL_GPUTexture* sceneTexture = nullptr;
+    /// What SDR white maps to on a float target: the colour value that white is written as, 1 by
+    /// default and paperWhiteNits / 80 for an scRGB swapchain. Non-finite or <= 0 means 1. Only
+    /// R16G16B16A16_FLOAT, R32G32B32A32_FLOAT and R11G11B10_UFLOAT use it; UNORM and _SRGB targets
+    /// do not.
+    float sdrWhiteScale = 1.0f;
 };
 
 /// How Renderer::createOwning creates its GPU device: `debug` turns on the debug layers, and
@@ -751,6 +770,13 @@ public:
     void setTextInputArea(WindowId id, const TextInputArea& area) override;
     /// SDL_ClearComposition on the window mapped to `id`; ignores unknown ids.
     void clearComposition(WindowId id) override;
+    /// The key the current layout prints at position (SDL_GetKeyFromScancode); position itself when
+    /// the layout prints something there that has no Key.
+    Key keyAt(Key position) override;
+    /// The character that key events report at position under the current layout, in upper case.
+    /// SDL's options apply (SDL_HINT_KEYCODE_OPTIONS), as for keyAt: by default the digit row of a
+    /// French keyboard shows its digits, and a Cyrillic keyboard Latin letters.
+    std::string keyLabel(Key position) override;
 
     /// A thread-safe callable that pushes one wake event unless one is already pending. It runs
     /// on the posting thread with no Context lock held, so it calls no Context method other than
@@ -770,6 +796,9 @@ public:
     /// SHOWN, which ends a minimise) report the window's state (Window::applyState).
     /// SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
     /// raised (see windowAt) and are otherwise handled as before.
+    /// SDL_EVENT_WINDOW_FOCUS_LOST calls Context::keyboardFocusLost, so a modifier that SDL lets go
+    /// with the focus (Alt+Tab) is no captured input. SDL_EVENT_WINDOW_FOCUS_GAINED calls
+    /// Context::keyboardFocusGained, so neither is one that was already held when the focus came.
     /// SDL_EVENT_WINDOW_FOCUS_LOST during a sticky drag (Context::dragSticky, drag_drop.hpp) posts
     /// a job (Context::post) that cancels the drag if it is still sticky and the keyboard focus is
     /// in no window of this Platform: the app lost focus (the user switched to another app).

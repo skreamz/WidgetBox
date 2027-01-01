@@ -1552,6 +1552,7 @@ TEST_CASE("a menu opened over an editor in a popup takes Escape first") {
     wb::Menu& menu = f.win.overlay().add<wb::Menu>();
     menu.addAction("Item", [] {});
     f.view->setContextMenu(&menu);
+    f.editor()->setEditMenu(false);  // else its own menu opens
     f.key(Key::Menu);
     REQUIRE(menu.isOpen());
     f.key(Key::Escape);
@@ -1586,6 +1587,8 @@ struct MenuFixture : ListFixture {
     wb::Menu& menu = win.overlay().add<wb::Menu>();
     std::function<void()> action;
     MenuFixture() : ListFixture({"a", "b", "c"}) {
+        // The menus here are the view's and the app's, not the editor's own edit menu.
+        view->editStarted.connect([](ItemKey, std::size_t, TextField& t) { t.setEditMenu(false); });
         menu.addAction("Item", [this] {
             if (action) action();
         });

@@ -93,7 +93,10 @@ void Widget::setInputExcluded(bool on) {
     window_->hoverDirty_ = true;  // what is under a resting pointer may change
     // A pointer pressed inside before it was excluded cannot finish its gesture there (a finger
     // held on a popped screen's button must not click it during the exit).
-    if (on) window_->dropCapturesIn(*this);
+    if (on) {
+        window_->dropCapturesIn(*this);
+        window_->dropTouchScrollsIn(*this);
+    }
 }
 
 bool Widget::layoutAwaited() const { return window_ && window_->layoutDirty_; }

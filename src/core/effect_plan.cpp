@@ -272,7 +272,7 @@ void layerUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, L
     out.output = static_cast<std::int32_t>(output);
     out.colorKind = -1;
     out.spreadKind = -1;
-    out.params2[0] = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
+    out.params2[0] = usableWhiteScale(sdrWhiteScale);
     const LayerFx& fx = l.fx;
     out.params3[0] = std::isfinite(fx.scale) && fx.scale > 0.f ? fx.scale : 1.f;
 
@@ -347,7 +347,7 @@ void customUniforms(const DrawLayer& l, OutputMode output, float sdrWhiteScale, 
     std::memcpy(out.params, fx.shaderParams.data(), sizeof out.params);
     out.version = kCustomShaderAbi;
     out.output = static_cast<std::uint32_t>(output);
-    out.sdrWhiteScale = std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
+    out.sdrWhiteScale = usableWhiteScale(sdrWhiteScale);
 }
 
 bool isFragmentSpirv(std::span<const std::uint32_t> words) {

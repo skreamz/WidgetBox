@@ -6,6 +6,7 @@
 #include <tuple>
 #include <utility>
 
+#include "command_window.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/widget.hpp"
 
@@ -48,7 +49,7 @@ bool scopeDead(const ShortcutScope& s) {
 }
 
 bool isFunctionKey(Key k) {
-    return k >= Key::F1 && k <= Key::F12;
+    return (k >= Key::F1 && k <= Key::F12) || (k >= Key::F13 && k <= Key::F24);
 }
 
 // Text-input mode: whether s carries a command modifier (Primary resolved). Ctrl+Alt without
@@ -385,7 +386,7 @@ void CommandRegistry::groupChecked(Command& c) {
         if (o->registry_ == this && o->group_ == c.group_) o->setChecked(false);
 }
 
-bool CommandRegistry::route(const Window& win, std::span<const Widget* const> chain, bool textInput,
+bool CommandRegistry::route(Window& win, std::span<const Widget* const> chain, bool textInput,
                             const KeyEvent& k, bool apple, bool widgetScopesOnly) {
     return routeWith(win, chain, k.repeat, widgetScopesOnly, [&](const detail::BindingEntry& e) {
         if (e.button || !e.shortcut.matches(k, apple)) return false;
@@ -393,14 +394,14 @@ bool CommandRegistry::route(const Window& win, std::span<const Widget* const> ch
     });
 }
 
-bool CommandRegistry::routeButton(const Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
+bool CommandRegistry::routeButton(Window& win, std::span<const Widget* const> chain, const GamepadEvent& g,
                                   bool widgetScopesOnly) {
     return routeWith(win, chain, g.repeat, widgetScopesOnly,
                      [&](const detail::BindingEntry& e) { return e.button == g.button; });
 }
 
 template <class Match>
-bool CommandRegistry::routeWith(const Window& win, std::span<const Widget* const> chain, bool repeat,
+bool CommandRegistry::routeWith(Window& win, std::span<const Widget* const> chain, bool repeat,
                                 bool widgetScopesOnly, Match&& matches) {
     struct Candidate {
         std::shared_ptr<detail::BindingEntry> entry;
@@ -431,6 +432,8 @@ bool CommandRegistry::routeWith(const Window& win, std::span<const Widget* const
     std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) {
         return std::tuple(a.pass, a.level, b.entry->seq) < std::tuple(b.pass, b.level, a.entry->seq);
     });
+    if (found.empty()) return false;
+    const detail::CommandWindowScope from(&win.context(), &win);
     for (const Candidate& c : found) {
         // An earlier handler may have disconnected it, or its command's updater re-bound it.
         if (c.entry->dead) continue;

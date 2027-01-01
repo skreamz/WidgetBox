@@ -96,7 +96,7 @@ CHECK_FALSE(ui.exists("Really delete?"));
 
 If `find` cannot find a control because it has no name, a screen reader user cannot tell what it is either. [Give it a name](accessibility.md#naming-your-widgets).
 
-Before it acts on a widget, a call scrolls it into view and waits, for 2 seconds at most, until it stops moving. It throws when the widget is hidden, disabled or covered, because a user could not use it either. `hover` and `wheel` accept a disabled widget. A row found by its name is not scrolled to: some of it must show.
+Before it acts on a widget, a call scrolls it into view and waits, for 2 seconds at most, until it stops moving. It throws when the widget is hidden, disabled or covered, because a user could not use it either. `hover` and `wheel` accept a disabled widget, and so does `swipe` in a `ScrollArea`, which scrolls from there too. A row found by its name is not scrolled to: some of it must show.
 
 ## 3. Mouse and keyboard
 
@@ -113,9 +113,9 @@ ui.key(wb::Key::Enter);
 | `hover` | Moves the mouse there. |
 | `drag(from, to)` | Presses at `from`, moves to `to` and lets go. |
 | `press`, `moveTo`, `release` | The same in steps, to check something half way. |
-| `wheel(at, {0, -1})` | Turns the wheel one notch; a negative `y` scrolls down. |
+| `wheel(at, {0, -1})` | Turns the wheel one notch; a negative `y` scrolls down. It also takes modifiers. |
 | `type(text)` | Types into the focused widget. |
-| `key(key, modifiers)` | Presses one key. It types no text. |
+| `key(key, modifiers)` | Presses one key. It types no text. The key is where a US keyboard has it; a third argument gives another place, so `key(wb::Key::Z, {}, wb::Key::W)` is the Z of a French keyboard. |
 | `shortcut("Primary+S")` | Presses a shortcut. `Primary` is Cmd with Apple's keys, else Ctrl. |
 | `send(event)` | Queues any other event, such as a key that is held down. |
 
@@ -138,7 +138,7 @@ CHECK(ui.exists("Opens another file"));
 - `waitUntil(condition, timeout, what)` runs frames until the condition holds. The timeout is 5 seconds unless you give one. When it runs out, the call throws, and the error says `what` you waited for.
 - `wait(0)` runs one update in which no time passes.
 
-A click, a key or the wheel ends a tooltip. It shows again only after the mouse has left the widget, or the spot in it that the tooltip belongs to (such as one tab of a `TabBar`), and come back, so `hover` something else first.
+A click, a key or the wheel ends a tooltip. It shows again only after the mouse has left the widget, or the spot in it that the tooltip belongs to (such as one tab of a `TabBar`), and come back, so `hover` something else first. A disabled widget shows its tooltip too.
 
 A few other calls let time pass when they need it: those that wait for a moving widget, and the touch calls in the next section.
 

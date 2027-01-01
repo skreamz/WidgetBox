@@ -11,8 +11,11 @@
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/toolbar.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -808,4 +811,258 @@ TEST_CASE("a shortcut handler runs in a dispatch scope, so removals wait") {
     CHECK(stillAttached);
     CHECK(f.col.children().empty());
     CHECK(cmd.scope().widget == nullptr);
+}
+
+TEST_CASE("a keypad key types in a text widget, as a digit does") {
+    Fixture f;
+    auto& tf = f.col.add<wb::TextField>("a");
+    auto& te = f.col.add<wb::TextEdit>("b");
+    auto& cmd = f.reg().add("pad", "Pad", sc("Keypad5"));
+    Counter c(cmd);
+    int raw = 0, digit = 0;
+    auto k1 = f.reg().bindKey(sc("KeypadAdd"), ShortcutScope::application(), [&] {
+        ++raw;
+        return true;
+    });
+    auto k2 = f.reg().bindKey(sc("5"), ShortcutScope::application(), [&] {
+        ++digit;
+        return true;
+    });
+    int chord = 0, fkey = 0;
+    auto k3 = f.reg().bindKey(sc("Ctrl+Keypad5"), ShortcutScope::application(), [&] {
+        ++chord;
+        return true;
+    });
+    auto k4 = f.reg().bindKey(sc("F13"), ShortcutScope::application(), [&] {
+        ++fkey;
+        return true;
+    });
+    f.ctx.update(0);
+    for (wb::Widget* w : {static_cast<wb::Widget*>(&tf), static_cast<wb::Widget*>(&te)}) {
+        w->focus();
+        press(f.ctx, f.win, Key::Keypad5);
+        press(f.ctx, f.win, Key::KeypadAdd);
+        press(f.ctx, f.win, Key::Num5);
+        press(f.ctx, f.win, Key::Keypad5, {.shift = true});
+        CHECK(c.n == 0);
+        CHECK(raw == 0);
+        CHECK(digit == 0);
+        press(f.ctx, f.win, Key::Keypad5, ctrl());
+        press(f.ctx, f.win, Key::F13);
+    }
+    CHECK(chord == 2);
+    CHECK(fkey == 2);
+    // The text itself still arrives as text input.
+    tf.focus();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"5"});
+    f.ctx.update(0);
+    CHECK(tf.text().find('5') != std::string::npos);
+    te.focus();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"7"});
+    f.ctx.update(0);
+    CHECK(te.text().find('7') != std::string::npos);
+    f.win.clearFocus();
+}
+
+// --- Context::commandWindow -------------------------------------------------------------------
+
+namespace {
+
+// Two windows and a command that notes the window it is used from, in its updater and its handler.
+struct TwoWindows : Fixture {
+    wb::Window& other = ctx.createWindow({.size{300, 300}});
+    wb::Command& cmd = reg().add("edit.undo", "Undo", sc("Ctrl+Z"));
+    std::vector<wb::Window*> updated, ran;
+    TwoWindows() {
+        cmd.setUpdater([this](wb::Command&) { updated.push_back(ctx.commandWindow()); });
+        cmd.onTriggered([this] { ran.push_back(ctx.commandWindow()); });
+        ctx.update(0);
+    }
+    ~TwoWindows() { CHECK(ctx.commandWindow() == nullptr); }
+    // What was noted since the last call: every window of it the same one, or null.
+    void check(wb::Window* updatedFrom, wb::Window* ranFrom) {
+        REQUIRE_FALSE(updated.empty());
+        for (const wb::Window* w : updated) CHECK(w == updatedFrom);
+        REQUIRE(ran.size() == 1);
+        CHECK(ran[0] == ranFrom);
+        CHECK(ctx.commandWindow() == nullptr);
+        updated.clear();
+        ran.clear();
+    }
+    void mouse(wb::Window& w, wb::Vec2 at, int button) {
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Mouse, at, button});
+        ctx.queueEvent(w.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Mouse, at, button});
+        ctx.update(0);
+        ctx.update(0);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("commandWindow: keys and a pad's buttons") {
+    TwoWindows f;
+    CHECK(f.ctx.commandWindow() == nullptr);
+    press(f.ctx, f.win, Key::Z, ctrl());
+    f.check(&f.win, &f.win);
+    press(f.ctx, f.other, Key::Z, ctrl());
+    f.check(&f.other, &f.other);
+    f.cmd.setGamepadButton(wb::GamepadButton::Start);
+    f.ctx.queueEvent(f.other.id(), wb::GamepadEvent{wb::GamepadButton::Start, true});
+    f.ctx.update(0);
+    f.check(&f.other, &f.other);
+    // A player's pad, from the player's part of the window.
+    auto& part = f.other.root().add<wb::Column>();
+    part.setPlayerScope(1);
+    part.add<wb::Button>("p");
+    f.ctx.queueGamepadDevice({7, true, wb::GamepadType::Xbox, "Pad"});
+    f.ctx.update(0);
+    f.ctx.setGamepadPlayer(7, 1);
+    f.ctx.queueEvent(f.other.id(), wb::GamepadEvent{.button = wb::GamepadButton::Start, .down = true, .gamepadId = 7});
+    f.ctx.update(0);
+    f.check(&f.other, &f.other);
+    // The raw bindings' handlers know it too.
+    wb::Window* seen = nullptr;
+    const KeyBinding raw = f.reg().bindKey(sc("Ctrl+K"), ShortcutScope::application(), [&] {
+        seen = f.ctx.commandWindow();
+        return true;
+    });
+    press(f.ctx, f.other, Key::K, ctrl());
+    CHECK(seen == &f.other);
+}
+
+TEST_CASE("commandWindow: from code it is null") {
+    TwoWindows f;
+    press(f.ctx, f.other, Key::Z, ctrl());
+    f.check(&f.other, &f.other);
+    f.cmd.update();
+    f.cmd.trigger();
+    f.check(nullptr, nullptr);
+    // A plain button's handler is code too.
+    auto& b = f.other.root().add<wb::Button>("b");
+    b.layout().offsets = {0, 0, 50, 30};
+    b.onClick([&] {
+        f.cmd.update();
+        f.cmd.trigger();
+    });
+    f.ctx.update(0);
+    f.mouse(f.other, {10, 10}, 0);
+    f.check(nullptr, nullptr);
+}
+
+TEST_CASE("commandWindow: a menu, a context menu, a menu bar and a toolbar") {
+    TwoWindows f;
+    auto& col = f.other.root().add<wb::Column>();
+    SUBCASE("a menu, asked again after it opened") {
+        auto& at = col.add<wb::Button>("at");
+        auto& menu = f.other.overlay().add<wb::Menu>();
+        wb::MenuItem& it = menu.addCommand(f.cmd);
+        f.ctx.update(0);
+        menu.showBelow(at, true);
+        f.ctx.update(0);
+        CHECK(f.updated.size() >= 2);
+        f.mouse(f.other, it.bounds().center(), 0);
+        f.check(&f.other, &f.other);
+    }
+    SUBCASE("a context menu") {
+        auto& at = col.add<wb::Button>("at");
+        auto& menu = f.other.overlay().add<wb::Menu>();
+        wb::MenuItem& it = menu.addCommand(f.cmd);
+        at.setContextMenu(&menu);
+        f.ctx.update(0);
+        f.mouse(f.other, at.bounds().center(), 2);
+        REQUIRE(menu.isOpen());
+        f.mouse(f.other, it.bounds().center(), 0);
+        f.check(&f.other, &f.other);
+    }
+    SUBCASE("a menu bar") {
+        auto& bar = col.add<wb::MenuBar>();
+        wb::Menu& menu = bar.addMenu("&Edit");
+        menu.addCommand(f.cmd);
+        f.ctx.update(0);
+        press(f.ctx, f.other, Key::E, {.alt = true});
+        REQUIRE(menu.isOpen());
+        press(f.ctx, f.other, Key::Enter);
+        f.check(&f.other, &f.other);
+    }
+    SUBCASE("a toolbar") {
+        auto& bar = col.add<wb::Toolbar>();
+        wb::ToolButton& b = bar.addCommand(f.cmd);
+        f.ctx.update(0);
+        f.mouse(f.other, b.bounds().center(), 0);
+        f.check(&f.other, &f.other);
+    }
+    SUBCASE("a menu that moved to another window") {
+        auto& at = f.col.add<wb::Button>("at");
+        auto& menu = f.other.overlay().add<wb::Menu>();
+        wb::MenuItem& it = menu.addCommand(f.cmd);
+        REQUIRE(menu.moveTo(f.win.overlay()));
+        f.ctx.update(0);
+        menu.showBelow(at, false);
+        f.ctx.update(0);
+        f.mouse(f.win, it.bounds().center(), 0);
+        f.check(&f.win, &f.win);
+    }
+}
+
+TEST_CASE("commandWindow: commands that run others") {
+    TwoWindows f;
+    // A handler that triggers another command does it for its own window.
+    wb::Command& outer = f.reg().add("outer", "Outer", sc("Ctrl+O"));
+    wb::Window* after = nullptr;
+    outer.onTriggered([&] {
+        f.cmd.update();
+        f.cmd.trigger();
+        after = f.ctx.commandWindow();
+    });
+    press(f.ctx, f.other, Key::O, ctrl());
+    f.check(&f.other, &f.other);
+    CHECK(after == &f.other);
+    // One that opens another window's menu: that menu's commands are asked for its own window.
+    auto& at = f.win.root().add<wb::Button>("at");
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addCommand(f.cmd);
+    f.ctx.update(0);
+    wb::Command& opens = f.reg().add("opens", "Opens", sc("Ctrl+M"));
+    opens.onTriggered([&] {
+        menu.showBelow(at, false);
+        after = f.ctx.commandWindow();
+    });
+    after = nullptr;
+    press(f.ctx, f.other, Key::M, ctrl());
+    CHECK(after == &f.other);
+    REQUIRE_FALSE(f.updated.empty());
+    for (const wb::Window* w : f.updated) CHECK(w == &f.win);
+}
+
+TEST_CASE("commandWindow: a handler that destroys the window, and one that throws") {
+    TwoWindows f;
+    wb::Window* after = nullptr;
+    f.cmd.onTriggered([&] {
+        f.ctx.destroyWindow(f.other);
+        after = f.ctx.commandWindow();  // it goes once the handlers have returned
+    });
+    SUBCASE("from a key") { press(f.ctx, f.other, Key::Z, ctrl()); }
+    SUBCASE("from a toolbar") {
+        wb::ToolButton& b = f.other.root().add<wb::Column>().add<wb::Toolbar>().addCommand(f.cmd);
+        f.ctx.update(0);
+        f.mouse(f.other, b.bounds().center(), 0);
+    }
+    SUBCASE("from a menu") {
+        auto& menu = f.other.overlay().add<wb::Menu>();
+        wb::MenuItem& it = menu.addCommand(f.cmd);
+        f.ctx.update(0);
+        menu.showAt(f.other.root(), {20, 20}, false);
+        f.ctx.update(0);
+        f.mouse(f.other, it.bounds().center(), 0);
+    }
+    CHECK(after == &f.other);
+    REQUIRE(f.ctx.windows().size() == 1);
+    CHECK(f.ctx.windows()[0] == &f.win);
+    CHECK(f.ctx.commandWindow() == nullptr);
+    wb::Command& bad = f.reg().add("bad", "Bad", sc("Ctrl+B"));
+    bad.onTriggered([] { throw std::runtime_error("no"); });
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::B, true, false, ctrl()});
+    CHECK_THROWS(f.ctx.update(0));
+    CHECK(f.ctx.commandWindow() == nullptr);
+    f.ctx.update(0);
 }

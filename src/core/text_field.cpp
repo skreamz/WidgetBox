@@ -10,9 +10,13 @@
 #include <utility>
 
 #include "caret_moves.hpp"
+#include "edit_menu.hpp"
+#include "hold_hook.hpp"
 #include "input_gate.hpp"
+#include "menu_detail.hpp"
 #include "mirror.hpp"
 #include "own_text.hpp"
+#include "popup_focus.hpp"
 #include "skin_paint.hpp"
 #include "text_drag.hpp"
 #include "text_segment.hpp"
@@ -22,6 +26,7 @@
 #include "widgetbox/detail/text_layout.hpp"
 #include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/drag_drop.hpp"
+#include "widgetbox/menu.hpp"
 #include "widgetbox/painter.hpp"
 
 namespace wb {
@@ -137,17 +142,30 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     // The ends follow the finger (dragEndTo keeps the moving end visible): nothing scrolls on
     // its own, so nothing is left to stop in handleDragEnded.
     void autoScrollToward(Vec2) override {}
-    void runAction(detail::EditAction a) override {
-        switch (a) {
-        case detail::EditAction::Cut: f.cut(); break;
-        case detail::EditAction::Copy: f.copy(); break;
-        case detail::EditAction::Paste: f.paste(); break;
-        case detail::EditAction::SelectAll: f.select(0, f.text_.size()); break;
-        }
+    bool canRun(EditAction a) const override { return f.canPerformEditAction(a); }
+    void runAction(EditAction a) override {
+        struct Acting {
+            bool& flag;
+            explicit Acting(bool& b) : flag(b) { flag = true; }
+            ~Acting() { flag = false; }  // an override need not call the base version
+        } acting(f.barActs_);  // the controller's dispatch scope keeps f alive
+        f.performEditAction(a);
     }
     bool openMoreMenu(Vec2 windowPoint) override { return detail::ContextMenuHook::open(f, windowPoint); }
-    bool moreApplies() override { return detail::ContextMenuHook::applies(f, f.mapToWindow(f.bounds().center())); }
+    // Asked again and again while the bar shows: it makes no menu. The edit menu counts when an item
+    // would be enabled, or the app adds some, so an empty field with nothing to paste shows no bar.
+    bool moreApplies() override {
+        if (!f.editMenuApplies())
+            return detail::ContextMenuHook::applies(f, f.mapToWindow(f.bounds().center()));
+        return !f.text_.empty() || f.canUndo() || f.canRedo() || f.contextMenuOpening.size() > 0 ||
+               (!f.readOnly_ && detail::clipboardHasText(f.context()));
+    }
     void handleDragEnded() override {}
+};
+
+struct TextField::MenuState {
+    detail::EditMenu menu;
+    detail::PopupWait wait;  // internalFocusHeld
 };
 
 // Made before the gate judges a replacement of [a, b): when that is the whole text, it is read, and
@@ -181,6 +199,7 @@ TextField::~TextField() {
     if (Context* c = context()) c->cancelTimer(std::exchange(blinkTimer_, TimerId::Invalid));
     hideTouchSelection();
     touchSel_.reset();  // before the host it calls
+    menuState_.reset();  // in Widget::teardown's dispatch scope, so the menu's removal is deferred
 }
 
 TextField& TextField::setText(std::string text) {
@@ -791,7 +810,7 @@ void TextField::restore(const Snapshot& s) {
     invalidatePaint();
 }
 
-void TextField::undo() {
+void TextField::undoText() {
     if (readOnly_ || undo_.empty()) return;
     Snapshot prev = std::move(undo_.back());
     undo_.pop_back();
@@ -800,7 +819,7 @@ void TextField::undo() {
     emitChanged();
 }
 
-void TextField::redo() {
+void TextField::redoText() {
     if (readOnly_ || redo_.empty()) return;
     Snapshot next = std::move(redo_.back());
     redo_.pop_back();
@@ -810,20 +829,20 @@ void TextField::redo() {
     emitChanged();
 }
 
-void TextField::copy() {
+void TextField::copyText() {
     if (anchor_ == caret_ || password_) return;
     if (Context* c = context(); c && c->platform()) c->platform()->setClipboardText(selectedText());
 }
 
-void TextField::cut() {
+void TextField::cutText() {
     // Without a platform there is no clipboard: cutting would only delete. A password field
     // copies nothing, so it cuts nothing.
     if (readOnly_ || anchor_ == caret_ || password_ || !context() || !context()->platform()) return;
-    copy();
+    copyText();
     replaceSelection({}, EditKind::Other);
 }
 
-void TextField::paste() {
+void TextField::pasteText() {
     Context* c = context();
     if (readOnly_ || !c || !c->platform()) return;
     const std::string in = detail::singleLineText(c->platform()->clipboardText());
@@ -944,7 +963,8 @@ void TextField::focusChanged(bool gained) {
     const bool visible = window() && window()->focusVisible();
     // Ruling N4: only a focus the pointer could have given (focus not visible) arms the flag.
     focusedByThisDown_ = !visible;
-    if (visible) {  // keyboard or gamepad focus selects all
+    // Keyboard or gamepad focus selects all, unless it only comes back from a menu or another popup.
+    if (visible && !window()->focusReturns_) {
         anchor_ = 0;
         caret_ = text_.size();
         caretAfter_ = true;
@@ -1020,6 +1040,7 @@ bool TextField::handleKey(const KeyEvent& k) {
         default: return true;
         }
     }
+    if (detail::isContextMenuKey(k)) return openEditMenuAtCaret();  // else the window asks the ancestors
     // Ctrl+Alt is AltGr on Windows layouts: those keys type text, never a shortcut.
     const bool shortcut = k.mods.primary && !k.mods.alt;
     const bool shift = k.mods.shift;
@@ -1102,21 +1123,21 @@ bool TextField::handleKey(const KeyEvent& k) {
         if (shortcut) selectAll();
         return shortcut || !readOnly_;
     case Key::C:
-        if (shortcut) copy();
+        if (shortcut) copyText();
         return shortcut || !readOnly_;
     case Key::X:
         if (readOnly_) return false;
-        if (shortcut) cut();
+        if (shortcut) cutText();
         return true;
     case Key::V:
         if (readOnly_) return false;
-        if (shortcut) paste();
+        if (shortcut) pasteText();
         return true;
     case Key::Z:
         if (readOnly_) return false;
         if (shortcut) {
-            if (shift) redo();
-            else undo();
+            if (shift) redoText();
+            else undoText();
         }
         return true;
     case Key::Space: return !readOnly_;  // the text arrives as a TextInputEvent
@@ -1194,6 +1215,9 @@ bool TextField::handlePointer(const PointerEvent& p) {
     const bool sameTap = tapPending_ && tapType_ == p.type && tapId_ == p.pointerId;
     switch (p.action) {
     case PointerAction::Down: {
+        // Another button of a drag's own pointer: the drag goes on, and no menu opens for it.
+        const bool chorded = !touch && ((dragging_ && dragType_ == p.type && dragId_ == p.pointerId) ||
+                                        (drag_ && drag_->armed));
         if (drag_) drag_->armed = false;
         const bool focusedNow = std::exchange(focusedByThisDown_, false);
         if (holdDrag_) {
@@ -1203,6 +1227,7 @@ bool TextField::handlePointer(const PointerEvent& p) {
             if (touch) return false;
         }
         if (!touch) hideTouchSelection();  // any mouse or pen press, any button
+        if (p.button == 2 && !touch && !chorded) contextPress(p.pos.x);  // the window opens the menu next
         if (p.button != 0 || !hasFocus()) return false;
         abandonComposition();  // a press in the field drops the composition first
         // A press in the field hides the touch selection (a touch tap here then places the
@@ -1567,11 +1592,158 @@ void TextField::stopHoldDrag() {
 void TextField::windowChanged(Window* old) {
     Widget::windowChanged(old);
     if (touchSel_) touchSel_->windowChanged();
+    if (menuState_) menuState_->menu.moveTo(window());
 }
 
 void TextField::afterLayout() {
     Widget::afterLayout();
     if (touchSel_) touchSel_->relayout();
+}
+
+// --- The edit commands and menu ---------------------------------------------------------------
+
+bool TextField::takesCommands() const { return enabled() && !composing(); }
+
+bool TextField::runCommand(EditAction action) {
+    if (!takesCommands() || removalPendingFor(*this)) return false;
+    std::optional<Context::DispatchGuard> guard;  // the handlers may remove this field
+    if (Context* c = context()) guard.emplace(*c);
+    const std::uint64_t before = textRevision_;
+    const std::size_t anchorBefore = anchor_, caretBefore = caret_;
+    bool did = false;  // what changes neither the text nor the selection
+    switch (action) {
+    case EditAction::Undo: undoText(); break;
+    case EditAction::Redo: redoText(); break;
+    case EditAction::Cut: cutText(); break;
+    case EditAction::Copy:
+        did = canPerformEditAction(action);
+        copyText();
+        break;
+    case EditAction::Paste: pasteText(); break;
+    case EditAction::SelectAll:
+        did = canPerformEditAction(action);
+        select(0, text_.size());
+        break;
+    }
+    if (textRevision_ == before) return did || anchor_ != anchorBefore || caret_ != caretBefore;
+    internalCommandEdited();
+    return true;
+}
+
+bool TextField::canPerformEditAction(EditAction action) const {
+    if (!takesCommands()) return false;
+    const Context* c = context();
+    const bool copies = anchor_ != caret_ && !password_ && c && c->platform();
+    switch (action) {
+    case EditAction::Undo: return !readOnly_ && !undo_.empty();
+    case EditAction::Redo: return !readOnly_ && !redo_.empty();
+    case EditAction::Cut: return !readOnly_ && copies;
+    case EditAction::Copy: return copies;
+    case EditAction::Paste: return !readOnly_ && detail::clipboardHasText(c);
+    case EditAction::SelectAll: return !text_.empty();
+    }
+    return false;
+}
+
+bool TextField::performEditAction(EditAction action) {
+    if (!std::exchange(barActs_, false)) hideTouchSelection();
+    return runCommand(action);
+}
+
+void TextField::copy() {
+    hideTouchSelection();
+    runCommand(EditAction::Copy);
+}
+
+void TextField::cut() {
+    hideTouchSelection();
+    runCommand(EditAction::Cut);
+}
+
+void TextField::paste() {
+    hideTouchSelection();
+    runCommand(EditAction::Paste);
+}
+
+void TextField::undo() {
+    hideTouchSelection();
+    runCommand(EditAction::Undo);
+}
+
+void TextField::redo() {
+    hideTouchSelection();
+    runCommand(EditAction::Redo);
+}
+
+bool TextField::canUndo() const { return TextField::canPerformEditAction(EditAction::Undo); }
+
+bool TextField::canRedo() const { return TextField::canPerformEditAction(EditAction::Redo); }
+
+TextField::MenuState& TextField::menuState() {
+    if (!menuState_) menuState_ = std::make_unique<MenuState>();
+    return *menuState_;
+}
+
+TextField& TextField::setEditMenu(bool on) {
+    if (on == editMenuOn_) return *this;
+    editMenuOn_ = on;
+    if (!on && menuState_) menuState_->menu.remove(true);  // user code, when it was open
+    return *this;
+}
+
+bool TextField::editMenuApplies() const {
+    return editMenuOn_ && !contextMenu() && window() && enabled() && isFocusable();
+}
+
+std::optional<Menu*> TextField::contextMenuFor(Widget& target, std::optional<Vec2> point) {
+    // A touch hold selects, or is an ancestor's where the field takes none.
+    if (&target != this || !editMenuApplies() || detail::HoldHook::touchHoldAsks(*this) || removalPendingFor(*this))
+        return Widget::contextMenuFor(target, point);
+    detail::EditMenu& menu = menuState().menu;
+    if (Menu* m = menu.get()) return m;
+    return &menu.build(*window(), [this](Widget& w) { fillEditMenu(w); });
+}
+
+void TextField::fillEditMenu(Widget& target) {
+    Context* c = context();
+    if (!c || !menuState_ || !menuState_->menu.get()) return;
+    Context::DispatchGuard guard(*c);
+    Menu& m = *menuState_->menu.get();
+    abandonComposition();  // the menu is about to take the focus, which ends it: the items are for after
+    m.clear();
+    if (&target != this) return;  // opened by code for another widget
+    detail::addEditItems(
+        m, !readOnly_, [this](EditAction a) { return canPerformEditAction(a); },
+        [this](EditAction a) { performEditAction(a); });
+    contextMenuOpening.emit(m);
+}
+
+bool TextField::openEditMenuAtCaret() {
+    if (!editMenuApplies()) return false;
+    const Rect c = contentBox();
+    const float x = insideRight(caretDisplayX() + textShift(c), c.w, kCaretWidth);
+    return showContextMenuAt(
+        mapToWindow({c.x + std::clamp(x, 0.f, std::max(0.f, c.w)), c.y + (c.h + lineHeight()) * 0.5f}));
+}
+
+void TextField::contextPress(float x) {
+    if (!hasFocus()) focus();  // a NumberField takes no focus at a press
+    if (!hasFocus() || removalPendingFor(*this)) return;  // refused, or a focus handler's doing
+    focusedByThisDown_ = false;
+    dragging_ = false;
+    abandonComposition();
+    if (!overSelection(x)) moveCaret(placeAtX(x), false);
+}
+
+bool TextField::internalFocusHeld() {
+    if (!menuState_ && !detail::popupHoldingFocus(*this)) return false;
+    detail::PopupWait& wait = menuState().wait;
+    const bool waited = wait.waiting();
+    if (wait.waits(*this, [this] { requestAfterLayout(); })) return true;
+    // Asked before the wait's own turn, as by a PropertyGrid that commits what is owed: the rest of it,
+    // such as a ComboBox that closes its list, is still to come.
+    if (waited) requestAfterLayout();
+    return false;
 }
 
 // --- Painting ---------------------------------------------------------------------------------
@@ -1678,6 +1850,7 @@ void TextField::describeAccessibility(AccessInfo& out) const {
         if (!readOnly_) out.actions.add(AccessAction::SetText);
         out.actions.add(AccessAction::SetSelection);
     }
+    if (editMenuApplies()) out.actions.add(AccessAction::ShowMenu);
 }
 
 bool TextField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
@@ -1693,6 +1866,17 @@ bool TextField::performAccessibilityAction(AccessAction action, const AccessArgs
         };
         setSelection(at(args.selectionStart), at(args.selectionEnd));
         return true;
+    }
+    case AccessAction::ShowMenu: {
+        if (!editMenuApplies()) return Widget::performAccessibilityAction(action, args);
+        if (!hasFocus()) {
+            const std::size_t from = anchor_, to = caret_;
+            const bool after = caretAfter_;
+            focus();  // as from the keyboard it selects all
+            if (!hasFocus()) return false;
+            select(from, to, after);
+        }
+        return openEditMenuAtCaret();
     }
     default: return Widget::performAccessibilityAction(action, args);
     }

@@ -20,8 +20,7 @@ float toLogicalFactor(float pixelDensity, float displayScale) {
 namespace wb::sdl3 {
 
 // Maps SDL keycodes, so matching is layout-dependent: Ctrl+Z follows the printed Z (on AZERTY it
-// is the key SDL reports as Z). Numpad keys are unmapped, except where Layer 1 already maps them
-// (SDLK_KP_ENTER).
+// is the key SDL reports as Z). The keypad's Enter is Enter; its other keys are their own.
 Key keyFromSdl(SDL_Keycode k) {
   switch (k) {
     case SDLK_TAB: return Key::Tab;
@@ -102,6 +101,174 @@ Key keyFromSdl(SDL_Keycode k) {
     case SDLK_SLASH: return Key::Slash;
     case SDLK_GRAVE: return Key::Grave;
     case SDLK_APPLICATION: return Key::Menu;
+    case SDLK_LSHIFT: return Key::LeftShift;
+    case SDLK_RSHIFT: return Key::RightShift;
+    case SDLK_LCTRL: return Key::LeftCtrl;
+    case SDLK_RCTRL: return Key::RightCtrl;
+    case SDLK_LALT: return Key::LeftAlt;
+    case SDLK_RALT: return Key::RightAlt;
+    case SDLK_LGUI: return Key::LeftSuper;
+    case SDLK_RGUI: return Key::RightSuper;
+    case SDLK_CAPSLOCK: return Key::CapsLock;
+    case SDLK_KP_0: return Key::Keypad0;
+    case SDLK_KP_1: return Key::Keypad1;
+    case SDLK_KP_2: return Key::Keypad2;
+    case SDLK_KP_3: return Key::Keypad3;
+    case SDLK_KP_4: return Key::Keypad4;
+    case SDLK_KP_5: return Key::Keypad5;
+    case SDLK_KP_6: return Key::Keypad6;
+    case SDLK_KP_7: return Key::Keypad7;
+    case SDLK_KP_8: return Key::Keypad8;
+    case SDLK_KP_9: return Key::Keypad9;
+    case SDLK_KP_PERIOD: return Key::KeypadDecimal;
+    case SDLK_KP_DIVIDE: return Key::KeypadDivide;
+    case SDLK_KP_MULTIPLY: return Key::KeypadMultiply;
+    case SDLK_KP_MINUS: return Key::KeypadSubtract;
+    case SDLK_KP_PLUS: return Key::KeypadAdd;
+    case SDLK_NUMLOCKCLEAR: return Key::NumLock;
+    case SDLK_PRINTSCREEN: return Key::PrintScreen;
+    case SDLK_SCROLLLOCK: return Key::ScrollLock;
+    case SDLK_PAUSE: return Key::Pause;
+    case SDLK_F13: return Key::F13;
+    case SDLK_F14: return Key::F14;
+    case SDLK_F15: return Key::F15;
+    case SDLK_F16: return Key::F16;
+    case SDLK_F17: return Key::F17;
+    case SDLK_F18: return Key::F18;
+    case SDLK_F19: return Key::F19;
+    case SDLK_F20: return Key::F20;
+    case SDLK_F21: return Key::F21;
+    case SDLK_F22: return Key::F22;
+    case SDLK_F23: return Key::F23;
+    case SDLK_F24: return Key::F24;
+    case SDL_SCANCODE_TO_KEYCODE(SDL_SCANCODE_NONUSBACKSLASH): return Key::NonUsBackslash;
+    default: return Key::Unknown;
+  }
+}
+
+// The US layout by scancode: translateEvent makes no SDL calls, and the current keymap would not do.
+Key positionFromSdl(SDL_Scancode s) {
+  switch (s) {
+    case SDL_SCANCODE_A: return Key::A;
+    case SDL_SCANCODE_B: return Key::B;
+    case SDL_SCANCODE_C: return Key::C;
+    case SDL_SCANCODE_D: return Key::D;
+    case SDL_SCANCODE_E: return Key::E;
+    case SDL_SCANCODE_F: return Key::F;
+    case SDL_SCANCODE_G: return Key::G;
+    case SDL_SCANCODE_H: return Key::H;
+    case SDL_SCANCODE_I: return Key::I;
+    case SDL_SCANCODE_J: return Key::J;
+    case SDL_SCANCODE_K: return Key::K;
+    case SDL_SCANCODE_L: return Key::L;
+    case SDL_SCANCODE_M: return Key::M;
+    case SDL_SCANCODE_N: return Key::N;
+    case SDL_SCANCODE_O: return Key::O;
+    case SDL_SCANCODE_P: return Key::P;
+    case SDL_SCANCODE_Q: return Key::Q;
+    case SDL_SCANCODE_R: return Key::R;
+    case SDL_SCANCODE_S: return Key::S;
+    case SDL_SCANCODE_T: return Key::T;
+    case SDL_SCANCODE_U: return Key::U;
+    case SDL_SCANCODE_V: return Key::V;
+    case SDL_SCANCODE_W: return Key::W;
+    case SDL_SCANCODE_X: return Key::X;
+    case SDL_SCANCODE_Y: return Key::Y;
+    case SDL_SCANCODE_Z: return Key::Z;
+    case SDL_SCANCODE_0: return Key::Num0;
+    case SDL_SCANCODE_1: return Key::Num1;
+    case SDL_SCANCODE_2: return Key::Num2;
+    case SDL_SCANCODE_3: return Key::Num3;
+    case SDL_SCANCODE_4: return Key::Num4;
+    case SDL_SCANCODE_5: return Key::Num5;
+    case SDL_SCANCODE_6: return Key::Num6;
+    case SDL_SCANCODE_7: return Key::Num7;
+    case SDL_SCANCODE_8: return Key::Num8;
+    case SDL_SCANCODE_9: return Key::Num9;
+    case SDL_SCANCODE_F1: return Key::F1;
+    case SDL_SCANCODE_F2: return Key::F2;
+    case SDL_SCANCODE_F3: return Key::F3;
+    case SDL_SCANCODE_F4: return Key::F4;
+    case SDL_SCANCODE_F5: return Key::F5;
+    case SDL_SCANCODE_F6: return Key::F6;
+    case SDL_SCANCODE_F7: return Key::F7;
+    case SDL_SCANCODE_F8: return Key::F8;
+    case SDL_SCANCODE_F9: return Key::F9;
+    case SDL_SCANCODE_F10: return Key::F10;
+    case SDL_SCANCODE_F11: return Key::F11;
+    case SDL_SCANCODE_F12: return Key::F12;
+    case SDL_SCANCODE_F13: return Key::F13;
+    case SDL_SCANCODE_F14: return Key::F14;
+    case SDL_SCANCODE_F15: return Key::F15;
+    case SDL_SCANCODE_F16: return Key::F16;
+    case SDL_SCANCODE_F17: return Key::F17;
+    case SDL_SCANCODE_F18: return Key::F18;
+    case SDL_SCANCODE_F19: return Key::F19;
+    case SDL_SCANCODE_F20: return Key::F20;
+    case SDL_SCANCODE_F21: return Key::F21;
+    case SDL_SCANCODE_F22: return Key::F22;
+    case SDL_SCANCODE_F23: return Key::F23;
+    case SDL_SCANCODE_F24: return Key::F24;
+    case SDL_SCANCODE_RETURN: return Key::Enter;
+    case SDL_SCANCODE_RETURN2: return Key::Enter;
+    case SDL_SCANCODE_KP_ENTER: return Key::Enter;
+    case SDL_SCANCODE_ESCAPE: return Key::Escape;
+    case SDL_SCANCODE_BACKSPACE: return Key::Backspace;
+    case SDL_SCANCODE_TAB: return Key::Tab;
+    case SDL_SCANCODE_SPACE: return Key::Space;
+    case SDL_SCANCODE_MINUS: return Key::Minus;
+    case SDL_SCANCODE_EQUALS: return Key::Equals;
+    case SDL_SCANCODE_LEFTBRACKET: return Key::LeftBracket;
+    case SDL_SCANCODE_RIGHTBRACKET: return Key::RightBracket;
+    case SDL_SCANCODE_BACKSLASH: return Key::Backslash;
+    case SDL_SCANCODE_NONUSHASH: return Key::Backslash;
+    case SDL_SCANCODE_SEMICOLON: return Key::Semicolon;
+    case SDL_SCANCODE_APOSTROPHE: return Key::Apostrophe;
+    case SDL_SCANCODE_GRAVE: return Key::Grave;
+    case SDL_SCANCODE_COMMA: return Key::Comma;
+    case SDL_SCANCODE_PERIOD: return Key::Period;
+    case SDL_SCANCODE_SLASH: return Key::Slash;
+    case SDL_SCANCODE_INSERT: return Key::Insert;
+    case SDL_SCANCODE_HOME: return Key::Home;
+    case SDL_SCANCODE_PAGEUP: return Key::PageUp;
+    case SDL_SCANCODE_DELETE: return Key::Delete;
+    case SDL_SCANCODE_END: return Key::End;
+    case SDL_SCANCODE_PAGEDOWN: return Key::PageDown;
+    case SDL_SCANCODE_RIGHT: return Key::Right;
+    case SDL_SCANCODE_LEFT: return Key::Left;
+    case SDL_SCANCODE_DOWN: return Key::Down;
+    case SDL_SCANCODE_UP: return Key::Up;
+    case SDL_SCANCODE_APPLICATION: return Key::Menu;
+    case SDL_SCANCODE_AC_BACK: return Key::Back;
+    case SDL_SCANCODE_LSHIFT: return Key::LeftShift;
+    case SDL_SCANCODE_RSHIFT: return Key::RightShift;
+    case SDL_SCANCODE_LCTRL: return Key::LeftCtrl;
+    case SDL_SCANCODE_RCTRL: return Key::RightCtrl;
+    case SDL_SCANCODE_LALT: return Key::LeftAlt;
+    case SDL_SCANCODE_RALT: return Key::RightAlt;
+    case SDL_SCANCODE_LGUI: return Key::LeftSuper;
+    case SDL_SCANCODE_RGUI: return Key::RightSuper;
+    case SDL_SCANCODE_CAPSLOCK: return Key::CapsLock;
+    case SDL_SCANCODE_KP_0: return Key::Keypad0;
+    case SDL_SCANCODE_KP_1: return Key::Keypad1;
+    case SDL_SCANCODE_KP_2: return Key::Keypad2;
+    case SDL_SCANCODE_KP_3: return Key::Keypad3;
+    case SDL_SCANCODE_KP_4: return Key::Keypad4;
+    case SDL_SCANCODE_KP_5: return Key::Keypad5;
+    case SDL_SCANCODE_KP_6: return Key::Keypad6;
+    case SDL_SCANCODE_KP_7: return Key::Keypad7;
+    case SDL_SCANCODE_KP_8: return Key::Keypad8;
+    case SDL_SCANCODE_KP_9: return Key::Keypad9;
+    case SDL_SCANCODE_KP_PERIOD: return Key::KeypadDecimal;
+    case SDL_SCANCODE_KP_DIVIDE: return Key::KeypadDivide;
+    case SDL_SCANCODE_KP_MULTIPLY: return Key::KeypadMultiply;
+    case SDL_SCANCODE_KP_MINUS: return Key::KeypadSubtract;
+    case SDL_SCANCODE_KP_PLUS: return Key::KeypadAdd;
+    case SDL_SCANCODE_NUMLOCKCLEAR: return Key::NumLock;
+    case SDL_SCANCODE_PRINTSCREEN: return Key::PrintScreen;
+    case SDL_SCANCODE_SCROLLLOCK: return Key::ScrollLock;
+    case SDL_SCANCODE_PAUSE: return Key::Pause;
+    case SDL_SCANCODE_NONUSBACKSLASH: return Key::NonUsBackslash;
     default: return Key::Unknown;
   }
 }
@@ -247,7 +414,13 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
       return make(e.key.windowID, [&](const WindowInfo&) {
-        return Event{KeyEvent{keyFromSdl(e.key.key), e.key.down, e.key.repeat, modsFromSdl(e.key.mod)}};
+        const Key position = positionFromSdl(e.key.scancode);
+        Key key = keyFromSdl(e.key.key);
+        // Named by its place without a keycode of its own: the extra ISO key when the layout prints
+        // a character without a Key, and a modifier (AltGr's right Alt is SDLK_MODE, and a Super key
+        // may be SDLK_LMETA or SDLK_RMETA).
+        if (key == Key::Unknown && (position == Key::NonUsBackslash || isModifierKey(position))) key = position;
+        return Event{KeyEvent{key, e.key.down, e.key.repeat, modsFromSdl(e.key.mod), position}};
       });
     case SDL_EVENT_DROP_BEGIN:
     case SDL_EVENT_DROP_POSITION:

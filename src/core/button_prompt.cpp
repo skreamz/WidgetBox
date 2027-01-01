@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <cmath>
 
+#include "key_names.hpp"
 #include "mirror.hpp"
 #include "own_text.hpp"
 #include "prompt_glyphs.hpp"
 #include "skin_paint.hpp"
 #include "widget_text.hpp"
+#include "widgetbox/backend.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/painter.hpp"
 
@@ -16,6 +18,20 @@ namespace wb {
 
 namespace {
 constexpr float kIconHeightEm = 1.5f;
+
+// The key whose icon says all that b is; Unknown when none does: for the mouse, with modifiers but a
+// modifier key's own, and for a place where a character without a Key is printed.
+Key iconKey(const InputBinding& b, PlatformBackend* platform) {
+    const Key* const key = std::get_if<Key>(&b.input);
+    if (!key) return Key::Unknown;
+    const Key printed = b.physical && platform ? platform->keyAt(*key) : *key;
+    Modifiers held = b.mods;
+    detail::setOwnFlag(held, printed, false);
+    if (held.shift || held.ctrl || held.alt || held.super) return Key::Unknown;
+    if (!b.physical || !platform) return printed;
+    const std::string label = platform->keyLabel(*key);
+    return label.empty() || label == detail::keyName(printed) ? printed : Key::Unknown;
+}
 }  // namespace
 
 struct ButtonPrompt::Shown : detail::PromptShown {};
@@ -25,6 +41,11 @@ ButtonPrompt::ButtonPrompt(GamepadButton button, std::string text) : button_(but
 }
 
 ButtonPrompt::ButtonPrompt(Shortcut key, std::string text) : key_(key), family_(InputFamily::KeyboardMouse) {
+    Widget::setLabel(std::move(text));
+}
+
+ButtonPrompt::ButtonPrompt(InputBinding binding, std::string text)
+    : binding_(binding), family_(InputFamily::KeyboardMouse) {
     Widget::setLabel(std::move(text));
 }
 
@@ -42,6 +63,8 @@ void ButtonPrompt::syncFromCommand() {
     if (!command_) return;
     button_ = command_->gamepadButton();
     key_ = command_->shortcut();
+    binding_.reset();
+    keyTextApple_ = -1;
     Widget::setLabel(command_->plainLabel());
     refresh();
 }
@@ -52,6 +75,7 @@ void ButtonPrompt::commandRemoved() {
     removedConn_ = {};
     button_.reset();
     key_.reset();
+    binding_.reset();
     Widget::setLabel({});
     refresh();
 }
@@ -64,8 +88,20 @@ ButtonPrompt& ButtonPrompt::setButton(std::optional<GamepadButton> b) {
 }
 
 ButtonPrompt& ButtonPrompt::setKey(std::optional<Shortcut> k) {
-    if (key_ == k) return *this;
+    if (key_ == k && !binding_) return *this;
     key_ = k;
+    binding_.reset();
+    keyTextApple_ = -1;
+    refresh();
+    return *this;
+}
+
+ButtonPrompt& ButtonPrompt::setBinding(std::optional<InputBinding> b) {
+    // The same place again may be printed otherwise now.
+    if (binding_ == b && !key_ && !(b && b->physical)) return *this;
+    binding_ = b;
+    key_.reset();
+    keyTextApple_ = -1;
     refresh();
     return *this;
 }
@@ -119,20 +155,33 @@ void ButtonPrompt::refresh() {
 }
 
 ButtonPrompt::Shown ButtonPrompt::resolve() const {
+    if (binding_ && shownFamily() == InputFamily::KeyboardMouse) {
+        refreshKeyText();
+        Shown s;
+        s.family = InputFamily::KeyboardMouse;
+        if (keyText_.empty()) return s;  // nothing is bound
+        s.icon = iconKey_ == Key::Unknown ? nullptr : theme().promptIcon(iconKey_);
+        s.kind = s.icon ? Shown::Kind::ThemeIcon : Shown::Kind::Keycap;
+        return s;
+    }
     Shown s{detail::resolvePrompt(theme(), detail::stringsOf(*this), shownFamily(), button_, key_)};
     if (s.kind == Shown::Kind::Keycap) refreshKeyText();
     return s;
 }
 
 void ButtonPrompt::refreshKeyText() const {
-    const bool apple = context() && context()->appleModifiers();
-    if (keyTextApple_ != static_cast<int>(apple) || keyTextFor_ != *key_ ||
-        detail::textOutdated(keyTextFrom_, *this)) {
-        keyText_ = key_->text(apple, detail::stringsOf(*this));
-        detail::noteTable(keyTextFrom_, *this);
-        keyTextApple_ = static_cast<int>(apple);
-        keyTextFor_ = *key_;
-    }
+    const Context* const c = context();
+    const bool apple = c && c->appleModifiers();
+    PlatformBackend* const platform = c ? c->platform() : nullptr;
+    if (keyTextApple_ == static_cast<int>(apple) && keyTextPlatform_ == platform &&
+        !detail::textOutdated(keyTextFrom_, *this))
+        return;
+    const Strings& strings = detail::stringsOf(*this);
+    keyText_ = binding_ ? binding_->text(apple, strings, platform) : key_->text(apple, strings);
+    iconKey_ = binding_ ? iconKey(*binding_, platform) : Key::Unknown;
+    detail::noteTable(keyTextFrom_, *this);
+    keyTextApple_ = static_cast<int>(apple);
+    keyTextPlatform_ = platform;
 }
 
 std::string ButtonPrompt::accessibleName() const {

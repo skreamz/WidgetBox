@@ -34,10 +34,15 @@ struct Clamp {
     TextOptions lastOpts;
     float pitch = 0, width = 0;  // `width`: of the lines before the last one
     int lines = 0;
+    bool told = false;  // `full` says which line each quad is in
 
-    bool keeps(std::size_t quad) const { return lineOf(full.dst[quad]) < lines - 1; }
-    // By the middle: a glyph may reach over its line's edges.
-    int lineOf(const Rect& d) const {
+    bool keeps(std::size_t quad) const { return lineOf(quad) < lines - 1; }
+    // Without lines by the middle: a glyph may reach over its line's edges.
+    int lineOf(std::size_t quad) const {
+        if (told)
+            return static_cast<int>(std::ranges::upper_bound(full.lines, quad, {}, &RichLine::glyphEnd) -
+                                    full.lines.begin());
+        const Rect& d = full.dst[quad];
         const float y = std::floor((d.y + d.h / 2) / pitch);
         return y > 0 ? static_cast<int>(std::min(y, 1e9f)) : 0;
     }
@@ -69,6 +74,7 @@ public:
         Clamp c;
         c.full = f_.shape(utf8_, family_, size_, scale_, base_);
         c.pitch = pitch;
+        c.told = detail::tellsLines(c.full, static_cast<std::size_t>(total));
         c.lines = maxLines;
         c.lastBegin = startOf(c, maxLines - 1);
         const std::size_t end = cut ? std::max(c.lastBegin, startOf(c, maxLines)) : utf8_.size();
@@ -113,7 +119,7 @@ private:
         int line = 0;  // of `before`
         for (std::size_t i = 0; i < c.full.dst.size(); ++i) {
             const std::size_t byte = std::min<std::size_t>(c.full.clusters[i], utf8_.size());
-            const int at = c.lineOf(c.full.dst[i]);
+            const int at = c.lineOf(i);
             if (at >= k) {
                 after = std::min(after, byte);
             } else {
@@ -272,6 +278,12 @@ GlyphRun FontProvider::shapeFor(std::string_view utf8, const FontKey& font, floa
     if (std::ranges::count(out.colorGlyphs, 0) == std::ssize(out.colorGlyphs)) out.colorGlyphs.clear();
     out.size = {std::max(plan->width, last.size.w), static_cast<float>(plan->lines) * plan->pitch};
     out.lineCount = plan->lines;
+    if (plan->told) {
+        // The quads kept are those of the lines before the last one shown.
+        out.lines.assign(run.lines.begin(), run.lines.begin() + (plan->lines - 1));
+        out.lines.push_back({last.size.w, static_cast<std::uint32_t>(out.dst.size()),
+                             plan->lastOpts.direction == TextDirection::RightToLeft});
+    }
     out.elided = true;
     return out;
 }

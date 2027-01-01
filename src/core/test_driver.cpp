@@ -23,6 +23,7 @@
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -33,6 +34,7 @@ using detail::within;
 // What the call does with its target.
 enum class TestDriver::Aim : std::uint8_t {
     Act,   // a press or a touch: enabled, scrolled into view, nothing on top of it
+    Swipe,  // a swipe's start: as Act, perhaps disabled where a ScrollArea around it scrolls
     Look,  // a hover or the wheel: as Act, perhaps disabled
     Drop,  // a drag's end before the press: scrolled into view, perhaps disabled
     Held,  // a move with a button down: as it is, some of it showing
@@ -88,6 +90,14 @@ void checkEnabled(const Widget& w, const std::string& name, bool part) {
     while (off->parent() && !off->parent()->enabled()) off = off->parent();
     if (off == &w && !part) throw TestDriverError(name + " is disabled");
     throw TestDriverError(name + " is disabled, because " + nameOf(*off) + " around it is disabled");
+}
+
+// Whether a finger that comes down on w, which is disabled, may still scroll something around it
+// (a find bar shields its editor: Window::armTouchScroll).
+bool scrollsAround(const Widget& w) {
+    for (const Widget* x = &w; x && !dynamic_cast<const TextFindBar*>(x); x = x->parent())
+        if (x->enabled() && dynamic_cast<const ScrollArea*>(x)) return true;
+    return false;
 }
 
 // Whether a ScrollArea from w up is scrolling by itself.
@@ -174,6 +184,7 @@ bool actsOnPress(const Widget& w) {
     case AccessRole::Grid:
     case AccessRole::TabList:
     case AccessRole::MenuItem:
+    case AccessRole::Link:
     case AccessRole::Splitter: return true;
     default: return false;
     }
@@ -218,6 +229,7 @@ private:
 bool stepsBack(AccessRole r) {
     switch (r) {
     case AccessRole::Text:
+    case AccessRole::Heading:
     case AccessRole::Generic:
     case AccessRole::Group:
     case AccessRole::Image:
@@ -364,6 +376,13 @@ TestTarget TestDriver::findOne(std::string_view name, std::optional<AccessRole> 
     for (int tries = 0; tries < 5; ++tries) {
         const Described now(*ctx_, win);
         std::vector<const AccessNode*> found = now.called(name, role);
+        // A dialog and its title are one thing: the title, a part of the dialog, is not a second one.
+        std::erase_if(found, [all = found](const AccessNode* n) {
+            return n->info.role == AccessRole::Heading && n->id.part > 0 &&
+                   std::ranges::any_of(all, [n](const AccessNode* o) {
+                       return o->id == AccessNodeId{n->id.widget, 0};
+                   });
+        });
         if (found.size() > 1 && std::ranges::count_if(found, [](auto* n) { return !stepsBack(n->info.role); }) == 1)
             std::erase_if(found, [](auto* n) { return stepsBack(n->info.role); });
         const std::string with = role ? " with the role " + std::string(accessRoleName(*role)) : "";
@@ -548,6 +567,8 @@ Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how, PointerType type) con
 
 // Makes the target ready for `how` and gives the point to use, in layout units.
 Vec2 TestDriver::aim(const TestTarget& at, Aim how, PointerType type) {
+    const bool swipe = how == Aim::Swipe;
+    if (swipe) how = Aim::Act;
     const Window& win = window();
     if (at.kind_ == TestTarget::Kind::Point) {
         if (!std::isfinite(at.point_.x) || !std::isfinite(at.point_.y))
@@ -565,7 +586,7 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how, PointerType type) {
         const Widget& w = widgetOf(at);
         const std::string name = at.nameIn(w);
         checkShown(w, name, part);
-        if (how == Aim::Act) checkEnabled(w, name, part);
+        if (how == Aim::Act && !(swipe && scrollsAround(w))) checkEnabled(w, name, part);
         if (!at.boxIn(w).empty()) return;
         throw TestDriverError(name + (part ? " is out of view: " + howToShow(w) : " has no size"));
     };
@@ -622,11 +643,11 @@ Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, PointerType type,
 }
 
 // Throws unless a press at p, where the pointer is or comes down now, acts on the target.
-void TestDriver::checkPress(const TestTarget& at, Vec2 p, PointerType type) const {
+void TestDriver::checkPress(const TestTarget& at, Vec2 p, PointerType type, bool swipe) const {
     checkReached(at, p, type);
-    // A press on a disabled widget goes to nobody, not to the one around it.
+    // A press on a disabled widget goes to nobody, not to the one around it; a swipe may scroll.
     if (at.kind_ != TestTarget::Kind::Point)
-        if (const Widget* hit = window().widgetAt(p, type); hit && !hit->enabled())
+        if (const Widget* hit = window().widgetAt(p, type); hit && !hit->enabled() && !(swipe && scrollsAround(*hit)))
             throw TestDriverError("a press on " + at.nameIn(widgetOf(at)) + " lands on " + nameOf(*hit) +
                                   " in it, which is disabled");
 }
@@ -648,6 +669,8 @@ void TestDriver::frame(double seconds) {
 // the window goes nowhere.
 void TestDriver::queue(Event e) {
     if (ctx_->dispatching()) throw TestDriverError("a TestDriver cannot be used from inside an update");
+    // A US keyboard.
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->position == Key::Unknown) k->position = k->key;
     ctx_->queueEvent(id_, std::move(e));
 }
 
@@ -746,7 +769,7 @@ void TestDriver::release() {
 std::pair<Vec2, Vec2> TestDriver::ends(const TestTarget& from, const TestTarget& to, PointerType type) {
     const bool touch = type == PointerType::Touch;
     aim(to, Aim::Drop, type);
-    aim(from, Aim::Act, type);
+    aim(from, touch ? Aim::Swipe : Aim::Act, type);
     // Showing `from` may have scrolled `to` away.
     if (to.kind_ != TestTarget::Kind::Point) {
         settle(to);
@@ -787,9 +810,16 @@ void TestDriver::drag(const TestTarget& from, const TestTarget& to, TestDrag how
     });
 }
 
-void TestDriver::wheel(const TestTarget& at, Vec2 notches) {
+void TestDriver::wheel(const TestTarget& at, Vec2 notches, Modifiers mods) {
     const Vec2 p = aim(at, held_ ? Aim::Held : Aim::Look, PointerType::Mouse);
-    mouse(PointerAction::Move, p, held_.value_or(Held{}));
+    // The turn itself can't say them: the Context takes them from the move.
+    Held with = held_.value_or(Held{});
+    const Modifiers more = resolved(mods);
+    with.mods.shift = with.mods.shift || more.shift;
+    with.mods.ctrl = with.mods.ctrl || more.ctrl;
+    with.mods.alt = with.mods.alt || more.alt;
+    with.mods.super = with.mods.super || more.super;
+    mouse(PointerAction::Move, p, with);
     queue(ScrollEvent{p * ctx_->userScale(), notches});
     frame(0);
 }
@@ -877,7 +907,7 @@ void TestDriver::touchFrom(const TestTarget& at, Vec2 p, std::optional<Vec2> to,
         if (!Part(*this, at, PointerType::Touch).takes(p, true))
             throw TestDriverError("a press on " + at.name_ + " would miss it: it changes each time it is looked at");
     }
-    checkPress(at, p, PointerType::Touch);
+    checkPress(at, p, PointerType::Touch, to.has_value());
     const bool tap = !to || !passesSlop(p, *to);
     orLift([&] {
         finger(PointerAction::Down, 0, p);
@@ -987,9 +1017,9 @@ void TestDriver::downUp(const Event& down, const Event& up) {
     letGo();
 }
 
-void TestDriver::key(Key k, Modifiers mods) {
+void TestDriver::key(Key k, Modifiers mods, Key position) {
     const Modifiers held = resolved(mods);
-    downUp(KeyEvent{k, true, false, held}, KeyEvent{k, false, false, held});
+    downUp(KeyEvent{k, true, false, held, position}, KeyEvent{k, false, false, held, position});
 }
 
 void TestDriver::shortcut(std::string_view text) {

@@ -162,6 +162,24 @@ TEST_CASE("an unmapped key down never switches the family") {
     CHECK(f.ctx.inputFamily() == InputFamily::KeyboardMouse);
 }
 
+TEST_CASE("input family: a modifier alone changes nothing") {
+    Fixture f;
+    for (const InputFamily family : {InputFamily::Touch, InputFamily::Xbox}) {
+        f.ctx.setInputFamily(family);
+        for (int i = static_cast<int>(wb::Key::Unknown); i <= static_cast<int>(wb::Key::F24); ++i) {
+            const auto k = static_cast<wb::Key>(i);
+            if (!wb::isModifierKey(k) && k != wb::Key::CapsLock && k != wb::Key::NumLock) continue;
+            CAPTURE(i);
+            f.send(wb::KeyEvent{k, true, false, {.shift = true}});
+            f.send(wb::KeyEvent{k, false});
+            CHECK(f.ctx.inputFamily() == family);
+        }
+    }
+    CHECK_FALSE(f.win->focusVisible());
+    f.send(wb::KeyEvent{wb::Key::Keypad5, true});
+    CHECK(f.ctx.inputFamily() == InputFamily::KeyboardMouse);
+}
+
 TEST_CASE("virtual pad events never switch the family") {
     Fixture f;
     f.ctx.setInputFamily(InputFamily::Touch);

@@ -363,3 +363,45 @@ code_menu.go_to_definition = "Aller à la &définition"
 code.completions_name = "Suggestions"
 code.hover_name = "Informations sur le code"
 code.signature_name = "Paramètres de la fonction"
+
+# The other keys, as French keyboards name them.
+key.left_shift = "Maj gauche"
+key.right_shift = "Maj droite"
+key.left_ctrl = "Ctrl gauche"
+key.right_ctrl = "Ctrl droite"
+key.left_alt = "Alt gauche"
+key.right_alt = "Alt droite"
+key.left_super = "Super gauche"
+key.right_super = "Super droite"
+key.caps_lock = "Verr. maj"
+key.keypad = "Pavé {key}"
+key.num_lock = "Verr. num"
+key.non_us_backslash = "Inférieur"
+key.print_screen = "Impr. écran"
+key.scroll_lock = "Arrêt défil"
+key.pause = "Pause"
+
+# The mouse, and keys to change, as controls of a game.
+key_binding.capturing = "Appuyez sur une touche ou un bouton…"
+mouse.primary = "Clic gauche"
+mouse.middle = "Clic milieu"
+mouse.secondary = "Clic droit"
+mouse.back = "Souris Précédent"
+mouse.forward = "Souris Suivant"
+wheel.up = "Molette haut"
+wheel.down = "Molette bas"
+wheel.left = "Molette gauche"
+wheel.right = "Molette droite"
+
+# More kinds of controls, for a screen reader on Linux and Android.
+access.role.heading = "titre"
+access.role.link = "lien"
+
+# Why a time field refuses a time.
+time.error.too_early = "Heure antérieure à la première possible, {time}"
+time.error.too_late = "Heure postérieure à la dernière possible, {time}"
+time.error.outside = "Heure non comprise entre {earliest} et {latest}"
+time.invalid = "{segment}. {reason}"
+
+# A control of a game that has no key or button.
+binding.none = "Non défini"

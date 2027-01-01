@@ -100,7 +100,8 @@ struct TextEditStats {
 /// replaces all; F3 and Shift+F3 find the next and previous; Alt+C, Alt+W and Alt+R flip the
 /// toggles; Primary+F focuses the find field (selecting its text), Primary+H shows the replace row
 /// and focuses it; Escape closes the bar (focus returns to the TextEdit). A press on the bar's
-/// background is consumed (it never reaches the text). Editing the find text searches after
+/// background is consumed (it never reaches the text), and a drag or the wheel over a disabled part
+/// of the bar does not scroll the text. Editing the find text searches after
 /// TextEdit::kFindDebounceSeconds; a toggle searches at once.
 ///
 /// The texts are the library's (Context::strings) and follow a change of them. One that the app
@@ -590,7 +591,8 @@ private:
 /// ancestor does not open over the text; setEditMenu(false) turns the own menu off, and then the
 /// host's or the ancestors' menus open there as over any widget. It opens only
 /// for the text itself: a context click in the gutter opens no menu at all (gutterPressed reports
-/// it, so a host can open its own there), and one on the find bar is passed to the ancestors (see
+/// it, so a host can open its own there), and one on the find bar is the bar's: its fields have
+/// their own edit menus (TextField), and the rest of it passes the click to the ancestors (see
 /// contextMenuFor). A context click whose secondary press a plug-in's pointerDown consumed opens
 /// no menu (that click only; the context-menu key still opens it). A mouse or pen secondary press
 /// on the text outside every non-empty selection first puts one caret there (as input:
@@ -1134,10 +1136,10 @@ protected:
     /// The pointer left: a hover ends (hoverEnded from the next afterLayout).
     void hoverWithinChanged(bool inside) override;
     /// The TextEdit's own menu for the text itself; nothing for a click in the gutter (that press
-    /// is gutterPressed's, whatever the menu); a target inside it (the find bar) is passed on to
-    /// the ancestors, and so is a touch hold's question while this editor is not focusable() (it
-    /// cannot select by touch, and its finger stays a pan). A host menu set with setContextMenu
-    /// is opened as Widget's default does.
+    /// is gutterPressed's, whatever the menu); a target inside it (the find bar, whose fields answer
+    /// with their own edit menus first) is passed on to the ancestors, and so is a touch hold's
+    /// question while this editor is not focusable() (it cannot select by touch, and its finger stays
+    /// a pan). A host menu set with setContextMenu is opened as Widget's default does.
     std::optional<Menu*> contextMenuFor(Widget& target, std::optional<Vec2> point) override;
     /// A touch hold opening the context menu: the caret goes where a secondary press puts it.
     /// Nothing while this editor is not focusable() and has no host menu (setContextMenu other
@@ -1175,6 +1177,12 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     std::uint64_t accessibilityValueStamp() const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// The app's Edit menu (Window::performEdit): what the TextEdit's own menu has enabled, and what its
+    /// items do. With nothing selected Copy and Cut take the caret's line, as their keys do.
+    ///@{
+    bool performEditAction(EditAction action) override;
+    bool canPerformEditAction(EditAction action) const override;
+    ///@}
     /// Text drops (see "Drag and drop" under "Pointer"). With a DropHandler set on the editor,
     /// they are Widget's: the handler alone answers.
     ///@{
@@ -1186,6 +1194,11 @@ protected:
 private:
     friend class TextFindBar;
     friend struct TestAccess;
+    /// That pointer's press is over, or another's now: no tap, no drag of text or of a selection, no
+    /// drag after a touch hold comes of it. No user code.
+    void forgetPress(PointerType type, std::uint64_t id) override;
+    /// The find bar lies over the text: no finger inside it, on a disabled part or not, scrolls it.
+    bool keepsFingerFrom(const Widget& inside) const override;
     /// How many times describeAccessibility copied the document's text (tests only, through
     /// TestAccess::accessValueCopies).
     std::size_t accessValueCopies() const;

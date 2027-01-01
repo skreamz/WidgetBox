@@ -1797,14 +1797,15 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         const bool several = r.size() > 1 || (r.size() == 1 && r[0].first != r[0].last);
         if (plain && mode_ == SelectionMode::Multi && several && isSelected(keyAt(index))) {
             // Kept until the release (a drag of the selection may start from here).
-            pending_ = PendingPress{p.type, p.pointerId, index, keyAt(index)};
+            // (A focused handler may have taken the press away.)
+            if (captureWithin(p)) pending_ = PendingPress{p.type, p.pointerId, index, keyAt(index)};
             cur_ = anchor_ = index;
             announce(false);
         } else {
             pointerSelect(index, p);
         }
         // A press on a selected row may start a drag (any row's without a selection).
-        if (dragEnabled_ && p.button == 0 && !gone(win) && gen == gen_ && index < count_ &&
+        if (dragEnabled_ && p.button == 0 && captureWithin(p) && !gone(win) && gen == gen_ && index < count_ &&
             (mode_ == SelectionMode::NoSelection || isSelected(keyAt(index))))
             dragPress_ = DragPress{p.type, p.pointerId, p.pos, keyAt(index)};
         // A handler that changed the rows makes `index` name another row: no activation (I1).
@@ -1850,10 +1851,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         return ScrollArea::handleEvent(e);
     }
     case PointerAction::Cancel:
-        if (pending_ && pending_->type == p.type && pending_->id == p.pointerId) pending_.reset();
-        if (dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId) dragPress_.reset();
-        if (touch && touch_ && touch_->id == p.pointerId) touch_.reset();
-        if (touch && touchDrag_ && touchDrag_->id == p.pointerId) touchDrag_.reset();
+        forgetPress(p.type, p.pointerId);
         return ScrollArea::handleEvent(e);
     case PointerAction::Move:
         if (!touch && dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId) {
@@ -1966,17 +1964,23 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
         if (!k.repeat) activateCurrent();
         return true;
     case Key::A:
-        if (primary) {
-            if (mode_ != SelectionMode::Multi || m.shift) return false;
-            announce(selectRows(0, last, false));
-            return true;
-        }
+        if (primary) return !m.shift && ItemView::performEditAction(EditAction::SelectAll);
         break;
     default: break;
     }
     if (anyCommand) return false;
     if (const char c = typeAheadChar(k.key)) return typeAhead(c);
     return false;
+}
+
+bool ItemView::canPerformEditAction(EditAction action) const {
+    return action == EditAction::SelectAll && mode_ == SelectionMode::Multi && count_ > 0;
+}
+
+bool ItemView::performEditAction(EditAction action) {
+    if (!ItemView::canPerformEditAction(action)) return false;
+    announce(selectRows(0, count_ - 1, false));
+    return true;
 }
 
 bool ItemView::typeAhead(char c) {
@@ -2238,8 +2242,15 @@ bool ItemView::rowDragWouldStart(const PointerEvent& p) const {
 
 void ItemView::captureDropped(PointerType type, std::uint64_t pointerId) {
     ScrollArea::captureDropped(type, pointerId);
-    if (dragPress_ && dragPress_->type == type && dragPress_->id == pointerId) dragPress_.reset();
-    if (type == PointerType::Touch && touchDrag_ && touchDrag_->id == pointerId) touchDrag_.reset();
+    forgetPress(type, pointerId);
+}
+
+void ItemView::forgetPress(PointerType type, std::uint64_t id) {
+    if (pending_ && pending_->type == type && pending_->id == id) pending_.reset();
+    if (dragPress_ && dragPress_->type == type && dragPress_->id == id) dragPress_.reset();
+    if (type != PointerType::Touch) return;
+    if (touch_ && touch_->id == id) touch_.reset();
+    if (touchDrag_ && touchDrag_->id == id) touchDrag_.reset();
 }
 
 std::vector<ItemKey> ItemView::draggedKeys(std::size_t pressed) const {
@@ -2295,10 +2306,7 @@ bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     // Cancel does not bubble), so the presses of that pointer go here: the release must not
     // collapse the selection, a touch press is no tap, and the next press is no double click.
     lastPress_.reset();
-    if (pending_ && pending_->type == p.type && pending_->id == p.pointerId) pending_.reset();
-    if (p.type == PointerType::Touch && touch_ && touch_->id == p.pointerId) touch_.reset();
-    if (dragPress_ && dragPress_->type == p.type && dragPress_->id == p.pointerId) dragPress_.reset();
-    if (p.type == PointerType::Touch && touchDrag_ && touchDrag_->id == p.pointerId) touchDrag_.reset();
+    forgetPress(p.type, p.pointerId);
     itemDragStarted(p);
     return true;
 }

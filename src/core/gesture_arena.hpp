@@ -68,6 +68,10 @@ public:
     // the root (an item view's row drag, a tab bar's or a table header's press drag) are
     // forgotten. No user code.
     static void dropDragPresses(Widget& w, PointerType t, std::uint64_t id);
+    // The press of that pointer is over for w and its ancestors, up to but not including `stop`:
+    // its capture was dropped, went elsewhere or ended. The item views and text editors among them,
+    // which may not have heard of it (a child held it), keep nothing of it. No user code.
+    static void forgetPresses(Widget& w, PointerType t, std::uint64_t id, const Widget* stop = nullptr);
 
     // The recogniser's requests (GestureRecognizer's protected calls).
     void requestWin(GestureRecognizer& r, bool continuous);

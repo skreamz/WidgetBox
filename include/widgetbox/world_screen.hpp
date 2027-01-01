@@ -70,7 +70,8 @@ private:
 ///
 /// Ray input. `uv` is in the convention of Projection::viewport over the screen: (0, 0) the
 /// top-left, (1, 1) the bottom-right. Each call queues a PointerEvent (Context::queueEvent) at
-/// uv * window().size(), routed at the next update():
+/// uv * window().size(), routed at the next update() with the keyboard modifiers held then, as the
+/// Context knows them from the host's key and pointer events (a Ctrl+click is one here too):
 /// - A move with a uv inside [0, 1] sends a Move and remembers the position, per pointer, for up
 ///   to 4 pointers at once (a fifth pointer's input is ignored until one is forgotten). A uv
 ///   outside [0, 1], or not finite, counts as a miss, except while a button is held: then a

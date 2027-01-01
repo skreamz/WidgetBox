@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "command_window.hpp"
 #include "icon_paint.hpp"
 #include "menu_detail.hpp"
 #include "mirror.hpp"
@@ -192,15 +193,22 @@ void MenuItem::commandRemoved() {
 // Removed (or moved out of its menu) while focused: the menu takes focus after the next layout.
 // No user code may run here, so the focus waits for Menu::afterLayout.
 void MenuItem::focusChanged(bool gained) {
+    if (owner_) owner_->openingFocus_ = false;  // moved; an opening sets it again
     if (!gained && owner_ && !menu() && owner_->isOpen()) owner_->requestRefocus();
 }
 
 // A focused item that gets disabled hands focus to its open menu, so the keys still reach it.
 void MenuItem::setEnabledInMenu(bool on) {
     const bool hadFocus = hasFocus();
+    Menu* const owner = hadFocus ? menu() : nullptr;
+    const bool opening = owner && owner->openingFocus_;
     setEnabled(on);
     if (hadFocus && !hasFocus())
-        if (Menu* m = menu(); m && m->isOpen()) m->focus();
+        if (Menu* m = menu(); m && m->isOpen()) {
+            m->focus();
+            // Menu::askAgain finds another item for it.
+            if (m == owner && m->hasFocus()) m->openingFocus_ = opening;
+        }
 }
 
 std::string MenuItem::shortcutText() const {
@@ -374,6 +382,54 @@ void Menu::afterLayout() {
     Popup::afterLayout();
     Window* win = window();
     if (isOpen() && win && !win->focusedWidget()) focus();
+    askAgain();
+}
+
+void Menu::updateCommands() {
+    if (!list_) return;
+    std::vector<std::weak_ptr<Command>> cmds;
+    for (const auto& c : list_->children())
+        if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_ && !removalPendingFor(*it))
+            cmds.push_back(it->command_->weak_from_this());
+    const detail::CommandWindowScope from(context(), window());
+    for (const auto& w : cmds)
+        if (auto c = w.lock()) c->update();
+}
+
+// What the lost focus owes (a field's commit) is done in afterLayout() too, in an order that isn't
+// known. So with anything left to run after this it waits a turn, and after that it asks at once (the
+// menu is about to be drawn) and, if something is left even then, a last time. The layout's dispatch
+// scope keeps this alive.
+void Menu::askAgain() {
+    if (asksLeft_ == 0) return;
+    const bool first = asksLeft_ == kAsks;
+    --asksLeft_;
+    Window* win = window();
+    if (!isOpen() || !win || !win->afterLayoutWaits(*this)) asksLeft_ = 0;
+    if (!isOpen()) return;
+    if (asksLeft_ > 0) {
+        requestAfterLayout();
+        if (first) return;
+    }
+    updateCommands();
+    // Still where the opening put it, but on the Menu: its item was disabled, or none was enabled.
+    if (isOpen() && openingFocus_ && hasFocus()) focusFirstItem();
+    if (asksLeft_ == 0) openingFocus_ = false;
+}
+
+void Menu::focusFirstItem() {
+    for (MenuItem* it : enabledItems()) {
+        it->focus();  // focus handlers are user code
+        if (!it->hasFocus()) continue;
+        openingFocus_ = true;
+        if (!list_ || it->parent() != list_ || list_->children().empty()) return;
+        // Revealed from the top: only an item below the first page scrolls the list.
+        const float top = list_->children().front()->bounds().y;
+        const Rect r = it->bounds();
+        const bool laidOut = list_->bounds().h > 0;
+        if (!laidOut || r.y + r.h - top > list_->bounds().h) list_->scrollToChild(*it);
+        return;
+    }
 }
 
 ScrollArea& Menu::list() {
@@ -446,14 +502,7 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     aboutToOpen.emit(target, announced);
-    if (list_) {
-        std::vector<std::weak_ptr<Command>> cmds;
-        for (const auto& c : list_->children())
-            if (auto* it = dynamic_cast<MenuItem*>(c.get()); it && it->command_ && !removalPendingFor(*it))
-                cmds.push_back(it->command_->weak_from_this());
-        for (const auto& w : cmds)
-            if (auto c = w.lock()) c->update();
-    }
+    updateCommands();
     // A menu filled before it was in a window has English texts, and nothing told it since.
     if (list_)
         for (const auto& c : list_->children())
@@ -471,28 +520,20 @@ void Menu::show(Widget& target, std::optional<Vec2> point, Placement placement, 
     const Context* ctx = context();
     mnemonicsShown_ = fromKeyboard && ctx && !ctx->appleModifiers();
     invalidateItems();  // the shortcut texts follow appleModifiers(), which has no signal
+    openingFocus_ = false;
     if (focus == FocusOnOpen::Self) {
         this->focus();
     } else if (focus == FocusOnOpen::FirstItem) {
         // The first enabled item that takes focus; else the Menu itself, so the keys still work.
-        MenuItem* first = nullptr;
-        for (MenuItem* it : enabledItems()) {
-            it->focus();  // focus handlers are user code
-            if (it->hasFocus()) {
-                first = it;
-                break;
-            }
-        }
-        if (!first) {
+        focusFirstItem();
+        if (!openingFocus_) {
             this->focus();
-        } else if (list_ && first->parent() == list_ && !list_->children().empty()) {
-            // Revealed from the top: only an item below the first page scrolls the list.
-            const float top = list_->children().front()->bounds().y;
-            const Rect r = first->bounds();
-            const bool laidOut = list_->bounds().h > 0;
-            if (!laidOut || r.y + r.h - top > list_->bounds().h) list_->scrollToChild(*first);
+            openingFocus_ = hasFocus();
         }
     }
+    if (!isOpen()) return;
+    asksLeft_ = kAsks;
+    requestAfterLayout();
 }
 
 Menu* Menu::chainRoot() {
@@ -614,11 +655,17 @@ void Menu::activateItem(MenuItem& it, bool fromKeyboard) {
     const bool isCommand = it.command_ != nullptr;
     std::weak_ptr<Command> cmd = isCommand ? it.command_->weak_from_this() : std::weak_ptr<Command>{};
     std::function<void()> fn = it.action_;
+    Window* const win = window();
     // Activate, then the chain's Close (the item stays alive under the guard).
     if (Context* c = context()) c->emitFeedback(UiFeedback::Activate, &it);
     chainRoot()->close();
+    const detail::CommandWindowScope from(win ? &win->context() : nullptr, win);
     if (isCommand) {
-        if (auto c = cmd.lock()) c->trigger();
+        // Asked again, as for a shortcut: the item may show what was true before the menu opened.
+        if (auto c = cmd.lock()) {
+            c->update();
+            c->trigger();
+        }
     } else if (fn) {
         fn();
     }
@@ -825,6 +872,7 @@ void Menu::openChanged() {
 
 void Menu::setReturnFocus(Widget* w) {
     returnFocus_ = w;
+    focusAtOpen_ = w ? w->serial() : 0;  // it had the focus before this menu, or its bar's titles
     returnGone_.disconnect();
     if (w)
         returnGone_ = w->destroyed.connect([this] {

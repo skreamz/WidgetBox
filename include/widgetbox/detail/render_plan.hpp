@@ -1,6 +1,7 @@
 #pragma once
 // GPU-free translation of a DrawList into draws, shared by the GPU renderers (wb::sdl3 and
 // wb::vulkan) and the UI shader in src/shaders/. Plain data: nothing here touches a GPU API.
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,12 @@ enum class OutputMode : std::int32_t {
     Linear = 1,        // _SRGB targets: converted to linear, the target re-encodes on store
     LinearScaled = 2,  // float targets: linear light (scRGB-style), SDR white mapped to params[2]
 };
+
+/// What white is written as on a LinearScaled target: `sdrWhiteScale`, or 1 for one that is not finite
+/// or not above 0.
+inline float usableWhiteScale(float sdrWhiteScale) {
+    return std::isfinite(sdrWhiteScale) && sdrWhiteScale > 0.f ? sdrWhiteScale : 1.f;
+}
 
 /// Matches the std140 VertexUniforms block in src/shaders/ui.vert.
 struct VertexUniforms {

@@ -23,7 +23,6 @@ Member FileDialogMode (enumeration) of namespace wb is not documented.
 Member FileKind (enumeration) of namespace wb is not documented.
 Member FontSystem(Context &ctx, FontSystemOptions opts={}) (function) of class wb::text::FontSystem is not documented.
 Member Frame(Frame &&) noexcept (function) of class wb::vulkan::Frame is not documented.
-Member GamepadButton (enumeration) of namespace wb is not documented.
 Member GamepadInfo (typedef) of class wb::Context is not documented.
 Member GamepadType (enumeration) of namespace wb is not documented.
 Member GestureState (enumeration) of namespace wb is not documented.
@@ -39,7 +38,6 @@ Member Json(double value) (function) of class wb::code::Json is not documented.
 Member Json(std::nullptr_t) (function) of class wb::code::Json is not documented.
 Member Json(std::string value) (function) of class wb::code::Json is not documented.
 Member Json(std::string_view value) (function) of class wb::code::Json is not documented.
-Member Key (enumeration) of namespace wb is not documented.
 Member KeyBinding(KeyBinding &&o) noexcept (function) of class wb::KeyBinding is not documented.
 Member Kind (enumeration) of struct wb::AccessEvent is not documented.
 Member Kind (enumeration) of struct wb::DockNode is not documented.
@@ -800,7 +798,6 @@ Member kUndoLimit (variable) of class wb::TextField is not documented.
 Member kWheelStep (variable) of class wb::ScrollArea is not documented.
 Member kWrapBatchLines (variable) of class wb::TextEdit is not documented.
 Member key (variable) of struct wb::DrawLayer is not documented.
-Member key (variable) of struct wb::KeyEvent is not documented.
 Member key (variable) of struct wb::Shortcut is not documented.
 Member key() const (function) of class wb::ViewItem is not documented.
 Member keyAt(std::size_t index) const =0 (function) of class wb::ItemView is not documented.
@@ -811,7 +808,6 @@ Member keyDown(TextEdit &, const KeyEvent &) (function) of class wb::TextEditPlu
 Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::AutoIndentPlugin is not documented.
 Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::LineCommandsPlugin is not documented.
 Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::PairingPlugin is not documented.
-Member keyFromSdl(SDL_Keycode k) (function) of namespace wb::sdl3 is not documented.
 Member keyboardScroll() const (function) of class wb::ScrollArea is not documented.
 Member keys (variable) of struct wb::AnimationTrack is not documented.
 Member keys (variable) of struct wb::DraggedItems is not documented.
@@ -1583,7 +1579,6 @@ Member translation(Vec2 t) (function) of struct wb::Affine2 is not documented.
 Member treeHeight() const (function) of class wb::TextDocument is not documented.
 Member trigger (variable) of struct wb::code::CompletionRequest is not documented.
 Member triggerCharacter (variable) of struct wb::code::CompletionRequest is not documented.
-Member triggered (variable) of class wb::Command is not documented.
 Member tripleQuotes (variable) of struct wb::code::LanguageConfig is not documented.
 Member tx (variable) of struct wb::Affine2 is not documented.
 Member ty (variable) of struct wb::Affine2 is not documented.

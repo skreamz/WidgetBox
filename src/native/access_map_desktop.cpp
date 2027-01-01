@@ -50,6 +50,8 @@ int uiaControlType(AccessRole r) {
         case AccessRole::Tooltip: return uia::kToolTip;
         // The Windows ToggleSwitch: a Button with the Toggle pattern, "toggle switch".
         case AccessRole::Switch: return uia::kButton;
+        case AccessRole::Heading: return uia::kText;  // its level: uiaHeadingLevel
+        case AccessRole::Link: return uia::kHyperlink;
     }
     return uia::kCustom;
 }
@@ -112,6 +114,11 @@ int uiaLiveSetting(AccessLive l) {
     return 0;
 }
 
+int uiaHeadingLevel(const AccessInfo& info) {
+    const int level = headingLevel(info);
+    return level > 0 ? 80050 + level : 0;
+}
+
 // ---- AT-SPI ----
 
 std::uint32_t atspiRole(AccessRole r) {
@@ -157,6 +164,8 @@ std::uint32_t atspiRole(AccessRole r) {
         // the older desktops still in wide use (Ubuntu 24.04, Debian 12, RHEL 9) would not
         // speak a role they do not know, nor its on/off state.
         case AccessRole::Switch: return 62;
+        case AccessRole::Heading: return 83;
+        case AccessRole::Link: return 88;
     }
     return 39;
 }
@@ -201,6 +210,8 @@ std::string_view atspiRoleName(AccessRole r) {
         case AccessRole::Window: return "frame";
         case AccessRole::Tooltip: return "tool tip";
         case AccessRole::Switch: return "toggle button";  // see atspiRole
+        case AccessRole::Heading: return "heading";
+        case AccessRole::Link: return "link";
     }
     return "panel";
 }
@@ -260,6 +271,8 @@ StringId atspiRoleText(AccessRole r) {
         case AccessRole::Window: return StringId::AccessRoleFrame;
         case AccessRole::Tooltip: return StringId::AccessRoleToolTip;
         case AccessRole::Switch: return StringId::AccessRoleToggleButton;
+        case AccessRole::Heading: return StringId::AccessRoleHeading;
+        case AccessRole::Link: return StringId::AccessRoleLink;
     }
     return StringId::AccessRolePanel;
 }
@@ -370,10 +383,11 @@ std::vector<std::string_view> atspiInterfaces(const AccessInfo& info) {
     if (!atspiActions(info.actions).empty()) out.push_back("org.a11y.atspi.Action");
     if (info.range) out.push_back("org.a11y.atspi.Value");
     const AccessRole r = info.role;
-    // The editable roles always (an empty, unnamed field still has a caret to report); a label or
-    // status only with something to read.
+    // The editable roles always (an empty, unnamed field still has a caret to report); a label,
+    // status, heading or link only with something to read.
     const bool editableRole = r == AccessRole::TextField || r == AccessRole::TextArea || r == AccessRole::SpinButton;
-    const bool labelRole = r == AccessRole::Text || r == AccessRole::Status;
+    const bool labelRole = r == AccessRole::Text || r == AccessRole::Status || r == AccessRole::Heading ||
+                           r == AccessRole::Link;
     if (editableRole || (labelRole && (!info.value.empty() || !info.name.empty())))
         out.push_back("org.a11y.atspi.Text");
     if (shownTextActions(info).has(AccessAction::SetText)) out.push_back("org.a11y.atspi.EditableText");
@@ -426,6 +440,8 @@ MacRole macRole(const AccessNode& n) {
         case AccessRole::Window: return {"AXGroup", {}};
         case AccessRole::Tooltip: return {"AXHelpTag", {}};
         case AccessRole::Switch: return {"AXCheckBox", "AXSwitch"};  // NSSwitch
+        case AccessRole::Heading: return {"AXHeading", {}};  // its value is its level
+        case AccessRole::Link: return {"AXLink", {}};
     }
     return {"AXGroup", {}};
 }

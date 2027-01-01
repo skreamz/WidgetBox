@@ -476,8 +476,7 @@ bool ItemView::dismissEditor(const Event& e) {
 void ItemView::editorFocusChanged(bool gained) noexcept {
     if (!edit_) return;
     edit_->owed = !gained;
-    edit_->held.disconnect();
-    edit_->heldGone.disconnect();
+    if (edit_->wait) edit_->wait->stop();
     if (gained) return;
     try {
         // The focus may leave because the view is being removed or hidden: the commit waits.
@@ -512,11 +511,10 @@ void ItemView::flushEdit() {
         return;
     }
     const bool retry = edit->retry;
-    if (Popup* p = retry ? nullptr : detail::popupHoldingFocus(*edit->field)) {
-        // Still the same edit: focus returning to the field drops the commit.
-        edit->held = p->closed.connect([this] { requestAfterLayout(); });
-        edit->heldGone = p->destroyed.connect([this] { requestAfterLayout(); });  // removed while open
-        return;
+    // Still the same edit: focus returning to the field drops the commit.
+    if (!retry) {
+        if (!edit->wait) edit->wait = std::make_unique<detail::PopupWait>();
+        if (edit->wait->waits(*edit->field, [this] { requestAfterLayout(); })) return;
     }
     try {
         tryCommit(retry);

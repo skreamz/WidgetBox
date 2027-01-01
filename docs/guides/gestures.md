@@ -72,6 +72,10 @@ Each window has one arena, created at the first Down that reaches a recogniser. 
    - A `WorldScreen`'s window has its own arena; its injected pointers are ordinary events.
 8. **Stopping.** A platform Cancel, a Down for a pointer id that is still tracked, and `Context::suspend()` notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled, moved to another window, removed or left outside a new modal stops its recognisers silently, and a pointer they had won is ignored until its Up. When that widget is a finger's hit target, the recognisers tracking the finger on its ancestors stop too. `suspend()` also forgets every pointer, won ones included (a platform may never deliver their Up), so nothing stays tracked across a background trip.
 
+**From a disabled widget.** A disabled widget takes no press, and neither does anything around or under it: a tap there clicks nothing, a hold opens no menu, and no recogniser, drag source or `handleEvent` on its ancestors hears of the finger. A finger or pen that went down there is dead until it lifts: wherever it slides, onto an enabled widget or into another window, and even if the widget is enabled meanwhile, no widget gets its Moves, its Up or its Cancel. (A mouse that was pressed there is heard where it goes, as one with no button down.) Only scrolling goes on. A touch drag that starts there scrolls the nearest enabled `ScrollArea` around it that can scroll that way (so also a `ListView`, `TreeView`, `TableView`, `GridView` or `TextEdit`), just as one from an enabled widget does, with its fling, its overscroll and its pull to refresh. A recogniser between the two does not compete for it: a card with a `PanRecognizer` does not pan from its disabled button, and the list around the card scrolls. The wheel over a disabled widget scrolls the same areas. A disabled `ScrollArea` does not scroll; the enabled one around it does.
+
+An enabled widget between the two cannot keep the finger from the area, since it is not asked: a card or canvas that consumes every press, so that a drag from its enabled parts scrolls nothing, scrolls its `ScrollArea` from a disabled part. An overlay of yours that must shield a `ScrollArea` lies beside it, not inside it. The one exception is the library's own overlay inside a scrolling widget: the find bar of a `TextEdit` shields the text from a finger, its disabled parts included. The wheel over any part of it scrolls the text.
+
 ## 3. Waiting: `requireToFail`
 
 ```cpp
@@ -224,7 +228,7 @@ private:
 };
 ```
 
-`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and a `TextEdit`'s own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
+`TextField`, `TextEdit` and `CodeEditor` use this for [touch selection](mobile.md#14-touch-selection). A field or editor that cannot take focus (`focusable()` false, such as a read-only log) does not take the hold, and the field's or editor's own edit menu does not open on a hold either (a context click still opens it), so a resting finger still pans it; an ancestor's menu still opens. An unfocused `NumberField` arms no hold at all, even under an ancestor's context menu: held still and then dragged, it still scrubs. A focused one selects like a `TextField`.
 
 ### Activation signals
 

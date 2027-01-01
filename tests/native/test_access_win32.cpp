@@ -28,6 +28,8 @@
 
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
+#include <widgetbox/dialog.hpp>
+#include <widgetbox/input_binding.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/text_field.hpp>
@@ -74,6 +76,7 @@ static_assert(nd::uia::kPane == UIA_PaneControlTypeId);
 static_assert(nd::uia::kHeaderItem == UIA_HeaderItemControlTypeId);
 static_assert(nd::uia::kTable == UIA_TableControlTypeId);
 static_assert(nd::uia::kSeparator == UIA_SeparatorControlTypeId);
+static_assert(nd::uia::kHyperlink == UIA_HyperlinkControlTypeId);
 // uiaToggleState, uiaExpandCollapseState and uiaLiveSetting's numbers.
 static_assert(ToggleState_Off == 0 && ToggleState_On == 1 && ToggleState_Indeterminate == 2);
 static_assert(ExpandCollapseState_Collapsed == 0 && ExpandCollapseState_Expanded == 1 &&
@@ -438,6 +441,37 @@ TEST_CASE("UIA: names, control types and patterns of a dialog") {
     CHECK(slider.value() == doctest::Approx(6.0f));
 }
 
+TEST_CASE("UIA: a heading has its level, a link is invoked") {
+    Rig r;
+    r.canvas.add<Label>("Sound").setAccessibleHeading(2);
+    auto& more = at(r.canvas.add<Button>("Read more"), 0, 40);
+    more.setAccessibleRole(AccessRole::Link);
+    int clicks = 0;
+    more.clicked.connect([&] { ++clicks; });
+    r.activate();
+
+    auto root = r.root();
+    REQUIRE(root);
+    auto heading = r.child(root.p);
+    REQUIRE(heading);
+    VARIANT type = prop(heading.p, UIA_ControlTypePropertyId);
+    CHECK(type.lVal == 50020);
+    VARIANT level = prop(heading.p, UIA_HeadingLevelPropertyId);
+    CHECK(level.vt == VT_I4);
+    CHECK(level.lVal == 80052);
+    auto link = r.child(heading.p, NavigateDirection_NextSibling);
+    REQUIRE(link);
+    type = prop(link.p, UIA_ControlTypePropertyId);
+    CHECK(type.lVal == 50005);
+    level = prop(link.p, UIA_HeadingLevelPropertyId);
+    CHECK(level.vt == VT_EMPTY);
+    auto invoke = pattern<IInvokeProvider>(link.p, UIA_InvokePatternId);
+    REQUIRE(invoke);
+    CHECK(invoke->Invoke() == S_OK);
+    r.frame();
+    CHECK(clicks == 1);
+}
+
 TEST_CASE("UIA: LabeledBy is the label's provider") {
     Rig r;
     auto& slider = r.canvas.add<Slider>(0.0f, 10.0f, 5.0f);
@@ -603,6 +637,16 @@ TEST_CASE("UIA: events go to the raise calls while clients listen") {
     for (const auto& c : EventLog::calls)
         if (c.kind == EventLog::Call::Notification) CHECK(c.text == L"Done");
 
+    // Also where it is the focused node's new name.
+    ok.focus();
+    r.frame();
+    EventLog::calls.clear();
+    ok.setText("Sent");
+    r.ctx.announce("Sent");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Notification, -1) == 1);
+
     // Nothing is raised while no client listens.
     EventLog::calls.clear();
     EventLog::listening = false;
@@ -673,6 +717,46 @@ TEST_CASE("UIA: a live node that appears is announced once") {
     CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
 }
 
+TEST_CASE("UIA: a rebinding button's capture raises one notification at each end") {
+    for (const bool named : {false, true}) {
+        INFO("named ", named);
+        Rig r;
+        auto& b = r.canvas.add<KeyBindingButton>(InputBinding{Key::W});
+        if (named) b.setAccessibleName("Forward");
+        const auto c = b.captured.connect([&](const std::optional<InputBinding>& got) {
+            if (got) b.setBinding(got);
+        });
+        EventLog log;
+        r.activate();
+        b.focus();
+        r.frame();
+        const auto press = [&](Key k) {
+            EventLog::calls.clear();
+            r.ctx.queueEvent(r.win.id(), KeyEvent{k, true, false, {}, k});
+            r.ctx.queueEvent(r.win.id(), KeyEvent{k, false, false, {}, k});
+            r.frame();
+        };
+        const auto said = [] { return EventLog::last(EventLog::Call::Notification, 0); };
+        press(Key::Enter);
+        REQUIRE(b.capturing());
+        CHECK(EventLog::count(EventLog::Call::Notification, -1) == 1);
+        CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+        REQUIRE(said() != nullptr);
+        CHECK(said()->text == L"Press a key or button\u2026");
+        press(Key::S);
+        REQUIRE_FALSE(b.capturing());
+        REQUIRE(EventLog::count(EventLog::Call::Notification, -1) == 1);
+        CHECK(said()->text == L"S");
+        // The new name of an unnamed one is an event of its own.
+        CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == (named ? 0 : 1));
+        press(Key::Enter);
+        press(Key::Escape);
+        REQUIRE(EventLog::count(EventLog::Call::Notification, -1) == 1);
+        CHECK(said()->text == L"S");
+        CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+    }
+}
+
 TEST_CASE("UIA: a state change raises its own property, not the name") {
     Rig r;
     auto& box = r.canvas.add<Checkbox>("Agree");
@@ -738,6 +822,120 @@ TEST_CASE("UIA: a state change raises its own property, not the name") {
     r.frame();
     REQUIRE(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
     CHECK(EventLog::last(EventLog::Call::Property, UIA_NamePropertyId)->text == L"Chapter");
+}
+
+TEST_CASE("UIA: a changed role and heading level raise their properties") {
+    Rig r;
+    auto& text = r.canvas.add<Label>("Sound");
+    auto& more = at(r.canvas.add<Button>("Read more"), 0, 40);
+    EventLog log;
+    r.activate();
+
+    // A Label that becomes a heading is a Text still: its level alone.
+    EventLog::calls.clear();
+    text.setAccessibleHeading(2);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_HeadingLevelPropertyId) == 1);
+    if (const auto* c = EventLog::last(EventLog::Call::Property, UIA_HeadingLevelPropertyId))
+        CHECK(c->number == doctest::Approx(80052.0));
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_ControlTypePropertyId) == 0);
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+
+    // None any more: HeadingLevel_None.
+    EventLog::calls.clear();
+    text.setAccessibleHeading(0);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_HeadingLevelPropertyId) == 1);
+    if (const auto* c = EventLog::last(EventLog::Call::Property, UIA_HeadingLevelPropertyId))
+        CHECK(c->number == doctest::Approx(80050.0));
+
+    EventLog::calls.clear();
+    more.setAccessibleRole(AccessRole::Link);
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_ControlTypePropertyId) == 1);
+    if (const auto* c = EventLog::last(EventLog::Call::Property, UIA_ControlTypePropertyId))
+        CHECK(c->number == doctest::Approx(50005.0));
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_HeadingLevelPropertyId) == 0);
+}
+
+TEST_CASE("UIA: a dialog's title is an element only where the dialog is named otherwise") {
+    Rig r;
+    auto& dialog = r.win.overlay().add<Dialog>("Confirm");
+    dialog.add<Button>("Yes");
+    dialog.open();
+    EventLog log;
+    r.activate();
+    const auto nameOf = [](IUnknown* node) {
+        VARIANT v = prop(node, UIA_NamePropertyId);
+        std::wstring out = bstrText(v);
+        VariantClear(&v);
+        return out;
+    };
+    auto root = r.root();
+    REQUIRE(root);
+    // The dialog comes after the canvas's contents: the root's last child.
+    auto box = r.child(root.p, NavigateDirection_LastChild);
+    REQUIRE(box);
+    CHECK(nameOf(box.p) == L"Confirm");
+
+    // Its name says the title: the button is the only child, from both ends.
+    auto first = r.child(box.p);
+    REQUIRE(first);
+    CHECK(nameOf(first.p) == L"Yes");
+    CHECK(r.child(first.p, NavigateDirection_PreviousSibling).p == nullptr);
+    CHECK(nameOf(r.child(box.p, NavigateDirection_LastChild).p) == L"Yes");
+
+    // A point on the title is the dialog's.
+    const AccessNode* part = nullptr;
+    const auto titleNode = [&] {
+        part = nullptr;
+        for (const WindowId w : r.ctx.accessibilityTree()->windows())
+            if (const AccessNode* top = r.ctx.accessibilityTree()->root(w))
+                for (const AccessNodeId& c : top->children)
+                    if (const AccessNode* d = r.ctx.accessibilityTree()->node(c); d && d->info.role == AccessRole::Dialog)
+                        part = r.ctx.accessibilityTree()->node(d->children.front());
+        REQUIRE(part != nullptr);
+        REQUIRE(part->info.role == AccessRole::Heading);
+    };
+    titleNode();
+    const auto hitName = [&] {
+        POINT at{static_cast<LONG>((part->rect.x + part->rect.w / 2) * r.win.dpiScale()),
+                 static_cast<LONG>((part->rect.y + part->rect.h / 2) * r.win.dpiScale())};
+        ClientToScreen(r.hwnd, &at);
+        auto rootFrag = query<IRawElementProviderFragmentRoot>(root.p);
+        REQUIRE(rootFrag);
+        Ref<IRawElementProviderFragment> hit;
+        CHECK(rootFrag->ElementProviderFromPoint(at.x, at.y, hit.put()) == S_OK);
+        REQUIRE(hit);
+        return nameOf(hit.p);
+    };
+    CHECK(hitName() == L"Confirm");
+
+    // Another name: the title is an element, and the dialog's children changed.
+    EventLog::calls.clear();
+    dialog.setAccessibleName("Delete a file");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Structure, StructureChangeType_ChildrenInvalidated) == 1);
+    for (const auto& c : EventLog::calls)
+        if (c.kind == EventLog::Call::Structure) CHECK(c.runtimeIdLength == 2);  // the dialog, not the root
+    auto title = r.child(box.p);
+    REQUIRE(title);
+    CHECK(nameOf(title.p) == L"Confirm");
+    VARIANT level = prop(title.p, UIA_HeadingLevelPropertyId);
+    CHECK(level.lVal == 80051);
+    CHECK(nameOf(r.child(title.p, NavigateDirection_NextSibling).p) == L"Yes");
+    titleNode();
+    CHECK(hitName() == L"Confirm");
+    CHECK(nameOf(box.p) == L"Delete a file");
+
+    // The same name again: the element a client holds is gone.
+    EventLog::calls.clear();
+    dialog.setTitle("Delete a file");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Structure, StructureChangeType_ChildrenInvalidated) == 1);
+    UiaRect rect{};
+    CHECK(title->get_BoundingRectangle(&rect) == kNotAvailable);
+    CHECK(nameOf(r.child(box.p).p) == L"Yes");
 }
 
 TEST_CASE("UIA: a fresh Platform posts no initial reader state") {

@@ -4,17 +4,17 @@
 #include <utility>
 
 #include "gamepad_state.hpp"
-#include "own_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
 
 namespace wb {
 
 BindingButton::BindingButton(std::optional<GamepadButton> binding)
-    : Button({}), binding_(binding), capturingText_(detail::englishStrings().get(StringId::BindingCapturing)) {
+    : Button({}), binding_(binding), capture_(*this, StringId::BindingCapturing) {
     prompt_ = &add<ButtonPrompt>(binding.value_or(GamepadButton::A));
     if (!binding) prompt_->setButton(std::nullopt);
     prompt_->setFamily(InputFamily::Gamepad);  // a pad glyph until a Context says which
+    capture_.setUnbound(!binding);
 }
 
 // Its capture, owned by it, goes silently with it (Context::forget).
@@ -24,29 +24,18 @@ BindingButton& BindingButton::setBinding(std::optional<GamepadButton> b) {
     if (binding_ == b) return *this;
     binding_ = b;
     prompt_->setButton(b);
+    capture_.setUnbound(!b);
     return *this;
 }
 
 BindingButton& BindingButton::setCapturingText(std::string text) {
-    if (appCapturingText_ && capturingText_ == text) return *this;
-    appCapturingText_ = true;
-    capturingText_ = std::move(text);
-    if (capturing_) setText(capturingText_);
+    capture_.setText(std::move(text));
     return *this;
 }
 
-// A copy, for a caller may keep the reference: the next setStrings frees the table.
-const std::string& BindingButton::capturingText() const {
-    if (!appCapturingText_ && detail::textOutdated(capturingFrom_, *this)) {
-        capturingText_ = detail::stringsOf(*this).get(StringId::BindingCapturing);
-        detail::noteTable(capturingFrom_, *this);
-    }
-    return capturingText_;
-}
-
 void BindingButton::stringsChanged() {
-    const std::string& text = capturingText();  // also for who keeps the reference
-    if (capturing_) detail::OwnText::text(*this, text);
+    Button::stringsChanged();
+    capture_.stringsChanged();
 }
 
 void BindingButton::windowChanged(Window* /*old*/) { followFamily(); }
@@ -87,29 +76,29 @@ Size BindingButton::measure(Size available) {
 void BindingButton::arrange(Rect r) {
     followFamily();
     Button::arrange(r);
+    if (capture_.outdated()) requestAfterLayout();
+}
+
+void BindingButton::afterLayout() {
+    Button::afterLayout();
+    capture_.afterLayout();
 }
 
 void BindingButton::activate() {
-    Context* c = context();
-    if (capturing_ || !c) return;
-    capturing_ = true;
-    prompt_->setVisible(false);
-    detail::OwnText::reclaim(*this, detail::OwnText::Text);  // finish() sets it empty
-    detail::OwnText::text(*this, capturingText());
-    c->captureNextInput(*this, options_, [this](const CapturedInput& r) { finish(r); });
-}
-
-void BindingButton::finish(const CapturedInput& r) {
-    capturing_ = false;
-    prompt_->setVisible(true);
-    setText({});
-    captured.emit(r);
+    capture_.start(*prompt_, [this](const CapturedInput& r) { captured.emit(r); });
 }
 
 void BindingButton::describeAccessibility(AccessInfo& out) const {
     Button::describeAccessibility(out);
-    if (!label().empty() || capturing_) return;
-    if (std::string name = prompt_->accessibleName(); !name.empty()) out.name = std::move(name);
+    capture_.describeAccessibility(out, *prompt_);
+}
+
+void BindingButton::internalDescribeInvalid(std::string& out, const std::string& reason) const {
+    capture_.describeWith(out, reason, *prompt_);
+}
+
+void BindingButton::internalDescribeApp(std::string& out, const std::string& app) const {
+    capture_.describeWith(out, app, *prompt_);
 }
 
 }  // namespace wb

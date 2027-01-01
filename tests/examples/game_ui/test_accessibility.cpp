@@ -8,6 +8,7 @@
 
 #include <doctest/doctest.h>
 
+#include "core/screens/settings_screen.hpp"
 #include "game_fixture.hpp"
 #include "widgetbox/accessibility.hpp"
 
@@ -83,6 +84,10 @@ TEST_CASE("every game screen names its interactive nodes") {
         g.f.ui.openSettings();
         g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.top() == ScreenId::Settings);
+        for (std::size_t tab = 0; tab < 3; ++tab) {
+            g.f.ui.settingsScreen()->tabs().setCurrent(tab);
+            g.f.driver.wait(kTransitions);
+        }
         g.check();
     }
     SUBCASE("the lobby") {
@@ -95,7 +100,7 @@ TEST_CASE("every game screen names its interactive nodes") {
     SUBCASE("the hud with its chat open, then pause") {
         WalkedGame g;
         g.f.toHud();
-        g.f.driver.key(wb::Key::T);  // opens the chat
+        g.f.key(wb::Key::T);  // opens the chat
         g.f.driver.wait(kTransitions);
         REQUIRE(g.f.ui.chat()->isOpen());
         g.f.driver.type("hi");

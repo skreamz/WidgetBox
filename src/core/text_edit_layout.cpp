@@ -2685,7 +2685,7 @@ void TextEdit::placeContent(Rect contentBox) {
     // context menu is built after the first layout in a window.
     d.checkView();
     // The touch selection follows the text (its handles and bar are placed from afterLayout).
-    if (d.viewOwed || !d.menu || !contextMenu() || d.hoverDue || d.hoverEndOwed || (d.touchSel && d.touchSel->active()))
+    if (d.viewOwed || !d.menu.get() || !contextMenu() || d.hoverDue || d.hoverEndOwed || (d.touchSel && d.touchSel->active()))
         requestAfterLayout();
 }
 
@@ -2721,6 +2721,8 @@ void TextEdit::afterLayout() {
     d.flushSels();
     if (d.touchSel->handlesShown() && !d.holdDrag && (d.sels.size() != 1 || d.sels[d.primary].empty()))
         d.hideTouch();
+    // Unless another finger drags by now.
+    if (std::exchange(d.barOwed, false) && !(d.holdDrag && d.holdMoved && !d.holdCaret)) d.touchSel->setDragging(false);
     d.touchSel->relayout();
 }
 

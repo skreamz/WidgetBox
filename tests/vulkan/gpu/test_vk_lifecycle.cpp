@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -380,6 +381,27 @@ TEST_CASE("recreate keeps target ids and rejects mismatched targets") {
         CHECK_FALSE(f.renderer->deviceLost());
         CHECK(drawRed(TargetId{0}));
         CHECK(drawRed(TargetId{3}));
+    }
+}
+
+TEST_CASE("recreate takes the same target with a white scale that is no scale") {
+    // NaN is unequal to itself, and the declaration is compared with the host's.
+    constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+    vt::RenderFixture f;
+    TargetDesc desc;
+    desc.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+    desc.renderPass = f.renderPass(desc.format);
+    for (const float scale : {0.f, -1.f, kNan, std::numeric_limits<float>::infinity()}) {
+        CAPTURE(scale);
+        desc.sdrWhiteScale = scale;
+        f.makeRenderer([&](RendererCreateInfo& info) { info.targets = {desc}; });
+        RendererCreateInfo info = f.dev.rendererInfo(2);
+        info.targets = {desc};
+        std::string error;
+        CHECK_MESSAGE(f.renderer->recreate(info, &error), error);
+        // A usable scale is still another declaration.
+        info.targets[0].sdrWhiteScale = 2.5f;
+        CHECK_FALSE(f.renderer->recreate(info, &error));
     }
 }
 

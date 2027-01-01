@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -49,6 +50,9 @@ class Popup;
 class ScrollArea;
 class WorldScreen;
 namespace detail {
+class BindingCapture;
+class CommandWindowScope;
+class PopupWait;
 struct DragEndHook;
 struct PlatformChangeHook;
 struct WindowGoingHook;
@@ -346,6 +350,49 @@ public:
     /// Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
     /// another widget is focused). A no-op when nothing is focused.
     void clearFocus();
+    /// An app's Edit menu. canPerformEdit: whether `a` would do something for the text the user is at;
+    /// performEdit does it, as its key would, and returns whether anything was done. An app needs a
+    /// command for each action and nothing else:
+    /// @code
+    /// wb::Command& copy = ctx.commands().add("edit.copy", "&Copy", wb::Shortcut{.key = wb::Key::C, .primary = true});
+    /// copy.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Copy)); });
+    /// copy.onTriggered([&win] { win.performEdit(wb::EditAction::Copy); });
+    /// @endcode
+    /// An app with several windows asks Context::commandWindow() in place of `win`.
+    /// - **Who gets it.** The search starts at the focused widget, and while a menu, a menu bar or another
+    ///   popup of this window has the focus it goes on from the widget the focus returns to when that
+    ///   closes. So it is the same widget while the Edit menu opens, while it is open and when its command
+    ///   runs, and a text field inside a popup (a command palette) comes before the one behind it. From
+    ///   there the nearest widget that can do the action takes it: the widget itself, else an ancestor.
+    ///   A text widget ends the search, also when it can't do the action now: with nothing to undo in a
+    ///   field, nothing outside it is undone. canPerformEdit is then false, and an app with an undo of
+    ///   its own for the rest of the window decides itself when to use that.
+    /// - **What can do what.** TextField (with NumberField, ComboBox, a DateField's text and the find bar's
+    ///   fields) and TextEdit: what their own edit menu has enabled. A list, table, tree or grid in
+    ///   SelectionMode::Multi: SelectAll. A custom widget: Widget::performEditAction.
+    /// - **Never** for a widget that could not take the focus now: disabled, hidden, being removed, or
+    ///   outside the topmost modal (pushModal).
+    /// - **Entries.** A field that commits its text when it loses the focus (NumberField, ComboBox, DateField,
+    ///   an item view's in-place editor) does so when the menu takes the focus. The action is then for the
+    ///   text it shows after that, and a closed in-place editor gets none: the menu asks its commands again
+    ///   after the commit (see Menu), so the items are enabled for that text. The fields' own edit menus
+    ///   and the keys act on the open entry.
+    /// - **Keys.** The focused text widget handles Ctrl+C and the like (Cmd on Apple) itself, before any
+    ///   command sees them, so giving the commands those shortcuts shows them in the menu and does nothing
+    ///   twice. A key it leaves alone (Ctrl+Y in a TextField, Ctrl+X in a read-only one) reaches the
+    ///   command, which the updater above disables when it can do nothing.
+    /// - **Buttons.** A button, a ToolButton included, takes the focus when it is clicked, and the field is
+    ///   then no longer the one asked. Give the buttons of edit commands setFocusable(false).
+    /// - **Windows.** Each window answers for its own focus: ask the one whose menu or button it is.
+    ///
+    /// canPerformEdit allocates nothing and runs no user code but the widgets' canPerformEditAction (and a
+    /// Popup's focusReturnTarget), so it may be asked in every frame. For Paste it asks the platform
+    /// whether the clipboard has text, without reading it. The handlers that performEdit runs may remove
+    /// the widget or destroy this window.
+    ///@{
+    bool performEdit(EditAction a);
+    bool canPerformEdit(EditAction a) const;
+    ///@}
     /// Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
     /// gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it, except a
     /// key that a focused text-input widget consumes (typing a space, moving the caret); any
@@ -430,10 +477,10 @@ public:
     /// no-op when unchanged; otherwise it emits stateChanged. It asks the platform for nothing.
     void applyState(WindowState s);
 
-    /// Tooltips. When a mouse or pen hover moves to a widget that has a tooltip (or whose
-    /// nearest ancestor with one has it), a Context timer starts; if the hover has not changed
-    /// when it fires kTooltipDelay seconds later (and that pointer is not pressed), the tooltip
-    /// shows in a popup (typeName "Tooltip", in the overlay) below the hovered widget, centred,
+    /// Tooltips. When a mouse or pen moves to a widget that has a tooltip (or whose nearest
+    /// ancestor with one has it), a Context timer starts; if the widget under the pointer has not
+    /// changed when it fires kTooltipDelay seconds later (and that pointer is not pressed), the
+    /// tooltip shows in a popup (typeName "Tooltip", in the overlay) below that widget, centred,
     /// at most kTooltipMaxWidth wide (text wraps). A widget's tooltip is its setTooltipContent
     /// widget, else its rich text (Widget::setTooltip(RichText), a wrapped Label tagged
     /// "tooltip-text" in the popup), else its plain tooltip() text (drawn by the popup itself).
@@ -443,7 +490,16 @@ public:
     /// answer hides the tooltip and restarts the timer. The tooltip and everything in it are
     /// never hit-test visible, never focused, and never dismiss anything. Any hover change,
     /// pointer Down (of any pointer), scroll or key-down hides a hover tooltip and cancels a
-    /// pending timer, and so does pushing a modal or destroying the window. Touch never shows
+    /// pending timer, and so does pushing a modal or destroying the window.
+    /// A disabled widget under the pointer counts as a hovered one in all of this, so its tooltip
+    /// can say why it is disabled, though it gets nothing else of a hover (no WidgetState::Hovered,
+    /// no hoverChanged, no cursor, no event). Enabling or disabling it, or an ancestor, leaves a
+    /// hover tooltip waiting or shown, unless a tooltipAt answers something else from then on.
+    /// While a drag runs (Context::dragActive(): a press-drag, a sticky one or one from the OS) no
+    /// hover or focus tooltip opens in any window, and its start hides or cancels them;
+    /// showTooltip still works, and its tooltip stays. When the drag ends, the widget the mouse or
+    /// pen is over shows its tooltip after the usual delay, without a move, or the focused widget
+    /// does: setTooltipOnFocus tells which. Touch never shows
     /// hover tooltips (an app may still call showTooltip on a touch device). Accessibility: the
     /// popup has the Tooltip role; its name is the text (a rich text's RichText::plainText(), the
     /// Label inside being hidden from screen readers), and a content widget keeps its own subtree
@@ -514,7 +570,13 @@ public:
     /// newly focused widget; when it fires, that widget's tooltip shows below it, centred, by
     /// the hover tooltip's precedence (content, else rich, else plain, of the widget or its
     /// nearest ancestor with one; no tooltipAt spot, as there is no pointer). It never shows for
-    /// pointer focus (a press turns focusVisible() off), nor for a player's focus. It hides, and
+    /// pointer focus (a press turns focusVisible() off), nor for a player's focus, nor while a drag
+    /// runs. When a sticky drag ends (an item carried with a gamepad), by a drop or a cancel, the
+    /// focused widget's starts as if the focus had just arrived, unless the app shows one; after
+    /// another drag only one that the drag hid or held back does. If the mouse rests on a widget with
+    /// a tooltip too, one of them shows: the focused widget's when a key, a gamepad or the app ended
+    /// the drag (the mouse's then waits until it moves), the mouse's when its press or release did.
+    /// It hides, and
     /// a pending one is cancelled, on a focus change, a pointer press, focusVisible() turning
     /// false, a pointer move that starts a hover tooltip, hideTooltip(), showTooltip, and
     /// setTooltipOnFocus(false); other keys, time and pointer movement that starts no hover
@@ -583,12 +645,14 @@ private:
     friend class Widget;
     friend class Popup;
     friend class Dialog;
+    friend class MenuBar;  // returnFocusTo
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     friend class DockSpace;  // whether a layout is due (renewDropPlaces)
     friend class TextField;  // ReturnAction::Next moves focus on as Tab does (navigateTab)
     /// @cond WB_INTERNAL
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
+    friend class detail::PopupWait;     // popupReanchored_
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
     friend struct detail::InputBlockHook;  // a system dialog over the window blocks its input
@@ -666,6 +730,9 @@ private:
     /// p belongs to another widget now: it lays out again once anything is right to left, as the new
     /// one may be laid out the other way.
     void popupAnchorChanged(Popup& p);
+    /// An open popup was opened at another widget (detail::PopupWait): an entry that waited for the
+    /// focus in it waits no more. Its slots run no user code.
+    Signal<> popupReanchored_;
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     /// Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.
@@ -697,6 +764,20 @@ private:
     /// Hides a hover tooltip (without emitting closed) and cancels the pending timer; a shown
     /// programmatic tooltip stays. Runs no user code, so the destruction path may call it.
     void hideHoverTooltip();
+    /// The one place that decides what the hover tooltip is for: `w`, the widget under the mouse or
+    /// pen k, disabled or not (null: none, and always none while a drag runs). A change hides the
+    /// tooltip and starts that of `w` (hoverChangedForTooltip).
+    void setTooltipTarget(Widget* w, PointerKey k);
+    /// A drag began, in any window: no hover or focus tooltip waits or shows. Runs no user code.
+    void dragStartedForTooltip();
+    /// A drag ended, in any window: the next update looks the hover up again and then starts the
+    /// focus tooltip that is owed (always asked for after a sticky drag, `carried`). `byPointer`: the
+    /// mouse, a pen or a finger ended it, so a hover tooltip wins over the focused widget's. No user code.
+    void dragEndedForTooltip(bool carried, bool byPointer);
+    /// Context::update, after refreshHover: starts the focused widget's tooltip when focusTipOwed_ is
+    /// set, by focusMovedForTooltip's rules, unless a programmatic one shows or, after a drag the
+    /// pointer ended, a hover one waits or shows. With focusTipFirst_ it holds the hover one back.
+    void startOwedFocusTooltip();
     /// When the hover tooltip, waiting or shown, has a tooltipAt answer's text: hides it, and the
     /// next Move asks again (tooltipSpotStale_). Runs no user code.
     void dropTooltipSpot();
@@ -745,12 +826,13 @@ private:
     /// Whether showTooltip may anchor a tooltip at `anchor`: in this window, effectively visible,
     /// not being removed, not inside the tooltip, and the window not tearing down.
     bool mayAnchorTooltip(const Widget& anchor) const;
-    /// Called on every hover change: hides, records the answer for `hovered` at the pointer
+    /// Called on every change of tooltipTarget_: hides, records the answer for `hovered` at the pointer
     /// (tooltipSpot_, from hoverPos_ when it is k's, else the centre of `hovered`), then starts
     /// the timer when `hovered` is set, the pointer k is a mouse or pen, and that answer is a
     /// non-empty spot, or there is none and `hovered` or an ancestor has a tooltip().
     void hoverChangedForTooltip(Widget* hovered, PointerKey k);
-    /// Called on a mouse or pen Move that left the hover on `hovered`: asks again at `p`; an
+    /// Called on a mouse or pen Move that left tooltipTarget_ on `hovered`, and when it was enabled
+    /// or disabled under a resting pointer: asks again at `p`; an
     /// answer that differs from tooltipSpot_ (or any answer while tooltipSpotStale_) hides and
     /// starts again as above, the same one changes nothing.
     void hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p);
@@ -758,12 +840,12 @@ private:
     /// (innermost first; an empty text becomes TooltipSpot{} and ends the walk), else nullopt.
     static std::optional<TooltipSpot> tooltipSpotFor(const Widget& hovered, Vec2 p);
     /// tooltipSpotFor inside a Context::DispatchGuard (a removal a tooltipAt requests is
-    /// deferred). The outer nullopt: the widget is no longer hovered, is being removed, or the
+    /// deferred). The outer nullopt: the widget is no longer tooltipTarget_, is being removed, or the
     /// window is tearing down, so the answer must not be used.
     std::optional<std::optional<TooltipSpot>> askTooltipSpot(Widget& hovered, Vec2 p);
     /// Starts the timer for `hovered` when tooltipSpot_ (or the tooltip() chain) has a text.
     void startTooltip(Widget& hovered);
-    /// The timer's callback: shows the tooltip when the hover is still tooltipSource_.
+    /// The timer's callback: shows the tooltip when tooltipTarget_ is still tooltipSource_.
     void showPendingTooltip();
     /// `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
     /// `skip`: a subtree treated as absent (a moving DockFrame looking under itself).
@@ -785,8 +867,17 @@ private:
     /// unless a mouse or pen holds a live capture (the capturer owns the cursor: applyCursor);
     /// a throwing setCursor is swallowed (the destruction path and hover refresh call this).
     /// Calls Widget::hoverWithinChanged on the chains that lose and gain the hover, except on the
-    /// old chain's widgets inside `dying` (the silent destruction path).
+    /// old chain's widgets inside `dying` (the silent destruction path). The hover tooltip goes by w
+    /// too (setTooltipTarget).
     void setHover(Widget* w, PointerKey k, const Widget* dying = nullptr);
+    /// setHover for a hit test's result: a disabled `hit` is not hovered (null), but it is what the
+    /// hover tooltip is for.
+    void hoverHit(Widget* hit, PointerKey k);
+    /// setHover without the tooltip.
+    void changeHover(Widget* w, PointerKey k, const Widget* dying);
+    /// The pointer k left the window, or its finger was lifted: what it hovered is not any more, nor
+    /// is a disabled widget under it the tooltip's.
+    void pointerLeft(PointerKey k);
     /// k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     /// The widget holding the newest live mouse or pen capture (it owns the cursor), else null.
@@ -834,6 +925,26 @@ private:
     /// until its next Down; the widget gets captureDropped unless silent). Runs no user code.
     /// (onSubtreeUnavailable, and Widget::setInputExcluded(true).)
     void dropCapturesIn(Widget& w, bool silent = false);
+    /// The presses held inside w's subtree, which leaves `from` (removed, or moved under another
+    /// parent): from and its ancestors, up to but not including `stop`, forget them. No user code.
+    void pressesLeave(const Widget& w, Widget& from, const Widget* stop = nullptr);
+    /// The Down: every enabled ScrollArea around target tracks the finger, as one whose Down
+    /// bubbled there, and a scroll animation stops. No user code.
+    void armTouchScroll(const PointerEvent& e, Widget& target);
+    /// A Move of a finger in the list: whether a ScrollArea took it (its pan started). User code.
+    bool startTouchScroll(const PointerEvent& e);
+    /// The finger's Up, Cancel or new Down: the ScrollAreas forget it. No user code.
+    void endTouchScroll(PointerKey k);
+    /// Forgets the fingers that came down in w's subtree (not when it is only disabled), or outside
+    /// the modal region, or all: they scroll nothing any more, and stay dead (Context::deadPress).
+    /// `silent` (as onSubtreeUnavailable's): the ScrollAreas around it are not told, and track the
+    /// finger until its next Down there; without a capture that starts nothing. No user code.
+    void dropTouchScrollsIn(const Widget& w, bool silent = false);
+    void dropTouchScrollsOutsideModal();
+    void dropTouchScrolls();
+    /// The wheel over a disabled widget: the enabled ScrollAreas around it, innermost first, until
+    /// one scrolls.
+    void scrollAround(const Widget& disabled, const ScrollEvent& e);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
@@ -861,6 +972,15 @@ private:
     void focusWithinMoved(Widget* old, Widget* now, const Widget* dying = nullptr) noexcept;
     /// Both return false when there was nothing to move focus to.
     bool navigateTab(bool backwards);
+    /// Whether Widget::focus() on w would give it the focus now. No user code.
+    bool takesFocus(const Widget& w) const;
+    /// w.focus(), from a menu, the menu bar or another popup that had the focus: the user is back where
+    /// they were, so a text field keeps its selection (TextField::focusChanged).
+    void returnFocusTo(Widget& w);
+    /// Set while returnFocusTo gives the focus, until the widget's focusChanged hook has run.
+    bool focusReturns_ = false;
+    /// The widget performEdit(a) would ask, which can do it now; null when there is none.
+    Widget* editTarget(EditAction a) const;
     /// setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
     void focusAndReveal(Widget* w);
     /// Arrows, the D-pad and the stick (direction is a unit axis vector): the focused widget's
@@ -982,6 +1102,8 @@ private:
     /// The requests Context::layoutWindows is running (it swaps them with afterLayout_, so both
     /// keep their capacity).
     std::vector<Widget*> afterLayoutDue_;
+    /// From w's afterLayout(): whether another widget's is still to run, in this round or the next.
+    bool afterLayoutWaits(const Widget& w) const;
     /// Widgets whose size changed in an arrange and whose `resized` has connections
     /// (Widget::sizeChanged), emitted by Context::layoutWindows' after-layout step. Purged like
     /// afterLayout_. resizedDue_ is the list being emitted (the two swap).
@@ -1015,12 +1137,20 @@ private:
     /// Set by layout invalidation, visibility, enabled and hit-test visibility changes, and removal.
     bool hoverDirty_ = false;
     /// The tooltip popup (an internal Popup subclass, typeName "Tooltip"), created in the overlay
-    /// on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the hovered widget
+    /// on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the widget
     /// the pending timer or the shown tooltip is for (cleared by every hide, and when it becomes
     /// unavailable); and the pending timer (cancelled by every hide and by teardown).
     Popup* tooltip_ = nullptr;
     Widget* tooltipSource_ = nullptr;
-    /// The tooltipAt answer for the hovered widget at the pointer (nullopt: none, so the
+    /// The widget the hover tooltip goes by, and the pointer on it: hover_, or the disabled widget
+    /// under a mouse or pen that hovers nothing; null while a drag runs. Kept when the tooltip hides,
+    /// so it does not show again before the pointer leaves it; cleared when it becomes unavailable
+    /// other than by being disabled.
+    Widget* tooltipTarget_ = nullptr;
+    PointerKey tooltipKey_{};
+    /// tooltipTarget_ was disabled since the last refreshHover, which then asks tooltipAt again.
+    bool tooltipTargetDisabled_ = false;
+    /// The tooltipAt answer for tooltipTarget_ at the pointer (nullopt: none, so the
     /// tooltip() chain applies; an empty text: no tooltip there). Kept when the tooltip hides
     /// (a key-down), so the same spot does not show it again; replaced on every hover change.
     std::optional<TooltipSpot> tooltipSpot_;
@@ -1042,6 +1172,17 @@ private:
     bool tooltipOnFocus_ = false;
     Widget* focusTipSource_ = nullptr;
     TimerId focusTipTimer_ = TimerId::Invalid;
+    /// The focus tooltip starts once the drag is over: it waited or showed when the drag began, the
+    /// focus moved meanwhile, or a sticky drag ended. Cleared by every focus-tooltip hide.
+    bool focusTipOwed_ = false;
+    /// The drag that just ended was not ended by a pointer: the focus tooltip wins over a hover one.
+    bool focusTipFirst_ = false;
+    /// Where the mouse or pen rests while its tooltip is held back for the focused widget's (after such
+    /// a drag): no hover tooltip starts until a Move to another place, or a press.
+    std::optional<Vec2> hoverTipHeldAt_;
+    /// Where the mouse or pen was when the last drag ended (null: not here, or it has left since): a
+    /// Move to another place before the next update ends focusTipFirst_.
+    std::optional<Vec2> dragRestAt_;
     Widget* tooltipFocusAnchor_ = nullptr;
     /// Set while a pointer Move is routed: a hover tooltip that starts then hides a focus
     /// tooltip (a hover change from a layout under a resting pointer does not).
@@ -1058,9 +1199,18 @@ private:
     Widget* tooltipRetired_ = nullptr;
     /// Set by Widget::setEnabled(false) (and a move under a disabled, not hidden, parent) just
     /// before onSubtreeUnavailable, which takes and clears it first: only disabled, so a
-    /// programmatic tooltip anchored inside stays.
+    /// programmatic tooltip anchored inside stays, and so does a mouse or pen's hover tooltip.
     bool unavailableByDisable_ = false;
     std::vector<PointerCapture> captures_;
+    /// A touch that came down on a disabled widget in an enabled ScrollArea: nothing holds it, and
+    /// only its drag counts, which scrolls. The ScrollAreas around `target` track it; the one that
+    /// starts to pan takes its capture, and the press leaves the list. The list keeps its capacity.
+    struct TouchScroll {
+        PointerKey pointer;
+        Widget* target;  ///< the disabled widget
+        int button;
+    };
+    std::vector<TouchScroll> touchScrolls_;
     /// A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live
     /// capture was dropped (onSubtreeUnavailable, pushModal): the release that ends its dropped
     /// capture re-hovers, so the hover and the cursor follow where it ended.
@@ -1410,8 +1560,8 @@ public:
     ///     FocusChanged when a window's focused node changed; ScreenChanged when its modal state
     ///     changed.
     ///   - A live node (info.live != Off) also produces an Announcement, its name and value
-    ///     joined by ". ", when it appears in a window already described or its name or value
-    ///     changes.
+    ///     joined by ". ", or by a space after a name that ends in a punctuation mark, when it
+    ///     appears in a window already described or its name or value changes.
     /// - requestAccessibilityAction returns false when the node is not in the tree (described on
     ///   demand counts) or does not list the action, and for a part whose number may name another
     ///   one since the last flush described it: a row or cell of an item view whose rows or columns
@@ -1497,6 +1647,21 @@ public:
     /// would (see inputFamily), so prompts show what the user holds. For presses, motion and text
     /// only: a release still goes to queueEvent, or what the UI saw pressed would stay so.
     void queueKeptInput(WindowId window, Event e);
+    /// For hosts: a window of this Context lost the keyboard focus. In the same queue, before the
+    /// key-ups at its end, so call it after queueing the releases the platform makes up for the keys
+    /// still held (SDL sends them just before its focus-lost event). It only tells a running input
+    /// capture that a modifier it waits for (InputCaptureOptions::modifierKeys) was let go by that,
+    /// not by the user: the modifier is not taken and the capture goes on, so Alt+Tab binds no Alt.
+    /// Nothing else changes, and keys still need their ups. sdl3::Platform::processEvent calls it.
+    void keyboardFocusLost();
+    /// For hosts: a window of this Context got the keyboard focus. In the same queue, so call it
+    /// before queueing the key-downs the platform makes up for the modifiers already held (SDL on
+    /// X11 and Wayland sends them just after its focus-gained event). Each modifier's first
+    /// key-down after it, in the same update() and before any other press, is that of a key held
+    /// since before the focus came: it routes and is in the modifiers held, but no input capture
+    /// takes it, neither then nor at its release. Its next press is a new one. Nothing else
+    /// changes. sdl3::Platform::processEvent calls it.
+    void keyboardFocusGained();
     /// A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     /// first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
     /// and name silently; a "removed" for an unknown id is ignored.
@@ -1569,13 +1734,35 @@ public:
     /// routing (before the input redirect, a modal, a drag, widgets and bindings, in any window)
     /// and calls `done` once with it: a pad button down (not a repeat, any pad but
     /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
-    /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
-    /// along that axis (options.sticks), a key down (options.keys; Key::Unknown never). The taken
-    /// event never routes, and neither does what follows of it: the button's or key's up, its
-    /// repeats, and the axis until it falls below 0.35 (that event routes). The input family and
-    /// activeGamepad still follow it. Everything else routes as usual meanwhile.
+    /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it
+    /// points along that axis (options.sticks), a key down (options.keys; a key without a Key, such
+    /// as an accented letter's, as Key::Unknown with its CapturedInput::position, and never when
+    /// the platform does not tell that; a modifier, Caps Lock or Num Lock only with
+    /// options.modifierKeys), a press of one of a mouse's five buttons (options.mouse; never touch
+    /// or a pen), a turn of the wheel by its larger axis (options.wheel). Only a new press is
+    /// taken: one from before the capture, such as the click that started it, goes on and its
+    /// release routes. A mouse press that would be click 2 or more (PointerEvent::clicks) after a
+    /// click from before the capture is not taken either: it is swallowed with its release and the
+    /// capture goes on, so a double click on the button that starts a capture binds nothing.
+    /// The taken event never routes, and neither does what follows of it: the button's or key's up, its
+    /// repeats and its text, the axis until it falls below 0.35 (that event routes), and the wheel
+    /// for 0.25 s of time(). So a taken mouse press focuses nothing, closes no popup, starts no
+    /// drag or gesture and clicks nothing where it is released, in any window, and it does not
+    /// count towards a later double click; the pointer's moves still hover. When a release is
+    /// lost, the next press of that key or mouse button is a new one. The input family and
+    /// activeGamepad still follow a taken event. Everything else routes as usual meanwhile.
+    /// Modifiers (options.modifierKeys, with options.keys): with options.combinations a modifier's
+    /// press waits, seen by nothing. Released with no other key, button or wheel used since (input
+    /// the host keeps counts, queueKeptInput), it is the key taken; a key, mouse button or wheel
+    /// taken first has it in CapturedInput::mods. Without combinations it is taken on its press.
+    /// Caps Lock and Num Lock always are. A modifier held since before the capture is never taken,
+    /// but it is in mods. One let go because the window lost the keyboard focus (Alt+Tab;
+    /// keyboardFocusLost) is not taken either, nor is one already held when the window gets the
+    /// focus back (keyboardFocusGained).
+    /// However the capture ends, the release of a press it took or held back stays swallowed.
     /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
-    /// options.backCancels (otherwise Back is taken), Escape while options.keys is off (both
+    /// options.backCancels (otherwise Back is taken), Escape while options.keys is off or with
+    /// options.escapeCancels (otherwise Escape is taken; both
     /// swallowed with their ups), options.timeoutSeconds of time() passing (> 0; checked in
     /// update() after the events), cancelInputCapture(), and a newer captureNextInput, which
     /// replaces this one before its done runs. One capture at a time; the capture ends before
@@ -1584,10 +1771,18 @@ public:
     /// the Context drops the capture without calling done. An empty done is allowed.
     /// The owner-less form belongs to no widget or window: it outlives any window it was started
     /// from (a done that refers to that window's widgets must not outlive them). The form with
-    /// an owner is the same, except that destroying the owner (removing it, destroying its
-    /// window) drops the capture silently, without calling done; BindingButton uses it. The
-    /// owner must be in a window of this Context, else done gets a cancelled result at once and
-    /// a running capture is left alone.
+    /// an owner is the same, with two more ends; the binding buttons use it. The owner must be in a
+    /// window of this Context, else done gets a cancelled result at once and a running capture is
+    /// left alone.
+    /// - Destroying the owner (removing it, destroying its window) drops the capture silently,
+    ///   without calling done.
+    /// - Once the owner can't be reached the capture is cancelled: it or an ancestor is hidden or
+    ///   disabled (another tab, a screen pushed over it, a closed popup), or a modal of its window
+    ///   that it is not inside is open. That is looked at before each event, which then goes where it
+    ///   belongs, and in update(). done may start another capture; one for an owner that is still out of
+    ///   reach takes nothing and is cancelled at the next look.
+    /// An owner that is only scrolled out of view, drawn see-through, without the focus or in a
+    /// minimised window keeps its capture, and so does one moved to another window.
     ///@{
     void captureNextInput(InputCaptureOptions options, std::function<void(const CapturedInput&)> done);
     void captureNextInput(Widget& owner, InputCaptureOptions options,
@@ -1610,8 +1805,8 @@ public:
     /// or more, to the pad's family (Gamepad when its id is not in gamepads()); a touch or pen
     /// Down, to Touch; a mouse button Down, a wheel, 8 layout units of mouse travel since the
     /// family last left KeyboardMouse, or a key down (not a repeat), to KeyboardMouse. Key::Back,
-    /// Key::Unknown (headset, media and OEM keys), text and composition events and the virtual
-    /// pad never switch; while the family is Touch and a text-input widget is focused, keys are
+    /// Key::Unknown (headset, media and OEM keys), a modifier, Caps Lock or Num Lock alone, text and composition
+    /// events and the virtual pad never switch; while the family is Touch and a text-input widget is focused, keys are
     /// the soft keyboard's and do not switch. A pad disconnecting does not switch. A real change
     /// releases every held touch control when the new family is not Touch (touch_controls.hpp),
     /// then emits inputFamilyChanged and requests a redraw (of every window); the same family
@@ -1717,6 +1912,21 @@ public:
     /// The commands and key bindings shortcut routing matches (see CommandRegistry). It outlives
     /// every window, so destroyed handlers may still use it.
     CommandRegistry& commands() { return commands_; }
+    /// The window that a command is used from, for its updater and its handler. An app with several
+    /// windows has each command once, and its Copy is for the text of the window it was asked in:
+    /// @code
+    /// copy.onTriggered([&ctx] {
+    ///     if (wb::Window* w = ctx.commandWindow()) w->performEdit(wb::EditAction::Copy);
+    /// });
+    /// @endcode
+    /// - Set while Command::update and Command::trigger run for a shortcut, a pad's button, a menu, a
+    ///   context menu, a menu bar or a toolbar (also when an open menu asks its commands again), and
+    ///   while a handler of CommandRegistry::bindKey and bindButton or an action of Menu::addAction
+    ///   does: the window of the key, of the menu or of the toolbar.
+    /// - Null at every other time: in code that calls trigger() or update() itself, from a timer or a
+    ///   plain button. A command triggered by the handler of another has that one's window.
+    /// - A handler may destroy the window: it goes when the handlers have returned.
+    Window* commandWindow() const { return commandWindow_; }
 
     /// Paints the tree depth-first into the window's own DrawList (cleared first). The reference
     /// stays valid until the next paintWindow of that window or its destruction. Does not lay out.
@@ -2073,11 +2283,14 @@ private:
     friend struct detail::FollowedThemeHook;  // wb::App::unloadTheme keeps the following
     friend struct detail::ThemeReloadHook;    // a ThemeFile reload notifies themeChanged
     friend struct detail::UpdateHook;         // wb::App announces the time of the coming update
+    friend class detail::BindingCapture;  // captureFor
+    friend class detail::CommandWindowScope;  // commandWindow_
     friend class detail::GestureArena;  // the drag press's turn and its pending source (rule 7)
     friend class detail::AccessTreeBuilder;  // removalPending, the redraw generation, timers
     friend class Timer;  // timerDue and comingTime
     friend class Toast;       // comingTime
     friend class ScrollArea;  // comingTime
+    friend class WorldScreen;  // queueOwnPointer
     friend class ItemView;  // layoutStep_, askRestingDrag, deferError and swallowRepeats
     friend class DockSpace;  // askDragAgain
     friend class DockArea;   // layoutTurns_
@@ -2198,6 +2411,13 @@ private:
     /// the platform reports window positions and that window is under it, else `from` itself.
     /// No user code (a throwing platform query reads as nullopt).
     DragSpot dragLocate(Window& from, Vec2 pos) const;
+    /// The mouse or pen is at pos in window `in` (null: in none), and in no other: the others forget
+    /// its position and lose its hover, unless they hold its press. Every drag's end goes through it,
+    /// so that one window hovers. It does not hover in `in`. No user code.
+    void pointerNowIn(Window* in, std::uint64_t id, PointerType type, Vec2 pos);
+    /// A drag ended at spot: pointerNowIn with what it tells of the mouse or pen, else with the window
+    /// that one was last seen in (pointerSeen_).
+    void dragPlacePointer(const DragSession& s, DragSpot spot);
     /// Makes spot the session's position, moving the preview into its window. No user code.
     void dragMoveTo(DragSession& s, DragSpot spot);
     /// Adds the preview to the current window's overlay when the options have a label or icon.
@@ -2246,6 +2466,7 @@ private:
 
     /// Declared before windows_ so it outlives widget destructors.
     CommandRegistry commands_;
+    Window* commandWindow_ = nullptr;  ///< see commandWindow(); set by detail::CommandWindowScope
     /// Before windows_ too: ~Widget tells it (Context::forget).
     Animator animator_{*this};
     /// The touch controls (touch_controls.hpp) held down or owing a release, in press order; and
@@ -2382,14 +2603,20 @@ private:
     std::unique_ptr<AccessTree> accessTree_;
     /// Builds or frees the tree to match the bridge and the reader.
     void syncAccessibilityTree();
+    /// keyboardFocusLost() or keyboardFocusGained(), at its place in the queue.
+    struct KeyboardFocus { bool gained; };
     struct QueuedEvent {
         WindowId window;
-        std::variant<Event, GamepadDeviceEvent> event;
+        std::variant<Event, GamepadDeviceEvent, KeyboardFocus> event;
         bool kept = false;  ///< queueKeptInput
+        bool own = false;   ///< queueOwnPointer
     };
     std::vector<QueuedEvent> eventQueue_;
     std::vector<QueuedEvent> routing_;  ///< the pass being routed; both keep their capacity
     std::unique_ptr<detail::GamepadState> gamepadState_;
+    /// A pointer event the library makes itself (WorldScreen): it gets the modifiers held when it is
+    /// routed, and says nothing about them.
+    void queueOwnPointer(WindowId window, const PointerEvent& e);
     void pollGamepads();
     struct PadRouter;
     void routePadEvent(WindowId window, const GamepadEvent& e);
@@ -2401,16 +2628,22 @@ private:
         InputCaptureOptions options;
         std::function<void(const CapturedInput&)> done;
         double deadline = 0;  ///< time() at which it times out; 0: never
-        const Widget* owner = nullptr;  ///< destroying it drops the capture (compared only)
+        const Widget* owner = nullptr;  ///< destroying it drops the capture (forget)
+        /// A modifier pressed during it with nothing pressed since: taken when it is released.
+        std::optional<Key> modifier{};
+        /// A pad's buttons and triggers are swallowed and the capture goes on as if nothing had come;
+        /// Back still cancels (KeyBindingButton).
+        bool ignoresPads = false;
     };
     std::optional<InputCapture> capture_;
-    /// What a capture took or cancelled that still swallows its rest: a pad button or key until
-    /// its up, a pad axis until it falls below the release level.
+    /// What a capture took, held back or cancelled that still swallows its rest: a pad button, key
+    /// or mouse button until its up, a pad axis until it falls below the release level.
     struct CaptureSwallow {
         /// KeyRepeat: only the key's repeats, until its up or a new press (swallowRepeats).
-        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat } kind;
+        /// KeyPlace: a key without a Key, by its place.
+        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat, Mouse, KeyPlace } kind;
         int pad = 0;
-        int code = 0;  ///< the GamepadButton, Key or GamepadAxis
+        int code = 0;  ///< the GamepadButton, Key (KeyPlace: its place), GamepadAxis or PointerEvent::button
         friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
     };
     std::vector<CaptureSwallow> captureSwallow_;
@@ -2420,15 +2653,50 @@ private:
     /// A key was taken (or its repeat swallowed): the TextInputEvent it produces is swallowed
     /// too. Cleared by that text, the key's up or another key's down.
     bool swallowText_ = false;
+    double wheelSwallowUntil_ = 0;  ///< time() until which a taken wheel turn is swallowed
+    /// The modifiers held by the host's last key or pointer event, without `primary`'s rule: read
+    /// heldModifiers().
+    Modifiers heldMods_;
+    /// The modifiers held now, for what the library delivers by itself: ScrollEvent::mods and the
+    /// pointer events that no host sent.
+    Modifiers heldModifiers() const;
+    /// Bits of the eight modifier keys (input_capture.cpp): those down by their events, and those
+    /// whose down came with the focus (keyboardFocusGained), until their up.
+    std::uint8_t modifiersDown_ = 0;
+    std::uint8_t heldOnReturn_ = 0;
+    bool focusReturning_ = false;  ///< a modifier's down now is one that came with the focus
+    /// What the captures keep track of in every event, before it is routed, kept or dropped: the
+    /// modifiers held, and whether the modifier a capture waits for was used.
+    void noteForCapture(const Event& e);
+    /// The platform's click count of the last taken press of each mouse button: what a later
+    /// count includes of it (clicksWithoutTaken).
+    std::array<int, 5> takenClicks_{};
+    /// A Down's platform click count (> 0) without the presses a capture took.
+    int clicksWithoutTaken(const PointerEvent& e);
+    /// A mouse press about to be taken: a widget that still holds the button, its last release
+    /// lost, gets a Cancel (user code), since this press's release will not reach it.
+    void endHeldMousePress(const PointerEvent& e);
+    /// A taken mouse press starts the click counts again.
+    void forgetClicks(const PointerEvent& e);
     /// The capture's (and its swallows') look at an event about to be routed: true when it took
-    /// or swallowed it, so it must not route. May run done (user code). With take false (an
-    /// event whose window is gone) only the swallows are kept up to date, nothing is taken.
-    bool captureEvent(const Event& e, bool take);
+    /// or swallowed it, so it must not route. May run done (user code). `target` is the window it
+    /// would route to; with null (its window is gone or blocked) only the swallows are kept up to
+    /// date, nothing is taken.
+    bool captureEvent(const Event& e, Window* target);
     /// Ends the capture and calls its done with r.
     void finishCapture(const CapturedInput& r);
     /// captureNextInput's common part: installs the capture, then cancels the one it replaces.
     void startCapture(const Widget* owner, const InputCaptureOptions& options,
-                      std::function<void(const CapturedInput&)> done);
+                      std::function<void(const CapturedInput&)> done, bool ignoresPads = false);
+    /// captureNextInput with an owner, for a button that binds no pad input (ignoresPads).
+    void captureFor(Widget& owner, const InputCaptureOptions& options,
+                    std::function<void(const CapturedInput&)> done, bool ignoresPads);
+    /// Whether a capture's owner can still be used: in a window, shown and enabled with its
+    /// ancestors, not under another screen, and within the topmost modal's reach.
+    bool captureReaches(const Widget& owner) const;
+    /// Before each event and twice in update(): ends a capture whose owner can't be reached, with a
+    /// cancelled result (user code), or silently when the owner is being removed.
+    void checkCaptureOwner();
     /// update(): cancels a capture whose deadline has passed.
     void checkCaptureTimeout();
     /// Makes id the active pad (activeGamepad), emitting on a change; the virtual pad never is.
@@ -2454,6 +2722,28 @@ private:
         int button;  ///< a mouse or pen's dropping button (0 for touch)
     };
     std::optional<DragSwallow> dragSwallow_;
+    /// A finger or pen that went down on a disabled widget: dead until it lifts, whatever becomes of
+    /// the widget or its window. No widget hears the rest of it, in any window, but the ScrollArea
+    /// that takes its pan (Window::armTouchScroll). The list keeps its capacity.
+    struct DeadPress {
+        const Window* world;  ///< the WorldScreen's window whose pointer it is (compared only), else null
+        Window::PointerKey key;
+        std::uint32_t buttons;  ///< the buttons held, as PointerCapture::buttons
+    };
+    std::vector<DeadPress> deadPresses_;
+    void pressDead(const Window& w, const PointerEvent& e);
+    /// Whether e, which w got, belongs to a dead press. Another button joins it, the Up of the last
+    /// one or a Cancel ends it, and a Down without the Up before it is a new press. No user code.
+    bool deadPress(const Window& w, const PointerEvent& e);
+    std::vector<DeadPress>::iterator findDead(const Window& w, Window::PointerKey k);
+    /// The mouse or pen that moved or pressed last, and the window that heard it (null: none has it).
+    /// Forgotten with the window.
+    struct PointerSeen {
+        Window* window;
+        PointerType type;
+        std::uint64_t id;
+    };
+    std::optional<PointerSeen> pointerSeen_;
     /// The window that last set the platform cursor (compared, never dereferenced): a mouse Move
     /// in another window applies that window's cursor even when its hover did not change.
     const Window* cursorWindow_ = nullptr;

@@ -880,7 +880,7 @@ TEST_CASE("the app's capturing text stays") {
         CHECK(b.capturing());
         CHECK(b.text() == "<Press a button\u2026>");
         CHECK(b.capturingText() == "<Press a button\u2026>");
-        CHECK(f.spoken(b) == "<Press a button\u2026>|");
+        CHECK(f.spoken(b) == "A|<Press a button\u2026>");
     }
     SUBCASE("a reference to it outlives the table, and shows what the text is now") {
         f.set(marked());

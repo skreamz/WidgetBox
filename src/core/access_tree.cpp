@@ -18,6 +18,7 @@
 #include <utility>
 
 #include "animation_detail.hpp"
+#include "unicode_walk.hpp"
 #include "widgetbox/detail/access_binding.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/world_screen.hpp"
@@ -201,6 +202,35 @@ void AccessTreeBuilder::nameInto(const Widget& w, std::string& out) {
     ++depth;
     w.describeAccessibilityInto(info);
     out.assign(info.name);
+}
+
+bool AccessTreeBuilder::givenNameInto(const Widget& w, std::string& out) {
+    if (w.accessOverrides_ && !w.accessOverrides_->name.empty()) out = w.accessOverrides_->name;
+    else if (!labelNameInto(w, out)) {
+        if (w.label().empty()) return false;
+        out = w.label();
+    }
+    return true;
+}
+
+std::uint64_t AccessTreeBuilder::announcements(const Context& c) {
+    return c.accessTree_ ? c.accessTree_->announcements_ : 0;
+}
+
+void joinSpoken(std::string& text, std::string_view then) {
+    // The marks that end a sentence or a part of one: Latin and Greek, Armenian, Arabic, Devanagari,
+    // Burmese, Ethiopic, Khmer, and the full-width and half-width ones.
+    static constexpr std::array<char32_t, 32> kMarks{
+        '.',    '!',    '?',    ':',    ';',    ',',    0x2026, 0x203C, 0x2047, 0x2048, 0x2049,
+        0x0589, 0x060C, 0x061B, 0x061F, 0x06D4, 0x0964, 0x0965, 0x104A, 0x104B, 0x1362, 0x1367,
+        0x17D4, 0x3001, 0x3002, 0xFF01, 0xFF0C, 0xFF0E, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF61};
+    if (then.empty()) return;
+    if (!text.empty()) {
+        std::size_t last = previousCodePointStart(text, text.size());
+        const bool ended = std::find(kMarks.begin(), kMarks.end(), decodeUtf8(text, last)) != kMarks.end();
+        text += ended ? " " : ". ";
+    }
+    text += then;
 }
 
 bool AccessTreeBuilder::labelNameInto(const Widget& w, std::string& out) {
@@ -495,8 +525,7 @@ std::uint32_t AccessTreeBuilder::liveText(AccessTree& t, const AccessInfo& info)
     if (t.textCount_ == t.texts_.size()) t.texts_.emplace_back();
     std::string& s = t.texts_[t.textCount_];
     s.assign(info.name);
-    if (!info.name.empty() && !info.value.empty()) s += ". ";
-    s += info.value;
+    joinSpoken(s, info.value);
     return static_cast<std::uint32_t>(t.textCount_++);
 }
 
@@ -1077,6 +1106,7 @@ bool Context::requestAccessibilityAction(AccessNodeId id, AccessAction action, A
 void Context::announce(std::string text, AccessLive live) {
     if (!accessTree_) return;
     AccessTree& t = *accessTree_;
+    ++t.announcements_;
     if (accessFlushing_) {
         t.lateAnnounced_.emplace_back(std::move(text), live);
         return;

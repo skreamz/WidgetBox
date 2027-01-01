@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "caret_moves.hpp"
+#include "edit_menu.hpp"
 #include "input_gate.hpp"
 #include "mirror.hpp"
 #include "text_drag.hpp"
@@ -1278,10 +1279,8 @@ struct TextEdit::Impl {
     void restHover(const std::weak_ptr<int>& token);
     void cancelHoverTimer();
 
-    // The TextEdit's own context menu (in its window's overlay; null until built) and its
-    // connections.
-    Menu* menu = nullptr;
-    ScopedConnection menuGone, menuFill;
+    // The TextEdit's own context menu.
+    detail::EditMenu menu;
     // setEditMenu: whether the own menu is built and installed.
     bool editMenuOn = true;
     // A plug-in consumed the current click's secondary press: its context menu opens nothing
@@ -1300,6 +1299,8 @@ struct TextEdit::Impl {
     // Runs a menu action as input: selectionChanged when the selections changed, then edited.
     template <class F>
     void menuAction(F&& f);
+    // What a menu item, the edit bar and Window::performEdit run, as input. Whether it did anything.
+    bool runCommand(EditAction action);
     // The afterLayout part of this section: popups, hover, viewChanged, and the menu.
     void popupsAfterLayout(const std::weak_ptr<int>& token);
 
@@ -1624,17 +1625,20 @@ struct TextEdit::Impl {
         bool password() const override { return false; }
         bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override;
         void autoScrollToward(Vec2 windowPoint) override;
-        void runAction(detail::EditAction a) override;
+        bool canRun(EditAction a) const override { return d.self.canPerformEditAction(a); }
+        void runAction(EditAction a) override;
         bool openMoreMenu(Vec2 windowPoint) override;
         bool moreApplies() override;
         void handleDragEnded() override;
     };
     TouchHost touchHost{*this};
+    bool barActs = false;  // the edit bar runs the action: its handles stay
     // The finger a touch hold gave the editor (touchHeld) until its Up or Cancel: through
     // `dragging` (dragUnit 1 from the held word) its drag extends the selection by words, or it
     // moves the caret (holdCaret: a Lollipop hold on the caret). holdMoved: it has left the
     // touch slop around holdPos.
     bool holdDrag = false, holdMoved = false, holdCaret = false;
+    bool barOwed = false;  // forgetPress ended such a drag: afterLayout() brings the edit bar back
     std::uint64_t holdId = 0;
     Vec2 holdPos{};
     // A handle held near or past the viewport's edge: the point it was last dragged to (own
@@ -1665,7 +1669,7 @@ struct TextEdit::Impl {
     void holdDragAt(Vec2 local);
     // The hold's finger lifted or left: what the drag left shows, then the drag ends.
     void endHoldDrag();
-    // Ends the hold's drag where it is (no show); the one place holdDrag is cleared.
+    // Ends the hold's drag where it is (no show); beside forgetPress the one place holdDrag is cleared.
     void stopHoldDrag();
     // The controller, created at the first use. Declared last: destroyed first, while the host
     // and the state it reads are alive (the destructor also resets it first).

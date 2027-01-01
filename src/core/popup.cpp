@@ -258,6 +258,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
 
     Context::DispatchGuard guard(*context());
     const bool wasOpen = open_;
+    const bool moved = wasOpen && anchor_ != &anchor;
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
         win->popupAnchorChanged(*this);
@@ -273,6 +274,10 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     placement_ = p;
     point_ = point;
     nearRect_ = rect;
+    if (!wasOpen) {
+        const Widget* f = win->focusedWidget();
+        focusAtOpen_ = f ? f->serial() : 0;
+    }
     open_ = true;
     // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
     std::erase_if(win->autoClose_, [this](const Window::AutoClose& e) { return e.popup == this; });
@@ -281,6 +286,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
     openChanged();
+    if (moved) win->popupReanchored_.emit();
     // Last (user code; this stays alive under the guard). Opening an open popup again moves it.
     if (!wasOpen && dismissible_) context()->emitFeedback(UiFeedback::Open, this);
     return *this;
@@ -348,7 +354,11 @@ void Popup::closeChain(bool returnFocus) {
     }
     closed.emit();
     if (returnFocus && focusInside && !open_)
-        if (Widget* target = focusReturnTarget()) target->focus();
+        if (Widget* target = focusReturnTarget(); target && target->window()) {
+            // A field that had the focus keeps its selection; another is focused as by any code.
+            if (target->serial() == focusAtOpen_) target->window()->returnFocusTo(*target);
+            else target->focus();
+        }
 }
 
 Popup& Popup::setOwner(Popup* owner) {
@@ -497,6 +507,7 @@ void Window::dropTooltipSpot() {
 void Window::hideFocusTooltip() {
     ctx_->cancelTimer(std::exchange(focusTipTimer_, TimerId::Invalid));
     focusTipSource_ = nullptr;
+    focusTipOwed_ = false;
     if (tooltipFocusAnchor_) hideTooltipPopup();
 }
 
@@ -508,6 +519,10 @@ Window& Window::setTooltipOnFocus(bool on) {
 
 void Window::focusMovedForTooltip() {
     hideFocusTooltip();
+    if (ctx_->dragActive()) {  // it would cover the targets: at the drag's end
+        focusTipOwed_ = true;
+        return;
+    }
     if (!tooltipOnFocus_ || !focusVisible_ || !focused_ || tearingDown_ || !tooltipOwnerFor(focused_)) return;
     // The latest cause wins: a hover tooltip waiting (or showing) gives way.
     hideHoverTooltip();
@@ -575,6 +590,45 @@ void Window::settleTooltipGhost() {
     if (tooltipRetired_ && !(tooltip_ && tooltip_->exiting())) dropRetiredTooltipContent();
 }
 
+void Window::setTooltipTarget(Widget* w, PointerKey k) {
+    if (ctx_->dragActive()) w = nullptr;  // dragEndedForTooltip has it asked again
+    tooltipKey_ = k;
+    if (tooltipTarget_ == w) return;
+    tooltipTarget_ = w;
+    hoverChangedForTooltip(w, k);
+}
+
+void Window::dragStartedForTooltip() {
+    setTooltipTarget(nullptr, {});
+    hideHoverTooltip();
+    const bool owed = focusTipOwed_ || focusTipTimer_ != TimerId::Invalid || tooltipFocusAnchor_;
+    hideFocusTooltip();
+    focusTipOwed_ = owed;
+    focusTipFirst_ = false;
+    hoverTipHeldAt_.reset();
+}
+
+void Window::dragEndedForTooltip(bool carried, bool byPointer) {
+    hoverDirty_ = true;
+    if (carried) focusTipOwed_ = true;
+    focusTipFirst_ = !byPointer;
+    dragRestAt_ = hoverPos_ ? std::optional(hoverPos_->pos) : std::nullopt;
+}
+
+void Window::startOwedFocusTooltip() {
+    if ((!focusTipOwed_ && !focusTipFirst_) || layoutDirty_ || ctx_->dragActive()) return;
+    const bool owed = std::exchange(focusTipOwed_, false);
+    const bool first = std::exchange(focusTipFirst_, false);
+    if (tooltipProgAnchor_) return;  // one the app shows stays
+    // After a drag that the mouse ended, its own tooltip, waiting or shown, wins.
+    if (owed && (first || !tooltipSource_)) focusMovedForTooltip();
+    // Else the focused widget's does (this one, or one that a focus move started since the end), and
+    // the mouse's waits for a move.
+    if (!first || focusTipTimer_ == TimerId::Invalid || !hoverPos_) return;
+    hideHoverTooltip();
+    hoverTipHeldAt_ = hoverPos_->pos;
+}
+
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     hideHoverTooltip();
     tooltipSpot_.reset();
@@ -589,7 +643,7 @@ void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
 }
 
 void Window::hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p) {
-    if (!hovered || hover_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
+    if (!hovered || tooltipTarget_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
     std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
     if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
     if (*spot == tooltipSpot_ && !tooltipSpotStale_) return;
@@ -607,10 +661,10 @@ std::optional<std::optional<TooltipSpot>> Window::askTooltipSpot(Widget& hovered
         // reads a freed widget.
         Context::DispatchGuard guard(*ctx_);
         spot = tooltipSpotFor(hovered, p);
-        // Still hovered and staying: only then may the answer start a tooltip for it.
-        if (tearingDown_ || hover_ != &hovered || ctx_->removalPending(hovered)) return std::nullopt;
+        // Still under the pointer and staying: only then may the answer start a tooltip for it.
+        if (tearingDown_ || tooltipTarget_ != &hovered || ctx_->removalPending(hovered)) return std::nullopt;
     }
-    if (tearingDown_ || hover_ != &hovered) return std::nullopt;  // an outermost guard flushed
+    if (tearingDown_ || tooltipTarget_ != &hovered) return std::nullopt;  // an outermost guard flushed
     return spot;
 }
 
@@ -634,6 +688,7 @@ std::optional<TooltipSpot> Window::tooltipSpotFor(const Widget& hovered, Vec2 p)
 }
 
 void Window::startTooltip(Widget& hovered) {
+    if (hoverTipHeldAt_) return;
     if (tooltipSpot_ ? tooltipSpot_->text.empty() : !tooltipOwnerFor(&hovered)) return;
     // The latest cause wins: a pointer move that starts a hover tooltip ends a focus one.
     if (hoverByMove_) hideFocusTooltip();
@@ -647,9 +702,9 @@ void Window::startTooltip(Widget& hovered) {
 
 void Window::showPendingTooltip() {
     Widget* src = tooltipSource_;
-    if (!src || hover_ != src || tearingDown_) return;
-    // Not while the hovering pointer is pressed.
-    if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
+    if (!src || tooltipTarget_ != src || tearingDown_) return;
+    // Not while that pointer is pressed.
+    if (findCapture(tooltipKey_) != captures_.end()) return;
     if (tooltipSpot_) {
         if (tooltipSpot_->text.empty()) return;
         presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor, TipCause::Hover);
@@ -777,7 +832,7 @@ bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::stri
         const bool windowGoing =
             std::find(ctx_->pendingWindows_.begin(), ctx_->pendingWindows_.end(), this) != ctx_->pendingWindows_.end();
         const bool stale =
-            cause == TipCause::Hover ? tooltipSource_ != &anchor || hover_ != &anchor
+            cause == TipCause::Hover ? tooltipSource_ != &anchor || tooltipTarget_ != &anchor
             : cause == TipCause::Focus
                 ? focusTipSource_ != &anchor || focused_ != &anchor || !focusVisible_ || !inModalRegion(anchor, true)
                 : !inModalRegion(anchor, true);
@@ -857,6 +912,33 @@ Popup* detail::popupHoldingFocus(const Widget& editor) {
         if (auto* p = dynamic_cast<const Popup*>(x.at()); p && p->isOpen()) nearest = const_cast<Popup*>(p);
     }
     return nullptr;
+}
+
+bool detail::PopupWait::waits(const Widget& editor, const std::function<void()>& again) {
+    Popup* const p = popupHoldingFocus(editor);
+    if (p && p == popup_) return true;
+    stop();
+    if (!p) return false;
+    popup_ = p;
+    // One call for all of them. It disconnects first, so nothing stays connected to a window the editor
+    // leaves, and `again` may destroy this.
+    const auto once = [this, again] {
+        stop();
+        again();
+    };
+    moved_ = editor.window()->focusChanged.connect([once](Widget*, Widget*) { once(); });
+    anchored_ = editor.window()->popupReanchored_.connect(once);
+    closed_ = p->closed.connect(once);
+    gone_ = p->destroyed.connect(once);  // removed while open
+    return true;
+}
+
+void detail::PopupWait::stop() {
+    popup_ = nullptr;
+    moved_.disconnect();
+    anchored_.disconnect();
+    closed_.disconnect();
+    gone_.disconnect();
 }
 
 Popup* Window::topDismissiblePopup() const {
