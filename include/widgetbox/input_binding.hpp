@@ -111,6 +111,8 @@ struct InputBinding {
 /// - Announced once each (Context::announce): capturingText() as a capture starts, and what it is bound
 ///   to after `captured` was emitted, cancelled or not. Call setBinding in the handler, then the new
 ///   binding is announced. If the handler announces something itself, that stands in its place.
+///   A button that the handler removes, with its row or its window too, says nothing: an app that
+///   builds its rows again in the handler announces the result itself.
 /// - Name the button after what it binds ("Fire"). Without a name of the app's a new binding is also a
 ///   new accessible name, which some screen readers say by themselves, beside the announcement.
 /// - Button::setText puts a text of the app's beside the prompt, and in place of "Not set". It is said

@@ -1526,8 +1526,8 @@ public:
     ///     FocusChanged when a window's focused node changed; ScreenChanged when its modal state
     ///     changed.
     ///   - A live node (info.live != Off) also produces an Announcement, its name and value
-    ///     joined by ". ", when it appears in a window already described or its name or value
-    ///     changes.
+    ///     joined by ". ", or by a space after a name that ends in a punctuation mark, when it
+    ///     appears in a window already described or its name or value changes.
     /// - requestAccessibilityAction returns false when the node is not in the tree (described on
     ///   demand counts) or does not list the action, and for a part whose number may name another
     ///   one since the last flush described it: a row or cell of an item view whose rows or columns

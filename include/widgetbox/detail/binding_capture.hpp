@@ -42,7 +42,7 @@ public:
     // The start and the end are announced once each, for only an announcement is sent on every platform:
     // none tells a screen reader of a new description, and only some of a new name. The name doesn't
     // change meanwhile. At the end `done` may give a button that the app didn't name a new one, which a
-    // reader may then say beside the announcement.
+    // reader may then say beside the announcement. A button that is going() says nothing.
     void start(ButtonPrompt& prompt, std::function<void(const CapturedInput&)> done, bool ignoresPads = false);
 
     // The button's hooks of the same names, after its base's.
@@ -56,6 +56,8 @@ public:
     void describeWith(std::string& out, const std::string& theirs, const ButtonPrompt& prompt) const;
 
 private:
+    // Whether the button or its window waits to be removed, or the button has left c already.
+    bool going(const Context& c) const;
     void showText();  // the button's own, while no capture runs
     // What the button shows while no capture runs: the app's text, unless it is `name`, and the prompt's.
     std::string bound(const ButtonPrompt& prompt, const std::string& name = {}) const;

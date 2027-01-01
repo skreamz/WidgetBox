@@ -11,6 +11,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1278,15 +1279,82 @@ TEST_CASE("rebinding buttons: a capture that another one ends is said before the
     CHECK(said == std::vector<std::string>{"W", "The other"});
 }
 
-TEST_CASE("rebinding buttons: a button that its handler removes ends well") {
-    ButtonFixture f;
-    f.start();
-    const auto c = f.b.captured.connect([&](const std::optional<InputBinding>&) {
-        f.b.remove(wb::Transition::Immediate);
+namespace {
+
+// The announcements of a capture that gets an input (S, or a pad's X) and whose handler runs `then`,
+// with the button, the row around it, and a window of their own. The handler sets no binding.
+template <class B, class Binding>
+std::vector<std::string> saidAtEnd(Binding binding, const std::function<void(Fixture&, B&, wb::Row&, wb::Window&)>& then) {
+    Fixture f;
+    wb::Window& own = f.ctx.createWindow({.size{300, 200}});
+    wb::Row& row = own.root().add<wb::Row>();
+    B& b = row.add<B>(binding);
+    int emitted = 0;
+    b.captured.connect([&](const auto& got) {
+        ++emitted;
+        if constexpr (std::is_same_v<B, wb::KeyBindingButton>) CHECK(got.has_value());
+        else CHECK(got.button().has_value());
+        then(f, b, row, own);
     });
-    f.ui.key(Key::S);
     f.ctx.update(0);
-    CHECK(f.got.size() == 1);
+    REQUIRE(f.ctx.requestAccessibilityAction({b.serial(), 0}, wb::AccessAction::Activate));
+    f.ctx.update(0);
+    REQUIRE(b.capturing());
+    f.bridge.clear();
+    if constexpr (std::is_same_v<B, wb::KeyBindingButton>) f.ui.key(Key::S);
+    else f.ui.pad(wb::GamepadButton::X);
+    f.ctx.update(0);
+    CHECK(emitted == 1);
+    std::vector<std::string> out;
+    for (const auto& e : f.bridge.events)
+        if (e.kind == wb::AccessEvent::Kind::Announcement) out.push_back(e.text);
+    return out;
+}
+
+template <class B, class Binding>
+void checkRemovedSaysNothing(Binding binding, const std::string& old) {
+    using Said = std::vector<std::string>;
+    const auto said = [&](const std::function<void(Fixture&, B&, wb::Row&, wb::Window&)>& then) {
+        return saidAtEnd<B>(binding, then);
+    };
+    // Kept, and the input not taken: what is still bound.
+    CHECK(said([](Fixture&, B&, wb::Row&, wb::Window&) {}) == Said{old});
+    CHECK(said([](Fixture&, B& b, wb::Row&, wb::Window&) { b.remove(); }) == Said{});
+    CHECK(said([](Fixture&, B& b, wb::Row&, wb::Window&) { b.remove(wb::Transition::Immediate); }) == Said{});
+    CHECK(said([](Fixture&, B&, wb::Row& row, wb::Window&) { row.remove(); }) == Said{});
+    CHECK(said([](Fixture& f, B&, wb::Row&, wb::Window& own) { f.ctx.destroyWindow(own); }) == Said{});
+    // The app says itself what came of it, with the rows built again.
+    CHECK(said([](Fixture& f, B&, wb::Row& row, wb::Window& own) {
+              row.remove();
+              own.root().add<wb::Row>().add<B>(std::nullopt);
+              f.ctx.announce("Taken");
+          }) == Said{"Taken"});
+}
+
+}  // namespace
+
+TEST_CASE("rebinding buttons: a button that its handler removes says nothing") {
+    SUBCASE("KeyBindingButton") {
+        checkRemovedSaysNothing<wb::KeyBindingButton>(std::optional{InputBinding{Key::W}}, "W");
+    }
+    SUBCASE("BindingButton") {
+        checkRemovedSaysNothing<wb::BindingButton>(std::optional{wb::GamepadButton::A}, "A");
+    }
+}
+
+TEST_CASE("rebinding buttons: one that goes as its capture starts says nothing") {
+    ButtonFixture f;
+    wb::KeyBindingButton* other = &f.col.add<wb::KeyBindingButton>(InputBinding{Key::S});
+    const auto c = f.b.captured.connect([&](const std::optional<InputBinding>&) { other->remove(); });
+    f.ctx.update(0);
+    f.start();
+    f.ctx.update(0);
+    f.bridge.clear();
+    REQUIRE(f.ctx.requestAccessibilityAction({other->serial(), 0}, wb::AccessAction::Activate));
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.bridge.count(wb::AccessEvent::Kind::Announcement) == 1);
+    CHECK(f.bridge.last(wb::AccessEvent::Kind::Announcement)->text == "W");  // the one that stays
 }
 
 TEST_CASE("rebinding buttons: a text beside the prompt is said too") {

@@ -2,12 +2,13 @@
 // (themes::editorDark()).
 //
 // - A menu bar with mnemonics (Alt+F, Alt+E, Alt+V, Alt+W; F10 enters the bar): File (New, Open...,
-//   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo; Cut, Copy and Paste
-//   for the focused text, through Window::performEdit; Rename on F2: the selected object's name is
-//   edited in place in the Hierarchy, whose model refuses an empty name and another object's),
-//   View (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout, a radio group of four themes, Language and Right-to-left Layout) and Window
-//   (a checkable item per panel: checked shows it, unchecked closes it; and Dock To... for the
-//   active panel: move into any window and click a dock target).
+//   Save on Primary+S, Save As..., a Recent submenu, Quit), Edit (Undo and Redo; Cut, Copy and
+//   Paste for the focused text, through Window::performEdit; Rename on F2: the selected object's
+//   name is edited in place in the Hierarchy, whose model refuses an empty name and another
+//   object's), View (a checkable Show Toolbar, Save Layout, Load Layout, Reset Layout, a radio
+//   group of four themes, Language and Right-to-left Layout) and Window (a checkable item per
+//   panel: checked shows it, unchecked closes it; and Dock To... for the active panel: move into
+//   any window and click a dock target).
 // - View > Language shows WidgetBox's own texts (dialogs, the find bar, the inspector's menus) in
 //   English or French, from assets/fr.strings, with French numbers, dates and month names. The
 //   shell's own menus stay English: docs/guides/languages.md says how an app translates its own.
@@ -657,8 +658,8 @@ int main(int, char*[]) try {
                                                         : wb::LayoutDirection::LeftToRight);
     });
 
-    // An edit command is for the window it was used in, the main one or a torn-off panel's. Code that
-    // asks without one (the toolbar's refresh below) means the main one.
+    // An edit command is for the window it was used in, the main one or a torn-off panel's. Code
+    // that asks without one (the toolbar's refresh below) means the main one.
     auto editWindow = [&ctx, &win]() -> wb::Window& { return ctx.commandWindow() ? *ctx.commandWindow() : win; };
     // Undo and Redo go to the focused text field or TextEdit when it has something to undo or redo,
     // and otherwise to the scene: two commands that the undo stack drives, with its entries' names.
@@ -1260,55 +1261,51 @@ int main(int, char*[]) try {
     });
 
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) works the example as a user would, with a
-    // wb::TestDriver, before its headless frames, where the wiring matters: Alt+V with the text field
-    // focused, a right press on the field, the Edit menu's Undo, Redo, Cut, Copy and Paste on the
-    // field's text and on the scene, Undo and Redo in the toolbar's overflow menu on the field's, a
-    // drag of a dock splitter handle and a click on the Save tool button; then New twice, Undo, Redo,
-    // the toolbar toggle and a theme through the commands. Then docking by real input: Console's tab onto the Scene stack's centre,
-    // Inspector onto the Project stack's left zone, Game floated over the menu bar, its frame
-    // moved by its strip and Game docked back onto the Scene stack's bar, a tab double-clicked
-    // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; OS
-    // windows (Inspector torn off, Undo in its window, dragged back from its window, torn off again, the
-    // layout saved, its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the
-    // layout stays in memory); the toolbar's overflow menu from the keyboard. Then, with the layout
-    // reset, the inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
-    // undo entry) and Primary+Z, a name typed into Name, Main Camera's name refused there and
-    // Escape, the Active Switch pressed and Undo, a date typed into Shown from and Undo, Rename
-    // by F2 in the Hierarchy's row (Main Camera's name and an empty one refused with their reasons,
-    // then a new name, and Undo) and by the Edit menu with the Hierarchy closed, Main Camera
-    // added by Primary+click (the mixed Position X) and 5 typed into X, Tags' + clicked and
-    // element 2's grip dragged above element 0, the Tint popup's colour area pressed and the edit
-    // cancelled with Escape, Mesh's ... button and a double click on a .mesh file, an asset
-    // dragged from the Project list onto Mesh, "light" typed into the search field and cleared,
-    // and the Transform category collapsed and kept so for Directional Light. Then the file
-    // dialogs: Open... into a folder
-    // and onto a file, Save As... with a typed name, Open... cancelled with Escape, and the
-    // dialog resized by its corner (the dialogs and Mesh's browse over the in-memory file
-    // system). Then the TextEdits by real input: Notes' tab clicked, text typed, Enter, Primary+Z,
-    // a second caret by Alt+click, the find bar (Primary+F, a typed pattern, Enter, Escape), then
-    // View > Language: French with the bar open, and English again; View > Right-to-left
-    // Layout and back; the
-    // Console's tab clicked, Primary+End and Primary+C with nothing selected (the clipboard of the
-    // offscreen platform holds the newest message and its line break). Between them, Notes'
-    // hooks: an outline typed, a bookmark by a press on its gutter, a fold arrow pressed and
-    // Primary+Shift+] to unfold, the TODO tooltip after resting 0.6 s, the context menu by a
-    // right press; Script (built with widgetbox::code): a click past line 3's end, Engine.sp
-    // typed (the completion list shows spawn), Enter (the snippet), "hero", 1 and 2 typed into
-    // its stops with Tab, Enter and Engine.bogus() (the frames run until the gutter's warning
-    // marker shows, at most 5 s of App time), Alt+Up, Primary+/, F12 on Engine.find and the
-    // pointer resting on Engine.spawn (its hover card); and the inspector's Description: a second
-    // line and Primary+Enter (one undo entry), a click on the Hierarchy, then Primary+Z through
-    // the shell's undo stack. Last Quit (the confirmation dialog stays open for the frames). A
-    // failed check returns 1, and so does a step a user could not do (TestDriverError, caught at
-    // the end of main). With WB_SHELL_LSP (the LSP smoke test, the fake language server)
-    // Script runs the language server's steps instead of the Engine API's (see there), and the
-    // client must have stopped cleanly after the frames.
-    //
-    // On purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
+    // wb::TestDriver, before its headless frames, where the wiring matters: Alt+V with the text
+    // field focused, a right press on the field, the Edit menu's Undo, Redo, Cut, Copy and Paste on
+    // the field's text and on the scene, Undo and Redo in the toolbar's overflow menu on the
+    // field's, a drag of a dock splitter handle and a click on the Save tool button; then New
+    // twice, Undo, Redo, the toolbar toggle and a theme through the commands. Then docking by real
+    // input: Console's tab onto the Scene stack's centre, Inspector onto the Project stack's left
+    // zone, Game floated over the menu bar, its frame moved by its strip and Game docked back onto
+    // the Scene stack's bar, a tab double-clicked twice, Escape in the middle of a drag; the Window
+    // menu; Save, Reset and Load Layout; OS windows (Inspector torn off, Undo in its window,
+    // dragged back from its window, torn off again, the layout saved, its window closed, the layout
+    // loaded, Dock To..., Escape in a tear-off drag; the layout stays in memory); the toolbar's
+    // overflow menu from the keyboard. Then, with the layout reset, the inspector by real input:
+    // Player clicked in the Hierarchy, its Rotation label dragged (one undo entry) and Primary+Z, a
+    // name typed into Name, Main Camera's name refused there and Escape, the Active Switch pressed
+    // and Undo, a date typed into Shown from and Undo, Rename by F2 in the Hierarchy's row (Main
+    // Camera's name and an empty one refused with their reasons, then a new name, and Undo) and by
+    // the Edit menu with the Hierarchy closed, Main Camera added by Primary+click (the mixed
+    // Position X) and 5 typed into X, Tags' + clicked and element 2's grip dragged above element 0,
+    // the Tint popup's colour area pressed and the edit cancelled with Escape, Mesh's ... button
+    // and a double click on a .mesh file, an asset dragged from the Project list onto Mesh, "light"
+    // typed into the search field and cleared, and the Transform category collapsed and kept so for
+    // Directional Light. Then the file dialogs: Open... into a folder and onto a file, Save As...
+    // with a typed name, Open... cancelled with Escape, and the dialog resized by its corner (the
+    // dialogs and Mesh's browse over the in-memory file system). Then the TextEdits by real input:
+    // Notes' tab clicked, text typed, Enter, Primary+Z, a second caret by Alt+click, the find bar
+    // (Primary+F, a typed pattern, Enter, Escape), then View > Language: French with the bar open,
+    // and English again; View > Right-to-left Layout and back; the Console's tab clicked,
+    // Primary+End and Primary+C with nothing selected (the clipboard of the offscreen platform
+    // holds the newest message and its line break). Between them, Notes' hooks: an outline typed, a
+    // bookmark by a press on its gutter, a fold arrow pressed and Primary+Shift+] to unfold, the
+    // TODO tooltip after resting 0.6 s, the context menu by a right press; Script (built with
+    // widgetbox::code): a click past line 3's end, Engine.sp typed (the completion list shows
+    // spawn), Enter (the snippet), "hero", 1 and 2 typed into its stops with Tab, Enter and
+    // Engine.bogus() (the frames run until the gutter's warning marker shows, at most 5 s of App
+    // time), Alt+Up, Primary+/, F12 on Engine.find and the pointer resting on Engine.spawn (its
+    // hover card); and the inspector's Description: a second line and Primary+Enter (one undo
+    // entry), a click on the Hierarchy, then Primary+Z through the shell's undo stack. Last Quit
+    // (the confirmation dialog stays open for the frames). A failed check returns 1, and so does a
+    // step a user could not do (TestDriverError, caught at the end of main). With WB_SHELL_LSP (the
+    // LSP smoke test, the fake language server) Script runs the language server's steps instead of
+    // the Engine API's (see there), and the client must have stopped cleanly after the frames. On
+    // purpose, the menu items' commands (View, Window, the layout commands, Quit) run through
     // Command::trigger() rather than menu input: a menu item and its command share one path, and
-    // the menu wiring is covered by Alt+V and the context menu above. The pointer positions
-    // assume the default 1100 x 720 window and the editor density; each step's failure message
-    // names it.
+    // the menu wiring is covered by Alt+V and the context menu above. The pointer positions assume
+    // the default 1100 x 720 window and the editor density; each step's failure message names it.
     if (smoke) {
         bool ok = true;
         auto check = [&ok](bool pass, const char* what) {
@@ -1388,8 +1385,8 @@ int main(int, char*[]) try {
             check(fieldMenu.isOpen(), "the name field's context menu did not open again");
             ui.click(fieldPasteItem);
             check(field.text() == "Hi Ada", "Paste in the name field's context menu did not paste");
-            // So does the toolbar, where Undo and Redo are in the overflow menu: neither its button nor
-            // the menu takes the text away from them.
+            // So does the toolbar, where Undo and Redo are in the overflow menu: neither its button
+            // nor the menu takes the text away from them.
             auto overflowed = [&](const char* name) {
                 ui.click(*toolbar.overflowButton());
                 ui.click(ui.find(name, wb::AccessRole::MenuItem));
@@ -1660,8 +1657,9 @@ int main(int, char*[]) try {
             wb::Window* fw = space.floatWindows().empty() ? nullptr : space.floatWindows().front();
             const std::optional<wb::Vec2> fo = fw ? plat->windowOrigin(fw->id()) : std::nullopt;
             check(fo.has_value(), "the torn-off window reports no position once shown");
-            // The Edit commands are for the window they are used in: in Inspector's, where no text has the
-            // focus, Undo is the scene's, though Notes in the main window still has its text and its focus.
+            // The Edit commands are for the window they are used in: in Inspector's, where no text
+            // has the focus, Undo is the scene's, though Notes in the main window still has its
+            // text and its focus.
             if (fw) {
                 wb::TestDriver torn(*fw);
                 const std::size_t entries = history.index();

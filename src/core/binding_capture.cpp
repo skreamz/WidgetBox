@@ -1,6 +1,7 @@
 // The capture of a remapping button: BindingButton and KeyBindingButton.
 #include "widgetbox/detail/binding_capture.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -55,6 +56,12 @@ void BindingCapture::afterLayout() {
     if (outdated()) showText();
 }
 
+bool BindingCapture::going(const Context& c) const {
+    const Window* const w = button_.window();
+    return !w || button_.context() != &c || c.removalPending(button_) ||
+           std::find(c.pendingWindows_.begin(), c.pendingWindows_.end(), w) != c.pendingWindows_.end();
+}
+
 void BindingCapture::start(ButtonPrompt& prompt, std::function<void(const CapturedInput&)> done, bool ignoresPads) {
     Context* const c = button_.context();
     if (running_ || !c) return;
@@ -74,13 +81,14 @@ void BindingCapture::start(ButtonPrompt& prompt, std::function<void(const Captur
             Context* const at = button_.context();
             const std::uint64_t announced = at ? AccessTreeBuilder::announcements(*at) : 0;
             report(r);
-            // An announcement of the app's own says what came of it.
-            if (at && button_.context() == at && !running_ && AccessTreeBuilder::announcements(*at) == announced)
+            // An announcement of the app's own says what came of it. A button that goes may show an old
+            // binding, as where the app builds its rows again.
+            if (at && !going(*at) && !running_ && AccessTreeBuilder::announcements(*at) == announced)
                 if (std::string now = bound(prompt); !now.empty()) at->announce(std::move(now));
         },
         ignoresPads);
     // After the end of a capture that this one replaced.
-    if (running_) c->announce(text());
+    if (running_ && !going(*c)) c->announce(text());
 }
 
 std::string BindingCapture::bound(const ButtonPrompt& prompt, const std::string& name) const {
