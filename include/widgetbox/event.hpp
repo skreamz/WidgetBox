@@ -53,7 +53,7 @@ struct PointerEvent {
     std::uint64_t pointerId = 0;
     /// On a Down: 1 single, 2 double, ... Queued as 0 it means "not counted": the window counts
     /// (Context::doubleClickInterval) before dispatch; touch counts per finger. A platform count (> 0)
-    /// is kept.
+    /// is kept, less the presses that an input capture took (Context::captureNextInput).
     int clicks = 0;
     Modifiers mods{};  ///< the keyboard modifiers at the event
 };

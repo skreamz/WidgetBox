@@ -550,7 +550,11 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
       // The stacking order windowAt follows; then handled as any other event.
       if (auto id = windowId(e.window.windowID))
-        if (auto it = windows_.find(*id); it != windows_.end()) raise(it->second);
+        if (auto it = windows_.find(*id); it != windows_.end()) {
+          raise(it->second);
+          // On X11 and Wayland SDL sends a press next for each modifier that is already held.
+          if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) ctx.keyboardFocusGained();
+        }
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
       // SDL has just sent the ups of the keys still held: no input capture takes a modifier's.

@@ -5,6 +5,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <initializer_list>
 #include <utility>
 
 #include "gamepad_state.hpp"
@@ -47,6 +49,25 @@ void setOwnFlag(Modifiers& m, Key k, bool on) {
     else if (k == Key::LeftAlt || k == Key::RightAlt) m.alt = on;
     else if (k == Key::LeftSuper || k == Key::RightSuper) m.super = on;
 }
+
+// The eight modifier keys as bits (Context::modifiersDown_, heldOnReturn_), and both keys of each.
+constexpr std::uint8_t modifierBit(Key k) {
+    return static_cast<std::uint8_t>(1U << (static_cast<unsigned>(k) - static_cast<unsigned>(Key::LeftShift)));
+}
+constexpr std::uint8_t kShiftKeys = modifierBit(Key::LeftShift) | modifierBit(Key::RightShift);
+constexpr std::uint8_t kCtrlKeys = modifierBit(Key::LeftCtrl) | modifierBit(Key::RightCtrl);
+constexpr std::uint8_t kAltKeys = modifierBit(Key::LeftAlt) | modifierBit(Key::RightAlt);
+constexpr std::uint8_t kSuperKeys = modifierBit(Key::LeftSuper) | modifierBit(Key::RightSuper);
+static_assert(static_cast<int>(Key::RightSuper) - static_cast<int>(Key::LeftShift) == 7);
+
+constexpr std::uint8_t bothSides(Key k) {
+    for (const std::uint8_t keys : {kShiftKeys, kCtrlKeys, kAltKeys})
+        if (keys & modifierBit(k)) return keys;
+    return kSuperKeys;
+}
+
+void setBits(std::uint8_t& mask, std::uint8_t bits) { mask = static_cast<std::uint8_t>(mask | bits); }
+void clearBits(std::uint8_t& mask, std::uint8_t bits) { mask = static_cast<std::uint8_t>(mask & ~bits); }
 
 // A new press of anything, or a turn of the wheel.
 bool isPress(const Event& e) {
@@ -145,25 +166,55 @@ void Context::swallowRepeats(Key key) {
         captureSwallow_.push_back(s);
 }
 
-void Context::noteModifiers(const Event& e) {
-    if (const auto* k = std::get_if<KeyEvent>(&e)) {
+void Context::noteForCapture(const Event& e) {
+    const bool press = isPress(e);
+    // A modifier that waits for its release was not pressed alone (the rest of a taken turn of the
+    // wheel is no use of it).
+    if (capture_ && press && !(time_ < wheelSwallowUntil_ && std::holds_alternative<ScrollEvent>(e)))
+        capture_->modifier.reset();
+    // The modifiers the platform says are up are, whether their ups came or not.
+    const auto letGo = [this](const Modifiers& m) {
+        if (!m.shift) clearBits(modifiersDown_, kShiftKeys);
+        if (!m.ctrl) clearBits(modifiersDown_, kCtrlKeys);
+        if (!m.alt) clearBits(modifiersDown_, kAltKeys);
+        if (!m.super) clearBits(modifiersDown_, kSuperKeys);
+    };
+    const auto* k = std::get_if<KeyEvent>(&e);
+    if (k && isModifierKey(k->key)) {
+        const std::uint8_t bit = modifierBit(k->key);
         heldMods_ = k->mods;
-        // Platforms differ on whether a modifier's own event counts it.
-        if (isModifierKey(k->key)) setOwnFlag(heldMods_, k->key, k->down);
-    } else if (const auto* p = std::get_if<PointerEvent>(&e);
-               p && p->action != PointerAction::Leave && p->action != PointerAction::Cancel) {
-        heldMods_ = p->mods;
+        // Platforms differ on whether a modifier's own event counts it: down, it is held; up, it
+        // is when the platform says so and the key of the other side is down.
+        if (k->down) {
+            setOwnFlag(heldMods_, k->key, true);
+            setBits(modifiersDown_, bit);
+        } else {
+            clearBits(modifiersDown_, bit);
+            if (!(modifiersDown_ & bothSides(k->key))) setOwnFlag(heldMods_, k->key, false);
+        }
+        letGo(heldMods_);
+        if (press) {
+            // Its first down since the focus came is the platform's, its next one the user's.
+            if (focusReturning_ && !(heldOnReturn_ & bit)) setBits(heldOnReturn_, bit);
+            else clearBits(heldOnReturn_, bit);
+        } else if (!k->down && (heldOnReturn_ & bit)) {
+            clearBits(heldOnReturn_, bit);
+            focusReturning_ = false;  // the user let it go: what follows is the user's
+        }
+        return;
     }
+    if (press) focusReturning_ = false;
+    const auto* p = std::get_if<PointerEvent>(&e);
+    if (k) heldMods_ = k->mods;
+    else if (p && p->action != PointerAction::Leave && p->action != PointerAction::Cancel) heldMods_ = p->mods;
+    else return;
+    letGo(heldMods_);
 }
 
 bool Context::captureEvent(const Event& e, Window* target) {
     const bool take = target != nullptr;
     using Kind = CaptureSwallow::Kind;
     const bool wheelSwallowed = time_ < wheelSwallowUntil_;
-    // A modifier that waits for its release was not pressed alone (the rest of a taken turn of the
-    // wheel is no use of it).
-    if (capture_ && isPress(e) && !(wheelSwallowed && std::holds_alternative<ScrollEvent>(e)))
-        capture_->modifier.reset();
     // The modifiers of a result: those held, without k's own when k is a modifier itself.
     auto modsFor = [this](Modifiers m, Key k = Key::Unknown) {
         if (!capture_->options.combinations) return Modifiers{};
@@ -228,6 +279,8 @@ bool Context::captureEvent(const Event& e, Window* target) {
         if (!take || !capture_ || !k->down || k->repeat) return false;
         const InputCaptureOptions& o = capture_->options;
         if (silent && !(named && o.keys && o.modifierKeys)) return false;
+        // Held since before the focus came: not pressed now (keyboardFocusGained).
+        if (isModifierKey(id) && (heldOnReturn_ & modifierBit(id))) return false;
         const bool cancels =
             (k->key == Key::Back && o.backCancels) || (k->key == Key::Escape && (!o.keys || o.escapeCancels));
         if (!cancels && !o.keys) return false;

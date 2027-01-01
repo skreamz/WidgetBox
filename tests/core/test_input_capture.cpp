@@ -1518,3 +1518,159 @@ TEST_CASE("the releases of two keys without a Key are told apart") {
     f.key(none, false, {}, false, wb::Key::Num2);
     CHECK(probe.keys.size() == 2);
 }
+
+TEST_CASE("a modifier held when the focus returns is held, not pressed") {
+    for (const bool combinations : {true, false}) {
+        CAPTURE(combinations);
+        MouseFixture f;
+        Probe& probe = f.w.root().add<Probe>();
+        f.ctx.update(0);
+        probe.focus();
+        wb::InputCaptureOptions o = kAll;
+        o.combinations = combinations;
+        const auto queue = [&](wb::Key k, bool down, wb::Modifiers mods = {}) {
+            f.ctx.queueEvent(f.w.id(), wb::KeyEvent{k, down, false, mods});
+        };
+        f.capture(o);
+        f.ctx.keyboardFocusLost();
+        f.ctx.update(0);
+        f.ctx.keyboardFocusGained();
+        queue(wb::Key::LeftShift, false);  // a release the platform made up too
+        queue(wb::Key::LeftAlt, true, {.alt = true});
+        queue(wb::Key::LeftSuper, true, {.alt = true, .super = true});
+        SUBCASE("let go in a later update") {
+            f.ctx.update(0);
+            CHECK(f.results.empty());
+            CHECK(probe.keys.size() == 3);  // they route
+            f.key(wb::Key::LeftAlt, true, {.alt = true, .super = true}, true);
+            f.key(wb::Key::LeftAlt, false, {.super = true});
+            f.key(wb::Key::LeftSuper, false);
+            CHECK(probe.keys.size() == 6);
+        }
+        SUBCASE("let go in the same update") {
+            queue(wb::Key::LeftAlt, false, {.super = true});
+            queue(wb::Key::LeftSuper, false);
+            f.ctx.update(0);
+            CHECK(probe.keys.size() == 5);
+        }
+        SUBCASE("in the mods of what is taken") {
+            f.ctx.update(0);
+            f.wheel({0, 1});
+            REQUIRE(f.results.size() == 1);
+            CHECK(f.results[0].mods.alt == combinations);
+            CHECK(f.results[0].mods.super == combinations);
+            f.results.clear();
+            f.ctx.update(1);
+            f.capture(o);  // started with them still held
+            f.key(wb::Key::LeftAlt, false, {.super = true});
+            f.key(wb::Key::LeftSuper, false);
+        }
+        CHECK(f.results.empty());
+        REQUIRE(f.ctx.capturingInput());
+        // The next press of the same key is a new one.
+        f.key(wb::Key::LeftAlt, true, {.alt = true});
+        f.key(wb::Key::LeftAlt, false);
+        REQUIRE(f.results.size() == 1);
+        CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::LeftAlt);
+    }
+}
+
+TEST_CASE("after the focus returns, a real press of a modifier is taken") {
+    for (const bool combinations : {true, false}) {
+        CAPTURE(combinations);
+        MouseFixture f;
+        wb::InputCaptureOptions o = kModifiers;
+        o.combinations = combinations;
+        const auto queue = [&](wb::Key k, bool down) { f.ctx.queueEvent(f.w.id(), wb::KeyEvent{k, down}); };
+        wb::Key want = wb::Key::LeftCtrl;
+        f.ctx.keyboardFocusGained();
+        SUBCASE("in a later update") {
+            f.capture(o);
+            f.ctx.update(0);
+        }
+        SUBCASE("in the same update, after another press") {
+            f.a.onClick([&] { f.capture(o); });
+            f.ctx.queueEvent(f.w.id(), wb::PointerEvent{A::Down, wb::PointerType::Mouse, f.inA});
+            f.ctx.queueEvent(f.w.id(), wb::PointerEvent{A::Up, wb::PointerType::Mouse, f.inA});
+        }
+        SUBCASE("in the same update, the second press of a held one") {
+            f.capture(o);
+            queue(wb::Key::LeftCtrl, true);
+            queue(wb::Key::LeftCtrl, false);
+        }
+        SUBCASE("in the same update, another one after a held one was let go") {
+            f.capture(o);
+            queue(wb::Key::LeftAlt, true);
+            queue(wb::Key::LeftAlt, false);
+            want = wb::Key::RightShift;
+        }
+        SUBCASE("a held one whose release was lost") {
+            f.capture(o);
+            queue(wb::Key::LeftCtrl, true);
+            f.ctx.update(0);
+        }
+        queue(want, true);
+        queue(want, false);
+        f.ctx.update(0);
+        REQUIRE(f.results.size() == 1);
+        CHECK(std::get<wb::Key>(f.results[0].input) == want);
+    }
+}
+
+TEST_CASE("a capture started while the focus returns with a modifier held does not take it") {
+    MouseFixture f;
+    f.ctx.keyboardFocusGained();
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::LeftCtrl, true});
+    f.a.onClick([&] { f.capture(kModifiers); });
+    f.ctx.queueEvent(f.w.id(), wb::PointerEvent{A::Down, wb::PointerType::Mouse, f.inA});
+    f.ctx.queueEvent(f.w.id(), wb::PointerEvent{A::Up, wb::PointerType::Mouse, f.inA});
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::LeftCtrl, false});
+    f.ctx.update(0);
+    CHECK(f.ctx.capturingInput());
+    CHECK(f.results.empty());
+}
+
+TEST_CASE("the wheel has a modifier while either side of it is down") {
+    MouseFixture f;
+    f.key(wb::Key::RightShift, true, {.shift = true});
+    f.key(wb::Key::LeftShift, true, {.shift = true});
+    f.key(wb::Key::LeftShift, false, {.shift = true});
+    f.capture(kWheel);
+    f.wheel({0, 1});
+    REQUIRE(f.results.size() == 1);
+    CHECK(f.results[0].mods.shift);
+    f.ctx.update(1);
+    f.key(wb::Key::RightShift, false, {.shift = true});
+    f.capture(kWheel);
+    f.wheel({0, 1});
+    REQUIRE(f.results.size() == 2);
+    CHECK(!f.results[1].mods.shift);
+    // A side whose release was lost does not hold the flag once the platform says otherwise.
+    f.ctx.update(1);
+    f.key(wb::Key::RightShift, true, {.shift = true});
+    f.mouse(A::Move, f.inB);
+    f.key(wb::Key::LeftShift, true, {.shift = true});
+    f.key(wb::Key::LeftShift, false);
+    f.capture(kWheel);
+    f.wheel({0, 1});
+    REQUIRE(f.results.size() == 3);
+    CHECK(!f.results[2].mods.shift);
+}
+
+TEST_CASE("a modifier is not taken when the host kept a press in between") {
+    MouseFixture f;
+    f.capture(kModifiers);
+    const auto hold = [&](const wb::Event& kept) {
+        f.key(wb::Key::LeftCtrl, true, {.ctrl = true});
+        f.ctx.queueKeptInput(f.w.id(), kept);
+        f.ctx.update(0);
+        f.key(wb::Key::LeftCtrl, false);
+    };
+    hold(wb::PointerEvent{A::Down, wb::PointerType::Mouse, f.inA});
+    hold(wb::KeyEvent{wb::Key::W, true});
+    hold(wb::ScrollEvent{f.inA, {0, 1}});
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    hold(wb::PointerEvent{A::Move, wb::PointerType::Mouse, f.inB});  // motion is no use of it
+    CHECK(f.results.size() == 1);
+}

@@ -782,7 +782,8 @@ public:
     /// SDL_EVENT_WINDOW_SHOWN and SDL_EVENT_WINDOW_FOCUS_GAINED make the window the most recently
     /// raised (see windowAt) and are otherwise handled as before.
     /// SDL_EVENT_WINDOW_FOCUS_LOST calls Context::keyboardFocusLost, so a modifier that SDL lets go
-    /// with the focus (Alt+Tab) is no captured input.
+    /// with the focus (Alt+Tab) is no captured input. SDL_EVENT_WINDOW_FOCUS_GAINED calls
+    /// Context::keyboardFocusGained, so neither is one that was already held when the focus came.
     /// SDL_EVENT_WINDOW_FOCUS_LOST during a sticky drag (Context::dragSticky, drag_drop.hpp) posts
     /// a job (Context::post) that cancels the drag if it is still sticky and the keyboard focus is
     /// in no window of this Platform: the app lost focus (the user switched to another app).

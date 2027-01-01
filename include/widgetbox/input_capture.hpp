@@ -79,9 +79,10 @@ struct InputCaptureOptions {
     bool wheel = false;  ///< a turn of the wheel is taken as a WheelDirection, by its larger axis
     /// With keys on, a modifier counts as the key, and so do Caps Lock and Num Lock. With
     /// combinations a modifier (isModifierKey) is taken when it is released with no other key,
-    /// button or wheel used since its press, by the user (not by the window losing the keyboard
-    /// focus, Context::keyboardFocusLost); without, on its press. Caps Lock and Num Lock are
-    /// always taken on their press. Off, all of them route as usual and the capture goes on.
+    /// button or wheel used since its press; without, on its press. Not when the window losing the
+    /// keyboard focus released it, nor when it was already held as the focus came
+    /// (Context::keyboardFocusLost, keyboardFocusGained). Caps Lock and Num Lock are always taken on
+    /// their press. Off, all of them route as usual and the capture goes on.
     bool modifierKeys = false;
     /// The modifiers held go into CapturedInput::mods (Ctrl, then S: S with ctrl); off, mods stays
     /// empty.

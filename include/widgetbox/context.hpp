@@ -1505,6 +1505,14 @@ public:
     /// not by the user: the modifier is not taken and the capture goes on, so Alt+Tab binds no Alt.
     /// Nothing else changes, and keys still need their ups. sdl3::Platform::processEvent calls it.
     void keyboardFocusLost();
+    /// For hosts: a window of this Context got the keyboard focus. In the same queue, so call it
+    /// before queueing the key-downs the platform makes up for the modifiers already held (SDL on
+    /// X11 and Wayland sends them just after its focus-gained event). Each modifier's first
+    /// key-down after it, in the same update() and before any other press, is that of a key held
+    /// since before the focus came: it routes and is in the modifiers held, but no input capture
+    /// takes it, neither then nor at its release. Its next press is a new one. Nothing else
+    /// changes. sdl3::Platform::processEvent calls it.
+    void keyboardFocusGained();
     /// A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     /// first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
     /// and name silently; a "removed" for an unknown id is ignored.
@@ -1577,16 +1585,16 @@ public:
     /// routing (before the input redirect, a modal, a drag, widgets and bindings, in any window)
     /// and calls `done` once with it: a pad button down (not a repeat, any pad but
     /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
-    /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
-    /// along that axis (options.sticks), a key down (options.keys; a key without a Key, such
-    /// as an accented letter's, as Key::Unknown with its CapturedInput::position, and never when the
-    /// platform does not tell that; a modifier, Caps Lock or Num Lock only with options.modifierKeys), a press of one of a mouse's five
-    /// buttons (options.mouse; never touch or a pen), a turn of the wheel by its larger axis
-    /// (options.wheel). Only a new press is taken: one from before the capture, such as the click
-    /// that started it, goes on and its release routes. A mouse press that would be click 2 or more
-    /// (PointerEvent::clicks) after a click from before the capture is not taken either: it is
-    /// swallowed with its release and the capture goes on, so a double click on the button that
-    /// starts a capture binds nothing.
+    /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it
+    /// points along that axis (options.sticks), a key down (options.keys; a key without a Key, such
+    /// as an accented letter's, as Key::Unknown with its CapturedInput::position, and never when
+    /// the platform does not tell that; a modifier, Caps Lock or Num Lock only with
+    /// options.modifierKeys), a press of one of a mouse's five buttons (options.mouse; never touch
+    /// or a pen), a turn of the wheel by its larger axis (options.wheel). Only a new press is
+    /// taken: one from before the capture, such as the click that started it, goes on and its
+    /// release routes. A mouse press that would be click 2 or more (PointerEvent::clicks) after a
+    /// click from before the capture is not taken either: it is swallowed with its release and the
+    /// capture goes on, so a double click on the button that starts a capture binds nothing.
     /// The taken event never routes, and neither does what follows of it: the button's or key's up, its
     /// repeats and its text, the axis until it falls below 0.35 (that event routes), and the wheel
     /// for 0.25 s of time(). So a taken mouse press focuses nothing, closes no popup, starts no
@@ -1595,11 +1603,13 @@ public:
     /// lost, the next press of that key or mouse button is a new one. The input family and
     /// activeGamepad still follow a taken event. Everything else routes as usual meanwhile.
     /// Modifiers (options.modifierKeys, with options.keys): with options.combinations a modifier's
-    /// press waits, seen by nothing. Released with no other key, button or wheel used since, it
-    /// is the key taken; a key, mouse button or wheel taken first has it in CapturedInput::mods.
-    /// Without combinations it is taken on its press. Caps Lock and Num Lock always are. A
-    /// modifier held since before the capture is never taken, but it is in mods. One let go because
-    /// the window lost the keyboard focus (Alt+Tab; keyboardFocusLost) is not taken either.
+    /// press waits, seen by nothing. Released with no other key, button or wheel used since (input
+    /// the host keeps counts, queueKeptInput), it is the key taken; a key, mouse button or wheel
+    /// taken first has it in CapturedInput::mods. Without combinations it is taken on its press.
+    /// Caps Lock and Num Lock always are. A modifier held since before the capture is never taken,
+    /// but it is in mods. One let go because the window lost the keyboard focus (Alt+Tab;
+    /// keyboardFocusLost) is not taken either, nor is one already held when the window gets the
+    /// focus back (keyboardFocusGained).
     /// However the capture ends, the release of a press it took or held back stays swallowed.
     /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
     /// options.backCancels (otherwise Back is taken), Escape while options.keys is off or with
@@ -2410,10 +2420,11 @@ private:
     std::unique_ptr<AccessTree> accessTree_;
     /// Builds or frees the tree to match the bridge and the reader.
     void syncAccessibilityTree();
-    struct KeyboardFocusLost {};  ///< keyboardFocusLost(), at its place in the queue
+    /// keyboardFocusLost() or keyboardFocusGained(), at its place in the queue.
+    struct KeyboardFocus { bool gained; };
     struct QueuedEvent {
         WindowId window;
-        std::variant<Event, GamepadDeviceEvent, KeyboardFocusLost> event;
+        std::variant<Event, GamepadDeviceEvent, KeyboardFocus> event;
         bool kept = false;  ///< queueKeptInput
     };
     std::vector<QueuedEvent> eventQueue_;
@@ -2455,7 +2466,14 @@ private:
     double wheelSwallowUntil_ = 0;  ///< time() until which a taken wheel turn is swallowed
     /// The modifiers held by the last key or pointer event (a ScrollEvent has none of its own).
     Modifiers heldMods_;
-    void noteModifiers(const Event& e);
+    /// Bits of the eight modifier keys (input_capture.cpp): those down by their events, and those
+    /// whose down came with the focus (keyboardFocusGained), until their up.
+    std::uint8_t modifiersDown_ = 0;
+    std::uint8_t heldOnReturn_ = 0;
+    bool focusReturning_ = false;  ///< a modifier's down now is one that came with the focus
+    /// What the captures keep track of in every event, before it is routed, kept or dropped: the
+    /// modifiers held, and whether the modifier a capture waits for was used.
+    void noteForCapture(const Event& e);
     /// The platform's click count of the last taken press of each mouse button: what a later
     /// count includes of it (clicksWithoutTaken).
     std::array<int, 5> takenClicks_{};

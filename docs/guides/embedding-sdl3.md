@@ -115,10 +115,13 @@ A sticky drag (`Context::startStickyDrag`, the dock's pick mode where window pos
 if (lostFocusToAnotherApp && ctx.dragSticky()) ctx.cancelDrag();
 ```
 
-A remapping screen that takes modifiers (`InputCaptureOptions::modifierKeys`) takes Alt when it is released alone. When the user presses Alt+Tab, SDL releases Alt itself as the window loses the focus, just before `SDL_EVENT_WINDOW_FOCUS_LOST`. `Platform::processEvent` calls `ctx.keyboardFocusLost()` on that event, so that release binds nothing and the capture goes on. A host that does not pass its events to `processEvent` makes the call itself, after queueing the key-ups:
+A remapping screen that takes modifiers (`InputCaptureOptions::modifierKeys`) takes Alt when it is released alone. When the user presses Alt+Tab, SDL releases Alt itself as the window loses the focus, just before `SDL_EVENT_WINDOW_FOCUS_LOST`. `Platform::processEvent` calls `ctx.keyboardFocusLost()` on that event, so that release binds nothing and the capture goes on. A host that does not pass its events to `processEvent` makes the call itself, after queueing the key-ups.
+
+The way back has the same trap. When the window gets the focus while a modifier is held (Alt+Tab, Super+2), SDL on X11 and Wayland sends a key-down for it just after `SDL_EVENT_WINDOW_FOCUS_GAINED`. `Platform::processEvent` calls `ctx.keyboardFocusGained()` on that event. The modifier then counts as held since before: it reaches the widgets and goes into `CapturedInput::mods`, but it is not taken, neither then nor when it is released. This holds for a modifier's first key-down in the same `update()`, before any other press. So a host makes the call before it queues the key-downs, and passes on all waiting events before it updates:
 
 ```cpp
 if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) ctx.keyboardFocusLost();
+if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) ctx.keyboardFocusGained();
 ```
 
 Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); the window-destroying handler releases only what the record says it holds, so a window that was never claimed is never released.

@@ -104,8 +104,10 @@ void Context::keyboardFocusLost() {
         if (!k || k->down) break;
         --at;
     }
-    eventQueue_.insert(at, QueuedEvent{WindowId{}, KeyboardFocusLost{}});
+    eventQueue_.insert(at, QueuedEvent{WindowId{}, KeyboardFocus{false}});
 }
+
+void Context::keyboardFocusGained() { eventQueue_.push_back({WindowId{}, KeyboardFocus{true}}); }
 
 void Context::queueGamepadDevice(GamepadDeviceEvent e) { eventQueue_.push_back({WindowId{}, std::move(e)}); }
 
@@ -273,12 +275,13 @@ void Context::routeEvents() {
                     routeGamepadDevice(*d);
                     continue;
                 }
-                if (std::holds_alternative<KeyboardFocusLost>(routing_[i].event)) {
-                    if (capture_) capture_->modifier.reset();
+                if (const auto* focus = std::get_if<KeyboardFocus>(&routing_[i].event)) {
+                    focusReturning_ = focus->gained;
+                    if (!focus->gained && capture_) capture_->modifier.reset();
                     continue;
                 }
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
-                noteModifiers(std::get<Event>(routing_[i].event));
+                noteForCapture(std::get<Event>(routing_[i].event));
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
                                        [&](Window* w) { return w->id() == routing_[i].window; });
                 if (routing_[i].kept) {  // the family only, where the event itself would set it
@@ -335,6 +338,7 @@ void Context::routeEvents() {
         }
         routing_.clear();
     }
+    focusReturning_ = false;
 }
 
 std::optional<Event> Window::letGoOf(const Event& e) {
