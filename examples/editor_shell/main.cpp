@@ -657,32 +657,35 @@ int main(int, char*[]) try {
                                                         : wb::LayoutDirection::LeftToRight);
     });
 
+    // An edit command is for the window it was used in, the main one or a torn-off panel's. Code that
+    // asks without one (the toolbar's refresh below) means the main one.
+    auto editWindow = [&ctx, &win]() -> wb::Window& { return ctx.commandWindow() ? *ctx.commandWindow() : win; };
     // Undo and Redo go to the focused text field or TextEdit when it has something to undo or redo,
     // and otherwise to the scene: two commands that the undo stack drives, with its entries' names.
     wb::Command& sceneUndoCmd = reg.add("scene.undo", "&Undo");
     wb::Command& sceneRedoCmd = reg.add("scene.redo", "&Redo");
     const wb::UndoBinding undoBinding = wb::bindUndoCommands(history, sceneUndoCmd, sceneRedoCmd);
-    undoCmd.setUpdater([&win, &sceneUndoCmd](wb::Command& c) {
-        const bool text = win.canPerformEdit(wb::EditAction::Undo);
+    undoCmd.setUpdater([editWindow, &sceneUndoCmd](wb::Command& c) {
+        const bool text = editWindow().canPerformEdit(wb::EditAction::Undo);
         c.setLabel(text ? "&Undo" : sceneUndoCmd.label()).setEnabled(text || sceneUndoCmd.enabled());
     });
-    redoCmd.setUpdater([&win, &sceneRedoCmd](wb::Command& c) {
-        const bool text = win.canPerformEdit(wb::EditAction::Redo);
+    redoCmd.setUpdater([editWindow, &sceneRedoCmd](wb::Command& c) {
+        const bool text = editWindow().canPerformEdit(wb::EditAction::Redo);
         c.setLabel(text ? "&Redo" : sceneRedoCmd.label()).setEnabled(text || sceneRedoCmd.enabled());
     });
-    undoCmd.onTriggered([&win, &sceneUndoCmd] {
-        if (!win.performEdit(wb::EditAction::Undo)) sceneUndoCmd.trigger();
+    undoCmd.onTriggered([editWindow, &sceneUndoCmd] {
+        if (!editWindow().performEdit(wb::EditAction::Undo)) sceneUndoCmd.trigger();
     });
-    redoCmd.onTriggered([&win, &sceneRedoCmd] {
-        if (!win.performEdit(wb::EditAction::Redo)) sceneRedoCmd.trigger();
+    redoCmd.onTriggered([editWindow, &sceneRedoCmd] {
+        if (!editWindow().performEdit(wb::EditAction::Redo)) sceneRedoCmd.trigger();
     });
     // Cut, Copy and Paste are for that text alone.
-    cutCmd.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Cut)); });
-    copyCmd.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Copy)); });
-    pasteCmd.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Paste)); });
-    cutCmd.onTriggered([&win] { win.performEdit(wb::EditAction::Cut); });
-    copyCmd.onTriggered([&win] { win.performEdit(wb::EditAction::Copy); });
-    pasteCmd.onTriggered([&win] { win.performEdit(wb::EditAction::Paste); });
+    cutCmd.setUpdater([editWindow](wb::Command& c) { c.setEnabled(editWindow().canPerformEdit(wb::EditAction::Cut)); });
+    copyCmd.setUpdater([editWindow](wb::Command& c) { c.setEnabled(editWindow().canPerformEdit(wb::EditAction::Copy)); });
+    pasteCmd.setUpdater([editWindow](wb::Command& c) { c.setEnabled(editWindow().canPerformEdit(wb::EditAction::Paste)); });
+    cutCmd.onTriggered([editWindow] { editWindow().performEdit(wb::EditAction::Cut); });
+    copyCmd.onTriggered([editWindow] { editWindow().performEdit(wb::EditAction::Copy); });
+    pasteCmd.onTriggered([editWindow] { editWindow().performEdit(wb::EditAction::Paste); });
     // Menus and shortcuts ask the updaters themselves. The toolbar's buttons show what the commands
     // last said, so these follow the scene at once, and the text in every frame.
     sceneUndoCmd.changed.connect([&undoCmd] { undoCmd.update(); });
@@ -1259,13 +1262,13 @@ int main(int, char*[]) try {
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) works the example as a user would, with a
     // wb::TestDriver, before its headless frames, where the wiring matters: Alt+V with the text field
     // focused, a right press on the field, the Edit menu's Undo, Redo, Cut, Copy and Paste on the
-    // field's text and on the scene, a drag of a dock splitter handle and a click on the
+    // field's text and on the scene, Undo and Redo in the toolbar's overflow menu on the field's, a drag of a dock splitter handle and a click on the
     // Save tool button; then New twice, Undo, Redo, the toolbar toggle and a theme through the
     // commands. Then docking by real input: Console's tab onto the Scene stack's centre,
     // Inspector onto the Project stack's left zone, Game floated over the menu bar, its frame
     // moved by its strip and Game docked back onto the Scene stack's bar, a tab double-clicked
     // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; OS
-    // windows (Inspector torn off, dragged back from its window, torn off again, the layout saved,
+    // windows (Inspector torn off, Undo in its window, dragged back from its window, torn off again, the layout saved,
     // its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the layout stays
     // in memory); the toolbar's overflow menu from the keyboard. Then, with the layout reset, the
     // inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
@@ -1385,6 +1388,18 @@ int main(int, char*[]) try {
             check(fieldMenu.isOpen(), "the name field's context menu did not open again");
             ui.click(fieldPasteItem);
             check(field.text() == "Hi Ada", "Paste in the name field's context menu did not paste");
+            // So does the toolbar, where Undo and Redo are in the overflow menu: neither its button nor
+            // the menu takes the text away from them.
+            auto overflowed = [&](const char* name) {
+                ui.click(*toolbar.overflowButton());
+                ui.click(ui.find(name, wb::AccessRole::MenuItem));
+            };
+            overflowed("Undo");
+            check(field.text().empty() && field.hasFocus() && history.index() == atStart + 1,
+                  "Undo in the toolbar's overflow menu did not undo in the name field alone");
+            overflowed("Redo");
+            check(field.text() == "Hi Ada" && history.index() == atStart + 1,
+                  "Redo in the toolbar's overflow menu did not redo in the name field alone");
             // The Hierarchy has no text: Undo is the scene's.
             tree.focus();
             ui.click(ui.find("Edit"));
@@ -1645,6 +1660,31 @@ int main(int, char*[]) try {
             wb::Window* fw = space.floatWindows().empty() ? nullptr : space.floatWindows().front();
             const std::optional<wb::Vec2> fo = fw ? plat->windowOrigin(fw->id()) : std::nullopt;
             check(fo.has_value(), "the torn-off window reports no position once shown");
+            // The Edit commands are for the window they are used in: in Inspector's, where no text has the
+            // focus, Undo is the scene's, though Notes in the main window still has its text and its focus.
+            if (fw) {
+                wb::TestDriver torn(*fw);
+                const std::size_t entries = history.index();
+                newCmd.trigger();
+                notes.activate();
+                ui.wait(0);
+                notesEdit.focus();
+                ui.type("Ada");
+                if (ctx.platform()) ctx.platform()->setClipboardText("Eve");
+                torn.click(torn.find("Inspector"));
+                torn.shortcut("Primary+V");
+                check(notesEdit.text() == "Ada", "Primary+V in Inspector's window pasted into Notes");
+                torn.shortcut("Primary+Z");
+                check(notesEdit.text() == "Ada", "Primary+Z in Inspector's window changed the text in Notes");
+                check(history.index() == entries, "Primary+Z in Inspector's window did not undo in the scene");
+                ui.shortcut("Primary+Z");
+                check(notesEdit.text().empty() && history.index() == entries,
+                      "Primary+Z in the main window did not undo in Notes");
+                notesEdit.setText("");
+                scene.activate();
+                tree.focus();
+                ui.wait(0);
+            }
             if (fw && fo && stackOf(inspector) && stackOf(scene)) {
                 // A point of the Scene stack's content that the float window does not cover.
                 const float fs = plat->windowScale(fw->id());

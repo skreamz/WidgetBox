@@ -323,7 +323,7 @@ if [[ $MODE == game ]]; then
     done
     # In the tour's order, each step once (both logs may hold a line: the console's is used).
     steps=$(tr -d '\r' <"$LOG" | sed -n 's/.*game-tour \([a-z-]*\).*/\1/p' | tr '\n' ' ')
-    want='menu lobby joined hud camera fired chat pause inventory settings terminal quit-to-menu '
+    want='menu lobby joined hud camera fired chat pause inventory settings controls terminal quit-to-menu '
     [[ $steps == "$want" ]] || die "the tour's steps were '$steps' in $LOG, want '$want'"
     say "tour steps in order: $steps"
     say PASS

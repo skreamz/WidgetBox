@@ -177,14 +177,14 @@ SettingsScreen::SettingsScreen(wb::Context& ctx, wb::Window& window, UiSettings&
         bindingButtons_.push_back(&button);
     }
     bindingConns_.emplace_back(controls_.changed.connect([this] {
-        for (std::size_t i = 0; i < kActionCount; ++i) showBinding(static_cast<Action>(i));
+        for (std::size_t i = 0; i < kActionCount; ++i) keyButtons_[i]->setBinding(controls_.binding(static_cast<Action>(i)));
     }));
 
     addPromptBar(*this, true);
 }
 
 void SettingsScreen::addKeyButton(wb::Row& line, Action a) {
-    auto& button = line.add<wb::KeyBindingButton>();
+    auto& button = line.add<wb::KeyBindingButton>(controls_.binding(a));
     keyButtons_[static_cast<std::size_t>(a)] = &button;
     button.setAccessibleName(std::string(actionName(a)) + " key");  // the pad's button has the action's name
     button.layout().minSize = {kControlWidth, 0};
@@ -195,21 +195,10 @@ void SettingsScreen::addKeyButton(wb::Row& line, Action a) {
     o.wheel = std::size_t(a) < kActions.size() || a == Action::Jump;
     o.timeoutSeconds = kCaptureSeconds;
     button.setCaptureOptions(o);
+    button.setCapturingText("Press a key (wait to cancel)");
     button.captured.connect([this, a](const std::optional<wb::InputBinding>& b) {
         if (b) bindKey(a, *b);
-        showBinding(a);
     });
-    showBinding(a);
-}
-
-// The button shows the action's key, or says that it has none.
-void SettingsScreen::showBinding(Action a) {
-    const std::optional<wb::InputBinding>& b = controls_.binding(a);
-    wb::KeyBindingButton& button = keyButton(a);
-    button.setBinding(b);
-    button.setText(b ? "" : "No key");
-    // What it is bound to is said after its name.
-    button.setAccessibleDescription(b ? b->text(ctx_.appleModifiers(), ctx_.strings(), ctx_.platform()) : "No key");
 }
 
 void SettingsScreen::bindKey(Action a, const wb::InputBinding& b) {

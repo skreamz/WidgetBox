@@ -216,7 +216,7 @@ private:
     wb::ScopedConnection pushedConn_, poppedConn_, pageGone_;
     std::array<wb::Command*, kActions.size()> commands_{};
     wb::KeyBinding backKey_;  // Key::Back pauses too (a command has one shortcut)
-    std::vector<wb::ScopedConnection> promptConns_;  // the HUD's prompts follow the bindings
+    std::vector<wb::ScopedConnection> hudConns_;  // the HUD and its prompts follow the bindings
 };
 
 }  // namespace game

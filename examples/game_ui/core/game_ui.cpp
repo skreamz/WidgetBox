@@ -67,7 +67,7 @@ GameUi::GameUi(wb::Context& ctx, wb::Window& main, GameWorld& world, const GameU
 
 GameUi::~GameUi() {
     backKey_.disconnect();
-    promptConns_.clear();
+    hudConns_.clear();
     pushedConn_.disconnect();
     poppedConn_.disconnect();
     if (page_) page_->remove(wb::Transition::Immediate);
@@ -75,7 +75,7 @@ GameUi::~GameUi() {
 }
 
 // The actions' commands, with their default pad button. Their keys are in controls_; only Pause has
-// a shortcut, as Escape pauses whatever the player bound. Until a HUD exists they keep the
+// a shortcut, Escape, for when the HUD doesn't take the keys. Until a HUD exists they keep the
 // application scope, where the updater keeps them disabled.
 void GameUi::addCommands() {
     struct Spec {
@@ -177,9 +177,11 @@ void GameUi::bindHud(HudScreen& screen) {
         auto& prompt = screen.prompts().add<wb::ButtonPrompt>(wb::GamepadButton::A, c.plainLabel());
         const auto show = [this, a, &c, &prompt] { prompt.setButton(c.gamepadButton()).setBinding(controls_.binding(a)); };
         show();
-        promptConns_.emplace_back(c.changed.connect(show));
-        promptConns_.emplace_back(controls_.changed.connect(show));
+        hudConns_.emplace_back(c.changed.connect(show));
+        hudConns_.emplace_back(controls_.changed.connect(show));
     }
+    // A key that is another action's now would never let go of the one it holds.
+    hudConns_.emplace_back(controls_.changed.connect([&screen] { screen.releaseInput(); }));
 }
 
 void GameUi::syncModal() {
@@ -208,7 +210,7 @@ void GameUi::onPopped(wb::Widget& screen) {
     if (gone == static_cast<wb::Widget*>(loading_)) loading_ = nullptr;
     if (gone == static_cast<wb::Widget*>(hud_)) {
         backKey_.disconnect();
-        promptConns_.clear();
+        hudConns_.clear();
         if (window_.modal() == hud_) window_.popModal(*hud_);
         hud_ = nullptr;
     }

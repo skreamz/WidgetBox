@@ -56,8 +56,9 @@ HudScreen::HudScreen(wb::Context& ctx, GameWorld& world, const GameTextures& tex
     });
 
     // Under everything: the camera's surface. A finger on empty HUD space pans the view (a drag
-    // down looks down) and two spread or pinch the field of view. The mouse looks with its right
-    // button held (handleEvent), so its left button stays free to fire and to click the terminal.
+    // down looks down) and two spread or pinch the field of view. The mouse looks while the
+    // player's button for it is held (handleEvent), so the others stay free to fire and to click the
+    // terminal.
     camera_ = &add<wb::Panel>();
     camera_->setTag("camera");
     place(*camera_, {0, 0, 1, 1}, {});
@@ -348,6 +349,8 @@ bool HudScreen::handleBindings(const wb::Event& e) {
     // A key that stayed down while the HUD had no input (in the pause menu, say) only repeats now.
     // That holds its action again, as a new press would.
     const bool repeat = key && key->repeat;
+    // Escape pauses whatever Pause is bound to, also for a player who holds Ctrl or Shift to sprint.
+    if (down && !repeat && wb::InputBinding{wb::Key::Escape}.matches(e)) return run_ && run_(Action::Pause);
     wb::Event press = e;
     if (repeat) std::get<wb::KeyEvent>(press).repeat = false;
     bool used = false;
@@ -355,7 +358,10 @@ bool HudScreen::handleBindings(const wb::Event& e) {
         const auto a = static_cast<Action>(i);
         const std::optional<wb::InputBinding>& b = controls_->binding(a);
         if (!b || !b->matches(press)) continue;
-        if (a == Action::Use || a == Action::Chat || a == Action::Inventory || a == Action::Pause) {
+        // A turn of the wheel fires once, as a press of the touch Fire does: it may come a moment before
+        // the weapon is ready again.
+        if (a == Action::Use || a == Action::Chat || a == Action::Inventory || a == Action::Pause ||
+            (a == Action::Fire && wheel)) {
             if (down && !repeat) return run_ && run_(a);  // it may have moved on to another screen
             continue;
         }

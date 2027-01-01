@@ -1,5 +1,6 @@
 // The player's keys and mouse buttons: changed on the settings' Controls page with
 // KeyBindingButtons, and tested by the HUD with InputBinding::matches.
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -103,7 +104,16 @@ TEST_CASE("the controls page shows every action's key and tells it after its nam
         // No two actions start with one key.
         for (std::size_t j = i + 1; j < kActionCount; ++j)
             CHECK_FALSE(f.ui.controls().binding(a) == f.ui.controls().binding(static_cast<Action>(j)));
+        if (i >= kActions.size()) continue;
+        wb::BindingButton& pad = *s.bindingButtons()[i];
+        CHECK(described(pad).name == actionName(a));
+        CHECK(described(pad).description == pad.prompt().accessibleName());
     }
+    // While it waits, that is what it says, and how to get out of it.
+    wb::KeyBindingButton& b = f.startCapture(s, Action::Jump);
+    CHECK(b.text() == "Press a key (wait to cancel)");
+    CHECK(described(b).name == "Jump key");
+    CHECK(described(b).description == b.text());
 }
 
 TEST_CASE("sprint on the left Shift and fire on the right mouse button work in the hud") {
@@ -122,8 +132,8 @@ TEST_CASE("sprint on the left Shift and fire on the right mouse button work in t
     // The right button was Look's: that has none now, and the page says both.
     CHECK_FALSE(f.ui.controls().binding(Action::Look));
     CHECK_FALSE(s.keyButton(Action::Look).binding());
-    CHECK(s.keyButton(Action::Look).text() == "No key");
-    CHECK(described(s.keyButton(Action::Look)).description == "No key");
+    CHECK(s.keyButton(Action::Look).text() == "Not set");
+    CHECK(described(s.keyButton(Action::Look)).description == "Not set");
     CHECK(s.controlsNote().text().find("Look around has no key now.") != std::string::npos);
 
     f.driver.pad(GamepadButton::B);
@@ -164,23 +174,21 @@ TEST_CASE("a bind is said aloud, and who lost the key with it") {
     f.ctx.setScreenReaderActive(true);
     SettingsScreen& s = f.openControls();
     const auto saidNote = [&] {
-        for (const std::string& t : bridge.said)
-            if (t == s.controlsNote().text()) return true;
-        return false;
+        return std::count(bridge.said.begin(), bridge.said.end(), s.controlsNote().text());
     };
     f.startCapture(s, Action::Jump);
     bridge.said.clear();
     f.key(Key::J);
     f.driver.wait(0.2);
     CHECK(s.controlsNote().text() == "Jump: J.");
-    CHECK(saidNote());
+    CHECK(saidNote() == 1);
     // The key that Forward has.
     f.startCapture(s, Action::Jump);
     bridge.said.clear();
     f.key(Key::W);
     f.driver.wait(0.2);
     CHECK(s.controlsNote().text() == "Jump: W. Move forward has no key now.");
-    CHECK(saidNote());
+    CHECK(saidNote() == 1);
     CHECK_FALSE(f.ui.controls().binding(Action::Forward));
     // Its own key again: nobody loses anything.
     f.startCapture(s, Action::Jump);
@@ -204,7 +212,7 @@ TEST_CASE("a cancelled capture changes nothing, and an unbound button still says
     for (const Action a : {Action::Look, Action::Jump}) {
         const std::optional<InputBinding> before = f.ui.controls().binding(a);
         const std::string text = s.keyButton(a).text();
-        CHECK(text == (before ? "" : "No key"));
+        CHECK(text == (before ? "" : "Not set"));
         for (int how = 0; how < 3; ++how) {
             INFO(actionName(a), " cancelled by ", how);
             wb::KeyBindingButton& b = f.startCapture(s, a);
@@ -247,6 +255,19 @@ TEST_CASE("the wheel binds what happens at once, and one turn does it once") {
     CHECK(f.world.camera().position.y > ground);
     f.driver.wait(2);
     CHECK(f.world.camera().position.y == doctest::Approx(ground));  // down again, and no second jump
+}
+
+TEST_CASE("a turn of the wheel fires, also just before the weapon is ready again") {
+    ControlsFixture f;
+    f.ui.controls().bind(Action::Fire, InputBinding{.input = wb::WheelDirection::Down});
+    f.toHud();
+    const int ammo = f.world.ammo();
+    f.driver.wheel(kView, {0, -1});
+    f.driver.wait(0.08);
+    CHECK(f.world.ammo() == ammo - 1);
+    f.driver.wheel(kView, {0, -1});
+    f.driver.wait(0.5);
+    CHECK(f.world.ammo() == ammo - 2);
 }
 
 TEST_CASE("the actions that happen at once follow their keys, and so do the prompts") {
@@ -293,6 +314,40 @@ TEST_CASE("the actions that happen at once follow their keys, and so do the prom
     f.key(Key::Escape);
     f.driver.wait(kTransitions);
     CHECK(f.ui.top() == ScreenId::Pause);
+    f.driver.pad(GamepadButton::B);
+    f.driver.wait(kTransitions);
+    REQUIRE(f.ui.top() == ScreenId::Hud);
+    // Also while the player sprints.
+    f.key(Key::LeftCtrl, true);
+    f.driver.send(wb::KeyEvent{.key = Key::Escape, .down = true, .mods = {.ctrl = true}, .position = Key::Escape});
+    f.driver.wait(kTransitions);
+    CHECK(f.ui.top() == ScreenId::Pause);
+}
+
+TEST_CASE("an action that loses its key while it is held is let go") {
+    ControlsFixture f;
+    f.toHud();
+    f.key(Key::W, true);
+    f.driver.wait(0.2);
+    f.ui.controls().bind(Action::Inventory, place(Key::W));
+    f.driver.wait(0.05);
+    const float z = f.world.camera().position.z;
+    f.driver.wait(0.3);
+    CHECK(f.world.camera().position.z == z);
+}
+
+TEST_CASE("the walking keys work on a host that tells no key's place") {
+    ControlsFixture f;
+    f.toHud();
+    const float z = f.world.camera().position.z;
+    f.driver.send(wb::KeyEvent{.key = Key::W, .down = true});
+    f.driver.wait(0.3);
+    f.driver.send(wb::KeyEvent{.key = Key::W, .down = false});
+    f.driver.wait(0.05);
+    const float walked = f.world.camera().position.z;
+    CHECK(walked < z);
+    f.driver.wait(0.3);
+    CHECK(f.world.camera().position.z == walked);
 }
 
 TEST_CASE("a held key is let go when the hud loses the input") {

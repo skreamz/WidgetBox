@@ -70,7 +70,6 @@ public:
 
 private:
     void addKeyButton(wb::Row& line, Action a);
-    void showBinding(Action a);
     void bindKey(Action a, const wb::InputBinding& b);
 
     wb::Context& ctx_;
