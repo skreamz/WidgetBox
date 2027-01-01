@@ -14,4 +14,8 @@ struct PlatformAccess {
   static void setFactor(Platform& platform, WindowId id, float factor) { platform.windows_.at(id).factor = factor; }
 };
 
+// Platform::keyAt with the layout given: what a scancode is printed with, as a key event would
+// report it.
+Key keyAt(Key position, SDL_Keycode (*layout)(SDL_Scancode));
+
 }  // namespace wb::sdl3::detail

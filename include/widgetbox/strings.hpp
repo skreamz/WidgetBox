@@ -333,8 +333,6 @@ enum class StringId : std::uint16_t {
     CodeCompletionsName,             ///< `code.completions_name`
     CodeHoverName,                   ///< `code.hover_name`
     CodeSignatureName,               ///< `code.signature_name`
-    // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
-    // static_assert there compares the two).
     KeyLeftShift,            ///< `key.left_shift`
     KeyRightShift,           ///< `key.right_shift`
     KeyLeftCtrl,             ///< `key.left_ctrl`
@@ -350,6 +348,8 @@ enum class StringId : std::uint16_t {
     KeyPrintScreen,          ///< `key.print_screen`
     KeyScrollLock,           ///< `key.scroll_lock`
     KeyPause,                ///< `key.pause`
+    // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
+    // static_assert there compares the two).
     Count           ///< Not a text: how many there are.
 };
 

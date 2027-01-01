@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "platform_access.hpp"
 #include "platform_math.hpp"
 
 #if defined(__APPLE__)
@@ -592,16 +593,20 @@ void Platform::noteKeptInput(Context& ctx, const SDL_Event& e) {
     ctx.queueKeptInput(t->window, std::move(t->event));
 }
 
-Key Platform::keyAt(Key position) {
+Key detail::keyAt(Key position, SDL_Keycode (*layout)(SDL_Scancode)) {
     if (position == Key::Unknown) return position;
     for (int i = 0; i < SDL_SCANCODE_COUNT; ++i) {
         const auto code = static_cast<SDL_Scancode>(i);
         if (positionFromSdl(code) != position) continue;
-        // As key events report it (SDL's key options applied).
-        const Key printed = keyFromSdl(SDL_GetKeyFromScancode(code, SDL_KMOD_NONE, true));
+        const Key printed = keyFromSdl(layout(code));
         return printed == Key::Unknown ? position : printed;
     }
     return position;
+}
+
+Key Platform::keyAt(Key position) {
+    // As key events report it (SDL's key options applied).
+    return detail::keyAt(position, [](SDL_Scancode s) { return SDL_GetKeyFromScancode(s, SDL_KMOD_NONE, true); });
 }
 
 bool Platform::supportsMultipleWindows() const {

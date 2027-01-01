@@ -6,6 +6,7 @@
 #include <widgetbox/sdl3.hpp>
 #include <widgetbox/widgets.hpp>
 
+#include "platform_access.hpp"
 #include "sdl_support.hpp"
 
 using namespace wb;
@@ -694,6 +695,45 @@ TEST_CASE("sdl3: a key event tells its place") {
     CAPTURE(static_cast<int>(code));
     CHECK(sdl3::positionFromSdl(code) == key);
   }
+}
+
+TEST_CASE("sdl3: a modifier key without a modifier's keycode is named by its place") {
+  // AltGr layouts report the right Alt key as SDLK_MODE, some layouts the Super keys as Meta.
+  const std::pair<std::pair<SDL_Keycode, SDL_Scancode>, Key> keys[] = {
+      {{SDLK_MODE, SDL_SCANCODE_RALT}, Key::RightAlt},
+      {{SDLK_LMETA, SDL_SCANCODE_LGUI}, Key::LeftSuper},
+      {{SDLK_RMETA, SDL_SCANCODE_RGUI}, Key::RightSuper},
+  };
+  for (const auto& [in, key] : keys) {
+    CAPTURE(in.first);
+    SDL_Event e = keyEvent(in.first, SDL_KMOD_MODE);
+    e.key.scancode = in.second;
+    const auto t = sdl3::translateEvent(e, lookup);
+    REQUIRE(t.has_value());
+    const auto* k = std::get_if<KeyEvent>(&t->event);
+    REQUIRE(k != nullptr);
+    CHECK(k->key == key);
+    CHECK(k->position == key);
+    CHECK_FALSE(k->mods.alt);  // AltGr types text
+  }
+  // A key that is no modifier stays without a name.
+  SDL_Event e = keyEvent(SDLK_MODE, SDL_KMOD_NONE);
+  e.key.scancode = SDL_SCANCODE_CAPSLOCK;
+  const auto t = sdl3::translateEvent(e, lookup);
+  REQUIRE(t.has_value());
+  CHECK(std::get<KeyEvent>(t->event).key == Key::Unknown);
+}
+
+TEST_CASE("sdl3: keyAt asks the layout what is printed at a place") {
+  // A French keyboard: Z where US has W, and an e with an acute accent where US has 2.
+  const auto french = [](SDL_Scancode s) -> SDL_Keycode {
+    if (s == SDL_SCANCODE_W) return SDLK_Z;
+    if (s == SDL_SCANCODE_2) return 0xE9;
+    return SDLK_UNKNOWN;
+  };
+  CHECK(sdl3::detail::keyAt(Key::W, french) == Key::Z);
+  CHECK(sdl3::detail::keyAt(Key::Num2, french) == Key::Num2);  // no Key: the place itself
+  CHECK(sdl3::detail::keyAt(Key::Unknown, french) == Key::Unknown);
 }
 
 TEST_CASE("sdl3: keyAt names the key at a place") {

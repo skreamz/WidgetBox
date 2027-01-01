@@ -120,7 +120,8 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
 /// The Key a keycode stands for, so it follows the user's layout: Unknown for a key without a Key.
 /// The keypad's digits and operators are their own keys (Keypad0, KeypadAdd), its Enter is Enter.
 /// An ISO keyboard's extra key is NonUsBackslash when the layout gives it no keycode; translateEvent
-/// also answers it for that key when the layout prints a character there that has no Key.
+/// also answers it for that key when the layout prints a character there that has no Key, and it
+/// names a modifier key by its place when its keycode has no Key (SDLK_MODE, AltGr's right Alt).
 Key keyFromSdl(SDL_Keycode k);
 /// KeyEvent::position: the key at this place on a US keyboard, Unknown for a place without a Key.
 /// The key beside Enter of an ISO keyboard (SDL_SCANCODE_NONUSHASH) is Backslash, the US key there.
@@ -757,10 +758,10 @@ public:
     /// and how composition is reported.
     void setTextInputArea(WindowId id, const TextInputArea& area) override;
     /// SDL_ClearComposition on the window mapped to `id`; ignores unknown ids.
+    void clearComposition(WindowId id) override;
     /// The key the current layout prints at position (SDL_GetKeyFromScancode); position itself when
     /// the layout prints something there that has no Key.
     Key keyAt(Key position) override;
-    void clearComposition(WindowId id) override;
 
     /// A thread-safe callable that pushes one wake event unless one is already pending. It runs
     /// on the posting thread with no Context lock held, so it calls no Context method other than

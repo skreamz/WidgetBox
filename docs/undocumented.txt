@@ -800,7 +800,6 @@ Member kUndoLimit (variable) of class wb::TextField is not documented.
 Member kWheelStep (variable) of class wb::ScrollArea is not documented.
 Member kWrapBatchLines (variable) of class wb::TextEdit is not documented.
 Member key (variable) of struct wb::DrawLayer is not documented.
-Member key (variable) of struct wb::KeyEvent is not documented.
 Member key (variable) of struct wb::Shortcut is not documented.
 Member key() const (function) of class wb::ViewItem is not documented.
 Member keyAt(std::size_t index) const =0 (function) of class wb::ItemView is not documented.
@@ -811,7 +810,6 @@ Member keyDown(TextEdit &, const KeyEvent &) (function) of class wb::TextEditPlu
 Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::AutoIndentPlugin is not documented.
 Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::LineCommandsPlugin is not documented.
 Member keyDown(TextEdit &te, const KeyEvent &k) override (function) of class wb::code::PairingPlugin is not documented.
-Member keyFromSdl(SDL_Keycode k) (function) of namespace wb::sdl3 is not documented.
 Member keyboardScroll() const (function) of class wb::ScrollArea is not documented.
 Member keys (variable) of struct wb::AnimationTrack is not documented.
 Member keys (variable) of struct wb::DraggedItems is not documented.

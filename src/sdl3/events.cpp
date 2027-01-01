@@ -416,8 +416,10 @@ std::optional<Translated> translateEvent(const SDL_Event& e,
       return make(e.key.windowID, [&](const WindowInfo&) {
         const Key position = positionFromSdl(e.key.scancode);
         Key key = keyFromSdl(e.key.key);
-        // The extra ISO key is named by its place when the layout prints a character without a Key.
-        if (key == Key::Unknown && position == Key::NonUsBackslash) key = position;
+        // Named by its place without a keycode of its own: the extra ISO key when the layout prints
+        // a character without a Key, and a modifier (AltGr's right Alt is SDLK_MODE, and a Super key
+        // may be SDLK_LMETA or SDLK_RMETA).
+        if (key == Key::Unknown && (position == Key::NonUsBackslash || isModifierKey(position))) key = position;
         return Event{KeyEvent{key, e.key.down, e.key.repeat, modsFromSdl(e.key.mod), position}};
       });
     case SDL_EVENT_DROP_BEGIN:

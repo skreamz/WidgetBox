@@ -855,5 +855,9 @@ TEST_CASE("a keypad key types in a text widget, as a digit does") {
     f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"5"});
     f.ctx.update(0);
     CHECK(tf.text().find('5') != std::string::npos);
+    te.focus();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"7"});
+    f.ctx.update(0);
+    CHECK(te.text().find('7') != std::string::npos);
     f.win.clearFocus();
 }
