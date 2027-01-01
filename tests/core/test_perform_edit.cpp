@@ -104,8 +104,9 @@ struct Rig {
         ctx.queueEvent(win.id(), wb::TextInputEvent{s});
         update();
     }
-    void click(const wb::Widget& w, int button = 0) {
-        const Vec2 p = w.mapToWindow(w.bounds().center());
+    void click(const wb::Widget& w, int button = 0) { clickAt(w, w.bounds().center(), button); }
+    void clickAt(const wb::Widget& w, Vec2 at, int button = 0) {
+        const Vec2 p = w.mapToWindow(at);
         ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Down, wb::PointerType::Mouse, p, button, 0});
         update();
         ctx.queueEvent(win.id(), wb::PointerEvent{PointerAction::Up, wb::PointerType::Mouse, p, button, 0});
@@ -324,8 +325,9 @@ TEST_CASE("perform edit: the find bar's field keeps the document out of it") {
 
 TEST_CASE("perform edit: the answers are those of the field's own menu") {
     Rig r;
+    // A right click on the text's start: inside a selection it keeps it.
     const auto own = [&](const TextField& f) {
-        r.click(f, 2);
+        r.clickAt(f, {f.bounds().x + 12, f.bounds().center().y}, 2);
         std::string out;
         for (const auto& c : r.win.overlay().children())
             if (auto* m = dynamic_cast<Menu*>(c.get()); m && m->isOpen())
@@ -334,24 +336,29 @@ TEST_CASE("perform edit: the answers are those of the field's own menu") {
         r.key(Key::Escape);
         return out;
     };
+    const auto same = [&](const TextField& f) {
+        const std::string edit = r.can();  // first: a compiler may take a comparison's sides in any order
+        CHECK(own(f) == edit);
+        CHECK(r.can() == edit);  // the click changed nothing that counts
+    };
     TextField& f = r.field("hello", 0, 5);
-    CHECK(r.can() == own(f));
+    same(f);
     r.key(Key::A, kCtrl);
     r.type("x");
-    CHECK(r.can() == own(f));
+    same(f);
     r.platform.clipboard = "c";
-    CHECK(r.can() == own(f));
+    same(f);
     SUBCASE("read-only") {
         f.setReadOnly(true);
         r.key(Key::A, kCtrl);
         CHECK(r.can() == "Copy,Select All");
-        CHECK(r.can() == own(f));
+        same(f);
     }
     SUBCASE("password") {
         f.setPassword(true);
         r.key(Key::A, kCtrl);
         CHECK(r.can() == "Undo,Paste,Select All");
-        CHECK(r.can() == own(f));
+        same(f);
         CHECK_FALSE(r.win.performEdit(EditAction::Copy));
         CHECK_FALSE(r.win.performEdit(EditAction::Cut));
         CHECK(r.platform.clipboard == "c");
