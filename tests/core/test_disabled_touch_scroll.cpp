@@ -1218,7 +1218,25 @@ TEST_CASE("a world screen's pointer is another than the window's of the same num
 
 // ---- what shields the area under it ---------------------------------------------------------------
 
-TEST_CASE("a find bar with disabled parts shields its editor") {
+TEST_CASE("a pen's cancelled dead press hovers what is under the pen") {
+    for (const bool enabledMeanwhile : {false, true}) {
+        CAPTURE(enabledMeanwhile);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        auto& b = win.root().add<wb::Button>("b");
+        ctx.update(0);
+        b.setEnabled(false);
+        const Vec2 at = b.bounds().center();
+        touch(ctx, win, A::Down, at, 1, 0, PointerType::Pen);
+        if (enabledMeanwhile) b.setEnabled(true);
+        ctx.update(0);
+        CHECK_FALSE(b.state().has(wb::WidgetState::Hovered));
+        touch(ctx, win, A::Cancel, at, 1, 0, PointerType::Pen);
+        CHECK(b.state().has(wb::WidgetState::Hovered) == enabledMeanwhile);
+    }
+}
+
+TEST_CASE("a find bar with disabled parts shields its editor from a finger, and lets the wheel through") {
     for (const bool whole : {false, true}) {
         CAPTURE(whole);
         wb::Context ctx;
@@ -1248,7 +1266,14 @@ TEST_CASE("a find bar with disabled parts shields its editor") {
             CHECK(te.scrollOffset().y == 0);
         }
         wheel(ctx, win, at, {0, -1});
-        CHECK(te.scrollOffset().y == 0);
+        const float y = te.scrollOffset().y;
+        CHECK(y > 0);
+        te.setScrollOffset({0, 0});
+        bar.setEnabled(true);
+        bar.findField().setEnabled(true);
+        ctx.update(0);
+        wheel(ctx, win, at, {0, -1});
+        CHECK(te.scrollOffset().y == y);  // as over an enabled part
     }
 }
 

@@ -1,6 +1,9 @@
 #include <doctest/doctest.h>
+#include <utility>
+#include <initializer_list>
 
 #include <string>
+#include <string_view>
 
 #include "widgetbox/context.hpp"
 #include "widgetbox/event.hpp"
@@ -169,7 +172,20 @@ TEST_CASE("shortcut: every key's name parses back") {
     }
     CHECK(wb::Shortcut::parse("Keypad5")->key == wb::Key::Keypad5);
     CHECK(wb::Shortcut::parse("keypad 5")->text(false) == "Keypad 5");
-    CHECK(wb::Shortcut::parse("LeftShift")->text(false) == "LeftShift");
+    // What is shown has spaces, and both forms are read.
+    for (const auto& [name, shown] : std::initializer_list<std::pair<std::string_view, std::string_view>>{
+             {"LeftShift", "Left Shift"}, {"RightShift", "Right Shift"}, {"LeftCtrl", "Left Ctrl"},
+             {"RightCtrl", "Right Ctrl"}, {"LeftAlt", "Left Alt"}, {"RightAlt", "Right Alt"},
+             {"LeftSuper", "Left Super"}, {"RightSuper", "Right Super"}, {"CapsLock", "Caps Lock"},
+             {"NumLock", "Num Lock"}, {"NonUsBackslash", "Key Beside Left Shift"}, {"PrintScreen", "Print Screen"},
+             {"ScrollLock", "Scroll Lock"}, {"Pause", "Pause"}}) {
+        CAPTURE(name);
+        const auto key = wb::Shortcut::parse(name);
+        REQUIRE(key);
+        CHECK(key->text(false) == shown);
+        CHECK(wb::Shortcut::parse(shown) == key);
+        CHECK(wb::Shortcut::parse("Ctrl+" + std::string(shown)) == wb::Shortcut::parse("Ctrl+" + std::string(name)));
+    }
     CHECK(wb::Shortcut::parse("KeypadAdd")->text(false) == "Keypad +");
     CHECK(wb::Shortcut::parse("Ctrl+Keypad +")->key == wb::Key::KeypadAdd);
     CHECK(wb::Shortcut::parse("Shift+F24")->key == wb::Key::F24);

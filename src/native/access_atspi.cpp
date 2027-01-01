@@ -510,7 +510,10 @@ private:
         uniqueName_ = std::string(a11y_->uniqueName());
         // What a client can read from here on, so that the first change has something to compare with
         // where a tree was published before (another source told the host of a reader).
-        for (const WindowId w : windows()) current_[w] = snapshot(w);
+        for (const WindowId w : windows()) {
+            current_[w] = snapshot(w);
+            seedText(w, current_[w].get());
+        }
         {
             std::lock_guard lock(stateMutex_);
             busName_ = uniqueName_;

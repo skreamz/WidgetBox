@@ -2721,6 +2721,8 @@ void TextEdit::afterLayout() {
     d.flushSels();
     if (d.touchSel->handlesShown() && !d.holdDrag && (d.sels.size() != 1 || d.sels[d.primary].empty()))
         d.hideTouch();
+    // Unless another finger drags by now.
+    if (std::exchange(d.barOwed, false) && !(d.holdDrag && d.holdMoved && !d.holdCaret)) d.touchSel->setDragging(false);
     d.touchSel->relayout();
 }
 

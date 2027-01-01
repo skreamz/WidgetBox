@@ -13,6 +13,8 @@
 #include "test_support.hpp"
 #include "touch_selection.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/detail/native_dialog.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
@@ -156,6 +158,17 @@ struct Fix {
         while (i < l.size() && l[i] != label) ++i;
         REQUIRE(i < l.size());
         tap(b->itemRect(i).center());
+    }
+};
+
+// Counts what asks it for the edit bar's items.
+struct AskedEdit : wb::TextEdit {
+    mutable int asked = 0;
+
+protected:
+    WB_TEST_NOINLINE bool canPerformEditAction(wb::EditAction a) const override {
+        ++asked;
+        return TextEdit::canPerformEditAction(a);
     }
 };
 
@@ -928,4 +941,49 @@ TEST_CASE("the bar follows a subclass's own edit actions in a TextEdit") {
     CHECK(m.selectedText() == m.text());
     CHECK(openHandle(f.win, SelectionHandle::Kind::Start));  // the other end is out of view
     CHECK(m.done == std::vector{wb::EditAction::Copy, wb::EditAction::SelectAll});
+}
+
+TEST_CASE("a touch hold's drag that loses its finger brings the bar back in the layout, and asks nothing before") {
+    Fix f;
+    auto& te = f.canvas.add<AskedEdit>();
+    te.setText(lines(40));
+    place(te, {0, kTop, 400, 200});
+    f.ctx.update(0);
+    f.hold(mid(1, 1));
+    f.touch(A::Move, mid(1, 9));
+    REQUIRE_FALSE(te.selections()[0].empty());
+    REQUIRE(openBar(f.win) == nullptr);  // it hides while the finger drags
+    te.asked = 0;
+    auto& dialog = f.win.overlay().add<wb::Dialog>("D");
+    const auto owner = std::make_shared<int>(1);
+    SUBCASE("a system dialog") {
+        wb::detail::InputBlockHook::block(f.win, owner);
+        CHECK(te.asked == 0);
+        wb::detail::InputBlockHook::release(f.win, owner.get());
+        f.ctx.update(0);
+        CHECK(te.asked > 0);
+        CHECK(openBar(f.win) != nullptr);
+    }
+    SUBCASE("a modal, which takes the focus too") {
+        dialog.open();
+        CHECK(te.asked == 0);
+        f.ctx.update(0);
+        CHECK(openBar(f.win) == nullptr);
+        dialog.close(0);
+        f.touch(A::Up, mid(1, 9));
+        te.focus();
+        f.hold(mid(2, 1));
+        f.touch(A::Up, mid(2, 1));
+        CHECK(openBar(f.win) != nullptr);  // no drag is left over
+    }
+    SUBCASE("another finger drags before the layout") {
+        wb::detail::InputBlockHook::block(f.win, owner);
+        wb::detail::InputBlockHook::release(f.win, owner.get());
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, PointerType::Touch, mid(1, 9), 0, 1});
+        f.hold(mid(2, 1), 2);
+        f.touch(A::Move, mid(2, 9), 2);
+        CHECK(openBar(f.win) == nullptr);
+        f.touch(A::Up, mid(2, 9), 2);
+        CHECK(openBar(f.win) != nullptr);
+    }
 }

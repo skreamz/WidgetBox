@@ -1737,7 +1737,13 @@ void TextField::contextPress(float x) {
 
 bool TextField::internalFocusHeld() {
     if (!menuState_ && !detail::popupHoldingFocus(*this)) return false;
-    return menuState().wait.waits(*this, [this] { requestAfterLayout(); });
+    detail::PopupWait& wait = menuState().wait;
+    const bool waited = wait.waiting();
+    if (wait.waits(*this, [this] { requestAfterLayout(); })) return true;
+    // Asked before the wait's own turn, as by a PropertyGrid that commits what is owed: the rest of it,
+    // such as a ComboBox that closes its list, is still to come.
+    if (waited) requestAfterLayout();
+    return false;
 }
 
 // --- Painting ---------------------------------------------------------------------------------

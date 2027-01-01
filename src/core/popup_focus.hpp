@@ -27,14 +27,16 @@ public:
     PopupWait& operator=(const PopupWait&) = delete;
 
     // Whether such a popup holds the focus. Then `again` runs once, at the next change that may end
-    // that: the window's focus moves, or the popup closes or is destroyed. The editor asks again there
-    // (the focus may have gone to another popup of its own). Asking twice connects nothing new.
+    // that: the window's focus moves, an open popup of it is opened at another widget, or the popup
+    // closes or is destroyed. The editor asks again there (the focus may have gone to another popup of
+    // its own). Asking twice connects nothing new.
     bool waits(const Widget& editor, const std::function<void()>& again);
     void stop();
+    bool waiting() const { return popup_ != nullptr; }
 
 private:
     const Popup* popup_ = nullptr;  // while connected
-    ScopedConnection moved_, closed_, gone_;
+    ScopedConnection moved_, closed_, gone_, anchored_;
 };
 
 }  // namespace wb::detail

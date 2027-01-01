@@ -57,7 +57,7 @@ struct InputBinding {
     /// with the symbols of its modifiers, and the names from strings, as Shortcut::text. A place shows
     /// what the user's keyboard prints there: platform's keyLabel, else the name of its keyAt; without
     /// a platform (Context::platform()), the key of a US keyboard. A modifier key shows without its own
-    /// flag in mods (Shift+LeftShift is "LeftShift"). "" when nothing is bound.
+    /// flag in mods (Shift+LeftShift is "Left Shift"). "" when nothing is bound.
     std::string text(bool apple, const Strings& strings, PlatformBackend* platform = nullptr) const;
 
     /// The binding as text for a settings file: "Ctrl+S", "Mouse Secondary", "Wheel Up", and "\@W" for

@@ -44,7 +44,7 @@ class MarkFont : public wb::MonoTestFont {
 public:
     static constexpr float kFirst = 1000, kMark = 5000;  // a picture's uv are 0 to 1
     static constexpr float kIndent = 4;                  // of a mark in its letter's cell
-    enum class Lines { Told, NotTold, Stale };
+    enum class Lines { Told, NotTold, Stale, Unsorted };
     Lines lines = Lines::Told;
 
     WB_TEST_NOINLINE wb::GlyphRun shape(std::string_view t, std::string_view family, float size, float scale,
@@ -77,6 +77,7 @@ public:
             run.lines[l].glyphEnd = std::max(run.lines[l].glyphEnd, run.lines[l - 1].glyphEnd);
         if (lines == Lines::NotTold) run.lines.clear();
         if (lines == Lines::Stale) run.lines.back().glyphEnd += 7;
+        if (lines == Lines::Unsorted) run.lines.front().glyphEnd = run.lines.back().glyphEnd + 1;
         run.size.h = pitch * static_cast<float>(run.lineCount);
         return run;
     }
@@ -185,17 +186,20 @@ TEST_CASE("wrapped marks: a line too wide for its box shows its start though a m
 }
 
 TEST_CASE("wrapped marks: a font provider that tells no lines, or wrong ones, has its text placed by height") {
-    for (const auto lines : {MarkFont::Lines::NotTold, MarkFont::Lines::Stale})
+    for (const auto lines : {MarkFont::Lines::NotTold, MarkFont::Lines::Stale, MarkFont::Lines::Unsorted})
         for (const Align a : {Align::Center, Align::End}) {
             CAPTURE(static_cast<int>(lines));
             CAPTURE(static_cast<int>(a));
             Fixture f(LayoutDirection::LeftToRight);
             f.font->lines = lines;
-            f.label({40, 20, 60, 120}, "abcd ef\n\nabc", a).setWrap(true);
+            f.label({40, 20, 60, 120}, "abcj ef\n\nabc", a).setWrap(true);
             const auto q = f.quads();
             const float at = before(a, LayoutDirection::LeftToRight);
             CHECK(q.at(0).x == Approx(40 + 12 * at));
-            CHECK(q.at(5).x == Approx(40 + 36 * at));
+            // The mark of the j is in the second line by its height: that line is as wide as it reaches, and
+            // takes it along.
+            CHECK(q.at(5).x == Approx(40 + 16 * at));
+            CHECK(q.at(kMark + 3).x == Approx(40 + 36 + MarkFont::kIndent + 16 * at));
             CHECK(q.at(9).x == Approx(40 + 24 * at));
         }
 }
@@ -218,6 +222,8 @@ TEST_CASE("wrapped marks: the default maxLines keeps each with its line") {
     const wb::GlyphRun n = f.shapeFor("ab ab ef", {"x"}, 10, 1, o);
     CHECK(n.clusters == std::vector<std::uint32_t>{0, 1, 3, 4, 5});
     CHECK(n.lines.empty());
+    font.lines = MarkFont::Lines::Unsorted;
+    CHECK(f.shapeFor("ab ab ef", {"x"}, 10, 1, o).clusters == n.clusters);
 }
 
 TEST_CASE("wrapped marks: MonoTestFont tells the lines of plain text as of rich text") {

@@ -1044,13 +1044,17 @@ bool Window::showContextMenu(Widget& target, Menu& m, std::optional<Vec2> point,
 namespace {
 
 // f(area) for each enabled ScrollArea around w, innermost first, until f returns true. A TextEdit's
-// find bar lies over the text and keeps its presses from it, so nothing inside it, disabled or
-// not, scrolls the editor.
+// find bar lies over the text and keeps its presses from it, so no finger inside it, on a disabled part
+// or not, scrolls the editor. It lets the wheel through, from every part.
+enum class Scrolling { Finger, Wheel };
 template <class F>
-void forAreasAround(const Widget& w, F&& f) {
+void forAreasAround(const Widget& w, Scrolling by, F&& f) {
     const Window* const win = w.window();
-    if (dynamic_cast<const TextFindBar*>(&w)) return;
-    for (Widget* x = w.parent(); x && x->window() == win && !dynamic_cast<TextFindBar*>(x); x = x->parent())
+    const auto shields = [by](const Widget* x) {
+        return by == Scrolling::Finger && dynamic_cast<const TextFindBar*>(x);
+    };
+    if (shields(&w)) return;
+    for (Widget* x = w.parent(); x && x->window() == win && !shields(x); x = x->parent())
         if (auto* area = dynamic_cast<ScrollArea*>(x); area && area->enabled() && f(*area)) return;
 }
 
@@ -1058,7 +1062,7 @@ void forAreasAround(const Widget& w, F&& f) {
 
 void Window::armTouchScroll(const PointerEvent& e, Widget& target) {
     bool any = false;
-    forAreasAround(target, [&](ScrollArea& area) {
+    forAreasAround(target, Scrolling::Finger, [&](ScrollArea& area) {
         detail::ScrollMotionHook::trackTouch(area, e);
         any = true;
         return false;
@@ -1072,7 +1076,7 @@ bool Window::startTouchScroll(const PointerEvent& e) {
                                  [&](const TouchScroll& t) { return t.pointer == key; });
     if (it == touchScrolls_.end()) return false;
     ScrollArea* area = nullptr;
-    forAreasAround(*it->target, [&](ScrollArea& a) {
+    forAreasAround(*it->target, Scrolling::Finger, [&](ScrollArea& a) {
         if (!detail::ScrollMotionHook::panWouldStart(a, e)) return false;
         area = &a;
         return true;
@@ -1151,7 +1155,7 @@ bool Context::deadPress(const Window& w, const PointerEvent& e) {
 }
 
 void Window::scrollAround(const Widget& disabled, const ScrollEvent& e) {
-    forAreasAround(disabled, [&](ScrollArea& area) { return detail::handleInFrame(area, e); });
+    forAreasAround(disabled, Scrolling::Wheel, [&](ScrollArea& area) { return detail::handleInFrame(area, e); });
 }
 
 // ---- the touch hold (Layer 4b D2) ---------------------------------------------------------------
@@ -1695,7 +1699,14 @@ void Window::routePointer(const PointerEvent& in) {
         ctx_->dragPressEnded(*this, e);
         endTouchScroll(key);
         if (cap == captures_.end()) {
-            if (e.action == PointerAction::Cancel) return;
+            if (e.action == PointerAction::Cancel) {
+                // A pen's press on a disabled widget hovered nothing: what is under it may by now.
+                if (dead && !touch) {
+                    hoverDirty_ = true;
+                    ctx_->requestRedraw();
+                }
+                return;
+            }
             Widget* const hit = hitTest(e.pos, e.type);
             Widget* target = enabledOrNull(hit);
             const bool stillDead = dead && ctx_->findDead(*this, key) != ctx_->deadPresses_.end();

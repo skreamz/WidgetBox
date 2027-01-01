@@ -74,8 +74,7 @@ public:
         Clamp c;
         c.full = f_.shape(utf8_, family_, size_, scale_, base_);
         c.pitch = pitch;
-        c.told = detail::tellsLines(c.full, static_cast<std::size_t>(total)) &&
-                 std::ranges::is_sorted(c.full.lines, {}, &RichLine::glyphEnd);
+        c.told = detail::tellsLines(c.full, static_cast<std::size_t>(total));
         c.lines = maxLines;
         c.lastBegin = startOf(c, maxLines - 1);
         const std::size_t end = cut ? std::max(c.lastBegin, startOf(c, maxLines)) : utf8_.size();

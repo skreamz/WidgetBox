@@ -474,9 +474,10 @@ public:
     /// A disabled widget takes no input, and neither do the widgets around and under it where it
     /// lies: a press, a tap or a hold there does nothing. Only scrolling goes on: a touch drag that
     /// starts on it, and the wheel over it, scroll the nearest enabled ScrollArea around it that can
-    /// scroll that way, as from an enabled widget (but not the TextEdit under its own find bar). A
-    /// finger or pen that went down on it is dead until it lifts, also where it slides off it or the
-    /// widget is enabled meanwhile: no widget gets its Moves or its Up, but the ScrollArea that pans.
+    /// scroll that way, as from an enabled widget (but a drag in a TextEdit's find bar does not scroll
+    /// the text under it; the wheel does). A finger or pen that went down on it is dead until it
+    /// lifts, also where it slides off it or the widget is enabled meanwhile: no widget gets its Moves
+    /// or its Up, but the ScrollArea that pans.
     /// A mouse or pen over it shows its tooltip (setTooltip).
     ///@{
     void setEnabled(bool e);

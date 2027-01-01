@@ -20,10 +20,11 @@ class Strings;
 /// Space, Backspace, Delete (Del), Insert (Ins), Home, End, PageUp (PgUp), PageDown (PgDn), Left,
 /// Right, Up, Down, Menu, - = [ ] \ ; ' , . / \`, the modifier keys themselves (LeftShift,
 /// RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt, LeftSuper, RightSuper), CapsLock, NumLock,
-/// NonUsBackslash, PrintScreen, ScrollLock, Pause, and the keypad's Keypad0 to Keypad9 (also
-/// "Keypad 5"), KeypadDecimal, KeypadDivide, KeypadMultiply, KeypadSubtract and KeypadAdd (also
-/// "Keypad ." and so on, "Keypad +"). A repeated modifier, an unknown name or a missing key
-/// is invalid, as is Primary combined with Ctrl or Super (ambiguous across platforms).
+/// NonUsBackslash, PrintScreen, ScrollLock, Pause (each also as text() shows it: "Left Shift",
+/// "Caps Lock", "Print Screen", and "Key Beside Left Shift" for NonUsBackslash), and the keypad's
+/// Keypad0 to Keypad9 (also "Keypad 5"), KeypadDecimal, KeypadDivide, KeypadMultiply, KeypadSubtract
+/// and KeypadAdd (also "Keypad ." and so on, "Keypad +"). A repeated modifier, an unknown name or a
+/// missing key is invalid, as is Primary combined with Ctrl or Super (ambiguous across platforms).
 /// Whitespace around each token is ignored (" Ctrl + S" is Ctrl+S). Key::Unknown never parses;
 /// Key::Back parses and displays as "Back".
 ///

@@ -928,46 +928,46 @@
 #code.signature_name = "Signature"
 
 # Name of the left Shift key in a shortcut.
-#key.left_shift = "LeftShift"
+#key.left_shift = "Left Shift"
 
 # Name of the right Shift key in a shortcut.
-#key.right_shift = "RightShift"
+#key.right_shift = "Right Shift"
 
 # Name of the left Ctrl key in a shortcut.
-#key.left_ctrl = "LeftCtrl"
+#key.left_ctrl = "Left Ctrl"
 
 # Name of the right Ctrl key in a shortcut.
-#key.right_ctrl = "RightCtrl"
+#key.right_ctrl = "Right Ctrl"
 
 # Name of the left Alt key in a shortcut.
-#key.left_alt = "LeftAlt"
+#key.left_alt = "Left Alt"
 
 # Name of the right Alt key in a shortcut.
-#key.right_alt = "RightAlt"
+#key.right_alt = "Right Alt"
 
 # Name of the left Windows, Super or Cmd key in a shortcut.
-#key.left_super = "LeftSuper"
+#key.left_super = "Left Super"
 
 # Name of the right Windows, Super or Cmd key in a shortcut.
-#key.right_super = "RightSuper"
+#key.right_super = "Right Super"
 
 # Name of a key or modifier in a shortcut, as on the keyboard.
-#key.caps_lock = "CapsLock"
+#key.caps_lock = "Caps Lock"
 
 # A key of the numeric keypad in a shortcut: {key} is a digit or one of . / * - +
 #key.keypad = "Keypad {key}"
 
 # Name of a key or modifier in a shortcut, as on the keyboard.
-#key.num_lock = "NumLock"
+#key.num_lock = "Num Lock"
 
 # Name of the extra key beside the left Shift of European keyboards, in a shortcut.
-#key.non_us_backslash = "NonUsBackslash"
+#key.non_us_backslash = "Key Beside Left Shift"
 
 # Name of a key or modifier in a shortcut, as on the keyboard.
-#key.print_screen = "PrintScreen"
+#key.print_screen = "Print Screen"
 
 # Name of a key or modifier in a shortcut, as on the keyboard.
-#key.scroll_lock = "ScrollLock"
+#key.scroll_lock = "Scroll Lock"
 
 # Name of a key or modifier in a shortcut, as on the keyboard.
 #key.pause = "Pause"

@@ -1197,6 +1197,33 @@ void leavePopup(bool combo) {
         CHECK(committed());
         CHECK(commits == 1);
     }
+    SUBCASE("it is opened at another widget") {
+        AtField at(r, *f, false);
+        waits(at);
+        at.p->open(r.other);
+        r.update();
+        CHECK(at.p->isOpen());
+        CHECK(at.first->hasFocus());
+        CHECK(committed());
+        CHECK(commits == 1);
+        at.p->open(*f);  // back: nothing is owed any more
+        r.update();
+        r.other.focus();
+        r.update();
+        CHECK(commits == 1);
+    }
+    SUBCASE("one inside it is opened at another widget") {
+        AtField at(r, *f, false);
+        AtField inner(r, *at.second, false);
+        waits(at);
+        inner.p->open(*at.first);  // still the field's
+        r.update();
+        waits(at);
+        inner.p->open(r.other);
+        r.update();
+        CHECK(committed());
+        CHECK(commits == 1);
+    }
     SUBCASE("a dialog opens over it") {
         AtField at(r, *f, false);
         auto& d = r.win.overlay().add<wb::Dialog>("Title");
@@ -1412,6 +1439,50 @@ TEST_CASE("text field menu: the other fields commit when the focus leaves an app
         CHECK(ended == 1);
         CHECK(r.other.hasFocus());
     }
+}
+
+TEST_CASE("text field menu: a suggestion list closes though the grid committed its text first") {
+    Rig r;
+    std::string kind = "c";
+    int sets = 0;
+    wb::PropertySet set;
+    set.objects = 1;
+    wb::PropertyDesc d;
+    d.id = "kind";
+    d.type = wb::PropertyType::String;
+    d.get = [&kind](std::size_t) { return wb::PropertyValue(kind); };
+    d.set = [&kind, &sets](std::size_t, const wb::PropertyValue& v) {
+        kind = std::get<std::string>(v);
+        ++sets;
+    };
+    d.meta.suggestions = {"c", "d", "dd"};
+    set.properties.push_back(std::move(d));
+    auto& grid = r.put<wb::PropertyGrid>();
+    grid.layout().preferred = wb::Size{500, 400};
+    grid.setProperties(std::move(set));
+    r.update();
+    // Before the field's own: the grid commits what is owed while the focus is still moving.
+    bool rebuilds = false;
+    const wb::ScopedConnection c = r.win.focusChanged.connect([&](wb::Widget*, wb::Widget*) {
+        if (rebuilds) grid.rebuild();
+    });
+    wb::PropertyRow* const row = grid.rowFor({"kind"});
+    REQUIRE(row);
+    auto* const combo = dynamic_cast<wb::ComboBox*>(row->editor());
+    REQUIRE(combo);
+    combo->focus();
+    combo->selectAll();
+    r.type("d");
+    REQUIRE(combo->isOpen());
+    AtField at(r, *combo, false);
+    REQUIRE(combo->isOpen());
+    CHECK(sets == 0);
+    rebuilds = true;
+    r.other.focus();
+    r.update();
+    CHECK(kind == "d");
+    CHECK(sets == 1);
+    CHECK_FALSE(combo->isOpen());
 }
 
 TEST_CASE("text field menu: a field that is never right-clicked makes no menu") {

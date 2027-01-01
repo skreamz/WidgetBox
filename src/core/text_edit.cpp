@@ -2898,8 +2898,15 @@ void TextEdit::Impl::holdDragAt(Vec2 local) {
 
 void TextEdit::forgetPress(PointerType type, std::uint64_t id) {
     Impl& d = *impl_;
-    // A touch hold's drag is one of these (holdId == dragId); it ends without showing more.
-    if (d.dragging && d.dragType == type && d.dragId == id) d.endDrag();
+    if (d.dragging && d.dragType == type && d.dragId == id) {
+        // A touch hold's drag is one of these (holdId == dragId). Its end brings the edit bar back,
+        // which asks canPerformEditAction and the platform: not here, but in afterLayout().
+        if (std::exchange(d.holdDrag, false) && d.holdMoved && !d.holdCaret && d.touchSel) {
+            d.barOwed = true;
+            requestAfterLayout();
+        }
+        d.endDrag();
+    }
     if (d.textDrag.armed && d.textDrag.type == type && d.textDrag.id == id) d.textDrag.armed = false;
     if (d.tapPending && d.tapType == type && d.tapId == id) d.tapPending = false;
 }

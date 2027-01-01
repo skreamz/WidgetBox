@@ -52,6 +52,7 @@ class WorldScreen;
 namespace detail {
 class BindingCapture;
 class CommandWindowScope;
+class PopupWait;
 struct DragEndHook;
 struct PlatformChangeHook;
 struct WindowGoingHook;
@@ -651,6 +652,7 @@ private:
     /// @cond WB_INTERNAL
     friend struct detail::DockHitTest;  // a moving DockFrame finds the dock area under it
     friend struct detail::TouchHook;    // a held touch control stays silent in teardown
+    friend class detail::PopupWait;     // popupReanchored_
     friend struct detail::ContextMenuHook;  // the edit bar's More resolves and opens the context menu
     friend struct detail::HoldHook;     // a continuous drag control's Down arms no touch hold
     friend struct detail::InputBlockHook;  // a system dialog over the window blocks its input
@@ -728,6 +730,9 @@ private:
     /// p belongs to another widget now: it lays out again once anything is right to left, as the new
     /// one may be laid out the other way.
     void popupAnchorChanged(Popup& p);
+    /// An open popup was opened at another widget (detail::PopupWait): an entry that waited for the
+    /// focus in it waits no more. Its slots run no user code.
+    Signal<> popupReanchored_;
 
     // Input routing (input.cpp). Runs inside a DispatchGuard, so widgets stay alive throughout.
     /// Pointer ids are only unique within a type: touch id 0 and the mouse (id 0) are distinct.

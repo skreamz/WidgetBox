@@ -258,6 +258,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
 
     Context::DispatchGuard guard(*context());
     const bool wasOpen = open_;
+    const bool moved = wasOpen && anchor_ != &anchor;
     if (anchor_ != &anchor) {
         anchor_ = &anchor;
         win->popupAnchorChanged(*this);
@@ -285,6 +286,7 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     setVisible(true);
     invalidateLayout();  // also when it was already visible: the anchor or placement changed
     openChanged();
+    if (moved) win->popupReanchored_.emit();
     // Last (user code; this stays alive under the guard). Opening an open popup again moves it.
     if (!wasOpen && dismissible_) context()->emitFeedback(UiFeedback::Open, this);
     return *this;
@@ -918,13 +920,14 @@ bool detail::PopupWait::waits(const Widget& editor, const std::function<void()>&
     stop();
     if (!p) return false;
     popup_ = p;
-    // One call for all three. It disconnects first, so nothing stays connected to a window the editor
+    // One call for all of them. It disconnects first, so nothing stays connected to a window the editor
     // leaves, and `again` may destroy this.
     const auto once = [this, again] {
         stop();
         again();
     };
     moved_ = editor.window()->focusChanged.connect([once](Widget*, Widget*) { once(); });
+    anchored_ = editor.window()->popupReanchored_.connect(once);
     closed_ = p->closed.connect(once);
     gone_ = p->destroyed.connect(once);  // removed while open
     return true;
@@ -933,6 +936,7 @@ bool detail::PopupWait::waits(const Widget& editor, const std::function<void()>&
 void detail::PopupWait::stop() {
     popup_ = nullptr;
     moved_.disconnect();
+    anchored_.disconnect();
     closed_.disconnect();
     gone_.disconnect();
 }

@@ -438,9 +438,9 @@ TEST_CASE("InputBinding: a modifier key's own flag is not compared, saved or sho
     CHECK(InputBinding::parse("Alt+@LeftAlt") == place);
     Layout usual, swapped;
     swapped.keys = {{Key::LeftAlt, Key::LeftCtrl}, {Key::LeftCtrl, Key::LeftAlt}};
-    CHECK(place.text(false, english) == "LeftAlt");
-    CHECK(place.text(false, english, &usual) == "LeftAlt");
-    CHECK(place.text(false, english, &swapped) == "Alt+LeftCtrl");
+    CHECK(place.text(false, english) == "Left Alt");
+    CHECK(place.text(false, english, &usual) == "Left Alt");
+    CHECK(place.text(false, english, &swapped) == "Alt+Left Ctrl");
 }
 
 TEST_CASE("InputBinding: swapped modifier keys keep a modifier that is held") {

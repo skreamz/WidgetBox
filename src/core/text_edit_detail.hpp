@@ -1638,6 +1638,7 @@ struct TextEdit::Impl {
     // moves the caret (holdCaret: a Lollipop hold on the caret). holdMoved: it has left the
     // touch slop around holdPos.
     bool holdDrag = false, holdMoved = false, holdCaret = false;
+    bool barOwed = false;  // forgetPress ended such a drag: afterLayout() brings the edit bar back
     std::uint64_t holdId = 0;
     Vec2 holdPos{};
     // A handle held near or past the viewport's edge: the point it was last dragged to (own
@@ -1668,7 +1669,7 @@ struct TextEdit::Impl {
     void holdDragAt(Vec2 local);
     // The hold's finger lifted or left: what the drag left shows, then the drag ends.
     void endHoldDrag();
-    // Ends the hold's drag where it is (no show); the one place holdDrag is cleared.
+    // Ends the hold's drag where it is (no show); beside forgetPress the one place holdDrag is cleared.
     void stopHoldDrag();
     // The controller, created at the first use. Declared last: destroyed first, while the host
     // and the state it reads are alive (the destructor also resets it first).

@@ -1150,25 +1150,25 @@ TEST_CASE("AT-SPI: a changed role and heading level are signalled") {
     CHECK(levels == 3);
 }
 
-TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
-    if (!haveBus()) return;
-    AtspiBusGuard guard("");  // the a11y bus comes from org.a11y.Bus.GetAddress
-    const dbus::Api* a = dbus::api();
-    // A fake org.a11y.Bus on the private session: IsEnabled and ScreenReaderEnabled true, and the
-    // session itself as the a11y bus's address. The test's loop answers it between frames.
-    auto fake = dbus::Connection::open(dbus::sessionAddress());
-    REQUIRE(fake);
-    REQUIRE(fake->requestName("org.a11y.Bus") == dbus::kRequestNamePrimaryOwner);
-    bool enabled = true;
+namespace {
+
+// A fake org.a11y.Bus on the private session: IsEnabled and ScreenReaderEnabled as `enabled` says, and the
+// session itself as the a11y bus's address. The test's loop answers it between frames.
+struct FakeA11yBus {
+    std::unique_ptr<dbus::Connection> conn = dbus::Connection::open(dbus::sessionAddress());
+    bool enabled;
     int addressCalls = 0;
-    const auto writeStatus = [&enabled](dbus::Writer& w, std::string_view only) {
-        for (const char* key : {"IsEnabled", "ScreenReaderEnabled"}) {
-            if (!only.empty() && only != key) continue;
+    explicit FakeA11yBus(bool on) : enabled(on) {
+        REQUIRE(conn);
+        REQUIRE(conn->requestName("org.a11y.Bus") == dbus::kRequestNamePrimaryOwner);
+    }
+    void writeStatus(dbus::Writer& w) const {
+        for (const char* key : {"IsEnabled", "ScreenReaderEnabled"})
             w.beginDict().str(key).beginVariant("b").boolean(enabled).end().end();
-        }
-    };
-    const auto answerFake = [&] {
-        while (dbus::Message m = fake->pop()) {
+    }
+    void answer() {
+        const dbus::Api* a = dbus::api();
+        while (dbus::Message m = conn->pop()) {
             if (a->message_get_type(m.get()) != dbus::kMessageMethodCall) continue;
             const std::string_view member = sv(a->message_get_member(m.get()));
             dbus::Message reply(a->message_new_method_return(m.get()));
@@ -1182,26 +1182,52 @@ TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
                     w.str(dbus::sessionAddress());
                 } else if (member == "GetAll") {
                     w.beginArray("{sv}");
-                    writeStatus(w, {});
+                    writeStatus(w);
                     w.end();
                 } else if (member == "Get" && r.readString(iface) && r.readString(name)) {
                     w.beginVariant("b").boolean(enabled).end();
                 }
             }
-            fake->send(reply.get());
+            conn->send(reply.get());
         }
-        fake->flush();
-    };
+        conn->flush();
+    }
+    // Both flags change, as the desktop tells it.
+    void set(bool on) {
+        enabled = on;
+        dbus::Message changed(dbus::api()->message_new_signal("/org/a11y/bus", "org.freedesktop.DBus.Properties",
+                                                              "PropertiesChanged"));
+        REQUIRE(changed);
+        {
+            dbus::Writer w(changed.get());
+            w.str("org.a11y.Status").beginArray("{sv}");
+            writeStatus(w);
+            w.end().beginArray("s").end();
+        }
+        REQUIRE(conn->send(changed.get()));
+        conn->flush();
+    }
+    // Frames and answers until `done` holds (counted turns).
+    void until(Rig& rig, const std::function<bool()>& done) {
+        for (int i = 0; i < kTurns && !done(); ++i) {
+            answer();
+            rig.frame();
+            if (!done()) waitTurn(conn->fd());
+        }
+    }
+};
 
+}  // namespace
+
+TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard("");  // the a11y bus comes from org.a11y.Bus.GetAddress
+    FakeA11yBus fake(true);
     Rig rig;
     rig.canvas.add<Button>("OK");
-    for (int i = 0; i < kTurns && !rig.ctx.screenReaderActive(); ++i) {
-        answerFake();
-        rig.frame();
-        if (!rig.ctx.screenReaderActive()) waitTurn(fake->fd());
-    }
+    fake.until(rig, [&] { return rig.ctx.screenReaderActive(); });
     CHECK(rig.ctx.screenReaderActive());
-    CHECK(addressCalls == 1);
+    CHECK(fake.addressCalls == 1);
     // On the a11y bus (the address GetAddress gave): registered there.
     std::string name;
     for (int i = 0; i < kTurns && name.empty(); ++i) {
@@ -1211,24 +1237,42 @@ TEST_CASE("AT-SPI: org.a11y.Status turns the reader on and off") {
     CHECK_FALSE(name.empty());
 
     // Both flags turn false: the reader goes.
-    enabled = false;
-    dbus::Message changed(a->message_new_signal("/org/a11y/bus", "org.freedesktop.DBus.Properties",
-                                                "PropertiesChanged"));
-    REQUIRE(changed);
-    {
-        dbus::Writer w(changed.get());
-        w.str("org.a11y.Status").beginArray("{sv}");
-        writeStatus(w, {});
-        w.end().beginArray("s").end();
-    }
-    REQUIRE(fake->send(changed.get()));
-    fake->flush();
-    for (int i = 0; i < kTurns && rig.ctx.screenReaderActive(); ++i) {
-        answerFake();
-        rig.frame();
-        if (rig.ctx.screenReaderActive()) waitTurn(fake->fd());
-    }
+    fake.set(false);
+    fake.until(rig, [&] { return !rig.ctx.screenReaderActive(); });
     CHECK_FALSE(rig.ctx.screenReaderActive());
+}
+
+TEST_CASE("AT-SPI text: a field published before the bus was joined tells its first change") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard("");
+    FakeA11yBus fake(false);
+    Rig rig;
+    auto& field = rig.canvas.add<TextField>("ab");
+    // The host learns of a reader from elsewhere, so that the tree is there and at rest first.
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    field.focus();
+    field.setSelection(2, 2);
+    for (int i = 0; i < 20; ++i) {
+        fake.answer();
+        rig.frame();
+        waitTurn(fake.conn->fd());
+    }
+    REQUIRE(rig.ctx.screenReaderActive());
+    REQUIRE(nd::atspiBusNameForTesting(*rig.platform).empty());
+    Client c;
+    REQUIRE(c.conn);
+    REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
+
+    fake.set(true);
+    fake.until(rig, [&] { return !nd::atspiBusNameForTesting(*rig.platform).empty(); });
+    REQUIRE_FALSE(nd::atspiBusNameForTesting(*rig.platform).empty());
+    rig.ctx.queueEvent(rig.win.id(), TextInputEvent{"c"});
+    const std::optional<AtspiEvent> inserted =
+        waitSignal(rig, c, [](const AtspiEvent& s) { return s.member == "TextChanged"; });
+    REQUIRE(inserted);
+    CHECK(inserted->detail == "insert");
+    CHECK(inserted->detail1 == 2);
+    CHECK(inserted->text == "c");
 }
 
 
