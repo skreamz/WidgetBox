@@ -643,6 +643,9 @@ public:
         case UIA_IsDataValidForFormPropertyId: setBool(ret, !info.states.invalid); break;
         case UIA_IsOffscreenPropertyId: setBool(ret, emptyRect(n.rectPx)); break;
         case UIA_IsDialogPropertyId: setBool(ret, info.role == AccessRole::Dialog); break;
+        case UIA_HeadingLevelPropertyId:
+            if (const int level = uiaHeadingLevel(info); level > 0) setInt(ret, level);
+            break;
         case UIA_LiveSettingPropertyId: setInt(ret, uiaLiveSetting(info.live)); break;
         case UIA_AutomationIdPropertyId: setString(ret, "wb-" + std::to_string(n.id)); break;
         case UIA_LabeledByPropertyId:

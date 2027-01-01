@@ -606,6 +606,19 @@ public:
     void setAccessibleDescription(std::string description);
     void setAccessibleRole(std::optional<AccessRole> r);
     ///@}
+    /// Makes this widget a heading for screen readers, which can jump from one to the next: its role
+    /// is AccessRole::Heading and AccessInfo::level is `level`, 1 (the page's title) to 9, clamped.
+    /// 0 or less clears both, and the widget's own role and level return. Android and iOS have no
+    /// levels and get a plain heading. A role set with setAccessibleRole wins over it, whichever was
+    /// set first; the level then counts only if that role is Heading too. (Heading set by
+    /// setAccessibleRole alone has no level, and Windows tells a heading only by its level.)
+    /// Meant for a Label. Only the role and the level change: a Button keeps its name and actions
+    /// but is no longer called a button. A hidden widget keeps the setting and has no node until it
+    /// shows. A row of a list, tree or table is no widget, so it cannot be one, but a widget its
+    /// delegate shows in the row can; the view uses that one again for other rows, so set or clear
+    /// it each time the delegate binds. Calls notifyAccessibilityChanged on a change; the same level
+    /// is a no-op. Runs no user code.
+    void setAccessibleHeading(int level);
     /// Names this widget after `label`, usually the Label beside it: its accessible name is then
     /// the label's (setAccessibleName, label() or text, whichever the label is read by), read at
     /// each description, so it follows a changed or translated text. It wins over the widget's own
@@ -646,7 +659,7 @@ public:
     /// labels (setLabeledBy) are described again too. Runs no user code.
     void notifyAccessibilityChanged();
     /// Resets `out`, calls describeAccessibility, then applies the overrides (name, description,
-    /// role) and the label (setLabeledBy: the name, and out.labeledBy). Strings in `out` keep their
+    /// role, heading) and the label (setLabeledBy: the name, and out.labeledBy). Strings in `out` keep their
     /// capacity; out.value is kept as it is when out.valueRevision is the nonzero
     /// accessibilityValueStamp(). Runs no user code beyond the virtuals.
     void describeAccessibilityInto(AccessInfo& out) const;
@@ -1833,7 +1846,7 @@ private:
     std::unique_ptr<detail::FocusNav, detail::FocusNavDeleter> focusNav_;
     /// The gesture recognisers (allocated on first use; gesture.cpp).
     std::unique_ptr<detail::GestureList, detail::GestureListDeleter> gestures_;
-    /// The accessible name, description and role overrides and the label link (allocated on first
+    /// The accessible name, description, role and heading overrides and the label link (allocated on first
     /// use; accessibility.cpp).
     std::unique_ptr<detail::AccessOverrides, detail::AccessOverridesDeleter> accessOverrides_;
     /// This widget's description may have changed with no repaint in its Context: the windows of

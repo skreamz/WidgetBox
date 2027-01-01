@@ -227,6 +227,9 @@ TEST_CASE("macOS: macRole's names are AppKit's constants") {
   check(wb::AccessRole::Tooltip, NSAccessibilityHelpTagRole, nil);
   // NSAccessibilitySwitchSubrole's value, written out: the constant is macOS 10.15 and later.
   check(wb::AccessRole::Switch, NSAccessibilityCheckBoxRole, @"AXSwitch");
+  check(wb::AccessRole::Link, NSAccessibilityLinkRole, nil);
+  // AXHeading written out: AppKit had no constant for it for most of its life.
+  check(wb::AccessRole::Heading, @"AXHeading", nil);
 }
 
 TEST_CASE("macOS: a fresh Platform posts no initial reader state") {
@@ -445,6 +448,34 @@ TEST_CASE("macOS: the title element is the label's") {
   r.frame();
   CHECK([[sl accessibilityLabel] isEqualToString:@"Everything"]);
   CHECK(([sl accessibilityTitleUIElement] == nil));
+}
+
+TEST_CASE("macOS: a heading's value is its level, a link is pressed") {
+  Rig r;
+  auto& heading = r.canvas.add<wb::Label>("Sound");
+  heading.setAccessibleHeading(2);
+  auto& link = at(r.canvas.add<wb::Button>("Read more"), 0, 40);
+  link.setAccessibleRole(wb::AccessRole::Link);
+  int clicks = 0;
+  link.onClick([&] { ++clicks; });
+  r.activate();
+
+  REQUIRE(r.elements().count == 2);
+  NSAccessibilityElement* h = r.element(0);
+  CHECK([[h accessibilityRole] isEqualToString:@"AXHeading"]);
+  CHECK([[h accessibilityLabel] isEqualToString:@"Sound"]);
+  CHECK([[h accessibilityValue] isEqual:@2]);
+  NSAccessibilityElement* l = r.element(1);
+  CHECK([[l accessibilityRole] isEqualToString:NSAccessibilityLinkRole]);
+  CHECK(([l accessibilityValue] == nil));
+  CHECK([l accessibilityPerformPress]);
+  r.frame();
+  CHECK(clicks == 1);
+  // No level: no value.
+  heading.setAccessibleHeading(0);
+  heading.setAccessibleRole(wb::AccessRole::Heading);
+  r.frame();
+  CHECK(([h accessibilityValue] == nil));
 }
 
 TEST_CASE("macOS: checked and expanded state changes reach the elements") {

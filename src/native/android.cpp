@@ -276,8 +276,8 @@ jintArray JNICALL a11yNode(JNIEnv* env, jclass, jlong ptr, jint id) {
   });
 }
 
-// {name, description, value, class name (androidClassName), hint (androidHintText)}, null when no such
-// virtual view.
+// {name, description, value, class name (androidClassName), hint (androidHintText), role description
+// (androidRoleDescription)}, null when no such virtual view.
 jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
   return withSnapshot<jobjectArray>(ptr, nullptr, [env, id](Shared&, const AccessSnapshot& snap) -> jobjectArray {
     const AccessSnapshotNode* n = snap.find(id);
@@ -286,7 +286,7 @@ jobjectArray JNICALL a11yText(JNIEnv* env, jclass, jlong ptr, jint id) {
     if (failed(env) || !stringClass) return nullptr;
     const std::string hint = androidHintText(n->info, *snap.strings);
     const std::string_view texts[] = {n->info.name, n->info.description, n->info.value, androidClassName(n->info),
-                                      hint};
+                                      hint, androidRoleDescription(n->info, *snap.strings)};
     jobjectArray a = env->NewObjectArray(static_cast<jsize>(std::size(texts)), stringClass, nullptr);
     env->DeleteLocalRef(stringClass);
     if (failed(env) || !a) return nullptr;

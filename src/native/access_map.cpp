@@ -33,6 +33,8 @@ std::string_view androidClassName(AccessRole r) {
         case R::Text:
         case R::Status:
         case R::Alert:
+        case R::Heading:
+        case R::Link:
         case R::Tooltip: return "android.widget.TextView";
         case R::TabList: return "android.widget.TabWidget";
         case R::Group:
@@ -137,7 +139,9 @@ IosTraits iosTraits(const AccessInfo& info) {
         case R::Image: t.image = true; break;
         case R::ProgressBar: t.updatesFrequently = true; break;
         case R::TabList: t.tabBar = true; break;
-        case R::ColumnHeader: t.header = true; break;
+        case R::ColumnHeader:
+        case R::Heading: t.header = true; break;
+        case R::Link: t.link = true; break;
         default: break;
     }
     t.adjustable = info.actions.has(AccessAction::Increment) || info.actions.has(AccessAction::Decrement);
@@ -164,6 +168,14 @@ std::string androidHintText(const AccessInfo& info, const Strings& strings) {
     if (info.description.empty()) return info.name;
     return strings.format(StringId::AccessNameAndDescription,
                           {{"name", info.name}, {"description", info.description}});
+}
+
+std::string_view androidRoleDescription(const AccessInfo& info, const Strings& strings) {
+    return info.role == AccessRole::Link ? std::string_view(strings.get(StringId::AccessRoleLink)) : std::string_view{};
+}
+
+int headingLevel(const AccessInfo& info) {
+    return info.role == AccessRole::Heading ? std::clamp(info.level, 0, 9) : 0;
 }
 
 // ---- iOS ----

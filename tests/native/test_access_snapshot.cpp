@@ -1360,6 +1360,11 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     nd::AccessSnapshotNode header;
     header.info.role = AccessRole::ColumnHeader;
     CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
+    header.info.role = AccessRole::Heading;
+    CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
+    CHECK(nd::unpackAndroidNode(nd::packAndroidNode(header)).role == AccessRole::Heading);
+    header.info.role = AccessRole::Link;
+    CHECK_FALSE(nd::unpackAndroidNode(nd::packAndroidNode(header)).header);
     nd::AccessSnapshotNode slider;
     slider.info.role = AccessRole::Slider;
     slider.info.range = AccessRange{0, 100, 50, 1};

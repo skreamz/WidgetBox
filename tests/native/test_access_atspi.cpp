@@ -310,7 +310,7 @@ std::optional<AtspiEvent> waitSignal(Rig& rig, Client& c, const std::function<bo
 // Pure: every node atspiInterfaces can give Text is one the bridge tracks (isTextRole), and an
 // editable one has it even empty and unnamed.
 TEST_CASE("AT-SPI text: the tracked roles cover every Text interface") {
-    for (int i = 0; i <= static_cast<int>(AccessRole::Switch); ++i) {
+    for (int i = 0; i <= static_cast<int>(AccessRole::Link); ++i) {
         AccessInfo info;
         info.role = static_cast<AccessRole>(i);
         info.name = "n";
@@ -567,6 +567,55 @@ TEST_CASE("AT-SPI: a client walks the dialog") {
     }
     CHECK_FALSE(c.call(okPath, "org.freedesktop.DBus.Peer", "Nope"));
     CHECK(c.lastError == "org.freedesktop.DBus.Error.UnknownMethod");
+}
+
+TEST_CASE("AT-SPI: a heading has its level and its text, a link its role") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    rig.canvas.add<Label>("Sound").setAccessibleHeading(2);
+    at(rig.canvas.add<Button>("Read more"), 0, 40).setAccessibleRole(AccessRole::Link);
+    at(rig.canvas.add<Label>("Plain"), 0, 80);
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    const auto attribute = [&](const std::string& path, std::string_view key) {
+        dbus::Message reply = c.call(path, kAccessible, "GetAttributes");
+        REQUIRE(reply);
+        dbus::Reader r(reply.get());
+        REQUIRE(r.enterArray());
+        std::string found;
+        while (!r.atEnd()) {
+            REQUIRE(r.enterStruct());
+            std::string_view k, v;
+            REQUIRE((r.readString(k) && r.readString(v)));
+            r.leave();
+            if (k == key) found = std::string(v);
+        }
+        return found;
+    };
+    const std::string heading = rig.pathOf("Sound"), link = rig.pathOf("Read more"), plain = rig.pathOf("Plain");
+    REQUIRE_FALSE(heading.empty());
+    REQUIRE_FALSE(link.empty());
+    REQUIRE_FALSE(plain.empty());
+    CHECK(c.u32(heading, kAccessible, "GetRole") == 83u);
+    CHECK(c.str(heading, kAccessible, "GetRoleName") == "heading");
+    CHECK(attribute(heading, "level") == "2");
+    CHECK(attribute(heading, "toolkit") == "WidgetBox");
+    CHECK(c.u32(link, kAccessible, "GetRole") == 88u);
+    CHECK(c.str(link, kAccessible, "GetRoleName") == "link");
+    CHECK(attribute(link, "level").empty());
+    CHECK(attribute(plain, "level").empty());
+    // The text a Label had as a label.
+    dbus::Message reply = c.call(heading, kText, "GetText", [](dbus::Writer& w) { w.i32(0).i32(-1); });
+    REQUIRE(reply);
+    dbus::Reader r(reply.get());
+    std::string_view text;
+    CHECK((r.readString(text) && text == "Sound"));
 }
 
 TEST_CASE("AT-SPI relation set") {

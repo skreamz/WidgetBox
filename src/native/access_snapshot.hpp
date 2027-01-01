@@ -130,7 +130,7 @@ inline constexpr int kParent = 0, kRole = 1, kFlags = 2, kActions = 3, kLeft = 4
 // The bits of its flags (mirrored by WidgetBoxAccessibility.F_*): AccessStates' flags in their
 // declaration order, then what the role gives: editable text (TextField, TextArea, SpinButton: an
 // android.widget.EditText, whose text is the value), an image (the name is a content
-// description), a header (ColumnHeader), and whether the node has a range (a11yRange).
+// description), a header (ColumnHeader, Heading), and whether the node has a range (a11yRange).
 namespace android_flag {
 inline constexpr std::uint32_t kDisabled = 1u << 0, kFocusable = 1u << 1, kFocused = 1u << 2,
                                kCheckable = 1u << 3, kChecked = 1u << 4, kMixed = 1u << 5,

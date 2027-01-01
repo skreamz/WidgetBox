@@ -29,7 +29,7 @@ namespace {
 
 const Strings kEnglish;
 
-constexpr int kRoleCount = static_cast<int>(AccessRole::Switch) + 1;
+constexpr int kRoleCount = static_cast<int>(AccessRole::Link) + 1;
 constexpr int kActionCount = static_cast<int>(AccessAction::Dismiss) + 1;
 
 AccessActions only(AccessAction a) {
@@ -71,6 +71,7 @@ TEST_CASE("every AccessRole has an Android class") {
         {R::ColumnHeader, "android.view.View"},    {R::Tab, "android.view.View"},
         {R::MenuItem, "android.view.View"},        {R::Separator, "android.view.View"},
         {R::Splitter, "android.view.View"},       {R::Switch, "android.widget.Switch"},
+        {R::Heading, "android.widget.TextView"},   {R::Link, "android.widget.TextView"},
     };
     CHECK(std::size(table) == static_cast<std::size_t>(kRoleCount));
     for (const auto& e : table) {
@@ -215,6 +216,51 @@ TEST_CASE("iOS traits for a button, a slider, a disabled checkbox and a selected
     CHECK(nd::iosTraits(other).header);
     other.role = AccessRole::Generic;
     CHECK(nd::iosTraits(other) == nd::IosTraits{});
+}
+
+TEST_CASE("iOS traits of a heading and a link") {
+    AccessInfo info;
+    info.role = AccessRole::Heading;
+    info.level = 2;
+    nd::IosTraits want;
+    want.header = true;
+    CHECK(nd::iosTraits(info) == want);
+    info.role = AccessRole::Link;
+    info.actions.add(AccessAction::Activate);
+    want = {};
+    want.link = true;
+    CHECK(nd::iosTraits(info) == want);
+}
+
+TEST_CASE("only a link has an Android role description, in the app's language") {
+    const Strings marked = markedStrings();
+    for (int i = 0; i < kRoleCount; ++i) {
+        AccessInfo info;
+        info.role = static_cast<AccessRole>(i);
+        CAPTURE(accessRoleName(info.role));
+        const bool link = info.role == AccessRole::Link;
+        CHECK(nd::androidRoleDescription(info, kEnglish) == (link ? "link" : ""));
+        CHECK(nd::androidRoleDescription(info, marked) == (link ? "<link>" : ""));
+    }
+}
+
+TEST_CASE("only a heading has a heading level, from 1 to 9") {
+    for (int i = 0; i < kRoleCount; ++i) {
+        AccessInfo info;
+        info.role = static_cast<AccessRole>(i);
+        info.level = 2;
+        CAPTURE(accessRoleName(info.role));
+        CHECK(nd::headingLevel(info) == (info.role == AccessRole::Heading ? 2 : 0));
+    }
+    AccessInfo h;
+    h.role = AccessRole::Heading;
+    CHECK(nd::headingLevel(h) == 0);  // without one
+    h.level = 0;
+    CHECK(nd::headingLevel(h) == 0);
+    h.level = 9;
+    CHECK(nd::headingLevel(h) == 9);
+    h.level = 40;  // a widget's own description
+    CHECK(nd::headingLevel(h) == 9);
 }
 
 TEST_CASE("ids are stable, positive and not reused while live") {

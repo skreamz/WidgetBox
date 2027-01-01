@@ -328,6 +328,14 @@ void Dialog::describeAccessibility(AccessInfo& out) const {
     if (openNow && escapeRejects_ && enabled()) out.actions.add(AccessAction::Dismiss);
 }
 
+void Dialog::describeAccessibilityPart(int /*index*/, AccessInfo& out) const {
+    out.role = AccessRole::Heading;
+    out.name = title_;
+    out.level = 1;
+}
+
+Rect Dialog::accessibilityPartRect(int /*index*/) const { return titleRect().intersect(cardRect()); }
+
 void Dialog::backReject() {
     // A consumed back input: Back, then reject()'s Close; a removal waits for the reject.
     Context::DispatchGuard guard(*context());
@@ -581,6 +589,14 @@ Size Dialog::titleSize() const {
     return {text.w + pad.left + pad.right, text.h + pad.top + pad.bottom};
 }
 
+Rect Dialog::titleRect() const {
+    const Rect card = cardRect();
+    const Insets cp = cardPadding(), tp = detail::sided(cleanInsets(partStyle(1).padding), fromRight_);
+    return {card.x + cp.left + tp.left, card.y + cp.top + tp.top,
+            std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
+            std::max(0.f, titleH_ - tp.top - tp.bottom)};
+}
+
 // The dialog fills the overlay through its anchors; the card is sized in arrange.
 Size Dialog::measure(Size /*available*/) { return {0, 0}; }
 
@@ -662,10 +678,7 @@ void Dialog::paint(Painter& p) {
     }
 
     const Style& t = partStyle(1);
-    const Insets cp = cardPadding(), tp = detail::sided(cleanInsets(t.padding), fromRight_);
-    const Rect box{card.x + cp.left + tp.left, card.y + cp.top + tp.top,
-                   std::max(0.f, card.w - cp.left - cp.right - tp.left - tp.right),
-                   std::max(0.f, titleH_ - tp.top - tp.bottom)};
+    const Rect box = titleRect();
     // Cut where it leaves its box, or the card when that has no room for the box.
     detail::paintText(p, *this, t, title_, box, t.foreground, {}, Align::Start, box.intersect(card));
 }

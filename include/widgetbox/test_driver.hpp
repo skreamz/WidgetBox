@@ -139,10 +139,12 @@ public:
     /// input does not come from this window.
     ///
     /// When several things have the name, those that label or hold others step back if that leaves
-    /// exactly one: the roles Text, Generic, Group, Image, Tooltip, Row, TabPanel, Menu, Dialog,
-    /// Window and ScrollArea. So the name means the slider and not the Label that names it, a table
+    /// exactly one: the roles Text, Heading, Generic, Group, Image, Tooltip, Row, TabPanel, Menu,
+    /// Dialog, Window and ScrollArea. So the name means the slider and not the Label that names it, a table
     /// row's first cell and not the row, the tab and not its page, the title and not the menu it
     /// opened, a dialog's button and not the dialog of that title. Give the role for the other one.
+    /// A heading that is a part of something else with the name, a dialog's title, is never the other
+    /// thing: the name means the dialog, and with AccessRole::Heading the title.
     /// Else the call throws and lists them.
     /// Throws when nothing has the name, with the names there are, and for an empty name.
     ///

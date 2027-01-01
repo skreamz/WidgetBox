@@ -11,11 +11,11 @@
 //   unignored ancestor (NSAccessibilityUnignoredAncestor: a plain NSView is ignored, so the
 //   window). An element holds its window id, its AccessNodeId and a weak WBMacAccessOwner, and each
 //   getter reads the live tree (Context::accessibilityTree()->node) when asked: role and subrole
-//   from macRole, label = name, help = description; value: a checkable's 0, 1 or 2 (mixed), a
-//   range node's number (floatSafeRange(range).now, its value text as accessibilityValueDescription),
-//   else iosValueText; min and max from the range; enabled, focused (the tree's focus), selected,
-//   expanded, and the frame in screen points. With no tree, no attached window or no node, every
-//   getter answers nil (NO, NSZeroRect).
+//   from macRole, label = name, help = description; value: a Heading's level (headingLevel), a
+//   checkable's 0, 1 or 2 (mixed), a range node's number (floatSafeRange(range).now, its value
+//   text as accessibilityValueDescription), else iosValueText; min and max from the range;
+//   enabled, focused (the tree's focus), selected, expanded, and the frame in screen points. With
+//   no tree, no attached window or no node, every getter answers nil (NO, NSZeroRect).
 // - The view's own answers: accessibilityChildren, accessibilityHitTest: and
 //   accessibilityFocusedUIElement of an attached view come from this bridge (see the class wrap
 //   below), not from NSView's storage: the children are the array held by the view's tag (an
@@ -820,6 +820,11 @@ void unwrapClass(Class cls) {
   const wb::native::detail::mac::Live l = [self wbLive];
   if (!l.node) return nil;
   const wb::AccessInfo& info = l.node->info;
+  // A heading's: its level, nil without one.
+  if (info.role == wb::AccessRole::Heading) {
+    const int level = wb::native::detail::headingLevel(info);
+    return level > 0 ? @(level) : nil;
+  }
   // A checkbox's AXValue: 0 off, 1 on, 2 mixed.
   if (info.states.checkable) return @(info.states.mixed ? 2 : info.states.checked ? 1 : 0);
   // A range node's: its number (the text is the value description).

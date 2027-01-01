@@ -80,6 +80,11 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
     private static final int T_VALUE = 2;
     private static final int T_CLASS = 3;
     private static final int T_HINT = 4;
+    private static final int T_ROLE_DESCRIPTION = 5;
+
+    // The extra TalkBack reads a role description from (AccessibilityNodeInfoCompat.setRoleDescription
+    // writes the same one): the framework has no setter for it.
+    private static final String EXTRA_ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription";
 
     private final View mHost;
     private final AccessibilityManager mManager;
@@ -110,7 +115,7 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         if (ptr == 0) return null;
         final int[] n = WidgetBoxNative.a11yNode(ptr, virtualViewId);
         final String[] t = WidgetBoxNative.a11yText(ptr, virtualViewId);
-        if (n == null || n.length < N_SIZE || t == null || t.length < 5) return null;
+        if (n == null || n.length < N_SIZE || t == null || t.length < 6) return null;
         final int flags = n[N_FLAGS];
 
         AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(mHost, virtualViewId);
@@ -151,6 +156,9 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
         info.setFocused((flags & F_FOCUSED) != 0);
         info.setSelected((flags & F_SELECTED) != 0);
         if (Build.VERSION.SDK_INT >= 28 && (flags & F_HEADER) != 0) Api28.setHeading(info);
+        // A link: Android has no class or flag for one.
+        if (!t[T_ROLE_DESCRIPTION].isEmpty())
+            info.getExtras().putCharSequence(EXTRA_ROLE_DESCRIPTION, t[T_ROLE_DESCRIPTION]);
 
         if ((flags & F_RANGE) != 0) {
             float[] r = WidgetBoxNative.a11yRange(ptr, virtualViewId);

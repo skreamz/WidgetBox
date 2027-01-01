@@ -14,6 +14,7 @@
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/date_field.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/hud.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
@@ -479,4 +480,36 @@ TEST_CASE("describing an unchanged tree allocates nothing in a translated langua
     ctx.setStrings(std::move(strings));
     CHECK(measure() == english);
     CHECK(english == 0);
+}
+
+TEST_CASE("headings allocate nothing on a repaint, with a reader or without") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Main", .size{800, 600}});
+    win.root().add<wb::Column>().add<wb::Label>("A page title long enough to be on the heap").setAccessibleHeading(1);
+    auto& d = win.overlay().add<wb::Dialog>("A dialog title long enough to be on the heap");
+    d.addButton("OK", wb::Dialog::Accepted, true);
+    d.open();
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    bool reader = false;
+    SUBCASE("no reader") {}
+    SUBCASE("a reader") { reader = true; }
+    ctx.setScreenReaderActive(reader);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    if (reader) {
+        REQUIRE(ctx.accessibilityTree()->node({d.serial(), 1}) != nullptr);
+        REQUIRE(ctx.accessibilityTree()->node({d.serial(), 1})->info.role == wb::AccessRole::Heading);
+    }
+    const std::size_t events = bridge.events;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 120; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(bridge.events == events);
+    ctx.setAccessibilityBridge(nullptr);
 }

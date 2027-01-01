@@ -74,6 +74,7 @@ static_assert(nd::uia::kPane == UIA_PaneControlTypeId);
 static_assert(nd::uia::kHeaderItem == UIA_HeaderItemControlTypeId);
 static_assert(nd::uia::kTable == UIA_TableControlTypeId);
 static_assert(nd::uia::kSeparator == UIA_SeparatorControlTypeId);
+static_assert(nd::uia::kHyperlink == UIA_HyperlinkControlTypeId);
 // uiaToggleState, uiaExpandCollapseState and uiaLiveSetting's numbers.
 static_assert(ToggleState_Off == 0 && ToggleState_On == 1 && ToggleState_Indeterminate == 2);
 static_assert(ExpandCollapseState_Collapsed == 0 && ExpandCollapseState_Expanded == 1 &&
@@ -436,6 +437,37 @@ TEST_CASE("UIA: names, control types and patterns of a dialog") {
     CHECK(range->SetValue(v + 1) == S_OK);
     r.frame();
     CHECK(slider.value() == doctest::Approx(6.0f));
+}
+
+TEST_CASE("UIA: a heading has its level, a link is invoked") {
+    Rig r;
+    r.canvas.add<Label>("Sound").setAccessibleHeading(2);
+    auto& more = at(r.canvas.add<Button>("Read more"), 0, 40);
+    more.setAccessibleRole(AccessRole::Link);
+    int clicks = 0;
+    more.clicked.connect([&] { ++clicks; });
+    r.activate();
+
+    auto root = r.root();
+    REQUIRE(root);
+    auto heading = r.child(root.p);
+    REQUIRE(heading);
+    VARIANT type = prop(heading.p, UIA_ControlTypePropertyId);
+    CHECK(type.lVal == 50020);
+    VARIANT level = prop(heading.p, UIA_HeadingLevelPropertyId);
+    CHECK(level.vt == VT_I4);
+    CHECK(level.lVal == 80052);
+    auto link = r.child(heading.p, NavigateDirection_NextSibling);
+    REQUIRE(link);
+    type = prop(link.p, UIA_ControlTypePropertyId);
+    CHECK(type.lVal == 50005);
+    level = prop(link.p, UIA_HeadingLevelPropertyId);
+    CHECK(level.vt == VT_EMPTY);
+    auto invoke = pattern<IInvokeProvider>(link.p, UIA_InvokePatternId);
+    REQUIRE(invoke);
+    CHECK(invoke->Invoke() == S_OK);
+    r.frame();
+    CHECK(clicks == 1);
 }
 
 TEST_CASE("UIA: LabeledBy is the label's provider") {

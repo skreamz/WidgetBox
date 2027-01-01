@@ -358,6 +358,8 @@ enum class StringId : std::uint16_t {
     WheelDown,               ///< `wheel.down`
     WheelLeft,               ///< `wheel.left`
     WheelRight,              ///< `wheel.right`
+    AccessRoleHeading,       ///< `access.role.heading`
+    AccessRoleLink,          ///< `access.role.link`, on Android too
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

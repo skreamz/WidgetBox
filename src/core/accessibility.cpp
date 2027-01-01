@@ -1,5 +1,6 @@
 #include "widgetbox/accessibility.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <utility>
@@ -109,6 +110,8 @@ std::string_view accessRoleName(AccessRole r) {
     case AccessRole::Window: return "Window";
     case AccessRole::Tooltip: return "Tooltip";
     case AccessRole::Switch: return "Switch";
+    case AccessRole::Heading: return "Heading";
+    case AccessRole::Link: return "Link";
     }
     return "Unknown";
 }
@@ -169,6 +172,17 @@ void Widget::setAccessibleRole(std::optional<AccessRole> r) {
     }
     if (accessOverrides_->role == r) return;
     accessOverrides_->role = r;
+    notifyAccessibilityChanged();
+}
+
+void Widget::setAccessibleHeading(int level) {
+    level = std::clamp(level, 0, 9);
+    if (!accessOverrides_) {
+        if (level == 0) return;
+        accessOverrides_.reset(new detail::AccessOverrides);
+    }
+    if (accessOverrides_->heading == level) return;
+    accessOverrides_->heading = level;
     notifyAccessibilityChanged();
 }
 
@@ -241,7 +255,12 @@ void Widget::describeAccessibilityInto(AccessInfo& out) const {
         // The invalid reason replaces the widget's own description; the app's still wins.
         if (!o->description.empty()) out.description = o->description;
         else if (!o->invalidReason.empty()) out.description = o->invalidReason;
+        const AccessRole own = out.role;
         if (o->role) out.role = *o->role;
+        else if (o->heading > 0) out.role = AccessRole::Heading;
+        // A level means another thing for another role: a tree item's depth is no heading's level.
+        if (out.role != own && (own == AccessRole::Heading || out.role == AccessRole::Heading)) out.level = -1;
+        if (out.role == AccessRole::Heading && o->heading > 0) out.level = o->heading;
     }
 }
 

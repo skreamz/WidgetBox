@@ -27,7 +27,8 @@ std::string_view editableValue(const AccessInfo& info);
 // UIA_*ControlTypeId.
 namespace uia {
 inline constexpr int kButton = 50000, kCheckBox = 50002, kComboBox = 50003, kEdit = 50004,
-    kImage = 50006, kListItem = 50007, kList = 50008, kMenu = 50009, kMenuBar = 50010, kMenuItem = 50011,
+    kHyperlink = 50005, kImage = 50006, kListItem = 50007, kList = 50008, kMenu = 50009, kMenuBar = 50010,
+    kMenuItem = 50011,
     kProgressBar = 50012, kRadioButton = 50013, kSlider = 50015, kSpinner = 50016, kTab = 50018,
     kTabItem = 50019, kText = 50020, kToolBar = 50021, kToolTip = 50022, kTree = 50023, kTreeItem = 50024,
     kCustom = 50025, kGroup = 50026, kDataGrid = 50028, kDataItem = 50029, kWindow = 50032, kPane = 50033,
@@ -52,6 +53,9 @@ int uiaToggleState(const AccessStates& s);
 int uiaExpandCollapseState(const AccessStates& s);
 // LiveSetting: 0 off, 1 polite, 2 assertive.
 int uiaLiveSetting(AccessLive l);
+// HeadingLevel: HeadingLevel1 (80051) to HeadingLevel9 (80059) for a Heading with a level, else 0 (the
+// property is then left unset, which UIA reads as HeadingLevel_None, 80050).
+int uiaHeadingLevel(const AccessInfo& info);
 
 // ---- AT-SPI ----
 
@@ -89,7 +93,7 @@ bool atspiEditable(const AccessInfo& info);
 std::array<std::uint32_t, 2> atspiStates(const AccessInfo& info, bool showing);
 // GetInterfaces: always "org.a11y.atspi.Accessible" and "org.a11y.atspi.Component"; plus Action when
 // any action maps (atspiActions), Value with a range, Text for TextField, TextArea and SpinButton
-// (always) and for Text or Status with a value or name, and EditableText with SetText (but not
+// (always) and for Text, Status, Heading or Link with a value or name, and EditableText with SetText (but not
 // where that replaces a text the client cannot read, shownTextActions). In that order.
 std::vector<std::string_view> atspiInterfaces(const AccessInfo& info);
 

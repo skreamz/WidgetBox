@@ -838,6 +838,8 @@ private:
             w.beginDict().str("toolkit").str("WidgetBox").end();
             if (!t.app && info.live != AccessLive::Off)
                 w.beginDict().str("live").str(info.live == AccessLive::Assertive ? "assertive" : "polite").end();
+            if (const int level = t.app ? 0 : headingLevel(info); level > 0)
+                w.beginDict().str("level").str(std::to_string(level)).end();
             w.end();
         } else if (member == "GetApplication") {
             writeRef(w, kAppPath);

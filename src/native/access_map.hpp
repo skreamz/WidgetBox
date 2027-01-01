@@ -54,7 +54,7 @@ inline constexpr int kAndroidHostViewId = -1;
 //   Button android.widget.Button; Checkbox CheckBox; Radio RadioButton; Slider SeekBar;
 //   SpinButton, TextField, TextArea EditText; ProgressBar ProgressBar; ComboBox Spinner;
 //   List, Tree ListView; Grid, Table GridView; Image ImageView; ScrollArea ScrollView;
-//   Text, Status, Alert, Tooltip TextView; TabList TabWidget; Group, Dialog, Window, Toolbar,
+//   Text, Status, Alert, Tooltip, Heading, Link TextView; TabList TabWidget; Group, Dialog, Window, Toolbar,
 //   Menu, MenuBar, TabPanel android.view.ViewGroup; Switch android.widget.Switch (what
 //   Switch.getAccessibilityClassName gives); every other role android.view.View.
 std::string_view androidClassName(AccessRole r);
@@ -87,6 +87,14 @@ bool androidEditableText(AccessRole role);
 // AccessibilityNodeInfo.setHintText's text: the description; for a node with editable text
 // (androidEditableText) the name, with the description after it. Empty: no hint.
 std::string androidHintText(const AccessInfo& info, const Strings& strings);
+// The role description TalkBack speaks in place of the class's: Link "link" (Android has no class or
+// flag for one), from `strings` (AccessRoleLink). Empty for every other role. A view into `strings`.
+std::string_view androidRoleDescription(const AccessInfo& info, const Strings& strings);
+
+// A Heading's level, 1 to 9, as the platforms that have levels are told it (UIA's HeadingLevel, AT-SPI's
+// attribute `level`, AXHeading's value); 0 for a Heading without one, and for every other role: a
+// TreeItem's level is its depth.
+int headingLevel(const AccessInfo& info);
 
 // The AccessAction of an ACTION_* value, nullopt for one without (ACCESSIBILITY_FOCUS, COPY, ...).
 // SCROLL_FORWARD gives ScrollForward and SCROLL_BACKWARD ScrollBackward; the overload below
@@ -108,12 +116,13 @@ std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& h
 //   - selected: states.selected, or a checkable node's states.checked.
 //   - notEnabled: states.disabled.
 //   - staticText: Text, Status, Alert, Tooltip.
-//   - image: Image. updatesFrequently: ProgressBar. tabBar: TabList. header: ColumnHeader.
+//   - image: Image. updatesFrequently: ProgressBar. tabBar: TabList. header: ColumnHeader, Heading.
+//   - link: Link.
 //   - keyboardKey: no AccessRole maps to it in 4e (always false).
 struct IosTraits {
     bool button = false, adjustable = false, selected = false, notEnabled = false, staticText = false,
          image = false, updatesFrequently = false, tabBar = false, header = false, keyboardKey = false,
-         toggleButton = false;
+         toggleButton = false, link = false;
     bool operator==(const IosTraits&) const = default;
 };
 IosTraits iosTraits(const AccessInfo& info);

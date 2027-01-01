@@ -144,7 +144,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     const AccessRole r = n.info.role;
     if (androidEditableText(r)) flags |= af::kEditableText;
     if (r == AccessRole::Image) flags |= af::kImage;
-    if (r == AccessRole::ColumnHeader) flags |= af::kHeader;
+    if (r == AccessRole::ColumnHeader || r == AccessRole::Heading) flags |= af::kHeader;
     if (n.info.range) flags |= af::kRange;
     std::vector<int> p(an::kSize, 0);
     p[an::kParent] = n.parent;

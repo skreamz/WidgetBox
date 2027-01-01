@@ -656,6 +656,10 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "The mouse's wheel tilted to the left, as a control of a game."},
     {StringId::WheelRight, "wheel.right", "Wheel Right", "", "",
      "The mouse's wheel tilted to the right, as a control of a game."},
+    {StringId::AccessRoleHeading, "access.role.heading", "heading", "", "",
+     "Linux, read by a screen reader: what kind of text it is, the title of what follows."},
+    {StringId::AccessRoleLink, "access.role.link", "link", "", "",
+     "Linux and Android, read by a screen reader: what kind of control it is, a text that leads to another place."},
 }};
 
 // Every row is there, in the order of the ids.

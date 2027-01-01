@@ -208,6 +208,13 @@ protected:
     /// open, enabled and escapeRejects(), is Escape: reject().
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// The title is a part, a Heading of level 1 named title(), where the title is drawn. There is
+    /// none without a title.
+    ///@{
+    int accessibilityPartCount() const override { return title_.empty() ? 0 : 1; }
+    void describeAccessibilityPart(int index, AccessInfo& out) const override;
+    Rect accessibilityPartRect(int index) const override;
+    ///@}
     std::span<const std::string_view> styleParts() const override;
     bool clipsChildren() const override { return true; }
     Rect childClipRect() const override { return cardRect(); }
@@ -232,6 +239,8 @@ private:
     bool textsOutdated() const;
     /// The title's size (its part padding included), or {0, 0} without a title.
     Size titleSize() const;
+    /// The box the title is drawn in, without its part's padding, as last arranged.
+    Rect titleRect() const;
     void setReturnFocus(Widget* w);
     /// After leaving win's modal stack: hands the saved target to dialogs above whose target was
     /// inside this one, then (when focusInside) returns focus as close() documents.

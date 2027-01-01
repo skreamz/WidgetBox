@@ -174,6 +174,7 @@ bool actsOnPress(const Widget& w) {
     case AccessRole::Grid:
     case AccessRole::TabList:
     case AccessRole::MenuItem:
+    case AccessRole::Link:
     case AccessRole::Splitter: return true;
     default: return false;
     }
@@ -218,6 +219,7 @@ private:
 bool stepsBack(AccessRole r) {
     switch (r) {
     case AccessRole::Text:
+    case AccessRole::Heading:
     case AccessRole::Generic:
     case AccessRole::Group:
     case AccessRole::Image:
@@ -364,6 +366,13 @@ TestTarget TestDriver::findOne(std::string_view name, std::optional<AccessRole> 
     for (int tries = 0; tries < 5; ++tries) {
         const Described now(*ctx_, win);
         std::vector<const AccessNode*> found = now.called(name, role);
+        // A dialog and its title are one thing: the title, a part of the dialog, is not a second one.
+        std::erase_if(found, [all = found](const AccessNode* n) {
+            return n->info.role == AccessRole::Heading && n->id.part > 0 &&
+                   std::ranges::any_of(all, [n](const AccessNode* o) {
+                       return o->id == AccessNodeId{n->id.widget, 0};
+                   });
+        });
         if (found.size() > 1 && std::ranges::count_if(found, [](auto* n) { return !stepsBack(n->info.role); }) == 1)
             std::erase_if(found, [](auto* n) { return stepsBack(n->info.role); });
         const std::string with = role ? " with the role " + std::string(accessRoleName(*role)) : "";

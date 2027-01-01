@@ -23,14 +23,14 @@ namespace wb::native::detail::atspi_text {
 inline constexpr const char* kIfText = "org.a11y.atspi.Text";
 inline constexpr const char* kIfEditableText = "org.a11y.atspi.EditableText";
 
-// The roles atspiInterfaces can give Text: TextField, TextArea and SpinButton (always), Text and
-// Status (with a value or a name). The bridge tracks all of these nodes' text for TextChanged even
+// The roles atspiInterfaces can give Text: TextField, TextArea and SpinButton (always), Text,
+// Status, Heading and Link (with a value or a name). The bridge tracks all of these nodes' text for TextChanged even
 // while it is empty, so the first character typed into an empty field is reported (and a label
 // that gains a name reports it as an insert).
 bool isTextRole(AccessRole r);
 
-// The text the Text interface serves: the value; a Text or Status node without one serves its
-// name (a label's text). selectionStart / selectionEnd: the node's, as bytes into that text, or
+// The text the Text interface serves: the value; a Text, Status, Heading or Link node without one
+// serves its name (a label's text). selectionStart / selectionEnd: the node's, as bytes into that text, or
 // -1 when it is the name or the node has none.
 struct NodeText {
     std::string_view text;

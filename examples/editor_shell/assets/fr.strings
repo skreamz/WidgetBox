@@ -392,3 +392,7 @@ wheel.up = "Molette haut"
 wheel.down = "Molette bas"
 wheel.left = "Molette gauche"
 wheel.right = "Molette droite"
+
+# More kinds of controls, for a screen reader on Linux and Android.
+access.role.heading = "titre"
+access.role.link = "lien"

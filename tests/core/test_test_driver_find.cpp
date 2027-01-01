@@ -310,6 +310,40 @@ TEST_CASE("test driver prefers the control") {
         f.ctx.update(0);
         CHECK(errorOf([&] { static_cast<void>(f.ui.find("Delete")); }).starts_with("3 things are called \"Delete\": "));
     }
+    SUBCASE("a dialog and the heading its title is") {
+        auto& d = f.win.overlay().add<wb::Dialog>("Delete");
+        d.open();
+        f.ctx.update(0);
+        CHECK(f.ui.exists("Delete", AccessRole::Heading));
+        CHECK(f.ui.find("Delete", AccessRole::Heading).widget() == &d);  // a part of it
+        // The title of a dialog with another name is what has that name.
+        d.setAccessibleName("Delete the song");
+        f.ctx.update(0);
+        CHECK(f.ui.find("Delete the song").widget() == &d);
+        CHECK(f.ui.find("Delete").widget() == &d);
+        CHECK(errorOf([&] { static_cast<void>(f.ui.find("Delete", AccessRole::Dialog)); }).find("Heading \"Delete\"") !=
+              std::string::npos);
+    }
+    SUBCASE("a heading and the control it names") {
+        auto& heading = f.add<wb::Label>({10, 10, 80, 30}, "Volume");
+        heading.setAccessibleHeading(2);
+        f.ctx.update(0);
+        CHECK(f.ui.find("Volume").widget() == &heading);
+        auto& slider = f.add<wb::Slider>({100, 10, 100, 30});
+        slider.setLabeledBy(&heading);
+        f.ctx.update(0);
+        CHECK(f.ui.find("Volume").widget() == &slider);
+        CHECK(f.ui.find("Volume", AccessRole::Heading).widget() == &heading);
+        CHECK_FALSE(f.ui.exists("Volume", AccessRole::Text));
+    }
+    SUBCASE("a link and a label") {
+        f.add<wb::Label>({10, 10, 80, 30}, "Help");
+        auto& link = f.add<wb::Button>({100, 10, 80, 30}, "Help");
+        link.setAccessibleRole(AccessRole::Link);
+        f.ctx.update(0);
+        CHECK(f.ui.find("Help").widget() == &link);
+        CHECK(f.ui.find("Help", AccessRole::Link).widget() == &link);
+    }
     SUBCASE("a window, a scroll area and a button") {
         f.win.setTitle("Tools");
         f.ctx.update(0);

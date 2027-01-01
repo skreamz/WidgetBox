@@ -1001,3 +1001,9 @@
 
 # The mouse's wheel tilted to the right, as a control of a game.
 #wheel.right = "Wheel Right"
+
+# Linux, read by a screen reader: what kind of text it is, the title of what follows.
+#access.role.heading = "heading"
+
+# Linux and Android, read by a screen reader: what kind of control it is, a text that leads to another place.
+#access.role.link = "link"
