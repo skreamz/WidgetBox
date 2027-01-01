@@ -142,13 +142,20 @@ private:
 /// the Menu itself takes focus, so the arrows work. Every opening starts scrolled to the top (then
 /// reveals the focused item).
 ///
+/// Taking the focus can change what the commands answer: a field commits its entry, an in-place editor
+/// closes. So the open menu runs every Command::update() once more after the next layout, when that is
+/// done (once again after that if another widget still had something to do). aboutToOpen is not emitted
+/// again, and a menu that stays open asks nothing more. If the item that got the focus from the
+/// keyboard is now disabled and the user hasn't moved on, the first enabled item takes it.
+///
 /// Focus return: when a menu with no owner (the chain root) opens, it records the window's focused
 /// widget (unless it is inside this menu's chain); closing returns focus there, else to the
 /// anchor. A submenu returns focus to its item.
 ///
 /// Activating an item (click, Enter, Space, A, or its mnemonic) closes the whole chain first (so
-/// focus is back where it was), then triggers the command or runs the action, in the same
-/// dispatch scope: the handler may remove the menu or open a dialog.
+/// focus is back where it was), then triggers the command, after a last Command::update() (a command
+/// that this disables doesn't run), or runs the action, in the same dispatch scope: the handler may
+/// remove the menu or open a dialog.
 ///
 /// Submenus (addSubmenu) are Menus of the same overlay owned by this one (Popup::setOwner): they
 /// go when their item or this menu goes, and move with this menu to another window. Hovering a
@@ -245,7 +252,8 @@ protected:
     /// A MenuBar title's Checked look follows isOpen().
     void openChanged() override;
     void windowChanged(Window* old) override;
-    /// Gives focus back to the open menu when a focused item was removed.
+    /// Gives focus back to the open menu when a focused item was removed, and asks the commands again
+    /// after an opening.
     void afterLayout() override;
 
 private:
@@ -281,6 +289,12 @@ private:
     void iconsChanged();
     /// Asks afterLayout() to focus the menu if focus is then nowhere.
     void requestRefocus();
+    /// Runs Command::update() of every command item. User code.
+    void updateCommands();
+    /// From afterLayout(): updateCommands() once more after an opening.
+    void askAgain();
+    /// Focuses the first enabled item that takes the focus (revealed), or nothing. User code.
+    void focusFirstItem();
     /// Closes the open submenus of every item but `keep`.
     void closeOtherSubmenus(const MenuItem* keep);
     /// The enabled item a page (the list's viewport height, every shown row counted) from `from`,
@@ -315,6 +329,10 @@ private:
     ScrollArea* list_ = nullptr;
     ScopedConnection listGone_;
     bool mnemonicsShown_ = false;
+    static constexpr int kAsks = 3;  ///< the layouts askAgain() waits at most
+    int asksLeft_ = 0;
+    /// The focus is where an opening from the keyboard put it, and the user hasn't moved it.
+    bool openingFocus_ = false;
     Widget* returnFocus_ = nullptr;  ///< the chain root's focus when it opened
     ScopedConnection returnGone_;
     MenuItem* hoverItem_ = nullptr;

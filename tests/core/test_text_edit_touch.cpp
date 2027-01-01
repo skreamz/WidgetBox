@@ -25,6 +25,13 @@
 // The editor's padding is {8, 6, 8, 6}: placed at {0, 50, 400, 200}, its text box is
 // {8, 56, 384, 188} and row r's top is at 56 + 16.8 r (unscrolled).
 
+// Never inlined, so gcc -O3 does not devirtualize speculatively (see tests/core/test_hud.cpp).
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
 namespace {
 
 using A = wb::PointerAction;
@@ -885,4 +892,40 @@ TEST_CASE("the text edit's context menu enables paste without reading the clipbo
     CHECK(paste->enabled());
     CHECK(platform.reads == 0);
     ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("the bar follows a subclass's own edit actions in a TextEdit") {
+    struct Mine : wb::TextEdit {
+        using wb::TextEdit::TextEdit;
+        std::vector<wb::EditAction> done;
+        bool pastes = true;
+        WB_TEST_NOINLINE bool canPerformEditAction(wb::EditAction a) const override {
+            return (a != wb::EditAction::Paste || pastes) && wb::TextEdit::canPerformEditAction(a);
+        }
+        WB_TEST_NOINLINE bool performEditAction(wb::EditAction a) override {
+            done.push_back(a);
+            return wb::TextEdit::performEditAction(a);
+        }
+    };
+    Fix f;
+    Mine& m = f.canvas.add<Mine>();
+    m.setText(lines(40));
+    place(m, {0, kTop, 400, 200});
+    f.te.setVisible(false);
+    f.ctx.update(0);
+    m.pastes = false;
+    f.hold(mid(2, 8));
+    f.touch(A::Up, mid(2, 8));
+    REQUIRE(!m.selectedText().empty());
+    CHECK(labels(f.win) == std::vector<std::string_view>{"Cut", "Copy", "Select All", "More"});
+    f.tapItem("Copy");
+    CHECK(f.platform.clipboard == m.selectedText());
+    CHECK(handlesShown(f.win));
+    f.ctx.update(1);
+    f.hold(mid(3, 8));
+    f.touch(A::Up, mid(3, 8));
+    f.tapItem("Select All");
+    CHECK(m.selectedText() == m.text());
+    CHECK(openHandle(f.win, SelectionHandle::Kind::Start));  // the other end is out of view
+    CHECK(m.done == std::vector{wb::EditAction::Copy, wb::EditAction::SelectAll});
 }

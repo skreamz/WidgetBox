@@ -51,7 +51,8 @@ struct TouchSelectionHost {
     virtual bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) = 0;
     // Scrolls toward windowPoint when it is near or past the text box's edge.
     virtual void autoScrollToward(Vec2 windowPoint) = 0;
-    virtual void runAction(EditAction a) = 0;  // as input: signals follow
+    virtual bool canRun(EditAction) const { return true; }  // the widget's canPerformEditAction
+    virtual void runAction(EditAction a) = 0;  // its performEditAction, as input: signals follow
     virtual bool openMoreMenu(Vec2 windowPoint) = 0;  // false: no context menu applies
     virtual bool moreApplies() = 0;
     // A handle drag ended: by its Up or Cancel, by the handle losing its finger (hidden, a modal,

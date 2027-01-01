@@ -273,6 +273,10 @@ Popup& Popup::openWith(Widget& anchor, Placement p, std::optional<Vec2> point, s
     placement_ = p;
     point_ = point;
     nearRect_ = rect;
+    if (!wasOpen) {
+        const Widget* f = win->focusedWidget();
+        focusAtOpen_ = f ? f->serial() : 0;
+    }
     open_ = true;
     // Opening again cancels an auto-close queued since the last layout (a hidden owner's).
     std::erase_if(win->autoClose_, [this](const Window::AutoClose& e) { return e.popup == this; });
@@ -348,7 +352,11 @@ void Popup::closeChain(bool returnFocus) {
     }
     closed.emit();
     if (returnFocus && focusInside && !open_)
-        if (Widget* target = focusReturnTarget(); target && target->window()) target->window()->returnFocusTo(*target);
+        if (Widget* target = focusReturnTarget(); target && target->window()) {
+            // A field that had the focus keeps its selection; another is focused as by any code.
+            if (target->serial() == focusAtOpen_) target->window()->returnFocusTo(*target);
+            else target->focus();
+        }
 }
 
 Popup& Popup::setOwner(Popup* owner) {

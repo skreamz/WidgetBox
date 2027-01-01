@@ -371,8 +371,9 @@ public:
     ///   outside the topmost modal (pushModal).
     /// - **Entries.** A field that commits its text when it loses the focus (NumberField, ComboBox, DateField,
     ///   an item view's in-place editor) does so when the menu takes the focus. The action is then for the
-    ///   text it shows after that, and a closed in-place editor gets none. The fields' own edit menus and
-    ///   the keys act on the open entry.
+    ///   text it shows after that, and a closed in-place editor gets none: the menu asks its commands again
+    ///   after the commit (see Menu), so the items are enabled for that text. The fields' own edit menus
+    ///   and the keys act on the open entry.
     /// - **Keys.** The focused text widget handles Ctrl+C and the like (Cmd on Apple) itself, before any
     ///   command sees them, so giving the commands those shortcuts shows them in the menu and does nothing
     ///   twice. A key it leaves alone (Ctrl+Y in a TextField, Ctrl+X in a read-only one) reaches the
@@ -1035,6 +1036,8 @@ private:
     /// The requests Context::layoutWindows is running (it swaps them with afterLayout_, so both
     /// keep their capacity).
     std::vector<Widget*> afterLayoutDue_;
+    /// From w's afterLayout(): whether another widget's is still to run, in this round or the next.
+    bool afterLayoutWaits(const Widget& w) const;
     /// Widgets whose size changed in an arrange and whose `resized` has connections
     /// (Widget::sizeChanged), emitted by Context::layoutWindows' after-layout step. Purged like
     /// afterLayout_. resizedDue_ is the list being emitted (the two swap).

@@ -107,7 +107,8 @@ enum class ReturnAction : std::uint8_t {
 ///   the field, blur, hiding, disabling, removal, setText, setSelection and the edit commands hide
 ///   the handles, the caret handle and the bar at once, with no signal.
 /// - Focus by keyboard or gamepad (focus visible) selects all; a click does not. Focus that comes back
-///   from a menu, the menu bar or another popup keeps the selection.
+///   from a menu, the menu bar, another popup or a Dialog keeps the selection, when the field had the
+///   focus before that opened.
 ///
 /// Context menu: a right-click (a mouse or pen press of the secondary button) focuses the field and
 /// opens its edit menu: Undo, Redo, a separator, Cut, Copy, Paste, a separator and Select All, each
@@ -587,6 +588,7 @@ private:
     /// One of them, or Select All, for the edit menu, the touch bar and the public commands. User code
     /// runs; the field outlives the call. Whether it did anything.
     bool runCommand(EditAction action);
+    bool barActs_ = false;  ///< the touch edit bar runs the action: its handles stay
     /// Whether the keys would reach the field's edit commands.
     bool takesCommands() const;
     struct MenuState;  ///< the edit menu, and what waits for a popup, text_field.cpp

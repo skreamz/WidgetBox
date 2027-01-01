@@ -142,7 +142,15 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     // The ends follow the finger (dragEndTo keeps the moving end visible): nothing scrolls on
     // its own, so nothing is left to stop in handleDragEnded.
     void autoScrollToward(Vec2) override {}
-    void runAction(EditAction a) override { f.runCommand(a); }
+    bool canRun(EditAction a) const override { return f.canPerformEditAction(a); }
+    void runAction(EditAction a) override {
+        struct Acting {
+            bool& flag;
+            explicit Acting(bool& b) : flag(b) { flag = true; }
+            ~Acting() { flag = false; }  // an override need not call the base version
+        } acting(f.barActs_);  // the controller's dispatch scope keeps f alive
+        f.performEditAction(a);
+    }
     bool openMoreMenu(Vec2 windowPoint) override { return detail::ContextMenuHook::open(f, windowPoint); }
     // Asked again and again while the bar shows: it makes no menu. The edit menu counts when an item
     // would be enabled, or the app adds some, so an empty field with nothing to paste shows no bar.
@@ -1638,7 +1646,7 @@ bool TextField::canPerformEditAction(EditAction action) const {
 }
 
 bool TextField::performEditAction(EditAction action) {
-    hideTouchSelection();
+    if (!std::exchange(barActs_, false)) hideTouchSelection();
     return runCommand(action);
 }
 
@@ -1701,6 +1709,7 @@ void TextField::fillEditMenu(Widget& target) {
     if (!c || !menuState_ || !menuState_->menu.get()) return;
     Context::DispatchGuard guard(*c);
     Menu& m = *menuState_->menu.get();
+    abandonComposition();  // the menu is about to take the focus, which ends it: the items are for after
     m.clear();
     if (&target != this) return;  // opened by code for another widget
     detail::addEditItems(

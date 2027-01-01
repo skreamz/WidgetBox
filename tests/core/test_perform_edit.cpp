@@ -1,6 +1,7 @@
 // Window::performEdit and canPerformEdit: an app's Edit menu acting on the text with the caret.
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <functional>
 #include <iterator>
 #include <memory>
@@ -9,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/widgetbox.hpp"
 
@@ -284,6 +286,7 @@ TEST_CASE("perform edit: a NumberField and a DateField's text") {
     r.click(r.title("Edit"));
     CHECK(n.text() == "2");
     CHECK(r.can() == "Paste,Select All");
+    CHECK(r.enabled() == "Paste,Select All");
     r.click(Rig::item(r.edit, "Select All"));
     CHECK(n.selectedText() == "2");
     CHECK(r.win.performEdit(EditAction::Cut));
@@ -593,12 +596,599 @@ TEST_CASE("perform edit: a target that can't take the focus back") {
     TextField& f = r.field("hello", 1, 4);
     r.click(r.title("Edit"));
     REQUIRE(r.edit.isOpen());
+    SUBCASE("moved to another window") {
+        wb::Window& other = r.ctx.createWindow({.size{300, 200}});
+        f.moveTo(other.root());
+        CHECK(r.can(&other) == "");
+    }
     SUBCASE("disabled") { f.setEnabled(false); }
     SUBCASE("hidden") { f.setVisible(false, wb::Transition::Immediate); }
     SUBCASE("removed") { f.remove(wb::Transition::Immediate); }
     CHECK(r.can() == "");
     for (EditAction a : kActions) CHECK_FALSE(r.win.performEdit(a));
     CHECK(r.platform.sets == 0);
+}
+
+// --- What opening a menu changes ----------------------------------------------------------------
+
+namespace {
+
+// A widget with an entry that its lost focus commits `rounds` layouts later, as a view does that must
+// first catch up with its model. With the entry open it can undo; committed, it can copy.
+class Late : public wb::Column {
+public:
+    int rounds = 1;
+    bool open = true;
+    bool slow = false;  // still not committed when the menu asks for the first time
+    WB_TEST_NOINLINE bool focusable() const override { return true; }
+
+protected:
+    WB_TEST_NOINLINE void focusChanged(bool gained) override {
+        if (!gained) requestAfterLayout();
+    }
+    WB_TEST_NOINLINE void afterLayout() override {
+        if (--rounds > 0) requestAfterLayout();
+        else open = false;
+    }
+    WB_TEST_NOINLINE bool canPerformEditAction(EditAction a) const override {
+        return a == (open ? EditAction::Undo : EditAction::Copy);
+    }
+};
+
+// A menu that can be in the list of what runs after the layout before it opens.
+struct EarlyMenu : Menu {
+    using Menu::requestAfterLayout;
+};
+
+}  // namespace
+
+TEST_CASE("perform edit: an open menu shows what its own opening changed") {
+    Rig r;
+    r.platform.clipboard = "c";
+    wb::Widget* entry = nullptr;
+    std::string after = "Paste,Select All";
+    const auto number = [&] {
+        auto& n = r.put<wb::NumberField>();
+        n.focus();
+        r.key(Key::A, kCtrl);
+        r.type("1+1");
+        n.setSelection(0, 2);
+        entry = &n;
+    };
+    bool keyboard = false;
+    SUBCASE("a NumberField, by mouse") { number(); }
+    SUBCASE("a NumberField, by Alt+E") {
+        number();
+        keyboard = true;
+    }
+    SUBCASE("a ComboBox of fixed texts") {
+        auto& c = r.put<wb::ComboBox>();
+        c.setItems({"apple", "apricot"});
+        c.setCustomTextAllowed(false);
+        c.setText("apple");
+        c.focus();
+        r.key(Key::A, kCtrl);
+        r.type("zz");
+        c.setSelection(0, 1);
+        entry = &c;
+        keyboard = true;
+    }
+    SUBCASE("a DateField's text") {
+        auto& d = r.put<wb::DateField>();
+        d.setFormat("D/M/YYYY");
+        d.textField().focus();
+        r.type("07/03/2026");  // committed as 7/3/2026
+        d.textField().setSelection(0, 1);
+        entry = &d;
+    }
+    REQUIRE(entry);
+    const std::string open = r.can();
+    REQUIRE(open.starts_with("Undo,Cut,Copy"));
+    if (keyboard) r.key(Key::E, kAlt);
+    else r.click(r.title("Edit"));
+    REQUIRE(r.edit.isOpen());
+    CHECK(r.can() == after);
+    CHECK(r.enabled() == after);
+    // From the keyboard the first item that is enabled has the focus.
+    if (keyboard) CHECK(Rig::item(r.edit, "Paste").hasFocus());
+    else CHECK(r.edit.hasFocus());
+}
+
+TEST_CASE("perform edit: a row's editor that the menu closes takes its items with it") {
+    Rig r;
+    struct Model : wb::StringListModel {
+        using wb::StringListModel::StringListModel;
+        WB_TEST_NOINLINE bool canEdit(std::size_t, std::size_t) const override { return true; }
+    };
+    const auto model = std::make_shared<Model>(std::vector<std::string>{"alpha", "beta"});
+    wb::ListView& list = r.put<wb::ListView>();
+    list.layout().preferred = wb::Size{300, 120};
+    list.setEditable(true);
+    list.setModel(model);
+    r.update();
+    REQUIRE(list.beginEdit(0));
+    r.update();
+    r.type("x");
+    r.key(Key::A, kCtrl);
+    REQUIRE(r.can() == "Undo,Cut,Copy,Select All");
+    SUBCASE("by mouse") { r.click(r.title("Edit")); }
+    SUBCASE("by Alt+E") { r.key(Key::E, kAlt); }
+    REQUIRE(r.edit.isOpen());
+    CHECK_FALSE(list.editing());
+    CHECK(r.can() == "");
+    CHECK(r.enabled() == "");
+    CHECK(r.edit.hasFocus());  // no item to focus
+}
+
+TEST_CASE("perform edit: a menu opened over a composition") {
+    Rig r;
+    struct Field : TextField {
+        using TextField::TextField;
+        using TextField::showContextMenuAt;
+    };
+    r.platform.clipboard = "c";
+    Field& f = r.put<Field>("hello");
+    f.focus();
+    f.setSelection(1, 4);
+    r.ctx.queueEvent(r.win.id(), wb::TextEditingEvent{"ka", -1, -1});
+    r.update();
+    REQUIRE(r.can() == "");
+    SUBCASE("the app's") {
+        r.click(r.title("Edit"));
+        REQUIRE(r.edit.isOpen());
+        CHECK(r.can() == "Cut,Copy,Paste,Select All");
+        CHECK(r.enabled() == r.can());
+        r.click(Rig::item(r.edit, "Cut"));
+        CHECK(f.text() == "ho");
+    }
+    SUBCASE("the field's own, opened by code") {
+        REQUIRE(f.showContextMenuAt(f.mapToWindow(f.bounds().center())));
+        r.update();
+        std::string out;
+        for (const auto& c : r.win.overlay().children())
+            if (auto* m = dynamic_cast<Menu*>(c.get()); m && m->isOpen())
+                for (const wb::MenuItem* it : Rig::items(*m))
+                    if (it->enabled()) out += it->text() + ",";
+        CHECK(out == "Cut,Copy,Paste,Select All,");
+    }
+}
+
+TEST_CASE("perform edit: a menu waits for an entry whose commit takes more layouts") {
+    Rig r;
+    Late& w = r.put<Late>();
+    EarlyMenu& m = r.win.overlay().add<EarlyMenu>();
+    for (wb::Command* c : r.commands) m.addCommand(*c);
+    SUBCASE("one") { w.rounds = 1; }
+    SUBCASE("two") { w.rounds = 2; }
+    SUBCASE("three") {
+        w.rounds = 3;
+        w.slow = true;
+    }
+    bool early = false;
+    SUBCASE("one, the menu asking first") { early = true; }
+    SUBCASE("two, the menu asking first") {
+        w.rounds = 2;
+        w.slow = true;
+        early = true;
+    }
+    int asked = 0;
+    wb::Command& count = r.ctx.commands().add("count", "Count");
+    count.setUpdater([&](wb::Command&) { ++asked; });
+    m.addCommand(count);
+    if (early) m.onAboutToOpen([&](wb::Widget&, Vec2) { m.requestAfterLayout(); });
+    w.focus();
+    r.update();
+    REQUIRE(r.can() == "Undo");
+    m.showBelow(r.bar, true);
+    REQUIRE(Rig::item(m, "Undo").hasFocus());
+    r.update();
+    CHECK_FALSE(w.open);
+    CHECK_FALSE(Rig::item(m, "Undo").enabled());
+    CHECK(Rig::item(m, "Copy").enabled());
+    CHECK(Rig::item(m, "Copy").hasFocus());
+    CHECK(asked == (w.slow ? 3 : 2));  // as it opens and after the commit, once more for a slow one
+}
+
+TEST_CASE("perform edit: a context menu and a submenu ask again too") {
+    Rig r;
+    Late& w = r.put<Late>();
+    wb::Label& label = r.put<wb::Label>("elsewhere");
+    Menu& root = r.win.overlay().add<Menu>();
+    Menu& sub = root.addSubmenu("&Edit");
+    for (wb::Command* c : r.commands) {
+        root.addCommand(*c);
+        sub.addCommand(*c);
+    }
+    label.setContextMenu(&root);
+    w.focus();
+    r.update();
+    SUBCASE("a right-click") {
+        r.click(label, 2);
+        REQUIRE(root.isOpen());
+        CHECK_FALSE(Rig::item(root, "Undo").enabled());
+        CHECK(Rig::item(root, "Copy").enabled());
+    }
+    SUBCASE("a submenu opened before the next layout") {
+        root.showBelow(label, true);
+        r.ctx.queueEvent(r.win.id(), wb::KeyEvent{Key::Right, true});
+        r.ctx.update(0);
+        REQUIRE(sub.isOpen());
+        CHECK_FALSE(Rig::item(sub, "Undo").enabled());
+        CHECK(Rig::item(sub, "Copy").hasFocus());
+        CHECK_FALSE(Rig::item(root, "Undo").enabled());
+        CHECK(Rig::item(root, "Edit").enabled());
+    }
+}
+
+TEST_CASE("perform edit: a field's own menu leaves its entry open") {
+    Rig r;
+    auto& n = r.put<wb::NumberField>();
+    n.focus();
+    r.key(Key::A, kCtrl);
+    r.type("1+1");
+    n.setSelection(0, 2);
+    r.key(Key::Menu);
+    REQUIRE(!n.hasFocus());
+    CHECK(n.text() == "1+1");
+    for (const auto& c : r.win.overlay().children())
+        if (auto* m = dynamic_cast<Menu*>(c.get()); m && m->isOpen()) {
+            CHECK(Rig::item(*m, "Undo").enabled());
+            CHECK(Rig::item(*m, "Undo").hasFocus());
+            CHECK(Rig::item(*m, "Cut").enabled());
+        }
+    r.key(Key::Enter);
+    CHECK(n.text() == "0");
+}
+
+TEST_CASE("perform edit: the focus of a menu whose items change as it opens") {
+    Rig r;
+    Late& w = r.put<Late>();
+    Menu& m = r.win.overlay().add<Menu>();
+    // Enabled before the commit, after it, or both.
+    const auto add = [&](const char* text, bool before, bool then) -> wb::MenuItem& {
+        wb::Command& c = r.ctx.commands().add(text, text);
+        c.setUpdater([&w, before, then](wb::Command& x) { x.setEnabled(w.open ? before : then); });
+        return m.addCommand(c);
+    };
+    const auto open = [&] {
+        w.focus();
+        r.update();
+        m.showBelow(r.bar, true);
+    };
+    std::vector<wb::Widget*> seen;
+    SUBCASE("the focused item goes off, and the next too") {
+        add("a", true, false);
+        add("b", true, false);
+        wb::MenuItem& c = add("c", true, true);
+        open();
+        r.win.focusChanged.connect([&](wb::Widget*, wb::Widget* to) { seen.push_back(to); });
+        r.update();
+        CHECK(c.hasFocus());
+        CHECK(std::ranges::count(seen, &c) == 1);
+        CHECK(seen == std::vector<wb::Widget*>{nullptr, &m, &c});  // never b
+    }
+    SUBCASE("the user moved on") {
+        add("a", true, false);
+        add("b", true, true);
+        wb::MenuItem& c = add("c", true, true);
+        open();
+        c.focus();
+        r.update();
+        CHECK(c.hasFocus());
+    }
+    SUBCASE("the user moved on, to an item that goes off") {
+        add("a", true, true);
+        wb::MenuItem& b = add("b", true, false);
+        open();
+        b.focus();
+        r.update();
+        CHECK_FALSE(b.enabled());
+        CHECK(m.hasFocus());  // as for any item that is disabled: the arrows go on
+    }
+    SUBCASE("an item above the focused one comes on") {
+        add("a", false, true);
+        wb::MenuItem& b = add("b", true, true);
+        open();
+        REQUIRE(b.hasFocus());
+        r.update();
+        CHECK(b.hasFocus());
+    }
+    SUBCASE("none was enabled") {
+        add("a", false, false);
+        wb::MenuItem& b = add("b", false, true);
+        open();
+        REQUIRE(m.hasFocus());
+        r.update();
+        CHECK(b.hasFocus());
+    }
+    SUBCASE("none is left") {
+        add("a", true, false);
+        open();
+        r.update();
+        CHECK(m.hasFocus());
+    }
+    SUBCASE("opened by the mouse") {
+        add("a", true, false);
+        add("b", true, true);
+        w.focus();
+        r.update();
+        m.showBelow(r.bar);
+        r.update();
+        CHECK(m.hasFocus());
+    }
+    CHECK(m.isOpen());
+}
+
+TEST_CASE("perform edit: an item asks its command again before it runs") {
+    Rig r;
+    bool allowed = true;
+    int runs = 0;
+    wb::Command& c = r.ctx.commands().add("late", "&Late");
+    c.setUpdater([&](wb::Command& x) { x.setEnabled(allowed); });
+    c.onTriggered([&] { ++runs; });
+    r.file.addCommand(c);
+    r.click(r.title("File"));
+    REQUIRE(r.file.isOpen());
+    SUBCASE("still allowed") {
+        r.click(Rig::item(r.file, "Late"));
+        CHECK(runs == 1);
+    }
+    SUBCASE("no longer") {
+        allowed = false;
+        r.click(Rig::item(r.file, "Late"));
+        CHECK(runs == 0);
+    }
+    SUBCASE("removed by its updater") {
+        c.setUpdater([&](wb::Command& x) { r.ctx.commands().remove(x.id()); });
+        r.click(Rig::item(r.file, "Late"));
+        CHECK(runs <= 1);
+    }
+    CHECK_FALSE(r.file.isOpen());
+}
+
+TEST_CASE("perform edit: a letter typed right after Alt+E acts on the entry as it is") {
+    Rig r;
+    auto& n = r.put<wb::NumberField>();
+    n.focus();
+    r.key(Key::A, kCtrl);
+    r.type("1+1");
+    // Both in one update: the menu has not been drawn, and the entry is not committed.
+    r.ctx.queueEvent(r.win.id(), wb::KeyEvent{Key::E, true, false, kAlt});
+    r.ctx.queueEvent(r.win.id(), wb::KeyEvent{Key::U, true});
+    r.update();
+    CHECK(r.results == std::vector<bool>{true});
+    CHECK(n.text() == "0");
+    CHECK(n.hasFocus());
+}
+
+TEST_CASE("perform edit: a menu asks twice as it opens and then never") {
+    Rig r;
+    int asked = 0, opening = 0;
+    wb::Command& c = r.ctx.commands().add("count", "Count");
+    c.setUpdater([&](wb::Command&) { ++asked; });
+    r.file.addCommand(c);
+    r.file.onAboutToOpen([&](wb::Widget&, Vec2) { ++opening; });
+    r.field("hello", 1, 4);
+    r.click(r.title("File"));
+    CHECK(asked == 2);
+    CHECK(opening == 1);
+    for (int i = 0; i < 20; ++i) r.ctx.update(0.1);
+    CHECK(asked == 2);
+    r.key(Key::Escape);
+    for (int i = 0; i < 5; ++i) r.ctx.update(0.1);
+    CHECK(asked == 2);
+    // Closed before the layout: nothing is asked.
+    r.file.showBelow(r.bar);
+    r.file.close();
+    r.update();
+    CHECK(asked == 3);
+}
+
+TEST_CASE("perform edit: an updater that closes or destroys the menu when it is asked again") {
+    Rig r;
+    Menu* m = &r.win.overlay().add<Menu>();
+    int asked = 0;
+    bool gone = false;
+    std::function<void()> second;
+    wb::Command& a = r.ctx.commands().add("first", "First");
+    a.setUpdater([&](wb::Command& x) {
+        if (++asked != 2) return;
+        second();
+        x.setEnabled(false);  // the item with the focus
+    });
+    wb::Command& b = r.ctx.commands().add("second", "Second");
+    TextField& f = r.field("hello", 1, 4);
+    m->addCommand(a);
+    m->addCommand(b);
+    m->destroyed.connect([&] { gone = true; });
+    SUBCASE("closes") { second = [&] { m->close(); }; }
+    SUBCASE("removes") { second = [&] { m->remove(wb::Transition::Immediate); }; }
+    SUBCASE("clears") { second = [&] { m->clear(); }; }
+    SUBCASE("removes the command") { second = [&] { r.ctx.commands().remove("second"); }; }
+    SUBCASE("destroys the window") {
+        wb::Window& other = r.ctx.createWindow({.size{300, 200}});
+        m = &other.overlay().add<Menu>();
+        m->addCommand(a);
+        m->destroyed.connect([&] { gone = true; });
+        second = [&] { r.ctx.destroyWindow(other); };
+        m->showBelow(other.root().add<wb::Label>("x"), true);
+        r.update();
+        CHECK(asked == 2);
+        CHECK(gone);
+        return;
+    }
+    m->showBelow(r.bar, true);
+    r.update();
+    CHECK(asked == 2);
+    if (gone) CHECK(!r.win.focusedWidget());  // removing an open menu returns no focus
+    else if (!m->isOpen()) CHECK(f.hasFocus());
+    else CHECK(m->hasFocus());
+    r.update();
+    CHECK(asked == 2);
+}
+
+TEST_CASE("perform edit: accessibility hears of the items that changed") {
+    Rig r;
+    wb::test::RecordingAccessBridge bridge;
+    r.ctx.setAccessibilityBridge(&bridge);
+    r.ctx.setScreenReaderActive(true);
+    Late& w = r.put<Late>();
+    w.rounds = 3;  // committed in the second update
+    w.focus();
+    r.update();
+    r.edit.showBelow(r.bar);
+    r.ctx.update(0);
+    const wb::AccessNodeId undo{Rig::item(r.edit, "Undo").serial(), 0}, copy{Rig::item(r.edit, "Copy").serial(), 0};
+    const auto states = [&] {
+        wb::AccessTree* tree = r.ctx.accessibilityTree();
+        REQUIRE(tree);
+        std::string out;
+        for (const wb::AccessNodeId id : {undo, copy}) {
+            const wb::AccessNode* node = tree->node(id);
+            REQUIRE(node);
+            out += node->info.states.disabled ? "off " : "on ";
+        }
+        return out;
+    };
+    CHECK(states() == "on off ");
+    bridge.clear();
+    r.update();
+    CHECK(states() == "off on ");
+    CHECK(bridge.count(wb::AccessEvent::Kind::NodeChanged, undo) == 1);
+    CHECK(bridge.count(wb::AccessEvent::Kind::NodeChanged, copy) == 1);
+    r.key(Key::Escape);
+    r.ctx.setAccessibilityBridge(nullptr);
+}
+
+// --- What keeps the selection -------------------------------------------------------------------
+
+TEST_CASE("perform edit: a popup gives the selection back only to a field that had the focus") {
+    Rig r;
+    wb::DateField& d = r.put<wb::DateField>();
+    d.setDate(wb::Date{2026, 5, 4});
+    TextField& f = d.textField();
+    const auto button = [&]() -> wb::Widget& {
+        for (const auto& c : d.children())
+            if (c.get() != &f) return *c;
+        throw std::runtime_error("no button");
+    };
+    r.update();
+    std::string want = f.text();
+    SUBCASE("opened from its button") { r.click(button()); }
+    SUBCASE("opened in the field") {
+        f.focus();
+        f.setSelection(0, 2);
+        want = f.text().substr(0, 2);
+        r.key(Key::Down, kAlt);
+    }
+    REQUIRE(d.isOpen());
+    REQUIRE(!f.hasFocus());
+    r.key(Key::Right);
+    r.key(Key::Escape);
+    REQUIRE(!d.isOpen());
+    REQUIRE(f.hasFocus());
+    CHECK(f.selectedText() == want);
+}
+
+TEST_CASE("perform edit: a dialog gives the field it took the focus from its selection back") {
+    for (const bool menu : {true, false})
+        for (const Key closes : {Key::Enter, Key::Escape})
+            for (const bool second : {false, true}) {
+                CAPTURE(menu);
+                CAPTURE(closes == Key::Enter);
+                CAPTURE(second);
+                Rig r;
+                wb::Dialog& d = r.win.overlay().add<wb::Dialog>("Title");
+                wb::Button& ok = d.addButton("OK", wb::Dialog::Accepted, true);
+                TextField& f = r.field("hello", 1, 4);
+                TextField& other = r.put<TextField>("other");
+                if (menu) {
+                    wb::Command& c = r.ctx.commands().add("ask", "&Ask");
+                    c.onTriggered([&d] { d.open(); });
+                    r.file.addCommand(c);
+                    r.key(Key::F, kAlt);
+                    r.key(Key::A);
+                } else {
+                    d.open();
+                    r.update();
+                }
+                REQUIRE(d.isOpen());
+                REQUIRE(ok.hasFocus());
+                if (second) {  // another dialog over it
+                    wb::Dialog& above = r.win.overlay().add<wb::Dialog>("Above");
+                    above.addButton("OK", wb::Dialog::Accepted, true);
+                    above.open();
+                    r.update();
+                    r.key(closes);
+                    REQUIRE(!above.isOpen());
+                    REQUIRE(ok.hasFocus());
+                }
+                r.key(closes);
+                REQUIRE(!d.isOpen());
+                REQUIRE(f.hasFocus());
+                CHECK(f.selectedText() == "ell");
+                r.key(Key::Tab);
+                CHECK(other.selectedText() == "other");  // Tab still selects all
+            }
+}
+
+TEST_CASE("perform edit: a field in a dialog keeps its selection when one above closes") {
+    Rig r;
+    wb::Dialog& d = r.win.overlay().add<wb::Dialog>("Title");
+    TextField& in = d.add<TextField>("inside");
+    d.open();
+    r.key(Key::Tab);  // the focus is visible: a field that is focused selects all
+    in.focus();
+    in.setSelection(0, 2);
+    wb::Dialog& above = r.win.overlay().add<wb::Dialog>("Above");
+    above.open();
+    r.update();
+    r.key(Key::Escape);
+    REQUIRE(in.hasFocus());
+    CHECK(in.selectedText() == "in");
+}
+
+// --- A subclass that overrides ------------------------------------------------------------------
+
+TEST_CASE("perform edit: the items of a field's own menu ask again") {
+    Rig r;
+    struct Mine : TextField {
+        using TextField::TextField;
+        bool allowed = true;
+        int done = 0;
+        WB_TEST_NOINLINE bool canPerformEditAction(EditAction a) const override {
+            return allowed && TextField::canPerformEditAction(a);
+        }
+        WB_TEST_NOINLINE bool performEditAction(EditAction a) override {
+            ++done;
+            return TextField::performEditAction(a);
+        }
+    };
+    struct MyText : TextEdit {
+        using TextEdit::TextEdit;
+        bool allowed = true;
+        int done = 0;
+        WB_TEST_NOINLINE bool canPerformEditAction(EditAction a) const override {
+            return allowed && TextEdit::canPerformEditAction(a);
+        }
+        WB_TEST_NOINLINE bool performEditAction(EditAction a) override {
+            ++done;
+            return TextEdit::performEditAction(a);
+        }
+    };
+    const auto run = [&](auto& w, bool allowed) {
+        w.focus();
+        r.key(Key::A, kCtrl);
+        r.key(Key::Menu);
+        w.allowed = allowed;
+        r.key(Key::C);
+        CHECK(w.done == (allowed ? 1 : 0));
+        CHECK(r.platform.sets == (allowed ? 1 : 0));
+    };
+    SUBCASE("a TextField") { run(r.put<Mine>("hello"), false); }
+    SUBCASE("a TextField, allowed") { run(r.put<Mine>("hello"), true); }
+    SUBCASE("a TextEdit") { run(r.put<MyText>("hello"), false); }
+    SUBCASE("a TextEdit, allowed") { run(r.put<MyText>("hello"), true); }
 }
 
 // --- Modals and windows -------------------------------------------------------------------------

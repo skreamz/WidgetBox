@@ -1525,8 +1525,8 @@ protected:
     /// field, Undo does nothing, rather than undoing something else around it. The window takes a widget
     /// for a text widget when acceptsTextInput() is true or role() is Role::TextField or Role::TextEdit, so
     /// give a read-only text widget one of these roles. A subclass of TextField or TextEdit that overrides
-    /// these calls the base version for what it doesn't do itself. Its edit menu's items follow them, its
-    /// keys don't.
+    /// these calls the base version for what it doesn't do itself. Its edit menu's items and its touch edit
+    /// bar follow them, its keys don't.
     ///@{
     virtual bool performEditAction(EditAction /*a*/) { return false; }
     virtual bool canPerformEditAction(EditAction /*a*/) const { return false; }

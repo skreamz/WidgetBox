@@ -868,6 +868,12 @@ void Widget::requestAfterLayout() {
     if (std::find(list.begin(), list.end(), this) == list.end()) list.push_back(this);
 }
 
+bool Window::afterLayoutWaits(const Widget& w) const {
+    const auto at = std::find(afterLayoutDue_.begin(), afterLayoutDue_.end(), &w);
+    if (at != afterLayoutDue_.end() && at + 1 != afterLayoutDue_.end()) return true;
+    return std::ranges::any_of(afterLayout_, [&](const Widget* x) { return x != &w; });
+}
+
 void Widget::sizeChanged() {
     if (resized.size() == 0) {
         resizedSize_ = {bounds_.w, bounds_.h};

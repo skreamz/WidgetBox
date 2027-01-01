@@ -16,8 +16,10 @@ namespace wb::detail {
 void addEditItems(Menu& m, bool editable, const std::function<bool(EditAction)>& can,
                   const std::function<void(EditAction)>& run) {
     const auto add = [&](StringId label, Key k, EditAction a, bool shift = false) {
-        OwnMenuItem::add(m, label, [run, a] { run(a); }, Shortcut{.key = k, .primary = true, .shift = shift})
-            .setEnabled(can(a));
+        const auto act = [run, can, a] {
+            if (can(a)) run(a);  // asked again: the answer may be another than when the menu opened
+        };
+        OwnMenuItem::add(m, label, act, Shortcut{.key = k, .primary = true, .shift = shift}).setEnabled(can(a));
     };
     if (editable) {
         add(StringId::EditMenuUndo, Key::Z, EditAction::Undo);

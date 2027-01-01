@@ -259,6 +259,7 @@ void TextEdit::Impl::menuAction(F&& f) {
 
 bool TextEdit::Impl::runCommand(EditAction action) {
     bool did = false;
+    const bool bar = std::exchange(barActs, false);
     menuAction([&] {  // each runs as input
         switch (action) {
         case EditAction::Undo: did = undoRedo(false); break;
@@ -271,7 +272,8 @@ bool TextEdit::Impl::runCommand(EditAction action) {
         case EditAction::Paste: did = paste(); break;
         case EditAction::SelectAll:
             did = self.canPerformEditAction(action);
-            self.selectAll();
+            if (bar) setOne({{0, 0}, doc->endPosition()});
+            else self.selectAll();
             break;
         }
     });

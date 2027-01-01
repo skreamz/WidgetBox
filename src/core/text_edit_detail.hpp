@@ -1625,12 +1625,14 @@ struct TextEdit::Impl {
         bool password() const override { return false; }
         bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override;
         void autoScrollToward(Vec2 windowPoint) override;
+        bool canRun(EditAction a) const override { return d.self.canPerformEditAction(a); }
         void runAction(EditAction a) override;
         bool openMoreMenu(Vec2 windowPoint) override;
         bool moreApplies() override;
         void handleDragEnded() override;
     };
     TouchHost touchHost{*this};
+    bool barActs = false;  // the edit bar runs the action: its handles stay
     // The finger a touch hold gave the editor (touchHeld) until its Up or Cancel: through
     // `dragging` (dragUnit 1 from the held word) its drag extends the selection by words, or it
     // moves the caret (holdCaret: a Lollipop hold on the caret). holdMoved: it has left the

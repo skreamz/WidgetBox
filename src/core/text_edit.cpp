@@ -2868,14 +2868,12 @@ void TextEdit::Impl::TouchHost::handleDragEnded() {
 }
 
 void TextEdit::Impl::TouchHost::runAction(EditAction a) {
-    if (a != EditAction::SelectAll) {
-        d.runCommand(a);
-        return;
-    }
-    Context* c = d.self.context();
-    if (!c) return;
-    Context::DispatchGuard guard(*c);  // document handlers may remove this TextEdit
-    d.runEvent(true, [this] { d.setOne({{0, 0}, d.doc->endPosition()}); });  // the handles stay
+    struct Acting {
+        bool& flag;
+        explicit Acting(bool& b) : flag(b) { flag = true; }
+        ~Acting() { flag = false; }  // an override need not call the base version
+    } acting(d.barActs);  // the controller's dispatch scope keeps d alive
+    d.self.performEditAction(a);
 }
 
 void TextEdit::Impl::holdDragAt(Vec2 local) {

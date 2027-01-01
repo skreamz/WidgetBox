@@ -296,10 +296,10 @@ void Dialog::returnFocus(Window& win, bool focusInside) {
     if (!focusInside) return;
     Widget* m = win.modal();
     if (!m) {
-        if (target) target->focus();  // refused when it can no longer take focus
+        if (target) win.returnFocusTo(*target);  // refused when it can no longer take focus
         return;
     }
-    if (target && detail::within(target, *m)) target->focus();
+    if (target && detail::within(target, *m)) win.returnFocusTo(*target);
     // Not there (no target inside it, or refused): the modal's first Tab stop, else the modal.
     const Widget* now = win.focusedWidget();
     if (win.modal() == m && !(now && Window::themeChainReaches(*now, *m)))

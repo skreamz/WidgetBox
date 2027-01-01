@@ -219,6 +219,7 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::Overlay;
     /// @endcond
+    friend class Menu;     // focusAtOpen_
     friend class Window;   // the purge in onSubtreeUnavailable closes it
     friend class TabBar;   // movePoint, for their overflow menus
     friend class Toolbar;
@@ -243,6 +244,7 @@ private:
     bool dismissible_ = true;
     bool matchAnchorWidth_ = false;
     bool open_ = false;
+    std::uint64_t focusAtOpen_ = 0;  ///< serial() of the widget that had the focus when it opened; 0: none
     std::uint64_t openGeneration_ = 0;  ///< counts open() calls (close() detects a nested re-open)
     ScopedConnection anchorGone_;  ///< anchor_->destroyed: close and forget the anchor
     std::optional<Vec2> point_;    ///< set by openAt(), cleared by open() and openNear()
