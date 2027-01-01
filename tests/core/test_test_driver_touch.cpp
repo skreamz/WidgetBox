@@ -434,6 +434,24 @@ TEST_CASE("test driver swipes") {
         CHECK(errorOf([&] { f.ui.swipe(*f.buttons[0], *f.buttons[50]); }) ==
               "b50 does not show at the same time as b0, so no finger can go from one to the other");
     }
+    SUBCASE("from a disabled widget, where a ScrollArea around it scrolls") {
+        Scrolled f;
+        for (wb::Button* b : f.buttons) b->setEnabled(false);
+        f.ui.swipe(*f.buttons[4], *f.buttons[1], 3);
+        CHECK(f.area.scrollOffset().y == doctest::Approx(f.buttons[4]->bounds().y - f.buttons[1]->bounds().y));
+        f.area.setScrollOffset({0, 0});
+        f.ctx.update(0);
+        f.ui.swipe(f.area, Vec2{100, 20}, 3);  // its middle is a disabled button
+        CHECK(f.area.scrollOffset().y == doctest::Approx(80));
+        CHECK(f.clicks == 0);
+        CHECK(errorOf([&] { f.ui.tap(*f.buttons[4]); }) == "b4 is disabled");
+        CHECK(errorOf([&] { f.ui.longPress(*f.buttons[4]); }) == "b4 is disabled");
+        CHECK(errorOf([&] { f.ui.pinch(*f.buttons[4], 2); }) == "b4 is disabled");
+        f.area.setAccessibleName("List");
+        f.area.setEnabled(false);
+        CHECK(errorOf([&] { f.ui.swipe(*f.buttons[4], Vec2{100, 20}); }) ==
+              "b4 is disabled, because List around it is disabled");
+    }
     SUBCASE("in every direction, at a zoom") {
         Fixture f(1.25f);
         auto& pad = f.add<wb::Panel>({10, 10, 200, 200});
@@ -657,6 +675,8 @@ TEST_CASE("test driver touch says what is wrong") {
         f.ctx.update(0);
         off.arrange({120, 120, 60, 60});
         CHECK(errorOf([&] { f.ui.tap(card); }) == "a press on Card lands on Off in it, which is disabled");
+        CHECK(errorOf([&] { f.ui.swipe(card, Vec2{200, 200}); }) ==
+              "a press on Card lands on Off in it, which is disabled");
     }
     SUBCASE("a point outside the window") {
         auto& r = f.add<Recorder>({0, 0, 400, 300});

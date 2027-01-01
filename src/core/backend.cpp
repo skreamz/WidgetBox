@@ -394,7 +394,10 @@ void Context::suspend() {
         // as it may create or close a window).
         DispatchGuard guard(*this);
         for (std::size_t i = 0; i < windowPtrs_.size(); ++i) {
-            if (Window* w = windowPtrs_[i]) w->disarmTouchHolds();  // their timers go (no user code)
+            if (Window* w = windowPtrs_[i]) {
+                w->disarmTouchHolds();  // their timers go (no user code)
+                w->dropTouchScrolls();
+            }
             if (Window* w = windowPtrs_[i]; w && w->gestureArena_) w->gestureArena_->cancelAll();
         }
     }

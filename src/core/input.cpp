@@ -18,6 +18,7 @@
 #include "gesture_arena.hpp"
 #include "hold_hook.hpp"
 #include "press_hook.hpp"
+#include "scroll_motion_hook.hpp"
 #include "toast_detail.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/native_dialog.hpp"
@@ -25,6 +26,7 @@
 #include "widgetbox/drag_drop.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/scroll_area.hpp"
 
 namespace wb {
 
@@ -394,6 +396,7 @@ void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner, std::
     }
     w.dropCapturesIn(*w.rootPtr_);
     w.dropCapturesIn(*w.overlayPtr_);
+    w.dropTouchScrolls();
     w.rehoverOnRelease_.reset();  // the release of a press from before hovers nothing
     w.setHover(nullptr, {});
     w.ctx_->requestRedraw();
@@ -425,7 +428,10 @@ void Window::routeEvent(const Event& e, WindowId padWindow) {
             ScrollEvent scaled = ev;
             scaled.pos = ev.pos * toLayout;
             hideHoverTooltip();
-            if (Widget* t = enabledOrNull(hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */)) dispatch(t, scaled);
+            if (Widget* t = hitTest(scaled.pos, PointerType::Mouse)  /* a wheel */) {
+                if (t->enabled()) dispatch(t, scaled);
+                else scrollAround(*t, scaled);
+            }
         } else if constexpr (std::is_same_v<T, OsDropEvent>) {
             // Files or text dragged in from the OS: the drag session's, never a widget's.
             OsDropEvent scaled = ev;
@@ -864,6 +870,7 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
     dropCapturesIn(w, silent);
+    if (!byDisable) dropTouchScrollsIn(w, silent);
     // A popup leaves the stack when it is hidden or destroyed, not when it is disabled, so a
     // disabled open popup can still be dismissed.
     auto gone = [&](const Widget* p) {
@@ -1001,6 +1008,87 @@ bool Window::showContextMenu(Widget& target, Menu& m, std::optional<Vec2> point,
     if (point) m.showAt(target, *point, fromKeyboard);
     else m.showBelow(target, fromKeyboard);
     return true;
+}
+
+// ---- scrolling from a disabled widget ------------------------------------------------------------
+
+namespace {
+
+// f(area) for each enabled ScrollArea around w, innermost first, until f returns true.
+template <class F>
+void forAreasAround(const Widget& w, F&& f) {
+    const Window* const win = w.window();
+    for (Widget* x = w.parent(); x && x->window() == win; x = x->parent())
+        if (auto* area = dynamic_cast<ScrollArea*>(x); area && area->enabled() && f(*area)) return;
+}
+
+}  // namespace
+
+void Window::armTouchScroll(const PointerEvent& e, Widget& target) {
+    bool any = false;
+    forAreasAround(target, [&](ScrollArea& area) {
+        detail::ScrollMotionHook::trackTouch(area, e);
+        any = true;
+        return false;
+    });
+    if (any) touchScrolls_.push_back({{e.type, e.pointerId}, &target, e.button});
+}
+
+bool Window::startTouchScroll(const PointerEvent& e) {
+    const PointerKey key{e.type, e.pointerId};
+    const auto it = std::find_if(touchScrolls_.begin(), touchScrolls_.end(),
+                                 [&](const TouchScroll& t) { return t.pointer == key; });
+    if (it == touchScrolls_.end()) return false;
+    ScrollArea* area = nullptr;
+    forAreasAround(*it->target, [&](ScrollArea& a) {
+        if (!detail::ScrollMotionHook::panWouldStart(a, e)) return false;
+        area = &a;
+        return true;
+    });
+    if (!area) return false;
+    // From here the finger is the area's, as after any pan's start: no click, and an area that is
+    // hidden, disabled or left outside a modal loses it.
+    captures_.push_back({key, area, buttonBit(it->button), false});
+    touchScrolls_.erase(it);
+    detail::handleInFrame(*area, e);  // not past it: nothing else around the widget hears the Move
+    // A subclass kept the Move for itself: nothing scrolls, and the rest of the finger is ignored.
+    if (!detail::ScrollMotionHook::panningWith(*area, e.type, e.pointerId)) dropCapture(*area, key);
+    return true;
+}
+
+void Window::endTouchScroll(PointerKey k) {
+    const auto it = std::find_if(touchScrolls_.begin(), touchScrolls_.end(),
+                                 [&](const TouchScroll& t) { return t.pointer == k; });
+    if (it == touchScrolls_.end()) return;
+    Widget* const target = it->target;
+    touchScrolls_.erase(it);
+    detail::GestureArena::forgetInScrollAreas(*target, k.type, k.id);
+}
+
+void Window::dropTouchScrollsIn(const Widget& w, bool silent) {
+    std::erase_if(touchScrolls_, [&](const TouchScroll& t) {
+        if (!within(t.target, w)) return false;
+        if (!silent) detail::GestureArena::forgetInScrollAreas(*t.target, t.pointer.type, t.pointer.id);
+        return true;
+    });
+}
+
+void Window::dropTouchScrollsOutsideModal() {
+    std::erase_if(touchScrolls_, [&](const TouchScroll& t) {
+        if (inModalRegion(*t.target, true)) return false;
+        detail::GestureArena::forgetInScrollAreas(*t.target, t.pointer.type, t.pointer.id);
+        return true;
+    });
+}
+
+void Window::dropTouchScrolls() {
+    for (const TouchScroll& t : touchScrolls_)
+        detail::GestureArena::forgetInScrollAreas(*t.target, t.pointer.type, t.pointer.id);
+    touchScrolls_.clear();
+}
+
+void Window::scrollAround(const Widget& disabled, const ScrollEvent& e) {
+    forAreasAround(disabled, [&](ScrollArea& area) { return detail::handleInFrame(area, e); });
 }
 
 // ---- the touch hold (Layer 4b D2) ---------------------------------------------------------------
@@ -1379,6 +1467,7 @@ void Window::routePointer(const PointerEvent& in) {
     switch (e.action) {
     case PointerAction::Down: {
         if (rehoverOnRelease_ == key) rehoverOnRelease_.reset();
+        endTouchScroll(key);  // a stale one: its Up never came
         hoverTipHeldAt_.reset();
         hideHoverTooltip();
         setFocusVisible(false);  // pointer interaction hides the focus ring
@@ -1426,7 +1515,11 @@ void Window::routePointer(const PointerEvent& in) {
         Widget* const hit = hitTest(e.pos, e.type);
         Widget* target = enabledOrNull(hit);
         if ((target || !touch) && mayHover(key)) hoverHit(hit, key);
-        if (!target) return;
+        if (!target) {
+            // On a disabled widget nothing is pressed, but a finger's drag still scrolls.
+            if (touch && hit) armTouchScroll(e, *hit);
+            return;
+        }
         // A press in a floating dock frame raises it, also when a child consumes the Down (P24).
         detail::raiseDockFrameOf(*target);
         captures_.push_back({key, target, bit, e.button == 0});
@@ -1487,6 +1580,7 @@ void Window::routePointer(const PointerEvent& in) {
             dispatch(c, e);
             return;
         }
+        if (startTouchScroll(e)) return;
         Widget* const hit = hitTest(e.pos, e.type);
         Widget* target = enabledOrNull(hit);
         if (!touch && mayHover(key)) {
@@ -1519,6 +1613,7 @@ void Window::routePointer(const PointerEvent& in) {
     case PointerAction::Up:
     case PointerAction::Cancel: {
         ctx_->dragPressEnded(*this, e);
+        endTouchScroll(key);
         if (cap == captures_.end()) {
             if (e.action == PointerAction::Cancel) return;
             Widget* const hit = hitTest(e.pos, e.type);

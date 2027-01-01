@@ -96,7 +96,7 @@ CHECK_FALSE(ui.exists("Really delete?"));
 
 If `find` cannot find a control because it has no name, a screen reader user cannot tell what it is either. [Give it a name](accessibility.md#naming-your-widgets).
 
-Before it acts on a widget, a call scrolls it into view and waits, for 2 seconds at most, until it stops moving. It throws when the widget is hidden, disabled or covered, because a user could not use it either. `hover` and `wheel` accept a disabled widget. A row found by its name is not scrolled to: some of it must show.
+Before it acts on a widget, a call scrolls it into view and waits, for 2 seconds at most, until it stops moving. It throws when the widget is hidden, disabled or covered, because a user could not use it either. `hover` and `wheel` accept a disabled widget, and so does `swipe` in a `ScrollArea`, which scrolls from there too. A row found by its name is not scrolled to: some of it must show.
 
 ## 3. Mouse and keyboard
 

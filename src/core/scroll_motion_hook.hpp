@@ -39,6 +39,12 @@ struct ScrollMotionHook {
     static bool moving(const ScrollArea& area);
     // Whether area's touch pan is driven by this pointer.
     static bool panningWith(const ScrollArea& area, PointerType type, std::uint64_t id);
+    // A finger that came down on a disabled widget inside area (Window::armTouchScroll), e in window
+    // units: area tracks it as it does a touch Down that bubbles there, and no override of its
+    // handleEvent sees the Down. No user code.
+    static void trackTouch(ScrollArea& area, const PointerEvent& e);
+    // Whether this Move of a tracked finger starts area's pan. No user code.
+    static bool panWouldStart(const ScrollArea& area, const PointerEvent& e);
     // Tells every observer (ScrollArea::noteMotion, ScrollArea::afterLayout).
     static void notify(Context& c, ScrollArea& area, bool moving);
     static void notifyScrolled(Context& c, ScrollArea& area);

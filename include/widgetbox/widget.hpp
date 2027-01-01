@@ -471,6 +471,11 @@ public:
     /// Whether an exit animation (remove() or setVisible(false)) is playing.
     bool exiting() const;
     /// enabled() is effective: false if any ancestor is disabled.
+    /// A disabled widget takes no input, and neither do the widgets around and under it where it
+    /// lies: a press, a tap or a hold there does nothing. Only scrolling goes on: a touch drag that
+    /// starts on it, and the wheel over it, scroll the nearest enabled ScrollArea around it that can
+    /// scroll that way, as from an enabled widget. A mouse or pen over it shows its tooltip
+    /// (setTooltip).
     ///@{
     void setEnabled(bool e);
     bool enabled() const;

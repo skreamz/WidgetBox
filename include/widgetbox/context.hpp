@@ -920,6 +920,21 @@ private:
     /// until its next Down; the widget gets captureDropped unless silent). Runs no user code.
     /// (onSubtreeUnavailable, and Widget::setInputExcluded(true).)
     void dropCapturesIn(Widget& w, bool silent = false);
+    /// The Down: every enabled ScrollArea around target tracks the finger, as one whose Down
+    /// bubbled there, and a scroll animation stops. No user code.
+    void armTouchScroll(const PointerEvent& e, Widget& target);
+    /// A Move of a finger in the list: whether a ScrollArea took it (its pan started). User code.
+    bool startTouchScroll(const PointerEvent& e);
+    /// The finger's Up, Cancel or new Down: the ScrollAreas forget it. No user code.
+    void endTouchScroll(PointerKey k);
+    /// Forgets the fingers that came down in w's subtree (not when it is only disabled), or outside
+    /// the modal region, or all. `silent`: as onSubtreeUnavailable's. No user code.
+    void dropTouchScrollsIn(const Widget& w, bool silent = false);
+    void dropTouchScrollsOutsideModal();
+    void dropTouchScrolls();
+    /// The wheel over a disabled widget: the enabled ScrollAreas around it, innermost first, until
+    /// one scrolls.
+    void scrollAround(const Widget& disabled, const ScrollEvent& e);
 
     // Focus and navigation (focus.cpp).
     void routeKeyboard(const Event& e);
@@ -1177,6 +1192,15 @@ private:
     /// programmatic tooltip anchored inside stays, and so does a mouse or pen's hover tooltip.
     bool unavailableByDisable_ = false;
     std::vector<PointerCapture> captures_;
+    /// A touch that came down on a disabled widget in an enabled ScrollArea: nothing holds it, and
+    /// only its drag counts, which scrolls. The ScrollAreas around `target` track it; the one that
+    /// starts to pan takes its capture, and the press leaves the list. The list keeps its capacity.
+    struct TouchScroll {
+        PointerKey pointer;
+        Widget* target;  ///< the disabled widget
+        int button;
+    };
+    std::vector<TouchScroll> touchScrolls_;
     /// A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live
     /// capture was dropped (onSubtreeUnavailable, pushModal): the release that ends its dropped
     /// capture re-hovers, so the hover and the cursor follow where it ended.

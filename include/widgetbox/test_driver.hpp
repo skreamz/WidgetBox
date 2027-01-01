@@ -194,8 +194,8 @@ public:
     /// release. A drag that throws is cancelled, so no button stays down.
     void drag(const TestTarget& from, const TestTarget& to, TestDrag how = {});
     /// Moves the mouse there and turns the wheel, as ScrollEvent::delta: +y scrolls the content up.
-    /// The widget may be disabled: the wheel then does nothing, as for a user. mods are held for the
-    /// move and the turn (ScrollEvent::mods), with those of a press that is held.
+    /// The widget may be disabled: the wheel then only scrolls a ScrollArea around it, as for a user.
+    /// mods are held for the move and the turn (ScrollEvent::mods), with those of a press that is held.
     void wheel(const TestTarget& at, Vec2 notches, Modifiers mods = {});
 
     /// Taps with a finger: a touch down and up at once. The mouse stays where it is. As every touch call
@@ -210,10 +210,12 @@ public:
     /// menu.
     void longPress(const TestTarget& at);
     /// Moves a finger from `from` to `to` in `seconds`, at one speed, and lifts it. Both are scrolled
-    /// into view first and must show at the same time. `to` only says where the finger goes: it may be
-    /// disabled or covered. The finger does not rest before it is lifted, so what it scrolls goes on
-    /// scrolling after a quick swipe (ScrollArea::kFlingMinSpeed): wait for the end of that, or take
-    /// more seconds. A swipe that throws is cancelled, so no finger stays down.
+    /// into view first and must show at the same time. `from`, or what lies at its centre, may be disabled
+    /// where an enabled ScrollArea around it can take the finger: nothing else then hears of the swipe.
+    /// `to` only says where the finger goes: it may be disabled or covered. The finger does not rest
+    /// before it is lifted, so what it scrolls goes on scrolling after a quick swipe
+    /// (ScrollArea::kFlingMinSpeed): wait for the end of that, or take more seconds. A swipe that throws
+    /// is cancelled, so no finger stays down.
     void swipe(const TestTarget& from, const TestTarget& to, double seconds = 0.2);
     /// Puts two fingers down, one on each side of the target's centre, and moves them until they are
     /// `scale` times as far apart: above 1 zooms in, below 1 out. They start 50 units from the centre,
@@ -285,7 +287,7 @@ private:
     Vec2 shownPoint(const TestTarget& at, Aim how, PointerType type) const;
     static bool reaches(const TestTarget& at, const Widget& w, const Widget* hit);
     Widget* checkReached(const TestTarget& at, Vec2 p, PointerType type, Widget* dragged = nullptr) const;
-    void checkPress(const TestTarget& at, Vec2 p, PointerType type) const;
+    void checkPress(const TestTarget& at, Vec2 p, PointerType type, bool swipe = false) const;
     std::pair<Vec2, Vec2> ends(const TestTarget& from, const TestTarget& to, PointerType type);
     void checkNotHeld() const;
     void frame(double seconds);

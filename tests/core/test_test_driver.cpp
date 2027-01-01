@@ -765,6 +765,12 @@ TEST_CASE("test driver wheel and hover") {
             CHECK(f.area.scrollOffset().y == doctest::Approx(0));
         }
     }
+    SUBCASE("a notch over a disabled widget scrolls the area around it") {
+        Scrolled f(40, 1.f);
+        f.buttons[0]->setEnabled(false);
+        f.ui.wheel(*f.buttons[0], {0, -1});
+        CHECK(f.area.scrollOffset().y == doctest::Approx(wb::ScrollArea::kWheelStep));
+    }
     SUBCASE("a tooltip shows") {
         Fixture f;
         int clicks = 0;

@@ -72,6 +72,8 @@ Each window has one arena, created at the first Down that reaches a recogniser. 
    - A `WorldScreen`'s window has its own arena; its injected pointers are ordinary events.
 8. **Stopping.** A platform Cancel, a Down for a pointer id that is still tracked, and `Context::suspend()` notify Cancelled to a begun recogniser and fail the others. A widget hidden, disabled, moved to another window, removed or left outside a new modal stops its recognisers silently, and a pointer they had won is ignored until its Up. When that widget is a finger's hit target, the recognisers tracking the finger on its ancestors stop too. `suspend()` also forgets every pointer, won ones included (a platform may never deliver their Up), so nothing stays tracked across a background trip.
 
+**From a disabled widget.** A disabled widget takes no press, and neither does anything around or under it: a tap there clicks nothing, a hold opens no menu, and no recogniser, drag source or `handleEvent` on its ancestors hears of the finger. Only scrolling goes on. A touch drag that starts there scrolls the nearest enabled `ScrollArea` around it that can scroll that way (so also a `ListView`, `TreeView`, `TableView`, `GridView` or `TextEdit`), just as one from an enabled widget does, with its fling, its overscroll and its pull to refresh. A recogniser between the two does not compete for it: a card with a `PanRecognizer` does not pan from its disabled button, and the list around the card scrolls. The wheel over a disabled widget scrolls the same areas. A disabled `ScrollArea` does not scroll; the enabled one around it does.
+
 ## 3. Waiting: `requireToFail`
 
 ```cpp

@@ -363,6 +363,7 @@ void Window::pushModal(Widget& w) {
     // Recognisers and touch holds left outside the modal region stop silently (no user code).
     if (gestureArena_) gestureArena_->dropOutsideModal();
     disarmTouchHoldsOutsideModal();
+    dropTouchScrollsOutsideModal();
     if (std::any_of(dropped.begin(), dropped.end(),
                     [](const auto& d) { return d.second.type != PointerType::Touch; }))
         applyCursor();  // the dropped capturer's cursor gives way to the hover's

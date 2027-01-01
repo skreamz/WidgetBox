@@ -185,3 +185,26 @@ TEST_CASE("an idle window with recognisers allocates nothing and schedules nothi
     CHECK(after - before == 0);
     CHECK_FALSE(rig.ctx.timeUntilNextTimer().has_value());
 }
+
+TEST_CASE("a tap and a drag on a disabled widget allocate nothing in steady state") {
+    Rig rig;
+    rig.panel->setEnabled(false);
+    for (const bool warm : {false, true}) {
+        rig.sa->setScrollOffset({0, 0});  // it lays out again, which is not counted
+        rig.frame();
+        const std::size_t before = wb::test::allocations();
+        rig.tap({50, 50});
+        rig.frames(5);
+        rig.touch(PointerAction::Down, {50, 150});
+        rig.touch(PointerAction::Down, {150, 150}, 2);
+        for (int i = 1; i <= 10; ++i) rig.touch(PointerAction::Move, {50, 150 - 10.f * static_cast<float>(i)});
+        const float scrolled = rig.sa->scrollOffset().y;
+        rig.touch(PointerAction::Up, {50, 50});
+        rig.touch(PointerAction::Up, {150, 150}, 2);
+        rig.frames(300);  // the fling to its rest
+        const std::size_t after = wb::test::allocations();
+        CHECK(scrolled == doctest::Approx(100));
+        if (warm) CHECK(after - before == 0);
+    }
+    CHECK(rig.taps == 0);
+}

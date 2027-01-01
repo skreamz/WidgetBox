@@ -33,6 +33,7 @@ using detail::within;
 // What the call does with its target.
 enum class TestDriver::Aim : std::uint8_t {
     Act,   // a press or a touch: enabled, scrolled into view, nothing on top of it
+    Swipe,  // a swipe's start: as Act, perhaps disabled where a ScrollArea around it scrolls
     Look,  // a hover or the wheel: as Act, perhaps disabled
     Drop,  // a drag's end before the press: scrolled into view, perhaps disabled
     Held,  // a move with a button down: as it is, some of it showing
@@ -88,6 +89,13 @@ void checkEnabled(const Widget& w, const std::string& name, bool part) {
     while (off->parent() && !off->parent()->enabled()) off = off->parent();
     if (off == &w && !part) throw TestDriverError(name + " is disabled");
     throw TestDriverError(name + " is disabled, because " + nameOf(*off) + " around it is disabled");
+}
+
+// Whether a finger that comes down on w, which is disabled, may still scroll something around it.
+bool scrollsAround(const Widget& w) {
+    for (const Widget* x = w.parent(); x; x = x->parent())
+        if (x->enabled() && dynamic_cast<const ScrollArea*>(x)) return true;
+    return false;
 }
 
 // Whether a ScrollArea from w up is scrolling by itself.
@@ -557,6 +565,8 @@ Vec2 TestDriver::shownPoint(const TestTarget& at, Aim how, PointerType type) con
 
 // Makes the target ready for `how` and gives the point to use, in layout units.
 Vec2 TestDriver::aim(const TestTarget& at, Aim how, PointerType type) {
+    const bool swipe = how == Aim::Swipe;
+    if (swipe) how = Aim::Act;
     const Window& win = window();
     if (at.kind_ == TestTarget::Kind::Point) {
         if (!std::isfinite(at.point_.x) || !std::isfinite(at.point_.y))
@@ -574,7 +584,7 @@ Vec2 TestDriver::aim(const TestTarget& at, Aim how, PointerType type) {
         const Widget& w = widgetOf(at);
         const std::string name = at.nameIn(w);
         checkShown(w, name, part);
-        if (how == Aim::Act) checkEnabled(w, name, part);
+        if (how == Aim::Act && !(swipe && scrollsAround(w))) checkEnabled(w, name, part);
         if (!at.boxIn(w).empty()) return;
         throw TestDriverError(name + (part ? " is out of view: " + howToShow(w) : " has no size"));
     };
@@ -631,11 +641,11 @@ Widget* TestDriver::checkReached(const TestTarget& at, Vec2 p, PointerType type,
 }
 
 // Throws unless a press at p, where the pointer is or comes down now, acts on the target.
-void TestDriver::checkPress(const TestTarget& at, Vec2 p, PointerType type) const {
+void TestDriver::checkPress(const TestTarget& at, Vec2 p, PointerType type, bool swipe) const {
     checkReached(at, p, type);
-    // A press on a disabled widget goes to nobody, not to the one around it.
+    // A press on a disabled widget goes to nobody, not to the one around it; a swipe may scroll.
     if (at.kind_ != TestTarget::Kind::Point)
-        if (const Widget* hit = window().widgetAt(p, type); hit && !hit->enabled())
+        if (const Widget* hit = window().widgetAt(p, type); hit && !hit->enabled() && !(swipe && scrollsAround(*hit)))
             throw TestDriverError("a press on " + at.nameIn(widgetOf(at)) + " lands on " + nameOf(*hit) +
                                   " in it, which is disabled");
 }
@@ -757,7 +767,7 @@ void TestDriver::release() {
 std::pair<Vec2, Vec2> TestDriver::ends(const TestTarget& from, const TestTarget& to, PointerType type) {
     const bool touch = type == PointerType::Touch;
     aim(to, Aim::Drop, type);
-    aim(from, Aim::Act, type);
+    aim(from, touch ? Aim::Swipe : Aim::Act, type);
     // Showing `from` may have scrolled `to` away.
     if (to.kind_ != TestTarget::Kind::Point) {
         settle(to);
@@ -895,7 +905,7 @@ void TestDriver::touchFrom(const TestTarget& at, Vec2 p, std::optional<Vec2> to,
         if (!Part(*this, at, PointerType::Touch).takes(p, true))
             throw TestDriverError("a press on " + at.name_ + " would miss it: it changes each time it is looked at");
     }
-    checkPress(at, p, PointerType::Touch);
+    checkPress(at, p, PointerType::Touch, to.has_value());
     const bool tap = !to || !passesSlop(p, *to);
     orLift([&] {
         finger(PointerAction::Down, 0, p);

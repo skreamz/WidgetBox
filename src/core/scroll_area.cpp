@@ -317,6 +317,23 @@ bool detail::ScrollMotionHook::panningWith(const ScrollArea& a, PointerType type
     return a.panning_ && !a.panDropped_ && a.panType_ == type && a.panId_ == id;
 }
 
+void detail::ScrollMotionHook::trackTouch(ScrollArea& a, const PointerEvent& e) {
+    const std::optional<Vec2> local = a.mapFromWindow(e.pos);
+    if (!local) return;
+    PointerEvent here = e;
+    here.pos = *local;
+    a.handlePointer(here);
+    a.noteMotion();
+}
+
+bool detail::ScrollMotionHook::panWouldStart(const ScrollArea& a, const PointerEvent& e) {
+    const std::optional<Vec2> local = a.mapFromWindow(e.pos);
+    if (!local) return false;
+    PointerEvent here = e;
+    here.pos = *local;
+    return a.panWouldStart(here);
+}
+
 Overscroll ScrollArea::overscrollStyle() const {
     if (context() && context()->reducedMotion()) return Overscroll::Off;
     Overscroll s = style().overscroll;
