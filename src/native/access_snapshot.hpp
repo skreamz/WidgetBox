@@ -188,10 +188,6 @@ struct SnapshotOptions {
     // (buildSnapshot's leaveOutDialogTitles): NVDA says a dialog's name and then the texts in it, so
     // it would say the title twice.
     bool leaveOutDialogTitles = false;
-    // Windows and Linux: a reader speaks a new name of the focused node on the event for the name
-    // (UIA's Name property, AT-SPI's accessible-name), so a Context::announce of that very text in the
-    // same flush is dropped. Apple's and Android's readers say nothing for it: there it is kept.
-    bool dropNameAnnouncements = false;
 };
 
 // The platform-neutral snapshot AccessOut: at each flush it rebuilds the snapshot of every window
@@ -202,8 +198,7 @@ struct SnapshotOptions {
 // node's content change, so queuing it too would speak it twice. Context::announce's
 // Announcements (node {}) are always queued. With opts.leaveOutDialogTitles, a title that is left out
 // has no NodeChanged, and a dialog whose title came or went with a name gets a TreeChanged, first in
-// the flush (the tree sends none: its children are the same). With opts.dropNameAnnouncements, a
-// Context::announce of the focused node's name is not queued in the flush in which that name is new.
+// the flush (the tree sends none: its children are the same).
 //
 // Android (android.cpp, makeAndroidSnapshotOut) sets the notify hook (host thread) to hand
 // takeEvents() to Java (WidgetBoxNative.a11yEvents), and its JNI natives read snapshot(window)

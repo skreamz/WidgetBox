@@ -637,6 +637,16 @@ TEST_CASE("UIA: events go to the raise calls while clients listen") {
     for (const auto& c : EventLog::calls)
         if (c.kind == EventLog::Call::Notification) CHECK(c.text == L"Done");
 
+    // Also where it is the focused node's new name.
+    ok.focus();
+    r.frame();
+    EventLog::calls.clear();
+    ok.setText("Sent");
+    r.ctx.announce("Sent");
+    r.frame();
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Notification, -1) == 1);
+
     // Nothing is raised while no client listens.
     EventLog::calls.clear();
     EventLog::listening = false;
@@ -707,7 +717,7 @@ TEST_CASE("UIA: a live node that appears is announced once") {
     CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
 }
 
-TEST_CASE("UIA: a rebinding button's capture raises one thing to speak at each end") {
+TEST_CASE("UIA: a rebinding button's capture raises one notification at each end") {
     for (const bool named : {false, true}) {
         INFO("named ", named);
         Rig r;
@@ -735,8 +745,9 @@ TEST_CASE("UIA: a rebinding button's capture raises one thing to speak at each e
         CHECK(said()->text == L"Press a key or button\u2026");
         press(Key::S);
         REQUIRE_FALSE(b.capturing());
+        REQUIRE(EventLog::count(EventLog::Call::Notification, -1) == 1);
+        CHECK(said()->text == L"S");
         // The new name of an unnamed one is an event of its own.
-        CHECK(EventLog::count(EventLog::Call::Notification, -1) == (named ? 1 : 0));
         CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == (named ? 0 : 1));
         press(Key::Enter);
         press(Key::Escape);

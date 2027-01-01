@@ -653,6 +653,11 @@ TEST_CASE("the iOS flush rebuilds on tree and screen changes only") {
         CHECK(p.announcements == std::vector<std::size_t>{2});  // an empty text is not spoken
     }
     {
+        // Beside a change of the focused node, whose new name the text may be.
+        const std::vector<AccessEvent> events = {ev(K::NodeChanged, w1, nid(3)), ev(K::Announcement, w1, {}, "New")};
+        CHECK(nd::iosFlushPlan(events).announcements == std::vector<std::size_t>{1});
+    }
+    {
         const std::vector<AccessEvent> events = {ev(K::ScreenChanged, w2, nid(1)), ev(K::TreeChanged, w2, nid(1))};
         const nd::IosFlushPlan p = nd::iosFlushPlan(events);
         CHECK(p.rebuild == std::vector<WindowId>{w2});

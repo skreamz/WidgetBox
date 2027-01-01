@@ -39,10 +39,10 @@ public:
     // Starts a capture, unless one runs or the button is in no window: `prompt`, the button's child,
     // hides until it ends, and the button's text comes back. Then `done` runs. With ignoresPads a pad's
     // input is swallowed without ending it, but for Back.
-    // A screen reader hears the start and the end once each, as an announcement: no platform tells it
-    // of a new description, and only some of a new name. So the name doesn't change meanwhile. At the
-    // end, where `done` may give the button a new name, the bridges that tell of that leave out the
-    // announcement of the same text (SnapshotOptions::dropNameAnnouncements).
+    // The start and the end are announced once each, for only an announcement is sent on every platform:
+    // none tells a screen reader of a new description, and only some of a new name. The name doesn't
+    // change meanwhile. At the end `done` may give a button that the app didn't name a new one, which a
+    // reader may then say beside the announcement.
     void start(ButtonPrompt& prompt, std::function<void(const CapturedInput&)> done, bool ignoresPads = false);
 
     // The button's hooks of the same names, after its base's.

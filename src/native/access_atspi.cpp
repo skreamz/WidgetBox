@@ -1,4 +1,4 @@
-// The Linux AT-SPI bridge (Layer 4f): a SnapshotAccessOut ({dropNameAnnouncements}) that
+// The Linux AT-SPI bridge (Layer 4f): a SnapshotAccessOut ({dropLiveAnnouncements = false}) that
 // serves AT-SPI's objects for its snapshots on the accessibility bus, over the runtime-loaded libdbus
 // (dbus_loader.hpp). Linux only (not Android).
 //
@@ -220,7 +220,7 @@ std::map<const Shared*, AtspiAccessOut*>& registry() {
 class AtspiAccessOut final : public SnapshotAccessOut {
 public:
     explicit AtspiAccessOut(std::shared_ptr<Shared> shared)
-        : SnapshotAccessOut(SnapshotOptions{.dropNameAnnouncements = true}), shared_(std::move(shared)) {
+        : SnapshotAccessOut(SnapshotOptions{.dropLiveAnnouncements = false}), shared_(std::move(shared)) {
         start();
         // Registered last, once nothing above can throw (the test hooks find the out through it).
         std::lock_guard lock(registryMutex());

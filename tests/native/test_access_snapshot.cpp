@@ -459,52 +459,39 @@ TEST_CASE("snapshot out keeps live announcements unless told to drop them") {
     }
 }
 
-// Windows and Linux: a new name of the focused node has an event of its own, which the reader speaks.
-TEST_CASE("snapshot out drops an announcement of the focused node's new name where told to") {
-    using Kind = AccessEvent::Kind;
-    for (const bool drop : {false, true}) {
-        Rig r({.dropNameAnnouncements = drop});
-        auto& a = at(r.canvas.add<Button>("Old"), 0, 0);
-        auto& b = at(r.canvas.add<Button>("Other"), 0, 40);
+// The options of Android, Windows and Linux.
+const nd::SnapshotOptions kPlatformOptions[] = {{.dropLiveAnnouncements = true}, {.leaveOutDialogTitles = true}, {}};
+
+// Whether a reader speaks the name's own event is not known, so the announcement is always there.
+TEST_CASE("snapshot out keeps an announcement that is the focused node's new name") {
+    for (const nd::SnapshotOptions& opts : kPlatformOptions) {
+        Rig r(opts);
+        auto& b = at(r.canvas.add<Button>("Old"), 0, 0);
         r.out->setNotify([] {});
         r.activate();
-        a.focus();
+        b.focus();
         r.frame();
         (void)r.out->takeEvents();
-        const auto said = [&] {
-            r.frame();
-            std::vector<std::string> out;
-            for (const auto& e : r.out->takeEvents())
-                if (e.kind == Kind::Announcement) out.push_back(e.text);
-            return out;
-        };
-        using Said = std::vector<std::string>;
-        a.setText("New");
+        b.setText("New");
         r.ctx.announce("New");
-        CHECK(said() == (drop ? Said{} : Said{"New"}));
-        // No new name, another text, or not the focused node's: nothing else says it.
-        r.ctx.announce("New");
-        CHECK(said() == Said{"New"});
-        a.setText("Newer");
-        r.ctx.announce("Saved");
-        CHECK(said() == Said{"Saved"});
-        b.setText("Else");
-        r.ctx.announce("Else");
-        CHECK(said() == Said{"Else"});
-        // The focus moves to it in the same frame: its name is read for the focus, not as a change.
-        b.setText("There");
-        b.focus();
-        r.ctx.announce("There");
-        CHECK(said() == Said{"There"});
+        r.frame();
+        int renamed = 0;
+        std::vector<std::string> said;
+        for (const auto& e : r.out->takeEvents()) {
+            if (e.kind == AccessEvent::Kind::NodeChanged) ++renamed;
+            if (e.kind == AccessEvent::Kind::Announcement) said.push_back(e.text);
+        }
+        CHECK(renamed == 1);
+        CHECK(said == std::vector<std::string>{"New"});
     }
 }
 
-TEST_CASE("a rebinding button is heard once as a capture starts and ends") {
+TEST_CASE("a rebinding button is announced once as a capture starts and ends") {
     using Kind = AccessEvent::Kind;
-    for (const bool namesSpoken : {false, true})
+    for (const nd::SnapshotOptions& opts : kPlatformOptions)
         for (const bool named : {false, true}) {
-            INFO("names spoken ", namesSpoken, ", named ", named);
-            Rig r({.dropNameAnnouncements = namesSpoken});
+            INFO("named ", named);
+            Rig r(opts);
             auto& b = r.canvas.add<KeyBindingButton>(InputBinding{Key::W});
             if (named) b.setAccessibleName("Forward");
             const auto c = b.captured.connect([&](const std::optional<InputBinding>& got) {
@@ -515,36 +502,26 @@ TEST_CASE("a rebinding button is heard once as a capture starts and ends") {
             b.focus();
             r.frame();
             (void)r.out->takeEvents();
-            std::string name = nodeOf(*r.snap(), idOf(b)).info.name;
-            // What a reader says: each announcement, and the focused node's new name where the
-            // platform has an event for it that is spoken.
-            const auto heard = [&] {
-                r.frame();
-                std::vector<std::string> out;
-                for (const auto& e : r.out->takeEvents()) {
-                    if (e.kind == Kind::Announcement) out.push_back(e.text);
-                    const std::string& now = nodeOf(*r.snap(), idOf(b)).info.name;
-                    if (e.kind != Kind::NodeChanged || now == name) continue;
-                    name = now;
-                    if (namesSpoken) out.push_back(now);
-                }
-                return out;
-            };
-            using Heard = std::vector<std::string>;
-            const auto press = [&](Key k) {
+            const auto name = [&] { return nodeOf(*r.snap(), idOf(b)).info.name; };
+            const std::string before = name();
+            const auto said = [&](Key k) {
                 r.ctx.queueEvent(r.win.id(), KeyEvent{k, true, false, {}, k});
                 r.ctx.queueEvent(r.win.id(), KeyEvent{k, false, false, {}, k});
+                r.frame();
+                std::vector<std::string> out;
+                for (const auto& e : r.out->takeEvents())
+                    if (e.kind == Kind::Announcement) out.push_back(e.text);
+                return out;
             };
-            press(Key::Enter);
-            CHECK(heard() == Heard{"Press a key or button\u2026"});
+            using Said = std::vector<std::string>;
+            CHECK(said(Key::Enter) == Said{"Press a key or button\u2026"});
             REQUIRE(b.capturing());
-            press(Key::S);
-            CHECK(heard() == Heard{"S"});
+            CHECK(name() == before);
+            CHECK(said(Key::S) == Said{"S"});
             REQUIRE_FALSE(b.capturing());
-            press(Key::Enter);
-            (void)heard();
-            press(Key::Escape);
-            CHECK(heard() == Heard{"S"});
+            CHECK(name() == (named ? "Forward" : "S"));
+            (void)said(Key::Enter);
+            CHECK(said(Key::Escape) == Said{"S"});
         }
 }
 

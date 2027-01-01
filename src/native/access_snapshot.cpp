@@ -234,7 +234,6 @@ int androidFocus(const AccessSnapshot& snap) {
 
 void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std::span<const AccessEvent> events) {
     std::vector<std::pair<WindowId, AccessNodeId>> retitled;  // dialogs whose title came or went with a name
-    std::vector<std::string> renamed;  // the focused nodes' names, where new and dropNameAnnouncements
     bool rebuild = false;
     for (const AccessEvent& e : events) rebuild = rebuild || e.kind != AccessEvent::Kind::Announcement;
     if (rebuild) {
@@ -246,16 +245,8 @@ void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std:
                 if (win->id() == w) scale *= win->dpiScale();
             built.emplace_back(w, buildSnapshot(tree, w, scale, ids_[w], ctx.sharedStrings(),
                                                 opts_.leaveOutDialogTitles));
-            const bool compare = opts_.leaveOutDialogTitles || opts_.dropNameAnnouncements;
-            const std::shared_ptr<const AccessSnapshot> old = compare ? snapshot(w) : nullptr;
+            const std::shared_ptr<const AccessSnapshot> old = opts_.leaveOutDialogTitles ? snapshot(w) : nullptr;
             if (!old) continue;
-            // A node that the focus came to now is read for that, as it is.
-            const AccessSnapshot& now = *built.back().second;
-            if (opts_.dropNameAnnouncements && now.focus == old->focus)
-                if (const AccessSnapshotNode *n = now.find(now.focus), *was = old->find(old->focus);
-                    n && was && n->node == was->node && n->info.name != was->info.name)
-                    renamed.push_back(n->info.name);
-            if (!opts_.leaveOutDialogTitles) continue;
             for (const AccessSnapshotNode& n : built.back().second->nodes) {
                 const AccessSnapshotNode* was = old->find(n.id);
                 if (!was || was->node != n.node || was->titleLeftOut == n.titleLeftOut) continue;
@@ -308,9 +299,6 @@ void SnapshotAccessOut::accessibilityEvents(Context& ctx, AccessTree& tree, std:
             // (TalkBack: its liveRegion and the content change), is dropped, never spoken twice.
             // Context::announce's (node {}) are kept.
             if (opts_.dropLiveAnnouncements && e.kind == AccessEvent::Kind::Announcement && e.node != AccessNodeId{})
-                continue;
-            if (e.kind == AccessEvent::Kind::Announcement && e.node == AccessNodeId{} &&
-                std::find(renamed.begin(), renamed.end(), e.text) != renamed.end())
                 continue;
             events_.push_back({e.kind, e.window, virtualId(e.window, e.node), std::string(e.text), e.live});
             queued = true;

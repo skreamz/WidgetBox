@@ -46,8 +46,8 @@ std::shared_ptr<AccessOut> makeAndroidAccessOut(std::shared_ptr<Shared> shared);
 // reader.
 std::shared_ptr<AccessOut> makeIosAccessOut(std::shared_ptr<Shared> shared);
 
-// Windows: the UI Automation side (access_win32.cpp): a SnapshotAccessOut ({leaveOutDialogTitles,
-// dropNameAnnouncements}) whose providers answer WM_GETOBJECT on each attached HWND (subclassed),
+// Windows: the UI Automation side (access_win32.cpp): a SnapshotAccessOut
+// ({leaveOutDialogTitles = true}) whose providers answer WM_GETOBJECT on each attached HWND (subclassed),
 // read its snapshots on any thread, post actions and the reader state to `shared`, and whose notify
 // hook raises the UIA events at each flush while clients listen.
 std::shared_ptr<AccessOut> makeWin32AccessOut(std::shared_ptr<Shared> shared);
@@ -59,7 +59,7 @@ std::shared_ptr<AccessOut> makeWin32AccessOut(std::shared_ptr<Shared> shared);
 std::shared_ptr<AccessOut> makeMacAccessOut(std::shared_ptr<Shared> shared);
 
 // Linux (not Android): the AT-SPI side (access_atspi.cpp): a SnapshotAccessOut
-// ({dropNameAnnouncements}) with one thread per Platform that serves the AT-SPI objects of its
+// ({dropLiveAnnouncements = false}) with one thread per Platform that serves the AT-SPI objects of its
 // snapshots on the accessibility bus over the runtime-loaded libdbus (dbus_loader.hpp), posts actions and the
 // reader state to `shared`, and emits the flush's events as AT-SPI signals. Without libdbus or any
 // bus address there is no thread and no reader.

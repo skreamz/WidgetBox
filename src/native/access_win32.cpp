@@ -10,8 +10,7 @@
 //   - Events are raised from the host thread at flush time (the notify hook), only while UIA
 //     clients listen, through uiaEventApiForTesting (the UiaRaise* calls; tests replace them).
 //     A live node's Announcement (a new live node, or its name or value changing) is
-//     LiveRegionChanged on the node; Context::announce's is a notification, unless it is the focused
-//     node's new name (SnapshotOptions::dropNameAnnouncements). A NodeChanged raises
+//     LiveRegionChanged on the node; Context::announce's is a notification. A NodeChanged raises
 //     only the properties that changed since the last flush's snapshot (Name, the value,
 //     ControlType, HeadingLevel, ToggleState, ExpandCollapseState, SelectionItem.IsSelected). A new
 //     table of texts raises LocalizedControlType for the nodes that have one of ours
@@ -1133,8 +1132,7 @@ LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
 class Win32AccessOut final : public SnapshotAccessOut {
 public:
     explicit Win32AccessOut(std::shared_ptr<Shared> shared)
-        : SnapshotAccessOut(SnapshotOptions{.leaveOutDialogTitles = true, .dropNameAnnouncements = true},
-                            [this] { raiseEvents(); }),
+        : SnapshotAccessOut(SnapshotOptions{.leaveOutDialogTitles = true}, [this] { raiseEvents(); }),
           shared_(std::move(shared)) {}
     ~Win32AccessOut() override {
         while (!windows_.empty()) release(windows_.begin()->first);

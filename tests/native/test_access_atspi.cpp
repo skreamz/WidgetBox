@@ -879,9 +879,17 @@ TEST_CASE("AT-SPI: focus and announcements are signals") {
     REQUIRE(said);
     CHECK(said->text == "Saved");
     CHECK(said->detail1 == 1);  // polite
+
+    // Also where it is the focused node's new name.
+    second.setText("Sent");
+    rig.ctx.announce("Sent");
+    const std::optional<AtspiEvent> sent =
+        waitSignal(rig, c, [](const AtspiEvent& s) { return s.member == "Announcement"; });
+    REQUIRE(sent);
+    CHECK(sent->text == "Sent");
 }
 
-TEST_CASE("AT-SPI: a rebinding button's capture sends one signal to speak at each end") {
+TEST_CASE("AT-SPI: a rebinding button's capture sends one announcement at each end") {
     if (!haveBus()) return;
     AtspiBusGuard guard(dbus::sessionAddress());
     for (const bool named : {false, true}) {
@@ -902,7 +910,7 @@ TEST_CASE("AT-SPI: a rebinding button's capture sends one signal to speak at eac
         c.dest = rig.busName();
         REQUIRE_FALSE(c.dest.empty());
         REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
-        // What is spoken of a key press: the announcements and new names, up to one of the test's own.
+        // What a key press sends: the announcements and new names, up to an announcement of the test's own.
         const auto said = [&](Key k) {
             rig.ctx.queueEvent(rig.win.id(), KeyEvent{k, true, false, {}, k});
             rig.ctx.queueEvent(rig.win.id(), KeyEvent{k, false, false, {}, k});
@@ -920,7 +928,7 @@ TEST_CASE("AT-SPI: a rebinding button's capture sends one signal to speak at eac
         using Said = std::vector<std::string>;
         CHECK(said(Key::Enter) == Said{"Press a key or button\u2026"});
         REQUIRE(b.capturing());
-        CHECK(said(Key::S) == Said{named ? "S" : "name S"});
+        CHECK(said(Key::S) == (named ? Said{"S"} : Said{"name S", "S"}));
         REQUIRE_FALSE(b.capturing());
         (void)said(Key::Enter);
         CHECK(said(Key::Escape) == Said{"S"});
