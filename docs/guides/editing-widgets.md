@@ -7,7 +7,7 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
 - `ColorPicker` and `ColorButton` (`<widgetbox/color_picker.hpp>`), with `ColorF` (`<widgetbox/color.hpp>`).
 - Form additions:
   - `TextField::setPassword`;
-  - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
+  - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, an edit menu, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
   - `Slider::setOrientation`;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
@@ -498,6 +498,52 @@ id.setReadOnly(true);
 - **ComboBox:** the list never opens: not from the arrow, Down, Alt+Down, F4, the accessibility Expand or `open()`. A list already open when the field became read-only chooses nothing. An entry typed before is reverted at its commit, with no `committed`. `setText` and `setCurrentIndex` still apply.
 
 The widget gets `WidgetState::ReadOnly`, the `:readonly` state in theme files. The built-in themes fill a read-only `TextField`, `NumberField` or `ComboBox` with the surface colour ([theming guide](theming.md), section 2). Enter on a read-only field still emits `submitted`, since it edits nothing.
+
+### The edit menu and its commands
+
+A right-click in a `TextField` opens an edit menu: Undo, Redo, Cut, Copy, Paste and Select All, each enabled when it would do something. `NumberField`, `ComboBox`, a `DateField`'s text and the library's own fields have it too.
+
+- The click focuses the field and puts the caret there, or keeps the selection when it is inside it. The Menu key and Shift+F10 open the menu at the caret. A touch hold selects text instead; More on the touch edit bar opens the menu.
+- A read-only field's menu has only Copy and Select All. A password can't be cut or copied.
+- The field counts as still being edited while its menu is open, so a `NumberField` or a `ComboBox` commits nothing until the focus goes elsewhere.
+- `contextMenuOpening` is emitted each time the menu opens, after it was filled, so the app can add items, or clear it.
+- `setEditMenu(false)` turns the menu off. A right-click then opens the menu of a widget around the field, if one has any. A menu that you set on the field itself with `setContextMenu` opens in place of the edit menu.
+
+`undo()`, `redo()`, `cut()`, `copy()` and `paste()` do the same from code, also while the field doesn't have the focus. A paste goes through the text input rules above. `canUndo()` and `canRedo()` say whether there is a step.
+
+```cpp
+word.onContextMenuOpening([&](wb::Menu& menu) {  // word is a TextField
+    menu.addSeparator();
+    menu.addAction("Look Up", [&] { lookUp(std::string(word.selectedText())); });
+});
+undoButton.onClick([&] { word.undo(); });
+```
+
+`TextEdit` has a menu of its own, with Find... as well ([TextEdit guide](text-edit.md), section 13).
+
+### An Edit menu for the whole app
+
+`Window::performEdit(action)` runs an `EditAction` (Undo, Redo, Cut, Copy, Paste or SelectAll) on the text the user is at, and `Window::canPerformEdit(action)` says whether it would do something. That is the text widget with the focus, or the one that gets it back when the open menu closes. So an Edit menu is one command for each action:
+
+```cpp
+wb::Command& copy = ctx.commands().add("edit.copy", "&Copy", wb::Shortcut::parse("Primary+C"));
+copy.setUpdater([&ctx](wb::Command& c) {
+    const wb::Window* w = ctx.commandWindow();
+    c.setEnabled(w && w->canPerformEdit(wb::EditAction::Copy));
+});
+copy.onTriggered([&ctx] {
+    if (wb::Window* w = ctx.commandWindow()) w->performEdit(wb::EditAction::Copy);
+});
+```
+
+- **Which window.** `Context::commandWindow()` is the window of the menu, toolbar, key or pad button that the command is used from. It is null in code that calls `trigger()` or `update()` itself. An app with one window can use that window instead.
+- **Ask `canPerformEdit`, not `hasFocus()`.** An open menu has the focus itself, and it asks its commands again then: an updater runs two or three times for each opening. One that asks a field's `hasFocus()` turns its item off.
+- **Shortcuts.** The focused field handles Ctrl+C and the others itself, before any command, so nothing happens twice: the command's shortcut shows in the menu. A key the field leaves alone (Ctrl+Y in a `TextField`) reaches the command.
+- **Toolbar buttons.** A click on a button takes the focus from the field. Give the buttons of edit commands `setFocusable(false)`.
+- **Half-typed entries.** A `NumberField`, `ComboBox` or `DateField` commits its text when your menu takes the focus, as it does on any lost focus. The action is then for the text it shows after that.
+- **An undo of your own.** With nothing to undo in the focused field, `performEdit(EditAction::Undo)` returns false and undoes nothing around it. The app can then run its own undo, as `widgetbox_editor_shell` does.
+- **Lists.** A list, table, tree or grid in `SelectionMode::Multi` takes SelectAll.
+- **Your own text widget** overrides `Widget::performEditAction` and `canPerformEditAction`.
 
 ### Keyboard kinds and Enter
 

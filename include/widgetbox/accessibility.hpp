@@ -35,6 +35,7 @@ class Strings;
 /// a switch role report it as one, the others as a toggle button.
 /// Heading and Link (batch 13, appended): a title that readers jump to (Widget::setAccessibleHeading
 /// gives one its level, AccessInfo::level), and a text that leads elsewhere, which Activate follows.
+/// A later 1.x release may add values at the end: a switch over them needs a default.
 enum class AccessRole : std::uint8_t {
     Generic, Group, Text, Button, Checkbox, Radio, Slider, SpinButton, ProgressBar, TextField,
     TextArea, ComboBox, List, ListItem, Tree, TreeItem, Table, Row, Cell, ColumnHeader, Grid,
@@ -48,6 +49,7 @@ enum class AccessRole : std::uint8_t {
 /// Edit (batch 10, appended) opens the in-place editor of an item view's row or cell
 /// (ItemView::beginEdit), where SetText gives the text without one: AT-SPI's "edit" action, a
 /// custom action named "Edit" on Android, macOS and iOS; UIA has no pattern for it either.
+/// A later 1.x release may add values at the end: a switch over them needs a default.
 enum class AccessAction : std::uint8_t {
     Activate, Increment, Decrement, ScrollForward, ScrollBackward, Expand, Collapse, SetText,
     SetSelection, Focus, ShowMenu, Dismiss, Refresh, Edit

@@ -39,7 +39,6 @@ Member Json(double value) (function) of class wb::code::Json is not documented.
 Member Json(std::nullptr_t) (function) of class wb::code::Json is not documented.
 Member Json(std::string value) (function) of class wb::code::Json is not documented.
 Member Json(std::string_view value) (function) of class wb::code::Json is not documented.
-Member Key (enumeration) of namespace wb is not documented.
 Member KeyBinding(KeyBinding &&o) noexcept (function) of class wb::KeyBinding is not documented.
 Member Kind (enumeration) of struct wb::AccessEvent is not documented.
 Member Kind (enumeration) of struct wb::DockNode is not documented.

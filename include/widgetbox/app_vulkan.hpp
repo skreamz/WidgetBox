@@ -108,8 +108,7 @@ std::function<std::unique_ptr<wb::detail::AppRenderer>()> appRenderer(AppRendere
 /// The App presents, claims its windows, pauses and recovers by itself. So leave Presenter's present,
 /// addWindow, removeWindow, resize, surfaceLost, setSurface, setVsync, setPaused, releaseDevice and
 /// recreate, Renderer's render, takeFrame, releaseDevice and recreate, and Device's surfaces and
-/// recreateDevice to it. The rest is yours: scenes, world screens, external images, shaders,
-/// renderToImage.
+/// recreateDevice to it. The rest is yours: scenes, world screens, external images and shaders.
 ///
 /// After a lost device (Lifecycle::DeviceReset): textures, scenes, world screens and registered
 /// shaders are there again. Images bound with Renderer::registerExternal and everything else you made

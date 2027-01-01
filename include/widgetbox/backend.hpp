@@ -278,6 +278,7 @@ public:
     /// while dragging) are for apps (Widget::setCursor). A backend without one of these shows
     /// its nearest equivalent, else Arrow; the SDL3 backend shows Grab as its pointing hand and
     /// Grabbing as its move cursor, since SDL has no open or closed hand.
+    /// A later 1.x release may add values at the end: a switch over them needs a default.
     enum class Cursor {
         Arrow, IBeam, Hand, ResizeH, ResizeV, Move, NotAllowed, ResizeNWSE, ResizeNESW,
         Wait, Progress, Crosshair, Grab, Grabbing

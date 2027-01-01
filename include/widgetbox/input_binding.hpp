@@ -31,6 +31,7 @@ class Strings;
 struct InputBinding {
     /// What to press. Key::Unknown, the default, is nothing, whatever mods says: it matches no event,
     /// saves and shows as "", and a ButtonPrompt or KeyBindingButton shows it as it does nullopt.
+    /// A later 1.x release may add kinds at the end: a std::visit over it needs a branch for the rest.
     std::variant<Key, MouseButton, WheelDirection> input = Key::Unknown;
     Modifiers mods{};  ///< the modifiers to hold for the press
     /// input's Key is a place (KeyEvent::position), named as on a US keyboard: W is the key above S

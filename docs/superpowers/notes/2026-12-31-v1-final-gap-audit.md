@@ -98,5 +98,6 @@ The user goes through these one by one after the gaps above:
 - Without the text library the dashboard's FlowGrid is not where it was after a turn to right-to-left and
   back, and dragging the corner of editor_shell's file dialog doesn't resize it. Nine more example checks
   fail there, most of them because they expect Inter's sizes.
-- `app_vulkan.hpp` offers `renderToImage`, which needs a Frame that an App user can't get.
-- README.md gives two download sizes for SDL (15.6 and 15.7 MB).
+- `app_vulkan.hpp` offers `renderToImage`, which needs a Frame that an App user can't get
+  (fixed in batch 13: the comment no longer offers it).
+- README.md gives two download sizes for SDL (15.6 and 15.7 MB; fixed in batch 13).

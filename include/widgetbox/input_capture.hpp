@@ -20,7 +20,8 @@ struct StickDirection {
     friend bool operator==(const StickDirection&, const StickDirection&) = default;
 };
 
-/// A mouse button, by PointerEvent::button's numbers.
+/// A mouse button, by PointerEvent::button's numbers. A later 1.x release may add values at the end: a
+/// switch over them needs a default.
 enum class MouseButton {
     Primary,    ///< 0, the left one unless the user swapped them
     Middle,     ///< 1, the wheel's
@@ -45,6 +46,7 @@ enum class WheelDirection {
 struct CapturedInput {
     /// What was taken; monostate when cancelled. A key whose character has no Key (the sharp s
     /// or the O with two dots of a German keyboard) is Key::Unknown, and position says which key it is.
+    /// A later 1.x release may add kinds at the end: a std::visit over it needs a branch for the rest.
     std::variant<std::monostate, GamepadButton, StickDirection, GamepadAxis, Key, MouseButton, WheelDirection> input;
     int gamepadId = 0;  ///< the pad it came from; 0 for a key or the mouse (and most cancels)
     /// The modifiers held, for a key, a mouse button or the wheel; empty without

@@ -60,6 +60,9 @@ struct PointerEvent {
     Modifiers mods{};
 };
 
+/// A key of the keyboard, by what it types or does, or by its place on a US keyboard
+/// (KeyEvent::position). A later 1.x release may add values at the end: a switch over them needs a
+/// default.
 enum class Key { Unknown, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End,
                  Backspace, Delete, A, C, V, X, Z, PageUp, PageDown,
                  Back /* Android back button */,

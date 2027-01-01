@@ -154,8 +154,10 @@ public:
     /// The updater refreshes enabled, checked, label and so on just before the command is used:
     /// update() runs it, and shortcut routing, menus and toolbars call update(). It may remove
     /// the command. Setting it emits nothing. Context::commandWindow() says which window the command
-    /// is about to be used from. A menu's commands are asked while the menu has the focus, so ask
-    /// Window::canPerformEdit and not a widget's hasFocus().
+    /// is about to be used from. An open menu asks its commands again once it has the focus: an
+    /// updater runs two or three times for each opening, and once more for the item that is chosen. So
+    /// one that asks a widget's hasFocus() turns its item off: ask Window::canPerformEdit, which finds
+    /// the text the user came from.
     Command& setUpdater(std::function<void(Command&)> fn);
     void update();
 

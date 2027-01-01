@@ -297,9 +297,10 @@ public:
     /// shape() for a font with a weight and a slant. The default ignores them, and
     /// opts.letterSpacing and opts.lineHeight: shape(utf8, font.family, size, scale, opts), with
     /// opts.maxLines applied from shape(), measure() and metrics() calls. It lays out the whole text,
-    /// tells its lines apart by GlyphRun::lines, or without them by the quads' height (the lines must
-    /// be metrics().lineHeight apart), keeps the glyphs of the lines before the last one shown, and
-    /// shapes that line alone (elided, plus an ellipsis when text was cut) in its place.
+    /// keeps the glyphs of the lines before the last one shown, and shapes that line alone (elided, plus
+    /// an ellipsis when text was cut) in its place. The lines must be metrics().lineHeight apart, with
+    /// GlyphRun::lines or without: it counts them by measure()'s height and puts the last one there.
+    /// GlyphRun::lines says which line a glyph is in; without them the height of its quad does.
     virtual GlyphRun shapeFor(std::string_view utf8, const FontKey& font, float size, float scale,
                               const TextOptions& opts);
     /// caretStops() for a font with a weight and a slant, laid out with `opts` (only the fields
@@ -345,7 +346,9 @@ public:
     /// shapeFor() with every glyph drawn from its `variant` (stroked, blurred, or both) instead of
     /// the plain glyph: the same layout, size, lineCount, elided and clusters as shapeFor with the
     /// same arguments, but quads that cover the bigger decoration bitmaps (a glyph with no plain
-    /// bitmap, such as a space, has no variant either). Its glyph data follows atlasGeneration as
+    /// bitmap, such as a space, has no variant either). A provider that fills GlyphRun::lines in
+    /// shapeFor fills them here too, with a glyphEnd for the quads of this run: without them the
+    /// decoration of a low mark can leave its letter. Its glyph data follows atlasGeneration as
     /// shapeFor's does. nullopt when the provider has no such glyphs, which the default always
     /// returns; a provider that renders outlines and blurs overrides it.
     virtual std::optional<GlyphRun> shapeVariantFor(std::string_view utf8, const FontKey& font, float size,

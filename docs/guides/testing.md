@@ -113,9 +113,9 @@ ui.key(wb::Key::Enter);
 | `hover` | Moves the mouse there. |
 | `drag(from, to)` | Presses at `from`, moves to `to` and lets go. |
 | `press`, `moveTo`, `release` | The same in steps, to check something half way. |
-| `wheel(at, {0, -1})` | Turns the wheel one notch; a negative `y` scrolls down. |
+| `wheel(at, {0, -1})` | Turns the wheel one notch; a negative `y` scrolls down. It also takes modifiers. |
 | `type(text)` | Types into the focused widget. |
-| `key(key, modifiers)` | Presses one key. It types no text. |
+| `key(key, modifiers)` | Presses one key. It types no text. The key is where a US keyboard has it; a third argument gives another place, so `key(wb::Key::Z, {}, wb::Key::W)` is the Z of a French keyboard. |
 | `shortcut("Primary+S")` | Presses a shortcut. `Primary` is Cmd with Apple's keys, else Ctrl. |
 | `send(event)` | Queues any other event, such as a key that is held down. |
 
