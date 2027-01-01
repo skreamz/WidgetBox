@@ -118,7 +118,6 @@ bool GameUi::actionApplies(Action a) const {
         case Action::Use: return gameInputActive() && hud_->nearTerminal();
         default: return false;  // no command
     }
-    return false;
 }
 
 bool GameUi::runAction(Action a) {
