@@ -356,7 +356,7 @@ bool Widget::moveTo(Widget& newParent, std::size_t index) {
         return true;
     }
     if (within(oldWin->focused_, *this) || within(oldWin->hover_, *this) ||
-        within(oldWin->tooltipSource_, *this) || within(oldWin->tooltipProgAnchor_, *this))
+        within(oldWin->tooltipTarget_, *this) || within(oldWin->tooltipProgAnchor_, *this))
         return abort();
     for (const auto& c : oldWin->captures_)
         if (within(c.widget, *this)) return abort();

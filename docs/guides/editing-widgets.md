@@ -386,6 +386,10 @@ The `widgetbox_editor_shell` example's inspector edits an optional date (Shown f
 
 On one widget a `tooltipAt` spot wins, then the content, then the rich text, then the plain text. The nearest widget with any kind of tooltip wins over its ancestors.
 
+**Disabled widgets.** A mouse or pen that rests on a disabled widget shows its tooltip (or that of the nearest ancestor with one) just the same, so the tooltip can say why the widget is disabled. The widget gets nothing else of a hover: no highlight, no `hoverChanged`, no cursor. A tooltip that waits or shows stays when the widget is enabled or disabled under the pointer.
+
+**During a drag.** While anything is dragged or carried (`Context::dragActive()`: a press-drag, a sticky drag or one from the OS), no hover or focus tooltip opens and one that shows hides. `showTooltip` still works. When the drag ends, the widget under the pointer shows its tooltip after the usual delay.
+
 **Programmatic tooltips.** `Window::showTooltip(anchor)` shows the anchor's own tooltip at once, with no hover and no delay. `showTooltip(anchor, "text")` shows a given text whatever the anchor has. Both use the hover placement and maximum width, and replace any tooltip that is showing or waiting. The tooltip stays until one of these happens:
 
 - the app calls `Window::hideTooltip()`, which runs no user code and is safe anywhere;
@@ -406,7 +410,7 @@ chart.setTooltipContent([&] {
 helpButton.onClick([&] { win.showTooltip(field, "Up to 32 letters and digits"); });
 ```
 
-**Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(true)` shows the focused widget's tooltip when focus moves by the keyboard or a gamepad (Tab, the arrows, the D-pad, so that `Window::focusVisible()` is true). It shows after the usual delay, below the widget, with the hover tooltip's precedence (content, then rich, then plain, of the widget or its nearest ancestor that has one). It hides on a focus change, a pointer press, the focus ring turning off, or a pointer move that starts a hover tooltip; other keys leave it. It never shows for pointer focus. One tooltip shows per window and the latest cause wins: keyboard focus cancels a waiting hover tooltip and replaces a shown one, and the pointer moving onto another tooltip replaces the focus tooltip. It's off by default.
+**Tooltips on keyboard and gamepad focus.** `Window::setTooltipOnFocus(true)` shows the focused widget's tooltip when focus moves by the keyboard or a gamepad (Tab, the arrows, the D-pad, so that `Window::focusVisible()` is true). It shows after the usual delay, below the widget, with the hover tooltip's precedence (content, then rich, then plain, of the widget or its nearest ancestor that has one). It hides on a focus change, a pointer press, the focus ring turning off, or a pointer move that starts a hover tooltip; other keys leave it. It never shows for pointer focus, nor while something is dragged: after that, the next focus move shows one. One tooltip shows per window and the latest cause wins: keyboard focus cancels a waiting hover tooltip and replaces a shown one, and the pointer moving onto another tooltip replaces the focus tooltip. It's off by default.
 
 ```cpp
 win.setTooltipOnFocus(true);  // the keyboard and the pad see the same cards as the mouse

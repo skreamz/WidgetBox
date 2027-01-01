@@ -395,7 +395,7 @@ void detail::InputBlockHook::block(Window& w, std::shared_ptr<void> owner, std::
     w.dropCapturesIn(*w.rootPtr_);
     w.dropCapturesIn(*w.overlayPtr_);
     w.rehoverOnRelease_.reset();  // the release of a press from before hovers nothing
-    if (w.hover_) w.setHover(nullptr, {});
+    w.setHover(nullptr, {});
     w.ctx_->requestRedraw();
     w.ctx_->dragWindowBlocked(w);  // last: user code
 }
@@ -536,6 +536,16 @@ std::vector<Window::PointerCapture>::iterator Window::findCapture(PointerKey k) 
 }
 
 void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
+    changeHover(w, k, dying);
+    setTooltipTarget(w, k);
+}
+
+void Window::hoverHit(Widget* hit, PointerKey k) {
+    changeHover(enabledOrNull(hit), k, nullptr);
+    setTooltipTarget(hit, k);
+}
+
+void Window::changeHover(Widget* w, PointerKey k, const Widget* dying) {
     hoverOwner_ = w ? std::optional(k) : std::nullopt;
     if (hover_ == w) return;
     Widget* const old = hover_;
@@ -592,7 +602,6 @@ void Window::setHover(Widget* w, PointerKey k, const Widget* dying) {
             // Cosmetic, and reached from the destruction path: never propagates.
         }
     }
-    hoverChangedForTooltip(w, k);
 }
 
 // One mouse per Context: a live capture in any of its windows owns the cursor (this window's
@@ -671,6 +680,11 @@ void Window::emitHoverFeedback() {
     due.clear();
 }
 
+void Window::pointerLeft(PointerKey k) {
+    if (hoverOwner_ == k) setHover(nullptr, k);
+    else if (!hover_ && tooltipTarget_ && tooltipKey_ == k) setTooltipTarget(nullptr, k);
+}
+
 bool Window::mayHover(PointerKey k) const {
     if (!hoverOwner_ || *hoverOwner_ == k) return true;
     return std::none_of(captures_.begin(), captures_.end(), [&](const PointerCapture& c) {
@@ -692,10 +706,16 @@ void Window::refreshHover() {
     // A sticky drag holds no capture entry but suppresses hover (drag_drop.hpp).
     if (ctx_->dragSticky() && key.type != PointerType::Touch) return;
     // The pointer rests: what is under it moved (a layout, a scroll, a popup or screen change).
-    Widget* const under = enabledOrNull(hitTest(hoverPos_->pos, key.type));
+    Widget* const under = hitTest(hoverPos_->pos, key.type);
+    const Widget* const was = hover_;
+    const bool sameTarget = under && tooltipTarget_ == under;
     hoverRefreshing_ = true;
-    setHover(under, key);  // throws nothing
+    hoverHit(under, key);  // throws nothing
     hoverRefreshing_ = false;
+    // Enabled or disabled under the pointer: its tooltip stays, but a tooltipAt may answer
+    // something else now.
+    const bool disabledUnder = std::exchange(tooltipTargetDisabled_, false);
+    if (sameTarget && (disabledUnder || hover_ != was)) hoverMovedForTooltip(under, key, hoverPos_->pos);
 }
 
 bool Window::transferCapture(Widget& to, const PointerEvent& e) {
@@ -827,14 +847,20 @@ void Window::onSubtreeUnavailable(Widget& w, bool silent) {
     }
     if (silent && within(tooltipContent_, w)) tooltipContent_ = nullptr;
     if (silent && within(tooltipRetired_, w)) tooltipRetired_ = nullptr;
-    if (within(tooltipSource_, w)) hideHoverTooltip();
+    // Under a mouse or pen, disabling takes neither away: the widget stays under the pointer.
+    const bool tooltipStays = byDisable && tooltipKey_.type != PointerType::Touch;
+    if (within(tooltipSource_, w) && !tooltipStays) hideHoverTooltip();
     // A focus tooltip's widget going (removed, hidden, disabled, moved) hides it.
     if (within(focusTipSource_, w) || within(tooltipFocusAnchor_, w)) hideFocusTooltip();
     // Only removal, hiding or a window change take a programmatic tooltip away, not disabling.
     if (within(tooltipProgAnchor_, w) && !byDisable) dropProgrammaticTooltip();
     if (tooltip_ && within(tooltip_, w) && (tooltipProgAnchor_ || tooltipFocusAnchor_ || tooltipContent_))
         hideTooltipPopup();
-    if (within(hover_, w)) setHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
+    if (within(hover_, w)) changeHover(nullptr, {}, silent ? &w : nullptr);  // clears the owner too
+    if (within(tooltipTarget_, w)) {
+        if (tooltipStays) tooltipTargetDisabled_ = true;
+        else setTooltipTarget(nullptr, {});
+    }
     // Toasts that stop showing pause their timers (after the hover above, which resumes them).
     if (!silent && !tearingDown_) detail::toastsUnavailable(*this, w);
     dropCapturesIn(w, silent);
@@ -1282,7 +1308,7 @@ void Window::routePointer(const PointerEvent& in) {
     // re-hover at a stale point (no hover, cursor or tooltip of a window the pointer is not in).
     if (!touch && e.action == PointerAction::Leave) {
         if (hoverPos_ && hoverPos_->key == key) hoverPos_.reset();
-        if (hoverOwner_ == key) setHover(nullptr, key);
+        pointerLeft(key);
     }
     // The release of a press a sticky drag consumed (drag_drop.hpp) is the session's too.
     if (ctx_->dragSwallows(e)) return;
@@ -1392,8 +1418,9 @@ void Window::routePointer(const PointerEvent& in) {
         // waiting for its double tap fires) before this Down is dispatched.
         if (e.button == 0 && gestureArena_ && !gestureMuted_ && gestureArena_->pending())
             gestureArena_->beforeDown(e, enabledOrNull(hitTest(e.pos, e.type)));
-        Widget* target = enabledOrNull(hitTest(e.pos, e.type));
-        if ((target || !touch) && mayHover(key)) setHover(target, key);
+        Widget* const hit = hitTest(e.pos, e.type);
+        Widget* target = enabledOrNull(hit);
+        if ((target || !touch) && mayHover(key)) hoverHit(hit, key);
         if (!target) return;
         // A press in a floating dock frame raises it, also when a child consumes the Down (P24).
         detail::raiseDockFrameOf(*target);
@@ -1455,9 +1482,10 @@ void Window::routePointer(const PointerEvent& in) {
             dispatch(c, e);
             return;
         }
-        Widget* target = enabledOrNull(hitTest(e.pos, e.type));
+        Widget* const hit = hitTest(e.pos, e.type);
+        Widget* target = enabledOrNull(hit);
         if (!touch && mayHover(key)) {
-            const bool sameHover = target && hover_ == target;
+            const bool sameTarget = hit && tooltipTarget_ == hit;
             // A hover tooltip this move starts ends a focus tooltip (setTooltipOnFocus).
             struct ByMove {
                 bool& flag;
@@ -1466,9 +1494,9 @@ void Window::routePointer(const PointerEvent& in) {
                 ByMove(const ByMove&) = delete;
                 ByMove& operator=(const ByMove&) = delete;
             } byMove(hoverByMove_);
-            setHover(target, key);
+            hoverHit(hit, key);
             // Over the same widget, a per-position tooltip (Widget::tooltipAt) may change.
-            if (sameHover) hoverMovedForTooltip(target, key, e.pos);
+            if (sameTarget) hoverMovedForTooltip(hit, key, e.pos);
             // The mouse came from another window that set the cursor (one mouse per Context),
             // over a hover that did not change: this window's cursor applies again.
             if (ctx_->cursorWindow_ != this && !cursorCapturer()) applyCursor();
@@ -1481,8 +1509,9 @@ void Window::routePointer(const PointerEvent& in) {
         ctx_->dragPressEnded(*this, e);
         if (cap == captures_.end()) {
             if (e.action == PointerAction::Cancel) return;
-            Widget* target = enabledOrNull(hitTest(e.pos, e.type));
-            if (!touch && mayHover(key)) setHover(target, key);
+            Widget* const hit = hitTest(e.pos, e.type);
+            Widget* target = enabledOrNull(hit);
+            if (!touch && mayHover(key)) hoverHit(hit, key);
             if (target) dispatch(target, e);
             return;
         }
@@ -1499,7 +1528,7 @@ void Window::routePointer(const PointerEvent& in) {
             // catch up with where the gesture ended.
             if (rehoverOnRelease_ == key) {
                 rehoverOnRelease_.reset();
-                if (!touch && mayHover(key)) setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+                if (!touch && mayHover(key)) hoverHit(hitTest(e.pos, e.type), key);
             }
             return;
         }
@@ -1529,16 +1558,16 @@ void Window::routePointer(const PointerEvent& in) {
             c->runActivate();
         if (secondary && c->window_ == this) c->emitPointerActivation(c->secondaryClicked, e.pos);
         if (touch) {
-            if (hoverOwner_ == key) setHover(nullptr, key);
+            pointerLeft(key);
         } else {
-            if (mayHover(key)) setHover(enabledOrNull(hitTest(e.pos, e.type)), key);
+            if (mayHover(key)) hoverHit(hitTest(e.pos, e.type), key);
             applyCursor();  // the capture ended: the hover's (also when the hover did not change)
         }
         return;
     }
     case PointerAction::Leave:
         if (hoverPos_ && hoverPos_->key == key) hoverPos_.reset();
-        if (hoverOwner_ == key) setHover(nullptr, key);
+        pointerLeft(key);
         return;
     }
 }

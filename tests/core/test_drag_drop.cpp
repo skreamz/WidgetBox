@@ -2170,3 +2170,218 @@ TEST_CASE("a sticky press after its source was destroyed cancels instead of drop
     f.ptr2(A::Up, {205, 120});
     CHECK(f.t.got.empty());  // the press and its release were the session's
 }
+
+// Tooltips while something is carried.
+
+namespace {
+
+// Fixture with a tooltip on B, on a Button "slot" (200,100)-(300,140), and on a disabled one "off"
+// (200,160)-(300,200). A Button "next" has none.
+struct TipFixture : Fixture {
+    wb::Button& slot;
+    wb::Button& off;
+    wb::Button& next;
+    TipFixture()
+        : slot(place(canvas.add<wb::Button>("slot"), 200, 100, 300, 140)),
+          off(place(canvas.add<wb::Button>("off"), 200, 160, 300, 200)),
+          next(place(canvas.add<wb::Button>("next"), 10, 100, 110, 140)) {
+        b.setTooltip("B");
+        slot.setTooltip("slot");
+        off.setTooltip("off");
+        off.setEnabled(false);
+        win.setTooltipOnFocus(true);
+        ctx.update(0);
+    }
+    bool sticky() {
+        wb::DragData d;
+        d.setText(str(wb::kTextFormat), "carried");
+        return ctx.startStickyDrag(a, std::move(d), {});
+    }
+    void os(wb::OsDropAction act, wb::Vec2 p = {}, std::string data = {}) {
+        ctx.queueEvent(win.id(), wb::OsDropEvent{act, p, std::move(data)});
+        ctx.update(0);
+    }
+    wb::Widget* tip() const { return win.tooltipAnchor(); }
+    // Moves the focus to `slot` with the keyboard.
+    void focusSlot() {
+        for (int i = 0; i < 8 && !slot.hasFocus(); ++i) key(wb::Key::Tab);
+        REQUIRE(slot.hasFocus());
+        REQUIRE(win.focusVisible());
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a drag hides a hover tooltip, shown or waiting, and none opens until it ends") {
+    TipFixture f;
+    SUBCASE("sticky, from an enabled widget") { f.ptr(A::Move, {250, 120}); }
+    SUBCASE("sticky, from a disabled widget") { f.ptr(A::Move, {250, 180}); }
+    double waited = 0.6;
+    SUBCASE("sticky, waiting") {
+        f.ptr(A::Move, {250, 180});
+        waited = 0.2;
+    }
+    f.ctx.update(waited);
+    REQUIRE(f.sticky());
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+    for (const wb::Vec2 p : {wb::Vec2{250, 120}, wb::Vec2{250, 180}, wb::Vec2{250, 30}}) {
+        f.ptr(A::Move, p);
+        f.canvas.invalidateLayout();  // the hover refresh after a layout
+        f.ctx.update(1);
+        CHECK(f.tip() == nullptr);
+    }
+    // Ends over B: its tooltip shows after the usual delay.
+    f.ptr(A::Down, {250, 30});
+    f.ptr(A::Up, {250, 30});
+    REQUIRE_FALSE(f.ctx.dragActive());
+    REQUIRE(f.drops.size() == 1);
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.b);
+}
+
+TEST_CASE("a press-drag shows no tooltip, and the one it ends over shows after the delay") {
+    TipFixture f;
+    wb::Vec2 end{250, 30};
+    const wb::Widget* over = &f.b;
+    SUBCASE("over an enabled widget") {}
+    SUBCASE("over a disabled widget") {
+        end = {250, 180};
+        over = &f.off;
+    }
+    f.dragToB();
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, end);
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+    f.ptr(A::Up, end);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(0.4);
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.2);
+    CHECK(f.tip() == over);
+}
+
+TEST_CASE("a drag that ends where it began, over a disabled widget, shows its tooltip again") {
+    TipFixture f;
+    f.ptr(A::Move, {250, 180});
+    f.ctx.update(0.6);
+    REQUIRE(f.tip() == &f.off);
+    REQUIRE(f.sticky());
+    f.ptr(A::Move, {251, 180});
+    f.key(wb::Key::Escape);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.off);
+}
+
+TEST_CASE("another pointer hovers a widget during a drag: no tooltip") {
+    TipFixture f;
+    f.dragToB();
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, {250, 120}, {}, PointerType::Pen, 9);
+    CHECK(f.slot.state().has(wb::WidgetState::Hovered));  // the hover itself is as before
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+}
+
+TEST_CASE("a press held from before a sticky drag shows no tooltip when it ends") {
+    TipFixture f;
+    f.ptr(A::Down, {250, 120});
+    REQUIRE(f.sticky());
+    f.ptr(A::Up, {250, 120});
+    REQUIRE(f.ctx.dragActive());
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+}
+
+TEST_CASE("carrying with the keyboard or a gamepad shows no focus tooltip") {
+    TipFixture f;
+    f.focusSlot();
+    SUBCASE("one that shows hides") {
+        f.ctx.update(0.6);
+        REQUIRE(f.tip() == &f.slot);
+        REQUIRE(f.sticky());
+        CHECK(f.tip() == nullptr);
+    }
+    SUBCASE("one that waits is cancelled") {
+        f.ctx.update(0.2);
+        REQUIRE(f.sticky());
+    }
+    SUBCASE("a focus move while carrying starts none") {
+        f.win.setTooltipOnFocus(false);
+        f.win.setTooltipOnFocus(true);
+        REQUIRE(f.sticky());
+        f.key(wb::Key::Tab);
+        REQUIRE(f.next.hasFocus());
+        f.focusSlot();
+    }
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+    f.ctx.cancelDrag();
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);  // the next focus move shows one, as after any other hide
+    f.key(wb::Key::Tab);
+    REQUIRE(f.next.hasFocus());
+    f.focusSlot();
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.slot);
+}
+
+TEST_CASE("a drag from the OS hides the hover and focus tooltips and starts none") {
+    TipFixture f;
+    SUBCASE("hover") {
+        f.ptr(A::Move, {250, 180});
+        f.ctx.update(0.6);
+        REQUIRE(f.tip() == &f.off);
+    }
+    SUBCASE("focus") {
+        f.focusSlot();
+        f.ctx.update(0.6);
+        REQUIRE(f.tip() == &f.slot);
+    }
+    f.os(wb::OsDropAction::Begin);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(f.tip() == nullptr);
+    f.os(wb::OsDropAction::Move, {250, 180});
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+    f.os(wb::OsDropAction::Complete, {250, 180});
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ptr(A::Move, {250, 180});
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.off);
+}
+
+TEST_CASE("Window::showTooltip works during a drag, and its tooltip stays when one starts or ends") {
+    TipFixture f;
+    f.win.showTooltip(f.slot);
+    REQUIRE(f.tip() == &f.slot);
+    REQUIRE(f.sticky());
+    CHECK(f.tip() == &f.slot);
+    f.ptr(A::Move, {250, 30});
+    f.win.showTooltip(f.off, "Full");
+    f.ctx.update(1);
+    CHECK(f.tip() == &f.off);
+    f.ctx.cancelDrag();
+    CHECK(f.tip() == &f.off);
+}
+
+TEST_CASE("a drag in one window hides and holds back the tooltips of the others") {
+    StickyWindows f;
+    f.t.setTooltip("T");
+    f.ptr2(A::Move, {200, 120});
+    f.ctx.update(0.6);
+    REQUIRE(f.win2.tooltipAnchor() == &f.t);
+    REQUIRE(f.startSticky());
+    CHECK(f.win2.tooltipAnchor() == nullptr);
+    f.ptr2(A::Move, {201, 120});
+    f.ctx.update(1);
+    CHECK(f.win2.tooltipAnchor() == nullptr);
+    f.ctx.cancelDrag();
+    f.ctx.update(0.6);
+    CHECK(f.win2.tooltipAnchor() == &f.t);
+}

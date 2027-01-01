@@ -12,13 +12,25 @@
 
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/list_view.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/rich_text.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/tab_bar.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/toolbar.hpp"
 #include "widgetbox/widgets.hpp"
+
+// Never inlined, so gcc -O3 does not devirtualize speculatively (see tests/core/test_hud.cpp).
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
 
 namespace {
 
@@ -2172,4 +2184,489 @@ TEST_CASE("a tooltip change on a widget that is not the shown anchor changes not
     f.canvas.setTooltip("canvas");
     CHECK(shown(f.win) == t);
     CHECK(t->label() == "Save");
+}
+
+// Tooltips on disabled widgets.
+
+namespace {
+
+void rest(wb::Context& c, wb::Window& w, wb::Vec2 p) {
+    ptr(c, w, PointerAction::Move, p);
+    c.update(wb::Window::kTooltipDelay + 0.1);
+}
+
+// Its tooltipAt tells its state; `asked` counts the calls.
+struct StateSpot : wb::Canvas {
+    mutable int asked = 0;
+    StateSpot() { setHitTestVisible(true); }
+    WB_TEST_NOINLINE std::optional<wb::TooltipSpot> tooltipAt(wb::Vec2) const override {
+        ++asked;
+        return wb::TooltipSpot{enabled() ? "ready" : "not ready", bounds()};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a disabled widget shows its tooltip after the delay, and nothing else of a hover") {
+    wb::test::FakePlatform plat;
+    Fixture f;
+    f.ctx.setPlatform(&plat);
+    std::vector<bool> hovers;
+    int feedback = 0;
+    f.a.setCursor(wb::PlatformBackend::Cursor::Hand);
+    f.a.hoverChanged.connect([&](bool in) { hovers.push_back(in); });
+    const auto heard = f.ctx.feedback.connect([&](wb::UiFeedback, wb::Widget*) { ++feedback; });
+    f.a.setEnabled(false);
+    f.ctx.update(0);
+    SUBCASE("the mouse") {
+        f.hoverA();
+        f.ctx.update(0.49);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.02);
+    }
+    SUBCASE("a pen") {
+        ptr(f.ctx, f.win, PointerAction::Move, f.a.bounds().center(), PointerType::Pen, 7);
+        f.ctx.update(0.51);
+    }
+    wb::Popup* t = shown(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "Save");
+    CHECK(t->anchor() == &f.a);
+    CHECK(t->bounds().center().x == doctest::Approx(f.a.bounds().center().x));
+    CHECK(t->bounds().y == doctest::Approx(bottom(f.a.bounds()) + 4));
+    CHECK_FALSE(f.a.state().has(wb::WidgetState::Hovered));
+    CHECK_FALSE(f.a.hasHoverWithin());
+    CHECK_FALSE(f.canvas.hasHoverWithin());
+    CHECK(hovers.empty());
+    CHECK(feedback == 0);
+    CHECK(plat.cursor == wb::PlatformBackend::Cursor::Arrow);
+    f.ctx.setPlatform(nullptr);
+}
+
+TEST_CASE("a disabled widget's tooltip ends as any hover tooltip does") {
+    Fixture f;
+    f.a.setEnabled(false);
+    f.ctx.update(0);
+    const wb::Vec2 at = f.a.bounds().center();
+    rest(f.ctx, f.win, at);
+    REQUIRE(shown(f.win));
+    bool again = false;  // whether a Move over the same widget may show it again
+    SUBCASE("another widget") { ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center()); again = true; }
+    SUBCASE("nothing") { ptr(f.ctx, f.win, PointerAction::Move, {390, 290}); again = true; }
+    SUBCASE("the window left") { ptr(f.ctx, f.win, PointerAction::Leave, at); again = true; }
+    SUBCASE("a press") { ptr(f.ctx, f.win, PointerAction::Down, at); ptr(f.ctx, f.win, PointerAction::Up, at); }
+    SUBCASE("the wheel") { f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{at, {0, -1}}); }
+    SUBCASE("a key") { f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::A, true}); }
+    SUBCASE("hideTooltip") { f.win.hideTooltip(); }
+    f.ctx.update(0);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    rest(f.ctx, f.win, at);
+    CHECK((shown(f.win) != nullptr) == again);
+}
+
+TEST_CASE("leaving a disabled widget before the delay cancels its tooltip") {
+    Fixture f;
+    f.a.setEnabled(false);
+    f.ctx.update(0);
+    f.hoverA();
+    f.ctx.update(0.3);
+    SUBCASE("to another widget") { ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center()); }
+    SUBCASE("out of the window") { ptr(f.ctx, f.win, PointerAction::Leave, {}); }
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("between disabled widgets the tooltip is the nearest one's, the delay starting again") {
+    Fixture f;
+    f.b.setTooltip("Open");
+    f.canvas.setHitTestVisible(true);
+    f.canvas.setTooltip("canvas");
+    f.canvas.setEnabled(false);
+    f.ctx.update(0);
+    rest(f.ctx, f.win, f.a.bounds().center());
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Save");
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "Open");
+    // A whole disabled form: a child without a tooltip shows the form's, below the child.
+    rest(f.ctx, f.win, f.under.bounds().center());
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "canvas");
+    CHECK(shown(f.win)->anchor() == &f.under);
+    CHECK(tooltipCount(f.win) == 1);
+}
+
+TEST_CASE("a disabled child without a tooltip shows its enabled parent's, as an enabled child does") {
+    for (const bool on : {true, false}) {
+        CAPTURE(on);
+        Fixture f;
+        auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+        panel.setTooltip("panel");
+        auto& child = place(panel.add<wb::Canvas>().add<wb::Button>("child"), 10, 10, 90, 40);
+        child.setEnabled(on);
+        f.ctx.update(0);
+        const wb::Vec2 inPanel{370, 270};
+        rest(f.ctx, f.win, inPanel);
+        REQUIRE(shown(f.win));
+        // Crossing into the child: hidden once, and back after one delay, below the child.
+        ptr(f.ctx, f.win, PointerAction::Move, child.bounds().center());
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.49);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.02);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "panel");
+        CHECK(shown(f.win)->anchor() == &child);
+        for (int i = 0; i < 5; ++i) {
+            ptr(f.ctx, f.win, PointerAction::Move, child.bounds().center() + wb::Vec2{static_cast<float>(i), 0});
+            CHECK(shown(f.win));
+        }
+    }
+}
+
+TEST_CASE("a widget enabled or disabled keeps its hover tooltip, waiting or shown") {
+    Fixture f;
+    auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+    auto& child = place(panel.add<wb::Canvas>().add<wb::Button>("child"), 10, 10, 90, 40);
+    child.setTooltip("why");
+    wb::Widget* flipped = &child;
+    bool to = false;
+    SUBCASE("disabled") {}
+    SUBCASE("its parent disabled") { flipped = &panel; }
+    SUBCASE("enabled") { to = true; }
+    SUBCASE("its parent enabled") {
+        flipped = &panel;
+        to = true;
+    }
+    flipped->setEnabled(!to);
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Move, child.bounds().center());
+    f.ctx.update(0.3);
+    flipped->setEnabled(to);
+    f.ctx.update(0);
+    CHECK(child.state().has(wb::WidgetState::Hovered) == to);
+    f.ctx.update(0.19);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0.02);  // one delay from the Move, not from the change
+    wb::Popup* const t = shown(f.win);
+    REQUIRE(t);
+    CHECK(t->label() == "why");
+    for (const bool on : {!to, to, !to}) {
+        flipped->setEnabled(on);
+        CHECK(shown(f.win) == t);
+        f.ctx.update(0);
+        CHECK(shown(f.win) == t);
+        CHECK(child.state().has(wb::WidgetState::Hovered) == on);
+    }
+    // A change of the text is followed in place.
+    child.setTooltip("because");
+    REQUIRE(shown(f.win) == t);
+    CHECK(t->label() == "because");
+    child.setTooltip("");
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("a tooltipAt answer that follows the enabled state is asked again when it changes") {
+    Fixture f;
+    auto& s = place(f.canvas.add<StateSpot>(), 200, 150, 380, 280);
+    f.ctx.update(0);
+    rest(f.ctx, f.win, s.bounds().center());
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "ready");
+    s.setEnabled(false);
+    f.ctx.update(0);
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "not ready");
+    const int asked = s.asked;
+    f.ctx.update(1);
+    CHECK(s.asked == asked);  // nothing asks while the mouse rests
+}
+
+TEST_CASE("a disabled tooltip source removed, hidden or moved away is forgotten, pending or shown") {
+    for (const bool isShown : {false, true})
+        for (int how = 0; how < 4; ++how) {
+            CAPTURE(isShown);
+            CAPTURE(how);
+            Fixture f;
+            auto& other = f.ctx.createWindow({.size = {200, 200}});
+            auto& panel = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+            auto& child = place(panel.add<wb::Canvas>().add<wb::Button>("child"), 10, 10, 90, 40);
+            child.setTooltip("why");
+            child.setEnabled(false);
+            f.ctx.update(0);
+            ptr(f.ctx, f.win, PointerAction::Move, child.bounds().center());
+            f.ctx.update(isShown ? 0.6 : 0.3);
+            CHECK((shown(f.win) != nullptr) == isShown);
+            if (how == 0) child.remove();
+            else if (how == 1) panel.remove();
+            else if (how == 2) panel.setVisible(false);
+            else CHECK(panel.moveTo(other.root()));
+            CHECK_FALSE(shown(f.win));
+            f.ctx.update(1);
+            CHECK_FALSE(shown(f.win));
+            CHECK_FALSE(shown(other));
+            f.showA();
+            CHECK(shown(f.win)->label() == "Save");
+        }
+}
+
+TEST_CASE("a layout that moves a disabled widget under the resting mouse starts its tooltip") {
+    Fixture f;
+    f.a.setEnabled(false);
+    f.ctx.update(0);
+    const wb::Vec2 at{350, 250};
+    ptr(f.ctx, f.win, PointerAction::Move, at);
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    bool left = false;
+    SUBCASE("resting") {}
+    SUBCASE("the mouse has left the window") {
+        ptr(f.ctx, f.win, PointerAction::Leave, at);
+        left = true;
+    }
+    place(f.a, 300, 230, 390, 270);
+    f.canvas.invalidateLayout();
+    f.ctx.update(0);
+    REQUIRE(f.a.bounds().contains(at));
+    f.ctx.update(0.6);
+    CHECK((shown(f.win) != nullptr) == !left);
+    // And away again: it hides.
+    place(f.a, 20, 20, 120, 50);
+    f.canvas.invalidateLayout();
+    f.ctx.update(0);
+    CHECK_FALSE(shown(f.win));
+}
+
+TEST_CASE("what hides a disabled widget from the mouse hides its tooltip too") {
+    Fixture f;
+    f.a.setEnabled(false);
+    f.ctx.update(0);
+    const wb::Vec2 at = f.a.bounds().center();
+    SUBCASE("a modal above, and again once it is gone") {
+        auto& card = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+        f.ctx.update(0);
+        rest(f.ctx, f.win, at);
+        REQUIRE(shown(f.win));
+        f.win.pushModal(card);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(1);
+        rest(f.ctx, f.win, at);
+        CHECK_FALSE(shown(f.win));
+        f.win.popModal(card);
+        f.ctx.update(0);
+        f.ctx.update(0.6);
+        CHECK(shown(f.win));
+    }
+    SUBCASE("a modal pushed and popped at once: the delay starts again, as for an enabled widget") {
+        auto& card = place(f.canvas.add<wb::Panel>(), 200, 150, 380, 280);
+        f.ctx.update(0);
+        rest(f.ctx, f.win, at);
+        f.win.pushModal(card);
+        f.win.popModal(card);
+        f.ctx.update(0);
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.6);
+        CHECK(shown(f.win));
+    }
+    SUBCASE("a popup over it") {
+        auto& p = f.win.overlay().add<wb::Popup>();
+        p.add<wb::Button>("a button as wide as the one below");
+        p.openAt(f.b, {25, 25});
+        f.ctx.update(0);
+        REQUIRE(p.bounds().contains(at));
+        rest(f.ctx, f.win, at);
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("hit-test invisible") {
+        f.a.setHitTestVisible(false);
+        rest(f.ctx, f.win, at);
+        CHECK_FALSE(shown(f.win));
+    }
+    SUBCASE("moved by its transform") {
+        wb::RenderTransform t;
+        t.translate = {0, 200};
+        f.a.setRenderTransform(t);
+        rest(f.ctx, f.win, at);
+        CHECK_FALSE(shown(f.win));
+        rest(f.ctx, f.win, at + wb::Vec2{0, 200});
+        CHECK(shown(f.win));
+    }
+}
+
+TEST_CASE("disabled widgets show the other kinds of tooltip: per position, rich and content") {
+    SUBCASE("per position") {
+        SpotFixture f;
+        f.spot.setEnabled(false);
+        f.ctx.update(0);
+        f.moveTo(f.spot.leftHalf().center());
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "left");
+        f.moveTo(f.spot.leftHalf().center() + wb::Vec2{3, 0});
+        CHECK(shown(f.win));
+        f.moveTo(f.spot.rightHalf().center());
+        CHECK_FALSE(shown(f.win));
+        f.ctx.update(0.6);
+        REQUIRE(shown(f.win));
+        CHECK(shown(f.win)->label() == "right");
+    }
+    SUBCASE("rich") {
+        Fixture f;
+        f.a.setTooltip(wb::RichText::parse("[b]why[/b]"));
+        f.a.setEnabled(false);
+        f.ctx.update(0);
+        f.showA();
+        CHECK(shown(f.win)->label() == "why");
+    }
+    SUBCASE("content, kept while the widget is enabled") {
+        Fixture f;
+        Factory fac;
+        f.a.setTooltipContent(fac.fn());
+        f.a.setEnabled(false);
+        f.ctx.update(0);
+        f.showA();
+        CHECK(fac.made == 1);
+        f.a.setEnabled(true);
+        f.ctx.update(1);
+        CHECK(shown(f.win));
+        CHECK(fac.made == 1);
+    }
+}
+
+TEST_CASE("a disabled tool button, a disabled tab bar and a disabled list show their tooltips") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    SUBCASE("a tool button, whose toolbar has a tooltip too") {
+        auto& save = ctx.commands().add("save", "Save");
+        auto& bar = place(canvas.add<wb::Toolbar>(), 0, 0, 400, 40);
+        bar.setTooltip("bar");
+        auto& button = bar.addCommand(save);
+        save.setEnabled(false);
+        ctx.update(0);
+        REQUIRE_FALSE(button.enabled());
+        rest(ctx, win, button.bounds().center());
+        REQUIRE(shown(win));
+        CHECK(shown(win)->label() == "Save");
+        wb::Popup* const t = shown(win);
+        save.setEnabled(true);
+        ctx.update(0);
+        CHECK(shown(win) == t);
+        CHECK(button.state().has(wb::WidgetState::Hovered));
+        CHECK(tooltipCount(win) == 1);
+    }
+    SUBCASE("a tab") {
+        auto& bar = place(canvas.add<wb::TabBar>(), 0, 0, 400, 30);
+        bar.addTab({.text = "one", .tooltip = "first"});
+        bar.addTab({.text = "two", .tooltip = "second"});
+        bar.setEnabled(false);
+        ctx.update(0);
+        rest(ctx, win, bar.tabRect(1).center());
+        REQUIRE(shown(win));
+        CHECK(shown(win)->label() == "second");
+    }
+    SUBCASE("a row whose text is cut short") {
+        auto& list = place(canvas.add<wb::ListView>(), 0, 0, 100, 100);
+        const std::string text = "A row much too long for a list of a hundred units";
+        list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>{"short", text}));
+        list.setEnabled(false);
+        ctx.update(0);
+        rest(ctx, win, list.itemRect(1).center());
+        REQUIRE(shown(win));
+        CHECK(shown(win)->label() == text);
+        rest(ctx, win, list.itemRect(0).center());
+        CHECK_FALSE(shown(win));
+    }
+}
+
+TEST_CASE("touch shows no tooltip on a disabled widget, nor does a long press") {
+    for (const bool on : {true, false}) {
+        CAPTURE(on);
+        Fixture f;
+        f.a.setEnabled(on);
+        f.ctx.update(0);
+        const wb::Vec2 at = f.a.bounds().center();
+        ptr(f.ctx, f.win, PointerAction::Down, at, PointerType::Touch, 3);
+        f.ctx.update(2);
+        CHECK_FALSE(shown(f.win));
+        ptr(f.ctx, f.win, PointerAction::Up, at, PointerType::Touch, 3);
+        f.ctx.update(2);
+        CHECK_FALSE(shown(f.win));
+        // The mouse there afterwards shows it.
+        f.showA();
+    }
+    // A widget disabled under the finger leaves nothing behind for the mouse.
+    Fixture f;
+    const wb::Vec2 at = f.a.bounds().center();
+    ptr(f.ctx, f.win, PointerAction::Down, at, PointerType::Touch, 3);
+    f.a.setEnabled(false);
+    ptr(f.ctx, f.win, PointerAction::Up, at, PointerType::Touch, 3);
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    f.showA();
+}
+
+TEST_CASE("a button that its own click disables shows no tooltip until the mouse comes back") {
+    Fixture f;
+    f.a.onClick([&] { f.a.setEnabled(false); });
+    f.showA();
+    const wb::Vec2 at = f.a.bounds().center();
+    ptr(f.ctx, f.win, PointerAction::Down, at);
+    ptr(f.ctx, f.win, PointerAction::Up, at);
+    REQUIRE_FALSE(f.a.enabled());
+    f.ctx.update(1);
+    CHECK_FALSE(shown(f.win));
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.showA();
+}
+
+TEST_CASE("a mouse resting on a disabled widget without a tooltip costs nothing") {
+    Fixture f;
+    f.b.setEnabled(false);
+    f.ctx.update(0);
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.ctx.update(1);
+    wb::test::clearRedraw(f.ctx);
+    f.ctx.update(1);
+    CHECK_FALSE(f.ctx.needsRedraw());
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center() + wb::Vec2{1, 0});
+    CHECK_FALSE(f.ctx.needsRedraw());
+    CHECK_FALSE(f.ctx.timeUntilNextTimer());
+}
+
+TEST_CASE("the mouse on a disabled widget takes over from a focus tooltip") {
+    Fixture f;
+    f.win.setTooltipOnFocus(true);
+    f.b.setTooltip("B");
+    f.b.setEnabled(false);
+    f.ctx.update(0);
+    key(f.ctx, f.win, wb::Key::Tab);
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    REQUIRE(shown(f.win)->label() == "Save");
+    ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    CHECK_FALSE(shown(f.win));
+    f.ctx.update(0.6);
+    REQUIRE(shown(f.win));
+    CHECK(shown(f.win)->label() == "B");
+}
+
+TEST_CASE("a disabled widget's tooltip is its accessible description, as for an enabled one") {
+    Fixture f;
+    f.a.setEnabled(false);
+    f.ctx.update(0);
+    wb::AccessInfo before, after;
+    f.a.describeAccessibilityInto(before);
+    CHECK(before.description == "Save");
+    f.showA();
+    f.a.describeAccessibilityInto(after);
+    CHECK(after.description == before.description);
+    CHECK(after.name == before.name);
 }

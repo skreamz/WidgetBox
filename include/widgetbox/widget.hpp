@@ -520,7 +520,8 @@ public:
     ///@}
 
     /// Text shown in a tooltip when a mouse or pen rests on this widget, or on a descendant
-    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). A tooltip
+    /// without a tooltip of its own, for Window::kTooltipDelay seconds (empty: none). Disabled
+    /// widgets show theirs too, which can say why they are disabled. A tooltip
     /// shown for this widget's own tooltip (hover, keyboard or gamepad focus, or
     /// Window::showTooltip(anchor) with no given text) follows a change in place: a new non-empty
     /// text, rich text or content factory rebuilds it (Window::refreshTooltip: the same cause,
@@ -568,8 +569,9 @@ public:
     bool hasTooltipContent() const;
     /// A tooltip that depends on where the pointer is (a tab, a cell whose text is elided).
     /// On every mouse or pen hover change, and on every Move over the same hovered widget, the
-    /// window asks the hovered widget and then its ancestors, innermost first, with the pointer's
-    /// window point: the first answer wins, and an answer with an empty text means "no tooltip
+    /// window asks the hovered widget (a disabled one counts here; it is asked again when it is
+    /// enabled or disabled) and then its ancestors, innermost first, with the pointer's window
+    /// point: the first answer wins, and an answer with an empty text means "no tooltip
     /// here" (the walk ends). With no answer, the tooltip() chain applies, anchored at the hovered
     /// widget, as above. An answer that differs from the pending or shown one (text or anchor)
     /// hides the tooltip and restarts the Window::kTooltipDelay timer; the same answer changes

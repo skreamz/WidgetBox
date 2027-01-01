@@ -277,6 +277,7 @@ void Window::teardown() noexcept {
     hoverFeedback_.clear();
     tooltip_ = nullptr;
     tooltipSource_ = nullptr;
+    tooltipTarget_ = nullptr;
     tooltipSpot_.reset();
     tooltipProgAnchor_ = nullptr;
     tooltipProgText_.reset();

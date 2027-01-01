@@ -349,7 +349,7 @@ void Window::pushModal(Widget& w) {
     if (!m) return;
     // A programmatic tooltip whose anchor is now blocked goes (no user code).
     if (tooltipProgAnchor_ && !inModalRegion(*tooltipProgAnchor_, true)) dropProgrammaticTooltip();
-    if (hover_ && !inModalRegion(*hover_, true)) setHover(nullptr, {});
+    if (const Widget* h = hover_ ? hover_ : tooltipTarget_; h && !inModalRegion(*h, true)) setHover(nullptr, {});
     hoverDirty_ = true;
     std::vector<std::pair<Widget*, PointerKey>> dropped;
     for (auto& c : captures_) {

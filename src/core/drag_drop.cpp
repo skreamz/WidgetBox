@@ -460,7 +460,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
             s->captured = false;
         }
     }
-    w.hideHoverTooltip();
+    for (Window* x : windowPtrs_) x->dragStartedForTooltip();
     if (!w.hoverOwner_ || *w.hoverOwner_ == key) w.setHover(nullptr, key);
     dragShowPreview(*s);
     // The drag claims the pointer: its recognisers fail (a begun one is Cancelled).
@@ -514,7 +514,7 @@ bool Context::startStickyDrag(Widget& source, DragData data, DragOptions options
     drag_ = s;
     // Hover and tooltips are suppressed while it runs (a held press keeps its own hover).
     for (Window* x : windowPtrs_) {
-        x->hideHoverTooltip();
+        x->dragStartedForTooltip();
         if (x->hoverOwner_ && x->hoverOwner_->type != PointerType::Touch && x->mayHover(*x->hoverOwner_))
             x->setHover(nullptr, *x->hoverOwner_);
     }
@@ -605,7 +605,6 @@ void Context::dragMoveTo(DragSession& s, DragSpot spot) {
             pv->remove(Transition::Immediate);
         }
         s.current = spot.window;
-        s.current->hideHoverTooltip();
     }
     s.pos = spot.pos;
     s.placed = true;
@@ -1051,10 +1050,7 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     if (!s->fromOs && s->type != PointerType::Touch) {
         // The hover goes to what is under the pointer, in the window it is over.
         Window& w = *s->current;
-        if (s->placed && w.mayHover(key)) {
-            Widget* h = w.hitTest(s->pos, s->type);
-            w.setHover(h && h->enabled() ? h : nullptr, key);
-        }
+        if (s->placed && w.mayHover(key)) w.hoverHit(w.hitTest(s->pos, s->type), key);
         w.applyCursor();  // the hover's, or a capturer's (another pointer's)
     } else if (s->cursorSet) {
         s->current->applyCursor();  // a sticky drag dropped by a touch tap set the mouse's
@@ -1106,6 +1102,7 @@ void Context::dragOs(Window& w, const OsDropEvent& e) {
         s->downPos = s->pos = s->originPos = e.pos;  // not asked until a Move: Begin's position is unknown
         s->downTime = time_;
         drag_ = std::move(s);
+        for (Window* x : windowPtrs_) x->dragStartedForTooltip();
         return;
     }
     if (!cur || !cur->fromOs || cur->origin != &w || cur->ending) return;

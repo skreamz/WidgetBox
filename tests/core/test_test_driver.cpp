@@ -811,12 +811,9 @@ TEST_CASE("test driver wheel and hover") {
         REQUIRE(hovered(on));
         CHECK(errorOf([&] { f.ui.hover(off); }).empty());
         CHECK_FALSE(hovered(on));
-        // The window gives a disabled widget no hover, so its tooltip does not show by itself.
+        // It is not hovered, but its tooltip shows: it may say why the widget is disabled.
         f.ui.wait(1);
         CHECK_FALSE(hovered(off));
-        CHECK(f.win.tooltipAnchor() == nullptr);
-        f.win.showTooltip(off);
-        f.ui.hover(off);
         CHECK(f.win.tooltipAnchor() == &off);
         CHECK(errorOf([&] { f.ui.wheel(off, {0, -1}); }).empty());
         for (const auto& call : std::vector<std::function<void()>>{

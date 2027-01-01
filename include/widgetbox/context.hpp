@@ -474,10 +474,10 @@ public:
     /// no-op when unchanged; otherwise it emits stateChanged. It asks the platform for nothing.
     void applyState(WindowState s);
 
-    /// Tooltips. When a mouse or pen hover moves to a widget that has a tooltip (or whose
-    /// nearest ancestor with one has it), a Context timer starts; if the hover has not changed
-    /// when it fires kTooltipDelay seconds later (and that pointer is not pressed), the tooltip
-    /// shows in a popup (typeName "Tooltip", in the overlay) below the hovered widget, centred,
+    /// Tooltips. When a mouse or pen moves to a widget that has a tooltip (or whose nearest
+    /// ancestor with one has it), a Context timer starts; if the widget under the pointer has not
+    /// changed when it fires kTooltipDelay seconds later (and that pointer is not pressed), the
+    /// tooltip shows in a popup (typeName "Tooltip", in the overlay) below that widget, centred,
     /// at most kTooltipMaxWidth wide (text wraps). A widget's tooltip is its setTooltipContent
     /// widget, else its rich text (Widget::setTooltip(RichText), a wrapped Label tagged
     /// "tooltip-text" in the popup), else its plain tooltip() text (drawn by the popup itself).
@@ -487,7 +487,15 @@ public:
     /// answer hides the tooltip and restarts the timer. The tooltip and everything in it are
     /// never hit-test visible, never focused, and never dismiss anything. Any hover change,
     /// pointer Down (of any pointer), scroll or key-down hides a hover tooltip and cancels a
-    /// pending timer, and so does pushing a modal or destroying the window. Touch never shows
+    /// pending timer, and so does pushing a modal or destroying the window.
+    /// A disabled widget under the pointer counts as a hovered one in all of this, so its tooltip
+    /// can say why it is disabled, though it gets nothing else of a hover (no WidgetState::Hovered,
+    /// no hoverChanged, no cursor, no event). Enabling or disabling it, or an ancestor, leaves a
+    /// hover tooltip waiting or shown, unless a tooltipAt answers something else from then on.
+    /// While a drag runs (Context::dragActive(): a press-drag, a sticky one or one from the OS) no
+    /// hover or focus tooltip opens in any window, and its start hides or cancels them;
+    /// showTooltip still works, and its tooltip stays. The widget the pointer is over when the drag
+    /// ends shows its tooltip after the usual delay. Touch never shows
     /// hover tooltips (an app may still call showTooltip on a touch device). Accessibility: the
     /// popup has the Tooltip role; its name is the text (a rich text's RichText::plainText(), the
     /// Label inside being hidden from screen readers), and a content widget keeps its own subtree
@@ -558,7 +566,8 @@ public:
     /// newly focused widget; when it fires, that widget's tooltip shows below it, centred, by
     /// the hover tooltip's precedence (content, else rich, else plain, of the widget or its
     /// nearest ancestor with one; no tooltipAt spot, as there is no pointer). It never shows for
-    /// pointer focus (a press turns focusVisible() off), nor for a player's focus. It hides, and
+    /// pointer focus (a press turns focusVisible() off), nor for a player's focus, nor while a drag
+    /// runs (after it, the next focus move shows one). It hides, and
     /// a pending one is cancelled, on a focus change, a pointer press, focusVisible() turning
     /// false, a pointer move that starts a hover tooltip, hideTooltip(), showTooltip, and
     /// setTooltipOnFocus(false); other keys, time and pointer movement that starts no hover
@@ -742,6 +751,12 @@ private:
     /// Hides a hover tooltip (without emitting closed) and cancels the pending timer; a shown
     /// programmatic tooltip stays. Runs no user code, so the destruction path may call it.
     void hideHoverTooltip();
+    /// The one place that decides what the hover tooltip is for: `w`, the widget under the mouse or
+    /// pen k, disabled or not (null: none, and always none while a drag runs). A change hides the
+    /// tooltip and starts that of `w` (hoverChangedForTooltip).
+    void setTooltipTarget(Widget* w, PointerKey k);
+    /// A drag began, in any window: no hover or focus tooltip waits or shows. Runs no user code.
+    void dragStartedForTooltip();
     /// When the hover tooltip, waiting or shown, has a tooltipAt answer's text: hides it, and the
     /// next Move asks again (tooltipSpotStale_). Runs no user code.
     void dropTooltipSpot();
@@ -790,12 +805,13 @@ private:
     /// Whether showTooltip may anchor a tooltip at `anchor`: in this window, effectively visible,
     /// not being removed, not inside the tooltip, and the window not tearing down.
     bool mayAnchorTooltip(const Widget& anchor) const;
-    /// Called on every hover change: hides, records the answer for `hovered` at the pointer
+    /// Called on every change of tooltipTarget_: hides, records the answer for `hovered` at the pointer
     /// (tooltipSpot_, from hoverPos_ when it is k's, else the centre of `hovered`), then starts
     /// the timer when `hovered` is set, the pointer k is a mouse or pen, and that answer is a
     /// non-empty spot, or there is none and `hovered` or an ancestor has a tooltip().
     void hoverChangedForTooltip(Widget* hovered, PointerKey k);
-    /// Called on a mouse or pen Move that left the hover on `hovered`: asks again at `p`; an
+    /// Called on a mouse or pen Move that left tooltipTarget_ on `hovered`, and when it was enabled
+    /// or disabled under a resting pointer: asks again at `p`; an
     /// answer that differs from tooltipSpot_ (or any answer while tooltipSpotStale_) hides and
     /// starts again as above, the same one changes nothing.
     void hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p);
@@ -803,12 +819,12 @@ private:
     /// (innermost first; an empty text becomes TooltipSpot{} and ends the walk), else nullopt.
     static std::optional<TooltipSpot> tooltipSpotFor(const Widget& hovered, Vec2 p);
     /// tooltipSpotFor inside a Context::DispatchGuard (a removal a tooltipAt requests is
-    /// deferred). The outer nullopt: the widget is no longer hovered, is being removed, or the
+    /// deferred). The outer nullopt: the widget is no longer tooltipTarget_, is being removed, or the
     /// window is tearing down, so the answer must not be used.
     std::optional<std::optional<TooltipSpot>> askTooltipSpot(Widget& hovered, Vec2 p);
     /// Starts the timer for `hovered` when tooltipSpot_ (or the tooltip() chain) has a text.
     void startTooltip(Widget& hovered);
-    /// The timer's callback: shows the tooltip when the hover is still tooltipSource_.
+    /// The timer's callback: shows the tooltip when tooltipTarget_ is still tooltipSource_.
     void showPendingTooltip();
     /// `type` is the pointer's (Mouse for a wheel): Widget::claimsPointerAt may depend on it.
     /// `skip`: a subtree treated as absent (a moving DockFrame looking under itself).
@@ -830,8 +846,17 @@ private:
     /// unless a mouse or pen holds a live capture (the capturer owns the cursor: applyCursor);
     /// a throwing setCursor is swallowed (the destruction path and hover refresh call this).
     /// Calls Widget::hoverWithinChanged on the chains that lose and gain the hover, except on the
-    /// old chain's widgets inside `dying` (the silent destruction path).
+    /// old chain's widgets inside `dying` (the silent destruction path). The hover tooltip goes by w
+    /// too (setTooltipTarget).
     void setHover(Widget* w, PointerKey k, const Widget* dying = nullptr);
+    /// setHover for a hit test's result: a disabled `hit` is not hovered (null), but it is what the
+    /// hover tooltip is for.
+    void hoverHit(Widget* hit, PointerKey k);
+    /// setHover without the tooltip.
+    void changeHover(Widget* w, PointerKey k, const Widget* dying);
+    /// The pointer k left the window, or its finger was lifted: what it hovered is not any more, nor
+    /// is a disabled widget under it the tooltip's.
+    void pointerLeft(PointerKey k);
     /// k may change hover: nobody owns it, k owns it, or the owner holds no live capture.
     bool mayHover(PointerKey k) const;
     /// The widget holding the newest live mouse or pen capture (it owns the cursor), else null.
@@ -1071,12 +1096,20 @@ private:
     /// Set by layout invalidation, visibility, enabled and hit-test visibility changes, and removal.
     bool hoverDirty_ = false;
     /// The tooltip popup (an internal Popup subclass, typeName "Tooltip"), created in the overlay
-    /// on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the hovered widget
+    /// on first use (raw: onSubtreeUnavailable clears it when it is destroyed); the widget
     /// the pending timer or the shown tooltip is for (cleared by every hide, and when it becomes
     /// unavailable); and the pending timer (cancelled by every hide and by teardown).
     Popup* tooltip_ = nullptr;
     Widget* tooltipSource_ = nullptr;
-    /// The tooltipAt answer for the hovered widget at the pointer (nullopt: none, so the
+    /// The widget the hover tooltip goes by, and the pointer on it: hover_, or the disabled widget
+    /// under a mouse or pen that hovers nothing; null while a drag runs. Kept when the tooltip hides,
+    /// so it does not show again before the pointer leaves it; cleared when it becomes unavailable
+    /// other than by being disabled.
+    Widget* tooltipTarget_ = nullptr;
+    PointerKey tooltipKey_{};
+    /// tooltipTarget_ was disabled since the last refreshHover, which then asks tooltipAt again.
+    bool tooltipTargetDisabled_ = false;
+    /// The tooltipAt answer for tooltipTarget_ at the pointer (nullopt: none, so the
     /// tooltip() chain applies; an empty text: no tooltip there). Kept when the tooltip hides
     /// (a key-down), so the same spot does not show it again; replaced on every hover change.
     std::optional<TooltipSpot> tooltipSpot_;
@@ -1114,7 +1147,7 @@ private:
     Widget* tooltipRetired_ = nullptr;
     /// Set by Widget::setEnabled(false) (and a move under a disabled, not hidden, parent) just
     /// before onSubtreeUnavailable, which takes and clears it first: only disabled, so a
-    /// programmatic tooltip anchored inside stays.
+    /// programmatic tooltip anchored inside stays, and so does a mouse or pen's hover tooltip.
     bool unavailableByDisable_ = false;
     std::vector<PointerCapture> captures_;
     /// A mouse or pen whose drag was cancelled (Escape) while its button was held, or whose live

@@ -516,6 +516,7 @@ Window& Window::setTooltipOnFocus(bool on) {
 
 void Window::focusMovedForTooltip() {
     hideFocusTooltip();
+    if (ctx_->dragActive()) return;  // it would cover the targets
     if (!tooltipOnFocus_ || !focusVisible_ || !focused_ || tearingDown_ || !tooltipOwnerFor(focused_)) return;
     // The latest cause wins: a hover tooltip waiting (or showing) gives way.
     hideHoverTooltip();
@@ -583,6 +584,20 @@ void Window::settleTooltipGhost() {
     if (tooltipRetired_ && !(tooltip_ && tooltip_->exiting())) dropRetiredTooltipContent();
 }
 
+void Window::setTooltipTarget(Widget* w, PointerKey k) {
+    if (ctx_->dragActive()) w = nullptr;  // a drag's end asks again
+    tooltipKey_ = k;
+    if (tooltipTarget_ == w) return;
+    tooltipTarget_ = w;
+    hoverChangedForTooltip(w, k);
+}
+
+void Window::dragStartedForTooltip() {
+    setTooltipTarget(nullptr, {});
+    hideHoverTooltip();
+    hideFocusTooltip();
+}
+
 void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
     hideHoverTooltip();
     tooltipSpot_.reset();
@@ -597,7 +612,7 @@ void Window::hoverChangedForTooltip(Widget* hovered, PointerKey k) {
 }
 
 void Window::hoverMovedForTooltip(Widget* hovered, PointerKey k, Vec2 p) {
-    if (!hovered || hover_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
+    if (!hovered || tooltipTarget_ != hovered || k.type == PointerType::Touch || tearingDown_) return;
     std::optional<std::optional<TooltipSpot>> spot = askTooltipSpot(*hovered, p);
     if (!spot) return;  // a tooltipAt removed or un-hovered the widget: nothing to start
     if (*spot == tooltipSpot_ && !tooltipSpotStale_) return;
@@ -615,10 +630,10 @@ std::optional<std::optional<TooltipSpot>> Window::askTooltipSpot(Widget& hovered
         // reads a freed widget.
         Context::DispatchGuard guard(*ctx_);
         spot = tooltipSpotFor(hovered, p);
-        // Still hovered and staying: only then may the answer start a tooltip for it.
-        if (tearingDown_ || hover_ != &hovered || ctx_->removalPending(hovered)) return std::nullopt;
+        // Still under the pointer and staying: only then may the answer start a tooltip for it.
+        if (tearingDown_ || tooltipTarget_ != &hovered || ctx_->removalPending(hovered)) return std::nullopt;
     }
-    if (tearingDown_ || hover_ != &hovered) return std::nullopt;  // an outermost guard flushed
+    if (tearingDown_ || tooltipTarget_ != &hovered) return std::nullopt;  // an outermost guard flushed
     return spot;
 }
 
@@ -655,9 +670,9 @@ void Window::startTooltip(Widget& hovered) {
 
 void Window::showPendingTooltip() {
     Widget* src = tooltipSource_;
-    if (!src || hover_ != src || tearingDown_) return;
-    // Not while the hovering pointer is pressed.
-    if (hoverOwner_ && findCapture(*hoverOwner_) != captures_.end()) return;
+    if (!src || tooltipTarget_ != src || tearingDown_) return;
+    // Not while that pointer is pressed.
+    if (findCapture(tooltipKey_) != captures_.end()) return;
     if (tooltipSpot_) {
         if (tooltipSpot_->text.empty()) return;
         presentTooltip(*src, nullptr, &tooltipSpot_->text, tooltipSpot_->anchor, TipCause::Hover);
@@ -785,7 +800,7 @@ bool Window::presentTooltip(Widget& anchor, const Widget* owner, const std::stri
         const bool windowGoing =
             std::find(ctx_->pendingWindows_.begin(), ctx_->pendingWindows_.end(), this) != ctx_->pendingWindows_.end();
         const bool stale =
-            cause == TipCause::Hover ? tooltipSource_ != &anchor || hover_ != &anchor
+            cause == TipCause::Hover ? tooltipSource_ != &anchor || tooltipTarget_ != &anchor
             : cause == TipCause::Focus
                 ? focusTipSource_ != &anchor || focused_ != &anchor || !focusVisible_ || !inModalRegion(anchor, true)
                 : !inModalRegion(anchor, true);
