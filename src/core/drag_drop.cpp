@@ -1055,6 +1055,12 @@ void Context::endDrag(bool dropIt, bool pointerEnded, DragSpot spot, Modifiers m
     } else if (s->cursorSet) {
         s->current->applyCursor();  // a sticky drag dropped by a touch tap set the mouse's
     }
+    // The next update() has every window's hover looked up again, after the layout that the drop may
+    // cause, and then the focused widgets' tooltips.
+    if (auto& at = s->current->hoverPos_; at && at->key.type == s->type && s->placed && (!s->fromOs || s->osPlaced))
+        at->pos = s->pos;  // the drag had the mouse or pen
+    for (Window* x : windowPtrs_) x->dragEndedForTooltip(s->sticky);
+    requestRedraw();
     dragEnded_.emit();  // internal slots only (detail::DragEndHook): no user code
     Widget* const src = s->source;
     s->sourceGone.disconnect();

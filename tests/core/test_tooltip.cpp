@@ -20,6 +20,7 @@
 #include "widgetbox/popup.hpp"
 #include "widgetbox/rich_text.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/splitter.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/toolbar.hpp"
@@ -2627,11 +2628,19 @@ TEST_CASE("a button that its own click disables shows no tooltip until the mouse
     f.showA();
 }
 
-TEST_CASE("a mouse resting on a disabled widget without a tooltip costs nothing") {
+TEST_CASE("a mouse resting on a disabled widget costs nothing, its tooltip shown or without one") {
     Fixture f;
+    bool has = false;
+    SUBCASE("without a tooltip") {}
+    SUBCASE("its tooltip shown") {
+        f.b.setTooltip("B");
+        has = true;
+    }
     f.b.setEnabled(false);
     f.ctx.update(0);
     ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center());
+    f.ctx.update(1);
+    REQUIRE((shown(f.win) != nullptr) == has);
     f.ctx.update(1);
     wb::test::clearRedraw(f.ctx);
     f.ctx.update(1);
@@ -2639,6 +2648,81 @@ TEST_CASE("a mouse resting on a disabled widget without a tooltip costs nothing"
     ptr(f.ctx, f.win, PointerAction::Move, f.b.bounds().center() + wb::Vec2{1, 0});
     CHECK_FALSE(f.ctx.needsRedraw());
     CHECK_FALSE(f.ctx.timeUntilNextTimer());
+    CHECK((shown(f.win) != nullptr) == has);
+}
+
+TEST_CASE("dragging a slider or a splitter's handle shows no tooltip, during it or right after it") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    wb::Widget* dragged = nullptr;
+    wb::Widget* pane = nullptr;
+    float width = 0;
+    wb::Vec2 from, to, off;
+    SUBCASE("a slider") {
+        auto& s = place(canvas.add<wb::Slider>(), 20, 20, 220, 50);
+        dragged = &s;
+        ctx.update(0);
+        from = s.bounds().center();
+        to = from + wb::Vec2{40, 0};
+        off = {390, 290};
+    }
+    SUBCASE("a splitter") {
+        auto& s = place(canvas.add<wb::Splitter>(), 0, 0, 400, 200);
+        pane = &s.add<wb::Canvas>();
+        auto& second = s.add<wb::Canvas>();
+        dragged = &s;
+        ctx.update(0);
+        width = pane->bounds().w;
+        from = {(pane->bounds().x + width + second.bounds().x) * 0.5f, 100};  // the handle
+        to = from + wb::Vec2{40, 0};
+        off = {390, 290};
+    }
+    dragged->setTooltip("drag me");
+    rest(ctx, win, from);
+    REQUIRE(shown(win));
+    ptr(ctx, win, PointerAction::Down, from);
+    CHECK_FALSE(shown(win));
+    ptr(ctx, win, PointerAction::Move, to);
+    ctx.update(1);
+    CHECK_FALSE(shown(win));
+    if (pane) CHECK(pane->bounds().w > width);
+    // Off it and back, still pressed.
+    ptr(ctx, win, PointerAction::Move, off);
+    ptr(ctx, win, PointerAction::Move, to);
+    ctx.update(1);
+    CHECK_FALSE(shown(win));
+    ptr(ctx, win, PointerAction::Up, to);
+    ctx.update(1);
+    CHECK_FALSE(shown(win));
+    ptr(ctx, win, PointerAction::Move, off);
+    rest(ctx, win, to);
+    CHECK(shown(win));
+}
+
+TEST_CASE("a disabled widget scrolled under a resting mouse shows its tooltip, below where it is drawn") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size = {400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    auto& area = place(canvas.add<wb::ScrollArea>(), 0, 0, 200, 100);
+    auto& col = area.add<wb::Column>();
+    std::vector<wb::Button*> rows;
+    for (int i = 0; i < 20; ++i) {
+        rows.push_back(&col.add<wb::Button>("row"));
+        rows.back()->setTooltip("tip " + std::to_string(i)).setEnabled(false);
+    }
+    ctx.update(0);
+    const wb::Vec2 at = rows[1]->bounds().center();
+    rest(ctx, win, at);
+    REQUIRE(shown(win));
+    CHECK(shown(win)->label() == "tip 1");
+    area.setScrollOffset({0, rows[6]->bounds().y - rows[1]->bounds().y});
+    ctx.update(0);
+    CHECK_FALSE(shown(win));
+    ctx.update(0.6);
+    REQUIRE(shown(win));
+    CHECK(shown(win)->label() == "tip 6");
+    CHECK(shown(win)->bounds().y == doctest::Approx(bottom(rows[6]->bounds()) + 4));
 }
 
 TEST_CASE("the mouse on a disabled widget takes over from a focus tooltip") {

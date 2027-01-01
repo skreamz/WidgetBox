@@ -763,6 +763,7 @@ void Context::update(double dtSeconds) {
         // hover is refreshed.
         DispatchGuard guard(*this);
         for (Window* w : windowPtrs_) w->refreshHover();
+        for (Window* w : windowPtrs_) w->startOwedFocusTooltip();  // after a drag
         // The hover signals owed since the last event: hides, removals, moves and layouts in
         // this update or between updates, and this refresh. Indexed: a handler may create a window.
         for (std::size_t i = 0; i < windowPtrs_.size(); ++i) windowPtrs_[i]->emitHoverSignals();

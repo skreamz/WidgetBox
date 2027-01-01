@@ -2321,13 +2321,12 @@ TEST_CASE("carrying with the keyboard or a gamepad shows no focus tooltip") {
     }
     f.ctx.update(1);
     CHECK(f.tip() == nullptr);
+    // At its end the focused widget's comes back, after the delay.
     f.ctx.cancelDrag();
-    f.ctx.update(1);
-    CHECK(f.tip() == nullptr);  // the next focus move shows one, as after any other hide
-    f.key(wb::Key::Tab);
-    REQUIRE(f.next.hasFocus());
-    f.focusSlot();
-    f.ctx.update(0.6);
+    f.ctx.update(0);
+    f.ctx.update(0.49);
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.02);
     CHECK(f.tip() == &f.slot);
 }
 
@@ -2349,11 +2348,14 @@ TEST_CASE("a drag from the OS hides the hover and focus tooltips and starts none
     f.os(wb::OsDropAction::Move, {250, 180});
     f.ctx.update(1);
     CHECK(f.tip() == nullptr);
+    const bool mouse = !f.slot.hasFocus();
+    f.os(wb::OsDropAction::Text, {250, 180}, "text");
     f.os(wb::OsDropAction::Complete, {250, 180});
     REQUIRE_FALSE(f.ctx.dragActive());
-    f.ptr(A::Move, {250, 180});
-    f.ctx.update(0.6);
-    CHECK(f.tip() == &f.off);
+    f.ctx.update(0.4);
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.2);  // with no Move in between
+    CHECK(f.tip() == (mouse ? &f.off : &f.slot));
 }
 
 TEST_CASE("Window::showTooltip works during a drag, and its tooltip stays when one starts or ends") {
@@ -2384,4 +2386,212 @@ TEST_CASE("a drag in one window hides and holds back the tooltips of the others"
     f.ctx.cancelDrag();
     f.ctx.update(0.6);
     CHECK(f.win2.tooltipAnchor() == &f.t);
+}
+
+namespace {
+
+// TipFixture whose slot has the focus and its tooltip, and carries A's data, the mouse over nothing.
+struct CarryFixture : TipFixture {
+    CarryFixture() {
+        next.setTooltip("next");
+        focusSlot();
+        ctx.update(0.6);
+        REQUIRE(tip() == &slot);
+    }
+    // Moves over B and drops there with the mouse.
+    void dropOnB() {
+        ptr(A::Move, {250, 30});
+        ptr(A::Down, {250, 30});
+        ptr(A::Up, {250, 30});
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a drop that moves the focus starts the new widget's focus tooltip, once") {
+    CarryFixture f;
+    f.b.setTooltip("");
+    int made = 0;
+    f.next.setTooltipContent([&] {
+        ++made;
+        return std::make_unique<wb::Label>("card");
+    });
+    bool inFinished = false;
+    SUBCASE("in the drop") { f.onDrop = [&] { f.next.focus(); }; }
+    SUBCASE("in finished") { inFinished = true; }
+    wb::DragData d;
+    d.setText(str(wb::kTextFormat), "carried");
+    wb::DragOptions o;
+    o.finished = [&](const wb::DragResult&) {
+        if (inFinished) f.next.focus();
+    };
+    REQUIRE(f.ctx.startStickyDrag(f.a, std::move(d), std::move(o)));
+    f.dropOnB();
+    REQUIRE(f.drops.size() == 1);
+    REQUIRE(f.next.hasFocus());
+    f.ctx.update(0.49);
+    CHECK(f.tip() == nullptr);
+    f.ctx.update(0.02);
+    CHECK(f.tip() == &f.next);
+    f.ctx.update(2);
+    CHECK(f.tip() == &f.next);
+    CHECK(made == 1);
+}
+
+TEST_CASE("after a drag a hover tooltip that waits wins over the focused widget's") {
+    CarryFixture f;
+    SUBCASE("under the drop") {
+        REQUIRE(f.sticky());
+        f.dropOnB();
+        f.ctx.update(0.6);
+        CHECK(f.tip() == &f.b);
+    }
+    SUBCASE("a mouse that rests, the drag cancelled before any Move") {
+        f.ptr(A::Move, {250, 30});
+        REQUIRE(f.sticky());
+        f.ctx.cancelDrag();
+        f.ctx.update(0);
+        f.ctx.update(0.6);
+        CHECK(f.tip() == &f.b);
+    }
+    f.ctx.update(2);
+    CHECK(f.tip() == &f.b);
+}
+
+TEST_CASE("after a drag no focus tooltip comes where a focus move would start none") {
+    TipFixture f;
+    SUBCASE("tooltips on focus are off") {
+        f.win.setTooltipOnFocus(false);
+        f.focusSlot();
+    }
+    SUBCASE("the focus ring is hidden") {
+        f.slot.focus();
+        REQUIRE_FALSE(f.win.focusVisible());
+    }
+    SUBCASE("the focused widget has none") {
+        f.slot.setTooltip("");
+        f.focusSlot();
+    }
+    REQUIRE(f.sticky());
+    f.ctx.update(1);
+    f.ctx.cancelDrag();
+    f.ctx.update(0);
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+}
+
+TEST_CASE("the focused widget or the source gone by the drop: no stale focus tooltip") {
+    CarryFixture f;
+    f.b.setTooltip("");
+    const wb::Widget* expected = nullptr;
+    SUBCASE("the focused widget removed") { f.onDrop = [&] { f.slot.remove(); }; }
+    SUBCASE("the focused widget disabled") { f.onDrop = [&] { f.slot.setEnabled(false); }; }
+    SUBCASE("the source removed") {
+        f.onDrop = [&] { f.a.remove(); };
+        expected = &f.slot;
+    }
+    REQUIRE(f.sticky());
+    f.dropOnB();
+    REQUIRE(f.drops.size() == 1);
+    f.ctx.update(1);
+    CHECK(f.tip() == expected);
+}
+
+TEST_CASE("the window destroyed by a drop, or while the focus tooltip waits after one, is safe") {
+    CarryFixture f;
+    auto& other = f.ctx.createWindow({.size{100, 100}});
+    SUBCASE("by the drop") { f.onDrop = [&] { f.ctx.destroyWindow(f.win); }; }
+    SUBCASE("after it") {}
+    REQUIRE(f.sticky());
+    f.dropOnB();
+    if (!f.onDrop) f.ctx.destroyWindow(f.win);
+    f.ctx.update(1);
+    CHECK(other.tooltipAnchor() == nullptr);
+}
+
+TEST_CASE("a mouse's press-drag or a drag from the OS brings up no focus tooltip of its own") {
+    CarryFixture f;
+    f.b.setTooltip("");
+    SUBCASE("a press-drag: its press hid the focus ring") {
+        f.dragToB();
+        REQUIRE(f.ctx.dragActive());
+        f.ptr(A::Up, {250, 30});
+    }
+    SUBCASE("from the OS, the tooltip hidden before it") {
+        f.win.hideTooltip();
+        f.os(wb::OsDropAction::Begin);
+        f.os(wb::OsDropAction::Move, {350, 250});
+        f.os(wb::OsDropAction::Complete, {350, 250});
+    }
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+}
+
+TEST_CASE("a drag started as another ends keeps the focus tooltip away until it ends too") {
+    CarryFixture f;
+    f.b.setTooltip("");
+    wb::DragData d;
+    d.setText(str(wb::kTextFormat), "carried");
+    wb::DragOptions o;
+    bool again = false;
+    o.finished = [&](const wb::DragResult&) { again = f.sticky(); };
+    REQUIRE(f.ctx.startStickyDrag(f.a, std::move(d), std::move(o)));
+    f.dropOnB();
+    REQUIRE(again);
+    REQUIRE(f.ctx.dragActive());
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
+    f.ctx.cancelDrag();
+    f.ctx.update(0);
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.slot);
+}
+
+TEST_CASE("hiding the tooltip or showing another as a drag ends keeps the focus tooltip away") {
+    CarryFixture f;
+    bool show = false;
+    SUBCASE("hideTooltip") {}
+    SUBCASE("showTooltip") { show = true; }
+    wb::DragOptions o;
+    o.finished = [&](const wb::DragResult&) {
+        if (show) f.win.showTooltip(f.off, "Full");
+        else f.win.hideTooltip();
+    };
+    REQUIRE(f.ctx.startStickyDrag(f.a, {}, std::move(o)));
+    f.ctx.cancelDrag();
+    f.ctx.update(0);
+    f.ctx.update(1);
+    CHECK(f.tip() == (show ? &f.off : nullptr));
+}
+
+TEST_CASE("after a sticky drag cancelled before any Move, a resting mouse hovers again") {
+    TipFixture f;
+    f.ptr(A::Move, {250, 180});
+    f.ctx.update(0.6);
+    REQUIRE(f.tip() == &f.off);
+    REQUIRE(f.sticky());
+    f.ctx.update(0.1);
+    bool left = false;
+    SUBCASE("it rests") {}
+    SUBCASE("it has left the window") {
+        f.ptr(A::Leave, {250, 180});
+        left = true;
+    }
+    f.ctx.cancelDrag();
+    f.ctx.update(0);
+    f.ctx.update(0.6);
+    CHECK(f.tip() == (left ? nullptr : &f.off));
+}
+
+TEST_CASE("after a drag from the OS a mouse that had left the window gets no tooltip") {
+    TipFixture f;
+    f.ptr(A::Move, {250, 180});
+    f.ptr(A::Leave, {250, 180});
+    f.os(wb::OsDropAction::Begin);
+    f.os(wb::OsDropAction::Move, {250, 180});
+    f.os(wb::OsDropAction::Complete, {250, 180});
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(1);
+    CHECK(f.tip() == nullptr);
 }
