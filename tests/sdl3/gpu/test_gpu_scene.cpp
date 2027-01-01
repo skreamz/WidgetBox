@@ -367,8 +367,8 @@ TEST_CASE("a scene on a float target is linear light, its white the UI's") {
     const auto img = wb::sdl3::test::downloadTexture(h.renderer->device(), t, kW, kH, 8);
     return wb::test::floatTexel(img, wb::test::FloatTexel::Rgba16, y * kW + x)[0];
   };
-  CHECK(red(60, 60) == 2.5f);
-  CHECK(red(10, 10) == 2.5f);
+  CHECK(red(60, 60) == doctest::Approx(2.5f).epsilon(0.002));
+  CHECK(red(10, 10) == doctest::Approx(2.5f).epsilon(0.002));
   color = {128, 128, 128, 255};
   CHECK(red(60, 60) == doctest::Approx(2.5f * 0.2159f).epsilon(0.004));
   target.sdrWhiteScale = -1.f;  // no scale: 1

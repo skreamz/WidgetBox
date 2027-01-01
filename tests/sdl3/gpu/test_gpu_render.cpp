@@ -277,11 +277,12 @@ TEST_CASE("a float target gets linear light") {
       const auto near = [&](float got, float want) { return std::abs(got - want) <= (0.001f + want * fmt.step); };
       for (std::size_t c = 0; c < 3; ++c) {
         CAPTURE(c);
-        CHECK(at(16, 16)[c] == white);
+        // Near, not equal: a software driver's pow(1, 2.4) need not be exactly 1.
+        CHECK_MESSAGE(near(at(16, 16)[c], white), "white " << at(16, 16)[c]);
         CHECK_MESSAGE(near(at(48, 16)[c], 0.2159f * white), "grey " << at(48, 16)[c]);
         // Alpha 128 of 255, blended over black in linear light.
         CHECK_MESSAGE(near(at(16, 48)[c], 128.f / 255.f * white), "half " << at(16, 48)[c]);
-        CHECK(at(48, 48)[c] == white);
+        CHECK_MESSAGE(near(at(48, 48)[c], white), "image " << at(48, 48)[c]);
       }
       CHECK(at(16, 16)[3] == 1.f);
     }
@@ -295,11 +296,12 @@ TEST_CASE("a white scale that is no scale is 1") {
   const wb::DrawList dl = whiteGreyHalfImage();
   constexpr auto kFloat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
   const auto one = f.renderScaled(dl, kFloat, 1.f);
-  CHECK(wb::test::floatTexel(one, wb::test::FloatTexel::Rgba16, 16 * 64 + 16)[0] == 1.f);
+  CHECK(wb::test::floatTexel(one, wb::test::FloatTexel::Rgba16, 16 * 64 + 16)[0] == doctest::Approx(1.f).epsilon(0.002));
   for (const float white : {0.f, -2.f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
     CAPTURE(white);
     CHECK(f.renderScaled(dl, kFloat, white) == one);
   }
+  CHECK(f.gpuWarnings == 0);
 }
 
 TEST_CASE("the white scale does nothing on UNORM and _SRGB") {

@@ -759,7 +759,7 @@ TEST_CASE("layers, spreads and backdrops reach a float target in linear light") 
   const Image outline =
       draw(squareWith(wb::Effects{.spread = wb::SpreadEffect{
                           .kind = wb::SpreadKind::Outline, .color = grey, .radius = 8}}));
-  CHECK(red(outline, 64, 64) == kWhiteScale);
+  CHECK(red(outline, 64, 64) == doctest::Approx(kWhiteScale).epsilon(0.002));
   CHECK(red(outline, 44, 64) == doctest::Approx(kGrey).epsilon(0.004));
   // Half a layer: blended in linear light, as the plain drawing is.
   wb::DrawList half;
@@ -797,6 +797,55 @@ TEST_CASE("layers, spreads and backdrops reach a float target in linear light") 
     CHECK(red(img, 10, 10) == 0.f);
   }
   CHECK(f.gpuWarnings == 0);
+}
+
+TEST_CASE("one renderer draws on ordinary and float targets in turn") {
+  // The layer is rendered once and then comes from the cache, whatever the target; the mode and the
+  // scale are each target's own.
+  constexpr auto kFloat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+  constexpr auto kSrgb = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB;
+  constexpr wb::Color grey{128, 128, 128, 255};
+  wb::DrawList dl;
+  {
+    wb::Painter p(dl, 1, viewport(1));
+    p.fillRect({0, 0, 32, 32}, grey);
+    p.beginLayer(wb::Effects{.isolate = true}, {48, 48, 32, 32}, 1);
+    p.fillRect({48, 48, 32, 32}, grey);
+    p.endLayer();
+  }
+  struct Step {
+    SDL_GPUTextureFormat format;
+    float white;
+  };
+  // Each kind comes first once, so the cached layer is made for each.
+  const std::array<std::vector<Step>, 3> orders{
+      std::vector<Step>{{kFormat, 2.5f}, {kFloat, 2.5f}, {kFloat, 1.f}, {kFormat, 2.5f}},
+      std::vector<Step>{{kFloat, 2.5f}, {kFormat, 1.f}, {kFloat, 1.f}, {kFloat, 2.5f}},
+      std::vector<Step>{{kSrgb, 1.f}, {kFloat, 2.5f}, {kFormat, 1.f}, {kSrgb, 1.f}}};
+  for (std::size_t o = 0; o < orders.size(); ++o) {
+    CAPTURE(o);
+    GpuFixture f;
+    std::vector<Image> images;
+    for (std::size_t i = 0; i < orders[o].size(); ++i) {
+      CAPTURE(i);
+      const Step& step = orders[o][i];
+      images.push_back(f.renderScaled(dl, step.format, step.white, kBlack, kSize, kSize));
+      for (const int at : {16, 64}) {  // the plain fill, the layer
+        CAPTURE(at);
+        if (step.format == kFloat) {
+          const auto index = static_cast<std::size_t>(at * kSize + at);
+          const float red = wb::test::floatTexel(images.back(), wb::test::FloatTexel::Rgba16, index)[0];
+          CHECK(red == doctest::Approx(0.2159f * step.white).epsilon(0.004));
+        } else {
+          WB_CHECK_PX(f.px(images.back(), at, at), (Px{128, 128, 128, 255}), 1);
+        }
+      }
+    }
+    CHECK(images.front() == images.back());  // the same target again, the same picture
+    CHECK(f.renderer->stats().layerPasses == 1);
+    CHECK(f.renderer->stats().layerCacheHits == orders[o].size() - 1);
+    CHECK(f.gpuWarnings == 0);
+  }
 }
 
 TEST_CASE("an unchanged layer is rendered once") {

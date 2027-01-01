@@ -63,11 +63,6 @@ std::uint32_t grownCapacity(std::uint64_t needed, std::uint32_t current) {
   return static_cast<std::uint32_t>(std::min<std::uint64_t>(want, UINT32_MAX));
 }
 
-// RenderTarget::sdrWhiteScale, or 1 for one that is no scale.
-float whiteScaleOf(const RenderTarget& t) {
-  return std::isfinite(t.sdrWhiteScale) && t.sdrWhiteScale > 0.f ? t.sdrWhiteScale : 1.f;
-}
-
 }  // namespace
 
 PixelExtent pixelExtent(Size pixels) {
@@ -502,7 +497,7 @@ void GpuCore::record(SDL_GPUCommandBuffer* cmd, std::span<const FrameOutput> fra
     if (pass.list && area && indicesInRange(*pass.list)) {
       std::vector<PlannedDraw>& plan = plans_[slot];
       planDraws(*pass.list, toInt(target->width), toInt(target->height),
-                outputModeOf(target->format), whiteScaleOf(*target), formatOf, plan,
+                outputModeOf(target->format), target->sdrWhiteScale, formatOf, plan,
                 !pass.list->layers.empty());
       pass.draws = plan;
     }
@@ -686,7 +681,8 @@ bool GpuCore::recordPass(SDL_GPUCommandBuffer* cmd, std::size_t k) {
     SDL_BindGPUVertexBuffers(rp, 0, &vb, 1);
     const SDL_GPUBufferBinding ib{indices_.buffer, 0};
     SDL_BindGPUIndexBuffer(rp, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
-    const PassContext ctx{p.pipelines, outputModeOf(t.format), whiteScaleOf(t), 0, 0, toInt(t.width), toInt(t.height)};
+    const PassContext ctx{p.pipelines, outputModeOf(t.format), wb::detail::usableWhiteScale(t.sdrWhiteScale),
+                          0, 0, toInt(t.width), toInt(t.height)};
     if (p.ownScene) drawScene(rp, cmd, p, p.pipelines->ui, {0, 0, ctx.w, ctx.h}, ctx.output, ctx.whiteScale);
     drawRange(rp, cmd, ctx, p, fe, 0, static_cast<std::uint32_t>(p.draws.size()), 0);
   }
@@ -694,6 +690,10 @@ bool GpuCore::recordPass(SDL_GPUCommandBuffer* cmd, std::size_t k) {
   return true;
 }
 
+// On an _SRGB or a float target an own scene with alpha below 1 would come out too dark: ui.frag
+// divides by alpha, converts and multiplies by it again, while the scene is to be shown whatever its
+// alpha. No window has such a target yet (owning swapchains are SDR and not _SRGB). Once one has, draw
+// the scene opaque first, as wb::vulkan does (opaqueUniforms).
 void GpuCore::drawScene(SDL_GPURenderPass* rp, SDL_GPUCommandBuffer* cmd, const Pass& p, SDL_GPUGraphicsPipeline* ui,
                         const IRect& view, OutputMode output, float whiteScale) {
   SDL_BindGPUGraphicsPipeline(rp, ui);
