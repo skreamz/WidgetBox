@@ -50,7 +50,9 @@ bool sameDeclaration(const TargetDesc& a, const TargetDesc& b) {
   return a.format == b.format && a.samples == b.samples &&
          (a.renderPass == VK_NULL_HANDLE) == (b.renderPass == VK_NULL_HANDLE) && a.subpass == b.subpass &&
          a.colorAttachmentCount == b.colorAttachmentCount && a.depthFormat == b.depthFormat &&
-         a.stencilFormat == b.stencilFormat && a.sdrWhiteScale == b.sdrWhiteScale;
+         a.stencilFormat == b.stencilFormat &&
+         // As used: a NaN is unequal to itself.
+         wb::detail::usableWhiteScale(a.sdrWhiteScale) == wb::detail::usableWhiteScale(b.sdrWhiteScale);
 }
 
 }  // namespace

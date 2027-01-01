@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -1948,6 +1949,92 @@ TEST_CASE("vk scene: opaque and in its colour on every target format") {
                 CHECK(half(texel[1]) == doctest::Approx(2.5f * toLinear(100)).epsilon(0.01));
                 CHECK(half(texel[2]) == doctest::Approx(2.5f * toLinear(30)).epsilon(0.01));
                 CHECK(half(texel[3]) == 1.f);
+            }
+        }
+    }
+    if (!skipped.empty()) vt::skipCase(skipped);
+}
+
+TEST_CASE("vk scene: a white scale that is no scale is 1 for the scene and the UI") {
+    // As the case above, in a float image with the UI over the scene: drawn as the Presenter draws
+    // them into a swapchain image.
+    if (!presents()) return;
+    std::string skipped;
+    {
+        Host h;
+        if (!h.setup.dynamic) skipped = "skipped: the device has no dynamic rendering";
+        const WindowId id = h.main->id();
+        place(h.canvas->add<Fill>(), 0, 0, 20, 20).color = {255, 255, 255, 255};
+        const wb::Color white{255, 255, 255, 255};
+        std::uint32_t slot = 0;
+        h.presenter->setScene(id, {.record = [&](const SceneFrame& f) {
+            slot = f.slot;
+            h.clear(f, white);
+        }});
+        constexpr VkFormat kFloat = VK_FORMAT_R16G16B16A16_SFLOAT;
+        for (const float scale : {0.f, -1.f, std::numeric_limits<float>::quiet_NaN(),
+                                  std::numeric_limits<float>::infinity()}) {
+            if (!skipped.empty()) break;
+            CAPTURE(scale);
+            wb::vulkan::TargetDesc desc;
+            desc.format = kFloat;
+            desc.sdrWhiteScale = scale;
+            std::string error;
+            const std::optional<wb::vulkan::TargetId> target = h.renderer->addTarget(desc, &error);
+            REQUIRE_MESSAGE(target.has_value(), error);
+            const VkImage image = h.vk->makeImage(kFloat, {kW, kH}, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            VkImageView view = h.vk->viewOf(image, kFloat);
+            Frame frame;
+            PresenterAccess::onDrawn(*h.presenter, [&](VkCommandBuffer cmd, VkImage) {
+                const std::optional<wb::vulkan::detail::UnderImage> scene =
+                    PresenterAccess::sceneImage(*h.presenter, id);
+                REQUIRE(scene.has_value());
+                h.transition(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, kAttachment);
+                VkRenderingAttachmentInfo color{};
+                color.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+                color.imageView = view;
+                color.imageLayout = kAttachment;
+                color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                VkRenderingInfo ri{};
+                ri.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+                ri.renderArea = {{0, 0}, {kW, kH}};
+                ri.layerCount = 1;
+                ri.colorAttachmentCount = 1;
+                ri.pColorAttachments = &color;
+                h.fns().vkCmdBeginRendering(cmd, &ri);
+                CHECK(RendererAccess::impl(*h.renderer)
+                          .drawUnder(*scene, cmd,
+                                     RendererAccess::state(*h.renderer).targets[static_cast<std::size_t>(*target)],
+                                     {kW, kH}, kIdentity, slot));
+                CHECK(h.renderer->draw(frame, id, cmd, {*target, {kW, kH}, slot}));
+                h.fns().vkCmdEndRendering(cmd);
+            });
+            const auto shown = [&] {
+                frame = h.take();
+                CHECK(h.presenter->present(frame) == Status::Presented);
+                h.presenter->waitIdle();
+                return h.vk->readback(image, kFloat, {kW, kH}, kAttachment);
+            };
+            const auto made = [&] {
+                const Renderer::Stats& s = h.renderer->stats();
+                return std::array<std::uint64_t, 10>{
+                    s.pipelinesCreated,     s.samplersCreated,     s.imagesCreated,       s.buffersGrown,
+                    s.descriptorPoolsCreated, s.renderPassesCreated, s.framebuffersCreated, s.layerTexturesCreated,
+                    h.presenter->stats().swapchainsCreated, RendererAccess::state(*h.renderer).targets.size()};
+            };
+            shown();  // each slot's buffers grow to what the frame needs
+            shown();
+            const std::vector<std::uint8_t> first = shown();
+            const auto before = made();
+            const std::vector<std::uint8_t> second = shown();
+            CHECK(made() == before);
+            CHECK(first == second);
+            for (const std::size_t at : {std::size_t{10}, std::size_t{60}}) {  // the UI, the scene
+                CAPTURE(at);
+                std::array<std::uint16_t, 4> texel;
+                std::memcpy(texel.data(), &second[(at * kW + at) * 8], 8);
+                for (std::size_t c = 0; c < 4; ++c) CHECK(half(texel[c]) == doctest::Approx(1.f).epsilon(0.002));
             }
         }
     }

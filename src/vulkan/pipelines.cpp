@@ -254,6 +254,7 @@ bool RendererState::buildTarget(const TargetDesc& desc, Target& out, std::string
   Target target;
   target.declared = desc;
   target.desc = desc;
+  target.desc.sdrWhiteScale = wb::detail::usableWhiteScale(desc.sdrWhiteScale);  // for the UI and the scene alike
   target.output = *outputModeFor(desc.format);
 
   // A null render pass: dynamic rendering when the host enabled it; otherwise the renderer's own
