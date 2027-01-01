@@ -14,14 +14,14 @@ The user agreed on 2026-12-31 to fix all 33 before 1.0.
 
 | # | Gap |
 |---|---|
-| 53a | An input capture can't take mouse buttons, the wheel, Shift, Ctrl, Alt or most keypad keys; no physical key; no widget to rebind a key |
-| 53b | SDL_GPU: a float target gets sRGB-encoded colours, and white has no brightness setting (Vulkan does both right) |
-| 53c | No accessibility role for a heading or a link |
-| 53d | TimeField can't be empty and has no range |
-| 53e | TextField has no context menu and no public cut, copy, paste, undo or redo |
-| 53f | A disabled widget shows no tooltip |
-| 53g | Reported: wrapped plain Arabic text can put a letter's dots on the next line |
-| 53h | Reported: a touch drag that starts on a disabled widget scrolls nothing |
+| 53a | An input capture can't take mouse buttons, the wheel, Shift, Ctrl, Alt or most keypad keys; no physical key; no widget to rebind a key. **Done in batch 13** (8ecdc549, e5ffea70 (capture), 44a3a872 (`InputBinding`, `KeyBindingButton`), 47b27010) |
+| 53b | SDL_GPU: a float target gets sRGB-encoded colours, and white has no brightness setting (Vulkan does both right). **Done in batch 13** (cd1988d5) |
+| 53c | No accessibility role for a heading or a link. **Done in batch 13** (bab396c8) |
+| 53d | TimeField can't be empty and has no range. **Done in batch 13** (fd365730, 54edf4aa) |
+| 53e | TextField has no context menu and no public cut, copy, paste, undo or redo. **Done in batch 13** (f5c6eb6b, c4d96528 (`Window::performEdit`)) |
+| 53f | A disabled widget shows no tooltip. **Done in batch 13** (42949bff) |
+| 53g | Reported: wrapped plain Arabic text can put a letter's dots on the next line. **Done in batch 13** (8212712d) |
+| 53h | Reported: a touch drag that starts on a disabled widget scrolls nothing. **Done in batch 13** (4e4bf24d) |
 
 ## Batch 14: text, forms and controls
 
@@ -101,3 +101,17 @@ The user goes through these one by one after the gaps above:
 - `app_vulkan.hpp` offers `renderToImage`, which needs a Frame that an App user can't get
   (fixed in batch 13: the comment no longer offers it).
 - README.md gives two download sizes for SDL (15.6 and 15.7 MB; fixed in batch 13).
+- Found in batch 13's reviews, all rare:
+  - A captured mouse press whose Up was lost is ended by handlers that may open a dialog; the press that
+    follows is still taken, although the capturing button can't be reached any more.
+  - A capturing button in a `WorldScreen` is judged by its own window only, not by a modal in the window
+    that hosts it.
+  - Two tests are weaker than their names: what a layout hides ending a capture, and another finger that
+    drags before the layout brings the touch edit bar back.
+  - `Context::routeEvents` keeps an iterator over the windows while user code runs that could make one.
+  - AT-SPI: the first change of a text may go untold after a reader was turned off and on while something
+    else kept the tree.
+  - A plain press released over an overlapping window leaves the hover in the window it began in.
+  - A drop handler that opens a native dialog may leave the widget behind it hovered (by reading only).
+  - `TextEdit` doesn't draw a mark that reaches into view from the row just outside it.
+  - `layout.cpp`'s `gatherBox` allocates a vector at each arrange.
