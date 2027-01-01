@@ -28,6 +28,7 @@
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/input_binding.hpp>
 #include <widgetbox/item_model.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/list_view.hpp>
@@ -878,6 +879,52 @@ TEST_CASE("AT-SPI: focus and announcements are signals") {
     REQUIRE(said);
     CHECK(said->text == "Saved");
     CHECK(said->detail1 == 1);  // polite
+}
+
+TEST_CASE("AT-SPI: a rebinding button's capture sends one signal to speak at each end") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    for (const bool named : {false, true}) {
+        INFO("named ", named);
+        Rig rig;
+        auto& b = rig.canvas.add<KeyBindingButton>(InputBinding{Key::W});
+        if (named) b.setAccessibleName("Forward");
+        const auto bound = b.captured.connect([&](const std::optional<InputBinding>& got) {
+            if (got) b.setBinding(got);
+        });
+        nd::forceScreenReaderForTesting(*rig.platform, true);
+        rig.frame();
+        b.focus();
+        rig.frame();
+        rig.frame();
+        Client c;
+        REQUIRE(c.conn);
+        c.dest = rig.busName();
+        REQUIRE_FALSE(c.dest.empty());
+        REQUIRE(c.conn->addMatch("type='signal',interface='org.a11y.atspi.Event.Object'"));
+        // What is spoken of a key press: the announcements and new names, up to one of the test's own.
+        const auto said = [&](Key k) {
+            rig.ctx.queueEvent(rig.win.id(), KeyEvent{k, true, false, {}, k});
+            rig.ctx.queueEvent(rig.win.id(), KeyEvent{k, false, false, {}, k});
+            rig.frame();
+            rig.ctx.announce("end");
+            std::vector<std::string> out;
+            waitSignal(rig, c, [&](const AtspiEvent& e) {
+                if (e.member == "Announcement" && e.text == "end") return true;
+                if (e.member == "Announcement") out.push_back(e.text);
+                if (e.member == "PropertyChange" && e.detail == "accessible-name") out.push_back("name " + e.text);
+                return false;
+            });
+            return out;
+        };
+        using Said = std::vector<std::string>;
+        CHECK(said(Key::Enter) == Said{"Press a key or button\u2026"});
+        REQUIRE(b.capturing());
+        CHECK(said(Key::S) == Said{named ? "S" : "name S"});
+        REQUIRE_FALSE(b.capturing());
+        (void)said(Key::Enter);
+        CHECK(said(Key::Escape) == Said{"S"});
+    }
 }
 
 namespace {

@@ -311,6 +311,7 @@ private:
         AccessLive live;
     };
     std::vector<Announced> announced_;
+    std::uint64_t announcements_ = 0;  ///< texts given to Context::announce so far
     /// Context::announce calls made during the bridge call, queued for the next flush (texts_
     /// must not move while the call reads its views).
     std::vector<std::pair<std::string, AccessLive>> lateAnnounced_;

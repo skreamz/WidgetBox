@@ -39,21 +39,26 @@ public:
     // Starts a capture, unless one runs or the button is in no window: `prompt`, the button's child,
     // hides until it ends, and the button's text comes back. Then `done` runs. With ignoresPads a pad's
     // input is swallowed without ending it, but for Back.
+    // A screen reader hears the start and the end once each, as an announcement: no platform tells it
+    // of a new description, and only some of a new name. So the name doesn't change meanwhile. At the
+    // end, where `done` may give the button a new name, the bridges that tell of that leave out the
+    // announcement of the same text (SnapshotOptions::dropNameAnnouncements).
     void start(ButtonPrompt& prompt, std::function<void(const CapturedInput&)> done, bool ignoresPads = false);
 
-    // The button's hooks of the same names, after its base's. `named`: hasAccessibleNameOverride().
+    // The button's hooks of the same names, after its base's.
     void stringsChanged();
     // Whether its arrange() must ask for afterLayout(): made before it was in a window.
     bool outdated() const;
     void afterLayout();
-    void describeAccessibility(AccessInfo& out, const ButtonPrompt& prompt, bool named) const;
-    // Its description with `theirs`, the app's or an invalid reason: the binding goes before it when
-    // the app named the button, for then the name doesn't say it.
-    void describeWith(std::string& out, const std::string& theirs, const ButtonPrompt& prompt, bool named) const;
+    void describeAccessibility(AccessInfo& out, const ButtonPrompt& prompt) const;
+    // Its description with `theirs`, the app's or an invalid reason. Before it goes what the name
+    // doesn't say: the capturing text during a capture, else the binding if the app named the button.
+    void describeWith(std::string& out, const std::string& theirs, const ButtonPrompt& prompt) const;
 
 private:
     void showText();  // the button's own, while no capture runs
-    std::string said(const ButtonPrompt& prompt) const;  // what the button shows now
+    // What the button shows while no capture runs: the app's text, unless it is `name`, and the prompt's.
+    std::string bound(const ButtonPrompt& prompt, const std::string& name = {}) const;
 
     Button& button_;
     StringId textId_;

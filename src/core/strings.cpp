@@ -178,8 +178,6 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "Read by a screen reader for a controller's direction pad."},
     {StringId::BindingCapturing, "binding.capturing", "Press a button\u2026", "", "",
      "A button that waits for a controller's button, on a page for changing controls."},
-    {StringId::BindingNone, "binding.none", "Not set", "", "",
-     "A button for a control that has no key or controller button, on a page for changing controls."},
     {StringId::ToolbarMore, "toolbar.more", "More", "", "",
      "Tooltip and spoken name of the button for the toolbar's items that have no room."},
     {StringId::ToolbarTip, "toolbar.tip", "{name} ({shortcut})", "", "name shortcut",
@@ -672,6 +670,8 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
     {StringId::TimeInvalid, "time.invalid", "{segment}. {reason}", "", "segment reason",
      "Time field: read by a screen reader while the time is refused; {segment} is the part being set, such as "
      "\"Hours\", and {reason} a sentence that says why."},
+    {StringId::BindingNone, "binding.none", "Not set", "", "",
+     "A button for a control that has no key or controller button, on a page for changing controls."},
 }};
 
 // Every row is there, in the order of the ids.

@@ -218,15 +218,15 @@ void KeyBindingButton::activate() {
 
 void KeyBindingButton::describeAccessibility(AccessInfo& out) const {
     Button::describeAccessibility(out);
-    capture_.describeAccessibility(out, *prompt_, hasAccessibleNameOverride());
+    capture_.describeAccessibility(out, *prompt_);
 }
 
 void KeyBindingButton::internalDescribeInvalid(std::string& out, const std::string& reason) const {
-    capture_.describeWith(out, reason, *prompt_, hasAccessibleNameOverride());
+    capture_.describeWith(out, reason, *prompt_);
 }
 
 void KeyBindingButton::internalDescribeApp(std::string& out, const std::string& app) const {
-    capture_.describeWith(out, app, *prompt_, hasAccessibleNameOverride());
+    capture_.describeWith(out, app, *prompt_);
 }
 
 void KeyBindingButton::stringsChanged() {

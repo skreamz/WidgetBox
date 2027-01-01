@@ -1,10 +1,12 @@
 // The capture of a remapping button: BindingButton and KeyBindingButton.
 #include "widgetbox/detail/binding_capture.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "own_text.hpp"
 #include "widgetbox/button_prompt.hpp"
 #include "widgetbox/context.hpp"
@@ -60,7 +62,6 @@ void BindingCapture::start(ButtonPrompt& prompt, std::function<void(const Captur
     prompt.setVisible(false);
     if (OwnText::isAppSet(button_, OwnText::Text)) appButtonText_ = button_.text();
     OwnText::ruledText(button_, text());
-    c->announce(text());
     c->captureFor(
         button_, options,
         [this, &prompt, report = std::move(done)](const CapturedInput& r) {
@@ -70,33 +71,40 @@ void BindingCapture::start(ButtonPrompt& prompt, std::function<void(const Captur
             // A text that the app set during the capture stays.
             if (before && !OwnText::isAppSet(button_, OwnText::Text)) button_.setText(*before);
             else showText();
+            Context* const at = button_.context();
+            const std::uint64_t announced = at ? AccessTreeBuilder::announcements(*at) : 0;
             report(r);
+            // An announcement of the app's own says what came of it.
+            if (at && button_.context() == at && !running_ && AccessTreeBuilder::announcements(*at) == announced)
+                if (std::string now = bound(prompt); !now.empty()) at->announce(std::move(now));
         },
         ignoresPads);
+    // After the end of a capture that this one replaced.
+    if (running_) c->announce(text());
 }
 
-std::string BindingCapture::said(const ButtonPrompt& prompt) const {
-    if (running_) return text();
-    if (std::string name = prompt.accessibleName(); !name.empty()) return name;
-    if (!button_.text().empty()) return button_.text();
-    return unbound_ ? stringsOf(button_).get(StringId::BindingNone) : std::string();
+std::string BindingCapture::bound(const ButtonPrompt& prompt, const std::string& name) const {
+    std::string out;
+    if (OwnText::isAppSet(button_, OwnText::Text)) out = button_.text();
+    else if (appButtonText_) out = *appButtonText_;
+    const std::string shown = prompt.accessibleName();
+    if (out.empty() && shown.empty() && unbound_) return stringsOf(button_).get(StringId::BindingNone);
+    if (out == name || out == shown) out.clear();
+    joinSpoken(out, shown);
+    return out;
 }
 
-void BindingCapture::describeAccessibility(AccessInfo& out, const ButtonPrompt& prompt, bool named) const {
-    if (named || !button_.label().empty()) describeWith(out.description, std::string(out.description), prompt, named);
-    else out.name = said(prompt);
+void BindingCapture::describeAccessibility(AccessInfo& out, const ButtonPrompt& prompt) const {
+    std::string name;
+    if (!AccessTreeBuilder::givenNameInto(button_, name)) out.name = bound(prompt);
+    describeWith(out.description, std::string(out.description), prompt);
 }
 
-void BindingCapture::describeWith(std::string& out, const std::string& theirs, const ButtonPrompt& prompt,
-                                  bool named) const {
-    std::string first = named || !button_.label().empty() ? said(prompt) : std::string();
-    if (!first.empty() && !theirs.empty() && first != theirs) {
-        const bool ended = first.ends_with('.') || first.ends_with("\u2026");
-        first += ended ? " " : ". ";
-        first += theirs;
-    } else if (first.empty()) {
-        first = theirs;
-    }
+void BindingCapture::describeWith(std::string& out, const std::string& theirs, const ButtonPrompt& prompt) const {
+    std::string first;
+    if (running_) first = text();
+    else if (std::string name; AccessTreeBuilder::givenNameInto(button_, name)) first = bound(prompt, name);
+    if (first != theirs) joinSpoken(first, theirs);
     out = std::move(first);
 }
 

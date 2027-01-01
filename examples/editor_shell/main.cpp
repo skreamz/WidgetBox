@@ -1262,16 +1262,16 @@ int main(int, char*[]) try {
     // The smoke test (WIDGETBOX_APP_SMOKE_ITERATIONS) works the example as a user would, with a
     // wb::TestDriver, before its headless frames, where the wiring matters: Alt+V with the text field
     // focused, a right press on the field, the Edit menu's Undo, Redo, Cut, Copy and Paste on the
-    // field's text and on the scene, Undo and Redo in the toolbar's overflow menu on the field's, a drag of a dock splitter handle and a click on the
-    // Save tool button; then New twice, Undo, Redo, the toolbar toggle and a theme through the
-    // commands. Then docking by real input: Console's tab onto the Scene stack's centre,
+    // field's text and on the scene, Undo and Redo in the toolbar's overflow menu on the field's, a
+    // drag of a dock splitter handle and a click on the Save tool button; then New twice, Undo, Redo,
+    // the toolbar toggle and a theme through the commands. Then docking by real input: Console's tab onto the Scene stack's centre,
     // Inspector onto the Project stack's left zone, Game floated over the menu bar, its frame
     // moved by its strip and Game docked back onto the Scene stack's bar, a tab double-clicked
     // twice, Escape in the middle of a drag; the Window menu; Save, Reset and Load Layout; OS
-    // windows (Inspector torn off, Undo in its window, dragged back from its window, torn off again, the layout saved,
-    // its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the layout stays
-    // in memory); the toolbar's overflow menu from the keyboard. Then, with the layout reset, the
-    // inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
+    // windows (Inspector torn off, Undo in its window, dragged back from its window, torn off again, the
+    // layout saved, its window closed, the layout loaded, Dock To..., Escape in a tear-off drag; the
+    // layout stays in memory); the toolbar's overflow menu from the keyboard. Then, with the layout
+    // reset, the inspector by real input: Player clicked in the Hierarchy, its Rotation label dragged (one
     // undo entry) and Primary+Z, a name typed into Name, Main Camera's name refused there and
     // Escape, the Active Switch pressed and Undo, a date typed into Shown from and Undo, Rename
     // by F2 in the Hierarchy's row (Main Camera's name and an empty one refused with their reasons,

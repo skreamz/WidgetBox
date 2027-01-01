@@ -111,7 +111,6 @@ prompt.dpad_down = "Croix directionnelle bas"
 prompt.dpad_left = "Croix directionnelle gauche"
 prompt.dpad_right = "Croix directionnelle droite"
 binding.capturing = "Appuyez sur un bouton…"
-binding.none = "Non défini"
 
 # Toolbars.
 toolbar.more = "Plus"
@@ -403,3 +402,6 @@ time.error.too_early = "Heure antérieure à la première possible, {time}"
 time.error.too_late = "Heure postérieure à la dernière possible, {time}"
 time.error.outside = "Heure non comprise entre {earliest} et {latest}"
 time.invalid = "{segment}. {reason}"
+
+# A control of a game that has no key or button.
+binding.none = "Non défini"

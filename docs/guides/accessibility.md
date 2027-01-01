@@ -200,7 +200,7 @@ logo.setAccessibilityHidden(true);
 
 ## 6. Live regions and `announce`
 
-A node with `info.live` set to `AccessLive::Polite` or `Assertive` is a live region: when it appears in a window already described, or its name or value changes, the bridge also gets an `Announcement` of its name and value joined by ". ". A `Toast` is a polite `Status` node, so a toast is spoken when it shows. In a custom widget:
+A node with `info.live` set to `AccessLive::Polite` or `Assertive` is a live region: when it appears in a window already described, or its name or value changes, the bridge also gets an `Announcement` of its name and value joined by ". " (by a space after a name that ends in punctuation). A `Toast` is a polite `Status` node, so a toast is spoken when it shows. In a custom widget:
 
 ```cpp
 out.role = wb::AccessRole::Status;
@@ -214,7 +214,7 @@ ctx.announce("Level complete");                         // Polite by default
 ctx.announce("Low health", wb::AccessLive::Assertive);
 ```
 
-`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`. On Windows a live node's announcement (the node appearing, or its name or value changing) is a `LiveRegionChanged` event on the node, which Narrator and NVDA answer by reading it, and an `announce` call is a UIA notification; Linux sends both as AT-SPI `Announcement`s, and macOS as `AnnouncementRequested`.
+`Context::announce(std::string text, AccessLive live = AccessLive::Polite)` queues the text for the next flush. With no tree (no screen reader) it is dropped, at no cost. Readers on Windows and Linux speak a new name of the focused node by themselves, so there an announcement of that same text in the same update is left out; on the other platforms the announcement is what is heard. Android speaks an announcement through `announceForAccessibility`; iOS posts `UIAccessibilityAnnouncementNotification`. Neither bridge passes the `live` level of an `announce` call on: Polite and Assertive announcements are spoken the same way. A live-region node is different: on Android it gets `ACCESSIBILITY_LIVE_REGION_POLITE` or `ASSERTIVE` from its `live`. On Windows a live node's announcement (the node appearing, or its name or value changing) is a `LiveRegionChanged` event on the node, which Narrator and NVDA answer by reading it, and an `announce` call is a UIA notification; Linux sends both as AT-SPI `Announcement`s, and macOS as `AnnouncementRequested`.
 
 ## 7. World screens
 

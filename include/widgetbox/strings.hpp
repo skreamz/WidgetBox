@@ -116,7 +116,6 @@ enum class StringId : std::uint16_t {
     PromptDpadLeft,           ///< `prompt.dpad_left`
     PromptDpadRight,          ///< `prompt.dpad_right`
     BindingCapturing,         ///< `binding.capturing`
-    BindingNone,              ///< `binding.none`
     ToolbarMore,              ///< `toolbar.more`
     ToolbarTip,               ///< `toolbar.tip`
     DialogOk,                  ///< `dialog.ok`
@@ -365,6 +364,7 @@ enum class StringId : std::uint16_t {
     TimeErrorTooLate,        ///< `time.error.too_late`
     TimeErrorOutside,        ///< `time.error.outside`
     TimeInvalid,             ///< `time.invalid`
+    BindingNone,             ///< `binding.none`
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

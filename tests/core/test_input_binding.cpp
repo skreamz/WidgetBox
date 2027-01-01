@@ -104,6 +104,7 @@ struct Fixture {
     }
     ~Fixture() { ctx.setAccessibilityBridge(nullptr); }
     std::string spoken(const wb::Widget& w) {
+        ctx.update(0);
         const wb::AccessNode* n = ctx.accessibilityTree()->node({w.serial(), 0});
         return n ? n->info.name : std::string("(none)");
     }
@@ -1014,7 +1015,8 @@ TEST_CASE("KeyBindingButton: its accessible name") {
     CHECK(f.spoken(f.b) == "<Ctrl>+<Right Click>");
     f.start();
     f.ctx.update(0);
-    CHECK(f.spoken(f.b) == "<Press a key or button\u2026>");
+    CHECK(f.spoken(f.b) == "<Ctrl>+<Right Click>");
+    CHECK(f.described(f.b) == "<Press a key or button\u2026>");
     f.ctx.setStrings(wb::Strings{});
     f.ctx.update(0);
     CHECK(f.b.text() == "Press a key or button\u2026");
@@ -1152,8 +1154,10 @@ TEST_CASE("KeyBindingButton: nothing is said twice when the app didn't name it")
     CHECK(f.spoken(f.b) == "W");
     CHECK(f.described(f.b).empty());
     f.start();
-    CHECK(f.described(f.b).empty());
+    CHECK(f.spoken(f.b) == "W");  // its name stays, and no reader says a new one
+    CHECK(f.described(f.b) == "Press a key or button\u2026");
     f.ui.key(Key::Escape);
+    CHECK(f.described(f.b).empty());
     f.b.setBinding(std::nullopt);
     CHECK(f.described(f.b).empty());
     // A label without a name names nothing.
@@ -1164,24 +1168,174 @@ TEST_CASE("KeyBindingButton: nothing is said twice when the app didn't name it")
     CHECK(f.spoken(f.b) == "S");
 }
 
-TEST_CASE("KeyBindingButton: the start of a capture is announced once") {
+TEST_CASE("rebinding buttons: the start and the end of a capture are announced once each") {
+    ButtonFixture f;
+    auto& pad = f.col.add<wb::BindingButton>(wb::GamepadButton::A);
+    wb::Label& label = f.col.add<wb::Label>("Forward");
+    bool isNamed = false;
+    SUBCASE("not named") {}
+    SUBCASE("setAccessibleName") {
+        isNamed = true;
+        f.b.setAccessibleName("Forward");
+        pad.setAccessibleName("Jump");
+    }
+    SUBCASE("setLabel") {
+        isNamed = true;
+        f.b.setLabel("Forward");
+        pad.setLabel("Jump");
+    }
+    SUBCASE("setLabeledBy") {
+        isNamed = true;
+        f.b.setLabeledBy(&label);
+        pad.setLabeledBy(&label);
+    }
+    f.b.focus();
+    f.ctx.update(0);
+    using Said = std::vector<std::string>;
+    const auto said = [&] {
+        f.ctx.update(0);
+        Said out;
+        for (const auto& e : f.bridge.events)
+            if (e.kind == wb::AccessEvent::Kind::Announcement) out.push_back(e.text);
+        f.bridge.clear();
+        return out;
+    };
+    (void)said();
+    const std::string before = f.spoken(f.b);
+    f.start();
+    CHECK(said() == Said{"Press a key or button\u2026"});
+    CHECK(f.spoken(f.b) == before);  // the announcement is all there is to hear
+    f.ui.key(Key::Escape);  // cancelled: what is still bound
+    CHECK(said() == Said{"W"});
+    f.b.setCapturingText("Press it");
+    const auto c = f.b.captured.connect([&](const std::optional<InputBinding>& b) {
+        if (b) f.b.setBinding(b);
+    });
+    f.start();
+    CHECK(said() == Said{"Press it"});
+    f.ui.key(Key::S);
+    CHECK(said() == Said{"S"});
+    CHECK(f.spoken(f.b) == (isNamed ? "Forward" : "S"));
+    // A change of the binding that no capture made is the app's own matter.
+    f.b.setBinding(InputBinding{Key::D});
+    CHECK(said().empty());
+    f.b.setBinding(std::nullopt);
+    f.start();
+    (void)said();
+    f.ui.key(Key::Escape);
+    CHECK(said() == Said{"Not set"});
+
+    const std::string a = pad.prompt().accessibleName();
+    pad.focus();
+    f.ui.key(Key::Enter);
+    REQUIRE(pad.capturing());
+    CHECK(said() == Said{"Press a button\u2026"});
+    f.ui.key(Key::Escape);
+    REQUIRE_FALSE(pad.capturing());
+    CHECK(said() == Said{a});
+}
+
+TEST_CASE("rebinding buttons: an announcement of the app's own stands for the button's at the end") {
     ButtonFixture f;
     f.b.setAccessibleName("Forward");
+    const auto c = f.b.captured.connect([&](const std::optional<InputBinding>& b) {
+        if (!b) return;
+        f.b.setBinding(b);
+        f.ctx.announce("Forward: S. Back has no key now.");
+    });
+    f.start();
     f.ctx.update(0);
     f.bridge.clear();
-    f.start();
+    f.ui.key(Key::S);
     f.ctx.update(0);
     using Kind = wb::AccessEvent::Kind;
     REQUIRE(f.bridge.count(Kind::Announcement) == 1);
-    CHECK(f.bridge.last(Kind::Announcement)->text == "Press a key or button\u2026");
-    f.ui.key(Key::Escape);
-    f.ctx.update(0);
-    CHECK(f.bridge.count(Kind::Announcement) == 1);
-    f.b.setCapturingText("Press it");
+    CHECK(f.bridge.last(Kind::Announcement)->text == "Forward: S. Back has no key now.");
     f.start();
     f.ctx.update(0);
-    CHECK(f.bridge.count(Kind::Announcement) == 2);
-    CHECK(f.bridge.last(Kind::Announcement)->text == "Press it");
+    f.bridge.clear();
+    f.ui.key(Key::Escape);  // nothing of the app's this time
+    f.ctx.update(0);
+    REQUIRE(f.bridge.count(Kind::Announcement) == 1);
+    CHECK(f.bridge.last(Kind::Announcement)->text == "S");
+}
+
+TEST_CASE("rebinding buttons: a capture that another one ends is said before the new one") {
+    ButtonFixture f;
+    auto& other = f.col.add<wb::KeyBindingButton>(InputBinding{Key::S});
+    other.setCapturingText("The other");
+    f.ctx.update(0);
+    f.start();
+    f.ctx.update(0);
+    f.bridge.clear();
+    REQUIRE(f.ctx.requestAccessibilityAction({other.serial(), 0}, wb::AccessAction::Activate));
+    f.ctx.update(0);
+    REQUIRE(other.capturing());
+    REQUIRE_FALSE(f.b.capturing());
+    std::vector<std::string> said;
+    for (const auto& e : f.bridge.events)
+        if (e.kind == wb::AccessEvent::Kind::Announcement) said.push_back(e.text);
+    CHECK(said == std::vector<std::string>{"W", "The other"});
+}
+
+TEST_CASE("rebinding buttons: a button that its handler removes ends well") {
+    ButtonFixture f;
+    f.start();
+    const auto c = f.b.captured.connect([&](const std::optional<InputBinding>&) {
+        f.b.remove(wb::Transition::Immediate);
+    });
+    f.ui.key(Key::S);
+    f.ctx.update(0);
+    CHECK(f.got.size() == 1);
+}
+
+TEST_CASE("rebinding buttons: a text beside the prompt is said too") {
+    ButtonFixture f;
+    f.b.setText("Fire");
+    CHECK(f.spoken(f.b) == "Fire. W");
+    CHECK(f.described(f.b).empty());
+    f.start();
+    CHECK(f.spoken(f.b) == "Fire. W");
+    f.ui.key(Key::Escape);
+    f.b.setText("Fire:");
+    CHECK(f.spoken(f.b) == "Fire: W");
+    f.b.setText("W");  // what the prompt shows
+    CHECK(f.spoken(f.b) == "W");
+    f.b.setText("Fire");
+    SUBCASE("named otherwise") {
+        f.b.setAccessibleName("Weapon");
+        CHECK(f.spoken(f.b) == "Weapon");
+        CHECK(f.described(f.b) == "Fire. W");
+    }
+    // The name says the text already.
+    SUBCASE("setAccessibleName") {
+        f.b.setAccessibleName("Fire");
+        CHECK(f.described(f.b) == "W");
+    }
+    SUBCASE("setLabel") {
+        f.b.setLabel("Fire");
+        CHECK(f.described(f.b) == "W");
+    }
+    SUBCASE("setLabeledBy") {
+        f.b.setLabeledBy(&f.col.add<wb::Label>("Fire"));
+        CHECK(f.described(f.b) == "W");
+    }
+}
+
+TEST_CASE("rebinding buttons: a text that ends in punctuation gets no full stop") {
+    ButtonFixture f;
+    f.b.setAccessibleName("Forward");
+    f.b.setAccessibleDescription("Hold");
+    f.start();
+    for (const char* text : {"Ready?", "Ready!", "Ready.", "Ready:", "Ready\u2026", "\u062C\u0627\u0647\u0632\u061F",
+                             "\u6E96\u5099\u3002", "\u6E96\u5099\uFF1F", "\u6E96\u5099\uFF01", "\u0924\u0948\u092F\u093E\u0930\u0964"}) {
+        f.b.setCapturingText(text);
+        CHECK(f.described(f.b) == std::string(text) + " Hold");
+    }
+    for (const char* text : {"Ready", "Ready)", "\u6E96\u5099"}) {
+        f.b.setCapturingText(text);
+        CHECK(f.described(f.b) == std::string(text) + ". Hold");
+    }
 }
 
 TEST_CASE("BindingButton: what it says named by the app, unbound and capturing") {

@@ -29,6 +29,7 @@
 #include <widgetbox/accessibility.hpp>
 #include <widgetbox/context.hpp>
 #include <widgetbox/dialog.hpp>
+#include <widgetbox/input_binding.hpp>
 #include <widgetbox/layout.hpp>
 #include <widgetbox/native.hpp>
 #include <widgetbox/text_field.hpp>
@@ -704,6 +705,45 @@ TEST_CASE("UIA: a live node that appears is announced once") {
     r.frame();
     CHECK(EventLog::count(EventLog::Call::Automation, UIA_LiveRegionChangedEventId) == 1);
     CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 1);
+}
+
+TEST_CASE("UIA: a rebinding button's capture raises one thing to speak at each end") {
+    for (const bool named : {false, true}) {
+        INFO("named ", named);
+        Rig r;
+        auto& b = r.canvas.add<KeyBindingButton>(InputBinding{Key::W});
+        if (named) b.setAccessibleName("Forward");
+        const auto c = b.captured.connect([&](const std::optional<InputBinding>& got) {
+            if (got) b.setBinding(got);
+        });
+        EventLog log;
+        r.activate();
+        b.focus();
+        r.frame();
+        const auto press = [&](Key k) {
+            EventLog::calls.clear();
+            r.ctx.queueEvent(r.win.id(), KeyEvent{k, true, false, {}, k});
+            r.ctx.queueEvent(r.win.id(), KeyEvent{k, false, false, {}, k});
+            r.frame();
+        };
+        const auto said = [] { return EventLog::last(EventLog::Call::Notification, 0); };
+        press(Key::Enter);
+        REQUIRE(b.capturing());
+        CHECK(EventLog::count(EventLog::Call::Notification, -1) == 1);
+        CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+        REQUIRE(said() != nullptr);
+        CHECK(said()->text == L"Press a key or button\u2026");
+        press(Key::S);
+        REQUIRE_FALSE(b.capturing());
+        // The new name of an unnamed one is an event of its own.
+        CHECK(EventLog::count(EventLog::Call::Notification, -1) == (named ? 1 : 0));
+        CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == (named ? 0 : 1));
+        press(Key::Enter);
+        press(Key::Escape);
+        REQUIRE(EventLog::count(EventLog::Call::Notification, -1) == 1);
+        CHECK(said()->text == L"S");
+        CHECK(EventLog::count(EventLog::Call::Property, UIA_NamePropertyId) == 0);
+    }
 }
 
 TEST_CASE("UIA: a state change raises its own property, not the name") {

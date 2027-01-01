@@ -26,12 +26,18 @@ namespace wb {
 ///   captureOptions(); while capturing the prompt hides and the text reads capturingText()
 ///   (default "Press a button...", with an ellipsis character).
 ///   Activating it again while it captures does nothing.
-/// - What it says: the binding, "Not set" without one, and capturingText() while it captures, which
-///   is also announced as a capture starts. That is its accessible name, unless the app named it
-///   (setLabel, setAccessibleName, setLabeledBy): then it is its description, and the tooltip, the
-///   invalid reason or the app's own description (setAccessibleDescription) follows: "W. Hold to run".
-/// - Button::setText puts a text of the app's beside the prompt, and in place of "Not set". It makes
-///   room for capturingText() during a capture and is back before `captured` is emitted.
+/// - What it says: the binding, or "Not set" without one. That is its accessible name, unless the app
+///   named it (setLabel, setAccessibleName, setLabeledBy): then it is its description, and the tooltip,
+///   the invalid reason or the app's own description (setAccessibleDescription) follows: "W. Hold to
+///   run". While it captures, its description is capturingText() in place of the binding, also where
+///   the app didn't name it; its name stays.
+/// - Announced (Context::announce), so a screen reader says each once: capturingText() as a capture
+///   starts, and what it is bound to after `captured` was emitted, cancelled or not. Call setBinding in
+///   the handler, then the new binding is announced. If the handler announces something itself, that
+///   stands in its place.
+/// - Button::setText puts a text of the app's beside the prompt, and in place of "Not set". It is said
+///   too, before the binding ("Fire. W"), unless it is also the button's name. It makes room for
+///   capturingText() during a capture and is back before `captured` is emitted.
 /// - The result, cancelled or not, is emitted by `captured`. The binding is not changed: the
 ///   app applies it (setBinding, and e.g. Command::setGamepadButton) or rejects it.
 /// - Destroying it (removing it, destroying its window) while it captures cancels the capture
