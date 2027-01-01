@@ -1301,14 +1301,18 @@ void Window::routePointer(const PointerEvent& in) {
     auto cap = findCapture(key);
     // The mouse or pen position that hover refresh re-hit-tests after a layout change.
     if (!touch && (e.action == PointerAction::Down || e.action == PointerAction::Move ||
-                   e.action == PointerAction::Up))
+                   e.action == PointerAction::Up)) {
         hoverPos_ = HoverPos{key, e.pos};
+        ctx_->pointerSeen_ = Context::PointerSeen{this, key.type, key.id};
+    }
     // A Leave's own bookkeeping runs also when a drag takes the event (a sticky drag takes every
     // window's): the window the pointer left keeps no hover, so a later layout there does not
     // re-hover at a stale point (no hover, cursor or tooltip of a window the pointer is not in).
     if (!touch && e.action == PointerAction::Leave) {
         if (hoverPos_ && hoverPos_->key == key) hoverPos_.reset();
         pointerLeft(key);
+        hoverTipHeldAt_.reset();  // coming back counts as a move
+        dragRestAt_.reset();
     }
     // The release of a press a sticky drag consumed (drag_drop.hpp) is the session's too.
     if (ctx_->dragSwallows(e)) return;
@@ -1488,8 +1492,9 @@ void Window::routePointer(const PointerEvent& in) {
         if (!touch && mayHover(key)) {
             // The first real move after a drag that the keyboard or a pad ended: as if it came from
             // elsewhere, so the tooltip starts.
-            if (hoverTipHeldAt_ && *hoverTipHeldAt_ != e.pos) {
+            if (hoverTipHeldAt_ ? *hoverTipHeldAt_ != e.pos : focusTipFirst_ && dragRestAt_ != e.pos) {
                 hoverTipHeldAt_.reset();
+                focusTipFirst_ = false;
                 setTooltipTarget(nullptr, key);
             }
             const bool sameTarget = hit && tooltipTarget_ == hit;
@@ -1535,7 +1540,12 @@ void Window::routePointer(const PointerEvent& in) {
             // catch up with where the gesture ended.
             if (rehoverOnRelease_ == key) {
                 rehoverOnRelease_.reset();
-                if (!touch && mayHover(key)) hoverHit(hitTest(e.pos, e.type), key);
+                if (touch) return;
+                // This window hears the release, but another may lie over it there.
+                const Context::DragSpot at = ctx_->dragLocate(*this, e.pos);
+                ctx_->pointerNowIn(at.window, key.id, key.type, at.pos);
+                if (at.window->mayHover(key)) at.window->hoverHit(at.window->hitTest(at.pos, e.type), key);
+                if (at.window != this) at.window->applyCursor();
             }
             return;
         }

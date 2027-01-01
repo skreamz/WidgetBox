@@ -1153,6 +1153,9 @@ private:
     /// Where the mouse or pen rests while its tooltip is held back for the focused widget's (after such
     /// a drag): no hover tooltip starts until a Move to another place, or a press.
     std::optional<Vec2> hoverTipHeldAt_;
+    /// Where the mouse or pen was when the last drag ended (null: not here, or it has left since): a
+    /// Move to another place before the next update ends focusTipFirst_.
+    std::optional<Vec2> dragRestAt_;
     Widget* tooltipFocusAnchor_ = nullptr;
     /// Set while a pointer Move is routed: a hover tooltip that starts then hides a focus
     /// tooltip (a hover change from a layout under a resting pointer does not).
@@ -2348,6 +2351,13 @@ private:
     /// the platform reports window positions and that window is under it, else `from` itself.
     /// No user code (a throwing platform query reads as nullopt).
     DragSpot dragLocate(Window& from, Vec2 pos) const;
+    /// The mouse or pen is at pos in window `in` (null: in none), and in no other: the others forget
+    /// its position and lose its hover, unless they hold its press. Every drag's end goes through it,
+    /// so that one window hovers. It does not hover in `in`. No user code.
+    void pointerNowIn(Window* in, std::uint64_t id, PointerType type, Vec2 pos);
+    /// A drag ended at spot: pointerNowIn with what it tells of the mouse or pen, else with the window
+    /// that one was last seen in (pointerSeen_).
+    void dragPlacePointer(const DragSession& s, DragSpot spot);
     /// Makes spot the session's position, moving the preview into its window. No user code.
     void dragMoveTo(DragSession& s, DragSpot spot);
     /// Adds the preview to the current window's overlay when the options have a label or icon.
@@ -2645,6 +2655,14 @@ private:
         int button;  ///< a mouse or pen's dropping button (0 for touch)
     };
     std::optional<DragSwallow> dragSwallow_;
+    /// The mouse or pen that moved or pressed last, and the window that heard it (null: none has it).
+    /// Forgotten with the window.
+    struct PointerSeen {
+        Window* window;
+        PointerType type;
+        std::uint64_t id;
+    };
+    std::optional<PointerSeen> pointerSeen_;
     /// The window that last set the platform cursor (compared, never dereferenced): a mouse Move
     /// in another window applies that window's cursor even when its hover did not change.
     const Window* cursorWindow_ = nullptr;

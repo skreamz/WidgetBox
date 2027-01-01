@@ -19,6 +19,7 @@
 ///   the capturer of the pointer gets PointerAction::Cancel (never a click; not the widget that
 ///   called startDrag itself), the session owns the pointer until the drag ends, the hover is
 ///   cleared and tooltips hide.
+///   After a drag only the window under the pointer hovers, also where windows overlap.
 /// - Tooltips. No hover or focus tooltip opens in any window while a drag of any kind runs, and its
 ///   start hides those that show; Window::showTooltip still works and its tooltip stays. After the
 ///   drag the widget under the mouse or pen shows its tooltip after the usual delay, without a move,

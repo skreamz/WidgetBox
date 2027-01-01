@@ -610,6 +610,7 @@ void Window::dragEndedForTooltip(bool carried, bool byPointer) {
     hoverDirty_ = true;
     if (carried) focusTipOwed_ = true;
     focusTipFirst_ = !byPointer;
+    dragRestAt_ = hoverPos_ ? std::optional(hoverPos_->pos) : std::nullopt;
 }
 
 void Window::startOwedFocusTooltip() {

@@ -2400,9 +2400,11 @@ struct CarryFixture : TipFixture {
     }
     // Moves over B and drops there with the mouse.
     void dropOnB() {
-        ptr(A::Move, {250, 30});
-        ptr(A::Down, {250, 30});
-        ptr(A::Up, {250, 30});
+        const auto id = win.id();  // the drop may destroy the window
+        for (A act : {A::Move, A::Down, A::Up}) {
+            ctx.queueEvent(id, wb::PointerEvent{act, PointerType::Mouse, {250, 30}, 0, 0, 0, {}});
+            ctx.update(0);
+        }
     }
 };
 
@@ -2675,4 +2677,223 @@ TEST_CASE("after a drag ended with the keyboard the mouse's tooltip shows when t
     REQUIRE_FALSE(f.ctx.dragActive());
     f.ctx.update(0.6);
     CHECK(f.tip() == &f.b);
+}
+
+// Where the pointer is after a drag.
+
+namespace {
+
+// TwoWindows with window 2 on top of window 1, (100, 0) from it, and a Button "under" in each where
+// the other window's target is: a point p of window 2 is p + (100, 0) in window 1.
+struct OverlappingWindows : TwoWindows {
+    wb::Button& under1;  // below window 2's C
+    OverlappingWindows() : under1(place(canvas.add<wb::Button>("under"), 105, 70, 215, 120)) {
+        place(c, 10, 70, 110, 120);
+        plat.origins[win2.id()] = {100, 0};
+        plat.zOrder = {win2.id(), win.id()};
+        under1.setTooltip("under");
+        c.setTooltip("C");
+        ctx.update(0);
+    }
+    void ptr2(A act, wb::Vec2 p) {
+        ctx.queueEvent(win2.id(), wb::PointerEvent{act, PointerType::Mouse, p, 0, 0, 0, {}});
+        ctx.update(0);
+    }
+    bool hovered(const wb::Widget& w) const { return w.state().has(wb::WidgetState::Hovered); }
+    bool nothingHovered1() const { return !canvas.hasHoverWithin(); }
+};
+
+constexpr wb::Vec2 kOverC{160, 90};  // in window 1; (60, 90) in window 2
+
+}  // namespace
+
+TEST_CASE("after a drop in a window on top, only that window hovers") {
+    OverlappingWindows f;
+    int hovers = 0;
+    f.under1.hoverChanged.connect([&](bool) { ++hovers; });
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, kOverC);
+    f.ptr(A::Up, kOverC);
+    REQUIRE(f.rec.drops.size() == 1);
+    f.canvas.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.hovered(f.c));
+    CHECK(f.nothingHovered1());
+    CHECK(hovers == 0);
+    f.ctx.update(0.6);
+    CHECK(f.win2.tooltipAnchor() == &f.c);
+    CHECK(f.win.tooltipAnchor() == nullptr);
+    // The hover there follows a layout without a Move.
+    place(f.c, 10, 200, 110, 250);
+    f.canvas2.invalidateLayout();
+    f.ctx.update(0);
+    CHECK_FALSE(f.hovered(f.c));
+}
+
+TEST_CASE("after a drop back in the window below, only that window hovers") {
+    OverlappingWindows f;
+    f.c.setDragSource([](wb::DragData& d, wb::DragOptions&) {
+        d.setText(str(wb::kTextFormat), "c");
+        return true;
+    });
+    auto& low = place(f.canvas.add<wb::Button>("low"), 0, 130, 90, 180);
+    auto& edge = place(f.canvas2.add<wb::Button>("edge"), -100, 130, 0, 180);  // off window 2, where low is
+    f.ctx.update(0);
+    f.ptr2(A::Move, {60, 90});
+    f.ptr2(A::Down, {60, 90});
+    f.ptr2(A::Move, {70, 90});
+    REQUIRE(f.ctx.dragActive());
+    f.ptr2(A::Move, {-50, 150});  // window 1's (50, 150)
+    f.ptr2(A::Up, {-50, 150});
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(0.6);
+    CHECK(f.hovered(low));
+    CHECK_FALSE(f.hovered(edge));
+    CHECK_FALSE(f.canvas2.hasHoverWithin());
+}
+
+TEST_CASE("Escape during a press-drag over a window on top: only that window hovers, also after the release") {
+    OverlappingWindows f;
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    f.ptr(A::Move, kOverC);
+    f.key(wb::Key::Escape);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.ctx.update(0);
+    CHECK(f.hovered(f.c));
+    CHECK(f.nothingHovered1());
+    SUBCASE("released there") {
+        f.ptr(A::Up, kOverC);
+        f.canvas.invalidateLayout();
+        f.ctx.update(0);
+        CHECK(f.hovered(f.c));
+        CHECK(f.nothingHovered1());
+    }
+    SUBCASE("released back in the window below") {
+        f.ptr(A::Move, {50, 30});
+        f.ptr(A::Up, {50, 30});
+        f.ctx.update(0);
+        CHECK_FALSE(f.hovered(f.c));
+        CHECK(f.hovered(f.a));
+    }
+}
+
+TEST_CASE("a sticky drag cancelled before any Move: only the window the mouse was last seen in hovers") {
+    OverlappingWindows f;
+    f.ptr(A::Move, kOverC);
+    REQUIRE(f.hovered(f.under1));
+    f.ptr2(A::Move, {60, 90});  // onto window 2, with no Leave of window 1
+    SUBCASE("it rests there") {}
+    SUBCASE("it has left that one too") { f.ptr2(A::Leave, {60, 90}); }
+    const bool rests = f.hovered(f.c);
+    REQUIRE(f.ctx.startStickyDrag(f.a, {}, {}));
+    f.ctx.update(0.1);
+    f.ctx.cancelDrag();
+    f.canvas.invalidateLayout();
+    f.ctx.update(0);
+    CHECK(f.hovered(f.c) == rests);
+    CHECK(f.nothingHovered1());
+}
+
+TEST_CASE("a sticky drag brings up no focus tooltip in a window that had no part in it") {
+    StickyWindows f;
+    auto& one = place(f.canvas.add<wb::Button>("one"), 10, 100, 110, 140);
+    auto& two = place(f.canvas2.add<wb::Button>("two"), 10, 100, 110, 140);
+    one.setTooltip("one");
+    two.setTooltip("two");
+    f.win.setTooltipOnFocus(true);
+    f.win2.setTooltipOnFocus(true);
+    f.ctx.update(0);
+    bool hidden = true;
+    for (wb::Window* w : {&f.win, &f.win2}) {
+        f.ctx.queueEvent(w->id(), wb::KeyEvent{wb::Key::Tab, true});
+        f.ctx.queueEvent(w->id(), wb::KeyEvent{wb::Key::Tab, false});
+        f.ctx.update(0);
+    }
+    f.ctx.update(0.6);
+    REQUIRE(f.win.tooltipAnchor() == &one);
+    REQUIRE(f.win2.tooltipAnchor() == &two);
+    SUBCASE("its own was hidden before the drag") { f.win2.hideTooltip(); }
+    SUBCASE("its own showed when the drag began: it comes back") { hidden = false; }
+    REQUIRE(f.startSticky());
+    f.ctx.cancelDrag();
+    f.ctx.update(0);
+    f.ctx.update(0.6);
+    CHECK(f.win.tooltipAnchor() == &one);
+    CHECK(f.win2.tooltipAnchor() == (hidden ? nullptr : &two));
+}
+
+TEST_CASE("a mouse that leaves and comes back to the same place shows its tooltip after a drag with the keyboard") {
+    CarryFixture f;
+    f.ptr(A::Move, {250, 30});
+    REQUIRE(f.sticky());
+    f.key(wb::Key::Escape);
+    SUBCASE("while the focused widget's tooltip shows") {
+        f.ctx.update(0.6);
+        REQUIRE(f.tip() == &f.slot);
+    }
+    SUBCASE("while it waits") {}
+    f.ptr(A::Leave, {250, 30});
+    f.ptr(A::Move, {250, 30});
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.b);
+}
+
+TEST_CASE("a mouse that moves before the update after a drag's end is not held back") {
+    CarryFixture f;
+    f.ptr(A::Move, {250, 30});
+    bool focusMoves = false;
+    SUBCASE("the focus stays") {}
+    SUBCASE("the focus moves as the drag ends") { focusMoves = true; }
+    wb::DragOptions o;
+    o.finished = [&](const wb::DragResult&) {
+        if (focusMoves) f.next.focus();
+    };
+    REQUIRE(f.ctx.startStickyDrag(f.a, {}, std::move(o)));
+    f.ptr(A::Move, {251, 30});
+    f.ctx.cancelDrag();
+    f.ptr(A::Move, {252, 30});
+    f.ctx.update(0.6);
+    CHECK(f.tip() == &f.b);
+}
+
+TEST_CASE("a drag from the OS that leaves the window leaves no hover behind") {
+    TipFixture f;
+    f.ptr(A::Move, {250, 120});
+    REQUIRE(f.slot.state().has(wb::WidgetState::Hovered));
+    f.os(wb::OsDropAction::Begin);
+    f.os(wb::OsDropAction::Move, {250, 180});
+    f.os(wb::OsDropAction::Move, {250, 30});
+    bool inside = false;
+    SUBCASE("it left") { f.os(wb::OsDropAction::Complete, {250, 30}); }
+    SUBCASE("the app cancelled it: the mouse is still there") {
+        f.ctx.cancelDrag();
+        inside = true;
+    }
+    REQUIRE_FALSE(f.ctx.dragActive());
+    f.canvas.invalidateLayout();
+    f.ctx.update(0);
+    CHECK_FALSE(f.slot.state().has(wb::WidgetState::Hovered));
+    CHECK(f.b.state().has(wb::WidgetState::Hovered) == inside);
+    f.ctx.update(0.6);
+    CHECK(f.tip() == (inside ? &f.b : nullptr));
+}
+
+TEST_CASE("a window destroyed during its own drag is not remembered as the one the mouse is in") {
+    TwoWindows f;
+    auto& other = f.ctx.createWindow({.size{400, 300}});
+    auto& canvas = other.root().add<wb::Canvas>();
+    auto& b = place(canvas.add<wb::Button>("b"), 10, 10, 110, 60);
+    f.ctx.update(0);
+    f.ptr(A::Down, {50, 30});
+    f.ptr(A::Move, {60, 30});
+    REQUIRE(f.ctx.dragActive());
+    f.ctx.destroyWindow(f.win);
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.ctx.dragActive());
+    REQUIRE(f.ctx.startStickyDrag(b, {}, {}));
+    f.ctx.cancelDrag();  // asks where the mouse was last seen
+    f.ctx.update(0);
+    CHECK_FALSE(b.state().has(wb::WidgetState::Hovered));
 }
