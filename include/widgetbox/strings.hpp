@@ -28,7 +28,8 @@ struct StringsInto;
 /// @{
 
 /// One of the library's own texts. Strings::key gives its name in a strings file. The numbers are
-/// not stable between versions; the keys are.
+/// not stable between versions; the keys are. A 1.x release may add texts: a switch over them needs a
+/// default.
 enum class StringId : std::uint16_t {
     EditCut,                  ///< `edit.cut`
     EditCopy,                 ///< `edit.copy`

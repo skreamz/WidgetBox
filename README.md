@@ -855,7 +855,7 @@ target_link_libraries(app PRIVATE widgetbox::sdl3)
 
 ## Versions
 
-Some lists may get new values in a 1.x release, always at the end: the enums `Key`, `MouseButton`, `AccessRole`, `AccessAction`, `EditAction` and `PlatformBackend::Cursor`, and the kinds of `CapturedInput::input` and `InputBinding::input`. That doesn't count as a breaking change. So give a `switch` over one of them a `default`, and a `std::visit` a branch for the rest.
+Some lists may get new values in a 1.x release, always at the end: the enums `Key`, `MouseButton`, `GamepadButton`, `AccessRole`, `AccessAction`, `EditAction` and `PlatformBackend::Cursor`, and the kinds of `CapturedInput::input` and `InputBinding::input`. That doesn't count as a breaking change. So give a `switch` over one of them a `default`, and a `std::visit` a branch for the rest. `StringId`, the library's own texts, may get new values too, and its numbers may change: save the key that `Strings::key` gives, not the number. `TextInputOptions` may get new fields at its end.
 
 ## Compiler minimums (C++26 mode)
 

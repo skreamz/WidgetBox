@@ -539,11 +539,20 @@ copy.onTriggered([&ctx] {
 - **Which window.** `Context::commandWindow()` is the window of the menu, toolbar, key or pad button that the command is used from. It is null in code that calls `trigger()` or `update()` itself. An app with one window can use that window instead.
 - **Ask `canPerformEdit`, not `hasFocus()`.** An open menu has the focus itself, and it asks its commands again then: an updater runs two or three times for each opening. One that asks a field's `hasFocus()` turns its item off.
 - **Shortcuts.** The focused field handles Ctrl+C and the others itself, before any command, so nothing happens twice: the command's shortcut shows in the menu. A key the field leaves alone (Ctrl+Y in a `TextField`) reaches the command.
-- **Toolbar buttons.** A click on a button takes the focus from the field. Give the buttons of edit commands `setFocusable(false)`.
+- **Toolbar buttons.** A click on a button takes the focus from the field. Give the buttons of edit commands `setFocusable(false)`. A button that is shown doesn't ask its command's updater by itself: it stays as the command last was, so a Copy button that is off when the app starts stays off. Ask for it yourself with `Command::update()` in every frame, as `widgetbox_editor_shell` does for Undo and Redo. `commandWindow()` is null there, so the updater then falls back to a window of yours:
+
+  ```cpp
+  copy.setUpdater([&ctx, &win](wb::Command& c) {  // win is the app's main window
+      const wb::Window* w = ctx.commandWindow();
+      c.setEnabled((w ? w : &win)->canPerformEdit(wb::EditAction::Copy));
+  });
+  app.setUpdateHandler([&copy](double) { copy.update(); });  // app is the wb::App
+  ```
+
 - **Half-typed entries.** A `NumberField`, `ComboBox` or `DateField` commits its text when your menu takes the focus, as it does on any lost focus. The action is then for the text it shows after that.
 - **An undo of your own.** With nothing to undo in the focused field, `performEdit(EditAction::Undo)` returns false and undoes nothing around it. The app can then run its own undo, as `widgetbox_editor_shell` does.
 - **Lists.** A list, table, tree or grid in `SelectionMode::Multi` takes SelectAll.
-- **Your own text widget** overrides `Widget::performEditAction` and `canPerformEditAction`.
+- **Your own text widget** overrides `Widget::performEditAction` and `canPerformEditAction`. It also returns true from `acceptsTextInput()`, or describes itself with the role `TextField` or `TextEdit`. The search for the text stops at such a widget. At any other, an action that it can't do (Undo in a read-only text) goes on to what is around it.
 
 ### Keyboard kinds and Enter
 

@@ -122,6 +122,8 @@ struct TextEditingEvent {
     int length = -1;
 };
 
+/// A gamepad's buttons, by their place on an Xbox pad. A later 1.x release may add values at the end: a
+/// switch over them needs a default.
 enum class GamepadButton { A, B, X, Y, DPadUp, DPadDown, DPadLeft, DPadRight, Start, Back,
                            LeftShoulder, RightShoulder,
                            // Appended so earlier values do not change. LeftTrigger and RightTrigger

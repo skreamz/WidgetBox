@@ -23,7 +23,6 @@ Member FileDialogMode (enumeration) of namespace wb is not documented.
 Member FileKind (enumeration) of namespace wb is not documented.
 Member FontSystem(Context &ctx, FontSystemOptions opts={}) (function) of class wb::text::FontSystem is not documented.
 Member Frame(Frame &&) noexcept (function) of class wb::vulkan::Frame is not documented.
-Member GamepadButton (enumeration) of namespace wb is not documented.
 Member GamepadInfo (typedef) of class wb::Context is not documented.
 Member GamepadType (enumeration) of namespace wb is not documented.
 Member GestureState (enumeration) of namespace wb is not documented.
