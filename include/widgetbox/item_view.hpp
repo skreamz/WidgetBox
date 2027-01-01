@@ -672,6 +672,13 @@ protected:
     /// `itemType` is the typeName of the rows it makes (ViewItem), which theme rules match.
     explicit ItemView(std::string_view itemType);
 
+    /// The app's Edit menu (Window::performEdit): SelectAll in SelectionMode::Multi, while there are
+    /// rows, as Primary+A does. The view has no other edit action; a row's editor is a text field and
+    /// answers for itself.
+    ///@{
+    bool performEditAction(EditAction action) override;
+    bool canPerformEditAction(EditAction action) const override;
+    ///@}
     /// A touch hold opening the context menu: the row under the point is selected as a secondary
     /// press selects it (focus first).
     void touchContextPress(Vec2 point) override;

@@ -142,14 +142,7 @@ struct TextField::TouchHost final : detail::TouchSelectionHost {
     // The ends follow the finger (dragEndTo keeps the moving end visible): nothing scrolls on
     // its own, so nothing is left to stop in handleDragEnded.
     void autoScrollToward(Vec2) override {}
-    void runAction(detail::EditAction a) override {
-        switch (a) {
-        case detail::EditAction::Cut: f.runCommand(detail::EditCommand::Cut); break;
-        case detail::EditAction::Copy: f.runCommand(detail::EditCommand::Copy); break;
-        case detail::EditAction::Paste: f.runCommand(detail::EditCommand::Paste); break;
-        case detail::EditAction::SelectAll: f.select(0, f.text_.size()); break;
-        }
-    }
+    void runAction(EditAction a) override { f.runCommand(a); }
     bool openMoreMenu(Vec2 windowPoint) override { return detail::ContextMenuHook::open(f, windowPoint); }
     // Asked again and again while the bar shows: it makes no menu. The edit menu counts when an item
     // would be enabled, or the app adds some, so an empty field with nothing to paste shows no bar.
@@ -962,7 +955,8 @@ void TextField::focusChanged(bool gained) {
     const bool visible = window() && window()->focusVisible();
     // Ruling N4: only a focus the pointer could have given (focus not visible) arms the flag.
     focusedByThisDown_ = !visible;
-    if (visible) {  // keyboard or gamepad focus selects all
+    // Keyboard or gamepad focus selects all, unless it only comes back from a menu or another popup.
+    if (visible && !window()->focusReturns_) {
         anchor_ = 0;
         caret_ = text_.size();
         caretAfter_ = true;
@@ -1602,50 +1596,80 @@ void TextField::afterLayout() {
 
 bool TextField::takesCommands() const { return enabled() && !composing(); }
 
-void TextField::runCommand(detail::EditCommand command) {
-    if (!takesCommands() || removalPendingFor(*this)) return;
+bool TextField::runCommand(EditAction action) {
+    if (!takesCommands() || removalPendingFor(*this)) return false;
     std::optional<Context::DispatchGuard> guard;  // the handlers may remove this field
     if (Context* c = context()) guard.emplace(*c);
     const std::uint64_t before = textRevision_;
-    switch (command) {
-    case detail::EditCommand::Undo: undoText(); break;
-    case detail::EditCommand::Redo: redoText(); break;
-    case detail::EditCommand::Cut: cutText(); break;
-    case detail::EditCommand::Copy: copyText(); break;
-    case detail::EditCommand::Paste: pasteText(); break;
-    case detail::EditCommand::SelectAll: select(0, text_.size()); break;
+    const std::size_t anchorBefore = anchor_, caretBefore = caret_;
+    bool did = false;  // what changes neither the text nor the selection
+    switch (action) {
+    case EditAction::Undo: undoText(); break;
+    case EditAction::Redo: redoText(); break;
+    case EditAction::Cut: cutText(); break;
+    case EditAction::Copy:
+        did = canPerformEditAction(action);
+        copyText();
+        break;
+    case EditAction::Paste: pasteText(); break;
+    case EditAction::SelectAll:
+        did = canPerformEditAction(action);
+        select(0, text_.size());
+        break;
     }
-    if (textRevision_ != before) internalCommandEdited();
+    if (textRevision_ == before) return did || anchor_ != anchorBefore || caret_ != caretBefore;
+    internalCommandEdited();
+    return true;
+}
+
+bool TextField::canPerformEditAction(EditAction action) const {
+    if (!takesCommands()) return false;
+    const Context* c = context();
+    const bool copies = anchor_ != caret_ && !password_ && c && c->platform();
+    switch (action) {
+    case EditAction::Undo: return !readOnly_ && !undo_.empty();
+    case EditAction::Redo: return !readOnly_ && !redo_.empty();
+    case EditAction::Cut: return !readOnly_ && copies;
+    case EditAction::Copy: return copies;
+    case EditAction::Paste: return !readOnly_ && detail::clipboardHasText(c);
+    case EditAction::SelectAll: return !text_.empty();
+    }
+    return false;
+}
+
+bool TextField::performEditAction(EditAction action) {
+    hideTouchSelection();
+    return runCommand(action);
 }
 
 void TextField::copy() {
     hideTouchSelection();
-    runCommand(detail::EditCommand::Copy);
+    runCommand(EditAction::Copy);
 }
 
 void TextField::cut() {
     hideTouchSelection();
-    runCommand(detail::EditCommand::Cut);
+    runCommand(EditAction::Cut);
 }
 
 void TextField::paste() {
     hideTouchSelection();
-    runCommand(detail::EditCommand::Paste);
+    runCommand(EditAction::Paste);
 }
 
 void TextField::undo() {
     hideTouchSelection();
-    runCommand(detail::EditCommand::Undo);
+    runCommand(EditAction::Undo);
 }
 
 void TextField::redo() {
     hideTouchSelection();
-    runCommand(detail::EditCommand::Redo);
+    runCommand(EditAction::Redo);
 }
 
-bool TextField::canUndo() const { return takesCommands() && !readOnly_ && !undo_.empty(); }
+bool TextField::canUndo() const { return TextField::canPerformEditAction(EditAction::Undo); }
 
-bool TextField::canRedo() const { return takesCommands() && !readOnly_ && !redo_.empty(); }
+bool TextField::canRedo() const { return TextField::canPerformEditAction(EditAction::Redo); }
 
 TextField::MenuState& TextField::menuState() {
     if (!menuState_) menuState_ = std::make_unique<MenuState>();
@@ -1679,15 +1703,9 @@ void TextField::fillEditMenu(Widget& target) {
     Menu& m = *menuState_->menu.get();
     m.clear();
     if (&target != this) return;  // opened by code for another widget
-    const bool copies = anchor_ != caret_ && !password_ && c->platform();
-    detail::EditMenuState state;
-    state.editable = !readOnly_;
-    state.undo = canUndo();
-    state.redo = canRedo();
-    state.cut = state.copy = copies;
-    state.paste = !readOnly_ && detail::clipboardHasText(c);
-    state.selectAll = !text_.empty();
-    detail::addEditItems(m, state, [this](detail::EditCommand command) { runCommand(command); });
+    detail::addEditItems(
+        m, !readOnly_, [this](EditAction a) { return canPerformEditAction(a); },
+        [this](EditAction a) { performEditAction(a); });
     contextMenuOpening.emit(m);
 }
 

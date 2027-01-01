@@ -1176,6 +1176,12 @@ protected:
     void describeAccessibility(AccessInfo& out) const override;
     std::uint64_t accessibilityValueStamp() const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
+    /// The app's Edit menu (Window::performEdit): what the TextEdit's own menu has enabled, and what its
+    /// items do. With nothing selected Copy and Cut take the caret's line, as their keys do.
+    ///@{
+    bool performEditAction(EditAction action) override;
+    bool canPerformEditAction(EditAction action) const override;
+    ///@}
     /// Text drops (see "Drag and drop" under "Pointer"). With a DropHandler set on the editor,
     /// they are Widget's: the handler alone answers.
     ///@{

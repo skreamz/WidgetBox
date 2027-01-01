@@ -20,6 +20,7 @@
 #include "widgetbox/item_view.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
+#include "widgetbox/text_field.hpp"
 #include "layout_detail.hpp"
 
 namespace wb {
@@ -57,13 +58,25 @@ bool effectivelyVisible(const Widget* w) {
 }  // namespace
 
 void Widget::focus() {
-    if (!window_ || !isFocusable() || !enabled() || !effectivelyVisible(this)) return;
+    if (window_ && window_->takesFocus(*this)) window_->setFocus(this);
+}
+
+bool Window::takesFocus(const Widget& w) const {
+    if (w.window_ != this || !w.isFocusable() || !w.enabled() || !effectivelyVisible(&w)) return false;
     // Not in a subtree that is being destroyed or waits for a deferred removal.
-    for (const Widget* w = this; w; w = w->parent_)
-        if (w->dying_ || w->inputExcluded_) return;
-    if (context()->removalPending(*this)) return;
-    if (!window_->inModalRegion(*this)) return;  // refused while a modal holds the window
-    window_->setFocus(this);
+    for (const Widget* x = &w; x; x = x->parent_)
+        if (x->dying_ || x->inputExcluded_) return false;
+    if (ctx_->removalPending(w)) return false;
+    return inModalRegion(w);  // refused while a modal holds the window
+}
+
+void Window::returnFocusTo(Widget& w) {
+    struct Returning {
+        bool& flag;
+        explicit Returning(bool& f) : flag(f) { flag = true; }
+        ~Returning() { flag = false; }
+    } returning{focusReturns_};
+    w.focus();
 }
 
 void Window::setFocus(Widget* w) {
@@ -82,6 +95,7 @@ void Window::setFocus(Widget* w) {
     // The internal hooks: no user code, so both run before either signal.
     if (old) old->focusChanged(false);
     if (w) w->focusChanged(true);
+    focusReturns_ = false;  // a focus that a handler gives from here on is its own
     focusWithinMoved(old, w);
     // Focus groups' memory: no user code, no allocation.
     if (w) rememberFocus(*w);
@@ -122,6 +136,48 @@ void Window::emitOwedFocusChanged() {
 }
 
 void Window::clearFocus() { setFocus(nullptr); }
+
+namespace {
+// Whether w ends the search for what can do an edit action: the text is its own. Read-only ones take
+// no text input, so they are told by their role (a ComboBox has another).
+bool isTextWidget(const Widget& w) {
+    if (w.acceptsTextInput()) return true;
+    const Role r = w.role();
+    return r == Role::TextField || r == Role::TextEdit || dynamic_cast<const TextField*>(&w);
+}
+}  // namespace
+
+Widget* Window::editTarget(EditAction a) const {
+    Widget* from = focused_;
+    // Each turn leaves one open popup, or the menu bar; popups that return the focus to each other end it.
+    for (std::size_t turns = popups_.size() + 2; from && turns > 0; --turns) {
+        if (!takesFocus(*from)) return nullptr;
+        if (const auto* title = dynamic_cast<const MenuBarItem*>(from)) {
+            const MenuBar* bar = title->bar();
+            from = bar ? bar->savedFocus_ : nullptr;
+            continue;
+        }
+        Widget* next = nullptr;
+        for (Widget* w = from; w; w = w->parent_) {
+            if (w->canPerformEditAction(a)) return w;
+            if (isTextWidget(*w)) return nullptr;
+            if (w->parent_ == overlayPtr_)
+                if (const auto* p = dynamic_cast<const Popup*>(w); p && p->isOpen()) next = p->focusReturnTarget();
+            // Nothing around a modal is reached from inside it, as for the key bindings.
+            if (w == modal()) break;
+        }
+        from = next;
+    }
+    return nullptr;
+}
+
+bool Window::performEdit(EditAction a) {
+    Context::DispatchGuard guard(*ctx_);  // the handlers may remove the widget or destroy this window
+    Widget* const w = editTarget(a);
+    return w && w->performEditAction(a);
+}
+
+bool Window::canPerformEdit(EditAction a) const { return editTarget(a) != nullptr; }
 
 void Window::focusWithinMoved(Widget* old, Widget* now, const Widget* dying) noexcept {
     // The old chain was told before its subtree was detached (Widget::removeNow).

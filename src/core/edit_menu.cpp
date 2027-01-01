@@ -13,21 +13,22 @@
 
 namespace wb::detail {
 
-void addEditItems(Menu& m, const EditMenuState& state, const std::function<void(EditCommand)>& run) {
-    const auto add = [&](StringId label, Key k, EditCommand c, bool on, bool shift = false) {
-        OwnMenuItem::add(m, label, [run, c] { run(c); }, Shortcut{.key = k, .primary = true, .shift = shift})
-            .setEnabled(on);
+void addEditItems(Menu& m, bool editable, const std::function<bool(EditAction)>& can,
+                  const std::function<void(EditAction)>& run) {
+    const auto add = [&](StringId label, Key k, EditAction a, bool shift = false) {
+        OwnMenuItem::add(m, label, [run, a] { run(a); }, Shortcut{.key = k, .primary = true, .shift = shift})
+            .setEnabled(can(a));
     };
-    if (state.editable) {
-        add(StringId::EditMenuUndo, Key::Z, EditCommand::Undo, state.undo);
-        add(StringId::EditMenuRedo, Key::Z, EditCommand::Redo, state.redo, true);
+    if (editable) {
+        add(StringId::EditMenuUndo, Key::Z, EditAction::Undo);
+        add(StringId::EditMenuRedo, Key::Z, EditAction::Redo, true);
         m.addSeparator();
-        add(StringId::EditMenuCut, Key::X, EditCommand::Cut, state.cut);
+        add(StringId::EditMenuCut, Key::X, EditAction::Cut);
     }
-    add(StringId::EditMenuCopy, Key::C, EditCommand::Copy, state.copy);
-    if (state.editable) add(StringId::EditMenuPaste, Key::V, EditCommand::Paste, state.paste);
+    add(StringId::EditMenuCopy, Key::C, EditAction::Copy);
+    if (editable) add(StringId::EditMenuPaste, Key::V, EditAction::Paste);
     m.addSeparator();
-    add(StringId::EditMenuSelectAll, Key::A, EditCommand::SelectAll, state.selectAll);
+    add(StringId::EditMenuSelectAll, Key::A, EditAction::SelectAll);
 }
 
 bool clipboardHasText(const Context* c) { return c && c->platform() && c->platform()->hasClipboardText(); }

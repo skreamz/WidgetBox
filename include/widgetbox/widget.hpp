@@ -258,6 +258,11 @@ struct FocusGroup {
     bool remember = true;
 };
 
+/// What an app's Edit menu asks of the text with the caret (Window::performEdit). A later 1.x release may
+/// add values at the end: a switch over them needs a default, and a widget returns false for the ones
+/// it does not know.
+enum class EditAction { Undo, Redo, Cut, Copy, Paste, SelectAll };
+
 /// Which sides of a widget's background bleed out to the window's edge. See
 /// Widget::backgroundRect().
 struct SafeAreaBleed {
@@ -1501,6 +1506,31 @@ protected:
     /// this widget's frame. Do here what a secondary press does in handleEvent (ItemView selects
     /// the pressed row, TextEdit puts its caret). User code may run. Default: nothing.
     virtual void touchContextPress(Vec2 /*point*/) {}
+
+    /// The app's Edit menu, for a custom text widget (or a canvas with an undo of its own).
+    /// Window::performEdit and Window::canPerformEdit ask the focused widget, then its ancestors, and the
+    /// first whose canPerformEditAction is true gets the action. Override both; the defaults return false.
+    ///
+    /// canPerformEditAction: whether `a` would do something now (Copy: there is a selection, Undo: there
+    /// is a step to undo). It may be asked for every action in every frame, so it must be cheap, change
+    /// nothing and run no user code. For Paste ask PlatformBackend::hasClipboardText(), which does not
+    /// read the clipboard.
+    ///
+    /// performEditAction: does what the action's key does in the widget, and returns whether it did
+    /// anything. It is called only after canPerformEditAction was true. It runs inside a dispatch scope:
+    /// its handlers may remove the widget or destroy the window, and both stay alive until it returns.
+    /// The widget may be without the focus (an app asks while a menu is open).
+    ///
+    /// A text widget that can't do the action now keeps it from its ancestors: with nothing to undo in a
+    /// field, Undo does nothing, rather than undoing something else around it. The window takes a widget
+    /// for a text widget when acceptsTextInput() is true or role() is Role::TextField or Role::TextEdit, so
+    /// give a read-only text widget one of these roles. A subclass of TextField or TextEdit that overrides
+    /// these calls the base version for what it doesn't do itself. Its edit menu's items follow them, its
+    /// keys don't.
+    ///@{
+    virtual bool performEditAction(EditAction /*a*/) { return false; }
+    virtual bool canPerformEditAction(EditAction /*a*/) const { return false; }
+    ///@}
 
     /// Accessibility, for custom widgets (accessibility.hpp; the tree and its bridge run these
     /// only while a screen reader is active). describeAccessibility fills `out`, which arrives

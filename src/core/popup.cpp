@@ -348,7 +348,7 @@ void Popup::closeChain(bool returnFocus) {
     }
     closed.emit();
     if (returnFocus && focusInside && !open_)
-        if (Widget* target = focusReturnTarget()) target->focus();
+        if (Widget* target = focusReturnTarget(); target && target->window()) target->window()->returnFocusTo(*target);
 }
 
 Popup& Popup::setOwner(Popup* owner) {

@@ -1,31 +1,25 @@
 #pragma once
 // The editing context menu of TextEdit and TextField (not installed): its lifetime in the window's
 // overlay, and its items.
-#include <cstdint>
 #include <functional>
 
 #include "widgetbox/signal.hpp"
+#include "widgetbox/widget.hpp"
 
 namespace wb {
 class Context;
 class Menu;
-class Widget;
 class Window;
 }  // namespace wb
 
 namespace wb::detail {
 
-enum class EditCommand : std::uint8_t { Undo, Redo, Cut, Copy, Paste, SelectAll };
-
-// What the menu offers now. Not editable leaves out Undo, Redo, Cut and Paste.
-struct EditMenuState {
-    bool editable = true;
-    bool undo = false, redo = false, cut = false, copy = false, paste = false, selectAll = false;
-};
-
 // Appends Undo, Redo, a separator, Cut, Copy, Paste, a separator and Select All, in the library's
-// words, showing (not binding) their keys. `run` must stay callable as long as the items live.
-void addEditItems(Menu& m, const EditMenuState& state, const std::function<void(EditCommand)>& run);
+// words, showing (not binding) their keys. Not editable leaves out Undo, Redo, Cut and Paste. `can`
+// tells which are enabled: the widget's canPerformEditAction, so an app's Edit menu says the same.
+// `run` must stay callable as long as the items live.
+void addEditItems(Menu& m, bool editable, const std::function<bool(EditAction)>& can,
+                  const std::function<void(EditAction)>& run);
 
 // Whether the clipboard has text, without reading it (iOS would ask the user).
 bool clipboardHasText(const Context* c);

@@ -1966,17 +1966,23 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
         if (!k.repeat) activateCurrent();
         return true;
     case Key::A:
-        if (primary) {
-            if (mode_ != SelectionMode::Multi || m.shift) return false;
-            announce(selectRows(0, last, false));
-            return true;
-        }
+        if (primary) return !m.shift && ItemView::performEditAction(EditAction::SelectAll);
         break;
     default: break;
     }
     if (anyCommand) return false;
     if (const char c = typeAheadChar(k.key)) return typeAhead(c);
     return false;
+}
+
+bool ItemView::canPerformEditAction(EditAction action) const {
+    return action == EditAction::SelectAll && mode_ == SelectionMode::Multi && count_ > 0;
+}
+
+bool ItemView::performEditAction(EditAction action) {
+    if (!ItemView::canPerformEditAction(action)) return false;
+    announce(selectRows(0, count_ - 1, false));
+    return true;
 }
 
 bool ItemView::typeAhead(char c) {

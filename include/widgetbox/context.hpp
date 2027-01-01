@@ -348,6 +348,47 @@ public:
     /// Moves focus nowhere: the holder's Focused state clears, then its `blurred` fires (as when
     /// another widget is focused). A no-op when nothing is focused.
     void clearFocus();
+    /// An app's Edit menu. canPerformEdit: whether `a` would do something for the text the user is at;
+    /// performEdit does it, as its key would, and returns whether anything was done. An app needs a
+    /// command for each action and nothing else:
+    /// @code
+    /// wb::Command& copy = ctx.commands().add("edit.copy", "&Copy", wb::Shortcut{.key = wb::Key::C, .primary = true});
+    /// copy.setUpdater([&win](wb::Command& c) { c.setEnabled(win.canPerformEdit(wb::EditAction::Copy)); });
+    /// copy.onTriggered([&win] { win.performEdit(wb::EditAction::Copy); });
+    /// @endcode
+    /// - **Who gets it.** The search starts at the focused widget, and while a menu, a menu bar or another
+    ///   popup of this window has the focus it goes on from the widget the focus returns to when that
+    ///   closes. So it is the same widget while the Edit menu opens, while it is open and when its command
+    ///   runs, and a text field inside a popup (a command palette) comes before the one behind it. From
+    ///   there the nearest widget that can do the action takes it: the widget itself, else an ancestor.
+    ///   A text widget ends the search, also when it can't do the action now: with nothing to undo in a
+    ///   field, nothing outside it is undone. canPerformEdit is then false, and an app with an undo of
+    ///   its own for the rest of the window decides itself when to use that.
+    /// - **What can do what.** TextField (with NumberField, ComboBox, a DateField's text and the find bar's
+    ///   fields) and TextEdit: what their own edit menu has enabled. A list, table, tree or grid in
+    ///   SelectionMode::Multi: SelectAll. A custom widget: Widget::performEditAction.
+    /// - **Never** for a widget that could not take the focus now: disabled, hidden, being removed, or
+    ///   outside the topmost modal (pushModal).
+    /// - **Entries.** A field that commits its text when it loses the focus (NumberField, ComboBox, DateField,
+    ///   an item view's in-place editor) does so when the menu takes the focus. The action is then for the
+    ///   text it shows after that, and a closed in-place editor gets none. The fields' own edit menus and
+    ///   the keys act on the open entry.
+    /// - **Keys.** The focused text widget handles Ctrl+C and the like (Cmd on Apple) itself, before any
+    ///   command sees them, so giving the commands those shortcuts shows them in the menu and does nothing
+    ///   twice. A key it leaves alone (Ctrl+Y in a TextField, Ctrl+X in a read-only one) reaches the
+    ///   command, which the updater above disables when it can do nothing.
+    /// - **Buttons.** A button, a ToolButton included, takes the focus when it is clicked, and the field is
+    ///   then no longer the one asked. Give the buttons of edit commands setFocusable(false).
+    /// - **Windows.** Each window answers for its own focus: ask the one whose menu or button it is.
+    ///
+    /// canPerformEdit allocates nothing and runs no user code but the widgets' canPerformEditAction (and a
+    /// Popup's focusReturnTarget), so it may be asked in every frame. For Paste it asks the platform
+    /// whether the clipboard has text, without reading it. The handlers that performEdit runs may remove
+    /// the widget or destroy this window.
+    ///@{
+    bool performEdit(EditAction a);
+    bool canPerformEdit(EditAction a) const;
+    ///@}
     /// Whether the focus ring should show (CSS :focus-visible). Initially false. Keyboard and
     /// gamepad navigation or activation (Tab, arrows, D-pad, Enter, Space, A) set it, except a
     /// key that a focused text-input widget consumes (typing a space, moving the caret); any
@@ -585,6 +626,7 @@ private:
     friend class Widget;
     friend class Popup;
     friend class Dialog;
+    friend class MenuBar;  // returnFocusTo
     friend class Menu;  // press-drag-release: hit-tests and takes the press's capture
     friend class DockSpace;  // whether a layout is due (renewDropPlaces)
     friend class TextField;  // ReturnAction::Next moves focus on as Tab does (navigateTab)
@@ -863,6 +905,15 @@ private:
     void focusWithinMoved(Widget* old, Widget* now, const Widget* dying = nullptr) noexcept;
     /// Both return false when there was nothing to move focus to.
     bool navigateTab(bool backwards);
+    /// Whether Widget::focus() on w would give it the focus now. No user code.
+    bool takesFocus(const Widget& w) const;
+    /// w.focus(), from a menu, the menu bar or another popup that had the focus: the user is back where
+    /// they were, so a text field keeps its selection (TextField::focusChanged).
+    void returnFocusTo(Widget& w);
+    /// Set while returnFocusTo gives the focus, until the widget's focusChanged hook has run.
+    bool focusReturns_ = false;
+    /// The widget performEdit(a) would ask, which can do it now; null when there is none.
+    Widget* editTarget(EditAction a) const;
     /// setFocus(w), then w->scrollIntoView() if w still has focus (keyboard and gamepad moves).
     void focusAndReveal(Widget* w);
     /// Arrows, the D-pad and the stick (direction is a unit axis vector): the focused widget's

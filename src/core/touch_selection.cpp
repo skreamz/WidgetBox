@@ -811,6 +811,8 @@ void TouchSelection::barItemTapped(EditBar::Item item) {
         showCaretHandle();
         break;
     case EditAction::SelectAll: showSelection(); break;
+    case EditAction::Undo:
+    case EditAction::Redo: break;  // not on the bar
     }
 }
 

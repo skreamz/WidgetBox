@@ -2867,18 +2867,15 @@ void TextEdit::Impl::TouchHost::handleDragEnded() {
     d.autoTimer = TimerId::Invalid;
 }
 
-void TextEdit::Impl::TouchHost::runAction(detail::EditAction a) {
+void TextEdit::Impl::TouchHost::runAction(EditAction a) {
+    if (a != EditAction::SelectAll) {
+        d.runCommand(a);
+        return;
+    }
     Context* c = d.self.context();
     if (!c) return;
     Context::DispatchGuard guard(*c);  // document handlers may remove this TextEdit
-    switch (a) {
-    case detail::EditAction::Cut: d.runEvent(true, [this] { d.cut(); }); break;
-    case detail::EditAction::Copy: d.runEvent(true, [this] { d.self.copy(); }); break;
-    case detail::EditAction::Paste: d.runEvent(true, [this] { d.paste(); }); break;
-    case detail::EditAction::SelectAll:
-        d.runEvent(true, [this] { d.setOne({{0, 0}, d.doc->endPosition()}); });
-        break;
-    }
+    d.runEvent(true, [this] { d.setOne({{0, 0}, d.doc->endPosition()}); });  // the handles stay
 }
 
 void TextEdit::Impl::holdDragAt(Vec2 local) {

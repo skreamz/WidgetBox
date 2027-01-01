@@ -257,6 +257,44 @@ void TextEdit::Impl::menuAction(F&& f) {
     runEvent(true, std::forward<F>(f));
 }
 
+bool TextEdit::Impl::runCommand(EditAction action) {
+    bool did = false;
+    menuAction([&] {  // each runs as input
+        switch (action) {
+        case EditAction::Undo: did = undoRedo(false); break;
+        case EditAction::Redo: did = undoRedo(true); break;
+        case EditAction::Cut: did = cut(); break;
+        case EditAction::Copy:
+            did = self.canPerformEditAction(action);
+            self.copy();
+            break;
+        case EditAction::Paste: did = paste(); break;
+        case EditAction::SelectAll:
+            did = self.canPerformEditAction(action);
+            self.selectAll();
+            break;
+        }
+    });
+    return did;
+}
+
+bool TextEdit::canPerformEditAction(EditAction action) const {
+    const Impl& d = *impl_;
+    const Context* c = context();
+    const bool any = d.doc->lineCount() > 1 || d.doc->lineLength(0) > 0;
+    switch (action) {
+    case EditAction::Undo: return !d.readOnly && d.doc->canUndo();
+    case EditAction::Redo: return !d.readOnly && d.doc->canRedo();
+    case EditAction::Cut: return !d.readOnly && any && c && c->platform();
+    case EditAction::Copy: return any && c && c->platform();  // a caret copies its line
+    case EditAction::Paste: return !d.readOnly && detail::clipboardHasText(c);
+    case EditAction::SelectAll: return any;
+    }
+    return false;
+}
+
+bool TextEdit::performEditAction(EditAction action) { return impl_->runCommand(action); }
+
 void TextEdit::Impl::menuOpening(Widget& target) {
     // A menu the host installed instead of this one is the host's to fill.
     if (!menu.get() || self.contextMenu() != menu.get()) return;
@@ -268,26 +306,9 @@ void TextEdit::Impl::menuOpening(Widget& target) {
     m.clear();
     // Opened by code for another target: it offers nothing that would act on the document.
     if (&target != &self) return;
-    const bool any = doc->lineCount() > 1 || doc->lineLength(0) > 0;
-    detail::EditMenuState state;
-    state.editable = !readOnly;
-    state.undo = doc->canUndo();
-    state.redo = doc->canRedo();
-    state.cut = state.copy = state.selectAll = any;
-    state.paste = !readOnly && detail::clipboardHasText(c);
-    // Each item runs as input.
-    detail::addEditItems(m, state, [this](detail::EditCommand command) {
-        menuAction([this, command] {
-            switch (command) {
-            case detail::EditCommand::Undo: undoRedo(false); break;
-            case detail::EditCommand::Redo: undoRedo(true); break;
-            case detail::EditCommand::Cut: cut(); break;
-            case detail::EditCommand::Copy: self.copy(); break;
-            case detail::EditCommand::Paste: paste(); break;
-            case detail::EditCommand::SelectAll: self.selectAll(); break;
-            }
-        });
-    });
+    detail::addEditItems(
+        m, !readOnly, [this](EditAction a) { return self.canPerformEditAction(a); },
+        [this](EditAction a) { self.performEditAction(a); });
     detail::OwnMenuItem::add(m, StringId::EditMenuFind, [this] { menuAction([this] { self.openFind(false); }); },
                              Shortcut{.key = Key::F, .primary = true});
     self.contextMenuOpening.emit(m, sels[primary].caret);

@@ -372,6 +372,7 @@ protected:
 private:
     friend class MenuBar;
     friend class Menu;
+    friend class Window;  // bar(), from a focused title to the focus before it (editTarget)
     /// The MenuBar it is a direct child of (null when moved elsewhere).
     MenuBar* bar() const;
     /// Checked while its menu isOpen() (Menu::openChanged).
@@ -444,6 +445,7 @@ protected:
 private:
     friend class MenuBarItem;
     friend class Menu;  // a held press switching titles (openMenu)
+    friend class Window;  // savedFocus_ (editTarget)
     /// The visible, enabled titles that have a menu, in order.
     std::vector<MenuBarItem*> titles() const;
     /// The title whose menu is open, or null.

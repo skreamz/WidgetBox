@@ -1299,6 +1299,8 @@ struct TextEdit::Impl {
     // Runs a menu action as input: selectionChanged when the selections changed, then edited.
     template <class F>
     void menuAction(F&& f);
+    // What a menu item, the edit bar and Window::performEdit run, as input. Whether it did anything.
+    bool runCommand(EditAction action);
     // The afterLayout part of this section: popups, hover, viewChanged, and the menu.
     void popupsAfterLayout(const std::weak_ptr<int>& token);
 
@@ -1623,7 +1625,7 @@ struct TextEdit::Impl {
         bool password() const override { return false; }
         bool dragEndTo(bool caretEnd, Vec2 windowPoint, bool caretOnly) override;
         void autoScrollToward(Vec2 windowPoint) override;
-        void runAction(detail::EditAction a) override;
+        void runAction(EditAction a) override;
         bool openMoreMenu(Vec2 windowPoint) override;
         bool moreApplies() override;
         void handleDragEnded() override;

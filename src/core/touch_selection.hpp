@@ -18,7 +18,7 @@
 
 namespace wb::detail {
 
-enum class EditAction : std::uint8_t { Cut, Copy, Paste, SelectAll };
+using wb::EditAction;  // the edit bar runs Cut, Copy, Paste and SelectAll
 
 // The context menu a text widget's edit bar reaches through More, resolved as the touch hold
 // resolves it (D2: contextMenuFor from `target` up, within the modal region).

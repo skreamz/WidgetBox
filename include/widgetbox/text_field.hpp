@@ -31,7 +31,6 @@ enum class GateResult;  // the edit gate's answer (src/core/input_gate.hpp)
 struct GateEdit;        // one replacement the gate checks (src/core/input_gate.hpp)
 struct TextDragState;   // text drag and drop (src/core/text_drag.hpp)
 struct CaretPlace;      // a caret stop and the side it is on (src/core/caret_moves.hpp)
-enum class EditCommand : std::uint8_t;  // what the edit menu runs (src/core/edit_menu.hpp)
 }  // namespace detail
 
 /// What Enter does on a TextField (TextField::setReturnAction), after `submitted` fires.
@@ -107,7 +106,8 @@ enum class ReturnAction : std::uint8_t {
 ///   Back while the bar shows are consumed and hide it. Typing, any key, a mouse or pen press on
 ///   the field, blur, hiding, disabling, removal, setText, setSelection and the edit commands hide
 ///   the handles, the caret handle and the bar at once, with no signal.
-/// - Focus by keyboard or gamepad (focus visible) selects all; a click does not.
+/// - Focus by keyboard or gamepad (focus visible) selects all; a click does not. Focus that comes back
+///   from a menu, the menu bar or another popup keeps the selection.
 ///
 /// Context menu: a right-click (a mouse or pen press of the secondary button) focuses the field and
 /// opens its edit menu: Undo, Redo, a separator, Cut, Copy, Paste, a separator and Select All, each
@@ -457,6 +457,11 @@ protected:
     void dragLeave() override;
     bool drop(const DragEvent& e, DropAction action) override;
     ///@}
+    /// The app's Edit menu (Window::performEdit): what the edit menu has enabled, and what its items do.
+    ///@{
+    bool performEditAction(EditAction action) override;
+    bool canPerformEditAction(EditAction action) const override;
+    ///@}
     /// @cond WB_INTERNAL
     /// An edit command that came from no key (the edit menu, the touch bar, the app) changed the text:
     /// a subclass does what it does after a key that edits, or what it owes without the focus.
@@ -580,8 +585,8 @@ private:
     void cutText();
     void pasteText();
     /// One of them, or Select All, for the edit menu, the touch bar and the public commands. User code
-    /// runs; the field outlives the call.
-    void runCommand(detail::EditCommand command);
+    /// runs; the field outlives the call. Whether it did anything.
+    bool runCommand(EditAction action);
     /// Whether the keys would reach the field's edit commands.
     bool takesCommands() const;
     struct MenuState;  ///< the edit menu, and what waits for a popup, text_field.cpp
