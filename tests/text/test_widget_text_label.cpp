@@ -309,7 +309,7 @@ TEST_CASE("the dots of wrapped Arabic stay with their letters") {
                             if (middle != static_cast<float>(l) && l + 1 < rich.lines.size()) ++strays;
                         }
                         // An outline reaches its width further.
-                        const float slack = outline ? 3 : 1;
+                        const float slack = outline ? 3.f : 1.f;
                         const bool right = (a == wb::Align::End) == (d == wb::LayoutDirection::LeftToRight);
                         if (a == wb::Align::Center) CHECK(std::abs((lo + hi) / 2 - 65) <= slack);
                         else if (right) CHECK(std::abs(hi - 110) <= slack);
