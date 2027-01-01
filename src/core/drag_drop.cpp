@@ -452,6 +452,7 @@ bool Context::beginDrag(Window& w, Widget& source, const Widget* caller, const P
     Widget* const old = std::exchange(cap->widget, nullptr);
     cap->primary = false;
     w.refreshPressed(*old);
+    detail::GestureArena::forgetPresses(*old, e.type, e.pointerId);
     drag_ = s;
     if (e.type == PointerType::Touch) haptic(HapticFeedback::Medium);
     // The platform keeps reporting the pointer to the origin outside it (released at the end).

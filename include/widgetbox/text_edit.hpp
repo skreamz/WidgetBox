@@ -100,7 +100,8 @@ struct TextEditStats {
 /// replaces all; F3 and Shift+F3 find the next and previous; Alt+C, Alt+W and Alt+R flip the
 /// toggles; Primary+F focuses the find field (selecting its text), Primary+H shows the replace row
 /// and focuses it; Escape closes the bar (focus returns to the TextEdit). A press on the bar's
-/// background is consumed (it never reaches the text). Editing the find text searches after
+/// background is consumed (it never reaches the text), and a drag or the wheel over a disabled part
+/// of the bar does not scroll the text. Editing the find text searches after
 /// TextEdit::kFindDebounceSeconds; a toggle searches at once.
 ///
 /// The texts are the library's (Context::strings) and follow a change of them. One that the app
@@ -1193,6 +1194,12 @@ protected:
 private:
     friend class TextFindBar;
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
+    friend class detail::GestureArena;  // forgetPress
+    /// @endcond
+    /// That pointer's press is over, or another's now: no tap, no drag of text or of a selection, no
+    /// drag after a touch hold comes of it. No user code.
+    void forgetPress(PointerType type, std::uint64_t id);
     /// How many times describeAccessibility copied the document's text (tests only, through
     /// TestAccess::accessValueCopies).
     std::size_t accessValueCopies() const;

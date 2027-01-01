@@ -21,6 +21,7 @@
 #include "widgetbox/menu.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/scroll_area.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/text_field.hpp"
 #include "widgetbox/widgets.hpp"
 #include "widgetbox/world_screen.hpp"
@@ -89,6 +90,7 @@ struct Rows {
 // An enabled widget that counts the input events that reach it, and consumes none.
 struct Counter : wb::Column {
     int events = 0;
+    Counter() { setHitTestVisible(true); }  // hit where it is empty too
     WB_TEST_NOINLINE bool handleEvent(const wb::Event& e) override {
         if (std::holds_alternative<wb::PointerEvent>(e) || std::holds_alternative<wb::ScrollEvent>(e)) ++events;
         return false;
@@ -688,4 +690,596 @@ TEST_CASE("a long menu scrolls from a disabled item and stays open") {
     CHECK(menu.isOpen());
     CHECK(chosen == 0);
     CHECK(f.y() == 0);
+}
+
+// ---- a press that lost its capture leaves nothing behind ------------------------------------------
+
+namespace {
+
+// Consumes the presses, and nothing else of a pointer.
+struct TakesDown : wb::Widget {
+    WB_TEST_NOINLINE wb::Size measure(wb::Size available) override { return {available.w, 20}; }
+    WB_TEST_NOINLINE bool handleEvent(const wb::Event& e) override {
+        const auto* p = std::get_if<wb::PointerEvent>(&e);
+        return p && p->action == A::Down;
+    }
+};
+
+// A 300 x 200 window filled by a drag-enabled list of 20-unit rows: 0 to 4 hold an enabled label,
+// 8 and 9 an enabled widget that consumes its Down, the others a disabled button.
+struct DragList {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::ListView& list = win.root().add<wb::ListView>();
+    std::vector<wb::Widget*> inner = std::vector<wb::Widget*>(1000, nullptr);
+    int drags = 0, selections = 0;
+
+    explicit DragList(bool mixed = true) {
+        list.setRowHeight(20).setSelectionMode(wb::SelectionMode::Multi).setDragEnabled(true);
+        list.setDelegate({.create = [](wb::ViewItem& item) -> wb::Widget& {
+                              auto& w = item.add<wb::Column>();
+                              w.add<wb::Label>("row").layout().preferred = wb::Size{300, 20};
+                              auto& b = w.add<wb::Button>("b");
+                              b.layout().preferred = wb::Size{300, 20};
+                              b.setEnabled(false);
+                              w.add<TakesDown>();
+                              return w;
+                          },
+                          .bind = [this, mixed](wb::ViewItem& item, wb::Widget& w) {
+                              const std::size_t i = item.index();
+                              const auto kids = w.children();
+                              for (const auto& c : kids) {
+                                  const bool label = dynamic_cast<wb::Label*>(c.get()) != nullptr;
+                                  const bool button = dynamic_cast<wb::Button*>(c.get()) != nullptr;
+                                  const bool wanted = !mixed || i < 5         ? label
+                                                      : i < 8 || i >= 10 ? button
+                                                                              : !label && !button;
+                                  c->setVisible(wanted, wb::Transition::Immediate);
+                                  if (wanted) inner[i] = c.get();
+                              }
+                          }});
+        list.setModel(std::make_shared<wb::StringListModel>(std::vector<std::string>(1000, "a")));
+        list.dragStarting.connect([this](auto&&...) { ++drags; });
+        list.selectionChanged.connect([this] { ++selections; });
+        ctx.update(0);
+        ctx.update(0);
+    }
+    static Vec2 at(int row) { return {50, 20.f * static_cast<float>(row) + 10}; }
+    void send(A a, Vec2 p, PointerType type = PointerType::Touch, int button = 0) {
+        ctx.queueEvent(win.id(), wb::PointerEvent{a, type, p, button, 1});
+        ctx.update(0);
+    }
+};
+
+struct Loss {
+    const char* name;
+    std::function<void(wb::Window&, wb::Widget&)> take, giveBack;
+};
+
+// What takes a press from the widget that holds it.
+std::vector<Loss> losses() {
+    const auto owner = std::make_shared<int>(1);
+    const auto nothing = [](wb::Window&, wb::Widget&) {};
+    return {{"disabled", [](wb::Window&, wb::Widget& w) { w.setEnabled(false); },
+             [](wb::Window&, wb::Widget& w) { w.setEnabled(true); }},
+            {"hidden", [](wb::Window&, wb::Widget& w) { w.setVisible(false, wb::Transition::Immediate); },
+             [](wb::Window&, wb::Widget& w) { w.setVisible(true, wb::Transition::Immediate); }},
+            {"removed", [](wb::Window&, wb::Widget& w) { w.remove(wb::Transition::Immediate); }, nothing},
+            {"moved", [](wb::Window& win, wb::Widget& w) { CHECK(w.moveTo(win.overlay())); },
+             [](wb::Window&, wb::Widget& w) { w.remove(wb::Transition::Immediate); }},
+            {"input block", [owner](wb::Window& win, wb::Widget&) { wb::detail::InputBlockHook::block(win, owner); },
+             [owner](wb::Window& win, wb::Widget&) { wb::detail::InputBlockHook::release(win, owner.get()); }},
+            {"modal",
+             [](wb::Window& win, wb::Widget&) {
+                 auto& m = win.overlay().add<wb::Panel>();
+                 win.context().update(0);
+                 win.pushModal(m);
+             },
+             [](wb::Window& win, wb::Widget&) { win.overlay().children().back()->remove(wb::Transition::Immediate); }}};
+}
+
+}  // namespace
+
+TEST_CASE("a row press that lost its capture starts no row drag later") {
+    for (const Loss& l : losses()) {
+        for (const int next : {7, 8}) {  // a disabled row, and an enabled one the list hears no Down of
+            CAPTURE(std::string(l.name));
+            CAPTURE(next);
+            DragList f;
+            wb::Widget& pressed = *f.inner[1];
+            f.send(A::Down, DragList::at(1));
+            f.ctx.update(0.1);
+            l.take(f.win, pressed);
+            f.send(A::Up, DragList::at(1));
+            l.giveBack(f.win, pressed);
+            f.ctx.update(1);
+            f.ctx.update(0);
+            f.send(A::Down, DragList::at(next));
+            f.send(A::Move, DragList::at(next) - Vec2{0, 60});
+            CHECK(f.drags == 0);
+            CHECK_FALSE(f.ctx.dragActive());
+            CHECK(f.selections == 0);
+            CHECK(f.list.selection().empty());
+            // The list cannot pan a finger whose Down a child kept.
+            CHECK(f.list.scrollOffset().y == doctest::Approx(next == 7 ? 60 : 0));
+            f.send(A::Up, DragList::at(next) - Vec2{0, 60});
+            CHECK(f.selections == 0);
+        }
+    }
+}
+
+TEST_CASE("a row press whose Up a child kept starts no row drag later") {
+    DragList f;
+    struct KeepsUp : wb::Widget {
+        WB_TEST_NOINLINE bool handleEvent(const wb::Event& e) override {
+            const auto* p = std::get_if<wb::PointerEvent>(&e);
+            return p && p->action == A::Up;
+        }
+    };
+    auto& w = f.inner[1]->parent()->add<KeepsUp>();
+    f.inner[1]->setVisible(false, wb::Transition::Immediate);
+    w.layout().preferred = wb::Size{300, 20};
+    f.ctx.update(0);
+    f.send(A::Down, DragList::at(1));
+    f.send(A::Up, DragList::at(1));
+    f.ctx.update(1);
+    f.send(A::Down, DragList::at(7));
+    f.send(A::Move, DragList::at(7) - Vec2{0, 60});
+    CHECK(f.drags == 0);
+    CHECK(f.list.scrollOffset().y == doctest::Approx(60));
+}
+
+TEST_CASE("a row press that a widget around the list took leaves nothing behind") {
+    struct Takes : wb::Column {
+        WB_TEST_NOINLINE bool handleEvent(const wb::Event& e) override {
+            const auto* p = std::get_if<wb::PointerEvent>(&e);
+            return p && p->action == A::Move && capturePointer(*p);
+        }
+    };
+    DragList f(false);
+    auto& outer = f.win.root().add<Takes>();
+    REQUIRE(f.list.moveTo(outer));
+    f.list.layout().preferred = wb::Size{300, 200};
+    f.ctx.update(0);
+    f.ctx.update(0);
+    f.send(A::Down, DragList::at(1), PointerType::Mouse);
+    f.send(A::Move, DragList::at(1) + Vec2{1, 0}, PointerType::Mouse);
+    REQUIRE(outer.state().has(wb::WidgetState::Pressed));
+    f.send(A::Up, DragList::at(1), PointerType::Mouse);
+    const wb::Rect b = f.list.bounds();
+    f.send(A::Down, {b.x + b.w - 3, 4}, PointerType::Mouse);
+    f.send(A::Move, {b.x + b.w - 3, 60}, PointerType::Mouse);
+    CHECK(f.drags == 0);
+    CHECK(f.list.scrollOffset().y > 100);
+    f.send(A::Up, {b.x + b.w - 3, 60}, PointerType::Mouse);
+}
+
+TEST_CASE("a mouse press on a row that lost its capture leaves nothing behind") {
+    for (const Loss& l : losses()) {
+        for (const bool several : {false, true}) {
+            CAPTURE(std::string(l.name));
+            CAPTURE(several);
+            DragList f(false);
+            wb::ItemSelection rows;
+            rows.add(1, several ? 999 : 1);
+            f.list.setSelection(rows);
+            f.ctx.update(0);
+            const std::size_t selected = f.list.selection().count();
+            f.selections = 0;
+            wb::Widget& pressed = *f.inner[1];
+            f.send(A::Down, DragList::at(1), PointerType::Mouse);
+            l.take(f.win, pressed);
+            f.send(A::Up, DragList::at(1), PointerType::Mouse);
+            l.giveBack(f.win, pressed);
+            f.ctx.update(0);
+            // The scrollbar: the list holds that press itself, and its rows do not.
+            const wb::Rect b = f.list.bounds();
+            f.send(A::Down, {b.x + b.w - 3, 4}, PointerType::Mouse);
+            f.send(A::Move, {b.x + b.w - 3, 60}, PointerType::Mouse);
+            CHECK(f.drags == 0);
+            CHECK(f.list.scrollOffset().y > 100);
+            f.send(A::Up, {b.x + b.w - 3, 60}, PointerType::Mouse);
+            CHECK(f.selections == 0);
+            CHECK(f.list.selection().count() == selected);
+        }
+    }
+}
+
+TEST_CASE("a text editor's touch hold that lost its capture leaves nothing behind") {
+    for (const bool tap : {false, true}) {
+        CAPTURE(tap);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{300, 200}});
+        auto& te = win.root().add<wb::TextEdit>();
+        std::string text;
+        for (int i = 0; i < 100; ++i) text += "word word word word\n";
+        te.setText(text);
+        auto& b = te.add<wb::Button>("b");  // an app's own child, over the text
+        b.setEnabled(false);
+        ctx.update(0);
+        b.arrange({100, 100, 100, 40});
+        te.focus();
+        ctx.update(0);
+        REQUIRE(win.widgetAt({150, 120}, PointerType::Touch) == &b);
+        touch(ctx, win, A::Down, {30, 30});
+        if (!tap) ctx.update(1);  // the hold selects a word
+        const auto owner = std::make_shared<int>(1);
+        wb::detail::InputBlockHook::block(win, owner);
+        touch(ctx, win, A::Up, {30, 30});
+        wb::detail::InputBlockHook::release(win, owner.get());
+        ctx.update(0);
+        REQUIRE(te.hasFocus());
+        const auto before = te.selections();
+        const std::vector<wb::TextSelection> was(before.begin(), before.end());
+        touch(ctx, win, A::Down, {150, 120});
+        touch(ctx, win, A::Move, {150, 60});
+        CHECK(te.scrollOffset().y == doctest::Approx(60));
+        touch(ctx, win, A::Up, {150, 60});
+        const auto after = te.selections();
+        CHECK(std::vector<wb::TextSelection>(after.begin(), after.end()) == was);
+    }
+}
+
+TEST_CASE("a press that a handler takes from its row leaves nothing behind") {
+    for (const bool several : {false, true}) {
+        CAPTURE(several);
+        DragList f(false);
+        wb::ItemSelection rows;
+        rows.add(1, several ? 999 : 1);
+        f.list.setSelection(rows);
+        f.ctx.update(0);
+        const std::size_t selected = f.list.selection().count();
+        const auto owner = std::make_shared<int>(1);
+        f.list.focused.connect([&] { wb::detail::InputBlockHook::block(f.win, owner); });
+        f.send(A::Down, DragList::at(1), PointerType::Mouse);
+        f.send(A::Up, DragList::at(1), PointerType::Mouse);
+        wb::detail::InputBlockHook::release(f.win, owner.get());
+        f.ctx.update(0);
+        const wb::Rect b = f.list.bounds();
+        f.send(A::Down, {b.x + b.w - 3, 4}, PointerType::Mouse);
+        f.send(A::Move, {b.x + b.w - 3, 60}, PointerType::Mouse);
+        CHECK(f.drags == 0);
+        CHECK(f.list.scrollOffset().y > 100);
+        f.send(A::Up, {b.x + b.w - 3, 60}, PointerType::Mouse);
+        CHECK(f.list.selection().count() == selected);
+    }
+}
+
+TEST_CASE("a touch hold whose finger a handler took leaves no drag in a text editor") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    auto& te = win.root().add<wb::TextEdit>();
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "word word word word\n";
+    te.setText(text);
+    auto& b = te.add<wb::Button>("b");
+    b.setEnabled(false);
+    ctx.update(0);
+    b.arrange({100, 100, 100, 40});
+    te.focus();
+    ctx.update(0);
+    const auto owner = std::make_shared<int>(1);
+    int blocks = 0;
+    te.selectionChanged.connect([&] {
+        if (!blocks++) wb::detail::InputBlockHook::block(win, owner);
+    });
+    touch(ctx, win, A::Down, {30, 30});
+    ctx.update(1);
+    CHECK(blocks == 1);
+    touch(ctx, win, A::Up, {30, 30});
+    wb::detail::InputBlockHook::release(win, owner.get());
+    ctx.update(0);
+    touch(ctx, win, A::Down, {150, 120});
+    touch(ctx, win, A::Move, {150, 60});
+    CHECK(te.scrollOffset().y == doctest::Approx(60));
+    CHECK(blocks == 1);
+    touch(ctx, win, A::Up, {150, 60});
+}
+
+// ---- a press on a disabled widget is the window's until it lifts ----------------------------------
+
+namespace {
+
+// Three Counters side by side in a window, the first with a disabled button over all of it.
+// With `area`, they lie in a ScrollArea that scrolls.
+struct Dead {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{300, 200}});
+    wb::Window& other = ctx.createWindow({.size{300, 200}});
+    wb::ScrollArea* area = nullptr;
+    wb::Canvas* canvas = nullptr;
+    Counter *first = nullptr, *second = nullptr, *outside = nullptr;
+    wb::Button* button = nullptr;
+    int hovers = 0;
+
+    explicit Dead(bool scrolls) {
+        wb::Widget* parent = &win.root();
+        if (scrolls) parent = area = &win.root().add<wb::ScrollArea>();
+        canvas = &parent->add<wb::Canvas>();
+        canvas->layout().preferred = wb::Size{300, 1000};
+        const auto make = [&](wb::Widget& p, float x) {
+            auto& c = p.add<Counter>();
+            c.layout().offsets = {x, 0, x + 100, 200};
+            return &c;
+        };
+        first = make(*canvas, 0);
+        second = make(*canvas, 100);
+        button = &first->add<wb::Button>("b");
+        button->layout().preferred = wb::Size{100, 200};
+        button->setEnabled(false);
+        auto& c = other.root().add<wb::Canvas>();
+        outside = make(c, 0);
+        for (Counter* w : {first, second, outside}) w->hoverChanged.connect([this](bool) { ++hovers; });
+        ctx.update(0);
+    }
+    int heard() const { return first->events + second->events + outside->events; }
+};
+
+}  // namespace
+
+TEST_CASE("no widget hears the rest of a press on a disabled widget") {
+    for (const bool scrolls : {false, true}) {
+        for (const PointerType type : {PointerType::Touch, PointerType::Pen}) {
+            for (const A end : {A::Up, A::Cancel}) {
+                CAPTURE(scrolls);
+                CAPTURE(static_cast<int>(type));
+                CAPTURE(static_cast<int>(end));
+                Dead f(scrolls);
+                const auto send = [&](A a, Vec2 p, wb::Window* w = nullptr) {
+                    touch(f.ctx, w ? *w : f.win, a, p, 1, 0, type);
+                };
+                send(A::Down, {98, 100});
+                send(A::Move, {102, 100});  // onto the card beside it, inside the slop
+                send(A::Move, {150, 100});  // sideways, which scrolls nothing
+                send(A::Move, {250, 100});  // the canvas
+                send(A::Move, {50, 100}, &f.other);
+                send(A::Move, {150, 100});
+                f.canvas->add<wb::Label>("x");  // a layout looks up again what a resting pen is over
+                f.ctx.update(0);
+                CHECK(f.hovers == 0);
+                f.button->setEnabled(true);
+                send(A::Move, {50, 100});
+                f.ctx.update(0);
+                CHECK(f.heard() == 0);
+                CHECK(f.hovers == 0);
+                CHECK_FALSE(f.button->state().has(wb::WidgetState::Hovered));
+                int clicks = 0;
+                f.button->onClick([&] { ++clicks; });
+                send(end, {150, 100});
+                CHECK(f.heard() == 0);
+                CHECK(clicks == 0);
+                // The next press is an ordinary one.
+                send(A::Down, {150, 100});
+                send(A::Up, {150, 100});
+                CHECK(f.second->events == 2);
+                if (type == PointerType::Pen) {
+                    const int was = f.second->events;
+                    send(A::Move, {151, 100});
+                    CHECK(f.second->events == was + 1);
+                    CHECK(f.second->state().has(wb::WidgetState::Hovered));
+                }
+            }
+        }
+    }
+}
+
+TEST_CASE("the rest of a press on a disabled widget that lifts in another window") {
+    for (const PointerType type : {PointerType::Touch, PointerType::Pen}) {
+        for (const bool gone : {false, true}) {
+            CAPTURE(static_cast<int>(type));
+            CAPTURE(gone);
+            Dead f(true);
+            touch(f.ctx, f.win, A::Down, {50, 100}, 1, 0, type);
+            if (gone) f.ctx.destroyWindow(f.win);
+            f.ctx.update(0);
+            touch(f.ctx, f.other, A::Move, {50, 100}, 1, 0, type);
+            touch(f.ctx, f.other, A::Up, {50, 100}, 1, 0, type);
+            CHECK(f.outside->events == 0);
+            touch(f.ctx, f.other, A::Move, {51, 100}, 1, 0, type);  // as before: a pen hovers again
+            CHECK(f.outside->events == 1);
+        }
+    }
+}
+
+TEST_CASE("the release that its destroyed window gets ends a press on a disabled widget") {
+    Dead f(true);
+    const wb::WindowId id = f.win.id();
+    touch(f.ctx, f.win, A::Down, {50, 100}, 1, 0, PointerType::Pen);
+    f.ctx.destroyWindow(f.win);
+    f.ctx.update(0);
+    f.ctx.queueEvent(id, wb::PointerEvent{A::Up, PointerType::Pen, {50, 100}, 0, 1});
+    touch(f.ctx, f.other, A::Move, {50, 100}, 1, 0, PointerType::Pen);
+    CHECK(f.outside->events == 1);
+}
+
+TEST_CASE("another window hears nothing of a finger whose pan runs") {
+    Dead f(true);
+    touch(f.ctx, f.win, A::Down, {50, 100});
+    touch(f.ctx, f.win, A::Move, {50, 60});
+    CHECK(f.area->scrollOffset().y == doctest::Approx(40));
+    touch(f.ctx, f.other, A::Move, {50, 50});
+    CHECK(f.outside->events == 0);
+    touch(f.ctx, f.win, A::Move, {50, 50});
+    CHECK(f.area->scrollOffset().y == doctest::Approx(50));
+    touch(f.ctx, f.win, A::Up, {50, 50});
+    CHECK(f.heard() == 0);
+}
+
+TEST_CASE("a dead press stays dead when its widget, a modal or an input block ends the scrolling") {
+    for (const Loss& l : losses()) {
+        if (std::string(l.name) == "disabled") continue;
+        for (const PointerType type : {PointerType::Touch, PointerType::Pen}) {
+            CAPTURE(std::string(l.name));
+            CAPTURE(static_cast<int>(type));
+            Dead f(true);
+            touch(f.ctx, f.win, A::Down, {50, 100}, 1, 0, type);
+            wb::Widget& b = *f.button;
+            l.take(f.win, b);
+            l.giveBack(f.win, b);
+            f.ctx.update(0);
+            touch(f.ctx, f.win, A::Move, {150, 100}, 1, 0, type);
+            touch(f.ctx, f.win, A::Up, {150, 100}, 1, 0, type);
+            CHECK(f.heard() == 0);
+            CHECK(f.area->scrollOffset().y == 0);
+        }
+    }
+    // The Up that an input block keeps ends the press all the same.
+    Dead f(true);
+    touch(f.ctx, f.win, A::Down, {50, 100}, 1, 0, PointerType::Pen);
+    const auto owner = std::make_shared<int>(1);
+    wb::detail::InputBlockHook::block(f.win, owner);
+    touch(f.ctx, f.win, A::Up, {50, 100}, 1, 0, PointerType::Pen);
+    wb::detail::InputBlockHook::release(f.win, owner.get());
+    touch(f.ctx, f.win, A::Move, {150, 100}, 1, 0, PointerType::Pen);
+    CHECK(f.second->events == 1);
+}
+
+TEST_CASE("a second finger beside a dead press") {
+    for (const bool scrolls : {false, true}) {
+        CAPTURE(scrolls);
+        Dead f(scrolls);
+        touch(f.ctx, f.win, A::Down, {50, 100}, 1);
+        touch(f.ctx, f.win, A::Down, {150, 100}, 2);
+        touch(f.ctx, f.win, A::Move, {151, 100}, 2);
+        touch(f.ctx, f.win, A::Move, {150, 100}, 1);
+        touch(f.ctx, f.win, A::Up, {151, 100}, 2);
+        CHECK(f.second->events == 3);
+        touch(f.ctx, f.win, A::Up, {150, 100}, 1);
+        CHECK(f.second->events == 3);
+        CHECK(f.first->events == 0);
+    }
+}
+
+TEST_CASE("a pen's second button joins its dead press") {
+    Dead f(true);
+    const auto send = [&](A a, Vec2 p, int button) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, PointerType::Pen, p, button, 1});
+        f.ctx.update(0);
+    };
+    send(A::Down, {50, 100}, 0);
+    send(A::Down, {150, 100}, 2);
+    send(A::Up, {150, 100}, 0);
+    send(A::Move, {150, 110}, 0);
+    send(A::Up, {150, 100}, 2);
+    CHECK(f.heard() == 0);
+    send(A::Move, {150, 110}, 0);
+    CHECK(f.second->events == 1);
+}
+
+TEST_CASE("a sticky drag does not take a pen's dead press") {
+    Dead f(true);
+    touch(f.ctx, f.win, A::Down, {50, 100}, 1, 0, PointerType::Pen);
+    wb::DragData data;
+    data.setText(std::string(wb::kTextFormat), "x");
+    int overs = 0;
+    f.second->setDropHandler({.over = [&](const wb::DragEvent&) {
+                                  ++overs;
+                                  return wb::DropAction::Copy;
+                              },
+                              .leave = {},
+                              .drop = {}});
+    REQUIRE(f.ctx.startStickyDrag(*f.second, std::move(data), {}));
+    touch(f.ctx, f.win, A::Move, {150, 100}, 1, 0, PointerType::Pen);
+    touch(f.ctx, f.win, A::Up, {150, 100}, 1, 0, PointerType::Pen);
+    CHECK(f.ctx.dragActive());
+    CHECK(overs == 0);
+    CHECK(f.heard() == 0);
+    touch(f.ctx, f.win, A::Move, {150, 100}, 1, 0, PointerType::Pen);  // it lifted, and hovers
+    CHECK(overs > 0);
+    f.ctx.cancelDrag();
+}
+
+TEST_CASE("a mouse that was pressed on a disabled widget is heard as before") {
+    Dead f(true);
+    touch(f.ctx, f.win, A::Down, {50, 100}, 0, 0, PointerType::Mouse);
+    touch(f.ctx, f.win, A::Move, {150, 100}, 0, 0, PointerType::Mouse);
+    CHECK(f.second->events == 1);
+    CHECK(f.second->state().has(wb::WidgetState::Hovered));
+    touch(f.ctx, f.win, A::Up, {150, 100}, 0, 0, PointerType::Mouse);
+    CHECK(f.second->events == 2);
+}
+
+TEST_CASE("a world screen's pointer is another than the window's of the same number") {
+    Dead f(true);
+    wb::WorldScreen screen(f.ctx, {.size = {200, 200}});
+    auto& c = screen.content().add<Counter>();
+    c.layout().offsets = {0, 0, 200, 200};
+    f.ctx.update(0);
+    touch(f.ctx, f.win, A::Down, {50, 100});
+    screen.pointerMove(Vec2{0.5f, 0.5f}, 1, PointerType::Touch);
+    screen.pointerDown(0, 1);
+    screen.pointerUp(0, 1);
+    f.ctx.update(0);
+    CHECK(c.events >= 2);
+    touch(f.ctx, f.win, A::Move, {150, 100});
+    touch(f.ctx, f.win, A::Up, {150, 100});
+    CHECK(f.heard() == 0);
+}
+
+// ---- what shields the area under it ---------------------------------------------------------------
+
+TEST_CASE("a find bar with disabled parts shields its editor") {
+    for (const bool whole : {false, true}) {
+        CAPTURE(whole);
+        wb::Context ctx;
+        wb::Window& win = ctx.createWindow({.size{600, 300}});
+        auto& te = win.root().add<wb::TextEdit>();
+        std::string text;
+        for (int i = 0; i < 100; ++i) text += "word\n";
+        te.setText(text);
+        ctx.update(0);
+        te.openFind();
+        ctx.update(0);
+        ctx.update(0);
+        wb::TextFindBar& bar = *te.findBar();
+        if (whole) bar.setEnabled(false);
+        else bar.findField().setEnabled(false);
+        te.setScrollOffset({0, 0});
+        ctx.update(0);
+        const Vec2 at = bar.findField().bounds().center();
+        const wb::Widget* const hit = win.widgetAt(at, PointerType::Touch);
+        REQUIRE(hit);
+        REQUIRE_FALSE(hit->enabled());
+        for (const PointerType type : {PointerType::Touch, PointerType::Pen}) {
+            touch(ctx, win, A::Down, at, 1, 0, type);
+            touch(ctx, win, A::Move, at + Vec2{0, 100}, 1, 0, type);
+            touch(ctx, win, A::Move, at - Vec2{0, 60}, 1, 0, type);
+            touch(ctx, win, A::Up, at - Vec2{0, 60}, 1, 0, type);
+            CHECK(te.scrollOffset().y == 0);
+        }
+        wheel(ctx, win, at, {0, -1});
+        CHECK(te.scrollOffset().y == 0);
+    }
+}
+
+TEST_CASE("an overscroll that springs back is caught over disabled widgets as over enabled ones") {
+    std::vector<float> want;
+    for (const Press press : {Press::Enabled, Press::Disabled}) {
+        CAPTURE(static_cast<int>(press));
+        Rows f(press);
+        wb::GestureSettings g = f.ctx.gestureSettings();
+        g.overscroll = wb::Overscroll::Bounce;
+        f.ctx.setGestureSettings(g);
+        std::vector<float> got;
+        const auto note = [&] { got.push_back(f.buttons[0]->bounds().y); };
+        f.down({100, 50});
+        f.move({100, 150});
+        f.ctx.update(0);
+        note();
+        f.up({100, 150});
+        f.ctx.update(0.05);
+        note();
+        f.down({100, 60}, 2);
+        f.move({100, 90}, 2);
+        f.ctx.update(0);
+        note();
+        f.up({100, 90}, 2);
+        for (int i = 0; i < 60; ++i) f.ctx.update(0.05);
+        note();
+        CHECK(got[0] > 0);
+        CHECK(got.back() == doctest::Approx(0));
+        if (press == Press::Enabled) want = got;
+        CHECK(got == want);
+        CHECK(f.clicks == 0);
+    }
 }

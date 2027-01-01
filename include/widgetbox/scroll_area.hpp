@@ -85,8 +85,9 @@ struct ScrollAnimation {
 ///   content follows the finger 1:1 from the Down position. A child that consumes the Down or the
 ///   Moves (a Slider dragging) keeps its gesture: nothing pans. When a pan ends, the enclosing
 ///   ScrollAreas forget that finger too. A finger that comes down on a disabled widget pans too
-///   (and the wheel over one scrolls), and nothing else there hears of it: a subclass's handleEvent
-///   gets that finger's events only from the Move that starts the pan.
+///   (and the wheel over one scrolls), and nothing else hears of it until it lifts: a subclass's
+///   handleEvent gets that finger's events only from the Move that starts the pan, and none when no
+///   pan starts.
 /// - Mouse and pen never drag the content. The scrollbars are drawn over the content on each
 ///   overflowing axis (6 thick, inset 2, the thumb at least 24 long and
 ///   max(24, viewport * viewport / content)), or in the room a gutter keeps beside it

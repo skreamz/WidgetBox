@@ -359,7 +359,10 @@ void Window::pushModal(Widget& w) {
         dropped.emplace_back(lost, c.pointer);
         if (c.pointer.type != PointerType::Touch) rehoverOnRelease_ = c.pointer;  // its release re-hovers
     }
-    for (auto& [lost, key] : dropped) lost->captureDropped(key.type, key.id);
+    for (auto& [lost, key] : dropped) {
+        lost->captureDropped(key.type, key.id);
+        detail::GestureArena::forgetPresses(*lost, key.type, key.id);
+    }
     // Recognisers and touch holds left outside the modal region stop silently (no user code).
     if (gestureArena_) gestureArena_->dropOutsideModal();
     disarmTouchHoldsOutsideModal();

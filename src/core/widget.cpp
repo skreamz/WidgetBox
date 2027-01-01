@@ -187,7 +187,14 @@ void Widget::reparent(Widget& newParent, std::size_t index) {
     newParent.attach(std::move(self), index, false);  // moveTo decides whether it appears
     if (fixedTextSize() != wasFixed) fixedTextSizeChanged();  // no user code
     if (layoutDirection() != wasDirection) layoutDirectionChanged();  // no user code
-    if (old != &newParent) old->childDetached(*this);  // no user code
+    if (old == &newParent) return;
+    // A press inside goes on, for the new ancestors only.
+    if (window_) {
+        const Widget* both = old;
+        while (both && !within(&newParent, *both)) both = both->parent_;
+        window_->pressesLeave(*this, *old, both);
+    }
+    old->childDetached(*this);  // no user code
 }
 
 void Widget::releaseIfUnavailable() {
@@ -453,6 +460,8 @@ void Widget::removeNow() {
         window_->focusWithinMoved(window_->focused_, nullptr);
         window_->focusWithinGone_ = true;
     }
+    // And what a press inside left in the ancestors (a list's row press): they hear no more of it.
+    if (window_) window_->pressesLeave(*this, *p);
     auto self = std::move(*it);
     p->children_.erase(it);
     if (hasHitSlop()) slopChildLinked(*p, false);

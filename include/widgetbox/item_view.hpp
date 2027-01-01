@@ -1120,7 +1120,7 @@ protected:
 private:
     friend class ViewItem;
     /// @cond WB_INTERNAL
-    friend class detail::GestureArena;  // rowDragPending, rowDragWouldStart (gesture.hpp, rule 7)
+    friend class detail::GestureArena;  // the row drags (gesture.hpp, rule 7), forgetPress
     friend class detail::ItemEditor;    // the editor reports its keys, focus and destruction
     friend class Window;                // editCurrent (F2, once no binding took it)
     friend class TableBody;             // these three: the books of rows of different heights
@@ -1133,6 +1133,9 @@ private:
     bool rowDragPending(PointerType type, std::uint64_t id) const;
     /// Forgets that pending row drag (a handler hold took the finger). No user code.
     void dropTouchDrag(PointerType type, std::uint64_t id);
+    /// That pointer's press is over, or another's now: no tap, no release that selects, no row drag
+    /// comes of it. No user code.
+    void forgetPress(PointerType type, std::uint64_t id);
     /// Whether this Move (view frame) of a pending touch row drag starts the drag: past
     /// kLongPressSlop after the long-press delay, on the pressed row. The test handleEvent's
     /// start makes; no side effect (gesture.hpp rule 7: the row drag takes the Move's turn).

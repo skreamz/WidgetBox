@@ -28,6 +28,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/table_view.hpp"
 #include "widgetbox/text_field.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -451,6 +452,16 @@ TEST_CASE("test driver swipes") {
         f.area.setEnabled(false);
         CHECK(errorOf([&] { f.ui.swipe(*f.buttons[4], Vec2{100, 20}); }) ==
               "b4 is disabled, because List around it is disabled");
+    }
+    SUBCASE("from a disabled field of a find bar, which shields its editor") {
+        Fixture f;
+        auto& te = f.add<wb::TextEdit>({0, 0, 400, 300});
+        te.openFind();
+        auto& field = te.findBar()->findField();
+        field.setAccessibleName("Find");
+        field.setEnabled(false);
+        f.ctx.update(0);
+        CHECK(errorOf([&] { f.ui.swipe(field, Vec2{100, 250}); }) == "Find is disabled");
     }
     SUBCASE("in every direction, at a zoom") {
         Fixture f(1.25f);

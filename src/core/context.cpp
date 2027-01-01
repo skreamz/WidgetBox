@@ -493,6 +493,7 @@ void Context::destroyWindowNow(Window& w) {
     std::erase(windowPtrs_, &w);
     std::erase(pendingWindows_, &w);
     if (cursorWindow_ == &w) cursorWindow_ = nullptr;
+    std::erase_if(deadPresses_, [&](const DeadPress& d) { return d.world == &w; });
     // Input addressed anywhere goes where it is addressed again, before any hook runs.
     const bool redirected = inputRedirect_ == &w;
     if (redirected) inputRedirect_ = nullptr;

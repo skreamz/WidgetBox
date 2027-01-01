@@ -2896,6 +2896,14 @@ void TextEdit::Impl::holdDragAt(Vec2 local) {
     self.requestAfterLayout();  // the handles follow
 }
 
+void TextEdit::forgetPress(PointerType type, std::uint64_t id) {
+    Impl& d = *impl_;
+    // A touch hold's drag is one of these (holdId == dragId); it ends without showing more.
+    if (d.dragging && d.dragType == type && d.dragId == id) d.endDrag();
+    if (d.textDrag.armed && d.textDrag.type == type && d.textDrag.id == id) d.textDrag.armed = false;
+    if (d.tapPending && d.tapType == type && d.tapId == id) d.tapPending = false;
+}
+
 void TextEdit::Impl::endHoldDrag() {
     if (!holdDrag) return;
     // Shown for what the drag left (unless hidden meanwhile), then the bar comes back.
@@ -2974,7 +2982,7 @@ void TextEdit::touchHeld(const PointerEvent& e) {
             d.dragTo({gutterHit->line, 0}, detail::kBefore, {gutterHit->line, 0});
             d.reveal.reset();
         });
-        if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+        if (!hasFocus() || !window() || removalPendingFor(*this) || !holdsCapture(e)) return;
         d.flushSels();
         d.holdDrag = true;
         d.holdMoved = false;
@@ -3004,8 +3012,8 @@ void TextEdit::touchHeld(const PointerEvent& e) {
         else d.setOne({at, at}, side);
         d.reveal.reset();
     });
-    // A selectionChanged handler may have moved focus, or removed or moved this.
-    if (!hasFocus() || !window() || removalPendingFor(*this)) return;
+    // A selectionChanged handler may have moved focus, removed or moved this, or taken the finger.
+    if (!hasFocus() || !window() || removalPendingFor(*this) || !holdsCapture(e)) return;
     d.flushSels();
     d.holdDrag = true;
     d.holdMoved = false;

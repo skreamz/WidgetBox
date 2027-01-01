@@ -13,6 +13,7 @@
 #include "widgetbox/scroll_area.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/text_edit.hpp"
 
 namespace wb::detail {
 
@@ -100,6 +101,13 @@ void GestureArena::dropDragPresses(Widget& w, PointerType pt, std::uint64_t pid)
         if (auto* v = dynamic_cast<ItemView*>(x)) v->dropTouchDrag(pt, pid);
         if (auto* b = dynamic_cast<TabBar*>(x)) b->dropTouchDrag(pt, pid);
         if (auto* h = dynamic_cast<TableHeader*>(x)) h->dropTouchDrag(pt, pid);
+    }
+}
+
+void GestureArena::forgetPresses(Widget& w, PointerType pt, std::uint64_t pid, const Widget* stop) {
+    for (Widget* x = &w; x && x != stop; x = x->parent()) {
+        if (auto* v = dynamic_cast<ItemView*>(x)) v->forgetPress(pt, pid);
+        else if (auto* t = dynamic_cast<TextEdit*>(x)) t->forgetPress(pt, pid);
     }
 }
 

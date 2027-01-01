@@ -920,6 +920,9 @@ private:
     /// until its next Down; the widget gets captureDropped unless silent). Runs no user code.
     /// (onSubtreeUnavailable, and Widget::setInputExcluded(true).)
     void dropCapturesIn(Widget& w, bool silent = false);
+    /// The presses held inside w's subtree, which leaves `from` (removed, or moved under another
+    /// parent): from and its ancestors, up to but not including `stop`, forget them. No user code.
+    void pressesLeave(const Widget& w, Widget& from, const Widget* stop = nullptr);
     /// The Down: every enabled ScrollArea around target tracks the finger, as one whose Down
     /// bubbled there, and a scroll animation stops. No user code.
     void armTouchScroll(const PointerEvent& e, Widget& target);
@@ -928,7 +931,9 @@ private:
     /// The finger's Up, Cancel or new Down: the ScrollAreas forget it. No user code.
     void endTouchScroll(PointerKey k);
     /// Forgets the fingers that came down in w's subtree (not when it is only disabled), or outside
-    /// the modal region, or all. `silent`: as onSubtreeUnavailable's. No user code.
+    /// the modal region, or all: they scroll nothing any more, and stay dead (Context::deadPress).
+    /// `silent` (as onSubtreeUnavailable's): the ScrollAreas around it are not told, and track the
+    /// finger until its next Down there; without a capture that starts nothing. No user code.
     void dropTouchScrollsIn(const Widget& w, bool silent = false);
     void dropTouchScrollsOutsideModal();
     void dropTouchScrolls();
@@ -2698,6 +2703,20 @@ private:
         int button;  ///< a mouse or pen's dropping button (0 for touch)
     };
     std::optional<DragSwallow> dragSwallow_;
+    /// A finger or pen that went down on a disabled widget: dead until it lifts, whatever becomes of
+    /// the widget or its window. No widget hears the rest of it, in any window, but the ScrollArea
+    /// that takes its pan (Window::armTouchScroll). The list keeps its capacity.
+    struct DeadPress {
+        const Window* world;  ///< the WorldScreen's window whose pointer it is (compared only), else null
+        Window::PointerKey key;
+        std::uint32_t buttons;  ///< the buttons held, as PointerCapture::buttons
+    };
+    std::vector<DeadPress> deadPresses_;
+    void pressDead(const Window& w, const PointerEvent& e);
+    /// Whether e, which w got, belongs to a dead press. Another button joins it, the Up of the last
+    /// one or a Cancel ends it, and a Down without the Up before it is a new press. No user code.
+    bool deadPress(const Window& w, const PointerEvent& e);
+    std::vector<DeadPress>::iterator findDead(const Window& w, Window::PointerKey k);
     /// The mouse or pen that moved or pressed last, and the window that heard it (null: none has it).
     /// Forgotten with the window.
     struct PointerSeen {

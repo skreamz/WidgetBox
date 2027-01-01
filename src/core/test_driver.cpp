@@ -23,6 +23,7 @@
 #include "widgetbox/shortcut.hpp"
 #include "widgetbox/tab_bar.hpp"
 #include "widgetbox/table_view.hpp"
+#include "widgetbox/text_edit.hpp"
 #include "widgetbox/widget.hpp"
 
 namespace wb {
@@ -91,9 +92,10 @@ void checkEnabled(const Widget& w, const std::string& name, bool part) {
     throw TestDriverError(name + " is disabled, because " + nameOf(*off) + " around it is disabled");
 }
 
-// Whether a finger that comes down on w, which is disabled, may still scroll something around it.
+// Whether a finger that comes down on w, which is disabled, may still scroll something around it
+// (a find bar shields its editor: Window::armTouchScroll).
 bool scrollsAround(const Widget& w) {
-    for (const Widget* x = w.parent(); x; x = x->parent())
+    for (const Widget* x = &w; x && !dynamic_cast<const TextFindBar*>(x); x = x->parent())
         if (x->enabled() && dynamic_cast<const ScrollArea*>(x)) return true;
     return false;
 }
