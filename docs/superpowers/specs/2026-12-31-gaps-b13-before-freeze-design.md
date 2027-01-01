@@ -74,6 +74,13 @@ so they go first.
   users look for the reason. The widget still gets no highlight, no hover signal and no clicks.
 - With it, the bug that a tooltip opens over the targets while a gamepad carries an item is fixed.
 
+### 6b. Two reported faults (53g, 53h), added 2027-01-01
+
+- **Wrapped text.** A glyph's line comes from the shaped text, never from its height, so the dots below an
+  Arabic letter stay with it.
+- **Scrolling from a disabled widget.** A touch drag that starts on a disabled widget scrolls the area around
+  it. A tap there stays dead, for the widget and for everything around it.
+
 ### 7. Lists that may grow
 
 The docs will say that `Key`, `AccessRole`, `AccessAction`, `Cursor` and the captured input's kinds can

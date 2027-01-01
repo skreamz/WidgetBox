@@ -20,6 +20,8 @@ The user agreed on 2026-12-31 to fix all 33 before 1.0.
 | 53d | TimeField can't be empty and has no range |
 | 53e | TextField has no context menu and no public cut, copy, paste, undo or redo |
 | 53f | A disabled widget shows no tooltip |
+| 53g | Reported: wrapped plain Arabic text can put a letter's dots on the next line |
+| 53h | Reported: a touch drag that starts on a disabled widget scrolls nothing |
 
 ## Batch 14: text, forms and controls
 
@@ -62,6 +64,7 @@ The user agreed on 2026-12-31 to fix all 33 before 1.0.
 | 78 | No widget shows a world screen's texture (hud_demo draws a stand-in) |
 | 79 | No back paddles and no custom or hidden cursor |
 | 80 | A host must know which SDL_GPU device features to turn off for Mali |
+| 81 | Reported: `wb_add_app` has no option for extra Gradle dependencies or Java source folders |
 
 ## Batch 17: the examples
 

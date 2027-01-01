@@ -313,9 +313,45 @@ The target is the focused widget, or the one the focus returns to when a menu, a
 - [ ] **Step 5:** Run `cmake --build build-ci-docs --target widgetbox_docs_check`. Expect PASS.
 - [ ] **Step 6: Commit** `docs: batch 13`.
 
+### Task 12: Wrapped text keeps each glyph on its line
+
+Added 2027-01-01, after a report from a user of the library. Runs before Task 11.
+
+**Files:** `src/core/widget_text.cpp`, the single-run shaping that fills `GlyphRun::lines` if it has to, `tests/core/` or `tests/text/` beside the existing alignment tests
+
+**Problem:** for plain text of several lines, `lineOfQuad` takes the line whose band holds the centre of a glyph's quad. A dot below an Arabic letter can have its centre in the next line's band, so it moves with that line and widens it.
+
+- A glyph's line comes from the shaped text (its lines' `glyphEnd`), as `richShifted` does, and never from its height. That holds for `placeLines` and for the shift, at every `lineHeight`, and for every caller of the plain path.
+- Texts that were placed right stay as they are, pixel for pixel. A steady frame still allocates nothing.
+
+- [ ] **Step 1: Write the failing tests:** a fake run whose dot lies in the next line's band, for start, centre and end, left to right and right to left; the same with `lineHeight` 1.0 and 1.25; a label of wrapped Arabic with the test fonts, if one of them has separate dots, where every glyph's shift is its own line's.
+- [ ] **Step 2: Run to see them fail.**
+- [ ] **Step 3: Implement,** and correct `placeLines`'s comment. Remove `lineOfQuad` if nothing uses it.
+- [ ] **Step 4: Run** `-R 'text|label|align|wrap|bidi|alloc'` and the GPU text tests. Expect PASS.
+- [ ] **Step 5: Commit** `fix(text): a wrapped line keeps its low marks`.
+
+### Task 13: A touch drag from a disabled widget scrolls
+
+Added 2027-01-01, after a report from a user of the library. Runs before Task 11.
+
+**Files:** `src/core/input.cpp`, `gesture` sources as needed, `tests/core/` beside the touch scrolling tests, `docs/guides/gestures.md`
+
+**Problem:** a touch press on a disabled widget ends at once (`enabledOrNull(hitTest(...))` is null), so a list of disabled buttons can't be scrolled by a drag.
+
+- A touch or pen drag that starts on a disabled widget scrolls the nearest enabled scrolling ancestor, as one that starts on an enabled widget does: fling, nested areas and the stop of a running fling included.
+- Nothing else changes. A tap there stays dead: no handler, click, focus, pressed or hover look, no double tap, touch hold or context menu, for the disabled widget and for any ancestor (a tap on a disabled button in a clickable row does not click the row). Nothing below it in the stack gets the press. No drag and drop starts.
+- A widget disabled by its parent counts as disabled. A disabled scroll area does not scroll.
+- The wheel over a disabled widget follows the same rule; check what it does today.
+
+- [ ] **Step 1: Write the failing tests:** the drag from a disabled button scrolls as far as from an enabled one; a tap is dead, also in a clickable row; a hold opens no menu; nested areas; a fling and its stop; a disabled scroll area; the widget enabled, disabled or removed in mid-drag; a modal above; the wheel.
+- [ ] **Step 2: Run to see them fail.**
+- [ ] **Step 3: Implement.** Document the rule in `gestures.md` and on `Widget::setEnabled`.
+- [ ] **Step 4: Run** `-R 'gesture|touch|scroll|tap|drag|input|popup|carousel'`. Expect PASS.
+- [ ] **Step 5: Commit** `fix(input): a drag from a disabled widget scrolls`.
+
 ## After the tasks (done by the controller)
 
 - [ ] A whole-branch review on the most capable model, one fix wave, and a re-review of the fixes.
 - [ ] No-GPU suite, GPU suites on AMD and NVIDIA, lavapipe, ASan, TSan, clang, libc++, gcc 15, nocode, docs, Wine, and the Android job with its extended steps.
 - [ ] `widgetbox_hud_bench` and `widgetbox_hello_world`'s size against the values above.
-- [ ] Mark gaps 53a to 53f done in the audit note, with their commits. New README screenshots only where a picture changed, shown to the user first.
+- [ ] Mark gaps 53a to 53h done in the audit note, with their commits. New README screenshots only where a picture changed, shown to the user first.
