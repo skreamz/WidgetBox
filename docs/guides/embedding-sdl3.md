@@ -115,6 +115,12 @@ A sticky drag (`Context::startStickyDrag`, the dock's pick mode where window pos
 if (lostFocusToAnotherApp && ctx.dragSticky()) ctx.cancelDrag();
 ```
 
+A remapping screen that takes modifiers (`InputCaptureOptions::modifierKeys`) takes Alt when it is released alone. When the user presses Alt+Tab, SDL releases Alt itself as the window loses the focus, just before `SDL_EVENT_WINDOW_FOCUS_LOST`. `Platform::processEvent` calls `ctx.keyboardFocusLost()` on that event, so that release binds nothing and the capture goes on. A host that does not pass its events to `processEvent` makes the call itself, after queueing the key-ups:
+
+```cpp
+if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) ctx.keyboardFocusLost();
+```
+
 Each frame, draw every window in `ctx.windows()` that you have a target for. The example keeps a per-window record (claimed, or an offscreen texture) keyed by `SDL_Window*` (`platform.sdlWindow(id)` finds it for a WidgetBox window); the window-destroying handler releases only what the record says it holds, so a window that was never claimed is never released.
 
 The window-destroying handler is not called for a host window you destroy without `detachWindow` first: `processEvent` drops it on `SDL_EVENT_WINDOW_DESTROYED`, when the handle is already gone. So call `platform.detachWindow(id)` before `SDL_DestroyWindow` on a window you attached.

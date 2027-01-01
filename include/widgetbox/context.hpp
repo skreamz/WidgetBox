@@ -1498,6 +1498,13 @@ public:
     /// would (see inputFamily), so prompts show what the user holds. For presses, motion and text
     /// only: a release still goes to queueEvent, or what the UI saw pressed would stay so.
     void queueKeptInput(WindowId window, Event e);
+    /// For hosts: a window of this Context lost the keyboard focus. In the same queue, before the
+    /// key-ups at its end, so call it after queueing the releases the platform makes up for the keys
+    /// still held (SDL sends them just before its focus-lost event). It only tells a running input
+    /// capture that a modifier it waits for (InputCaptureOptions::modifierKeys) was let go by that,
+    /// not by the user: the modifier is not taken and the capture goes on, so Alt+Tab binds no Alt.
+    /// Nothing else changes, and keys still need their ups. sdl3::Platform::processEvent calls it.
+    void keyboardFocusLost();
     /// A pad connecting or leaving, in the same queue (so a pad's "added" is routed before its
     /// first button). UI-thread only, like queueEvent. An "added" for a known id updates its type
     /// and name silently; a "removed" for an unknown id is ignored.
@@ -1571,11 +1578,15 @@ public:
     /// and calls `done` once with it: a pad button down (not a repeat, any pad but
     /// kVirtualGamepadId), a trigger past 0.5 (options.triggers; a host's digital LeftTrigger or
     /// RightTrigger button counts as a button then), a stick axis past 0.5 as the direction it points
-    /// along that axis (options.sticks), a key down (options.keys; never Key::Unknown, and a modifier,
-    /// Caps Lock or Num Lock only with options.modifierKeys), a press of one of a mouse's five
+    /// along that axis (options.sticks), a key down (options.keys; a key without a Key, such
+    /// as an accented letter's, as Key::Unknown with its CapturedInput::position, and never when the
+    /// platform does not tell that; a modifier, Caps Lock or Num Lock only with options.modifierKeys), a press of one of a mouse's five
     /// buttons (options.mouse; never touch or a pen), a turn of the wheel by its larger axis
     /// (options.wheel). Only a new press is taken: one from before the capture, such as the click
-    /// that started it, goes on and its release routes.
+    /// that started it, goes on and its release routes. A mouse press that would be click 2 or more
+    /// (PointerEvent::clicks) after a click from before the capture is not taken either: it is
+    /// swallowed with its release and the capture goes on, so a double click on the button that
+    /// starts a capture binds nothing.
     /// The taken event never routes, and neither does what follows of it: the button's or key's up, its
     /// repeats and its text, the axis until it falls below 0.35 (that event routes), and the wheel
     /// for 0.25 s of time(). So a taken mouse press focuses nothing, closes no popup, starts no
@@ -1587,7 +1598,8 @@ public:
     /// press waits, seen by nothing. Released with no other key, button or wheel used since, it
     /// is the key taken; a key, mouse button or wheel taken first has it in CapturedInput::mods.
     /// Without combinations it is taken on its press. Caps Lock and Num Lock always are. A
-    /// modifier held since before the capture is never taken, but it is in mods.
+    /// modifier held since before the capture is never taken, but it is in mods. One let go because
+    /// the window lost the keyboard focus (Alt+Tab; keyboardFocusLost) is not taken either.
     /// However the capture ends, the release of a press it took or held back stays swallowed.
     /// Cancels (done gets CapturedInput::cancelled()): the pad's Back and Key::Back while
     /// options.backCancels (otherwise Back is taken), Escape while options.keys is off or with
@@ -2398,9 +2410,10 @@ private:
     std::unique_ptr<AccessTree> accessTree_;
     /// Builds or frees the tree to match the bridge and the reader.
     void syncAccessibilityTree();
+    struct KeyboardFocusLost {};  ///< keyboardFocusLost(), at its place in the queue
     struct QueuedEvent {
         WindowId window;
-        std::variant<Event, GamepadDeviceEvent> event;
+        std::variant<Event, GamepadDeviceEvent, KeyboardFocusLost> event;
         bool kept = false;  ///< queueKeptInput
     };
     std::vector<QueuedEvent> eventQueue_;
@@ -2426,9 +2439,10 @@ private:
     /// or mouse button until its up, a pad axis until it falls below the release level.
     struct CaptureSwallow {
         /// KeyRepeat: only the key's repeats, until its up or a new press (swallowRepeats).
-        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat, Mouse } kind;
+        /// KeyPlace: a key without a Key, by its place.
+        enum class Kind : std::uint8_t { Button, Key, Axis, KeyRepeat, Mouse, KeyPlace } kind;
         int pad = 0;
-        int code = 0;  ///< the GamepadButton, Key, GamepadAxis or PointerEvent::button
+        int code = 0;  ///< the GamepadButton, Key (KeyPlace: its place), GamepadAxis or PointerEvent::button
         friend bool operator==(const CaptureSwallow&, const CaptureSwallow&) = default;
     };
     std::vector<CaptureSwallow> captureSwallow_;
@@ -2453,9 +2467,10 @@ private:
     /// A taken mouse press starts the click counts again.
     void forgetClicks(const PointerEvent& e);
     /// The capture's (and its swallows') look at an event about to be routed: true when it took
-    /// or swallowed it, so it must not route. May run done (user code). With take false (an
-    /// event whose window is gone) only the swallows are kept up to date, nothing is taken.
-    bool captureEvent(const Event& e, bool take);
+    /// or swallowed it, so it must not route. May run done (user code). `target` is the window it
+    /// would route to; with null (its window is gone or blocked) only the swallows are kept up to
+    /// date, nothing is taken.
+    bool captureEvent(const Event& e, Window* target);
     /// Ends the capture and calls its done with r.
     void finishCapture(const CapturedInput& r);
     /// captureNextInput's common part: installs the capture, then cancels the one it replaces.

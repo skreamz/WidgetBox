@@ -156,7 +156,8 @@ void Context::noteModifiers(const Event& e) {
     }
 }
 
-bool Context::captureEvent(const Event& e, bool take) {
+bool Context::captureEvent(const Event& e, Window* target) {
+    const bool take = target != nullptr;
     using Kind = CaptureSwallow::Kind;
     const bool wheelSwallowed = time_ < wheelSwallowUntil_;
     // A modifier that waits for its release was not pressed alone (the rest of a taken turn of the
@@ -194,18 +195,22 @@ bool Context::captureEvent(const Event& e, bool take) {
         return true;
     }
     if (auto* k = std::get_if<KeyEvent>(&e)) {
-        const int code = static_cast<int>(k->key);
-        if (swallowed(Kind::KeyRepeat, 0, code)) {
+        if (const int repeats = static_cast<int>(k->key); swallowed(Kind::KeyRepeat, 0, repeats)) {
             if (k->down && k->repeat) return true;
-            forget(Kind::KeyRepeat, 0, code);  // its up, or a new press whose up was lost
+            forget(Kind::KeyRepeat, 0, repeats);  // its up, or a new press whose up was lost
         }
-        const bool silent = detail::doesNothingAlone(k->key);  // it types nothing
-        if (swallowed(Kind::Key, 0, code)) {
+        // A key without a Key goes by its place, so two of them are told apart.
+        const bool named = k->key != Key::Unknown;
+        const Kind kind = named ? Kind::Key : Kind::KeyPlace;
+        const Key id = named ? k->key : k->position;
+        const int code = static_cast<int>(id);
+        const bool silent = detail::doesNothingAlone(id);  // it types nothing
+        if (swallowed(kind, 0, code)) {
             if (k->down && k->repeat) {
                 if (!silent) swallowText_ = true;  // a swallowed repeat types too
                 return true;
             }
-            forget(Kind::Key, 0, code);  // its up, or a new press whose up was lost
+            forget(kind, 0, code);  // its up, or a new press whose up was lost
             if (!k->down) {
                 if (!silent) swallowText_ = false;
                 if (!capture_ || capture_->modifier != k->key) return true;
@@ -220,13 +225,13 @@ bool Context::captureEvent(const Event& e, bool take) {
             }
         }
         if (k->down) swallowText_ = false;  // another key: its text is its own
-        if (!take || !capture_ || !k->down || k->repeat || k->key == Key::Unknown) return false;
+        if (!take || !capture_ || !k->down || k->repeat) return false;
         const InputCaptureOptions& o = capture_->options;
-        if (silent && !(o.keys && o.modifierKeys)) return false;
+        if (silent && !(named && o.keys && o.modifierKeys)) return false;
         const bool cancels =
             (k->key == Key::Back && o.backCancels) || (k->key == Key::Escape && (!o.keys || o.escapeCancels));
         if (!cancels && !o.keys) return false;
-        swallow(Kind::Key, 0, code);
+        swallow(kind, 0, code);
         if (isModifierKey(k->key) && o.combinations) {
             capture_->modifier = k->key;  // taken at its release, unless something is pressed first
             return true;
@@ -258,6 +263,11 @@ bool Context::captureEvent(const Event& e, bool take) {
         endHeldMousePress(*p);
         if (!takes()) return false;  // its handlers ended the capture
         swallow(Kind::Mouse, 0, p->button);
+        // The second press of a double click that began before the capture. The window only has
+        // clicks from before it: a press during it is taken, which starts the count again.
+        PointerEvent inLayout = *p;
+        inLayout.pos = p->pos * (1.0f / userScale());
+        if (target->countClick(inLayout) > 1) return true;
         forgetClicks(*p);
         CapturedInput r;
         r.input = static_cast<MouseButton>(p->button);

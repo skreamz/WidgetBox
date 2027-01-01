@@ -95,6 +95,18 @@ void Context::setNavRepeat(double delaySeconds, double intervalSeconds) {
     gamepadState_->setRepeat(delaySeconds, intervalSeconds);
 }
 
+void Context::keyboardFocusLost() {
+    // Before the key-ups at the end: the platform made them up because the focus went.
+    auto at = eventQueue_.end();
+    while (at != eventQueue_.begin()) {
+        const Event* e = std::get_if<Event>(&std::prev(at)->event);
+        const KeyEvent* k = e ? std::get_if<KeyEvent>(e) : nullptr;
+        if (!k || k->down) break;
+        --at;
+    }
+    eventQueue_.insert(at, QueuedEvent{WindowId{}, KeyboardFocusLost{}});
+}
+
 void Context::queueGamepadDevice(GamepadDeviceEvent e) { eventQueue_.push_back({WindowId{}, std::move(e)}); }
 
 void Context::routeGamepadDevice(GamepadDeviceEvent& e) {
@@ -261,6 +273,10 @@ void Context::routeEvents() {
                     routeGamepadDevice(*d);
                     continue;
                 }
+                if (std::holds_alternative<KeyboardFocusLost>(routing_[i].event)) {
+                    if (capture_) capture_->modifier.reset();
+                    continue;
+                }
                 fillPrimary(std::get<Event>(routing_[i].event), appleModifiers_);
                 noteModifiers(std::get<Event>(routing_[i].event));
                 auto it = std::find_if(windowPtrs_.begin(), windowPtrs_.end(),
@@ -279,7 +295,7 @@ void Context::routeEvents() {
                     // axis's release, or a taken key's text) still clears its swallow.
                     if (!captureSwallow_.empty() || swallowText_) {
                         DispatchGuard guard(*this);
-                        captureEvent(std::get<Event>(routing_[i].event), false);
+                        captureEvent(std::get<Event>(routing_[i].event), nullptr);
                     }
                     continue;
                 }
@@ -295,14 +311,14 @@ void Context::routeEvents() {
                         k && k->down && !k->repeat && k->key == Key::Escape &&
                         ((*it)->escapeInputBlock() || (target != *it && target->escapeInputBlock())))
                         continue;
-                    if (captureEvent(ev, false)) continue;
+                    if (captureEvent(ev, nullptr)) continue;
                     std::optional<Event> rest = target->letGoOf(ev);
                     if (!rest) continue;
                     ev = *std::move(rest);
                 }
                 // An input capture takes it first (captureNextInput); the family still follows it.
                 if ((capture_ || !captureSwallow_.empty() || swallowText_ || time_ < wheelSwallowUntil_) &&
-                    captureEvent(ev, true)) {
+                    captureEvent(ev, target)) {
                     target->noteInputFamily(ev, 1.0f / userScale());
                     continue;
                 }

@@ -553,6 +553,8 @@ bool Platform::processEvent(Context& ctx, const SDL_Event& e) {
         if (auto it = windows_.find(*id); it != windows_.end()) raise(it->second);
       break;
     case SDL_EVENT_WINDOW_FOCUS_LOST:
+      // SDL has just sent the ups of the keys still held: no input capture takes a modifier's.
+      if (windowId(e.window.windowID)) ctx.keyboardFocusLost();
       // A sticky drag (the pick mode) whose app lost focus never gets its click: cancelled,
       // after the events already queued (a dropping click there wins), unless the focus went
       // to another of our windows. Then handled as any other event.

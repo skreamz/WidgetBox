@@ -43,7 +43,8 @@ enum class WheelDirection {
 /// cancelInputCapture, a newer capture) or timed out; gamepadId then names the pad whose Back
 /// cancelled it, else 0.
 struct CapturedInput {
-    /// What was taken; monostate when cancelled.
+    /// What was taken; monostate when cancelled. A key whose character has no Key (an accented
+    /// letter, the digit row of a French keyboard) is Key::Unknown, and position says which key it is.
     std::variant<std::monostate, GamepadButton, StickDirection, GamepadAxis, Key, MouseButton, WheelDirection> input;
     int gamepadId = 0;  ///< the pad it came from; 0 for a key or the mouse (and most cancels)
     /// The modifiers held, for a key, a mouse button or the wheel; empty without
@@ -66,16 +67,20 @@ struct CapturedInput {
 struct InputCaptureOptions {
     bool sticks = false;      ///< a stick pushed past 0.5 is taken as a StickDirection
     bool triggers = true;     ///< a trigger past 0.5 (or a host's digital trigger button) is taken
-    bool keys = false;        ///< a key down is taken (Escape too, see escapeCancels); off, Escape cancels
+    /// A key down is taken (Escape too, see escapeCancels), one without a Key by its place; off,
+    /// Escape cancels.
+    bool keys = false;
     bool backCancels = true;  ///< the pad's Back (and Key::Back) cancels instead of being taken
     double timeoutSeconds = 0;  ///< after this much Context::time() it cancels; <= 0: never
     /// A press of one of a mouse's five buttons (MouseButton) is taken: never touch, a pen or
-    /// another button, nor a press from before the capture, such as the click that started it.
+    /// another button, nor a press from before the capture, such as the click that started it, nor
+    /// the second press of a double click that began with that click.
     bool mouse = false;
     bool wheel = false;  ///< a turn of the wheel is taken as a WheelDirection, by its larger axis
     /// With keys on, a modifier counts as the key, and so do Caps Lock and Num Lock. With
     /// combinations a modifier (isModifierKey) is taken when it is released with no other key,
-    /// button or wheel used since its press; without, on its press. Caps Lock and Num Lock are
+    /// button or wheel used since its press, by the user (not by the window losing the keyboard
+    /// focus, Context::keyboardFocusLost); without, on its press. Caps Lock and Num Lock are
     /// always taken on their press. Off, all of them route as usual and the capture goes on.
     bool modifierKeys = false;
     /// The modifiers held go into CapturedInput::mods (Ctrl, then S: S with ctrl); off, mods stays

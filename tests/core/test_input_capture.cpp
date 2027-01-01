@@ -848,6 +848,7 @@ TEST_CASE("a capture started by a click does not take that click") {
     CHECK(f.ctx.capturingInput());
     CHECK(f.results.empty());
     CHECK(!f.a.state().has(wb::WidgetState::Pressed));
+    f.ctx.update(1);
     f.click(f.inA);
     REQUIRE(f.results.size() == 1);
     CHECK(std::get<MB>(f.results[0].input) == MB::Primary);
@@ -946,19 +947,22 @@ TEST_CASE("a drag whose release was lost ends when that button is taken") {
 TEST_CASE("a taken press does not count towards a later double click") {
     MouseFixture f;
     SUBCASE("counted here") {
-        f.click(f.inA);
         f.capture();
         f.click(f.inA);
+        REQUIRE(f.results.size() == 1);
         f.click(f.inA);
-        CHECK(f.clicksA == 2);
+        CHECK(f.clicksA == 1);
         CHECK(f.doubles == 0);
         f.click(f.inA);
         CHECK(f.doubles == 1);
     }
     SUBCASE("counted by the platform") {
-        f.click(f.inA, 0, 1);
         f.capture();
+        f.click(f.inA, 0, 1);
+        REQUIRE(f.results.size() == 1);
+        f.capture();  // nor towards the next capture's press
         f.click(f.inA, 0, 2);
+        REQUIRE(f.results.size() == 2);
         f.click(f.inA, 0, 3);
         CHECK(f.doubles == 0);
         f.click(f.inA, 0, 4);
@@ -999,6 +1003,7 @@ TEST_CASE("taking a button whose last release was lost ends the press a widget s
     MouseFixture f;
     f.mouse(A::Down, f.inPad);
     REQUIRE(f.pad.state().has(wb::WidgetState::Pressed));
+    f.ctx.update(1);  // no double click
     f.capture();
     f.mouse(A::Down, f.inPad);
     CHECK(f.results.size() == 1);
@@ -1018,6 +1023,7 @@ TEST_CASE("taking a button whose last release was lost ends the press a widget s
     ender.layout().offsets = {10, 210, 200, 290};
     f.ctx.update(0);
     f.mouse(A::Down, {20, 220});
+    f.ctx.update(1);
     f.capture();
     f.mouse(A::Down, {20, 220});
     REQUIRE(f.results.size() == 2);
@@ -1337,4 +1343,178 @@ TEST_CASE("a capture that ends while a modifier is held swallows its release, an
     CHECK(got.size() == 1);
     CHECK(ctx.capturingInput());
     CHECK(field.text() == "x");
+}
+
+TEST_CASE("a double click whose first click started the capture is not taken") {
+    for (const bool counted : {false, true}) {  // by the window, and by the platform
+        MouseFixture f;
+        const auto n = [&](int clicks) { return counted ? clicks : 0; };
+        int starts = 0;
+        f.a.onClick([&] {
+            ++starts;
+            f.capture(kAll);
+        });
+        f.click(f.inA, 0, n(1));
+        REQUIRE(f.ctx.capturingInput());
+        f.click(f.inA, 0, n(2));
+        f.click(f.inA, 0, n(3));  // and a third
+        CHECK(f.results.empty());
+        CHECK(f.ctx.capturingInput());
+        CHECK(starts == 1);  // the button saw neither
+        CHECK(f.doubles == 0);
+        CHECK(!f.a.state().has(wb::WidgetState::Pressed));
+        // A press elsewhere, or a slower one, is taken.
+        SUBCASE("elsewhere") { f.click(f.inB, 0, n(1)); }
+        SUBCASE("slower") {
+            f.ctx.update(0.6);
+            f.click(f.inA, 0, n(1));
+        }
+        SUBCASE("another button") { f.click(f.inA, 2, n(1)); }
+        CHECK(f.results.size() == 1);
+        CHECK(f.clicksB == 0);
+        CHECK(starts == 1);
+    }
+}
+
+TEST_CASE("the second press's place is compared in layout units") {
+    MouseFixture f;
+    f.ctx.setUserScale(4);
+    f.ctx.update(0);
+    f.click({80, 80});
+    f.capture();
+    f.click({88, 80});  // 2 layout units away
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+}
+
+TEST_CASE("a modifier released because the window lost the focus is not taken") {
+    MouseFixture f;
+    Probe& probe = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    probe.focus();
+    const auto queue = [&](wb::Key k, bool down) { f.ctx.queueEvent(f.w.id(), wb::KeyEvent{k, down}); };
+    f.capture(kModifiers);
+    SUBCASE("pressed earlier") {
+        queue(wb::Key::LeftAlt, true);
+        f.ctx.update(0);
+        queue(wb::Key::LeftAlt, false);
+        f.ctx.keyboardFocusLost();
+    }
+    SUBCASE("all in one update") {
+        queue(wb::Key::LeftAlt, true);
+        queue(wb::Key::LeftAlt, false);
+        f.ctx.keyboardFocusLost();
+    }
+    SUBCASE("with other keys let go") {
+        queue(wb::Key::LeftShift, true);
+        queue(wb::Key::LeftAlt, true);
+        queue(wb::Key::LeftShift, false);
+        queue(wb::Key::LeftAlt, false);
+        f.ctx.keyboardFocusLost();
+    }
+    SUBCASE("a platform that sends the release late, or never") {
+        queue(wb::Key::LeftAlt, true);
+        f.ctx.keyboardFocusLost();
+        queue(wb::Key::LeftAlt, false);
+    }
+    f.ctx.update(0);
+    CHECK(f.results.empty());
+    CHECK(f.ctx.capturingInput());
+    CHECK(probe.keys.empty());
+    // Back in the window, the same key alone is taken.
+    f.key(wb::Key::LeftAlt, true);
+    f.key(wb::Key::LeftAlt, false);
+    REQUIRE(f.results.size() == 1);
+    CHECK(std::get<wb::Key>(f.results[0].input) == wb::Key::LeftAlt);
+}
+
+TEST_CASE("losing the focus changes nothing but a waiting modifier") {
+    MouseFixture f;
+    Probe& probe = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    probe.focus();
+    // A release by the user that something else followed is still a binding.
+    f.capture(kModifiers);
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::LeftAlt, true});
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::LeftAlt, false});
+    f.ctx.queueEvent(f.w.id(), wb::PointerEvent{A::Move, wb::PointerType::Mouse, f.inB});
+    f.ctx.keyboardFocusLost();
+    f.ctx.update(0);
+    CHECK(f.results.size() == 1);
+    // Without a capture the releases route, and the focus stays.
+    f.key(wb::Key::W, true);
+    f.ctx.queueEvent(f.w.id(), wb::KeyEvent{wb::Key::W, false});
+    f.ctx.keyboardFocusLost();
+    f.ctx.update(0);
+    REQUIRE(probe.keys.size() == 2);
+    CHECK(!probe.keys[1].down);
+    CHECK(f.w.focusedWidget() == &probe);
+}
+
+TEST_CASE("a key without a Key is taken by its place") {
+    constexpr wb::Key none = wb::Key::Unknown;
+    wb::Context ctx;
+    wb::Window& w = ctx.createWindow({.size{300, 300}});
+    auto& field = w.root().add<wb::TextField>();
+    ctx.update(0);
+    field.focus();
+    std::vector<wb::CapturedInput> got;
+    const auto capture = [&] {
+        ctx.captureNextInput(kModifiers, [&](const wb::CapturedInput& r) { got.push_back(r); });
+    };
+    const auto key = [&](wb::Key place, bool down, bool repeat = false, wb::Modifiers mods = {}) {
+        ctx.queueEvent(w.id(), wb::KeyEvent{none, down, repeat, mods, place});
+    };
+    const auto text = [&](const char* t) { ctx.queueEvent(w.id(), wb::TextInputEvent{t}); };
+    capture();
+    key(none, true);  // a media key: no name and no place
+    key(none, false);
+    key(wb::Key::LeftCtrl, true);  // a place that does nothing alone
+    key(wb::Key::LeftCtrl, false);
+    ctx.update(0);
+    CHECK(got.empty());
+    CHECK(ctx.capturingInput());
+
+    key(wb::Key::Num2, true, false, {.shift = true});
+    text("\u00e9");
+    ctx.update(0);
+    REQUIRE(got.size() == 1);
+    REQUIRE(std::holds_alternative<wb::Key>(got[0].input));
+    CHECK(!got[0].cancelled());
+    CHECK(std::get<wb::Key>(got[0].input) == none);
+    CHECK(got[0].position == wb::Key::Num2);
+    CHECK(got[0].mods.shift);
+    CHECK(field.text().empty());
+    // Another such key while it is held is its own: pressed, typed and released as usual.
+    key(wb::Key::Num7, true);
+    text("\u00e8");
+    key(wb::Key::Num7, false);
+    key(wb::Key::Num2, true, true);  // the taken one still repeats
+    text("\u00e9");
+    key(wb::Key::Num2, false);
+    ctx.update(0);
+    CHECK(field.text() == "\u00e8");
+    // And the taken one types again once it was released.
+    key(wb::Key::Num2, true);
+    text("\u00e9");
+    key(wb::Key::Num2, false);
+    ctx.update(0);
+    CHECK(field.text() == "\u00e8\u00e9");
+}
+
+TEST_CASE("the releases of two keys without a Key are told apart") {
+    MouseFixture f;
+    Probe& probe = f.w.root().add<Probe>();
+    f.ctx.update(0);
+    probe.focus();
+    constexpr wb::Key none = wb::Key::Unknown;
+    f.key(none, true, {}, false, wb::Key::Num7);
+    f.capture({.keys = true});
+    f.key(none, true, {}, false, wb::Key::Num2);
+    REQUIRE(f.results.size() == 1);
+    f.key(none, false, {}, false, wb::Key::Num7);
+    REQUIRE(probe.keys.size() == 2);
+    CHECK(probe.keys[1].position == wb::Key::Num7);
+    f.key(none, false, {}, false, wb::Key::Num2);
+    CHECK(probe.keys.size() == 2);
 }

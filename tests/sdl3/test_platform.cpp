@@ -1456,6 +1456,46 @@ struct StickySdl {
 };
 }  // namespace
 
+TEST_CASE("Alt let go by a lost focus is not captured") {
+  sdl3::test::SdlVideo v;
+  Context ctx;
+  sdl3::Platform p;
+  ctx.setPlatform(&p);
+  Window& win = ctx.createWindow({.title = "C", .size{200, 100}, .detached = true});
+  ctx.update(0);
+  const SDL_WindowID id = SDL_GetWindowID(p.sdlWindow(win.id()));
+  const auto alt = [&](bool down) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.windowID = id;
+    e.key.scancode = SDL_SCANCODE_LALT;
+    e.key.key = SDLK_LALT;
+    e.key.mod = down ? SDL_KMOD_LALT : SDL_KMOD_NONE;
+    e.key.down = down;
+    p.processEvent(ctx, e);
+  };
+  std::vector<CapturedInput> got;
+  ctx.captureNextInput({.keys = true, .modifierKeys = true}, [&](const CapturedInput& r) { got.push_back(r); });
+  alt(true);
+  ctx.update(0);
+  // SDL's order: the releases it makes up (SDL_ResetKeyboard), then the event.
+  alt(false);
+  SDL_Event lost;
+  SDL_zero(lost);
+  lost.type = SDL_EVENT_WINDOW_FOCUS_LOST;
+  lost.window.windowID = id;
+  p.processEvent(ctx, lost);
+  ctx.update(0);
+  CHECK(got.empty());
+  CHECK(ctx.capturingInput());
+  alt(true);
+  alt(false);
+  ctx.update(0);
+  REQUIRE(got.size() == 1);
+  CHECK(std::get<Key>(got[0].input) == Key::LeftAlt);
+}
+
 TEST_CASE("losing focus to another app cancels a sticky drag") {
   sdl3::test::SdlVideo v;
   Context ctx;
