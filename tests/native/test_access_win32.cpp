@@ -441,6 +441,26 @@ TEST_CASE("UIA: names, control types and patterns of a dialog") {
     CHECK(slider.value() == doctest::Approx(6.0f));
 }
 
+TEST_CASE("UIA: a field's help text ends with its max length") {
+    Rig r;
+    auto& field = r.canvas.add<TextField>();
+    field.setLabel("Nickname");
+    field.setMaxLength(12);
+    r.activate();
+    auto root = r.root();
+    REQUIRE(root);
+    auto node = r.child(root.p);
+    REQUIRE(node);
+    VARIANT help = prop(node.p, UIA_HelpTextPropertyId);
+    CHECK(bstrText(help) == L"At most 12 characters");
+    VariantClear(&help);
+    field.setAccessibleDescription("Shown to your friends");
+    r.frame();
+    help = prop(node.p, UIA_HelpTextPropertyId);
+    CHECK(bstrText(help) == L"Shown to your friends, At most 12 characters");
+    VariantClear(&help);
+}
+
 TEST_CASE("UIA: a heading has its level, a link is invoked") {
     Rig r;
     r.canvas.add<Label>("Sound").setAccessibleHeading(2);
