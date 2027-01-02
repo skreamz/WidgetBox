@@ -47,6 +47,16 @@ public:
     // Highlights a row (the selection and the current row) and reveals it.
     void highlight(std::size_t row) { moveCurrent(row, false, false); }
 
+    // Which rows are disabled; empty: none. Before the model's reset binds the rows.
+    void setDisabledRows(std::vector<bool> rows) { disabledRows_ = std::move(rows); }
+    void setRowEnabled(std::size_t row, bool on) {
+        if (row >= disabledRows_.size()) disabledRows_.resize(row + 1);
+        disabledRows_[row] = !on;
+        if (ViewItem* item = itemAt(row)) item->setEnabled(on);
+        invalidatePaint();  // a row out of view: its accessibility description
+    }
+    bool rowEnabled(std::size_t row) const { return row >= disabledRows_.size() || !disabledRows_[row]; }
+
     bool handleEvent(const Event& e) override {
         auto* p = std::get_if<PointerEvent>(&e);
         if (!p || !press_ || press_->type != p->type || press_->id != p->pointerId) return ListView::handleEvent(e);
@@ -65,6 +75,19 @@ public:
 
 protected:
     bool rowsActive() const override { return true; }
+    void bindItem(ViewItem& item, std::size_t index) override {
+        item.setEnabled(rowEnabled(index));
+        ListView::bindItem(item, index);
+    }
+    void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override {
+        ListView::describeAccessibilityRow(index, out);
+        if (rowEnabled(index)) return;
+        out.states.disabled = true;
+        out.actions = {};
+    }
+    bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) override {
+        return rowEnabled(index) && ListView::performAccessibilityRowAction(index, action, args);
+    }
     bool handleItemPress(std::size_t index, const PointerEvent& e) override {
         if (e.type == PointerType::Touch) {  // a tap's release
             if (ComboBox* c = owner()) c->chooseRow(index);  // user code
@@ -86,6 +109,7 @@ private:
         return nullptr;
     }
     std::optional<Press> press_;
+    std::vector<bool> disabledRows_;
 };
 
 }  // namespace detail
@@ -113,6 +137,7 @@ ComboBox& ComboBox::setItems(std::vector<std::string> items) {
     const std::optional<std::size_t> keep = highlighted();
     const std::optional<std::string> keepText = keep ? std::optional<std::string>(items_[*keep]) : std::nullopt;
     items_ = std::move(items);
+    disabled_.clear();
     if (!isOpen()) return *this;
     std::vector<std::size_t> rows = matches(filtered_);
     if (rows.empty()) {
@@ -127,6 +152,27 @@ ComboBox& ComboBox::setItems(std::vector<std::string> items) {
                 break;
             }
     return *this;
+}
+
+ComboBox& ComboBox::setItemEnabled(std::size_t index, bool on) {
+    if (index >= items_.size() || itemEnabled(index) == on) return *this;
+    if (disabled_.empty()) disabled_.resize(items_.size());
+    disabled_[index] = !on;
+    detail::ComboList* const l = isOpen() ? list() : nullptr;
+    const auto at = std::find(shown_.begin(), shown_.end(), index);
+    if (!l || at == shown_.end()) return *this;
+    const auto row = static_cast<std::size_t>(at - shown_.begin());
+    const bool lit = highlightedRow() == row;
+    l->setRowEnabled(row, on);
+    if (!on && lit) {
+        l->clearSelection();
+        highlightNear(row);
+    }
+    return *this;
+}
+
+bool ComboBox::itemEnabled(std::size_t index) const {
+    return index < items_.size() && (index >= disabled_.size() || !disabled_[index]);
 }
 
 ComboBox& ComboBox::setFilter(ComboFilter f) {
@@ -144,6 +190,12 @@ std::optional<std::size_t> ComboBox::currentIndex() const {
     for (std::size_t i = 0; i < items_.size(); ++i)
         if (items_[i] == text()) return i;
     return std::nullopt;
+}
+
+bool ComboBox::namesEnabledItem() const {
+    for (std::size_t i = 0; i < items_.size(); ++i)
+        if (items_[i] == text() && itemEnabled(i)) return true;
+    return false;
 }
 
 ComboBox& ComboBox::setCurrentIndex(std::optional<std::size_t> index) {
@@ -180,6 +232,18 @@ void ComboBox::highlightRow(std::size_t row) {
     if (detail::ComboList* l = list()) l->highlight(row);
 }
 
+std::optional<std::size_t> ComboBox::enabledRow(std::size_t from, bool down) const {
+    for (std::size_t r = from; r < shown_.size(); down ? ++r : --r)  // past 0 it wraps to a huge one
+        if (itemEnabled(shown_[r])) return r;
+    return std::nullopt;
+}
+
+void ComboBox::highlightNear(std::size_t row) {
+    std::optional<std::size_t> to = enabledRow(row, true);
+    if (!to) to = enabledRow(row, false);
+    if (to) highlightRow(*to);
+}
+
 std::vector<std::size_t> ComboBox::matches(bool filtered) const {
     std::vector<std::size_t> out;
     const std::string needle = lowered(text());
@@ -214,6 +278,10 @@ void ComboBox::showRows(std::vector<std::size_t> rows, bool filtered) {
     std::vector<std::string> texts;
     texts.reserve(rows.size());
     for (const std::size_t i : rows) texts.push_back(items_[i]);
+    std::vector<bool> off;
+    if (!disabled_.empty())
+        for (const std::size_t i : rows) off.push_back(!itemEnabled(i));
+    l->setDisabledRows(std::move(off));
     shown_ = std::move(rows);
     filtered_ = filtered;
     model_->setRows(std::move(texts));  // a reset: no highlight
@@ -226,7 +294,7 @@ void ComboBox::open() {
     const std::optional<std::size_t> current = currentIndex();
     showRows(matches(false), false);
     if (!isOpen()) return;  // refused: the window or this ComboBox is being torn down
-    highlightRow(current.value_or(0));
+    highlightNear(current.value_or(0));
 }
 
 void ComboBox::close() {
@@ -247,25 +315,25 @@ void ComboBox::refilter() {
     showRows(std::move(rows), true);
 }
 
-void ComboBox::moveHighlight(int delta) {
+void ComboBox::moveHighlight(bool down) {
     if (shown_.empty()) return;
-    const auto last = static_cast<int>(shown_.size()) - 1;
     const std::optional<std::size_t> cur = highlightedRow();
-    const int target = !cur ? (delta > 0 ? 0 : last) : std::clamp(static_cast<int>(*cur) + delta, 0, last);
-    highlightRow(static_cast<std::size_t>(target));
+    const std::size_t none = down ? 0 : shown_.size() - 1;
+    const std::optional<std::size_t> to = enabledRow(!cur ? none : down ? *cur + 1 : *cur - 1, down);
+    if (to) highlightRow(*to);
 }
 
 void ComboBox::chooseRow(std::size_t row) {
     if (row >= shown_.size() || readOnly()) return;
     const std::size_t index = shown_[row];
-    if (index >= items_.size()) return;
+    if (!itemEnabled(index)) return;
     // Handlers below may remove this ComboBox: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) {
         guard.emplace(*c);
         c->emitFeedback(UiFeedback::Activate, this);  // a user pick (setCurrentIndex emits nothing)
         // A handler may have changed the items or the shown rows.
-        if (row >= shown_.size() || shown_[row] != index || index >= items_.size() || readOnly()) return;
+        if (row >= shown_.size() || shown_[row] != index || !itemEnabled(index) || readOnly()) return;
     }
     const EmitScope scope(*this, false);  // a commit of its own, also when a changed handler causes it
     TextField::setText(items_[index]);
@@ -282,7 +350,7 @@ void ComboBox::internalCommitText() {
     close();
     if (text() == baseline_) return;
     // Dropped: an entry typed before the field became read-only, and custom text that is refused.
-    if (readOnly() || (!customText_ && !currentIndex())) TextField::setText(baseline_);
+    if (readOnly() || (!customText_ && !namesEnabledItem())) TextField::setText(baseline_);
     else emitCommitted();
 }
 
@@ -375,7 +443,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
             open();
             return isOpen();
         }
-        moveHighlight(1);
+        moveHighlight(true);
         return true;
     case Key::Up:
         if (alt) {
@@ -384,7 +452,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
             return true;
         }
         if (!plain || !isOpen()) return false;
-        moveHighlight(-1);
+        moveHighlight(false);
         return true;
     case Key::Enter: {
         if (k.repeat) return false;

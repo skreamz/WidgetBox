@@ -836,6 +836,19 @@ private:
 /// the Dropdown takes focus, and `changed` is emitted when the index differs. Escape, gamepad B,
 /// Back or a press outside close the list without changing anything.
 ///
+/// Type-ahead: a letter (A to Z) or digit key without Ctrl, Alt or Super goes to an entry, by
+/// ItemView's rules: keys typed within a second form a prefix, and the next entry (wrapping) that
+/// starts with it, ASCII case-insensitively, is the match; repeating one letter cycles through its
+/// matches. In the open list it moves the focus. On the focused, closed Dropdown it opens the list with
+/// the focus on the match, counted from the selected entry; without a match it does nothing and the key
+/// goes on to the bindings. It selects nothing: Enter chooses.
+///
+/// Disabled entries (setItemEnabled): drawn with WidgetState::Disabled and told to screen readers. The
+/// user cannot choose one, and the keys and type-ahead pass over it; app code may still select it, and
+/// one that is selected when it is disabled stays selected. Where the focus would go to a disabled
+/// selected entry it goes to the next enabled one, else to the nearest before it, else to the list
+/// itself (Escape still closes it).
+///
 /// Lifetime: the list belongs to the overlay. Destroying the Dropdown removes it (deferred when
 /// dispatching); removing the list (or destroying the window) leaves the Dropdown usable, and the
 /// next open() creates a new one. isOpen() follows the list's Popup::isOpen(), so a list closed
@@ -845,9 +858,14 @@ public:
     explicit Dropdown(std::vector<std::string> items = {});
     ~Dropdown() override;
 
-    /// Replaces the entries and clears the selection, emitting nothing. An open list closes.
+    /// Replaces the entries, all enabled, and clears the selection, emitting nothing. An open list closes.
     Dropdown& setItems(std::vector<std::string> items);
     const std::vector<std::string>& items() const { return items_; }
+    /// Whether the user can choose entry `index` (default true); ignored outside items(). An open list
+    /// follows at once: focus on an entry that is disabled moves on. Emits nothing.
+    Dropdown& setItemEnabled(std::size_t index, bool on);
+    /// False for an index outside items().
+    bool itemEnabled(std::size_t index) const;
     /// The selected entry's index; nullopt (or an index outside items()) selects nothing. Emits
     /// nothing.
     Dropdown& setSelected(std::optional<std::size_t> index);
@@ -917,10 +935,21 @@ private:
     /// The list's ScrollArea and its i-th item, or null.
     Widget* listArea() const;
     Widget* listItem(std::size_t i) const;
-    /// Moves focus to the selected item (or the first) and scrolls it into view.
-    void focusList();
+    /// Opens the list: with the focus on entry `match`, else as open() does.
+    void showList(std::optional<std::size_t> match);
+    /// What takes the focus for entry `from`: it, else the next that can, else the nearest before it,
+    /// else the list's area. Null without a list.
+    Widget* focusTarget(std::size_t from) const;
+    /// Moves focus to focusTarget(from) and scrolls it into view.
+    void focusList(std::size_t from);
+    /// A letter or digit typed at entry `from` (none: before the first): focuses the match, opening a
+    /// closed list. False without a match.
+    bool typeAhead(char c, std::optional<std::size_t> from);
 
     std::vector<std::string> items_;
+    std::vector<bool> disabled_;  ///< per entry; empty until one is disabled
+    std::string typed_;           ///< type-ahead: the prefix, and when its last letter came
+    double typedAt_ = 0;
     std::optional<std::size_t> selected_;
     std::string placeholder_;
     /// measure()'s text size (the widest item or placeholder) and what it was measured with.

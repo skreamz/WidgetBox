@@ -61,6 +61,11 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 ///   with the list closed it bubbles (a dialog closes). Keys that belong to an IME composition
 ///   are left to it.
 ///
+/// Disabled items (setItemEnabled): a match is shown, with WidgetState::Disabled, and told to screen
+/// readers, but the user cannot choose it and Up and Down pass over it. Opening highlights the next
+/// enabled row when currentIndex()'s is disabled, else the nearest before it, else none. Its text typed
+/// by the user is custom text. App code may still set it.
+///
 /// Read-only (setReadOnly): no user path changes the text. The list never opens (Down, Alt+Down,
 /// F4, the arrow, the accessibility Expand and open() do nothing; those keys bubble), a list
 /// already open chooses nothing, typing does nothing, and an entry typed before is reverted at
@@ -74,7 +79,7 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// field. Text set from code (setText, setCurrentIndex) emits nothing and is the new
 /// baseline, except as part of the user's edit, in a handler of the field's own `changed` or
 /// `rejected` (see "Committing" at TextField).
-/// With setCustomTextAllowed(false), committing text that is not an item (exact,
+/// With setCustomTextAllowed(false), committing text that is not an enabled item (exact,
 /// case-sensitive) reverts the text to the last commit and emits nothing.
 ///
 /// Lifetime (Dropdown's): the list's popup belongs to the overlay, created on the first open.
@@ -91,10 +96,15 @@ public:
     explicit ComboBox(std::vector<std::string> items = {}, std::string text = {});
     ~ComboBox() override;
 
-    /// Replaces the items, emitting nothing. An open list is filtered again (closed when nothing
+    /// Replaces the items, all enabled, emitting nothing. An open list is filtered again (closed when nothing
     /// is left to show); its highlight stays on the same item when it is still shown.
     ComboBox& setItems(std::vector<std::string> items);
     const std::vector<std::string>& items() const { return items_; }
+    /// Whether the user can choose item `index` (default true); ignored outside items(). An open list
+    /// follows at once: a highlight on an item that is disabled moves on. Emits nothing.
+    ComboBox& setItemEnabled(std::size_t index, bool on);
+    /// False for an index outside items().
+    bool itemEnabled(std::size_t index) const;
     /// An open list showing typed matches is filtered again.
     ComboBox& setFilter(ComboFilter f);
     ComboFilter filter() const { return filter_; }
@@ -220,8 +230,14 @@ private:
     /// The highlighted row (none while closed or with nothing highlighted).
     std::optional<std::size_t> highlightedRow() const;
     void highlightRow(std::size_t row);
-    /// Moves the highlight by delta rows (see the class comment).
-    void moveHighlight(int delta);
+    /// The first enabled row at or after `from` (before, unless `down`).
+    std::optional<std::size_t> enabledRow(std::size_t from, bool down) const;
+    /// Highlights row `row`, else the next enabled one, else the nearest before it, else nothing.
+    void highlightNear(std::size_t row);
+    /// Moves the highlight to the next enabled row, or the previous (see the class comment).
+    void moveHighlight(bool down);
+    /// Whether the text is that of an enabled item.
+    bool namesEnabledItem() const;
     /// A row was chosen (Enter, a click, a tap).
     void chooseRow(std::size_t row);
     void buildList(Window& win);
@@ -230,6 +246,7 @@ private:
     detail::ComboList* list() const;
 
     std::vector<std::string> items_;
+    std::vector<bool> disabled_;  ///< per item; empty until one is disabled
     ComboFilter filter_ = ComboFilter::Contains;
     bool customText_ = true;
     /// What the open list shows (item indices), and whether it is filtered by the text.

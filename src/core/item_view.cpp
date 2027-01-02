@@ -19,6 +19,7 @@
 #include "layout_detail.hpp"
 #include "row_heights.hpp"
 #include "skin_paint.hpp"
+#include "type_ahead.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
@@ -42,35 +43,7 @@ float positiveOr0(float v) { return std::isfinite(v) && v > 0 ? v : 0.f; }
 
 Rect outset(Rect r, float by) { return {r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by}; }
 
-constexpr std::size_t kMaxTyped = 64;  // the type-ahead prefix stops growing here
 constexpr std::string_view kInactive = "inactive";
-
-// The lowercase ASCII character a letter or digit key types (0 for other keys).
-char typeAheadChar(Key k) {
-    switch (k) {
-    case Key::A: return 'a'; case Key::B: return 'b'; case Key::C: return 'c'; case Key::D: return 'd';
-    case Key::E: return 'e'; case Key::F: return 'f'; case Key::G: return 'g'; case Key::H: return 'h';
-    case Key::I: return 'i'; case Key::J: return 'j'; case Key::K: return 'k'; case Key::L: return 'l';
-    case Key::M: return 'm'; case Key::N: return 'n'; case Key::O: return 'o'; case Key::P: return 'p';
-    case Key::Q: return 'q'; case Key::R: return 'r'; case Key::S: return 's'; case Key::T: return 't';
-    case Key::U: return 'u'; case Key::V: return 'v'; case Key::W: return 'w'; case Key::X: return 'x';
-    case Key::Y: return 'y'; case Key::Z: return 'z';
-    case Key::Num0: return '0'; case Key::Num1: return '1'; case Key::Num2: return '2'; case Key::Num3: return '3';
-    case Key::Num4: return '4'; case Key::Num5: return '5'; case Key::Num6: return '6'; case Key::Num7: return '7';
-    case Key::Num8: return '8'; case Key::Num9: return '9';
-    default: return 0;
-    }
-}
-
-char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
-
-// Whether text starts with prefix (lowercase ASCII), ASCII case-insensitively.
-bool startsWithFolded(std::string_view text, std::string_view prefix) {
-    if (text.size() < prefix.size()) return false;
-    for (std::size_t i = 0; i < prefix.size(); ++i)
-        if (lowerAscii(text[i]) != prefix[i]) return false;
-    return true;
-}
 
 Rect unite(Rect a, Rect b) {
     const float x0 = std::min(a.x, b.x), y0 = std::min(a.y, b.y);
@@ -1969,7 +1942,7 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     default: break;
     }
     if (anyCommand) return false;
-    if (const char c = typeAheadChar(k.key)) return typeAhead(c);
+    if (const char c = detail::typeAheadChar(k)) return typeAhead(c);
     return false;
 }
 
@@ -1986,23 +1959,15 @@ bool ItemView::performEditAction(EditAction action) {
 bool ItemView::typeAhead(char c) {
     if (behindModel()) return true;  // the rows' texts cannot be told now
     const Context* ctx = context();
-    const double now = ctx ? ctx->time() : 0;
-    if (now - typedAt_ > kTypeAheadSeconds) typed_.clear();
-    typedAt_ = now;
-    if (typed_.size() < kMaxTyped) typed_ += c;
-    // One letter repeated cycles through its matches, from the row after the current one; a
-    // longer prefix may match the current row itself.
-    const bool cycle = std::all_of(typed_.begin(), typed_.end(), [&](char x) { return x == typed_[0]; });
-    const std::string prefix = cycle ? typed_.substr(0, 1) : typed_;
-    const bool has = cur_ < count_;
-    const std::size_t start = has ? (cycle ? cur_ + 1 : cur_) : 0;
+    const auto [prefix, start] =
+        detail::typeAhead(typed_, typedAt_, c, ctx ? ctx->time() : 0, kTypeAheadSeconds, cur_, count_);
     Window* const win = window();
     const std::uint64_t gen = gen_;
     for (std::size_t n = 0; n < count_; ++n) {
         const std::size_t i = (start + n) % count_;
         const std::string text = itemText(i);  // user code
         if (gone(win) || gen != gen_ || behindModel()) return true;
-        if (startsWithFolded(text, prefix)) {
+        if (detail::typeAheadMatches(text, prefix)) {
             moveCurrent(i, false, false);
             return true;
         }

@@ -305,6 +305,7 @@ void addRules(Theme& t) {
     t.rule({"DropdownItem", "", WidgetState::Hovered}, {.background = highlight});
     t.rule({"DropdownItem", "", WidgetState::Focused}, {.background = highlight});
     t.rule({"DropdownItem", "", WidgetState::Checked}, {.foreground = p.primary});
+    t.rule({"DropdownItem", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     t.rule({"Tooltip"}, {.background = p.surfaceRaised,
                          .foreground = p.text,
                          .border = p.border,
@@ -436,6 +437,7 @@ void addRules(Theme& t) {
         t.rule({row, "", WidgetState::Checked}, {.background = selection});
         t.rule({row, "inactive", WidgetState::Checked}, {.background = inactive});
     }
+    t.rule({"ListRow", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", {}, "branch"}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", WidgetState::Hovered, "branch"}, {.foreground = p.text});
     // Table headers (2b-2): a bottom line under the sections, each with a 1-unit separator at
@@ -487,10 +489,15 @@ void addRules(Theme& t) {
     t.rule({"TabBar", "", WidgetState::Hovered, "tab"}, {.background = highlight, .foreground = p.text});
     t.rule({"TabBar", "", WidgetState::Pressed, "tab"}, {.backgroundMix = pressMix});
     t.rule({"TabBar", "", WidgetState::Checked, "tab"}, {.background = p.surface, .foreground = p.text});
+    // Half as strong as the other tabs, whose text is muted already.
+    Color faint = p.textMuted;
+    faint.a = 0x80;
+    t.rule({"TabBar", "", WidgetState::Disabled, "tab"}, {.foreground = faint});
     t.rule({"TabBar", "", {}, "indicator"}, {.background = p.textMuted});
     t.rule({"TabBar", "active", {}, "indicator"}, {.background = p.primary});
     t.rule({"TabBar", "", {}, "close"}, {.foreground = p.textMuted, .radius = k.radiusSm});
     t.rule({"TabBar", "", WidgetState::Hovered, "close"}, {.background = highlight, .foreground = p.text});
+    t.rule({"TabBar", "", WidgetState::Disabled, "close"}, {.foreground = faint});
     t.rule({"TabBar", "", {}, "overflow"}, {.foreground = p.textMuted});
     t.rule({"TabBar", "", {}, "insert"}, {.background = p.primary});
     t.rule({"TabView"}, {.background = p.surface});

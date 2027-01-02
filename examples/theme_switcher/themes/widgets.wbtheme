@@ -268,6 +268,7 @@ DropdownItem { background: transparent; radius: $radius-sm; padding: $item-pad-y
 DropdownItem:hover { background: alpha($primary, 20%) }
 DropdownItem:focus { background: alpha($primary, 20%) }
 DropdownItem:checked { color: $primary }
+DropdownItem:disabled { color: $text-muted }
 Tooltip {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
   radius: $radius-sm; padding: 4 $item-pad-x; shadow: $elevation-2; font-size: 12;
@@ -377,6 +378,7 @@ TableRow { background: transparent; color: $text; padding: $item-pad-y $item-pad
 TableRow:hover { background: alpha($primary, 20%) }
 TableRow:checked { background: alpha($primary, 40%) }
 TableRow.inactive:checked { background: alpha($text-muted, 20%) }
+ListRow:disabled { color: $text-muted }
 TreeRow::branch { color: $text-muted }
 TreeRow::branch:hover { color: $text }
 // Table headers: a bottom line under the sections, each with a 1-unit right separator; the
@@ -417,10 +419,13 @@ TabBar::tab { color: $text-muted; radius: $radius-sm; padding: $item-pad-y $item
 TabBar::tab:hover { background: alpha($primary, 20%); color: $text }
 TabBar::tab:pressed { background: mix($press-tint, $press-amount) }
 TabBar::tab:checked { background: $surface; color: $text }
+// Half as strong as the other tabs, whose text is muted already.
+TabBar::tab:disabled { color: alpha($text-muted, 50%) }
 TabBar::indicator { background: $text-muted }
 TabBar.active::indicator { background: $primary }
 TabBar::close { color: $text-muted; radius: $radius-sm }
 TabBar::close:hover { background: alpha($primary, 20%); color: $text }
+TabBar::close:disabled { color: alpha($text-muted, 50%) }
 TabBar::overflow { color: $text-muted }
 TabBar::insert { background: $primary }
 TabView { background: $surface }

@@ -10,9 +10,11 @@
 #include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
+#include "type_ahead.hpp"
 #include "widget_text.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
@@ -43,9 +45,52 @@ int verticalStep(const Event& e) {
     }
     return 0;
 }
+
+// Tab, Left/Right and D-pad left/right: they close the list and go on from the Dropdown.
+bool leavesList(const Event& e) {
+    if (auto* k = std::get_if<KeyEvent>(&e))
+        return k->down && (k->key == Key::Tab || k->key == Key::Left || k->key == Key::Right);
+    if (auto* g = std::get_if<GamepadEvent>(&e))
+        return g->down && (g->button == GamepadButton::DPadLeft || g->button == GamepadButton::DPadRight);
+    return false;
+}
+
+char typedChar(const Event& e) {
+    auto* k = std::get_if<KeyEvent>(&e);
+    return k ? detail::typeAheadChar(*k) : char{0};
+}
+
+// Whether the keys may put focus on a list's entry.
+bool takesKeys(const Widget& item) { return item.visible() && item.enabled() && item.isFocusable(); }
+
+// The Dropdown whose list w is in: the anchor of the enclosing Popup.
+Dropdown* dropdownOf(const Widget& w) {
+    for (const Widget* p = w.parent(); p; p = p->parent())
+        if (auto* popup = dynamic_cast<const Popup*>(p)) return dynamic_cast<Dropdown*>(popup->anchor());
+    return nullptr;
+}
 }  // namespace
 
 namespace detail {
+
+// The list's area. It takes the focus itself while no entry can: the keys then stay in the list as
+// they do on an entry, and scroll it.
+class DropdownList final : public ScrollArea {
+public:
+    bool focusable() const override {
+        const auto& kids = children();
+        return std::none_of(kids.begin(), kids.end(), [](const auto& c) { return takesKeys(*c); }) ||
+               ScrollArea::focusable();
+    }
+    bool handleEvent(const Event& e) override {
+        if (!hasFocus()) return ScrollArea::handleEvent(e);
+        if (leavesList(e)) {
+            if (Dropdown* d = dropdownOf(*this)) d->close();
+            return false;
+        }
+        return ScrollArea::handleEvent(e) || verticalStep(e) != 0 || typedChar(e) != 0;
+    }
+};
 
 // One entry of a Dropdown's list. It holds no pointer to its Dropdown: activation finds it
 // through the list popup's anchor, so either may be destroyed first.
@@ -71,12 +116,17 @@ public:
     // - Up/Down and the D-pad move focus to the previous or next item; Home/End to the first or
     //   last; PageUp/PageDown by a viewport of items. Hidden and disabled items are skipped. All
     //   are consumed, also at the ends.
+    // - Letters and digits are type-ahead (Dropdown::typeAhead), consumed also without a match.
     // - Tab, Left/Right and D-pad left/right close the list (focus returns to the Dropdown) and
     //   are not consumed, so the built-in navigation moves on from the Dropdown.
     bool handleEvent(const Event& e) override {
         if (leavesList(e)) {
-            if (Dropdown* d = owner()) d->close();
+            if (Dropdown* d = dropdownOf(*this)) d->close();
             return false;
+        }
+        if (const char c = typedChar(e)) {
+            if (Dropdown* d = dropdownOf(*this)) d->typeAhead(c, index_);
+            return true;
         }
         Widget* list = parent();
         const int step = verticalStep(e);
@@ -91,10 +141,7 @@ public:
         if (target == i) return true;
         // Hidden and disabled items are skipped: the first available item at or past the
         // target (moving away from this one), else the available one nearest before it.
-        auto available = [&](int k) {
-            const Widget* w = kids[static_cast<std::size_t>(k)].get();
-            return w->visible() && w->enabled() && w->isFocusable();
-        };
+        auto available = [&](int k) { return takesKeys(*kids[static_cast<std::size_t>(k)]); };
         const int dir = target > i ? 1 : -1;
         int pick = -1;
         for (int k = target; k >= 0 && k < n && pick < 0; k += dir)
@@ -110,7 +157,7 @@ public:
 
 protected:
     void activate() override {
-        if (Dropdown* d = owner()) d->choose(index_);
+        if (Dropdown* d = dropdownOf(*this)) d->choose(index_);
     }
     void paintContent(Painter& p) override {
         paintText(p, *this, text_, detail::paddedBox(*this, style().padding), style().foreground, {});
@@ -127,19 +174,6 @@ protected:
     }
 
 private:
-    // The Dropdown whose list this item is in: the anchor of the enclosing Popup.
-    Dropdown* owner() const {
-        for (const Widget* w = parent(); w; w = w->parent())
-            if (auto* p = dynamic_cast<const Popup*>(w)) return dynamic_cast<Dropdown*>(p->anchor());
-        return nullptr;
-    }
-    static bool leavesList(const Event& e) {
-        if (auto* k = std::get_if<KeyEvent>(&e))
-            return k->down && (k->key == Key::Tab || k->key == Key::Left || k->key == Key::Right);
-        if (auto* g = std::get_if<GamepadEvent>(&e))
-            return g->down && (g->button == GamepadButton::DPadLeft || g->button == GamepadButton::DPadRight);
-        return false;
-    }
     // The index offset for Home/End (to the ends) and PageUp/PageDown (a viewport of items).
     std::optional<int> jumpOf(const Event& e) const {
         auto* k = std::get_if<KeyEvent>(&e);
@@ -184,6 +218,7 @@ Dropdown& Dropdown::setItems(std::vector<std::string> items) {
     if (Context* c = context()) guard.emplace(*c);
     discardList();
     items_ = std::move(items);
+    disabled_.clear();
     selected_.reset();
     measured_.valid = false;
     invalidateLayout();
@@ -205,6 +240,27 @@ Dropdown& Dropdown::setSelected(std::optional<std::size_t> index) {
     syncChecked();
     invalidatePaint();
     return *this;
+}
+
+Dropdown& Dropdown::setItemEnabled(std::size_t index, bool on) {
+    if (index >= items_.size() || itemEnabled(index) == on) return *this;
+    if (disabled_.empty()) disabled_.resize(items_.size());
+    disabled_[index] = !on;
+    auto* item = dynamic_cast<detail::DropdownItem*>(listItem(index));
+    if (!item || item->index() != index) return *this;
+    // Focus handlers run below and may remove this Dropdown: the removal waits for this scope.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
+    const bool waits = on && listArea()->hasFocus();  // the area has it while no entry can
+    const bool loses = !on && item->hasFocus();
+    item->setEnabled(on);
+    Window* const win = window();
+    if (waits || (loses && win && !win->focusedWidget())) focusList(index);
+    return *this;
+}
+
+bool Dropdown::itemEnabled(std::size_t index) const {
+    return index < items_.size() && (index >= disabled_.size() || !disabled_[index]);
 }
 
 std::string_view Dropdown::selectedText() const {
@@ -235,9 +291,12 @@ void Dropdown::buildList(Window& win) {
     auto& p = win.overlay().add<Popup>();
     p.setMatchAnchorWidth(true);
     p.layout().maxSize.h = kListMaxHeight;
-    auto& area = p.add<ScrollArea>();
-    for (std::size_t i = 0; i < items_.size(); ++i)
-        area.add<detail::DropdownItem>(items_[i], i).setChosen(i == selected_);
+    auto& area = p.add<detail::DropdownList>();
+    for (std::size_t i = 0; i < items_.size(); ++i) {
+        auto& item = area.add<detail::DropdownItem>(items_[i], i);
+        item.setChosen(i == selected_);
+        item.setEnabled(itemEnabled(i));
+    }
     popup_ = &p;
     popupGone_ = p.destroyed.connect([this] { popup_ = nullptr; });
 }
@@ -257,6 +316,11 @@ void Dropdown::syncChecked() {
 }
 
 void Dropdown::open() {
+    typed_.clear();
+    showList(std::nullopt);
+}
+
+void Dropdown::showList(std::optional<std::size_t> match) {
     Window* win = window();
     if (!win || items_.empty() || !enabled()) return;
     // A list whose entries were removed from outside is rebuilt.
@@ -269,10 +333,24 @@ void Dropdown::open() {
     Popup& p = *popup_;
     p.open(*this, Placement::Below);
     if (!p.isOpen()) return;  // refused: the window or this Dropdown is being torn down
-    Widget* target = listItem(selected_.value_or(0));
-    if (!target) return;
-    if (auto* area = dynamic_cast<ScrollArea*>(listArea())) area->scrollToChild(*target);
-    if (win->focusVisible()) target->focus();  // last: focus handlers are user code
+    const std::size_t from = match.value_or(selected_.value_or(0));
+    const bool takesFocus = match || win->focusVisible();
+    Widget* const target = takesFocus ? focusTarget(from) : nullptr;
+    auto* area = dynamic_cast<ScrollArea*>(listArea());
+    Widget* const shown = target && target != area ? target : listItem(from);
+    if (area && shown) area->scrollToChild(*shown);
+    if (target) target->focus();  // last: focus handlers are user code
+}
+
+Widget* Dropdown::focusTarget(std::size_t from) const {
+    Widget* const area = listArea();
+    if (!area) return nullptr;
+    const auto& kids = area->children();
+    for (std::size_t i = from; i < kids.size(); ++i)
+        if (takesKeys(*kids[i])) return kids[i].get();
+    for (std::size_t i = std::min(from, kids.size()); i-- > 0;)
+        if (takesKeys(*kids[i])) return kids[i].get();
+    return area;
 }
 
 // moveTo closed the list before the move, so the popup moves closed.
@@ -289,11 +367,33 @@ void Dropdown::close() {
     if (isOpen()) popup_->close();
 }
 
-void Dropdown::focusList() {
-    Widget* target = listItem(selected_.value_or(0));
+void Dropdown::focusList(std::size_t from) {
+    Widget* const target = focusTarget(from);
     if (!target) return;
     target->focus();
-    if (target->hasFocus()) detail::scrollIntoViewInstant(*target);
+    if (target != listArea() && target->hasFocus()) detail::scrollIntoViewInstant(*target);
+}
+
+bool Dropdown::typeAhead(char c, std::optional<std::size_t> from) {
+    const bool shown = isOpen();
+    if (!shown) typed_.clear();  // what was typed in the last list, or matched nothing here
+    const Context* const ctx = context();
+    const std::size_t n = items_.size();
+    const auto [prefix, start] = detail::typeAhead(typed_, typedAt_, c, ctx ? ctx->time() : 0,
+                                                   ItemView::kTypeAheadSeconds, from.value_or(n), n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t i = (start + k) % n;
+        if (!detail::typeAheadMatches(items_[i], prefix) || !itemEnabled(i)) continue;
+        if (!shown) {
+            showList(i);
+            return isOpen();
+        }
+        // The app may have hidden or disabled the entry's widget.
+        if (const Widget* item = listItem(i); !item || !takesKeys(*item)) continue;
+        focusList(i);
+        return true;
+    }
+    return false;
 }
 
 void Dropdown::activate() {
@@ -325,20 +425,21 @@ bool Dropdown::performAccessibilityAction(AccessAction action, const AccessArgs&
 }
 
 bool Dropdown::handleEvent(const Event& e) {
+    if (const char c = typedChar(e); c && hasFocus()) return typeAhead(c, selected_) || isOpen();
     if (!isOpen() || verticalStep(e) == 0) return false;
-    focusList();
+    focusList(selected_.value_or(0));
     return true;
 }
 
 void Dropdown::choose(std::size_t index) {
-    if (index >= items_.size()) return;
+    if (!itemEnabled(index)) return;
     // Handlers below may remove this Dropdown: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) {
         guard.emplace(*c);
         c->emitFeedback(UiFeedback::Activate, this);  // a user pick (setSelected emits nothing)
         // A handler may have changed the items (a removal of this Dropdown waits for the guard).
-        if (index >= items_.size()) return;
+        if (!itemEnabled(index)) return;
     }
     const bool differs = index != selected_;
     setSelected(index);
