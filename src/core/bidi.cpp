@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -496,3 +497,68 @@ std::vector<BidiRun> visualRuns(const BidiParagraph& p, std::string_view paragra
 }
 
 }  // namespace wb::detail
+
+namespace wb {
+
+namespace {
+
+constexpr std::string_view kOpen = "\u2066", kClose = "\u2069";
+
+// Where a line ends for the line breaker or, as a paragraph, for the direction rules: an isolate does not
+// reach past the latter.
+bool endsLine(char32_t cp) {
+    using detail::unicode::LineClass;
+    const LineClass c = detail::unicode::lineEntry(cp).cls;
+    return c == LineClass::BK || c == LineClass::CR || c == LineClass::LF || c == LineClass::NL ||
+           detail::unicode::bidiClass(detail::unicode::bidiEntry(cp)) == detail::BidiClass::B;
+}
+
+}  // namespace
+
+std::string keepLeftToRight(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + kOpen.size() + kClose.size());
+    std::size_t start = 0;  // of the line, in `out`
+    std::size_t open = 0;   // the line's isolates that are open
+    bool whole = false;     // one that keeps left to right began with the line and is not closed yet
+    std::size_t wholeEnd = 0;  // where it was closed
+    const auto endLine = [&] {
+        for (; open > 0; --open) out += kClose;
+        if (out.size() > start && !whole && wholeEnd != out.size()) {
+            out.insert(start, kOpen);
+            out += kClose;
+        }
+        whole = false;
+        wholeEnd = 0;
+    };
+    for (std::size_t i = 0; i < text.size();) {
+        const std::size_t at = i;
+        const char32_t cp = detail::decodeUtf8(text, i);
+        if (endsLine(cp)) {
+            endLine();
+            out.append(text, at, i - at);
+            start = out.size();
+            continue;
+        }
+        if (cp >= 0x2066 && cp <= 0x2068) {
+            whole = whole || (cp == 0x2066 && out.size() == start);
+            ++open;
+        } else if (cp == 0x2069) {
+            if (open == 0) {
+                // Without it, invalid bytes around it could make a mark: then it gets its opening instead.
+                if (i == text.size() || !detail::isContinuation(text[i])) continue;
+                out += kOpen;
+                ++open;
+            }
+            if (--open == 0 && whole) {
+                whole = false;
+                wholeEnd = out.size() + kClose.size();
+            }
+        }
+        out.append(text, at, i - at);
+    }
+    endLine();
+    return out;
+}
+
+}  // namespace wb

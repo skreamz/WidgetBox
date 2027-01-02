@@ -323,3 +323,157 @@ TEST_CASE("direction of hostile text stays linear") {
     resolveBidi(s, TextDirection::Auto);
     CHECK(wb::detail::unicodeSteps() <= 50 * s.size());
 }
+
+namespace {
+
+// What keepLeftToRight gives, with the marks as ASCII: < for U+2066, > for U+2069, r for U+2067, f for U+2068.
+std::string kept(std::string_view marked) {
+    std::string text;
+    for (const char c : marked) {
+        if (c == '<') text += "\u2066";
+        else if (c == '>') text += "\u2069";
+        else if (c == 'r') text += "\u2067";
+        else if (c == 'f') text += "\u2068";
+        else text += c;
+    }
+    const std::string got = wb::keepLeftToRight(text);
+    CHECK(wb::keepLeftToRight(got) == got);
+    std::string out;
+    for (std::size_t i = 0; i < got.size();) {
+        const std::size_t at = i;
+        switch (wb::detail::decodeUtf8(got, i)) {
+        case 0x2066: out += '<'; break;
+        case 0x2067: out += 'r'; break;
+        case 0x2068: out += 'f'; break;
+        case 0x2069: out += '>'; break;
+        default: out.append(got, at, i - at);
+        }
+    }
+    return out;
+}
+
+// The characters of one line as shown, without the direction marks.
+std::u32string seen(const std::string& line, TextDirection base) {
+    const BidiParagraph p = resolveBidi(line, base);
+    std::u32string out;
+    for (const BidiRun& r : visualRuns(p, line, 0, static_cast<std::uint32_t>(line.size()))) {
+        std::u32string run;
+        for (std::size_t i = r.begin; i < r.end;) {
+            const char32_t cp = wb::detail::decodeUtf8(line, i);
+            if (!wb::detail::isBidiControl(cp)) run += cp;
+        }
+        if (r.level & 1) std::ranges::reverse(run);
+        out += run;
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("keepLeftToRight: +2 in an Arabic sentence") {
+    const std::string before = utf8(U"\u0627\u0628 "), after = utf8(U" \u062A");
+    // Without the marks the sign goes to the number's other side.
+    CHECK(seen(before + "+2" + after, TextDirection::Auto) == U"\u062A 2+ \u0628\u0627");
+    for (const TextDirection d : {TextDirection::Auto, TextDirection::RightToLeft})
+        CHECK(seen(before + wb::keepLeftToRight("+2") + after, d) == U"\u062A +2 \u0628\u0627");
+    // As the whole text.
+    CHECK(seen("+2", TextDirection::RightToLeft) == U"2+");
+    for (const TextDirection d : {TextDirection::Auto, TextDirection::LeftToRight, TextDirection::RightToLeft})
+        CHECK(seen(wb::keepLeftToRight("+2"), d) == U"+2");
+}
+
+TEST_CASE("keepLeftToRight: a sum keeps its order") {
+    const std::string before = utf8(U"\u05D0\u05D1 "), after = utf8(U" \u05D2");
+    for (const std::u32string_view piece : {U"3 - 1 = 2", U"2 : 1", U"(4 + 5) * 6", U"-7%", U"\u06F3 - \u06F1"}) {
+        const std::string text = utf8(piece);
+        const std::u32string expected = U"\u05D2 " + std::u32string(piece) + U" \u05D1\u05D0";
+        CHECK(seen(before + text + after, TextDirection::Auto) != expected);
+        CHECK(seen(before + wb::keepLeftToRight(text) + after, TextDirection::Auto) == expected);
+    }
+    // Arabic digits with a sign between them follow each other as Arabic writes a sum, here too.
+    CHECK(seen(wb::keepLeftToRight(utf8(U"\u0663 - \u0661")), TextDirection::RightToLeft) == U"\u0661 - \u0663");
+    // A tab goes the way the paragraph reads, whatever holds it.
+    CHECK(seen(wb::keepLeftToRight("1\t2"), TextDirection::RightToLeft) == U"2\t1");
+}
+
+TEST_CASE("keepLeftToRight: a phone number") {
+    const std::string number = "+972 (3) 555-0123";
+    CHECK(seen(utf8(U"\u05D0 ") + wb::keepLeftToRight(number), TextDirection::Auto) == U"+972 (3) 555-0123 \u05D0");
+    CHECK(seen(wb::keepLeftToRight(number), TextDirection::RightToLeft) == U"+972 (3) 555-0123");
+}
+
+TEST_CASE("keepLeftToRight: two lines") {
+    CHECK(kept("") == "");
+    CHECK(kept("a") == "<a>");
+    CHECK(kept("+1\n-2") == "<+1>\n<-2>");
+    CHECK(kept("+1\r\n-2\r\n") == "<+1>\r\n<-2>\r\n");
+    CHECK(kept("\n\na\n\n") == "\n\n<a>\n\n");
+    // Every place where the text layout or the direction rules see a line's end.
+    int ends = 0, wrong = 0;
+    for (char32_t cp = 1; cp <= 0xFFFF; ++cp) {
+        if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+        const std::string c = utf8(std::u32string(1, cp));
+        const std::string got = wb::keepLeftToRight("1" + c + "2");
+        const bool apart = got == utf8(U"\u20661\u2069") + c + utf8(U"\u20662\u2069");
+        ends += apart;
+        const bool breaks = (cp >= 0x0A && cp <= 0x0D) || (cp >= 0x1C && cp <= 0x1E) || cp == 0x85 || cp == 0x2028 ||
+                            cp == 0x2029;
+        wrong += apart != breaks;
+    }
+    CHECK(ends == 10);
+    CHECK(wrong == 0);
+}
+
+TEST_CASE("keepLeftToRight: unbalanced marks") {
+    CHECK(kept(">") == "");
+    CHECK(kept("a>b") == "<ab>");
+    CHECK(kept(">>1\n>") == "<1>\n");
+    CHECK(kept("1 rA") == "<1 rA>>");
+    CHECK(kept("1 fA r") == "<1 fA r>>>");
+    CHECK(kept("1 rA\n2>") == "<1 rA>>\n<2>");
+    CHECK(kept("1 rA> 2") == "<1 rA> 2>");
+    // Kept left to right as a whole already, or not.
+    CHECK(kept("<1>") == "<1>");
+    CHECK(kept("<1") == "<1>");
+    CHECK(kept("<1>>") == "<1>");
+    CHECK(kept("<1>2") == "<<1>2>");
+    CHECK(kept("<1><2>") == "<<1><2>>");
+    CHECK(kept("r1>") == "<r1>>");
+    // Invalid bytes stay, a cut mark among them.
+    CHECK(wb::keepLeftToRight("\xFF\xE2\x81") == "\u2066\xFF\xE2\x81\u2069");
+    // Bytes on either side of a closing mark that is dropped don't make a mark together.
+    const std::string split = wb::keepLeftToRight("\xE2\u2069\x81\xA6 1");
+    CHECK(split == "\u2066\xE2\u2066\u2069\x81\xA6 1\u2069");
+    CHECK(wb::keepLeftToRight(split) == split);
+}
+
+TEST_CASE("keepLeftToRight: nothing in the text changes the order around it") {
+    std::mt19937 rng(12);
+    const std::u32string_view kinds = U"ab 12+-()\u05D0\u0627\u0661\u0301\u200E\u200F\u061C\u202A\u202B\u202C\u202D\u202E"
+                                      U"\u2066\u2067\u2068\u2069";
+    const std::string before = utf8(U"x \u05D0 1 + "), after = utf8(U" - 2 \u05D1 (y) \u0627 3");
+    const auto levels = [](const std::string& s, TextDirection d) {
+        const BidiParagraph p = resolveBidi(s, d);
+        std::vector<std::uint8_t> out(s.size());
+        for (const BidiRun& r : p.runs) std::fill(out.begin() + r.begin, out.begin() + r.end, r.level);
+        return out;
+    };
+    // Inside the embeddings and the isolate of an outer text too: a mark in the piece closes none of them.
+    for (const std::u32string_view outer : {U"", U"\u202B", U"\u202E", U"\u2067\u202A"}) {
+        const std::string head = utf8(outer) + before;
+        for (const TextDirection d : {TextDirection::Auto, TextDirection::LeftToRight, TextDirection::RightToLeft}) {
+            const std::vector<std::uint8_t> plain = levels(head + wb::keepLeftToRight("x") + after, d);
+            for (int n = 0; n < 500; ++n) {
+                std::u32string piece;
+                for (std::size_t k = 1 + rng() % 12; k > 0; --k) piece += kinds[rng() % kinds.size()];
+                const std::string marked = wb::keepLeftToRight(utf8(piece));
+                CHECK(wb::keepLeftToRight(marked) == marked);
+                const std::vector<std::uint8_t> got = levels(head + marked + after, d);
+                const auto tail = static_cast<std::ptrdiff_t>(after.size());
+                const auto front = static_cast<std::ptrdiff_t>(head.size());
+                CHECK(std::equal(plain.begin(), plain.begin() + front, got.begin(), got.begin() + front));
+                CHECK(std::equal(plain.end() - tail, plain.end(), got.end() - tail, got.end()));
+            }
+        }
+    }
+}

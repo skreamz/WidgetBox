@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include <widgetbox/detail/text_layout.hpp>
 #include <widgetbox/detail/unicode_text.hpp>
 #include <widgetbox/font.hpp>
 
@@ -417,4 +418,29 @@ TEST_CASE("with Korean words kept whole a Korean letter breaks as a Latin one, i
         for (std::uint32_t& b : got) b = at[b];
         REQUIRE(got == breaksOf(latin));
     }
+}
+
+TEST_CASE("keepLeftToRight's marks leave the breaks of sums and numbers as they are") {
+    // The breaks as the number of characters before them, without the marks.
+    const auto places = [](const std::string& s) {
+        Breaks out;
+        for (const std::uint32_t b : breaksOf(s)) {
+            std::uint32_t n = 0;
+            for (std::size_t i = 0; i < b;) {
+                const char32_t cp = wb::detail::decodeUtf8(s, i);
+                n += cp != 0x2066 && cp != 0x2069;
+            }
+            out.push_back(n);
+        }
+        return out;
+    };
+    for (const char* piece : {"+2", "-5", "3 - 1 = 2", "2 : 1", "(4 + 5) * 6", "+972 (3) 555-0123", "$7.50", "12%", "a-b c"})
+        for (const char* before : {"", "\u05D0\u05D1 ", "\u0627\u0644", "("})
+            for (const char* after : {"", " \u05D2", "\u062A", ")", "."}) {
+                CAPTURE(piece);
+                CAPTURE(before);
+                CAPTURE(after);
+                CHECK(places(std::string(before) + wb::keepLeftToRight(piece) + after) ==
+                      places(std::string(before) + piece + after));
+            }
 }

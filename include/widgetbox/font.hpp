@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -35,6 +36,27 @@ enum class TextDirection : std::uint8_t {
     LeftToRight,  ///< left to right, whatever the text holds (a file path, a code)
     RightToLeft,  ///< right to left, whatever the text holds
 };
+
+/// `text` between two invisible marks that keep it left to right inside Arabic or Hebrew text, and
+/// keep its letters from changing the order of the text around it. For a sum, a score or a phone
+/// number, whose signs would otherwise trade places:
+/// @code
+/// label.setText("\u0627\u0644\u0646\u062A\u064A\u062C\u0629 " + wb::keepLeftToRight("3 - 1 = 2"));
+/// @endcode
+/// It suits a piece of a larger text, and a whole text whose widget reads right to left. When the
+/// widget shows nothing but such text, setTextDirection(TextDirection::LeftToRight) on it is enough,
+/// and leaves the text as it is.
+///
+/// The marks (U+2066 and U+2069) are part of the text, though they take no room: a copy, a search, a
+/// maximum length and a comparison see them. Don't use it on text that is parsed later.
+///
+/// Each line gets its own pair, with the line breaks outside, and an empty line gets none. Isolates left
+/// open in a line (U+2066 to U+2068) are closed at its end, and closing marks (U+2069) without an
+/// opening are dropped, so no mark in the text reaches past it. Other bytes stay as they are,
+/// invalid ones too. A line that is already kept left to right gets no second pair. A tab still moves
+/// the way the paragraph reads, so columns set with tabs need the widget's direction instead. Numbers in
+/// the digits U+0660 to U+0669 still follow each other from the right, as Arabic writes them.
+std::string keepLeftToRight(std::string_view text);
 
 /// Finds the words in text that is written without spaces and needs a dictionary for it: Thai, Lao,
 /// Khmer, Burmese and their relatives. `word` is a run of such text (at most 2048 bytes of UTF-8;
