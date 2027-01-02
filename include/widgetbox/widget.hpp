@@ -1446,9 +1446,11 @@ protected:
     /// Called when the window drops a live pointer capture this widget holds because it (or an
     /// ancestor) was hidden, disabled, moved to another window or is being removed, or because
     /// Window::pushModal left it outside the new modal region: the pointer's rest of the gesture
-    /// (its Moves, its release) is ignored, and no Cancel is delivered. holdsCapture() is already
-    /// false for it. It must run no user code and must not throw (it runs inside setVisible,
-    /// setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
+    /// (its Moves, its release) is ignored, and no Cancel is delivered. Also when the same button
+    /// of that pointer goes down again and its release never came; this widget may then get that
+    /// Down next, before any afterLayout(). holdsCapture() is already false for it. It must run no
+    /// user code and must not throw (it runs inside setVisible, setEnabled, moveTo and pushModal);
+    /// a widget that owes a signal requests afterLayout().
     virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
     /// Whether a live pointer capture of this widget's window is held by this widget or a
     /// descendant. O(captures * depth). Runs no user code.
@@ -1657,6 +1659,7 @@ private:
     friend class Switch;                 // and setStateFlagUndrawn, beginTime
     friend class ScrollArea;             // hasTickHandler, takeRest and dueOf
     friend class ProgressBar;            // drawn
+    friend class Slider;                 // drawn
     friend class Image;                  // drawn and invalidateUndrawnLayout
     friend class TransientLayer;         // takeRest and dueOf
     /// @cond WB_INTERNAL

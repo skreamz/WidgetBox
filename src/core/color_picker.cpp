@@ -263,6 +263,8 @@ private:
                 dragging_ = false;
                 picker_->endGesture(true);
             }
+            // A lost capture's session ends now, not at the next layout, during this press.
+            if (std::exchange(endOwed_, false)) picker_->endGesture(true);
             // A typed hex or channel entry is committed first, as its own session, so its blur
             // commit neither nests in the drag's session nor is dropped by it.
             picker_->flushEntries();

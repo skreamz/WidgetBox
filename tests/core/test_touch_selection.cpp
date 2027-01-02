@@ -631,6 +631,27 @@ TEST_CASE("a caret handle that loses its finger re-arms its timer and tells the 
     f.win.popModal(modal);
 }
 
+TEST_CASE("a caret handle grabbed again without a release between stays while it is held") {
+    Fix f;
+    f.host.anchorStop = f.host.caretStop;
+    f.host.sel.showCaretHandle();
+    f.ctx.update(0);
+    SelectionHandle& h = f.handle(true);
+    const wb::Vec2 c = knobCentre(h);
+    f.down(c);
+    f.down(c);  // the first Up never came
+    f.ctx.update(0);
+    CHECK(h.dragging());
+    CHECK(f.host.dragEnds == 1);  // the first drag's
+    CHECK_FALSE(f.ctx.timeUntilNextTimer().has_value());
+    f.ctx.update(5);
+    CHECK(f.host.sel.caretHandleShown());
+    f.move(c + wb::Vec2{20, 0});
+    CHECK(f.host.drags.size() == 1);
+    f.up(c + wb::Vec2{20, 0});
+    CHECK(f.host.dragEnds == 2);
+}
+
 TEST_CASE("a mouse press on a handle or the bar hides the touch selection") {
     Fix f;
     f.show();

@@ -138,10 +138,13 @@ TEST_CASE("a recogniser that takes a Slider's finger commits its edit") {
     s.onEditEnded([&](bool committed) { log.push_back(committed ? "end 1" : "end 0"); });
     f.ctx.update(0);
     f.down(s.bounds().center());
+    CHECK(log == std::vector<std::string>{"begin"});
     hold(f.ctx, 1);
-    f.up(s.bounds().center());
+    CHECK(press.began());
     CHECK(log == std::vector<std::string>{"begin", "end 1"});
     CHECK_FALSE(s.editing());
+    f.up(s.bounds().center());
+    CHECK(log.size() == 2);
 }
 
 TEST_CASE("a scroll versus a long press: a pan past the slop scrolls and the long press never fires") {

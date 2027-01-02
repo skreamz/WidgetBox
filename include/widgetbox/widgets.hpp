@@ -639,10 +639,12 @@ private:
 /// editEnded(committed), so an editor makes one undo entry of it. editing() is true in between.
 /// - A press is one edit until its release or its pointer's Cancel (committed), also when the value
 ///   never changed. Another pointer's press is ignored meanwhile, and a key's step is part of it.
+///   A press that a parent forwards to handleEvent can't be followed: it is a whole edit at once.
 /// - Escape during a drag restores the value before the press (changed when it differs), ends with
 ///   editEnded(false) and is consumed; the rest of that press does nothing.
-/// - A slider hidden, disabled or moved to another window during a drag keeps the value reached and
-///   emits editEnded(true) from afterLayout().
+/// - A slider hidden, disabled or moved to another window during a drag, or whose release never
+///   came before its pointer's next press, keeps the value reached and emits editEnded(true) from
+///   afterLayout() (or before its next edit).
 /// - A key, D-pad or screen reader step is one edit, and only when it changes the value.
 /// A handler that removes the slider gets no later signal from it, nor does destroying it emit any.
 /// An exception from a handler propagates and the edit still ends, once: a drag at its release,
@@ -717,13 +719,20 @@ protected:
 
 private:
     float clampSnap(float v) const;
-    void userSet(float v);
+    /// Sets the value and emits changed when it moved, after UiFeedback::Step when `tell`.
+    void userSet(float v, bool tell);
     /// Sets the value from a window point: its x when horizontal, its y when vertical.
     void setFromPoint(Vec2 pos);
     /// setFromPoint for a pointer event; a touch drag of a stepped slider ticks Selection per new step.
     void setFromPointTick(const PointerEvent& p);
     /// A key's, pad's or screen reader's new value: an edit of its own when it changes the value.
     void stepTo(float v);
+    /// One whole edit around `change` (user code runs).
+    template <class F>
+    void wholeEdit(F change);
+    /// Sends the end afterLayout() still owes, before a step reads the value. False when its
+    /// handler removed or disabled the slider.
+    bool settleEnd();
     void beginEdit();
     /// Ends the open edit, if any: editEnded(commit), unless the slider is being removed.
     void finishEdit(bool commit);

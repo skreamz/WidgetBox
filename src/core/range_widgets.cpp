@@ -80,14 +80,14 @@ Slider& Slider::setStep(float step) {
     return *this;
 }
 
-void Slider::userSet(float v) {
+void Slider::userSet(float v, bool tell) {
     const float before = value_;
     setValue(v);
     if (value_ == before) return;
     // Step before user code: once per key press or increment, and during a drag only for a
     // stepped slider (each landing on another step; an unstepped drag moves continuously).
     std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `changed`
-    if (Context* c = context(); c && (!dragging_ || cancelled_ || step_ > 0)) {
+    if (Context* c = context(); c && tell) {
         guard.emplace(*c);
         c->emitFeedback(UiFeedback::Step, this);
     }
@@ -118,26 +118,31 @@ void Slider::afterLayout() {
     if (endOwed_) finishEdit(*endOwed_);
 }
 
-void Slider::stepTo(float v) {
-    if (clampSnap(v) == value_) return;
+bool Slider::settleEnd() {
+    if (!endOwed_) return true;
+    finishEdit(*endOwed_);
+    return !removalPendingFor(*this) && enabled();
+}
+
+template <class F>
+void Slider::wholeEdit(F change) {
     std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
     if (Context* c = context()) guard.emplace(*c);
-    if (endOwed_) {
-        finishEdit(*endOwed_);
-        if (removalPendingFor(*this) || clampSnap(v) == value_) return;  // its handler may have set v
-    }
-    if (editing_) {  // during a drag, or from a handler of another step: part of that edit
-        userSet(v);
-        return;
-    }
     try {
         beginEdit();
-        if (!removalPendingFor(*this)) userSet(v);
+        if (!removalPendingFor(*this)) change();
     } catch (...) {
         oweEnd(true);
         throw;
     }
     finishEdit(true);
+}
+
+void Slider::stepTo(float v) {
+    if (clampSnap(v) == value_) return;
+    // During a drag, or from a handler of another step: part of that edit.
+    if (editing_) userSet(v, !dragging_ || cancelled_ || step_ > 0);
+    else wholeEdit([&] { userSet(v, true); });
 }
 
 bool Slider::cancelPointerGesture() {
@@ -189,7 +194,7 @@ void Slider::setFromPoint(Vec2 pos) {
         t = span > 0 ? (pos.x - (c.x + kThumb * 0.5f)) / span : 0.f;
     }
     t = std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f;
-    userSet(min_ + t * (max_ - min_));
+    userSet(min_ + t * (max_ - min_), step_ > 0);
 }
 
 // A touch drag of a stepped slider ticks Selection each time it lands on another step.
@@ -222,7 +227,13 @@ bool Slider::handleEvent(const Event& e) {
             dragging_ = cancelled_ = false;
             finishEdit(endOwed_.value_or(true));  // one whose end has not come yet
             // Its handler may have hidden, disabled or removed the slider (the capture is gone).
-            if (removalPendingFor(*this) || !capturePointer(*p)) return true;
+            if (removalPendingFor(*this)) return true;
+            if (!capturePointer(*p)) {
+                // A parent's own press, handed on: nothing of it can be followed, so it is a whole
+                // edit now.
+                if (enabled() && drawn()) wholeEdit([&] { setFromPointTick(*p); });
+                return true;
+            }
             detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
             dragging_ = true;
             dragType_ = p->type;
@@ -276,6 +287,7 @@ bool Slider::handleEvent(const Event& e) {
     } else {
         return false;
     }
+    if (!settleEnd()) return true;
     if (jump) stepTo(jump < 0 ? min_ : max_);
     else stepTo(value_ + static_cast<float>(dir) * mult * keyStep());
     return true;
@@ -449,6 +461,7 @@ bool Slider::performAccessibilityAction(AccessAction action, const AccessArgs& a
     if (action != AccessAction::Increment && action != AccessAction::Decrement)
         return Widget::performAccessibilityAction(action, args);
     if (!enabled()) return false;
+    if (!settleEnd()) return true;
     const float dir = action == AccessAction::Increment ? 1.f : -1.f;
     stepTo(value_ + dir * keyStep());
     return true;

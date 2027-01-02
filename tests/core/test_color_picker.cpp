@@ -857,6 +857,24 @@ TEST_CASE("hiding a picker mid-drag keeps the colour and ends the session from a
     CHECK(f.rec.begun == 1);
 }
 
+TEST_CASE("a second press on a colour area without a release between is a session of its own") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    const wb::Rect a = f.picker.areaRect();
+    f.ptr(PointerAction::Down, {a.x + 10, a.y + a.h - 10});
+    CHECK(log.s == "BC");
+    f.ptr(PointerAction::Down, {a.x + 60, a.y + 20});  // the release never came
+    CHECK(log.s == "BCEBC");
+    f.ctx.update(0);
+    f.ptr(PointerAction::Move, {a.x + 80, a.y + 30});
+    CHECK(log.s == "BCEBCC");  // the first session's end did not end this one
+    f.ptr(PointerAction::Up, {a.x + 80, a.y + 30});
+    CHECK(log.s == "BCEBCCE");
+}
+
 TEST_CASE("Escape then an immediate re-open does not apply the cancelled entry") {
     for (bool hex : {false, true}) {
         CAPTURE(hex);

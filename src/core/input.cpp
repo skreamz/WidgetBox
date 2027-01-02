@@ -1567,6 +1567,7 @@ void Window::routePointer(const PointerEvent& in) {
             captures_.erase(cap);
             if (old) {
                 refreshPressed(*old);
+                old->captureDropped(key.type, key.id);  // records state only (no user code)
                 detail::GestureArena::forgetPresses(*old, key.type, key.id);
             }
             if (old && !touch) applyCursor();  // the capture ended
