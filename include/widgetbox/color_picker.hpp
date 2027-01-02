@@ -234,10 +234,13 @@ private:
     /// The one-shot session itself (the hex's commit): editBegun, colorChanged, editEnded(true),
     /// or nothing when the colour does not change.
     void editNow(const State& s, const Widget* source);
-    /// The area's and strips' press-drag sessions.
-    void beginGesture();
+    /// The area's and strips' press-drag sessions, one at a time: `by` is the control whose press
+    /// opens it (an open one ends first).
+    void beginGesture(const Widget& by);
     void gestureTo(const State& s);
     void endGesture(bool commit);
+    /// Ends the session, committed, if `by` opened it: another control's goes on.
+    void endGestureOf(const Widget& by);
     /// A channel field's value changed (index 0-2 the colour channels, 3 alpha, 4 intensity).
     void channelChanged(int index, double v);
     void setMode(int mode);
@@ -273,7 +276,7 @@ private:
     int mode_ = 0;  ///< 0 RGB, 1 HSV
     std::vector<ColorF> swatches_;
 
-    bool gesture_ = false;
+    const Widget* gesture_ = nullptr;  ///< the control whose session is open
     bool oneShot_ = false;   ///< a one-shot edit's signals are running
     bool flushing_ = false;  ///< flushEntries is running (edit() does not flush again)
     State gestureStart_{};

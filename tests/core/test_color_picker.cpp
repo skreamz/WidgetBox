@@ -875,6 +875,69 @@ TEST_CASE("a second press on a colour area without a release between is a sessio
     CHECK(log.s == "BCEBCCE");
 }
 
+TEST_CASE("a press on another colour control without a release between is a session of its own") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    const wb::Rect a = f.picker.areaRect(), h = f.picker.hueRect(), al = f.picker.alphaRect();
+    const auto in = [](wb::Rect r, float t) { return wb::Vec2{r.x + r.w * t, r.center().y}; };
+    const auto sequence = [&](wb::Rect from, wb::Rect to) {
+        f.ptr(PointerAction::Down, in(from, 0.4f));
+        CHECK(log.s == "BC");
+        f.ptr(PointerAction::Down, in(to, 0.25f));  // the first release never came
+        CHECK(log.s == "BCEBC");
+        f.ctx.update(0);
+        f.ptr(PointerAction::Move, in(to, 0.75f));
+        CHECK(log.s == "BCEBCC");
+    };
+    SUBCASE("area to hue strip") {
+        sequence(a, h);
+        CHECK(wb::toHsv(f.picker.color()).h == doctest::Approx(270).epsilon(0.02));
+        f.ptr(PointerAction::Up, in(h, 0.75f));
+    }
+    SUBCASE("hue strip to area") {
+        sequence(h, a);
+        CHECK(wb::toHsv(f.picker.color()).s == doctest::Approx(0.75).epsilon(0.02));
+        f.ptr(PointerAction::Up, in(a, 0.75f));
+    }
+    SUBCASE("hue strip to alpha strip") {
+        sequence(h, al);
+        CHECK(f.picker.color().a == doctest::Approx(0.75).epsilon(0.02));
+        f.ptr(PointerAction::Up, in(al, 0.75f));
+    }
+    CHECK(log.s == "BCEBCCE");
+    f.ctx.update(0);
+    CHECK(log.s == "BCEBCCE");
+}
+
+TEST_CASE("in a ColorButton's popup a press after a lost release drags the other control") {
+    ButtonFixture f;
+    f.openByClick();
+    ColorPicker& p = *f.cb.picker();
+    Log log;
+    log.attach(p);
+    const wb::Rect a = p.areaRect(), h = p.hueRect();
+    f.ptr(PointerAction::Down, a.center());
+    f.ptr(PointerAction::Down, {h.x + h.w * 0.25f, h.center().y});
+    f.ctx.update(0);
+    f.ptr(PointerAction::Move, {h.x + h.w * 0.75f, h.center().y});
+    CHECK(log.s == "BCEBCC");
+    CHECK(f.cb.isOpen());
+    CHECK(wb::toHsv(f.cb.color()).h == doctest::Approx(270).epsilon(0.02));
+    f.ptr(PointerAction::Up, {h.x + h.w * 0.75f, h.center().y});
+    CHECK(log.s == "BCEBCCE");
+    // The button's own session goes on until the popup closes.
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.colors.size() == 3);
+    CHECK(f.rec.ended.empty());
+    f.cb.close(true);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+}
+
 TEST_CASE("Escape then an immediate re-open does not apply the cancelled entry") {
     for (bool hex : {false, true}) {
         CAPTURE(hex);

@@ -324,7 +324,9 @@ void Toast::hoverWithinChanged(bool inside) {
     else startTimer();
 }
 
-void Toast::captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) { pressClose_ = false; }
+void Toast::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (type == pressType_ && pointerId == pressId_) pressClose_ = false;
+}
 
 Rect Toast::closeRect() const {
     if (!closable_) return {};
@@ -337,7 +339,11 @@ bool Toast::handleEvent(const Event& e) {
     if (!p) return false;
     switch (p->action) {
     case PointerAction::Down:
-        if (p->button == 0) pressClose_ = closable_ && closeRect().contains(p->pos);
+        if (p->button == 0) {
+            pressClose_ = closable_ && closeRect().contains(p->pos);
+            pressType_ = p->type;
+            pressId_ = p->pointerId;
+        }
         break;
     case PointerAction::Up:
         if (p->button == 0) {

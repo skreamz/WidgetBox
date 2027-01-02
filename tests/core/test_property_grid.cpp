@@ -2319,3 +2319,23 @@ TEST_CASE("a custom editor's fields with DragLabels are named after the row") {
     CHECK(nameOf(*fields[3]) == "W");  // the link wins over the field's own label()
     CHECK(fields[3]->labeledBy() != nullptr);
 }
+
+TEST_CASE("another finger's lost release leaves a row's divider drag alone") {
+    Fixture f;
+    f.show();
+    wb::PropertyRow& r = f.row("speed");
+    const auto touch = [&](PointerAction a, wb::Vec2 p, std::uint64_t id) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, id});
+        f.ctx.update(0);
+    };
+    const wb::Rect b = r.bounds();
+    const float y = b.center().y, edge = b.x + 0.4f * b.w;
+    const wb::Vec2 name{b.x + 2, y};
+    REQUIRE(f.win.widgetAt(name, wb::PointerType::Touch) == &r);
+    touch(PointerAction::Down, {edge, y}, 1);
+    touch(PointerAction::Down, name, 2);
+    touch(PointerAction::Down, name, 2);  // finger 2's release never came
+    touch(PointerAction::Move, {edge + 0.1f * b.w, y}, 1);
+    CHECK(f.grid.nameFraction() == doctest::Approx(0.5));
+    touch(PointerAction::Up, {edge + 0.1f * b.w, y}, 1);
+}

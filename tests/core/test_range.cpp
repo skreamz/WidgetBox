@@ -801,6 +801,25 @@ TEST_CASE("a step after a lost pointer starts from what editEnded set") {
     CHECK(f.log == Log{"end 1", "begin", "changed 21", "end 1"});
 }
 
+TEST_CASE("an owed end's handler may remove the slider at a step sent outside an update") {
+    EditFixture f;
+    f.press(50);
+    bool gone = false, goneInside = true;
+    const auto c = f.s.destroyed.connect([&] { gone = true; });
+    f.s.onEditEnded([&](bool) {
+        f.s.remove();
+        goneInside = gone;
+    });
+    f.s.setEnabled(false);
+    f.s.setEnabled(true);
+    f.log.clear();
+    CHECK(f.s.handleEvent(wb::KeyEvent{wb::Key::Right, true}));
+    CHECK_FALSE(goneInside);  // the removal waits for the step
+    f.ctx.update(0);
+    CHECK(gone);
+    CHECK(f.log == Log{"end 1"});
+}
+
 TEST_CASE("a press a parent forwards to a Slider is one whole edit") {
     wb::Context ctx;
     auto& win = ctx.createWindow({.size{400, 200}});

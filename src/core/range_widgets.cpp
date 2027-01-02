@@ -120,6 +120,9 @@ void Slider::afterLayout() {
 
 bool Slider::settleEnd() {
     if (!endOwed_) return true;
+    // A handler's removal waits until the slider has been looked at (a host may send the key itself).
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     finishEdit(*endOwed_);
     return !removalPendingFor(*this) && enabled();
 }

@@ -411,9 +411,9 @@ bool PropertyRow::handleEvent(const Event& e) {
     return false;
 }
 
-void PropertyRow::captureDropped(PointerType, std::uint64_t) {
-    drag_.reset();
-    gripPress_.reset();
+void PropertyRow::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (drag_ && drag_->type == type && drag_->id == pointerId) drag_.reset();
+    if (gripPress_ && gripPress_->type == type && gripPress_->id == pointerId) gripPress_.reset();
 }
 
 void PropertyRow::clearDrop() {

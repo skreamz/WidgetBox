@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -571,4 +572,20 @@ TEST_CASE("Calendar: a range inside the visible month disables both header butto
     f.cal.setRange(Date{2026, 11, 30}, std::nullopt);
     CHECK(f.cal.previousButton().enabled());
     CHECK(f.cal.nextButton().enabled());
+}
+
+TEST_CASE("another finger's lost release leaves a day's press alone") {
+    Fixture f;
+    const auto touch = [&](wb::PointerAction a, wb::Vec2 p, std::uint64_t id) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Touch, p, 0, id});
+        f.ctx.update(0);
+    };
+    const int cell = f.cellOf(Date{2026, 12, 15});
+    const wb::Vec2 day = f.cal.cellRect(cell).center(), outside{395, 395};
+    REQUIRE(f.win.widgetAt(outside) != &f.cal);
+    touch(wb::PointerAction::Down, f.cal.cellRect(cell + 1).center(), 2);
+    touch(wb::PointerAction::Down, day, 1);
+    touch(wb::PointerAction::Down, outside, 2);  // finger 2's release never came
+    touch(wb::PointerAction::Up, day, 1);
+    CHECK(f.changed == std::vector<Date>{Date{2026, 12, 15}});
 }
