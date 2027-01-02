@@ -1,6 +1,6 @@
 # Gap batch 14, text, forms and controls: design
 
-Date: 2027-01-01. Status: waiting for approval. Second of five batches from the final gap audit
+Date: 2027-01-01. Status: approved 2027-01-02. Second of five batches from the final gap audit
 (`docs/superpowers/notes/2026-12-31-v1-final-gap-audit.md`), gaps 54 to 63 and 82 to 84.
 
 ## Intent
