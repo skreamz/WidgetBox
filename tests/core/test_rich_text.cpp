@@ -995,7 +995,7 @@ TEST_CASE("rich text shrinks as a whole, images included") {
     RichText t;
     t.items.push_back(plain("abcd"));
     RichSpan big = plain("ef");
-    big.size = 40;
+    big.size = 40.f;
     big.underline = true;
     t.items.push_back(big);
     t.items.push_back(wb::InlineImage{"coin", {24, 12}});
