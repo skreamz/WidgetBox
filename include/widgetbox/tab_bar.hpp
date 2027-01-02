@@ -51,7 +51,9 @@ struct TabInfo {
 /// item is disabled. App code may still select it (setCurrent), and a current tab stays current when it
 /// is disabled. The bar itself never picks one: the first enabled tab added to a bar without a current
 /// one becomes current, and removing the current tab picks the next enabled one, else the previous
-/// enabled one, else none. Disabling a tab while it is dragged ends the drag: it returns to its place
+/// enabled one, else none. Enabling a tab picks nothing either: a bar left without a current tab stays so
+/// until the user or setCurrent selects one. A context click on a disabled tab opens the bar's context
+/// menu, as on any tab. Disabling a tab while it is dragged ends the drag: it returns to its place
 /// with no tabMoved, and a drag-out is cancelled.
 ///
 /// Layout: tabs in order from the side where the layout starts (the left, or the right in a
@@ -387,7 +389,8 @@ private:
 ///
 /// Disabled tabs (setPageInfo with TabInfo::enabled false, see TabBar): these keys and buttons pass over
 /// them. Without an enabled tab to go to, a view whose current page leaves shows no page (current() is
-/// nullopt); so does one whose pages were all added disabled.
+/// nullopt); so does one whose pages were all added disabled. It stays so when a page is enabled again:
+/// call setCurrent then.
 ///
 /// Focus: when the current page changes while focus is inside the outgoing page, focus moves
 /// before that page hides: to the bar after a bar gesture (a click, its keys, its overflow menu),

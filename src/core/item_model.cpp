@@ -148,13 +148,12 @@ void StringListModel::set(std::size_t row, std::string text) {
 
 bool StringListModel::enabled(std::size_t row) const { return row >= disabled_.size() || !disabled_[row]; }
 
-StringListModel& StringListModel::setEnabled(std::size_t row, bool on) {
+void StringListModel::setEnabled(std::size_t row, bool on) {
     if (row >= rows_.size()) throw std::out_of_range("StringListModel::setEnabled: no such row");
-    if (StringListModel::enabled(row) == on) return *this;
+    if (StringListModel::enabled(row) == on) return;
     if (disabled_.empty()) disabled_.resize(rows_.size());
     disabled_[row] = !on;
     rowsChanged.emit(row, 1);
-    return *this;
 }
 
 const std::string& StringListModel::at(std::size_t row) const {

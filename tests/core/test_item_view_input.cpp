@@ -1408,6 +1408,36 @@ TEST_CASE("a handler or a model that changes the rows while a disabled row is lo
     CHECK(f.ranges() == Ranges{{0, 2}, {4, 4}});
 }
 
+TEST_CASE("a Shift range whose model inserts rows when asked leaves the current row on its data") {
+    for (const bool byKey : {true, false}) {
+        CAPTURE(byKey);
+        Fixture f(0);
+        auto rows = std::make_shared<AskedRows>(10);
+        f.list.setSelectionMode(SelectionMode::Multi).setModel(rows);
+        f.ctx.update(0);
+        f.list.focus();
+        f.in.click(row(1));
+        REQUIRE(f.list.current() == ItemKey{1});
+        bool armed = true;
+        // Row 1 is asked about for the range alone: the move only looks at the row it goes to.
+        rows->on = [&, r = rows.get()](std::size_t i) {
+            if (i == 1 && std::exchange(armed, false)) {
+                r->rows += 2;
+                r->rowsInserted.emit(0, 2);
+            }
+            return true;
+        };
+        if (byKey) f.in.key(Key::Down, kShift);
+        else f.in.click(row(2), kShift);
+        REQUIRE_FALSE(armed);
+        CHECK(f.list.count() == 12);
+        CHECK(f.list.current() == ItemKey{3});
+        CHECK(f.ranges() == Ranges{{3, 3}});
+        f.in.key(Key::Down, kShift);  // and the next range counts from there
+        CHECK(f.ranges() == Ranges{{3, 4}});
+    }
+}
+
 TEST_CASE("the tooltip of a disabled row still shows") {
     Fixture f(5);
     f.model->setRows({std::string(200, 'w'), "b"});

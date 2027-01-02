@@ -1775,6 +1775,7 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool ani
     if (count_ == 0) return;
     index = std::min(index, count_ - 1);
     const bool moved = byKey && index != cur_;
+    const std::uint64_t gen = gen_;
     bool changed = false;
     const bool multi = mode_ == SelectionMode::Multi;
     if (mode_ == SelectionMode::NoSelection) {
@@ -1782,6 +1783,7 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool ani
     } else if (multi && shift) {
         if (anchor_ >= count_) anchor_ = cur_ < count_ ? cur_ : index;
         changed = selectRows(anchor_, index, primary);
+        if (gen != gen_) return;  // the model's `enabled` changed the rows: index is another one now
     } else if (!(multi && primary)) {  // Primary moves the current row only (Multi)
         changed = selectOnly(index);
         anchor_ = index;
@@ -1807,7 +1809,9 @@ void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
     case SelectionMode::Multi:
         if (e.mods.shift) {
             if (anchor_ >= count_) anchor_ = index;
+            const std::uint64_t gen = gen_;
             changed = selectRows(anchor_, index, primary);
+            if (gen != gen_) return;  // as in moveCurrent
         } else if (primary) {
             selection_.toggle(keyAt(index));
             changed = true;

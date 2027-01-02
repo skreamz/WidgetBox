@@ -191,6 +191,9 @@ protected:
         out.states.selectable = true;
         out.states.selected = out.states.checked;
         out.states.checked = false;
+        if (enabled()) return;
+        out.actions.remove(AccessAction::Activate);  // as a disabled tab and a ComboBox's disabled row
+        out.actions.remove(AccessAction::Focus);
     }
 
 private:

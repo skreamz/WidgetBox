@@ -1315,6 +1315,22 @@ TEST_CASE("a disabled tab's tooltip still shows, and it is drawn with the Disabl
     CHECK_FALSE(drawn(kHover));
 }
 
+TEST_CASE("a TabView without a current page shows none when a page is enabled again") {
+    Fixture f;
+    auto& view = f.win.root().add<wb::TabView>();
+    for (const char* name : {"a", "b"}) view.addPage<wb::Button>({.text = name}, name);
+    view.setPageInfo(1, {.text = "b", .enabled = false});
+    f.ctx.update(0);
+    view.page(0)->remove(wb::Transition::Immediate);
+    f.ctx.update(0);
+    CHECK_FALSE(view.current());
+    view.setPageInfo(0, {.text = "b"});
+    f.ctx.update(0);
+    CHECK_FALSE(view.current());
+    view.setCurrent(0);
+    CHECK(view.current() == Current{0});
+}
+
 TEST_CASE("a TabView's keys and shoulders pass over disabled pages") {
     Fixture f;
     auto& view = f.win.root().add<wb::TabView>();

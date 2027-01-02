@@ -645,6 +645,10 @@ TEST_CASE("a Dropdown's disabled entry is told as disabled and takes no action")
     REQUIRE((red && green));
     CHECK_FALSE(red->info.states.disabled);
     CHECK(green->info.states.disabled);
+    for (const AccessAction a : {AccessAction::Activate, AccessAction::Focus}) {
+        CHECK(red->info.actions.has(a));
+        CHECK_FALSE(green->info.actions.has(a));
+    }
     f.act(*items[1], AccessAction::Activate);
     f.act(*items[1], AccessAction::Focus);
     CHECK(changes == 0);

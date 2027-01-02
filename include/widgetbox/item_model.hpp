@@ -95,7 +95,7 @@ public:
     /// Whether the user can use the row (default true). It stays with the row's text through insert,
     /// remove, move and set. Emits rowsChanged when it changes. Throws std::out_of_range for a row that
     /// does not exist.
-    StringListModel& setEnabled(std::size_t row, bool on);
+    void setEnabled(std::size_t row, bool on);
     /// Inserts before `row`; a row past the end appends (as remove clamps).
     void insert(std::size_t row, std::string text);
     /// Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
@@ -158,7 +158,9 @@ public:
     virtual std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text);
     /// Whether the user can select, activate, edit and drag this item (as ListModel::enabled, with
     /// itemChanged as the change signal). A disabled item still opens and closes, and says nothing
-    /// about its children. Default true.
+    /// about its children. A view may ask from within childrenRemoved: a model that removes several
+    /// items before it signals may then be asked about one that is already gone, and has to answer for
+    /// it too (any answer does). Default true.
     virtual bool enabled(ItemKey item) const;
     /// Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
     /// model that answers lets a TreeView drop the keys of removed items it never showed from its
@@ -201,8 +203,8 @@ public:
 ///
 /// Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
 /// item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
-/// already gone is harmless), and so does setEnabled; move returns false; parentOf and indexOf return nullopt (as they do
-/// for kRootItem, which has no parent).
+/// already gone is harmless), and so does setEnabled; move returns false; parentOf and indexOf
+/// return nullopt (as they do for kRootItem, which has no parent).
 class TreeStore : public TreeModel {
 public:
     /// index past the end (the default) appends.

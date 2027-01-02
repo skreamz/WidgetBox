@@ -368,12 +368,12 @@ enum class RowSizing : std::uint8_t {
 /// - Model changes: list keys (keysShiftWithRows) shift with inserts and removes, as do the
 ///   current row and the anchor; removed keys leave the selection (stable keys: the removed rows'
 ///   keys a subclass passes). A removed current row moves to the row now at its index, else the
-///   last row, and past disabled ones ("Disabled rows"); a tree's collapse moves it to the collapsed
-///   item. A reset clears the selection and the current row. A reorder (itemsReordered: a sort, a
-///   tree move) keeps the selection and finds the current row, the anchor and a pending press again by their keys, so they stay on
-///   the same data; it emits currentChanged only when the current key changed. Rows a list's
-///   model moves (ListModel::rowsMoved) keep all of these too; their keys change with their
-///   places, so both signals can follow.
+///   last row, and past disabled ones ("Disabled rows"); a tree's collapse moves it to the
+///   collapsed item. A reset clears the selection and the current row. A reorder (itemsReordered: a
+///   sort, a tree move) keeps the selection and finds the current row, the anchor and a pending
+///   press again by their keys, so they stay on the same data; it emits currentChanged only when
+///   the current key changed. Rows a list's model moves (ListModel::rowsMoved) keep all of these
+///   too; their keys change with their places, so both signals can follow.
 ///
 /// Signals, emitted from event handlers, the model's handlers or the setters (never from
 /// layout): selectionChanged when selection() changed (a list's keys shifting by an insert,
@@ -396,8 +396,9 @@ enum class RowSizing : std::uint8_t {
 ///   current row, or moving that row into a closed one, makes the closed item current, disabled or not.
 /// - The user cannot select, toggle, activate, edit or drag one, nor drop onto it (between rows still
 ///   works). A click on one focuses the view and changes nothing else; a secondary press or a touch hold
-///   opens the context menu as on the space below the rows. Its tooltip shows, and the wheel, a pan and
-///   a tree's branch arrow work on it.
+///   opens the context menu as on the space below the rows, and leaves the current row as it was. From
+///   the keyboard the menu opens at the current row, which may be a disabled one. Its tooltip shows, and
+///   the wheel, a pan and a tree's branch arrow work on it.
 /// - Keys that move the current row land on the nearest enabled row past the place they go to, else on
 ///   the nearest before it, else nowhere. Type-ahead passes over disabled rows. Space, Enter and gamepad
 ///   A do nothing on a disabled current row, and are used up.
@@ -1136,12 +1137,12 @@ protected:
     /// The cells per row (a table's visible columns). Default 0: rows have no cell parts.
     virtual std::size_t accessibilityCells() const { return 0; }
     /// Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),
-    /// rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current
-    /// row, disabled = the view or the row is; while neither is, the actions Activate (emits
-    /// activated for the row, as Enter does for the current one) and Focus (setCurrent), and in a
-    /// view without cells SetText (setItemText) and Edit (beginEdit) when the row can be edited in
-    /// place, both of column 0. Rows have no ScrollForward or ScrollBackward, so a screen reader's scroll gesture on a row
-    /// reaches the view, which pages. An override calls the base first.
+    /// rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current row,
+    /// disabled = the view or the row is; while neither is, the actions Activate (emits activated
+    /// for the row, as Enter does for the current one) and Focus (setCurrent), and in a view
+    /// without cells SetText (setItemText) and Edit (beginEdit) when the row can be edited in
+    /// place, both of column 0. Rows have no ScrollForward or ScrollBackward, so a screen reader's
+    /// scroll gesture on a row reaches the view, which pages. An override calls the base first.
     virtual void describeAccessibilityRow(std::size_t index, AccessInfo& out) const;
     virtual bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args);
     /// Cell `cell` (< accessibilityCells()) of row `index`, and its rect in window layout units

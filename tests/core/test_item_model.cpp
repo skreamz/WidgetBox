@@ -684,7 +684,7 @@ TEST_CASE("a StringListModel's disabled rows keep with their text") {
     ListLog log(m);
     CHECK(off().empty());
     CHECK(m.enabled(99));
-    CHECK(&m.setEnabled(1, false) == &m);
+    m.setEnabled(1, false);
     m.setEnabled(3, false);
     CHECK(log.log == Log{{"chg", 0, 1, 1}, {"chg", 0, 3, 1}});
     m.setEnabled(3, false);  // no change, no signal
